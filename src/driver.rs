@@ -8447,7 +8447,10 @@ fn unresolved_symbols_hint(symbols: &[String]) -> String {
     };
     // NC12: the symbols of `std/Blas.tz` and `std/Lapack.tz`. The backends are explicit: nothing
     // falls back to the portable `Linalg`, so the error says which library the program lacks.
-    let numeric = if symbols.iter().any(|symbol| is_blas_or_lapack_symbol(symbol)) {
+    let numeric = if symbols
+        .iter()
+        .any(|symbol| is_blas_or_lapack_symbol(symbol))
+    {
         "; 'Blas' and 'Lapack' call a BLAS and LAPACK library that the program links: add '--framework Accelerate' on macOS or '-l openblas' (or 'frameworks' or 'libraries' under [native]), or use the portable 'Linalg'"
     } else {
         ""

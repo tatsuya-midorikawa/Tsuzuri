@@ -10760,8 +10760,11 @@ fn check_modules_collect(
                                 ));
                             }
                             let index = pos - 1;
-                            if crate::abi::extern_buffer_parameter(&signature.parameters[index], &types)
-                                .is_none()
+                            if crate::abi::extern_buffer_parameter(
+                                &signature.parameters[index],
+                                &types,
+                            )
+                            .is_none()
                             {
                                 return Err(Diagnostic::of(
                                     DiagnosticKind::CountNotBuffer,

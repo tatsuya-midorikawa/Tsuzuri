@@ -399,7 +399,8 @@ impl FunctionEmitter<'_, '_> {
                 values.push(format!("ptr {ptr}"));
                 continue;
             }
-            if let Some((_, mutable)) = crate::abi::extern_buffer_parameter(&argument.ty, &self.module.types())
+            if let Some((_, mutable)) =
+                crate::abi::extern_buffer_parameter(&argument.ty, &self.module.types())
             {
                 let Type::Reference(inner, _) = &argument.ty else {
                     unreachable!("extern buffer parameter is a reference")

@@ -2044,10 +2044,7 @@ fn cpp_export(
                         "std::span<const std::uint32_t>",
                         format!("{argument}.data()"),
                     ),
-                    Buffer::I8 => (
-                        "std::span<const std::int8_t>",
-                        format!("{argument}.data()"),
-                    ),
+                    Buffer::I8 => ("std::span<const std::int8_t>", format!("{argument}.data()")),
                     Buffer::I16 => (
                         "std::span<const std::int16_t>",
                         format!("{argument}.data()"),
