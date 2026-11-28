@@ -52,7 +52,10 @@ try {
   // 1. The reference backend.
   const reference = join(root, isWindows ? "reference.obj" : "reference.o");
   // The compiler links for macOS 12 unless the manifest says otherwise; the object matches it.
-  const hostFlags = isWindows ? [] : isMac ? ["-fPIC", "-mmacosx-version-min=12.0"] : ["-fPIC"];
+  // A clang that is not Apple's (Homebrew's) needs the SDK named.
+  const sdk = isMac ? spawnSync("xcrun", ["--show-sdk-path"], { encoding: "utf8" }) : null;
+  const sysroot = sdk && sdk.status === 0 ? ["-isysroot", sdk.stdout.trim()] : [];
+  const hostFlags = isWindows ? [] : isMac ? ["-fPIC", "-mmacosx-version-min=12.0", ...sysroot] : ["-fPIC"];
   execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", ...hostFlags, "-c", join(repository, "tests/blas_lapack_reference.c"), "-o", reference]);
   const math = isWindows || isMac ? "" : '\nlibraries = ["m"]';
   // The manifest takes paths relative to the project, so the object stands beside the sources.

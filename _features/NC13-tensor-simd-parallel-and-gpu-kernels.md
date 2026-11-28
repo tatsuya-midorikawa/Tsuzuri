@@ -143,7 +143,7 @@
 
 - 暗黙の `fast-math`・再結合・暗黙 FMA 縮約。
 - 512 bit 専用ユーザー可視ベクトル型（AVX-512 は `@cpu ["avx512"]` 多版化による自動ベクトル化を優先）。
-- 外部 BLAS/LAPACK リンク（[NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md) が担当）。
+- 外部 BLAS/LAPACK リンク（[NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) が担当）。
 
 ## 決定事項
 
