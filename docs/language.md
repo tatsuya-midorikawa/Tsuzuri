@@ -374,11 +374,12 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 以下のモジュール名は標準ライブラリ用として予約されており、ユーザー定義ファイルのファイル名（拡張子を除いたモジュール名）として使用することはできません（`E1011`）。
 現時点でまだ std に正式導入されていない予約モジュール名も含まれています（なお、関数名、レコード名、union の型名としてこれらを使用することは可能です）。
 
-`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`
+`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`
 
 `Arena`、`Rc`、`Arc` は C10 で追加した予約モジュール名です。`Rc` と `Arc` は組み込みの型名でもあるため、`Vec` と同じく、この 2 つの名前のレコード、union、型エイリアス、extern type、型クラス、union の case は `E1001` です。`Atomic` と `Mutex` は F10 で、`Channel` は F10 Phase 2 で（TZ03 で `DataChannel` に改名し、`Channel` は Go の双方向のチャンネルの名前になりました）、`DataChannel` は TZ03 で、`Alloc` は F14 で、`Text` と `RegexText` は D14 で、`Domain` は B10 で、`Monoid`（常時ロードの型クラス）と `Monoids`（opt-in）は F15 で追加した予約モジュール名です。`Routine`（std のファイルを持たない組み込みのモジュール）は TZ02 で、`SendOnly` と `ReceiveOnly`（`Channel` の向きのあるハンドル）は TZ03 で、`Timer` と `Ticker` は TZ05 で、`WaitGroup`・`Once`・`OnceValue`・`RwMutex`・`Cond`・`Semaphore`・`SyncMap` は TZ06 で、`Context`・`ErrGroup` は TZ07 で、`ZString` は W20 で、`FnPtr`（std のファイルを持たない組み込みのモジュール。組み込みの型名でもあるので、`Rc` と同じく同名の宣言は `E1001`）は W22 で、`Anchor` は W23 で、`Complex` は NC01 で、`Slice` は NC04 で、`ZUtf8String` は M06 で、`Linalg` は NC08 で、`RandomTensor` は NC10 で、`ObjC`（std のファイルを持たない組み込みのモジュール。型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数を持ちます。[Objective-C のクラスとメッセージ送信](#objective-c-のクラスとメッセージ送信)）は M01 で追加した予約モジュール名です。`Arena` や `Map` と同じく、同名のレコードや型エイリアスは宣言でき、std の型は `std::Atomic<T>`・`DataChannel.Sender<T>` のように書いて区別します。`TensorCodec`・`TensorElement`（opt-in の型クラス）・`TensorIO` は NC11 で追加した予約モジュール名です（[TensorCodec / TensorIO](#tensorcodec--tensorio)）。`Async` は TZ13 で std から削除し、予約も外しました。利用者のモジュール `Async.tz` は普通のモジュールです（[非同期計算（Async）](#非同期計算async)）。
 
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
+`Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
 
 `HashMap`、`HashSet`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex` は後から予約語として追加されたモジュール名です。
 これらの名前を持つファイル（例: `Path.tz`）を含む既存のプロジェクトは `E1011` エラーとなるため、ファイル名の変更が必要です（互換性を破る変更点です）。
@@ -455,8 +456,8 @@ def reveal :: i64 -> i64 = \n -> (token n).value
 ### ホスト関数のインポート
 
 `extern def now :: unit -> i64` のように記述することで、関数本体を持たない同期的な外部ホスト関数を宣言できます。`.tz` および `.tc` 内に配置可能であり、モジュール内限定の `private extern def` とすることも可能です。
-同名の通常 `def`／`fn` との重複は `E1001`、`export` との併用や不正な C ABI 型の使用は `E1008`、多相型（型引数を含む型）の指定は `E1015` エラーとなります。型クラス制約、名前付き region、可変参照（`ref mut`）、List などを引数や戻り値に指定することはできず、関数型の引数は後述するコールバック関数に限定されます。
-引数として許容される型は、スカラー型、`unit`、extern ハンドル型（値または共有借用）、ネイティブ環境での `Maybe<H>`・`Maybe<ref H>`・`Maybe<ref R>`（`H` は extern ハンドル、`R` はスカラーレコード。`None` は C の `NULL`）、ネイティブ環境での NUL 終端文字列参照 `ref ZString`・`Maybe<ref ZString>`・`ref ZUtf8String`・`Maybe<ref ZUtf8String>`、共有借用のバッファ／文字列（`ref [T]`、`ref string`、`ref utf8string`。`ref` のない `[T]`・`string`・`utf8string` の引数は `E1008` です）、スカラーレコード型および `@c_layout` レコード型（値または共有借用。`ref` なしの `@c_layout` レコードは C の値渡しで、ネイティブ環境だけ）、ならびにコールバック関数と `FnPtr<F>` です。戻り値として許容される型は、スカラー型、`unit`、ハンドル型、ネイティブ環境での `Maybe<H>`（`NULL` は `None`）および `Maybe<ZUtf8String>`（`const char *` を写して UTF-8 検査を行い、不正な UTF-8 は `Encoding` トラップ）、所有権付きバッファ／文字列、および双方向スカラー／`@c_layout` レコード型です（それ以外の `std::Maybe` の形は `E1008` の `abi_nullable_payload`、WebAssembly で到達した場合は `E1008` の `abi_native_only` となります）。
+同名の通常 `def`／`fn` との重複は `E1001`、`export` との併用や不正な C ABI 型の使用は `E1008`、多相型（型引数を含む型）の指定は `E1015` エラーとなります。型クラス制約、名前付き region、List などを引数や戻り値に指定することはできず、関数型の引数は後述するコールバック関数に限定されます。可変参照（`ref mut`）は、ネイティブ環境の引数にだけ指定できます（[数値バッファと可変借用の引数](#数値バッファと可変借用の引数)）。
+引数として許容される型は、スカラー型、`unit`、extern ハンドル型（値または共有借用）、ネイティブ環境での `Maybe<H>`・`Maybe<ref H>`・`Maybe<ref R>`（`H` は extern ハンドル、`R` はスカラーレコード。`None` は C の `NULL`）、ネイティブ環境での NUL 終端文字列参照 `ref ZString`・`Maybe<ref ZString>`・`ref ZUtf8String`・`Maybe<ref ZUtf8String>`、共有借用のバッファ／文字列（`ref [T]`、`ref string`、`ref utf8string`。`T` は `i64`・`f64`・`ubyte`、ネイティブ環境ではすべての数値型と `Complex<f32>`・`Complex<f64>`。`ref` のない `[T]`・`string`・`utf8string` の引数は `E1008` です）、ネイティブ環境での可変借用（`ref mut R`・`ref mut T`・`ref mut [T]`・`ref mut [T..]`）、スカラーレコード型および `@c_layout` レコード型（値または共有借用。`ref` なしの `@c_layout` レコードは C の値渡しで、ネイティブ環境だけ）、ならびにコールバック関数と `FnPtr<F>` です。戻り値として許容される型は、スカラー型、`unit`、ハンドル型、ネイティブ環境での `Maybe<H>`（`NULL` は `None`）および `Maybe<ZUtf8String>`（`const char *` を写して UTF-8 検査を行い、不正な UTF-8 は `Encoding` トラップ）、所有権付きバッファ／文字列、および双方向スカラー／`@c_layout` レコード型です（それ以外の `std::Maybe` の形は `E1008` の `abi_nullable_payload`、WebAssembly で到達した場合は `E1008` の `abi_native_only` となります）。
 `unit` 引数は C 言語の ABI からは省略され、`unit` 戻り値は C の `void` となります。`bool` および狭幅整数は 32-bit 幅へと正規化されて受け渡されます。
 
 `@c_layout` レコード `R` を `ref` なしで `extern def` の引数に書くと C の構造体の値渡し（C の `T`）、結果に書くと C の値返しになります（W36）。`ref R` は `const T *`、`ref mut R` は `T *` のままです。`@c_layout` の付かないレコードは、`ref` の有無によらず、正規化した一時構造体へのポインター（結果は先頭の out 引数）のままです。`export def` は、`@c_layout` のレコードもポインターで受け渡します。静的コールバックと `FnPtr<F>` の引数と結果には、`ref` の有無によらずレコードを書けません（スカラーとハンドルだけです）。
@@ -487,6 +488,37 @@ LLVM IR は構造体の値渡しを C の ABI に下げないので、コンパ�
 - 同じシンボルを複数の宣言で書くとき、値渡しの位置には同じ C の形（フィールドの型の並びと `pack`）のレコードを書きます。ポインターや別の形のレコードとの組み合わせは `E1008`（`conflicting_extern_declaration`）です。
 - 宣言が C の側の構造体と一致することは、ほかの `extern` と同じく宣言を書く人の責任です（`@trusted`）。可変長引数の関数、`__vectorcall`、16 バイト以上の整列を持つ構造体は扱いません。`--backend fast` は、1・2・4・8 バイトの整数か `f32`・`f64` のスカラーに下がる形だけをコンパイルし、集成体・ベクトル・`sret`・`byval` などに下がる形は `E2002`（`--backend llvm` を使う）です。
 - 互換性: 以前の版は、`ref` のない `@c_layout` レコードも `const T *`（結果は先頭の out 引数）で受け渡していました。ポインターを取る C の関数の宣言は、引数を `ref R` に、out 引数を `ref mut R` に書き直します（[安定性と互換性の方針](stability.md)の「既知の例外」）。
+
+#### 数値バッファと可変借用の引数
+
+ネイティブ環境の `extern def` は、数値の配列を写さずに C の関数へ渡します（W13・NC12）。C の関数は、配列の要素の領域の先頭のポインターと要素の数を受け取ります。
+
+| 引数の型 | 要素型 `T` | C の引数 | 渡し方 |
+|---|---|---|---|
+| <!-- rule: ABI-015 -->`ref [T]`（共有） | `i8`・`i16`・`i32`・`i64`・`ubyte`（`i8u`）・`i16u`・`i32u`・`i64u`・`f32`・`f64`・`Complex<f32>`・`Complex<f64>` | `const C *argN_ptr, <長さ> argN_len` | 写さない。要素の領域をそのまま渡す |
+| `ref mut [T]`・`ref mut [T..]`（排他） | 同じ 12 種類 | `C *argN_ptr, <長さ> argN_len` | 写さない。C の関数が書いた値は、戻った後の配列にそのまま現れる |
+| `ref mut R` | `R` はスカラーレコードまたは `@c_layout` レコード | `tz_record_* *argN` | 呼び出しごとの一時領域へ写し（copy-in）、戻った直後に借用先へ書き戻す（copy-out） |
+| `ref mut T` | `T` は `i8`〜`i64`・`i8u`〜`i64u`・`f32`・`f64`・`bool`、または `extern type copy` のハンドル | 正確な幅の `int8_t *`・`uint16_t *`・`float *` など（`bool` は `int32_t *`） | 同上 |
+
+- 要素の C の型 `C` は、`i8` が `int8_t`、`i16` が `int16_t`、`i32` が `int32_t`、`i64` が `int64_t`、`ubyte` が `uint8_t`、`i16u` が `uint16_t`、`i32u` が `uint32_t`、`i64u` が `uint64_t`、`f32` が `float`、`f64` が `double` です。
+- `Complex<f32>`・`Complex<f64>`（標準の `Complex` モジュールのレコードに限ります）の要素は、実部・虚部の順に並んだ 2 つの `float`・`double` です。大きさは 8・16 バイト、整列は 4・8 バイトで、C99 の `float _Complex`・`double _Complex` および CBLAS・LAPACK・FFTW の複素数の配列と同じ配置です。ヘッダーは `const float *`・`const double *`（要素の最初の数へのポインター）と書き、長さは複素数の個数です。複素数 1 個を渡す引数（CBLAS の `const void *alpha`）は `ref Complex<f64>` と書きます（スカラーレコードへのポインター）。 <!-- rule: ABI-016 -->
+- `bool`・`char`・`f16`・`i128`、標準でないレコード、入れ子の配列の要素は `E1008`（`unsupported_extern_signature`）です。バッファの結果は、`[i64]`・`[f64]`・`[ubyte]`・`string`・`utf8string` のままです。
+- 排他スライス `ref mut values[start..<end]` は、配列の一部の窓を渡します。`ref mut [T..]` の引数には `let mut` の配列そのもの（`ref mut values`）も渡せます。C の関数は、呼び出しの間だけ、渡された範囲の要素を読み書きできます。長さ 0 の配列は、`NULL` と 0 で渡ることがあります。
+- 宣言の直前の `@count(<位置>, <長さの型>)` は、その位置（1 始まり）のバッファの長さの C の型を選びます。長さの型は `i32`・`i32u`・`i64`・`i64u`・`none` で、属性がなければ `int64_t` です。`none` は長さの引数を渡しません（ポインターだけ）。`i32`・`i32u` は、長さがその型に収まらないとき、呼び出しの前に境界検査のトラップになります。位置が引数の数の外は `E1008`（`count_position_out_of_range`）、バッファでない引数への指定は `E1008`（`count_not_buffer`）、同じ位置への 2 つ目は `E1008`（`count_repeated`）、`extern` の関数でない宣言の前は `E0002`（`misplaced_count_attribute`）です。
+- `none` の引数で C の関数が読み書きする範囲は、別の引数か API の約束で決まり、コンパイラは確かめません。その正しさは宣言を書く人の責任です（`@trusted`）。
+
+```tsuzuri
+// void cblas_dgemm(CBLAS_ORDER, CBLAS_TRANSPOSE, CBLAS_TRANSPOSE, int M, int N, int K, double alpha,
+//                  const double *A, int lda, const double *B, int ldb, double beta, double *C, int ldc);
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+extern "cblas_dgemm" def dgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f64 -> ref [f64] -> i32 -> ref [f64] -> i32 -> f64 -> ref mut [f64..] -> i32 -> unit
+```
+
+<!-- rule: ABI-018 -->
+これらの形（可変借用、`[i64]`・`[f64]`・`[ubyte]` 以外の要素のバッファ、`@count`）は、ネイティブ環境だけのものです。WebAssembly では、到達した `extern` が 1 つでも使っていれば `E1008`（`abi_native_only`）です（到達しない宣言は拒否されません）。コールバックの引数には、どのバッファも書けません。
 
 ネイティブ環境におけるシンボル名は `tsuzuri_host_<module>_<name>` となり、モジュール名に含まれるドットはアンダースコアへ変換されます（変換後のシンボル名が衝突した場合は `E1001`）。
 WASM 環境では、モジュール名が `tsuzuri`、関数名が `<Module>.<name>` としてインポートされます。到達可能性解析によって実際に呼び出される外部関数のみがインポートセクションに生成され、未使用の extern 宣言や extern を一切含まないプログラムに対して不要なインポートが追加されることはありません。
@@ -3725,7 +3757,7 @@ API は `of_matrix`・`of_array`・`strided`・`rows`・`cols`・`offset`・`row
 
 ### Linalg
 
-`Linalg` は `Tensor` と `Complex` の上に構築された線形代数・テンソル縮約の opt-in 標準モジュール（予約モジュール `Linalg`）です。外部 C ライブラリや BLAS/LAPACK に依存せず、ネイティブと WebAssembly の全ターゲットで決定論的に動作します。行列積演算子 `@` は導入しません。
+`Linalg` は `Tensor` と `Complex` の上に構築された線形代数・テンソル縮約の opt-in 標準モジュール（予約モジュール `Linalg`）です。外部 C ライブラリや BLAS/LAPACK に依存せず、ネイティブと WebAssembly の全ターゲットで決定論的に動作します（外部の BLAS・LAPACK を明示して呼ぶ経路は、別のモジュール [Blas / Lapack](#blas--lapack) です）。行列積演算子 `@` は導入しません。
 数学的・形状的な失敗はトラップではなく `Result<_, Linalg.Error>`（`ShapeMismatch`・`NotSquare`・`SingularMatrix`・`NotPositiveDefinite`・`DidNotConverge`・`InvalidEinsum`・`InvalidRank`）で返します。
 Phase 1 としてバッチ行列積 `matmul`（C 連続 `A` とバッチ共通 `B` の 2D 行結合高速経路つき）・`matmul_into`・`matmul_complex`、`dot`、`vdot`・`vdot_complex`、`inner`、`outer`・`outer_complex`、`kron`、`cross`、`diagonal_view`・`diagonal`・`trace`、`tensordot`・`tensordot_complex`、および明示／暗黙／`...`／最適 2 項縮約木 `einsum_path` 対応の `einsum`・`einsum_complex` を提供します。
 Phase 2 として `Elementary<'a>`（`f32` / `f64`、先頭バッチ軸対応）上の部分ピボット `lu`、正定値下三角 `cholesky`、Householder `qr`（`Reduced` / `Complete`）、`solve`（1D 単一右辺・2D+ 複数右辺）、再利用求解 `solve_triangular`・`lu_solve`・`cholesky_solve`、SVD ベースのランク落ち対応最小二乗 `lstsq`、`inv`、`det`、`slogdet`、`matrix_power`、`norm`・`vector_norm`・`matrix_norm`・`cond` を提供します。
@@ -3833,6 +3865,46 @@ let (order, rng) = RandomTensor.permutation 100 rng                // Tensor<i64
 - `divmod` と `roots` は、最高次の側のちょうど 0 の係数を先に取り除きます。定数（と零多項式）の根は空です。
 - `fit` は点の数が係数の数より少ないとき、ノルムが最小の解を返します（NumPy の `RankWarning` に当たる警告はありません）。
 - 一般の複素係数の演算、Hermite・Laguerre 基底、基底の間の変換はありません。
+
+### Blas / Lapack
+
+`Blas` と `Lapack` は、プログラムがリンクする外部の BLAS・LAPACK ライブラリ（Apple Accelerate、OpenBLAS、Intel MKL、BLIS など）を呼ぶ、明示バックエンドの opt-in 標準モジュールです（どちらも予約モジュール名。NC12）。ソースが `Blas`・`Lapack` という名前を書いたときだけ読み込まれます。`Blas` は `Complex` と `Tensor` を、`Lapack` は `Tensor` を使います。
+
+- **明示的な選択**: 移植可能でビットが再現する `Linalg`（純 Tsuzuri）とは名前で分かれています。`Linalg` の関数が外部ライブラリを呼ぶことはなく、`Blas`・`Lapack` の関数が `Linalg` へ切り替わることもありません（自動選択はありません）。
+- **リンク**: ライブラリは利用者が選びます。macOS は `--framework Accelerate`（または `[native] frameworks = ["Accelerate"]`）、ほかは `-l openblas`（または `[native] libraries`）などです。Tsuzuri のツールチェーンはライブラリを同梱しません。リンクしないまま `Blas`・`Lapack` の関数に到達するプログラムは、未解決のシンボルの名前とリンクの方法を示す `E2002` で失敗します。WebAssembly では、到達した呼び出しが `E1008`（`abi_native_only`）です。これらの関数に到達しないプログラムは、名前を書いていても、生成コードとリンクに外部ライブラリの依存を持ちません。
+- **インターフェース**: 整数が 32-bit の LP64 のインターフェースを呼びます。`Blas` は CBLAS（`cblas_sgemm`・`cblas_dgemm`・`cblas_cgemm`・`cblas_zgemm`）、`Lapack` は Fortran の記号（`dgesv_`・`dpotrf_`・`dgesdd_`・`dsyevd_`。文字の引数の隠れた長さを末尾に渡します）です。整数が 64-bit の ILP64 だけを持つライブラリは使えません。
+- **数値**: 結果の丸めはライブラリのものです。FMA、和の順序、スレッド数がライブラリと機械で変わるので、`Linalg` の結果とも、実行ごとにも、ビットが一致するとは限りません。入力の `NaN`・無限大は検査しません。
+- **効果と権限**: 関数は `extern` の効果を持ち、`pure def` からは呼べません。権限は `ffi` です。
+
+失敗は `Result<_, Blas.Error>`（`ShapeMismatch (left, right)`・`InvalidRank rank`・`DimensionTooLarge dimension`）と `Result<_, Lapack.Error>`（`ShapeMismatch`・`NotSquare shape`・`InvalidRank rank`・`DimensionTooLarge value`・`SingularMatrix`・`NotPositiveDefinite`・`DidNotConverge`・`IllegalArgument position`）で返します。`DimensionTooLarge` は、軸の長さ（`Lapack` では作業領域の大きさも）が 2147483647 を超えるときです。`IllegalArgument` は、ライブラリ自身が引数を拒否したとき（ルーチンの `info` が負）です。どちらの `Error` も `Eq` と `Display` を持ちます。
+
+| 関数 | 型 | 呼ぶルーチン |
+|---|---|---|
+| `Blas.matmul` | `ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Blas.Error>` | `cblas_dgemm` |
+| `Blas.matmul_f32` | 同じ形の `f32` | `cblas_sgemm` |
+| `Blas.matmul_complex` | 同じ形の `Complex<f64>`（共役を取らない。`Linalg.matmul_complex` と同じ） | `cblas_zgemm` |
+| `Blas.matmul_complex_f32` | 同じ形の `Complex<f32>` | `cblas_cgemm` |
+| `Lapack.solve coefficients rhs` | `ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Lapack.Error>` | `dgesv`（部分ピボットの LU 分解） |
+| `Lapack.cholesky` | `ref Tensor.View<f64> -> Result<Tensor<f64>, Lapack.Error>` | `dpotrf` |
+| `Lapack.svd`・`Lapack.svd_full` | `ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Lapack.Error>` | `dgesdd`（分割統治法） |
+| `Lapack.eigh` | `ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Lapack.Error>` | `dsyevd`（分割統治法） |
+
+- **`Blas.matmul` の形**: 被演算子はベクトル（1 軸）か行列（2 軸）です。左のベクトルは行、右のベクトルは列として扱い、結果からその軸を落とします（`Linalg.matmul` のベクトルと行列の場合と同じ形）。3 軸以上のバッチと 0 軸は `InvalidRank` です。要素のない積は、ライブラリを呼ばずに 0 のテンソルを返します。
+- **コピーなしで渡る窓**: バッファの先頭の要素から始まり、行優先の行列（列が隣り合い、行の間隔が列数以上）か、その転置である窓は、要素を写さずにライブラリへ渡ります。所有する `Tensor` の `Tensor.view`、その `Tensor.transpose`、それらの先頭からの列の範囲、等間隔のベクトルがこれに当たります。それ以外の窓（先頭がバッファの途中、負・0 のストライド、列方向に飛ぶ窓）は、先に行優先の行列へ複写します。結果は同じです。
+- **`Lapack` の被演算子**: 行列は 2 軸です（バッチはありません）。LAPACK は列優先の配列を上書きするので、被演算子は必ず複写されます。`solve` の右辺は `[n]`（結果も `[n]`）か `[n, k]`（結果も `[n, k]`）です。`cholesky` は下三角の `L`（`A = L * transpose L`。対角より上は 0）を返し、`eigh` は昇順の固有値 `W [n]` と、列が固有ベクトルの `V [n, n]`（`A * V = V * diag W`）を返します。どちらも被演算子の下三角だけを読みます。`svd` は `U [m, k]`・降順の `S [k]`・`Vt [k, n]`（`k` は `m` と `n` の小さいほう）、`svd_full` は `U [m, m]`・`S [k]`・`Vt [n, n]` を返します。特異ベクトルと固有ベクトルの符号はライブラリのもので、`Linalg.svd`・`Linalg.eigh` と違うことがあります。
+- 提供しないもの: `f32`・複素数の LAPACK のルーチン、`gemm` 以外の BLAS のルーチン（`gemv`・`dot`・`syrk` など）、出力を既存のバッファへ書く形、バッチ、ライブラリのスレッド数の設定。必要なルーチンは、[数値バッファと可変借用の引数](#数値バッファと可変借用の引数) の書き方で `extern` として宣言できます。
+
+```text
+// tsuzuri run . --framework Accelerate        （macOS）
+// tsuzuri run . -l openblas                   （OpenBLAS を持つ環境）
+let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+let b = Tensor.of_array [3, 2] [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+let va = Tensor.view (ref a)
+let vb = Tensor.view (ref b)
+match Blas.matmul (ref va) (ref vb) with
+| Result.Ok c -> Tensor.to_array c               // [58, 64, 139, 154]
+| Result.Error _ -> []
+```
 
 ### HashMap / HashSet
 
@@ -5215,6 +5287,7 @@ Tsuzuri 言語の内部において公開関数も通常のカリー化関数と
 | <!-- rule: ABI-006 -->`bool` | `int32_t` | i32 / `Number` |
 | `unit`（戻り値型のみ） | `void` | 戻り値なし / `undefined` |
 | `ref [i64]`／`ref [f64]`／`ref [ubyte]`（入力のみ） | `const T *arg_ptr, int64_t arg_len` | ポインタは Number（wasm64 では BigInt）、長さは BigInt |
+| <!-- rule: ABI-017 -->`ref [i8]`／`ref [i16]`／`ref [i32]`／`ref [i16u]`／`ref [i32u]`／`ref [i64u]`／`ref [f32]`（ネイティブの入力のみ。NC12） | `const T *arg_ptr, int64_t arg_len`（`T` は `int8_t`・`int16_t`・`int32_t`・`uint16_t`・`uint32_t`・`uint64_t`・`float`） | 非対応（`E1008` `abi_native_only`） |
 | `ref string`（入力のみ） | `const uint16_t *arg_ptr, int64_t arg_len` | UTF-16 コード単位ポインタ、長さは BigInt |
 | `ref utf8string`（入力のみ） | `const uint8_t *arg_ptr, int64_t arg_len` | 検証済み UTF-8 バイトポインタ、長さは BigInt |
 | `[i64]`／`[f64]`／`[ubyte]`／`string`／`utf8string`（戻り値のみ） | 先頭引数の `tsuzuri_*_buffer *out` へ `{ ptr, len }` を書き込み、戻り値型は `void` | 先頭引数の out ポインタへ記述子構造体を書き込み |
@@ -5230,6 +5303,7 @@ WASM の i32 および i64 型の戻り値は JavaScript 側からは符号付�
 wasm32 においてメモリ上限が 2 GiB を超過する場合、2 GiB 以上のアドレスを指すポインタ値は JavaScript 側で負の Number として観測される場合があるため、ポインタ値の取得時にも `>>> 0` を適用して符号なし整数へ変換してください。
 wasm64 においては、すべてのポインタ値（`tsuzuri_alloc` の戻り値、バッファおよびレコードのポインタ引数、out ポインタ）が 64-bit 整数（i64 / BigInt）として扱われます。
 なお、`i128`、`i128u`、`f16`、`f128`、decimal、文字型（`char`／`utf8char`）、引数としての `unit`、共用体（union）、タプル、リスト、および関数ポインタ値は、C 言語互換の公開 ABI に直接エクスポートすることはできません。
+ネイティブ環境の `export def` は、すべての数値型（`i8`〜`i64`、`ubyte`〜`i64u`、`f32`、`f64`）の配列を共有借用の引数として受け取ります（NC12）。ホストの配列を写さずに借用し、入口で長さ・`NULL`・要素の整列を検査します。`--emit bindings-cs` は `ReadOnlySpan<T>`（`sbyte`・`short`・`int`・`ushort`・`uint`・`ulong`・`float`）、`--emit bindings-cpp` は `std::span<const T>`、`--emit bindings-py` は数値の列か同じ要素型のバッファ（`array.array`・`memoryview`。要素型の違うバッファは `TypeError`、範囲外の整数は `OverflowError`）を受け取ります。`Complex` の配列、可変借用の配列、新しい要素型の配列の結果は `export def` に書けません（`E1008` `unsupported_export_signature`）。WebAssembly では、`[i64]`・`[f64]`・`[ubyte]` 以外の配列を取る `export def` は `E1008`（`abi_native_only`）です。
 また、ホスト側から所有権付きの配列や文字列を値渡しすること、排他借用参照ポインタの受け渡し、関数の戻り値として借用参照ポインタを返却すること、および `i64`／`f64`／`ubyte` 以外の要素型を持つ配列の受け渡しも安全のため拒否されます。
 レコード型については、すべてのフィールドが ABI スカラー型、ABI スカラー型の固定長配列（C では `T name[N]`）、または同一条件を満たす入れ子レコードである場合に限りエクスポートが許可されます（型引数が具体化されたジェネリックレコードも使用可能です）。ISO C には長さ 0 の配列がないので、固定長配列フィールドの長さは 1 以上に限ります。固定長配列そのものを引数や戻り値にすることはできないので、レコードで包みます。
 レコード内の `bool` や狭小な整数フィールドも C 言語側では 32-bit 幅へと正規化されるため、コンパイラ内部の LLVM レイアウトや C コンパイラごとの構造体値渡し規約の差異に左右されることはありません。

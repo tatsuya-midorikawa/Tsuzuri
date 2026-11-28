@@ -1,0 +1,65 @@
+// NC12: `Blas.matmul` and `Lapack.solve` (the library that the program links) against the portable
+// `Linalg.matmul` and `Linalg.solve`, on square `f64` matrices. A size runs `rounds` times; the first round is not
+// printed and every other one is a line with its times, so no sample is lost. `gap` is the largest difference
+// between the two results of that round. `node benchmarks/run-blas.mjs <compiler>` builds and runs this program
+// with the library and reads the lines; benchmarks/blas/native.c is the same work written in C.
+
+def wave :: own i64 -> [f64]
+fn wave count = new [f64](count, \i -> Math.sin ((i * i + 1) as f64))
+
+def now :: unit -> IO<i64>
+fn now _ = IO {
+    let! stamp = Time.monotonic_ns ()
+    return (match stamp with
+        | Result.Ok value -> value
+        | Result.Error _ -> 0)
+}
+
+def gap :: ref [f64] -> ref [f64] -> f64
+fn gap left right =
+    let mut worst = 0.0
+    for i in 0i64 ..< left.length do
+        let d = Math.abs (left[i] - right[i])
+        if !(d <= worst) then worst = d
+    worst
+
+def main :: unit -> i32 = \() ->
+    for n in [64, 256, 512, 1024] do
+        let a = Tensor.of_array [n, n] (wave (n * n))
+        let b = Tensor.of_array [n, n] (Array.map (\x -> x * 0.5 + 0.25) (wave (n * n)))
+        let va = Tensor.view (ref a)
+        let vb = Tensor.view (ref b)
+        // The portable product of the largest size takes seconds: it runs in fewer rounds.
+        let rounds = if n <= 256 then 10 elif n <= 512 then 6 else 4
+        for round in 0i64 ..< rounds do
+            let! start = now ()
+            let fast = Blas.matmul (ref va) (ref vb)
+            let! middle = now ()
+            let slow = Linalg.matmul (ref va) (ref vb)
+            let! stop = now ()
+            match (fast, slow) with
+            | (Result.Ok x, Result.Ok y) ->
+                if round > 0 then
+                    do! IO.writeln ($"matmul n={n}: blas {middle - start} ns, linalg {stop - middle} ns, gap {gap (Tensor.as_array (ref x)) (Tensor.as_array (ref y))}")
+            | _ -> do! IO.writeln ($"matmul n={n}: failed")
+    for n in [128, 512] do
+        // A diagonally dominant matrix, so both solvers pivot without trouble.
+        let mut coefficients = wave (n * n)
+        for i in 0i64 ..< n do
+            coefficients[i * n + i] = coefficients[i * n + i] + (n as f64)
+        let a = Tensor.of_array [n, n] coefficients
+        let b = Tensor.of_array [n] (wave n)
+        let va = Tensor.view (ref a)
+        let vb = Tensor.view (ref b)
+        for round in 0i64 ..< 6 do
+            let! start = now ()
+            let fast = Lapack.solve (ref va) (ref vb)
+            let! middle = now ()
+            let slow = Linalg.solve (ref va) (ref vb)
+            let! stop = now ()
+            match (fast, slow) with
+            | (Result.Ok x, Result.Ok y) ->
+                if round > 0 then
+                    do! IO.writeln ($"solve n={n}: lapack {middle - start} ns, linalg {stop - middle} ns, gap {gap (Tensor.as_array (ref x)) (Tensor.as_array (ref y))}")
+            | _ -> do! IO.writeln ($"solve n={n}: failed")
+    0
