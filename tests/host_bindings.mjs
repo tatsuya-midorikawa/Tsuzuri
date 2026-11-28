@@ -596,6 +596,205 @@ try {
     execute("dotnet", [join(ns02CsOut, "ns02.dll"), ns02Lib, ...(supportsTrapReturn ? [ns02TrapLib] : [])], { env: environment });
   }
   console.log("host bindings: NS02 nullable exports and host bindings passed");
+
+  // NC12: an export takes shared arrays of every number type on native targets; C, Python, C++ and C# pass them
+  // without a conversion of the element type. The expected values come from JavaScript, not from Tsuzuri.
+  const nc12Dir = join(root, "nc12");
+  const nc12Out = join(nc12Dir, "out");
+  mkdirSync(nc12Out, { recursive: true });
+  writeFileSync(join(nc12Dir, "Main.tz"), [
+    "export def sum_f32 :: ref [f32] -> f32",
+    "fn sum_f32 xs = Array.fold (\\acc x -> acc + x) 0.0f32 xs",
+    "export def weigh :: ref [i8] -> ref [i16] -> ref [i32] -> ref [i16u] -> ref [i32u] -> ref [i64u] -> i64",
+    "fn weigh a b c d e f =",
+    "    let sa = Array.fold (\\acc x -> acc + (x as i64)) 0 a",
+    "    let sb = Array.fold (\\acc x -> acc + (x as i64)) 0 b",
+    "    let sc = Array.fold (\\acc x -> acc + (x as i64)) 0 c",
+    "    let sd = Array.fold (\\acc x -> acc + (x as i64)) 0 d",
+    "    let se = Array.fold (\\acc x -> acc + (x as i64)) 0 e",
+    "    let sf = Array.fold (\\acc x -> acc + ((x / 1152921504606846976i64u) as i64)) 0 f",
+    "    sa + 10 * sb + 100 * sc + sd + se + sf",
+    "export def doubled :: ref [f32] -> [f64]",
+    "fn doubled xs = Array.map (\\x -> (x as f64) * 2.0) xs",
+    "",
+  ].join("\n"));
+  const nc12Lists = {
+    a: [-128n, 127n, 5n],
+    b: [-32768n, 300n],
+    c: [-2147483648n, 7n],
+    d: [65535n, 1n],
+    e: [4294967295n, 2n],
+    f: [18446744073709551615n, 9223372036854775808n],
+  };
+  const nc12Sum = (items) => items.reduce((left, right) => left + right, 0n);
+  const nc12Weight = nc12Sum(nc12Lists.a) + 10n * nc12Sum(nc12Lists.b) + 100n * nc12Sum(nc12Lists.c) + nc12Sum(nc12Lists.d)
+    + nc12Sum(nc12Lists.e) + nc12Sum(nc12Lists.f.map((item) => item >> 60n));
+  // 1.5 + 2.25 - 0.75 is exact in binary32.
+  const nc12Floats = [1.5, 2.25, -0.75];
+  const nc12Lib = join(nc12Out, `${libPrefix}nc12.${extension}`);
+  execute(compiler, ["build", nc12Dir, "--emit", "shared", "--allocator", "counting", "-O2", "-o", nc12Lib]);
+  execute(compiler, ["build", nc12Dir, "--emit", "header", "--allocator", "counting", "-o", join(nc12Out, "nc12.h")]);
+  for (const kind of ["py", "cpp", "cs"]) {
+    const ext = kind === "py" ? "py" : kind === "cpp" ? "hpp" : "cs";
+    execute(compiler, ["build", nc12Dir, "--emit", `bindings-${kind}`, "-o", join(nc12Out, `nc12.${ext}`)]);
+  }
+  rejected(["build", nc12Dir, "--target", "wasm32", "-o", join(nc12Out, "nc12.wasm")], "E1008", 1);
+  rejected(["build", nc12Dir, "--target", "wasm32", "--emit", "bindings-js", "-o", join(nc12Out, "nc12.mjs")], "E1008", 1);
+  const nc12C = (items, suffix = "") => items.map((item) => `${item}${suffix}`).join(", ");
+  // INT32_MIN and INT8_MIN have no literal of their own type in C and C++.
+  const nc12Signed = (items, type) => items.map((item) => `(${type})(${item}LL)`).join(", ");
+
+  const nc12HostC = join(nc12Dir, "nc12_host.c");
+  writeFileSync(nc12HostC, [
+    "#undef NDEBUG",
+    "#include <assert.h>",
+    "#include <stdint.h>",
+    '#include "nc12.h"',
+    "int main(void) {",
+    `  const float floats[] = { ${nc12C(nc12Floats, "f")} };`,
+    "  assert(tz_sum_f32(floats, 3) == 3.0f);",
+    "  assert(tz_sum_f32(0, 0) == 0.0f);",
+    `  const int8_t a[] = { ${nc12Signed(nc12Lists.a, "int8_t")} };`,
+    `  const int16_t b[] = { ${nc12Signed(nc12Lists.b, "int16_t")} };`,
+    `  const int32_t c[] = { ${nc12Signed(nc12Lists.c, "int32_t")} };`,
+    `  const uint16_t d[] = { ${nc12C(nc12Lists.d, "u")} };`,
+    `  const uint32_t e[] = { ${nc12C(nc12Lists.e, "u")} };`,
+    `  const uint64_t f[] = { ${nc12C(nc12Lists.f, "ull")} };`,
+    `  assert(tz_weigh(a, 3, b, 2, c, 2, d, 2, e, 2, f, 2) == ${nc12Weight}LL);`,
+    "  tsuzuri_f64_buffer out = { 0, 0 };",
+    "  tz_doubled(&out, floats, 3);",
+    "  assert(out.len == 3 && out.ptr[0] == 3.0 && out.ptr[1] == 4.5 && out.ptr[2] == -1.5);",
+    "  tsuzuri_free(out.ptr);",
+    "  return 0;",
+    "}",
+    "",
+  ].join("\n"));
+  const nc12HostBin = join(nc12Out, `nc12_host${exeExt}`);
+  execute(clang, [...winTargetArgs, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", nc12Out, nc12HostC, ...linkLibraryArgs(nc12Lib, nc12Out), "-o", nc12HostBin]);
+  execute(nc12HostBin, [], isWindows ? { env: { ...process.env, PATH: `${nc12Out};${process.env.PATH}` } } : {});
+
+  if (pythonVersion) {
+    const nc12PyTest = join(nc12Dir, "test_nc12.py");
+    writeFileSync(nc12PyTest, [
+      "import array, sys",
+      `sys.path.insert(0, ${JSON.stringify(nc12Out)})`,
+      "import nc12",
+      "lib = nc12.load()",
+      `floats = [${nc12Floats.join(", ")}]`,
+      "assert lib.sum_f32(floats) == 3.0",
+      "assert lib.sum_f32([]) == 0.0",
+      // A buffer of binary32 items passes as it is; one of binary64 items is not converted.
+      "assert lib.sum_f32(array.array('f', floats)) == 3.0",
+      "try:",
+      "    lib.sum_f32(array.array('d', floats))",
+      "    assert False",
+      "except TypeError:",
+      "    pass",
+      `lists = [${Object.values(nc12Lists).map((items) => `[${items.join(", ")}]`).join(", ")}]`,
+      `assert lib.weigh(*lists) == ${nc12Weight}`,
+      "typed = [array.array(code, items) for code, items in zip('bhiHIQ', lists)]",
+      `assert lib.weigh(*typed) == ${nc12Weight}`,
+      // An element outside the range of the element type is an error, not a wrapped value.
+      "for index, value in ((0, 128), (1, -32769), (2, 2147483648), (3, -1), (4, 4294967296), (5, 18446744073709551616)):",
+      "    bad = [list(items) for items in lists]",
+      "    bad[index][0] = value",
+      "    try:",
+      "        lib.weigh(*bad)",
+      "        assert False, index",
+      "    except OverflowError:",
+      "        pass",
+      "assert list(lib.doubled(floats)) == [3.0, 4.5, -1.5]",
+      "",
+    ].join("\n"));
+    execute(python, [nc12PyTest]);
+  }
+
+  if (clangxxVersion) {
+    const nc12CppTest = join(nc12Dir, "test_nc12.cpp");
+    writeFileSync(nc12CppTest, [
+      "#undef NDEBUG",
+      "#include <array>",
+      "#include <cassert>",
+      "#include <cstdint>",
+      "#include <vector>",
+      '#include "nc12.hpp"',
+      "namespace api = tsuzuri::nc12;",
+      "int main() {",
+      `  const std::array<float, 3> floats{${nc12C(nc12Floats, "f")}};`,
+      "  assert(api::sum_f32(floats) == 3.0f);",
+      "  assert(api::sum_f32({}) == 0.0f);",
+      `  const std::vector<std::int8_t> a{${nc12Signed(nc12Lists.a, "std::int8_t")}};`,
+      `  const std::vector<std::int16_t> b{${nc12Signed(nc12Lists.b, "std::int16_t")}};`,
+      `  const std::vector<std::int32_t> c{${nc12Signed(nc12Lists.c, "std::int32_t")}};`,
+      `  const std::vector<std::uint16_t> d{${nc12C(nc12Lists.d, "u")}};`,
+      `  const std::vector<std::uint32_t> e{${nc12C(nc12Lists.e, "u")}};`,
+      `  const std::vector<std::uint64_t> f{${nc12C(nc12Lists.f, "ull")}};`,
+      `  assert(api::weigh(a, b, c, d, e, f) == ${nc12Weight}LL);`,
+      "  {",
+      "    auto result = api::doubled(floats);",
+      "    auto values = result.span();",
+      "    assert(values.size() == 3 && values[0] == 3.0 && values[1] == 4.5 && values[2] == -1.5);",
+      "  }",
+      "  tsuzuri_allocation_stats stats{};",
+      "  tsuzuri_alloc_stats(&stats);",
+      "  assert(stats.live_bytes == 0);",
+      "  return 0;",
+      "}",
+      "",
+    ].join("\n"));
+    const nc12CppBin = join(nc12Out, `nc12_cpp${exeExt}`);
+    execute(clangxx, [...winTargetArgs, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", nc12CppTest, "-I", nc12Out, ...linkLibraryArgs(nc12Lib, nc12Out), "-o", nc12CppBin]);
+    execute(nc12CppBin, [], isWindows ? { env: { ...process.env, PATH: `${nc12Out};${process.env.PATH}` } } : {});
+  }
+
+  if (major >= 8) {
+    const nc12CsProj = join(nc12Dir, "cs");
+    mkdirSync(nc12CsProj, { recursive: true });
+    copyFileSync(join(nc12Out, "nc12.cs"), join(nc12CsProj, "nc12.cs"));
+    writeFileSync(join(nc12CsProj, "nc12.csproj"), `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net${major}.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>
+`);
+    writeFileSync(join(nc12CsProj, "Program.cs"), [
+      "using System;",
+      "using System.Runtime.InteropServices;",
+      "using Tsuzuri.Bindings;",
+      "internal static class Program {",
+      "  private static void Check(bool ok, string msg) { if (!ok) throw new InvalidOperationException(msg); }",
+      "  public static void Main(string[] args) {",
+      "    NativeLibrary.SetDllImportResolver(typeof(Nc12).Assembly, (name, _, _) => name == Nc12.LibraryName ? NativeLibrary.Load(args[0]) : IntPtr.Zero);",
+      `    float[] floats = { ${nc12C(nc12Floats, "f")} };`,
+      "    Check(Nc12.sum_f32(floats) == 3.0f, \"f32 array\");",
+      "    Check(Nc12.sum_f32(ReadOnlySpan<float>.Empty) == 0.0f, \"empty f32 array\");",
+      `    sbyte[] a = { ${nc12C(nc12Lists.a)} };`,
+      `    short[] b = { ${nc12C(nc12Lists.b)} };`,
+      `    int[] c = { ${nc12C(nc12Lists.c)} };`,
+      `    ushort[] d = { ${nc12C(nc12Lists.d)} };`,
+      `    uint[] e = { ${nc12C(nc12Lists.e, "u")} };`,
+      `    ulong[] f = { ${nc12C(nc12Lists.f, "ul")} };`,
+      `    Check(Nc12.weigh(a, b, c, d, e, f) == ${nc12Weight}L, "integer arrays");`,
+      "    using (var result = Nc12.doubled(floats)) {",
+      "      var values = result.Span;",
+      "      Check(values.Length == 3 && values[0] == 3.0 && values[1] == 4.5 && values[2] == -1.5, \"f64 result\");",
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n"));
+    const nc12CsOut = join(nc12CsProj, "out");
+    const environment = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1" };
+    delete environment.Platform;
+    execute("dotnet", ["build", "-c", "Release", "-o", nc12CsOut, "-nologo", "-v", "q"], { cwd: nc12CsProj, env: environment });
+    execute("dotnet", [join(nc12CsOut, "nc12.dll"), nc12Lib], { env: environment });
+  }
+  console.log("host bindings: NC12 numeric export buffers and host bindings passed");
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
