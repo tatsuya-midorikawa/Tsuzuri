@@ -147,7 +147,7 @@
 
 - **D1（承認済み。委任、2026-11-29）**: C ABI の `Buffer` 要素型に（W13 で追加済みの `i64`/`f64`/`ubyte`/`i16u`/`i32`/`i32u` に加えて）`f32`・`i8`・`i16`・`i64u`・`Complex<f32>`・`Complex<f64>` を追加する（`ref mut [T..]` は W13 と同じく native 限定）。
 - **D2（承認済み。委任、2026-11-29）**: BLAS/LAPACK 連携は Tsuzuri 本体へハードコードせず、外部リンク可能な薄いバインディング（または明示オプトイン API）として提供し、決定論的純 Tsuzuri 経路とは名前・契約を明確に分離する。
-- **D3（委任で決定）**: 足す要素は `i8`・`i16`・`i64u`・`f32`・`Complex<f32>`・`Complex<f64>` で、W13 の 6 つと合わせて C の数値型の全部になる。`bool`・`char`・`f16`・`i128`、利用者のレコード（`re`・`im` を持つ同じ形のものを含む）、入れ子の配列は要素にしない。理由: `bool`・`char` は不正なビットの並びを持つ（W13 の D5）。`Complex` は NC01 の標準の型だけが C の複素数と同じ配置を保証する。`@c_layout` のレコードの配列（構造体の配列）は別の要求で、NC12 の範囲の外。
+- **D3（委任で決定）**: 足す要素は `i8`・`i16`・`i64u`・`f32`・`Complex<f32>`・`Complex<f64>` で、W13 の 6 つと合わせて、C が同じ幅で持つ数値型（8〜64 bit の整数と `float`・`double`）の全部になる。`bool`・`char`・`f16`・`i128`、利用者のレコード（`re`・`im` を持つ同じ形のものを含む）、入れ子の配列は要素にしない。理由: `bool`・`char` は不正なビットの並びを持つ（W13 の D5）。`Complex` は NC01 の標準の型だけが C の複素数と同じ配置を保証する。`@c_layout` のレコードの配列（構造体の配列）は別の要求で、NC12 の範囲の外。
 - **D4（委任で決定）**: `export def` に足すのは共有の引数だけ。バッファの結果、可変の引数、`Complex` の配列は足さない。理由: 結果の記述子（`tsuzuri_<name>_buffer`）を足すと、全ヘッダーが共有する宣言の版 `COMMON_DECLARATIONS_VERSION` が上がり、古いヘッダーと 1 つの翻訳単位に置けなくなる。可変の引数は W13 の D9 のまま。`Complex` の配列のバインディング（C# の `Complex<f32>` に当たる型がない、Python の `complex` の列の変換）は NC14 のテンソルの記述子と一緒に決めるほうがよい。
 - **D5（委任で決定）**: WebAssembly は、新しい要素の `extern`（到達したもの）も `export` も `E1008` `abi_native_only`。理由: W13 の D8（新しい ABI の種類は native だけ、WASM の出力は変えない）。JavaScript の糊（`withBorrowed` の種類・型定義・テスト）の拡張は別の設計で、BLAS・LAPACK の目的には要らない。採らなかった案: `export` の `Float32Array`・`Int32Array` 対応。
 - **D6（委任で決定）**: 明示バックエンドは opt-in の std モジュール `Blas` と `Lapack`（`RESERVED_MODULES` 89 → 91）。採らなかった案: (a) std の外の公式パッケージ（新しいリポジトリが要る。宣言は OS に依らず、コンパイラと同じ版で試験できるほうが安全）、(b) `Linalg.matmul_blas`（`Linalg` を使うすべてのプログラムが `extern` の宣言を読む。要素型ごとの 4 つと LAPACK の 5 つで `Linalg` の名前が増える）、(c) 1 つのモジュール（BLAS と LAPACK は別のインターフェースで、BLAS だけを持つライブラリもある。SciPy・Julia も分けている）。
@@ -166,7 +166,7 @@
 
 | 手順 | 内容 |
 | --- | --- |
-| 1 | `abi::Buffer` に `I8`・`I16`・`I64U`・`F32`・`Complex32`・`Complex64` を足した（14 種類）。native の `extern def` の `ref [T]`・`ref mut [T]`・`ref mut [T..]` は数値の 10 種類と `Complex<f32>`・`Complex<f64>` を写さずに渡す。native の `export def` は `Complex` を除く数値の配列を共有の引数に取り、`--emit header`・`bindings-cs`・`bindings-py`・`bindings-cpp` が対応する。WebAssembly は、到達した `extern` と `export` を `E1008` `abi_native_only` にする。診断の文を 3 つ改めた（`unsupported_extern_signature`・`unsupported_export_signature`・`abi_native_only`。コードと kind は増えていない） |
+| 1 | `abi::Buffer` に `I8`・`I16`・`I64U`・`F32`・`Complex32`・`Complex64` を足した（14 種類）。native の `extern def` の `ref [T]`・`ref mut [T]`・`ref mut [T..]` は 8〜64 bit の整数と `f32`・`f64` の 10 種類、`Complex<f32>`・`Complex<f64>` を写さずに渡す。native の `export def` は `Complex` を除く数値の配列を共有の引数に取り、`--emit header`・`bindings-cs`・`bindings-py`・`bindings-cpp` が対応する。WebAssembly は、到達した `extern` と `export` を `E1008` `abi_native_only` にする。診断の文を 3 つ改めた（`unsupported_extern_signature`・`unsupported_export_signature`・`abi_native_only`。コードと kind は増えていない） |
 | 2 | `tests/ffi_extensions.mjs`・`tests/ffi_extensions_host.c` に、`cblas_sgemm`・`cblas_dgemm`・`cblas_zgemm` と同じ形の C の関数、`Complex<f32>`・`i8`・`i16`・`i64u` のバッファ、同じ配列が同じアドレスで渡ることの検査を足した。`tests/host_bindings.mjs` に、C・Python・C++・C# から数値の配列を `export def` に渡す節を足した |
 | 3 | opt-in の std モジュール `std/Blas.tz`（4 関数）と `std/Lapack.tz`（5 関数）、未リンクのときの `E2002` の案内、`tests/blas_lapack.mjs` と参照実装 `tests/blas_lapack_reference.c`、`benchmarks/blas/`・`benchmarks/run-blas.mjs`、文書 |
 
@@ -244,3 +244,7 @@
 | 記録の variant（`blas`・`lapack`・`c`）にライブラリの名前がなく、Accelerate と OpenBLAS の記録が同じ鍵になって、ライブラリの違いをコンパイラの改善・劣化と読みうる | ライブラリに依る variant に名前を足した（`blas-accelerate`・`lapack-accelerate`・`c-accelerate`。`linalg` はそのまま） |
 
 直した後に測り直し、`docs/benchmarks.md` の表を置き換えた（`Linalg` との比は 22〜109 倍と 7.0〜10.7 倍。以前の 24〜106 倍・7.0〜10.8 倍と結論は同じ）。
+
+**Copilot のレビュー（PR #157、3 回目。未解決の指摘なし）**
+
+概要に「対応する数値のバッファの型と共有の配列の入力についての文書の主張が、実装の制限と ABI の要件に合わない」という注意があった（行への指摘はなし）。文書・規則・コメントが「すべての数値型」「すべての整数型」と書いていた所を、「8〜64 bit の整数型と `f32`・`f64`」に改め、`i128`・`i128u`・`f16`・`f128`・10 進浮動小数点が要素にならないことと、`export def` へ渡すポインターの整列の要件（合わなければ境界検査のトラップ）を明記した。`tests/ffi_numeric_buffers.rs` の拒否の例に `i128u`・`f128`・`d64`（`extern`）と `i128`・`f128`・`d64`（`export`）を足した（拒否は 26 例）。ABI-015・ABI-017 の文も同じ言い方に直した。

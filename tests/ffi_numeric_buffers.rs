@@ -1,6 +1,7 @@
-//! NC12: the numeric buffers of the C ABI. An `extern def` passes arrays of every number type
+//! NC12: the numeric buffers of the C ABI. An `extern def` passes arrays of the 8-bit to 64-bit
+//! integers, of `f32` and `f64`
 //! and of `Complex<f32>` and `Complex<f64>` as the element storage, without a copy; an
-//! `export def` takes shared arrays of every number type on native targets.
+//! `export def` takes shared arrays of the same ten number types on native targets.
 
 use std::fs;
 use std::process::Command;
@@ -225,6 +226,9 @@ fn rejections_keep_the_closed_set_of_elements() {
         "extern \"f\" def f :: ref [char] -> unit\n",
         "extern \"f\" def f :: ref [f16] -> unit\n",
         "extern \"f\" def f :: ref mut [i128..] -> unit\n",
+        "extern \"f\" def f :: ref [i128u] -> unit\n",
+        "extern \"f\" def f :: ref [f128] -> unit\n",
+        "extern \"f\" def f :: ref mut [d64] -> unit\n",
         "extern \"f\" def f :: ref [Complex<i64>] -> unit\n",
         "extern \"f\" def f :: ref mut [Complex<f16>..] -> unit\n",
         "extern \"f\" def f :: ref [[f32]] -> unit\n",
@@ -256,6 +260,9 @@ fn rejections_keep_the_closed_set_of_elements() {
         "export def f :: ref mut [f32..] -> unit\nfn f _ = ()\n",
         "export def f :: ref [bool] -> i32\nfn f _ = 0i32\n",
         "export def f :: ref [f16] -> i32\nfn f _ = 0i32\n",
+        "export def f :: ref [i128] -> i32\nfn f _ = 0i32\n",
+        "export def f :: ref [f128] -> i32\nfn f _ = 0i32\n",
+        "export def f :: ref [d64] -> i32\nfn f _ = 0i32\n",
         "export def f :: i32 -> [f32]\nfn f _ = [1.0f32]\n",
         "export def f :: i32 -> [i32]\nfn f _ = [1i32]\n",
         "export def f :: [f32] -> i32\nfn f _ = 0i32\n",

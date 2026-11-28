@@ -493,7 +493,7 @@ fn classifies_borrowed_buffers_owned_results_and_scalar_records() {
         "export def text :: ref utf8string -> utf8string\nfn text value = Utf8String.clone value",
         "record Inner { small: i8, flag: bool }\nrecord Outer { inner: Inner, count: i64 }\nexport def update :: ref Outer -> Outer\nfn update value = { deref value with count = value.count + 1 }",
         "record Pair<'a> { first: 'a, second: 'a }\nexport def pair :: Pair<i64> -> Pair<i64>\nfn pair value = value",
-        // NC12: a native export takes a shared array of any number type (WebAssembly refuses it
+        // NC12: a native export takes a shared array of 8-bit to 64-bit integers or `f32` (WebAssembly refuses it
         // when it emits the module: `tests/ffi_numeric_buffers.rs`).
         "export def count :: ref [i32] -> i64\nfn count values = values.length",
         "export def count :: ref [f32] -> i64\nfn count values = values.length",

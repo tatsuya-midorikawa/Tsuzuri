@@ -161,8 +161,10 @@ impl Buffer {
         }
     }
 
-    /// W13 / NC12: the element of a buffer of plain numbers. Every bit pattern of these types is
-    /// a value, so the host may write any of them. `bool` and `char` are not elements.
+    /// W13 / NC12: the element of a buffer of plain numbers: the 8-bit to 64-bit integers, `f32`
+    /// and `f64`, which C has at the same width. Every bit pattern of these types is a value, so
+    /// the host may write any of them. `bool` and `char` are not elements, and neither are the
+    /// numbers without a C type of their width on every target (`i128`, `f16`, `f128`, decimals).
     fn of_number(element: &Type) -> Option<Self> {
         match element {
             Type::Integer(64, true) => Some(Self::I64),
@@ -187,7 +189,8 @@ impl Buffer {
     }
 
     /// W13 / NC12: shared buffer targets accepted on native `extern` parameters: arrays of the
-    /// ten number types and of `Complex<f32>` and `Complex<f64>`, `string` and `utf8string`.
+    /// ten number types of `of_number` and of `Complex<f32>` and `Complex<f64>`, `string` and
+    /// `utf8string`.
     pub fn of_extern(ty: &Type, types: &TypeContext<'_>) -> Option<Self> {
         match ty {
             Type::Array(element) => Self::of_element(element, types),
@@ -207,7 +210,8 @@ impl Buffer {
     }
 
     /// NC12: the shared buffers that an `export def` takes: the portable ones, and on native
-    /// targets the arrays of every number type. A `Complex` array is an `extern` buffer only.
+    /// targets the arrays of the ten number types of `of_number` (8-bit to 64-bit integers, `f32`
+    /// and `f64`). A `Complex` array is an `extern` buffer only.
     pub fn of_export_parameter(ty: &Type) -> Option<Self> {
         Self::of(ty).or_else(|| match ty {
             Type::Array(element) => Self::of_number(element),
@@ -943,7 +947,8 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
 }
 
 /// NC12: whether an `export def` takes a shared buffer that only native targets pass: an array
-/// of a number type that is not one of the portable `[i64]`, `[f64]` and `[ubyte]`.
+/// of an 8-bit to 64-bit integer type or `f32` that is not one of the portable `[i64]`, `[f64]` and
+/// `[ubyte]`.
 pub fn uses_native_only_export_buffer(parameters: &[Type]) -> bool {
     parameters.iter().any(|ty| {
         matches!(ty, Type::Reference(inner, false)

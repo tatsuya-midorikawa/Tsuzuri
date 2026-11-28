@@ -597,7 +597,7 @@ try {
   }
   console.log("host bindings: NS02 nullable exports and host bindings passed");
 
-  // NC12: an export takes shared arrays of every number type on native targets; C, Python, C++ and C# pass them
+  // NC12: an export takes shared arrays of the 8-bit to 64-bit integers, f32 and f64 on native targets; C, Python, C++ and C# pass them
   // without a conversion of the element type. The expected values come from JavaScript, not from Tsuzuri.
   const nc12Dir = join(root, "nc12");
   const nc12Out = join(nc12Dir, "out");
