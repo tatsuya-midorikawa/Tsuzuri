@@ -206,7 +206,7 @@
 
 - Windows と Linux での `Blas`・`Lapack` の実行（Linux は CI の `ci.yml` が参照実装で確かめる。Windows の CI には足していない）。OpenBLAS・MKL・BLIS での実行（この機械には Accelerate だけがある。`tests/blas_lapack.mjs` は、リンカーが OpenBLAS を見つけたときと `TSUZURI_BLAS_LIBRARIES` を指定したときに実行する）。
 - `IllegalArgument`（ライブラリが引数を拒否した場合。正しい引数では起きない）。2147483647 を超える軸と作業領域の `DimensionTooLarge` は、レビューの後に、要素のないテンソルと 0 ストライドの窓で確かめた（下の「Copilot のレビュー」）。
-- `Blas.matmul` が C の直接の呼び出しより遅い分（1 要素あたり約 0.6 ns）の原因。結果の配列を 0 で埋める走査が候補だが、生成コードは確かめていない。0 で埋めずに確保する口（`calloc` に当たるもの）は std にない。
+- `Blas.matmul` が C の直接の呼び出しより遅い分（1 要素あたり 0.4〜1.0 ns）の原因。結果の配列を 0 で埋める走査が候補だが、生成コードは確かめていない。0 で埋めずに確保する口（`calloc` に当たるもの）は std にない。
 
 **更新した文書**
 
@@ -235,3 +235,12 @@
 | 問い合わせた作業領域が上限を超えたときの拒否を呼ぶテストがない | 参照実装に、問い合わせの答えを差し替える `reference_set_workspace` と、計算の呼び出しを数える `reference_lapack_calls` を足した。3000000000 と `1e300`（`i64` の最大値に飽和）で `svd`・`svd_full`・`eigh` が `DimensionTooLarge` を返し、計算を呼ばないこと、上限以下の答え（100000）はそのまま使うことを確かめた |
 
 対応の後: `node tests/blas_lapack.mjs target/debug/tsuzuri` は参照実装 19 件（共通 13 件と参照実装だけの 6 件）と Accelerate 13 件を `-O0`・`-O3` で通過。`tsuzuri test --doc std --filter Lapack` 5 件、`cargo test --locked --test std_argument_order --test std_examples --test capabilities --test formatter --test effects_alloc_conservative --test kg --test loop_growth` 通過。
+
+**Copilot のレビュー（PR #157、2 回目。2 件）**
+
+| 指摘 | 対応 |
+| --- | --- |
+| `benchmarks/run-blas.mjs` は「交互に実行する」と書きながら、Tsuzuri のプログラムを全部実行してから C のプログラムを実行していた（機械の負荷の違う時間帯を比べる） | 1 巡ごとに 2 つのプログラムを 1 回ずつ実行する形に直した（数えない 1 巡のあとに N 巡） |
+| 記録の variant（`blas`・`lapack`・`c`）にライブラリの名前がなく、Accelerate と OpenBLAS の記録が同じ鍵になって、ライブラリの違いをコンパイラの改善・劣化と読みうる | ライブラリに依る variant に名前を足した（`blas-accelerate`・`lapack-accelerate`・`c-accelerate`。`linalg` はそのまま） |
+
+直した後に測り直し、`docs/benchmarks.md` の表を置き換えた（`Linalg` との比は 22〜109 倍と 7.0〜10.7 倍。以前の 24〜106 倍・7.0〜10.8 倍と結論は同じ）。
