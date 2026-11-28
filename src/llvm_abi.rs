@@ -611,7 +611,7 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
             parameters.push(format!("{} (*arg{index})({inputs})", c_type(output)));
             continue;
         }
-        if let Some((buffer, mutable)) = crate::abi::extern_buffer_parameter(ty) {
+        if let Some((buffer, mutable)) = crate::abi::extern_buffer_parameter(ty, &types) {
             let qual = if mutable { "" } else { "const " };
             parameters.push(format!("{qual}{} *arg{index}_ptr", buffer.c_element()));
             let count_len = import.and_then(|imp| imp.count_at(index));
@@ -663,7 +663,7 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
         } else {
             ty
         };
-        if let Some(buffer) = Buffer::of(inner) {
+        if let Some(buffer) = Buffer::of_export_parameter(inner) {
             parameters.push(format!("const {} *arg{index}_ptr", buffer.c_element()));
             parameters.push(format!("int64_t arg{index}_len"));
         } else if matches!(inner, Type::Record(..)) {
@@ -955,7 +955,7 @@ pub(super) fn wrapper(
         } else {
             ty
         };
-        if let Some(buffer) = Buffer::of(inner) {
+        if let Some(buffer) = Buffer::of_export_parameter(inner) {
             let pointer = format!("%arg{index}_ptr");
             let length = format!("%arg{index}_len");
             parameters.extend([format!("ptr {pointer}"), format!("i64 {length}")]);
@@ -969,7 +969,7 @@ pub(super) fn wrapper(
                 emitter.guard(&valid, TrapKind::StringConcatOverflow);
             }
             let bytes = emitter.value(format!("mul i64 {length}, {}", buffer.width()));
-            emitter.host_pointer(&pointer, &bytes, buffer.width(), true);
+            emitter.host_pointer(&pointer, &bytes, buffer.align(), true);
             if buffer == Buffer::Utf8String {
                 emitter.validate_host_utf8(&pointer, &length);
             }

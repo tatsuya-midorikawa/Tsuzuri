@@ -4880,6 +4880,15 @@ pub(crate) fn validate_wasm_externs(
                 function.span,
             ));
         }
+        if function.exported
+            && crate::abi::uses_native_only_export_buffer(&function.signature.parameters)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AbiNativeOnly,
+                "an export takes a buffer of i8, i16, i16u, i32, i32u, i64u or f32 only on native targets; on WASM use '[i64]', '[f64]' or '[ubyte]', or build for a native target",
+                function.span,
+            ));
+        }
         let TypedExprKind::HostCall(import, _) = &function.body.kind else {
             continue;
         };
@@ -4952,7 +4961,7 @@ pub(crate) fn validate_wasm_externs(
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::AbiNativeOnly,
-                "extern 'ref mut' parameters, i16u/i32/i32u buffers, 'ref ZString', and '@count' are supported only on native targets; build for a native target",
+                "extern 'ref mut' parameters, buffers other than '[i64]', '[f64]', '[ubyte]', 'string' and 'utf8string', 'ref ZString', and '@count' are supported only on native targets; build for a native target",
                 function.span,
             ));
         }

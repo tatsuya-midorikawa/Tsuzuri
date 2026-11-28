@@ -115,11 +115,38 @@ pub enum Buffer {
     I16U,
     I32,
     I32U,
+    /// NC12: the numeric elements that complete the set of C number types.
+    I8,
+    I16,
+    I64U,
+    F32,
+    /// NC12: `[Complex<f32>]`: two adjacent `float` per element, as C99 `float _Complex`.
+    Complex32,
+    /// NC12: `[Complex<f64>]`: two adjacent `double` per element, as C99 `double _Complex`.
+    Complex64,
     String,
     Utf8String,
 }
 
+/// NC12: the float width of `ty` when it is the standard `Complex<f32>` or `Complex<f64>`.
+/// `std/Complex.tz` declares `record Complex<'a> { re: 'a, im: 'a }`, and a std record keeps
+/// the declared order of its fields, so an element is `[re, im]` in memory.
+pub fn complex_float(ty: &Type, types: &TypeContext<'_>) -> Option<u16> {
+    let Type::Record(id, arguments) = ty else {
+        return None;
+    };
+    let record = &types.records[*id];
+    if record.origin != crate::check::ModuleOrigin::Std || record.name != "Complex.Complex" {
+        return None;
+    }
+    match arguments.as_ref() {
+        [Type::Binary(bits @ (32 | 64))] => Some(*bits),
+        _ => None,
+    }
+}
+
 impl Buffer {
+    /// The portable buffers: results, and the buffers of WASM and of every binding generator.
     pub fn of(ty: &Type) -> Option<Self> {
         match ty {
             Type::Array(element) => match element.as_ref() {
@@ -134,7 +161,9 @@ impl Buffer {
         }
     }
 
-    fn of_element(element: &Type) -> Option<Self> {
+    /// W13 / NC12: the element of a buffer of plain numbers. Every bit pattern of these types is
+    /// a value, so the host may write any of them. `bool` and `char` are not elements.
+    fn of_number(element: &Type) -> Option<Self> {
         match element {
             Type::Integer(64, true) => Some(Self::I64),
             Type::Binary(64) => Some(Self::F64),
@@ -142,27 +171,56 @@ impl Buffer {
             Type::Integer(16, false) => Some(Self::I16U),
             Type::Integer(32, true) => Some(Self::I32),
             Type::Integer(32, false) => Some(Self::I32U),
+            Type::Integer(8, true) => Some(Self::I8),
+            Type::Integer(16, true) => Some(Self::I16),
+            Type::Integer(64, false) => Some(Self::I64U),
+            Type::Binary(32) => Some(Self::F32),
             _ => None,
         }
     }
 
-    /// W13: shared buffer targets accepted on native `extern` parameters (the 5 portable buffers plus
-    /// `[i16u]`, `[i32]`, and `[i32u]`).
-    pub fn of_extern(ty: &Type) -> Option<Self> {
+    fn of_element(element: &Type, types: &TypeContext<'_>) -> Option<Self> {
+        Self::of_number(element).or_else(|| match complex_float(element, types)? {
+            32 => Some(Self::Complex32),
+            _ => Some(Self::Complex64),
+        })
+    }
+
+    /// W13 / NC12: shared buffer targets accepted on native `extern` parameters: arrays of the
+    /// ten number types and of `Complex<f32>` and `Complex<f64>`, `string` and `utf8string`.
+    pub fn of_extern(ty: &Type, types: &TypeContext<'_>) -> Option<Self> {
         match ty {
-            Type::Array(element) => Self::of_element(element),
+            Type::Array(element) => Self::of_element(element, types),
             Type::String => Some(Self::String),
             Type::Utf8String => Some(Self::Utf8String),
             _ => None,
         }
     }
 
-    /// W13: mutable buffer targets (`[T]` and `[T..]`) accepted on native `extern` `ref mut` parameters.
-    pub fn of_extern_mutable(ty: &Type) -> Option<Self> {
+    /// W13 / NC12: mutable buffer targets (`[T]` and `[T..]`) accepted on native `extern`
+    /// `ref mut` parameters.
+    pub fn of_extern_mutable(ty: &Type, types: &TypeContext<'_>) -> Option<Self> {
         match ty {
-            Type::Array(element) | Type::ArrayView(element) => Self::of_element(element),
+            Type::Array(element) | Type::ArrayView(element) => Self::of_element(element, types),
             _ => None,
         }
+    }
+
+    /// NC12: the shared buffers that an `export def` takes: the portable ones, and on native
+    /// targets the arrays of every number type. A `Complex` array is an `extern` buffer only.
+    pub fn of_export_parameter(ty: &Type) -> Option<Self> {
+        Self::of(ty).or_else(|| match ty {
+            Type::Array(element) => Self::of_number(element),
+            _ => None,
+        })
+    }
+
+    /// Whether WASM and every binding generator know the buffer (`Buffer::of`).
+    pub fn portable(self) -> bool {
+        matches!(
+            self,
+            Self::I64 | Self::F64 | Self::UByte | Self::String | Self::Utf8String
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -173,29 +231,55 @@ impl Buffer {
             Self::I16U => "i16u",
             Self::I32 => "i32",
             Self::I32U => "i32u",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I64U => "i64u",
+            Self::F32 => "f32",
+            Self::Complex32 => "complex_f32",
+            Self::Complex64 => "complex_f64",
             Self::String => "string",
             Self::Utf8String => "utf8string",
         }
     }
 
+    /// The C type of one element. A `Complex` element is two of them (`components`).
     pub fn c_element(self) -> &'static str {
         match self {
             Self::I64 => "int64_t",
-            Self::F64 => "double",
+            Self::F64 | Self::Complex64 => "double",
             Self::UByte | Self::Utf8String => "uint8_t",
             Self::I16U | Self::String => "uint16_t",
             Self::I32 => "int32_t",
             Self::I32U => "uint32_t",
+            Self::I8 => "int8_t",
+            Self::I16 => "int16_t",
+            Self::I64U => "uint64_t",
+            Self::F32 | Self::Complex32 => "float",
         }
     }
 
+    /// The C numbers in one element: 2 for a `Complex` element (`re`, then `im`), 1 otherwise.
+    pub fn components(self) -> usize {
+        match self {
+            Self::Complex32 | Self::Complex64 => 2,
+            _ => 1,
+        }
+    }
+
+    /// The bytes of one element.
     pub fn width(self) -> usize {
         match self {
-            Self::I64 | Self::F64 => 8,
-            Self::I32 | Self::I32U => 4,
-            Self::I16U | Self::String => 2,
-            Self::UByte | Self::Utf8String => 1,
+            Self::Complex64 => 16,
+            Self::I64 | Self::F64 | Self::I64U | Self::Complex32 => 8,
+            Self::I32 | Self::I32U | Self::F32 => 4,
+            Self::I16U | Self::I16 | Self::String => 2,
+            Self::UByte | Self::I8 | Self::Utf8String => 1,
         }
+    }
+
+    /// The alignment of one element in bytes: that of its C number type.
+    pub fn align(self) -> usize {
+        self.width() / self.components()
     }
 }
 
@@ -486,7 +570,7 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
 pub fn parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
     abi_scalar(ty)
         || host_record_bidirectional(ty, types)
-        || matches!(ty, Type::Reference(inner, false) if Buffer::of(inner).is_some() || host_record_bidirectional(inner, types))
+        || matches!(ty, Type::Reference(inner, false) if Buffer::of_export_parameter(inner).is_some() || host_record_bidirectional(inner, types))
         || matches!(
             nullable(ty, types),
             Some(Nullable::Handle(_) | Nullable::BorrowedHandle(_))
@@ -703,12 +787,12 @@ pub fn objc_member_types(
 
 /// M02 spec 2: the C arguments that the parameters after the receiver lower to: none for `unit`,
 /// a pointer and a length for a buffer, one for anything else.
-pub fn objc_c_arguments(parameters: &[Type]) -> usize {
+pub fn objc_c_arguments(parameters: &[Type], types: &TypeContext<'_>) -> usize {
     parameters
         .iter()
         .map(|parameter| match parameter {
             Type::Unit => 0,
-            _ if extern_buffer_parameter(parameter).is_some() => 2,
+            _ if extern_buffer_parameter(parameter, types).is_some() => 2,
             _ => 1,
         })
         .sum()
@@ -809,16 +893,16 @@ pub fn mutable_extern_scalar(inner: &Type) -> bool {
 }
 
 /// W13: returns `(buffer, mutable)` when `ty` is a shared or mutable `extern` buffer parameter.
-pub fn extern_buffer_parameter(ty: &Type) -> Option<(Buffer, bool)> {
+pub fn extern_buffer_parameter(ty: &Type, types: &TypeContext<'_>) -> Option<(Buffer, bool)> {
     match ty {
-        Type::Reference(inner, false) => Buffer::of_extern(inner).map(|b| (b, false)),
-        Type::Reference(inner, true) => Buffer::of_extern_mutable(inner).map(|b| (b, true)),
+        Type::Reference(inner, false) => Buffer::of_extern(inner, types).map(|b| (b, false)),
+        Type::Reference(inner, true) => Buffer::of_extern_mutable(inner, types).map(|b| (b, true)),
         _ => None,
     }
 }
 
-/// W13 / W20 / M06: whether an `extern` uses native-only `ref mut`, `[i16u]`/`[i32]`/`[i32u]` buffers,
-/// `ref ZString`, `ref ZUtf8String`, or `@count`.
+/// W13 / W20 / M06 / NC12: whether an `extern` uses native-only `ref mut`, a buffer that is not
+/// portable (`Buffer::portable`), `ref ZString`, `ref ZUtf8String`, or `@count`.
 pub fn uses_w13_native_only(
     parameters: &[Type],
     counts: &[(usize, crate::syntax::CountLength)],
@@ -829,10 +913,7 @@ pub fn uses_w13_native_only(
             Type::Reference(_, true) => true,
             Type::Reference(inner, false) => {
                 any_zstring(inner, types)
-                    || matches!(
-                        Buffer::of_extern(inner),
-                        Some(Buffer::I16U | Buffer::I32 | Buffer::I32U)
-                    )
+                    || Buffer::of_extern(inner, types).is_some_and(|buffer| !buffer.portable())
             }
             _ => false,
         })
@@ -853,12 +934,21 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
             )
         )
         || matches!(ty, Type::Reference(inner, false) if any_zstring(inner, types))
-        || extern_buffer_parameter(ty).is_some()
+        || extern_buffer_parameter(ty, types).is_some()
         || matches!(
             ty,
             Type::Reference(inner, true)
                 if host_record_bidirectional(inner, types) || mutable_extern_scalar(inner)
         )
+}
+
+/// NC12: whether an `export def` takes a shared buffer that only native targets pass: an array
+/// of a number type that is not one of the portable `[i64]`, `[f64]` and `[ubyte]`.
+pub fn uses_native_only_export_buffer(parameters: &[Type]) -> bool {
+    parameters.iter().any(|ty| {
+        matches!(ty, Type::Reference(inner, false)
+            if Buffer::of_export_parameter(inner).is_some_and(|buffer| !buffer.portable()))
+    })
 }
 
 pub fn extern_result(ty: &Type, types: &TypeContext<'_>) -> bool {
@@ -1178,7 +1268,7 @@ pub fn c_signature(
             lowered.push(CType::Ptr);
             continue;
         }
-        if extern_buffer_parameter(parameter).is_some() {
+        if extern_buffer_parameter(parameter, types).is_some() {
             lowered.push(CType::Ptr);
             match counts
                 .iter()
