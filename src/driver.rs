@@ -8445,8 +8445,30 @@ fn unresolved_symbols_hint(symbols: &[String]) -> String {
     } else {
         String::new()
     };
+    // NC12: the symbols of `std/Blas.tz` and `std/Lapack.tz`. The backends are explicit: nothing
+    // falls back to the portable `Linalg`, so the error says which library the program lacks.
+    let numeric = if symbols.iter().any(|symbol| is_blas_or_lapack_symbol(symbol)) {
+        "; 'Blas' and 'Lapack' call a BLAS and LAPACK library that the program links: add '--framework Accelerate' on macOS or '-l openblas' (or 'frameworks' or 'libraries' under [native]), or use the portable 'Linalg'"
+    } else {
+        ""
+    };
     format!(
-        "unresolved symbols: {listed}{more}; link the objects or libraries that define them with --link PATH, -l NAME and -L DIR, or list them under [native] in Tsuzuri.toml (an 'extern def' without a link name is the host function tsuzuri_host_<Module>_<name>)"
+        "unresolved symbols: {listed}{more}; link the objects or libraries that define them with --link PATH, -l NAME and -L DIR, or list them under [native] in Tsuzuri.toml (an 'extern def' without a link name is the host function tsuzuri_host_<Module>_<name>){numeric}"
+    )
+}
+
+/// NC12: whether `symbol` is one that `std/Blas.tz` or `std/Lapack.tz` declares.
+fn is_blas_or_lapack_symbol(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "cblas_sgemm"
+            | "cblas_dgemm"
+            | "cblas_cgemm"
+            | "cblas_zgemm"
+            | "dgesv_"
+            | "dpotrf_"
+            | "dgesdd_"
+            | "dsyevd_"
     )
 }
 
@@ -9698,6 +9720,19 @@ mod tests {
         assert!(hint9.starts_with(
             "unresolved symbols: sym_1, sym_2, sym_3, sym_4, sym_5, sym_6, sym_7, sym_8, and 1 more; link the objects or libraries"
         ));
+        assert!(!hint9.contains("'Blas' and 'Lapack'"));
+        // NC12: the symbols of the explicit backends get the sentence that names a library, also
+        // when they are past the eight that the message lists.
+        let blas = undefined_symbols(
+            "Undefined symbols for architecture arm64:\n  \"_cblas_dgemm\", referenced from:\n      _main in module.o\nld: symbol(s) not found for architecture arm64\n",
+        );
+        assert_eq!(blas, ["cblas_dgemm"]);
+        assert!(unresolved_symbols_hint(&blas).ends_with(
+            "; 'Blas' and 'Lapack' call a BLAS and LAPACK library that the program links: add '--framework Accelerate' on macOS or '-l openblas' (or 'frameworks' or 'libraries' under [native]), or use the portable 'Linalg'"
+        ));
+        let mut many = nine_syms.clone();
+        many.push("dsyevd_".to_owned());
+        assert!(unresolved_symbols_hint(&many).contains("'Blas' and 'Lapack'"));
 
         for non_undefined in [
             "module.ll:12:15: error: use of undefined value '@tz.fn.Main.shim_run'\n",

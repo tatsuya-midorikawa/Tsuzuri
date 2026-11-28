@@ -1,0 +1,96 @@
+// NC12: which storage the reference backend read (tests/blas_lapack_reference.c). A window that BLAS
+// can address is read in place; any other window is copied first.
+
+extern "reference_gemm_calls" def gemm_calls :: unit -> i64
+@count(1, none)
+extern "reference_left_is" def left_is :: ref [f64] -> i32
+@count(1, none)
+extern "reference_right_is" def right_is :: ref [f64] -> i32
+extern "reference_last" def last :: i32 -> i32
+
+// Whether a call failed with exactly `expected` (`Tensor` has no `Eq`, so the results are not compared).
+def blas_fails :: own Blas.Error -> Result<'t, Blas.Error> -> bool
+fn blas_fails expected result =
+    match result with
+    | Result.Ok _ -> false
+    | Result.Error problem -> problem == expected
+
+// Whether the last product read `left` and `right` themselves, and its flags and leading dimensions.
+def read_in_place :: ref [f64] -> ref [f64] -> (bool * bool * i32 * i32 * i32 * i32)
+fn read_in_place left right = (left_is left == 1i32, right_is right == 1i32, last 0i32, last 1i32, last 2i32, last 3i32)
+
+test "an owned tensor and its transpose are read in place" =
+    let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let b = Tensor.of_array [3, 2] [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let before = gemm_calls ()
+    match Blas.matmul (ref va) (ref vb) with
+    | Result.Ok product -> assert (Tensor.to_array product == [58.0, 64.0, 139.0, 154.0])
+    | Result.Error _ -> assert false
+    assert (gemm_calls () == before + 1)
+    assert (read_in_place (Tensor.as_array (ref a)) (Tensor.as_array (ref b)) == (true, true, 111i32, 111i32, 3i32, 2i32))
+    // The transposes: the same storage with the flag 112 and the leading dimension of the stored matrix.
+    let at = Tensor.transpose (ref va)
+    let bt = Tensor.transpose (ref vb)
+    match Blas.matmul (ref bt) (ref at) with
+    | Result.Ok product -> assert (Tensor.to_array product == [58.0, 139.0, 64.0, 154.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (Tensor.as_array (ref b)) (Tensor.as_array (ref a)) == (true, true, 112i32, 112i32, 2i32, 3i32))
+
+test "a column range keeps the leading dimension and an offset is copied" =
+    let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let b = Tensor.of_array [2, 4] [1.0, 0.0, 9.0, 9.0, 0.0, 1.0, 9.0, 9.0]
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    // The first two columns of each: 2 x 2 windows with the leading dimensions 3 and 4.
+    let left = Tensor.narrow 1 0 2 (ref va)
+    let right = Tensor.narrow 1 0 2 (ref vb)
+    match Blas.matmul (ref left) (ref right) with
+    | Result.Ok product -> assert (Tensor.to_array product == [1.0, 2.0, 4.0, 5.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (Tensor.as_array (ref a)) (Tensor.as_array (ref b)) == (true, true, 111i32, 111i32, 3i32, 4i32))
+    // The last two columns of `a` start at element 1 of its buffer, so BLAS reads a packed copy.
+    let late = Tensor.narrow 1 1 2 (ref va)
+    match Blas.matmul (ref late) (ref right) with
+    | Result.Ok product -> assert (Tensor.to_array product == [2.0, 3.0, 5.0, 6.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (Tensor.as_array (ref a)) (Tensor.as_array (ref b)) == (false, true, 111i32, 111i32, 2i32, 4i32))
+    // A window that runs backwards is copied too.
+    let backwards = Tensor.flipud (ref left)
+    match Blas.matmul (ref right) (ref backwards) with
+    | Result.Ok product -> assert (Tensor.to_array product == [4.0, 5.0, 1.0, 2.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (Tensor.as_array (ref b)) (Tensor.as_array (ref a)) == (true, false, 111i32, 111i32, 4i32, 2i32))
+
+test "a stepping vector is read in place as a row or a column" =
+    let a = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
+    let data = [1.0, 9.0, 9.0, 10.0, 9.0, 9.0]
+    let va = Tensor.view (ref a)
+    // Elements 0 and 3 of `data`: the vector (1, 10).
+    let x = Tensor.strided 0 [2] [3] (ref data)
+    // As a column: 2 rows that are 3 apart.
+    match Blas.matmul (ref va) (ref x) with
+    | Result.Ok product -> assert (Tensor.to_array product == [21.0, 43.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (Tensor.as_array (ref a)) (ref data) == (true, true, 111i32, 111i32, 2i32, 3i32))
+    // As a row: the transpose of a 2 x 1 matrix with the leading dimension 3.
+    match Blas.matmul (ref x) (ref va) with
+    | Result.Ok product -> assert (Tensor.to_array product == [31.0, 42.0])
+    | Result.Error _ -> assert false
+    assert (read_in_place (ref data) (Tensor.as_array (ref a)) == (true, true, 112i32, 111i32, 3i32, 2i32))
+
+test "a product without elements does not call the library" =
+    let none: [f64] = []
+    let left = Tensor.of_array [2, 0] none
+    let right = Tensor.of_array [0, 3] none
+    let vleft = Tensor.view (ref left)
+    let vright = Tensor.view (ref right)
+    let before = gemm_calls ()
+    match Blas.matmul (ref vleft) (ref vright) with
+    | Result.Ok product -> assert (Tensor.to_array product == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    | Result.Error _ -> assert false
+    let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let va = Tensor.view (ref a)
+    assert (blas_fails (Blas.Error.ShapeMismatch ([2, 3], [2, 3])) (Blas.matmul (ref va) (ref va)))
+    assert (gemm_calls () == before)
