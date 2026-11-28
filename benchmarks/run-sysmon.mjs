@@ -446,5 +446,5 @@ try {
     writeFileSync(join(metricsDir, "summary.json"), JSON.stringify(summaryOut, null, 2) + "\n");
   }
 } finally {
-  rmSync(temporary, { recursive: true, force: true });
+  rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

@@ -4186,6 +4186,9 @@ static void *tzr_timerproc(void *arg) {
 #endif
             }
         }
+#if defined(_WIN32)
+        else tzr_hires_clear_wake(&tzr_timer_wait);
+#endif
         tzr_timers.kicked = 0;
         tzr_mutex_unlock(&tzr_timers.wake_mutex);
     }

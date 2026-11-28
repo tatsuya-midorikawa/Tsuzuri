@@ -148,6 +148,9 @@ static void tzr_hires_wait(tzr_hires *h, tzr_cond *c, tzr_mutex *m, int64_t ns) 
 static inline void tzr_hires_wake(tzr_hires *h) {
     if (h->wake != NULL) (void)SetEvent(h->wake);
 }
+static inline void tzr_hires_clear_wake(tzr_hires *h) {
+    if (h->wake != NULL) (void)ResetEvent(h->wake);
+}
 
 /* sysmon's periodic wait (W34): nobody means to end it early, so `wake` is NULL. */
 static tzr_hires tzr_sysmon_wait_state;

@@ -103,13 +103,16 @@ static void handoff_caller(void *env) {
         tsuzuri_tz_blocking_enter();
         int64_t deadline = start + args->duration_ns;
         while (tzr_nanotime() < deadline) {}
+        /* Close the active window and snapshot progress before blocking_exit, which may wait
+         * to reacquire P while the spinner runs after the blocking body has already finished. */
+        atomic_store_explicit(&call_active, 0, memory_order_seq_cst);
+        int64_t during = atomic_load_explicit(&spinner_rounds, memory_order_acquire);
+        int64_t first = atomic_load_explicit(&first_run_ns, memory_order_acquire);
         tsuzuri_tz_blocking_exit();
-        atomic_store_explicit(&call_active, 0, memory_order_release);
-        int64_t delta = atomic_load_explicit(&spinner_rounds, memory_order_acquire) - before;
+        int64_t delta = during - before;
         if (delta > 0) {
             args->progressed++;
             args->total_steps += delta;
-            int64_t first = atomic_load_explicit(&first_run_ns, memory_order_acquire);
             double lat = first > start ? (double)(first - start) / 1000000.0 : 0.0;
             args->latencies[args->lat_count++] = lat;
         }

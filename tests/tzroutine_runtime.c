@@ -1479,6 +1479,17 @@ static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns) 
     tzr_cond_wait_for(c, m, ns);
 }
 
+static void sysmon_fault_keeper(void *env) {
+    (void)env;
+    int64_t limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    /* Keep at least one P in TZR_P_RUNNING (so `npidle < nprocs` even when P=2 or P=4)
+     * until sysmon reaches its periodic wait, hits the injected WAIT_FAILED, and clears hires. */
+    while (atomic_load_explicit(&tzr_sysmon_hires, memory_order_acquire) != 0) {
+        CHECK(tzr_nanotime() < limit);
+        tzr_os_yield();
+    }
+}
+
 static void test_blocking_handoff(void);
 static void hires_faults_body(void) {
     /* Verify the host actually supports high-resolution timers before injecting faults. */
@@ -1602,10 +1613,14 @@ static void hires_faults_body(void) {
     free(done);
     CHECK(atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
 
-    /* 6. Live tzr_sysmon unlocked WaitForSingleObject failure falls back and still retakes P. */
+    /* 6. Live tzr_sysmon unlocked WaitForSingleObject failure falls back and still retakes P,
+     * even when the child inherits multiple Ps (P=2 or P=4). */
     atomic_store(&hires_fault_mode, HIRES_FAULT_LIVE_SYSMON_WAIT);
-    test_blocking_handoff();
+    scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(sysmon_fault_keeper, NULL);
+    join(scope);
     CHECK(atomic_load(&tzr_sysmon_hires) == 0);
+    test_blocking_handoff();
     ExitProcess(56);
 }
 #endif
@@ -2280,12 +2295,13 @@ static void short_call_blocker(void *env) {
     (void)env;
     tsuzuri_tz_yield();
     for (int i = 0; i < 40; i++) {
-        int64_t before = atomic_load(&short_call_rounds);
+        int64_t before = atomic_load_explicit(&short_call_rounds, memory_order_acquire);
         int64_t start = tzr_nanotime();
         tsuzuri_tz_blocking_enter();
         while (tzr_nanotime() - start < 5000000) {}
+        int64_t during = atomic_load_explicit(&short_call_rounds, memory_order_acquire);
         tsuzuri_tz_blocking_exit();
-        if (atomic_load(&short_call_rounds) > before) {
+        if (during > before) {
             atomic_fetch_add(&short_call_progressed, 1);
         }
         tsuzuri_tz_yield();
