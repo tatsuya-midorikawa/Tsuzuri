@@ -57,9 +57,31 @@ typedef struct {
     _Atomic int hires; /* 1 while `timer` is in use: tests and benchmarks read it */
 } tzr_hires;
 
+#ifndef TZR_HIRES_CREATE_TIMER
+#define TZR_HIRES_CREATE_TIMER() \
+    CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE)
+#endif
+#ifndef TZR_HIRES_CREATE_EVENT
+#define TZR_HIRES_CREATE_EVENT() CreateEventW(NULL, FALSE, FALSE, NULL)
+#endif
+#ifndef TZR_HIRES_SET_TIMER
+#define TZR_HIRES_SET_TIMER(timer, due) SetWaitableTimerEx((timer), (due), 0, NULL, NULL, NULL, 0)
+#endif
+#ifndef TZR_HIRES_WAIT_SINGLE
+#define TZR_HIRES_WAIT_SINGLE(handle) WaitForSingleObject((handle), INFINITE)
+#endif
+#ifndef TZR_HIRES_WAIT_MULTIPLE
+#define TZR_HIRES_WAIT_MULTIPLE(count, handles) WaitForMultipleObjects((count), (handles), FALSE, INFINITE)
+#endif
+#ifndef TZR_HIRES_CLOSE_HANDLE
+#define TZR_HIRES_CLOSE_HANDLE(handle) CloseHandle(handle)
+#endif
+#ifndef TZR_HIRES_COND_WAIT
+#define TZR_HIRES_COND_WAIT(c, m, ns) tzr_cond_wait_for((c), (m), (ns))
+#endif
+
 static void tzr_hires_init(tzr_hires *h, int wakeable) {
-    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                          TIMER_MODIFY_STATE | SYNCHRONIZE);
+    HANDLE timer = TZR_HIRES_CREATE_TIMER();
     if (timer == NULL) {
         h->timer = NULL;
         h->wake = NULL;
@@ -68,9 +90,9 @@ static void tzr_hires_init(tzr_hires *h, int wakeable) {
     }
     HANDLE wake = NULL;
     if (wakeable) {
-        wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+        wake = TZR_HIRES_CREATE_EVENT();
         if (wake == NULL) {
-            CloseHandle(timer);
+            TZR_HIRES_CLOSE_HANDLE(timer);
             h->timer = NULL;
             h->wake = NULL;
             atomic_store_explicit(&h->hires, 0, memory_order_relaxed);
@@ -88,10 +110,10 @@ static void tzr_hires_wait(tzr_hires *h, tzr_cond *c, tzr_mutex *m, int64_t ns) 
     if (h->timer != NULL && (ns >= 0 || h->wake != NULL)) {
         if (ns < 0) {
             tzr_mutex_unlock(m);
-            DWORD result = WaitForSingleObject(h->wake, INFINITE);
+            DWORD result = TZR_HIRES_WAIT_SINGLE(h->wake);
             tzr_mutex_lock(m);
             if (result == WAIT_OBJECT_0) return;
-            CloseHandle(h->timer);
+            TZR_HIRES_CLOSE_HANDLE(h->timer);
             h->timer = NULL;
             atomic_store_explicit(&h->hires, 0, memory_order_relaxed);
             return;
@@ -100,27 +122,27 @@ static void tzr_hires_wait(tzr_hires *h, tzr_cond *c, tzr_mutex *m, int64_t ns) 
         LARGE_INTEGER due;
         due.QuadPart = -(((ns < day ? ns : day) + 99) / 100); /* relative, in 100 ns units, rounded up */
         if (due.QuadPart == 0) due.QuadPart = -1;
-        if (SetWaitableTimerEx(h->timer, &due, 0, NULL, NULL, NULL, 0)) {
+        if (TZR_HIRES_SET_TIMER(h->timer, &due)) {
             tzr_mutex_unlock(m);
             DWORD result;
             if (h->wake != NULL) {
                 HANDLE handles[2] = { h->timer, h->wake };
-                result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                result = TZR_HIRES_WAIT_MULTIPLE(2, handles);
             } else {
-                result = WaitForSingleObject(h->timer, INFINITE);
+                result = TZR_HIRES_WAIT_SINGLE(h->timer);
             }
             tzr_mutex_lock(m);
             if (result == WAIT_OBJECT_0 || (h->wake != NULL && result == WAIT_OBJECT_0 + 1)) return;
-            CloseHandle(h->timer);
+            TZR_HIRES_CLOSE_HANDLE(h->timer);
             h->timer = NULL;
             atomic_store_explicit(&h->hires, 0, memory_order_relaxed);
             return;
         }
-        CloseHandle(h->timer); /* `m` was never released: fall back to the condition variable now */
+        TZR_HIRES_CLOSE_HANDLE(h->timer); /* `m` was never released: fall back to the condition variable now */
         h->timer = NULL;
         atomic_store_explicit(&h->hires, 0, memory_order_relaxed);
     }
-    tzr_cond_wait_for(c, m, ns);
+    TZR_HIRES_COND_WAIT(c, m, ns);
 }
 
 static inline void tzr_hires_wake(tzr_hires *h) {

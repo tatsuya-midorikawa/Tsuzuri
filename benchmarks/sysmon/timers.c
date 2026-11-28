@@ -134,19 +134,25 @@ typedef struct {
     int64_t ns;
     int reps;
     double *samples;
+    int early;
 } ticker_g_args;
 
 static void ticker_g_worker(void *env) {
     ticker_g_args *args = env;
     tzr_chan *block = alloc_timer_chan();
+    int64_t t0 = tzr_nanotime();
     void *t = tsuzuri_tz_timer_new(block, free_timer_chan, args->ns, args->ns, TZR_TIMER_TICK, 1,
                                    NULL, NULL, NULL);
     tzr_chan *c = tsuzuri_tz_timer_chan(t);
-    int64_t prev = tzr_nanotime();
+    int64_t prev = t0;
     for (int i = 0; i < args->reps; i++) {
         int64_t sent = 0;
         assert(tsuzuri_tz_chan_recv(c, &sent, 1) == TZR_OK);
         int64_t now = tzr_nanotime();
+        /* Any dropped tick only advances the firing index further, so received tick `i` (0-based)
+         * corresponds to firing `m >= i` whose deadline is at least `t0 + (i + 1) * ns`. */
+        int64_t min_deadline = t0 + (int64_t)(i + 1) * args->ns;
+        if (sent < min_deadline || now < min_deadline) args->early++;
         args->samples[i] = (double)(now - prev) / 1000000.0;
         prev = now;
     }
@@ -225,7 +231,7 @@ static int run_suite(int reps) {
     for (size_t k = 0; k < sizeof(short_set) / sizeof(short_set[0]); k++) {
         char name[64];
         snprintf(name, sizeof name, "ticker-%s", short_set[k].tag);
-        ticker_g_args args = { .ns = short_set[k].ns, .reps = reps, .samples = samples };
+        ticker_g_args args = { .ns = short_set[k].ns, .reps = reps, .samples = samples, .early = 0 };
         double cpu0 = process_cpu_ms();
         int64_t wall0 = tzr_nanotime();
         void *scope = tsuzuri_tz_scope_enter();
@@ -233,7 +239,7 @@ static int run_suite(int reps) {
         assert(tsuzuri_tz_scope_leave(scope) == 0);
         double wall_ms = (double)(tzr_nanotime() - wall0) / 1000000.0;
         double cpu_ms = process_cpu_ms() - cpu0;
-        emit_stats(name, samples, reps, 0, wall_ms, cpu_ms);
+        emit_stats(name, samples, reps, args.early, wall_ms, cpu_ms);
     }
 
     free(samples);

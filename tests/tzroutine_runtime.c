@@ -8,7 +8,22 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <stdint.h>
 #define TZ_NET_WINSOCK 1
+static HANDLE hires_hook_create_timer(void);
+static HANDLE hires_hook_create_event(void);
+static BOOL hires_hook_set_timer(HANDLE timer, const LARGE_INTEGER *due);
+static DWORD hires_hook_wait_single(HANDLE handle);
+static DWORD hires_hook_wait_multiple(DWORD count, const HANDLE *handles);
+static BOOL hires_hook_close_handle(HANDLE handle);
+static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns);
+#define TZR_HIRES_CREATE_TIMER() hires_hook_create_timer()
+#define TZR_HIRES_CREATE_EVENT() hires_hook_create_event()
+#define TZR_HIRES_SET_TIMER(timer, due) hires_hook_set_timer((timer), (due))
+#define TZR_HIRES_WAIT_SINGLE(handle) hires_hook_wait_single(handle)
+#define TZR_HIRES_WAIT_MULTIPLE(count, handles) hires_hook_wait_multiple((count), (handles))
+#define TZR_HIRES_CLOSE_HANDLE(handle) hires_hook_close_handle(handle)
+#define TZR_HIRES_COND_WAIT(c, m, ns) hires_hook_cond_wait((c), (m), (ns))
 #endif
 /* TZ10: a test pauses sysmon's kick between its read of the gate and its signal. */
 static void urgent_kick_pause(void) __attribute__((unused));
@@ -1378,11 +1393,222 @@ static void test_timer_hires(void) {
         printf("timer hires: fallback, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
         return;
     }
+    CHECK(exited_with(run_child("child-hires-faults"), 56));
     printf("timer hires: hires %d, mean=%.3f ms min=%.3f ms\n", hires, mean_ms, stats.min_ms);
 #else
     printf("timer hires: posix, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
 #endif
 }
+
+#if defined(_WIN32)
+enum {
+    HIRES_FAULT_NONE = 0,
+    HIRES_FAULT_CREATE_TIMER = 1,
+    HIRES_FAULT_CREATE_EVENT = 2,
+    HIRES_FAULT_SET_TIMER = 3,
+    HIRES_FAULT_WAIT_SINGLE = 4,
+    HIRES_FAULT_LIVE_TIMER_WAIT = 5,
+    HIRES_FAULT_LIVE_SYSMON_WAIT = 6,
+};
+static _Atomic int hires_fault_mode;
+static _Atomic int hires_close_count;
+static _Atomic int hires_cond_waits;
+static _Atomic int hires_in_unlocked_wait;
+static _Atomic int hires_kick_ready;
+
+static HANDLE hires_hook_create_timer(void) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_CREATE_TIMER) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return NULL;
+    }
+    return CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                  TIMER_MODIFY_STATE | SYNCHRONIZE);
+}
+static HANDLE hires_hook_create_event(void) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_CREATE_EVENT) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    return CreateEventW(NULL, FALSE, FALSE, NULL);
+}
+static BOOL hires_hook_set_timer(HANDLE timer, const LARGE_INTEGER *due) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_SET_TIMER) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return SetWaitableTimerEx(timer, due, 0, NULL, NULL, NULL, 0);
+}
+static DWORD hires_hook_wait_single(HANDLE handle) {
+    int mode = atomic_load_explicit(&hires_fault_mode, memory_order_acquire);
+    if (mode == HIRES_FAULT_WAIT_SINGLE) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
+    if (mode == HIRES_FAULT_LIVE_SYSMON_WAIT && handle == tzr_sysmon_wait_state.timer) {
+        int expected = HIRES_FAULT_LIVE_SYSMON_WAIT;
+        if (atomic_compare_exchange_strong(&hires_fault_mode, &expected, HIRES_FAULT_NONE)) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+    }
+    return WaitForSingleObject(handle, INFINITE);
+}
+static DWORD hires_hook_wait_multiple(DWORD count, const HANDLE *handles) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_LIVE_TIMER_WAIT
+        && count == 2 && handles[0] == tzr_timer_wait.timer) {
+        int expected = HIRES_FAULT_LIVE_TIMER_WAIT;
+        if (atomic_compare_exchange_strong(&hires_fault_mode, &expected, HIRES_FAULT_NONE)) {
+            atomic_store_explicit(&hires_in_unlocked_wait, 1, memory_order_release);
+            int64_t deadline = tzr_nanotime() + (int64_t)10 * 1000000000;
+            while (!atomic_load_explicit(&hires_kick_ready, memory_order_acquire)) {
+                CHECK(tzr_nanotime() < deadline);
+                SwitchToThread();
+            }
+            SetLastError(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+    }
+    return WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+}
+static BOOL hires_hook_close_handle(HANDLE handle) {
+    atomic_fetch_add_explicit(&hires_close_count, 1, memory_order_relaxed);
+    return CloseHandle(handle);
+}
+static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns) {
+    atomic_fetch_add_explicit(&hires_cond_waits, 1, memory_order_relaxed);
+    tzr_cond_wait_for(c, m, ns);
+}
+
+static void test_blocking_handoff(void);
+static void hires_faults_body(void) {
+    /* Verify the host actually supports high-resolution timers before injecting faults. */
+    tzr_hires probe = {0};
+    tzr_hires_init(&probe, 0);
+    if (!atomic_load(&probe.hires)) ExitProcess(56);
+    CloseHandle(probe.timer);
+
+    tzr_mutex mtx = TZR_MUTEX_INIT;
+    tzr_cond cond = TZR_COND_INIT;
+
+    /* 1. CreateWaitableTimerExW failure: falls back without leaking handles. */
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_CREATE_TIMER);
+    tzr_hires h1 = {0};
+    tzr_hires_init(&h1, 1);
+    CHECK(h1.timer == NULL && h1.wake == NULL && atomic_load(&h1.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 0);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h1, &cond, &mtx, 0);
+    tzr_mutex_unlock(&mtx);
+    CHECK(atomic_load(&hires_cond_waits) == 1);
+
+    /* 2. CreateEventW failure: closes the timer handle and falls back cleanly. */
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_CREATE_EVENT);
+    tzr_hires h2 = {0};
+    tzr_hires_init(&h2, 1);
+    CHECK(h2.timer == NULL && h2.wake == NULL && atomic_load(&h2.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1);
+
+    /* 3. SetWaitableTimerEx failure while `m` is still held: closes timer and falls back in place. */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_NONE);
+    tzr_hires h3 = {0};
+    tzr_hires_init(&h3, 1);
+    CHECK(atomic_load(&h3.hires) == 1 && h3.timer != NULL && h3.wake != NULL);
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_SET_TIMER);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h3, &cond, &mtx, 0);
+    tzr_mutex_unlock(&mtx);
+    CHECK(h3.timer == NULL && h3.wake != NULL && atomic_load(&h3.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1 && atomic_load(&hires_cond_waits) == 1);
+    CloseHandle(h3.wake);
+
+    /* 4. Indefinite WaitForSingleObject failure after releasing `m`: returns immediately
+     * with `m` re-acquired instead of entering tzr_cond_wait_for and losing a wakeup. */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_NONE);
+    tzr_hires h4 = {0};
+    tzr_hires_init(&h4, 1);
+    CHECK(atomic_load(&h4.hires) == 1);
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_WAIT_SINGLE);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h4, &cond, &mtx, -1);
+    tzr_mutex_unlock(&mtx);
+    CHECK(h4.timer == NULL && atomic_load(&h4.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1 && atomic_load(&hires_cond_waits) == 0);
+    CloseHandle(h4.wake);
+
+    /* 5. Live tzr_timerproc unlocked WaitForMultipleObjects failure while an earlier 1 ms
+     * sleep arrives: tzr_hires_wait returns immediately so the wakeup is rechecked and not
+     * stranded behind the 10 s timer, then switches permanently to condition-variable fallback. */
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_in_unlocked_wait, 0);
+    atomic_store(&hires_kick_ready, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_LIVE_TIMER_WAIT);
+
+    void *scope = tsuzuri_tz_scope_enter();
+    int64_t long_start = tzr_nanotime();
+    void *long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    tzr_chan *long_c = tsuzuri_tz_timer_chan(long_t);
+    int64_t wait_limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    while (!atomic_load_explicit(&hires_in_unlocked_wait, memory_order_acquire)) {
+        CHECK(tzr_nanotime() < wait_limit);
+        SwitchToThread();
+    }
+    tzr_chan *done = chan_make(8, 1);
+    timer_hires_early early = { done, 0 };
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    for (;;) {
+        tzr_mutex_lock(&tzr_timers.wake_mutex);
+        int kicked = tzr_timers.kicked;
+        tzr_mutex_unlock(&tzr_timers.wake_mutex);
+        if (kicked) break;
+        CHECK(tzr_nanotime() < wait_limit);
+        SwitchToThread();
+    }
+    atomic_store_explicit(&hires_kick_ready, 1, memory_order_release);
+
+    int64_t token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    CHECK(atomic_load(&tzr_timer_wait.hires) == 0 && tzr_timer_wait.timer == NULL);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+
+    /* Confirm condition-variable fallback continues waking early sleepers promptly. */
+    int before_cond = atomic_load(&hires_cond_waits);
+    scope = tsuzuri_tz_scope_enter();
+    long_start = tzr_nanotime();
+    long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    long_c = tsuzuri_tz_timer_chan(long_t);
+    int64_t spin = tzr_nanotime();
+    while (tzr_nanotime() - spin < 2000000) tzr_os_yield();
+    early.woke_at = 0;
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    CHECK(atomic_load(&hires_cond_waits) > before_cond);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+    free(done);
+    CHECK(atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+
+    /* 6. Live tzr_sysmon unlocked WaitForSingleObject failure falls back and still retakes P. */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_LIVE_SYSMON_WAIT);
+    test_blocking_handoff();
+    CHECK(atomic_load(&tzr_sysmon_hires) == 0);
+    ExitProcess(56);
+}
+#endif
 
 /* 26. the sync types (TZ06) */
 static _Atomic uint32_t mutex32;
@@ -3963,6 +4189,9 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-urgent-syscall") == 0) urgent_syscall_body();
     if (only && strcmp(only, "child-urgent-paused") == 0) urgent_paused_body();
     if (only && strcmp(only, "child-urgent-nodefer") == 0) urgent_nodefer_body();
+#endif
+#if defined(_WIN32)
+    if (only && strcmp(only, "child-hires-faults") == 0) hires_faults_body();
 #endif
 #if !defined(_WIN32)
     if (only && strcmp(only, "child-dchan-deadlock") == 0) dchan_deadlock_body();

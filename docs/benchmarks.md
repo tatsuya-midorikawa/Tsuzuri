@@ -5885,7 +5885,7 @@ TZ05 のタイマースレッド（`tzr_timerproc`）の期限付き待機・無
 - **再現コマンドと生データ保存先**:
   - `node benchmarks/run-sysmon.mjs target/release/tsuzuri.exe --baseline-runtime target/perf/W41/runtime-before --workload timers --samples 9 --metrics target/perf/W41-after`
   - 変更前単独記録: `target/perf/W41-before/sysmon.jsonl`、交互実行比較記録: `target/perf/W41-after/sysmon.jsonl`・`summary.json`（各 9 標本、交互実行）。
-- **方法と構成**: `benchmarks/sysmon/timers.c`（`TSUZURI_MAXPROCS=2`）。主スレッド（擬似 G）と tzroutine 上の `tsuzuri_tz_sleep`（100 µs・1・2・5・10・20 ms、各 50 回）、単発 `SEND` タイマー（`Time.after` 相当: 1・5・20 ms、各 50 回）、周期 `TICK` タイマー（`Ticker` 相当: 1・5・20 ms、各 50 回）の所要時間と早期起床回数（`elapsed < requested`）、および 1 ms 周期の `Ticker` を 2,000 ms 受信し続ける `ticker-cpu` の発火回数とプロセス CPU 時間を測定しました。2026-11-22 起票時の Tsuzuri プログラム観測でも、変更前は 10 ms 以下の `Time.sleep`・`Time.after`・`Ticker` が約 15.4〜16.0 ms、20 ms が約 31.6〜31.8 ms に丸められていました。
+- **方法と構成**: `benchmarks/sysmon/timers.c`（`TSUZURI_MAXPROCS=2`）。主スレッド（擬似 G）と tzroutine 上の `tsuzuri_tz_sleep`（100 µs・1・2・5・10・20 ms、各 50 回）、単発 `SEND` タイマー（`Time.after` 相当: 1・5・20 ms、各 50 回）、周期 `TICK` タイマー（`Ticker` 相当: 1・5・20 ms、各 50 回）の所要時間と早期起床回数（`sleep`・`after` は `elapsed < requested`、`ticker` は第 `i` 受信の送信時刻および受信時刻が最小期限 `t0 + (i + 1) * period` を下回った回数）、および 1 ms 周期の `Ticker` を 2,000 ms 受信し続ける `ticker-cpu` の発火回数とプロセス CPU 時間を測定しました。2026-11-22 起票時の Tsuzuri プログラム観測でも、変更前は 10 ms 以下の `Time.sleep`・`Time.after`・`Ticker` が約 15.4〜16.0 ms、20 ms が約 31.6〜31.8 ms に丸められていました。
 
 | ワークロード（各 50 回、9 標本） | `before` 平均の中央値（ms） | `before` p50 の中央値（最小〜最大、ms） | `after` 平均の中央値（ms） | `after` p50 の中央値（全標本最小〜最大、ms） | 早期起床回数 |
 | --- | --- | --- | --- | --- | --- |

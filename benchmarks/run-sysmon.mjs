@@ -57,6 +57,9 @@ const compiler = resolve(
 );
 const runtimeDir = resolve(options["--runtime"] ?? join(root, "src/runtime"));
 const baselineDir = options["--baseline-runtime"] ? resolve(options["--baseline-runtime"]) : null;
+if (baselineDir && variantOpt === "before") {
+  throw new Error("--variant cannot be 'before' when --baseline-runtime is set");
+}
 const metricsDir = options["--metrics"] ? resolve(options["--metrics"]) : null;
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 
