@@ -180,7 +180,7 @@
 | `cargo nextest run --locked`（T1） | 1 回目は 3870 件中 3867 件通過（落ちた 3 件は下の「既存テストへの影響」の 2 件と、std の公開関数がすべて fixture に現れることを確かめる `effects_alloc_conservative`。fixture を `tests/fixtures/blas_lapack/` へ移して解消）。すべての変更の後の 2 回目は 3871 件すべて通過（4 件は skip） |
 | `node tests/ffi_extensions.mjs target/release/tsuzuri` | 通過（NC12 の節は native の `-O0`・`-O3`・`--backend fast`） |
 | `node tests/host_bindings.mjs target/release/tsuzuri` | 通過（NC12 の節は C・Python・C++20・C#） |
-| `node tests/blas_lapack.mjs target/release/tsuzuri` | 参照実装 16 件（共通 12 件と、読んだ領域の検査 4 件）と Accelerate 12 件を `-O0`・`-O3` で通過。未リンクの `E2002`、WebAssembly の `E1008`、呼ばないプログラムの IR に記号がないこと、wasm32・wasm64 のビルドも通過 |
+| `node tests/blas_lapack.mjs target/release/tsuzuri` | 参照実装 16 件（共通 12 件と、読んだ領域の検査 4 件）と Accelerate 12 件を `-O0`・`-O3` で通過（レビューの後は 19 件と 13 件。下の「Copilot のレビュー」）。未リンクの `E2002`、WebAssembly の `E1008`、呼ばないプログラムの IR に記号がないこと、wasm32・wasm64 のビルドも通過 |
 | `node scripts/conformance.mjs target/release/tsuzuri` | 270 件すべて通過（ABI-015〜018 が新規） |
 | `tsuzuri test --doc std --filter Blas`・`--filter Lapack` | 4 件・5 件通過（型検査だけの例。実行はライブラリが要るので `run=` を付けていない） |
 | `node scripts/check-spec.mjs`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-guide-lite.mjs` | 通過（規則 265 件・適合性テスト 270 件、生成ブロック 11 個、std は 64 モジュール 1543 関数） |
@@ -205,7 +205,7 @@
 **確かめていないこと**
 
 - Windows と Linux での `Blas`・`Lapack` の実行（Linux は CI の `ci.yml` が参照実装で確かめる。Windows の CI には足していない）。OpenBLAS・MKL・BLIS での実行（この機械には Accelerate だけがある。`tests/blas_lapack.mjs` は、リンカーが OpenBLAS を見つけたときと `TSUZURI_BLAS_LIBRARIES` を指定したときに実行する）。
-- 2147483647 を超える軸の `DimensionTooLarge`（16 GiB を超える配列が要る。表示の文だけを確かめた）と、`IllegalArgument`（ライブラリが引数を拒否した場合。正しい引数では起きない）。
+- `IllegalArgument`（ライブラリが引数を拒否した場合。正しい引数では起きない）。2147483647 を超える軸と作業領域の `DimensionTooLarge` は、レビューの後に、要素のないテンソルと 0 ストライドの窓で確かめた（下の「Copilot のレビュー」）。
 - `Blas.matmul` が C の直接の呼び出しより遅い分（1 要素あたり約 0.6 ns）の原因。結果の配列を 0 で埋める走査が候補だが、生成コードは確かめていない。0 で埋めずに確保する口（`calloc` に当たるもの）は std にない。
 
 **更新した文書**
@@ -225,3 +225,13 @@
 - テスト: `tests/ffi_numeric_buffers.rs`（新規）、`tests/blas_lapack.mjs`（新規）、`tests/blas_lapack_reference.c`（新規）、`tests/fixtures/blas_lapack/Main.tz`（新規）、`tests/fixtures/blas_lapack_probes/Probes.tz`（新規）、`tests/conformance/ABI/ABI-015`〜`ABI-018`（新規）、`tests/capabilities.rs`、`tests/fixtures/capabilities/std-table.txt`、`tests/extern_ref_mut.rs`、`tests/host_abi.rs`、`tests/ffi_extensions.mjs`、`tests/ffi_extensions_host.c`、`tests/host_bindings.mjs`、`tests/std_argument_order.rs`、`tests/std_examples.rs`。
 - ベンチマーク: `benchmarks/blas/Main.tz`（新規）、`benchmarks/blas/native.c`（新規）、`benchmarks/run-blas.mjs`（新規）。
 - そのほか: `.github/workflows/ci.yml`・`targets.yml`（`blas_lapack.mjs`）、`scripts/check-cli-docs.mjs`（`STD_PAGES`）、`vsc/src/core.ts`（`libraryModules`）。
+
+**Copilot のレビュー（PR #157、1 回目。3 件）**
+
+| 指摘 | 対応 |
+| --- | --- |
+| `Blas` の LP64 の上限の拒否を呼ぶテストがない（表示の文だけ） | `[0, 2147483647]`・`[2147483647, 0]`（要素のないテンソル。通る）と `[0, 2147483648]`・`[2147483648, 0]`（`DimensionTooLarge 2147483648`）の境界のテストを足し、参照実装の `gemm` の呼び出しの数が変わらないことを確かめた |
+| `Lapack` の `decompose`・`eigh` が、作業領域の下限が上限を超えると分かる形でも、先に被演算子と因子を確保する（1 つの数を `[32768, 32768]` と見る 0 ストライドの窓で数 GiB） | 下限を複写の前に 128-bit で求めて検査する `workspace` を足した（値が `i64` に収まらなければ `i64` の最大値を報告する）。0 ストライドの窓の境界（`eigh` は 32767、`svd` は 23170、1 行の `[1, 2147483647]`、`[2147483647, 2147483647]`）を、報告する値まで固定した。問い合わせの後の検査は残した。`dsyevd` の整数の作業領域は 32-bit の整数で返るので上限を超えられず、その検査は外した |
+| 問い合わせた作業領域が上限を超えたときの拒否を呼ぶテストがない | 参照実装に、問い合わせの答えを差し替える `reference_set_workspace` と、計算の呼び出しを数える `reference_lapack_calls` を足した。3000000000 と `1e300`（`i64` の最大値に飽和）で `svd`・`svd_full`・`eigh` が `DimensionTooLarge` を返し、計算を呼ばないこと、上限以下の答え（100000）はそのまま使うことを確かめた |
+
+対応の後: `node tests/blas_lapack.mjs target/debug/tsuzuri` は参照実装 19 件（共通 13 件と参照実装だけの 6 件）と Accelerate 13 件を `-O0`・`-O3` で通過。`tsuzuri test --doc std --filter Lapack` 5 件、`cargo test --locked --test std_argument_order --test std_examples --test capabilities --test formatter --test effects_alloc_conservative --test kg --test loop_growth` 通過。

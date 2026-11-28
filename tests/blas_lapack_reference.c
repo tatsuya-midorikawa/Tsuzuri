@@ -21,6 +21,10 @@
 enum { ROW_MAJOR = 101, NO_TRANS = 111, TRANS = 112 };
 
 static int64_t gemm_calls;
+/* The computations (not the workspace queries) of the LAPACK routines so far. */
+static int64_t lapack_calls;
+/* What the next workspace queries answer instead of the documented minimum; 0 keeps the minimum. */
+static double forced_workspace;
 static const void *last_left, *last_right;
 static int last_values[4];
 
@@ -101,6 +105,7 @@ void dgesv_(const int *n, const int *nrhs, double *a, const int *lda, int *ipiv,
             int *info) {
     int order = *n, columns = *nrhs;
     assert(order >= 0 && columns >= 0 && *lda >= at_least_one(order) && *ldb >= at_least_one(order));
+    lapack_calls++;
     *info = 0;
     for (int col = 0; col < order; col++) {
         int pivot = col;
@@ -143,6 +148,7 @@ void dpotrf_(const char *uplo, const int *n, double *a, const int *lda, int *inf
     int order = *n;
     assert(uplo_length == 1 && *uplo == 'U');
     assert(order >= 0 && *lda >= at_least_one(order));
+    lapack_calls++;
     *info = 0;
     for (int col = 0; col < order; col++) {
         for (int row = 0; row < col; row++) {
@@ -225,11 +231,12 @@ void dsyevd_(const char *jobz, const char *uplo, const int *n, double *a, const 
     assert(order >= 0 && *lda >= at_least_one(order));
     *info = 0;
     if (*lwork == -1 || *liwork == -1) {
-        work[0] = 1.0 + 6.0 * order + 2.0 * order * order;
+        work[0] = forced_workspace > 0.0 ? forced_workspace : 1.0 + 6.0 * order + 2.0 * order * order;
         iwork[0] = 3 + 5 * order;
         return;
     }
     assert(*lwork >= 1 + 6 * order + 2 * order * order && *liwork >= 3 + 5 * order);
+    lapack_calls++;
     double *s = malloc(sizeof(double) * (size_t)order * (size_t)order + 1);
     double *v = malloc(sizeof(double) * (size_t)order * (size_t)order + 1);
     int *positions = malloc(sizeof(int) * (size_t)order + 1);
@@ -261,10 +268,11 @@ void dgesdd_(const char *jobz, const int *m, const int *n, double *a, const int 
     assert(*ldu >= at_least_one(rows) && *ldvt >= at_least_one(vt_rows));
     *info = 0;
     if (*lwork == -1) {
-        work[0] = 4.0 * least * least + 7.0 * least + most;
+        work[0] = forced_workspace > 0.0 ? forced_workspace : 4.0 * least * least + 7.0 * least + most;
         return;
     }
     assert(*lwork >= 4 * least * least + 7 * least + most);
+    lapack_calls++;
     assert(iwork);
     double *gram = malloc(sizeof(double) * (size_t)cols * (size_t)cols + 1);
     double *v = malloc(sizeof(double) * (size_t)cols * (size_t)cols + 1);
@@ -327,3 +335,6 @@ int32_t reference_left_is(const void *storage) { return storage == last_left; }
 int32_t reference_right_is(const void *storage) { return storage == last_right; }
 /* 0: the transposition of the left operand, 1: of the right operand, 2 and 3: their leading dimensions. */
 int32_t reference_last(int32_t which) { return last_values[which]; }
+int64_t reference_lapack_calls(void) { return lapack_calls; }
+/* Makes the workspace queries of dgesdd_ and dsyevd_ answer `size`; 0 restores the documented minimum. */
+void reference_set_workspace(double size) { forced_workspace = size; }

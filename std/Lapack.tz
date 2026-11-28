@@ -72,6 +72,17 @@ fn too_large shape =
         if extent > Limit && large == 0 then large = extent
     large
 
+// The smallest workspace that a routine documents, `square * k * k + linear * k + rest`, or the error for one
+// above the interface limit. The sum is formed in 128 bits, so no extent overflows it, and the reported value
+// stops at the largest `i64`. A routine asks this before it copies its operand: a window of zero strides can
+// name far more elements than its buffer holds.
+private def workspace :: own i64 -> own i64 -> own i64 -> own i64 -> Result<i64, Error>
+fn workspace square linear rest k =
+    let wide = (square as i128) * (k as i128) * (k as i128) + (linear as i128) * (k as i128) + (rest as i128)
+    if wide <= (Limit as i128) then Result.Ok (wide as i64)
+    elif wide > 9223372036854775807i128 then Result.Error (Error.DimensionTooLarge 9223372036854775807)
+    else Result.Error (Error.DimensionTooLarge (wide as i64))
+
 // What a routine reported: 0 is success, a negative value names the argument that the library refused.
 private def status :: own i32 -> own Error -> Result<unit, Error>
 fn status info failure =
@@ -188,45 +199,50 @@ fn decompose full view =
         let k = if m < n then m else n
         let u_cols = if full then m else k
         let vt_rows = if full then n else k
+        let most = if m < n then n else m
         if k == 0 then
             // No singular value: the full factors are identity matrices.
             let u = new [f64](m * u_cols, \index -> if index / u_cols == index % u_cols then 1.0 else 0.0)
             let vt = new [f64](vt_rows * n, \index -> if index / n == index % n then 1.0 else 0.0)
             Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [0] [], Tensor.of_array [vt_rows, n] vt)
         else
-            // The row-major `[m, n]` matrix is its transpose (`n` rows, `m` columns) in column-major order.
-            // The transpose of `U * S * Vt` is `transpose Vt * S * transpose U`, so the left factor that
-            // LAPACK writes in column-major order is `Vt` in row-major order, and its right factor is `U`.
-            let mut a = Tensor.to_array (Tensor.to_tensor view)
-            let mut s = new [f64](k, \_ -> 0.0)
-            let mut u = new [f64](m * u_cols, \_ -> 0.0)
-            let mut vt = new [f64](vt_rows * n, \_ -> 0.0)
-            let mut pivots = new [i32](8 * k, \_ -> 0i32)
-            let job: [ubyte] = [(if full then 65 else 83) as ubyte]
-            let mut rows = n as i32
-            let mut cols = m as i32
-            let mut lda = n as i32
-            let mut ld_left = n as i32
-            let mut ld_right = u_cols as i32
-            let mut info = 0i32
-            let mut query = [0.0]
-            let mut asked = -1i32
-            dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut query) (ref mut asked) (ref mut pivots) (ref mut info) 1
-            match status info Error.DidNotConverge with
+            // The documented minimum of `dgesdd` for both jobs is at most `4 k k + 7 k + max m n`.
+            match workspace 4 7 most k with
             | Result.Error error -> Result.Error error
-            | Result.Ok () ->
-                let most = if m < n then n else m
-                let least = 4 * k * k + 7 * k + most
-                let wanted = query[0] as i64
-                let size = if wanted > least then wanted else least
-                if size > Limit then Result.Error (Error.DimensionTooLarge size)
-                else
-                    let mut work = new [f64](size, \_ -> 0.0)
-                    let mut lwork = size as i32
-                    dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut info) 1
-                    match status info Error.DidNotConverge with
-                    | Result.Error error -> Result.Error error
-                    | Result.Ok () -> Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [k] s, Tensor.of_array [vt_rows, n] vt)
+            | Result.Ok least ->
+                // The row-major `[m, n]` matrix is its transpose (`n` rows, `m` columns) in column-major order.
+                // The transpose of `U * S * Vt` is `transpose Vt * S * transpose U`, so the left factor that
+                // LAPACK writes in column-major order is `Vt` in row-major order, and its right factor is `U`.
+                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut s = new [f64](k, \_ -> 0.0)
+                let mut u = new [f64](m * u_cols, \_ -> 0.0)
+                let mut vt = new [f64](vt_rows * n, \_ -> 0.0)
+                let mut pivots = new [i32](8 * k, \_ -> 0i32)
+                let job: [ubyte] = [(if full then 65 else 83) as ubyte]
+                let mut rows = n as i32
+                let mut cols = m as i32
+                let mut lda = n as i32
+                let mut ld_left = n as i32
+                let mut ld_right = u_cols as i32
+                let mut info = 0i32
+                let mut query = [0.0]
+                let mut asked = -1i32
+                dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut query) (ref mut asked) (ref mut pivots) (ref mut info) 1
+                match status info Error.DidNotConverge with
+                | Result.Error error -> Result.Error error
+                | Result.Ok () ->
+                    // The library may ask for more than the minimum; a size above the limit is refused
+                    // (the conversion of a floating-point number saturates).
+                    let wanted = query[0] as i64
+                    let size = if wanted > least then wanted else least
+                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    else
+                        let mut work = new [f64](size, \_ -> 0.0)
+                        let mut lwork = size as i32
+                        dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut info) 1
+                        match status info Error.DidNotConverge with
+                        | Result.Error error -> Result.Error error
+                        | Result.Ok () -> Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [k] s, Tensor.of_array [vt_rows, n] vt)
 
 /// Reduced singular value decomposition `A = U * diag S * Vt` of an `[m, n]` `f64` matrix by the
 /// divide-and-conquer `dgesdd`: returns `(U, S, Vt)` with `U [m, k]`, `S [k]` in descending order and
@@ -282,37 +298,41 @@ fn eigh view =
         let n = shape[0]
         if n == 0 then Result.Ok (Tensor.of_array [0] [], Tensor.of_array [0, 0] [])
         else
-            // As in `cholesky`, the upper triangle of the column-major matrix is the lower triangle of
-            // the tensor.
-            let mut a = Tensor.to_array (Tensor.to_tensor view)
-            let mut w = new [f64](n, \_ -> 0.0)
-            let vectors: [ubyte] = [86 as ubyte]
-            let upper: [ubyte] = [85 as ubyte]
-            let mut order = n as i32
-            let mut lda = n as i32
-            let mut info = 0i32
-            let mut query = [0.0]
-            let mut asked = -1i32
-            let mut pivot_query = [0i32]
-            let mut pivots_asked = -1i32
-            dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut query) (ref mut asked) (ref mut pivot_query) (ref mut pivots_asked) (ref mut info) 1 1
-            match status info Error.DidNotConverge with
+            // The documented minimum of `dsyevd` with eigenvectors is `1 + 6 n + 2 n n` numbers and `3 + 5 n`
+            // integers. Once the first fits the limit, `n` is below 32767 and the second is small.
+            match workspace 2 6 1 n with
             | Result.Error error -> Result.Error error
-            | Result.Ok () ->
-                let least = 1 + 6 * n + 2 * n * n
-                let wanted = query[0] as i64
-                let size = if wanted > least then wanted else least
-                let least_pivots = 3 + 5 * n
-                let wanted_pivots = pivot_query[0] as i64
-                let pivot_size = if wanted_pivots > least_pivots then wanted_pivots else least_pivots
-                if size > Limit then Result.Error (Error.DimensionTooLarge size)
-                elif pivot_size > Limit then Result.Error (Error.DimensionTooLarge pivot_size)
-                else
-                    let mut work = new [f64](size, \_ -> 0.0)
-                    let mut lwork = size as i32
-                    let mut pivots = new [i32](pivot_size, \_ -> 0i32)
-                    let mut liwork = pivot_size as i32
-                    dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut liwork) (ref mut info) 1 1
-                    match status info Error.DidNotConverge with
-                    | Result.Error error -> Result.Error error
-                    | Result.Ok () -> Result.Ok (Tensor.of_array [n] w, Tensor.of_array [n, n] (flip n n a))
+            | Result.Ok least ->
+                // As in `cholesky`, the upper triangle of the column-major matrix is the lower triangle of
+                // the tensor.
+                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut w = new [f64](n, \_ -> 0.0)
+                let vectors: [ubyte] = [86 as ubyte]
+                let upper: [ubyte] = [85 as ubyte]
+                let mut order = n as i32
+                let mut lda = n as i32
+                let mut info = 0i32
+                let mut query = [0.0]
+                let mut asked = -1i32
+                let mut pivot_query = [0i32]
+                let mut pivots_asked = -1i32
+                dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut query) (ref mut asked) (ref mut pivot_query) (ref mut pivots_asked) (ref mut info) 1 1
+                match status info Error.DidNotConverge with
+                | Result.Error error -> Result.Error error
+                | Result.Ok () ->
+                    let wanted = query[0] as i64
+                    let size = if wanted > least then wanted else least
+                    // The integer workspace is asked as a 32-bit integer, so it cannot exceed the limit.
+                    let least_pivots = 3 + 5 * n
+                    let wanted_pivots = pivot_query[0] as i64
+                    let pivot_size = if wanted_pivots > least_pivots then wanted_pivots else least_pivots
+                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    else
+                        let mut work = new [f64](size, \_ -> 0.0)
+                        let mut lwork = size as i32
+                        let mut pivots = new [i32](pivot_size, \_ -> 0i32)
+                        let mut liwork = pivot_size as i32
+                        dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut liwork) (ref mut info) 1 1
+                        match status info Error.DidNotConverge with
+                        | Result.Error error -> Result.Error error
+                        | Result.Ok () -> Result.Ok (Tensor.of_array [n] w, Tensor.of_array [n, n] (flip n n a))

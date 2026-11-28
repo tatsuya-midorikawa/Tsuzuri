@@ -467,3 +467,31 @@ test "eigh gives ascending eigenvalues and orthonormal eigenvectors" =
     let wide = matrix 3 2 3
     let vwide = Tensor.view (ref wide)
     assert (lapack_fails (Lapack.Error.NotSquare [2, 3]) (Lapack.eigh (ref vwide)))
+
+test "a window of zero strides is refused by its workspace before it is copied" =
+    // One number seen as a square matrix of any size: the window names far more elements than its buffer
+    // holds, and copying it first would take gigabytes.
+    let one = [1.0]
+    // dsyevd needs 1 + 6 n + 2 n n numbers: 2147418109 for 32766 fits, and 32767 does not.
+    let symmetric = Tensor.strided 0 [32767, 32767] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147549181) (Lapack.eigh (ref symmetric)))
+    // dgesdd needs at most 4 k k + 7 k + max m n numbers: 2147395596 for a square 23169 fits, and 23170
+    // does not.
+    let square = Tensor.strided 0 [23170, 23170] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147580960) (Lapack.svd (ref square)))
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147580960) (Lapack.svd_full (ref square)))
+    // One long row: k is 1, and the longer extent alone passes the limit.
+    let row = Tensor.strided 0 [1, 2147483647] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147483658) (Lapack.svd (ref row)))
+    // The sum does not fit 64 bits: the reported value stops at the largest i64.
+    let largest = Tensor.strided 0 [2147483647, 2147483647] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 9223372036854775807) (Lapack.svd (ref largest)))
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 9223372036854775807) (Lapack.eigh (ref largest)))
+    // An extent above the interface is refused as an extent, whatever the other one is.
+    let none: [f64] = []
+    let taller = Tensor.of_array [2147483648, 0] none
+    let vtaller = Tensor.view (ref taller)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147483648) (Lapack.svd (ref vtaller)))
+    let rhs = Tensor.of_array [2] [1.0, 1.0]
+    let vrhs = Tensor.view (ref rhs)
+    assert (lapack_fails (Lapack.Error.NotSquare [2147483648, 0]) (Lapack.solve (ref vtaller) (ref vrhs)))

@@ -64,7 +64,7 @@ try {
   cpSync(reference, join(withReference, objectName));
   for (const optimization of ["-O0", "-O3"]) {
     const passed = runTests(withReference, optimization);
-    assert.equal(passed, 16, `the reference backend runs 12 common tests and 4 probes, not ${passed}`);
+    assert.equal(passed, 19, `the reference backend runs 13 common tests and 6 probes, not ${passed}`);
     console.log(`blas and lapack: reference backend ${optimization} passed (${passed} tests)`);
   }
 
@@ -105,7 +105,7 @@ try {
     const withLibrary = project("library", ["blas_lapack"], native);
     for (const optimization of ["-O0", "-O3"]) {
       const passed = runTests(withLibrary, optimization);
-      assert.equal(passed, 12, `the common fixture has 12 tests, not ${passed}`);
+      assert.equal(passed, 13, `the common fixture has 13 tests, not ${passed}`);
       console.log(`blas and lapack: ${label} ${optimization} passed (${passed} tests)`);
     }
   } else {

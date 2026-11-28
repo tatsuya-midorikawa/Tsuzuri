@@ -3876,7 +3876,7 @@ let (order, rng) = RandomTensor.permutation 100 rng                // Tensor<i64
 - **数値**: 結果の丸めはライブラリのものです。FMA、和の順序、スレッド数がライブラリと機械で変わるので、`Linalg` の結果とも、実行ごとにも、ビットが一致するとは限りません。入力の `NaN`・無限大は検査しません。
 - **効果と権限**: 関数は `extern` の効果を持ち、`pure def` からは呼べません（`E1029`）。権限は `ffi` で、`ffi` を許可しないパッケージが `Blas`・`Lapack` の関数を参照すると `E1036` です。
 
-失敗は `Result<_, Blas.Error>`（`ShapeMismatch (left, right)`・`InvalidRank rank`・`DimensionTooLarge dimension`）と `Result<_, Lapack.Error>`（`ShapeMismatch`・`NotSquare shape`・`InvalidRank rank`・`DimensionTooLarge value`・`SingularMatrix`・`NotPositiveDefinite`・`DidNotConverge`・`IllegalArgument position`）で返します。`DimensionTooLarge` は、軸の長さ（`Lapack` では作業領域の大きさも）が 2147483647 を超えるときです。`IllegalArgument` は、ライブラリ自身が引数を拒否したとき（ルーチンの `info` が負）です。どちらの `Error` も `Eq` と `Display` を持ちます。
+失敗は `Result<_, Blas.Error>`（`ShapeMismatch (left, right)`・`InvalidRank rank`・`DimensionTooLarge dimension`）と `Result<_, Lapack.Error>`（`ShapeMismatch`・`NotSquare shape`・`InvalidRank rank`・`DimensionTooLarge value`・`SingularMatrix`・`NotPositiveDefinite`・`DidNotConverge`・`IllegalArgument position`）で返します。`DimensionTooLarge` は、軸の長さ（`Lapack` では作業領域の大きさも）が 2147483647 を超えるときです。`Lapack.svd`・`svd_full`・`eigh` は、ルーチンの文書が定める作業領域の下限を被演算子の複写より前に検査するので、0 ストライドの窓のように要素数だけが大きい被演算子は、確保をせずに拒否されます（値が `i64` に収まらないときは `i64` の最大値を報告します）。`IllegalArgument` は、ライブラリ自身が引数を拒否したとき（ルーチンの `info` が負）です。どちらの `Error` も `Eq` と `Display` を持ちます。
 
 | 関数 | 型 | 呼ぶルーチン |
 |---|---|---|
