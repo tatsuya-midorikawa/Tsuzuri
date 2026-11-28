@@ -13,7 +13,7 @@
 // that is not counted, so a change of the load of the machine reaches both. Every round of a run after its first is a
 // sample. Every sample is kept: a line shows the fastest, the median and the slowest, and --metrics writes them as
 // schema-1 records (`blas.jsonl` in the directory, read by `node benchmarks/metrics.mjs report`). The variant of a
-// record that depends on the library carries its name (`blas-Accelerate`, `c-openblas`), so that the records of two
+// record that depends on the library carries its name (`blas-accelerate`, `c-openblas`), so that the records of two
 // libraries are never compared as one. The library chooses its own number of threads; the script does not set it.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -91,7 +91,8 @@ try {
     measure(nativeProgram, ...kept);
   }
   // What the library decides is recorded under its name; the portable `linalg` is the same with any library.
-  const libraryName = framework ?? library;
+  // A variant is lowercase letters, digits and hyphens (benchmarks/metrics.mjs).
+  const libraryName = (framework ?? library).toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const recorded = (variant) => (variant === "linalg" ? variant : `${variant}-${libraryName}`);
   const show = (nanoseconds) => (nanoseconds >= 1e6 ? `${(nanoseconds / 1e6).toFixed(2)} ms` : `${(nanoseconds / 1e3).toFixed(1)} us`);
   for (const [key, values] of samples) {
