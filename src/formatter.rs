@@ -1020,31 +1020,37 @@ impl Canonical {
             self.hints
                 .heads
                 .insert(expression.span.start, condition.span.start);
-            self.hints.else_owners.insert(
-                then_branch.span.end,
-                (else_branch.span.start, expression.span.start),
-            );
             self.hints
                 .body_owners
                 .insert(then_branch.span.start, expression.span.start);
-            self.hints
-                .body_owners
-                .insert(else_branch.span.start, expression.span.start);
+            // An else-less `if` synthesizes a `unit` else branch with `then_branch.span`; it owns
+            // no `else` or `elif` token and must not overwrite an enclosing `if`'s `else_owners`.
+            if else_branch.span.start >= then_branch.span.end {
+                self.hints.else_owners.insert(
+                    then_branch.span.end,
+                    (else_branch.span.start, expression.span.start),
+                );
+                self.hints
+                    .body_owners
+                    .insert(else_branch.span.start, expression.span.start);
+            }
         }
         if let ExprKind::IfLet(if_let) = &expression.kind {
             self.hints
                 .heads
                 .insert(expression.span.start, if_let.pattern.span.start);
-            self.hints.else_owners.insert(
-                if_let.then_branch.span.end,
-                (if_let.else_branch.span.start, expression.span.start),
-            );
             self.hints
                 .body_owners
                 .insert(if_let.then_branch.span.start, expression.span.start);
-            self.hints
-                .body_owners
-                .insert(if_let.else_branch.span.start, expression.span.start);
+            if if_let.has_else {
+                self.hints.else_owners.insert(
+                    if_let.then_branch.span.end,
+                    (if_let.else_branch.span.start, expression.span.start),
+                );
+                self.hints
+                    .body_owners
+                    .insert(if_let.else_branch.span.start, expression.span.start);
+            }
         }
         if let ExprKind::Match { value, arms, .. } = &expression.kind {
             self.hints

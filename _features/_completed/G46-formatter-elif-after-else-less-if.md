@@ -7,8 +7,8 @@
 | 規模 | S（`src/formatter.rs` の `else`・`elif` の持ち主の決め方、`tests/formatter.rs` の回帰テストとコーパス） |
 | 依存 | – |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-11-28（[NC10](_completed/NC10-random-distributions-and-generators.md) の実装中に `std/Random.tz` の `binomial_btpe` で当たり、その PR（#153）では書き方を変えて避けた。利用者の依頼「作業中に見つけた既存の不具合 2 件は `_features/` にチケットを起票」で起票。`main` の `7252006b` で再現） |
+| 状態 | done |
+| 起票 | 2026-11-28（[NC10](NC10-random-distributions-and-generators.md) の実装中に `std/Random.tz` の `binomial_btpe` で当たり、その PR（#153）では書き方を変えて避けた。利用者の依頼「作業中に見つけた既存の不具合 2 件は `_features/` にチケットを起票」で起票。`main` の `7252006b` で再現） |
 | 承認 | 不要（整形器が、今 `E2000` で拒否している正しいファイルを整形できるようにする修正。受け入れているファイルの整形結果は 1 byte も変えない） |
 | 改善する劣位 | 不具合: 構文も意味も正しいファイルに `tsuzuri fmt` が `error[E2000]: formatter would change program semantics; please report a bug` を出し、整形しない |
 | 手本にする既存実装 | `src/formatter.rs` の `Canonical::expression`（`ExprKind::If`・`ExprKind::IfLet` が `Hints::else_owners`・`body_owners` を記録する所）、字下げを決める所の `let owner = if matches!(token.kind, TokenKind::Else \| TokenKind::Elif)`、`format_source_with_edition` の整形前後の AST の比較、`tests/formatter.rs` の `corpus_is_idempotent_and_semantically_unchanged` |
@@ -93,11 +93,11 @@ Main.tz:1:1: error[E2000]: formatter would change program semantics; please repo
 
 `--json` の診断は `{"code":"E2000","kind":"formatter_changed_semantics","span":{"start":0,"end":0,...}}` で、位置はファイルの先頭である。どの `if` が原因かは診断から分からない。
 
-### 原因の候補（確かめていない）
+### 原因（確認済み）
 
-- `src/formatter.rs` の `format_source_with_edition` は、`print_tokens` の結果をもう一度構文解析し、`canonicalize` した整形前の AST と比べる。拒否の文はここで出る。構文エラーではない（`formatter produced invalid syntax` ではない）ので、整形結果は構文として正しく、`if` の連鎖の組み方だけが違うはずである。外側の `elif` が内側の `if` の字下げで出れば、ちょうどそうなる。
-- `else`・`elif` の字下げは、`Hints::else_owners`（キーは `then` の枝の終わりの位置、値は「`else` の枝の始まりの位置」と持ち主の `if` の始まり）を、トークンの位置以下で最後のキーから引いて決める。`else` のない内側の `if` も `else_owners` に項目を入れる（`else` の枝は構文解析が補う `unit`）。内側の `if` が枝の最後のとき、外側の `then` の枝の終わりと内側の `then` の枝の終わりは同じ位置になりうる。同じキーなら後から入れたほうが残る。
-- 外側の次が `else` のときに成功する理由は、この説明だけでは決まらない。手順 1 で、`elif` と `else` の両方について、キーと値を実際に出して確かめる。
+- `src/parser.rs` は `else`／`elif` を持たない `ExprKind::If`・`ExprKind::IfLet` に対して、`then_branch.span` と同一範囲の `ExprKind::Unit` を `else_branch` として合成する（`else_branch.span.start == then_branch.span.start < then_branch.span.end`、`IfLetExpr` は `!if_let.has_else`）。
+- `src/formatter.rs` の `Canonical::expression` は、`else` を持たない内側の `if`・`if let` に対しても無条件に `Hints::else_owners.insert(then_branch.span.end, (else_branch.span.start, expression.span.start))` を実行していた。内側の `if` が外側の枝の末尾にあるとき、両者の `then_branch.span.end` が一致するため、外側のエントリが `(inner.then_branch.span.start, inner_if_start)` で上書きされる。
+- 後続トークンが外側の `elif` のとき、`elif.span.start <= *end` が偽となって `owner` が `None` になり、フォールバックの `body_owners`（`elif` は構文解析がトークンを消費せずに再帰するため `outer.else_branch.span.start == elif.span.start` が登録されている）が選択されて `outer_indent + 4`（内側の `if` と同じ字下げ）が出力され、再構文解析後の AST が変化して `E2000` となる。後続トークンが通常の行頭 `else` のときは、`else` トークンを消費した後の本体先頭が `else_branch.span.start` になるため `body_owners` に一致せず、`levels` のポップで外側の字下げに戻っていた（ただしインラインの外側 `if` では `levels` にアンカーがないため `else` でも崩れうる）。
 
 ## 仕様
 
@@ -139,3 +139,16 @@ Main.tz:1:1: error[E2000]: formatter would change program semantics; please repo
 
 - **D1（既定案）**: 整形前後の AST の比較は残し、字下げの決め方だけを直す。
 - **D2（既定案）**: `std/Random.tz` の `binomial_btpe` は、NC10 が回避のために書き直した形（`check = 条件` の代入）のままにする。戻すと乱数の列の検査を全部やり直すことになり、得るものがない。回帰テストは `tests/formatter.rs` の最小の形で持つ。
+
+## 実装と検証（2026-11-29）
+
+- **実装した手順**: 手順 1〜4 をすべて完了。
+  - 手順 1: `a`（`E2000`）と `c`（成功）を CLI で再現し、`else` を持たない内側の `ExprKind::If`・`ExprKind::IfLet` が合成 `unit`（`else_branch.span == then_branch.span`）で外側の `Hints::else_owners` エントリを上書きし、外側の `elif` が `body_owners` フォールバック経由で `+4` 字下げされる原因を特定。
+  - 手順 2・3: `src/formatter.rs` の `Canonical::expression` において、計算ブロックの `ComputationStatementKind::If(..., Some(no))`・`IfLet` と同様に、実在する `else`／`elif` を持つ条件式（`ExprKind::If` は `else_branch.span.start >= then_branch.span.end`、`ExprKind::IfLet` は `if_let.has_else`）のみを `else_owners` と `else_branch` の `body_owners` に登録するよう修正。`tests/formatter.rs` に `elif_after_else_less_if_preserves_outer_chain`（表の全 14 パターン、計算ブロック `IO { ... }` の `if`・`if let`、インライン外側 `if` の `else`、内側の `if` に属する `elif` と外側の `if` に属する `elif` の識別）を追加。
+  - 手順 4: D2 に従い `std/Random.tz` は維持。`docs/language.md` に変更を要する記述はなし（言語リファレンスは PR #147 で別リポジトリ `Tsuzuri-Reference` へ分離済みであり、`cli.md` にも該当記述なし）。
+- **実行した確認コマンドと結果**:
+  - `cargo test --locked --test formatter`: 24 passed; 0 failed。
+  - コーパス全 423 ファイル（`std`・`tests/fixtures`・`examples`・`benchmarks`）の整形結果の FNV-1a 64-bit ハッシュおよびバイト長を変更前後で比較し、全 423 ファイルで 1 byte の差異もないことを確認（S1 充足）。
+  - `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`: すべて成功。
+- **変更したファイル**: `src/formatter.rs`, `tests/formatter.rs`, `_features/README.md`, `_features/_completed/G46-formatter-elif-after-else-less-if.md`。
+

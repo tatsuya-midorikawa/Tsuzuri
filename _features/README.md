@@ -310,7 +310,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G43 | [VS Code で、開いているファイルのあるプロジェクトのフォルダーを中身から順に消すと、その上のフォルダーが Testing ビューの根として残ることがある](G43-reroot-during-recursive-delete.md) | P3 | S | G40 | todo |
 | G44 | [複数ケースのアクティブパターン（`-> 'T`）の本体が、最初のエラーしか報告しない](_completed/G44-active-pattern-body-recovery.md) | P3 | S | – | done（`infer_active_result` を回復ありで検査し、本体の型のエラーをすべて 1 回で報告する。毒の認識器の節の `E1002` の連鎖は G45、edition 2027 の誤った拒否は A36） |
 | G45 | [毒になった認識器を使う節で、ペイロードの名前が `E1002` の連鎖になる](_completed/G45-poisoned-recognizer-payload-cascade.md) | P3 | S〜M | G44 | done（宣言の引数の数と、部分パターンの結果が `bool` かから決めたペイロードのパターンの名前を、字句から集めてエラー型の値に束縛する。`pattern_alternatives` は通さない） |
-| G46 | [`tsuzuri fmt` が、`if`・`elif` の枝の最後が `else` のない `if` で、その後に `elif` が続くファイルを `E2000` で拒否する](G46-formatter-elif-after-else-less-if.md) | P2 | S | – | todo |
+| G46 | [`tsuzuri fmt` が、`if`・`elif` の枝の最後が `else` のない `if` で、その後に `elif` が続くファイルを `E2000` で拒否する](_completed/G46-formatter-elif-after-else-less-if.md) | P2 | S | – | done（実在する `else`／`elif` を持つ `ExprKind::If`・`IfLet` のみを `else_owners` に登録し、コーパス全 423 ファイルの整形結果 0 byte 差分を維持したまま修正） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -370,14 +370,14 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W31 | [トップレベルのコードで、最初の `let!`・`do!` より前にループがあると `E1018` になる](_completed/W31-top-level-loop-before-do.md) | P2 | S | – | done |
 | W32 | [書き込みの失敗を黙って捨てる経路を塞ぐ（トップレベルの式の表示、`--overflow-report`）](_completed/W32-silent-write-failures.md) | P2 | S | W08 | done（トップレベル表示を `@write(1, ...)` 直書きにして失敗時は終了コード `1`、Windows の `--overflow-report` を `@tz.trap.write`／`OutputDebugStringW` へ転送） |
 | W33 | [Windows のコマンドラインの分割を CRT（`CommandLineToArgvW`）の規則にそろえる](_completed/W33-windows-command-line-splitting.md) | P2 | M | – | done（`arguments-split.h` を UCRT の `wmain` 規則に統一し、`def main :: Array<string> -> i32` と `Env.args` を実 UCRT と完全一致） |
-| W34 | [Windows の sysmon の待ちがミリ秒に切り上がり、TZ08 の 20 µs の刻みが成り立たない](W34-windows-sysmon-timer-resolution.md) | P2 | M | – | todo |
+| W34 | [Windows の sysmon の待ちがミリ秒に切り上がり、TZ08 の 20 µs の刻みが成り立たない](_completed/W34-windows-sysmon-timer-resolution.md) | P2 | M | – | done（Windows の `tzr_sysmon` の周期待機を `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` へ移行し、5 ms 呼び出し 40 回の P 回収 `2/40 → 40/40`・p50 `0.83 ms` を確認） |
 | W35 | [Windows の `--trap-mode return`（`trap.c` の移植と `.pdata`）](W35-windows-trap-mode-return.md) | P2 | L | W07 | todo |
 | W36 | [C レイアウトの record の値渡し（引数と結果。Windows x64・Arm64 から）](_completed/W36-c-layout-by-value.md) | P2 | L | W21 | done（Phase 1–2: Windows x64・Arm64、System V x86-64、AAPCS64。`ref` のない `@c_layout` record は C の値渡し・値返し（S1 は A。互換を破る変更として `docs/stability.md` に記録）。全 target の `declare` を Clang と突き合わせ） |
 | W37 | [同梱の `tsuzuri-clang` が `-O0` の C に UBSan の実行時の参照を入れ、別のリンカーで使えない object になる](W37-bundled-clang-ubsan-objects.md) | P3 | S | – | todo |
 | W38 | [トップレベルの `do`（`!` なし）を含むコードで、最後の式に場違いな `E1003` が出る](W38-top-level-plain-do-misplaced-e1003.md) | P3 | S | – | todo |
 | W39 | [Windows で 2 つの Tsuzuri の object を 1 つのホストにリンクできない（弱い定義の既定の名前が object ごとに違う）](_completed/W39-windows-multiple-objects-weak-defaults.md) | P2 | M | – | done（Windows COFF のすべての弱い関数・大域変数を `weak` のまま `comdat any` に入れ、`lld-link`・`link.exe`・MinGW での複数 object リンクに対応） |
 | W40 | [同梱の launcher の `-x ir` の経路が `-Wl,--gc-sections` を IR のコンパイルに渡し、Windows のすべてのビルドで警告が出る](W40-launcher-ir-forwards-linker-flags.md) | P3 | S | – | todo |
-| W41 | [Windows のタイマーのスレッドの待ちがミリ秒に切り上がり、短い `Time.sleep` が大きく延びる](W41-windows-timer-thread-resolution.md) | P2 | M | W34 | todo |
+| W41 | [Windows のタイマーのスレッドの待ちがミリ秒に切り上がり、短い `Time.sleep` が大きく延びる](_completed/W41-windows-timer-thread-resolution.md) | P2 | M | W34 | done（高分解能待機タイマーと自動リセットイベントの組 `tzr_hires` で `tzr_timerproc` と `tzr_heap_push` の起床を統合し、1 ms `sleep` p50 `15.38 ms → 1.53 ms`・早期起床 0 回を確認） |
 | W42 | [Windows x64 の `i128`・`i128u` の `/`・`%` が誤った値になり、リンクしたホストの `__int128` の除算も壊す](_completed/W42-windows-i128-division.md) | P1 | M | – | done（Windows x86-64 では `wasm.ll` の 9 個の本体を内部関数に読み替え、Win64 ABI の包み `src/runtime/i128-windows-x64.ll` を添える。Windows Arm64 と WebAssembly の IR は不変） |
 | W43 | [結果の型の注釈がないラムダ・ブロックに `!` のない `do` があると、最後の式ではなく `unit` を返す型になる](W43-plain-do-in-lambda-returns-unit.md) | P2 | S | W38 | todo |
 | W44 | [数のリテラルの制約が破れたときの `E1003` が、単一化した位置ではなくリテラルを指す](W44-literal-constraint-error-location.md) | P3 | S | – | todo |
@@ -1410,7 +1410,7 @@ NC09・NC10・NC11 の実装中（PR #153）に見つけ、その PR では書�
 
 | チケット | 種別 | 概要 |
 | --- | --- | --- |
-| [G46](G46-formatter-elif-after-else-less-if.md) | 不具合 | `if`／`elif` の枝の最後の文が `else` のない `if`（`if let` を含む）で、その直後が外側の `elif` だと、`tsuzuri fmt` が `E2000`（`formatter would change program semantics`）でファイル全体を拒否する。直後が `else` なら通る。`else`・`elif` の持ち主の決め方（`Hints::else_owners`）を直す。原因は候補で、確かめていない |
+| [G46](_completed/G46-formatter-elif-after-else-less-if.md) | 不具合 | `if`／`elif` の枝の最後の文が `else` のない `if`（`if let` を含む）で、その直後が外側の `elif` だと、`tsuzuri fmt` が `E2000`（`formatter would change program semantics`）でファイル全体を拒否する。直後が `else` なら通る。`else`・`elif` の持ち主の決め方（`Hints::else_owners`）を直す（done） |
 | [F16](F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | 不具合 | 代入が 1 つの `while`、自己末尾呼び出しの reduction、境界検査の残る添字の `for` に `llvm.loop.unroll.enable` が付き、LLVM が展開できないと Clang が `loop not unrolled` を標準エラーへ出す（既定の `-O3` の `build`・`run`。`tsuzuri test --doc std -O3` では 40 行）。先にヒントの効果を測り、効果が無ければヒントをやめる |
 
 ### 進め方

@@ -1303,6 +1303,87 @@ static void test_sleep_ms_hook(void) {
 static void test_sleep_ms_hook(void) { printf("sleep_ms hook: no os.c on Windows\n"); }
 #endif
 
+/* W41: 1 ms sleeps on both the main thread (pseudo-G) and a tzroutine never wake before their
+ * deadline, and a 1 ms sleep added while a 10 s SEND timer is at the top of the heap wakes the
+ * timer thread early before the 10 s timer fires. */
+typedef struct {
+    double sum_ms;
+    double min_ms;
+} timer_hires_stats;
+static void timer_hires_sleeper(void *env) {
+    timer_hires_stats *stats = env;
+    for (int i = 0; i < 50; i++) {
+        int64_t start = tzr_nanotime();
+        CHECK(tsuzuri_tz_sleep(1000000) == 0);
+        int64_t elapsed = tzr_nanotime() - start;
+        CHECK(elapsed >= 1000000);
+        double ms = (double)elapsed / 1000000.0;
+        stats->sum_ms += ms;
+        if (ms < stats->min_ms) stats->min_ms = ms;
+    }
+}
+typedef struct {
+    tzr_chan *done;
+    int64_t woke_at;
+} timer_hires_early;
+static void timer_hires_early_sleeper(void *env) {
+    timer_hires_early *early = env;
+    int64_t start = tzr_nanotime();
+    CHECK(tsuzuri_tz_sleep(1000000) == 0);
+    int64_t now = tzr_nanotime();
+    CHECK(now >= start + 1000000);
+    early->woke_at = now;
+    int64_t token = 1;
+    CHECK(tsuzuri_tz_chan_send(early->done, &token, 1) == TZR_OK);
+}
+static void test_timer_hires(void) {
+    timer_hires_stats stats = { 0.0, 1e9 };
+    for (int i = 0; i < 50; i++) {
+        int64_t start = tzr_nanotime();
+        CHECK(tsuzuri_tz_sleep(1000000) == 0);
+        int64_t elapsed = tzr_nanotime() - start;
+        CHECK(elapsed >= 1000000);
+        double ms = (double)elapsed / 1000000.0;
+        stats.sum_ms += ms;
+        if (ms < stats.min_ms) stats.min_ms = ms;
+    }
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(timer_hires_sleeper, &stats);
+    join(scope);
+
+    scope = tsuzuri_tz_scope_enter();
+    int64_t long_start = tzr_nanotime();
+    void *long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    tzr_chan *long_c = tsuzuri_tz_timer_chan(long_t);
+    /* Let the timer thread enter its 10 s wait before adding the earlier 1 ms sleep. */
+    int64_t spin = tzr_nanotime();
+    while (tzr_nanotime() - spin < 2000000) tzr_os_yield();
+    tzr_chan *done = chan_make(8, 1);
+    timer_hires_early early = { done, 0 };
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    int64_t token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+    free(done);
+    CHECK(atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+
+    double mean_ms = stats.sum_ms / 100.0;
+#if defined(_WIN32)
+    int hires = atomic_load_explicit(&tzr_timer_wait.hires, memory_order_relaxed);
+    if (!hires) {
+        printf("timer hires: fallback, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
+        return;
+    }
+    printf("timer hires: hires %d, mean=%.3f ms min=%.3f ms\n", hires, mean_ms, stats.min_ms);
+#else
+    printf("timer hires: posix, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
+#endif
+}
+
 /* 26. the sync types (TZ06) */
 static _Atomic uint32_t mutex32;
 static int64_t mutex32_plain;
@@ -1955,6 +2036,56 @@ static void test_blocking_deadlock(void) {
     join(scope);
     free(c);
     printf("blocking deadlock: ok\n");
+}
+
+/* W34: short blocking calls (5 ms, below the default Windows ~15.6 ms timer tick) still let
+ * sysmon retake the P when the OS high-resolution waitable timer is available. */
+static _Atomic int64_t short_call_rounds;
+static _Atomic int short_call_stop;
+static _Atomic int short_call_progressed;
+static void short_call_spinner(void *env) {
+    (void)env;
+    while (!atomic_load(&short_call_stop)) {
+        atomic_fetch_add(&short_call_rounds, 1);
+        tsuzuri_tz_yield();
+    }
+}
+static void short_call_blocker(void *env) {
+    (void)env;
+    tsuzuri_tz_yield();
+    for (int i = 0; i < 40; i++) {
+        int64_t before = atomic_load(&short_call_rounds);
+        int64_t start = tzr_nanotime();
+        tsuzuri_tz_blocking_enter();
+        while (tzr_nanotime() - start < 5000000) {}
+        tsuzuri_tz_blocking_exit();
+        if (atomic_load(&short_call_rounds) > before) {
+            atomic_fetch_add(&short_call_progressed, 1);
+        }
+        tsuzuri_tz_yield();
+    }
+    atomic_store(&short_call_stop, 1);
+}
+static void test_blocking_short_calls(void) {
+    atomic_store(&short_call_rounds, 0);
+    atomic_store(&short_call_stop, 0);
+    atomic_store(&short_call_progressed, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(short_call_spinner, NULL);
+    tsuzuri_tz_go(short_call_blocker, NULL);
+    join(scope);
+    int progressed = atomic_load(&short_call_progressed);
+#if defined(_WIN32)
+    if (!atomic_load_explicit(&tzr_sysmon_hires, memory_order_relaxed)) {
+        printf("blocking short calls: %d/40 calls saw the other tzroutine (fallback)\n", progressed);
+        return;
+    }
+    CHECK(progressed >= 1);
+    printf("blocking short calls: %d/40 calls saw the other tzroutine (high-resolution timer)\n", progressed);
+#else
+    CHECK(progressed >= 1);
+    printf("blocking short calls: %d/40 calls saw the other tzroutine\n", progressed);
+#endif
 }
 
 /* A callback of a blocking call runs on the G with a P again, and a wait in it keeps the G on the
@@ -3884,6 +4015,7 @@ int main(int argc, char **argv) {
     RUN("after_func", test_after_func());
     RUN("boundary_timers", test_boundary_timers());
     RUN("sleep_ms_hook", test_sleep_ms_hook());
+    RUN("timer_hires", test_timer_hires());
     RUN("mutex32", test_mutex32());
     RUN("rwmutex", test_rwmutex());
     RUN("rw_writers_first", test_rw_writers_first());
@@ -3901,6 +4033,7 @@ int main(int argc, char **argv) {
     RUN("blocking_handoff", test_blocking_handoff());
     RUN("blocking_reacquire", test_blocking_reacquire());
     RUN("blocking_deadlock", test_blocking_deadlock());
+    RUN("blocking_short_calls", test_blocking_short_calls());
     RUN("blocking_callback", test_blocking_callback());
     RUN("locked_thread", test_locked_thread());
     RUN("locked_yield", test_locked_yield());

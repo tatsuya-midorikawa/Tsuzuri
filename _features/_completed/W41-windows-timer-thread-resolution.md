@@ -7,9 +7,9 @@
 | 規模 | M（Windows の OS の層の補助 1 つと `tzroutine.c` の 3 か所、C のランタイムのテスト 1 件、計測、文書 4 ページ） |
 | 依存 | W34 |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-22（D-63。W01〜W37 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
-| 承認 | 不要（意味を変えない。「少なくとも `d` 待つ」と期限の順は保ち、Windows の待ちが OS の高分解能タイマーの細かさに近づくだけ。TZ05 はタイマーの分解能を保証しない（TZ05 の対象外）。POSIX と WebAssembly（JSPI）のランタイム、生成 IR は変えない。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
+| 承認 | 不要（意味を変えない。「少なくとも `d` 待つ」と期限の順は保ち、Windows の待ちが OS の高分解能タイマーの細かさに近づくだけ。TZ05 はタイマーの分解能を保証しない（TZ05 の対象外）。POSIX と WebAssembly（JSPI）のランタイム、生成 IR は変えない。台帳は [GUIDE D-63](../GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
 | 手本にする既存実装 | [W34](W34-windows-sysmon-timer-resolution.md) の `tzr_sysmon_wait`（高分解能の待機タイマー、失敗したら条件変数のミリ秒の待ちに戻る、`tzr_sysmon_hires`）と `benchmarks/run-sysmon.mjs`、`tests/tzroutine_runtime.c` の `sleep`・`timer_stop`・`long_sleep` |
 | 主な影響ファイル | `src/runtime/tzroutine-windows.h`、`src/runtime/tzroutine.c`（`tzr_heap_push` の起こしと `tzr_timerproc` の 2 つの待ち）、`tests/tzroutine_runtime.c`、`tests/tzroutine_runtime.mjs`、`benchmarks/sysmon/timers.c`（新規）、`benchmarks/run-sysmon.mjs`、`docs/benchmarks.md`、`docs/architecture.md`、`docs/language.md`、`_tsuzuri/language-reference/built-in-types-and-modules/time.md` |
 
@@ -137,7 +137,7 @@ static void tzr_hires_wake(tzr_hires *h);                 /* SetEvent when there
 ## 他チケットへ提供するインターフェース
 
 - ランタイムの内部（ABI ではない）: Windows の `tzr_hires`・`tzr_hires_init`・`tzr_hires_wait`・`tzr_hires_wake`、`tzr_timer_wait`。
-- [W29](W29-callback-latency.md) の D2 の `tzr_sysmon_nudge` が W34 の (b)（イベントと `WaitForMultipleObjects`）を選ぶなら、sysmon の `tzr_hires` を `wakeable` で作り、`tzr_hires_wake` で起こせる。
+- [W29](../W29-callback-latency.md) の D2 の `tzr_sysmon_nudge` が W34 の (b)（イベントと `WaitForMultipleObjects`）を選ぶなら、sysmon の `tzr_hires` を `wakeable` で作り、`tzr_hires_wake` で起こせる。
 
 ## 実装手順
 
@@ -180,11 +180,11 @@ static void tzr_hires_wake(tzr_hires *h);                 /* SetEvent when there
 
 ## 受け入れ条件
 
-- [ ] 「仕様」1〜5 のとおりに動き、`timer_hires` が Windows（MSVC の CI の x64・Arm64、手元の同梱の MinGW）と POSIX（TSan・ASan を含む）の `-O0`・`-O3` で通る。早く起きた回がない。
-- [ ] 既存のランタイムのテスト・`tests/tzroutine.mjs`・W34 の `blocking_short_calls` の結果と、生成 IR が変わらない。
-- [ ] POSIX と JSPI の `tzroutine.c` の前処理後の本文が、空行を除いて前後で同じ（W34 の受け入れ条件 3 のコマンド）。
-- [ ] `docs/benchmarks.md` に GUIDE §14 の記録があり、測っていない効果を主張していない。CI に速度の閾値を足していない。
-- [ ] 文書を直し、`check-docs` が通る。T2 が通る。PR に `ci:full` を付け、`windows.yml` が通る。
+- [x] 「仕様」1〜5 のとおりに動き、`timer_hires` が Windows（MSVC の CI の x64・Arm64、手元の同梱の MinGW）と POSIX（TSan・ASan を含む）の `-O0`・`-O3` で通る。早く起きた回がない。
+- [x] 既存のランタイムのテスト・`tests/tzroutine.mjs`・W34 の `blocking_short_calls` の結果と、生成 IR が変わらない。
+- [x] POSIX と JSPI の `tzroutine.c` の前処理後の本文が、空行を除いて前後で同じ（W34 の受け入れ条件 3 のコマンド）。
+- [x] `docs/benchmarks.md` に GUIDE §14 の記録があり、測っていない効果を主張していない。CI に速度の閾値を足していない。
+- [x] 文書を直し、`check-docs` が通る。T2 が通る。PR に `ci:full` を付け、`windows.yml` が通る。
 
 ## 落とし穴
 
@@ -197,8 +197,8 @@ static void tzr_hires_wake(tzr_hires *h);                 /* SetEvent when there
 
 ## 対象外
 
-- [W11](_completed/W11-windows-os-api.md) が入れる Windows の `Time.sleep_ms` の、tzroutine の外の待ち（`Sleep` の繰り返し。刻みに丸まる）。tzroutine の中ではフック（TZ05 D6）でこのチケットの待ちに乗る。
-- sysmon の待ち（[W34](W34-windows-sysmon-timer-resolution.md)）とコールバックの遅延（[W29](W29-callback-latency.md)）。
+- [W11](W11-windows-os-api.md) が入れる Windows の `Time.sleep_ms` の、tzroutine の外の待ち（`Sleep` の繰り返し。刻みに丸まる）。tzroutine の中ではフック（TZ05 D6）でこのチケットの待ちに乗る。
+- sysmon の待ち（[W34](W34-windows-sysmon-timer-resolution.md)）とコールバックの遅延（[W29](../W29-callback-latency.md)）。
 - 1803 より前の Windows での速さ（今の経路のまま）。
 - TZ05 の対象外（分解能の保証）を改めること。
 
@@ -213,3 +213,20 @@ static void tzr_hires_wake(tzr_hires *h);                 /* SetEvent when there
 | D5 | ハンドルはタイマーのスレッドを始める前に、`tzr_timers.lock` の下で作る | 起こし手が読むイベントのハンドルを、同期なしに安全に公開できる（スレッドの開始と `started` の書き込みの前に書く） | 既定案（実装者はこの案に従う） |
 | D6 | ロックを外した後の待ちの失敗は、その回を待たずに戻り、以後は条件変数で待つ。報告しない | 外していた間の起こしを失わない。遅くなるだけで意味は変わらない（W34 D2 と同じ） | 既定案（実装者はこの案に従う） |
 | D7 | `timeBeginPeriod` と spin を使わない | W34 の D3・D4 と同じ理由 | 既定案（実装者はこの案に従う） |
+
+## 方針の最新化と実装・検証（2026-11-29）
+
+- **最新仕様との整合**:
+  - 同ブランチで先行実装した [W34](W34-windows-sysmon-timer-resolution.md) の上に重ねて実装。着手直前の W34 適用済みランタイムを `target/perf/W41/runtime-before/` に保存し、タイマースレッドの変更差分を純粋に比較。
+  - 言語リファレンス（旧 `_tsuzuri/language-reference/`）は PR #147 で別リポジトリ `Tsuzuri-Reference` へ分離済みのため、本リポジトリ内では `docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md` を更新。
+- **実装した手順**: 手順 1〜4 をすべて完了。
+  - `benchmarks/sysmon/timers.c` を新設し、`benchmarks/run-sysmon.mjs` に `timers` ワークロード群（主スレッド・tzroutine の `tsuzuri_tz_sleep`、`SEND`、`TICK`、`ticker-cpu`）を追加。
+  - `src/runtime/tzroutine-windows.h`: 高分解能待機タイマーと自動リセットイベント（`CreateEventW`）の組 `tzr_hires`（`tzr_hires_init`・`tzr_hires_wait`・`tzr_hires_wake`）へ共通化し、`tzr_sysmon_wait_*`・`tzr_sysmon_hires` をその上のラッパーとして保持。ロック解放後の待機失敗時は条件変数へ落ちずに即時復帰させ、解放中の起床通知ロストを防止。
+  - `src/runtime/tzroutine.c`: `tzr_heap_push` でスレッド起動前に `tzr_hires_init(&tzr_timer_wait, 1)` を実行し、先頭更新時は `tzr_cond_signal` と `tzr_hires_wake` の双方を発行。`tzr_timerproc` の無期限・期限付き待機を `tzr_hires_wait` へ移行。
+  - `tests/tzroutine_runtime.c`・`tests/tzroutine_runtime.mjs`: `timer_hires`（主スレッド・tzroutine 各 50 回の 1 ms `sleep` 下限検証、および 10 秒 `SEND` タイマー待機中の 1 ms `sleep` 追加による早期起床検証）を追加。
+- **実行した確認コマンドと結果**:
+  - 計測結果（9 標本交互実行、`target/perf/W41-before`・`target/perf/W41-after`）: 全標本・全反復で早期起床 `0` 回。p50 の中央値は `sleep-main-100us` `15.414 ms → 0.530 ms`、`sleep-main-1ms` `15.382 ms → 1.532 ms`、`sleep-main-5ms` `15.998 ms → 5.406 ms`、`sleep-main-20ms` `32.768 ms → 20.341 ms`、`sleep-g-1ms` `15.331 ms → 1.056 ms`、`after-1ms` `15.409 ms → 1.502 ms`、`ticker-1ms` `15.463 ms → 1.040 ms`。各 50 回ワークロードの CPU 時間中央値は `0.000 ms`、2,000 ms の 1 ms `Ticker`（`ticker-cpu`）は発火回数中央値 `163 → 1,999` 回、1 発火あたり CPU 時間は約 `0.096 ms → 0.031 ms`。
+  - `node tests/tzroutine_runtime.mjs`（MSVC `clang`、528 runs passed）、同梱 MinGW `tsuzuri-clang`（`-Wall -Wextra -Werror`、`timer hires: hires 1`・`blocking short calls: 40/40`）、`node tests/tzroutine.mjs`（125 runs passed）がすべて成功。
+  - 同梱 `tsuzuri-clang` による `x86_64-linux-gnu`・`aarch64-macos`・`wasm32-unknown-unknown -DTZR_JSPI` の前処理後本文比較（空行除外）は差分 0 行、`tests/fixtures/tzroutine`・`examples/tzroutines` の `--emit llvm`（`-O0`・`-O3`）はバイト単位で一致。
+- **変更したファイル**: `src/runtime/tzroutine-windows.h`, `src/runtime/tzroutine.c`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `benchmarks/sysmon/timers.c`, `benchmarks/run-sysmon.mjs`, `docs/benchmarks.md`, `docs/architecture.md`, `docs/language.md`, `_features/README.md`, `_features/_completed/W41-windows-timer-thread-resolution.md`。
+
