@@ -157,3 +157,71 @@
 - **D10（委任で決定）**: 自動選択・フォールバック・能力検査を作らない。リンクしていなければ `E2002`、WebAssembly は `E1008`。`E2002` の案内に、`Blas`・`Lapack` のシンボルが未解決のときだけ `--framework Accelerate`・`-l openblas` の例を足す。理由: AGENTS.md「明示要求した利用不可バックエンドはエラー報告」。実行時にライブラリを探す仕組み（`dlopen`）は、リンクの方法を 2 つにし、失敗が実行時に移る。
 - **D11（委任で決定）**: 共有 CI に OpenBLAS を入れない。Linux の CI は参照実装で `Blas`・`Lapack` の引数の組み立て（先頭次元・転置フラグ・隠れた長さ・作業領域の問い合わせ）を確かめ、macOS の CI（`targets.yml`）は Accelerate でも確かめる。OpenBLAS は、リンカーが見つけたとき（か `TSUZURI_BLAS_LIBRARIES`）だけ実行する。Windows の CI には足さない（`windows.yml` は W34・W41 の作業と重なる。`Blas`・`Lapack` は Windows で実行していない）。
 - **D12（委任で決定）**: `Blas`・`Lapack` の関数は `pure` にしない（`@trusted` に性質を付けない）。理由: 丸めがスレッド数と実行ごとに変わりうるので、同じ入力に同じ出力という `pure` の契約を満たすと言えない。
+
+## 実装と検証（2026-11-29）
+
+委任（GUIDE D-65 の「委任による決定（2026-11-29、NC12）」）に基づき、実装手順 1〜3 のすべてを 1 つの PR で実装しました。チケットに Phase の区分はありません。
+
+**実装した内容**
+
+| 手順 | 内容 |
+| --- | --- |
+| 1 | `abi::Buffer` に `I8`・`I16`・`I64U`・`F32`・`Complex32`・`Complex64` を足した（14 種類）。native の `extern def` の `ref [T]`・`ref mut [T]`・`ref mut [T..]` は数値の 10 種類と `Complex<f32>`・`Complex<f64>` を写さずに渡す。native の `export def` は `Complex` を除く数値の配列を共有の引数に取り、`--emit header`・`bindings-cs`・`bindings-py`・`bindings-cpp` が対応する。WebAssembly は、到達した `extern` と `export` を `E1008` `abi_native_only` にする。診断の文を 3 つ改めた（`unsupported_extern_signature`・`unsupported_export_signature`・`abi_native_only`。コードと kind は増えていない） |
+| 2 | `tests/ffi_extensions.mjs`・`tests/ffi_extensions_host.c` に、`cblas_sgemm`・`cblas_dgemm`・`cblas_zgemm` と同じ形の C の関数、`Complex<f32>`・`i8`・`i16`・`i64u` のバッファ、同じ配列が同じアドレスで渡ることの検査を足した。`tests/host_bindings.mjs` に、C・Python・C++・C# から数値の配列を `export def` に渡す節を足した |
+| 3 | opt-in の std モジュール `std/Blas.tz`（4 関数）と `std/Lapack.tz`（5 関数）、未リンクのときの `E2002` の案内、`tests/blas_lapack.mjs` と参照実装 `tests/blas_lapack_reference.c`、`benchmarks/blas/`・`benchmarks/run-blas.mjs`、文書 |
+
+**実行したコマンドと結果**（macOS 27.2.1、Apple M1 Max、Apple clang 21.0.0、Node.js 20.19.6、.NET SDK 10.0.102、Python 3）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings` | 通過 |
+| `cargo test --locked --test ffi_numeric_buffers` | 7 件通過（`extern` の IR とコピーなし、`Complex` の配置、CBLAS の `declare`、拒否 20 例、WebAssembly の拒否 8 例と到達しない宣言、`export` の IR とヘッダー、ヘッダーの C の型） |
+| `cargo test --locked --test capabilities` | 19 件通過（`std_functions_that_call_std_externs_need_ffi` が新規。std の表は 107 → 116 行） |
+| `cargo nextest run --locked`（T1） | 1 回目は 3870 件中 3867 件通過（落ちた 3 件は下の「既存テストへの影響」の 2 件と、std の公開関数がすべて fixture に現れることを確かめる `effects_alloc_conservative`。fixture を `tests/fixtures/blas_lapack/` へ移して解消）。すべての変更の後の 2 回目は 3871 件すべて通過（4 件は skip） |
+| `node tests/ffi_extensions.mjs target/release/tsuzuri` | 通過（NC12 の節は native の `-O0`・`-O3`・`--backend fast`） |
+| `node tests/host_bindings.mjs target/release/tsuzuri` | 通過（NC12 の節は C・Python・C++20・C#） |
+| `node tests/blas_lapack.mjs target/release/tsuzuri` | 参照実装 16 件（共通 12 件と、読んだ領域の検査 4 件）と Accelerate 12 件を `-O0`・`-O3` で通過。未リンクの `E2002`、WebAssembly の `E1008`、呼ばないプログラムの IR に記号がないこと、wasm32・wasm64 のビルドも通過 |
+| `node scripts/conformance.mjs target/release/tsuzuri` | 270 件すべて通過（ABI-015〜018 が新規） |
+| `tsuzuri test --doc std --filter Blas`・`--filter Lapack` | 4 件・5 件通過（型検査だけの例。実行はライブラリが要るので `run=` を付けていない） |
+| `node scripts/check-spec.mjs`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-guide-lite.mjs` | 通過（規則 265 件・適合性テスト 270 件、生成ブロック 11 個、std は 64 モジュール 1543 関数） |
+| Tsuzuri-Reference: `node scripts/check-docs.mjs <変更した 7 ページ>` | 通過 |
+| `node benchmarks/run-blas.mjs target/release/tsuzuri --runs 3 --metrics target/perf/NC12-blas-20261129` | `docs/benchmarks.md` の「外部の BLAS・LAPACK の明示バックエンド」に記録 |
+
+**既存テストへの影響**
+
+- `tests/host_abi.rs` と `tests/extern_ref_mut.rs` は、`export def f :: ref [i32]`・`ref [i16u]` が `E1008` であることを固定していた。NC12 の仕様 1（`export def` でも `ref [f32]`・`ref [i32]` 等を扱う）で受け付けるようになったので、受理の例へ移し、拒否の例を `ref [bool]`・`ref [f16]`・`ref mut [i16u..]` に替えた。
+- `tests/capabilities.rs` の std の表と `tests/fixtures/capabilities/std-table.txt` に 9 行を足した。
+- ほかのテストの期待値は変えていない。
+
+**作業中に見つけて直した不具合**
+
+- **権限の解析の抜け**: `src/capabilities.rs` は、std の関数の権限を「私的な組み込み関数」と明示の表だけから求めていて、std が宣言する `extern` を数えなかった（これまで std に `extern` がなかった）。そのままでは、`[capabilities]` が `ffi` を許可しないパッケージでも `Blas.matmul` が `E1036` にならない。std の `extern` を参照する std の関数に `ffi` を与え（`Step::Extern`。使用の地点は利用者のコードが std の関数を参照した位置、出どころは std の宣言）、std の宣言はパッケージの `extern` の行から外した。
+- **W13 の文書の抜け**: `docs/language.md` に W13 の `ref mut`・可変バッファ・`@count` の記述がなく、「可変参照（`ref mut`）…を引数や戻り値に指定することはできず」という誤った文が残っていた。節「数値バッファと可変借用の引数」で W13 の分も書いた。`spec/rules/ABI.md` にも W13 の規則がなかったので、バッファの規則 ABI-015〜018 を足した。
+
+**チケットから外れた判断**
+
+「方針の最新化（2026-11-29）」と決定事項 D3〜D12 のとおり。主なもの: `Linalg.*_blas` ではなく別のモジュール `Blas`・`Lapack`、LAPACKE ではなく Fortran の記号、`export def` は共有の引数だけ（結果と `Complex` は足さない）、WebAssembly は `abi_native_only`、CI に OpenBLAS を入れない。
+
+**確かめていないこと**
+
+- Windows と Linux での `Blas`・`Lapack` の実行（Linux は CI の `ci.yml` が参照実装で確かめる。Windows の CI には足していない）。OpenBLAS・MKL・BLIS での実行（この機械には Accelerate だけがある。`tests/blas_lapack.mjs` は、リンカーが OpenBLAS を見つけたときと `TSUZURI_BLAS_LIBRARIES` を指定したときに実行する）。
+- 2147483647 を超える軸の `DimensionTooLarge`（16 GiB を超える配列が要る。表示の文だけを確かめた）と、`IllegalArgument`（ライブラリが引数を拒否した場合。正しい引数では起きない）。
+- `Blas.matmul` が C の直接の呼び出しより遅い分（1 要素あたり約 0.6 ns）の原因。結果の配列を 0 で埋める走査が候補だが、生成コードは確かめていない。0 で埋めずに確保する口（`calloc` に当たるもの）は std にない。
+
+**更新した文書**
+
+- `docs/language.md`: 「ホスト関数のインポート」の型の列挙と可変参照の文、新しい節「数値バッファと可変借用の引数」、「公開 ABI」の表と段落、予約モジュール名、権限（E15）の段落、`Linalg` の節、新しい節「Blas / Lapack」。
+- `docs/architecture.md`: 新しい節「C ABI の数値バッファと Blas・Lapack（NC12）」。
+- `docs/benchmarks.md`: 新しい節「外部の BLAS・LAPACK の明示バックエンド（NC12、2026-11-29）」。
+- `README.md`: 機能の一覧、予約名の表、`extern` の箇条、「変更の種類別」の表、ベンチマークのコマンド。
+- `spec/rules/ABI.md`・`spec/README.md`: ABI-015〜018。
+- `_features/README.md`・`_features/GUIDE.md`（D-55 の表、D-65 の委任による決定）・`_features/NC13`・`_features/NC14`（NC12 が提供した形）。
+- 別リポジトリ Tsuzuri-Reference: `docs/stdlib/numeric/blas-lapack.md`（新規）、`docs/compiler/native-interop.md`、`docs/index.md`、`docs/stdlib/conventions.md`、`docs/modules/namespaces-and-modules.md`、`docs/modules/imports-and-visibility.md`、`docs/modules/packages.md`。
+
+**変更したファイル**
+
+- コンパイラ: `src/abi.rs`、`src/bindings.rs`、`src/bindings_native.rs`、`src/capabilities.rs`、`src/check.rs`、`src/driver.rs`、`src/llvm.rs`、`src/llvm_abi.rs`、`src/llvm_imports.rs`、`src/stdlib.rs`。
+- std: `std/Blas.tz`（新規）、`std/Lapack.tz`（新規）。
+- テスト: `tests/ffi_numeric_buffers.rs`（新規）、`tests/blas_lapack.mjs`（新規）、`tests/blas_lapack_reference.c`（新規）、`tests/fixtures/blas_lapack/Main.tz`（新規）、`tests/fixtures/blas_lapack_probes/Probes.tz`（新規）、`tests/conformance/ABI/ABI-015`〜`ABI-018`（新規）、`tests/capabilities.rs`、`tests/fixtures/capabilities/std-table.txt`、`tests/extern_ref_mut.rs`、`tests/host_abi.rs`、`tests/ffi_extensions.mjs`、`tests/ffi_extensions_host.c`、`tests/host_bindings.mjs`、`tests/std_argument_order.rs`、`tests/std_examples.rs`。
+- ベンチマーク: `benchmarks/blas/Main.tz`（新規）、`benchmarks/blas/native.c`（新規）、`benchmarks/run-blas.mjs`（新規）。
+- そのほか: `.github/workflows/ci.yml`・`targets.yml`（`blas_lapack.mjs`）、`scripts/check-cli-docs.mjs`（`STD_PAGES`）、`vsc/src/core.ts`（`libraryModules`）。
