@@ -298,8 +298,9 @@ fn corpus_table() -> BTreeMap<String, CapabilitySet> {
 fn std_table_file_lists_the_88_functions() {
     let expected = std::fs::read_to_string("tests/fixtures/capabilities/std-table.txt").unwrap();
     let lines: Vec<&str> = expected.lines().collect();
-    // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file.
-    assert_eq!(lines.len(), 107);
+    // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file;
+    // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares.
+    assert_eq!(lines.len(), 116);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {
@@ -621,6 +622,82 @@ fn extern_needs_ffi_and_trusted_does_not_change_it() {
         "the root package may not use capability 'ffi' ('c_abs'); add \"ffi\" to allow in [capabilities]"
     );
     assert_eq!(error.related[0].role, RelatedRole::DeclaredHere);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// NC12: std declares `extern` functions (`std/Blas.tz`, `std/Lapack.tz`). The std function that
+/// names one uses `ffi`, so a policy without `ffi` refuses it; the declarations of std are no
+/// rows of a package.
+#[test]
+fn std_functions_that_call_std_externs_need_ffi() {
+    let root = scratch("std-extern");
+    let main = "def product :: ref Tensor.View<f64> -> f64
+fn product view =
+    match Blas.matmul view view with
+    | Result.Ok c -> (Tensor.as_array (ref c))[0]
+    | Result.Error _ -> 0.0
+
+def main :: unit -> i32 = \\() ->
+    let a = Tensor.of_array [1, 1] [2.0]
+    let va = Tensor.view (ref a)
+    let solved = match Lapack.solve (ref va) (ref va) with
+        | Result.Ok _ -> 1i32
+        | Result.Error _ -> 0i32
+    if product (ref va) > 0.0 then solved else 0i32
+";
+    write(&root, "Main.tz", main);
+    write(
+        &root,
+        "Tsuzuri.toml",
+        "[package]\nname = \"backend\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"stdio\"]\n",
+    );
+    let errors = check_errors(&root);
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "the root package may not use capability 'ffi' ('Blas.matmul'); add \"ffi\" to allow in [capabilities]",
+            "the root package may not use capability 'ffi' ('Lapack.solve'); add \"ffi\" to allow in [capabilities]",
+        ]
+    );
+    for error in &errors {
+        assert_eq!(error.code, "E1036", "{error:?}");
+    }
+    // The sites are the references to the std functions, and the source of each is the
+    // declaration in std: `cblas_dgemm` at 39:34 of std/Blas.tz and `dgesv` at 41:29 of
+    // std/Lapack.tz (counted in the files; a source is named by its module).
+    let project = Project::load(&root).unwrap();
+    let analysis = analysis_of(&project, AnalysisKind::Program);
+    assert_eq!(
+        root_sites(&project, &analysis),
+        [
+            (3, 11, "Blas.matmul".to_owned(), Capability::Ffi),
+            (10, 24, "Lapack.solve".to_owned(), Capability::Ffi),
+        ]
+    );
+    let declared: Vec<(String, usize, usize)> = analysis
+        .sites
+        .iter()
+        .map(|(_, site)| {
+            let span = site.source_span.unwrap();
+            let source = &project.sources[span.source.unwrap()];
+            let (line, column) = tsuzuri::diagnostic::location(&source.text, span.start);
+            assert_eq!(site.primitive, None);
+            (source.name.clone(), line, column)
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        [("Blas".to_owned(), 39, 34), ("Lapack".to_owned(), 41, 29),]
+    );
+    assert!(analysis.externs.is_empty(), "{:?}", analysis.externs);
+    // With `ffi` allowed the same program passes.
+    write(
+        &root,
+        "Tsuzuri.toml",
+        "[package]\nname = \"backend\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"ffi\", \"stdio\"]\n",
+    );
+    assert!(check_errors(&root).is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 

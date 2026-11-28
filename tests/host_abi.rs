@@ -493,13 +493,18 @@ fn classifies_borrowed_buffers_owned_results_and_scalar_records() {
         "export def text :: ref utf8string -> utf8string\nfn text value = Utf8String.clone value",
         "record Inner { small: i8, flag: bool }\nrecord Outer { inner: Inner, count: i64 }\nexport def update :: ref Outer -> Outer\nfn update value = { deref value with count = value.count + 1 }",
         "record Pair<'a> { first: 'a, second: 'a }\nexport def pair :: Pair<i64> -> Pair<i64>\nfn pair value = value",
+        // NC12: a native export takes a shared array of any number type (WebAssembly refuses it
+        // when it emits the module: `tests/ffi_numeric_buffers.rs`).
+        "export def count :: ref [i32] -> i64\nfn count values = values.length",
+        "export def count :: ref [f32] -> i64\nfn count values = values.length",
     ] {
         analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
     }
     for source in [
         "export def bad :: [i64] -> i64\nfn bad values = values.length",
         "export def bad :: ref mut [i64] -> unit\nfn bad values = ()",
-        "export def bad :: ref [i32] -> i64\nfn bad values = values.length",
+        "export def bad :: ref [bool] -> i64\nfn bad values = values.length",
+        "export def bad :: ref [f16] -> i64\nfn bad values = values.length",
         "export def bad :: [i32]\nfn bad = [1i32]",
         "export def bad :: ref [string] -> i64\nfn bad values = values.length",
         "export def bad :: ref i64 -> i64\nfn bad value = deref value",

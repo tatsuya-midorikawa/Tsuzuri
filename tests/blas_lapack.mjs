@@ -34,7 +34,7 @@ function execute(program, args, success = true) {
 function project(name, parts, native) {
   const directory = join(root, name);
   mkdirSync(directory);
-  for (const part of parts) cpSync(join(repository, "tests/fixtures/blas_lapack", part), directory, { recursive: true });
+  for (const part of parts) cpSync(join(repository, "tests/fixtures", part), directory, { recursive: true });
   writeFileSync(join(directory, "Tsuzuri.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2028"\n\n[native]\n${native}\n`);
   return directory;
 }
@@ -60,7 +60,7 @@ try {
   const math = isWindows || isMac ? "" : '\nlibraries = ["m"]';
   // The manifest takes paths relative to the project, so the object stands beside the sources.
   const objectName = isWindows ? "reference.obj" : "reference.o";
-  const withReference = project("reference", ["common", "reference"], `link = ["${objectName}"]${math}`);
+  const withReference = project("reference", ["blas_lapack", "blas_lapack_probes"], `link = ["${objectName}"]${math}`);
   cpSync(reference, join(withReference, objectName));
   for (const optimization of ["-O0", "-O3"]) {
     const passed = runTests(withReference, optimization);
@@ -102,7 +102,7 @@ try {
     }
   }
   if (native) {
-    const withLibrary = project("library", ["common"], native);
+    const withLibrary = project("library", ["blas_lapack"], native);
     for (const optimization of ["-O0", "-O3"]) {
       const passed = runTests(withLibrary, optimization);
       assert.equal(passed, 12, `the common fixture has 12 tests, not ${passed}`);
