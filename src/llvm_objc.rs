@@ -11,7 +11,7 @@ use super::*;
 
 /// The libobjc functions that the compiler calls, with their `declare` lines. The IR declares
 /// each one once, and only when the program's own `extern` does not declare the symbol already.
-const RUNTIME: [(&str, &str); 6] = [
+const RUNTIME: [(&str, &str); 7] = [
     ("objc_retain", "declare ptr @objc_retain(ptr)"),
     ("objc_release", "declare void @objc_release(ptr)"),
     (
@@ -30,6 +30,11 @@ const RUNTIME: [(&str, &str); 6] = [
     (
         "objc_autoreleasePoolPop",
         "declare void @objc_autoreleasePoolPop(ptr)",
+    ),
+    // M23: the writeback of an object out-parameter, clang's `-O0` ARC function.
+    (
+        "objc_storeStrong",
+        "declare void @objc_storeStrong(ptr, ptr)",
     ),
 ];
 
@@ -181,6 +186,15 @@ impl FunctionEmitter<'_, '_> {
     pub(super) fn objc_release(&mut self, object: &str) {
         self.globals.objc.runtime("objc_release");
         self.instruction(format!("call void @objc_release(ptr {object})"));
+    }
+
+    /// `objc_storeStrong(place, object)` (M23): the place retains `object` and releases what it
+    /// held; nothing happens when both are the same object.
+    pub(super) fn objc_store_strong(&mut self, place: &str, object: &str) {
+        self.globals.objc.runtime("objc_storeStrong");
+        self.instruction(format!(
+            "call void @objc_storeStrong(ptr {place}, ptr {object})"
+        ));
     }
 
     /// Retains a +0 result that came without the attached-call bundle: the result of a call

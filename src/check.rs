@@ -10625,6 +10625,9 @@ fn check_modules_collect(
                                 function.name.span,
                             ));
                         }
+                        Some(crate::abi::ObjcMisuse::InoutObject) => {
+                            return Err(objc_inout_object(function.name.span));
+                        }
                         Some(crate::abi::ObjcMisuse::Position) => {
                             return Err(objc_position(function.name.span));
                         }
@@ -12099,7 +12102,16 @@ pub(crate) fn constant_string(
 fn objc_position(span: Span) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::ObjcObjectPosition,
-        "an Objective-C type cannot be here: an extern function takes an object as 'ref C' or 'Maybe<ref C>' and returns 'C' or 'Maybe<C>', and 'ObjC.Class' and 'ObjC.Sel' are also arguments of a static callback; exports, '@c_layout' fields, FnPtr, callbacks, extern views, 'ref mut' and buffers take none",
+        "an Objective-C type cannot be here: an extern function takes an object as 'ref C' or 'Maybe<ref C>' or as the out-parameter 'ref mut Maybe<C>' and returns 'C' or 'Maybe<C>', and 'ObjC.Class' and 'ObjC.Sel' are also arguments of a static callback; exports, '@c_layout' fields, FnPtr, callbacks, extern views, other 'ref mut' forms and buffers take none",
+        span,
+    )
+}
+
+/// M23: `E1008` `objc_inout_object` at `span`: `ref mut C` in an extern function or a member.
+fn objc_inout_object(span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcInoutObject,
+        "an Objective-C object out-parameter is 'ref mut Maybe<C>': the callee may leave it nil or write nil, and an in-out '__strong' parameter is not supported",
         span,
     )
 }
@@ -13470,6 +13482,7 @@ fn validate_objc_member(
                 span,
             ));
         }
+        Err(crate::abi::ObjcMemberError::InoutObject) => return Err(objc_inout_object(span)),
         Err(crate::abi::ObjcMemberError::Position) => return Err(objc_position(span)),
         Err(crate::abi::ObjcMemberError::Type) => {
             return Err(Diagnostic::of(

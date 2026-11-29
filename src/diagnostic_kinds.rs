@@ -365,6 +365,7 @@ diagnostic_kinds! {
         (ObjcClassBaseCycle, "objc_class_base_cycle", "E1008"),
         (ObjcClassMainBase, "objc_class_main_base", "E1008"),
         (ObjcClassSyncBase, "objc_class_sync_base", "E1008"),
+        (ObjcInoutObject, "objc_inout_object", "E1008"),
         (ObjcInvalidSelector, "objc_invalid_selector", "E1008"),
         (ObjcMemberType, "objc_member_type", "E1008"),
         (ObjcMethodNotCalled, "objc_method_not_called", "E1008"),

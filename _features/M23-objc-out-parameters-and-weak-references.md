@@ -14,6 +14,20 @@
 | 手本にする既存実装 | `src/llvm_imports.rs` の `host_call` の `CopyOut`（87-99 行）と `finish_copy_outs`（380-413 行。W13）、`src/abi.rs` の `extern_parameter`（601 行）・`has_invalid_extern_maybe`（625 行）、`src/llvm_abi.rs` の `nullable_to_c`（1032 行）。箱は `src/llvm_anchor.rs:61` の `@tz.alloc`、不透明な std の record は `std/Anchor.tz:3` と [M04](M04-objc-blocks.md) の D10。出力引数の前例は [W25](W25-extern-interface-com.md) の仕様 4。独立した参照は clang の `-fobjc-arc -S -emit-llvm`（GUIDE-LITE §2 規則 10） |
 | 主な影響ファイル | `src/abi.rs`, `src/check.rs`, `src/llvm_imports.rs`, `src/llvm_objc.rs`（M01 が作る）, `src/llvm.rs`, `src/polymorph.rs`, `src/effects.rs`, `src/pure_rules.rs`, `src/kg/effects.rs`, `src/capabilities.rs`, `src/pinned_rules.rs`, `src/diagnostic_kinds.rs`, `src/explain/codes/E1008.md`, `tests/objc_out_params.rs`（新規）, `tests/objc_out_params.mjs`（新規）, `tests/objc_out_params_host.m`（新規）, `tests/fixtures/objc_out_params/Main.tz`（新規）, Phase 2 の `tests/objc_weak.rs`・`tests/objc_weak.mjs`・`tests/objc_weak_host.m`・`tests/fixtures/objc_weak/Main.tz`（新規）, `.github/workflows/targets.yml`, `docs/language.md`, `docs/architecture.md`, `_tsuzuri/language-reference/compiler/objective-c.md`（M01 が作る）, `_tsuzuri/language-reference/compiler/native-interop.md`, `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md`, `_features/README.md` |
 
+## 方針の最新化（2026-11-29、HEAD `73facbd3`）
+
+着手の時点の HEAD と仕様に照らして、次を改めた。起票の後に M09・M10・M15・M17・M19 が入り、M03・M04・M05 は入っていない。「現状」1・3・5・6 は HEAD で再現した（3 の宣言は今も `E1008` `objc_object_position`、5 は同じ libobjc の 2 行と exit 139、6 の clang の並びは同じ）。
+
+1. **書き戻しの位置（仕様 2・3、テスト計画の TZ08 の行）**: 仕様 3 の「`with_blocking_externs` で包まないので、書き戻しは `tsuzuri_tz_blocking_exit` の後に来る」とテスト計画の「spawn するプログラムで `objc_storeStrong` は `tsuzuri_tz_blocking_exit` の後」は、M10 が後続に残した契約（GUIDE D-67 の「委任による決定（2026-11-29、M10）」: autorelease された物体を受ける呼び出しは、物体を retain するまでを呼び出しと同じブロッキングの包みの中に置く）と仕様 2 の最後の段落に反する。包みの外で retain すると、その間の横取りで M10 の区間の pool が書かれた物体を解放しうる。ブロッキングの包みを使うプログラム（`Globals::blocking_externs`）では、物体の出力引数を持つ呼び出しの前に `tsuzuri_tz_blocking_enter` を自分で置き、W14 の素の retain と書き戻し（`objc_storeStrong`）の後に `tsuzuri_tz_blocking_exit` を置く（`host_call` の `bracket_retain` と同じ形。後工程の pass は包みの中の呼び出しをもう包まない）。包みを使わないプログラムの並びは仕様 3 のまま。
+2. **Phase 2 も実装する**: 利用者が「実装完了までに複数フェーズある場合には、すべてのフェーズを完了させること」と求めた（GUIDE D-67 の「委任による決定（2026-11-29、M23）」）。
+3. **型引数を持つ std の record の置き場（Phase 2、M04 の D10）**: M04 は入っていないので M23 が作る。`ObjC` は「std のファイルを持たない組み込みのモジュール」だったが、opt-in の `std/ObjC.tz`（名前 `ObjC` で読み込む。`stdlib::OPT_IN`）を足し、`record Weak<'c> { location: i64 }` と `instance Drop<Weak<'c>>` を置く。drop の本体は非公開の組み込み `ObjC.__destroy_weak`（`Anchor.__release` と同じ形）。性質は名前で付ける: Drop の instance があるので Copy・捕捉・Clone はなく、型引数 `C` を値の部分として数える（`Anchor<'a>` と同じ。`type_arena` の子）ので Send・Sync・`pinned`・`objc_object_position` は `C` に従う。M04 の `ObjC.Block<F>` は同じファイルに record を足して同じ仕組みを使う。`ObjC` を書くプログラムはこのファイルも読むが、`ObjC.Weak` を使わなければ IR・header・`check --json` は変わらない（受け入れ条件で、M01・M02・M10 の `tests/objc/` を含めて確かめる）。
+4. **E2E の置き場**: M01 の実装で、Objective-C に到達する E2E のプログラムは `tests/fixtures/` でなく `tests/objc/` に置くと決めた（リポジトリ全体のテストが fixture をホストの target で作るため。GUIDE D-67 の「委任による決定（2026-11-27）」）。`tests/fixtures/objc_out_params`・`tests/fixtures/objc_weak` は `tests/objc/out_params`・`tests/objc/weak` に読み替える。
+5. **プール**: M10 が入ったので、E2E と完了の例のプールは `ObjC.with_autorelease_pool` で書く。
+6. **M05**: 入っていないので、例外の経路の case（`exception`、`tzout_throw_after_write`）は作らない。M05 が足す（M05 の仕様 2 は、正常の後続のブロックだけが書き戻すと決めている）。
+7. **文書の置き場**: `_tsuzuri/language-reference/...` は、別リポジトリ Tsuzuri-Reference の `docs/...`（`docs/compiler/objective-c.md`・`docs/compiler/native-interop.md`・`docs/stdlib/conventions.md`）に読み替える。
+8. **`objc_object_position` の文**: M01 の文は「`ref mut` ... take none」と言い、出力引数を足すと誤りになるので、`ref mut Maybe<C>` の出力引数を書き足す。
+9. 行番号（`src/llvm_imports.rs` の `host_call`・`CopyOut`、`src/abi.rs` の関数）は起票の時点のもので、HEAD では違う。
+
 ## 実装者向け早見
 
 - 範囲: Phase 1 は `extern def`（M01）とメンバー（M02）の引数に `ref mut Maybe<C>`（`C` は ObjC の物体の型）を許し、clang の ARC の pass-by-writeback と同じに下げる。呼ぶ前に場所の値を一時の領域へ写し（retain しない）、戻った後に `objc_storeStrong(場所, 一時の領域の値)` を呼ぶ。Phase 2 は弱い参照 `ObjC.Weak<C>` と `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak` を足し、弱い参照の場所をアドレスの変わらないヒープの箱に置く。
