@@ -2806,23 +2806,24 @@ static void cb_urgent_caller(void *arg) {
 
 static void test_callback_urgent(void) {
     /* 1. Direct `tzr_preempt_scan` check on a young running P (`now - seen_at == 0 < TZR_PREEMPT_AFTER`)
-     * while sysmon is parked under `tzr_sysmon_state.lock`: an ordinary waiter does NOT preempt a
-     * young P, whereas an urgent waiter DOES. */
+     * while sysmon is parked: acquire `tzr_sched.lock` before `tzr_sysmon_state.lock` to match the
+     * runtime lock order (`tzr_startm -> tzr_pidleget -> tzr_sysmon_kick`). */
     {
         void *warm = tsuzuri_tz_scope_enter();
         tsuzuri_tz_scope_leave(warm);
         tzr_sysmon_start();
         for (;;) {
             while (!atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire)) tzr_os_yield();
+            tzr_mutex_lock(&tzr_sched.lock);
             tzr_mutex_lock(&tzr_sysmon_state.lock);
             if (atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire)
                 && atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) == tzr_sched.nprocs)
                 break;
             tzr_mutex_unlock(&tzr_sysmon_state.lock);
+            tzr_mutex_unlock(&tzr_sched.lock);
         }
         tzr_p *p0 = tzr_sched.allp[0];
         tzr_m fake_runm = {0}, reg_waiter = {0}, urg_waiter = {0};
-        tzr_mutex_lock(&tzr_sched.lock);
         int saved_npidle = atomic_load(&tzr_sched.npidle);
         int saved_status = atomic_load(&p0->status);
         tzr_m *saved_runm = atomic_load(&p0->runm);
@@ -2860,8 +2861,8 @@ static void test_callback_urgent(void) {
         atomic_store(&p0->runm, saved_runm);
         atomic_store(&p0->status, saved_status);
         atomic_store(&tzr_sched.npidle, saved_npidle);
-        tzr_mutex_unlock(&tzr_sched.lock);
         tzr_mutex_unlock(&tzr_sysmon_state.lock);
+        tzr_mutex_unlock(&tzr_sched.lock);
     }
 
     /* 2. End-to-end check through real `tsuzuri_tz_blocking_exit()` + real `tsuzuri_tz_callback_enter()`:
