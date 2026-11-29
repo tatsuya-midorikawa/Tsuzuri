@@ -847,8 +847,32 @@ pub(super) fn collect(
                 class.name.span,
                 class.header_with(&typed(&class.name.text)),
             );
-            for member in &class.members {
+            for proto in &class.protocols {
+                type_entry(&mut index, proto, module.name, names, &types, links, true);
+            }
+            let objc_info = names
+                .objc
+                .classes
+                .get(&format!("{}.{}", module.name, class.name.text));
+            for (mi, member) in class.members.iter().enumerate() {
                 index.document(&member.name, member.doc.as_ref());
+                if let (Some(imp), Some(imp_id)) = (
+                    &member.implementation,
+                    objc_info
+                        .and_then(|c| c.members.get(mi))
+                        .and_then(|m| m.implementation),
+                ) && imp.span.source.is_some()
+                    && let Some(&definition) =
+                        links.callables.get(&functions[imp_id].qualified_name())
+                {
+                    let start = imp
+                        .span
+                        .end
+                        .saturating_sub(index.definitions[definition].name.len());
+                    if start >= imp.span.start {
+                        index.reference(Span { start, ..imp.span }, definition, Role::Read);
+                    }
+                }
             }
         }
         for category in &program.extern_categories {
@@ -864,6 +888,9 @@ pub(super) fn collect(
                 protocol.name.span,
                 protocol.header_with(&typed(&protocol.name.text)),
             );
+            for base in &protocol.bases {
+                type_entry(&mut index, base, module.name, names, &types, links, true);
+            }
             for member in &protocol.members {
                 index.document(&member.name, member.doc.as_ref());
             }
