@@ -11796,6 +11796,33 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
     ];
 
     #[test]
+    fn passes_insert_before_a_personality() {
+        // M05: the stack probe goes before the personality of a boundary's helper (and before the
+        // debug location or the brace of any other header, as before).
+        let helper = "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret { i1, ptr } zeroinitializer\n}\n";
+        assert!(with_stack_probes(helper.to_owned(), true).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind \"probe-stack\"=\"inline-asm\" personality ptr @__objc_personality_v0 {\n"
+        ));
+        for (header, at) in [
+            ("define void @f() nounwind personality ptr @p {", Some(25)),
+            ("define void @f() nounwind !dbg !7 {", Some(25)),
+            ("define void @f() nounwind {", Some(25)),
+        ] {
+            assert_eq!(header_insertion(header), at, "{header}");
+        }
+        // The helper brackets its invoke and declares the bracket's functions: the pass that
+        // brackets extern calls does not declare them a second time.
+        let ir = "declare void @tsuzuri_tz_blocking_enter()\ndeclare void @tsuzuri_tz_blocking_exit()\ndeclare void @ext()\ndefine internal void @h() {\nentry:\n  call void @tsuzuri_tz_blocking_enter()\n  call void @tsuzuri_tz_blocking_exit()\n  call void @ext()\n  ret void\n}\n";
+        let output = with_blocking_externs(
+            ir.to_owned(),
+            &BTreeSet::from(["ext".to_owned()]),
+            &BTreeSet::new(),
+        );
+        assert!(duplicate_declarations(&output).is_empty(), "{output}");
+        assert!(output.contains("  call void @tsuzuri_tz_blocking_enter()\n  call void @ext()\n  call void @tsuzuri_tz_blocking_exit()\n"));
+    }
+
+    #[test]
     fn unique_declarations_keep_the_first_and_leave_clean_ir_unchanged() {
         // IR without a repeated symbol is returned byte for byte, with or without a final newline.
         for clean in [

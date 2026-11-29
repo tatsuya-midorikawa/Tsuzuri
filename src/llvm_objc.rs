@@ -446,7 +446,9 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&units, &units_block, &done_block);
         self.begin(&units_block);
         // `-getCharacters:range:` takes the NSRange by value, as clang passes it: `[2 x i64]`.
-        let range = self.value(format!("insertvalue [2 x i64] zeroinitializer, i64 {length}, 1"));
+        let range = self.value(format!(
+            "insertvalue [2 x i64] zeroinitializer, i64 {length}, 1"
+        ));
         let selector = self.objc_selref("getCharacters:range:");
         self.objc_bracketed(format!(
             "call void @objc_msgSend(ptr {text}, ptr {selector}, ptr {data}, [2 x i64] {range})"

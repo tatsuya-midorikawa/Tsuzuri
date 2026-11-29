@@ -191,14 +191,17 @@ fn boundary_result_is_accepted_only_on_extern_results() {
         (false, "i64".to_owned())
     );
     // `copy` names a family: the boundary's object result is +1 like the plain member's.
-    let retained = module.functions.iter().find_map(|function| match &function.body.kind {
-        TypedExprKind::HostCall(import, _) => import
-            .objc
-            .as_ref()
-            .filter(|send| send.display == "TzThrower.copy_maybe")
-            .map(|send| send.retained),
-        _ => None,
-    });
+    let retained = module
+        .functions
+        .iter()
+        .find_map(|function| match &function.body.kind {
+            TypedExprKind::HostCall(import, _) => import
+                .objc
+                .as_ref()
+                .filter(|send| send.display == "TzThrower.copy_maybe")
+                .map(|send| send.retained),
+            _ => None,
+        });
     assert_eq!(retained, Some(true));
 
     // In ordinary code the type is an ordinary type: a field, a match, a function of `Result`.
@@ -323,11 +326,16 @@ fn boundary_lowers_to_invoke_only_where_declared() {
     assert!(calls.len() > numbers.len(), "{}", calls.join("\n"));
     for number in &numbers {
         assert!(
-            calls.iter().any(|call| call.contains(&format!("{number}("))),
+            calls
+                .iter()
+                .any(|call| call.contains(&format!("{number}("))),
             "{number}"
         );
         let lines = body(&ir, &format!("{number}("));
-        let invokes: Vec<&&str> = lines.iter().filter(|line| line.contains("invoke ")).collect();
+        let invokes: Vec<&&str> = lines
+            .iter()
+            .filter(|line| line.contains("invoke "))
+            .collect();
         assert_eq!(invokes.len(), 1, "{}", lines.join("\n"));
         assert!(invokes[0].ends_with(" to label %ok unwind label %catch"));
         // The landing pad catches Objective-C objects only, and retains the object between
@@ -340,8 +348,14 @@ fn boundary_lowers_to_invoke_only_where_declared() {
             lines[pad].trim(),
             "%lp = landingpad { ptr, i32 } catch ptr @OBJC_EHTYPE_id"
         );
-        assert_eq!(lines[pad + 2].trim(), "%object = call ptr @objc_begin_catch(ptr %raw)");
-        assert_eq!(lines[pad + 3].trim(), "%kept = call ptr @objc_retain(ptr %object)");
+        assert_eq!(
+            lines[pad + 2].trim(),
+            "%object = call ptr @objc_begin_catch(ptr %raw)"
+        );
+        assert_eq!(
+            lines[pad + 3].trim(),
+            "%kept = call ptr @objc_retain(ptr %object)"
+        );
         assert_eq!(lines[pad + 4].trim(), "call void @objc_end_catch()");
         // The only call that may throw is the invoke: no other call to the host.
         for line in &lines {
@@ -380,9 +394,14 @@ fn boundary_lowers_to_invoke_only_where_declared() {
             "{declaration}\n{ir}"
         );
     }
-    assert!(!ir.lines().any(|line| line.starts_with("declare") && line.contains("nounwind") && line.contains("objc_msgSend")));
+    assert!(!ir.lines().any(|line| line.starts_with("declare")
+        && line.contains("nounwind")
+        && line.contains("objc_msgSend")));
     // The functions that call a helper keep their headers: no personality, still `nounwind`.
-    for line in ir.lines().filter(|line| line.starts_with("define ") && line.contains("@tz.fn.")) {
+    for line in ir
+        .lines()
+        .filter(|line| line.starts_with("define ") && line.contains("@tz.fn."))
+    {
         assert!(!line.contains("personality"), "{line}");
         assert!(line.contains("nounwind"), "{line}");
     }
@@ -514,14 +533,24 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(helper.len(), 1, "{ir}");
     let lines = body(&ir, "@tz.objc.boundary.0(");
     assert_eq!(lines[1].trim(), "call void @tsuzuri_tz_blocking_enter()");
-    assert!(lines[2].contains("invoke i64 @tzhost_value("), "{}", lines[2]);
+    assert!(
+        lines[2].contains("invoke i64 @tzhost_value("),
+        "{}",
+        lines[2]
+    );
     let end_catch = lines
         .iter()
         .position(|line| line.contains("call void @objc_end_catch()"))
         .unwrap();
-    assert_eq!(lines[end_catch + 1].trim(), "call void @tsuzuri_tz_blocking_exit()");
+    assert_eq!(
+        lines[end_catch + 1].trim(),
+        "call void @tsuzuri_tz_blocking_exit()"
+    );
     let ok = lines.iter().position(|line| *line == "ok:").unwrap();
-    assert_eq!(lines[ok + 1].trim(), "call void @tsuzuri_tz_blocking_exit()");
+    assert_eq!(
+        lines[ok + 1].trim(),
+        "call void @tsuzuri_tz_blocking_exit()"
+    );
     assert_eq!(
         lines
             .iter()
@@ -537,12 +566,20 @@ def main :: unit -> i32 = \\() ->
         .iter()
         .position(|line| line.contains("call { i1, ptr, i64 } @tz.objc.boundary.0("))
         .unwrap();
-    assert!(!all[call - 1].contains("@tsuzuri_tz_blocking_enter"), "{}", all[call - 1]);
+    assert!(
+        !all[call - 1].contains("@tsuzuri_tz_blocking_enter"),
+        "{}",
+        all[call - 1]
+    );
     let host = all
         .iter()
         .position(|line| line.contains("call i64 @tzhost_other()"))
         .unwrap();
-    assert!(all[host - 1].contains("@tsuzuri_tz_blocking_enter"), "{}", all[host - 1]);
+    assert!(
+        all[host - 1].contains("@tsuzuri_tz_blocking_enter"),
+        "{}",
+        all[host - 1]
+    );
     for declaration in [
         "declare void @tsuzuri_tz_blocking_enter()",
         "declare void @tsuzuri_tz_blocking_exit()",
@@ -600,7 +637,9 @@ def main :: unit -> i32 = \\() ->
         let name = helper[at..].split('(').next().unwrap();
         let lines = body(&main_class, &format!("{name}("));
         assert!(
-            !lines.iter().any(|line| line.contains("@tsuzuri_tz_blocking_")),
+            !lines
+                .iter()
+                .any(|line| line.contains("@tsuzuri_tz_blocking_")),
             "{}",
             lines.join("\n")
         );
@@ -659,7 +698,11 @@ def main :: unit -> i32 = \\() ->
         if !cfg!(target_os = "macos") && args.contains(&"object") {
             continue;
         }
-        let out = root.join(if args.contains(&"object") { "out.o" } else { "out.ll" });
+        let out = root.join(if args.contains(&"object") {
+            "out.o"
+        } else {
+            "out.ll"
+        });
         let output = Command::new(bin())
             .arg("build")
             .arg(&root)
@@ -679,7 +722,10 @@ def main :: unit -> i32 = \\() ->
             assert_eq!(helpers.len(), 1, "{args:?}");
             let header = helpers[0];
             let personality = header.find(" personality ").unwrap();
-            assert!(header.find("\"probe-stack\"").unwrap() < personality, "{header}");
+            assert!(
+                header.find("\"probe-stack\"").unwrap() < personality,
+                "{header}"
+            );
             if let Some(frame) = header.find("\"frame-pointer\"") {
                 assert!(frame < personality, "{header}");
             }
@@ -724,7 +770,8 @@ def keep :: own ObjC.Exception -> unit = \\e ->
 ",
     );
     // The type of the readers.
-    let module = accepts("def f :: ref ObjC.Exception -> string = \\e -> ObjC.exception_reason e\n");
+    let module =
+        accepts("def f :: ref ObjC.Exception -> string = \\e -> ObjC.exception_reason e\n");
     let types = module.types();
     let f = module.functions.iter().find(|f| f.name == "f").unwrap();
     assert_eq!(
@@ -788,16 +835,28 @@ export def run :: i64 = \\() ->
         .arg(&out)
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let ir = fs::read_to_string(&out).unwrap();
     for name in ["exception_name", "exception_reason"] {
         let lines = body(&ir, &format!("@tz.builtin.ObjC.{name}("));
         let text = lines.join("\n");
         // The class is looked up at run time: no class reference, no CoreFoundation link.
-        assert!(text.contains("call ptr @objc_lookUpClass(ptr @tz.objc.exception.class)"), "{text}");
+        assert!(
+            text.contains("call ptr @objc_lookUpClass(ptr @tz.objc.exception.class)"),
+            "{text}"
+        );
         assert!(text.contains("call i1 @objc_opt_isKindOfClass("), "{text}");
         // The text is retained by the bundle and released after the copy.
-        assert!(text.contains("[ \"clang.arc.attachedcall\"(ptr @llvm.objc.retainAutoreleasedReturnValue) ]"), "{text}");
+        assert!(
+            text.contains(
+                "[ \"clang.arc.attachedcall\"(ptr @llvm.objc.retainAutoreleasedReturnValue) ]"
+            ),
+            "{text}"
+        );
         assert!(text.contains("call void @objc_release("), "{text}");
         // `-getCharacters:range:` with the NSRange by value, as clang passes it.
         assert!(text.contains(", [2 x i64] %"), "{text}");
@@ -808,9 +867,17 @@ export def run :: i64 = \\() ->
         );
     }
     assert!(ir.contains("@tz.objc.exception.class = private unnamed_addr constant [12 x i8] c\"NSException\\00\", align 1"));
-    for selector in ["name", "reason", "description", "length", "getCharacters:range:"] {
+    for selector in [
+        "name",
+        "reason",
+        "description",
+        "length",
+        "getCharacters:range:",
+    ] {
         assert!(
-            ir.contains(&format!("c\"{selector}\\00\", section \"__TEXT,__objc_methname")),
+            ir.contains(&format!(
+                "c\"{selector}\\00\", section \"__TEXT,__objc_methname"
+            )),
             "{selector}"
         );
     }

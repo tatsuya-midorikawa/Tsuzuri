@@ -677,6 +677,32 @@ fn objects_for_other_machines_have_their_formats() {
 }
 
 /// The IR of a `-g` build, as `tsuzuri build -g` has it.
+/// M05 D8: the fast backend refuses the helper of an Objective-C exception boundary (its
+/// personality), with the error that asks for `--backend llvm`; it never switches backends.
+#[test]
+fn an_exception_boundary_is_refused() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let source = "@trusted\nextern \"tzhost_value\" def host_value :: i64 -> Result<i64, ObjC.Exception>\n\ndef main :: unit -> i32 = \\() ->\n    match host_value 1 with\n    | Ok _ -> 0\n    | Error _ -> 1\n";
+    let module = tsuzuri::analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let ir = llvm::emit(&module, Entry::Console).unwrap();
+    assert!(ir.contains(" personality ptr @__objc_personality_v0 {"));
+    let error = backend::compile(&ir, &options(1)).expect_err("a boundary");
+    assert_eq!(error.code, "E2002", "{}", error.message);
+    assert_eq!(
+        error.kind,
+        Some(tsuzuri::diagnostic::DiagnosticKind::FastBackendUnsupportedConstruct.id())
+    );
+    assert!(
+        error
+            .message
+            .contains("the function attribute 'personality'"),
+        "{}",
+        error.message
+    );
+}
+
 fn debug_program_ir(source: &str) -> String {
     let module = tsuzuri::analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
     let sources = [tsuzuri::trap::TrapSource {

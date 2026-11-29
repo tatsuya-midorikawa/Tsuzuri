@@ -948,10 +948,8 @@ impl FunctionEmitter<'_, '_> {
         // Objective-C image pops the pool of a tzroutine that gives its thread back: inside the
         // blocking call the tzroutine is not preempted and stays on its thread. (A call with the
         // bundle retains in the same instruction, which the pass brackets as one line.)
-        let bracket_retain = paths.is_none()
-            && retain_result
-            && convert_ptr_result
-            && self.globals.blocking_externs;
+        let bracket_retain =
+            paths.is_none() && retain_result && convert_ptr_result && self.globals.blocking_externs;
         if bracket_retain {
             self.instruction("call void @tsuzuri_tz_blocking_enter()");
         }

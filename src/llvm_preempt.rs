@@ -1018,6 +1018,24 @@ define internal ptr @tz_small_realloc(ptr %block, i64 %size) nounwind {\nentry:\
     }
 
     #[test]
+    fn the_section_and_noinline_go_before_a_personality() {
+        // M05: LLVM reads the attributes, then `section`, then `personality`; a header without a
+        // personality keeps the places of before.
+        let ir = "define internal i64 @tz.fn.M.f(i64 %arg0) nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret i64 0\n}\n";
+        let elf = with_generated_section(ir.to_owned(), false, &BTreeSet::new());
+        assert!(elf.contains("@tz.fn.M.f(i64 %arg0) nounwind section \"tz_text\" personality ptr @__objc_personality_v0 {\n"), "{elf}");
+        let mut output = String::new();
+        push_line(&mut output, ir.lines().next().unwrap(), true);
+        assert_eq!(
+            output,
+            "define internal i64 @tz.fn.M.f(i64 %arg0) nounwind noinline personality ptr @__objc_personality_v0 {"
+        );
+        output.clear();
+        push_line(&mut output, "define internal i64 @g() nounwind {", true);
+        assert_eq!(output, "define internal i64 @g() nounwind noinline {");
+    }
+
+    #[test]
     fn the_callers_of_the_source_go_to_the_section_unless_they_read_thread_storage() {
         // A `dyn` slot and the drops of an environment and of a `dyn` value call a method or a
         // `Drop.drop` directly, which -O3 inlines with its loop; their callers may inline them in

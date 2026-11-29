@@ -13575,7 +13575,8 @@ fn validate_objc_member(
         ));
     }
     // M05: a boundary's message returns `R` of `Result<R, ObjC.Exception>`.
-    let result = crate::abi::objc_boundary_payload(&signature.result, types).unwrap_or(&signature.result);
+    let result =
+        crate::abi::objc_boundary_payload(&signature.result, types).unwrap_or(&signature.result);
     match crate::abi::objc_member_types(parameters, result, types) {
         Ok(()) => {}
         Err(crate::abi::ObjcMemberError::OwnedArgument) => {
