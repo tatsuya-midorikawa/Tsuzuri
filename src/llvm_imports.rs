@@ -2,6 +2,7 @@ use super::*;
 use crate::abi::{Buffer, RecordPassing, extern_record_passing, out_result};
 use crate::check::HostImport;
 use byvalue::{ByValue, CLayoutLeaves, Position};
+use objc::BoundaryCall;
 
 pub(super) fn header(module: &CheckedModule) -> String {
     let mut output = String::new();
@@ -861,6 +862,34 @@ impl FunctionEmitter<'_, '_> {
             import.native_symbol,
             values.join(", ")
         );
+        // M23, M10: the written object is autoreleased, and the scheduler of an Objective-C image
+        // pops the pool of a tzroutine that gives its thread back. The call, the retain of the
+        // result and the writeback are one blocking call, as the plain retain below is.
+        let writes_objects = copy_outs
+            .iter()
+            .any(|item| matches!(item, CopyOut::Object { .. }));
+        let bracket_objects = writes_objects && self.globals.blocking_externs;
+        // M05: an exception boundary calls the host through its helper, which makes the call a
+        // blocking call itself and retains a plain +0 result inside it. The arguments, the
+        // result and what the call borrowed are lowered as for any other call; the caught path
+        // skips the copy-outs (an object out-parameter's temporary is not stored) and joins
+        // before the borrowed operands are freed. With an object out-parameter the bracket is the
+        // caller's, from before the helper's call to after the writeback (M23), so the helper has
+        // none of its own.
+        let boundary = (import.objc_boundary && !self.globals.wasm).then(|| BoundaryCall {
+            callee: &import.native_symbol,
+            output: &output,
+            types: &types,
+            bundle,
+            retain_plain: retain_result && convert_ptr_result,
+            blocking: self.globals.blocking_externs
+                && send.is_none_or(|send| !send.main_thread)
+                && !bracket_objects,
+            caller_bracket: bracket_objects,
+        });
+        let mut paths = boundary
+            .as_ref()
+            .map(|boundary| self.objc_boundary_call(boundary, &values, full_result));
         let capture_last_error = |emitter: &mut Self, errno_ptr: Option<&str>| -> Option<String> {
             if !import.last_error || emitter.globals.wasm {
                 return None;
@@ -928,24 +957,21 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
         };
-        // M23, M10: the written object is autoreleased, and the scheduler of an Objective-C image
-        // pops the pool of a tzroutine that gives its thread back. The call, the retain of the
-        // result and the writeback are one blocking call, as the plain retain below is.
-        let writes_objects = copy_outs
-            .iter()
-            .any(|item| matches!(item, CopyOut::Object { .. }));
-        let bracket_objects = writes_objects && self.globals.blocking_externs;
         if *result == Type::Unit || out.is_some() || sret.is_some() {
-            if bracket_objects {
-                self.instruction("call void @tsuzuri_tz_blocking_enter()");
+            if paths.is_none() {
+                if bracket_objects {
+                    self.instruction("call void @tsuzuri_tz_blocking_enter()");
+                }
+                self.instruction(call);
             }
-            self.instruction(call);
             let captured = capture_last_error(self, errno_ptr.as_deref());
             finish_copy_outs(self, &copy_outs);
             if bracket_objects {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
-            self.free_copies(&copies);
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
             let output = if let Some(slot) = out {
                 self.read_host_result(result, &slot)
             } else if let Some(slot) = sret {
@@ -953,6 +979,12 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 "0".into()
             };
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, output);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
             self.release_operands(operands);
             return pack_last_error(self, output, captured);
         }
@@ -961,22 +993,36 @@ impl FunctionEmitter<'_, '_> {
         // Objective-C image pops the pool of a tzroutine that gives its thread back: inside the
         // blocking call the tzroutine is not preempted and stays on its thread. (A call with the
         // bundle retains in the same instruction, which the pass brackets as one line.)
-        let bracket_retain = retain_result && convert_ptr_result && self.globals.blocking_externs;
+        // M05: a boundary's helper retains the plain result inside its own bracket or inside the
+        // caller's, which `objc_boundary_call` opened before the helper's call.
+        let bracket_retain =
+            paths.is_none() && retain_result && convert_ptr_result && self.globals.blocking_externs;
         let bracket = bracket_retain || bracket_objects;
-        if bracket {
+        if bracket && paths.is_none() {
             self.instruction("call void @tsuzuri_tz_blocking_enter()");
         }
-        let value = self.value(call);
+        let value = match &mut paths {
+            Some(paths) => paths
+                .value
+                .take()
+                .expect("the helper of a call with a result returns it"),
+            None => self.value(call),
+        };
         let captured = capture_last_error(self, errno_ptr.as_deref());
         // M23: with an object out-parameter, a canonical `i64` result is converted and retained
         // before the writeback, whose release could free a +0 result that only the previous
         // object kept alive. Other calls keep M01's order.
         let converted = if writes_objects && convert_ptr_result {
-            let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
-            Some(if retain_result {
-                self.objc_retain_autoreleased(&pointer)
+            Some(if paths.is_some() && retain_result {
+                // M05: the boundary's helper converted and retained it: no second retain.
+                value.clone()
             } else {
-                pointer
+                let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
+                if retain_result {
+                    self.objc_retain_autoreleased(&pointer)
+                } else {
+                    pointer
+                }
             })
         } else {
             None
@@ -988,10 +1034,18 @@ impl FunctionEmitter<'_, '_> {
             if bracket {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
-            self.free_copies(&copies);
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
             let slot = self.by_value_slot(layout, class);
             self.by_value_from_abi(class, &[(output, value)], &slot);
             let record = self.read_host_record(result, &slot);
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, record);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
             self.release_operands(operands);
             return pack_last_error(self, record, captured);
         }
@@ -1000,6 +1054,9 @@ impl FunctionEmitter<'_, '_> {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
             converted
+        } else if paths.is_some() && retain_result && convert_ptr_result {
+            // M05: the helper of a boundary retained a plain +0 result already.
+            value
         } else if convert_ptr_result {
             let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
             let pointer = if retain_result {
@@ -1017,7 +1074,9 @@ impl FunctionEmitter<'_, '_> {
             }
             value
         };
-        self.free_copies(&copies);
+        if paths.is_none() {
+            self.free_copies(&copies);
+        }
         let output = if result_nullable {
             self.nullable_from_c(result, &value)
         } else {
@@ -1035,6 +1094,12 @@ impl FunctionEmitter<'_, '_> {
                 _ => value,
             }
         };
+        if let Some(paths) = paths {
+            let joined = self.objc_boundary_join(paths, full_result, output);
+            self.free_copies(&copies);
+            self.release_operands(operands);
+            return joined;
+        }
         self.release_operands(operands);
         pack_last_error(self, output, captured)
     }

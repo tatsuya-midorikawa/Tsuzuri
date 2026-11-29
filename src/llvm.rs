@@ -1959,6 +1959,16 @@ fn tzroutine_boundaries(module: &CheckedModule) -> BTreeSet<String> {
     boundaries
 }
 
+/// Where a pass that adds a function attribute or a `section` to the header line `header` of a
+/// `define` inserts it: before `personality`, which LLVM reads after both (M05: a boundary's
+/// helper has one), else before the debug location, else before the body's brace.
+pub(crate) fn header_insertion(header: &str) -> Option<usize> {
+    header
+        .find(" personality ")
+        .or_else(|| header.find(" !dbg "))
+        .or_else(|| header.rfind(" {"))
+}
+
 /// Makes every function of a program that spawns probe the pages of a frame larger than a page as
 /// it allocates the frame (TZ02). With `probe` false (Windows, whose code probes with `__chkstk`
 /// anyway) only the allocas move. A frame can be larger than the 128 KiB guard of a tzroutine's
@@ -1971,7 +1981,7 @@ pub(crate) fn with_stack_probes(ir: String, probe: bool) -> String {
     while let Some(line) = lines.next() {
         let header = line.trim_end();
         let at = (header.starts_with("define ") && header.ends_with('{'))
-            .then(|| header.find(" !dbg ").or_else(|| header.rfind(" {")))
+            .then(|| header_insertion(header))
             .flatten();
         let Some(at) = at.filter(|_| !header.contains("\"probe-stack\"")) else {
             output.push_str(line);
@@ -2123,6 +2133,7 @@ pub(crate) fn with_blocking_externs(
     let mut calls = false;
     let mut callbacks = false;
     let mut callback_scopes = false;
+    let mut declared = false;
     let mut bracket_depth = 0usize;
     let mut lines = ir.split_inclusive('\n');
     while let Some(line) = lines.next() {
@@ -2167,6 +2178,11 @@ pub(crate) fn with_blocking_externs(
             continue;
         }
         let body = line.trim_start();
+        // M05: the helper of an exception boundary brackets its invoke itself and declares the
+        // two functions; they are declared once.
+        if body.starts_with("declare void @tsuzuri_tz_blocking_enter()") {
+            declared = true;
+        }
         if !body.starts_with("declare ") {
             match direct_callee(body) {
                 Some("tsuzuri_tz_blocking_enter") => {
@@ -2196,7 +2212,7 @@ pub(crate) fn with_blocking_externs(
         }
         output.push_str(line);
     }
-    if calls {
+    if calls && !declared {
         output.push_str(
             "declare void @tsuzuri_tz_blocking_enter()\ndeclare void @tsuzuri_tz_blocking_exit()\n",
         );
@@ -4808,8 +4824,10 @@ pub(crate) fn validate_objc_target(
             }
         }
         let span = if let TypedExprKind::HostCall(import, _) = &function.body.kind {
-            // M02: a message send is a use whatever its types are.
+            // M02: a message send is a use whatever its types are; so is an exception boundary
+            // (M05), whose personality and landing pad are libobjc's.
             (import.objc.is_some()
+                || import.objc_boundary
                 || function
                     .signature
                     .parameters
@@ -9556,7 +9574,12 @@ fn emit_builtin(
                 || builtin.is_wait()
                 || builtin.is_context()
                 || builtin.is_anchor()
-                || builtin == Builtin::ObjcWithAutoreleasePool =>
+                || matches!(
+                    builtin,
+                    Builtin::ObjcWithAutoreleasePool
+                        | Builtin::ObjcExceptionName
+                        | Builtin::ObjcExceptionReason
+                ) =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9717,6 +9740,11 @@ fn emit_typed_builtin(
         emitter.routine_builtin(instance.builtin, ty)
     } else if instance.builtin == Builtin::ObjcWithAutoreleasePool {
         emitter.objc_with_autorelease_pool(ty)
+    } else if matches!(
+        instance.builtin,
+        Builtin::ObjcExceptionName | Builtin::ObjcExceptionReason
+    ) {
+        emitter.objc_exception_text(instance.builtin == Builtin::ObjcExceptionReason)
     } else if instance.builtin.is_main_thread() {
         emitter.main_thread_builtin(instance.builtin, ty)
     } else if instance.builtin.is_channel() {
@@ -11828,6 +11856,33 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         "  %within = icmp ule i32 %end, 16777216",
         "  %fits = icmp ule i64 %new_size, 16777184",
     ];
+
+    #[test]
+    fn passes_insert_before_a_personality() {
+        // M05: the stack probe goes before the personality of a boundary's helper (and before the
+        // debug location or the brace of any other header, as before).
+        let helper = "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret { i1, ptr } zeroinitializer\n}\n";
+        assert!(with_stack_probes(helper.to_owned(), true).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind \"probe-stack\"=\"inline-asm\" personality ptr @__objc_personality_v0 {\n"
+        ));
+        for (header, at) in [
+            ("define void @f() nounwind personality ptr @p {", Some(25)),
+            ("define void @f() nounwind !dbg !7 {", Some(25)),
+            ("define void @f() nounwind {", Some(25)),
+        ] {
+            assert_eq!(header_insertion(header), at, "{header}");
+        }
+        // The helper brackets its invoke and declares the bracket's functions: the pass that
+        // brackets extern calls does not declare them a second time.
+        let ir = "declare void @tsuzuri_tz_blocking_enter()\ndeclare void @tsuzuri_tz_blocking_exit()\ndeclare void @ext()\ndefine internal void @h() {\nentry:\n  call void @tsuzuri_tz_blocking_enter()\n  call void @tsuzuri_tz_blocking_exit()\n  call void @ext()\n  ret void\n}\n";
+        let output = with_blocking_externs(
+            ir.to_owned(),
+            &BTreeSet::from(["ext".to_owned()]),
+            &BTreeSet::new(),
+        );
+        assert!(duplicate_declarations(&output).is_empty(), "{output}");
+        assert!(output.contains("  call void @tsuzuri_tz_blocking_enter()\n  call void @ext()\n  call void @tsuzuri_tz_blocking_exit()\n"));
+    }
 
     #[test]
     fn unique_declarations_keep_the_first_and_leave_clean_ir_unchanged() {

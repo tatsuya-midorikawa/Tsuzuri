@@ -465,6 +465,8 @@ fn with_function_attribute(ir: &str, attribute: &str) -> String {
                 rest.find(" section \""),
                 rest.find(" comdat"),
                 rest.find(" align "),
+                // M05: a boundary's helper has a personality, which LLVM reads after them.
+                rest.find(" personality "),
                 rest.find(" !dbg "),
             ]
             .into_iter()
@@ -1217,6 +1219,19 @@ mod tests {
              }define void @b() \"frame-pointer\"=\"all\" !dbg !7 {\nentry:\n  ret void\n}; note\n\
              define void @c() \"frame-pointer\"=\"all\" {\nentry:\n  ret void\n}\n"
         );
+    }
+
+    /// M05: an attribute goes before the personality of a boundary's helper, which LLVM reads
+    /// after the attributes and the section.
+    #[test]
+    fn function_attributes_go_before_a_personality() {
+        let ir = "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret { i1, ptr } zeroinitializer\n}\n";
+        assert!(with_frame_pointers(ir).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind \"frame-pointer\"=\"all\" personality ptr @__objc_personality_v0 {\n"
+        ));
+        assert!(with_unwind_tables(ir).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind uwtable personality ptr @__objc_personality_v0 {\n"
+        ));
     }
 
     /// The last place of the last block gives the largest numbers of a stable numbering; with every kind they are

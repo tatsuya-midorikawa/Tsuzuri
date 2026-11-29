@@ -1894,6 +1894,12 @@ pub enum Builtin {
     /// autorelease pool of its own, with the calling tzroutine kept on its OS thread from the push
     /// to the pop (a pool belongs to one thread).
     ObjcWithAutoreleasePool,
+    /// `ObjC.exception_name :: ref ObjC.Exception -> string` (M05): the `-name` of a caught
+    /// NSException, or an empty string for any other object.
+    ObjcExceptionName,
+    /// `ObjC.exception_reason :: ref ObjC.Exception -> string` (M05): the `-reason` of a caught
+    /// NSException, else the `-description` of an object that answers it, else an empty string.
+    ObjcExceptionReason,
     /// `ObjC.weak :: ref C -> ObjC.Weak<C>` (M23): a weak reference to the object, whose location
     /// is a heap box that `objc_initWeak` registers.
     ObjcWeak,
@@ -2571,6 +2577,8 @@ impl Builtin {
         Self::ObjcSel,
         Self::ObjcLiteral,
         Self::ObjcWithAutoreleasePool,
+        Self::ObjcExceptionName,
+        Self::ObjcExceptionReason,
         Self::ObjcWeak,
         Self::ObjcLoadWeak,
         Self::ObjcCopyWeak,
@@ -2981,6 +2989,8 @@ impl Builtin {
             Self::ObjcSel => "ObjC.sel",
             Self::ObjcLiteral => "ObjC.literal",
             Self::ObjcWithAutoreleasePool => "ObjC.with_autorelease_pool",
+            Self::ObjcExceptionName => "ObjC.exception_name",
+            Self::ObjcExceptionReason => "ObjC.exception_reason",
             Self::ObjcWeak => "ObjC.weak",
             Self::ObjcLoadWeak => "ObjC.load_weak",
             Self::ObjcCopyWeak => "ObjC.copy_weak",
@@ -4503,6 +4513,17 @@ impl Builtin {
                 Var("a"),
                 Vec::new(),
             ),
+            Self::ObjcExceptionName | Self::ObjcExceptionReason => (
+                vec![Reference(
+                    Box::new(Concrete(Type::Handle(
+                        crate::syntax::OBJC_EXCEPTION.into(),
+                        HandleKind::ObjcSync,
+                    ))),
+                    false,
+                )],
+                Concrete(Type::String),
+                Vec::new(),
+            ),
             Self::MainThreadPost => (
                 vec![BuiltinType::Std {
                     module: "Owned",
@@ -4781,9 +4802,14 @@ impl Builtin {
     }
 
     /// Whether a reached reference to this builtin needs the Objective-C runtime: the functions of
-    /// `is_objc` and `ObjC.with_autorelease_pool` (M10), which is an ordinary function value.
+    /// `is_objc`, `ObjC.with_autorelease_pool` (M10) and the readers of a caught exception (M05),
+    /// which are ordinary function values.
     pub(crate) fn needs_objc_runtime(self) -> bool {
-        self.is_objc() || self == Self::ObjcWithAutoreleasePool
+        self.is_objc()
+            || matches!(
+                self,
+                Self::ObjcWithAutoreleasePool | Self::ObjcExceptionName | Self::ObjcExceptionReason
+            )
     }
 
     pub(crate) fn is_anchor(self) -> bool {
@@ -6013,6 +6039,10 @@ pub struct HostImport {
     /// `extern category` called on one class, and lowers to a call of `objc_msgSend` with the
     /// member's C types instead of a call of `native_symbol`.
     pub objc: Option<Box<crate::objc::ObjcSend>>,
+    /// M05: the declared result is `Result<R, ObjC.Exception>`: the call is an Objective-C
+    /// exception boundary, which returns `Error` with the object that the callee threw. The C
+    /// function returns `R` (`c_result`).
+    pub objc_boundary: bool,
 }
 
 impl HostImport {
@@ -6022,9 +6052,15 @@ impl HostImport {
             .find_map(|(pos, len)| (*pos == index).then_some(*len))
     }
 
-    /// W16: the C ABI return type of this extern function (`R` when `last_error` wraps `R * i32u`).
+    /// W16: the C ABI return type of this extern function (`R` when `last_error` wraps `R * i32u`,
+    /// or when an exception boundary declares `Result<R, ObjC.Exception>`, M05).
     pub fn c_result<'a>(&self, result: &'a Type) -> &'a Type {
-        if self.last_error
+        if self.objc_boundary
+            && let Type::Union(_, arguments) = result
+            && let [payload, _] = &**arguments
+        {
+            payload
+        } else if self.last_error
             && let Type::Tuple(items) = result
             && items.len() == 2
         {
@@ -6922,6 +6958,9 @@ struct Names {
     /// Whether some type expression named `ObjC.Object`, whose values are bound to their thread
     /// like those of an `extern type local` (M01).
     objc_object_used: std::sync::atomic::AtomicBool,
+    /// Whether some type expression named `ObjC.Exception` (M05): its values own an object that
+    /// their drop releases, though no class is declared.
+    objc_exception_used: std::sync::atomic::AtomicBool,
     /// The function that stands for a member called on a class or category, by the qualified
     /// name of that class or category and the member's name (M02). Only the pairs that some
     /// expression of the program spells are there.
@@ -8195,11 +8234,14 @@ impl Names {
 
     fn type_choice(&self, module: &str, name: &str) -> Choice<NamedType<'_>> {
         // M01: `ObjC.Object`, `ObjC.Class` and `ObjC.Sel` belong to a built-in module without a
-        // source file, which no module search finds.
+        // source file, which no module search finds; so does `ObjC.Exception` (M05).
         let builtin = name.strip_prefix(KEY_PATH).unwrap_or(name);
         if matches!(
             builtin,
-            crate::syntax::OBJC_OBJECT | crate::syntax::OBJC_CLASS | crate::syntax::OBJC_SEL
+            crate::syntax::OBJC_OBJECT
+                | crate::syntax::OBJC_CLASS
+                | crate::syntax::OBJC_SEL
+                | crate::syntax::OBJC_EXCEPTION
         ) && let Some(info) = self.handles.get(builtin)
         {
             return Choice::Found(NamedType::Handle(info), 0);
@@ -9409,6 +9451,7 @@ fn check_modules_collect(
                     last_error: false,
                     returns_retained: false,
                     objc: None,
+                    objc_boundary: false,
                 }
             } else if external.view {
                 HostImport {
@@ -9426,6 +9469,7 @@ fn check_modules_collect(
                     last_error: false,
                     returns_retained: false,
                     objc: None,
+                    objc_boundary: false,
                 }
             } else if let Some(link) = &external.link {
                 if let Some(error) = crate::abi::link_name_error(link) {
@@ -9449,6 +9493,7 @@ fn check_modules_collect(
                     last_error: false,
                     returns_retained: false,
                     objc: None,
+                    objc_boundary: false,
                 }
             } else {
                 let native_symbol = format!(
@@ -9474,6 +9519,7 @@ fn check_modules_collect(
                     last_error: false,
                     returns_retained: false,
                     objc: None,
+                    objc_boundary: false,
                 }
             };
             if !external.constraints.is_empty() || !external.regions.is_empty() {
@@ -9802,6 +9848,8 @@ fn check_modules_collect(
         (crate::syntax::OBJC_OBJECT, HandleKind::ObjcLocal),
         (crate::syntax::OBJC_CLASS, HandleKind::Copy),
         (crate::syntax::OBJC_SEL, HandleKind::Copy),
+        // M05 D4: the object that a boundary caught; any thread may read and release it.
+        (crate::syntax::OBJC_EXCEPTION, HandleKind::ObjcSync),
     ] {
         let info = NameInfo {
             id: names.handles.len(),
@@ -10217,6 +10265,7 @@ fn check_modules_collect(
     // program may call, after every other declaration so that their ids stay as they are.
     let objc_members = declare_objc_sends(
         &mut names,
+        types,
         &mut function_declarations,
         &mut external_functions,
         &mut trusted_by_id,
@@ -10513,6 +10562,10 @@ fn check_modules_collect(
                     ));
                 }
                 if external_functions[&id].objc.is_some() {
+                    // M05: every function of a member that returns `Result<R, ObjC.Exception>`
+                    // is a boundary, a derived class's too.
+                    external_functions.get_mut(&id).unwrap().objc_boundary =
+                        crate::abi::objc_boundary_payload(&signature.result, &types).is_some();
                     // M02: a member is validated once, on the class or category that declares
                     // it; the function of a derived class repeats the same declaration.
                     if let Some(check) = objc_members.get(&id) {
@@ -10540,9 +10593,15 @@ fn check_modules_collect(
                     }
                     // M01: a data symbol reads an Objective-C object (with a retain) and
                     // nothing else of the Objective-C types.
+                    // M05: no data symbol holds an `ObjC.Exception`, which only a boundary makes.
+                    let exception = crate::abi::objc_exception(
+                        crate::abi::std_maybe_payload(&signature.result, &types)
+                            .unwrap_or(&signature.result),
+                    );
                     if crate::abi::reaches_objc(&signature.result, &types)
-                        && !(data.access == crate::syntax::DataAccess::Read
-                            && crate::abi::objc_object_result(&signature.result, &types))
+                        && (exception
+                            || !(data.access == crate::syntax::DataAccess::Read
+                                && crate::abi::objc_object_result(&signature.result, &types)))
                     {
                         return Err(objc_position(function.name.span));
                     }
@@ -10692,6 +10751,11 @@ fn check_modules_collect(
                     external_functions.get_mut(&id).unwrap().view = Some(direction);
                 } else {
                     let is_last_error = external_functions[&id].last_error;
+                    // M05: `Result<R, ObjC.Exception>` declares an exception boundary; the C
+                    // function returns `R`, which the rules below check.
+                    let boundary = crate::abi::objc_boundary_payload(&signature.result, &types);
+                    external_functions.get_mut(&id).unwrap().objc_boundary =
+                        boundary.is_some() && !is_last_error;
                     let c_result: &Type = if is_last_error {
                         match &signature.result {
                             Type::Tuple(items)
@@ -10707,6 +10771,8 @@ fn check_modules_collect(
                                 ));
                             }
                         }
+                    } else if let Some(payload) = boundary {
+                        payload
                     } else {
                         &signature.result
                     };
@@ -11759,6 +11825,9 @@ fn check_modules_collect(
             object_used: names
                 .objc_object_used
                 .load(std::sync::atomic::Ordering::Relaxed),
+            exception_used: names
+                .objc_exception_used
+                .load(std::sync::atomic::Ordering::Relaxed),
             ..names.objc.clone()
         },
     };
@@ -12110,7 +12179,15 @@ fn validate_objc_builtins(
                     }
                     Builtin::ObjcDowncast => {
                         class_of(&instance.types[0], builtin, argument.span)?;
-                        class_of(&instance.types[1], builtin, expr.span)?;
+                        let target = class_of(&instance.types[1], builtin, expr.span)?;
+                        // M05: no class of the runtime tells a caught object from another one.
+                        if target == crate::syntax::OBJC_EXCEPTION {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ObjcTargetNotClass,
+                                "'ObjC.downcast' converts to an extern class or 'ObjC.Object'; an 'ObjC.Exception' is made only by an exception boundary, which declares its result as 'Result<R, ObjC.Exception>'",
+                                expr.span,
+                            ));
+                        }
                     }
                     // M23: the class of the weak reference.
                     Builtin::ObjcWeak | Builtin::ObjcLoadWeak | Builtin::ObjcCopyWeak => {
@@ -13095,6 +13172,14 @@ fn resolve_objc_classes(
                     class.base.span,
                 ));
                 continue;
+            } else if base_name == crate::syntax::OBJC_EXCEPTION {
+                // M05: the object that a boundary caught has no class of the runtime.
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcClassBaseNotClass,
+                    "the base of an extern class is 'ObjC.Object' or another extern class; 'ObjC.Exception' is the object that an exception boundary caught, not a class (declare NSException as an extern class to derive from it)",
+                    class.base.span,
+                ));
+                continue;
             } else {
                 match names.named_type(module.name, base_name, class.base.span) {
                     Ok(NamedType::Handle(info)) if names.handle_kinds[info.id].objc() => {
@@ -13358,6 +13443,7 @@ struct ObjcMemberCheck {
 /// Returns the checks of the declared members by function id. Without members nothing changes.
 fn declare_objc_sends(
     names: &mut Names,
+    types: TypeContext<'_>,
     function_declarations: &mut Vec<(String, FunctionDecl)>,
     external_functions: &mut BTreeMap<usize, HostImport>,
     trusted_by_id: &mut BTreeMap<usize, u8>,
@@ -13472,8 +13558,8 @@ fn declare_objc_sends(
         let span = declaration.name.span;
         let this = |span: Span| named(key_path(&class), span);
         // `Self` and `Maybe<Self>` stand for the class that the call names (instancetype).
-        let result = match &declaration.result.kind {
-            TypeExprKind::Named(word) if word == "Self" => this(declaration.result.span),
+        let instancetype = |result: &TypeExpr| match &result.kind {
+            TypeExprKind::Named(word) if word == "Self" => this(result.span),
             TypeExprKind::Apply(head, arguments)
                 if matches!(
                     arguments.as_ref(),
@@ -13485,31 +13571,42 @@ fn declare_objc_sends(
                         head.clone(),
                         vec![this(arguments[0].span)].into_boxed_slice(),
                     ),
+                    span: result.span,
+                }
+            }
+            _ => result.clone(),
+        };
+        // M05: the `R` of a boundary's `Result<R, ObjC.Exception>` may be `Self` or `Maybe<Self>`
+        // (the parser allows `Self` there only with the error written `ObjC.Exception`). The
+        // standard `Result` may be spelled `std::Result`.
+        let result = match &declaration.result.kind {
+            TypeExprKind::Apply(head, arguments)
+                if arguments.len() == 2
+                    && (head.text == "Result"
+                        || head
+                            .text
+                            .strip_prefix(crate::stdlib::NAMESPACE)
+                            .and_then(|rest| rest.strip_prefix(KEY_PATH))
+                            == Some("Result")) =>
+            {
+                TypeExpr {
+                    kind: TypeExprKind::Apply(
+                        head.clone(),
+                        vec![instancetype(&arguments[0]), arguments[1].clone()].into_boxed_slice(),
+                    ),
                     span: declaration.result.span,
                 }
             }
-            _ => declaration.result.clone(),
+            _ => instancetype(&declaration.result),
         };
         // A family applies to a member that returns an object; `init` only to an instance method
-        // (clang's rule). The object types are the classes and `ObjC.Object`.
-        let result_object = {
-            let payload = match &result.kind {
-                TypeExprKind::Apply(head, arguments)
-                    if head.text == "Maybe" && arguments.len() == 1 =>
-                {
-                    &arguments[0]
-                }
-                _ => &result,
-            };
-            matches!(
-                &payload.kind,
-                TypeExprKind::Named(name)
-                    if matches!(
-                        names.quiet_named_type(&member.module, name, payload.span),
-                        Some(NamedType::Handle(info)) if names.handle_kinds[info.id].objc()
-                    )
-            )
-        };
+        // (clang's rule). The object types are the classes and `ObjC.Object`. The result is
+        // resolved as the signature check resolves it, aliases and qualified names included, and
+        // a boundary's object is its `R` (M05). A result that does not resolve is reported there.
+        let result_object = resolve_type(&result, &member.module, names).is_ok_and(|ty| {
+            let payload = crate::abi::objc_boundary_payload(&ty, &types).unwrap_or(&ty);
+            crate::abi::objc_object_result(payload, &types)
+        });
         let family = crate::objc::method_family(&member.selector).filter(|family| {
             result_object && (*family != crate::objc::Family::Init || !member.class_method)
         });
@@ -13569,6 +13666,7 @@ fn declare_objc_sends(
                     declaring,
                     main_thread: names.objc.classes.get(&class).is_some_and(|info| info.main),
                 })),
+                objc_boundary: false,
             },
         );
         if trusted {
@@ -13662,7 +13760,10 @@ fn validate_objc_member(
             span,
         ));
     }
-    match crate::abi::objc_member_types(parameters, &signature.result, types) {
+    // M05: a boundary's message returns `R` of `Result<R, ObjC.Exception>`.
+    let result =
+        crate::abi::objc_boundary_payload(&signature.result, types).unwrap_or(&signature.result);
+    match crate::abi::objc_member_types(parameters, result, types) {
         Ok(()) => {}
         Err(crate::abi::ObjcMemberError::OwnedArgument) => {
             return Err(Diagnostic::of(
@@ -13716,7 +13817,7 @@ fn validate_objc_member(
         ));
     }
     if let Some(attribute) = check.returns
-        && !crate::abi::objc_object_result(&signature.result, types)
+        && !crate::abi::objc_object_result(result, types)
     {
         return Err(Diagnostic::of(
             DiagnosticKind::ObjcReturnsRetainedNotObject,
@@ -14174,6 +14275,12 @@ fn resolve_type_with_kinds(
                         if info.name == crate::syntax::OBJC_OBJECT {
                             names
                                 .objc_object_used
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        // M05: object values exist without a declared class.
+                        if info.name == crate::syntax::OBJC_EXCEPTION {
+                            names
+                                .objc_exception_used
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                         Type::Handle(info.name.as_str().into(), names.handle_kinds[info.id])

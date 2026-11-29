@@ -175,9 +175,11 @@ jobs:
       # the same message (tests/objc_send_reference.m). The window of the AppKit case is never shown.
       # M10: ObjC.with_autorelease_pool, the pool of @main and the scheduler's pools against a host without ARC that
       # counts its objects (tests/objc_pools_host.m), and the peak resident size of two million autoreleased objects.
+      # M05: the exception boundary against a host that throws (tests/objc_exceptions_host.m) and a C++ thrower, at -O0
+      # and -O3, with codegen units, compact strings and the bundled toolchain, and the -O3 assembly of the helpers.
       # M23: object out-parameters (ref mut Maybe<C>) against an ARC host and Foundation, also with NSZombieEnabled=YES,
       # and weak references (ObjC.Weak) against a host without ARC, with the boxes counted by --allocator counting.
-      - name: Objective-C classes, message sends, autorelease pools, out-parameters and weak references (M01, M02, M10, M23)
+      - name: Objective-C classes, message sends, autorelease pools, exceptions, out-parameters and weak references (M01, M02, M05, M10, M23)
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
@@ -185,6 +187,7 @@ jobs:
           node tests/objc_classes.mjs target/release/tsuzuri
           node tests/objc_send.mjs target/release/tsuzuri
           node tests/objc_pools.mjs target/release/tsuzuri
+          node tests/objc_exceptions.mjs target/release/tsuzuri
           node tests/objc_out_params.mjs target/release/tsuzuri
           node tests/objc_weak.mjs target/release/tsuzuri
       # M19: an executable whose standard error is closed or /dev/null (as under Finder, the Dock, `open` and launchd)

@@ -109,7 +109,7 @@ fn objc_self_free(ty: &TypeExpr) -> Result<(), Diagnostic> {
             TypeExprKind::Named(word) if word == "Self" => {
                 return Err(Diagnostic::of(
                     DiagnosticKind::ObjcSelfPosition,
-                    "'Self' stands for the class that the member is called on only as the whole result or as 'Maybe<Self>'; name the class here",
+                    "'Self' stands for the class that the member is called on only as the whole result or as 'Maybe<Self>', also inside 'Result<_, ObjC.Exception>'; name the class here",
                     ty.span,
                 ));
             }
@@ -118,7 +118,7 @@ fn objc_self_free(ty: &TypeExpr) -> Result<(), Diagnostic> {
                 if head.text == "Self" {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ObjcSelfPosition,
-                        "'Self' stands for the class that the member is called on only as the whole result or as 'Maybe<Self>'; name the class here",
+                        "'Self' stands for the class that the member is called on only as the whole result or as 'Maybe<Self>', also inside 'Result<_, ObjC.Exception>'; name the class here",
                         head.span,
                     ));
                 }
@@ -6317,13 +6317,32 @@ impl Parser<'_> {
         for parameter in &parameters {
             objc_self_free(parameter)?;
         }
-        match &result.kind {
-            TypeExprKind::Named(word) if word == "Self" => {}
-            TypeExprKind::Apply(head, arguments)
-                if head.text == "Maybe"
+        // `Self` or `Maybe<Self>` as the whole result, or as the `R` of an exception boundary's
+        // `Result<R, ObjC.Exception>` (M05).
+        let instancetype = |result: &TypeExpr| match &result.kind {
+            TypeExprKind::Named(word) => word == "Self",
+            TypeExprKind::Apply(head, arguments) => {
+                head.text == "Maybe"
                     && matches!(
                         arguments.as_ref(),
                         [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "Self"
+                    )
+            }
+            _ => false,
+        };
+        match &result.kind {
+            _ if instancetype(&result) => {}
+            TypeExprKind::Apply(head, arguments)
+                if (head.text == "Result"
+                    || head
+                        .text
+                        .strip_prefix(crate::stdlib::NAMESPACE)
+                        .and_then(|rest| rest.strip_prefix("::"))
+                        == Some("Result"))
+                    && matches!(
+                        arguments.as_ref(),
+                        [payload, TypeExpr { kind: TypeExprKind::Named(error), .. }]
+                            if instancetype(payload) && error == crate::syntax::OBJC_EXCEPTION
                     ) => {}
             _ => objc_self_free(&result)?,
         }

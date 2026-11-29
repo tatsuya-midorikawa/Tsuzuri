@@ -644,9 +644,11 @@ fn thread_bound(lines: &[&str], functions: &[Definition<'_>]) -> BTreeSet<usize>
         .collect()
 }
 
-/// Copies `line`, with ` noinline` before the ` {` of a header of `thread_bound`.
+/// Copies `line`, with ` noinline` before the ` {` of a header of `thread_bound` (before its
+/// `personality`, which LLVM reads after the attributes, when it has one: M05).
 fn push_line(output: &mut String, line: &str, thread_bound: bool) {
-    match line.rfind(" {").filter(|_| thread_bound) {
+    let at = line.find(" personality ").or_else(|| line.rfind(" {"));
+    match at.filter(|_| thread_bound) {
         Some(at) => {
             output.push_str(&line[..at]);
             output.push_str(" noinline");
@@ -879,7 +881,7 @@ pub(crate) fn with_generated_section(
     for (index, line) in lines.iter().enumerate() {
         let header = line.trim_end();
         let at = (headers.contains(&index) && !header.contains(" section \""))
-            .then(|| header.find(" !dbg ").or_else(|| header.rfind(" {")))
+            .then(|| crate::llvm::header_insertion(header))
             .flatten();
         match at {
             Some(at) => {
@@ -1013,6 +1015,24 @@ define internal ptr @tz_small_realloc(ptr %block, i64 %size) nounwind {\nentry:\
         assert!(elf.contains("@tz_small_realloc(ptr %block, i64 %size) nounwind {\n"));
         assert_eq!(mach_o.matches(MACH_O_SECTION).count(), 8);
         assert_eq!(with_generated_section(elf.clone(), false, &exports), elf);
+    }
+
+    #[test]
+    fn the_section_and_noinline_go_before_a_personality() {
+        // M05: LLVM reads the attributes, then `section`, then `personality`; a header without a
+        // personality keeps the places of before.
+        let ir = "define internal i64 @tz.fn.M.f(i64 %arg0) nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret i64 0\n}\n";
+        let elf = with_generated_section(ir.to_owned(), false, &BTreeSet::new());
+        assert!(elf.contains("@tz.fn.M.f(i64 %arg0) nounwind section \"tz_text\" personality ptr @__objc_personality_v0 {\n"), "{elf}");
+        let mut output = String::new();
+        push_line(&mut output, ir.lines().next().unwrap(), true);
+        assert_eq!(
+            output,
+            "define internal i64 @tz.fn.M.f(i64 %arg0) nounwind noinline personality ptr @__objc_personality_v0 {"
+        );
+        output.clear();
+        push_line(&mut output, "define internal i64 @g() nounwind {", true);
+        assert_eq!(output, "define internal i64 @g() nounwind noinline {");
     }
 
     #[test]

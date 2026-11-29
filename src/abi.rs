@@ -625,6 +625,25 @@ pub fn std_maybe_payload<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<&'
         .then(|| &arguments[0])
 }
 
+/// M05: the `R` of `Result<R, ObjC.Exception>`, the result that declares an Objective-C exception
+/// boundary. `None` for any other type, a `Result` with another error type included.
+pub fn objc_boundary_payload<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<&'a Type> {
+    let Type::Union(id, arguments) = ty else {
+        return None;
+    };
+    let union = &types.unions[*id];
+    match &**arguments {
+        [payload, Type::Handle(error, _)]
+            if union.origin == crate::check::ModuleOrigin::Std
+                && union.name == "Result.Result"
+                && &**error == crate::syntax::OBJC_EXCEPTION =>
+        {
+            Some(payload)
+        }
+        _ => None,
+    }
+}
+
 /// W20: whether `ty` is the standard `ZString` opaque record.
 pub fn zstring(ty: &Type, types: &TypeContext<'_>) -> bool {
     matches!(
@@ -734,6 +753,11 @@ pub fn objc_extern_misuse(
             continue;
         }
         if let Type::Reference(inner, true) = parameter {
+            // M05: what the host writes to an out-parameter is no exception that a boundary
+            // caught.
+            if std_maybe_payload(inner, types).is_some_and(objc_exception) {
+                return Some(ObjcMisuse::Position);
+            }
             if objc_out_parameter(parameter, types)
                 || std_maybe_payload(inner, types).is_some_and(borrowed_object)
             {
@@ -755,11 +779,19 @@ pub fn objc_extern_misuse(
     }
     if reaches_objc(result, types) {
         let payload = std_maybe_payload(result, types).unwrap_or(result);
-        if !payload.is_objc_object() && !payload.is_objc_runtime_handle() {
+        // M05: only a boundary makes an `ObjC.Exception`; a host's return value is no exception.
+        if (!payload.is_objc_object() && !payload.is_objc_runtime_handle())
+            || objc_exception(payload)
+        {
             return Some(ObjcMisuse::Position);
         }
     }
     None
+}
+
+/// M05: whether `ty` is `ObjC.Exception`, the object that an exception boundary caught.
+pub fn objc_exception(ty: &Type) -> bool {
+    matches!(ty, Type::Handle(name, _) if &**name == crate::syntax::OBJC_EXCEPTION)
 }
 
 /// M01: whether `ty` is an Objective-C object or a `Maybe` of one: the results that

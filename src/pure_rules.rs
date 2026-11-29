@@ -218,6 +218,8 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         ObjcRetain | ObjcDowncast => Some(Outside),
         // M10: the pool calls the Objective-C runtime around the function.
         ObjcWithAutoreleasePool => Some(Outside),
+        // M05: the readers of a caught exception send messages.
+        ObjcExceptionName | ObjcExceptionReason => Some(Outside),
         // M23: the weak references call the Objective-C runtime.
         ObjcWeak | ObjcLoadWeak | ObjcCopyWeak => Some(Outside),
         ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
@@ -1608,7 +1610,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            187
+            189
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));
