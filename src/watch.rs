@@ -103,7 +103,10 @@ impl Watcher {
     /// returns at once, even when that text is the snapshot's again (a truncate-and-restore
     /// during the run). When it holds the consumed text, that text and the stamp taken before
     /// reading it become the snapshot's, so neither this wait nor a later one runs again for it.
-    /// A file that `resident` does not remember (it was trimmed) counts as changed.
+    /// `resident` remembers only the sources that a run reads where a stamp shows every write
+    /// (Unix), and no manifest, and it may have been trimmed: for any other file the snapshot's
+    /// text stands for what the run consumed, as a poll compares it. A file that is no longer a
+    /// regular file is not read (a FIFO would block) and counts as changed.
     pub fn after_run(&mut self, resident: &crate::resident::ResidentState) {
         let now = SystemTime::now();
         let mut pending = false;
@@ -112,9 +115,13 @@ impl Watcher {
             if stamp == entry.stamp {
                 continue;
             }
-            let consumed = resident.remembered_source(path);
-            match (consumed, fs::read(path)) {
-                (Some(consumed), Ok(bytes)) if bytes == consumed.as_bytes() => {
+            if !stamp.is_some_and(|stamp| stamp.regular) {
+                pending = true;
+                continue;
+            }
+            let consumed = resident.remembered_source(path).unwrap_or(&entry.text);
+            match fs::read(path) {
+                Ok(bytes) if bytes == consumed.as_bytes() => {
                     entry.text = consumed.to_owned();
                     entry.stamp = stamp;
                     entry.verify_after = FileStamp::verify_after(stamp, now);
@@ -435,12 +442,36 @@ mod tests {
         rewriting.after_run(&consumed("42\n"));
         assert!(!rewriting.pending);
         assert!(!rewriting.poll(SystemTime::now() + Duration::from_secs(60)));
-        // The state forgot the file (it was trimmed): another run, to be sure.
+        // A file that the state does not remember (a manifest, a source outside Unix, a trimmed
+        // state) is compared with the snapshot's text, as a poll does: a rewrite of the same bytes
+        // (a run that writes it every time) starts no run, other bytes start one.
         let mut forgotten = Watcher::new(&root, false);
         fs::write(&path, "42\n").unwrap();
         set_modified(&path, SystemTime::now() + Duration::from_secs(20));
         forgotten.after_run(&ResidentState::new());
+        assert!(!forgotten.pending);
+        assert!(!forgotten.poll(SystemTime::now() + Duration::from_secs(60)));
+        fs::write(&path, "43\n").unwrap();
+        forgotten.after_run(&ResidentState::new());
         assert!(forgotten.pending);
+    }
+
+    /// A file replaced by a FIFO during a run counts as changed and is not opened: a read of a
+    /// FIFO without a writer would block the watch.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_by_a_fifo_during_a_run_is_not_read() {
+        let (_temporary, root) = project();
+        let path = root.join("Main.tz");
+        let mut watcher = Watcher::new(&root, false);
+        fs::remove_file(&path).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        watcher.after_run(&crate::resident::ResidentState::new());
+        assert!(watcher.pending);
     }
 
     #[test]
