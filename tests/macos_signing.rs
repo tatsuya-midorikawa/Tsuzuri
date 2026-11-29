@@ -145,11 +145,13 @@ fn codesign_args_follow_the_plan() {
         ..MacosSettings::default()
     };
     let plan = SignPlan::of(&settings, Path::new("/projects/probe"));
+    // The entitlements are the manifest's path under the package root (joined with the host's separator).
+    let entitlements = Path::new("/projects/probe").join("signing/app.entitlements");
     assert_eq!(
         plan,
         SignPlan {
             identity: "Developer ID Application: Example \"Corp\" (ABCDE12345)".into(),
-            entitlements: Some(PathBuf::from("/projects/probe/signing/app.entitlements")),
+            entitlements: Some(entitlements.clone()),
             hardened_runtime: true,
             timestamp: true,
         }
@@ -164,7 +166,7 @@ fn codesign_args_follow_the_plan() {
             "runtime",
             "--timestamp",
             "--entitlements",
-            "/projects/probe/signing/app.entitlements",
+            entitlements.to_str().unwrap(),
             "/tmp/out/Probe.app",
         ]
     );

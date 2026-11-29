@@ -9304,6 +9304,7 @@ mod tests {
             "main",
             "mcp_command",
             "new_project",
+            "notarize_command",
             "print_coverage",
             "print_diagnostic",
             "print_diagnostics",
