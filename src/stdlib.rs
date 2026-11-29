@@ -876,6 +876,11 @@ mod tests {
                 names.push(("type", class.name.text.clone()));
             }
         }
+        for protocol in &program.extern_protocols {
+            if protocol.visibility == Visibility::Public {
+                names.push(("type", protocol.name.text.clone()));
+            }
+        }
         for class in &program.classes {
             names.push(("class", class.name.text.clone()));
         }

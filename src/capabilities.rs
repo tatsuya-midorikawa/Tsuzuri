@@ -641,7 +641,9 @@ pub fn analyze_with_limits(
         };
         match ty {
             Type::Handle(name, kind)
-                if kind.objc() && module.objc.classes.contains_key(name.as_ref()) =>
+                if kind.objc()
+                    && (module.objc.classes.contains_key(name.as_ref())
+                        || module.objc.protocols.contains_key(name.as_ref())) =>
             {
                 Some(name.to_string())
             }
@@ -697,6 +699,7 @@ pub fn analyze_with_limits(
                                 | crate::check::Builtin::ObjcWeak
                                 | crate::check::Builtin::ObjcLoadWeak
                                 | crate::check::Builtin::ObjcCopyWeak
+                                | crate::check::Builtin::ObjcSetState
                         )
                         .then_some(instance.builtin.name());
                         let mut named = false;
@@ -869,7 +872,8 @@ pub fn analyze_with_limits(
             sites.entry(key).or_insert(site);
         };
         for (class, span, calls) in &objc_uses[id] {
-            if module.objc.classes.contains_key(class) {
+            if module.objc.classes.contains_key(class) || module.objc.protocols.contains_key(class)
+            {
                 class_uses.entry(class.clone()).or_default().insert((
                     span.source.unwrap_or(usize::MAX),
                     span.start,
@@ -885,7 +889,12 @@ pub fn analyze_with_limits(
                     function: function.clone(),
                     scope,
                     via: Vec::new(),
-                    source_span: module.objc.classes.get(class).map(|info| info.span),
+                    source_span: module
+                        .objc
+                        .classes
+                        .get(class)
+                        .map(|info| info.span)
+                        .or_else(|| module.objc.protocols.get(class).map(|info| info.span)),
                     primitive: None,
                 });
             }
@@ -1072,6 +1081,47 @@ pub fn analyze_with_limits(
                 primitive: None,
             });
     }
+    // M03: every `extern class export` registers itself in the Objective-C runtime at load time,
+    // reaching `ffi` and using its declared base class and protocols even when no function calls it.
+    for (qualified, info) in module.objc.classes.iter().filter(|(_, info)| info.export) {
+        let pos = (
+            info.span.source.unwrap_or(usize::MAX),
+            info.span.start,
+            info.span.end,
+        );
+        class_uses.entry(qualified.clone()).or_default().insert(pos);
+        if let Some(base) = &info.base {
+            class_uses.entry(base.clone()).or_default().insert(pos);
+        }
+        for proto in &info.protocols {
+            for anc in module.objc.protocol_ancestors(proto) {
+                class_uses.entry(anc.name.clone()).or_default().insert(pos);
+            }
+        }
+        if let Some(source) = info.span.source.and_then(|s| sources.get(s)) {
+            let mod_name = qualified
+                .rsplit_once('.')
+                .map_or(qualified.as_str(), |(m, _)| m);
+            sites
+                .entry((
+                    source.package.clone(),
+                    info.span.source.unwrap_or(usize::MAX),
+                    info.span.start,
+                    info.span.end,
+                    Capability::Ffi,
+                ))
+                .or_insert(Site {
+                    capability: Capability::Ffi,
+                    span: info.span,
+                    callee: info.runtime_name.clone(),
+                    function: mod_name.to_owned(),
+                    scope: Scope::Program,
+                    via: Vec::new(),
+                    source_span: Some(info.span),
+                    primitive: None,
+                });
+        }
+    }
     let mut sites: Vec<(Option<PackageId>, Site)> = sites
         .into_iter()
         .map(|((package, ..), site)| (package, site))
@@ -1148,7 +1198,11 @@ pub fn analyze_with_limits(
         extern_uses.push(ExternUse {
             function: usize::MAX,
             name: qualified.rsplit('.').next().unwrap_or(qualified).to_owned(),
-            symbol: crate::llvm::objc_class_symbol(&info.runtime_name),
+            symbol: if info.export {
+                info.runtime_name.clone()
+            } else {
+                crate::llvm::objc_class_symbol(&info.runtime_name)
+            },
             view: None,
             data: None,
             package: info
@@ -1163,6 +1217,38 @@ pub fn analyze_with_limits(
             weak: info.weak,
             uses,
             objc: Some("class"),
+        });
+    }
+    // M03: one row for each `extern protocol`, with its runtime protocol name.
+    for (qualified, info) in &module.objc.protocols {
+        let uses = class_uses
+            .remove(qualified)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(source, start, end)| Span {
+                start,
+                end,
+                source: (source != usize::MAX).then_some(source),
+            })
+            .collect();
+        extern_uses.push(ExternUse {
+            function: usize::MAX,
+            name: qualified.rsplit('.').next().unwrap_or(qualified).to_owned(),
+            symbol: info.runtime_name.clone(),
+            view: None,
+            data: None,
+            package: info
+                .span
+                .source
+                .and_then(|source| sources.get(source))
+                .and_then(|source| source.package.clone()),
+            span: info.span,
+            trusted: info.trusted.then_some(0),
+            link: None,
+            framework: None,
+            weak: false,
+            uses,
+            objc: Some("protocol"),
         });
     }
     // M02: one row for each `extern category`, with the class object of the class it extends.

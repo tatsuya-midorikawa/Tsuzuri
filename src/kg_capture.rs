@@ -381,6 +381,7 @@ fn declare_module(
         extern_classes,
         // M02: a category is a namespace of members, not a type; it has no node.
         extern_categories: _,
+        extern_protocols,
         records,
         unions,
         functions,
@@ -623,6 +624,21 @@ fn declare_module(
         );
         node.public = class.visibility == Visibility::Public;
         documented(&mut node, class.doc.as_ref());
+        builder.push(node);
+    }
+    for protocol in extern_protocols {
+        let mut node = builder.node(
+            item(&protocol.name.text),
+            "handle",
+            module,
+            protocol.name.text.clone(),
+            protocol.header(),
+            protocol.name.span,
+            protocol.name.span,
+            root,
+        );
+        node.public = protocol.visibility == Visibility::Public;
+        documented(&mut node, protocol.doc.as_ref());
         builder.push(node);
     }
     for record in records {

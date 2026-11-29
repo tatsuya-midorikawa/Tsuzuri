@@ -588,10 +588,28 @@ impl FunctionEmitter<'_, '_> {
             values.push(format!("{abi} {value}"));
         }
         if let Some(send) = send {
-            // M02 spec 6: the receiver and the selector are the first two arguments. An instance
-            // method's receiver is its first argument, already lowered to the object's pointer;
-            // a class method reads the reference of its class. The selector is read after every
-            // argument is evaluated. The places behind the insertion move by its length.
+            // M02 spec 6, M03 spec 7: the receiver (or `{ receiver, class }` for `Super`) and the
+            // selector are the first two arguments. An instance method's receiver is its first
+            // argument, already lowered to the object's pointer; a class method reads the reference
+            // of its class. The selector is read after every argument is evaluated.
+            if let Some(super_class) = &send.super_class {
+                let receiver = values[0]
+                    .strip_prefix("ptr ")
+                    .expect("a Super send's first argument is a borrowed object")
+                    .to_owned();
+                let super_slot = self.fresh();
+                self.allocas
+                    .push(format!("{super_slot} = alloca {{ ptr, ptr }}, align 8"));
+                self.instruction(format!("store ptr {receiver}, ptr {super_slot}, align 8"));
+                let cur_cls = self.value(format!(
+                    "load ptr, ptr @tz.objc.class.{super_class}, align 8"
+                ));
+                let cls_slot = self.value(format!(
+                    "getelementptr inbounds i8, ptr {super_slot}, i64 8"
+                ));
+                self.instruction(format!("store ptr {cur_cls}, ptr {cls_slot}, align 8"));
+                values[0] = format!("ptr {super_slot}");
+            }
             let at = usize::from(send.class.is_none());
             let mut inserted = Vec::new();
             if let Some(class) = &send.class {
@@ -745,10 +763,14 @@ impl FunctionEmitter<'_, '_> {
             types = lowered_types;
             values = lowered_values;
         }
-        if send.is_some() {
-            // M02 D11: `objc_msgSend` has one variadic declaration; each call names its own
-            // function type, so the arguments go to the registers of that type.
-            self.globals.objc.msg_send();
+        if let Some(send) = send {
+            // M02 D11, M03 spec 7: `objc_msgSend` and `objc_msgSendSuper2` each have one variadic
+            // declaration; each call names its own function type.
+            if send.super_class.is_some() {
+                self.globals.objc.msg_send_super();
+            } else {
+                self.globals.objc.msg_send();
+            }
         } else {
             self.intrinsics.insert(extern_declare(
                 self.module,

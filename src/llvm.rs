@@ -1807,7 +1807,7 @@ fn emit_bench_runner_in(
 /// adds to the callbacks' wrappers is not in their C ABI. The driver rejects extern callbacks for `--trap-mode return`
 /// the same way.
 fn domain_without_callbacks(module: &CheckedModule, ir: &str) -> Result<(), Diagnostic> {
-    if ir.contains("@tz.callback.") {
+    if ir.contains("@tz.callback.") || ir.contains("@tz.objc.register_classes") {
         return Err(Diagnostic::of(
             DiagnosticKind::OptionConflict,
             "Domain.run cannot be combined with extern callbacks or FnPtr values: a trap would unwind through the host's frames",
@@ -2129,7 +2129,7 @@ pub(crate) fn with_blocking_externs(
     symbols: &BTreeSet<String>,
     entries: &BTreeSet<String>,
 ) -> String {
-    if symbols.is_empty() {
+    if symbols.is_empty() && !ir.contains(" @tz.callback.") {
         return ir;
     }
     let mut output = String::with_capacity(ir.len() + 256);
@@ -2568,7 +2568,9 @@ fn emit_program_in(
     *exhausted = specializations.exhausted();
     // The functions passed to the host as callbacks get C-ABI wrappers, in id order.
     let callback_ids = std::mem::take(&mut globals.callbacks);
-    let mark_main_done = !callback_ids.is_empty() && globals.guard_callbacks_after_main;
+    let has_exported_objc = !wasm && module.objc.has_exported_classes();
+    let mark_main_done =
+        (!callback_ids.is_empty() || has_exported_objc) && globals.guard_callbacks_after_main;
     let mut needs_trap_write = false;
     if mark_main_done {
         const AFTER_MAIN_MSG: &str = "Tsuzuri runtime: a callback was called after main returned; stop the timers, threads and windows that call it before main returns\n";
@@ -2609,6 +2611,16 @@ entry:\n\
             &format!("@tz.callback.{}", function.qualified_name()),
             &mut globals,
         ));
+    }
+    if has_exported_objc {
+        output.push_str(&objc::emit_exported_classes(
+            module,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        ));
+        needs_trap_write = true;
     }
     if !globals.weak_checked_symbols.is_empty() {
         const WEAK_PREFIX: &str = "Tsuzuri runtime: the weak symbol '";
@@ -4681,11 +4693,14 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
 /// What a native executable exposes: its entry and its exports. Every other public function is
 /// `internal` in the executable, so no code outside the program can reach it (PB03 D1).
 fn executable_roots(module: &CheckedModule) -> Vec<usize> {
+    let objc_imps = module.objc.exported_implementations();
     module
         .functions
         .iter()
         .enumerate()
-        .filter(|(id, function)| function.exported || module.entry == Some(*id))
+        .filter(|(id, function)| {
+            function.exported || module.entry == Some(*id) || objc_imps.contains(id)
+        })
         .map(|(id, _)| id)
         .collect()
 }
@@ -4758,6 +4773,9 @@ pub(crate) fn validate_objc_target(
 ) -> Result<(), Diagnostic> {
     if !wasm && crate::target::current_platform().mach_o() {
         return Ok(());
+    }
+    if let Some(exported) = module.objc.exported_in_registration_order().first() {
+        return Err(objc_target_error(wasm, exported.span));
     }
     fn find_use(expression: &TypedExpr) -> Option<Span> {
         match &expression.kind {
@@ -8494,14 +8512,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return self.dyn_of(instance, value);
         }
-        // M01: the functions of the built-in module `ObjC` lower inline; only a direct call names
-        // one.
+        // M01, M03: the functions of the built-in module `ObjC` lower inline; only a direct call
+        // names one.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
             && instance.builtin.is_objc()
-            && let [argument] = arguments
         {
-            let result = callee.ty.after_arguments(1);
-            return self.objc_builtin(instance, argument, &result);
+            if instance.builtin == Builtin::ObjcSetState
+                && let [key, object] = arguments
+            {
+                return self.objc_set_state(instance, key, object);
+            }
+            if let [argument] = arguments {
+                let result = callee.ty.after_arguments(1);
+                return self.objc_builtin(instance, argument, &result);
+            }
         }
         // W22: `FnPtr.of target` produces the static C callback wrapper address of `target`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind

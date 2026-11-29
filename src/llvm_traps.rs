@@ -526,7 +526,8 @@ pub(super) fn instrument_with(
         } else if let (Some(function), Some(call)) = (&current, callable(line, false)) {
             let entry = functions.get_mut(function).unwrap();
             if call.name == "@llvm.trap" {
-                if function != "@tz.callback.after_main" {
+                if function != "@tz.callback.after_main" && function != "@tz.objc.register_classes"
+                {
                     entry.kinds.insert(
                         marker
                             .and_then(|(_, kind)| kind)
@@ -614,6 +615,8 @@ pub(super) fn instrument_with(
                 && !name.starts_with("@tz.anchor.drop.")
                 // E12/NS01: host C and WASM callers invoke `@tz.callback.*` directly without `%tz.context`.
                 && !name.starts_with("@tz.callback.")
+                // M03: dyld invokes `@tz.objc.register_classes` via `@llvm.global_ctors` without `%tz.context`.
+                && name.as_str() != "@tz.objc.register_classes"
                 && !(alloc_handed && name.as_str() == "@tz.alloc")
                 && !(free_handed && name.as_str() == "@tz.free")
         })
@@ -665,7 +668,10 @@ pub(super) fn instrument_with(
                     .map(|(span, _)| span)
                     .or_else(|| source.map(|(span, _)| *span))
                     .unwrap_or(fallback);
-                if call.name == "@llvm.trap" && function != "@tz.callback.after_main" {
+                if call.name == "@llvm.trap"
+                    && function != "@tz.callback.after_main"
+                    && function != "@tz.objc.register_classes"
+                {
                     let kind = marker
                         .and_then(|(_, kind)| kind)
                         .unwrap_or_else(|| runtime_kind(&function));

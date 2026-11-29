@@ -4801,7 +4801,9 @@ fn build_complete_keyed(
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
                 )
             })?;
-            if output.ir.contains("@tz.callback.") {
+            if output.ir.contains("@tz.callback.")
+                || output.ir.contains("@tz.objc.register_classes")
+            {
                 return Err(driver_error_of(
                     DiagnosticKind::OptionConflict,
                     "--trap-mode return cannot be combined with extern callbacks or FnPtr values: a trap would unwind through the host's frames",

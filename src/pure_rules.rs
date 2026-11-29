@@ -221,7 +221,7 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         // M05: the readers of a caught exception send messages.
         ObjcExceptionName | ObjcExceptionReason => Some(Outside),
         // M23: the weak references call the Objective-C runtime.
-        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak => Some(Outside),
+        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcSetState => Some(Outside),
         ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some(State)

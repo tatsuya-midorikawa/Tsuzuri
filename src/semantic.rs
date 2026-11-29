@@ -489,9 +489,21 @@ fn define_declarations(
                 .handles
                 .insert(format!("{name}.{}", class.name.text), definition);
         }
-        // M02: a member is a method of its class or category. Its parameters are those of the
-        // send, as the call writes them: the receiver first, then the declared ones, in the
-        // words of the declaration (`Self` is the class that the call names).
+        for protocol in &program.extern_protocols {
+            let definition = index.define(plain(
+                &protocol.name,
+                SymbolKind::Record,
+                name,
+                protocol.header_with(&typed(&protocol.name.text)),
+                protocol.visibility,
+            ));
+            links
+                .handles
+                .insert(format!("{name}.{}", protocol.name.text), definition);
+        }
+        // M02, M03: a member is a method of its class, category or protocol. Its parameters are
+        // those of the send, as the call writes them: the receiver first, then the declared ones,
+        // in the words of the declaration (`Self` is the class or protocol that the call names).
         let owners = program
             .extern_classes
             .iter()
@@ -509,6 +521,14 @@ fn define_declarations(
                     crate::docgen::type_text(&category.class),
                     category.visibility,
                     &category.members,
+                )
+            }))
+            .chain(program.extern_protocols.iter().map(|protocol| {
+                (
+                    &protocol.name,
+                    protocol.name.text.clone(),
+                    protocol.visibility,
+                    &protocol.members,
                 )
             }));
         for (owner, receiver, visibility, members) in owners {
@@ -833,6 +853,18 @@ pub(super) fn collect(
         }
         for category in &program.extern_categories {
             for member in &category.members {
+                index.document(&member.name, member.doc.as_ref());
+            }
+        }
+        for protocol in &program.extern_protocols {
+            index.document(&protocol.name, protocol.doc.as_ref());
+            index.symbol(
+                &protocol.name,
+                23,
+                protocol.name.span,
+                protocol.header_with(&typed(&protocol.name.text)),
+            );
+            for member in &protocol.members {
                 index.document(&member.name, member.doc.as_ref());
             }
         }

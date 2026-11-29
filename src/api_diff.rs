@@ -1458,6 +1458,7 @@ fn add_items(
         extern_types,
         extern_classes,
         extern_categories,
+        extern_protocols,
         records,
         unions,
         functions,
@@ -1702,6 +1703,19 @@ fn add_items(
         }
         let mut item = Item::new(
             "extern category",
+            qualified(&declaration.name.text),
+            declaration.header(),
+        )
+        .documented(declaration.doc.as_ref());
+        item.members = objc_members(&declaration.members);
+        add(item);
+    }
+    for declaration in extern_protocols {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let mut item = Item::new(
+            "extern protocol",
             qualified(&declaration.name.text),
             declaration.header(),
         )

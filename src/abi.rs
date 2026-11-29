@@ -854,6 +854,42 @@ pub fn objc_member_types(
     Ok(())
 }
 
+/// M03 specs 2 and Phase 2: whether `ty` may appear as an explicit parameter (after `self` and
+/// the `tz_state` token) of a method on an `extern class export`.
+pub fn objc_imp_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Some(Type::Reference(inner, false)) = std_maybe_payload(ty, types) {
+        return inner.is_objc_object() && !objc_exception(inner);
+    }
+    match ty {
+        Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => true,
+        _ if ty.is_objc_runtime_handle() => true,
+        Type::Reference(inner, false) => inner.is_objc_object() && !objc_exception(inner),
+        Type::Reference(inner, true) => matches!(
+            inner.as_ref(),
+            Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64)
+        ),
+        Type::Record(..) => c_layout_record(ty, types) && !c_layout_input_only(ty, types),
+        _ => false,
+    }
+}
+
+/// M03 specs 2 and Phase 2: whether `ty` may appear as the result of a method on an
+/// `extern class export`.
+pub fn objc_imp_result(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Some(payload) = std_maybe_payload(ty, types) {
+        return payload.is_objc_object() && !objc_exception(payload);
+    }
+    match ty {
+        Type::Unit | Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => {
+            true
+        }
+        _ if ty.is_objc_runtime_handle() => true,
+        _ if ty.is_objc_object() => !objc_exception(ty),
+        Type::Record(..) => c_layout_record(ty, types) && !c_layout_has_zstring_field(ty, types),
+        _ => false,
+    }
+}
+
 /// M02 spec 2: the C arguments that the parameters after the receiver lower to: none for `unit`,
 /// a pointer and a length for a buffer, one for anything else.
 pub fn objc_c_arguments(parameters: &[Type], types: &TypeContext<'_>) -> usize {

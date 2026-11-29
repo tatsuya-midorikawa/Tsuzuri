@@ -1909,6 +1909,9 @@ pub enum Builtin {
     /// `ObjC.copy_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
     /// same object, in a box of its own (`objc_copyWeak`).
     ObjcCopyWeak,
+    /// `ObjC.set_state :: i64 -> ref C -> unit` (M03): writes an `Anchor` token into the
+    /// `tz_state` ivar of an `extern class export` object.
+    ObjcSetState,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2582,6 +2585,7 @@ impl Builtin {
         Self::ObjcWeak,
         Self::ObjcLoadWeak,
         Self::ObjcCopyWeak,
+        Self::ObjcSetState,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -2994,6 +2998,7 @@ impl Builtin {
             Self::ObjcWeak => "ObjC.weak",
             Self::ObjcLoadWeak => "ObjC.load_weak",
             Self::ObjcCopyWeak => "ObjC.copy_weak",
+            Self::ObjcSetState => "ObjC.set_state",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -3908,6 +3913,14 @@ impl Builtin {
                 },
                 Vec::new(),
             ),
+            Self::ObjcSetState => (
+                vec![
+                    Concrete(Type::Integer(64, true)),
+                    Reference(Box::new(a()), false),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -4798,6 +4811,7 @@ impl Builtin {
                 | Self::ObjcWeak
                 | Self::ObjcLoadWeak
                 | Self::ObjcCopyWeak
+                | Self::ObjcSetState
         )
     }
 
@@ -6961,10 +6975,16 @@ struct Names {
     /// Whether some type expression named `ObjC.Exception` (M05): its values own an object that
     /// their drop releases, though no class is declared.
     objc_exception_used: std::sync::atomic::AtomicBool,
-    /// The function that stands for a member called on a class or category, by the qualified
-    /// name of that class or category and the member's name (M02). Only the pairs that some
+    /// The function that stands for a member called on a class, category or protocol, by the
+    /// qualified name of that owner and the member's name (M02, M03). Only the pairs that some
     /// expression of the program spells are there.
     objc_sends: BTreeMap<(String, String), usize>,
+    /// The function that stands for `Name.Super.member`, by the qualified name of the exported
+    /// class `Name` and the member's name (M03).
+    objc_super_sends: BTreeMap<(String, String), usize>,
+    /// The qualified names of the `extern class export` declarations whose members bind a top-level
+    /// function id via `= impl` (M03).
+    objc_impl_classes: BTreeMap<usize, BTreeSet<String>>,
     /// Number of type parameters of each record declaration, by record id.
     record_arities: Vec<usize>,
     /// The qualified name of each record declaration, by record id: the canonical order of anonymous
@@ -8204,8 +8224,8 @@ impl Names {
         self.check_module(module, name, span)
     }
 
-    /// M02: the qualified name of the `extern class` or `extern category` that `path` names from
-    /// `module`, when it names one: the owner of `path.member`.
+    /// M02, M03: the qualified name of the `extern class`, `extern category` or `extern protocol`
+    /// that `path` names from `module`, when it names one: the owner of `path.member`.
     fn objc_class(&self, module: &str, path: &str, span: Span) -> Option<String> {
         if self.objc.is_empty() {
             return None;
@@ -8224,7 +8244,9 @@ impl Names {
         }
         match self.quiet_named_type(module, path, span)? {
             NamedType::Handle(info)
-                if self.objc.classes.contains_key(&info.name) && info.visible_from(module) =>
+                if (self.objc.classes.contains_key(&info.name)
+                    || self.objc.protocols.contains_key(&info.name))
+                    && info.visible_from(module) =>
             {
                 Some(info.name.clone())
             }
@@ -9841,6 +9863,31 @@ fn check_modules_collect(
                 .or_default()
                 .push(qualified);
         }
+        for protocol in &module.program.extern_protocols {
+            if diagnostics.is_full() {
+                break;
+            }
+            let qualified = format!("{}.{}", module.name, protocol.name.text);
+            let info = NameInfo {
+                id: names.handles.len(),
+                name: qualified.clone(),
+                module: module.name.to_owned(),
+                visibility: protocol.visibility,
+            };
+            if reserved_type_name(&protocol.name.text)
+                || names.records.contains_key(&qualified)
+                || names.handles.insert(qualified.clone(), info).is_some()
+            {
+                diagnostics.push(duplicate(&protocol.name));
+                continue;
+            }
+            names.handle_kinds.push(HandleKind::ObjcLocal);
+            names
+                .handle_aliases
+                .entry(protocol.name.text.clone())
+                .or_default()
+                .push(qualified);
+        }
     }
     // M01: the types of the built-in module `ObjC`, which has no source file, after every declared
     // handle. They are written with the module name and have no unqualified alias.
@@ -11325,6 +11372,15 @@ fn check_modules_collect(
             }
         }
     }
+    validate_objc_exports(
+        &mut names,
+        &function_declarations,
+        &external_functions,
+        &default_reads,
+        &signatures,
+        &types,
+        diagnostics,
+    );
     let declaration_count = function_declarations.len();
     let mut functions = Vec::new();
     let mut ids = Vec::new();
@@ -11795,6 +11851,7 @@ fn check_modules_collect(
                     .extern_classes
                     .iter()
                     .any(|class| class.sync.is_none())
+                || !input.program.extern_protocols.is_empty()
         }) || names
             .objc_object_used
             .load(std::sync::atomic::Ordering::Relaxed),
@@ -12150,6 +12207,32 @@ fn validate_objc_builtins(
                 && let Some(instance) = objc_builtin(callee)
             {
                 let builtin = instance.builtin;
+                if builtin == Builtin::ObjcSetState {
+                    let [key, object] = arguments.as_slice() else {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBuiltinNotCalled,
+                            "'ObjC.set_state' takes two arguments: the Anchor token and a borrow of the object",
+                            expr.span,
+                        ));
+                    };
+                    let valid = matches!(
+                        &instance.types[0],
+                        Type::Handle(name, kind) if kind.objc() && objc.ivar_root(name).is_some()
+                    );
+                    if !valid {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcStateTargetNotExportClass,
+                            format!(
+                                "'ObjC.set_state' stores state on an 'extern class export' (or a class derived from one); {} is not one",
+                                instance.types[0].display(types)
+                            ),
+                            object.span,
+                        ));
+                    }
+                    pending.push(key);
+                    pending.push(object);
+                    continue;
+                }
                 let [argument] = arguments.as_slice() else {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ObjcBuiltinNotCalled,
@@ -12164,7 +12247,20 @@ fn validate_objc_builtins(
                     Builtin::ObjcUpcast | Builtin::ObjcUpcastOwned => {
                         let from = class_of(&instance.types[0], builtin, argument.span)?;
                         let to = class_of(&instance.types[1], builtin, expr.span)?;
-                        if !objc.is_ancestor(&to, &from) {
+                        if objc.protocols.contains_key(&to) {
+                            if !objc.conforms_to_protocol(&from, &to) {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::ObjcNotConforming,
+                                    format!(
+                                        "'{}' converts to a protocol declared with 'with': {} does not declare conformance to {}",
+                                        builtin.name(),
+                                        instance.types[0].display(types),
+                                        instance.types[1].display(types)
+                                    ),
+                                    expr.span,
+                                ));
+                            }
+                        } else if !objc.is_ancestor(&to, &from) {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::ObjcNotSuperclass,
                                 format!(
@@ -12185,6 +12281,16 @@ fn validate_objc_builtins(
                             return Err(Diagnostic::of(
                                 DiagnosticKind::ObjcTargetNotClass,
                                 "'ObjC.downcast' converts to an extern class or 'ObjC.Object'; an 'ObjC.Exception' is made only by an exception boundary, which declares its result as 'Result<R, ObjC.Exception>'",
+                                expr.span,
+                            ));
+                        }
+                        if objc.protocols.contains_key(&target) {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ObjcTargetNotClass,
+                                format!(
+                                    "'ObjC.downcast' converts to an extern class or 'ObjC.Object'; {} is an extern protocol",
+                                    instance.types[1].display(types)
+                                ),
                                 expr.span,
                             ));
                         }
@@ -13125,8 +13231,212 @@ fn resolve_objc_classes(
     names: &mut Names,
     diagnostics: &mut Diagnostics,
 ) {
-    use crate::objc::{MAX_CLASS_DEPTH, ObjcClassInfo};
+    use crate::objc::{MAX_CLASS_DEPTH, ObjcClassInfo, ObjcProtocolInfo};
+    let reserved_member = |member: &crate::objc::ObjcMemberInfo| {
+        Diagnostic::of(
+            DiagnosticKind::ObjcMemberReserved,
+            "'Super' is reserved on Objective-C types for calling base-class methods ('Class.Super.member'); choose another member name",
+            member.span,
+        )
+    };
+    let duplicate_member = |member: &crate::objc::ObjcMemberInfo, owner: &str| {
+        Diagnostic::of(
+            DiagnosticKind::DuplicateObjcMember,
+            format!(
+                "'{}' is declared more than once for '{}' (its bases included); a selector may have several names, but a name stands for one member, so rename one",
+                member.name,
+                type_display(owner)
+            ),
+            member.span,
+        )
+    };
+    // M03: collect declared protocol names first so protocol inheritance and class `with` lists
+    // can distinguish protocols from classes and other handles.
+    let mut declared_protocols: BTreeSet<String> = BTreeSet::new();
+    for module in modules {
+        for protocol in &module.program.extern_protocols {
+            let qualified = format!("{}.{}", module.name, protocol.name.text);
+            if names
+                .handles
+                .get(&qualified)
+                .is_some_and(|info| names.handle_kinds[info.id].objc())
+            {
+                declared_protocols.insert(qualified);
+            }
+        }
+    }
+    let mut protocols: BTreeMap<String, ObjcProtocolInfo> = BTreeMap::new();
+    for module in modules {
+        for protocol in &module.program.extern_protocols {
+            if diagnostics.is_full() {
+                return;
+            }
+            let qualified = format!("{}.{}", module.name, protocol.name.text);
+            if protocols.contains_key(&qualified) || !declared_protocols.contains(&qualified) {
+                continue;
+            }
+            let runtime_name = protocol.runtime_name().to_owned();
+            if !crate::objc::valid_class_name(&runtime_name) {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::InvalidObjcClassName,
+                    format!(
+                        "'{runtime_name}' cannot be an Objective-C protocol name; the runtime name is a C identifier of at most {} bytes",
+                        crate::objc::MAX_CLASS_NAME_BYTES
+                    ),
+                    protocol
+                        .runtime_name
+                        .as_ref()
+                        .map_or(protocol.name.span, |(_, span)| *span),
+                ));
+                continue;
+            }
+            let mut bases = Vec::new();
+            let mut valid_bases = true;
+            for base_expr in &protocol.bases {
+                let TypeExprKind::Named(base_name) = &base_expr.kind else {
+                    unreachable!("the parser reads protocol bases as names")
+                };
+                match names.named_type(module.name, base_name, base_expr.span) {
+                    Ok(NamedType::Handle(info)) if declared_protocols.contains(&info.name) => {
+                        if let Err(error) =
+                            info.require_visible("extern protocol", module.name, base_expr.span)
+                        {
+                            diagnostics.push(error);
+                            valid_bases = false;
+                            break;
+                        }
+                        if !bases.contains(&info.name) {
+                            bases.push(info.name.clone());
+                        }
+                    }
+                    Ok(_) => {
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::ObjcProtocolNotProtocol,
+                            format!(
+                                "the base of an extern protocol must be another extern protocol; '{base_name}' is not one"
+                            ),
+                            base_expr.span,
+                        ));
+                        valid_bases = false;
+                        break;
+                    }
+                    Err(error) => {
+                        diagnostics.push(error);
+                        valid_bases = false;
+                        break;
+                    }
+                }
+            }
+            if !valid_bases {
+                continue;
+            }
+            let members = objc_member_infos(&protocol.members, module.name);
+            for member in &members {
+                if member.name == "Super" {
+                    diagnostics.push(reserved_member(member));
+                }
+            }
+            protocols.insert(
+                qualified.clone(),
+                ObjcProtocolInfo {
+                    name: qualified,
+                    runtime_name,
+                    bases,
+                    trusted: protocol.trusted.is_some(),
+                    depth: 0,
+                    public: protocol.visibility == Visibility::Public,
+                    span: protocol.name.span,
+                    members,
+                },
+            );
+        }
+    }
+    let protocol_names: Vec<String> = protocols.keys().cloned().collect();
+    let mut rejected_protocols = BTreeSet::new();
+    for name in &protocol_names {
+        fn protocol_depth(
+            current: &str,
+            origin: &str,
+            protocols: &BTreeMap<String, ObjcProtocolInfo>,
+            visiting: &mut BTreeSet<String>,
+            memo: &mut BTreeMap<String, usize>,
+        ) -> Result<usize, bool> {
+            if let Some(&d) = memo.get(current) {
+                return Ok(d);
+            }
+            if !visiting.insert(current.to_owned()) {
+                return Err(current == origin);
+            }
+            let mut max_base = 0usize;
+            if let Some(info) = protocols.get(current) {
+                for base in &info.bases {
+                    let d = protocol_depth(base, origin, protocols, visiting, memo)?;
+                    max_base = max_base.max(d);
+                }
+            }
+            visiting.remove(current);
+            let total = max_base + 1;
+            memo.insert(current.to_owned(), total);
+            Ok(total)
+        }
+        let mut visiting = BTreeSet::new();
+        let mut memo = BTreeMap::new();
+        match protocol_depth(name, name, &protocols, &mut visiting, &mut memo) {
+            Err(true) => {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcProtocolBaseCycle,
+                    format!(
+                        "the base protocols of '{}' lead back to itself",
+                        type_display(name)
+                    ),
+                    protocols[name].span,
+                ));
+                rejected_protocols.insert(name.clone());
+            }
+            Err(false) => {
+                rejected_protocols.insert(name.clone());
+            }
+            Ok(depth) if depth > MAX_CLASS_DEPTH => {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcClassLimit,
+                    format!(
+                        "extern protocol '{}' has depth {depth} in its base protocol hierarchy; the limit is {MAX_CLASS_DEPTH}",
+                        type_display(name)
+                    ),
+                    protocols[name].span,
+                ));
+                rejected_protocols.insert(name.clone());
+            }
+            Ok(depth) => {
+                protocols.get_mut(name).unwrap().depth = depth;
+            }
+        }
+    }
+    for name in rejected_protocols {
+        protocols.remove(&name);
+    }
+    names.objc.protocols = protocols;
+    for name in &protocol_names {
+        let Some(info) = names.objc.protocols.get(name) else {
+            continue;
+        };
+        let mut seen = BTreeSet::new();
+        for anc in names.objc.protocol_ancestors(name).into_iter().skip(1) {
+            seen.extend(anc.members.iter().map(|m| m.name.as_str()));
+        }
+        for member in &info.members {
+            if diagnostics.is_full() {
+                break;
+            }
+            if !seen.insert(member.name.as_str()) {
+                diagnostics.push(duplicate_member(member, name));
+            }
+        }
+    }
+
     let mut classes: BTreeMap<String, ObjcClassInfo> = BTreeMap::new();
+    let mut seen_export_runtimes: BTreeMap<String, Span> = BTreeMap::new();
+    let mut seen_any_runtimes: BTreeMap<String, (Span, bool)> = BTreeMap::new();
     for module in modules {
         for class in &module.program.extern_classes {
             if diagnostics.is_full() {
@@ -13135,6 +13445,7 @@ fn resolve_objc_classes(
             let qualified = format!("{}.{}", module.name, class.name.text);
             // A duplicate name was reported at its registration; the first declaration stands.
             if classes.contains_key(&qualified)
+                || declared_protocols.contains(&qualified)
                 || !names
                     .handles
                     .get(&qualified)
@@ -13157,6 +13468,46 @@ fn resolve_objc_classes(
                 ));
                 continue;
             }
+            let is_export = class.export.is_some();
+            let runtime_span = class
+                .runtime_name
+                .as_ref()
+                .map_or(class.name.span, |(_, span)| *span);
+            if is_export {
+                if let Some(&first_span) = seen_export_runtimes
+                    .get(&runtime_name)
+                    .or_else(|| seen_any_runtimes.get(&runtime_name).map(|(s, _)| s))
+                {
+                    diagnostics.push(
+                        Diagnostic::of(
+                            DiagnosticKind::DuplicateObjcRuntimeName,
+                            format!(
+                                "Objective-C runtime class name '{runtime_name}' is already declared in this build; give the 'extern class export' a unique runtime name"
+                            ),
+                            runtime_span,
+                        )
+                        .related(RelatedRole::FirstDefinedHere, "first declared here", first_span),
+                    );
+                    continue;
+                }
+                seen_export_runtimes.insert(runtime_name.clone(), runtime_span);
+            } else if let Some(&first_span) = seen_export_runtimes.get(&runtime_name) {
+                diagnostics.push(
+                    Diagnostic::of(
+                        DiagnosticKind::DuplicateObjcRuntimeName,
+                        format!(
+                            "Objective-C runtime class name '{runtime_name}' is already exported by an 'extern class export' in this build"
+                        ),
+                        runtime_span,
+                    )
+                    .related(RelatedRole::FirstDefinedHere, "first declared here", first_span),
+                );
+                continue;
+            }
+            seen_any_runtimes
+                .entry(runtime_name.clone())
+                .or_insert((runtime_span, is_export));
+
             let TypeExprKind::Named(base_name) = &class.base.kind else {
                 unreachable!("the parser reads the base of an extern class as a name")
             };
@@ -13182,7 +13533,10 @@ fn resolve_objc_classes(
                 continue;
             } else {
                 match names.named_type(module.name, base_name, class.base.span) {
-                    Ok(NamedType::Handle(info)) if names.handle_kinds[info.id].objc() => {
+                    Ok(NamedType::Handle(info))
+                        if names.handle_kinds[info.id].objc()
+                            && !declared_protocols.contains(&info.name) =>
+                    {
                         if let Err(error) =
                             info.require_visible("extern class", module.name, class.base.span)
                         {
@@ -13190,6 +13544,16 @@ fn resolve_objc_classes(
                             continue;
                         }
                         Some(info.name.clone())
+                    }
+                    Ok(NamedType::Handle(info)) if declared_protocols.contains(&info.name) => {
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::ObjcClassBaseNotClass,
+                            format!(
+                                "the base of an extern class is 'ObjC.Object' or another extern class; '{base_name}' is an extern protocol (list protocols after 'with')"
+                            ),
+                            class.base.span,
+                        ));
+                        continue;
                     }
                     Ok(other) => {
                         diagnostics.push(Diagnostic::of(
@@ -13211,12 +13575,92 @@ fn resolve_objc_classes(
                     }
                 }
             };
+            let mut class_protocols = Vec::new();
+            let mut valid_protocols = true;
+            for proto_expr in &class.protocols {
+                let TypeExprKind::Named(proto_name) = &proto_expr.kind else {
+                    unreachable!("the parser reads protocols after 'with' as names")
+                };
+                match names.named_type(module.name, proto_name, proto_expr.span) {
+                    Ok(NamedType::Handle(info))
+                        if names.objc.protocols.contains_key(&info.name) =>
+                    {
+                        if let Err(error) =
+                            info.require_visible("extern protocol", module.name, proto_expr.span)
+                        {
+                            diagnostics.push(error);
+                            valid_protocols = false;
+                            break;
+                        }
+                        if !class_protocols.contains(&info.name) {
+                            class_protocols.push(info.name.clone());
+                        }
+                    }
+                    Ok(_) => {
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::ObjcProtocolNotProtocol,
+                            format!(
+                                "'with' on an extern class names extern protocols; '{proto_name}' is not an extern protocol"
+                            ),
+                            proto_expr.span,
+                        ));
+                        valid_protocols = false;
+                        break;
+                    }
+                    Err(error) => {
+                        diagnostics.push(error);
+                        valid_protocols = false;
+                        break;
+                    }
+                }
+            }
+            if !valid_protocols {
+                continue;
+            }
+            let members = objc_member_infos(&class.members, module.name);
+            for member in &members {
+                if member.name == "Super" {
+                    diagnostics.push(reserved_member(member));
+                }
+            }
+            if is_export {
+                let mut selectors: BTreeMap<&str, Span> = BTreeMap::new();
+                for member in &members {
+                    let sel_span = member
+                        .declaration
+                        .selector
+                        .as_ref()
+                        .map_or(member.span, |(_, s)| *s);
+                    if let Some(&first_span) = selectors.get(member.selector.as_str()) {
+                        diagnostics.push(
+                            Diagnostic::of(
+                                DiagnosticKind::DuplicateObjcSelector,
+                                format!(
+                                    "selector '{}' is declared more than once on '{}'",
+                                    member.selector,
+                                    type_display(&qualified)
+                                ),
+                                sel_span,
+                            )
+                            .related(
+                                RelatedRole::FirstDefinedHere,
+                                "first declared here",
+                                first_span,
+                            ),
+                        );
+                    } else {
+                        selectors.insert(&member.selector, sel_span);
+                    }
+                }
+            }
             classes.insert(
                 qualified.clone(),
                 ObjcClassInfo {
                     name: qualified,
                     runtime_name,
+                    export: is_export,
                     base,
+                    protocols: class_protocols,
                     sync: class.sync.is_some(),
                     main: class.main.is_some(),
                     trusted: class.trusted.is_some(),
@@ -13224,7 +13668,7 @@ fn resolve_objc_classes(
                     depth: 0,
                     public: class.visibility == Visibility::Public,
                     span: class.name.span,
-                    members: objc_member_infos(&class.members, module.name),
+                    members,
                 },
             );
         }
@@ -13318,18 +13762,6 @@ fn resolve_objc_classes(
     for name in rejected {
         classes.remove(&name);
     }
-    // M02: a member name is declared once in a chain, the bases included: `C.m` names one member.
-    let duplicate_member = |member: &crate::objc::ObjcMemberInfo, owner: &str| {
-        Diagnostic::of(
-            DiagnosticKind::DuplicateObjcMember,
-            format!(
-                "'{}' is declared more than once for '{}' (its bases included); a selector may have several names, but a name stands for one member, so rename one",
-                member.name,
-                type_display(owner)
-            ),
-            member.span,
-        )
-    };
     for name in &names_in_order {
         let Some(info) = classes.get(name) else {
             continue;
@@ -13337,7 +13769,19 @@ fn resolve_objc_classes(
         let mut seen = BTreeSet::new();
         let mut base = info.base.as_deref();
         while let Some(current) = base.and_then(|base| classes.get(base)) {
-            seen.extend(current.members.iter().map(|member| member.name.as_str()));
+            seen.extend(
+                current
+                    .members
+                    .iter()
+                    .filter(|member| {
+                        // On an exported class, re-declaring an ancestor's instance selector is
+                        // governed by the `override` rule (`validate_objc_exports`), not duplicate-member.
+                        !(info.export
+                            && !member.class_method
+                            && info.members.iter().any(|m| m.selector == member.selector))
+                    })
+                    .map(|member| member.name.as_str()),
+            );
             base = current.base.as_deref();
         }
         for member in &info.members {
@@ -13402,6 +13846,9 @@ fn resolve_objc_classes(
             let members = objc_member_infos(&category.members, module.name);
             let mut seen = BTreeSet::new();
             for member in &members {
+                if member.name == "Super" {
+                    diagnostics.push(reserved_member(member));
+                }
                 if !seen.insert(member.name.as_str()) {
                     diagnostics.push(duplicate_member(member, &qualified));
                 }
@@ -13432,6 +13879,8 @@ struct ObjcMemberCheck {
     returns: Option<Span>,
     /// Whether the function takes the receiver as its first parameter.
     receiver: bool,
+    /// Whether the declaring owner is an `extern class export` (M03).
+    export: bool,
 }
 
 /// M02: declares the functions that stand for message sends. A member `m` of the class `D` is
@@ -13461,13 +13910,21 @@ fn declare_objc_sends(
                 .values()
                 .flat_map(|category| category.members.iter()),
         )
+        .chain(
+            names
+                .objc
+                .protocols
+                .values()
+                .flat_map(|protocol| protocol.members.iter()),
+        )
         .map(|member| member.name.as_str())
         .collect();
     if member_names.is_empty() {
         return checks;
     }
-    // The pairs of an owner (the qualified name of a class or category) and a member name.
+    // The pairs of an owner (the qualified name of a class, category or protocol) and a member name.
     let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut super_pairs: BTreeSet<(String, String)> = BTreeSet::new();
     for (qualified, class) in &names.objc.classes {
         for member in &class.members {
             pairs.insert((qualified.clone(), member.name.clone()));
@@ -13478,7 +13935,12 @@ fn declare_objc_sends(
             pairs.insert((qualified.clone(), member.name.clone()));
         }
     }
-    // The inherited members that the program names: `Owner.member` spelled in some body.
+    for (qualified, protocol) in &names.objc.protocols {
+        for member in &protocol.members {
+            pairs.insert((qualified.clone(), member.name.clone()));
+        }
+    }
+    // The inherited members and `Super` sends that the program names in some body.
     for (module, function) in function_declarations.iter() {
         let mut visit = |expression: &Expr| {
             let ExprKind::Field(_, field) = &expression.kind else {
@@ -13493,10 +13955,23 @@ fn declare_objc_sends(
             let Some((owner, member)) = path.rsplit_once('.') else {
                 return;
             };
-            if let Some(class) = names.objc_class(module, owner, expression.span)
-                && names.objc.member(&class, member).is_some()
+            if let Some((class_path, "Super")) = owner.rsplit_once('.')
+                && let Some(class) = names.objc_class(module, class_path, expression.span)
+                && names.objc.classes.get(&class).is_some_and(|c| c.export)
+                && names
+                    .objc
+                    .base_instance_member_by_name(&class, member)
+                    .is_some()
             {
-                pairs.insert((class, member.to_owned()));
+                super_pairs.insert((class, member.to_owned()));
+                return;
+            }
+            if let Some(owner_name) = names.objc_class(module, owner, expression.span) {
+                if names.objc.member(&owner_name, member).is_some()
+                    || names.objc.protocol_member(&owner_name, member).is_some()
+                {
+                    pairs.insert((owner_name, member.to_owned()));
+                }
             }
         };
         function.body.visit(&mut visit);
@@ -13508,56 +13983,19 @@ fn declare_objc_sends(
         kind: TypeExprKind::Named(name),
         span,
     };
-    for (owner, member_name) in pairs {
-        // The class that receives the message, the declaration of the member, and whether the
-        // owner declares the member itself (its function validates the declaration).
-        let (class, member, declaring, trusted) = match names.objc.categories.get(&owner) {
-            Some(category) => {
-                let Some(member) = category
-                    .members
-                    .iter()
-                    .find(|member| member.name == member_name)
-                else {
-                    continue;
-                };
-                (
-                    category.class.clone(),
-                    member.clone(),
-                    owner.clone(),
-                    category.trusted,
-                )
-            }
-            None => {
-                let Some(declaring) = names.objc.chain(&owner).into_iter().find(|class| {
-                    class
-                        .members
-                        .iter()
-                        .any(|member| member.name == member_name)
-                }) else {
-                    continue;
-                };
-                let member = declaring
-                    .members
-                    .iter()
-                    .find(|member| member.name == member_name)
-                    .expect("found above")
-                    .clone();
-                (
-                    owner.clone(),
-                    member,
-                    declaring.name.clone(),
-                    declaring.trusted,
-                )
-            }
-        };
-        let own = declaring == owner;
-        let Some(runtime_name) = names.objc.runtime_name(&class).map(str::to_owned) else {
-            continue;
-        };
+    let mut emit_send = |names: &mut Names,
+                         owner: String,
+                         receiver_type: String,
+                         member: crate::objc::ObjcMemberInfo,
+                         declaring: String,
+                         trusted: bool,
+                         own: bool,
+                         class_method_runtime: Option<String>,
+                         super_class: Option<String>,
+                         main_thread: bool| {
         let declaration = &member.declaration;
         let span = declaration.name.span;
-        let this = |span: Span| named(key_path(&class), span);
-        // `Self` and `Maybe<Self>` stand for the class that the call names (instancetype).
+        let this = |span: Span| named(key_path(&receiver_type), span);
         let instancetype = |result: &TypeExpr| match &result.kind {
             TypeExprKind::Named(word) if word == "Self" => this(result.span),
             TypeExprKind::Apply(head, arguments)
@@ -13576,9 +14014,6 @@ fn declare_objc_sends(
             }
             _ => result.clone(),
         };
-        // M05: the `R` of a boundary's `Result<R, ObjC.Exception>` may be `Self` or `Maybe<Self>`
-        // (the parser allows `Self` there only with the error written `ObjC.Exception`). The
-        // standard `Result` may be spelled `std::Result`.
         let result = match &declaration.result.kind {
             TypeExprKind::Apply(head, arguments)
                 if arguments.len() == 2
@@ -13599,10 +14034,6 @@ fn declare_objc_sends(
             }
             _ => instancetype(&declaration.result),
         };
-        // A family applies to a member that returns an object; `init` only to an instance method
-        // (clang's rule). The object types are the classes and `ObjC.Object`. The result is
-        // resolved as the signature check resolves it, aliases and qualified names included, and
-        // a boundary's object is its `R` (M05). A result that does not resolve is reported there.
         let result_object = resolve_type(&result, &member.module, names).is_ok_and(|ty| {
             let payload = crate::abi::objc_boundary_payload(&ty, &types).unwrap_or(&ty);
             crate::abi::objc_object_result(payload, &types)
@@ -13616,7 +14047,6 @@ fn declare_objc_sends(
         };
         let mut parameters = Vec::new();
         if !member.class_method {
-            // The receiver is borrowed (+0); `init` consumes it and hands back the result.
             let receiver = this(span);
             parameters.push(if family == Some(crate::objc::Family::Init) {
                 TypeExpr {
@@ -13630,7 +14060,6 @@ fn declare_objc_sends(
                 }
             });
         }
-        // A method without arguments is written `unit -> R`; with a receiver the `unit` goes.
         let takes_nothing = matches!(
             declaration.parameters.as_slice(),
             [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "unit"
@@ -13640,13 +14069,23 @@ fn declare_objc_sends(
         }
         let id = function_declarations.len();
         let short = |qualified: &str| qualified.rsplit('.').next().unwrap_or(qualified).to_owned();
-        let display = format!("{}.{}", short(&owner), member.name);
+        let is_super = super_class.is_some();
+        let display = if is_super {
+            format!("{}.Super.{}", short(&owner), member.name)
+        } else {
+            format!("{}.{}", short(&owner), member.name)
+        };
+        let native_symbol = if is_super {
+            "objc_msgSendSuper2"
+        } else {
+            "objc_msgSend"
+        };
         external_functions.insert(
             id,
             HostImport {
-                native_symbol: "objc_msgSend".to_owned(),
+                native_symbol: native_symbol.to_owned(),
                 wasm_module: "tsuzuri".to_owned(),
-                wasm_name: "objc_msgSend".to_owned(),
+                wasm_name: native_symbol.to_owned(),
                 explicit: false,
                 callbacks: false,
                 counts: Vec::new(),
@@ -13659,12 +14098,13 @@ fn declare_objc_sends(
                 returns_retained: retained,
                 objc: Some(Box::new(crate::objc::ObjcSend {
                     selector: member.selector.clone(),
-                    class: member.class_method.then_some(runtime_name),
+                    class: class_method_runtime,
+                    super_class,
                     retained,
                     display,
                     owner: owner.clone(),
                     declaring,
-                    main_thread: names.objc.classes.get(&class).is_some_and(|info| info.main),
+                    main_thread,
                 })),
                 objc_boundary: false,
             },
@@ -13673,6 +14113,11 @@ fn declare_objc_sends(
             trusted_by_id.insert(id, 0);
         }
         if own {
+            let is_export_owner = names
+                .objc
+                .classes
+                .get(&owner)
+                .is_some_and(|info| info.export);
             checks.insert(
                 id,
                 ObjcMemberCheck {
@@ -13683,19 +14128,27 @@ fn declare_objc_sends(
                     written: declaration.selector.is_some(),
                     returns: declaration.returns.map(|(_, span)| span),
                     receiver: !member.class_method,
+                    export: is_export_owner,
                 },
             );
         }
-        names
-            .objc_sends
-            .insert((owner.clone(), member.name.clone()), id);
+        let fn_name = if is_super {
+            names
+                .objc_super_sends
+                .insert((owner.clone(), member.name.clone()), id);
+            format!("$objc_super${}${}", owner.replace('.', "$"), member.name)
+        } else {
+            names
+                .objc_sends
+                .insert((owner.clone(), member.name.clone()), id);
+            format!("$objc${}${}", owner.replace('.', "$"), member.name)
+        };
         function_declarations.push((
             member.module.clone(),
             FunctionDecl {
                 doc: None,
                 name: Ident {
-                    // No source name has a '$', so the function cannot collide with a declaration.
-                    text: format!("$objc${}${}", owner.replace('.', "$"), member.name),
+                    text: fn_name,
                     span,
                     provenance: Provenance::Generated,
                 },
@@ -13729,8 +14182,592 @@ fn declare_objc_sends(
                 contracts: Vec::new(),
             },
         ));
+    };
+    for (owner, member_name) in pairs {
+        if let Some(category) = names.objc.categories.get(&owner).cloned() {
+            let Some(member) = category
+                .members
+                .iter()
+                .find(|member| member.name == member_name)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(runtime_name) = names.objc.runtime_name(&category.class).map(str::to_owned)
+            else {
+                continue;
+            };
+            let main_thread = names
+                .objc
+                .classes
+                .get(&category.class)
+                .is_some_and(|info| info.main);
+            emit_send(
+                names,
+                owner.clone(),
+                category.class,
+                member.clone(),
+                owner,
+                category.trusted,
+                true,
+                member.class_method.then_some(runtime_name),
+                None,
+                main_thread,
+            );
+        } else if names.objc.protocols.contains_key(&owner) {
+            let Some((declaring_proto, member)) = names
+                .objc
+                .protocol_member(&owner, &member_name)
+                .map(|(p, m)| (p.clone(), m.clone()))
+            else {
+                continue;
+            };
+            let own = declaring_proto.name == owner;
+            // A protocol has no runtime `Class` object for `+classMethod`; validate own class
+            // members via a dummy runtime name, and only instance members are callable via `P.m`.
+            if member.class_method && !own {
+                continue;
+            }
+            emit_send(
+                names,
+                owner.clone(),
+                owner,
+                member.clone(),
+                declaring_proto.name,
+                declaring_proto.trusted,
+                own,
+                member
+                    .class_method
+                    .then(|| declaring_proto.runtime_name.clone()),
+                None,
+                false,
+            );
+        } else {
+            let Some((declaring_class, member)) =
+                names.objc.chain(&owner).into_iter().find_map(|class| {
+                    class
+                        .members
+                        .iter()
+                        .find(|m| m.name == member_name)
+                        .map(|m| (class.clone(), m.clone()))
+                })
+            else {
+                continue;
+            };
+            let own = declaring_class.name == owner;
+            let Some(runtime_name) = names.objc.runtime_name(&owner).map(str::to_owned) else {
+                continue;
+            };
+            let main_thread = names.objc.classes.get(&owner).is_some_and(|info| info.main);
+            emit_send(
+                names,
+                owner.clone(),
+                owner,
+                member.clone(),
+                declaring_class.name,
+                declaring_class.trusted,
+                own,
+                member.class_method.then_some(runtime_name),
+                None,
+                main_thread,
+            );
+        }
+    }
+    for (export_class, member_name) in super_pairs {
+        let Some((declaring_base, member)) = names
+            .objc
+            .base_instance_member_by_name(&export_class, &member_name)
+            .map(|(b, m)| (b.clone(), m.clone()))
+        else {
+            continue;
+        };
+        let Some(runtime_name) = names.objc.runtime_name(&export_class).map(str::to_owned) else {
+            continue;
+        };
+        let main_thread = names
+            .objc
+            .classes
+            .get(&export_class)
+            .is_some_and(|info| info.main);
+        let trusted = names
+            .objc
+            .classes
+            .get(&export_class)
+            .is_some_and(|info| info.trusted)
+            && declaring_base.trusted;
+        emit_send(
+            names,
+            export_class.clone(),
+            export_class,
+            member,
+            declaring_base.name,
+            trusted,
+            false,
+            None,
+            Some(runtime_name),
+            main_thread,
+        );
     }
     checks
+}
+
+/// Resolves `(explicit_parameters, result)` of `member` when viewed on `self_type` (`Self` -> `self_type`).
+fn resolve_objc_member_types(
+    member: &crate::objc::ObjcMemberInfo,
+    self_type: &str,
+    names: &Names,
+) -> Result<(Vec<Type>, Type), Diagnostic> {
+    let named = |name: String, span: Span| TypeExpr {
+        kind: TypeExprKind::Named(name),
+        span,
+    };
+    let this = |span: Span| named(key_path(self_type), span);
+    let instancetype = |result: &TypeExpr| match &result.kind {
+        TypeExprKind::Named(word) if word == "Self" => this(result.span),
+        TypeExprKind::Apply(head, arguments)
+            if matches!(
+                arguments.as_ref(),
+                [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "Self"
+            ) =>
+        {
+            TypeExpr {
+                kind: TypeExprKind::Apply(
+                    head.clone(),
+                    vec![this(arguments[0].span)].into_boxed_slice(),
+                ),
+                span: result.span,
+            }
+        }
+        _ => result.clone(),
+    };
+    let decl = &member.declaration;
+    let result_expr = match &decl.result.kind {
+        TypeExprKind::Apply(head, arguments)
+            if arguments.len() == 2
+                && (head.text == "Result"
+                    || head
+                        .text
+                        .strip_prefix(crate::stdlib::NAMESPACE)
+                        .and_then(|rest| rest.strip_prefix(KEY_PATH))
+                        == Some("Result")) =>
+        {
+            TypeExpr {
+                kind: TypeExprKind::Apply(
+                    head.clone(),
+                    vec![instancetype(&arguments[0]), arguments[1].clone()].into_boxed_slice(),
+                ),
+                span: decl.result.span,
+            }
+        }
+        _ => instancetype(&decl.result),
+    };
+    let takes_nothing = !member.class_method
+        && matches!(
+            decl.parameters.as_slice(),
+            [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "unit"
+        );
+    let mut params = Vec::new();
+    if !takes_nothing {
+        for p in &decl.parameters {
+            params.push(resolve_type(p, &member.module, names)?);
+        }
+    }
+    let result = resolve_type(&result_expr, &member.module, names)?;
+    Ok((params, result))
+}
+
+fn format_objc_member_sig(params: &[Type], result: &Type, types: &TypeContext<'_>) -> String {
+    if params.is_empty() {
+        format!("unit -> {}", result.display(types))
+    } else {
+        let mut s = String::new();
+        for p in params {
+            s.push_str(&p.display(types));
+            s.push_str(" -> ");
+        }
+        s.push_str(&result.display(types));
+        s
+    }
+}
+
+/// M03 specs 2 and 3: validates `extern class export` members (`override`, method families,
+/// `= impl` function bindings and signatures, and required protocol members).
+#[allow(clippy::too_many_arguments)]
+fn validate_objc_exports(
+    names: &mut Names,
+    function_declarations: &[(String, FunctionDecl)],
+    external_functions: &BTreeMap<usize, HostImport>,
+    default_reads: &BTreeMap<usize, Vec<bool>>,
+    signatures: &[Scheme],
+    types: &TypeContext<'_>,
+    diagnostics: &mut Diagnostics,
+) {
+    let exported_names: Vec<String> = names
+        .objc
+        .classes
+        .iter()
+        .filter_map(|(name, info)| info.export.then_some(name.clone()))
+        .collect();
+    if exported_names.is_empty() {
+        return;
+    }
+    let mut resolved_impls: Vec<(String, usize, usize)> = Vec::new();
+    for class_name in &exported_names {
+        if diagnostics.is_full() {
+            return;
+        }
+        let Some(class_info) = names.objc.classes.get(class_name).cloned() else {
+            continue;
+        };
+        let class_handle_kind = names.handle_kinds[names.handles[class_name].id];
+        let self_ref = Type::Reference(
+            Box::new(Type::Handle(class_name.as_str().into(), class_handle_kind)),
+            false,
+        );
+        for (member_idx, member) in class_info.members.iter().enumerate() {
+            if diagnostics.is_full() {
+                return;
+            }
+            let Some(&send_id) = names
+                .objc_sends
+                .get(&(class_name.clone(), member.name.clone()))
+            else {
+                continue;
+            };
+            if signatures[send_id].is_poisoned() {
+                continue;
+            }
+            if member.selector == "dealloc"
+                || crate::objc::method_family(&member.selector).is_some()
+            {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcExportFamilyUnsupported,
+                    format!(
+                        "member '{}' ('{}') of '{}' belongs to an ownership family or 'dealloc', which 'extern class export' does not support",
+                        member.name,
+                        member.selector,
+                        type_display(class_name)
+                    ),
+                    member.span,
+                ));
+                continue;
+            }
+            let m_params = &signatures[send_id].signature.parameters[1..];
+            let m_result = &signatures[send_id].signature.result;
+
+            if let Some((base_class, base_member)) = names
+                .objc
+                .base_instance_member_by_selector(class_name, &member.selector)
+            {
+                if base_member.declaration.returns.is_some() {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ObjcExportFamilyUnsupported,
+                        format!(
+                            "member '{}' overrides '{}' of '{}', which carries an explicit '@returns_retained' or '@returns_not_retained' ownership contract",
+                            member.name,
+                            base_member.name,
+                            type_display(&base_class.name)
+                        ),
+                        member.span,
+                    ));
+                    continue;
+                }
+                if !member.override_member {
+                    diagnostics.push(
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcMissingOverride,
+                            format!(
+                                "member '{}' ('{}') overrides '{}' of base class '{}'; write 'override' before the member",
+                                member.name,
+                                member.selector,
+                                base_member.name,
+                                type_display(&base_class.name)
+                            ),
+                            member.span,
+                        )
+                        .related(
+                            RelatedRole::FirstDefinedHere,
+                            "inherited member declared here",
+                            base_member.span,
+                        ),
+                    );
+                } else if let Ok((base_params, base_result)) =
+                    resolve_objc_member_types(base_member, class_name, names)
+                    && (m_params != base_params.as_slice() || m_result != &base_result)
+                {
+                    diagnostics.push(
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcOverrideMismatch,
+                            format!(
+                                "override '{}' has type '{}', but base class '{}' declares selector '{}' as '{}'",
+                                member.name,
+                                format_objc_member_sig(m_params, m_result, types),
+                                type_display(&base_class.name),
+                                member.selector,
+                                format_objc_member_sig(&base_params, &base_result, types)
+                            ),
+                            member.span,
+                        )
+                        .related(
+                            RelatedRole::FirstDefinedHere,
+                            "inherited member declared here",
+                            base_member.span,
+                        ),
+                    );
+                }
+            } else if let Some(ovr_span) = member.declaration.override_span {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcOverrideWithoutBase,
+                    format!(
+                        "member '{}' ('{}') is marked 'override', but no declared base class of '{}' has an instance member with selector '{}'",
+                        member.name,
+                        member.selector,
+                        type_display(class_name),
+                        member.selector
+                    ),
+                    ovr_span,
+                ));
+            }
+
+            if let Some(bad_param) = m_params
+                .iter()
+                .find(|p| !crate::abi::objc_imp_parameter(p, types))
+            {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcImplType,
+                    format!(
+                        "exported Objective-C method '{}' cannot receive parameter of type {}; exported methods take scalars, 'bool', 'ObjC.Sel', 'ObjC.Class', borrowed objects/protocols/Blocks, mutable scalar borrows, or '@c_layout' records by value",
+                        member.name,
+                        bad_param.display(types)
+                    ),
+                    member.span,
+                ));
+                continue;
+            }
+            if !crate::abi::objc_imp_result(m_result, types) {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcImplType,
+                    format!(
+                        "exported Objective-C method '{}' cannot return {}; exported methods return 'unit', scalars, 'bool', 'ObjC.Sel', 'ObjC.Class', Objective-C objects (or 'Maybe' of one), or '@c_layout' records by value",
+                        member.name,
+                        m_result.display(types)
+                    ),
+                    member.span,
+                ));
+                continue;
+            }
+
+            let Some(imp_ident) = &member.declaration.implementation else {
+                continue;
+            };
+            let is_builtin = Builtin::ALL.iter().any(|b| b.name() == imp_ident.text)
+                || qualified_builtin(&imp_ident.text).is_some()
+                || names
+                    .canonical(&member.module, &imp_ident.text)
+                    .is_some_and(|c| qualified_builtin(&c).is_some());
+            if is_builtin {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::FnptrArgument,
+                    "an Objective-C method implementation requires a concrete top-level user function; built-in functions cannot be bound directly",
+                    imp_ident.span,
+                ));
+                continue;
+            }
+            let imp_lookup = if imp_ident.text.contains('.') || imp_ident.text.contains(':') {
+                if let Err(err) = names.check_path(&member.module, &imp_ident.text, imp_ident.span)
+                {
+                    diagnostics.push(err);
+                    continue;
+                }
+                match names.canonical(&member.module, &imp_ident.text) {
+                    Some(canonical) => names.function(&member.module, &canonical, imp_ident.span),
+                    None => Ok(None),
+                }
+            } else {
+                Ok(names.local_function(&member.module, &imp_ident.text))
+            };
+            let imp_id = match imp_lookup {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::UnknownFunction,
+                        format!("unknown function '{}'", imp_ident.text),
+                        imp_ident.span,
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    diagnostics.push(error);
+                    continue;
+                }
+            };
+            if names.constants.contains(&imp_id) {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::FnptrArgument,
+                    "an Objective-C method implementation requires a concrete top-level user function, not a constant",
+                    imp_ident.span,
+                ));
+                continue;
+            }
+            let (imp_mod, imp_decl) = &function_declarations[imp_id];
+            let plain_user_fn = names.origin(imp_mod) == ModuleOrigin::User
+                && imp_decl.name.provenance == Provenance::User
+                && !external_functions.contains_key(&imp_id)
+                && signatures[imp_id].variables.is_empty()
+                && imp_decl.constraints.is_empty()
+                && imp_decl.regions.is_empty();
+            if !plain_user_fn {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::FnptrArgument,
+                    "an Objective-C method implementation requires a concrete top-level user function without type parameters, constraints, regions, or 'extern'",
+                    imp_ident.span,
+                ));
+                continue;
+            }
+            if signatures[imp_id].is_poisoned() {
+                continue;
+            }
+            let mut expected_params = vec![self_ref.clone(), Type::Integer(64, true)];
+            expected_params.extend_from_slice(m_params);
+            let actual_params: Vec<Type> = signatures[imp_id]
+                .signature
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    if imp_decl.pure
+                        && default_reads.get(&imp_id).and_then(|r| r.get(idx)).copied()
+                            == Some(true)
+                        && let Type::Reference(inner, false) = p
+                        && crate::abi::c_layout_record(inner, types)
+                    {
+                        (**inner).clone()
+                    } else {
+                        p.clone()
+                    }
+                })
+                .collect();
+            let actual_result = &signatures[imp_id].signature.result;
+            if actual_params != expected_params || actual_result != m_result {
+                let expected_ty = Type::function(expected_params, m_result.clone());
+                let found_ty = Type::function(actual_params, actual_result.clone());
+                diagnostics.push(
+                    Diagnostic::of(
+                        DiagnosticKind::ObjcImplType,
+                        format!(
+                            "implementation '{}' for '{}.{}' has type {}, expected {}",
+                            imp_ident.text,
+                            type_display(class_name),
+                            member.name,
+                            found_ty.display(types),
+                            expected_ty.display(types)
+                        ),
+                        imp_ident.span,
+                    )
+                    .expected_found(expected_ty.display(types), found_ty.display(types)),
+                );
+                continue;
+            }
+            resolved_impls.push((class_name.clone(), member_idx, imp_id));
+            names
+                .objc_impl_classes
+                .entry(imp_id)
+                .or_default()
+                .insert(class_name.clone());
+        }
+
+        // Required protocol members across `with P, Q` and their base protocols.
+        let mut required_protocols = Vec::new();
+        let mut seen_protos = BTreeSet::new();
+        for proto_name in &class_info.protocols {
+            for anc in names.objc.protocol_ancestors(proto_name) {
+                if seen_protos.insert(anc.name.clone()) {
+                    required_protocols.push(anc.clone());
+                }
+            }
+        }
+        for proto in &required_protocols {
+            for pm in &proto.members {
+                if diagnostics.is_full() {
+                    return;
+                }
+                if pm.optional {
+                    continue;
+                }
+                let found = names.objc.chain(class_name).into_iter().find_map(|cls| {
+                    cls.members
+                        .iter()
+                        .find(|cm| cm.class_method == pm.class_method && cm.selector == pm.selector)
+                        .map(|cm| (cls.name.clone(), cm.clone()))
+                });
+                let Some((declaring_cls, cm)) = found else {
+                    diagnostics.push(
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcProtocolMemberMissing,
+                            format!(
+                                "extern class export '{}' conforms to '{}' but has no implementation for required selector '{}' ('{}')",
+                                type_display(class_name),
+                                type_display(&proto.name),
+                                pm.selector,
+                                pm.name
+                            ),
+                            class_info.span,
+                        )
+                        .related(RelatedRole::DeclaredHere, "required by protocol here", pm.span),
+                    );
+                    continue;
+                };
+                if declaring_cls == *class_name && pm.declaration.returns.is_some() {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ObjcExportFamilyUnsupported,
+                        format!(
+                            "protocol member '{}' ('{}') of '{}' carries an explicit '@returns_retained' or '@returns_not_retained' ownership contract, which 'extern class export' does not support",
+                            pm.name,
+                            pm.selector,
+                            type_display(&proto.name)
+                        ),
+                        cm.span,
+                    ));
+                    continue;
+                }
+                if let (Ok((pm_params, pm_result)), Ok((cm_params, cm_result))) = (
+                    resolve_objc_member_types(pm, class_name, names),
+                    resolve_objc_member_types(&cm, class_name, names),
+                ) && (cm_params != pm_params || cm_result != pm_result)
+                {
+                    let report_span = if declaring_cls == *class_name {
+                        cm.span
+                    } else {
+                        class_info.span
+                    };
+                    diagnostics.push(
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcProtocolMemberMismatch,
+                            format!(
+                                "member '{}' ('{}') has type '{}', but protocol '{}' requires '{}'",
+                                cm.name,
+                                pm.selector,
+                                format_objc_member_sig(&cm_params, &cm_result, types),
+                                type_display(&proto.name),
+                                format_objc_member_sig(&pm_params, &pm_result, types)
+                            ),
+                            report_span,
+                        )
+                        .related(
+                            RelatedRole::DeclaredHere,
+                            "required by protocol here",
+                            pm.span,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (class_name, member_idx, imp_id) in resolved_impls {
+        if let Some(info) = names.objc.classes.get_mut(&class_name) {
+            info.members[member_idx].implementation = Some(imp_id);
+        }
+    }
 }
 
 /// M02 specs 2 and 5: checks the declaration of a member with its resolved types: the selector's
@@ -13759,6 +14796,33 @@ fn validate_objc_member(
             ),
             span,
         ));
+    }
+    if check.export {
+        if let Some(bad_param) = parameters
+            .iter()
+            .find(|p| **p != Type::Unit && !crate::abi::objc_imp_parameter(p, types))
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ObjcImplType,
+                format!(
+                    "exported Objective-C method '{}' cannot receive parameter of type {}; exported methods take scalars, 'bool', 'ObjC.Sel', 'ObjC.Class', borrowed objects/protocols/Blocks, mutable scalar borrows, or '@c_layout' records by value",
+                    send.display,
+                    bad_param.display(types)
+                ),
+                span,
+            ));
+        }
+        if !crate::abi::objc_imp_result(&signature.result, types) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ObjcImplType,
+                format!(
+                    "exported Objective-C method '{}' cannot return {}; exported methods return 'unit', scalars, 'bool', 'ObjC.Sel', 'ObjC.Class', Objective-C objects (or 'Maybe' of one), or '@c_layout' records by value",
+                    send.display,
+                    signature.result.display(types)
+                ),
+                span,
+            ));
+        }
     }
     // M05: a boundary's message returns `R` of `Result<R, ObjC.Exception>`.
     let result =
@@ -13839,6 +14903,9 @@ fn objc_member_infos(
             name: member.name.text.clone(),
             selector: member.selector().to_owned(),
             class_method: member.class_method.is_some(),
+            optional: member.optional_span.is_some(),
+            override_member: member.override_span.is_some(),
+            implementation: None,
             module: module.to_owned(),
             span: member.name.span,
             declaration: member.clone(),
@@ -25552,12 +26619,110 @@ impl<'a> Checker<'a> {
             ExprKind::Field(_, field) => field.span,
             _ => expression.span,
         };
-        // M02: `Class.member` and `Category.member` name the function that sends the message.
-        if let Some((owner, member)) = path.rsplit_once('.')
-            && let Some(owner) = self.names.objc_class(self.module, owner, span)
-            && let Some(&id) = self.names.objc_sends.get(&(owner, member.to_owned()))
-        {
-            return Ok(Some(self.function(id)));
+        // M02, M03: `Class.member`, `Category.member`, `Protocol.member` and `Class.Super.member`
+        // name the function that sends the message.
+        if let Some((owner_part, member)) = path.rsplit_once('.') {
+            if let Some((class_part, "Super")) = owner_part.rsplit_once('.')
+                && let Some(export_class) = self.names.objc_class(self.module, class_part, span)
+            {
+                let short = export_class
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(export_class.as_str());
+                let in_impl = self
+                    .names
+                    .objc
+                    .classes
+                    .get(&export_class)
+                    .is_some_and(|c| c.export)
+                    && self
+                        .function
+                        .and_then(|fn_id| self.names.objc_impl_classes.get(&fn_id))
+                        .is_some_and(|set| set.contains(&export_class));
+                if !in_impl {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ObjcSuperOutsideExportClass,
+                        format!(
+                            "'{short}.Super' can only be used inside a function bound with '= impl' to a member of 'extern class export {short}'"
+                        ),
+                        expression.span,
+                    ));
+                }
+                if let Some(&id) = self
+                    .names
+                    .objc_super_sends
+                    .get(&(export_class.clone(), member.to_owned()))
+                {
+                    return Ok(Some(self.function(id)));
+                }
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ObjcSuperUnknownMember,
+                    format!(
+                        "base classes of '{}' declare no instance member '{member}'",
+                        type_display(&export_class)
+                    ),
+                    span,
+                ));
+            }
+            if let Some(owner) = self.names.objc_class(self.module, owner_part, span) {
+                if member == "Super" {
+                    let short = owner.rsplit('.').next().unwrap_or(owner.as_str());
+                    let in_impl = self
+                        .names
+                        .objc
+                        .classes
+                        .get(&owner)
+                        .is_some_and(|c| c.export)
+                        && self
+                            .function
+                            .and_then(|fn_id| self.names.objc_impl_classes.get(&fn_id))
+                            .is_some_and(|set| set.contains(&owner));
+                    return Err(if !in_impl {
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcSuperOutsideExportClass,
+                            format!(
+                                "'{short}.Super' can only be used inside a function bound with '= impl' to a member of 'extern class export {short}'"
+                            ),
+                            expression.span,
+                        )
+                    } else {
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcMethodNotCalled,
+                            format!(
+                                "'{short}.Super' names base-class methods and must be followed by a member call, as in '{short}.Super.method (ref self)'"
+                            ),
+                            expression.span,
+                        )
+                    });
+                }
+                if self.names.objc.protocols.contains_key(&owner)
+                    && let Some((_, proto_member)) = self.names.objc.protocol_member(&owner, member)
+                {
+                    if proto_member.optional {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcOptionalMemberCalled,
+                            format!(
+                                "member '{member}' of protocol '{}' is optional and cannot be sent directly",
+                                type_display(&owner)
+                            ),
+                            span,
+                        ));
+                    }
+                    if proto_member.class_method {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcMethodNotCalled,
+                            format!(
+                                "class member '{member}' of protocol '{}' cannot be sent on the protocol type; send it on a conforming class",
+                                type_display(&owner)
+                            ),
+                            span,
+                        ));
+                    }
+                }
+                if let Some(&id) = self.names.objc_sends.get(&(owner, member.to_owned())) {
+                    return Ok(Some(self.function(id)));
+                }
+            }
         }
         self.names.check_path(self.module, &path, span)?;
         if let Some(canonical) = self.names.canonical(self.module, &path) {

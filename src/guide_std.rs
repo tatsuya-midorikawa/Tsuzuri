@@ -367,6 +367,12 @@ fn type_entries(module: &str, program: &Program, types: &mut Vec<(String, String
         }
         types.push((class.name.text.clone(), class.header()));
     }
+    for protocol in &program.extern_protocols {
+        if protocol.visibility == Visibility::Private {
+            continue;
+        }
+        types.push((protocol.name.text.clone(), protocol.header()));
+    }
 }
 
 /// A builtin's scheme as source code would write its signature:
