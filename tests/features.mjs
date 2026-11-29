@@ -3561,6 +3561,7 @@ const suites = {
       ["div_s2", [200n, 300n], 67n],
       ["div_s2", [-200n, 300n], -67n],
       ["wide_intermediate", [], 10000000000000000n],
+      ["fix128_checked_and_scales", [], 128n],
       ["rounding_and_std_api", [], 2n + 1875n],
       ["checked_and_casts", [], 1n],
       ["text_json_monoid_tensor", [], 42n],

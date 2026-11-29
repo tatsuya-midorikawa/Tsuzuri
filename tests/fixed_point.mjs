@@ -13,7 +13,7 @@ function run(cmd, args, opts = {}) {
   return res;
 }
 
-function roundTiesToEvenBigInt(num, den) {
+function roundTiesToEvenBigInt(num, den, bits = 64n) {
   const neg = (num < 0n) !== (den < 0n);
   const a = num < 0n ? -num : num;
   const b = den < 0n ? -den : den;
@@ -23,8 +23,11 @@ function roundTiesToEvenBigInt(num, den) {
   if (twice > b || (twice === b && (q & 1n) === 1n)) {
     q += 1n;
   }
-  if (q === 0n) return 0n;
-  return BigInt.asIntN(64, neg ? -q : q);
+  if (q === 0n) return { wrapped: 0n, overflow: false };
+  const maxMag = (1n << (bits - 1n)) - (neg ? 0n : 1n);
+  const overflow = q > maxMag;
+  const wrapped = BigInt.asIntN(Number(bits), neg ? -q : q);
+  return { wrapped, overflow };
 }
 
 const dir = mkdtempSync(join(tmpdir(), "tsuzuri-fixed-point-"));
@@ -54,6 +57,37 @@ fn div_s4 a b =
     let x: fix64<4> = Fixed.from_raw a
     let y: fix64<4> = Fixed.from_raw b
     Fixed.to_raw (x / y)
+
+private pure def pack128 :: own i64 -> own i64 -> i128
+fn pack128 lo hi = ((hi as i128) <<< 64i128) ||| ((lo as i64u) as i128)
+
+export def mul128_s0_status :: i64 -> i64 -> i64 -> i64 -> i64
+fn mul128_s0_status alo ahi blo bhi =
+    let x: fix128<0> = Fixed.from_raw (pack128 alo ahi)
+    let y: fix128<0> = Fixed.from_raw (pack128 blo bhi)
+    match (try @checked (x * y) with | e is Exception.OverflowException -> e) with
+    | Result.Ok v -> Fixed.to_raw v as i64
+    | Result.Error _ -> -999999999999999999i64
+
+export def mul128_s38_lo :: i64 -> i64 -> i64 -> i64 -> i64
+fn mul128_s38_lo alo ahi blo bhi =
+    let x: fix128<38> = Fixed.from_raw (pack128 alo ahi)
+    let y: fix128<38> = Fixed.from_raw (pack128 blo bhi)
+    Fixed.to_raw (x * y) as i64
+
+export def mul128_s38_hi :: i64 -> i64 -> i64 -> i64 -> i64
+fn mul128_s38_hi alo ahi blo bhi =
+    let x: fix128<38> = Fixed.from_raw (pack128 alo ahi)
+    let y: fix128<38> = Fixed.from_raw (pack128 blo bhi)
+    (Fixed.to_raw (x * y) >>> 64i128) as i64
+
+export def mul128_s38_checked_ovf :: i64 -> i64 -> i64 -> i64 -> i64
+fn mul128_s38_checked_ovf alo ahi blo bhi =
+    let x: fix128<38> = Fixed.from_raw (pack128 alo ahi)
+    let y: fix128<38> = Fixed.from_raw (pack128 blo bhi)
+    match (try @checked (x * y) with | e is Exception.OverflowException -> e) with
+    | Result.Ok _ -> 0i64
+    | Result.Error _ -> 1i64
 `);
 
   const samples = [
@@ -72,20 +106,58 @@ fn div_s4 a b =
     const mod = new WebAssembly.Module(bytes);
     assert.equal(WebAssembly.Module.imports(mod).length, 0, "WASM output must have 0 imports");
     const inst = new WebAssembly.Instance(mod);
-    const { tz_add_s4, tz_sub_s4, tz_mul_s4, tz_div_s4 } = inst.exports;
+    const {
+      tz_add_s4, tz_sub_s4, tz_mul_s4, tz_div_s4,
+      tz_mul128_s0_status, tz_mul128_s38_lo, tz_mul128_s38_hi, tz_mul128_s38_checked_ovf,
+    } = inst.exports;
 
     for (const a of samples) {
       for (const b of samples) {
         assert.equal(tz_add_s4(a, b), BigInt.asIntN(64, a + b), `O${opt} add(${a}, ${b})`);
         assert.equal(tz_sub_s4(a, b), BigInt.asIntN(64, a - b), `O${opt} sub(${a}, ${b})`);
-        assert.equal(tz_mul_s4(a, b), roundTiesToEvenBigInt(a * b, 10000n), `O${opt} mul(${a}, ${b})`);
+        assert.equal(tz_mul_s4(a, b), roundTiesToEvenBigInt(a * b, 10000n, 64n).wrapped, `O${opt} mul(${a}, ${b})`);
         if (b !== 0n) {
-          assert.equal(tz_div_s4(a, b), roundTiesToEvenBigInt(a * 10000n, b), `O${opt} div(${a}, ${b})`);
+          assert.equal(tz_div_s4(a, b), roundTiesToEvenBigInt(a * 10000n, b, 64n).wrapped, `O${opt} div(${a}, ${b})`);
+        }
+      }
+    }
+
+    const pow10_38 = 10n ** 38n;
+    const samples128 = [
+      0n,
+      1n, -1n,
+      3n, -3n,
+      pow10_38 / 2n, -(pow10_38 / 2n),                 // ±0.5 at scale 38 (ties!)
+      pow10_38, -pow10_38,                             // ±1.0 at scale 38
+      (pow10_38 * 12n) / 10n, -(pow10_38 * 12n) / 10n, // ±1.2 (product > 2^128, fits after / 10^38!)
+      (pow10_38 * 15n) / 10n, -(pow10_38 * 15n) / 10n, // ±1.5 (1.5 * 1.5 = 2.25 overflows after / 10^38!)
+      (1n << 127n) - 1n, -(1n << 127n),                // MAX / MIN of i128
+    ];
+    const split128 = (v) => {
+      const u = BigInt.asUintN(128, v);
+      return [BigInt.asIntN(64, u), BigInt.asIntN(64, u >> 64n)];
+    };
+    for (const a of samples128) {
+      const [alo, ahi] = split128(a);
+      for (const b of samples128) {
+        const [blo, bhi] = split128(b);
+        const ref38 = roundTiesToEvenBigInt(a * b, pow10_38, 128n);
+        const [elo, ehi] = split128(ref38.wrapped);
+        assert.equal(tz_mul128_s38_lo(alo, ahi, blo, bhi), elo, `O${opt} mul128_s38 lo(${a}, ${b})`);
+        assert.equal(tz_mul128_s38_hi(alo, ahi, blo, bhi), ehi, `O${opt} mul128_s38 hi(${a}, ${b})`);
+        assert.equal(tz_mul128_s38_checked_ovf(alo, ahi, blo, bhi), ref38.overflow ? 1n : 0n, `O${opt} mul128_s38 @checked(${a}, ${b})`);
+
+        const ref0 = roundTiesToEvenBigInt(a * b, 1n, 128n);
+        const got0 = tz_mul128_s0_status(alo, ahi, blo, bhi);
+        if (ref0.overflow) {
+          assert.equal(got0, -999999999999999999n, `O${opt} mul128_s0 @checked overflow(${a}, ${b})`);
+        } else {
+          assert.equal(got0, BigInt.asIntN(64, ref0.wrapped), `O${opt} mul128_s0 @checked ok(${a}, ${b})`);
         }
       }
     }
   }
-  console.log(`fixed_point: ${samples.length * samples.length * 4 * 2} BigInt oracle checks at WASM -O0/-O3 passed (0 imports)`);
+  console.log("fixed_point: fix64 & fix128 (scales 0 and 38, @checked 256-bit) BigInt oracle checks at WASM -O0/-O3 passed (0 imports)");
 
   // 2. --overflow-report via `tsuzuri run --overflow-report` (exit 0 + warnings) and `tsuzuri test` (exit 1 on overflow)
   const ovfDir = mkdtempSync(join(tmpdir(), "tsuzuri-fixed-ovf-"));

@@ -47,14 +47,55 @@ fn wide_intermediate =
     let x: fix64<8> = 10000.00000000
     let y = x * x
     assert (y == 100000000.00000000)
-    // 10^20 * 10^16 in fix128<18>: raw product is 10^72 (> 2^128), quotient is 10^54? Wait: max fix128<18> is ~1.7e20!
-    // Use 1_000_000_000.0 (10^27 raw) * 1_000_000_000.0 (10^27 raw) = 10^54 (> 2^128 = 3.4e38!), / 10^18 = 10^36 (< 2^127)!
+    // 1_000_000_000.0 (10^27 raw) ^ 2 = 10^54 (> 2^128), / 10^18 = 10^36 (< 2^127) in fix128<18>.
     let w: fix128<18> = 1000000000.000000000000000000
     let w2 = w * w
     assert (w2 == 1000000000000000000.000000000000000000)
     let q = w2 / w
     assert (q == w)
     Fixed.to_raw y
+
+export def fix128_checked_and_scales :: i64
+fn fix128_checked_and_scales =
+    // Scale 0: exact signed i128 boundary & @checked overflow
+    let max0: fix128<0> = Fixed.from_raw 170141183460469231731687303715884105727i128
+    let min0: fix128<0> = Fixed.from_raw (0i128 - 170141183460469231731687303715884105727i128 - 1i128)
+    let neg3_0: fix128<0> = -3
+    let prod0 = match (try @checked (neg3_0 * -7) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> Fixed.to_raw v
+        | Result.Error _ -> -1i128
+    assert (prod0 == 21i128)
+    let ovf0_mul = try @checked (max0 * 2) with | e is Exception.OverflowException -> e
+    let ovf0_min = try @checked (min0 * -1) with | e is Exception.OverflowException -> e
+    assert (Result.is_error (ref ovf0_mul) && Result.is_error (ref ovf0_min))
+
+    // Scale 38 (maximum scale): 1.0 = 10^38 (~2^126.2, max ~1.70141183460469231731687303715884105727).
+    // 1.2 * -1.2 = -1.44: intermediate is 1.44 * 10^76 (~2^253 > 2^128), fits after / 10^38 under @checked!
+    let a38: fix128<38> = 1.2
+    let b38: fix128<38> = -1.2
+    let fit38 = match (try @checked (a38 * b38) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> 0.0
+    assert (fit38 == -1.44)
+
+    // Post-rescaling overflow in fix128<38>: 1.5 * 1.5 = 2.25 > 1.7014..., and -1.5 * 1.5 = -2.25 < -1.7014...
+    let big38: fix128<38> = 1.5
+    let neg_big38: fix128<38> = -1.5
+    let ovf38_pos = try @checked (big38 * big38) with | e is Exception.OverflowException -> e
+    let ovf38_neg = try @checked (neg_big38 * big38) with | e is Exception.OverflowException -> e
+    let ovf38_div = try @checked (big38 / 0.5) with | e is Exception.OverflowException -> e
+    assert (Result.is_error (ref ovf38_pos) && Result.is_error (ref ovf38_neg) && Result.is_error (ref ovf38_div))
+
+    // Ties-to-even symmetry at scale 38 on 1 ulp (10^-38): 1 ulp * 0.5 = 0.5 ulp -> 0 (even), 3 ulp * 0.5 = 1.5 ulp -> 2 ulp (even)
+    let ulp1: fix128<38> = Fixed.from_raw 1i128
+    let ulp3: fix128<38> = Fixed.from_raw 3i128
+    let nulp1: fix128<38> = Fixed.from_raw (-1i128)
+    let nulp3: fix128<38> = Fixed.from_raw (-3i128)
+    let half38: fix128<38> = 0.5
+    assert (Fixed.to_raw (ulp1 * half38) == 0i128 && Fixed.to_raw (ulp3 * half38) == 2i128)
+    assert (Fixed.to_raw (nulp1 * half38) == 0i128 && Fixed.to_raw (nulp3 * half38) == -2i128)
+    assert (Fixed.checked_mul big38 big38 |> Maybe.is_none)
+    128
 
 export def rounding_and_std_api :: i64
 fn rounding_and_std_api =
