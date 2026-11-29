@@ -2836,7 +2836,7 @@ fn manifest_macos_bundle_keys_parse() {
         (
             "identifier = \"dev.example\"",
             "unknown_manifest_key",
-            "unknown macos key; expected min_version, bundle_id, name, version, build, icon, resources, embed, info_plist, category, or ui_element",
+            "unknown macos key; expected min_version, bundle_id, name, version, build, icon, resources, embed, info_plist, category, ui_element, sign_identity, entitlements, hardened_runtime, or timestamp",
         ),
         (
             "name = \"A\"\nname = \"B\"",

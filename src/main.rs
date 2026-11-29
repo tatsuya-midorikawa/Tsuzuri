@@ -74,6 +74,8 @@ Usage:
                              Search std and, with --project, the project's declarations by type
   tsuzuri audit [PATH] [--json] [--deny-warnings]
                              Report the capabilities and extern functions of each package
+  tsuzuri notarize Name.app --keychain-profile NAME
+                             Notarize a bundle signed with a Developer ID and staple the ticket (macOS)
   tsuzuri prove [source.tz|directory] [--function NAME]... [--prove-timeout SECONDS] [--json]
                              Prove the contract lines with an SMT solver (z3 or cvc5, TSUZURI_SMT)
   tsuzuri kg build [PATH] [--kg-dir DIR] [--force] [--json] | kg build --std [--force] [--json]
@@ -186,6 +188,12 @@ functions, what the manifests' [capabilities] allow, and whether each extern fun
 Exit status 1 means a denied use, a W1010 under --deny-warnings, or a project that does not
 compile; with --json the report is JSON Lines (tz-audit/1). The check is static and is not a
 run-time sandbox: a package allowed ffi can call any C code.
+`tsuzuri notarize Name.app --keychain-profile NAME` (macOS) sends a bundle that `build --emit app`
+signed with a Developer ID (Tsuzuri.toml [macos] sign_identity, hardened_runtime = true and
+timestamp = true) to Apple's notary service with `xcrun notarytool submit --wait`, then staples
+the ticket with `xcrun stapler staple` and checks it with `stapler validate`. It checks the signature
+with codesign first and uploads nothing when the bundle is not ready. It takes no secret: NAME is a
+keychain profile that `xcrun notarytool store-credentials` made once. It does not build the bundle.
 `tsuzuri fix PATH` applies the fixes that diagnostics carry: `certain` ones by default, and `likely`
 ones too with --applicability likely. It checks the project again after each round and writes nothing
 when the fixes would add a diagnostic; --dry-run prints the unified diff instead of writing.
@@ -253,7 +261,8 @@ Build options:
                          ctypes, and C++20 bindings of the shared library NAME
                          app (on macOS) writes the application bundle NAME.app around the
                          executable NAME: Info.plist from Tsuzuri.toml [macos] (bundle_id is
-                         required), its icon, resources and embedded libraries, signed ad hoc;
+                         required), its icon, resources and embedded libraries, signed ad hoc
+                         or as [macos] sign_identity, entitlements, hardened_runtime and timestamp say;
                          -g writes NAME.app.dSYM
   -O0, -O1, -O2, -O3    LLVM optimization level (default: -O3; no fast-math)
   -Os, -Oz               Optimize for size (LLVM -Os or -Oz) with build and run; test and bench
@@ -360,9 +369,12 @@ Toolchain:
   TSUZURI_LLVM_LINK      LLVM IR linker for macOS debug objects and --emit bitcode with the
                          C runtime (default: llvm-link; --emit bitcode also tries the directory of Clang)
   TSUZURI_DSYMUTIL       macOS debug symbol linker (default: dsymutil)
+  TSUZURI_CODESIGN       codesign that signs --emit app bundles and that notarize checks them with
+                         (default: codesign)
   TSUZURI_WASM_OPT       Binaryen optimizer that --wasm-opt runs (default: wasm-opt). Setting it alone
                          does not run anything
   Each tool comes from its variable, then a distribution's bin/, then PATH.
+  TSUZURI_NOTARYTOOL     notarytool that notarize runs (default: xcrun notarytool; there is none on PATH)
   TSUZURI_LLVM_PROFDATA  llvm-profdata that --profile-use runs to merge a directory of .profraw files
                          (default: the one beside Clang or in Clang's toolchain; PATH is not searched)
   TSUZURI_RC             Windows resource compiler for [windows] .rc files (default: zig rc of the
@@ -3398,6 +3410,108 @@ const WARNINGS: [&str; 4] = ["implicit-copy", "canonical", "untrusted-extern", "
 
 const AUDIT_USAGE: &str = "usage: tsuzuri audit [PATH] [--json] [--deny-warnings]";
 
+const NOTARIZE_USAGE: &str = "usage: tsuzuri notarize Name.app --keychain-profile NAME";
+
+/// What `tsuzuri notarize` was given (M16).
+#[derive(Debug, PartialEq, Eq)]
+struct NotarizeArguments {
+    app: PathBuf,
+    profile: String,
+}
+
+/// `tsuzuri notarize Name.app --keychain-profile NAME`: one `.app` directory and one profile name. The
+/// error is a command-line diagnostic (exit status 2).
+fn parse_notarize_arguments(arguments: &[OsString]) -> Result<NotarizeArguments, Diagnostic> {
+    let usage = |message: String| command_line_error(DiagnosticKind::UsageError, message);
+    let (mut app, mut profile) = (None, None);
+    let mut paths_only = false;
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.to_str() {
+            Some("--") if !paths_only => paths_only = true,
+            Some("--keychain-profile") if !paths_only => {
+                if profile.is_some() {
+                    return Err(command_line_error(
+                        DiagnosticKind::DuplicateOption,
+                        "--keychain-profile may be given once",
+                    ));
+                }
+                match rest.next().and_then(|value| value.to_str()) {
+                    Some(value) if !value.is_empty() && !value.starts_with('-') => {
+                        profile = Some(value.to_owned());
+                    }
+                    _ => {
+                        return Err(command_line_error(
+                            DiagnosticKind::OptionMissingValue,
+                            "--keychain-profile needs the name of a keychain profile",
+                        ));
+                    }
+                }
+            }
+            _ if !paths_only && argument.to_string_lossy().starts_with('-') => {
+                return Err(usage(format!(
+                    "unknown notarize option '{}'; {NOTARIZE_USAGE}",
+                    argument.to_string_lossy()
+                )));
+            }
+            _ => {
+                if app.replace(PathBuf::from(argument)).is_some() {
+                    return Err(usage(format!(
+                        "notarize takes one .app bundle; {NOTARIZE_USAGE}"
+                    )));
+                }
+            }
+        }
+    }
+    let Some(app) = app else {
+        return Err(usage(format!(
+            "notarize takes one .app bundle; {NOTARIZE_USAGE}"
+        )));
+    };
+    let Some(profile) = profile else {
+        return Err(usage(
+            "notarize needs --keychain-profile NAME; create the profile once with xcrun notarytool store-credentials".to_owned(),
+        ));
+    };
+    if app.extension() != Some(std::ffi::OsStr::new("app")) || !app.is_dir() {
+        return Err(usage(format!(
+            "'{}' is not an .app directory; notarize takes the bundle that build --emit app wrote",
+            app.display()
+        )));
+    }
+    Ok(NotarizeArguments { app, profile })
+}
+
+/// `tsuzuri notarize` (M16): checks, submits and staples a bundle; see `tsuzuri::notarize`. The exit
+/// status is 2 for a usage error or a host that is not macOS, and 1 for a bundle that is not ready, a
+/// rejected submission or a failing tool.
+fn notarize_command(arguments: &[OsString]) -> ExitCode {
+    let report = |error: &Diagnostic, code: u8| {
+        print_diagnostic(error, Path::new("<command line>"), "", false);
+        ExitCode::from(code)
+    };
+    if !cfg!(target_os = "macos") {
+        return report(
+            &command_line_error(
+                DiagnosticKind::OptionUnsupportedPlatform,
+                "notarize needs a macOS host with the Xcode Command Line Tools",
+            ),
+            EXIT_USAGE,
+        );
+    }
+    let arguments = match parse_notarize_arguments(arguments) {
+        Ok(arguments) => arguments,
+        Err(error) => return report(&error, EXIT_USAGE),
+    };
+    match tsuzuri::notarize::notarize(&arguments.app, &arguments.profile) {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => report(&error, 1),
+    }
+}
+
 /// `tsuzuri audit [PATH] [--json] [--deny-warnings]`; `None` for a usage error.
 fn parse_audit_arguments(arguments: &[OsString]) -> Option<AuditArguments> {
     let mut parsed = AuditArguments {
@@ -4130,6 +4244,9 @@ fn main() -> ExitCode {
     }
     if raw.first().is_some_and(|command| *command == "audit") {
         return audit_command(&raw[1..]);
+    }
+    if raw.first().is_some_and(|command| *command == "notarize") {
+        return notarize_command(&raw[1..]);
     }
     if raw.first().is_some_and(|command| *command == "mcp") {
         return mcp_command(&raw[1..]);
@@ -6737,6 +6854,101 @@ mod tests {
         ] {
             assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
         }
+    }
+
+    #[test]
+    fn parses_notarize_arguments() {
+        let scratch = std::env::temp_dir().join(format!("tsuzuri-m16-args-{}", std::process::id()));
+        let app = scratch.join("Probe.app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(scratch.join("File.app"), "").unwrap();
+        let parse = |values: &[&OsStr]| {
+            let values: Vec<OsString> = values.iter().map(|value| value.to_os_string()).collect();
+            parse_notarize_arguments(&values)
+        };
+        let app_arg = app.as_os_str();
+        let profile = OsStr::new("--keychain-profile");
+        let name = OsStr::new("release profile");
+        let expected = NotarizeArguments {
+            app: app.clone(),
+            profile: "release profile".to_owned(),
+        };
+        assert_eq!(parse(&[app_arg, profile, name]).unwrap(), expected);
+        assert_eq!(parse(&[profile, name, app_arg]).unwrap(), expected);
+        assert_eq!(
+            parse(&[profile, name, OsStr::new("--"), app_arg]).unwrap(),
+            expected
+        );
+        let file = scratch.join("File.app");
+        let missing = scratch.join("Missing.app");
+        let plain = scratch.join("Probe");
+        std::fs::create_dir_all(&plain).unwrap();
+        for (values, kind, message) in [
+            (
+                vec![app_arg],
+                DiagnosticKind::UsageError,
+                "notarize needs --keychain-profile NAME; create the profile once with xcrun notarytool store-credentials".to_owned(),
+            ),
+            (
+                vec![app_arg, profile],
+                DiagnosticKind::OptionMissingValue,
+                "--keychain-profile needs the name of a keychain profile".to_owned(),
+            ),
+            (
+                vec![app_arg, profile, OsStr::new("--json")],
+                DiagnosticKind::OptionMissingValue,
+                "--keychain-profile needs the name of a keychain profile".to_owned(),
+            ),
+            (
+                vec![app_arg, profile, name, profile, name],
+                DiagnosticKind::DuplicateOption,
+                "--keychain-profile may be given once".to_owned(),
+            ),
+            (
+                vec![profile, name],
+                DiagnosticKind::UsageError,
+                format!("notarize takes one .app bundle; {NOTARIZE_USAGE}"),
+            ),
+            (
+                vec![app_arg, app_arg, profile, name],
+                DiagnosticKind::UsageError,
+                format!("notarize takes one .app bundle; {NOTARIZE_USAGE}"),
+            ),
+            (
+                vec![app_arg, profile, name, OsStr::new("--json")],
+                DiagnosticKind::UsageError,
+                format!("unknown notarize option '--json'; {NOTARIZE_USAGE}"),
+            ),
+            (
+                vec![file.as_os_str(), profile, name],
+                DiagnosticKind::UsageError,
+                format!(
+                    "'{}' is not an .app directory; notarize takes the bundle that build --emit app wrote",
+                    file.display()
+                ),
+            ),
+            (
+                vec![missing.as_os_str(), profile, name],
+                DiagnosticKind::UsageError,
+                format!(
+                    "'{}' is not an .app directory; notarize takes the bundle that build --emit app wrote",
+                    missing.display()
+                ),
+            ),
+            (
+                vec![plain.as_os_str(), profile, name],
+                DiagnosticKind::UsageError,
+                format!(
+                    "'{}' is not an .app directory; notarize takes the bundle that build --emit app wrote",
+                    plain.display()
+                ),
+            ),
+        ] {
+            let error = parse(&values).unwrap_err();
+            assert_eq!(error.kind, Some(kind.id()), "{values:?}");
+            assert_eq!(error.message, message, "{values:?}");
+        }
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

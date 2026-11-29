@@ -3,9 +3,10 @@
 //! The bundle is the native executable of the same options as `--emit exe`, put at
 //! `Name.app/Contents/MacOS/Name` next to an `Info.plist` that this module writes, `PkgInfo`, the
 //! `icon` and `resources` of `[macos]` in `Contents/Resources` and its `embed` in `Contents/Frameworks`.
-//! The whole is assembled in a temporary directory beside the output, signed ad hoc from the inside
-//! out (the linker's signature names the executable `artifact` and does not bind `Info.plist`), and
-//! then swapped in, so a build that fails leaves the previous bundle as it was.
+//! The whole is assembled in a temporary directory beside the output, signed from the inside out (ad
+//! hoc, or as the `[macos]` signing keys of M16 say; the linker's signature names the executable
+//! `artifact` and does not bind `Info.plist`), and then swapped in, so a build that fails leaves the
+//! previous bundle as it was.
 //!
 //! Nothing but the executable is cached: the bundle is assembled and signed on every build.
 
@@ -27,19 +28,97 @@ use crate::plist::{self, Dictionary, Key, Value};
 /// The deepest directory nesting of a `resources` or `embed` entry that is copied.
 const MAX_TREE_DEPTH: usize = 64;
 
-/// How a bundle is signed. M15 signs ad hoc (the identity `-`); M16 adds the Developer ID identity,
-/// the entitlements, the hardened runtime and the timestamp here, and [`sign`] passes them on.
+/// How a bundle is signed: the `[macos]` keys `sign_identity`, `entitlements`, `hardened_runtime` and
+/// `timestamp` (M16). Without them it is M15's ad-hoc signature, and [`codesign_args`] gives the same
+/// arguments as M15 did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignPlan {
-    /// The argument of `codesign --sign`.
+    /// The argument of `codesign --sign`: `-` for ad hoc, or a Developer ID name or SHA-1, passed as one
+    /// argument without a shell.
     pub identity: String,
+    /// The property list that `codesign --entitlements` gives the bundle (its executable), never the code
+    /// inside it: entitlements belong to the process.
+    pub entitlements: Option<PathBuf>,
+    /// `codesign --options runtime`, on every signature.
+    pub hardened_runtime: bool,
+    /// `codesign --timestamp`, on every signature; the manifest refuses it for an ad-hoc identity.
+    pub timestamp: bool,
 }
 
 impl SignPlan {
     pub fn ad_hoc() -> Self {
         Self {
             identity: "-".to_owned(),
+            entitlements: None,
+            hardened_runtime: false,
+            timestamp: false,
         }
+    }
+
+    /// The plan of `[macos]`, whose `entitlements` path is relative to `root`. Nothing is filled in: no key
+    /// is ad hoc, without the hardened runtime and without a timestamp (M16 D5).
+    pub fn of(settings: &MacosSettings, root: &Path) -> Self {
+        Self {
+            identity: settings
+                .sign_identity
+                .clone()
+                .unwrap_or_else(|| "-".to_owned()),
+            entitlements: settings.entitlements.as_ref().map(|path| root.join(path)),
+            hardened_runtime: settings.hardened_runtime == Some(true),
+            timestamp: settings.timestamp == Some(true),
+        }
+    }
+
+    pub fn is_ad_hoc(&self) -> bool {
+        self.identity == "-"
+    }
+}
+
+/// The arguments of the `codesign` run that signs `path`: `--force --sign <identity>`, then
+/// `--options runtime` and `--timestamp` when the plan asks, then `--entitlements <file>` only for the
+/// bundle itself (`is_bundle`), and the path. `--deep` is never used.
+pub fn codesign_args(plan: &SignPlan, path: &Path, is_bundle: bool) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = vec!["--force".into(), "--sign".into()];
+    arguments.push(plan.identity.clone().into());
+    if plan.hardened_runtime {
+        arguments.extend(["--options".into(), "runtime".into()]);
+    }
+    if plan.timestamp {
+        arguments.push("--timestamp".into());
+    }
+    if is_bundle && let Some(entitlements) = &plan.entitlements {
+        arguments.push("--entitlements".into());
+        arguments.push(entitlements.clone().into_os_string());
+    }
+    arguments.push(path.as_os_str().to_owned());
+    arguments
+}
+
+/// The entitlement that lets a process under the hardened runtime load code of another Team ID.
+pub const DISABLE_LIBRARY_VALIDATION: &str = "com.apple.security.cs.disable-library-validation";
+
+/// M16 D6: an ad-hoc signature has no Team ID, so a process under the hardened runtime that it signs
+/// cannot load any code embedded in its bundle (dyld refuses it at launch), unless the entitlements turn
+/// library validation off. `embedded` are the names in `Contents/Frameworks`, in the manifest's order.
+pub fn signing_conflict(
+    plan: &SignPlan,
+    embedded: &[&OsStr],
+    entitlements: Option<&Dictionary>,
+) -> Result<(), Diagnostic> {
+    let validation_off = entitlements.is_some_and(|entries| {
+        entries.get(&Key::new(DISABLE_LIBRARY_VALIDATION)) == Some(&Value::Bool(true))
+    });
+    match embedded.first() {
+        Some(name) if plan.is_ad_hoc() && plan.hardened_runtime && !validation_off => {
+            Err(driver_error_of(
+                DiagnosticKind::MacosSigningConflict,
+                format!(
+                    "an ad-hoc signature with hardened_runtime cannot load the embedded '{}': dyld requires the same Team ID; sign with a Developer ID or add {DISABLE_LIBRARY_VALIDATION} to the entitlements",
+                    name.to_string_lossy()
+                ),
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -273,6 +352,8 @@ struct Inputs {
     embed: Vec<Entry>,
     /// The name of the `info_plist` file and its top-level dictionary.
     extra: Option<(String, Dictionary)>,
+    /// The top-level dictionary of the `entitlements` file (M16).
+    entitlements: Option<Dictionary>,
 }
 
 impl Inputs {
@@ -335,29 +416,35 @@ impl Inputs {
             }
             embed.push(entry);
         }
+        // `info_plist` and `entitlements` (M16): the top-level dictionary of an XML property list.
+        let dictionary = |relative: &Path, purpose: &str| -> Result<Dictionary, Diagnostic> {
+            let mut bytes = Vec::new();
+            fs::File::open(root.join(relative))
+                .and_then(|file| {
+                    file.take(plist::MAX_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|error| unreadable(relative, error))?;
+            plist::read_dictionary(&bytes).map_err(|reason| {
+                invalid_input(format!(
+                    "'{}' is not a property list that {purpose}: {reason}",
+                    shown(relative)
+                ))
+            })
+        };
         let extra = match &settings.info_plist {
-            Some(relative) => {
-                let mut bytes = Vec::new();
-                fs::File::open(root.join(relative))
-                    .and_then(|file| {
-                        file.take(plist::MAX_BYTES as u64 + 1)
-                            .read_to_end(&mut bytes)
-                    })
-                    .map_err(|error| unreadable(relative, error))?;
-                let entries = plist::read_dictionary(&bytes).map_err(|reason| {
-                    invalid_input(format!(
-                        "'{}' is not a property list that info_plist can add: {reason}",
-                        shown(relative)
-                    ))
-                })?;
-                Some((shown(relative), entries))
-            }
+            Some(relative) => Some((shown(relative), dictionary(relative, "info_plist can add")?)),
+            None => None,
+        };
+        let entitlements = match &settings.entitlements {
+            Some(relative) => Some(dictionary(relative, "codesign can use as entitlements")?),
             None => None,
         };
         Ok(Self {
             resources,
             embed,
             extra,
+            entitlements,
         })
     }
 
@@ -497,20 +584,40 @@ fn copy_tree(
     Ok(())
 }
 
-const CODESIGN_HINT: &str = "macOS application bundles are signed with codesign from /usr/bin or the Xcode Command Line Tools";
+const CODESIGN_HINT: &str = "macOS application bundles are signed with codesign from /usr/bin or the Xcode Command Line Tools (TSUZURI_CODESIGN names another)";
+
+/// The hint of a failed signature: where codesign comes from, and what the plan's options need.
+fn codesign_hint(plan: &SignPlan) -> String {
+    let mut hint = CODESIGN_HINT.to_owned();
+    if !plan.is_ad_hoc() {
+        hint.push_str(&format!(
+            "; [macos] sign_identity '{}' must name a signing identity in the keychain (security find-identity -v -p codesigning lists them)",
+            plan.identity
+        ));
+    }
+    if plan.timestamp {
+        hint.push_str("; timestamp = true asks Apple's timestamp server over the network: set it to false to sign offline");
+    }
+    hint
+}
 
 /// Signs the bundle from the inside out: each of `nested` (the Mach-O files and frameworks in
-/// `Contents/Frameworks`), then `bundle`. `--deep` is not used: Apple advises against it for signing, and
-/// it would hide the order. The identifier of the bundle is the `CFBundleIdentifier` of its `Info.plist`.
+/// `Contents/Frameworks`), then `bundle`, with the arguments of [`codesign_args`]. `--deep` is not used:
+/// Apple advises against it for signing, and it would hide the order. The identifier of the bundle is the
+/// `CFBundleIdentifier` of its `Info.plist`. codesign comes from `TSUZURI_CODESIGN` (even when empty), a
+/// distribution's `bin/`, or `PATH`.
 pub fn sign(plan: &SignPlan, bundle: &Path, nested: &[PathBuf]) -> Result<(), Diagnostic> {
-    for path in nested.iter().map(PathBuf::as_path).chain([bundle]) {
-        let mut command = Command::new("codesign");
-        command
-            .args(["--force", "--sign"])
-            .arg(&plan.identity)
-            .arg(path);
+    let codesign = driver::resolve_tool("TSUZURI_CODESIGN", "codesign").1;
+    let hint = codesign_hint(plan);
+    for (path, is_bundle) in nested
+        .iter()
+        .map(|path| (path.as_path(), false))
+        .chain([(bundle, true)])
+    {
+        let mut command = Command::new(&codesign);
+        command.args(codesign_args(plan, path, is_bundle));
         // What codesign prints when it succeeds ("replacing existing signature") is not a notice of the build.
-        driver::run_tool(&mut command, CODESIGN_HINT)?;
+        driver::run_tool(&mut command, &hint)?;
     }
     Ok(())
 }
@@ -643,10 +750,10 @@ impl Outputs {
                 .chain(&project.manifests)
                 .any(|source| source.origin == ModuleOrigin::User && holds(&source.path));
             let input = inputs.sources().any(|entry| holds(&entry.source))
-                || settings
-                    .info_plist
-                    .as_ref()
-                    .is_some_and(|path| holds(&root.join(path)));
+                || [&settings.info_plist, &settings.entitlements]
+                    .into_iter()
+                    .flatten()
+                    .any(|path| holds(&root.join(path)));
             if source || input {
                 return Err(driver_error_of(
                     DiagnosticKind::OutputOverwritesInput,
@@ -767,6 +874,13 @@ pub fn build_app(
         .map(|package| package.root.clone())
         .ok_or_else(missing_bundle_id)?;
     let inputs = Inputs::read(&root, settings)?;
+    let plan = SignPlan::of(settings, &root);
+    let embedded: Vec<&OsStr> = inputs
+        .embed
+        .iter()
+        .map(|entry| entry.name.as_os_str())
+        .collect();
+    signing_conflict(&plan, &embedded, inputs.entitlements.as_ref())?;
     let extra = inputs
         .extra
         .as_ref()
@@ -897,7 +1011,7 @@ pub fn build_app(
         .as_ref()
         .map(|_| driver::trap_sidecar_path(&program));
 
-    sign(&SignPlan::ad_hoc(), &staged_bundle, &nested)?;
+    sign(&plan, &staged_bundle, &nested)?;
 
     // What is there now may have changed while the executable was built.
     let [bundle, dsym, traps] = outputs.check(
