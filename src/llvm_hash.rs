@@ -99,6 +99,16 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn hash_primitive(&mut self, ty: &Type) -> String {
+        if let Type::FixedPoint(bits, scale_ty) = ty {
+            let Type::Length(scale) = **scale_ty else {
+                unreachable!("specialization substitutes fixed-point scale");
+            };
+            let tag = if *bits == 64 { 0x38 } else { 0x39 };
+            let state = self.hash_word(OFFSET, &tag.to_string());
+            let state = self.hash_word(&state, &scale.to_string());
+            let value = self.value(format!("load i{bits}, ptr %arg0"));
+            return self.hash_bits(&state, &value, *bits, (*bits / 8) as usize);
+        }
         let tag = match ty {
             Type::Bool => 0x01,
             Type::Unit => 0x02,

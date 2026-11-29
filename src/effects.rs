@@ -421,28 +421,168 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
     use Builtin::*;
     match builtin {
         // B1
-        Sqrt | Floor | Ceil | Abs | MathSqrt | MathFloor | MathCeil | MathTrunc | MathRound
-        | MathRoundEven | MathAbs | MathMin | MathMax | MathClamp | MathFma | MathCopysign
-        | MathIsNan | MathIsInfinite | MathIsFinite | MathPi | MathE | MathSin | MathCos
-        | MathTan | MathAsin | MathAcos | MathAtan | MathAtan2 | MathExp | MathExp2 | MathLog
-        | MathLog2 | MathLog10 | MathPow | MathCbrt | MathHypot | MathSinh | MathCosh
-        | MathTanh | MathAsinh | MathAcosh | MathAtanh | MathExpm1 | MathLog1p | MathLogaddexp
-        | MathLogaddexp2 | MathSinc | MathDegrees | MathRadians | MathFmod | MathFloorDiv
-        | MathFloorMod | MathIeeeRemainder | MathModf | MathFrexp | MathLdexp | MathNextafter
-        | MathSign | MathSignbit | ToFloat | ToInt | StringIsWellFormed | UnicodeTableLength
-        | Default | Hash | HashMix | VecEmpty | SimdSplat | SimdOfLanes2 | SimdOfLanes4
-        | SimdOfLanes8 | SimdOfLanes16 | SimdOfLanes32 | SimdSum | SimdEq | SimdNe | SimdLt
-        | SimdLe | SimdGt | SimdGe | SimdSelect | SimdAll | SimdAny | VecLength | VecCapacity
-        | VecIsEmpty | VecPop | VecOfArray | VecToArray | VecView | TensorIOMmapSlice
-        | CharToU16 | CharOfU16 | Utf8CharToU32 | Utf8CharOfU32 | Utf8StringToBytes
-        | Utf8StringFromBytes | StringCompare | Utf8StringCompare | IntMin | IntMax | IntAbs
-        | IntUnsignedAbs | IntAbsDiff | IntCountOnes | IntLeadingZeros | IntTrailingZeros
-        | IntRotateLeft | IntRotateRight | IntSwapBytes | IntReverseBits | IntIsPowerOfTwo
-        | IntCheckedAdd | IntCheckedSub | IntCheckedMul | IntCheckedDiv | IntCheckedRem
-        | IntCheckedNeg | IntSaturatingAdd | IntSaturatingSub | IntSaturatingMul
-        | IntWrappingAdd | IntWrappingSub | IntWrappingMul | IntWrappingNeg | IntCheckedPow
-        | IntWideningMul | IntGcd | IntLcm | IntCheckedGcd | IntCheckedLcm | OwnedDrop
-        | OwnedFunction | Not | Ignore => facts(None, false, false, false, false, false, None),
+        Sqrt
+        | Floor
+        | Ceil
+        | Abs
+        | MathSqrt
+        | MathFloor
+        | MathCeil
+        | MathTrunc
+        | MathRound
+        | MathRoundEven
+        | MathAbs
+        | MathMin
+        | MathMax
+        | MathClamp
+        | MathFma
+        | MathCopysign
+        | MathIsNan
+        | MathIsInfinite
+        | MathIsFinite
+        | MathPi
+        | MathE
+        | MathSin
+        | MathCos
+        | MathTan
+        | MathAsin
+        | MathAcos
+        | MathAtan
+        | MathAtan2
+        | MathExp
+        | MathExp2
+        | MathLog
+        | MathLog2
+        | MathLog10
+        | MathPow
+        | MathCbrt
+        | MathHypot
+        | MathSinh
+        | MathCosh
+        | MathTanh
+        | MathAsinh
+        | MathAcosh
+        | MathAtanh
+        | MathExpm1
+        | MathLog1p
+        | MathLogaddexp
+        | MathLogaddexp2
+        | MathSinc
+        | MathDegrees
+        | MathRadians
+        | MathFmod
+        | MathFloorDiv
+        | MathFloorMod
+        | MathIeeeRemainder
+        | MathModf
+        | MathFrexp
+        | MathLdexp
+        | MathNextafter
+        | MathSign
+        | MathSignbit
+        | ToFloat
+        | ToInt
+        | StringIsWellFormed
+        | UnicodeTableLength
+        | Default
+        | Hash
+        | HashMix
+        | VecEmpty
+        | SimdSplat
+        | SimdOfLanes2
+        | SimdOfLanes4
+        | SimdOfLanes8
+        | SimdOfLanes16
+        | SimdOfLanes32
+        | SimdSum
+        | SimdEq
+        | SimdNe
+        | SimdLt
+        | SimdLe
+        | SimdGt
+        | SimdGe
+        | SimdSelect
+        | SimdAll
+        | SimdAny
+        | VecLength
+        | VecCapacity
+        | VecIsEmpty
+        | VecPop
+        | VecOfArray
+        | VecToArray
+        | VecView
+        | TensorIOMmapSlice
+        | CharToU16
+        | CharOfU16
+        | Utf8CharToU32
+        | Utf8CharOfU32
+        | Utf8StringToBytes
+        | Utf8StringFromBytes
+        | StringCompare
+        | Utf8StringCompare
+        | IntMin
+        | IntMax
+        | IntAbs
+        | IntUnsignedAbs
+        | IntAbsDiff
+        | IntCountOnes
+        | IntLeadingZeros
+        | IntTrailingZeros
+        | IntRotateLeft
+        | IntRotateRight
+        | IntSwapBytes
+        | IntReverseBits
+        | IntIsPowerOfTwo
+        | IntCheckedAdd
+        | IntCheckedSub
+        | IntCheckedMul
+        | IntCheckedDiv
+        | IntCheckedRem
+        | IntCheckedNeg
+        | IntSaturatingAdd
+        | IntSaturatingSub
+        | IntSaturatingMul
+        | IntWrappingAdd
+        | IntWrappingSub
+        | IntWrappingMul
+        | IntWrappingNeg
+        | IntCheckedPow
+        | IntWideningMul
+        | IntGcd
+        | IntLcm
+        | IntCheckedGcd
+        | IntCheckedLcm
+        | OwnedDrop
+        | OwnedFunction
+        | Not
+        | Ignore
+        | FixedFromRaw
+        | FixedToRaw
+        | FixedScale
+        | FixedDivExact
+        | FixedMulExact
+        | FixedRescaleExact
+        | FixedRescaleRoundEven
+        | FixedRescaleTrunc
+        | FixedMulTrunc
+        | FixedCheckedAdd
+        | FixedCheckedSub
+        | FixedCheckedMul
+        | FixedCheckedDiv
+        | FixedCheckedNeg
+        | FixedSaturatingAdd
+        | FixedSaturatingSub
+        | FixedSaturatingMul
+        | FixedWrappingAdd
+        | FixedWrappingSub
+        | FixedAbs
+        | FixedMin
+        | FixedMax
+        | FixedFloor
+        | FixedCeil
+        | FixedTrunc
+        | FixedRound
+        | FixedRoundEven => facts(None, false, false, false, false, false, None),
         #[cfg(test)]
         TestAdd | TestUnsigned | TestWiden => facts(None, false, false, false, false, false, None),
         // B2: the index is checked before the bounds guard, which never fails.
@@ -476,7 +616,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntClamp
         | IntWrappingPow
         | IntDivFloor
-        | IntRemFloor => facts(None, false, true, false, false, false, None),
+        | IntRemFloor
+        | FixedDivTrunc
+        | FixedClamp
+        | FixedScalarDiv => facts(None, false, true, false, false, false, None),
         // B5
         ArrayUpdate => facts(None, false, true, false, true, false, None),
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
@@ -4242,7 +4385,8 @@ mod tests {
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
         // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak.
-        assert_eq!(Builtin::ALL.len(), 403);
+        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div).
+        assert_eq!(Builtin::ALL.len(), 433);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
@@ -4251,7 +4395,7 @@ mod tests {
         // M05 added `ObjC.exception_name` and `ObjC.exception_reason`, of the effect `extern`.
         // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
         assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 189);
-        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 214);
+        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 244);
     }
 
     #[test]
@@ -4278,7 +4422,8 @@ mod tests {
     #[test]
     fn trap_builtins_are_pinned() {
         // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
-        assert_eq!(count(|facts| facts.trap), 64);
+        // D15: `Fixed.div_trunc`, `Fixed.clamp`, and `Fixed.__scalar_div` may trap on `/ 0` or `low > high`.
+        assert_eq!(count(|facts| facts.trap), 67);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 

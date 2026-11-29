@@ -452,6 +452,7 @@ fn builtin_type(ty: &BuiltinType) -> String {
         BuiltinType::SimdLane(vector, None) => format!("Lane<{}>", builtin_type(vector)),
         BuiltinType::SimdMask(vector) => format!("Mask<{}>", builtin_type(vector)),
         BuiltinType::FixedArrayOf(element) => format!("[{}; N]", builtin_type(element)),
+        BuiltinType::FixedRawOf(fixed) => format!("Raw<{}>", builtin_type(fixed)),
     }
 }
 

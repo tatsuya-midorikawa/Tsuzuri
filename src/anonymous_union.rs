@@ -158,6 +158,7 @@ fn rank(ty: &Type) -> Option<u8> {
         Type::Dyn(_) => 23,
         Type::Shared(..) => 24,
         Type::FnPtr(_) => 25,
+        Type::FixedPoint(..) => 26,
     })
 }
 
@@ -183,6 +184,9 @@ pub(super) fn order(left: &Type, right: &Type, names: &dyn DeclarationNames) -> 
         }
         (Type::Binary(bits), Type::Binary(other)) | (Type::Decimal(bits), Type::Decimal(other)) => {
             Order::of(bits.cmp(other))
+        }
+        (Type::FixedPoint(bits, scale), Type::FixedPoint(other_bits, other_scale)) => {
+            Order::of(bits.cmp(other_bits)).then(|| order(scale, other_scale, names))
         }
         (Type::Simd(ty), Type::Simd(other)) => Order::of(ty.cmp(other)),
         (Type::Record(id, arguments), Type::Record(other, other_arguments)) => {
@@ -467,6 +471,7 @@ fn determined(ty: &Type) -> bool {
         | Type::Once(ty)
         | Type::Shared(ty, _)
         | Type::Reference(ty, _) => determined(ty),
+        Type::FixedPoint(_, scale) => determined(scale),
         Type::FixedArray(element, length) => determined(element) && determined(length),
         Type::Function(parameters, result) => {
             parameters.iter().all(determined) && determined(result)
@@ -751,7 +756,7 @@ impl Checker<'_> {
         let groups: [&dyn Fn(&Type) -> bool; 3] = [
             &|member| class == LiteralClass::Integer && matches!(member, Type::Integer(..)),
             &|member| class == LiteralClass::Integer && self.is_bigint(member),
-            &|member| member.is_float(),
+            &|member| member.is_float() || member.is_fixed_point(),
         ];
         for fits in groups {
             let fitting: Vec<usize> = members
@@ -1253,19 +1258,31 @@ impl Checker<'_> {
                 TypedExpr { kind, ty, span }
             }
             TypedExprKind::GenericFloat(text) => {
-                let float = TypedExpr {
-                    kind: TypedExprKind::Float(crate::numeric::float_literal(text, member, span)?),
-                    ty: member.clone(),
-                    span: operand.span,
-                };
-                if negative {
+                if let Some((bits, scale)) = member.fixed_point_scale() {
                     TypedExpr {
-                        kind: TypedExprKind::Unary(UnaryOp::Negate, Box::new(float)),
+                        kind: TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            text, bits, scale, negative, span,
+                        )?),
                         ty: member.clone(),
                         span,
                     }
                 } else {
-                    float
+                    let float = TypedExpr {
+                        kind: TypedExprKind::Float(crate::numeric::float_literal(
+                            text, member, span,
+                        )?),
+                        ty: member.clone(),
+                        span: operand.span,
+                    };
+                    if negative {
+                        TypedExpr {
+                            kind: TypedExprKind::Unary(UnaryOp::Negate, Box::new(float)),
+                            ty: member.clone(),
+                            span,
+                        }
+                    } else {
+                        float
+                    }
                 }
             }
             _ => unreachable!("a number literal"),
@@ -1611,6 +1628,7 @@ impl Checker<'_> {
                 parameters.iter().all(&mut inner) && inner(result)
             }
             Type::Tuple(elements) => elements.iter().all(inner),
+            Type::FixedPoint(_, scale) => inner(scale),
             Type::FixedArray(element, length) => inner(element) && inner(length),
             Type::Record(_, arguments) | Type::Union(_, arguments) => arguments.iter().all(inner),
             _ => true,

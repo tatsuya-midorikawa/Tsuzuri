@@ -2305,6 +2305,9 @@ fn may_carry_functions(ty: &TypeExpr) -> bool {
         TypeExprKind::Variable(_) => true,
         TypeExprKind::Length(_) => false,
         TypeExprKind::Named(name) => !CLOSED.contains(&name.as_str()),
+        TypeExprKind::Apply(head, _) if crate::numeric::fixed_point_bits(&head.text).is_some() => {
+            false
+        }
         TypeExprKind::Apply(head, arguments) => {
             let name = head.text.rsplit('.').next().unwrap_or(&head.text);
             !COLLECTIONS.contains(&name) || arguments.iter().any(may_carry_functions)
@@ -2382,6 +2385,9 @@ fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
         TypeExprKind::Variable(_) => true,
         TypeExprKind::Named(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => false,
         TypeExprKind::Apply(head, arguments) => {
+            if crate::numeric::fixed_point_bits(&head.text).is_some() {
+                return arguments.iter().any(|arg| lengths.parameter(arg));
+            }
             let positions = lengths.positions.get(head.text.as_str());
             arguments.iter().enumerate().any(|(index, argument)| {
                 if positions.is_some_and(|positions| positions.get(index) == Some(&true)) {

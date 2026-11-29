@@ -33,6 +33,7 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Utf8Char
         | Type::Tuple(_) => true,
         Type::FixedArray(_, length) => matches!(**length, Type::Length(_)),
+        Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
         Type::Record(id, _) => {
             let record = &types.records[*id];
             !record.user_drop && !record.opaque() && !ty.is_noncopy_record(types)
@@ -80,7 +81,10 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
         (size.next_multiple_of(align), align)
     };
     match ty {
-        Type::Integer(bits, _) | Type::Binary(bits) | Type::Decimal(bits) => {
+        Type::Integer(bits, _)
+        | Type::Binary(bits)
+        | Type::Decimal(bits)
+        | Type::FixedPoint(bits, _) => {
             let bytes = usize::from(*bits).div_ceil(8);
             (bytes, bytes)
         }

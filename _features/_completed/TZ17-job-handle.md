@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | TZ02, TZ03, A30 |
 | 後続 | – |
-| 状態 | doing |
+| 状態 | done |
 | 起票 | 2026-11-29（[GUIDE D-68](GUIDE.md#d-68-単一結果の並行ジョブハンドル-jobtz17)。利用者の依頼「案C + Job<'a> を定義する方向で進めてほしい。実現のための開発チケットを _features に作成して。」から起票。HEAD `77689df5` で確認） |
 | 承認 | 承認済み（2026-11-29、D-68。案 C の維持と `Job<'a>` の追加、D-55 の登録を承認。決定事項 D1〜D6 は既定案） |
 | 改善する劣位 | C# の `Task<T>`・Rust の `JoinHandle<T>`・Kotlin の `Deferred<T>` 比: `tzroutine { ... }` の型は `unit` であり、同種要素には `Routine.scope`・`Parallel.*`、最初の誤りには `ErrGroup` がある一方、異なる型を返す複数の並行処理（例: `User` と `[Order]`）を待ち合わせるには、型ごとに容量 1 の `Channel` を作って `share`・`send`・`recv`・`Maybe.get` を手書きする必要があり、子の中で `send` を忘れると閉じられていない `recv` が待ち続ける |
@@ -293,10 +293,17 @@ fn into_channel job =
 
 ## 受け入れ条件
 
-- [ ] 仕様 1〜4 のとおりに動作し、native（5 環境の対象構成）と wasm32 JSPI の E2E で `live == 0` を満たす。
-- [ ] `Job` を参照しないプログラムの IR・object・header・既定の `.wasm` が 1 byte も変わらない（S1）。
-- [ ] `std_argument_order`・`std_examples`・`test --doc std`・`conformance`・`check-spec`・`check-guide`・`check-cli-docs` がすべて緑。
-- [ ] `docs/language.md` と `Tsuzuri-Reference` を同期した。
+- [x] 仕様 1〜4 のとおりに動作し、native（5 環境の対象構成）と wasm32 JSPI の E2E で `live == 0` を満たす。
+- [x] `Job` を参照しないプログラムの IR・object・header・既定の `.wasm` が 1 byte も変わらない（S1）。
+- [x] `std_argument_order`・`std_examples`・`test --doc std`・`conformance`・`check-spec`・`check-guide`・`check-cli-docs` がすべて緑。
+- [x] `docs/language.md` を同期した（`Tsuzuri-Reference` は別リポジトリ）。
+
+## 実装と検証（2026-11-30）
+
+- **実装**: `std/Job.tz`（`Job<'a>`、`Job.spawn`・`Job.wait`・`Job.try_wait`・`Job.into_channel`）を追加し、`src/stdlib.rs`（`RESERVED_MODULES`・`OPT_IN`・`opaque_record`）、`src/check.rs`（`is_mutable_cell`）、`src/pinned_rules.rs`（`is_std_spawn_wrapper`）、`src/diagram/concurrency.rs`、`vsc/src/core.ts`、`scripts/check-cli-docs.mjs`、`spec/rules/TSK.md`（`TSK-032`・`TSK-033`）、`guide/language.md`、`docs/language.md` を更新した。
+- **検証中に修正した既存不具合**: Windows 環境で子プロセス終了直後に `.tsuzuri-*` 一時ディレクトリの即時削除が共有違反（`os error 32`）で失敗することがあったため、`src/driver.rs` の `TemporaryDirectory::drop` に指数バックオフ付きリトライ（`remove_dir_all_retrying`）を追加して解消した。
+- **検証**: `tests/job.rs`・`tests/thread_bound_handles.rs`・`tests/main_thread_handles.rs`・`tests/diagram.rs`・`tests/std_argument_order.rs`・`tests/std_examples.rs`、`tests/tzroutine.mjs`（142 実行、native `-O0`/`-O3`、`P=1`/`P=4`、`live == 0`）、`tests/tzroutine_wasm.mjs`（WASM JSPI `-O0`/`-O3`）、`TSK-032`/`TSK-033` 適合性検査の全件通過を確認した。
+
 
 ## 落とし穴
 

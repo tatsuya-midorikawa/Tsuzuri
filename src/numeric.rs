@@ -32,6 +32,131 @@ pub fn is_numeric_name(name: &str) -> bool {
     NUMERIC_NAMES.contains(&name)
 }
 
+/// D15: bit width of a decimal fixed-point primitive constructor (`fix64` or `fix128`).
+pub fn fixed_point_bits(name: &str) -> Option<u16> {
+    match name {
+        "fix64" => Some(64),
+        "fix128" => Some(128),
+        _ => None,
+    }
+}
+
+/// D15: maximum decimal scale `S` (`10^-S`) for `fix64<S>` (`18`) and `fix128<S>` (`38`).
+pub const fn fixed_point_max_scale(bits: u16) -> u64 {
+    match bits {
+        64 => 18,
+        128 => 38,
+        _ => unreachable!(),
+    }
+}
+
+/// D15: parses an integer or decimal/scientific literal directly into the exact scaled signed
+/// two's-complement integer `m = value * 10^scale` without any binary floating-point intermediate,
+/// rejecting nonzero digits finer than `10^-scale` (`fixed_point_literal_inexact`) and values
+/// outside `[-2^(bits-1), 2^(bits-1)-1]` (`fixed_point_literal_out_of_range`).
+pub fn fixed_point_literal(
+    text: &str,
+    bits: u16,
+    scale: u64,
+    negative: bool,
+    span: Span,
+) -> Result<u128, Diagnostic> {
+    let type_label = format!("fix{bits}<{scale}>");
+    let out_of_range = || {
+        Diagnostic::of(
+            DiagnosticKind::FixedPointLiteralOutOfRange,
+            format!("fixed-point literal is outside the range of {type_label}"),
+            span,
+        )
+    };
+    let clean = text.replace('_', "");
+    if clean.starts_with("0x")
+        || clean.starts_with("0X")
+        || clean.starts_with("0b")
+        || clean.starts_with("0B")
+    {
+        let radix = if clean.starts_with("0x") || clean.starts_with("0X") {
+            16
+        } else {
+            2
+        };
+        let int_val = u128::from_str_radix(&clean[2..], radix).map_err(|_| out_of_range())?;
+        let pow10 = 10u128.checked_pow(scale as u32).ok_or_else(out_of_range)?;
+        let mag = int_val.checked_mul(pow10).ok_or_else(out_of_range)?;
+        let max_mag = if bits == 128 {
+            (1u128 << 127) - u128::from(!negative)
+        } else {
+            (1u128 << (bits - 1)) - u128::from(!negative)
+        };
+        if mag > max_mag {
+            return Err(out_of_range());
+        }
+        let raw = if negative { mag.wrapping_neg() } else { mag };
+        return Ok(if bits == 128 {
+            raw
+        } else {
+            raw & ((1u128 << bits) - 1)
+        });
+    }
+    let (mantissa, exp_part) = match clean.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().map_err(|_| out_of_range())?),
+        None => (clean.as_str(), 0i64),
+    };
+    let fractional = mantissa.split_once('.').map_or(0usize, |(_, f)| f.len());
+    let digits_all = mantissa.replace('.', "");
+    let trimmed_lead = digits_all.trim_start_matches('0');
+    if trimmed_lead.is_empty() {
+        return Ok(0);
+    }
+    let trimmed = trimmed_lead.trim_end_matches('0');
+    let trailing_zeros = (trimmed_lead.len() - trimmed.len()) as i64;
+    let effective_exp = exp_part
+        .checked_sub(fractional as i64)
+        .and_then(|e| e.checked_add(trailing_zeros))
+        .ok_or_else(out_of_range)?;
+    let net_shift = effective_exp
+        .checked_add(scale as i64)
+        .ok_or_else(out_of_range)?;
+    if net_shift < 0 {
+        let needed = (-effective_exp) as u64;
+        let max_s = fixed_point_max_scale(bits);
+        let help = if needed <= max_s {
+            format!(
+                "use at least scale {needed} ('fix{bits}<{needed}>'), or convert with an explicit rounding function"
+            )
+        } else {
+            format!("fix{bits}<S> supports scales up to {max_s}; round the literal or use d128")
+        };
+        return Err(Diagnostic::of(
+            DiagnosticKind::FixedPointLiteralInexact,
+            format!(
+                "literal '{}{text}' has more decimal places than {type_label} can represent without rounding",
+                if negative { "-" } else { "" }
+            ),
+            span,
+        )
+        .with_help(help));
+    }
+    if net_shift > 39 {
+        return Err(out_of_range());
+    }
+    let coeff = trimmed.parse::<u128>().map_err(|_| out_of_range())?;
+    let pow10 = 10u128
+        .checked_pow(net_shift as u32)
+        .ok_or_else(out_of_range)?;
+    let mag = coeff.checked_mul(pow10).ok_or_else(out_of_range)?;
+    let max_mag = (1u128 << (bits - 1)) - u128::from(!negative);
+    if mag > max_mag {
+        return Err(out_of_range());
+    }
+    let raw = if negative { mag.wrapping_neg() } else { mag };
+    Ok(if bits == 128 {
+        raw
+    } else {
+        raw & ((1u128 << bits) - 1)
+    })
+}
+
 /// The type name that a short suffix such as `uy` stands for (A22: not a type name itself).
 pub(crate) fn short_suffix_type(suffix: &str) -> Option<&'static str> {
     SHORT_SUFFIXES

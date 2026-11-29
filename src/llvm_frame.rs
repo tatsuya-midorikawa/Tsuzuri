@@ -153,6 +153,7 @@ pub(super) fn stack_size(ty: &Type, module: &CheckedModule) -> usize {
         Type::Integer(128, _)
         | Type::Binary(128)
         | Type::Decimal(128)
+        | Type::FixedPoint(128, _)
         | Type::String
         | Type::Utf8String
         | Type::Array(_)
@@ -386,7 +387,11 @@ impl FunctionEmitter<'_, '_> {
         !self.module.types().reaches(ty, |ty| {
             matches!(
                 ty,
-                Type::Integer(128, _) | Type::Decimal(128) | Type::Binary(128) | Type::Simd(_)
+                Type::Integer(128, _)
+                    | Type::Decimal(128)
+                    | Type::FixedPoint(128, _)
+                    | Type::Binary(128)
+                    | Type::Simd(_)
             )
         })
     }

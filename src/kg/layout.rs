@@ -28,6 +28,7 @@ fn collect_types(ty: &Type, found: &mut BTreeSet<Type>) {
             | Type::Once(inner)
             | Type::Reference(inner, _)
             | Type::Shared(inner, _) => pending.push(inner),
+            Type::FixedPoint(_, scale) => pending.push(scale),
             Type::FixedArray(element, length) => {
                 pending.push(element);
                 pending.push(length);
@@ -76,6 +77,7 @@ fn concrete(ty: &Type) -> bool {
             | Type::Once(inner)
             | Type::Reference(inner, _)
             | Type::Shared(inner, _) => pending.push(inner),
+            Type::FixedPoint(_, scale) => pending.push(scale),
             Type::FixedArray(element, length) => {
                 pending.push(element);
                 pending.push(length);

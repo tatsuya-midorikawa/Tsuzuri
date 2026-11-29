@@ -497,6 +497,19 @@ impl TypeReferences<'_> {
     fn ty(&mut self, ty: &TypeExpr) {
         match &ty.kind {
             TypeExprKind::Named(name) => self.named(name, ty.span),
+            TypeExprKind::Apply(name, arguments)
+                if crate::numeric::fixed_point_bits(&name.text).is_some() =>
+            {
+                for argument in arguments {
+                    if let TypeExprKind::Named(const_name) = &argument.kind
+                        && let Some((id, _)) =
+                            self.names
+                                .length_constant(self.module, const_name, argument.span)
+                    {
+                        self.references.insert(Dependency::Function(id));
+                    }
+                }
+            }
             TypeExprKind::Apply(name, arguments) => {
                 self.named(&name.text, name.span);
                 for argument in arguments {
@@ -562,6 +575,7 @@ impl TypeReferences<'_> {
             | Type::Vec(inner)
             | Type::Once(inner)
             | Type::FixedArray(inner, _)
+            | Type::FixedPoint(_, inner)
             | Type::Shared(inner, _)
             | Type::Reference(inner, _) => self.checked_type(inner),
             Type::Tuple(elements) => {

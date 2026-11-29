@@ -119,6 +119,7 @@ fn has_open_type(ty: &Type, types: &TypeContext<'_>) -> bool {
             Type::FixedArray(element, length) => {
                 walk(element, types, seen) || walk(length, types, seen)
             }
+            Type::FixedPoint(_, scale) => walk(scale, types, seen),
             Type::Tuple(elements) => elements.iter().any(|t| walk(t, types, seen)),
             Type::Function(parameters, result) => {
                 parameters.iter().any(|t| walk(t, types, seen)) || walk(result, types, seen)

@@ -59,6 +59,7 @@ fn plain_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         Type::Integer(..)
         | Type::Binary(_)
         | Type::Decimal(_)
+        | Type::FixedPoint(..)
         | Type::Simd(_)
         | Type::Bool
         | Type::Unit
@@ -98,7 +99,10 @@ fn own_violation_with(ty: &Type, types: &TypeContext<'_>, template: bool) -> Opt
             || (template
                 && matches!(
                     part,
-                    Type::Variable(_) | Type::Application(..) | Type::FixedArray(..)
+                    Type::Variable(_)
+                        | Type::Application(..)
+                        | Type::FixedArray(..)
+                        | Type::FixedPoint(..)
                 ));
         if !plain {
             found.borrow_mut().get_or_insert_with(|| part.clone());
@@ -391,6 +395,36 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         | ArraySwapIn
         | ArraySplitAtMut
         | FixedArrayInit
+        | FixedFromRaw
+        | FixedToRaw
+        | FixedScale
+        | FixedDivExact
+        | FixedMulExact
+        | FixedRescaleExact
+        | FixedRescaleRoundEven
+        | FixedRescaleTrunc
+        | FixedMulTrunc
+        | FixedDivTrunc
+        | FixedCheckedAdd
+        | FixedCheckedSub
+        | FixedCheckedMul
+        | FixedCheckedDiv
+        | FixedCheckedNeg
+        | FixedSaturatingAdd
+        | FixedSaturatingSub
+        | FixedSaturatingMul
+        | FixedWrappingAdd
+        | FixedWrappingSub
+        | FixedAbs
+        | FixedMin
+        | FixedMax
+        | FixedClamp
+        | FixedFloor
+        | FixedCeil
+        | FixedTrunc
+        | FixedRound
+        | FixedRoundEven
+        | FixedScalarDiv
         | ListCons
         | ListTail
         | ArrayConcat

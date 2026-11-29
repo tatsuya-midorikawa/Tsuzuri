@@ -117,6 +117,7 @@ export const STD_PAGES = {
     ExternAddr: 'stdlib/memory/externaddr.md',
     Fft: 'stdlib/numeric/fft.md',
     File: 'stdlib/sys/file.md',
+    Fixed: 'stdlib/numeric/fixed.md',
     FnPtr: 'stdlib/memory/fnptr.md',
     Format: 'stdlib/text/format.md',
     Gen: 'stdlib/testing/gen.md',

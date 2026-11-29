@@ -37,6 +37,8 @@ fn format_capacity(ty: &Type, spec: &FormatSpec) -> usize {
         Type::Decimal(32) => 97,
         Type::Decimal(64) => 385,
         Type::Decimal(128) => 6145,
+        Type::FixedPoint(64, _) => 32,
+        Type::FixedPoint(128, _) => 48,
         _ => return 160,
     };
     let precision = usize::from(spec.precision.unwrap_or(0));
@@ -451,6 +453,17 @@ impl FunctionEmitter<'_, '_> {
             let loaded = self.value(format!("load i{bits}, ptr {operand}"));
             let count = self.value(format!(
                 "call i32 @tz_bid{bits}_format_spec(ptr {buffer}, i{bits} {loaded}, i32 {flags}, i32 {})",
+                spec.precision.unwrap_or(0)
+            ));
+            (buffer, self.value(format!("zext i32 {count} to i64")))
+        } else if let Type::FixedPoint(bits, scale_ty) = ty {
+            let Type::Length(scale) = **scale_ty else {
+                unreachable!("specialization substitutes fixed-point scale");
+            };
+            let loaded = self.value(format!("load i{bits}, ptr {operand}"));
+            let (lo, hi) = self.split_fixed_words(*bits, &loaded);
+            let count = self.value(format!(
+                "call i32 @tz_fix_format_spec(ptr {buffer}, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale}, i32 {flags}, i32 {})",
                 spec.precision.unwrap_or(0)
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))

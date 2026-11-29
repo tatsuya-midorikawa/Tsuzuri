@@ -146,6 +146,9 @@ pub enum Type {
     Integer(u16, bool),
     Binary(u16),
     Decimal(u16),
+    /// `fix64<S>` or `fix128<S>` (D15): exact decimal fixed-point scaled by `10^-S`, stored as a
+    /// single signed `i64` or `i128`. `scale` is `Length(S)`, `Variable("#S")`, or `Infer(id)`.
+    FixedPoint(u16, Box<Type>),
     Simd(crate::simd::SimdType),
     Bool,
     Unit,
@@ -547,6 +550,9 @@ impl Type {
                 format!("[{}]", element.display_with(names))
             }
             Self::ArrayView(element) => format!("[{}..]", element.display_with(names)),
+            Self::FixedPoint(bits, scale) => {
+                format!("fix{bits}<{}>", scale.display_with(names))
+            }
             Self::FixedArray(element, length) => {
                 format!(
                     "[{}; {}]",
@@ -631,6 +637,7 @@ impl Type {
                 parameters.iter().any(Self::contains_error) || result.contains_error()
             }
             Self::Tuple(elements) => elements.iter().any(Self::contains_error),
+            Self::FixedPoint(_, scale) => scale.contains_error(),
             Self::FixedArray(element, length) => {
                 element.contains_error() || length.contains_error()
             }
@@ -667,7 +674,24 @@ impl Type {
     }
 
     pub fn is_numeric(&self) -> bool {
-        matches!(self, Self::Integer(..) | Self::Binary(_) | Self::Decimal(_))
+        matches!(
+            self,
+            Self::Integer(..) | Self::Binary(_) | Self::Decimal(_) | Self::FixedPoint(..)
+        )
+    }
+
+    pub fn is_fixed_point(&self) -> bool {
+        matches!(self, Self::FixedPoint(..))
+    }
+
+    pub fn fixed_point_scale(&self) -> Option<(u16, u64)> {
+        match self {
+            Self::FixedPoint(bits, scale) => match **scale {
+                Self::Length(s) => Some((*bits, s)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub fn is_integer(&self) -> bool {
@@ -1276,6 +1300,7 @@ impl Type {
             | Self::Integer(..)
             | Self::Binary(_)
             | Self::Decimal(_)
+            | Self::FixedPoint(..)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1412,6 +1437,7 @@ impl Type {
             | Self::Integer(..)
             | Self::Binary(_)
             | Self::Decimal(_)
+            | Self::FixedPoint(..)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1852,6 +1878,37 @@ pub enum Builtin {
     ArraySplitAtMut,
     /// `FixedArray.init :: (i64 -> 'a) -> ['a; N]`, whose length comes from the expected type (A16).
     FixedArrayInit,
+    /// D15: `Fixed` module builtins (`from_raw` / `to_raw`, exact/checked/saturating/rounding arithmetic, and `Fixed.__scalar_div`).
+    FixedFromRaw,
+    FixedToRaw,
+    FixedScale,
+    FixedDivExact,
+    FixedMulExact,
+    FixedRescaleExact,
+    FixedRescaleRoundEven,
+    FixedRescaleTrunc,
+    FixedMulTrunc,
+    FixedDivTrunc,
+    FixedCheckedAdd,
+    FixedCheckedSub,
+    FixedCheckedMul,
+    FixedCheckedDiv,
+    FixedCheckedNeg,
+    FixedSaturatingAdd,
+    FixedSaturatingSub,
+    FixedSaturatingMul,
+    FixedWrappingAdd,
+    FixedWrappingSub,
+    FixedAbs,
+    FixedMin,
+    FixedMax,
+    FixedClamp,
+    FixedFloor,
+    FixedCeil,
+    FixedTrunc,
+    FixedRound,
+    FixedRoundEven,
+    FixedScalarDiv,
     /// `Dyn.of :: 'a -> 'b`, where the expected type `'b` is a `dyn` type whose classes `'a`
     /// implements (A14). Only a direct application with one argument type-checks.
     DynOf,
@@ -2416,6 +2473,8 @@ pub enum BuiltinType {
     SimdMask(Box<BuiltinType>),
     /// A fixed-length array of the element, whose length the expected type decides (A16).
     FixedArrayOf(Box<BuiltinType>),
+    /// D15: the underlying signed integer (`i64` or `i128`) of `fix64<S>` / `fix128<S>`.
+    FixedRawOf(Box<BuiltinType>),
 }
 
 #[derive(Clone, Debug)]
@@ -2559,6 +2618,36 @@ impl Builtin {
         Self::ArraySwapIn,
         Self::ArraySplitAtMut,
         Self::FixedArrayInit,
+        Self::FixedFromRaw,
+        Self::FixedToRaw,
+        Self::FixedScale,
+        Self::FixedDivExact,
+        Self::FixedMulExact,
+        Self::FixedRescaleExact,
+        Self::FixedRescaleRoundEven,
+        Self::FixedRescaleTrunc,
+        Self::FixedMulTrunc,
+        Self::FixedDivTrunc,
+        Self::FixedCheckedAdd,
+        Self::FixedCheckedSub,
+        Self::FixedCheckedMul,
+        Self::FixedCheckedDiv,
+        Self::FixedCheckedNeg,
+        Self::FixedSaturatingAdd,
+        Self::FixedSaturatingSub,
+        Self::FixedSaturatingMul,
+        Self::FixedWrappingAdd,
+        Self::FixedWrappingSub,
+        Self::FixedAbs,
+        Self::FixedMin,
+        Self::FixedMax,
+        Self::FixedClamp,
+        Self::FixedFloor,
+        Self::FixedCeil,
+        Self::FixedTrunc,
+        Self::FixedRound,
+        Self::FixedRoundEven,
+        Self::FixedScalarDiv,
         Self::DynOf,
         Self::FnPtrOf,
         Self::AnchorCreate,
@@ -2971,6 +3060,36 @@ impl Builtin {
             Self::ArraySwapIn => "Array.swap_in",
             Self::ArraySplitAtMut => "Array.split_at_mut",
             Self::FixedArrayInit => "FixedArray.init",
+            Self::FixedFromRaw => "Fixed.from_raw",
+            Self::FixedToRaw => "Fixed.to_raw",
+            Self::FixedScale => "Fixed.scale",
+            Self::FixedDivExact => "Fixed.div_exact",
+            Self::FixedMulExact => "Fixed.mul_exact",
+            Self::FixedRescaleExact => "Fixed.rescale_exact",
+            Self::FixedRescaleRoundEven => "Fixed.rescale_round_even",
+            Self::FixedRescaleTrunc => "Fixed.rescale_trunc",
+            Self::FixedMulTrunc => "Fixed.mul_trunc",
+            Self::FixedDivTrunc => "Fixed.div_trunc",
+            Self::FixedCheckedAdd => "Fixed.checked_add",
+            Self::FixedCheckedSub => "Fixed.checked_sub",
+            Self::FixedCheckedMul => "Fixed.checked_mul",
+            Self::FixedCheckedDiv => "Fixed.checked_div",
+            Self::FixedCheckedNeg => "Fixed.checked_neg",
+            Self::FixedSaturatingAdd => "Fixed.saturating_add",
+            Self::FixedSaturatingSub => "Fixed.saturating_sub",
+            Self::FixedSaturatingMul => "Fixed.saturating_mul",
+            Self::FixedWrappingAdd => "Fixed.wrapping_add",
+            Self::FixedWrappingSub => "Fixed.wrapping_sub",
+            Self::FixedAbs => "Fixed.abs",
+            Self::FixedMin => "Fixed.min",
+            Self::FixedMax => "Fixed.max",
+            Self::FixedClamp => "Fixed.clamp",
+            Self::FixedFloor => "Fixed.floor",
+            Self::FixedCeil => "Fixed.ceil",
+            Self::FixedTrunc => "Fixed.trunc",
+            Self::FixedRound => "Fixed.round",
+            Self::FixedRoundEven => "Fixed.round_even",
+            Self::FixedScalarDiv => "Fixed.__scalar_div",
             Self::DynOf => "Dyn.of",
             Self::FnPtrOf => "FnPtr.of",
             Self::AnchorCreate => "Anchor.create",
@@ -3826,6 +3945,70 @@ impl Builtin {
                     Box::new(a()),
                 )],
                 BuiltinType::FixedArrayOf(Box::new(a())),
+                Vec::new(),
+            ),
+            Self::FixedFromRaw => (
+                vec![BuiltinType::FixedRawOf(Box::new(a()))],
+                a(),
+                Vec::new(),
+            ),
+            Self::FixedToRaw => (
+                vec![a()],
+                BuiltinType::FixedRawOf(Box::new(a())),
+                Vec::new(),
+            ),
+            Self::FixedScale => (vec![a()], Concrete(Type::I64), Vec::new()),
+            Self::FixedDivExact
+            | Self::FixedMulExact
+            | Self::FixedCheckedAdd
+            | Self::FixedCheckedSub
+            | Self::FixedCheckedMul
+            | Self::FixedCheckedDiv => (
+                vec![a(), a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::FixedCheckedNeg => (
+                vec![a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::FixedRescaleExact | Self::FixedRescaleRoundEven | Self::FixedRescaleTrunc => (
+                vec![a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Var("b")],
+                },
+                Vec::new(),
+            ),
+            Self::FixedMulTrunc
+            | Self::FixedDivTrunc
+            | Self::FixedSaturatingAdd
+            | Self::FixedSaturatingSub
+            | Self::FixedSaturatingMul
+            | Self::FixedWrappingAdd
+            | Self::FixedWrappingSub
+            | Self::FixedMin
+            | Self::FixedMax => (vec![a(), a()], a(), Vec::new()),
+            Self::FixedClamp => (vec![a(), a(), a()], a(), Vec::new()),
+            Self::FixedAbs
+            | Self::FixedFloor
+            | Self::FixedCeil
+            | Self::FixedTrunc
+            | Self::FixedRound
+            | Self::FixedRoundEven => (vec![a()], a(), Vec::new()),
+            Self::FixedScalarDiv => (
+                vec![a(), BuiltinType::FixedRawOf(Box::new(a()))],
+                a(),
                 Vec::new(),
             ),
             // The classes of the expected `dyn` type become constraints in `Checker::dyn_of`.
@@ -4691,7 +4874,8 @@ impl BuiltinType {
             | Self::WidenOf(ty)
             | Self::SimdLane(ty, _)
             | Self::SimdMask(ty)
-            | Self::FixedArrayOf(ty) => ty.variables(found),
+            | Self::FixedArrayOf(ty)
+            | Self::FixedRawOf(ty) => ty.variables(found),
             Self::Function(parameters, result) => {
                 parameters.iter().for_each(|ty| ty.variables(found));
                 result.variables(found);
@@ -6999,6 +7183,7 @@ struct Names {
     pure_functions: BTreeSet<usize>,
     /// The values of the `i64` constants with an integer literal value, which can be lengths (A16).
     length_constants: BTreeMap<usize, u64>,
+    constant_names: BTreeMap<String, NameInfo>,
     active_patterns: BTreeMap<String, (NameInfo, ActiveCase)>,
     active_aliases: BTreeMap<String, Vec<String>>,
     /// The declarations that typed holes search (G25), built on the first hole of a check.
@@ -8766,7 +8951,16 @@ impl Names {
         } else {
             std::borrow::Cow::Owned(format!("{module}.{name}"))
         };
-        let id = self.function(module, &qualified, span).ok().flatten()?;
+        let id = self
+            .function(module, &qualified, span)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let info = self.constant_names.get(qualified.as_ref())?;
+                (self.searchable(module, &info.module)
+                    && info.require_visible("name", module, span).is_ok())
+                .then_some(info.id)
+            })?;
         self.constants
             .contains(&id)
             .then(|| (id, self.length_constants.get(&id).copied()))
@@ -8938,7 +9132,9 @@ fn validate_public_type(
 ) -> Result<(), Diagnostic> {
     match &expression.kind {
         TypeExprKind::Named(name) => {
-            if crate::numeric::primitive(name).is_none() {
+            if crate::numeric::primitive(name).is_none()
+                && crate::numeric::fixed_point_bits(name).is_none()
+            {
                 let info = names.named_type(module, name, expression.span)?.info();
                 if info.visibility == Visibility::Private {
                     let (kind, owner) = owner;
@@ -8954,8 +9150,11 @@ fn validate_public_type(
             }
             Ok(())
         }
-        TypeExprKind::Apply(head, _) if crate::numeric::primitive(&head.text).is_some() => {
-            // `resolve_type` reports arguments applied to a primitive type.
+        TypeExprKind::Apply(head, _)
+            if crate::numeric::primitive(&head.text).is_some()
+                || crate::numeric::fixed_point_bits(&head.text).is_some() =>
+        {
+            // `resolve_type` validates fixed-point scales and rejects arguments applied to primitives.
             Ok(())
         }
         TypeExprKind::Apply(head, args) => {
@@ -9389,6 +9588,15 @@ fn check_modules_collect(
                 );
             }
             names.constants.insert(function_declarations.len());
+            names.constant_names.insert(
+                format!("{}.{}", module.name, constant.name.text),
+                NameInfo {
+                    id: function_declarations.len(),
+                    name: format!("{}.{}", module.name, constant.name.text),
+                    module: module.name.to_owned(),
+                    visibility: constant.visibility,
+                },
+            );
             let mut name = constant.name.clone();
             name.provenance = Provenance::Generated;
             function_declarations.push((
@@ -13879,6 +14087,7 @@ pub(crate) fn polymorph_dispatch_positions(class_name: &str, arity: usize) -> &'
 /// and the built-in type classes. `tsuzuri bindgen` renames generated types with it.
 pub fn reserved_type_name(name: &str) -> bool {
     crate::numeric::primitive(name).is_some()
+        || crate::numeric::fixed_point_bits(name).is_some()
         || matches!(name, "_" | "Array" | "Vec" | "FnPtr" | "Rc" | "Arc")
         || polymorph::BUILTIN_CLASSES.contains(&name)
 }
@@ -14252,6 +14461,17 @@ fn resolve_type_with_kinds(
                 expression.span,
             ));
         }
+        TypeExprKind::Named(name) if crate::numeric::fixed_point_bits(name).is_some() => {
+            let bits = crate::numeric::fixed_point_bits(name).unwrap();
+            let max_s = crate::numeric::fixed_point_max_scale(bits);
+            return Err(Diagnostic::of(
+                DiagnosticKind::FixedPointScaleArity,
+                format!(
+                    "type '{name}' requires one scale argument '{name}<S>' with S in 0..={max_s}"
+                ),
+                expression.span,
+            ));
+        }
         TypeExprKind::Named(name) => match crate::numeric::primitive(name) {
             Some(ty) => ty,
             // `bigint` names the standard arbitrary-precision integer.
@@ -14296,6 +14516,21 @@ fn resolve_type_with_kinds(
             }
         },
         TypeExprKind::Apply(head, args) => {
+            if let Some(bits) = crate::numeric::fixed_point_bits(&head.text) {
+                let max_s = crate::numeric::fixed_point_max_scale(bits);
+                let [scale_arg] = &**args else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FixedPointScaleArity,
+                        format!(
+                            "type '{}' requires one scale argument '{}<S>' with S in 0..={max_s}",
+                            head.text, head.text
+                        ),
+                        expression.span,
+                    ));
+                };
+                let scale = resolve_fixed_scale(scale_arg, bits, module, names, expression.span)?;
+                return Ok(Type::FixedPoint(bits, Box::new(scale)));
+            }
             if crate::numeric::primitive(&head.text).is_some() {
                 return Err(Diagnostic::of(
                     DiagnosticKind::TypeArgumentCount,
@@ -14565,6 +14800,75 @@ fn resolve_length(
     Ok(Type::Length(length))
 }
 
+/// D15: resolves the scale argument `S` of `fix64<S>` (`0..=18`) or `fix128<S>` (`0..=38`).
+fn resolve_fixed_scale(
+    expression: &TypeExpr,
+    bits: u16,
+    module: &str,
+    names: &Names,
+    span: Span,
+) -> Result<Type, Diagnostic> {
+    let max_s = crate::numeric::fixed_point_max_scale(bits);
+    let scale = match &expression.kind {
+        TypeExprKind::Length(s) => *s,
+        TypeExprKind::Variable(name) if name.starts_with('#') => {
+            return Ok(Type::Variable(name.clone()));
+        }
+        TypeExprKind::Named(name) => match names.length_constant(module, name, expression.span) {
+            Some((_, Some(s))) => s,
+            Some((_, None)) => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidLengthConstant,
+                    format!(
+                        "constant '{name}' cannot be a scale; a scale constant has type 'i64' and a non-negative integer literal value"
+                    ),
+                    expression.span,
+                ));
+            }
+            None if crate::numeric::primitive(name).is_some()
+                || crate::numeric::fixed_point_bits(name).is_some()
+                || name == "bigint"
+                || names.named_type(module, name, expression.span).is_ok() =>
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TypeUsedAsLength,
+                    format!("expected a scale integer, found the type '{name}'"),
+                    expression.span,
+                ));
+            }
+            None if !name.contains(['.', ':']) => {
+                return Ok(Type::Variable(format!("#{name}")));
+            }
+            None => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::UnknownLengthConstant,
+                    format!(
+                        "unknown constant '{name}'; a scale is an integer literal, an 'i64' constant, or a parameter 'const S: i64'"
+                    ),
+                    expression.span,
+                ));
+            }
+        },
+        _ => {
+            return Err(Diagnostic::of(
+                DiagnosticKind::FixedPointScaleOutOfRange,
+                format!(
+                    "invalid scale for fix{bits}<S>; expected a non-negative integer in 0..={max_s}"
+                ),
+                span,
+            ));
+        }
+    };
+    if scale > max_s {
+        return Err(Diagnostic::of(
+            DiagnosticKind::FixedPointScaleOutOfRange,
+            format!("scale {scale} is out of range for fix{bits}<S>; expected S in 0..={max_s}"),
+            span,
+        ));
+    }
+    Ok(Type::Length(scale))
+}
+
 fn record_arity(
     names: &Names,
     named: NamedType<'_>,
@@ -14644,7 +14948,18 @@ impl TypeAliasExpansion<'_> {
                         .collect::<Result<_, _>>()?,
                 )
             }
-            TypeExprKind::Named(name) if crate::numeric::primitive(name).is_none() => {
+            TypeExprKind::Apply(head, args)
+                if crate::numeric::fixed_point_bits(&head.text).is_some() =>
+            {
+                TypeExprKind::Apply(
+                    head.clone(),
+                    self.arguments(args, &[true], module, depth)?.into(),
+                )
+            }
+            TypeExprKind::Named(name)
+                if crate::numeric::primitive(name).is_none()
+                    && crate::numeric::fixed_point_bits(name).is_none() =>
+            {
                 let named = self.names.named_type(module, name, expression.span)?;
                 if let NamedType::Alias(info) = named {
                     return self.alias(info, &[], module, expression.span, depth);
@@ -14888,6 +15203,9 @@ fn reject_expanded_field_constraints(
     owner: &str,
 ) -> Result<(), Diagnostic> {
     let children: Vec<&TypeExpr> = match &expression.kind {
+        TypeExprKind::Apply(head, _) if crate::numeric::fixed_point_bits(&head.text).is_some() => {
+            Vec::new()
+        }
         TypeExprKind::Apply(head, args) => {
             if !builtin_type_head(&head.text)
                 && matches!(names.type_head(module, head), Ok(TypeHead::Class))
@@ -15113,6 +15431,7 @@ impl<'a> Layouts<'a> {
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
+            | Type::FixedPoint(128, _)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -15594,6 +15913,7 @@ impl Validation<'_> {
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
+            | Type::FixedPoint(128, _)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -17406,8 +17726,8 @@ impl<'a> Checker<'a> {
                     || (left_is_lit && self.inference.is_numeric_literal(&left_ty));
                 let right_known = !matches!(right_ty, Type::Infer(_))
                     || (right_is_lit && self.inference.is_numeric_literal(&right_ty));
-                if (polymorph::Classes::is_named_non_builtin_type(&left_ty, self.names)
-                    || polymorph::Classes::is_named_non_builtin_type(&right_ty, self.names))
+                if (polymorph::Classes::can_dispatch_oei(&left_ty, self.names)
+                    || polymorph::Classes::can_dispatch_oei(&right_ty, self.names))
                     && left_known
                     && right_known
                     && let Some(resolved) = self.classes.resolve_operator(
@@ -17502,10 +17822,11 @@ impl<'a> Checker<'a> {
             _ => TypedExprKind::Binary(operator, Box::new(left), Box::new(right)),
         };
         let (kind, result) = if self.checked_arithmetic
-            && matches!(
+            && (matches!(
                 operator,
                 BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
-            ) {
+            ) || (operator == BinaryOp::Divide && result.is_fixed_point()))
+        {
             Self::checked_kind(kind, &result, span)
         } else {
             (kind, result)
@@ -17526,6 +17847,7 @@ impl<'a> Checker<'a> {
                 if self.classes.head_in_oei_lro(cid, exp)
                     && !exp.is_float()
                     && !exp.is_integer()
+                    && !exp.is_fixed_point()
                     && !self.is_bigint(exp) =>
             {
                 None
@@ -17573,10 +17895,26 @@ impl<'a> Checker<'a> {
                 expression.span,
             )?,
             ExprKind::Float(value, suffix) => {
-                if suffix.is_none() && literal_expected.is_some_and(polymorph::is_unknown) {
+                if suffix.is_none()
+                    && let Some(ty @ Type::FixedPoint(bits, scale)) = literal_expected
+                {
+                    let kind = match **scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            value,
+                            *bits,
+                            s,
+                            false,
+                            expression.span,
+                        )?),
+                        _ => TypedExprKind::GenericFloat(value.clone()),
+                    };
+                    (kind, ty.clone())
+                } else if suffix.is_none() && literal_expected.is_some_and(polymorph::is_unknown) {
                     let ty = literal_expected.unwrap().clone();
-                    self.require("Float", ty.clone(), expression.span)?;
-                    self.inference.default_numeric(&ty, Type::F64);
+                    if !self.has_fixed_raw_family(&ty) {
+                        self.require("Float", ty.clone(), expression.span)?;
+                        self.inference.default_numeric(&ty, Type::F64);
+                    }
                     (TypedExprKind::GenericFloat(value.clone()), ty)
                 } else {
                     let ty = suffix
@@ -18477,6 +18815,7 @@ impl<'a> Checker<'a> {
             Type::Integer(..)
             | Type::Binary(..)
             | Type::Decimal(..)
+            | Type::FixedPoint(..)
             | Type::String
             | Type::Utf8String => true,
             Type::Simd(vector) => vector.kind != crate::simd::SimdKind::Mask,
@@ -18677,50 +19016,16 @@ impl<'a> Checker<'a> {
         left: TypedExpr,
         value_expr: &Expr,
     ) -> Result<TypedExpr, Diagnostic> {
-        let place_ty = left.ty.clone();
-        let mark = self.begin_watermark();
-        let direct = (|| -> Result<TypedExpr, Diagnostic> {
-            let sib = self.sibling_hint(&left.ty, None);
-            let marked = self.operand_results(value_expr);
-            let right_res = self.expression(value_expr, sib);
-            self.operand.truncate(marked);
-            let right = right_res?;
-            let result = self.binary_type(op, &left, &right, op_span)?;
-            self.finish_binary_with_soft(
-                op,
-                left.clone(),
-                right,
-                result,
-                Some(&place_ty),
-                None,
-                op_span,
-            )
-        })();
-        let is_e1003_or_e1005 = match direct {
-            Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
-                self.commit_watermark(mark);
-                return Ok(ok);
-            }
-            Err(ref e) => matches!(e.code, "E1003" | "E1005"),
-            Ok(_) => false,
-        };
-        self.rollback_watermark(mark);
-
-        if is_e1003_or_e1005 {
-            let mark_a40 = self.begin_watermark();
-            let a40_try = (|| -> Result<TypedExpr, Diagnostic> {
-                let prev_trial = std::mem::replace(&mut self.in_a40_trial, true);
-                let res = self.a40_check_operand(value_expr, Some(&left.ty), true, None);
-                self.in_a40_trial = prev_trial;
-                let (mut right, r_strip, _) = res?;
-                if r_strip {
-                    let stripped = self.reference_operand(&right.ty).unwrap();
-                    let direct_deref = !matches!(
-                        (op, &stripped),
-                        (BinaryOp::Add, Type::String | Type::Utf8String)
-                    );
-                    right = Self::wrap_stripped_operand(right, stripped, direct_deref);
-                }
+        let place_ty = self.inference.resolve(&left.ty);
+        let was_rec = std::mem::replace(&mut self.recovering, false);
+        let trial_result = (|| -> Option<TypedExpr> {
+            let mark = self.begin_watermark();
+            let direct = (|| -> Result<TypedExpr, Diagnostic> {
+                let sib = self.sibling_hint(&left.ty, None);
+                let marked = self.operand_results(value_expr);
+                let right_res = self.expression(value_expr, sib);
+                self.operand.truncate(marked);
+                let right = right_res?;
                 let result = self.binary_type(op, &left, &right, op_span)?;
                 self.finish_binary_with_soft(
                     op,
@@ -18732,13 +19037,106 @@ impl<'a> Checker<'a> {
                     op_span,
                 )
             })();
-            if let Ok(ok) = a40_try
-                && !self.has_dead_ref_constraint(mark_a40.constraints_len)
-            {
-                self.commit_watermark(mark_a40);
-                return Ok(ok);
+            let is_e1003_or_e1005 = match direct {
+                Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
+                    self.commit_watermark(mark);
+                    return Some(ok);
+                }
+                Err(ref e) => matches!(e.code, "E1003" | "E1005"),
+                Ok(_) => false,
+            };
+            self.rollback_watermark(mark);
+
+            if is_e1003_or_e1005 {
+                let mark_a40 = self.begin_watermark();
+                let a40_try = (|| -> Result<TypedExpr, Diagnostic> {
+                    let prev_trial = std::mem::replace(&mut self.in_a40_trial, true);
+                    let res = self.a40_check_operand(value_expr, Some(&left.ty), true, None);
+                    self.in_a40_trial = prev_trial;
+                    let (mut right, r_strip, _) = res?;
+                    if r_strip {
+                        let stripped = self.reference_operand(&right.ty).unwrap();
+                        let direct_deref = !matches!(
+                            (op, &stripped),
+                            (BinaryOp::Add, Type::String | Type::Utf8String)
+                        );
+                        right = Self::wrap_stripped_operand(right, stripped, direct_deref);
+                    }
+                    let result = self.binary_type(op, &left, &right, op_span)?;
+                    self.finish_binary_with_soft(
+                        op,
+                        left.clone(),
+                        right,
+                        result,
+                        Some(&place_ty),
+                        None,
+                        op_span,
+                    )
+                })();
+                if let Ok(ok) = a40_try
+                    && !self.has_dead_ref_constraint(mark_a40.constraints_len)
+                {
+                    self.commit_watermark(mark_a40);
+                    return Some(ok);
+                }
+                self.rollback_watermark(mark_a40);
             }
-            self.rollback_watermark(mark_a40);
+
+            if is_e1003_or_e1005 && place_ty.is_fixed_point() {
+                let mark_oei = self.begin_watermark();
+                let oei_try = (|| -> Result<Option<TypedExpr>, Diagnostic> {
+                    let Some(cid) = Self::is_oei_binary_op(op)
+                        .then(|| self.classes.class_id(polymorph::binary_class(op)).unwrap())
+                        .filter(|&cid| self.classes.has_oei(cid))
+                    else {
+                        return Ok(None);
+                    };
+                    let right = self.expression(value_expr, None)?;
+                    let mut r_strip = false;
+                    let mut r_eff = self.inference.resolve(&right.ty);
+                    if let Some(sr) = self.reference_operand(&r_eff) {
+                        r_strip = true;
+                        r_eff = sr;
+                    }
+                    let Some(resolved) = self.classes.resolve_operator(
+                        cid,
+                        Self::binary_op_symbol(op),
+                        &place_ty,
+                        Some(&r_eff),
+                        &mut self.inference,
+                        &self.constraints,
+                        &self.types,
+                        self.names,
+                        op_span,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let (call_kind, out_ty) = self.build_oei_call(
+                        resolved,
+                        vec![(left.clone(), false), (right, r_strip)],
+                        op_span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        call_kind,
+                        out_ty,
+                        Some(&place_ty),
+                        None,
+                        op_span,
+                    )?;
+                    Ok(Some(finished))
+                })();
+                if let Ok(Some(ok)) = oei_try {
+                    self.commit_watermark(mark_oei);
+                    return Some(ok);
+                }
+                self.rollback_watermark(mark_oei);
+            }
+            None
+        })();
+        self.recovering = was_rec;
+        if let Some(ok) = trial_result {
+            return Ok(ok);
         }
 
         let sib = self.sibling_hint(&left.ty, None);
@@ -23101,6 +23499,43 @@ impl<'a> Checker<'a> {
         if let Some(cid) = neg_oei {
             self.soft_hint_class = Some(cid);
         }
+        if operator == UnaryOp::Negate
+            && let Some(Type::FixedPoint(bits, scale)) = expected.map(|t| self.inference.resolve(t))
+        {
+            let ty = Type::FixedPoint(bits, scale.clone());
+            match &operand.kind {
+                ExprKind::Integer(val, None) => {
+                    let kind = match *scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            &val.to_string(),
+                            bits,
+                            s,
+                            true,
+                            span,
+                        )?),
+                        _ => TypedExprKind::GenericInteger(*val, true),
+                    };
+                    return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
+                }
+                ExprKind::Float(text, None) => {
+                    let kind = match *scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            text, bits, s, true, span,
+                        )?),
+                        _ => TypedExprKind::Unary(
+                            UnaryOp::Negate,
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::GenericFloat(text.clone()),
+                                ty: ty.clone(),
+                                span: operand.span,
+                            }),
+                        ),
+                    };
+                    return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
+                }
+                _ => {}
+            }
+        }
         let operand = self.expression(operand, expected)?;
         if operator == UnaryOp::Not {
             self.same(&operand.ty, &Type::Bool, span)?;
@@ -23851,8 +24286,8 @@ impl<'a> Checker<'a> {
                 let right_known = !matches!(right_eff, Type::Infer(_))
                     || (Self::untyped_number(right_ast)
                         && self.inference.is_numeric_literal(&right_eff));
-                if (polymorph::Classes::is_named_non_builtin_type(&left_eff, self.names)
-                    || polymorph::Classes::is_named_non_builtin_type(&right_eff, self.names))
+                if (polymorph::Classes::can_dispatch_oei(&left_eff, self.names)
+                    || polymorph::Classes::can_dispatch_oei(&right_eff, self.names))
                     && left_known
                     && right_known
                     && let Some(resolved) = self.classes.resolve_operator(
@@ -24052,6 +24487,55 @@ impl<'a> Checker<'a> {
         } else {
             None
         };
+
+        if op == UnaryOp::Negate {
+            let fixed_target = child_hint.and_then(|ty| match self.inference.resolve(ty) {
+                Type::FixedPoint(bits, scale_ty) => {
+                    let fixed = Type::FixedPoint(bits, scale_ty);
+                    fixed
+                        .fixed_point_scale()
+                        .map(|(_, scale)| (bits, scale, fixed))
+                }
+                _ => None,
+            });
+            match (&operand_ast.kind, fixed_target) {
+                (ExprKind::Integer(val, None), Some((bits, scale, fixed_ty))) => {
+                    let scaled = crate::numeric::fixed_point_literal(
+                        &val.to_string(),
+                        bits,
+                        scale,
+                        true,
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        TypedExprKind::Int(scaled),
+                        fixed_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
+                (ExprKind::Float(raw, None), Some((bits, scale, fixed_ty))) => {
+                    let scaled = crate::numeric::fixed_point_literal(
+                        raw,
+                        bits,
+                        scale,
+                        true,
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        TypedExprKind::Int(scaled),
+                        fixed_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
+                _ => {}
+            }
+        }
 
         let (mut operand, mut op_stripped, from_parent) =
             self.a40_check_operand(operand_ast, child_hint, expected_is_sibling, neg_oei)?;
@@ -24319,7 +24803,7 @@ impl<'a> Checker<'a> {
             }
             let reason = if spec.plus && !ty.is_numeric() {
                 Some("'+' needs a number")
-            } else if spec.precision.is_some() && !ty.is_float() {
+            } else if spec.precision.is_some() && !ty.is_float() && !ty.is_fixed_point() {
                 Some("precision needs a floating-point or decimal number")
             } else if matches!(
                 spec.kind,
@@ -25195,6 +25679,21 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         if suffix.is_none()
+            && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
+        {
+            let kind = match **scale {
+                Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                    &value.to_string(),
+                    *bits,
+                    s,
+                    negative,
+                    span,
+                )?),
+                _ => TypedExprKind::GenericInteger(value, negative),
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if suffix.is_none()
             && let Some(ty) = expected.filter(|ty| ty.is_float())
         {
             // A float context reads an unsuffixed integer as that float: `let r: f64 = 2`.
@@ -25251,13 +25750,15 @@ impl<'a> Checker<'a> {
             // Like Rust, an unsuffixed integer takes the type that its uses
             // require, and `i32` when nothing does.
             let ty = expected.cloned().unwrap_or_else(|| self.inference.fresh());
-            self.require(
-                if negative { "SignedInteger" } else { "Integer" },
-                ty.clone(),
-                span,
-            )?;
-            self.inference.default_numeric(&ty, Type::I32);
-            self.integer_literals.push(span);
+            if !self.has_fixed_raw_family(&ty) {
+                self.require(
+                    if negative { "SignedInteger" } else { "Integer" },
+                    ty.clone(),
+                    span,
+                )?;
+                self.inference.default_numeric(&ty, Type::I32);
+                self.integer_literals.push(span);
+            }
             return Ok((TypedExprKind::GenericInteger(value, negative), ty));
         }
         Self::integer_literal(value, suffix, expected, negative, span, &self.types)
@@ -25271,6 +25772,14 @@ impl<'a> Checker<'a> {
         span: Span,
         types: &TypeContext<'_>,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if suffix.is_none()
+            && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
+            && let Type::Length(s) = **scale
+        {
+            let raw =
+                crate::numeric::fixed_point_literal(&value.to_string(), *bits, s, negative, span)?;
+            return Ok((TypedExprKind::Int(raw), ty.clone()));
+        }
         let ty = suffix
             .and_then(crate::numeric::primitive)
             .or_else(|| expected.filter(|ty| ty.is_integer()).cloned())

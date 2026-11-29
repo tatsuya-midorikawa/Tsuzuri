@@ -47,9 +47,58 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&success);
     }
 
-    /// `@checked` integer `+ - * **` and negation raise `OverflowException`
-    /// instead of wrapping; other operations are unchanged.
+    /// `@checked` integer `+ - * **` and negation, plus fixed-point `+ - * /` and negation,
+    /// raise `OverflowException` instead of wrapping; other operations are unchanged.
     pub(super) fn checked(&mut self, value: &TypedExpr) -> String {
+        if let Type::FixedPoint(bits, ref scale_ty) = value.ty {
+            let Type::Length(scale) = **scale_ty else {
+                unreachable!("specialization substitutes fixed-point scale");
+            };
+            let scale = scale as u8;
+            return match &value.kind {
+                TypedExprKind::Binary(
+                    operator @ (BinaryOp::Add | BinaryOp::Subtract),
+                    left,
+                    right,
+                ) => {
+                    let left = self.expression(left);
+                    let right = self.expression(right);
+                    let operation = if *operator == BinaryOp::Add {
+                        "add"
+                    } else {
+                        "sub"
+                    };
+                    let (result, overflow) =
+                        self.checked_integer_arithmetic(bits, true, operation, &left, &right);
+                    self.raise_overflow_if(&overflow);
+                    result
+                }
+                TypedExprKind::Binary(BinaryOp::Multiply, left, right) => {
+                    let left = self.expression(left);
+                    let right = self.expression(right);
+                    let (result, overflow) =
+                        self.fixed_mul_with_overflow(bits, scale, &left, &right);
+                    self.raise_overflow_if(&overflow);
+                    result
+                }
+                TypedExprKind::Binary(BinaryOp::Divide, left, right) => {
+                    let left = self.expression(left);
+                    let right = self.expression(right);
+                    let (result, overflow) =
+                        self.fixed_div_with_overflow(bits, scale, &left, &right);
+                    self.raise_overflow_if(&overflow);
+                    result
+                }
+                TypedExprKind::Unary(UnaryOp::Negate, operand) => {
+                    let operand = self.expression(operand);
+                    let (result, overflow) =
+                        self.checked_integer_arithmetic(bits, true, "sub", "0", &operand);
+                    self.raise_overflow_if(&overflow);
+                    result
+                }
+                _ => self.expression(value),
+            };
+        }
         let Type::Integer(bits, signed) = value.ty else {
             return self.expression(value);
         };

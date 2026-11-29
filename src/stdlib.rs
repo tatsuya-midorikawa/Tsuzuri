@@ -30,6 +30,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Env.tz", include_str!("../std/Env.tz")),
     ("std/Exception.tz", include_str!("../std/Exception.tz")),
     ("std/File.tz", include_str!("../std/File.tz")),
+    ("std/Fixed.tz", include_str!("../std/Fixed.tz")),
     ("std/Format.tz", include_str!("../std/Format.tz")),
     ("std/Gen.tz", include_str!("../std/Gen.tz")),
     ("std/Gpu.tz", include_str!("../std/Gpu.tz")),
@@ -142,6 +143,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Format",
     "Exception",
     "BigInt",
+    "Fixed",
     "FixedArray",
     "Dyn",
     "Arena",
@@ -516,6 +518,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &["Channel", "SendOnly", "ReceiveOnly"],
     },
     OptIn {
+        module: "Fixed",
+        names: &["Fixed", "fix64", "fix128"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "RegexText",
         names: &["RegexText"],
         aliases: &[],
@@ -746,7 +754,15 @@ pub fn sources_for<'a>(
     let texts: Vec<&'a str> = texts.into_iter().collect();
     let aliases: Vec<&str> = OPT_IN
         .iter()
-        .flat_map(|module| module.aliases.iter().copied())
+        .flat_map(|module| {
+            module.aliases.iter().copied().chain(
+                module
+                    .names
+                    .iter()
+                    .copied()
+                    .filter(|name| !name.as_bytes()[0].is_ascii_uppercase()),
+            )
+        })
         .collect();
     let mut words = std::collections::BTreeSet::new();
     let mut triggered = Vec::new();
@@ -975,10 +991,11 @@ mod tests {
                         let head = head
                             .strip_prefix(&format!("{}.", module.module))
                             .unwrap_or(head);
-                        program
-                            .records
-                            .iter()
-                            .any(|record| record.name.text == head)
+                        (module.module == "Fixed" && matches!(head, "fix64" | "fix128"))
+                            || program
+                                .records
+                                .iter()
+                                .any(|record| record.name.text == head)
                             || program.unions.iter().any(|union| union.name.text == head)
                             || program
                                 .type_aliases
@@ -1128,7 +1145,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 92);
+        assert_eq!(RESERVED_MODULES.len(), 93);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

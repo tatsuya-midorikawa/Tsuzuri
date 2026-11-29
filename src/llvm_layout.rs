@@ -228,7 +228,10 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
                 vector.bytes()
             },
         ),
-        Type::Integer(bits, _) | Type::Binary(bits) | Type::Decimal(bits) => {
+        Type::Integer(bits, _)
+        | Type::Binary(bits)
+        | Type::Decimal(bits)
+        | Type::FixedPoint(bits, _) => {
             let bytes = usize::from(*bits).div_ceil(8);
             (bytes, if lower { bytes.min(8) } else { bytes })
         }

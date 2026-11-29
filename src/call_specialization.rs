@@ -330,7 +330,12 @@ pub(super) fn intrinsic_operation(function: &CheckedFunction) -> Option<BinaryOp
         return None;
     };
     let operand = |expression: &TypedExpr, index: usize| matches!(expression.kind, TypedExprKind::Local(id) if id == function.parameters[index].id);
-    let scalar = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Binary(_) | Type::Decimal(_));
+    let scalar = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::FixedPoint(..)
+        )
+    };
     (operand(left, 0)
         && operand(right, 1)
         && function

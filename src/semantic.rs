@@ -1558,7 +1558,11 @@ fn type_entry(
     let mut recurse =
         |inner: &TypeExpr| type_entry(index, inner, module, names, types, links, hover);
     match &expression.kind {
-        TypeExprKind::Apply(_, arguments) => arguments.iter().for_each(&mut recurse),
+        TypeExprKind::Apply(head, arguments) => {
+            if crate::numeric::fixed_point_bits(&head.text).is_none() {
+                arguments.iter().for_each(&mut recurse);
+            }
+        }
         TypeExprKind::Regions(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)

@@ -2738,3 +2738,565 @@ int tz_bid64_parse(u64 *out, const char *input, u64 length) {
     return 1;
 }
 
+/* =========================================================================
+   D15: Exact decimal fixed-point primitives fix64<S> (0..=18) and
+   fix128<S> (0..=38). Multiplication and division use double-width
+   intermediates (128-bit for fix64, 256-bit u64[4] for fix128) with
+   symmetric round-to-nearest ties-to-even, truncation, or exact modes.
+   ========================================================================= */
+
+typedef struct { u64 w[4]; } tz_fix_u256;
+
+static inline tz_fix_u256 tz_fix_u256_zero(void) {
+    tz_fix_u256 z = {{0, 0, 0, 0}};
+    return z;
+}
+
+static inline tz_fix_u256 tz_fix_u256_from128(u128 v) {
+    tz_fix_u256 r = {{ (u64)v, (u64)(v >> 64), 0, 0 }};
+    return r;
+}
+
+static tz_fix_u256 tz_fix_u256_mul128(u128 a, u128 b) {
+    u64 a0 = (u64)a, a1 = (u64)(a >> 64);
+    u64 b0 = (u64)b, b1 = (u64)(b >> 64);
+    u128 p00 = (u128)a0 * b0;
+    u128 p01 = (u128)a0 * b1;
+    u128 p10 = (u128)a1 * b0;
+    u128 p11 = (u128)a1 * b1;
+    tz_fix_u256 r;
+    r.w[0] = (u64)p00;
+    u128 mid = (p00 >> 64) + (u64)p01 + (u64)p10;
+    r.w[1] = (u64)mid;
+    u128 hi = (mid >> 64) + (p01 >> 64) + (p10 >> 64) + (u64)p11;
+    r.w[2] = (u64)hi;
+    r.w[3] = (u64)((hi >> 64) + (p11 >> 64));
+    return r;
+}
+
+static int tz_fix_u256_mul_u64(tz_fix_u256 *a, u64 m) {
+    u64 carry = 0;
+    for (int i = 0; i < 4; ++i) {
+        u128 prod = (u128)a->w[i] * m + carry;
+        a->w[i] = (u64)prod;
+        carry = (u64)(prod >> 64);
+    }
+    return carry != 0;
+}
+
+static int tz_fix_u256_mul_pow10(tz_fix_u256 *a, int k) {
+    while (k >= 19) {
+        if (tz_fix_u256_mul_u64(a, tz_bid_pow10_u64[19])) return 1;
+        k -= 19;
+    }
+    if (k > 0 && tz_fix_u256_mul_u64(a, tz_bid_pow10_u64[k])) return 1;
+    return 0;
+}
+
+static void tz_fix_u256_inc(tz_fix_u256 *a) {
+    for (int i = 0; i < 4; ++i) {
+        if (++a->w[i] != 0) break;
+    }
+}
+
+static u32 tz_fix_u256_div_u32(tz_fix_u256 *a, u32 d) {
+    u64 rem = 0;
+    for (int i = 3; i >= 0; --i) {
+        u64 hi = (rem << 32) | (a->w[i] >> 32);
+        u64 q_hi = hi / d;
+        rem = hi % d;
+        u64 lo = (rem << 32) | (u32)a->w[i];
+        u64 q_lo = lo / d;
+        rem = lo % d;
+        a->w[i] = (q_hi << 32) | q_lo;
+    }
+    return (u32)rem;
+}
+
+static int tz_fix_u256_bits(const tz_fix_u256 *a) {
+    for (int i = 3; i >= 0; --i) {
+        if (a->w[i]) return i * 64 + (64 - tz_bid_clz64(a->w[i]));
+    }
+    return 0;
+}
+
+static int tz_fix_u256_cmp(const tz_fix_u256 *a, const tz_fix_u256 *b) {
+    for (int i = 3; i >= 0; --i) {
+        if (a->w[i] != b->w[i]) return a->w[i] > b->w[i] ? 1 : -1;
+    }
+    return 0;
+}
+
+static void tz_fix_u256_shl(tz_fix_u256 *a, int s) {
+    if (s <= 0) return;
+    int words = s / 64, bits = s % 64;
+    for (int i = 3; i >= 0; --i) {
+        u64 v = (i >= words) ? a->w[i - words] : 0;
+        if (bits && i > words) v = (v << bits) | (a->w[i - words - 1] >> (64 - bits));
+        else if (bits) v <<= bits;
+        a->w[i] = v;
+    }
+}
+
+static void tz_fix_u256_shr1(tz_fix_u256 *a) {
+    a->w[0] = (a->w[0] >> 1) | (a->w[1] << 63);
+    a->w[1] = (a->w[1] >> 1) | (a->w[2] << 63);
+    a->w[2] = (a->w[2] >> 1) | (a->w[3] << 63);
+    a->w[3] >>= 1;
+}
+
+static void tz_fix_u256_sub(tz_fix_u256 *a, const tz_fix_u256 *b) {
+    u64 borrow = 0;
+    for (int i = 0; i < 4; ++i) {
+        u64 bi = b->w[i];
+        u64 ai = a->w[i];
+        u64 diff = ai - bi - borrow;
+        borrow = borrow ? (ai <= bi) : (ai < bi);
+        a->w[i] = diff;
+    }
+}
+
+static tz_fix_u256 tz_fix_u256_div128(tz_fix_u256 *rem, u128 den128) {
+    tz_fix_u256 q = tz_fix_u256_zero();
+    tz_fix_u256 den = tz_fix_u256_from128(den128);
+    int dist = tz_fix_u256_bits(rem) - tz_fix_u256_bits(&den);
+    if (dist < 0) return q;
+    tz_fix_u256_shl(&den, dist);
+    for (int i = dist; i >= 0; --i) {
+        if (tz_fix_u256_cmp(rem, &den) >= 0) {
+            tz_fix_u256_sub(rem, &den);
+            q.w[i / 64] |= 1ULL << (i % 64);
+        }
+        tz_fix_u256_shr1(&den);
+    }
+    return q;
+}
+
+/* Divides `v` by `10^drop` (`0 <= drop <= 76`) according to `mode`:
+   0 = ties-to-even, 1 = trunc, 2 = exact (returns 2 if remainder != 0). */
+static int tz_fix_u256_div_pow10_sticky(tz_fix_u256 *v, int drop, int mode, int sticky) {
+    if (drop <= 0) return (mode == 2 && sticky) ? 2 : 0;
+    while (drop > 9) {
+        if (tz_fix_u256_div_u32(v, 1000000000U) != 0) sticky = 1;
+        drop -= 9;
+    }
+    u32 d = (u32)tz_bid_pow10_u64[drop];
+    u32 rem = tz_fix_u256_div_u32(v, d);
+    if (mode == 2 && (rem != 0 || sticky != 0)) return 2;
+    if (mode == 0) {
+        u32 half = d >> 1;
+        if (rem > half || (rem == half && (sticky || (v->w[0] & 1)))) {
+            tz_fix_u256_inc(v);
+        }
+    }
+    return 0;
+}
+
+static int tz_fix_u256_div_pow10(tz_fix_u256 *v, int drop, int mode) {
+    return tz_fix_u256_div_pow10_sticky(v, drop, mode, 0);
+}
+
+/* mode: 0 = ties-to-even, 1 = trunc, 2 = exact, 3 = saturating ties-to-even.
+   status_out: 0 = ok, 1 = overflow, 2 = inexact, 3 = div_zero */
+__attribute__((visibility("hidden")))
+u64 tz_fix64_mul_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
+    int neg_a = (int)(a_raw >> 63), neg_b = (int)(b_raw >> 63);
+    int neg = neg_a ^ neg_b;
+    u64 ma = neg_a ? -a_raw : a_raw;
+    u64 mb = neg_b ? -b_raw : b_raw;
+    u128 prod = (u128)ma * mb;
+    u128 q = prod;
+    if (scale > 0) {
+        u64 d = tz_bid_pow10_u64[scale];
+        u64 rem = tz_bid_div128_u64(&q, d);
+        if (mode == 2 && rem != 0) { *status_out = 2; return 0; }
+        if (mode == 0 || mode == 3) {
+            u64 half = d >> 1;
+            if (rem > half || (rem == half && ((u64)q & 1))) ++q;
+        }
+    }
+    if (!q) { *status_out = 0; return 0; }
+    u64 max_mag = (1ULL << 63) - (neg ? 0ULL : 1ULL);
+    int ovf = (q >> 64) != 0 || (u64)q > max_mag;
+    *status_out = ovf ? 1 : 0;
+    u64 lo = (ovf && mode == 3) ? max_mag : (u64)q;
+    return neg ? -lo : lo;
+}
+
+__attribute__((visibility("hidden")))
+u64 tz_fix64_div_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
+    if (!b_raw) { *status_out = 3; return 0; }
+    int neg_a = (int)(a_raw >> 63), neg_b = (int)(b_raw >> 63);
+    int neg = neg_a ^ neg_b;
+    u64 ma = neg_a ? -a_raw : a_raw;
+    u64 mb = neg_b ? -b_raw : b_raw;
+    u128 num = (u128)ma * tz_bid_pow10_u64[scale];
+    u64 rem = tz_bid_div128_u64(&num, mb);
+    u128 q = num;
+    if (mode == 2 && rem != 0) { *status_out = 2; return 0; }
+    if (mode == 0) {
+        u128 twice = (u128)rem * 2;
+        if (twice > mb || (twice == mb && ((u64)q & 1))) ++q;
+    }
+    if (!q) { *status_out = 0; return 0; }
+    u64 max_mag = (1ULL << 63) - (neg ? 0ULL : 1ULL);
+    *status_out = ((q >> 64) != 0 || (u64)q > max_mag) ? 1 : 0;
+    u64 lo = (u64)q;
+    return neg ? -lo : lo;
+}
+
+__attribute__((visibility("hidden")))
+int tz_fix128_mul_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
+    u128 a = ((u128)a_hi << 64) | a_lo;
+    u128 b = ((u128)b_hi << 64) | b_lo;
+    int neg_a = (int)(a_hi >> 63), neg_b = (int)(b_hi >> 63);
+    int neg = neg_a ^ neg_b;
+    u128 ma = neg_a ? -a : a;
+    u128 mb = neg_b ? -b : b;
+    tz_fix_u256 prod = tz_fix_u256_mul128(ma, mb);
+    int round_mode = (mode == 3) ? 0 : mode;
+    if (tz_fix_u256_div_pow10(&prod, scale, round_mode) == 2) {
+        *out_lo = 0; *out_hi = 0;
+        return 2;
+    }
+    u128 q = ((u128)prod.w[1] << 64) | prod.w[0];
+    if (!prod.w[3] && !prod.w[2] && !q) {
+        *out_lo = 0; *out_hi = 0;
+        return 0;
+    }
+    u128 max_mag = ((u128)1 << 127) - (neg ? 0 : 1);
+    int ovf = (prod.w[3] | prod.w[2]) != 0 || q > max_mag;
+    if (ovf && mode == 3) q = max_mag;
+    u128 res = neg ? -q : q;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+    return ovf ? 1 : 0;
+}
+
+__attribute__((visibility("hidden")))
+int tz_fix128_div_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
+    u128 b = ((u128)b_hi << 64) | b_lo;
+    if (!b) { *out_lo = 0; *out_hi = 0; return 3; }
+    u128 a = ((u128)a_hi << 64) | a_lo;
+    int neg_a = (int)(a_hi >> 63), neg_b = (int)(b_hi >> 63);
+    int neg = neg_a ^ neg_b;
+    u128 ma = neg_a ? -a : a;
+    u128 mb = neg_b ? -b : b;
+    tz_fix_u256 num = tz_fix_u256_from128(ma);
+    tz_fix_u256_mul_pow10(&num, scale);
+    tz_fix_u256 q_wide = tz_fix_u256_div128(&num, mb);
+    int rem_nz = (num.w[0] | num.w[1] | num.w[2] | num.w[3]) != 0;
+    if (mode == 2 && rem_nz) {
+        *out_lo = 0; *out_hi = 0;
+        return 2;
+    }
+    if (mode == 0 && rem_nz) {
+        tz_fix_u256 twice = num;
+        tz_fix_u256_shl(&twice, 1);
+        tz_fix_u256 den_wide = tz_fix_u256_from128(mb);
+        int cmp = tz_fix_u256_cmp(&twice, &den_wide);
+        if (cmp > 0 || (cmp == 0 && (q_wide.w[0] & 1))) {
+            tz_fix_u256_inc(&q_wide);
+        }
+    }
+    u128 q = ((u128)q_wide.w[1] << 64) | q_wide.w[0];
+    if (!q_wide.w[3] && !q_wide.w[2] && !q) {
+        *out_lo = 0; *out_hi = 0;
+        return 0;
+    }
+    u128 max_mag = ((u128)1 << 127) - (neg ? 0 : 1);
+    int ovf = (q_wide.w[3] | q_wide.w[2]) != 0 || q > max_mag;
+    u128 res = neg ? -q : q;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+    return ovf ? 1 : 0;
+}
+
+/* Rescales `(in_lo, in_hi)` of `fix<from_bits, from_scale>` to `fix<to_bits, to_scale>`.
+   mode: 0 = ties-to-even, 1 = trunc, 2 = exact. saturate != 0 clamps on overflow (`as` cast). */
+__attribute__((visibility("hidden")))
+int tz_fix_rescale_mode(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi,
+                        int from_bits, int from_scale, int to_bits, int to_scale,
+                        int mode, int saturate) {
+    u128 raw = from_bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
+    int neg = from_bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
+    u128 mag = neg ? -raw : raw;
+    u128 max_mag = (to_bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - (neg ? 0 : 1);
+    if (!mag) {
+        *out_lo = 0; *out_hi = 0;
+        return 0;
+    }
+    tz_fix_u256 w = tz_fix_u256_from128(mag);
+    int ovf_mul = 0;
+    if (to_scale > from_scale) {
+        ovf_mul = tz_fix_u256_mul_pow10(&w, to_scale - from_scale);
+    } else if (to_scale < from_scale) {
+        if (tz_fix_u256_div_pow10(&w, from_scale - to_scale, mode) == 2) {
+            *out_lo = 0; *out_hi = 0;
+            return 2;
+        }
+    }
+    u128 q = ((u128)w.w[1] << 64) | w.w[0];
+    if (!ovf_mul && !w.w[3] && !w.w[2] && !q) {
+        *out_lo = 0; *out_hi = 0;
+        return 0;
+    }
+    int ovf = ovf_mul || (w.w[3] | w.w[2]) != 0 || q > max_mag;
+    if (ovf && saturate) q = max_mag;
+    u128 res = neg ? -q : q;
+    if (to_bits == 64) res = (u64)res;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+    return ovf ? 1 : 0;
+}
+
+/* Casts any Integer/Binary/Decimal (`from_kind`) to `fix<to_bits, to_scale>` (ties-to-even, saturating, NaN -> 0). */
+__attribute__((visibility("hidden")))
+void tz_fix_from_numeric(u64 *out_lo, u64 *out_hi, const unsigned char *input,
+                         int from_kind, int to_bits, int to_scale) {
+    tzrt_format src = format(from_kind);
+    tzrt_number v = decode(input, src);
+    if (v.special == 2) { *out_lo = 0; *out_hi = 0; return; }
+    u128 max_mag = (to_bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - (v.negative ? 0 : 1);
+    u128 q;
+    if (v.special == 1) {
+        q = max_mag;
+    } else if (!v.coefficient.n) {
+        *out_lo = 0; *out_hi = 0;
+        return;
+    } else {
+        tzrt_big num, den;
+        rational(&v, src.base, &num, &den);
+        tzrt_big scaled = decimal_scaled(&num, &den, to_scale);
+        tzrt_big lim = small(max_mag);
+        if (compare(&scaled, &lim) >= 0) q = max_mag;
+        else q = narrow(&scaled);
+    }
+    if (!q) { *out_lo = 0; *out_hi = 0; return; }
+    u128 res = v.negative ? -q : q;
+    if (to_bits == 64) res = (u64)res;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+}
+
+/* Casts `fix<from_bits, from_scale>` to any Integer/Binary/Decimal (`to_kind`). */
+__attribute__((visibility("hidden")))
+void tz_fix_to_numeric(unsigned char *out, u64 in_lo, u64 in_hi,
+                       int from_bits, int from_scale, int to_kind) {
+    tzrt_format target = format(to_kind);
+    u128 raw = from_bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
+    int neg = from_bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
+    u128 mag = neg ? -raw : raw;
+    if (target.integer) {
+        u128 maximum = mask(target.width - target.sign);
+        if (target.sign && neg) maximum += 1;
+        if (!target.sign && neg) { store(out, 0, target.width); return; }
+        tz_fix_u256 w = tz_fix_u256_from128(mag);
+        tz_fix_u256_div_pow10(&w, from_scale, 1);
+        u128 q = ((u128)w.w[1] << 64) | w.w[0];
+        if ((w.w[3] | w.w[2]) != 0 || q > maximum) q = maximum;
+        store(out, neg ? -q : q, target.width);
+        return;
+    }
+    tzrt_big num = small(mag), den = small(1);
+    if (target.base == 2) {
+        power(&den, 10, from_scale);
+        store(out, pack(&num, &den, 0, neg, target), target.width);
+    } else {
+        store(out, pack(&num, &den, -from_scale, neg, target), target.width);
+    }
+}
+
+/* Formats `fix<bits, scale>` preserving exact trailing decimal places `scale` (e.g. `120` in `fix64<2>` -> `"1.20"`). */
+__attribute__((visibility("hidden")))
+int tz_fix_format(char *out, u64 in_lo, u64 in_hi, int bits, int scale) {
+    u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
+    int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
+    u128 mag = neg ? -raw : raw;
+    char digits[48];
+    int count = 0;
+    while (mag >> 64) {
+        u32 pair = divide_u128_small(&mag, 100);
+        digits[count++] = (char)('0' + pair % 10);
+        digits[count++] = (char)('0' + pair / 10);
+    }
+    u64 rem64 = (u64)mag;
+    count += tz_bid_digits_reversed(digits + count, rem64);
+    int length = 0;
+    if (neg) out[length++] = '-';
+    if (scale == 0) {
+        for (int i = count - 1; i >= 0; --i) out[length++] = digits[i];
+        return length;
+    }
+    if (count > scale) {
+        for (int i = count - 1; i >= scale; --i) out[length++] = digits[i];
+        out[length++] = '.';
+        for (int i = scale - 1; i >= 0; --i) out[length++] = digits[i];
+        return length;
+    }
+    out[length++] = '0';
+    out[length++] = '.';
+    for (int i = 0; i < scale - count; ++i) out[length++] = '0';
+    for (int i = count - 1; i >= 0; --i) out[length++] = digits[i];
+    return length;
+}
+
+__attribute__((visibility("hidden")))
+int tz_fix_format_spec(char *out, u64 in_lo, u64 in_hi, int bits, int scale, int flags, int precision) {
+    int plus = flags & 1, style = (flags >> 4) & 15;
+    u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
+    int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
+    if (style != 1 && style != 2) {
+        int length = neg ? 0 : signed_prefix(out, 0, plus);
+        return length + tz_fix_format(out + length, in_lo, in_hi, bits, scale);
+    }
+    u128 mag = neg ? -raw : raw;
+    tzrt_number v = {0};
+    v.coefficient = small(mag);
+    v.exponent = -scale;
+    v.negative = neg;
+    tzrt_format f = {10, 39, -1000, 1000, 0, 0, bits, 0, 1};
+    if (style == 1) return format_fixed(out, &v, f, plus, precision);
+    return format_exponent(out, &v, f, plus, precision);
+}
+
+static inline void tz_fix_u256_mul10_add(tz_fix_u256 *a, u64 d) {
+    u64 carry = d;
+    for (int i = 0; i < 4; ++i) {
+        u128 p = (u128)a->w[i] * 10 + carry;
+        a->w[i] = (u64)p;
+        carry = (u64)(p >> 64);
+    }
+}
+
+__attribute__((visibility("hidden")))
+int tz_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bits, int scale) {
+    if (!length || length > 4096) return 0;
+    u64 idx = 0;
+    int neg = input[0] == '-';
+    if (neg || input[0] == '+') ++idx;
+    if (idx == length) return 0;
+    tz_fix_u256 coeff = tz_fix_u256_zero();
+    int sig_digits = 0, total_digits = 0, frac_exp = 0, sticky = 0;
+    while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
+        int d = input[idx++] - '0';
+        ++total_digits;
+        if (sig_digits == 0 && d == 0) continue;
+        if (sig_digits < 42) {
+            tz_fix_u256_mul10_add(&coeff, (u64)d);
+            ++sig_digits;
+        } else {
+            ++frac_exp;
+            if (d != 0) sticky = 1;
+        }
+    }
+    if (idx < length && input[idx] == '.') {
+        ++idx;
+        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
+            int d = input[idx++] - '0';
+            ++total_digits;
+            if (sig_digits == 0 && d == 0) {
+                --frac_exp;
+                continue;
+            }
+            if (sig_digits < 42) {
+                tz_fix_u256_mul10_add(&coeff, (u64)d);
+                ++sig_digits;
+                --frac_exp;
+            } else if (d != 0) {
+                sticky = 1;
+            }
+        }
+    }
+    if (total_digits == 0) return 0;
+    long long exp = 0;
+    if (idx < length && (input[idx] == 'e' || input[idx] == 'E')) {
+        ++idx;
+        int esign = idx < length && input[idx] == '-';
+        if (idx < length && (esign || input[idx] == '+')) ++idx;
+        int edigits = 0;
+        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
+            int d = input[idx++] - '0';
+            if (exp < 1000000) exp = exp * 10 + d;
+            ++edigits;
+        }
+        if (!edigits) return 0;
+        if (esign) exp = -exp;
+    }
+    if (idx != length) return 0;
+    if (sig_digits == 0) {
+        *out_lo = 0; *out_hi = 0;
+        return 1;
+    }
+    long long shift = exp + frac_exp + scale;
+    if ((long long)(sig_digits - 1) + shift > 39) return 0;
+    if ((long long)sig_digits + shift < 0) {
+        *out_lo = 0; *out_hi = 0;
+        return 1;
+    }
+    if (shift > 0) {
+        if (tz_fix_u256_mul_pow10(&coeff, (int)shift)) return 0;
+    } else if (shift < 0) {
+        tz_fix_u256_div_pow10_sticky(&coeff, (int)(-shift), 0, sticky);
+    }
+    u128 q = ((u128)coeff.w[1] << 64) | coeff.w[0];
+    if (!coeff.w[3] && !coeff.w[2] && !q) {
+        *out_lo = 0; *out_hi = 0;
+        return 1;
+    }
+    u128 max_mag = (bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - (neg ? 0 : 1);
+    if ((coeff.w[3] | coeff.w[2]) != 0 || q > max_mag) return 0;
+    u128 res = neg ? -q : q;
+    if (bits == 64) res = (u64)res;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+    return 1;
+}
+
+/* Rounds `fix<bits, scale>` to an integral multiple of `1.0` (`10^scale`):
+   mode: 0 = floor, 1 = ceil, 2 = trunc, 3 = round (ties away from zero), 4 = round_even. */
+__attribute__((visibility("hidden")))
+void tz_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits, int scale, int mode) {
+    if (scale <= 0) {
+        *out_lo = in_lo;
+        *out_hi = in_hi;
+        return;
+    }
+    u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
+    int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
+    u128 mag = neg ? -raw : raw;
+    if (!mag) {
+        *out_lo = 0;
+        *out_hi = 0;
+        return;
+    }
+    tz_fix_u256 q = tz_fix_u256_from128(mag);
+    int sticky = 0, rem_s = scale;
+    while (rem_s > 9) {
+        if (tz_fix_u256_div_u32(&q, 1000000000U) != 0) sticky = 1;
+        rem_s -= 9;
+    }
+    u32 d = (u32)tz_bid_pow10_u64[rem_s];
+    u32 rem = tz_fix_u256_div_u32(&q, d);
+    int any_rem = (rem != 0 || sticky != 0);
+    int inc = 0;
+    if (mode == 0) inc = neg && any_rem;
+    else if (mode == 1) inc = !neg && any_rem;
+    else if (mode == 3) {
+        u32 half = d >> 1;
+        inc = rem > half || (rem == half);
+    } else if (mode == 4) {
+        u32 half = d >> 1;
+        inc = rem > half || (rem == half && (sticky || (q.w[0] & 1)));
+    }
+    if (inc) tz_fix_u256_inc(&q);
+    tz_fix_u256_mul_pow10(&q, scale);
+    u128 res_mag = ((u128)q.w[1] << 64) | q.w[0];
+    u128 res = neg ? -res_mag : res_mag;
+    if (bits == 64) res = (u64)res;
+    *out_lo = (u64)res;
+    *out_hi = (u64)(res >> 64);
+}
+
+
+

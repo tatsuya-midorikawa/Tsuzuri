@@ -1,0 +1,19 @@
+test "0.1 + 0.2 == 0.3" =
+    let a: fix64<1> = 0.1
+    let b: fix64<1> = 0.2
+    let c: fix64<1> = 0.3
+    Test.equal (ref c) (ref (a + b))
+
+test "subtraction is exact" =
+    let a: fix64<4> = 1.0000
+    let b: fix64<4> = 0.9999
+    let c: fix64<4> = 0.0001
+    Test.equal (ref c) (ref (a - b))
+
+test "fix128 scale 38 unit" =
+    let u: fix128<38> = 1.0
+    let h: fix128<38> = 0.5
+    Test.equal (ref u) (ref (h + h))
+
+// rule: NUM-032
+// expect: tests-pass 3

@@ -30,26 +30,28 @@ pub enum Operation {
     Add,
     Subtract,
     Multiply,
+    Divide,
     Negate,
     /// `x ** y`: one site for every product of its square-and-multiply loop.
     Power,
 }
 
 impl Operation {
-    /// `add`, `sub`, `mul`, `neg` or `pow`.
+    /// `add`, `sub`, `mul`, `div`, `neg` or `pow`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Add => "add",
             Self::Subtract => "sub",
             Self::Multiply => "mul",
+            Self::Divide => "div",
             Self::Negate => "neg",
             Self::Power => "pow",
         }
     }
 }
 
-/// One arithmetic site of the report: an operation of one integer type at one span. Specialized
-/// copies of a body share their sites. The derived order makes the table deterministic.
+/// One arithmetic site of the report: an operation of one integer or fixed-point type at one span.
+/// Specialized copies of a body share their sites. The derived order makes the table deterministic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Site {
     /// The index of the source, as `Span::source` has it.
@@ -63,12 +65,17 @@ pub struct Site {
     pub operation: Operation,
     pub bits: u16,
     pub signed: bool,
+    pub fixed_scale: Option<u8>,
 }
 
 impl Site {
-    /// The name of the site's type: `i32`, `i8u`.
+    /// The name of the site's type: `i32`, `i8u`, `fix64<2>`.
     pub fn type_name(&self) -> String {
-        format!("i{}{}", self.bits, if self.signed { "" } else { "u" })
+        if let Some(scale) = self.fixed_scale {
+            format!("fix{}<{scale}>", self.bits)
+        } else {
+            format!("i{}{}", self.bits, if self.signed { "" } else { "u" })
+        }
     }
 
     pub fn span(&self) -> Span {
@@ -369,6 +376,7 @@ mod tests {
             operation: Operation::Add,
             bits: 32,
             signed: true,
+            fixed_scale: None,
         };
         assert_eq!(
             site.message(&source(text)),
@@ -396,6 +404,7 @@ mod tests {
             operation: Operation::Add,
             bits: 32,
             signed: true,
+            fixed_scale: None,
         };
         assert_eq!(
             side_table(&[site], &[source(text)]),
@@ -416,6 +425,7 @@ mod tests {
             operation: Operation::Add,
             bits: 32,
             signed: true,
+            fixed_scale: None,
         };
         let stderr = "debug line\nwarning: integer overflow wrapped at ./Main.tz:1:51 (i32 add)\nwarning: integer overflow wrapped at ./Other.tz:3:1 (i8 mul)\nwarning: integer overflow reports stop after 100 sites\ntail";
         let lines = json_lines(stderr.as_bytes(), &[site], &[source(text)]);
@@ -508,6 +518,7 @@ mod tests {
                 operation: Operation::Negate,
                 bits: 64,
                 signed: true,
+                fixed_scale: None,
             };
             data.publish(vec![site]);
             assert_eq!(outer.sites(), [site]);

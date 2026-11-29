@@ -135,7 +135,7 @@ def main :: unit -> i32 = \() ->
 ## Strings, characters, numbers
 - `string` is UTF-16: `s.length` and `s[i]` (an `i16u`) count code units. `u8"..."` is a `utf8string` (bytes). `char` (`'a'`) is one UTF-16 unit, `utf8char` one scalar. Copy a string with `clone_string s`.
 - `$"x = {x}, {f:.2}, {n:>4}"` interpolates (holes borrow; `{{` is a brace). `to_string v` uses `Display`.
-- An integer literal is `i32` unless the context or a type-name suffix decides: `5i64`, `5i8u`, `1.5f32`; `1.5` is `f64`, `5I` `bigint`.
+- An integer literal is `i32` unless the context or a type-name suffix decides: `5i64`, `5i8u`, `1.5f32`; `1.5` is `f64`, `5I` `bigint`. `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are exact `10^-S` fixed-point primitives (`Fixed`).
 - `as` converts numbers only: narrowing wraps, float to integer truncates and saturates (NaN gives 0). For `char` use `Char.to_u16`.
 
 ## Std map

@@ -622,6 +622,7 @@ fn ownership_free(body: &TypedExpr) -> bool {
             Type::Integer(..)
                 | Type::Binary(_)
                 | Type::Decimal(_)
+                | Type::FixedPoint(..)
                 | Type::Simd(_)
                 | Type::Bool
                 | Type::Unit
@@ -4487,7 +4488,12 @@ fn scheme_runs_code(ty: &crate::check::BuiltinType, types: &crate::check::TypeCo
         | B::Reference(element, _)
         | B::FixedArrayOf(element) => scheme_runs_code(element, types),
         B::Tuple(elements) => elements.iter().any(|ty| scheme_runs_code(ty, types)),
-        B::FnPtr(_) | B::UnsignedOf(_) | B::WidenOf(_) | B::SimdLane(..) | B::SimdMask(_) => false,
+        B::FnPtr(_)
+        | B::UnsignedOf(_)
+        | B::WidenOf(_)
+        | B::SimdLane(..)
+        | B::SimdMask(_)
+        | B::FixedRawOf(_) => false,
     }
 }
 
@@ -15998,6 +16004,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     Type::Integer(..)
                         | Type::Binary(_)
                         | Type::Decimal(_)
+                        | Type::FixedPoint(..)
                         | Type::Simd(_)
                         | Type::String
                         | Type::Utf8String
@@ -16265,7 +16272,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Unary(crate::syntax::UnaryOp::Negate, value)
                 if !matches!(
                     value.ty,
-                    Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::Simd(_)
+                    Type::Integer(..)
+                        | Type::Binary(_)
+                        | Type::Decimal(_)
+                        | Type::FixedPoint(..)
+                        | Type::Simd(_)
                 ) =>
             {
                 self.eval(value, Use::Read, &during)?;

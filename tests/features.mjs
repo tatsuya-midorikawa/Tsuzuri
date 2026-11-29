@@ -3548,6 +3548,30 @@ const suites = {
       }
     },
   },
+  // D15: exact decimal fixed-point primitives (`fix64<S>` / `fix128<S>`) on native and default WASM.
+  fixed_point: {
+    cases: [
+      ["exact_tenths", [], 30n],
+      ["mul_s2", [125n, 200n], 250n],
+      ["mul_s2", [5n, 10n], 0n],
+      ["mul_s2", [15n, 10n], 2n],
+      ["mul_s2", [-5n, 10n], 0n],
+      ["mul_s2", [-15n, 10n], -2n],
+      ["div_s2", [100n, 300n], 33n],
+      ["div_s2", [200n, 300n], 67n],
+      ["div_s2", [-200n, 300n], -67n],
+      ["wide_intermediate", [], 10000000000000000n],
+      ["rounding_and_std_api", [], 2n + 1875n],
+      ["checked_and_casts", [], 1n],
+      ["text_json_monoid_tensor", [], 42n],
+    ],
+    traps: [["trap_div_zero", []], ["trap_clamp_order", []]],
+    inspect(ir) {
+      const userIr = ir.split("; Generated from numeric.c")[0];
+      assert.doesNotMatch(userIr, /@tz_soft_/);
+      assert.match(ir, /@tz\.fix64\.mul\.s2\(/);
+    },
+  },
   // TZ17: single-result concurrent job handle (`Job<'a>`), at one and at four Ps (native only).
   job: {
     nativeOnly: true,

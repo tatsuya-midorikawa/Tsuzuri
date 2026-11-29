@@ -7,7 +7,7 @@
 | 規模 | XL（Phase 1: 具象スケール `fix64<S>`／`fix128<S>` のプリミティブ型・リテラル・演算・型変換・基本型クラス、Phase 2: `const S: i64` ジェネリック対応・`std/Fixed.tz` 厳密／検査付き API・`Json`／`Monoid`／`TensorElement`／`const def`・性能実測） |
 | 依存 | [A16](_completed/A16-fixed-arrays.md), [A23](_completed/A23-integer-overflow-intent.md), [D01](_completed/D01-display-parse-format.md), [NC19](_completed/NC19-operator-extension-instances.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), ([D16](D16-rational-primitives.md)) |
 | 後続 | –（[D16](D16-rational-primitives.md) と相互に `as` キャストで接続。後に入るチケットが直接変換を足す） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-29（[GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17)。利用者の依頼「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを _features に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」から起票。HEAD `fc5d77ac` で確認） |
 | 承認 | 方向性（新しいプリミティブ型としての実装）は利用者指示により承認済み（D-69）。決定事項 D1〜D6 の細目（型名・スケール上限・乗除算丸め規約・D-55 登録）は着手前に確認または既定案で進める |
 | 改善する劣位 | `f32`／`f64` は `0.1 + 0.2 != 0.3` の2進表現誤差と非結合性（SIMD／並列リダクションでビットが変わる）を持ち、`d32`／`d64` は指数合わせとソフトウェア演算のため整数命令より遅い。SQL の `DECIMAL(P, S)` や金融エンジンの scaled integer に相当する言語組み込みの 10進固定小数点プリミティブ型がない |
@@ -196,14 +196,20 @@
 ## 対象外
 
 - 2進固定小数点型（$2^{-B}$ スケール。本チケットは `0.1` の 10進表現誤差解消を目的とするため 10進スケール $10^{-S}$ に集中する）。
-- 実行時にスケールが動的に変化する 10進型（それは既存の `d32`／`d64`／`d128` と [D17](D17-decimal-bid-fast-path.md) の担当）。
+- 実行時にスケールが動的に変化する 10進型（それは既存の `d32`／`d64`／`d128` と [D17](_completed/D17-decimal-bid-fast-path.md) の担当）。
 - 初等超越関数 `Math.sin`／`exp` 等の `fix64<S>` 直接実装（無理数であり「誤差ゼロ」の対象外。必要な場合は `as f64` または `as d64` を明示する）。
 
 ## 決定事項
 
-- **D1（既定案）型名と構文**: `fix64<S>`（$0 \le S \le 18$）と `fix128<S>`（$0 \le S \le 38$）とする。既存の `TypeExprKind::Apply` を再利用するため新しい予約語もパーサ拡張も不要。代案: `d64<S>`（既存の `d64` と名前空間・型引数有無で紛らわしいため不採用）、`decimal64<S>`（冗長なため不採用）。
-- **D2（既定案）同スケール `*`／`/` の丸め規則**: 組み込みの `*`／`/` は `d64`／`f64`（`NUM-025`）と揃えて**最近接偶数丸め（ties-to-even）**とし、1 ulp の丸めも許さない用途には `Fixed.mul_exact`／`Fixed.div_exact`（`Maybe` 返却）と `Fixed.mul_trunc`／`div_trunc` を提供する。
-- **D3（既定案）オーバーフロー契約**: 加減乗除の結果が $W$-bit に収まらない場合は `i64`／`i128`（A23）と完全に同じ契約（既定は $2^W$ 折り返し、`@checked` 内は `OverflowException`、`--overflow-report`／`tsuzuri test` 既定で検出、`Fixed.checked_*` で `Maybe`）とする。既定で毎命令トラップ分岐を入れないことで SIMD 自動ベクトル化を 100% 維持する。
-- **D4（既定案）`as` キャスト規則**: 他の小数型と揃えて実数値ベースの変換とし、縮小スケール時は最近接偶数丸め、表現範囲外は最小値／最大値へ飽和（`NaN` は `0`）とする。生の内部整数ビットの変換は `Fixed.from_raw`／`Fixed.to_raw` で明示的に区別する。
-- **D5（既定案）D-55 登録**: 型名 `fix64`・`fix128`、opt-in モジュール `Fixed`（`RESERVED_MODULES` +1）、診断 kind `fixed_point_scale_arity`（`E1004`）・`fixed_point_scale_out_of_range`／`fixed_point_literal_inexact`／`fixed_point_literal_out_of_range`（`E1003`）。新しい診断コード番号は消費しない。
-- **D6（既定案）公開 C／WASM ABI**: Phase 1 では `exportable = false`（`E1008`、境界では `Fixed.to_raw`／`from_raw` で `i64` を渡す）とし、Phase 2 で必要性を確認のうえ C ヘッダ／バインディングへの出力仕様を決める。
+- **D1（確定）型名と構文**: `fix64<S>`（$0 \le S \le 18$）と `fix128<S>`（$0 \le S \le 38$）とする。既存の `TypeExprKind::Apply` を再利用するため新しい予約語もパーサ拡張も不要。
+- **D2（確定）同スケール `*`／`/` の丸め規則**: 組み込みの `*`／`/` は `d64`／`f64`（`NUM-025`）と揃えて**最近接偶数丸め（ties-to-even）**とし、1 ulp の丸めも許さない用途には `Fixed.mul_exact`／`Fixed.div_exact`（`Maybe` 返却）と `Fixed.mul_trunc`／`div_trunc` を提供する。
+- **D3（確定）オーバーフロー契約**: 加減乗除の結果が $W$-bit に収まらない場合は `i64`／`i128`（A23）と完全に同じ契約（既定は $2^W$ 折り返し、`@checked` 内は `OverflowException`、`--overflow-report`／`tsuzuri test` 既定で検出、`Fixed.checked_*` で `Maybe`）とする。既定で毎命令トラップ分岐を入れないことで SIMD 自動ベクトル化を 100% 維持する。
+- **D4（確定）`as` キャスト規則**: 実数値ベースの変換とし、縮小スケール時は最近接偶数丸め、整数への変換時はゼロ方向切り捨て、表現範囲外は最小値／最大値へ飽和（`NaN` は `0`）とする。生の内部整数ビットの変換は `Fixed.from_raw`／`Fixed.to_raw` で明示的に区別する。
+- **D5（確定）D-55 登録**: 型名 `fix64`・`fix128`、opt-in モジュール `Fixed`（`RESERVED_MODULES` 92 → 93）、診断 kind `fixed_point_scale_arity`（`E1004`）・`fixed_point_scale_out_of_range`／`fixed_point_literal_inexact`／`fixed_point_literal_out_of_range`（`E1003`）。新しい診断コード番号は消費しない。
+- **D6（確定）公開 C／WASM ABI**: C ヘッダや外部言語の素の `int64_t` にはスケール $S$ の情報がないため、異なるスケールの値や生整数を黙って混同する事故を防ぐべく `export def`／`extern def` では直接公開せず（`E1008`）、ホスト境界では `Fixed.to_raw`／`Fixed.from_raw` を用いて明示的に `i64`／`i128` へ変換して受け渡す契約とする。
+
+## 実装と検証（2026-11-30）
+
+- **実装（Phase 1・Phase 2）**: `Type::FixedPoint(u16, Box<Type>)`（`size_of::<Type>() <= 32` 維持）、厳密 10 進リテラル検査（`numeric::fixed_point_literal`）、スケール多相（`const S: i64`・`Type::Variable("#S")`）、単一整数命令への加減算・比較生成、モジュール内 `@tz.fix64.mul.s{S}` 定数逆数乗算高速経路および `src/runtime/numeric.c` の 128/256-bit `u64[4]` 補助群（`@tz_fix*`、`i128` 除算 libcall 不使用）、`@checked`・`--overflow-report`（`Divide` 対応含む）、`as` キャスト、`Display`・`Format`・`Parse`・`Hash`、27 個の `Fixed.*` 組み込み関数と `std/Fixed.tz` の整数スカラー OEI（複合代入 `*=`・`/=` 対応含む）、`const`／`const def` 評価、`Json`・`Monoids`・`TensorElement`・`prove_smt.rs` 統合を実装した。
+- **検証と性能計測**: `tests/fixed_point.rs`、`tests/fixtures/fixed_point/Main.tz`（`features.mjs` native／WASM × `-O0`／`-O3`）、`tests/fixed_point.mjs`（3,528 件の `BigInt` 独立参照照合、WASM import 0 個、`--overflow-report`、`Alloc.measure` `live == 0`、x86-64 `-O3` での `vpaddq` SIMD ベクトル化確認）、適合性テスト `NUM-031`〜`NUM-033`、および `benchmarks/run-fixed.mjs` による 9 サンプル計測（確保済み配列総和 `0.070 ms` で `f64` 比 9.7x 高速、100 万要素確保＋総和 `1.470 ms` で `d64` 比 6.5x 高速）を実施し、`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md` に記録した。
+

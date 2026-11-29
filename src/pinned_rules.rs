@@ -187,6 +187,36 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ArraySwapIn
         | Builtin::ArraySplitAtMut
         | Builtin::FixedArrayInit
+        | Builtin::FixedFromRaw
+        | Builtin::FixedToRaw
+        | Builtin::FixedScale
+        | Builtin::FixedDivExact
+        | Builtin::FixedMulExact
+        | Builtin::FixedRescaleExact
+        | Builtin::FixedRescaleRoundEven
+        | Builtin::FixedRescaleTrunc
+        | Builtin::FixedMulTrunc
+        | Builtin::FixedDivTrunc
+        | Builtin::FixedCheckedAdd
+        | Builtin::FixedCheckedSub
+        | Builtin::FixedCheckedMul
+        | Builtin::FixedCheckedDiv
+        | Builtin::FixedCheckedNeg
+        | Builtin::FixedSaturatingAdd
+        | Builtin::FixedSaturatingSub
+        | Builtin::FixedSaturatingMul
+        | Builtin::FixedWrappingAdd
+        | Builtin::FixedWrappingSub
+        | Builtin::FixedAbs
+        | Builtin::FixedMin
+        | Builtin::FixedMax
+        | Builtin::FixedClamp
+        | Builtin::FixedFloor
+        | Builtin::FixedCeil
+        | Builtin::FixedTrunc
+        | Builtin::FixedRound
+        | Builtin::FixedRoundEven
+        | Builtin::FixedScalarDiv
         | Builtin::DynOf
         | Builtin::AnchorCreate
         | Builtin::AnchorRelease
