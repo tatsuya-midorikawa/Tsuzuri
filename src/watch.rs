@@ -81,6 +81,8 @@ pub struct Watcher {
     polls: u32,
     /// A file changed while the last run went on: the next wait returns at once.
     pending: bool,
+    /// The last wait returned because of [`Watcher::after_run`], not because of a poll.
+    forced: bool,
 }
 
 impl Watcher {
@@ -93,6 +95,7 @@ impl Watcher {
             observation: observe(input, tests, None),
             polls: 0,
             pending: false,
+            forced: false,
         }
     }
 
@@ -104,32 +107,38 @@ impl Watcher {
     /// during the run). When it holds the consumed text, that text and the stamp taken before
     /// reading it become the snapshot's, so neither this wait nor a later one runs again for it.
     /// `resident` remembers only the sources that a run reads where a stamp shows every write
-    /// (Unix), and no manifest, and it may have been trimmed: for any other file the snapshot's
-    /// text stands for what the run consumed, as a poll compares it. A file that is no longer a
-    /// regular file is not read (a FIFO would block) and counts as changed.
+    /// (Unix), and no manifest, and it may have been trimmed. For any other file what the run
+    /// consumed is not known: when it holds the snapshot's text again, one more run follows, to
+    /// be sure, unless the last run was itself such a run (a run that rewrites the file with the
+    /// same bytes every time then costs one run, not a loop). A file is read only when its length
+    /// is that of the text that it is compared with (a file that grew without bound is not read),
+    /// and only when it is a regular file (a FIFO would block); otherwise it counts as changed.
     pub fn after_run(&mut self, resident: &crate::resident::ResidentState) {
         let now = SystemTime::now();
         let mut pending = false;
+        let mut unsure = false;
         for (path, entry) in &mut self.observation.files {
             let stamp = FileStamp::of(path);
             if stamp == entry.stamp {
                 continue;
             }
-            if !stamp.is_some_and(|stamp| stamp.regular) {
+            let remembered = resident.remembered_source(path);
+            let compared = remembered.unwrap_or(&entry.text);
+            let same = stamp.is_some_and(|stamp| {
+                stamp.regular
+                    && stamp.len == compared.len() as u64
+                    && fs::read(path).is_ok_and(|bytes| bytes == compared.as_bytes())
+            });
+            if !same {
                 pending = true;
                 continue;
             }
-            let consumed = resident.remembered_source(path).unwrap_or(&entry.text);
-            match fs::read(path) {
-                Ok(bytes) if bytes == consumed.as_bytes() => {
-                    entry.text = consumed.to_owned();
-                    entry.stamp = stamp;
-                    entry.verify_after = FileStamp::verify_after(stamp, now);
-                }
-                _ => pending = true,
-            }
+            unsure |= remembered.is_none();
+            entry.text = compared.to_owned();
+            entry.stamp = stamp;
+            entry.verify_after = FileStamp::verify_after(stamp, now);
         }
-        self.pending = pending;
+        self.pending = pending || (unsure && !self.forced);
     }
 
     /// Returns when something that a run reads has changed since the last snapshot, and takes the
@@ -142,6 +151,7 @@ impl Watcher {
             }
             self.observation = observe(&self.input, self.tests, Some(&self.observation));
             self.polls = 0;
+            self.forced = true;
             return Wait::Changed;
         }
         loop {
@@ -152,6 +162,7 @@ impl Watcher {
             if self.poll(SystemTime::now()) {
                 self.observation = observe(&self.input, self.tests, Some(&self.observation));
                 self.polls = 0;
+                self.forced = false;
                 return Wait::Changed;
             }
         }
@@ -443,17 +454,28 @@ mod tests {
         assert!(!rewriting.pending);
         assert!(!rewriting.poll(SystemTime::now() + Duration::from_secs(60)));
         // A file that the state does not remember (a manifest, a source outside Unix, a trimmed
-        // state) is compared with the snapshot's text, as a poll does: a rewrite of the same bytes
-        // (a run that writes it every time) starts no run, other bytes start one.
+        // state): what the run read is not known. Back to the snapshot's bytes, it gets one more
+        // run, to be sure; after that run the same rewrite gets none (a run that writes the file
+        // every time costs one run, not a loop); other bytes always get one.
         let mut forgotten = Watcher::new(&root, false);
         fs::write(&path, "42\n").unwrap();
         set_modified(&path, SystemTime::now() + Duration::from_secs(20));
+        forgotten.after_run(&ResidentState::new());
+        assert!(forgotten.pending);
+        assert_eq!(forgotten.wait_for_change(), Wait::Changed);
+        fs::write(&path, "42\n").unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(25));
         forgotten.after_run(&ResidentState::new());
         assert!(!forgotten.pending);
         assert!(!forgotten.poll(SystemTime::now() + Duration::from_secs(60)));
         fs::write(&path, "43\n").unwrap();
         forgotten.after_run(&ResidentState::new());
         assert!(forgotten.pending);
+        // A file of another length is not read.
+        let mut grown = Watcher::new(&root, false);
+        fs::write(&path, "4242\n").unwrap();
+        grown.after_run(&ResidentState::new());
+        assert!(grown.pending);
     }
 
     /// A file replaced by a FIFO during a run counts as changed and is not opened: a read of a
