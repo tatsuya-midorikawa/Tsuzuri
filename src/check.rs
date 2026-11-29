@@ -806,6 +806,11 @@ impl Type {
         }
     }
 
+    /// M23: whether a value of this type owns an `ObjC.Weak`, whose box its drop frees.
+    pub(crate) fn holds_objc_weak(&self, types: &TypeContext<'_>) -> bool {
+        !types.stored_all(self, |ty| ty.objc_weak_target(types).is_none())
+    }
+
     /// The std `Owned.Function`, whose environment has no clone (B07).
     pub(crate) fn is_owned_function(&self, types: &TypeContext<'_>) -> bool {
         matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && types.records[*id].name == "Owned.Function")
