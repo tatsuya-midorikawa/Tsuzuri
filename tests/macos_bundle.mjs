@@ -785,6 +785,27 @@ ${keys.map(key => `\t<key>${key}</key>\n\t<true/>`).join("\n")}
       assert.ok(!existsSync(join(scratch, "g5-refused")));
     }
 
+    // The trap table beside the bundle never overwrites a [macos] input: the entitlements, or a file inside a
+    // resources directory.
+    {
+      const source = project('[macos]\nbundle_id = "dev.example.traps"\nhardened_runtime = true\nentitlements = "Trap.app.trap.json"\n');
+      const plist = join(source, "Trap.app.trap.json");
+      writeFileSync(plist, entitlements(NETWORK));
+      const before = readFileSync(plist, "utf8");
+      assert.equal(
+        rejected(["build", source, "--emit", "app", "-O0", "--trap-info", "-o", join(source, "Trap.app")], "E2003", "output_overwrites_input"),
+        "refusing to write 'Trap.app.trap.json': it is a [macos] input of this build or inside one; choose a different -o path",
+      );
+      assert.equal(readFileSync(plist, "utf8"), before);
+      assert.ok(!existsSync(join(source, "Trap.app")));
+      const resourced = project('[macos]\nbundle_id = "dev.example.traps"\nresources = ["assets"]\n');
+      rejected(["build", resourced, "--emit", "app", "-O0", "--trap-info", "-o", join(resourced, "assets", "Trap.app")], "E2003", "output_overwrites_input");
+      assert.ok(!existsSync(join(resourced, "assets", "Trap.app.trap.json")));
+      // Without --trap-info nothing is written beside the bundle, and the same build succeeds.
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", join(source, "Trap.app")]);
+      assert.equal(readFileSync(plist, "utf8"), before);
+    }
+
     // G4: a timestamp needs a Developer ID; the manifest refuses it with ad hoc, for every output.
     {
       for (const keys of ['timestamp = true\n', 'sign_identity = "-"\ntimestamp = true\n']) {

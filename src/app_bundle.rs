@@ -905,6 +905,17 @@ impl Outputs {
             Some(path) => {
                 driver::protect_sources(project, path)?;
                 driver::protect_links(links, path)?;
+                // The table beside the bundle must not land on a `[macos]` input either (the entitlements,
+                // `info_plist`, the icon, or a file in or under `resources` and `embed`).
+                if macos_input_holds(inputs, root, settings, path) {
+                    return Err(driver_error_of(
+                        DiagnosticKind::OutputOverwritesInput,
+                        format!(
+                            "refusing to write '{}': it is a [macos] input of this build or inside one; choose a different -o path",
+                            file_name_of(path)
+                        ),
+                    ));
+                }
                 fs::symlink_metadata(path).is_ok()
             }
             None => false,
@@ -956,6 +967,32 @@ impl Outputs {
         }
         Ok([bundle, dsym, traps])
     }
+}
+
+/// Whether `path` (an output file, which may not exist yet) is a `[macos]` input of the build or lies inside
+/// one: the entitlements, `info_plist`, and each entry of `icon`, `resources` and `embed` (a directory holds
+/// what is below it). Paths are compared after resolving links.
+fn macos_input_holds(inputs: &Inputs, root: &Path, settings: &MacosSettings, path: &Path) -> bool {
+    let target = fs::canonicalize(path).ok().or_else(|| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
+    });
+    let Some(target) = target else {
+        return false;
+    };
+    inputs
+        .sources()
+        .map(|entry| entry.source.clone())
+        .chain(
+            [&settings.info_plist, &settings.entitlements]
+                .into_iter()
+                .flatten()
+                .map(|relative| root.join(relative)),
+        )
+        .any(|input| fs::canonicalize(input).is_ok_and(|input| target.starts_with(input)))
 }
 
 /// Moves each staged output to its place, first moving what is there into `temporary`. When a move
