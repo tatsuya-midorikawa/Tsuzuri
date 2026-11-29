@@ -1,0 +1,174 @@
+// M23 Phase 2: weak references to Objective-C objects (`ObjC.Weak<C>`) end to end.
+// tests/objc_weak.mjs links this program with tests/objc_weak_host.m and Foundation, builds it with
+// `--allocator counting`, and runs one case for each argument. The host counts its objects between
+// init and dealloc (`tzweak_live`) and `Alloc` counts the boxes of the weak references, so the
+// expected output of every case comes from those counts, not from this compiler.
+
+@trusted
+extern class NSObject : ObjC.Object
+
+@trusted
+extern class sync TzWeakProbe : NSObject {
+    tag :: unit -> i64
+}
+
+@trusted
+extern class TzNoWeak : NSObject
+
+@trusted
+extern class NSNumber : NSObject
+
+@trusted
+extern class NSString : NSObject
+
+@trusted
+extern class NSTimer : NSObject {
+    class "timerWithTimeInterval:target:selector:userInfo:repeats:" make :: f64 -> ref NSObject -> ObjC.Sel -> Maybe<ref NSObject> -> bool -> Self
+}
+
+@trusted
+@returns_retained
+extern "tzweak_make" def make :: i64 -> TzWeakProbe
+
+@trusted
+@returns_retained
+extern "tzweak_make_refusing" def make_refusing :: unit -> TzNoWeak
+
+@trusted
+@returns_retained
+extern "tzweak_tagged_number" def tagged_number :: unit -> NSNumber
+
+@trusted
+extern "tzweak_live" def live :: unit -> i64
+
+def discard :: own 'a -> unit = \_value -> ()
+
+/// The tag of the object that `weak` refers to, or 0 once it is gone.
+def tag_of :: ref ObjC.Weak<TzWeakProbe> -> i64 = \weak ->
+    match ObjC.load_weak weak with
+    | Maybe.Some probe -> TzWeakProbe.tag (ref probe)
+    | Maybe.None -> 0
+
+// Waits until the host counts no object, for at most `rounds` milliseconds; the count at the end.
+def rec wait_for_zero :: i64 -> i64 = \rounds ->
+    if live () == 0 || rounds == 0 then live ()
+    else
+        Time.sleep (Time.millisecond())
+        wait_for_zero (rounds - 1)
+
+record Holder { weak: ObjC.Weak<TzWeakProbe> }
+
+def pass :: own ObjC.Weak<TzWeakProbe> -> ObjC.Weak<TzWeakProbe> = \weak -> weak
+
+def total :: ref Vec<ObjC.Weak<TzWeakProbe>> -> i64 = \list ->
+    let mut sum = 0
+    for weak in Vec.iter list do
+        sum = sum + tag_of weak
+    sum
+
+// The object answers while it lives and reads as `None` once it is released; the box is freed.
+def alive_then_dead :: unit -> string = \() ->
+    let before = Alloc.snapshot ()
+    let probe = make 1
+    let weak = ObjC.weak (ref probe)
+    let first = tag_of (ref weak)
+    discard probe
+    let second = tag_of (ref weak)
+    discard weak
+    let used = Alloc.since before
+    $"{first} {second} {live ()} {used.allocs - used.frees} {used.allocs > 0}"
+
+// A weak reference moved into a record, into a Vec that grows, and through a function result
+// keeps its box, so libobjc still finds its location.
+def moves :: unit -> string = \() ->
+    let before = Alloc.snapshot ()
+    let probe = make 2
+    let holder = Holder { weak: ObjC.weak (ref probe) }
+    let mut list: Vec<ObjC.Weak<TzWeakProbe>> = Vec.empty()
+    for _ in 1 ..= 20 do
+        Vec.push_mut (ObjC.weak (ref probe)) (ref mut list)
+    let moved = pass (ObjC.weak (ref probe))
+    let alive_sum = tag_of (ref holder.weak) + tag_of (ref moved) + total (ref list)
+    discard probe
+    let dead_sum = tag_of (ref holder.weak) + tag_of (ref moved) + total (ref list)
+    discard holder
+    discard moved
+    discard list
+    let used = Alloc.since before
+    $"{alive_sum} {dead_sum} {live ()} {used.allocs - used.frees}"
+
+// A copy is a weak reference of its own: it outlives the first and sees the same object.
+def copy :: unit -> string = \() ->
+    let before = Alloc.snapshot ()
+    let probe = make 3
+    let weak = ObjC.weak (ref probe)
+    let copied = ObjC.copy_weak (ref weak)
+    let a = tag_of (ref weak)
+    let b = tag_of (ref copied)
+    discard weak
+    let c = tag_of (ref copied)
+    discard probe
+    let d = tag_of (ref copied)
+    discard copied
+    let used = Alloc.since before
+    $"{a} {b} {c} {d} {live ()} {used.allocs - used.frees}"
+
+// A tagged-pointer NSNumber and a constant NSString are never deallocated, so their weak
+// references never read as `None`.
+def immortal :: unit -> string = \() ->
+    let number = tagged_number ()
+    let weak_number = ObjC.weak (ref number)
+    discard number
+    let text: NSString = ObjC.literal "abc"
+    let weak_text = ObjC.weak (ref text)
+    discard text
+    $"{Maybe.is_some (ref (ObjC.load_weak (ref weak_number)))} {Maybe.is_some (ref (ObjC.load_weak (ref weak_text)))}"
+
+// libobjc aborts when a class refuses weak references, as for `__weak`.
+def refusing :: unit -> string = \() ->
+    let object = make_refusing ()
+    let weak = ObjC.weak (ref object)
+    $"{Maybe.is_some (ref (ObjC.load_weak (ref weak)))}"
+
+// A weak reference to a `sync` class moves to a tzroutine, which loads it on its own thread.
+def sync_thread :: unit -> string = \() ->
+    let probe = make 4
+    let weak = ObjC.weak (ref probe)
+    let finished: Channel<i64> = Channel.make 1
+    let signal = Channel.share finished
+    tzroutine {
+        Channel.send signal (tag_of (ref weak))
+    }
+    let seen =
+        match Channel.recv finished with
+        | Maybe.Some value -> value
+        | Maybe.None -> -1
+    discard probe
+    $"{seen} {wait_for_zero 1000}"
+
+// A timer that no run loop holds is deallocated once its last strong reference goes, and it
+// releases its target then: the weak reference to it reads as `None`.
+def timer :: unit -> string = \() ->
+    let (probe, weak_timer) = ObjC.with_autorelease_pool (\() ->
+        let probe = make 5
+        let timer = NSTimer.make 1.0 (ObjC.upcast (ref probe)) (ObjC.sel "tag") None false
+        let weak_timer = ObjC.weak (ref timer)
+        (probe, weak_timer))
+    let gone = Maybe.is_none (ref (ObjC.load_weak (ref weak_timer)))
+    let held = live ()
+    discard probe
+    $"{gone} {held} {live ()}"
+
+def main :: Array<string> -> i32 = \arguments ->
+    let given = arguments.length > 0
+    let text =
+        if given && arguments[0] == "alive_then_dead" then alive_then_dead ()
+        elif given && arguments[0] == "moves" then moves ()
+        elif given && arguments[0] == "copy" then copy ()
+        elif given && arguments[0] == "immortal" then immortal ()
+        elif given && arguments[0] == "refusing" then refusing ()
+        elif given && arguments[0] == "sync_thread" then sync_thread ()
+        elif given && arguments[0] == "timer" then timer ()
+        else "unknown case"
+    do! IO.writeln text
+    0

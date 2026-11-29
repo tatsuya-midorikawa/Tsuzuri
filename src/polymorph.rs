@@ -6299,6 +6299,16 @@ impl Classes {
                     constraint.span,
                 ));
             }
+            if class == "Capture" && constraint.ty.holds_objc_weak(types) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::CaptureExclusiveInReusableFunction,
+                    format!(
+                        "cannot capture {} in a reusable function; an ObjC.Weak owns the box of its weak reference, which its drop frees, and a copy of the function value would free it twice; pass it as an argument, or move it into a tzroutine body, which runs once",
+                        constraint.ty.display(types)
+                    ),
+                    constraint.span,
+                ));
+            }
             if class == "Sync" {
                 return Err(Diagnostic::of(
                     DiagnosticKind::TaskRequiresSync,

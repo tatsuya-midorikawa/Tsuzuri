@@ -99,8 +99,13 @@ impl<'a> TypeArena<'a> {
             }
             Type::Record(record, arguments) => {
                 let record = *record;
+                // The value of an `Anchor<T>` is in the runtime's table, and an `ObjC.Weak<C>`
+                // has the thread properties of `C` (M23): both type arguments count as parts.
                 let is_anchor = types.records[record].origin == crate::ModuleOrigin::Std
-                    && types.records[record].name == "Anchor.Anchor";
+                    && matches!(
+                        types.records[record].name.as_str(),
+                        "Anchor.Anchor" | "ObjC.Weak"
+                    );
                 let extra = if is_anchor {
                     arguments.to_vec()
                 } else {
