@@ -1,7 +1,7 @@
 // `tsuzuri watch` end to end: each run prints what the same command prints on its own, a save
 // that changes the text starts a run (also when the length and the modification time stay the
 // same), and a touch does not. A save here writes its file in one step (`save`), so the run that
-// follows it reads its text; a save in two steps (truncated, then written) may start a run of the
+// follows it reads its text; a save in two steps (truncated, then written) can start a run of the
 // empty file first, and the run of its text follows (section 14).
 // usage: node tests/watch.mjs [target/release/tsuzuri]
 import assert from "node:assert/strict";
@@ -265,25 +265,24 @@ try {
   }
 
   // 14: a save in two steps, as `writeFileSync` makes one when the writer pauses between them: the file is truncated,
-  // and written after more than one poll. The watch may run on the empty file in between (a valid program, exit code
-  // 0), and the run of the final text always follows, with nothing after it.
+  // and written later. The watch runs on the empty file in between (a valid program, exit code 0), and the run of the
+  // final text follows, with nothing after it. The text is written only once the run of the empty file has finished,
+  // so each run reads one state of the file (a write during a run could make the run and the next one both read it).
   save(main, "42\n");
   const stepping = watch(["check", "app"]);
   assert.equal((await stepping.run(1)).exit, 0);
   const descriptor = openSync(main, "w");
-  await pause(400);
+  const between = await stepping.run(2);
+  assert.equal(between.exit, 0, "the run in between is the run of the empty file");
+  assert.equal(between.stderr, "");
   writeSync(descriptor, "missing\n");
   closeSync(descriptor);
   const final = cold(["check", "app"]);
-  let settled = await stepping.run(2);
-  if (settled.exit === 0) {
-    assert.equal(settled.stderr, "", "a run in between is the run of the empty file");
-    settled = await stepping.run(3);
-  }
+  const settled = await stepping.run(3);
   assert.equal(settled.exit, 1);
   assert.equal(settled.stderr, final.stderr);
   await pause(2_500);
-  assert.equal(stepping.runs.length, settled.run, "no run follows the run of the final text");
+  assert.equal(stepping.runs.length, 3, "no run follows the run of the final text");
   stepping.stop();
 
   // 13: TSUZURI_TIME_PASSES reports each run alone: the phases of an earlier run are not summed in.
