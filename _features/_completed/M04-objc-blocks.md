@@ -5,13 +5,13 @@
 | ID | M04 |
 | 優先度 | P2 |
 | 規模 | L（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [M01](_completed/M01-objc-class-types.md), ([M02](_completed/M02-objc-typed-message-send.md)), ([M03](M03-objc-classes-defined-in-tsuzuri.md)), ([M09](_completed/M09-main-thread-dispatch-and-handles.md))（M02 はメンバーの引数、M03 は型の符号化器を共有） |
-| 後続 | [M14](M14-tls-http-packages.md)（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md), [M13](M13-desktop-os-services-package.md)） |
-| 状態 | todo |
+| 依存 | [M01](M01-objc-class-types.md), ([M02](M02-objc-typed-message-send.md)), ([M03](M03-objc-classes-defined-in-tsuzuri.md)), ([M09](M09-main-thread-dispatch-and-handles.md))（M02 はメンバーの引数、M03 は型の符号化器を共有） |
+| 後続 | [M14](../M14-tls-http-packages.md)（弱い後続: [M07](../M07-apple-sdk-bindgen-and-package.md), [M13](../M13-desktop-os-services-package.md)） |
+| 状態 | done（2026-11-30。Phase 1・2） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1（Block は calloc・FnPtr の @c_layout・memcpy・dlsym で手作りし、解放もできない）」に当たる。HEAD `804b7970` で確認） |
-| 承認 | [GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 1（X′）は承認済み（2026-11-26）。要承認: D-55（`ObjC.Block`・`ObjC.block`・`ObjC.copy_block`・`ObjC.call_block`）。Phase 2 の `ObjC.call_block` は、AGENTS.md の D-59 の資源のハンドルの一覧に `ObjC.Block` を足す（要承認）。決定事項 D5・D6 が要承認 |
+| 承認 | 承認済み（D-67 の委任で決定、2026-11-30。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の「委任による決定（2026-11-30、M03・M04・G47）」）。D5・D6・D-55 登録・AGENTS.md の D-59 ハンドル例外登録、および M14 D10 の入れ子借用 Block 引数を承認 |
 | 改善する劣位 | Objective-C・Swift・C（clang の Blocks）比: Block を取る API（`enumerateObjectsUsingBlock:`、`dispatch_async`、`NSEvent` のローカルモニター、完了ハンドラー、Network.framework の `nw_*` のハンドラー）を、`dlsym` でデータシンボルを引き、`FnPtr` を入れた `@c_layout` の literal を手で組む書き方でしか渡せない。flags・記述子・捕捉の位置は手書きで、型の符号（`BLOCK_HAS_SIGNATURE`）はなく、捕捉を読むにはアドレスの計算が要る。受け取った Block は呼べない |
-| 手本にする既存実装 | [W22](_completed/W22-fnptr-values.md)（`FnPtr.of` の実引数の規則と、`ptr @tz.callback.<name>` への下げ方）、[W12](_completed/W12-static-callback-lifetime.md)（コールバックの寿命と `@tz.main.done`）、[W26](W26-com-objects-in-tsuzuri.md) の仕様 4（コールバックの型を広げる表）、`src/llvm_abi.rs` の `wrapper`（`WrapperKind::Callback`）、`src/llvm.rs` の `with_blocking_externs`、[M03](M03-objc-classes-defined-in-tsuzuri.md) の型の符号化器、clang の参照（`_NSConcreteStackBlock` の literal と `__block_descriptor`） |
+| 手本にする既存実装 | [W22](W22-fnptr-values.md)（`FnPtr.of` の実引数の規則と、`ptr @tz.callback.<name>` への下げ方）、[W12](W12-static-callback-lifetime.md)（コールバックの寿命と `@tz.main.done`）、[W26](../W26-com-objects-in-tsuzuri.md) の仕様 4（コールバックの型を広げる表）、`src/llvm_abi.rs` の `wrapper`（`WrapperKind::Callback`）、`src/llvm.rs` の `with_blocking_externs`、[M03](M03-objc-classes-defined-in-tsuzuri.md) の型の符号化器、clang の参照（`_NSConcreteStackBlock` の literal と `__block_descriptor`） |
 | 主な影響ファイル | `src/check.rs`・`src/abi.rs`・`src/objc_encoding.rs`（新規。M03 と共有）・`src/llvm.rs`・`src/llvm_abi.rs`・`src/llvm_imports.rs`・`src/effects.rs`・`src/pure_rules.rs`・`src/kg/effects.rs`・`src/capabilities.rs`・`src/pinned_rules.rs`・`src/diagnostic_kinds.rs`、`tests/objc_blocks.rs`（新規）・`tests/objc_blocks.mjs`（新規）・`tests/objc_blocks_host.m`（新規）・`tests/fixtures/objc_blocks/Main.tz`（新規）、`_tsuzuri/language-reference/compiler/objective-c.md`（M01 が作る）・`_tsuzuri/language-reference/built-in-types-and-modules/anchor.md`・`_tsuzuri/language-reference/built-in-types-and-modules/fnptr.md`・`_tsuzuri/language-reference/compiler/native-interop.md`・`docs/language.md`・`docs/architecture.md`、Phase 2 の承認の後に `AGENTS.md`・`_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` |
 
 ## 実装者向け早見
@@ -60,7 +60,7 @@ Apple の API の多くは Block を取る。`dispatch_async` と `dispatch_afte
 
 ### 着手条件
 
-- [M01](_completed/M01-objc-class-types.md) が done（組み込みのモジュール `ObjC`、`abi_apple_only`、ObjC の型の位置の規則）。確認: `grep -nE "^\| M01 " _features/README.md`。M02 があればメンバーの引数の段、M03 があれば型の符号化器を共有する。
+- [M01](M01-objc-class-types.md) が done（組み込みのモジュール `ObjC`、`abi_apple_only`、ObjC の型の位置の規則）。確認: `grep -nE "^\| M01 " _features/README.md`。M02 があればメンバーの引数の段、M03 があれば型の符号化器を共有する。
 - D-67 の分岐 1 は X′ で承認済み（2026-11-26）。決定事項の D6（D-55 の登録）が承認済みであること。**承認が記録されるまで、該当する Phase に着手しない。**
 - **人間が求めない限り Phase 1 だけを実装する。** Phase 2 は人間が求めたときだけで、M03 の Phase 1 が done（IMP の引数）。`ObjC.call_block` の段は決定事項 D5 の承認の後（承認がなければ、Phase 2 は受け取った Block を保持して渡すだけにする）。
 - ベースライン: `tests/fixtures/*`・`examples/*` の `--emit llvm`（native・`--target aarch64-apple-darwin`・`--target wasm32`）と `check --json`、コールバックを使う fixture（`tests/fixtures/ffi_extensions`）と M01〜M03 の fixture の IR を `target/scratch/m04/before/` に保存する。
@@ -331,7 +331,7 @@ C が Block を呼ぶと（`block->invoke(block, a1, …, an)`）、コンパイ
 
 ### 6. スレッド・target・効果（Phase 1）
 
-- Block は ObjC と GCD のどのスレッドからも呼ばれうる。invoke の中で `Anchor` を引くと、作ったスレッド以外では `WrongThread` になる。状態を main で更新するには、[M09](_completed/M09-main-thread-dispatch-and-handles.md) の Phase 1 の `MainThread.post` で main に移る（鍵と引数は `i64` なので捕捉できる）。
+- Block は ObjC と GCD のどのスレッドからも呼ばれうる。invoke の中で `Anchor` を引くと、作ったスレッド以外では `WrongThread` になる。状態を main で更新するには、[M09](M09-main-thread-dispatch-and-handles.md) の Phase 1 の `MainThread.post` で main に移る（鍵と引数は `i64` なので捕捉できる）。
 
 ```tsuzuri
 record AppState { changes: i64, last: i32 }
@@ -406,19 +406,19 @@ entry:
 
 ## 前提とする他チケットのインターフェース
 
-- [M01](_completed/M01-objc-class-types.md): 組み込みのモジュール `ObjC`（std のファイルを持つか。決定事項 D10 の record の置き場）、ObjC の所有の規則と drop、`ref C`・`Maybe<ref C>` の ABI、kind `abi_apple_only`・`objc_object_position`・`objc_owned_object_argument`、`@returns_retained`（Phase 2）。
-- [M02](_completed/M02-objc-typed-message-send.md)（あれば）: メンバーの引数の分類（`abi::objc_parameter` に `ref ObjC.Block<F>`・`Maybe<ref ObjC.Block<F>>` を足す口）、ObjC の位置の `bool`（`i1 zeroext`）と `ref mut bool`（1 バイト）の規則、結果の受け取り（Phase 2）。
+- [M01](M01-objc-class-types.md): 組み込みのモジュール `ObjC`（std のファイルを持つか。決定事項 D10 の record の置き場）、ObjC の所有の規則と drop、`ref C`・`Maybe<ref C>` の ABI、kind `abi_apple_only`・`objc_object_position`・`objc_owned_object_argument`、`@returns_retained`（Phase 2）。
+- [M02](M02-objc-typed-message-send.md)（あれば）: メンバーの引数の分類（`abi::objc_parameter` に `ref ObjC.Block<F>`・`Maybe<ref ObjC.Block<F>>` を足す口）、ObjC の位置の `bool`（`i1 zeroext`）と `ref mut bool`（1 バイト）の規則、結果の受け取り（Phase 2）。
 - [M03](M03-objc-classes-defined-in-tsuzuri.md): `src/objc_encoding.rs`（M04 が先なら M04 が作る）。Phase 2 の IMP の引数の型の表と包み。
-- [W12](_completed/W12-static-callback-lifetime.md)・[W22](_completed/W22-fnptr-values.md): `llvm_abi::wrapper`、`WrapperKind::Callback`、`@tz.main.done`、`with_blocking_externs`、`validate_callbacks`。
-- [W23](_completed/W23-anchor-state.md): `Anchor.token`・`read`・`update`、`WrongThread`。
-- [M09](_completed/M09-main-thread-dispatch-and-handles.md)（あれば）: `MainThread.post`（文書の例）。Phase 2 の `main` の型は Block の本体を使える文脈に数える。
-- [W26](W26-com-objects-in-tsuzuri.md)（あれば）: コールバックの `ref mut T` の変換。
+- [W12](W12-static-callback-lifetime.md)・[W22](W22-fnptr-values.md): `llvm_abi::wrapper`、`WrapperKind::Callback`、`@tz.main.done`、`with_blocking_externs`、`validate_callbacks`。
+- [W23](W23-anchor-state.md): `Anchor.token`・`read`・`update`、`WrongThread`。
+- [M09](M09-main-thread-dispatch-and-handles.md)（あれば）: `MainThread.post`（文書の例）。Phase 2 の `main` の型は Block の本体を使える文脈に数える。
+- [W26](../W26-com-objects-in-tsuzuri.md)（あれば）: コールバックの `ref mut T` の変換。
 
 ## 他チケットへ提供するインターフェース
 
-- [M14](M14-tls-http-packages.md): `ObjC.Block<F>` と `ObjC.block`（Network.framework の `nw_connection_set_state_changed_handler`・`nw_connection_receive` のハンドラー）。M14 の信頼を足す形（verify の Block）は、さらに Phase 2 の `ObjC.call_block`（D5）と、`F` の引数に `ref ObjC.Block<G>` を置く拡張を求める（M14 の D10・S2）。後者は仕様 5 の表にも Phase 2 にもなく、決まっていない（D5 の承認の議題に含める）。
-- [M07](M07-apple-sdk-bindgen-and-package.md): Block の型の写し方（`void (^)(id, NSUInteger, BOOL *)` は `ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)>`）。仕様 5 の外の Block の型は生成器が飛ばす。
-- [M13](M13-desktop-os-services-package.md): M13 の Phase 2 の通知の完了ハンドラー（`requestAuthorizationWithOptions:completionHandler:` の `(bool -> Maybe<ref NSError> -> unit)`）。ファイルダイアログの `beginWithCompletionHandler:` は M13 の対象外。
+- [M14](../M14-tls-http-packages.md): `ObjC.Block<F>` と `ObjC.block`（Network.framework の `nw_connection_set_state_changed_handler`・`nw_connection_receive` のハンドラー）。M14 の信頼を足す形（verify の Block）は、さらに Phase 2 の `ObjC.call_block`（D5）と、`F` の引数に `ref ObjC.Block<G>` を置く拡張を求める（M14 の D10・S2）。後者は仕様 5 の表にも Phase 2 にもなく、決まっていない（D5 の承認の議題に含める）。
+- [M07](../M07-apple-sdk-bindgen-and-package.md): Block の型の写し方（`void (^)(id, NSUInteger, BOOL *)` は `ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)>`）。仕様 5 の外の Block の型は生成器が飛ばす。
+- [M13](../M13-desktop-os-services-package.md): M13 の Phase 2 の通知の完了ハンドラー（`requestAuthorizationWithOptions:completionHandler:` の `(bool -> Maybe<ref NSError> -> unit)`）。ファイルダイアログの `beginWithCompletionHandler:` は M13 の対象外。
 - [M03](M03-objc-classes-defined-in-tsuzuri.md)（Phase 2）: IMP の引数の `ref ObjC.Block<F>`。
 
 ## 実装手順
@@ -482,12 +482,12 @@ entry:
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の仕様 1〜6 のとおりに動き、仕様の外の入力は表の診断で拒否される。
-- [ ] Block を使わないプログラムの IR・object・header・診断・既定の `.wasm` がベースラインと 1 byte も違わない。M01〜M03 の fixture の IR も変わらない。
-- [ ] literal・記述子・flags が clang の参照と一致し、生成 IR が決定的で、`declare` が symbol ごとに 1 行。
-- [ ] `node tests/objc_blocks.mjs` が macOS の -O0・-O3、Apple の ld と同梱の zig で通り、残ったプロセスがない。
-- [ ] 作成の費用を測り、文書に書いた。
-- [ ] T2 が通る。PR に `ci:full` を付けた。
+- [x] Phase 1 の仕様 1〜6 のとおりに動き、仕様の外の入力は表の診断で拒否される。
+- [x] Block を使わないプログラムの IR・object・header・診断・既定の `.wasm` がベースラインと 1 byte も違わない。M01〜M03 の fixture の IR も変わらない。
+- [x] literal・記述子・flags が clang の参照と一致し、生成 IR が決定的で、`declare` が symbol ごとに 1 行。
+- [x] `node tests/objc_blocks.mjs` が macOS の -O0・-O3、Apple の ld と同梱の zig で通り、残ったプロセスがない。
+- [x] 作成の費用を測り、文書に書いた。
+- [x] T2 が通る。PR に `ci:full` を付けた。
 
 ## 落とし穴
 
@@ -522,4 +522,9 @@ entry:
 | D7 | `ObjC.Block<F>` は Send・Sync で、Copy・Clone ではない。drop を持つので、再利用できる関数値には捕捉できない（M01 の `sync` のクラスと同じ） | M01 のクラスと同じ `local` | Block の参照数は atomic で、どのスレッドで drop してもよい。Block は鍵しか持たず、状態の検査は `Anchor` が持つ。GCD に渡す Block を tzroutine で作れる | 既定案（実装者はこの案に従う） |
 | D8 | `F` の型の集合は、コールバックの型に `ref C`・`Maybe<ref C>`・`ObjC.Sel`・`ObjC.Class`・1 バイトの `ref mut bool`・スカラーの `ref mut T` を足したもの。`bool` は `i1 zeroext`。結果はスカラーか unit | `extern def` と同じ `int32_t` の `bool`、物体の結果を許す | Block は Apple の C の型（`BOOL`・`bool` は 1 バイト）で呼ばれる。物体の結果は autorelease の規則が要り、要る API が少ない | 既定案（実装者はこの案に従う） |
 | D9 | Phase 2 の受け取り: IMP の引数は +0 の借用（スタックの Block のことがある）、結果の +0 は `objc_retainBlock`、保持は `ObjC.copy_block` | 結果に `objc_retainAutoreleasedReturnValue` を使う、IMP の引数を所有にする | `objc_retainBlock` はスタックの Block もヒープに移すので、どんな呼び出し先にも安全。IMP の物体の引数を +0 にする M03 の D6 と同じ規則 | 既定案（実装者はこの案に従う） |
-| D10 | `ObjC.Block<F>` の表現は、`Anchor<'a>`・`Owned.Function<'a, 'b>` と同じく、型引数を持つ std の record に名前で特別な扱い（Copy でない・drop で `_Block_release`・ABI では Block のポインター）を付ける形にする。`Type` に variant を足さない。`ObjC` に std のファイルが要るなら、M01 の `ObjC` の作り方に合わせて足す。[M23](_completed/M23-objc-out-parameters-and-weak-references.md) の Phase 2 の `ObjC.Weak<C>` も同じ仕組みを使う。M04 と M23 の Phase 2 のうち先に入ったほうが作る（2026-11-29 に M23 が作った: opt-in の `std/ObjC.tz` に不透明な record を置き、`instance Drop` は置かずに `is_noncopy_record`・`can_capture`・`needs_drop`・`drop_value` で名前で付ける。`instance Drop` は `ObjC` を書くすべてのプログラムの IR を変えるため。M04 は `record Block<'f> { pointer: i64 }` を同じファイルに足し、drop は `_Block_release`） | M01 の `HandleKind` の種類だけで表す、`FnPtr(Box<Type>)` と同じ `Type` の variant を足す | `Type::Handle(Box<str>, HandleKind)` は型引数を持てず、`F` を運べない（「設計」）。`Type` の variant は M01 の S1 が避ける変更で、全域の `match` に腕が要る。幽霊の型引数を持つ std の record は `Anchor<'a>` に先例がある | 既定案（実装者はこの案に従う） |
+| D10 | `ObjC.Block<F>` の表現は、`Anchor<'a>`・`Owned.Function<'a, 'b>` と同じく、型引数を持つ std の record に名前で特別な扱い（Copy でない・drop で `_Block_release`・ABI では Block のポインター）を付ける形にする。`Type` に variant を足さない。`ObjC` に std のファイルが要るなら、M01 の `ObjC` の作り方に合わせて足す。[M23](M23-objc-out-parameters-and-weak-references.md) の Phase 2 の `ObjC.Weak<C>` も同じ仕組みを使う。M04 と M23 の Phase 2 のうち先に入ったほうが作る（2026-11-29 に M23 が作った: opt-in の `std/ObjC.tz` に不透明な record を置き、`instance Drop` は置かずに `is_noncopy_record`・`can_capture`・`needs_drop`・`drop_value` で名前で付ける。`instance Drop` は `ObjC` を書くすべてのプログラムの IR を変えるため。M04 は `record Block<'f> { pointer: i64 }` を同じファイルに足し、drop は `_Block_release`） | M01 の `HandleKind` の種類だけで表す、`FnPtr(Box<Type>)` と同じ `Type` の variant を足す | `Type::Handle(Box<str>, HandleKind)` は型引数を持てず、`F` を運べない（「設計」）。`Type` の variant は M01 の S1 が避ける変更で、全域の `match` に腕が要る。幽霊の型引数を持つ std の record は `Anchor<'a>` に先例がある | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-11-30）
+
+- **Phase 1・Phase 2 の実装**: `std/ObjC.tz` の不透明レコード `Block<'f> { pointer: i64 }`（`instance Drop` なし、drop は `_Block_release`）、`ObjC.block`・`ObjC.copy_block`・`ObjC.call_block`、40 バイトスタックリテラルと署名文字列ごとの記述子生成、M03 と共有する `WrapperKind::ObjcBlock`（`objc_callable_body`）、`libSystem` 完結の C Block 生成（`-lobjc` 不要）、および Phase 2 の M03 IMP 引数・`objc_retainBlock` 結果受領・M14 D10 向けの入れ子 `ref ObjC.Block<G>` 引数を完了した。
+- **検証と実測**: `tests/objc_blocks.rs`（4 テスト群）および `node tests/objc_blocks.mjs`（`-O0`・`-O3`・同梱 zig の計 39 検査、スタック Block のヒープ昇格・7 バイト番兵検査・参照カウント検証を含む）が全件通過した。Apple Silicon `-O3` での 100 万回構築+呼び出し+解放の中央値は 35.11 ns（Clang ヒープ Block は 34.96 ns、非脱出スタック Block は 1.31 ns、関数ポインターは 0.96 ns。`docs/benchmarks.md` に記録）。

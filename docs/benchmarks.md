@@ -6006,6 +6006,23 @@ tzroutine を起動するネイティブプログラムにおいて、`sysmon` �
 - **生成コードと IR の確認**: `clang -O3` の逆アセンブル（`llvm-objdump -d --disassemble-symbols=tsuzuri_tz_callback_enter`）において、`tzr_exitsyscall_for(m, 1)` が定数畳み込みのうえ `tsuzuri_tz_callback_enter` へインライン展開され、高速経路が従来どおり単一の `lock cmpxchgl` 命令列のまま維持されていることを確認しました。また `tests/fixtures/blocking` と `examples/tzroutines` の `--emit llvm` 出力は変更前後で 0 byte 差分でした。
 - **測定していない項目**: Windows Arm64・macOS・Linux 実機での同ベンチマーク実測値、および Windows 上で協調検査を通らない純粋計算ループが全 P を占有している場合（Windows には `SIGURG` 非同期横取りが存在しないため、その場合の待機時間は従来どおり計算 G が自発的に譲るまで継続します）。
 
+## Objective-C の IMP 呼び出しと Block 構築の費用（M03・M04、2026-11-30）
+
+Apple Silicon（`darwin-arm64`、`-O3`、5 試行の中央値、共有 CI には合否閾値を置かない参考値）において、`extern class export` の生成 IMP（M03）と `ObjC.block` によるヒープ Block 構築・呼び出し・解放（M04）を Apple Clang の参照実装と比較測定しました。
+
+| 種目 | 中央値（ns / 回） | 試行範囲（ns / 回） | 条件 |
+| --- | --- | --- | --- |
+| Clang `.m` の IMP（`objc_msgSend` 1,000 万回） | 2.60 | 2.60〜2.63 | `-fobjc-arc -O3` の空メソッド |
+| 手書き `FnPtr` の IMP（`objc_msgSend` 1,000 万回） | 2.61 | 2.60〜2.63 | `class_addMethod` に `FnPtr.of` を登録 |
+| `extern class export` の IMP（`objc_msgSend` 1,000 万回） | 2.58 | 2.56〜2.62 | `@tz.main.done` 検査 + `tz_state` オフセット読み出し込み |
+| Tsuzuri `ObjC.block` + ホスト呼び出し + `_Block_release`（100 万回） | 35.11 | 34.90〜35.60 | 毎回 `_Block_copy` によるヒープ確保 1 回 + 解放 1 回 |
+| Clang ヒープ Block（`_Block_copy` + 呼び出し + `_Block_release`、100 万回） | 34.96 | 34.72〜35.37 | 同一の 40 バイト Block を毎回ヒープ昇格・解放 |
+| Clang 非脱出スタック Block（呼び出しのみ、100 万回） | 1.31 | 1.28〜1.32 | ヒープ確保なし（呼び出し先が保持しない場合） |
+| C 関数ポインター + コンテキスト引数（100 万回） | 0.96 | 0.96〜1.00 | `FnPtr` / `dispatch_sync_f` 相当 |
+
+- `extern class export` の IMP は ivar オフセットをロード時の登録コンストラクタで 1 度だけ解決して大域変数から読むため、`objc_msgSend` あたりのオーバーヘッドは Clang の `.m` 実装と同等です。
+- `ObjC.block` は寿命解析を不要にし単一所有モデルを保つため作成時に `_Block_copy` を 1 回実行し、Clang の脱出 Block と同一のコスト（約 35 ns）になります。高頻度ループではループ外で 1 度作成した `ObjC.Block` を `ref` で再利用するか、C 関数ポインターを受け付ける API（`dispatch_async_f` など）では `FnPtr` を選択してください。
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

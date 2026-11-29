@@ -7,7 +7,7 @@
 | 規模 | M（`Linalg` の新しいページ 1 つと `tensor.md` の追記。文の量が多いが、仕様は std の `///` と出荷済みのチケットに揃っている） |
 | 依存 | NC07, NC08, NC20 |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done（2026-11-30） |
 | 起票 | 2026-11-29（M16 の Reference の PR（tatsuya-midorikawa/Tsuzuri-Reference#9）で `check-cli-docs` の `std` の食い違いを直したとき、量が多くて残した 2 件。`ExternAddr`・`ZUtf8String` のページはその PR で足したが、Reference の `STD_PAGES` への `Blas`・`Lapack`・`ExternAddr`・`ZUtf8String` の登録は外した（「Reference の `STD_PAGES` に残った登録」）。利用者の依頼「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」の下で、コーディネーターの指示により起票。`main` の `73facbd3` と M16 の枝で確かめた） |
 | 承認 | 不要（文書だけ。コンパイラと std は変えない） |
 | 改善する劣位 | リファレンスの欠け: 線形代数（`matmul`・`einsum`・分解・求解・固有値）と、NumPy の `sum`/`mean`/`var`/`median`/`quantile`/`histogram`/`sort`/`unique` 相当の関数を、リファレンスから探せない |
@@ -17,7 +17,7 @@
 ## 実装者向け早見
 
 - 範囲: 文書だけ。(1) `Linalg` の 45 関数のページを作る。(2) `tensor.md` に、下の表の `Tensor` の 140 関数を書く（名前が一度は出ること。`check-cli-docs` はそれを調べる）。(3) Reference の `STD_PAGES` に `Linalg` と、M16 の PR で外した `Blas`・`Lapack`・`ExternAddr`・`ZUtf8String` を、(1)(2) と同じ PR で登録する（Tsuzuri の `STD_PAGES` は 5 つとも登録済み）。
-- 最初に読む: `std/Linalg.tz` と `std/Tensor.tz` の `///`、[NC07](_completed/NC07-tensor-reductions-stats-and-sorting.md)・[NC08](_completed/NC08-linalg-core-and-einsum.md)・[NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md) の仕様、Reference の `blas-lapack.md`（形の手本）。
+- 最初に読む: `std/Linalg.tz` と `std/Tensor.tz` の `///`、[NC07](NC07-tensor-reductions-stats-and-sorting.md)・[NC08](NC08-linalg-core-and-einsum.md)・[NC20](NC20-compound-assignment-and-mutable-index-views.md) の仕様、Reference の `blas-lapack.md`（形の手本）。
 - 触ってはいけない: `std/` とコンパイラ。生成ブロック（`<!-- generated:complexity:Tensor -->` などがあれば `node scripts/gen-docs.mjs` で作る）。
 - 完了の見分け方: Reference で `TSUZURI_BIN=<コンパイラ> TSUZURI_REPO=<Tsuzuri> node scripts/check-cli-docs.mjs` が `ok std` になり、Tsuzuri で `node scripts/check-cli-docs.mjs --reference-dir <Reference>` の `std` も通る。変更したページの `node scripts/check-docs.mjs` が通る（例は `tsuzuri run=` で実行される）。
 
@@ -80,10 +80,16 @@ Reference の `scripts/check-cli-docs.mjs` の `STD_PAGES`（`origin/main` の `
 
 ## 受け入れ条件
 
-- [ ] Reference の `check-cli-docs.mjs` の `std` が `ok` になる（ほかの食い違いが増えていない）。Reference の `STD_PAGES` に `Linalg`・`Blas`・`Lapack`・`ExternAddr`・`ZUtf8String` がある。
-- [ ] Tsuzuri の `check-cli-docs.mjs --reference-dir <Reference>` の `std` が通る。
-- [ ] 変更したページの `check-docs.mjs` が通る（例の実行を含む）。
+- [x] Reference の `check-cli-docs.mjs` の `std` が `ok` になる（ほかの食い違いが増えていない）。Reference の `STD_PAGES` に `Linalg`・`Blas`・`Lapack`・`ExternAddr`・`ZUtf8String` がある。
+- [x] Tsuzuri の `check-cli-docs.mjs --reference-dir <Reference>` の `std` が通る。
+- [x] 変更したページの `check-docs.mjs` が通る（例の実行を含む）。
 
 ## 対象外
 
 - `std/` とコンパイラの変更。関数の挙動の修正（書いている途中で食い違いを見つけたら、別のチケットにする）。
+
+## 実装と検証（2026-11-30）
+
+- `Tsuzuri-Reference` に `docs/stdlib/numeric/linalg.md`（公開型 7 個・公開関数 45 個・実行例付き）を新規追加し、`docs/stdlib/numeric/tensor.md` に公開オプション／結果型 8 個および未掲載だった公開関数 140 個（複合代入スカラー版 5 個、還元・NaN 還元・累積/差分/積分/畳み込み/補間・順序統計/分位数/ヒストグラム/共分散・ソート/探索/集合演算の 135 個、合計 398 関数）を追記した。
+- `Tsuzuri-Reference` の `scripts/check-cli-docs.mjs` の `STD_PAGES` に `Linalg`・`Blas`・`Lapack`・`ExternAddr`・`ZUtf8String` の 5 モジュールを登録し、`docs/index.md` と `docs/stdlib/conventions.md` に `Linalg` への導線を追加した。
+- `Tsuzuri-Reference` 側および `Tsuzuri` 側（`--reference-dir ../Tsuzuri-Reference`）の双方で `check-cli-docs.mjs` が `ok std: 1543 public functions in 64 modules (0 failed)` となり、`check-docs.mjs`（O0/O3 ネイティブ実行検証を含む）が全変更ページで通過することを確認した。
