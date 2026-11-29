@@ -228,6 +228,26 @@ fn sum_raw n =
   const allocRes = run(bin, ["test", allocSrc]);
   assert.equal(allocRes.status, 0, `${allocRes.stdout}\n${allocRes.stderr}`);
   console.log("fixed_point: Alloc.measure verified allocs == frees (live == 0)");
+
+  // 5. Cached native build & run of a fixed-point-only program (links `tz_fix*` without `tz_soft_*` / `tz_bid*`)
+  const cachedDir = mkdtempSync(join(tmpdir(), "tsuzuri-fixed-cached-"));
+  try {
+    const cachedSrc = join(cachedDir, "Main.tz");
+    writeFileSync(cachedSrc, `def main :: unit -> i32 = \\() ->
+    let q: fix64<2> = 10.00 / 4.00
+    let s = $"{q} {q:.3f}"
+    let parsed: fix64<2> = match Parse.parse "2.50" with | Maybe.Some v -> v | Maybe.None -> 0.00
+    assert (q == parsed && s == "2.50 2.500")
+    0i32
+`);
+    for (const opt of ["-O0", "-O3"]) {
+      const cachedRun = run(bin, ["run", opt, cachedSrc]);
+      assert.equal(cachedRun.status, 0, `cached ${opt} failed:\n${cachedRun.stdout}\n${cachedRun.stderr}`);
+    }
+    console.log("fixed_point: cached native fixed-point-only link & run verified (-O0/-O3)");
+  } finally {
+    rmSync(cachedDir, { recursive: true, force: true });
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

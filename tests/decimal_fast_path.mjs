@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const compiler = resolve(process.argv[2] ?? join(root, "target/debug/tsuzuri"));
+const compiler = resolve(process.argv[2] ?? join(root, process.platform === "win32" ? "target/debug/tsuzuri.exe" : "target/debug/tsuzuri"));
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const temp = mkdtempSync(join(tmpdir(), "tsuzuri-decimal-fast-path-"));
 
@@ -134,7 +134,18 @@ int main(void) {
 }
 `,
   );
-  run(clang, ["-std=c11", "-O2", oracleSrc, "-o", oracleExe]);
+  const nativeOracleExtras = [];
+  if (process.platform === "win32") {
+    // Same helper layout as `tsuzuri::llvm::windows_i128_helpers` (W42), so `numeric.c` links on MSVC Clang too.
+    const wasmHelpers = readFileSync(join(root, "src/runtime/wasm.ll"), "utf8");
+    const winHelpers = process.arch === "arm64"
+      ? wasmHelpers
+      : `${wasmHelpers.replaceAll("define weak hidden i128 @__", "define internal i128 @tz.runtime.")}\n${readFileSync(join(root, "src/runtime/i128-windows-x64.ll"), "utf8")}`;
+    const helperPath = join(temp, "windows-i128.ll");
+    writeFileSync(helperPath, `declare void @llvm.trap()\n${winHelpers}`);
+    nativeOracleExtras.push("-D_CRT_SECURE_NO_WARNINGS", helperPath);
+  }
+  run(clang, ["-std=c11", "-O2", oracleSrc, ...nativeOracleExtras, "-o", oracleExe]);
   run(oracleExe, []);
 
   // 2. End-to-end Tsuzuri verification on native (-O0 / -O3) and WASM (-O0 / -O3, 0 imports).
