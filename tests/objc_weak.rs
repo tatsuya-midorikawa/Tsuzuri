@@ -189,6 +189,23 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
     accepts(&with_classes(
         "record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }\n\ndef f :: ref Holder<NSWindow> -> i64 = \\_h -> 0\n0\n",
     ));
+    // A holder whose other fields reach more than 4096 distinct types before the weak reference
+    // is still checked (the fifth Copilot review of #160: no walk stops short and accepts).
+    // 700 fields of 32 bytes (below the 64 KiB of a value), each a function of six fixed arrays
+    // of its own length: seven distinct types each, 4900 in all.
+    let padding: String = (1..=700)
+        .map(|length| {
+            format!(
+                "f{length}: [i8; {length}] -> [i16; {length}] -> [i32; {length}] -> [i64; {length}] -> [f32; {length}] -> [f64; {length}] -> unit, "
+            )
+        })
+        .collect();
+    rejects(
+        &with_classes(&format!(
+            "record Holder<'a> {{ weak: Maybe<ObjC.Weak<'a>>, {padding}last: i64 }}\n\ndef f :: ref Holder<i64> -> i64 = \\_h -> 0\n0\n"
+        )),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
     // The same generic function at an object type is a weak reference.
     accepts(&with_classes(
         "def helper :: 'a -> i64 = \\_value ->\n    let _w: Maybe<ObjC.Weak<'a>> = None\n    0\n\ndef f :: unit -> i64 = \\() ->\n    let window = make ()\n    helper window\n\nf ()\n",

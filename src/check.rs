@@ -12183,29 +12183,45 @@ fn validate_objc_builtins(
 /// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
 /// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
 /// types. A type variable is judged where it is substituted. Nothing to walk for a program that
-/// does not load `std/ObjC.tz`.
-fn objc_weak_misuse(ty: &Type, types: &TypeContext<'_>) -> Option<Type> {
-    /// A walk of more types than this stops: polymorphic recursion could grow types forever.
-    const MAX_TYPES: usize = 4096;
+/// does not load `std/ObjC.tz`. The set of types that substitution reaches from one type is finite
+/// (a recursive generic type that changes its arguments is `E1017`), so the walk ends; a walk of
+/// more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never an
+/// incomplete check.
+fn objc_weak_misuse(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<Option<Type>, Diagnostic> {
+    const MAX_TYPES: usize = 1 << 16;
     if !types
         .records
         .iter()
         .rev()
         .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak")
     {
-        return None;
+        return Ok(None);
     }
     let mut seen: BTreeSet<Type> = BTreeSet::new();
     let mut pending = vec![ty.clone()];
     while let Some(ty) = pending.pop() {
-        if seen.len() >= MAX_TYPES || !seen.insert(ty.clone()) {
+        if seen.contains(&ty) {
             continue;
         }
+        if seen.len() >= MAX_TYPES {
+            return Err(Diagnostic::of(
+                DiagnosticKind::RecursiveTypeExpansionLimit,
+                format!(
+                    "checking the class of every ObjC.Weak in this type reaches more than {MAX_TYPES} types; simplify the type"
+                ),
+                span,
+            ));
+        }
+        seen.insert(ty.clone());
         if let Some(target) = ty.objc_weak_target(types)
             && !target.is_objc_object()
             && !target.contains_unknown()
         {
-            return Some(target.clone());
+            return Ok(Some(target.clone()));
         }
         match &ty {
             Type::Record(id, arguments) if !arguments.is_empty() => {
@@ -12233,7 +12249,7 @@ fn objc_weak_misuse(ty: &Type, types: &TypeContext<'_>) -> Option<Type> {
             _ => {}
         }
     }
-    None
+    Ok(None)
 }
 
 /// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C
@@ -15005,7 +15021,7 @@ fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize
         return Ok(0);
     }
     // M23: a weak reference is to an Objective-C object, wherever the type writes one.
-    if let Some(target) = objc_weak_misuse(ty, types) {
+    if let Some(target) = objc_weak_misuse(ty, types, span)? {
         return Err(objc_weak_target_error(&target, types, span));
     }
     Validation {
