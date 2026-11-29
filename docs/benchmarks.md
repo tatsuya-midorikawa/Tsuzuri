@@ -5975,6 +5975,37 @@ TZ05 のタイマースレッド（`tzr_timerproc`）の期限付き待機・無
 - **決定（付けない）**: 生成コードのスタックの配列への書き込みは境界検査で守られ、言語の意味では範囲外へ書けません。保護の利益は同じプロセスの C から来る破壊の検出に限られ、その範囲は上の 1〜4 個の関数です。付けると、`--freestanding` の object（C ライブラリを要らない出力）が `__stack_chk_guard`・`__stack_chk_fail` を要るようになり、ホストへ埋め込む object・共有ライブラリにも同じ依存が増え、native の全 target の生成 IR が変わります（D-67 の 1 byte の規則の例外になる）。C のランタイムは Apple clang の既定の `ssp` を持ったままです。`tests/macos_hardening.mjs` は生成 IR に `ssp`・`sspstrong`・`sspreq` がないことを固定します。
 - **測っていないもの**: Linux・Windows の native、x86-64、`benchmarks` の `-O0`、C の関数を多く呼ぶプログラム（`--link` したホストの関数）。
 
+## コールバックの P 再取得遅延（W29、2026-11-29）
+
+tzroutine を起動するネイティブプログラムにおいて、`sysmon` に P を回収されたブロッキング呼び出し（またはモーダルループ）内部から静的コールバック（`tsuzuri_tz_callback_enter`）が呼ばれ、かつ全 P が計算中の tzroutine で占有されている場合の再取得遅延を測定し、コールバック入口の優先取得経路（`tzr_acquirep_for(m, 1)`：`pwait` 先頭領域への連結、`npwait_urgent`、`tzr_sysmon_nudge` による `sysmon` 即時起床、および `tzr_preempt_scan` での 10 ms 待機なしの即時譲渡要求）を導入した前後の比較結果です。
+
+- **測定環境**: Windows 11 Enterprise `10.0.26300`（`win32`、`x64`）、AMD Ryzen AI 7 PRO 350 w/ Radeon 860M（16 論理コア）、`clang 22.1.8`（`--target=x86_64-pc-windows-msvc -fuse-ld=lld -O3`）、`rustc 1.98.1`、`Node.js v26.13.0`、ベースコミット `73facbd3`（W34・W41 の高分解能待機タイマー導入済み）。
+- **再現コマンドと生データ保存先**:
+  - `node benchmarks/run-callbacks.mjs target/release/tsuzuri.exe --baseline target/perf/W29/tsuzuri-before.exe --baseline-runtime target/perf/W29/runtime-before --samples 9 --metrics target/perf/W29-after`
+  - 変更前単独記録: `target/perf/W29-before/callbacks.jsonl`・`latency-summary.json`、交互実行比較記録: `target/perf/W29-after/callbacks.jsonl`・`latency-summary.json`（各 9 標本、`before` と `after` の実行順序を標本ごとに交互化）。
+- **方法と構成**: C ランタイム直接呼び出し版（`benchmarks/callbacks/latency.c`、W12 の `callback_enter` → `callback_scope_enter` → 本体 → `callback_scope_leave` → `callback_exit` を同一順序で実行し、`-DTZR_CALLBACK_STATS` で経路別回数を集計）と Tsuzuri 生成ラッパー版（`benchmarks/callbacks/Main.tz` + `host.c`）の双方を `TSUZURI_MAXPROCS=2` で測定しました。
+  - `main`（100,000 回）: `main` スレッドの擬似 G からのコールバック呼び出し（P 不使用の基準費用）。
+  - `locked-fast`（100,000 回）: 固定 G 内で待機なしに連続呼び出し（`SYSCALL -> RUNNING` の compare-exchange 1 回の高速経路）。
+  - `locked-idle`（30 回 × 12 ms 待機）: もう一方の P が空いた状態で `TZR_SYSCALL_LONG`（10 ms）超の待機により `sysmon` に P を回収させた後の再取得（`tzr_pidleget` 経路）。
+  - `locked-busy`（30 回 × 3 ms 待機）: 協調検査を通る計算 G で全 2 個の P を飽和させた状態での 3 ms 待機後のコールバック入口遅延（`pwait` 待機経路）。
+  - `modal`（Windows、30 回 × 4 ms 間隔）: 同じく全 P を計算 G で飽和させた状態で、固定 G が `HWND_MESSAGE` の `GetMessageW`／`DispatchMessageW` ループを回し、別スレッドの `PostMessageW(WM_APP)` 送信時刻から WndProc 本体到達までの遅延を `QueryPerformanceCounter` で測定。
+
+| 言語・構成（`P=2`、9 標本交互） | `before` 合計経過時間 中央値（最小〜最大、ms） | `after` 合計経過時間 中央値（最小〜最大、ms） | `before` 入口遅延 p50 / p99 / max（ms） | `after` 入口遅延 p50 / p99 / max（ms） | C 経路内訳（`before` → `after`） |
+| --- | --- | --- | --- | --- | --- |
+| C `main`（100,000 回） | 9.213（8.990〜10.009） | 9.198（8.983〜10.152） | 該当なし | 該当なし | 擬似 G（P 不使用） |
+| C `locked-fast`（100,000 回） | 3.071（2.956〜3.244） | 2.962（2.907〜7.098） | 該当なし | 該当なし | `fast=100,000` → `100,000` |
+| C `locked-idle`（30 回） | 360.220（360.152〜373.818） | 360.223（360.167〜364.677） | 0.003 / 0.011 / 0.011 | 0.003 / 0.013 / 0.013 | `idle=30` → `30` |
+| C `locked-busy`（30 回） | 184.736（179.007〜185.431） | 100.237（90.612〜100.812） | 0.731 / 8.803 / 8.803 | 0.017 / 0.043 / 0.043 | `wait_med=85.71 ms` → `0.44 ms` |
+| C `modal`（30 回） | 179.998（177.282〜186.442） | 122.713（122.297〜123.014） | 1.021 / 5.461 / 5.461 | 0.041 / 0.220 / 0.220 | `wait_med=57.94 ms` → `0.48 ms` |
+| Tsuzuri `main`（100,000 回） | 3.218（3.055〜3.769） | 3.197（3.095〜3.292） | 該当なし | 該当なし | 生成ラッパー経由 |
+| Tsuzuri `locked-fast`（100,000 回） | 6.848（6.651〜7.235） | 6.861（6.485〜8.501） | 該当なし | 該当なし | 生成ラッパー経由 |
+| Tsuzuri `locked-idle`（30 回） | 360.193（360.147〜363.329） | 360.186（360.162〜363.283） | 0.003 / 0.012 / 0.012 | 0.003 / 0.015 / 0.015 | 生成ラッパー経由 |
+| Tsuzuri `locked-busy`（30 回） | 185.085（154.029〜186.588） | 100.065（90.513〜100.482） | 0.826 / 9.059 / 9.059 | 0.009 / 0.038 / 0.038 | 生成ラッパー経由 |
+| Tsuzuri `modal`（30 回） | 178.550（176.742〜186.893） | 129.561（122.186〜142.544） | 1.311 / 3.770 / 3.770 | 0.040 / 0.137 / 0.137 | 生成ラッパー経由 |
+
+- **生成コードと IR の確認**: `clang -O3` の逆アセンブル（`llvm-objdump -d --disassemble-symbols=tsuzuri_tz_callback_enter`）において、`tzr_exitsyscall_for(m, 1)` が定数畳み込みのうえ `tsuzuri_tz_callback_enter` へインライン展開され、高速経路が従来どおり単一の `lock cmpxchgl` 命令列のまま維持されていることを確認しました。また `tests/fixtures/blocking` と `examples/tzroutines` の `--emit llvm` 出力は変更前後で 0 byte 差分でした。
+- **測定していない項目**: Windows Arm64・macOS・Linux 実機での同ベンチマーク実測値、および Windows 上で協調検査を通らない純粋計算ループが全 P を占有している場合（Windows には `SIGURG` 非同期横取りが存在しないため、その場合の待機時間は従来どおり計算 G が自発的に譲るまで継続します）。
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

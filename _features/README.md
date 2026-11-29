@@ -366,14 +366,14 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W25 | [`extern interface`（COM の vtable のスロット呼び出し）](W25-extern-interface-com.md) | P2 | XL | W19, W21, W24 | todo |
 | W26 | [COM オブジェクトを Tsuzuri で実装する（UI Automation・TSF・ドラッグ＆ドロップのため）](W26-com-objects-in-tsuzuri.md) | P2 | XL | W22, W23, W25 | todo |
 | W27 | [win32metadata（`.winmd`）からの生成器と公式の `win32` パッケージ](W27-win32-package-from-winmd.md) | P2 | XL | W01, W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25 | todo |
-| W28 | [UI を固定した tzroutine（ファイバー）の上で動かすときのスタックと検証](W28-ui-on-fibers.md) | P2 | M | W06 | todo |
-| W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](W29-callback-latency.md) | P2 | M | W12 | todo |
+| W28 | [UI を固定した tzroutine（ファイバー）の上で動かすときのスタックと検証](_completed/W28-ui-on-fibers.md) | P2 | M | W06 | done（`tests/windows_ui_fiber.c` の 7 場面 `p`・`a`〜`f` を `main` と `Routine.with_locked_thread` で検証し最大 `84.0 KiB`（予約 1 MiB の 8.2%）、固定ファイバーに `SetThreadStackGuarantee(64 KiB)` を設定） |
+| W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](_completed/W29-callback-latency.md) | P2 | M | W12 | done（`benchmarks/run-callbacks.mjs` による計測と優先 P 再取得 `tzr_acquirep_for(m, 1)`・`npwait_urgent`・`tzr_sysmon_nudge` 導入、`locked-busy` p99 `9.06 ms → 0.038 ms`・`modal` p99 `3.77 ms → 0.137 ms`） |
 | W30 | [Windows の実行ファイルのセキュリティの硬化（ASLR・NX・CET・CFG）](W30-windows-hardening.md) | P2 | M | W07（Phase 2: W25） | todo |
 | W31 | [トップレベルのコードで、最初の `let!`・`do!` より前にループがあると `E1018` になる](_completed/W31-top-level-loop-before-do.md) | P2 | S | – | done |
 | W32 | [書き込みの失敗を黙って捨てる経路を塞ぐ（トップレベルの式の表示、`--overflow-report`）](_completed/W32-silent-write-failures.md) | P2 | S | W08 | done（トップレベル表示を `@write(1, ...)` 直書きにして失敗時は終了コード `1`、Windows の `--overflow-report` を `@tz.trap.write`／`OutputDebugStringW` へ転送） |
 | W33 | [Windows のコマンドラインの分割を CRT（`CommandLineToArgvW`）の規則にそろえる](_completed/W33-windows-command-line-splitting.md) | P2 | M | – | done（`arguments-split.h` を UCRT の `wmain` 規則に統一し、`def main :: Array<string> -> i32` と `Env.args` を実 UCRT と完全一致） |
 | W34 | [Windows の sysmon の待ちがミリ秒に切り上がり、TZ08 の 20 µs の刻みが成り立たない](_completed/W34-windows-sysmon-timer-resolution.md) | P2 | M | – | done（Windows の `tzr_sysmon` の周期待機を `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` へ移行し、5 ms 呼び出し 40 回の P 回収 `2/40 → 40/40`・p50 `0.84 ms` を確認） |
-| W35 | [Windows の `--trap-mode return`（`trap.c` の移植と `.pdata`）](W35-windows-trap-mode-return.md) | P2 | L | W07 | todo |
+| W35 | [Windows の `--trap-mode return`（`trap.c` の移植と `.pdata`）](_completed/W35-windows-trap-mode-return.md) | P2 | L | W07 | done（Phase 1–2: `trap.c` の `SRWLOCK` 化、Windows `tzr_trap_boundary`・`tzr_abandon` と定義なし弱参照、`trap` 単独 COFF オブジェクトの `-mlink-bitcode-file` 結合、DLL・バインディングの `--trap-mode return` 対応、および Windows の `Domain.run` 対応） |
 | W36 | [C レイアウトの record の値渡し（引数と結果。Windows x64・Arm64 から）](_completed/W36-c-layout-by-value.md) | P2 | L | W21 | done（Phase 1–2: Windows x64・Arm64、System V x86-64、AAPCS64。`ref` のない `@c_layout` record は C の値渡し・値返し（S1 は A。互換を破る変更として `docs/stability.md` に記録）。全 target の `declare` を Clang と突き合わせ） |
 | W37 | [同梱の `tsuzuri-clang` が `-O0` の C に UBSan の実行時の参照を入れ、別のリンカーで使えない object になる](W37-bundled-clang-ubsan-objects.md) | P3 | S | – | todo |
 | W38 | [トップレベルの `do`（`!` なし）を含むコードで、最後の式に場違いな `E1003` が出る](W38-top-level-plain-do-misplaced-e1003.md) | P3 | S | – | todo |

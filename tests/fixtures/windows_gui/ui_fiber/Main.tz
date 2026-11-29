@@ -1,0 +1,70 @@
+@trusted
+extern "w06_gui_pump" def gui_pump :: (i32u -> i64u -> i64 -> i64) -> i64 -> i64
+
+@trusted
+extern "w28_ui_stack_committed" def stack_committed :: unit -> i64
+
+@trusted
+extern "w28_ui_scenario" def ui_scenario :: i32 -> (i64 -> i32u -> i64u -> i64 -> i64) -> i64
+
+@trusted
+extern "w28_ui_def_window_proc" def def_window_proc :: i64 -> i32u -> i64u -> i64 -> i64
+
+@trusted
+extern "w28_ui_send_message" def send_message :: i64 -> i32u -> i64u -> i64 -> i64
+
+def on_pump :: i32u -> i64u -> i64 -> i64 = \msg wparam _lparam ->
+    if msg == 275i32u && (wparam == 1i64u || wparam == 2i64u) then 1
+    elif msg == 32768i32u && wparam == 7i64u then 1
+    else 0
+
+def on_message :: i64 -> i32u -> i64u -> i64 -> i64 = \hwnd msg wparam lparam ->
+    if msg == 32778i32u then
+        if wparam > 0i64u then
+            send_message hwnd msg (wparam - 1i64u) lparam + 1
+        else
+            1
+    else
+        def_window_proc hwnd msg wparam lparam
+
+def which_of :: ref string -> i32 = \name ->
+    if name == "p" then 0i32
+    elif name == "a" then 1i32
+    elif name == "b" then 2i32
+    elif name == "c" then 3i32
+    elif name == "d" then 4i32
+    elif name == "e" then 5i32
+    elif name == "f" then 6i32
+    else -1i32
+
+def run_one :: i32 -> i64 = \which ->
+    if which == 0i32 then
+        let r = gui_pump on_pump 3
+        if r == 3 then stack_committed () else 0 - 9000 + r
+    elif which > 0i32 then
+        ui_scenario which on_message
+    else
+        -9999
+
+def main :: Array<string> -> i32 = \args ->
+    if args.length < 2 then 2i32
+    else
+        let mode = clone_string (ref args[0])
+        let which = which_of (ref args[1])
+        let committed =
+            if mode == "main" then
+                run_one which
+            elif mode == "locked" then
+                let ch: Channel<i64> = Channel.make 1
+                let out = Channel.share ch
+                tzroutine {
+                    let v = Routine.with_locked_thread (\() -> run_one which)
+                    Channel.send out v
+                }
+                match Channel.recv ch with
+                | Maybe.Some v -> v
+                | Maybe.None -> -9998
+            else
+                -9997
+        do! IO.writeln (to_string committed)
+        if committed > 0 then 0i32 else 1i32

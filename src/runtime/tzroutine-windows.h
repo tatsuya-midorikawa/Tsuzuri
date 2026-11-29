@@ -152,11 +152,11 @@ static inline void tzr_hires_clear_wake(tzr_hires *h) {
     if (h->wake != NULL) (void)ResetEvent(h->wake);
 }
 
-/* sysmon's periodic wait (W34): nobody means to end it early, so `wake` is NULL. */
+/* sysmon's periodic wait (W34, W29): `wake` ends a round early when a callback waits for a P. */
 static tzr_hires tzr_sysmon_wait_state;
 #define tzr_sysmon_hires (tzr_sysmon_wait_state.hires)
 static void tzr_sysmon_wait_init(void) {
-    tzr_hires_init(&tzr_sysmon_wait_state, 0);
+    tzr_hires_init(&tzr_sysmon_wait_state, 1);
 }
 static void tzr_sysmon_wait(tzr_cond *c, tzr_mutex *m, int64_t ns) {
     tzr_hires_wait(&tzr_sysmon_wait_state, c, m, ns);
@@ -331,6 +331,17 @@ static inline void tzr_fiber_switch(void *fiber) {
 static void *tzr_fiber_create(size_t reserve, LPFIBER_START_ROUTINE start, void *g) {
     size_t commit = reserve / 4 < 64 * 1024 ? reserve / 4 : 64 * 1024;
     return CreateFiberEx(commit, reserve, FIBER_FLAG_FLOAT_SWITCH, start, g);
+}
+
+/* W28: ensures a 64 KiB stack guarantee on a fiber pinned with `Routine.with_locked_thread` (when
+ * its reservation is at least 256 KiB) so W07's first-chance VEH has room to report a stack overflow
+ * even inside deep Win32 / shell frames. Unlocked fibers keep a zero guarantee. */
+static inline void tzr_lock_stack_guarantee(size_t reserve) {
+    if (reserve < 256 * 1024) return;
+    ULONG guarantee = 0;
+    if (SetThreadStackGuarantee(&guarantee) && guarantee >= 64 * 1024) return;
+    guarantee = 64 * 1024;
+    (void)SetThreadStackGuarantee(&guarantee);
 }
 
 #endif

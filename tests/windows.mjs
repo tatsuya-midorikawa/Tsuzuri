@@ -247,6 +247,56 @@ function runGuiStage(compiler, clang, directory) {
     const w20ZStringExe = buildGui("w20_zstring", [optimization], { compiler, clang, directory });
     assert.equal(launchWithoutHandles(w20ZStringExe, [], { launcher }), 42, `w20_zstring ${optimization}`);
 
+    // W28: Win32 UI scenarios (p, a..f) on `main` vs `Routine.with_locked_thread` fibers, each in a fresh process.
+    const uiFiberObj = join(directory, `windows_ui_fiber${optimization}.obj`);
+    execute(clang, [...cFlags, "-Wall", "-Wextra", "-Werror", "-c", optimization, join(repository, "tests/windows_ui_fiber.c"), "-o", uiFiberObj]);
+    const w28Exe = buildGui("ui_fiber", [optimization, "--link", uiFiberObj, "-l", "ole32", "-l", "shell32", "-l", "uuid"], { compiler, clang, directory });
+    for (const which of ["p", "a", "b", "c", "d", "e", "f"]) {
+      for (const mode of ["main", "locked"]) {
+        const res = spawnSync(w28Exe, [mode, which], { encoding: "utf8", timeout: 60000 });
+        assert.ifError(res.error);
+        assert.equal(res.status, 0, `W28 ${which} ${mode} ${optimization} (${toolchainLabel}): status=${res.status}\nstdout=${res.stdout}\nstderr=${res.stderr}`);
+        const committedBytes = Number(res.stdout.trim());
+        assert.ok(Number.isFinite(committedBytes) && committedBytes > 0, `W28 ${which} ${mode} ${optimization}: invalid bytes '${res.stdout}'`);
+        console.log(`W28 ${which} ${mode} ${optimization} (${toolchainLabel}): ${(committedBytes / 1024).toFixed(1)} KiB`);
+      }
+    }
+
+    // W28 + W07: a locked fiber (`Routine.with_locked_thread`) that overflows its stack reports `trap: stack overflow` via VEH (`0xC00000FD`).
+    const lockedOverflowDir = join(directory, `w28-locked-overflow${optimization}`);
+    mkdirSync(lockedOverflowDir, { recursive: true });
+    writeFileSync(join(lockedOverflowDir, "Main.tz"), [
+      "@trusted",
+      'extern "GetCurrentProcessId" def current_pid :: unit -> i32u',
+      "",
+      "def rec burn :: i64 -> i64",
+      "fn rec burn depth =",
+      "    if depth <= 0 then (current_pid ()) as i64",
+      "    else",
+      "        let before = (current_pid ()) as i64",
+      "        let inner = burn (depth - 1)",
+      "        let after = (current_pid ()) as i64",
+      "        (before ^ inner) + after",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      "    let ch: Channel<i64> = Channel.make 1",
+      "    let out = Channel.share ch",
+      "    tzroutine {",
+      "        let v = Routine.with_locked_thread (\\() -> burn 200000)",
+      "        Channel.send out v",
+      "    }",
+      "    match Channel.recv ch with",
+      "    | Maybe.Some v -> v as i32",
+      "    | Maybe.None -> 0i32",
+      "",
+    ].join("\n"));
+    const lockedOverflowExe = join(directory, `w28-locked-overflow${optimization}.exe`);
+    execute(compiler, ["build", lockedOverflowDir, "--no-cache", optimization, "-o", lockedOverflowExe]);
+    const lockedOds = join(directory, `w28-locked-ods${optimization}.txt`);
+    assert.equal(launchWithoutHandles(lockedOverflowExe, [], { launcher, debugStrings: lockedOds, timeoutMs: 30000 }), 0xc00000fd,
+      `W28 locked fiber overflow exit code ${optimization}`);
+    assert.match(readFileSync(lockedOds, "utf8"), /trap: stack overflow/, `W28 locked fiber overflow report ${optimization}`);
+
     // W07: C host linking `--emit object` (no VEH) terminates with 0xC000001D in both TIMERPROC and WM_CREATE.
     const tickDir = join(directory, `tick-obj${optimization}`);
     mkdirSync(tickDir, { recursive: true });
@@ -1482,10 +1532,35 @@ if (isMain) {
   assert.deepEqual(readFileSync(debugLib), firstLibBytes);
   assert.deepEqual(readFileSync(debugPdb), firstPdbBytes);
 
-  // Refusals: --trap-mode return, non-.dll extension, --allocator host, and unresolved extern.
-  const badTrap = diagnostic(cli(["build", tagSrc, "--emit", "shared", "--trap-mode", "return", "-o", join(sharedDir, "bad.dll"), "--json"], false));
-  assert.equal(badTrap.code, "E2000");
-  assert.match(badTrap.message, /--trap-mode return is not supported for Windows shared libraries yet/);
+  // W35: `--emit shared --trap-mode return` exports `tsuzuri_try_*` alongside `tz_*` and catches traps cleanly.
+  const trapDllSrc = join(sharedDir, "trap-dll-src");
+  mkdirSync(trapDllSrc);
+  writeFileSync(join(trapDllSrc, "Main.tz"), "export def safe_div :: own i64 -> own i64 -> i64\nfn safe_div a b = a / b\n");
+  const trapDllHdr = join(sharedDir, "trap_dll.h");
+  cli(["build", trapDllSrc, "--emit", "header", "--trap-mode", "return", "-o", trapDllHdr]);
+  const trapDllPath = join(sharedDir, "trap_dll.dll");
+  cli(["build", trapDllSrc, "-O3", "--no-cache", "--emit", "shared", "--trap-mode", "return", "-o", trapDllPath]);
+  assert.ok(existsSync(`${trapDllPath}.trap.json`));
+  const trapDllHostC = join(sharedDir, "trap_dll_host.c");
+  writeFileSync(trapDllHostC, [
+    "#undef NDEBUG",
+    "#include <assert.h>",
+    "#include <stdint.h>",
+    '#include "trap_dll.h"',
+    "int main(void) {",
+    "  tsuzuri_trap_info trap = {0, 0}; int64_t out = -1;",
+    "  assert(tsuzuri_try_safe_div(&trap, &out, 42, 6) == 0 && out == 7);",
+    "  assert(tsuzuri_try_safe_div(&trap, &out, 42, 0) == 1 && trap.site != 0 && trap.kind == 1);",
+    "  assert(tsuzuri_try_safe_div(&trap, &out, 9, 3) == 0 && out == 3);",
+    "  return 0;",
+    "}",
+    "",
+  ].join("\n"));
+  const trapDllHostExe = join(sharedDir, "trap_dll_host.exe");
+  execute(clang, [...cCompileFlags(clang), "-O2", "-I", sharedDir, trapDllHostC, join(sharedDir, "trap_dll.lib"), "-o", trapDllHostExe]);
+  execute(trapDllHostExe, []);
+
+  // Refusals: non-.dll extension, --allocator host, and unresolved extern.
   const badExt = diagnostic(cli(["build", tagSrc, "--emit", "shared", "-o", join(sharedDir, "bad.so"), "--json"], false));
   assert.equal(badExt.code, "E2000");
   assert.match(badExt.message, /must end with '\.dll'/);

@@ -436,8 +436,6 @@ leave ()
 let runs = 0;
 try {
   for (const [source, expected] of programs) {
-    // Domain.run needs a POSIX build: Windows refuses it (E1038).
-    if (process.platform === "win32" && source.includes("Domain.run")) continue;
     const directory = project(source);
     for (const optimization of ["-O0", "-O3"]) {
       for (const procs of ["1", "4"]) {
@@ -747,14 +745,11 @@ let trapped = match Domain.run (\\() -> (Parallel.init 8192 (\\index -> { assert
     | Result.Error _ -> "trapped"
 $"{sum} {trapped}"
 `);
-  // Failure domains are POSIX only (Domain.run is refused on Windows).
-  if (process.platform !== "win32") {
-    for (const optimization of ["-O0", "-O3"]) {
-      for (const procs of ["1", "4"]) {
-        const run = cli(["run", domained, optimization], true, { TSUZURI_MAXPROCS: procs });
-        assert.equal(lines(run.stdout), "49995000 trapped\n", `Parallel in Domain.run ${optimization} P${procs}`);
-        runs++;
-      }
+  for (const optimization of ["-O0", "-O3"]) {
+    for (const procs of ["1", "4"]) {
+      const run = cli(["run", domained, optimization], true, { TSUZURI_MAXPROCS: procs });
+      assert.equal(lines(run.stdout), "49995000 trapped\n", `Parallel in Domain.run ${optimization} P${procs}`);
+      runs++;
     }
   }
 

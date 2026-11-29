@@ -201,7 +201,6 @@ fn domain_ir_is_deterministic_and_marks_the_runtime() {
     }
 }
 
-#[cfg(unix)]
 fn tsuzuri(arguments: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .args(arguments)
@@ -209,7 +208,6 @@ fn tsuzuri(arguments: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-#[cfg(unix)]
 fn project(name: &str, source: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
         "tsuzuri-domain-{name}-{}-{}",
@@ -224,8 +222,7 @@ fn project(name: &str, source: &str) -> std::path::PathBuf {
     root
 }
 
-/// The target rules; a native Windows build is rejected before them, so they are checked on POSIX hosts.
-#[cfg(unix)]
+/// The target rules for `Domain.run` (`E1038`).
 #[test]
 fn domain_target_errors() {
     let root = project("targets", PROGRAM);
@@ -303,7 +300,6 @@ fn domain_target_errors() {
 /// A runner of a program with `Domain.run` raises every trap to the innermost domain and links src/runtime/trap.c, also
 /// when the selected tests and benches reach no call of it (`main`, an unselected test): the call and its declaration are
 /// pruned, the raise and the tracked heap are not (review of PR #74).
-#[cfg(unix)]
 #[test]
 fn runners_link_the_trap_runtime_when_no_selected_code_calls_domain_run() {
     let in_main = project(
@@ -330,7 +326,11 @@ fn runners_link_the_trap_runtime_when_no_selected_code_calls_domain_run() {
         let tested = succeeds(&["test", directory, "--filter", "doubles"]);
         assert!(tested.contains("1 passed; 0 failed"), "{tested}");
         // The debug runner of the same test, which runs the test with its argument 0.
-        let runner = root.join("runner");
+        let runner = root.join(if cfg!(windows) {
+            "runner.exe"
+        } else {
+            "runner"
+        });
         succeeds(&[
             "test",
             directory,

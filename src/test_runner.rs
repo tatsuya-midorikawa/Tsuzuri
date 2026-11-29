@@ -686,10 +686,13 @@ fn native_runtime_sources(
     platform: Platform,
 ) -> Result<Vec<(&'static str, String)>, Diagnostic> {
     let mut sources = vec![("main.c", include_str!("runtime/test-runner.c").to_owned())];
-    // B10: the failure domains of `Domain.run` and the tracked heap they free.
+    // B10, W35 Phase 2: the failure domains of `Domain.run` and the tracked heap they free.
     if text.contains(TRAP_RUNTIME_DECLARATION) {
-        if !platform.unix() {
-            return Err(domain_on_windows());
+        if !platform.unix() && !platform.windows() {
+            return Err(driver_error_of(
+                DiagnosticKind::DomainTargetUnsupported,
+                "'Domain.run' needs a native POSIX or Windows build with the system allocator",
+            ));
         }
         sources.push(("trap.c", include_str!("runtime/trap.c").to_owned()));
     }
@@ -1082,8 +1085,11 @@ fn compile_native_runner(
     let io_runtime = text.contains("declare i32 @tsuzuri_io_");
     let gpu_runtime = text.contains("declare i32 @tsuzuri_gpu_");
     let trap_runtime = text.contains(TRAP_RUNTIME_DECLARATION);
-    if trap_runtime && !platform.unix() {
-        return Err(domain_on_windows());
+    if trap_runtime && !platform.unix() && !platform.windows() {
+        return Err(driver_error_of(
+            DiagnosticKind::DomainTargetUnsupported,
+            "'Domain.run' needs a native POSIX or Windows build with the system allocator",
+        ));
     }
     let gpu_source = if gpu_runtime {
         llvm::gpu_runtime_source(&text)
@@ -1219,15 +1225,6 @@ fn compile_native_runner(
 /// `Domain.run` and its `@tsuzuri_domain_run` is pruned with the call, and it needs src/runtime/trap.c then too
 /// (the raise and the tracked heap).
 const TRAP_RUNTIME_DECLARATION: &str = "declare void @tsuzuri_trap_raise(";
-
-/// The `E1038` of a native Windows runner of a program with `Domain.run`: the trap runtime is POSIX's.
-fn domain_on_windows() -> Diagnostic {
-    Diagnostic::of(
-        DiagnosticKind::DomainTargetUnsupported,
-        "'Domain.run' needs a native POSIX build with the system allocator: Windows is not supported",
-        Span::default(),
-    )
-}
 
 /// The time that one bench sample aims for: the runner doubles the iteration count up to it.
 pub const BENCH_SAMPLE_NS: u64 = 10_000_000;

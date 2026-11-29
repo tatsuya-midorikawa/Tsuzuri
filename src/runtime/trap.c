@@ -5,8 +5,26 @@
    runs, and the one lock that Tsuzuri code holds while it runs, Mutex.with_lock's, is released
    by the boundary through `tsuzuri_sync_hooks` (F10). A domain (B10, `Domain.run`) is the same
    frame for the call of a pure closure; it nests inside a boundary or another domain. */
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+typedef SRWLOCK tz_lock;
+#define TZ_LOCK_INIT(lock) InitializeSRWLock(lock)
+#define TZ_LOCK_DESTROY(lock) ((void)(lock))
+#define TZ_LOCK(lock) AcquireSRWLockExclusive(lock)
+#define TZ_UNLOCK(lock) ReleaseSRWLockExclusive(lock)
+#else
 #include <pthread.h>
+typedef pthread_mutex_t tz_lock;
+#define TZ_LOCK_INIT(lock) pthread_mutex_init(lock, NULL)
+#define TZ_LOCK_DESTROY(lock) pthread_mutex_destroy(lock)
+#define TZ_LOCK(lock) pthread_mutex_lock(lock)
+#define TZ_UNLOCK(lock) pthread_mutex_unlock(lock)
+#endif
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -16,7 +34,8 @@
    of macOS saves it with a system call (370 ns for an empty domain against 40 ns, measured), so
    macOS uses sigsetjmp(env, 0). The setjmp of glibc and musl already leaves the mask alone, and
    their sigsetjmp needs feature macros that a host which includes this file after its own headers
-   may not have; Windows has no sigsetjmp. */
+   may not have; Windows has no sigsetjmp, and its longjmp lets the OS unwinder walk the .pdata
+   frames that uwtable emits (W07, W35). */
 #if defined(__APPLE__)
 typedef sigjmp_buf tz_jump;
 #define TZ_SETJMP(env) sigsetjmp(env, 0)
@@ -60,6 +79,7 @@ typedef struct {
 
 #ifndef TSUZURI_TRAP_HOOKS_DEFINED
 #define TSUZURI_TRAP_HOOKS_DEFINED
+#define TZ_TRAP_HOOKS_PRESENT 1
 /* Five pointers, as the IR of the host ABI reads them (`[5 x ptr]`, src/llvm_abi.rs): the public
    tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set. The two reserved
    slots were the item and resume hooks of the task pool, which TZ12 removed. */
@@ -69,17 +89,26 @@ struct tz_trap_hooks {
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
+#if defined(_WIN32)
+struct tz_trap_hooks tsuzuri_trap_hooks;
+#else
 __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_hooks;
+#endif
 #endif
 
 /* The runtime of Mutex.with_lock (tzroutine.c, TZ12) installs this when it starts: the boundary calls
    it on the thread whose call trapped, so that the locks that thread took in the call are released. */
 #ifndef TSUZURI_SYNC_HOOKS_DEFINED
 #define TSUZURI_SYNC_HOOKS_DEFINED
+#define TZ_SYNC_HOOKS_PRESENT 1
 struct tz_sync_hooks {
-    void (*abandon)(void);
+    _Atomic(void (*)(void)) abandon;
 };
+#if defined(_WIN32)
+struct tz_sync_hooks tsuzuri_sync_hooks;
+#else
 __attribute__((weak, visibility("hidden"))) struct tz_sync_hooks tsuzuri_sync_hooks;
+#endif
 #endif
 
 struct tz_block;
@@ -87,7 +116,7 @@ struct tz_block;
 /* The owner of the blocks allocated while one tsuzuri_try_<name> call runs (Parallel runs on the
    calling thread inside it). */
 struct tz_boundary {
-    pthread_mutex_t lock;
+    tz_lock lock;
     struct tz_block *volatile blocks;
     struct tz_block **volatile buckets;
     size_t capacity;
@@ -149,7 +178,7 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
        since setjmp is indeterminate once longjmp returns here. */
     struct tz_boundary *volatile boundary = TZ_TRAP_STATE_MALLOC(sizeof *boundary);
     if (!boundary) abort();
-    pthread_mutex_init(&boundary->lock, NULL);
+    TZ_LOCK_INIT(&boundary->lock);
     boundary->blocks = NULL;
     boundary->buckets = NULL;
     boundary->capacity = 0;
@@ -164,10 +193,13 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
     if (TZ_SETJMP(frame.env) == 0) thunk(argument);
     else trapped = 1;
     tz_frame = NULL;
-    if (trapped && tsuzuri_sync_hooks.abandon) tsuzuri_sync_hooks.abandon();
+    if (trapped) {
+        void (*abandon)(void) = atomic_load_explicit(&tsuzuri_sync_hooks.abandon, memory_order_acquire);
+        if (abandon) abandon();
+    }
     /* A finished call hands what is left (results the host owns) over; a trapped one drops it all. */
     tz_boundary_release(boundary, trapped);
-    pthread_mutex_destroy(&boundary->lock);
+    TZ_LOCK_DESTROY(&boundary->lock);
     TZ_TRAP_STATE_FREE(boundary);
     if (trapped && trap) {
         trap->site = frame.site;
@@ -245,9 +277,9 @@ static void tz_domain_hand_over(struct tz_boundary *domain, struct tz_boundary *
     while (block) {
         struct tz_block *next = block->next;
         if (outer) {
-            pthread_mutex_lock(&outer->lock);
+            TZ_LOCK(&outer->lock);
             struct tz_block *moved = tz_block_track(outer, block->pointer);
-            pthread_mutex_unlock(&outer->lock);
+            TZ_UNLOCK(&outer->lock);
             if (!moved) abort();
         }
         TZ_TRAP_FREE(block);
@@ -267,7 +299,7 @@ int32_t tsuzuri_domain_run(void (*thunk)(void *), void *argument, tsuzuri_trap_i
     /* Off the stack, for the reason given in tsuzuri_boundary_run. */
     struct tz_boundary *volatile domain = TZ_TRAP_STATE_MALLOC(sizeof *domain);
     if (!domain) abort();
-    pthread_mutex_init(&domain->lock, NULL);
+    TZ_LOCK_INIT(&domain->lock);
     domain->blocks = NULL;
     domain->buckets = NULL;
     domain->capacity = 0;
@@ -284,7 +316,7 @@ int32_t tsuzuri_domain_run(void (*thunk)(void *), void *argument, tsuzuri_trap_i
     tz_frame = frame.outer;
     if (trapped) tz_boundary_release(domain, 1);
     else tz_domain_hand_over(domain, frame.outer ? frame.outer->owner : NULL);
-    pthread_mutex_destroy(&domain->lock);
+    TZ_LOCK_DESTROY(&domain->lock);
     TZ_TRAP_STATE_FREE(domain);
     if (trapped && trap) {
         trap->site = frame.site;
@@ -299,9 +331,9 @@ void *tsuzuri_tracked_malloc(size_t size) {
     if (!pointer) return NULL;
     struct tz_boundary *owner = tz_frame ? tz_frame->owner : NULL;
     if (owner) {
-        pthread_mutex_lock(&owner->lock);
+        TZ_LOCK(&owner->lock);
         struct tz_block *block = tz_block_track(owner, pointer);
-        pthread_mutex_unlock(&owner->lock);
+        TZ_UNLOCK(&owner->lock);
         if (!block) {
             TZ_TRAP_FREE(pointer);
             return NULL;
@@ -314,9 +346,9 @@ void *tsuzuri_tracked_malloc(size_t size) {
 static struct tz_block *tz_untrack_chain(void *pointer) {
     for (struct tz_frame *frame = tz_frame; frame; frame = frame->outer) {
         struct tz_boundary *owner = frame->owner;
-        pthread_mutex_lock(&owner->lock);
+        TZ_LOCK(&owner->lock);
         struct tz_block *block = tz_block_untrack(owner, pointer);
-        pthread_mutex_unlock(&owner->lock);
+        TZ_UNLOCK(&owner->lock);
         if (block) return block;
     }
     return NULL;
@@ -340,20 +372,20 @@ void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
     if (!owner) return TZ_TRAP_REALLOC(pointer, size);
     /* B10: the block belongs to the innermost owner that tracks it; one that nobody tracks joins the innermost. */
     for (struct tz_frame *frame = tz_frame; frame; frame = frame->outer) {
-        pthread_mutex_lock(&frame->owner->lock);
+        TZ_LOCK(&frame->owner->lock);
         int tracked = frame->owner->capacity != 0 && *tz_block_slot(frame->owner, pointer) != NULL;
-        pthread_mutex_unlock(&frame->owner->lock);
+        TZ_UNLOCK(&frame->owner->lock);
         if (tracked) {
             owner = frame->owner;
             break;
         }
     }
-    pthread_mutex_lock(&owner->lock);
+    TZ_LOCK(&owner->lock);
     struct tz_block *block = owner->capacity ? *tz_block_slot(owner, pointer) : NULL;
     int added = block == NULL;
     if (added) block = tz_block_track(owner, pointer);
     if (!block) {
-        pthread_mutex_unlock(&owner->lock);
+        TZ_UNLOCK(&owner->lock);
         return NULL;
     }
     struct tz_block **slot = tz_block_slot(owner, pointer);
@@ -367,7 +399,7 @@ void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
     } else if (added) {
         TZ_TRAP_FREE(tz_block_untrack(owner, pointer));
     }
-    pthread_mutex_unlock(&owner->lock);
+    TZ_UNLOCK(&owner->lock);
     return next;
 }
 
