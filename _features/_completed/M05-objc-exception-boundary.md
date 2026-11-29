@@ -469,6 +469,10 @@ tz.objc.join.<n>:
 - 後工程: `llvm::header_insertion`（`personality` の前、なければ ` !dbg ` の前、なければ ` {` の前）を `with_stack_probes`・`with_generated_section` が使い、`push_line` と `with_function_attribute` も `personality` の前に足す。`with_blocking_externs` は入力が `declare void @tsuzuri_tz_blocking_enter()` を持てば末尾に足さない（補助関数がその宣言を `intrinsics` に入れる）。
 - `ObjC.exception_name`・`exception_reason` の本体（`objc_exception_text`）: `objc_lookUpClass` が nil でなく `objc_opt_isKindOfClass` が真なら `-name`／`-reason`、そうでなく reason なら `class_respondsToSelector(object_getClass(e), @selector(description))` が真のとき `-description`。文字列は bundle で retain し、`-length`、`tz.alloc`、`-getCharacters:range:`（`[2 x i64]`）、`objc_release` の順で、コンパクト文字列では `tz.string.from_units` に渡す。送信は `blocking_externs` のプログラムで包む。
 
+### 見つけて直した不具合
+
+- M02 の族の判定は、メンバーの結果を構文のまま見ていたので、物体を型の別名（`type Made = NSObject`）か `std::Maybe<C>` で書くと族が当てはまらなかった。`copy`・`new` の +1 の結果を重ねて retain して漏らし、`init` の族は消費する受け手を借用として渡していた（init が受け手を解放した後に Tsuzuri がもう一度 release する）。境界の `Result` の別名と `std::Result` を正しく扱うために、`declare_objc_sends` は結果を `resolve_type` で解決してから族を決めるようにしたので、境界でないメンバーのこの不具合も同時に直った（Copilot の #161 の指摘。`docs/stability.md` に互換の変化を書いた。`tests/objc_exceptions.rs` の `aliases_and_qualified_results_keep_the_family`）。別名も `std::Maybe` も使わないメンバーの出力は変わらない（S2 の比較の対象には該当するメンバーがない）。
+
 ### 検証
 
 - S2（境界を使わないプログラムが変わらないこと）: `tests/fixtures/*`・`examples/*`・`tests/objc/*` の 182 のプロジェクトについて、着手時の HEAD の binary と実装後の binary で、`--emit llvm`（native・`--target aarch64-apple-darwin`・`--target x86_64-unknown-linux-gnu`・`--target wasm32`・native `-O0`）、`--emit header`、`--emit object`、既定の `--target wasm32`、`check --json` の 1,638 の出力（と、それぞれの終了コード・標準出力・標準エラー）を比べ、すべてのバイト列が一致した。違ったのは 8 つの標準エラーで、どれも並列に同じプロジェクトを作った比較の仕組みが出した `kg not updated: another process keeps replacing ...` の 1 行だった（前後のどちらか一方にだけ出る）。

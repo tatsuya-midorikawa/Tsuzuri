@@ -326,7 +326,12 @@ extern class NSObject : ObjC.Object {
     \"initQualified\" init_qualified :: unit -> std::Result<Maybe<Self>, ObjC.Exception>
     \"copySelf\" copy_self :: unit -> std::Result<Self, ObjC.Exception>
     \"describe\" describe :: unit -> Result<NSObject, Ex>
+    \"copyPlain\" copy_plain :: unit -> Plain
+    \"initPlain\" init_plain :: unit -> Maybe<Plain>
+    \"newQualified\" new_qualified :: unit -> std::Maybe<NSObject>
 }
+
+type Plain = NSObject
 ",
     );
     let types = module.types();
@@ -372,6 +377,21 @@ extern class NSObject : ObjC.Object {
     assert_eq!(
         member("describe"),
         (true, false, Some("ref Main.NSObject".to_owned()))
+    );
+    // Found with M05 and fixed for every member: before, an object result written through an
+    // alias or as `std::Maybe` hid the family (a `copy` result was retained a second time and
+    // leaked; an `init` borrowed the receiver that it consumes).
+    assert_eq!(
+        member("copy_plain"),
+        (false, true, Some("ref Main.NSObject".to_owned()))
+    );
+    assert_eq!(
+        member("init_plain"),
+        (false, true, Some("Main.NSObject".to_owned()))
+    );
+    assert_eq!(
+        member("new_qualified"),
+        (false, true, Some("ref Main.NSObject".to_owned()))
     );
 }
 
