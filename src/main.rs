@@ -190,8 +190,8 @@ compile; with --json the report is JSON Lines (tz-audit/1). The check is static 
 run-time sandbox: a package allowed ffi can call any C code.
 `tsuzuri notarize Name.app --keychain-profile NAME` (macOS) sends a bundle that `build --emit app`
 signed with a Developer ID (Tsuzuri.toml [macos] sign_identity, hardened_runtime = true and
-timestamp = true) to Apple's notary service with `xcrun notarytool submit --wait`, then staples
-the ticket with `xcrun stapler staple` and checks it with `stapler validate`. It checks the signature
+timestamp = true) to Apple's notary service with `xcrun notarytool submit` and waits for the result,
+then staples the ticket with `xcrun stapler staple` and checks it with `stapler validate`. It checks the signature
 with codesign first and uploads nothing when the bundle is not ready. It takes no secret: NAME is a
 keychain profile that `xcrun notarytool store-credentials` made once. It does not build the bundle.
 `tsuzuri fix PATH` applies the fixes that diagnostics carry: `certain` ones by default, and `likely`
