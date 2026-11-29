@@ -212,7 +212,7 @@ const DITTO_HINT: &str = "notarize puts the bundle in a zip with ditto from /usr
 /// The bundle as the tools get it: its absolute path, which no tool can read as an option (a relative
 /// `-Probe.app` would be one to codesign, ditto, notarytool and stapler).
 fn absolute(app: &Path) -> Result<std::path::PathBuf, Diagnostic> {
-    std::fs::canonicalize(app).map_err(|error| driver::io_error("resolve bundle", app, error))
+    crate::cache::real_path(app).map_err(|error| driver::io_error("resolve bundle", app, error))
 }
 
 /// The name of the bundle in messages.
