@@ -217,11 +217,9 @@ fn collect_nested(
                     continue;
                 }
             }
-            let mut prefix = Vec::new();
-            fs::File::open(root.join(&relative))
-                .and_then(|file| file.take(4).read_to_end(&mut prefix))
-                .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?;
-            if mach_o_magic(&prefix) {
+            if is_mach_o_file(&root.join(&relative))
+                .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?
+            {
                 found.push(relative);
             }
         }
@@ -445,12 +443,34 @@ pub fn valid_icns(bytes: &[u8]) -> bool {
         && u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize == bytes.len()
 }
 
-/// Whether a file that starts with `prefix` is Mach-O code: thin 64-bit, or a fat file.
+/// How many bytes of a file [`mach_o_magic`] reads.
+pub const MACH_O_PREFIX: usize = 8;
+
+/// The most architectures that a fat file is taken to have. A Java class file starts with the same
+/// `0xCAFEBABE` as a fat Mach-O file, and has its major version (45 or more) where a fat file has its
+/// number of architectures; cctools and LLVM tell them apart the same way.
+const MAX_FAT_ARCHITECTURES: u32 = 30;
+
+/// Whether a file that starts with `prefix` (its first [`MACH_O_PREFIX`] bytes) is Mach-O code: thin
+/// 64-bit, or a fat file (`0xCAFEBABE`, or `0xCAFEBABF` for 64-bit offsets) with 1 to 30 architectures.
 pub fn mach_o_magic(prefix: &[u8]) -> bool {
-    matches!(
-        prefix.get(..4),
-        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xca, 0xfe, 0xba, 0xbf])
-    )
+    match prefix.get(..4) {
+        Some([0xcf, 0xfa, 0xed, 0xfe]) => true,
+        Some([0xca, 0xfe, 0xba, 0xbe] | [0xca, 0xfe, 0xba, 0xbf]) => prefix
+            .get(4..8)
+            .map(|count| u32::from_be_bytes([count[0], count[1], count[2], count[3]]))
+            .is_some_and(|count| (1..=MAX_FAT_ARCHITECTURES).contains(&count)),
+        _ => false,
+    }
+}
+
+/// Whether the file at `path` is Mach-O code ([`mach_o_magic`] of its first bytes).
+fn is_mach_o_file(path: &Path) -> io::Result<bool> {
+    let mut prefix = Vec::with_capacity(MACH_O_PREFIX);
+    fs::File::open(path)?
+        .take(MACH_O_PREFIX as u64)
+        .read_to_end(&mut prefix)?;
+    Ok(mach_o_magic(&prefix))
 }
 
 fn invalid_input(message: String) -> Diagnostic {
@@ -538,11 +558,7 @@ impl Inputs {
             let code = if metadata.is_dir() {
                 relative.extension() == Some(OsStr::new("framework"))
             } else if metadata.is_file() {
-                let mut prefix = Vec::new();
-                fs::File::open(&entry.source)
-                    .and_then(|file| file.take(4).read_to_end(&mut prefix))
-                    .map_err(|error| unreadable(relative, error))?;
-                mach_o_magic(&prefix)
+                is_mach_o_file(&entry.source).map_err(|error| unreadable(relative, error))?
             } else {
                 false
             };

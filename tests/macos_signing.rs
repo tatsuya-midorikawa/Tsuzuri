@@ -285,6 +285,15 @@ fn nested_code_is_listed_deepest_first() {
     );
     write("Versions/A/Libraries/libhelper.dylib", &mach_o);
     write("Versions/A/Libraries/notes.txt", b"notes");
+    // A Java class file starts with 0xCAFEBABE like a fat Mach-O file: it is a resource, not code.
+    write(
+        "Versions/A/Resources/Java/Main.class",
+        &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 0x1d],
+    );
+    write(
+        "Versions/A/Libraries/libfat.dylib",
+        &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, 0, 0],
+    );
     write(
         "Versions/A/Frameworks/Inner.framework/Versions/B/Inner",
         &mach_o,
@@ -319,6 +328,7 @@ fn nested_code_is_listed_deepest_first() {
             "Versions/A/Frameworks/Inner.framework/Versions/B/Helpers/tool",
             "Versions/A/Frameworks/Inner.framework",
             "Versions/A/Frameworks/Shallow.framework",
+            "Versions/A/Libraries/libfat.dylib",
             "Versions/A/Libraries/libhelper.dylib",
         ]
     );

@@ -358,8 +358,17 @@ fn mach_o_min_version_reads_build_version() {
     assert_eq!(mach_o_min_version(&none), None);
     // The magics of the code that `embed` takes.
     assert!(mach_o_magic(&thin));
-    assert!(mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0]));
-    assert!(mach_o_magic(&[0xca, 0xfe, 0xba, 0xbf]));
+    // A fat file: its number of architectures (big endian) follows the magic.
+    assert!(mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]));
+    assert!(mach_o_magic(&[0xca, 0xfe, 0xba, 0xbf, 0, 0, 0, 1]));
+    assert!(mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 30]));
+    assert!(!mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0]));
+    assert!(!mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 31]));
+    // A Java class file has the same magic and its version there: minor 0, major 52 (Java 8) or 45.
+    assert!(!mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]));
+    assert!(!mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 3, 0, 45]));
+    // Too short to tell.
+    assert!(!mach_o_magic(&[0xca, 0xfe, 0xba, 0xbe, 0, 0]));
     assert!(!mach_o_magic(b"#!/bin/sh"));
     assert!(!mach_o_magic(&[0xcf, 0xfa, 0xed]));
 }
