@@ -59,6 +59,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("Monoids", 0),
     ("Mutex", 0),
     ("Net", 28),
+    // M23: the opaque record `Weak` alone; the functions of `ObjC` are builtins.
+    ("ObjC", 0),
     ("Once", 1),
     ("OnceValue", 0),
     ("Os", 6),

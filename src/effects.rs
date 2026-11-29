@@ -4242,7 +4242,8 @@ mod tests {
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
         // NC11 added 2 Os builtins of the mappings and 3 pure ones.
         // M10 added `ObjC.with_autorelease_pool`, of the effect `extern`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 184);
+        // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 187);
         assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 214);
     }
 
@@ -4262,12 +4263,14 @@ mod tests {
 
     #[test]
     fn alloc_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.alloc), 85);
+        // M23: `ObjC.weak` and `ObjC.copy_weak` allocate the box of a weak reference.
+        assert_eq!(count(|facts| facts.alloc), 87);
     }
 
     #[test]
     fn trap_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.trap), 62);
+        // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
+        assert_eq!(count(|facts| facts.trap), 64);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 
