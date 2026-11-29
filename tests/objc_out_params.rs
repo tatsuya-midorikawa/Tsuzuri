@@ -277,7 +277,7 @@ export def run :: i64 = \\() ->
         .and_then(|rest| rest.split(')').next())
         .unwrap();
     assert!(
-        lines[call - 1].starts_with(&format!("  store ptr "))
+        lines[call - 1].starts_with("  store ptr ")
             && lines[call - 1].ends_with(&format!("ptr {temporary}")),
         "{}",
         lines[call - 2..=call + 2].join("\n")
