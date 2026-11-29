@@ -1,12 +1,14 @@
 // `tsuzuri watch` end to end: each run prints what the same command prints on its own, a save
 // that changes the text starts a run (also when the length and the modification time stay the
-// same), and a touch does not.
+// same), and a touch does not. A save here writes its file in one step (`save`), so the run that
+// follows it reads its text; a save in two steps (truncated, then written) may start a run of the
+// empty file first, and the run of its text follows (section 14).
 // usage: node tests/watch.mjs [target/release/tsuzuri]
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "tsuzuri-watch-")));
@@ -69,10 +71,29 @@ function watch(args, program = compiler, extra = {}) {
   return state;
 }
 
-// Writes a file and sets its modification time to the fixed one.
+// Writes a file in one step and sets its modification time to the fixed one. `writeFileSync` truncates the file and
+// writes it with two system calls, and a watch that polls between them reads an empty file and runs on it (the run of
+// the text follows): on a loaded runner that made the run after a save the run of the empty file (exit code 0 where an
+// error was expected, tests/watch.mjs:101 on linux-arm64). A text of the file's own length is written over the old one
+// in place, which keeps the file (its device and inode, so only the status-change time tells the save apart when the
+// modification time is set back); any other text is written next to the file and renamed over it. The temporary name is
+// hidden and has no `.tz` extension, so no watch reads it.
 function save(path, text) {
-  writeFileSync(path, text);
-  utimesSync(path, fixed, fixed);
+  const bytes = Buffer.from(text);
+  if (existsSync(path) && statSync(path).size === bytes.length) {
+    const descriptor = openSync(path, "r+");
+    try {
+      writeSync(descriptor, bytes, 0, bytes.length, 0);
+    } finally {
+      closeSync(descriptor);
+    }
+    utimesSync(path, fixed, fixed);
+    return;
+  }
+  const temporary = join(dirname(path), `.${basename(path)}.saving`);
+  writeFileSync(temporary, bytes);
+  utimesSync(temporary, fixed, fixed);
+  renameSync(temporary, path);
 }
 
 try {
@@ -243,6 +264,28 @@ try {
     }
   }
 
+  // 14: a save in two steps, as `writeFileSync` makes one when the writer pauses between them: the file is truncated,
+  // and written after more than one poll. The watch may run on the empty file in between (a valid program, exit code
+  // 0), and the run of the final text always follows, with nothing after it.
+  save(main, "42\n");
+  const stepping = watch(["check", "app"]);
+  assert.equal((await stepping.run(1)).exit, 0);
+  const descriptor = openSync(main, "w");
+  await pause(400);
+  writeSync(descriptor, "missing\n");
+  closeSync(descriptor);
+  const final = cold(["check", "app"]);
+  let settled = await stepping.run(2);
+  if (settled.exit === 0) {
+    assert.equal(settled.stderr, "", "a run in between is the run of the empty file");
+    settled = await stepping.run(3);
+  }
+  assert.equal(settled.exit, 1);
+  assert.equal(settled.stderr, final.stderr);
+  await pause(2_500);
+  assert.equal(stepping.runs.length, settled.run, "no run follows the run of the final text");
+  stepping.stop();
+
   // 13: TSUZURI_TIME_PASSES reports each run alone: the phases of an earlier run are not summed in.
   save(main, "42\n");
   const timed = watch(["check", "app"], compiler, { TSUZURI_TIME_PASSES: "1" });
@@ -256,7 +299,7 @@ try {
   assert.ok(!JSON.parse(reports(timedSecond)[0]).phases.some((phase) => phase.name === "specialize"), "a failed run has no specialize phase");
   timed.stop();
 
-  console.log(`Watch: runs equal the commands alone, same-length same-time edits, additions, removals, new directories, touches, JSON status lines, build, test, usage errors${process.platform === "win32" ? "" : " and a replaced compiler"} passed`);
+  console.log(`Watch: runs equal the commands alone, same-length same-time edits, additions, removals, new directories, touches, a save in two steps, JSON status lines, build, test, usage errors${process.platform === "win32" ? "" : " and a replaced compiler"} passed`);
 } finally {
   for (const child of children) child.kill("SIGTERM");
   // Windows ends a killed process after kill() returns, and a directory it still uses cannot be removed (EPERM, EBUSY).
