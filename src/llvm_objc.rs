@@ -1,6 +1,6 @@
-//! The Objective-C lowering (M01, M02, M10): class and selector references, the module flags of
-//! an Objective-C image, retain and release, the autorelease pools, and the functions of the
-//! built-in module `ObjC`.
+//! The Objective-C lowering (M01, M02, M05, M10): class and selector references, the module flags
+//! of an Objective-C image, retain and release, the autorelease pools, the exception boundaries,
+//! and the functions of the built-in module `ObjC`.
 //!
 //! The shapes follow what clang emits for `-fobjc-arc` on an arm64 Apple target (classrefs,
 //! selrefs, `@llvm.compiler.used`, the six module flags). Retain and release are plain calls of
@@ -11,7 +11,7 @@ use super::*;
 
 /// The libobjc functions that the compiler calls, with their `declare` lines. The IR declares
 /// each one once, and only when the program's own `extern` does not declare the symbol already.
-const RUNTIME: [(&str, &str); 6] = [
+const RUNTIME: [(&str, &str); 12] = [
     ("objc_retain", "declare ptr @objc_retain(ptr)"),
     ("objc_release", "declare void @objc_release(ptr)"),
     (
@@ -31,7 +31,29 @@ const RUNTIME: [(&str, &str); 6] = [
         "objc_autoreleasePoolPop",
         "declare void @objc_autoreleasePoolPop(ptr)",
     ),
+    // M05: the landing pad of a boundary, as clang's `@catch (id e)`. No SDK header declares
+    // the personality.
+    (
+        "__objc_personality_v0",
+        "declare i32 @__objc_personality_v0(...)",
+    ),
+    ("objc_begin_catch", "declare ptr @objc_begin_catch(ptr)"),
+    ("objc_end_catch", "declare void @objc_end_catch()"),
+    // M05: what `ObjC.exception_name` and `ObjC.exception_reason` ask of the caught object.
+    ("objc_lookUpClass", "declare ptr @objc_lookUpClass(ptr)"),
+    ("object_getClass", "declare ptr @object_getClass(ptr)"),
+    (
+        "class_respondsToSelector",
+        "declare zeroext i1 @class_respondsToSelector(ptr, ptr)",
+    ),
 ];
+
+/// M05: the type information that a landing pad names to catch every Objective-C object, as
+/// clang's `@catch (id e)` (`struct _objc_typeinfo`).
+const EHTYPE_ID: &str = "@OBJC_EHTYPE_id = external global { ptr, ptr, ptr }";
+/// M05: the runtime name of the class that `ObjC.exception_name` and `ObjC.exception_reason`
+/// look up.
+const EXCEPTION_CLASS_NAME: &str = "@tz.objc.exception.class = private unnamed_addr constant [12 x i8] c\"NSException\\00\", align 1";
 
 /// The pool of a console `@main` (M10): the push before the call of the entry, and the pop.
 pub(super) const MAIN_POOL_PUSH: &str = "  %tz.pool = call ptr @objc_autoreleasePoolPush()\n";
@@ -64,6 +86,11 @@ pub(super) struct ObjcGlobals {
     /// The constant NSStrings of `ObjC.literal`, numbered in the order of their first use, by
     /// their UTF-16 code units (M02).
     cfstrings: BTreeMap<Vec<u16>, usize>,
+    /// The helpers of the exception boundaries (M05): the number of each shape of call, by the
+    /// text of its definition before and after the name, numbered in the order of first use.
+    boundaries: BTreeMap<(String, String), usize>,
+    /// Some code reads the name or the reason of a caught exception (M05).
+    exception_text: bool,
 }
 
 impl ObjcGlobals {
@@ -101,6 +128,50 @@ impl ObjcGlobals {
 /// The one declaration of `objc_msgSend`, as clang writes it (M02 D11).
 const MSG_SEND_DECLARE: &str = "declare ptr @objc_msgSend(ptr, ptr, ...)";
 
+/// M05: the type that a parameter of a boundary's helper takes for the C argument type `ty` of
+/// the call: `ty` without its parameter attributes (`i1 zeroext`, `ptr sret([24 x i8])`), which
+/// only the call itself carries.
+fn bare_parameter(ty: &str) -> &str {
+    [
+        " zeroext", " signext", " sret(", " byval(", " align ", " noundef", " inreg",
+    ]
+    .iter()
+    .filter_map(|attribute| ty.find(attribute))
+    .min()
+    .map_or(ty, |end| &ty[..end])
+}
+
+/// M05: the type that a boundary's helper returns for the C result type `ty` of the call: `ty`
+/// without its return attributes (`zeroext i1`).
+fn bare_result(ty: &str) -> &str {
+    ty.strip_prefix("zeroext ")
+        .or_else(|| ty.strip_prefix("signext "))
+        .unwrap_or(ty)
+}
+
+/// M05: how a boundary's helper calls the host: the callee, its C result type, the C type of
+/// each argument, the attached-call bundle of a +0 object result, whether a plain retain follows
+/// a result that the canonical C type lowers to `i64` (W14), and whether the call is a blocking
+/// call of the scheduler (TZ08).
+pub(super) struct BoundaryCall<'a> {
+    pub(super) callee: &'a str,
+    pub(super) output: &'a str,
+    pub(super) types: &'a [String],
+    pub(super) bundle: &'a str,
+    pub(super) retain_plain: bool,
+    pub(super) blocking: bool,
+}
+
+/// M05: where a boundary's call stands once the helper returned: the result of a call that
+/// returned (`None` for a void one), in the block where the caller goes on; the `Error` value
+/// and the block that it comes from; and the block where both paths join.
+pub(super) struct BoundaryPaths {
+    pub(super) value: Option<String>,
+    error: String,
+    error_block: String,
+    join: String,
+}
+
 /// M02 spec 5: the extension attribute of `ty` where a message passes or returns it in its own
 /// width: `zeroext` for `bool` and the unsigned 8- and 16-bit integers, `signext` for the signed
 /// ones. `None` for every other type, which a message passes as an `extern def` does.
@@ -118,6 +189,318 @@ pub(crate) fn class_symbol(runtime_name: &str) -> String {
 }
 
 impl FunctionEmitter<'_, '_> {
+    /// M05: calls the host through the helper of an exception boundary and branches on what came
+    /// back. The helper is the only function of the program with a personality: it invokes the
+    /// host, catches an Objective-C object (`@catch (id e)`), and keeps it with one retain
+    /// between `objc_begin_catch` and `objc_end_catch`. It is `noinline`, so no Tsuzuri function
+    /// gets an unwind table from it: an exception that a call without a boundary lets through
+    /// still stops at the first Tsuzuri frame instead of unwinding it (D-10), whatever LLVM
+    /// inlines or turns into a tail call. `arguments` are the call's arguments, each the matching
+    /// entry of `call.types` followed by its value. The path of a caught exception builds
+    /// `Error` of `full_result` and goes to the join; the returned path goes on in a new block.
+    pub(super) fn objc_boundary_call(
+        &mut self,
+        call: &BoundaryCall<'_>,
+        arguments: &[String],
+        full_result: &Type,
+    ) -> BoundaryPaths {
+        let void = call.output == "void";
+        let returned = if call.retain_plain {
+            "ptr"
+        } else {
+            bare_result(call.output)
+        };
+        let result = if void {
+            "{ i1, ptr }".to_owned()
+        } else {
+            format!("{{ i1, ptr, {returned} }}")
+        };
+        let parameters: Vec<String> = call
+            .types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| format!("{} %a{index}", bare_parameter(ty)))
+            .collect();
+        let passed: Vec<String> = call
+            .types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| format!("{ty} %a{index}"))
+            .collect();
+        let mut body = String::from("entry:\n");
+        if call.blocking {
+            body.push_str("  call void @tsuzuri_tz_blocking_enter()\n");
+        }
+        let _ = writeln!(
+            body,
+            "  {}invoke {} @{}({}){} to label %ok unwind label %catch",
+            if void { "" } else { "%r = " },
+            call.output,
+            call.callee,
+            passed.join(", "),
+            call.bundle
+        );
+        // The landing pad comes first in the text, so that the pass that brackets extern calls
+        // (`with_blocking_externs`) finds its calls inside the bracket of the invoke.
+        body.push_str("catch:\n  %lp = landingpad { ptr, i32 } catch ptr @OBJC_EHTYPE_id\n  %raw = extractvalue { ptr, i32 } %lp, 0\n  %object = call ptr @objc_begin_catch(ptr %raw)\n  %kept = call ptr @objc_retain(ptr %object)\n  call void @objc_end_catch()\n");
+        if call.blocking {
+            body.push_str("  call void @tsuzuri_tz_blocking_exit()\n");
+        }
+        let _ = writeln!(
+            body,
+            "  %flag = insertvalue {result} zeroinitializer, i1 true, 0\n  %caught = insertvalue {result} %flag, ptr %kept, 1\n  ret {result} %caught\nok:"
+        );
+        let value = if call.retain_plain {
+            // M10 D11: the plain retain of a +0 result is inside the blocking call.
+            body.push_str("  %pointer = inttoptr i64 %r to ptr\n  %retained = call ptr @objc_retainAutoreleasedReturnValue(ptr %pointer)\n");
+            "%retained"
+        } else {
+            "%r"
+        };
+        if call.blocking {
+            body.push_str("  call void @tsuzuri_tz_blocking_exit()\n");
+        }
+        if void {
+            let _ = writeln!(body, "  ret {result} zeroinitializer");
+        } else {
+            let _ = writeln!(
+                body,
+                "  %value = insertvalue {result} zeroinitializer, {returned} {value}, 2\n  ret {result} %value"
+            );
+        }
+        let shape = (
+            result.clone(),
+            format!(
+                "({}) noinline nounwind personality ptr @__objc_personality_v0 {{\n{body}}}",
+                parameters.join(", ")
+            ),
+        );
+        let objc = &mut self.globals.objc;
+        for symbol in [
+            "__objc_personality_v0",
+            "objc_begin_catch",
+            "objc_end_catch",
+            "objc_retain",
+        ] {
+            objc.runtime(symbol);
+        }
+        if call.retain_plain {
+            objc.runtime("objc_retainAutoreleasedReturnValue");
+        }
+        let next = objc.boundaries.len();
+        let number = *objc.boundaries.entry(shape).or_insert(next);
+        if call.blocking {
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_blocking_enter()".into());
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_blocking_exit()".into());
+        }
+        let values: Vec<String> = call
+            .types
+            .iter()
+            .zip(arguments)
+            .map(|(ty, argument)| {
+                let value = argument
+                    .strip_prefix(ty.as_str())
+                    .and_then(|rest| rest.strip_prefix(' '))
+                    .expect("an argument is its type and its value");
+                format!("{} {value}", bare_parameter(ty))
+            })
+            .collect();
+        let pair = self.value(format!(
+            "call {result} @tz.objc.boundary.{number}({})",
+            values.join(", ")
+        ));
+        let caught = self.value(format!("extractvalue {result} {pair}, 0"));
+        let ok_block = self.label();
+        let catch_block = self.label();
+        let join = self.label();
+        self.branch(&caught, &catch_block, &ok_block);
+        self.begin(&catch_block);
+        let exception = self.value(format!("extractvalue {result} {pair}, 1"));
+        let error = self.result_case(full_result, "Error", Some(exception));
+        let error_block = self.block.clone();
+        self.jump(&join);
+        self.begin(&ok_block);
+        let value = (!void).then(|| self.value(format!("extractvalue {result} {pair}, 2")));
+        BoundaryPaths {
+            value,
+            error,
+            error_block,
+            join,
+        }
+    }
+
+    /// M05: ends the returned path of a boundary with `Ok output` and joins the caught one.
+    /// Returns the `Result` in the join block, where the caller frees what the call borrowed.
+    pub(super) fn objc_boundary_join(
+        &mut self,
+        paths: BoundaryPaths,
+        full_result: &Type,
+        output: String,
+    ) -> String {
+        let ok = self.result_case(full_result, "Ok", Some(output));
+        let ok_block = self.block.clone();
+        self.jump(&paths.join);
+        self.begin(&paths.join);
+        let llvm = self.ty(full_result);
+        self.value(format!(
+            "phi {llvm} [ {}, %{} ], [ {ok}, %{ok_block} ]",
+            paths.error, paths.error_block
+        ))
+    }
+
+    /// The value of case `name` of the standard `Result` type `ty` with `payload`.
+    fn result_case(&mut self, ty: &Type, name: &str, payload: Option<String>) -> String {
+        let Type::Union(id, arguments) = ty else {
+            unreachable!("a boundary returns Result")
+        };
+        let case = self.module.unions[*id]
+            .cases
+            .iter()
+            .position(|(case, _)| case == name)
+            .expect("Result has Ok and Error");
+        let payload_type = if name == "Ok" {
+            &arguments[0]
+        } else {
+            &arguments[1]
+        };
+        let llvm = self.ty(payload_type);
+        self.construct_value(ty, case, payload.map(|value| (value, llvm)))
+    }
+
+    /// M05: the body of `ObjC.exception_name` (`reason` false) and `ObjC.exception_reason`: the
+    /// `-name` or `-reason` of an NSException, else for the reason the `-description` of an
+    /// object that answers it, copied unit for unit into a new string; an empty string when there
+    /// is no such text (nil included). Whether the object is an NSException is asked of the
+    /// runtime (`objc_lookUpClass`), so no program needs CoreFoundation linked for it. The text
+    /// is retained over the copy and released after it, as ARC would.
+    pub(super) fn objc_exception_text(&mut self, reason: bool) -> String {
+        self.globals.objc.exception_text = true;
+        self.globals.objc.msg_send();
+        let object = self.value("load ptr, ptr %arg0");
+        self.globals.objc.runtime("objc_lookUpClass");
+        let class = self.value("call ptr @objc_lookUpClass(ptr @tz.objc.exception.class)");
+        let loaded = self.value(format!("icmp ne ptr {class}, null"));
+        let kind_block = self.label();
+        let other_block = self.label();
+        let text_block = self.label();
+        self.branch(&loaded, &kind_block, &other_block);
+        self.begin(&kind_block);
+        self.globals.objc.runtime("objc_opt_isKindOfClass");
+        let exception = self.value(format!(
+            "call i1 @objc_opt_isKindOfClass(ptr {object}, ptr {class})"
+        ));
+        let named_block = self.label();
+        self.branch(&exception, &named_block, &other_block);
+        self.begin(&named_block);
+        let named = self.objc_text_send(&object, if reason { "reason" } else { "name" });
+        let from_named = self.block.clone();
+        self.jump(&text_block);
+        self.begin(&other_block);
+        let mut incoming = vec![format!("[ {named}, %{from_named} ]")];
+        if reason {
+            self.globals.objc.runtime("object_getClass");
+            self.globals.objc.runtime("class_respondsToSelector");
+            let object_class = self.value(format!("call ptr @object_getClass(ptr {object})"));
+            let selector = self.objc_selref("description");
+            let answers = self.value(format!(
+                "call zeroext i1 @class_respondsToSelector(ptr {object_class}, ptr {selector})"
+            ));
+            let describe_block = self.label();
+            let from_other = self.block.clone();
+            self.branch(&answers, &describe_block, &text_block);
+            incoming.push(format!("[ null, %{from_other} ]"));
+            self.begin(&describe_block);
+            let described = self.objc_text_send(&object, "description");
+            incoming.push(format!("[ {described}, %{} ]", self.block));
+            self.jump(&text_block);
+        } else {
+            incoming.push(format!("[ null, %{} ]", self.block));
+            self.jump(&text_block);
+        }
+        self.begin(&text_block);
+        let text = self.value(format!("phi ptr {}", incoming.join(", ")));
+        let present = self.value(format!("icmp ne ptr {text}, null"));
+        let length_block = self.label();
+        let copy_block = self.label();
+        let from_text = self.block.clone();
+        self.branch(&present, &length_block, &copy_block);
+        self.begin(&length_block);
+        let selector = self.objc_selref("length");
+        let counted = self.objc_bracketed(format!(
+            "call i64 @objc_msgSend(ptr {text}, ptr {selector})"
+        ));
+        let from_length = self.block.clone();
+        self.jump(&copy_block);
+        self.begin(&copy_block);
+        let length = self.value(format!(
+            "phi i64 [ 0, %{from_text} ], [ {counted}, %{from_length} ]"
+        ));
+        let valid = self.value(format!("icmp ule i64 {length}, 9007199254740991"));
+        self.guard(&valid, TrapKind::AllocationSize);
+        let (_, data) = self.allocate_array(&Type::Integer(16, false), &length);
+        let units = self.value(format!("icmp ne i64 {length}, 0"));
+        let units_block = self.label();
+        let done_block = self.label();
+        self.branch(&units, &units_block, &done_block);
+        self.begin(&units_block);
+        // `-getCharacters:range:` takes the NSRange by value, as clang passes it: `[2 x i64]`.
+        let range = self.value(format!("insertvalue [2 x i64] zeroinitializer, i64 {length}, 1"));
+        let selector = self.objc_selref("getCharacters:range:");
+        self.objc_bracketed(format!(
+            "call void @objc_msgSend(ptr {text}, ptr {selector}, ptr {data}, [2 x i64] {range})"
+        ));
+        self.jump(&done_block);
+        self.begin(&done_block);
+        self.objc_release(&text);
+        if self.globals.strings == StringForm::Compact {
+            // Units that are all at most 0xFF become a Latin-1 string.
+            return self.value(format!(
+                "call %tz.string @tz.string.from_units(ptr {data}, i64 {length})"
+            ));
+        }
+        let string = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {data}, 0"
+        ));
+        self.value(format!("insertvalue %tz.string {string}, i64 {length}, 1"))
+    }
+
+    /// M05: sends `selector`, which returns an NSString at +0 or nil, and retains the result with
+    /// the attached-call bundle (M01 D6).
+    fn objc_text_send(&mut self, object: &str, selector: &str) -> String {
+        let selector = self.objc_selref(selector);
+        self.globals.objc.attached_call();
+        self.objc_bracketed(format!(
+            "call ptr @objc_msgSend(ptr {object}, ptr {selector}){ATTACHED_CALL}"
+        ))
+    }
+
+    /// M05: `call` (a message send), as a blocking call of the scheduler where the program's
+    /// extern calls are (TZ08): the readers of an exception send as a member send does, and an
+    /// object result is retained inside the bracket (M10 D11). Returns the call's value; a void
+    /// call returns an empty string.
+    fn objc_bracketed(&mut self, call: String) -> String {
+        let blocking = self.globals.blocking_externs;
+        if blocking {
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_blocking_enter()".into());
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_blocking_exit()".into());
+            self.instruction("call void @tsuzuri_tz_blocking_enter()");
+        }
+        let value = if call.starts_with("call void ") {
+            self.instruction(call);
+            String::new()
+        } else {
+            self.value(call)
+        };
+        if blocking {
+            self.instruction("call void @tsuzuri_tz_blocking_exit()");
+        }
+        value
+    }
+
     /// Reads the reference of the class `runtime_name`: its class object. A class declared
     /// `@weak` that this system does not have reports its symbol and traps (M17).
     pub(super) fn objc_classref(&mut self, runtime_name: &str) -> String {
@@ -395,6 +778,31 @@ pub(super) fn finish(globals: &mut Globals, output: &mut String) {
             output,
             "@tz.objc.cfstring.{number} = private global {{ ptr, i32, ptr, i64 }} {{ ptr @__CFConstantStringClassReference, i32 {flags}, ptr @tz.objc.cfstring.data.{number}, i64 {length} }}, section \"__DATA,__cfstring\", align 8"
         );
+    }
+    // M05: the helpers of the boundaries, the type information that their landing pads catch,
+    // and the class name that the readers of a caught exception look up. A program that
+    // declares `OBJC_EHTYPE_id` as a data symbol (M06) has its global already.
+    let mut boundaries: Vec<(&(String, String), usize)> = objc
+        .boundaries
+        .iter()
+        .map(|(shape, number)| (shape, *number))
+        .collect();
+    boundaries.sort_by_key(|(_, number)| *number);
+    for ((result, rest), number) in &boundaries {
+        let _ = writeln!(
+            output,
+            "\ndefine internal {result} @tz.objc.boundary.{number}{rest}"
+        );
+    }
+    if !boundaries.is_empty()
+        && !output
+            .lines()
+            .any(|line| line.starts_with("@OBJC_EHTYPE_id = "))
+    {
+        let _ = writeln!(output, "{EHTYPE_ID}");
+    }
+    if objc.exception_text {
+        let _ = writeln!(output, "{EXCEPTION_CLASS_NAME}");
     }
     let mut declarations: Vec<&str> = RUNTIME
         .iter()

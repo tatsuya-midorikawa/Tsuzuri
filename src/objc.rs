@@ -160,6 +160,8 @@ pub struct ObjcClasses {
     pub categories: BTreeMap<String, ObjcCategoryInfo>,
     /// Some type of the program names `ObjC.Object`, so object values exist without a class.
     pub object_used: bool,
+    /// Some type of the program names `ObjC.Exception` (M05), whose values own an object too.
+    pub exception_used: bool,
 }
 
 impl ObjcClasses {
@@ -170,7 +172,7 @@ impl ObjcClasses {
     /// Whether the program can hold an Objective-C object value at all: it declares a class or
     /// names `ObjC.Object`. The analyses of object values skip a program without either.
     pub fn has_objects(&self) -> bool {
-        !self.classes.is_empty() || self.object_used
+        !self.classes.is_empty() || self.object_used || self.exception_used
     }
 
     /// Whether `ancestor` is `class` itself or a class of its declared chain. `ObjC.Object` is

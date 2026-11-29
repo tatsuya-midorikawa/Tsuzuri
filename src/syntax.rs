@@ -991,6 +991,9 @@ pub const OBJC_OBJECT: &str = "ObjC.Object";
 pub const OBJC_CLASS: &str = "ObjC.Class";
 /// Objective-C's `SEL`, a copy handle (M01).
 pub const OBJC_SEL: &str = "ObjC.Sel";
+/// The object that an Objective-C exception boundary caught (M05): a `sync` object type whose
+/// root is `ObjC.Object` and which only a boundary makes.
+pub const OBJC_EXCEPTION: &str = "ObjC.Exception";
 
 /// `extern ["RuntimeName"] class [sync] Name : Base [{ members }]`: an Objective-C class as a
 /// type (M01), with the methods that the program sends to it (M02).

@@ -1959,6 +1959,16 @@ fn tzroutine_boundaries(module: &CheckedModule) -> BTreeSet<String> {
     boundaries
 }
 
+/// Where a pass that adds a function attribute or a `section` to the header line `header` of a
+/// `define` inserts it: before `personality`, which LLVM reads after both (M05: a boundary's
+/// helper has one), else before the debug location, else before the body's brace.
+pub(crate) fn header_insertion(header: &str) -> Option<usize> {
+    header
+        .find(" personality ")
+        .or_else(|| header.find(" !dbg "))
+        .or_else(|| header.rfind(" {"))
+}
+
 /// Makes every function of a program that spawns probe the pages of a frame larger than a page as
 /// it allocates the frame (TZ02). With `probe` false (Windows, whose code probes with `__chkstk`
 /// anyway) only the allocas move. A frame can be larger than the 128 KiB guard of a tzroutine's
@@ -1971,7 +1981,7 @@ pub(crate) fn with_stack_probes(ir: String, probe: bool) -> String {
     while let Some(line) = lines.next() {
         let header = line.trim_end();
         let at = (header.starts_with("define ") && header.ends_with('{'))
-            .then(|| header.find(" !dbg ").or_else(|| header.rfind(" {")))
+            .then(|| header_insertion(header))
             .flatten();
         let Some(at) = at.filter(|_| !header.contains("\"probe-stack\"")) else {
             output.push_str(line);
@@ -2123,6 +2133,7 @@ pub(crate) fn with_blocking_externs(
     let mut calls = false;
     let mut callbacks = false;
     let mut callback_scopes = false;
+    let mut declared = false;
     let mut bracket_depth = 0usize;
     let mut lines = ir.split_inclusive('\n');
     while let Some(line) = lines.next() {
@@ -2167,6 +2178,11 @@ pub(crate) fn with_blocking_externs(
             continue;
         }
         let body = line.trim_start();
+        // M05: the helper of an exception boundary brackets its invoke itself and declares the
+        // two functions; they are declared once.
+        if body.starts_with("declare void @tsuzuri_tz_blocking_enter()") {
+            declared = true;
+        }
         if !body.starts_with("declare ") {
             match direct_callee(body) {
                 Some("tsuzuri_tz_blocking_enter") => {
@@ -2196,7 +2212,7 @@ pub(crate) fn with_blocking_externs(
         }
         output.push_str(line);
     }
-    if calls {
+    if calls && !declared {
         output.push_str(
             "declare void @tsuzuri_tz_blocking_enter()\ndeclare void @tsuzuri_tz_blocking_exit()\n",
         );
@@ -4774,8 +4790,10 @@ pub(crate) fn validate_objc_target(
     for &id in reachable {
         let function = &module.functions[id];
         let span = if let TypedExprKind::HostCall(import, _) = &function.body.kind {
-            // M02: a message send is a use whatever its types are.
+            // M02: a message send is a use whatever its types are; so is an exception boundary
+            // (M05), whose personality and landing pad are libobjc's.
             (import.objc.is_some()
+                || import.objc_boundary
                 || function
                     .signature
                     .parameters
@@ -9494,7 +9512,12 @@ fn emit_builtin(
                 || builtin.is_wait()
                 || builtin.is_context()
                 || builtin.is_anchor()
-                || builtin == Builtin::ObjcWithAutoreleasePool =>
+                || matches!(
+                    builtin,
+                    Builtin::ObjcWithAutoreleasePool
+                        | Builtin::ObjcExceptionName
+                        | Builtin::ObjcExceptionReason
+                ) =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9655,6 +9678,11 @@ fn emit_typed_builtin(
         emitter.routine_builtin(instance.builtin, ty)
     } else if instance.builtin == Builtin::ObjcWithAutoreleasePool {
         emitter.objc_with_autorelease_pool(ty)
+    } else if matches!(
+        instance.builtin,
+        Builtin::ObjcExceptionName | Builtin::ObjcExceptionReason
+    ) {
+        emitter.objc_exception_text(instance.builtin == Builtin::ObjcExceptionReason)
     } else if instance.builtin.is_main_thread() {
         emitter.main_thread_builtin(instance.builtin, ty)
     } else if instance.builtin.is_channel() {

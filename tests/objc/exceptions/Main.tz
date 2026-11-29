@@ -1,0 +1,211 @@
+// M05: the Objective-C exception boundary, end to end. tests/objc_exceptions.mjs links this program
+// with tests/objc_exceptions_host.m and tests/objc_exceptions_cxx.cpp and runs one case for each
+// argument. The names, the reasons and the retain counts come from the host; the suite holds the
+// expected lines.
+
+@c_layout
+record TzPair { a: i64, b: i64 }
+
+@trusted
+extern class NSObject : ObjC.Object
+
+@trusted
+extern class TzThrower : NSObject {
+    class "new" make :: unit -> Self
+    boom :: unit -> Result<unit, ObjC.Exception>
+    "boom" boom_plain :: unit -> unit
+    boomString :: unit -> Result<unit, ObjC.Exception>
+    boomKept :: unit -> Result<unit, ObjC.Exception>
+    boomCxx :: unit -> Result<unit, ObjC.Exception>
+    value :: unit -> Result<i64, ObjC.Exception>
+    made :: unit -> Result<NSObject, ObjC.Exception>
+    "takeText:length:record:" take :: ref string -> ref mut TzPair -> Result<unit, ObjC.Exception>
+    nilReason :: unit -> Result<unit, ObjC.Exception>
+}
+
+@trusted
+extern "tzhost_rc_now" def rc_now :: unit -> i64
+
+@trusted
+extern "tzhost_value" def host_value :: i64 -> Result<i64, ObjC.Exception>
+
+@trusted
+extern "tzhost_try" def host_try :: (unit -> unit) -> i32
+
+@trusted
+extern "tzhost_throw_plain" def throw_plain :: unit -> unit
+
+record Kept { error: ObjC.Exception, tag: i64 }
+
+def text :: ref ObjC.Exception -> string = \e ->
+    $"{ObjC.exception_name e}: {ObjC.exception_reason e}"
+
+def report :: Result<unit, ObjC.Exception> -> string = \r ->
+    match r with
+    | Ok () -> "ok"
+    | Error e -> text (ref e)
+
+// The example of the ticket.
+def nsexception :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    match TzThrower.boom (ref thrower) with
+    | Ok () -> "not caught"
+    | Error e -> $"{ObjC.exception_name (ref e)}: {ObjC.exception_reason (ref e)}"
+
+def not_nsexception :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    match TzThrower.boomString (ref thrower) with
+    | Ok () -> "not caught"
+    | Error e -> $"[{ObjC.exception_name (ref e)}] [{ObjC.exception_reason (ref e)}]"
+
+def nil_reason :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    match TzThrower.nilReason (ref thrower) with
+    | Ok () -> "not caught"
+    | Error e -> $"[{ObjC.exception_name (ref e)}] [{ObjC.exception_reason (ref e)}]"
+
+def rec caught :: ref TzThrower -> ObjC.Exception = \thrower ->
+    match TzThrower.boomKept thrower with
+    | Ok () -> caught thrower
+    | Error e -> e
+
+// What the program's one release of a kept exception takes off its retain count, three ways:
+// the value itself, in a record, in a `Vec`.
+def drop_direct :: ref TzThrower -> i64 = \thrower ->
+    let e = caught thrower
+    let held = rc_now ()
+    ignore e
+    held - rc_now ()
+
+def drop_in_record :: ref TzThrower -> i64 = \thrower ->
+    let kept = Kept { error: caught thrower, tag: 1 }
+    let held = rc_now ()
+    ignore kept
+    held - rc_now ()
+
+def drop_in_vec :: ref TzThrower -> i64 = \thrower ->
+    let mut errors: Vec<ObjC.Exception> = Vec.empty()
+    Vec.push (caught thrower) errors
+    let held = rc_now ()
+    ignore errors
+    held - rc_now ()
+
+def ownership :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    $"{drop_direct (ref thrower)} {drop_in_record (ref thrower)} {drop_in_vec (ref thrower)}"
+
+def ok_path :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    let value =
+        match TzThrower.value (ref thrower) with
+        | Ok v -> $"Ok {v}"
+        | Error e -> text (ref e)
+    let made =
+        match TzThrower.made (ref thrower) with
+        | Ok _ -> "Ok object"
+        | Error e -> text (ref e)
+    let host =
+        match host_value 21 with
+        | Ok v -> $"Ok {v}"
+        | Error e -> text (ref e)
+    let thrown =
+        match host_value 1 with
+        | Ok v -> $"Ok {v}"
+        | Error e -> text (ref e)
+    $"{value}, {made}, {host}, {thrown}"
+
+def cxx_passes :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    report (TzThrower.boomCxx (ref thrower))
+
+// No boundary: the exception stops at this frame and the process ends. The work after the call
+// keeps it from being a tail call.
+def no_boundary_aborts :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    TzThrower.boom_plain (ref thrower)
+    do! IO.writeln "not reached"
+    "not reached"
+
+def on_call :: unit -> unit = \() ->
+    throw_plain ()
+    do! IO.writeln "not reached"
+
+// A callback that catches at a boundary and then calls the host without one: the host's @try
+// around the callback does not see the second exception.
+def on_call_after_boundary :: unit -> unit = \() ->
+    do! IO.writeln (nsexception ())
+    throw_plain ()
+    do! IO.writeln "not reached"
+
+def callback_aborts :: unit -> string = \() ->
+    let caught = host_try on_call
+    $"host caught {caught}"
+
+def callback_after_boundary_aborts :: unit -> string = \() ->
+    let caught = host_try on_call_after_boundary
+    $"host caught {caught}"
+
+def rec catch_all :: ref TzThrower -> i64 -> i64 -> i64 = \thrower left count ->
+    if left == 0 then count
+    else
+        match TzThrower.boom thrower with
+        | Ok () -> catch_all thrower (left - 1) count
+        | Error _ -> catch_all thrower (left - 1) (count + 1)
+
+def catch_thousand :: unit -> i64 = \() ->
+    let thrower = TzThrower.make ()
+    catch_all (ref thrower) 1000 0
+
+// A thousand catches on a tzroutine, inside a pool of its own (the host autoreleases what it
+// throws).
+def tzroutine_case :: unit -> string = \() ->
+    let finished: Channel<i64> = Channel.make 1
+    let signal = Channel.share finished
+    tzroutine {
+        Channel.send signal (ObjC.with_autorelease_pool catch_thousand)
+    }
+    match Channel.recv finished with
+    | Maybe.Some count -> $"{count}"
+    | Maybe.None -> "closed"
+
+// A `ref string` (copied into UTF-16 for the host when the program's strings are compact) and a
+// `ref mut` record that the host writes before it throws: the copy is freed and the record keeps
+// the value it had before the call.
+def temporaries :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    let mut pair = TzPair { a: 1, b: 2 }
+    let reason =
+        match TzThrower.take (ref thrower) (ref "latin text") (ref mut pair) with
+        | Ok () -> "not caught"
+        | Error e -> text (ref e)
+    $"{reason} | {pair.a} {pair.b}"
+
+def run :: string -> string = \name ->
+    if name == "nsexception" then nsexception ()
+    elif name == "not_nsexception" then not_nsexception ()
+    elif name == "nil_reason" then nil_reason ()
+    elif name == "ownership" then ownership ()
+    elif name == "ok_path" then ok_path ()
+    elif name == "cxx_passes" then cxx_passes ()
+    elif name == "no_boundary_aborts" then no_boundary_aborts ()
+    elif name == "callback_aborts" then callback_aborts ()
+    elif name == "callback_after_boundary_aborts" then callback_after_boundary_aborts ()
+    elif name == "tzroutine" then tzroutine_case ()
+    elif name == "temporaries" then temporaries ()
+    else $"unknown case {name}"
+
+def report_case :: string -> unit = \name ->
+    let line = run name
+    do! IO.writeln line
+
+// Every case leaves the program's heap as it found it (`--allocator counting`).
+def main :: Array<string> -> i32 = \arguments ->
+    if arguments.length == 0 then
+        do! IO.writeln "usage: exceptions <case>"
+        2
+    else
+        let start = Alloc.snapshot ()
+        report_case arguments[0]
+        let used = Alloc.since start
+        do! IO.writeln $"live {used.allocs - used.frees}"
+        0

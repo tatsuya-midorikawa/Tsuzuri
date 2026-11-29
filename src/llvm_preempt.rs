@@ -644,9 +644,11 @@ fn thread_bound(lines: &[&str], functions: &[Definition<'_>]) -> BTreeSet<usize>
         .collect()
 }
 
-/// Copies `line`, with ` noinline` before the ` {` of a header of `thread_bound`.
+/// Copies `line`, with ` noinline` before the ` {` of a header of `thread_bound` (before its
+/// `personality`, which LLVM reads after the attributes, when it has one: M05).
 fn push_line(output: &mut String, line: &str, thread_bound: bool) {
-    match line.rfind(" {").filter(|_| thread_bound) {
+    let at = line.find(" personality ").or_else(|| line.rfind(" {"));
+    match at.filter(|_| thread_bound) {
         Some(at) => {
             output.push_str(&line[..at]);
             output.push_str(" noinline");
@@ -879,7 +881,7 @@ pub(crate) fn with_generated_section(
     for (index, line) in lines.iter().enumerate() {
         let header = line.trim_end();
         let at = (headers.contains(&index) && !header.contains(" section \""))
-            .then(|| header.find(" !dbg ").or_else(|| header.rfind(" {")))
+            .then(|| crate::llvm::header_insertion(header))
             .flatten();
         match at {
             Some(at) => {

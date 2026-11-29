@@ -618,6 +618,25 @@ pub fn std_maybe_payload<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<&'
         .then(|| &arguments[0])
 }
 
+/// M05: the `R` of `Result<R, ObjC.Exception>`, the result that declares an Objective-C exception
+/// boundary. `None` for any other type, a `Result` with another error type included.
+pub fn objc_boundary_payload<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<&'a Type> {
+    let Type::Union(id, arguments) = ty else {
+        return None;
+    };
+    let union = &types.unions[*id];
+    match &**arguments {
+        [payload, Type::Handle(error, _)]
+            if union.origin == crate::check::ModuleOrigin::Std
+                && union.name == "Result.Result"
+                && &**error == crate::syntax::OBJC_EXCEPTION =>
+        {
+            Some(payload)
+        }
+        _ => None,
+    }
+}
+
 /// W20: whether `ty` is the standard `ZString` opaque record.
 pub fn zstring(ty: &Type, types: &TypeContext<'_>) -> bool {
     matches!(

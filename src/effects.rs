@@ -620,6 +620,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         ObjcWithAutoreleasePool => {
             facts(Some(Effect::Extern), false, false, false, true, false, None)
         }
+        // M05: the readers of a caught exception send messages and copy the text into a new
+        // string.
+        ObjcExceptionName | ObjcExceptionReason => {
+            facts(Some(Effect::Extern), true, false, false, false, false, None)
+        }
         // W23: `Anchor` stores and borrows values in the runtime's anchor table.
         AnchorCreate | AnchorCreateShared => {
             facts(Some(Effect::Atomic), true, true, false, false, false, None)
@@ -4223,13 +4228,14 @@ mod tests {
             );
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
-        assert_eq!(Builtin::ALL.len(), 398);
+        assert_eq!(Builtin::ALL.len(), 400);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
         // NC11 added 2 Os builtins of the mappings and 3 pure ones.
         // M10 added `ObjC.with_autorelease_pool`, of the effect `extern`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 184);
+        // M05 added `ObjC.exception_name` and `ObjC.exception_reason`, of the effect `extern`.
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 186);
         assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 214);
     }
 
@@ -4249,7 +4255,7 @@ mod tests {
 
     #[test]
     fn alloc_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.alloc), 85);
+        assert_eq!(count(|facts| facts.alloc), 87);
     }
 
     #[test]

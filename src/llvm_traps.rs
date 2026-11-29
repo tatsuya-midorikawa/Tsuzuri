@@ -465,6 +465,8 @@ fn with_function_attribute(ir: &str, attribute: &str) -> String {
                 rest.find(" section \""),
                 rest.find(" comdat"),
                 rest.find(" align "),
+                // M05: a boundary's helper has a personality, which LLVM reads after them.
+                rest.find(" personality "),
                 rest.find(" !dbg "),
             ]
             .into_iter()

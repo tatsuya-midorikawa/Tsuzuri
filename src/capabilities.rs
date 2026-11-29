@@ -632,6 +632,8 @@ pub fn analyze_with_limits(
         while let Type::Reference(inner, _) = ty {
             ty = inner;
         }
+        // M05: a boundary returns the class inside `Result<C, ObjC.Exception>`.
+        let ty = crate::abi::objc_boundary_payload(ty, &types).unwrap_or(ty);
         let ty = crate::abi::std_maybe_payload(ty, &types).unwrap_or(ty);
         let ty = match ty {
             Type::Reference(inner, _) => inner.as_ref(),
@@ -670,6 +672,18 @@ pub fn analyze_with_limits(
                     if instance.builtin == crate::check::Builtin::ObjcWithAutoreleasePool {
                         objc_uses[id].push((
                             crate::syntax::OBJC_OBJECT.to_owned(),
+                            expression.span,
+                            Some(instance.builtin.name()),
+                        ));
+                    }
+                    // M05: the readers of a caught exception send messages to it.
+                    if matches!(
+                        instance.builtin,
+                        crate::check::Builtin::ObjcExceptionName
+                            | crate::check::Builtin::ObjcExceptionReason
+                    ) {
+                        objc_uses[id].push((
+                            crate::syntax::OBJC_EXCEPTION.to_owned(),
                             expression.span,
                             Some(instance.builtin.name()),
                         ));
