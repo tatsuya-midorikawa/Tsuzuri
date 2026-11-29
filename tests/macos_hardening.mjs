@@ -140,8 +140,10 @@ try {
   }
 
   // Library validation: under the hardened runtime, dyld refuses an ad-hoc dylib (no Team ID) unless the
-  // entitlements turn the validation off.
+  // entitlements turn the validation off. That is what macOS 27.2 does; macOS 15 (the CI runner) loads it
+  // anyway, so the refusal is recorded for the host it happens on, and the entitlement must work everywhere.
   {
+    const version = must("sw_vers", ["-productVersion"]).stdout.trim();
     const library = join(scratch, "library");
     mkdirSync(library);
     writeFileSync(join(library, "lib.c"), "int m16_lib(void) { return 7; }\n");
@@ -160,9 +162,14 @@ try {
       copyFileSync(app, hardened);
       must("codesign", ["--force", "--sign", "-", "--options", "runtime", hardened]);
       const refused = run(hardened, []);
-      assert.equal(refused.signal, "SIGABRT", refused.stderr);
-      assert.match(refused.stderr, /Library not loaded/);
-      assert.match(refused.stderr, /different Team IDs/);
+      if (refused.signal === null && refused.status === 7) {
+        if (level === "-O0") console.log(`macOS hardening: macOS ${version} loads an ad-hoc dylib into an ad-hoc process under the hardened runtime (no library validation)`);
+      } else {
+        assert.equal(refused.signal, "SIGABRT", `status ${refused.status}\n${refused.stderr}`);
+        assert.match(refused.stderr, /Library not loaded/);
+        assert.match(refused.stderr, /different Team IDs/);
+        if (level === "-O0") console.log(`macOS hardening: macOS ${version} refuses an ad-hoc dylib under the hardened runtime (library validation)`);
+      }
       const allowed = `${app}.allowed`;
       copyFileSync(app, allowed);
       must("codesign", ["--force", "--sign", "-", "--options", "runtime", "--entitlements", entitlements, allowed]);

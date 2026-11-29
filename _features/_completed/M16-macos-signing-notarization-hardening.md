@@ -475,6 +475,10 @@ Copilot のレビューの指摘に、委任による決定（D10）で次のと
 - **第 7 回のレビュー**: `--trap-info` の `Name.app.trap.json`（バンドルの横）が守るのはソースとリンク入力だけで、`[macos]` の入力（M16 の entitlements、M15 の `info_plist`・`icon`・`resources`・`embed`）に当たると上書きできた。`Outputs::check` が `macos_input_holds` で、表のパスが `[macos]` の入力かその中にあれば `E2003`（`output_overwrites_input`）にする。`macos_bundle.mjs` の signing の段（entitlements と `resources` のディレクトリ）。
 - **`tests/macos_hardening.mjs`**: `otool -hv` は MH_ALLOW_STACK_EXECUTION を `ALLOW_STACK_EXECUTION` と出すので、以前の検査は決して失敗しなかった。検査を 1 つの関数にまとめ、各検査が失敗しうることを対照で確かめる（ヘッダーの旗を書き換えた実行ファイルで「PIE なし」と「実行できるスタック」、`-segprot __WX rwx` の C のプログラムで W+X、`pthread_jit_write_protect_np` を呼ぶ C のプログラムで JIT、IR の `ssp` の正規表現）。
 
+### CI での確認（2026-11-29）
+
+- `targets.yml` の macOS（`macos-15`、macOS 15）で、`tests/macos_hardening.mjs` のライブラリの検証の段が落ちた。ad-hoc の hardened runtime の実行ファイルが ad-hoc の dylib を拒まずに読み込み、終了コード 7 で終わった（macOS 27.2 では `different Team IDs` で `SIGABRT`）。ライブラリの検証が ad-hoc のプロセスに効くかは OS の版で違う。テストは、拒む版では今までどおり文と `SIGABRT` を確かめ、読み込む版ではその旨を出し、どちらでも entitlements 付きが動くことを確かめるようにした。D6 の `macos_signing_conflict` は拒む版に合わせたまま（macOS 15 だけに配るアプリは `disable-library-validation` を足せば通る）。文書の記述に版を書いた。
+
 ### 見つけた制限（報告）
 
 - 本物の Developer ID による署名・公証・ステープル、同じ Team ID で署名した dylib を hardened runtime の下で読むこと（手での確認の 1〜4）は未確認。
