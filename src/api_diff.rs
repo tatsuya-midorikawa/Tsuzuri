@@ -1720,7 +1720,22 @@ fn add_items(
             declaration.header(),
         )
         .documented(declaration.doc.as_ref());
-        item.members = objc_members(&declaration.members);
+        item.members = declaration
+            .members
+            .iter()
+            .map(|member| {
+                let text = member.header();
+                Member {
+                    kind: "protocol member",
+                    name: member.name.text.clone(),
+                    shown: text.clone(),
+                    text,
+                    default: member.optional_span.is_some(),
+                    pure: None,
+                    contract: None,
+                }
+            })
+            .collect();
         add(item);
     }
     for declaration in records {
@@ -2206,6 +2221,11 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
+            // M03: adding a required protocol member breaks conforming `extern class export`
+            // declarations, whereas adding an `optional` member (`default == true`) is compatible.
+            "protocol member" if !member.default => {
+                (true, "conforming classes do not define the selector")
+            }
             _ if member.default => (false, ""),
             _ => (true, "existing instances do not define the method"),
         };

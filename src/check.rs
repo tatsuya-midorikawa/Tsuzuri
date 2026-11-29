@@ -14326,6 +14326,10 @@ fn declare_objc_sends(
             }
             _ => instancetype(&declaration.result),
         };
+        // Clang's `ObjCMethodDecl::getMethodFamily` requires `isObjCObjectPointerType()`, which
+        // excludes `BlockPointerType`: `alloc`/`new`/`copy`/`mutableCopy` methods returning a
+        // Block pointer return `+0` autoreleased under `-fobjc-arc` unless `NS_RETURNS_RETAINED`
+        // (`@returns_retained`) is written explicitly.
         let result_object = resolve_type(&result, &member.module, names).is_ok_and(|ty| {
             let payload = crate::abi::objc_boundary_payload(&ty, &types).unwrap_or(&ty);
             crate::abi::objc_object_result(payload, &types)

@@ -190,6 +190,42 @@ TzI64Block tzblk_new_plus1(int64_t base) {
     return blk; // NS_RETURNS_RETAINED returns +1 block without autoreleasing!
 }
 
+@interface TzBlkFactory : NSObject {
+@public
+    TzI64Block _held;
+}
++ (instancetype)holderWithBase:(int64_t)base;
++ (TzI64Block)copyAdderWithBase:(int64_t)base;
+@end
+
+@implementation TzBlkFactory
++ (instancetype)holderWithBase:(int64_t)base {
+    TzBlkFactory *h = [[TzBlkFactory alloc] init];
+    TzBlkTracked *tracked = [[TzBlkTracked alloc] initWithBase:base];
+    h->_held = ^int64_t(int64_t x) {
+        return tracked.base + x;
+    };
+    return h;
+}
++ (TzI64Block)copyAdderWithBase:(int64_t)base {
+    TzBlkTracked *tracked = [[TzBlkTracked alloc] initWithBase:base];
+    return ^int64_t(int64_t x) {
+        return tracked.base + x;
+    };
+}
+@end
+
+// Returns the raw unretained Block pointer held solely by `*slot` and clears `*slot = nil`
+// without autoreleasing the Block: if the caller released its previous `slot` value before calling
+// `objc_retainBlock` on the return value, the Block and its `TzBlkTracked` capture would be freed
+// before `objc_retainBlock` runs!
+void *tzblk_take_unretained_clearing_slot(void **slot) {
+    TzBlkFactory *holder = (__bridge TzBlkFactory *)(*slot);
+    void *raw_blk = (__bridge void *)(holder->_held);
+    *slot = NULL;
+    return raw_blk;
+}
+
 int64_t tzblk_tracked_live(void) {
     return [TzBlkTracked liveCount];
 }

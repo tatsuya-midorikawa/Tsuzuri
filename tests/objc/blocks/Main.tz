@@ -75,6 +75,15 @@ extern "tzblk_make_plus0" def host_make_plus0 :: i64 -> ObjC.Block<(i64 -> i64)>
 extern "tzblk_new_plus1" def host_new_plus1 :: i64 -> Maybe<ObjC.Block<(i64 -> i64)>>
 
 @trusted
+extern class TzBlkFactory : NSObject {
+    class "holderWithBase:" holder :: i64 -> Self
+    class "copyAdderWithBase:" copy_adder :: i64 -> ObjC.Block<(i64 -> i64)>
+}
+
+@trusted
+extern "tzblk_take_unretained_clearing_slot" def host_take_from_slot :: ref mut Maybe<TzBlkFactory> -> ObjC.Block<(i64 -> i64)>
+
+@trusted
 extern "tzblk_tracked_live" def host_tracked_live :: unit -> i64
 
 @trusted
@@ -134,11 +143,16 @@ def copy_then_drop :: ref ObjC.Block<(unit -> unit)> -> i64 = \b ->
 def exercise_returned_blocks :: unit -> i64 = \() ->
     let b0 = host_make_plus0 10
     let b1_opt = host_new_plus1 20
+    let b2 = TzBlkFactory.copy_adder 30
+    let mut slot: Maybe<TzBlkFactory> = Maybe.Some (TzBlkFactory.holder 40)
+    let b3 = host_take_from_slot (ref mut slot)
     let v0 = ObjC.call_block (ref b0) 5
     let v1 = match b1_opt with
         | Maybe.Some b1 -> ObjC.call_block (ref b1) 7
         | Maybe.None -> -1000
-    v0 + v1
+    let v2 = ObjC.call_block (ref b2) 8
+    let v3 = ObjC.call_block (ref b3) 9
+    v0 + v1 + v2 + v3 - 87
 
 def run_case :: ref string -> i32 = \mode ->
     if mode == "dispatch" then

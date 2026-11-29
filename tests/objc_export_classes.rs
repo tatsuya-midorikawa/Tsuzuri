@@ -706,6 +706,96 @@ def main :: unit -> i32 = \\() ->
     let diff_out = String::from_utf8_lossy(&diff.stdout);
     assert!(diff_out.contains("UiView"), "{diff_out}");
 
+    // Adding a required protocol member is breaking, while adding an `optional` protocol member is compatible.
+    let proto_orig =
+        "extern \"TzUiProto\" protocol UiProto {\n    \"refresh\" refresh :: unit -> i64\n}";
+    assert!(src.contains(proto_orig));
+    let v_req = temp_project(
+        "tools-proto-req",
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+            ),
+            (
+                "Main.tz",
+                &src.replace(
+                    proto_orig,
+                    "extern \"TzUiProto\" protocol UiProto {\n    \"refresh\" refresh :: unit -> i64\n    \"requiredExtra\" required_extra :: unit -> i64\n}",
+                ),
+            ),
+        ],
+    );
+    let diff_req = Command::new(bin())
+        .args(["api-diff", "--json"])
+        .arg(&root)
+        .arg(&v_req)
+        .output()
+        .unwrap();
+    assert!(
+        !diff_req.status.success(),
+        "adding a required protocol selector must be breaking"
+    );
+
+    let v_opt = temp_project(
+        "tools-proto-opt",
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+            ),
+            (
+                "Main.tz",
+                &src.replace(
+                    proto_orig,
+                    "extern \"TzUiProto\" protocol UiProto {\n    \"refresh\" refresh :: unit -> i64\n    optional \"layoutHeight\" layout_height :: unit -> i64\n}",
+                ),
+            ),
+        ],
+    );
+    let diff_opt = Command::new(bin())
+        .args(["api-diff", "--json"])
+        .arg(&root)
+        .arg(&v_opt)
+        .output()
+        .unwrap();
+    assert!(
+        diff_opt.status.success(),
+        "adding an optional protocol selector must be compatible: {}",
+        String::from_utf8_lossy(&diff_opt.stdout)
+    );
+
+    // Private implementation functions (and their transitive private callees) on `extern class export`
+    // are rooted in library and filtered-test emission as well as console executables.
+    let reach_src = "\
+@trusted
+extern class NSObject : ObjC.Object
+@trusted
+extern class export TzLibView : NSObject {
+    \"compute:\" compute :: i64 -> i64 = on_compute
+}
+private def secret_leaf :: i64 -> i64 = \\x -> x * 3 + 1
+private def on_compute :: ref TzLibView -> i64 -> i64 -> i64 = \\_s _t x -> secret_leaf x
+test \"unrelated\" =
+    assert (1 + 1 == 2)
+";
+    let reach_mod = accepts(reach_src);
+    {
+        let _guard = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let lib_ir = llvm::emit(&reach_mod, llvm::Entry::Library).unwrap();
+        assert!(
+            lib_ir.contains("@tz.fn.Main.on_compute(")
+                && lib_ir.contains("@tz.fn.Main.secret_leaf("),
+            "{lib_ir}"
+        );
+        let test_ir = llvm::emit_test_runner(&reach_mod, &[0], false).unwrap();
+        assert!(
+            test_ir.contains("@tz.fn.Main.on_compute(")
+                && test_ir.contains("@tz.fn.Main.secret_leaf("),
+            "{test_ir}"
+        );
+    }
+
     // Capability policy without `ffi` denies an `extern class export`.
     let denied = temp_project(
         "cap-deny",
@@ -726,5 +816,7 @@ def main :: unit -> i32 = \\() ->
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&v2);
+    let _ = fs::remove_dir_all(&v_req);
+    let _ = fs::remove_dir_all(&v_opt);
     let _ = fs::remove_dir_all(&denied);
 }

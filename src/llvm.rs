@@ -4727,14 +4727,11 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
 /// What a native executable exposes: its entry and its exports. Every other public function is
 /// `internal` in the executable, so no code outside the program can reach it (PB03 D1).
 fn executable_roots(module: &CheckedModule) -> Vec<usize> {
-    let objc_imps = module.objc.exported_implementations();
     module
         .functions
         .iter()
         .enumerate()
-        .filter(|(id, function)| {
-            function.exported || module.entry == Some(*id) || objc_imps.contains(id)
-        })
+        .filter(|(id, function)| function.exported || module.entry == Some(*id))
         .map(|(id, _)| id)
         .collect()
 }
@@ -5224,15 +5221,18 @@ fn program_reach(
     roots: Option<&[usize]>,
     benches: bool,
 ) -> (Vec<usize>, BTreeSet<usize>) {
-    // Drop glue calls the user drops without a reference in any body.
-    let drops: Vec<usize> = module
+    // Drop glue calls the user drops without a reference in any body, and `@tz.objc.register_classes`
+    // registers every `extern class export` implementation in libraries, tests, benches and executables.
+    let objc_imps = module.objc.exported_implementations();
+    let implicit: Vec<usize> = module
         .user_drops
         .values()
         .copied()
         .filter(|drop| benches || !module.bench_drops.contains(drop))
+        .chain(objc_imps)
         .collect();
     if let Some(roots) = roots {
-        let roots: Vec<usize> = roots.iter().chain(&drops).copied().collect();
+        let roots: Vec<usize> = roots.iter().chain(&implicit).copied().collect();
         return (roots.clone(), close(module, roots).0);
     }
     let candidates: Vec<usize> = module
@@ -5250,7 +5250,7 @@ fn program_reach(
         })
         .map(|(id, _)| id)
         .collect();
-    let roots: Vec<usize> = candidates.iter().chain(&drops).copied().collect();
+    let roots: Vec<usize> = candidates.iter().chain(&implicit).copied().collect();
     let (reachable, restricted_functions) = close(module, roots.clone());
     if restricted_functions.is_empty() {
         return (roots, reachable);
@@ -5261,7 +5261,7 @@ fn program_reach(
         .filter(|id| {
             !reaching.contains(id) || module.functions[*id].exported || module.entry == Some(*id)
         })
-        .chain(drops)
+        .chain(implicit)
         .collect();
     (roots.clone(), close(module, roots).0)
 }

@@ -875,7 +875,7 @@ impl FunctionEmitter<'_, '_> {
             !self.globals.wasm && crate::abi::objc_object_result(result, &self.module.types());
         let objc_block_result =
             !self.globals.wasm && crate::abi::objc_block_result(result, &self.module.types());
-        if objc_result || objc_block_result {
+        if objc_result {
             self.globals.objc.used = true;
         }
         let retain_result = objc_result && !import.returns_retained;
@@ -922,6 +922,7 @@ impl FunctionEmitter<'_, '_> {
             types: &types,
             bundle,
             retain_plain: retain_result && convert_ptr_result,
+            retain_block: retain_block_result,
             blocking: self.globals.blocking_externs
                 && send.is_none_or(|send| !send.main_thread)
                 && !bracket_objects,
@@ -1050,21 +1051,27 @@ impl FunctionEmitter<'_, '_> {
             None => self.value(call),
         };
         let captured = capture_last_error(self, errno_ptr.as_deref());
-        // M23: with an object out-parameter, a canonical `i64` result is converted and retained
-        // before the writeback, whose release could free a +0 result that only the previous
-        // object kept alive. Other calls keep M01's order.
-        let converted = if writes_objects && convert_ptr_result {
-            Some(if paths.is_some() && retain_result {
-                // M05: the boundary's helper converted and retained it: no second retain.
-                value.clone()
-            } else {
-                let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
-                if retain_result {
-                    self.objc_retain_autoreleased(&pointer)
+        // M23, M04: with an object out-parameter, a canonical `i64` result or a `+0` Block result
+        // is converted and retained before the writeback, whose release could free a `+0` result
+        // that only the previous object kept alive. Other calls keep M01's order.
+        let converted = if writes_objects && (convert_ptr_result || retain_block_result) {
+            Some(
+                if paths.is_some() && (retain_result || retain_block_result) {
+                    // M05, M04: the boundary's helper converted and retained it: no second retain.
+                    value.clone()
+                } else if convert_ptr_result {
+                    let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
+                    if retain_result {
+                        self.objc_retain_autoreleased(&pointer)
+                    } else if retain_block_result {
+                        self.value(format!("call ptr @objc_retainBlock(ptr {pointer})"))
+                    } else {
+                        pointer
+                    }
                 } else {
-                    pointer
-                }
-            })
+                    self.value(format!("call ptr @objc_retainBlock(ptr {value})"))
+                },
+            )
         } else {
             None
         };
@@ -1095,8 +1102,9 @@ impl FunctionEmitter<'_, '_> {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
             converted
-        } else if paths.is_some() && retain_result && convert_ptr_result {
-            // M05: the helper of a boundary retained a plain +0 result already.
+        } else if paths.is_some() && ((retain_result && convert_ptr_result) || retain_block_result)
+        {
+            // M05, M04: the helper of a boundary retained a plain +0 object or Block result already.
             value
         } else if convert_ptr_result {
             let pointer = self.value(format!("inttoptr i64 {value} to ptr"));

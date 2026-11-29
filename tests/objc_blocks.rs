@@ -436,4 +436,135 @@ def main :: unit -> i32 = \\() -> hold ()
     );
     assert!(out.contains("\"option_conflict\""), "{out}");
     let _ = fs::remove_dir_all(&root);
+
+    // Ownership edge cases:
+    // 1. Clang's `ObjCMethodDecl::getMethodFamily` excludes `BlockPointerType` (`isObjCObjectPointerType()`
+    //    is false), so `copyHandler`, `newOptHandler`, and `initHandler` returning `ObjC.Block<F>` are
+    //    all `+0` (`objc_retainBlock`), while explicit `@returns_retained` suppresses `objc_retainBlock`.
+    // 2. Exception boundary returning `+0` `Result<ObjC.Block<F>, ObjC.Exception>` retains inside the
+    //    helper's blocking interval (`@objc_retainBlock` before `tsuzuri_tz_blocking_exit`).
+    // 3. `+0` Block return with an object out-parameter (`ref mut Maybe<NSError>`) retains BEFORE
+    //    `@objc_storeStrong` writeback, both for direct `ptr` returns and canonical `i64` returns.
+    // 4. `@returns_retained` Block return on `extern def` without other ObjC keeps `!has_objc`.
+    let pure_retained = accepts(
+        "\
+@trusted
+@returns_retained
+extern \"c_new_block\" def c_new_block :: unit -> ObjC.Block<(i64 -> i64)>
+export def use_retained :: i64 = \\() ->
+    let b = c_new_block ()
+    ObjC.call_block (ref b) 7
+",
+    );
+    let pure_retained_ir = apple(&pure_retained, llvm::Entry::Library);
+    assert!(!llvm::uses_objc(&pure_retained_ir), "{pure_retained_ir}");
+    assert!(
+        !pure_retained_ir.contains("@objc_retainBlock"),
+        "{pure_retained_ir}"
+    );
+
+    let edge_mod = accepts(
+        "\
+@trusted
+extern class NSObject : ObjC.Object
+@trusted
+extern class NSError : NSObject
+@trusted
+extern class TzFactory : NSObject {
+    class \"copyHandler\" copy_handler :: unit -> ObjC.Block<(i64 -> i64)>
+    class \"newOptHandler\" new_opt_handler :: unit -> Maybe<ObjC.Block<(i64 -> i64)>>
+    @returns_retained
+    class \"copyRetained\" copy_borrowed :: unit -> ObjC.Block<(i64 -> i64)>
+    \"initHandler\" init_handler :: unit -> ObjC.Block<(i64 -> i64)>
+    class \"riskyHandler\" risky_handler :: unit -> Result<ObjC.Block<(i64 -> i64)>, ObjC.Exception>
+    class \"handlerWithError:\" handler_err :: ref mut Maybe<NSError> -> ObjC.Block<(i64 -> i64)>
+}
+@trusted
+extern \"c_canon_blk\" def c_canon_i64 :: ref mut Maybe<NSError> -> i64
+@trusted
+extern \"c_canon_blk\" def c_canon_blk :: ref mut Maybe<NSError> -> ObjC.Block<(i64 -> i64)>
+
+def test_family :: ref TzFactory -> i64 = \\f ->
+    let a = TzFactory.copy_handler ()
+    let _ = TzFactory.new_opt_handler ()
+    let c = TzFactory.init_handler f
+    ObjC.call_block (ref a) 1 + ObjC.call_block (ref c) 2
+
+export def test_borrowed_override :: i64 = \\() ->
+    let b = TzFactory.copy_borrowed ()
+    ObjC.call_block (ref b) 3
+
+export def test_boundary_and_out :: i64 = \\() ->
+    tzroutine { () }
+    let r1 = match TzFactory.risky_handler () with
+        | Result.Ok b -> ObjC.call_block (ref b) 4
+        | Result.Error _ -> 0
+    let mut e1: Maybe<NSError> = Maybe.None
+    let b2 = TzFactory.handler_err (ref mut e1)
+    let mut e2: Maybe<NSError> = Maybe.None
+    let _ = c_canon_i64 (ref mut e2)
+    let b3 = c_canon_blk (ref mut e2)
+    r1 + ObjC.call_block (ref b2) 5 + ObjC.call_block (ref b3) 6
+",
+    );
+    let edge_ir = apple(&edge_mod, llvm::Entry::Library);
+    // `test_family`: `copy_handler`, `new_opt_handler`, and `init_handler` are all `+0` under
+    // Clang ARC (`BlockPointerType` has no method family): 3 `objc_retainBlock` calls.
+    let (_, fam_rest) = edge_ir.split_once("@tz.fn.Main.test_family(").unwrap();
+    let (fam_body, _) = fam_rest.split_once("\n}\n").unwrap();
+    assert_eq!(
+        fam_body.matches("@objc_retainBlock(").count(),
+        3,
+        "{fam_body}"
+    );
+    // `@returns_retained` suppresses `objc_retainBlock` (0 calls).
+    let (_, ovr_rest) = edge_ir
+        .split_once("@tz.fn.Main.test_borrowed_override(")
+        .unwrap();
+    let (ovr_body, _) = ovr_rest.split_once("\n}\n").unwrap();
+    assert_eq!(
+        ovr_body.matches("@objc_retainBlock(").count(),
+        0,
+        "{ovr_body}"
+    );
+    // Exception boundary helper retains the +0 Block inside its `ok:` block BEFORE `blocking_exit`.
+    let (_, bnd_rest) = edge_ir
+        .split_once("define internal { i1, ptr, ptr } @tz.objc.boundary.0(")
+        .unwrap();
+    let (bnd_body, _) = bnd_rest.split_once("\n}\n").unwrap();
+    let (_, ok_part) = bnd_body.split_once("\nok:\n").unwrap();
+    let retain_pos = ok_part.find("@objc_retainBlock(").expect(ok_part);
+    let exit_pos = ok_part.find("@tsuzuri_tz_blocking_exit()").expect(ok_part);
+    assert!(retain_pos < exit_pos, "{bnd_body}");
+    // In `test_boundary_and_out`: `risky_handler` has 0 caller-side `objc_retainBlock`, while
+    // `handler_err` (ptr) and `c_canon_blk` (canonical i64) each retain BEFORE `@objc_storeStrong`.
+    let (_, out_rest) = edge_ir
+        .split_once("@tz.fn.Main.test_boundary_and_out(")
+        .unwrap();
+    let (out_body, _) = out_rest.split_once("\n}\n").unwrap();
+    assert_eq!(
+        out_body.matches("@objc_retainBlock(").count(),
+        1,
+        "{out_body}"
+    );
+    assert!(
+        out_body.find("@objc_retainBlock(").unwrap() < out_body.find("@objc_storeStrong(").unwrap(),
+        "{out_body}"
+    );
+    let (_, canon_rest) = edge_ir
+        .split_once(
+            "define internal %\"tz.record.ObjC.Block[fn[i64->i64]]\" @tz.fn.Main.c_canon_blk(",
+        )
+        .unwrap();
+    let (canon_body, _) = canon_rest.split_once("\n}\n").unwrap();
+    assert_eq!(
+        canon_body.matches("@objc_retainBlock(").count(),
+        1,
+        "{canon_body}"
+    );
+    assert!(
+        canon_body.find("@objc_retainBlock(").unwrap()
+            < canon_body.find("@objc_storeStrong(").unwrap(),
+        "{canon_body}"
+    );
 }

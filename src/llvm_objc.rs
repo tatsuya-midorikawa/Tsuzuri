@@ -230,6 +230,7 @@ pub(super) struct BoundaryCall<'a> {
     pub(super) types: &'a [String],
     pub(super) bundle: &'a str,
     pub(super) retain_plain: bool,
+    pub(super) retain_block: bool,
     pub(super) blocking: bool,
     /// The caller brackets the helper's call as one blocking call with what follows it on the
     /// returned path (M23: the writeback of an object out-parameter): the bracket opens before
@@ -280,7 +281,7 @@ impl FunctionEmitter<'_, '_> {
         full_result: &Type,
     ) -> BoundaryPaths {
         let void = call.output == "void";
-        let returned = if call.retain_plain {
+        let returned = if call.retain_plain || call.retain_block {
             "ptr"
         } else {
             bare_result(call.output)
@@ -329,6 +330,15 @@ impl FunctionEmitter<'_, '_> {
             // M10 D11: the plain retain of a +0 result is inside the blocking call.
             body.push_str("  %pointer = inttoptr i64 %r to ptr\n  %retained = call ptr @objc_retainAutoreleasedReturnValue(ptr %pointer)\n");
             "%retained"
+        } else if call.retain_block {
+            // M04: a +0 Block result is retained inside the helper's blocking interval (or before
+            // the caller's out-parameter writeback when `caller_bracket` is set).
+            if bare_result(call.output) == "i64" {
+                body.push_str("  %pointer = inttoptr i64 %r to ptr\n  %retained = call ptr @objc_retainBlock(ptr %pointer)\n");
+            } else {
+                body.push_str("  %retained = call ptr @objc_retainBlock(ptr %r)\n");
+            }
+            "%retained"
         } else {
             "%r"
         };
@@ -361,6 +371,9 @@ impl FunctionEmitter<'_, '_> {
         }
         if call.retain_plain {
             objc.runtime("objc_retainAutoreleasedReturnValue");
+        }
+        if call.retain_block {
+            objc.runtime("objc_retainBlock");
         }
         let next = objc.boundaries.len();
         let number = *objc.boundaries.entry(shape).or_insert(next);
