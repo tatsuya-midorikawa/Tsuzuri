@@ -747,6 +747,32 @@ ${keys.map(key => `\t<key>${key}</key>\n\t<true/>`).join("\n")}
         }
         must("codesign", ["--verify", "--deep", "--strict", outer]);
       }
+      // A framework with two versions is refused before the build: an app that embeds one fails codesign
+      // verification whatever is signed (M15's bundle of it did not verify either).
+      {
+        const vendor = join(scratch, "g5-versions");
+        const two = join(vendor, "Two.framework");
+        for (const version of ["A", "B"]) {
+          mkdirSync(join(two, "Versions", version, "Resources"), { recursive: true });
+          must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", `@rpath/Two.framework/Versions/${version}/Two`, "-x", "c", "/dev/null", "-o", join(two, "Versions", version, "Two")]);
+          must("codesign", ["--remove-signature", join(two, "Versions", version, "Two")]);
+          writeFileSync(join(two, "Versions", version, "Resources", "Info.plist"), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Two</string><key>CFBundleIdentifier</key><string>dev.example.two</string><key>CFBundlePackageType</key><string>FMWK</string></dict></plist>\n');
+        }
+        symlinkSync("B", join(two, "Versions", "Current"));
+        symlinkSync("Versions/Current/Two", join(two, "Two"));
+        symlinkSync("Versions/Current/Resources", join(two, "Resources"));
+        const source = project('[macos]\nbundle_id = "dev.example.versions"\nembed = ["../g5-versions/Two.framework"]\n');
+        const bundle = join(scratch, "g5-two", "Versions.app");
+        assert.equal(
+          rejected(["build", source, "--emit", "app", "-O0", "-o", bundle], "E2001", "macos_bundle_input_invalid"),
+          "'../g5-versions/Two.framework' in embed has 'Versions/A' besides the version that Versions/Current names; an app that embeds a framework with more than one version fails codesign verification (embedded framework contains modified or invalid version), so keep only the current version",
+        );
+        assert.ok(!existsSync(join(scratch, "g5-two")));
+        // With the other version removed, the bundle is built and verifies.
+        rmSync(join(two, "Versions", "A"), { recursive: true });
+        must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle]);
+        verified(bundle);
+      }
       // A bundle with code that is not a framework, inside an embedded framework, is refused before the build.
       const updater = join(scratch, "g5-vendor", "Outer.framework", "Versions", "A", "Helpers", "Updater.app", "Contents", "MacOS");
       mkdirSync(updater, { recursive: true });

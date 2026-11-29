@@ -124,13 +124,18 @@ pub enum NestedCodeError {
     Io(PathBuf, io::Error),
     /// A bundle other than a framework that holds Mach-O code, relative to the embedded framework.
     UnsupportedBundle(PathBuf),
+    /// A version directory of a framework besides the one that `Versions/Current` names, relative to the
+    /// embedded framework.
+    ExtraVersion(PathBuf),
     TooDeep,
 }
 
 /// The code inside the embedded framework `framework` that is signed before it, deepest first, relative
 /// to it (M16): each nested `.framework` after the code inside it, and each other Mach-O file. The
 /// framework's own executable (`<Name>` at its root or directly in `Versions/<version>`) is signed with the
-/// framework. Symbolic links are not followed (`Versions/Current` and the links at the root reach code
+/// framework. A framework (embedded or nested) with a version besides the one `Versions/Current` names is
+/// refused: codesign signs only the current version, and an app that embeds such a framework fails
+/// verification whatever is signed ("embedded framework contains modified or invalid version"). Symbolic links are not followed (`Versions/Current` and the links at the root reach code
 /// that is listed at its real path), and the order is the order of the names, so the list is
 /// deterministic. A framework without nested code gives an empty list, which keeps M15's signatures.
 pub fn nested_code(framework: &Path) -> Result<Vec<PathBuf>, NestedCodeError> {
@@ -166,6 +171,15 @@ fn collect_nested(
             .map_or_else(|| root.file_stem(), Some)
             .map(OsStr::to_owned)
     });
+    // In `<framework>/Versions`, only the version that `Current` names may be there.
+    let versions = framework.is_some_and(|framework| directory == framework.join("Versions"));
+    let current = if versions {
+        fs::read_link(absolute.join("Current"))
+            .ok()
+            .and_then(|target| target.file_name().map(OsStr::to_owned))
+    } else {
+        None
+    };
     for entry in entries {
         let relative = directory.join(entry.file_name());
         let kind = entry
@@ -186,6 +200,9 @@ fn collect_nested(
                     return Err(NestedCodeError::UnsupportedBundle(relative));
                 }
             } else {
+                if versions && current.as_deref() != Some(entry.file_name().as_os_str()) {
+                    return Err(NestedCodeError::ExtraVersion(relative));
+                }
                 collect_nested(root, framework, &relative, depth + 1, found)?;
             }
         } else if kind.is_file() {
@@ -545,6 +562,11 @@ impl Inputs {
                         "'{}' in embed holds '{}', a bundle with code that --emit app does not sign (it signs the frameworks and Mach-O files inside an embedded framework, not applications, XPC services, app extensions or plug-ins)",
                         shown(relative),
                         inside.display()
+                    )),
+                    NestedCodeError::ExtraVersion(version) => invalid_input(format!(
+                        "'{}' in embed has '{}' besides the version that Versions/Current names; an app that embeds a framework with more than one version fails codesign verification (embedded framework contains modified or invalid version), so keep only the current version",
+                        shown(relative),
+                        version.display()
                     )),
                     NestedCodeError::TooDeep => invalid_input(format!(
                         "'{}' in embed is nested more than {MAX_TREE_DEPTH} directories deep",

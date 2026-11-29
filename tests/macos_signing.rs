@@ -261,7 +261,8 @@ fn codesign_args_follow_the_plan() {
 }
 
 /// The code inside an embedded framework is listed deepest first; the framework's own executable, the
-/// symbolic links and the files that are not Mach-O are not.
+/// symbolic links and the files that are not Mach-O are not. (Unix only: the layout needs the links.)
+#[cfg(unix)]
 #[test]
 fn nested_code_is_listed_deepest_first() {
     use std::fs;
@@ -291,9 +292,13 @@ fn nested_code_is_listed_deepest_first() {
         &mach_o,
     );
     write("Versions/A/Frameworks/Shallow.framework/Shallow", &mach_o);
-    #[cfg(unix)]
     {
         std::os::unix::fs::symlink("A", outer.join("Versions/Current")).unwrap();
+        std::os::unix::fs::symlink(
+            "B",
+            outer.join("Versions/A/Frameworks/Inner.framework/Versions/Current"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("Versions/Current/Outer", outer.join("Outer")).unwrap();
         std::os::unix::fs::symlink(
             "Versions/A/Libraries/libhelper.dylib",
@@ -347,6 +352,48 @@ fn nested_code_is_listed_deepest_first() {
         }
         other => panic!("{other:?}"),
     }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A framework with two versions is refused, embedded or nested: codesign signs only the current
+/// version, and an app that embeds such a framework fails verification whatever is signed.
+#[cfg(unix)]
+#[test]
+fn nested_code_refuses_a_second_version() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("tsuzuri-m16-versions-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let two = root.join("Two.framework");
+    let mach_o = [0xcfu8, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1];
+    for version in ["A", "B"] {
+        fs::create_dir_all(two.join("Versions").join(version)).unwrap();
+        fs::write(two.join("Versions").join(version).join("Two"), mach_o).unwrap();
+    }
+    std::os::unix::fs::symlink("B", two.join("Versions/Current")).unwrap();
+    std::os::unix::fs::symlink("Versions/Current/Two", two.join("Two")).unwrap();
+    match nested_code(&two) {
+        Err(NestedCodeError::ExtraVersion(path)) => assert_eq!(path, Path::new("Versions/A")),
+        other => panic!("{other:?}"),
+    }
+    // Inside another framework too.
+    let outer = root.join("Outer.framework");
+    fs::create_dir_all(outer.join("Versions/A/Frameworks")).unwrap();
+    fs::write(outer.join("Versions/A/Outer"), mach_o).unwrap();
+    std::os::unix::fs::symlink("A", outer.join("Versions/Current")).unwrap();
+    fs::rename(&two, outer.join("Versions/A/Frameworks/Two.framework")).unwrap();
+    match nested_code(&outer) {
+        Err(NestedCodeError::ExtraVersion(path)) => assert_eq!(
+            path,
+            Path::new("Versions/A/Frameworks/Two.framework/Versions/A")
+        ),
+        other => panic!("{other:?}"),
+    }
+    // With the other version gone, the framework is accepted and has no code to sign before it.
+    fs::remove_dir_all(outer.join("Versions/A/Frameworks/Two.framework/Versions/A")).unwrap();
+    assert_eq!(
+        nested_code(&outer).unwrap(),
+        [Path::new("Versions/A/Frameworks/Two.framework")]
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 
