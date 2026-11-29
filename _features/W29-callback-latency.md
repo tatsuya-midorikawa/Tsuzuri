@@ -49,7 +49,7 @@
 3. **速い経路**: `tsuzuri_tz_callback_enter` は深さを保存して 0 にし、`tzr_exitsyscall` を呼ぶ。P の状態が `SYSCALL` のままなら compare-exchange で `RUNNING` に戻して終わり、`tzr_lockm` で G を M に固定する。出口の `tsuzuri_tz_callback_exit` は `tzr_unlockm` と `tzr_entersyscall`（atomic の書き込みと加算）で戻る。
 4. **遅い経路**: sysmon が P を持ち去っていると、`tzr_exitsyscall` は `errno` と `GetLastError` を保存して `tzr_acquirep` を呼ぶ。`tzr_acquirep` は `tzr_sched.lock` を取り、`tzr_pidleget` で空いた P を取る。なければ `tzr_pwait_push` で待ち行列の**末尾**に並び、`m->park` で眠る。P は、別の M が P を手放すとき（`tzr_pidleput`）、G と G の間（`tzr_serve_pwait`）、固定した G の譲渡（`tzr_yield_locked`）で、来た順に渡される。
 5. **sysmon**: `tzr_sysmon` は 20 µs から、何もしない 50 回の後は倍にして 10 ms まで待つ周期で回る。`tzr_retake` は、前の回から同じ呼び出しにいる P を取り上げる（P の行列が空で、空いた P か探している M があり、呼び出しが 10 ms より若ければ残す）。`tzr_preempt_scan` は、同じ G を 10 ms 走らせている P に、待っている仕事（P の行列、全体の行列、`npwait`）があれば譲るよう求める（TZ10 D3）。したがって、すべての P が計算で埋まっているとき、コールバックの M は、どれかの G が譲るか横取りの要求に応えるまで（最短でも 10 ms の判定と sysmon の 1 回）待つ。`tzr_sysmon_kick` は sysmon が眠り込んでいる（`parked`）ときだけ起こし、周期の待ちの最中は起こさない。
-6. **Windows の時計**: `tzroutine-windows.h` の `tzr_cond_wait_for` はナノ秒を**ミリ秒に切り上げて** `SleepConditionVariableSRW` に渡す。起票時に Windows 11 Enterprise 10.0.26300 の開発機で、1 ms の `SleepConditionVariableSRW` を 50 回測る小さな C（同梱の MinGW でビルド。削除した）を 2 回走らせると、最小は約 4.9 ms と 10.8 ms、平均は約 15.6 ms だった（OS の既定のタイマーの刻み）。つまり Windows の sysmon の 1 回は、TZ08 D1 の想定（20 µs）ではなく、OS のタイマーの刻みに近い。これはコールバックの遅延を測るときの前提で、このチケットでは変えない（D3。直すのは [W34](W34-windows-sysmon-timer-resolution.md)）。
+6. **Windows の時計**: `tzroutine-windows.h` の `tzr_cond_wait_for` はナノ秒を**ミリ秒に切り上げて** `SleepConditionVariableSRW` に渡す。起票時に Windows 11 Enterprise 10.0.26300 の開発機で、1 ms の `SleepConditionVariableSRW` を 50 回測る小さな C（同梱の MinGW でビルド。削除した）を 2 回走らせると、最小は約 4.9 ms と 10.8 ms、平均は約 15.6 ms だった（OS の既定のタイマーの刻み）。つまり Windows の sysmon の 1 回は、TZ08 D1 の想定（20 µs）ではなく、OS のタイマーの刻みに近い。これはコールバックの遅延を測るときの前提で、このチケットでは変えない（D3。直すのは [W34](_completed/W34-windows-sysmon-timer-resolution.md)）。
 7. **非同期の横取りは POSIX だけ**: `TZR_ASYNC` は `__APPLE__` か `__linux__` のときだけ定義される（TZ10 Phase 2）。Windows では、呼び出しのないループを走る G は横取りの要求に応えない（`tests/tzroutine.mjs` の `phaseOneOnly`）。
 8. **計測がない**: コールバックの費用と遅延を測る benchmark も記録もない（`benchmarks/run-tzroutine.mjs` は横取りの検査の費用だけ）。
 
@@ -84,7 +84,7 @@
 - `tsuzuri_tz_callback_enter` だけが使う `tzr_acquirep_callback(m)` を足す（`tzr_exitsyscall` に引数か別の入口で渡す。ほかの呼び出し元の `tzr_acquirep` は変えない）。
   1. `tzr_sched.lock` の下で `tzr_pidleget`。取れればそこで終わり（今と同じ）。
   2. 取れなければ、M を待ち行列の**先頭**に入れ（`tzr_pwait_push_front`）、`tzr_sched.npwait_urgent` を 1 増やしてロックを外す。
-  3. sysmon を、周期の待ちの最中でも起こす（`tzr_sysmon_nudge`: `parked` を問わずロックの下で条件変数を signal する）。[W34](W34-windows-sysmon-timer-resolution.md) が入った後の Windows では、周期の待ちは条件変数でなく高分解能の待機タイマーなので、条件変数の signal では起きない（黙って効かない）。Windows では W34 の「他チケットへ提供するインターフェース」の 2 つの方法（タイマーを相対 −1 で設定し直す、`WaitForMultipleObjects` とイベント）のどちらかを、遅延の計測で選ぶ。
+  3. sysmon を、周期の待ちの最中でも起こす（`tzr_sysmon_nudge`: `parked` を問わずロックの下で条件変数を signal する）。[W34](_completed/W34-windows-sysmon-timer-resolution.md) が入った後の Windows では、周期の待ちは条件変数でなく高分解能の待機タイマーなので、条件変数の signal では起きない（黙って効かない）。Windows では W34 の「他チケットへ提供するインターフェース」の 2 つの方法（タイマーを相対 −1 で設定し直す、`WaitForMultipleObjects` とイベント）のどちらかを、遅延の計測で選ぶ。
   4. `tzr_preempt_scan` は、`npwait_urgent > 0` なら、10 ms を待たずに、同じ G を最も長く走らせている `RUNNING` の P 1 つに譲るよう求める（`tzr_preempt_ask`）。求められた G は次の検査で全体の行列の末尾へ譲り、その M が `tzr_serve_pwait` で先頭のコールバックの M に P を渡す。
   5. P を得たら `npwait_urgent` を 1 減らす。
 - 意味: 走る G の数は P の数を超えない。優先するのは P を取り上げられたコールバックの入口だけで、コールバックの本体が長く走れば、普通の G と同じく 10 ms の要求の対象になる。出口は今と同じく P を手放せる状態に戻すので、ホストがコールバックを続けて呼んでも、ほかの G は sysmon の取り上げで進む。
@@ -101,7 +101,7 @@
 ## 前提とする他チケットのインターフェース
 
 - [W12](_completed/W12-static-callback-lifetime.md): 静的コールバックを、受け取った `extern` が戻った後も、どのスレッドからでも呼べる契約。W12 は `tsuzuri_tz_callback_enter() -> i32`・`tsuzuri_tz_callback_exit(i32)` の名前と型を保ち、`tz.callback.*`（export でない方）に `tsuzuri_tz_callback_scope_enter()`／`_leave(ptr)` を足す（入るときは `callback_enter` → `callback_scope_enter`、出るときは `callback_scope_leave` → `callback_exit`。W12 の「他チケットへ提供するインターフェース」が「W29 はこの経路を含めて遅延を測る」と書く）。構成 1〜3 の Tsuzuri の版は、この 2 つを含めた W12 の最終の包みで測り、C の版も同じ順で呼ぶ。D2 はこの順序を変えない。
-- [W34](W34-windows-sysmon-timer-resolution.md)（入っていれば）: Windows の sysmon の周期の待ちの `tzr_sysmon_wait`（高分解能の待機タイマー）と `tzr_sysmon_hires`。D2 の `tzr_sysmon_nudge` の Windows の起こし方は、W34 の「他チケットへ提供するインターフェース」の (a)・(b) から選ぶ。
+- [W34](_completed/W34-windows-sysmon-timer-resolution.md)（入っていれば）: Windows の sysmon の周期の待ちの `tzr_sysmon_wait`（高分解能の待機タイマー）と `tzr_sysmon_hires`。D2 の `tzr_sysmon_nudge` の Windows の起こし方は、W34 の「他チケットへ提供するインターフェース」の (a)・(b) から選ぶ。
 - [W06](_completed/W06-windows-gui-test-harness.md)（構成 3w だけ）: `tests/windows_gui_shim.c` の `tz_gui_window`・`tz_gui_wait`・`tz_gui_post`（別のスレッドからの `PostMessageW(WM_APP)`）と `buildGui`。名前が変わっていたら W06 に合わせる。
 
 ## 他チケットへ提供するインターフェース
@@ -173,7 +173,7 @@
 
 ## 対象外
 
-- Windows の sysmon の待ちの刻み（TZ08 D1 の 20 µs が Windows では保てないこと）を高分解能の waitable timer で直すこと。コールバックの遅延ではなく、ブロッキングの呼び出しの P の引き継ぎと横取りの全体の周期の問題なので、[W34](W34-windows-sysmon-timer-resolution.md) が直す（D3）。
+- Windows の sysmon の待ちの刻み（TZ08 D1 の 20 µs が Windows では保てないこと）を高分解能の waitable timer で直すこと。コールバックの遅延ではなく、ブロッキングの呼び出しの P の引き継ぎと横取りの全体の周期の問題なので、[W34](_completed/W34-windows-sysmon-timer-resolution.md) が直す（D3）。
 - Windows の非同期の横取り（TZ10 Phase 2 の Windows 版）。
 - コールバックの本体の中の待ち（`Channel`・`Mutex`）の費用、W12 の範囲を持たない呼び出しの境界の費用。
 
@@ -183,6 +183,6 @@
 | --- | --- | --- | --- |
 | D1 | まず測り、P の待ちが遅延の大部分だと分かったときだけ D2 を入れる | 速い経路は compare-exchange 1 回で、測らずに変えると得がない。GUIDE §14 と AGENTS.md の「測ってから主張する」 | 既定案（実装者はこの案に従う） |
 | D2 | P を取り上げられたコールバックの入口は、空いた P がなければ待ち行列の先頭に並び、sysmon を起こし、10 ms を待たずに 1 つの P に譲るよう求める | UI の遅延は 1 回のメッセージの待ちで決まり、10 ms とタイマーの刻みの待ちは目に見える。走る G の数・本体の横取り・デッドロックの判定は変えずに、順序だけを変える。TZ10 D3 の 10 ms は、この場合だけ待たない | 既定案（実装者はこの案に従う） |
-| D3 | Windows の sysmon の待ちの刻みは、このチケットでは変えず、観察として記録する。刻みの修正は [W34](W34-windows-sysmon-timer-resolution.md) | 刻みが粗いと P の取り上げが遅れ、コールバックはむしろ速い経路を通りやすい。刻みの修正はブロッキングの呼び出しと横取り全体に効き、電力の費用も測る必要がある。W34 が入ると刻みは高分解能タイマーの細かさ（W34 の起票時の開発機で約 0.5 ms）になり、この理由の前提が変わるので、Windows の計測は W34 が `main` に入っているかを記録し、入っていればその上で測る | 既定案（実装者はこの案に従う） |
+| D3 | Windows の sysmon の待ちの刻みは、このチケットでは変えず、観察として記録する。刻みの修正は [W34](_completed/W34-windows-sysmon-timer-resolution.md) | 刻みが粗いと P の取り上げが遅れ、コールバックはむしろ速い経路を通りやすい。刻みの修正はブロッキングの呼び出しと横取り全体に効き、電力の費用も測る必要がある。W34 が入ると刻みは高分解能タイマーの細かさ（W34 の起票時の開発機で約 0.5 ms）になり、この理由の前提が変わるので、Windows の計測は W34 が `main` に入っているかを記録し、入っていればその上で測る | 既定案（実装者はこの案に従う） |
 | D4 | 計測は C の版（ランタイムを直接）と Tsuzuri の版（生成した包み）の両方で、PX01 の `wall_time` と別ファイルのパーセンタイルに出す | 内訳を見るには C の版、利用者の経路を見るには生成コードの版が要る。PX01 の指標の集合を増やさない | 既定案（実装者はこの案に従う） |
 | D5 | ABI・IR は変えない | `with_blocking_externs` の出力と `tsuzuri_tz_callback_*` の型は、ホストが連結する LLVM IR とランタイムの契約 | 既定案（実装者はこの案に従う） |

@@ -8,7 +8,22 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <stdint.h>
 #define TZ_NET_WINSOCK 1
+static HANDLE hires_hook_create_timer(void);
+static HANDLE hires_hook_create_event(void);
+static BOOL hires_hook_set_timer(HANDLE timer, const LARGE_INTEGER *due);
+static DWORD hires_hook_wait_single(HANDLE handle);
+static DWORD hires_hook_wait_multiple(DWORD count, const HANDLE *handles);
+static BOOL hires_hook_close_handle(HANDLE handle);
+static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns);
+#define TZR_HIRES_CREATE_TIMER() hires_hook_create_timer()
+#define TZR_HIRES_CREATE_EVENT() hires_hook_create_event()
+#define TZR_HIRES_SET_TIMER(timer, due) hires_hook_set_timer((timer), (due))
+#define TZR_HIRES_WAIT_SINGLE(handle) hires_hook_wait_single(handle)
+#define TZR_HIRES_WAIT_MULTIPLE(count, handles) hires_hook_wait_multiple((count), (handles))
+#define TZR_HIRES_CLOSE_HANDLE(handle) hires_hook_close_handle(handle)
+#define TZR_HIRES_COND_WAIT(c, m, ns) hires_hook_cond_wait((c), (m), (ns))
 #endif
 /* TZ10: a test pauses sysmon's kick between its read of the gate and its signal. */
 static void urgent_kick_pause(void) __attribute__((unused));
@@ -1303,6 +1318,321 @@ static void test_sleep_ms_hook(void) {
 static void test_sleep_ms_hook(void) { printf("sleep_ms hook: no os.c on Windows\n"); }
 #endif
 
+/* W41: 1 ms sleeps on both the main thread (pseudo-G) and a tzroutine never wake before their
+ * deadline, and a 1 ms sleep added while a 10 s SEND timer is at the top of the heap wakes the
+ * timer thread early before the 10 s timer fires. */
+typedef struct {
+    double sum_ms;
+    double min_ms;
+} timer_hires_stats;
+static void timer_hires_sleeper(void *env) {
+    timer_hires_stats *stats = env;
+    for (int i = 0; i < 50; i++) {
+        int64_t start = tzr_nanotime();
+        CHECK(tsuzuri_tz_sleep(1000000) == 0);
+        int64_t elapsed = tzr_nanotime() - start;
+        CHECK(elapsed >= 1000000);
+        double ms = (double)elapsed / 1000000.0;
+        stats->sum_ms += ms;
+        if (ms < stats->min_ms) stats->min_ms = ms;
+    }
+}
+typedef struct {
+    tzr_chan *done;
+    int64_t woke_at;
+} timer_hires_early;
+static void timer_hires_early_sleeper(void *env) {
+    timer_hires_early *early = env;
+    int64_t start = tzr_nanotime();
+    CHECK(tsuzuri_tz_sleep(1000000) == 0);
+    int64_t now = tzr_nanotime();
+    CHECK(now >= start + 1000000);
+    early->woke_at = now;
+    int64_t token = 1;
+    CHECK(tsuzuri_tz_chan_send(early->done, &token, 1) == TZR_OK);
+}
+static void test_timer_hires(void) {
+    timer_hires_stats stats = { 0.0, 1e9 };
+    for (int i = 0; i < 50; i++) {
+        int64_t start = tzr_nanotime();
+        CHECK(tsuzuri_tz_sleep(1000000) == 0);
+        int64_t elapsed = tzr_nanotime() - start;
+        CHECK(elapsed >= 1000000);
+        double ms = (double)elapsed / 1000000.0;
+        stats.sum_ms += ms;
+        if (ms < stats.min_ms) stats.min_ms = ms;
+    }
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(timer_hires_sleeper, &stats);
+    join(scope);
+
+    scope = tsuzuri_tz_scope_enter();
+    int64_t long_start = tzr_nanotime();
+    void *long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    tzr_chan *long_c = tsuzuri_tz_timer_chan(long_t);
+    /* Let the timer thread enter its 10 s wait before adding the earlier 1 ms sleep. */
+    int64_t spin = tzr_nanotime();
+    while (tzr_nanotime() - spin < 2000000) tzr_os_yield();
+    tzr_chan *done = chan_make(8, 1);
+    timer_hires_early early = { done, 0 };
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    int64_t token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+    free(done);
+    CHECK(atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+
+    double mean_ms = stats.sum_ms / 100.0;
+#if defined(_WIN32)
+    int hires = atomic_load_explicit(&tzr_timer_wait.hires, memory_order_relaxed);
+    if (!hires) {
+        printf("timer hires: fallback, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
+        return;
+    }
+    CHECK(exited_with(run_child("child-hires-faults"), 56));
+    printf("timer hires: hires %d, mean=%.3f ms min=%.3f ms\n", hires, mean_ms, stats.min_ms);
+#else
+    printf("timer hires: posix, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
+#endif
+}
+
+#if defined(_WIN32)
+enum {
+    HIRES_FAULT_NONE = 0,
+    HIRES_FAULT_CREATE_TIMER = 1,
+    HIRES_FAULT_CREATE_EVENT = 2,
+    HIRES_FAULT_SET_TIMER = 3,
+    HIRES_FAULT_WAIT_SINGLE = 4,
+    HIRES_FAULT_LIVE_TIMER_WAIT = 5,
+    HIRES_FAULT_LIVE_SYSMON_WAIT = 6,
+};
+static _Atomic int hires_fault_mode;
+static _Atomic int hires_close_count;
+static _Atomic int hires_cond_waits;
+static _Atomic int hires_timer_timed_cond_waits;
+static _Atomic int hires_in_unlocked_wait;
+static _Atomic int hires_kick_ready;
+
+static HANDLE hires_hook_create_timer(void) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_CREATE_TIMER) {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return NULL;
+    }
+    return CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                  TIMER_MODIFY_STATE | SYNCHRONIZE);
+}
+static HANDLE hires_hook_create_event(void) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_CREATE_EVENT) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    return CreateEventW(NULL, FALSE, FALSE, NULL);
+}
+static BOOL hires_hook_set_timer(HANDLE timer, const LARGE_INTEGER *due) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_SET_TIMER) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return SetWaitableTimerEx(timer, due, 0, NULL, NULL, NULL, 0);
+}
+static DWORD hires_hook_wait_single(HANDLE handle) {
+    int mode = atomic_load_explicit(&hires_fault_mode, memory_order_acquire);
+    if (mode == HIRES_FAULT_WAIT_SINGLE) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
+    if (mode == HIRES_FAULT_LIVE_SYSMON_WAIT && handle == tzr_sysmon_wait_state.timer) {
+        int expected = HIRES_FAULT_LIVE_SYSMON_WAIT;
+        if (atomic_compare_exchange_strong(&hires_fault_mode, &expected, HIRES_FAULT_NONE)) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+    }
+    return WaitForSingleObject(handle, INFINITE);
+}
+static DWORD hires_hook_wait_multiple(DWORD count, const HANDLE *handles) {
+    if (atomic_load_explicit(&hires_fault_mode, memory_order_acquire) == HIRES_FAULT_LIVE_TIMER_WAIT
+        && count == 2 && handles[0] == tzr_timer_wait.timer) {
+        int expected = HIRES_FAULT_LIVE_TIMER_WAIT;
+        if (atomic_compare_exchange_strong(&hires_fault_mode, &expected, HIRES_FAULT_NONE)) {
+            atomic_store_explicit(&hires_in_unlocked_wait, 1, memory_order_release);
+            int64_t deadline = tzr_nanotime() + (int64_t)10 * 1000000000;
+            while (!atomic_load_explicit(&hires_kick_ready, memory_order_acquire)) {
+                CHECK(tzr_nanotime() < deadline);
+                SwitchToThread();
+            }
+            SetLastError(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+    }
+    return WaitForMultipleObjects(count, handles, FALSE, INFINITE);
+}
+static BOOL hires_hook_close_handle(HANDLE handle) {
+    atomic_fetch_add_explicit(&hires_close_count, 1, memory_order_relaxed);
+    return CloseHandle(handle);
+}
+static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns) {
+    atomic_fetch_add_explicit(&hires_cond_waits, 1, memory_order_release);
+    if (c == &tzr_timers.wake && ns >= 0) {
+        atomic_fetch_add_explicit(&hires_timer_timed_cond_waits, 1, memory_order_release);
+    }
+    tzr_cond_wait_for(c, m, ns);
+}
+
+static void sysmon_fault_keeper(void *env) {
+    (void)env;
+    int64_t limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    /* Keep at least one P in TZR_P_RUNNING (so `npidle < nprocs` even when P=2 or P=4)
+     * until sysmon reaches its periodic wait, hits the injected WAIT_FAILED, and clears hires. */
+    while (atomic_load_explicit(&tzr_sysmon_hires, memory_order_acquire) != 0) {
+        CHECK(tzr_nanotime() < limit);
+        tzr_os_yield();
+    }
+}
+
+static void test_blocking_handoff(void);
+static void hires_faults_body(void) {
+    /* Verify the host actually supports high-resolution timers before injecting faults. */
+    tzr_hires probe = {0};
+    tzr_hires_init(&probe, 0);
+    if (!atomic_load(&probe.hires)) ExitProcess(56);
+    CloseHandle(probe.timer);
+
+    tzr_mutex mtx = TZR_MUTEX_INIT;
+    tzr_cond cond = TZR_COND_INIT;
+
+    /* 1. CreateWaitableTimerExW failure: falls back without leaking handles. */
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_CREATE_TIMER);
+    tzr_hires h1 = {0};
+    tzr_hires_init(&h1, 1);
+    CHECK(h1.timer == NULL && h1.wake == NULL && atomic_load(&h1.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 0);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h1, &cond, &mtx, 0);
+    tzr_mutex_unlock(&mtx);
+    CHECK(atomic_load(&hires_cond_waits) == 1);
+
+    /* 2. CreateEventW failure: closes the timer handle and falls back cleanly. */
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_CREATE_EVENT);
+    tzr_hires h2 = {0};
+    tzr_hires_init(&h2, 1);
+    CHECK(h2.timer == NULL && h2.wake == NULL && atomic_load(&h2.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1);
+
+    /* 3. SetWaitableTimerEx failure while `m` is still held: closes timer and falls back in place. */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_NONE);
+    tzr_hires h3 = {0};
+    tzr_hires_init(&h3, 1);
+    CHECK(atomic_load(&h3.hires) == 1 && h3.timer != NULL && h3.wake != NULL);
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_SET_TIMER);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h3, &cond, &mtx, 0);
+    tzr_mutex_unlock(&mtx);
+    CHECK(h3.timer == NULL && h3.wake != NULL && atomic_load(&h3.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1 && atomic_load(&hires_cond_waits) == 1);
+    CloseHandle(h3.wake);
+
+    /* 4. Indefinite WaitForSingleObject failure after releasing `m`: returns immediately
+     * with `m` re-acquired instead of entering tzr_cond_wait_for and losing a wakeup. */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_NONE);
+    tzr_hires h4 = {0};
+    tzr_hires_init(&h4, 1);
+    CHECK(atomic_load(&h4.hires) == 1);
+    atomic_store(&hires_close_count, 0);
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_WAIT_SINGLE);
+    tzr_mutex_lock(&mtx);
+    tzr_hires_wait(&h4, &cond, &mtx, -1);
+    tzr_mutex_unlock(&mtx);
+    CHECK(h4.timer == NULL && atomic_load(&h4.hires) == 0);
+    CHECK(atomic_load(&hires_close_count) == 1 && atomic_load(&hires_cond_waits) == 0);
+    CloseHandle(h4.wake);
+
+    /* 5. Live tzr_timerproc unlocked WaitForMultipleObjects failure while an earlier 1 ms
+     * sleep arrives: tzr_hires_wait returns immediately so the wakeup is rechecked and not
+     * stranded behind the 10 s timer, then switches permanently to condition-variable fallback. */
+    atomic_store(&hires_cond_waits, 0);
+    atomic_store(&hires_in_unlocked_wait, 0);
+    atomic_store(&hires_kick_ready, 0);
+    atomic_store(&hires_fault_mode, HIRES_FAULT_LIVE_TIMER_WAIT);
+
+    void *scope = tsuzuri_tz_scope_enter();
+    int64_t long_start = tzr_nanotime();
+    void *long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    tzr_chan *long_c = tsuzuri_tz_timer_chan(long_t);
+    int64_t wait_limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    while (!atomic_load_explicit(&hires_in_unlocked_wait, memory_order_acquire)) {
+        CHECK(tzr_nanotime() < wait_limit);
+        SwitchToThread();
+    }
+    tzr_chan *done = chan_make(8, 1);
+    timer_hires_early early = { done, 0 };
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    for (;;) {
+        tzr_mutex_lock(&tzr_timers.wake_mutex);
+        int kicked = tzr_timers.kicked;
+        tzr_mutex_unlock(&tzr_timers.wake_mutex);
+        if (kicked) break;
+        CHECK(tzr_nanotime() < wait_limit);
+        SwitchToThread();
+    }
+    atomic_store_explicit(&hires_kick_ready, 1, memory_order_release);
+
+    int64_t token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    CHECK(atomic_load(&tzr_timer_wait.hires) == 0 && tzr_timer_wait.timer == NULL);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+
+    /* Confirm condition-variable fallback continues waking early sleepers promptly. */
+    int before_cond = atomic_load_explicit(&hires_cond_waits, memory_order_acquire);
+    int before_timed = atomic_load_explicit(&hires_timer_timed_cond_waits, memory_order_acquire);
+    scope = tsuzuri_tz_scope_enter();
+    long_start = tzr_nanotime();
+    long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
+    long_c = tsuzuri_tz_timer_chan(long_t);
+    int64_t fb_limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    while (atomic_load_explicit(&hires_timer_timed_cond_waits, memory_order_acquire) == before_timed) {
+        CHECK(tzr_nanotime() < fb_limit);
+        SwitchToThread();
+    }
+    early.woke_at = 0;
+    tsuzuri_tz_go(timer_hires_early_sleeper, &early);
+    token = 0;
+    CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
+    CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
+    CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
+    CHECK(atomic_load_explicit(&hires_cond_waits, memory_order_acquire) > before_cond);
+    tsuzuri_tz_timer_free(long_t);
+    tsuzuri_tz_boundary_leave(scope);
+    timer_chan_drop(long_c);
+    free(done);
+    CHECK(atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+
+    /* 6. Live tzr_sysmon unlocked WaitForSingleObject failure falls back and still retakes P,
+     * even when the child inherits multiple Ps (P=2 or P=4). */
+    atomic_store(&hires_fault_mode, HIRES_FAULT_LIVE_SYSMON_WAIT);
+    scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(sysmon_fault_keeper, NULL);
+    join(scope);
+    CHECK(atomic_load(&tzr_sysmon_hires) == 0);
+    test_blocking_handoff();
+    ExitProcess(56);
+}
+#endif
+
 /* 26. the sync types (TZ06) */
 static _Atomic uint32_t mutex32;
 static int64_t mutex32_plain;
@@ -1955,6 +2285,57 @@ static void test_blocking_deadlock(void) {
     join(scope);
     free(c);
     printf("blocking deadlock: ok\n");
+}
+
+/* W34: short blocking calls (5 ms, below the default Windows ~15.6 ms timer tick) still let
+ * sysmon retake the P when the OS high-resolution waitable timer is available. */
+static _Atomic int64_t short_call_rounds;
+static _Atomic int short_call_stop;
+static _Atomic int short_call_progressed;
+static void short_call_spinner(void *env) {
+    (void)env;
+    while (!atomic_load(&short_call_stop)) {
+        atomic_fetch_add(&short_call_rounds, 1);
+        tsuzuri_tz_yield();
+    }
+}
+static void short_call_blocker(void *env) {
+    (void)env;
+    tsuzuri_tz_yield();
+    for (int i = 0; i < 40; i++) {
+        int64_t before = atomic_load_explicit(&short_call_rounds, memory_order_acquire);
+        int64_t start = tzr_nanotime();
+        tsuzuri_tz_blocking_enter();
+        while (tzr_nanotime() - start < 5000000) {}
+        int64_t during = atomic_load_explicit(&short_call_rounds, memory_order_acquire);
+        tsuzuri_tz_blocking_exit();
+        if (during > before) {
+            atomic_fetch_add(&short_call_progressed, 1);
+        }
+        tsuzuri_tz_yield();
+    }
+    atomic_store(&short_call_stop, 1);
+}
+static void test_blocking_short_calls(void) {
+    atomic_store(&short_call_rounds, 0);
+    atomic_store(&short_call_stop, 0);
+    atomic_store(&short_call_progressed, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(short_call_spinner, NULL);
+    tsuzuri_tz_go(short_call_blocker, NULL);
+    join(scope);
+    int progressed = atomic_load(&short_call_progressed);
+#if defined(_WIN32)
+    if (!atomic_load_explicit(&tzr_sysmon_hires, memory_order_relaxed)) {
+        printf("blocking short calls: %d/40 calls saw the other tzroutine (fallback)\n", progressed);
+        return;
+    }
+    CHECK(progressed >= 1);
+    printf("blocking short calls: %d/40 calls saw the other tzroutine (high-resolution timer)\n", progressed);
+#else
+    CHECK(progressed >= 1);
+    printf("blocking short calls: %d/40 calls saw the other tzroutine\n", progressed);
+#endif
 }
 
 /* A callback of a blocking call runs on the G with a P again, and a wait in it keeps the G on the
@@ -3833,6 +4214,9 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-urgent-paused") == 0) urgent_paused_body();
     if (only && strcmp(only, "child-urgent-nodefer") == 0) urgent_nodefer_body();
 #endif
+#if defined(_WIN32)
+    if (only && strcmp(only, "child-hires-faults") == 0) hires_faults_body();
+#endif
 #if !defined(_WIN32)
     if (only && strcmp(only, "child-dchan-deadlock") == 0) dchan_deadlock_body();
 #endif
@@ -3884,6 +4268,7 @@ int main(int argc, char **argv) {
     RUN("after_func", test_after_func());
     RUN("boundary_timers", test_boundary_timers());
     RUN("sleep_ms_hook", test_sleep_ms_hook());
+    RUN("timer_hires", test_timer_hires());
     RUN("mutex32", test_mutex32());
     RUN("rwmutex", test_rwmutex());
     RUN("rw_writers_first", test_rw_writers_first());
@@ -3901,6 +4286,7 @@ int main(int argc, char **argv) {
     RUN("blocking_handoff", test_blocking_handoff());
     RUN("blocking_reacquire", test_blocking_reacquire());
     RUN("blocking_deadlock", test_blocking_deadlock());
+    RUN("blocking_short_calls", test_blocking_short_calls());
     RUN("blocking_callback", test_blocking_callback());
     RUN("locked_thread", test_locked_thread());
     RUN("locked_yield", test_locked_yield());

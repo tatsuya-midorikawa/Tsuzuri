@@ -814,3 +814,139 @@ fn format_is_idempotent_for_anonymous_unions() {
         }
     }
 }
+
+#[test]
+fn elif_after_else_less_if_preserves_outer_chain() {
+    let wrap =
+        |chain: &str| format!("def f :: i64 -> i64\nfn f x =\n    let mut r = 0\n{chain}\n    r\n");
+    let table = [
+        // a: multi-statement else-less inner `if` at end of `elif`, followed by outer `elif`
+        (
+            "a",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        if x > 0 then\n            r = 3\n            r = 4\n    elif x == 2 then\n        r = 5",
+        ),
+        // b: single-statement else-less inner `if` at end of `elif`, followed by outer `elif`
+        (
+            "b",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        if x > 0 then\n            r = 3\n    elif x == 2 then\n        r = 5",
+        ),
+        // i: inline else-less inner `if` at end of `elif`, followed by outer `elif`
+        (
+            "i",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        if x > 0 then r = 3\n    elif x == 2 then\n        r = 5",
+        ),
+        // e: `elif` body is solely an else-less inner `if`, followed by outer `elif`
+        (
+            "e",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        if x > 0 then\n            r = 3\n            r = 4\n    elif x == 2 then\n        r = 5",
+        ),
+        // d: else-less inner `if` at end of first `if` branch, followed by outer `elif`
+        (
+            "d",
+            "    if x == 0 then\n        r = 1\n        if x > 0 then\n            r = 3\n            r = 4\n    elif x == 2 then\n        r = 5",
+        ),
+        // k: first `if` body is solely a single-statement else-less inner `if`, followed by outer `elif`
+        (
+            "k",
+            "    if x == 0 then\n        if x > 0 then\n            r = 3\n    elif x == 2 then\n        r = 5",
+        ),
+        // m: k with trailing outer `else`
+        (
+            "m",
+            "    if x == 0 then\n        if x > 0 then\n            r = 3\n    elif x == 2 then\n        r = 5\n    else\n        r = 6",
+        ),
+        // n: else-less inner `if let` followed by outer `elif`
+        (
+            "n",
+            "    if x == 0 then\n        if let Maybe.Some v = Maybe.Some x then\n            r = v\n    elif x == 2 then\n        r = 5",
+        ),
+        // c: a with final `else` instead of `elif`
+        (
+            "c",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        if x > 0 then\n            r = 3\n            r = 4\n    else\n        r = 5",
+        ),
+        // j: k with `else` instead of `elif`
+        (
+            "j",
+            "    if x == 0 then\n        if x > 0 then\n            r = 3\n    else\n        r = 5",
+        ),
+        // l: k where inner `if` has its own `else`
+        (
+            "l",
+            "    if x == 0 then\n        if x > 0 then\n            r = 3\n        else\n            r = 4\n    elif x == 2 then\n        r = 5",
+        ),
+        // g: a with another statement after the inner `if`
+        (
+            "g",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        if x > 0 then\n            r = 3\n            r = 4\n        r = 6\n    elif x == 2 then\n        r = 5",
+        ),
+        // h: a with `while` instead of inner `if`
+        (
+            "h",
+            "    if x == 0 then\n        r = 1\n    elif x == 1 then\n        r = 2\n        while r < 5 do\n            r = r + 1\n            r = r + 1\n    elif x == 2 then\n        r = 5",
+        ),
+        // o: inner `if` wrapped inside a `match` arm at end of outer branch
+        (
+            "o",
+            "    if x == 0 then\n        match x with\n        | 0 ->\n            if x > 0 then\n                r = 3\n        | _ -> ()\n    elif x == 2 then\n        r = 5",
+        ),
+    ];
+
+    for (label, chain) in table {
+        let source = wrap(chain);
+        let result = format_source("Main.tz", &source, SourceKind::Code).unwrap_or_else(|error| {
+            panic!(
+                "case {label} failed: {}: {}\n{source}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(result.formatted, source, "case {label}");
+        assert!(!result.changed, "case {label}");
+    }
+
+    // Computation blocks (`IO { ... }`): both computation `if` / `if let` and expression `if`
+    // ending a branch before an outer `elif`.
+    for (label, source) in [
+        (
+            "comp_if",
+            "def run :: i64 -> IO<i64>\nfn run x =\n    IO {\n        let mut r = 0\n        if x == 0 then\n            if x > 0 then\n                do! IO.pure ()\n        elif x == 2 then\n            r = 5\n        return r\n    }\n",
+        ),
+        (
+            "comp_if_let",
+            "def run :: i64 -> IO<i64>\nfn run x =\n    IO {\n        let mut r = 0\n        if x == 0 then\n            if let Maybe.Some v = Maybe.Some x then\n                r = v\n        elif x == 2 then\n            r = 5\n        return r\n    }\n",
+        ),
+        (
+            "inline_outer_else",
+            "def f :: i64 -> i64\nfn f x =\n    let mut r = 0\n    (if x == 0 then\n         if x > 0 then\n             r = 3\n     else\n         r = 5)\n    r\n",
+        ),
+    ] {
+        let result = format_source("Main.tz", source, SourceKind::Code).unwrap_or_else(|error| {
+            panic!(
+                "case {label} failed: {}: {}\n{source}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(result.formatted, source, "case {label}");
+        assert!(!result.changed, "case {label}");
+    }
+
+    // Unformatted input where `elif` belongs to the inner `if` (indented at the inner column)
+    // must still format as the inner `if`'s `elif`, distinct from an outer `elif`.
+    let inner_elif = "def f :: i64 -> i64\nfn f x =\n  let mut r = 0\n  if x == 0 then\n    if x > 0 then\n      r = 3\n    elif x == 2 then\n      r = 5\n  r\n";
+    let expected_inner = "def f :: i64 -> i64\nfn f x =\n    let mut r = 0\n    if x == 0 then\n        if x > 0 then\n            r = 3\n        elif x == 2 then\n            r = 5\n    r\n";
+    let formatted_inner = format_source("Main.tz", inner_elif, SourceKind::Code).unwrap();
+    assert_eq!(formatted_inner.formatted, expected_inner);
+    assert_eq!(
+        ast_fingerprint(parser::parse(inner_elif).unwrap()),
+        ast_fingerprint(parser::parse(&formatted_inner.formatted).unwrap()),
+    );
+
+    let outer_elif = "def f :: i64 -> i64\nfn f x =\n  let mut r = 0\n  if x == 0 then\n    if x > 0 then\n      r = 3\n  elif x == 2 then\n    r = 5\n  r\n";
+    let expected_outer = "def f :: i64 -> i64\nfn f x =\n    let mut r = 0\n    if x == 0 then\n        if x > 0 then\n            r = 3\n    elif x == 2 then\n        r = 5\n    r\n";
+    let formatted_outer = format_source("Main.tz", outer_elif, SourceKind::Code).unwrap();
+    assert_eq!(formatted_outer.formatted, expected_outer);
+    assert_eq!(
+        ast_fingerprint(parser::parse(outer_elif).unwrap()),
+        ast_fingerprint(parser::parse(&formatted_outer.formatted).unwrap()),
+    );
+}

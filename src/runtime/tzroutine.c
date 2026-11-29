@@ -2789,8 +2789,9 @@ static void tzr_async_kick(tzr_p *p) {
 
 /* One thread, started by the first spawn, that takes the P of a blocking call (tzr_retake). It looks
  * every 20 µs, twice as long after 50 rounds that did nothing, up to 10 ms, and back to 20 µs after
- * a round that did something (Go's sysmon). While every P is idle nothing can need it, so it sleeps
- * until a P is taken again (tzr_pidleget kicks it). */
+ * a round that did something (Go's sysmon); on Windows the periodic wait is bounded below by the OS
+ * high-resolution timer, or by the timer tick when unavailable (W34). While every P is idle nothing
+ * can need it, so it sleeps until a P is taken again (tzr_pidleget kicks it). */
 #define TZR_SYSMON_MIN 20000           /* ns */
 #define TZR_SYSMON_MAX 10000000        /* ns */
 #define TZR_SYSCALL_LONG 10000000      /* ns: a call this long gives its P up even with nothing queued */
@@ -2886,6 +2887,9 @@ static void *tzr_sysmon(void *arg) {
 #if defined(TZR_ASYNC)
     tzr_async_init();
 #endif
+#if defined(_WIN32)
+    tzr_sysmon_wait_init();
+#endif
     int64_t delay = TZR_SYSMON_MIN;
     int quiet = 0;
     tzr_mutex_lock(&tzr_sysmon_state.lock);
@@ -2902,7 +2906,11 @@ static void *tzr_sysmon(void *arg) {
             delay = TZR_SYSMON_MIN;
             quiet = 0;
         }
+#if defined(_WIN32)
+        tzr_sysmon_wait(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
+#else
         tzr_cond_wait_for(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
+#endif
         tzr_mutex_unlock(&tzr_sysmon_state.lock);
         int64_t now = tzr_nanotime();
         int took = tzr_retake(now);
@@ -3925,6 +3933,9 @@ static void tzr_heap_down(size_t i) {
 
 #if !defined(TZR_JSPI)
 static void *tzr_timerproc(void *arg);
+#if defined(_WIN32)
+static tzr_hires tzr_timer_wait;
+#endif
 #endif
 static int tzr_netwait_post(tzr_netwait *w, int outcome);
 enum { TZR_NW_ARMED, TZR_NW_PARKED, TZR_NW_READY, TZR_NW_TIMEDOUT };
@@ -3934,6 +3945,9 @@ static void tzr_heap_push(tzr_timer *t) {
 #if !defined(TZR_JSPI)
     if (!tzr_timers.started) {
         tzr_timer_cond_init(&tzr_timers.wake);
+#if defined(_WIN32)
+        tzr_hires_init(&tzr_timer_wait, 1);
+#endif
         tzr_thread_start(tzr_timerproc, NULL, 0, "cannot start the timer thread");
         tzr_timers.started = 1;
     }
@@ -3960,6 +3974,9 @@ static void tzr_heap_push(tzr_timer *t) {
         tzr_mutex_lock(&tzr_timers.wake_mutex);
         tzr_timers.kicked = 1;
         tzr_cond_signal(&tzr_timers.wake);
+#if defined(_WIN32)
+        tzr_hires_wake(&tzr_timer_wait);
+#endif
         tzr_mutex_unlock(&tzr_timers.wake_mutex);
 #endif
     }
@@ -4154,13 +4171,24 @@ static void *tzr_timerproc(void *arg) {
         tzr_mutex_lock(&tzr_timers.wake_mutex);
         if (!tzr_timers.kicked) {
             if (next < 0) {
+#if defined(_WIN32)
+                tzr_hires_wait(&tzr_timer_wait, &tzr_timers.wake, &tzr_timers.wake_mutex, -1);
+#else
                 tzr_cond_wait_for(&tzr_timers.wake, &tzr_timers.wake_mutex, -1);
+#endif
             } else {
                 /* the clock again: firing the batch above took time, and an overdue deadline waits not at all */
                 int64_t left = next - tzr_nanotime();
+#if defined(_WIN32)
+                if (left > 0) tzr_hires_wait(&tzr_timer_wait, &tzr_timers.wake, &tzr_timers.wake_mutex, left);
+#else
                 if (left > 0) tzr_cond_wait_for(&tzr_timers.wake, &tzr_timers.wake_mutex, left);
+#endif
             }
         }
+#if defined(_WIN32)
+        else tzr_hires_clear_wake(&tzr_timer_wait);
+#endif
         tzr_timers.kicked = 0;
         tzr_mutex_unlock(&tzr_timers.wake_mutex);
     }
