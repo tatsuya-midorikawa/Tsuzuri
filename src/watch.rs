@@ -15,6 +15,10 @@
 //! - A compiler file that was replaced (rebuilt) ends the wait at once, without a change in the
 //!   project: the process runs an image that is no longer on disk, and a run now would show the
 //!   result of the old compiler to somebody who waits for the new one's.
+//! - A file whose stamp changed while a run went on ([`Watcher::after_run`]) starts another run
+//!   whatever its text is: the run read it after the snapshot, so it may have read another text
+//!   than the snapshot holds (a save that truncates the file and writes the same text again),
+//!   and only another run reads the file as it is now.
 //!
 //! Opening a file is the expensive part of loading a project on some machines (an on-access scan
 //! makes it 0.3 to 0.7 ms), and a stamp is a `stat`, so a project of a thousand modules costs a
@@ -74,6 +78,8 @@ pub struct Watcher {
     tests: bool,
     observation: Observation,
     polls: u32,
+    /// A file changed while the last run went on: the next wait returns at once.
+    pending: bool,
 }
 
 impl Watcher {
@@ -85,13 +91,34 @@ impl Watcher {
             tests,
             observation: observe(input, tests, None),
             polls: 0,
+            pending: false,
         }
+    }
+
+    /// Called when a run has finished: a file whose stamp is no longer the snapshot's was written
+    /// after the snapshot, so the run may have read a text that the snapshot does not hold (a run
+    /// reads a file again when its stamp changed). The next wait then returns at once, even when
+    /// the file holds the snapshot's text again by now.
+    pub fn after_run(&mut self) {
+        self.pending = self
+            .observation
+            .files
+            .iter()
+            .any(|(path, entry)| FileStamp::of(path) != entry.stamp);
     }
 
     /// Returns when something that a run reads has changed since the last snapshot, and takes the
     /// snapshot for the next run; or when the compiler file that the active state pinned was
     /// replaced, which is looked at first at every poll.
     pub fn wait_for_change(&mut self) -> Wait {
+        if std::mem::take(&mut self.pending) {
+            if crate::resident::pinned_compiler_replaced() {
+                return Wait::CompilerReplaced;
+            }
+            self.observation = observe(&self.input, self.tests, Some(&self.observation));
+            self.polls = 0;
+            return Wait::Changed;
+        }
         loop {
             std::thread::sleep(POLL);
             if crate::resident::pinned_compiler_replaced() {
@@ -345,6 +372,30 @@ mod tests {
             "42\n"
         );
         assert_eq!(watcher.observation.roots, std::slice::from_ref(&root));
+    }
+
+    #[test]
+    fn a_file_written_during_a_run_starts_another_run_even_with_the_snapshot_text() {
+        let (_temporary, root) = project();
+        let path = root.join("Main.tz");
+        let mut watcher = Watcher::new(&root, false);
+        // Nothing changed during the run: the wait polls as usual.
+        watcher.after_run();
+        assert!(!watcher.pending);
+        // During the run the file was truncated (the run read it so) and its text was written
+        // back: the stamp is not the snapshot's, though the text is.
+        fs::write(&path, "").unwrap();
+        fs::write(&path, "42\n").unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(5));
+        watcher.after_run();
+        assert!(watcher.pending);
+        assert_eq!(watcher.wait_for_change(), Wait::Changed);
+        assert!(!watcher.pending);
+        // A poll alone would have absorbed the write: the text is the snapshot's.
+        let mut absorbing = Watcher::new(&root, false);
+        fs::write(&path, "42\n").unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(10));
+        assert!(!absorbing.poll(SystemTime::now()));
     }
 
     #[test]

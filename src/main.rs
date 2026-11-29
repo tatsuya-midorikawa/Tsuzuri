@@ -4755,6 +4755,9 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
             );
         }
         resident.trim();
+        // A file written during the run may have been read in a state that the snapshot does not
+        // hold, and the run that follows reads it as it is now.
+        watcher.after_run();
         let _scope = tsuzuri::resident::Scope::enter(&mut resident);
         watcher.wait_for_change();
     }
