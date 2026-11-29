@@ -86,7 +86,7 @@ def main :: unit -> i32 = \() ->
 - **人間が求めない限り Phase 1 だけを実装する**（GUIDE §0）。承認が記録されるまで、該当する Phase に着手しない（`grep -n '利用者が決めた点' _features/GUIDE.md`）。
 - Phase 1: D1・D2 の承認と D-55 の登録（D-67 の分岐 1 は X′ で承認済み、2026-11-26）。[M01](_completed/M01-objc-class-types.md) と [M02](_completed/M02-objc-typed-message-send.md) の Phase 1 が done（`grep -nE "^\| M0[12] " _features/README.md`）。`extern def` の形は M01 だけで足りるが、テストと完了の例がメンバーを使う。
 - Phase 2: D8・D9 の承認と D-55 の登録（D-67 の分岐 1 は X′ で承認済み）、M01 が done。Phase 1 が done でなくてもよい。
-- 任意: [M05](M05-objc-exception-boundary.md) があれば例外の経路のテストを足す。[M10](_completed/M10-objc-autorelease-pools.md) があれば E2E のプールを `ObjC.with_autorelease_pool` で書く（なければ `extern` の `objc_autoreleasePoolPush`・`Pop`）。[M03](M03-objc-classes-defined-in-tsuzuri.md) のプロトコルの型と [M09](_completed/M09-main-thread-dispatch-and-handles.md) の Phase 2 の `main` のクラスも、入っていれば `C` に含める。[M04](M04-objc-blocks.md) が先なら、型引数を持つ std の record の仕組み（M04 の D10）を Phase 2 が使う。
+- 任意: [M05](_completed/M05-objc-exception-boundary.md) があれば例外の経路のテストを足す。[M10](_completed/M10-objc-autorelease-pools.md) があれば E2E のプールを `ObjC.with_autorelease_pool` で書く（なければ `extern` の `objc_autoreleasePoolPush`・`Pop`）。[M03](M03-objc-classes-defined-in-tsuzuri.md) のプロトコルの型と [M09](_completed/M09-main-thread-dispatch-and-handles.md) の Phase 2 の `main` のクラスも、入っていれば `C` に含める。[M04](M04-objc-blocks.md) が先なら、型引数を持つ std の record の仕組み（M04 の D10）を Phase 2 が使う。
 - 環境: arm64 の macOS と Apple clang と SDK。Rust のテストはどのホストでも走る。
 - ベースライン: `tests/fixtures/*`・`examples/*` の `--emit llvm`（native・`--target aarch64-apple-darwin`・`--target wasm32`）・`--emit header`・`check --json` を `target/scratch/m23/base/` に保存する。`node scripts/repo-kb.mjs brief M23`。
 
@@ -467,7 +467,7 @@ def stop :: ref Controller -> unit = \controller ->
 - [M01](_completed/M01-objc-class-types.md): 物体の型の判定（`HandleKind::ObjcLocal`・`ObjcSync` と述語）、`Maybe<C>` の niche、位置の検査と kind `objc_object_position`・`objc_target_not_class`・`objc_builtin_not_called`・`abi_apple_only`、`validate_objc_target`、`objc_used`、`declare` の 1 行の規則、D6、監査の行。名前が違えば止めて報告する（GUIDE-LITE §11）。
 - [M02](_completed/M02-objc-typed-message-send.md): `abi::objc_parameter`、セレクターの数の `c`、`host_call` の分割、`ObjcCallSite`。
 - [W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md): `CopyOut`・`finish_copy_outs`・`uses_w13_native_only`。[W15](_completed/W15-abi-nullable-handles.md): `nullable_to_c`、`abi_nullable_payload`。[W23](_completed/W23-anchor-state.md): `Anchor<T>` に入れる規則。
-- 任意: [M04](M04-objc-blocks.md) の D10（Phase 2）、[M05](M05-objc-exception-boundary.md) の例外の経路、[M10](_completed/M10-objc-autorelease-pools.md) の `ObjC.with_autorelease_pool`。
+- 任意: [M04](M04-objc-blocks.md) の D10（Phase 2）、[M05](_completed/M05-objc-exception-boundary.md) の例外の経路、[M10](_completed/M10-objc-autorelease-pools.md) の `ObjC.with_autorelease_pool`。
 
 ## 他チケットへ提供するインターフェース
 
@@ -475,7 +475,7 @@ def stop :: ref Controller -> unit = \controller ->
   - `-x objective-c -fobjc-arc` の AST の引数の型が物体のポインターへのポインターで、内側の修飾が `__autoreleasing`（`T **` の引数の既定。綴りは `NSError *__autoreleasing _Nullable * _Nullable`）なら `ref mut Maybe<C>`。`C` は内側のポインターを M07 の仕様 5 の表で写した型（`NSError *` は `NSError`、`id` は `ObjC.Object`、`id<P>` は M03 があれば `P`）。外側の `_Nullable`・`_Nonnull` と `out` の印は写像を変えない。
   - 内側が `__strong`（`NSNetServices.h:230` など）か `__unsafe_unretained` のものは今のとおり `// skipped`・`W2002`（理由の文案 `strong object out-parameter`・`unretained object out-parameter`）。`const` の物体のポインター（`const ObjectType []`）は ARC では `__unsafe_unretained` なので、この行に入る。`CFErrorRef *` は対象外。
   - `Result` への自動の写像はしない（D5）。`swift_error` から `Result` を返す Tsuzuri の包みを生成するかは M07 の後の Phase で決める。
-- [M05](M05-objc-exception-boundary.md): 書き戻しは `CopyOut` の表の中にあり、例外の経路では行われない。
+- [M05](_completed/M05-objc-exception-boundary.md): 書き戻しは `CopyOut` の表の中にあり、例外の経路では行われない。
 - [M03](M03-objc-classes-defined-in-tsuzuri.md)・[M09](_completed/M09-main-thread-dispatch-and-handles.md): 状態（`Anchor` の値）に `ObjC.Weak<C>` を置ける。M03 の IMP の引数の `ref mut Maybe<C>`（呼ばれる側が書く向き）は `objc_object_position` のまま。
 - [M04](M04-objc-blocks.md): Phase 2 が先なら、型引数を持つ std の record の仕組みを使える。
 

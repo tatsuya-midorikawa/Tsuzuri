@@ -733,7 +733,7 @@ entry:
 - 静的なメタデータ（clang の `class_ro_t`・`__objc_classlist`）の出力（D3 で比べて採らない）。
 - KVO・バインディング・Interface Builder の outlet の接続。
 - Swift のクラスの継承。
-- 例外（[M05](M05-objc-exception-boundary.md)）。
+- 例外（[M05](_completed/M05-objc-exception-boundary.md)）。
 - プロトコルの型への `ObjC.downcast`（`conformsToProtocol:`）と、`optional` のメンバーの送信（`respondsToSelector:` の検査）。
 - カテゴリーのメンバーの上書きの検査。
 

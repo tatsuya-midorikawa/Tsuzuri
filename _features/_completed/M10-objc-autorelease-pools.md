@@ -297,7 +297,7 @@ entry:
 
 - `with_locked_thread` と違い、closure の drop を pop の前に置く（捕捉した値の drop で走る dealloc が autorelease する物体もプールに入れるため）。
 - `ObjC.with_autorelease_pool` に到達した IR にも M01 のモジュールのフラグを出す。プールだけを使うプログラムでも `uses_objc` が真になり、`-lobjc` と `@main` のプールが同じ判定にそろう（フラグがないと `objc_autoreleasePoolPush` が未解決の `E2002` になる）。
-- 「スケジューラーを使う」は `src/llvm.rs:1646` の `spawning` と同じ条件にする。`FunctionEmitter` からは `Globals` に値を足して読む（今の `Globals.spawns` は `spawns(module)` だけで、`Parallel.*` の `scheduler_parallel` を含まない）。`with_locked_thread` と同じく組み込みの本体は `emit_typed_builtin` の `local_globals`（`src/llvm.rs:8711-8722`）で作られうるので、足す値はそこで写す一覧にも足す。足さないと `..Globals::default()` の偽になり、固定が黙って消えて再現 2 の abort になる。[M05](../M05-objc-exception-boundary.md) のブロッキングの包みも同じ値を要る（先に入れたほうが足す）。
+- 「スケジューラーを使う」は `src/llvm.rs:1646` の `spawning` と同じ条件にする。`FunctionEmitter` からは `Globals` に値を足して読む（今の `Globals.spawns` は `spawns(module)` だけで、`Parallel.*` の `scheduler_parallel` を含まない）。`with_locked_thread` と同じく組み込みの本体は `emit_typed_builtin` の `local_globals`（`src/llvm.rs:8711-8722`）で作られうるので、足す値はそこで写す一覧にも足す。足さないと `..Globals::default()` の偽になり、固定が黙って消えて再現 2 の abort になる。[M05](M05-objc-exception-boundary.md) のブロッキングの包みも同じ値を要る（先に入れたほうが足す）。
 - 宣言 `declare ptr @objc_autoreleasePoolPush()`・`declare void @objc_autoreleasePoolPop(ptr)` は D-67 の共通の規則に従う。利用者の `extern` が同じ symbol を宣言していれば（再現 1 の `i64` の形）その行を残し、コンパイラは自分の関数型で `call` する（LLVM は型の違う 2 つ目の `declare` を拒み、debug ビルドでは driver の `debug_assert!` の `duplicate_declarations` の検査（`src/driver.rs:4239-4245`）も落ちる）。
 
 ### Phase 1 の `@main`
@@ -348,7 +348,7 @@ void objc_autoreleasePoolPop(void *pool);
 
 ## 他チケットへ提供するインターフェース
 
-- [M05](../M05-objc-exception-boundary.md): 例外の物体の多くは autorelease されてから投げられる。tzroutine で境界を繰り返し呼ぶ処理は `ObjC.with_autorelease_pool` で包む（M05 の文書が参照する）。
+- [M05](M05-objc-exception-boundary.md): 例外の物体の多くは autorelease されてから投げられる。tzroutine で境界を繰り返し呼ぶ処理は `ObjC.with_autorelease_pool` で包む（M05 の文書が参照する）。
 - [M04](../M04-objc-blocks.md)・[M09](M09-main-thread-dispatch-and-handles.md): GCD のスレッドで呼ばれる Block とコールバックは擬似 G で、固定は何もせず push と pop だけが走る。
 - [M08](M08-macos-main-thread-docs-and-e1013.md)・W28: routine.md:130 と native-interop.md:630 の同じ段落に触れる。後に入るほうが文を合わせる。
 

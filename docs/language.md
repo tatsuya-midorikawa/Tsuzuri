@@ -530,7 +530,7 @@ WASM 環境では、モジュール名が `tsuzuri`、関数名が `<Module>.<na
 ネイティブ環境の外部関数宣言（`extern ... def`、リンク名の有無を問わない）の直前には `@last_error` 属性を記述できます（`@trusted @last_error` のように他の属性と任意の順・同一行または別行で併用可能。`@trusted pure` との併用は `E1037` `trusted_pure_last_error`、通常の `def`・`extern type`・`extern view`・データシンボルへの付与は `E0002` `misplaced_last_error_attribute`、引数付きの `@last_error(...)` は `E0002` `last_error_arguments`、重複は `E1008` `last_error_repeated`）。`@last_error` を付けた extern の戻り値型は 2 要素のタプル `R * i32u`（`R` は通常の extern の戻り値として有効な型。C 側が `void` の場合は `unit * i32u`）でなければならず（それ以外は `E1008` `last_error_result_shape`）、C 側の ABI 上の戻り値型や同一シンボルの複数宣言照合には `R` がそのまま使われます（同じシンボルを `@last_error` の有無の両方で宣言可能です）。呼び出し時には引数の評価およびコンパクト文字列の UTF-16 複写の後、tzroutine のブロッキング境界（`tsuzuri_tz_blocking_enter`〜`_exit`）の内側で直前にスレッド固有のエラー番号を 0 に消去し（Windows は `SetLastError(0)`、Linux は `*__errno_location() = 0`、macOS は `*__error() = 0`）、C 関数の呼び出し直後に同じスレッドから値を読み出して（Windows は `GetLastError()`、POSIX は同じ `errno` 番地からの読み出し）一時複写の解放前に `(R の値, エラー番号: i32u)` の組を構築します（`@last_error` を使うプログラムで `GetLastError`・`SetLastError` を明示の extern として併用する場合はそれぞれ `i32 ()`・`void (i32)` に下がる署名でなければ `E1008` `last_error_helper_conflict` となります。WebAssembly ターゲットで到達した場合は `E1008` `abi_native_only` となります）。
 所有buffer結果はout descriptorへ書き、`tsuzuri_alloc`で確保した独立領域の所有権をTsuzuriへ移します。借用入力・static領域を所有結果として返してはいけません。
 長さ・サイズ積・alignment・WASM範囲・UTF-8を受領時に検査しますが、nativeポインターの実確保元はホストの責任です。ホストはoutの全fieldを初期化します。
-ホストはABIを守る信頼境界です。例外unwind・非同期保持・回復不能な失敗からの復帰をTsuzuriのフレーム越しに行いません。
+ホストはABIを守る信頼境界です。例外unwind・非同期保持・回復不能な失敗からの復帰をTsuzuriのフレーム越しに行いません。例外は 1 つだけで、結果を `Result<R, ObjC.Exception>` と宣言した Objective-C の呼び出しは、ホストが投げた Objective-C の物体をその呼び出しの地点で受け取って `Error` にします（M05。[Objective-C の例外の境界](#objective-c-の例外の境界)）。この場合も巻き戻すのはホストのフレームだけで、Tsuzuri のフレームは巻き戻しません。
 `Parallel.*` のコールバックと tzroutine は、複数のネイティブスレッドから同時に外部関数を呼び出す可能性があるため、ホスト関数側をスレッドセーフ（thread-safe）に実装するか、あるいはそれらの中から呼び出さないように配慮してください（なお、既定の WASM の `Parallel.*` は逐次実行です）。
 
 #### リンク名
@@ -610,7 +610,7 @@ member      = [doc] { "@returns_retained" | "@returns_not_retained" } ["class"] 
 - `extern class main C : Base`（M09）は、プロセスのメインスレッドでしか使えないクラスです（AppKit の `NSWindow`・`NSView` など）。値は `extern type main` と同じ規則（効果 `main_thread`、`E1013` `main_thread_code_spawned`・`main_thread_function_value`、入口の検査）に従います。`main` は `sync` と同じ位置に書き、両方は書けません（`E0002` `extern_type_modifier_conflict`）。`main` の基底を持つクラスは `main` でなければなりません（`E1008` `objc_class_main_base`）。`main` のクラスへのメッセージ送信は、型に物体が現れないクラスメソッドも含めて `main_thread` の源です。tzroutine を使うプログラムでも、この送信には OS を待つ呼び出しの包み（`tsuzuri_tz_blocking_enter`・`_exit`）を付けません（メインスレッドは P を持たないためです）。
 - `ObjC.Class`（`Class`）と `ObjC.Sel`（`SEL`）は `extern type copy` と同じ性質（Copy・所有なし）の組み込みの型です。
 
-組み込みのモジュール `ObjC`（std のファイルを持たない予約モジュール。利用者の `ObjC.tz` は `E1011`）の関数は、`ObjC.with_autorelease_pool` を除き、直接の呼び出しでだけ使えます（関数値は `E1008` `objc_builtin_not_called`）。
+組み込みのモジュール `ObjC`（std のファイルを持たない予約モジュール。利用者の `ObjC.tz` は `E1011`）の関数は、`ObjC.with_autorelease_pool`・`ObjC.exception_name`・`ObjC.exception_reason` を除き、直接の呼び出しでだけ使えます（関数値は `E1008` `objc_builtin_not_called`）。
 
 | 名前 | 型 | 意味 |
 | --- | --- | --- |
@@ -621,6 +621,8 @@ member      = [doc] { "@returns_retained" | "@returns_not_retained" } ["class"] 
 | `ObjC.sel` | `string -> ObjC.Sel` | 文字列リテラルか `const` の文字列のセレクター |
 | `ObjC.literal` | `string -> NSString` | 補間のない文字列リテラルの定数 NSString（期待型は実行時名 `NSString` のクラス、その基底、`ObjC.Object`） |
 | `ObjC.with_autorelease_pool` | `(unit -> 'a) -> 'a` | 関数を autorelease pool の中で 1 回呼び、その結果を返します（M10。下の「autorelease pool」）。関数値としても渡せます |
+| `ObjC.exception_name` | `ref ObjC.Exception -> string` | 受け取った例外が NSException（とその派生）なら `-name`、そうでなければ空の文字列（M05。下の「Objective-C の例外の境界」）。関数値としても渡せます |
+| `ObjC.exception_reason` | `ref ObjC.Exception -> string` | NSException なら `-reason`（nil は空）、そうでなく `-description` に応答する物体なら `-description`、どちらでもなければ空の文字列（M05）。関数値としても渡せます |
 
 `B`・`D` と `ObjC.literal` の結果は期待型から決まります（決まらなければ `E1015`）。`B` は `C` 自身か宣言の連鎖の祖先でなければならず（`E1003` `objc_not_superclass`）、型引数がクラスでなければ `E1005` `objc_target_not_class` です。セレクターは識別子 1 つ（`length`）か、`識別子:` のくり返し（`setTitle:`、`initWithBytes:length:encoding:`）で、1,024 バイトまでです（形の誤りは `E1008` `objc_invalid_selector`、長さは `E1017` `objc_class_limit`）。
 
@@ -661,7 +663,35 @@ autorelease pool（M10）: Cocoa の多くの API は、物体を今の OS ス�
 
 到達した `ObjC.with_autorelease_pool` も、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。利用者が `objc_autoreleasePoolPush`・`objc_autoreleasePoolPop` を `extern` で宣言しただけのプログラムは Objective-C を使うプログラムではなく、`main` の pool も区間の pool も持ちません。
 
-制限: メンバーの本体・プロトコル・`super` への送信、Block、例外の受け取り、物体の出力引数（`NSError **`）と弱い参照はありません。Objective-C の例外が Tsuzuri のフレームを越えると異常終了します。コードで作った `NSWindow` は、`close` の前に `setReleasedWhenClosed:` へ `false` を送ります（既定では `close` が自分を release し、所有と二重になります）。
+<a id="objective-c-の例外の境界"></a>
+Objective-C の例外の境界（M05）: AppKit と Foundation は、プログラムの誤り（範囲外の添字、知らないセレクター、nil を許さない引数への nil など）を NSException で知らせます。メンバー（`extern class`・`extern category`）と `extern def` の結果を `Result<R, ObjC.Exception>`（void は `Result<unit, ObjC.Exception>`）と書くと、その呼び出しは**例外の境界**になり、呼び出しの間にホストが投げた Objective-C の物体を、その呼び出しの地点で `Error` として返します。
+
+```tsuzuri
+@trusted
+extern class TzThrower : ObjC.Object {
+    class "new" make :: unit -> Self
+    boom :: unit -> Result<unit, ObjC.Exception>
+}
+
+def main :: unit -> i32 = \() ->
+    let thrower = TzThrower.make ()
+    match TzThrower.boom (ref thrower) with
+    | Ok () -> 1
+    | Error e ->
+        do! IO.writeln $"{ObjC.exception_name (ref e)}: {ObjC.exception_reason (ref e)}"
+        0
+```
+
+- `R` は、その位置に `Result` なしで書ける結果の型です（スカラー、`unit`、`bool`、物体 `C`・`Maybe<C>`、`Self`・`Maybe<Self>`、ハンドル、`@c_layout` の record、`extern def` では所有バッファ）。C の関数の型は `R` のものです（境界は C の型を変えず、同じ symbol の複数の宣言の照合も `R` で行います）。所有の規則（族、`@returns_retained`）も `R` に当てはめます。`R` が規則に合わなければ、`Result` なしと同じ診断です（`extern def` は `E1008` `unsupported_extern_signature`、メンバーは `E1008` `objc_member_type`、`ObjC.Exception` を含む `R` は `E1008` `objc_object_position`）。誤りの型が `ObjC.Exception` でない `Result` は境界ではなく、今までどおり `E1008` です。`@last_error` との組み合わせは `E1008` `last_error_result_shape` です。
+- 結果: 呼び出しが戻れば `Ok r`（`r` の作り方は `Result` なしの宣言と同じで、`Maybe` でない物体の結果の nil は `null extern handle` のトラップです）。ホストが Objective-C の物体を投げれば（`@throw`、`-[NSException raise]`。NSException でない物体も含みます）`Error e` で、`e` は投げられた物体の強い参照を 1 つ所有します。C++ の例外とそのほかの外来の例外は受けず、今までどおり探索の段階で異常終了します（ホストのフレームのデストラクターは走りません）。
+- 巻き戻すのは、投げたホストのフレームから境界の呼び出しまでのホストのフレームだけで、Tsuzuri のフレームは巻き戻しません。ホストのフレームの後始末はホストのコードの性質に従います（clang の ARC は既定で例外の経路の release を省くので、Objective-C の `@catch` と同じくホストの側で物体が漏れることがあります）。例外の経路でも、呼び出しが借りた一時の値（コンパクト文字列の UTF-16 の複写、借用のために退避した値）は解放します。`ref mut` の record とスカラーの書き戻しは行わず、Tsuzuri の場所は呼び出しの前の値のままです（複写せずに渡すバッファには、ホストが投げる前に書いた分が残りえます）。`init` の族のメンバーが投げたときは、受け手は消費済みとして扱い、release しません。
+- 境界でない呼び出し、コールバック・export のフレームを越える例外は、今までどおり最初の Tsuzuri のフレームで探索が止まり、異常終了します（exit 134。外側にホストの `@catch` があっても届きません）。最適化で末尾呼び出しになり Tsuzuri のフレームがスタックに残らない場合は、外側のホストの `@catch` に届くことがありますが、言語はこれを保証しません。境界は、呼び出しの地点に `noinline` の補助関数（`tz.objc.boundary.<n>`。呼び出しの形ごとに 1 つ）を置き、その中だけで `invoke` し、personality `__objc_personality_v0` と `catch ptr @OBJC_EHTYPE_id` の landing pad で受けます。巻き戻しの表を持つのはこの補助関数だけで、Tsuzuri の関数の `nounwind` と属性は変わりません。このため、境界と同じ関数の中の境界でない呼び出しが投げた例外も、インライン化の後でも、Tsuzuri のフレームを巻き戻してホストの `@catch` に届くことはありません。
+- `ObjC.Exception` は根が `ObjC.Object` の組み込みの物体の型で、`sync`（Send かつ Sync）です。drop で `objc_release` を 1 回呼びます。Copy ではなく、所有の物体なので再利用できる関数値には捕捉できません。`ObjC.upcast (ref e)`・`ObjC.upcast_owned e` で `ObjC.Object` に、`ObjC.downcast` で宣言したクラス（`NSException` など）に変換でき、`ref ObjC.Exception` を `extern def` に借用で渡せます。境界のほかに値を作る方法はなく、`ObjC.downcast` の型引数にすると `E1005` `objc_target_not_class`、`extern class` の基底にすると `E1003` `objc_class_base_not_class` です。`export def`・コールバック・`FnPtr`・`@c_layout` の field には置けません（`E1008` `objc_object_position`）。std の `Exception`（`Err`）とは別の型で、`try ... with` の節には現れず、`Display`・`Eq` のインスタンスもありません。
+- `ObjC.exception_name`・`ObjC.exception_reason` は、NSException かどうかを実行時に `objc_lookUpClass("NSException")` と `objc_opt_isKindOfClass` で決めます（CoreFoundation のリンクを要しません）。文字列は `-length` と `-getCharacters:range:` で UTF-16 のコード単位をそのまま写します（対になっていないサロゲートもそのまま）。取り出しの送信は境界ではなく、投げられた物体は送信の間 retain して保持します。効果は `extern` と `alloc`、権限は `ffi` です（利用者の宣言を持たないので `W1010` は出ません）。
+- 境界の呼び出しの効果と権限は、`Result` なしの同じ宣言と同じです（効果 `extern`、権限 `ffi`、`@trusted` がなければ `W1010`）。`tsuzuri audit` の行は変わりません。tzroutine を起動するネイティブのプログラムでは、境界の呼び出しも OS を待つ呼び出しとして包みます（enter は `invoke` の直前、exit は戻った経路の先頭と、受けた物体を retain した直後。`main` のクラスへの送信は包みません）。tzroutine の中でも受けられ、巻き戻しはその tzroutine のスタックの中で終わります。境界を繰り返し呼ぶ tzroutine の処理は `ObjC.with_autorelease_pool` で包みます（ホストが autorelease してから投げた物体が溜まらないようにするためです）。
+- 宣言はどのターゲットでも受理します（`check` は通ります）。到達した境界は、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。`--backend fast` は personality を訳さないので、境界を含むプログラムは `E2002` `fast_backend_unsupported_construct` になります（`--backend llvm` に黙って切り替えません）。境界を使わないプログラムの IR・object・header・診断・既定の `.wasm` は変わりません。
+
+制限: メンバーの本体・プロトコル・`super` への送信、Block、物体の出力引数（`NSError **`）と弱い参照はありません。境界でない呼び出しで Objective-C の例外が Tsuzuri のフレームを越えると異常終了します。コードで作った `NSWindow` は、`close` の前に `setReleasedWhenClosed:` へ `false` を送ります（既定では `close` が自分を release し、所有と二重になります）。
 
 ### コンパイル時定数
 
@@ -3221,6 +3251,7 @@ show 40 2 + " / " + show 2147483647 1
 - 標準ライブラリの `Exception` モジュールは、`record Exception { kind: ExceptionKind, msg: string }`、`union ExceptionKind = OverflowException`、および `instance Err<Exception>` を定義しています。ハンドラー節の `| e is OverflowException -> ...` は例外の `kind` バリアントを照合し、変数 `e` に例外レコード全体を束縛します。
 - ハンドラーのマッチ節は必ずしも例外のすべての種類を網羅している必要はありません。どの節にも合致しなかった例外は、`finally` 節の後処理を実行した後に、外側のスコープの `try` 式へと順次伝播します。`finally` の本体は `unit` 型を返す必要があり、正常終了、例外捕捉、未処理例外の伝播のすべての実行パスにおいて確実に実行されます。
 - Tsuzuri の例外機構は**字句的（レキシカル）**に限定されています。送出された例外は同一関数本体内の最も内側にある字句的な `try` 式へと直接ジャンプし、関数呼び出し境界や無名ラムダ式の境界を跨いで脱出することはありません（言語ランタイムによるスタック巻き戻し（unwind）は行われません）。どの `try` によっても捕捉されなかった例外は安全に言語トラップとなり、`trap: unhandled OverflowException: arithmetic operation resulted in an overflow at ファイル:行:列` として報告されます。
+- `try` はホストの例外を受けません。Objective-C の例外は `try` と別の仕組みで、結果を `Result<R, ObjC.Exception>` と宣言した呼び出しの地点だけで値になります（[Objective-C の例外の境界](#objective-c-の例外の境界)）。
 - `finally` 節を保持する `try` 式の外部へと抜け出す `break` や `continue` の記述はコンパイルエラー `E1023` となります。
 - 関数の戻り値型が `Result<'T, 'E>` であり、エラー型変数 `'E` が戻り値型以外に現れない場合、シグネチャに `@'E : Err` 制約が付与されているか、または関数本体が `try` 式であれば、`'E` は捕捉された `Exception` 型へと推論されます（本体が直接 `try` 式である場合はシグネチャの制約を省略可能です。上記サンプルの `safe_add` を参照してください）。
 - `try` 式の本体、ハンドラー節、および `finally` 節の内部に記述された `IO` の `let!` や `do!` は、その場で即座に実行されます（[IO と標準入出力](#io-と標準入出力) を参照してください）。
