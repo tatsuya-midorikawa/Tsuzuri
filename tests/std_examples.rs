@@ -46,6 +46,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("HashSet", 17),
     // E17 merged `write_line` and its alias `writeln` into `writeln`: 14 public functions became 13.
     ("IO", 13),
+    ("Job", 4),
     ("Json", 28),
     ("Lapack", 5),
     ("Linalg", 44),

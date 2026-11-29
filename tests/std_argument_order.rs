@@ -105,6 +105,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("HashMap", subject(&["HashMap"])),
     ("HashSet", subject(&["HashSet"])),
     ("IO", subject(&["IO"])),
+    ("Job", subject(&["Job"])),
     (
         "Json",
         Subject {

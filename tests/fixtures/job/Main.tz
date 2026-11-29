@@ -1,0 +1,118 @@
+// TZ17: single-result concurrent job handle (`Job<'a>`).
+
+record Guard {
+    value: i64,
+    drops: Arc<Atomic<i64>>
+}
+
+instance Drop<Guard> {
+    fn drop g =
+        let _prev = Atomic.fetch_add (Arc.get (ref g.drops)) 1i64
+        ()
+}
+
+// Heterogeneous jobs (`string`, `[i64]`, and user `Drop` type `Guard`) spawned concurrently and waited.
+// Result: 5 ("alice".length) * 1000 + (10 + 20 + 30) * 10 + 7 + drops (1) * 10000 = 15607.
+export def heterogeneous_jobs :: i64
+fn heterogeneous_jobs =
+    let drops = Arc.new (Atomic.create 0i64)
+    let child_drops = Arc.share (ref drops)
+    let name_job = Job.spawn (Owned.function (\() -> String.repeat 1 (ref "alice")))
+    let nums_job = Job.spawn (Owned.function (\() -> [10i64, 20i64, 30i64]))
+    let guard_job = Job.spawn (Owned.function (\() -> Guard { value: 7i64, drops: Arc.share (ref child_drops) }))
+    let name = Job.wait name_job
+    let nums = Job.wait nums_job
+    let guard_val = {
+        let g = Job.wait guard_job;
+        g.value
+    }
+    Atomic.load (Arc.get (ref drops)) * 10000i64 + String.length (ref name) * 1000i64 + Array.sum (ref nums) * 10i64 + guard_val
+
+private def rec poll_ready :: own Job<i64> -> i64
+fn rec poll_ready job =
+    match Job.try_wait job with
+    | Result.Ok v -> v
+    | Result.Error still_pending ->
+        Routine.yield ()
+        poll_ready still_pending
+
+// `try_wait` returns `Error pending` before the gate opens, and `Job.wait pending` returns the value;
+// `try_wait` returns `Ok` once the child has already sent.
+export def try_wait_pending_then_ready :: i64
+fn try_wait_pending_then_ready =
+    let gate: Channel<i64> = Channel.make 1
+    let open = Channel.share gate
+    let job = Job.spawn (Owned.function (\() ->
+        match Channel.recv gate with
+        | Maybe.Some v -> v + 2i64
+        | Maybe.None -> 0i64))
+    let first = match Job.try_wait job with
+        | Result.Ok v -> v * 100i64
+        | Result.Error pending ->
+            Channel.send open 40i64
+            Job.wait pending
+    let ready_job = Job.spawn (Owned.function (\() -> 9i64))
+    let second = poll_ready ready_job
+    first * 100i64 + second
+
+// Dropping a `Job` without `wait` does not block the caller even while the child waits on `gate`;
+// once `gate` is opened and the child finishes, the unreceived `Guard` is dropped once when the
+// channel's last endpoint drops.
+export def dropped_without_wait :: i64
+fn dropped_without_wait =
+    let drops = Arc.new (Atomic.create 0i64)
+    let finished = Arc.new (Atomic.create 0i64)
+    let gate: Channel<unit> = Channel.make 1
+    let open = Channel.share gate
+    let child_drops = Arc.share (ref drops)
+    let child_done = Arc.share (ref finished)
+    {
+        let _ignored = Job.spawn (Owned.function (\() -> {
+            let _go = Channel.recv gate;
+            let g = Guard { value: 99i64, drops: Arc.share (ref child_drops) };
+            let _marked = Atomic.fetch_add (Arc.get (ref child_done)) 1i64;
+            g
+        }));
+        ()
+    }
+    // Caller reached here without blocking on `_ignored`!
+    let caller_unblocked = if Atomic.load (Arc.get (ref finished)) == 0i64 then 1i64 else 0i64
+    Channel.send open ()
+    while Atomic.load (Arc.get (ref drops)) < 1i64 do
+        Routine.yield ()
+    caller_unblocked * 10i64 + Atomic.load (Arc.get (ref drops))
+
+// `into_channel` lets a `select` wait on a `Job` alongside a long `Timer` and another channel.
+export def select_into_channel :: i64
+fn select_into_channel =
+    let rx = Job.spawn (Owned.function (\() -> "selected")) |> Job.into_channel
+    let timer = Timer.create (60 * Time.second())
+    let timeout = Timer.channel timer
+    let chosen =
+        select
+        | recv item from rx ->
+            let _stopped = Timer.stop timer
+            match item with
+            | Maybe.Some s -> String.length (ref s)
+            | Maybe.None -> -1i64
+        | recv _ from timeout -> -2i64
+    // Because the child closes `tx` right after sending, a second receive returns `None`.
+    let closed_after = match ReceiveOnly.recv (ref rx) with
+        | Maybe.None -> 1i64
+        | Maybe.Some _ -> 0i64
+    chosen * 10i64 + closed_after
+
+// A `Job` can return a borrow-free function value (`i64 -> i64`).
+export def function_value_result :: i64
+fn function_value_result =
+    let offset = 35i64
+    let job: Job<i64 -> i64> = Job.spawn (Owned.function (\() -> (\x -> x + offset)))
+    let f = Job.wait job
+    f 7i64
+
+// Waiting on a `Job` whose child waits forever triggers deadlock detection.
+export def wait_deadlock :: i64
+fn wait_deadlock =
+    let never: Channel<i64> = Channel.make 0
+    let job = Job.spawn (Owned.function (\() -> Maybe.default_value 0i64 (Channel.recv never)))
+    Job.wait job

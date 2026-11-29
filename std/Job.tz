@@ -1,0 +1,75 @@
+/// A handle to one concurrent computation on a tzroutine that produces a single value of type `'a`
+/// (TZ17, D-68). `Job.spawn` starts the function immediately on a new tzroutine, and `Job.wait`
+/// consumes the handle once and returns its value. Dropping a `Job` without waiting does not block:
+/// the tzroutine still finishes before the enclosing boundary (`main`, `export`, `test`, `bench`)
+/// returns, and the unreceived value is dropped once with the channel.
+record Job<'a> { rx: ReceiveOnly<'a> }
+
+/// Starts `work` on a new tzroutine and returns a handle to its single result without waiting.
+///
+/// ```tsuzuri run=42
+/// let job = Job.spawn (Owned.function (\() -> 20 + 22))
+/// Job.wait job
+/// ```
+def spawn :: Send<'a> => own Owned.Function<unit, 'a> -> Job<'a>
+fn spawn work =
+    let ch: Channel<'a> = Channel.make 1
+    let tx = Channel.send_only ch
+    let rx = Channel.receive_only ch
+    tzroutine {
+        SendOnly.send tx (Owned.call (ref work) ())
+        SendOnly.close tx
+    }
+    Job { rx: rx }
+
+/// Waits until `job` finishes, consumes it, and returns its result. Waiting on the same `Job` a
+/// second time is rejected (`E1012`).
+///
+/// ```tsuzuri run=hello%207
+/// let left = Job.spawn (Owned.function (\() -> "hello"))
+/// let right = Job.spawn (Owned.function (\() -> 3 + 4))
+/// $"{Job.wait left} {Job.wait right}"
+/// ```
+def wait :: own Job<'a> -> 'a
+fn wait job =
+    match ReceiveOnly.recv (ref job.rx) with
+    | Maybe.Some value -> value
+    | Maybe.None -> unreachable ()
+
+/// Checks whether `job` has finished without blocking: `Ok value` when the result is ready
+/// (consuming `job`), or `Error job` so the caller keeps the handle and can wait later.
+///
+/// ```tsuzuri run=done
+/// let ch: Channel<string> = Channel.make 1
+/// let tx = Channel.share ch
+/// let job = Job.spawn (Owned.function (\() -> Maybe.default_value "" (Channel.recv ch)))
+/// match Job.try_wait job with
+/// | Result.Ok v -> v
+/// | Result.Error pending ->
+///     Channel.send tx "done"
+///     Job.wait pending
+/// ```
+def try_wait :: own Job<'a> -> Result<'a, Job<'a>>
+fn try_wait job =
+    match ReceiveOnly.try_recv (ref job.rx) with
+    | Channel.Item value -> Result.Ok value
+    | _ -> Result.Error job
+
+/// Consumes `job` and returns its receiving channel handle (`ReceiveOnly<'a>`, capacity 1, closed
+/// right after the single result is sent) for waiting in a `select` expression alongside timers,
+/// `Context.done`, or other channels.
+///
+/// ```tsuzuri run=fast
+/// let rx = Job.spawn (Owned.function (\() -> "fast")) |> Job.into_channel
+/// let timer = Timer.create (60 * Time.second())
+/// let timeout = Timer.channel timer
+/// select
+/// | recv item from rx ->
+///     let _stopped = Timer.stop timer
+///     Maybe.default_value "" item
+/// | recv _ from timeout -> "timeout"
+/// ```
+def into_channel :: own Job<'a> -> ReceiveOnly<'a>
+fn into_channel job =
+    match job with
+    | Job { rx: rx } -> rx

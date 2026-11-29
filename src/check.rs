@@ -1086,6 +1086,7 @@ impl Type {
                         | "DataChannel.Sender"
                         | "DataChannel.Receiver"
                         | "ErrGroup.ErrGroup"
+                        | "Job.Job"
                 )
                 && arguments.iter().any(|argument| argument.carries_loans(types)))
     }

@@ -117,6 +117,7 @@ pub fn graph(
                 | "Context.after_func"
                 | "ErrGroup.go"
                 | "ErrGroup.try_go"
+                | "Job.spawn"
         ) || edge.to.starts_with("Parallel.")
         {
             region

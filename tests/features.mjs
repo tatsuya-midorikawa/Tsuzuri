@@ -3548,6 +3548,19 @@ const suites = {
       }
     },
   },
+  // TZ17: single-result concurrent job handle (`Job<'a>`), at one and at four Ps (native only).
+  job: {
+    nativeOnly: true,
+    environments: [{ TSUZURI_MAXPROCS: "1" }, { TSUZURI_MAXPROCS: "4" }],
+    cases: [
+      ["heterogeneous_jobs", [], 15607n],
+      ["try_wait_pending_then_ready", [], 4209n],
+      ["dropped_without_wait", [], 11n],
+      ["select_into_channel", [], 81n],
+      ["function_value_result", [], 42n],
+    ],
+    traps: [["wait_deadlock", []]],
+  },
   // TZ06: the sync types without a second tzroutine, native and default WebAssembly (TZR_SINGLE: no import).
   anchor: {
     cases: [

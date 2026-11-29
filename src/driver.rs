@@ -8724,17 +8724,33 @@ impl TemporaryDirectory {
     }
 
     pub(crate) fn close(mut self) -> Result<(), Diagnostic> {
-        fs::remove_dir_all(&self.path)
-            .map_err(|error| io_error("remove temporary directory", &self.path, error))?;
+        let result = remove_dir_all_retrying(&self.path);
         self.removed = true;
-        Ok(())
+        result.map_err(|error| io_error("remove temporary directory", &self.path, error))
     }
+}
+
+fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        for delay_ms in [5u64, 10, 20, 40, 80, 160, 320] {
+            match fs::remove_dir_all(path) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 145)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    fs::remove_dir_all(path)
 }
 
 impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
         if !self.removed {
-            if let Err(error) = fs::remove_dir_all(&self.path) {
+            if let Err(error) = remove_dir_all_retrying(&self.path) {
                 if error.kind() != io::ErrorKind::NotFound {
                     crate::resident::warn(&format!(
                         "warning: cannot remove '{}': {error}",

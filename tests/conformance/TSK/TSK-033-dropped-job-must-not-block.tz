@@ -1,0 +1,20 @@
+let gate: Channel<unit> = Channel.make 1
+let open = Channel.share gate
+let finished = Arc.new (Atomic.create 0i64)
+let done = Arc.share (ref finished)
+{
+    let _dropped = Job.spawn (Owned.function (\() -> {
+        let _go = Channel.recv gate;
+        let _prev = Atomic.fetch_add (Arc.get (ref done)) 1i64;
+        "ignored"
+    }));
+    ()
+}
+let unblocked = Atomic.load (Arc.get (ref finished)) == 0i64
+Channel.send open ()
+while Atomic.load (Arc.get (ref finished)) < 1i64 do
+    Routine.yield ()
+if unblocked then 1 else 0
+
+// rule: TSK-033
+// expect: stdout "1\n"

@@ -374,12 +374,13 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 以下のモジュール名は標準ライブラリ用として予約されており、ユーザー定義ファイルのファイル名（拡張子を除いたモジュール名）として使用することはできません（`E1011`）。
 現時点でまだ std に正式導入されていない予約モジュール名も含まれています（なお、関数名、レコード名、union の型名としてこれらを使用することは可能です）。
 
-`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`
+`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Job`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`
 
 `Arena`、`Rc`、`Arc` は C10 で追加した予約モジュール名です。`Rc` と `Arc` は組み込みの型名でもあるため、`Vec` と同じく、この 2 つの名前のレコード、union、型エイリアス、extern type、型クラス、union の case は `E1001` です。`Atomic` と `Mutex` は F10 で、`Channel` は F10 Phase 2 で（TZ03 で `DataChannel` に改名し、`Channel` は Go の双方向のチャンネルの名前になりました）、`DataChannel` は TZ03 で、`Alloc` は F14 で、`Text` と `RegexText` は D14 で、`Domain` は B10 で、`Monoid`（常時ロードの型クラス）と `Monoids`（opt-in）は F15 で追加した予約モジュール名です。`Routine`（std のファイルを持たない組み込みのモジュール）は TZ02 で、`SendOnly` と `ReceiveOnly`（`Channel` の向きのあるハンドル）は TZ03 で、`Timer` と `Ticker` は TZ05 で、`WaitGroup`・`Once`・`OnceValue`・`RwMutex`・`Cond`・`Semaphore`・`SyncMap` は TZ06 で、`Context`・`ErrGroup` は TZ07 で、`ZString` は W20 で、`FnPtr`（std のファイルを持たない組み込みのモジュール。組み込みの型名でもあるので、`Rc` と同じく同名の宣言は `E1001`）は W22 で、`Anchor` は W23 で、`Complex` は NC01 で、`Slice` は NC04 で、`ZUtf8String` は M06 で、`Linalg` は NC08 で、`RandomTensor` は NC10 で、`ObjC`（std のファイルを持たない組み込みのモジュール。型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数を持ちます。[Objective-C のクラスとメッセージ送信](#objective-c-のクラスとメッセージ送信)）は M01 で追加した予約モジュール名です。`Arena` や `Map` と同じく、同名のレコードや型エイリアスは宣言でき、std の型は `std::Atomic<T>`・`DataChannel.Sender<T>` のように書いて区別します。`TensorCodec`・`TensorElement`（opt-in の型クラス）・`TensorIO` は NC11 で追加した予約モジュール名です（[TensorCodec / TensorIO](#tensorcodec--tensorio)）。`Async` は TZ13 で std から削除し、予約も外しました。利用者のモジュール `Async.tz` は普通のモジュールです（[非同期計算（Async）](#非同期計算async)）。
 
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
 `Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
+`Job` は TZ17 で追加した予約モジュール名です（opt-in の std モジュール。単一結果を返却する 1 回消費の並行ジョブハンドルです。[単一結果の並行ジョブハンドル Job（TZ17）](#単一結果の並行ジョブハンドル-jobtz17)）。
 
 `HashMap`、`HashSet`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex` は後から予約語として追加されたモジュール名です。
 これらの名前を持つファイル（例: `Path.tz`）を含む既存のプロジェクトは `E1011` エラーとなるため、ファイル名の変更が必要です（互換性を破る変更点です）。
@@ -556,7 +557,7 @@ Tsuzuri コード内でハンドル型の値を直接構築するリテラル構
 - `MainThread.post`・`MainThread.after` に `Owned.function` でじかに渡した関数の本体。メインスレッドで呼ばれることが決まっているので、検査はありません。
 - コールバック `extern` の関数引数、`FnPtr.of`、`export def`、`test`、`bench`、ライブラリ出力の `tsuzuri_main` の本体。どのスレッドから呼ばれるかをコンパイル時に決められないので、これらの入口の包みだけが、本体を呼ぶ前に呼んだスレッドを調べます。メインスレッドでなければ `Tsuzuri runtime: a callback that uses main-thread handles was called on another thread` を標準エラーに書いてトラップします。本体が `main_thread` を持たない包みには検査を入れません。
 
-tzroutine の本体、`Routine.go`・`WaitGroup.go`・`ErrGroup.go`・`Routine.scope`・`Time.after_func`・`Context.after_func`・`Parallel.*` の関数引数で始めると `E1013` `main_thread_code_spawned`（tzroutine の中の `Routine.with_locked_thread` を通しても同じ）、それ以外の位置で関数値にすると `E1013` `main_thread_function_value` です。同じ関数値に `pinned_code_spawned`・`pinned_function_value` は重ねて出しません。入口の検査は Apple の target でだけ下げられます。検査が要るプログラムは、ほかの native の target では `E2002` `platform_unsupported_api`、WebAssembly では `E2000` `wasm_main_thread_unsupported` です（`--emit llvm` は native のどの target でも出せます）。`main` ハンドルを `main` の本体でだけ使い、検査の要る入口を持たないプログラムは、どの target でも作れます。
+tzroutine の本体、`Routine.go`・`WaitGroup.go`・`ErrGroup.go`・`Job.spawn`・`Routine.scope`・`Time.after_func`・`Context.after_func`・`Parallel.*` の関数引数で始めると `E1013` `main_thread_code_spawned`（tzroutine の中の `Routine.with_locked_thread` を通しても同じ）、それ以外の位置で関数値にすると `E1013` `main_thread_function_value` です。同じ関数値に `pinned_code_spawned`・`pinned_function_value` は重ねて出しません。入口の検査は Apple の target でだけ下げられます。検査が要るプログラムは、ほかの native の target では `E2002` `platform_unsupported_api`、WebAssembly では `E2000` `wasm_main_thread_unsupported` です（`--emit llvm` は native のどの target でも出せます）。`main` ハンドルを `main` の本体でだけ使い、検査の要る入口を持たないプログラムは、どの target でも作れます。
 ハンドル値はスコープを抜けて破棄される際、コンパイラによって自動でデストラクタが実行されることはありません（drop glue なし）。リソースの解放は、利用者がハンドル値をクローズ用の extern 関数へ値渡しで引き渡すことによって明示的に行います。明示的なクローズを怠った場合はホストリソースのメモリリークとなります。
 スコープ終了時にリソースを確実に自動クローズさせたい場合は、修飾のないハンドル値を record 型でラップしたうえで `instance Drop` を実装し、その `drop` メソッド内部から借用参照を受け取るクローズ用 extern 関数を呼び出す設計パターンを採用してください（詳細は [利用者定義の解放](#利用者定義の解放drop) 参照）。
 
@@ -4271,6 +4272,23 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 - **型**: `Context` と `Context.AfterFunc` は `{ handle: i64 }` の不透明なハンドル（ランタイムの記録の番地。構築・分解は `E1022`）で、`share` で持ち主を足し、最後の drop が離します。`done` のチャンネルのブロックは生成コードが確保し、ランタイムが最後の参照で `@tz.free` します。`ErrGroup` は std の Tsuzuri のレコード（`WaitGroup`・容量 1 の `Channel<'e>`・`Arc<Mutex<(i64 * i64)>>`・`Cond`・`Context`）です。どれも非 Copy で、関数値への捕捉は `E1005` です。私的な組み込み `Context.__*` は std のモジュールの外では `E1022` です。権限は `with_timeout`・`with_deadline` だけが `time` です。
 - **ランタイム**: `Context` の木は 1 つのロックで守り、タイマーのロックと入れ子にしません。取り消しは明示のスタックで子孫をたどります（再帰しない）。期限は TZ05 のタイマー（種類 `CTX`、`Context` の記録に埋め込み）で、まだ発火していない間は `Context` の参照を 1 つ持ちます。境界の終わりは、まだ発火していない期限と、呼ばれていない `after_func` の関数を止めます（TZ05 の規則）。
 - **ターゲット**: ネイティブの macOS・Linux・Windows と、`--wasm-feature jspi` の wasm32。スケジューラーのタイマーを使うので、`jspi` のない WebAssembly と `--trap-mode return` は `E2000` です。
+
+### 単一結果の並行ジョブハンドル Job（TZ17）
+
+<!-- rule: TSK-032 --> <!-- rule: TSK-033 -->
+
+`Job` は、新規の tzroutine で 1 個の計算を実行し、その単一結果を 1 回消費で受領する opt-in の標準モジュールです（D-68、TZ17）。異種型の複数の並行処理を起動して各結果を待機する場面で、容量 1 の `Channel` 生成・複製・送信・受信の定型記述を不要にし、送信漏れおよび二重待機を型検査で静的に防止します。
+
+| API | 型シグネチャ | 意味 |
+| --- | --- | --- |
+| `Job.spawn work` | `Send<'a> => own Owned.Function<unit, 'a> -> Job<'a>` | `work` を新規 tzroutine で即座に起動し、完了を待機せず `Job<'a>` を返却する |
+| `Job.wait job` | `own Job<'a> -> 'a` | `job` の完了まで待機してハンドルを消費し、結果 `'a` をムーブで返却する（同一 `Job` の再待機は `E1012`） |
+| `Job.try_wait job` | `own Job<'a> -> Result<'a, Job<'a>>` | 非ブロッキングで完了を確認し、完了時は消費して `Result.Ok value`、未完了時は `Result.Error job` で所有権を返却する |
+| `Job.into_channel job` | `own Job<'a> -> ReceiveOnly<'a>` | `job` を消費し、単一結果の送信直後に閉鎖される容量 1 の受信端 `ReceiveOnly<'a>` へ変換する（`select` 式での同時待機用） |
+
+- **型と不透明性**: `Job<'a>` は `{ rx: ReceiveOnly<'a> }` を保持する非 `Copy` の不透明レコードです（利用者コードからの構築・フィールド参照・パターン分解・レコード更新は `E1022`、`export def`／`extern def` は `E1008`、`const` 初期化は `E1026`）。`Send` かつ `Sync` であり、再利用可能な関数値への捕捉は `E1005`（`tzroutine { ... }` や `Owned.function` へのムーブは可）です。全公開関数が 1 引数のためパイプライン（`job |> Job.wait`）に対応します。
+- **未待機での破棄と境界待機**: `Job<'a>` を `wait` せずスコープ終了で破棄しても呼び出し元はブロッキングしません。内部チャネルの容量が `1` のため子 tzroutine の送信も停止せず完走し、最終端の破棄時点で未受信値 `'a` が 1 回だけ破棄されます。外側の境界（`main`・`export`・`test`・`bench`）は起動済み tzroutine の完了を待機します（`TSK-012`）。
+- **所有権・効果・ターゲット**: `Job.spawn` は `Owned.Function` を要求するため借用捕捉を `E1013` で拒否し、`pinned`／`main_thread` 効果を持つ処理も `E1013`（`pinned_code_spawned`／`main_thread_code_spawned`）で拒否します。効果は `Job.spawn` が `task`・`alloc`（`pure def` 内は `E1029`、`@no_alloc` 内は `E1031`）、`Job.wait` が不純呼び出し（`pure def` 内は `E1029`）であり、OS 権限は不要です。対応ターゲットはネイティブ 5 環境と `--target wasm32 --wasm-feature jspi`（`jspi` なし WASM・`--wasm-feature threads`・`--freestanding`・`--trap-mode return` は `E2000`）です。
 
 ### DataChannel
 

@@ -990,6 +990,7 @@ fn is_std_spawn_wrapper(function: &CheckedFunction, supplied: usize) -> bool {
     name.starts_with("ErrGroup.go")
         || name.starts_with("ErrGroup.try_go")
         || name.starts_with("Context.after_func")
+        || name.starts_with("Job.spawn")
 }
 
 /// The first handle that `named` finds in the types of `function`: its parameters, its result,

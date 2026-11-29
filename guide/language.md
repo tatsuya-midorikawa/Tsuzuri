@@ -103,7 +103,7 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Computation expressions and effects
-- Failures are values; a trap (`assert`, bounds, division by zero) stops the program. The one exception is the `OverflowException` of `@checked` arithmetic: `try @checked x + 1 with | e -> e` turns it into a `Result` in the same function; nothing unwinds across functions.
+- Failures are values; traps (`assert`, bounds, `/ 0`) stop the program. `@checked` arithmetic raises `OverflowException`: `try @checked x + 1 with | e -> e` catches it in the same function; nothing unwinds across functions.
 - `IO<T>` is an action that runs only when bound. In `main`, `do! a` runs `a` and `let! x = a` binds its result. `IO { ... }` builds an action to return.
 - In a body returning `Maybe` or `Result` (or in `Maybe { }`, `Result { }`), `let! x = m` unwraps, the first `None` or `Error` skips the rest, and `return v` wraps.
 - `return` only ends a builder block; it is not an early exit. `and!` runs left to right. `match! m with` unwraps, then matches.
@@ -112,7 +112,7 @@ def main :: unit -> i32 = \() ->
 ## Concurrency and parallelism
 - `tzroutine { ... }` starts a tzroutine (a goroutine) and returns `()`; `main`, export calls, tests and benches wait for theirs.
 - It captures owned or Copy `Send` values (a reference or `Rc` is E1013); share with `Arc.share`, mutate through `Atomic` or `Mutex`.
-- Use `WaitGroup`, `Channel` and `select`, `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results in order.
+- Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results in order.
 - `Parallel.init n f`, `Parallel.map f xs`, `Parallel.reduce z f xs`, `Parallel.sum xs` split arrays into fixed chunks; call them with every argument.
 - `task { }`, `Task`, `Async` and `Net.*_async` were removed (E1040).
 ```tsuzuri run=7%20is%20odd
@@ -145,4 +145,4 @@ Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsu
 - `Maybe`, `Result`, `Seq` (lazy). `Map`, `Set` (ordered), `HashMap`, `HashSet`: `insert`, `get` or `contains`, `remove`, `iter`.
 - `Int` (`abs`, `min`, `checked_add`), `Math` (`sqrt`, `pi`), `BigInt`, `Random`.
 - `IO`, `File` (`read_text`, `write_text`), `Dir`, `Path`, `Env` (`args`), `Process`, `Time`, `Json`, `Regex`, `Format`, `Debug`.
-- `Routine`, `Parallel`, `Channel`, `Atomic`, `Mutex`, `DataChannel`, `Rc`, `Arc`, `Arena`, `Owned`; `Test`, `Gen`, `Bench`.
+- `Routine`, `Parallel`, `Channel`, `Job`, `Atomic`, `Mutex`, `DataChannel`, `Rc`, `Arc`, `Arena`, `Owned`; `Test`, `Gen`, `Bench`.

@@ -69,6 +69,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/SyncMap.tz", include_str!("../std/SyncMap.tz")),
     ("std/Context.tz", include_str!("../std/Context.tz")),
     ("std/ErrGroup.tz", include_str!("../std/ErrGroup.tz")),
+    ("std/Job.tz", include_str!("../std/Job.tz")),
     ("std/Unicode.tz", include_str!("../std/Unicode.tz")),
     ("std/Utf8Char.tz", include_str!("../std/Utf8Char.tz")),
     ("std/Utf8String.tz", include_str!("../std/Utf8String.tz")),
@@ -183,6 +184,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     // TZ07: cancellation and groups of work.
     "Context",
     "ErrGroup",
+    // TZ17: single-result concurrent job handle.
+    "Job",
     // W22: static function pointer values.
     "FnPtr",
     // W23: callback-reachable application state.
@@ -279,6 +282,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "Context.Context"
             | "Context.AfterFunc"
             | "ErrGroup.ErrGroup"
+            | "Job.Job"
             | "Anchor.Anchor"
             | "Anchor.Shared"
             | "ZString.ZString"
@@ -504,6 +508,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         names: &["ErrGroup"],
         aliases: &[],
         uses: &["WaitGroup", "Mutex", "Cond", "Channel", "Context"],
+    },
+    OptIn {
+        module: "Job",
+        names: &["Job"],
+        aliases: &[],
+        uses: &["Channel", "SendOnly", "ReceiveOnly"],
     },
     OptIn {
         module: "RegexText",
@@ -1118,7 +1128,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 91);
+        assert_eq!(RESERVED_MODULES.len(), 92);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

@@ -125,6 +125,7 @@ export const STD_PAGES = {
     HashSet: 'stdlib/collections/hashset.md',
     IO: 'stdlib/sys/io.md',
     Int: 'stdlib/numeric/int.md',
+    Job: 'stdlib/sync/job.md',
     Json: 'stdlib/encoding/json.md',
     Lapack: 'stdlib/numeric/blas-lapack.md',
     Linalg: 'stdlib/numeric/linalg.md',

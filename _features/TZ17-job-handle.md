@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | TZ02, TZ03, A30 |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-29（[GUIDE D-68](GUIDE.md#d-68-単一結果の並行ジョブハンドル-jobtz17)。利用者の依頼「案C + Job<'a> を定義する方向で進めてほしい。実現のための開発チケットを _features に作成して。」から起票。HEAD `77689df5` で確認） |
 | 承認 | 承認済み（2026-11-29、D-68。案 C の維持と `Job<'a>` の追加、D-55 の登録を承認。決定事項 D1〜D6 は既定案） |
 | 改善する劣位 | C# の `Task<T>`・Rust の `JoinHandle<T>`・Kotlin の `Deferred<T>` 比: `tzroutine { ... }` の型は `unit` であり、同種要素には `Routine.scope`・`Parallel.*`、最初の誤りには `ErrGroup` がある一方、異なる型を返す複数の並行処理（例: `User` と `[Order]`）を待ち合わせるには、型ごとに容量 1 の `Channel` を作って `share`・`send`・`recv`・`Maybe.get` を手書きする必要があり、子の中で `send` を忘れると閉じられていない `recv` が待ち続ける |

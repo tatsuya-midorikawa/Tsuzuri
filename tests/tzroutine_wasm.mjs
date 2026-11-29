@@ -207,6 +207,16 @@ const suites = {
     ],
     traps: [["errgroup_limit_while_running", []]],
   },
+  job: {
+    cases: [
+      ["heterogeneous_jobs", [], 15607n],
+      ["try_wait_pending_then_ready", [], 4209n],
+      ["dropped_without_wait", [], 11n],
+      ["select_into_channel", [], 81n],
+      ["function_value_result", [], 42n],
+    ],
+    deadlocks: [["wait_deadlock", []]],
+  },
 };
 
 // deep n of the fixture: n + deep (n - 1) % 512, deep 0 = 0.

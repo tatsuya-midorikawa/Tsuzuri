@@ -422,14 +422,18 @@ fn concurrency_reads_every_cell_of_a_signature() {
     assert_eq!(validate_mermaid(&text), Ok(()));
 }
 
-/// `ErrGroup.go` forks and joins as `Parallel.*` does: its caller is a region.
+/// `ErrGroup.go` and `Job.spawn` fork as `Parallel.*` does: their callers are regions.
 #[test]
 fn concurrency_regions_include_errgroup_go() {
-    let nodes = node("M", "module", "M") + &def("M.run", "M", "i64", "i64");
-    let edges = "{\"rel\":\"calls\",\"from\":\"M.run\",\"to\":\"ErrGroup.go\",\"args\":[],\"span\":{\"line\":2,\"column\":1}}\n";
+    let nodes = node("M", "module", "M")
+        + &def("M.run", "M", "i64", "i64")
+        + &def("M.start_job", "M", "i64", "i64");
+    let edges = "{\"rel\":\"calls\",\"from\":\"M.run\",\"to\":\"ErrGroup.go\",\"args\":[],\"span\":{\"line\":2,\"column\":1}}\n\
+                 {\"rel\":\"calls\",\"from\":\"M.start_job\",\"to\":\"Job.spawn\",\"args\":[],\"span\":{\"line\":3,\"column\":1}}\n";
     let input = Input::from_texts(&nodes, edges, &[], &[], "").unwrap();
     let text = draw(&input, &request(Kind::Concurrency, None));
     assert!(text.contains("M.run \u{b7} ErrGroup.go"), "{text}");
+    assert!(text.contains("M.start_job \u{b7} Job.spawn"), "{text}");
     assert_eq!(validate_mermaid(&text), Ok(()));
 }
 
