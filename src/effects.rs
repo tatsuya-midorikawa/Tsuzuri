@@ -626,9 +626,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             facts(Some(Effect::Extern), true, false, false, false, false, None)
         }
         // M23: a weak reference is a heap box that libobjc registers; making one allocates it.
-        ObjcWeak | ObjcCopyWeak => {
+        // M04: `ObjC.block` and `ObjC.copy_block` call `_Block_copy` on the heap (`extern` + `alloc`).
+        ObjcWeak | ObjcCopyWeak | ObjcBlock | ObjcCopyBlock => {
             facts(Some(Effect::Extern), true, true, false, false, false, None)
         }
+        ObjcCallBlock => facts(Some(Effect::Extern), false, true, false, false, false, None),
         ObjcLoadWeak | ObjcSetState => facts(
             Some(Effect::Extern),
             false,
@@ -1494,12 +1496,16 @@ impl<'s, 'a> Scan<'s, 'a> {
         }
     }
 
-    /// M01: a value of type `ty` that owns an Objective-C object is released when it is dropped,
-    /// which calls the runtime: a source of `extern`, not of `user_drop`. Called where the
-    /// function receives such a value to own: an owned parameter and the result of a call.
+    /// M01/M04/M23: a value of type `ty` that owns an Objective-C object, weak reference, or
+    /// Block is released when it is dropped (`objc_release`, `objc_destroyWeak`, `_Block_release`),
+    /// which calls the runtime: a source of `extern`, not of `user_drop`.
     fn objc_release(&mut self, ty: &Type, span: Span) {
         let types = self.state.module.types();
-        if !types.stored_all(ty, |part| !part.is_objc_object()) {
+        if !types.stored_all(ty, |part| {
+            !part.is_objc_object()
+                && !part.is_objc_block(&types)
+                && part.objc_weak_target(&types).is_none()
+        }) {
             self.source(Effect::Extern, span, "objc-release");
         }
     }
@@ -1568,7 +1574,11 @@ impl<'s, 'a> Scan<'s, 'a> {
     fn scan(&mut self) -> Result<(), Diagnostic> {
         let function = self.function;
         let user_drops = !self.state.module.user_drops.is_empty();
-        let objc = self.state.module.objc.has_objects();
+        let objc = self.state.module.objc.has_objects()
+            || self.state.module.records.iter().rev().any(|record| {
+                record.origin == ModuleOrigin::Std
+                    && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
+            });
         // The compact form replaces the body of `String.slice` and `String.join` with a runtime
         // call that builds the result; the rule counts it in both forms.
         if crate::llvm::compact_replacement(function).is_some() {
@@ -1657,7 +1667,11 @@ impl<'s, 'a> Scan<'s, 'a> {
         let module = self.state.module;
         let types = module.types();
         let user_drops = !module.user_drops.is_empty();
-        let objc = module.objc.has_objects();
+        let objc = module.objc.has_objects()
+            || module.records.iter().rev().any(|record| {
+                record.origin == ModuleOrigin::Std
+                    && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
+            });
         let track_pinned = module.thread_bound && self.state.computes(Effect::Pinned);
         let track_main = module.main_bound && self.state.computes(Effect::MainThread);
         let mut entered = Vec::new();
@@ -2511,13 +2525,14 @@ pub(crate) fn pinning_argument_mask(
     }
     match &callee.kind {
         TypedExprKind::Function(FunctionRef::Builtin(instance))
-            if arg_count == 1
+            if (arg_count == 1
                 && matches!(
                     instance.builtin,
                     Builtin::RoutineWithLockedThread
                         | Builtin::ObjcWithAutoreleasePool
                         | Builtin::FnPtrOf
-                ) =>
+                ))
+                || (arg_count == 2 && instance.builtin == Builtin::ObjcBlock) =>
         {
             1
         }
@@ -4242,7 +4257,7 @@ mod tests {
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
         // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak; M03 added ObjC.set_state.
-        assert_eq!(Builtin::ALL.len(), 404);
+        assert_eq!(Builtin::ALL.len(), 407);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.

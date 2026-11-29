@@ -730,8 +730,12 @@ impl Type {
             | Self::Once(_)
             | Self::Dyn(_)
             | Self::Shared(..) => true,
-            // M23: an `ObjC.Weak` owns its box, which its drop unregisters and frees.
-            Self::Record(..) if self.objc_weak_target(types).is_some() => true,
+            // M23/M04: an `ObjC.Weak` owns its box and an `ObjC.Block` owns its heap Block.
+            Self::Record(..)
+                if self.objc_weak_target(types).is_some() || self.is_objc_block(types) =>
+            {
+                true
+            }
             Self::Record(id, args) => {
                 !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
             }
@@ -765,7 +769,7 @@ impl Type {
 
     pub(crate) fn is_noncopy_record(&self, types: &TypeContext<'_>) -> bool {
         self.has_user_drop(types)
-            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue" | "ObjC.Weak"))
+            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue" | "ObjC.Weak" | "ObjC.Block"))
     }
 
     /// The std `Atomic.Atomic`, `Mutex.Mutex` and, since TZ06, `RwMutex.RwMutex` and
@@ -809,6 +813,29 @@ impl Type {
     /// M23: whether a value of this type owns an `ObjC.Weak`, whose box its drop frees.
     pub(crate) fn holds_objc_weak(&self, types: &TypeContext<'_>) -> bool {
         !types.stored_all(self, |ty| ty.objc_weak_target(types).is_none())
+    }
+
+    /// M04: `F` when this is the std `ObjC.Block<F>`.
+    pub(crate) fn objc_block_signature<'a>(&'a self, types: &TypeContext<'_>) -> Option<&'a Type> {
+        match self {
+            Self::Record(id, arguments)
+                if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "ObjC.Block" =>
+            {
+                arguments.first()
+            }
+            _ => None,
+        }
+    }
+
+    /// M04: whether this is `ObjC.Block<F>`.
+    pub(crate) fn is_objc_block(&self, types: &TypeContext<'_>) -> bool {
+        self.objc_block_signature(types).is_some()
+    }
+
+    /// M04: whether a value of this type owns an `ObjC.Block`, whose heap Block its drop releases.
+    pub(crate) fn holds_objc_block(&self, types: &TypeContext<'_>) -> bool {
+        !types.stored_all(self, |ty| !ty.is_objc_block(types))
     }
 
     /// The std `Owned.Function`, whose environment has no clone (B07).
@@ -1149,6 +1176,7 @@ impl Type {
             || self.is_owned_function(types)
             || self.is_shared_cell(types)
             || self.objc_weak_target(types).is_some()
+            || self.is_objc_block(types)
         {
             return false;
         }
@@ -1169,6 +1197,8 @@ impl Type {
                         && !ty.has_user_drop(types)
                         && !ty.is_owned_function(types)
                         && !ty.is_shared_cell(types)
+                        && ty.objc_weak_target(types).is_none()
+                        && !ty.is_objc_block(types)
                 },
                 |ty| matches!(ty, Type::Shared(..)),
             );
@@ -1912,6 +1942,15 @@ pub enum Builtin {
     /// `ObjC.set_state :: i64 -> ref C -> unit` (M03): writes an `Anchor` token into the
     /// `tz_state` ivar of an `extern class export` object.
     ObjcSetState,
+    /// `ObjC.block :: (i64 -> P1 -> ... -> Pn -> R) -> i64 -> ObjC.Block<(P1 -> ... -> Pn -> R)>`
+    /// (M04): creates a heap-allocated Block capturing the `Anchor` token.
+    ObjcBlock,
+    /// `ObjC.copy_block :: ref ObjC.Block<F> -> ObjC.Block<F>` (M04): retains/copies a Block via
+    /// `_Block_copy`.
+    ObjcCopyBlock,
+    /// `ObjC.call_block :: ref ObjC.Block<F> -> F` (M04 Phase 2): invokes a Block directly with
+    /// all its arguments.
+    ObjcCallBlock,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2586,6 +2625,9 @@ impl Builtin {
         Self::ObjcLoadWeak,
         Self::ObjcCopyWeak,
         Self::ObjcSetState,
+        Self::ObjcBlock,
+        Self::ObjcCopyBlock,
+        Self::ObjcCallBlock,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -2999,6 +3041,9 @@ impl Builtin {
             Self::ObjcLoadWeak => "ObjC.load_weak",
             Self::ObjcCopyWeak => "ObjC.copy_weak",
             Self::ObjcSetState => "ObjC.set_state",
+            Self::ObjcBlock => "ObjC.block",
+            Self::ObjcCopyBlock => "ObjC.copy_block",
+            Self::ObjcCallBlock => "ObjC.call_block",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -3921,6 +3966,43 @@ impl Builtin {
                 Concrete(Type::Unit),
                 Vec::new(),
             ),
+            Self::ObjcBlock => (
+                vec![a(), Concrete(Type::Integer(64, true))],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Block",
+                    args: vec![Var("f")],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcCopyBlock => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Block",
+                        args: vec![Var("f")],
+                    }),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Block",
+                    args: vec![Var("f")],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcCallBlock => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Block",
+                        args: vec![Var("f")],
+                    }),
+                    false,
+                )],
+                Var("f"),
+                Vec::new(),
+            ),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -4812,6 +4894,9 @@ impl Builtin {
                 | Self::ObjcLoadWeak
                 | Self::ObjcCopyWeak
                 | Self::ObjcSetState
+                | Self::ObjcBlock
+                | Self::ObjcCopyBlock
+                | Self::ObjcCallBlock
         )
     }
 
@@ -10843,6 +10928,7 @@ fn check_modules_collect(
                     }
                     if let Some(span) = ownership_by_id.get(&id)
                         && !crate::abi::objc_object_result(c_result, &types)
+                        && !crate::abi::objc_block_result(c_result, &types)
                     {
                         return Err(Diagnostic::of(
                             DiagnosticKind::ObjcReturnsRetainedNotObject,
@@ -12233,6 +12319,85 @@ fn validate_objc_builtins(
                     pending.push(object);
                     continue;
                 }
+                if builtin == Builtin::ObjcBlock {
+                    let [fn_arg, key_arg] = arguments.as_slice() else {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBuiltinNotCalled,
+                            "'ObjC.block' must be called directly with two arguments: a top-level function and an i64 Anchor token",
+                            expr.span,
+                        ));
+                    };
+                    if let Type::Function(params, ret) = &instance.types[1]
+                        && !params.iter().any(Type::contains_unknown)
+                        && !ret.contains_unknown()
+                        && !crate::abi::objc_block_signature(params, ret, types)
+                    {
+                        return Err(objc_block_type_error(&instance.types[1], types, expr.span));
+                    }
+                    pending.push(fn_arg);
+                    pending.push(key_arg);
+                    continue;
+                }
+                if builtin == Builtin::ObjcCopyBlock {
+                    let [arg] = arguments.as_slice() else {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBuiltinNotCalled,
+                            "'ObjC.copy_block' takes one argument",
+                            expr.span,
+                        ));
+                    };
+                    if !instance.types[0].contains_unknown() {
+                        match &instance.types[0] {
+                            Type::Function(params, ret) => {
+                                if !crate::abi::objc_block_signature(params, ret, types) {
+                                    return Err(objc_block_type_error(
+                                        &instance.types[0],
+                                        types,
+                                        expr.span,
+                                    ));
+                                }
+                            }
+                            other => {
+                                return Err(objc_block_not_function_error(other, types, expr.span));
+                            }
+                        }
+                    }
+                    pending.push(arg);
+                    continue;
+                }
+                if builtin == Builtin::ObjcCallBlock {
+                    let expected_arity = match &instance.types[0] {
+                        Type::Function(params, ret) => {
+                            if !params.iter().any(Type::contains_unknown)
+                                && !ret.contains_unknown()
+                                && !crate::abi::objc_block_signature(params, ret, types)
+                            {
+                                return Err(objc_block_type_error(
+                                    &instance.types[0],
+                                    types,
+                                    expr.span,
+                                ));
+                            }
+                            1 + params.len()
+                        }
+                        other if !other.contains_unknown() => {
+                            return Err(objc_block_not_function_error(other, types, expr.span));
+                        }
+                        _ => 0,
+                    };
+                    if expected_arity == 0
+                        || arguments.len() != expected_arity
+                        || matches!(expr.ty, Type::Function(..))
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBlockNotCalled,
+                            "'ObjC.call_block' must be called directly with the borrowed Block and all its arguments; it cannot be used as a function value or applied in part",
+                            expr.span,
+                        ));
+                    }
+                    pending.extend(arguments.iter());
+                    continue;
+                }
                 let [argument] = arguments.as_slice() else {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ObjcBuiltinNotCalled,
@@ -12343,6 +12508,13 @@ fn validate_objc_builtins(
                 continue;
             }
             if let Some(instance) = objc_builtin(expr) {
+                if instance.builtin == Builtin::ObjcCallBlock {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ObjcBlockNotCalled,
+                        "'ObjC.call_block' must be called directly with the borrowed Block and all its arguments; it cannot be used as a function value or applied in part",
+                        expr.span,
+                    ));
+                }
                 return Err(Diagnostic::of(
                     DiagnosticKind::ObjcBuiltinNotCalled,
                     format!(
@@ -12449,6 +12621,102 @@ fn objc_weak_target_error(target: &Type, types: &TypeContext<'_>, span: Span) ->
         ),
         span,
     )
+}
+
+fn objc_block_not_function_error(target: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcBlockNotFunction,
+        format!(
+            "'ObjC.Block' requires a function signature '(P1 -> ... -> Pn -> R)' or '(unit -> R)'; {} is not a function type",
+            target.display(types)
+        ),
+        span,
+    )
+}
+
+fn objc_block_type_error(target: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcBlockType,
+        format!(
+            "'ObjC.Block' signature '{}' is not supported; Block parameters are scalars, 'bool', 'ObjC.Sel', 'ObjC.Class', extern handles, borrowed Objective-C objects/protocols/Blocks, or mutable scalar borrows, and Block results are 'unit', scalars, or 'bool'",
+            target.display(types)
+        ),
+        span,
+    )
+}
+
+/// M04: validates every `ObjC.Block<T>` occurring in `ty` (`objc_block_not_function` and
+/// `objc_block_type`), bounded identically to `objc_weak_misuse`.
+fn objc_block_misuse(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    const MAX_TYPES: usize = 1 << 16;
+    if !types
+        .records
+        .iter()
+        .rev()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Block")
+    {
+        return Ok(None);
+    }
+    let mut seen: BTreeSet<Type> = BTreeSet::new();
+    let mut pending = vec![ty.clone()];
+    while let Some(ty) = pending.pop() {
+        polymorph::bounded_type(&ty, span)?;
+        if seen.contains(&ty) {
+            continue;
+        }
+        if seen.len() >= MAX_TYPES {
+            return Err(Diagnostic::of(
+                DiagnosticKind::RecursiveTypeExpansionLimit,
+                format!(
+                    "checking every ObjC.Block in this type reaches more than {MAX_TYPES} types; simplify the type"
+                ),
+                span,
+            ));
+        }
+        seen.insert(ty.clone());
+        if let Some(sig) = ty.objc_block_signature(types)
+            && !sig.contains_unknown()
+        {
+            match sig {
+                Type::Function(params, ret) => {
+                    if !crate::abi::objc_block_signature(params, ret, types) {
+                        return Ok(Some(objc_block_type_error(sig, types, span)));
+                    }
+                }
+                other => return Ok(Some(objc_block_not_function_error(other, types, span))),
+            }
+        }
+        match &ty {
+            Type::Record(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.record_fields(*id, arguments));
+            }
+            Type::Union(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
+            }
+            Type::Array(inner)
+            | Type::ArrayView(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::Shared(inner, _)
+            | Type::Once(inner)
+            | Type::FnPtr(inner)
+            | Type::Reference(inner, _) => pending.push((**inner).clone()),
+            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
+            Type::Function(parameters, result) => {
+                pending.extend(parameters.iter().cloned());
+                pending.push((**result).clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// The text of `expr` when it is a string literal or a `const` string that the compiler folded
@@ -12849,6 +13117,30 @@ fn validate_callbacks(module: &CheckedModule) -> Result<(), Diagnostic> {
             }
             if is_fnptr_of(expression) {
                 return Err(fnptr_direct_only(expression.span));
+            }
+            if let TypedExprKind::Call(callee, arguments) = &expression.kind
+                && matches!(
+                    &callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::ObjcBlock
+                )
+            {
+                let [fn_arg, key_arg] = arguments.as_slice() else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ObjcBuiltinNotCalled,
+                        "'ObjC.block' must be called directly with two arguments: a top-level function and an i64 Anchor token",
+                        expression.span,
+                    ));
+                };
+                if !plain_function(fn_arg) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FnptrArgument,
+                        "'ObjC.block' requires a concrete top-level user function without captures; move the logic into a 'def' and pass its name",
+                        fn_arg.span,
+                    ));
+                }
+                pending.push(key_arg);
+                continue;
             }
             if let TypedExprKind::Call(callee, arguments) = &expression.kind
                 && let Some(id) = callback_extern(callee)
@@ -14882,6 +15174,7 @@ fn validate_objc_member(
     }
     if let Some(attribute) = check.returns
         && !crate::abi::objc_object_result(result, types)
+        && !crate::abi::objc_block_result(result, types)
     {
         return Err(Diagnostic::of(
             DiagnosticKind::ObjcReturnsRetainedNotObject,
@@ -15400,7 +15693,7 @@ fn resolve_type_with_kinds(
                         NamedType::Union(info) => &names.union_lengths[info.id],
                         _ => &[],
                     };
-                    let args = args
+                    let mut args: Vec<Type> = args
                         .iter()
                         .enumerate()
                         .map(|(index, arg)| {
@@ -15413,9 +15706,15 @@ fn resolve_type_with_kinds(
                             )
                         })
                         .collect::<Result<_, _>>()?;
+                    if let NamedType::Record(info) = named
+                        && info.name == "ObjC.Block"
+                        && let [inner] = args.as_mut_slice()
+                    {
+                        *inner = Type::normalize_fnptr_inner(inner.clone());
+                    }
                     match named {
-                        NamedType::Record(info) => Type::Record(info.id, args),
-                        NamedType::Union(info) => Type::Union(info.id, args),
+                        NamedType::Record(info) => Type::Record(info.id, args.into_boxed_slice()),
+                        NamedType::Union(info) => Type::Union(info.id, args.into_boxed_slice()),
                         // `record_arity` rejected the arguments of an extern type.
                         NamedType::Handle(_) => unreachable!("extern types take no arguments"),
                         NamedType::Alias(_) => unreachable!(),
@@ -16200,6 +16499,10 @@ fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize
     if let Some(target) = objc_weak_misuse(ty, types, span)? {
         return Err(objc_weak_target_error(&target, types, span));
     }
+    // M04: a Block carries a supported function signature `F`, wherever the type writes one.
+    if let Some(diag) = objc_block_misuse(ty, types, span)? {
+        return Err(diag);
+    }
     Validation {
         layouts: Layouts::new(*types),
         instances: BTreeSet::new(),
@@ -16630,6 +16933,9 @@ impl Validation<'_> {
                         "FnPtr signatures must be concrete; type variables cannot cross the C callback ABI",
                         span,
                     ));
+                }
+                if crate::abi::reaches_objc(inner, &self.layouts.types) {
+                    return Err(objc_position(span));
                 }
                 if !crate::abi::callback(inner, &self.layouts.types) {
                     return Err(Diagnostic::of(
@@ -18094,6 +18400,62 @@ impl<'a> Checker<'a> {
         if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf)
         {
             self.dyn_of(&callee, expression.span)?;
+        }
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::ObjcBlock
+            && arguments.len() == 2
+        {
+            let fn_ty = Type::normalize_fnptr_inner(self.inference.resolve(&instance.types[0]));
+            let mut inner = &arguments[0];
+            while let TypedExprKind::Cast(sub) = &inner.kind {
+                inner = sub;
+            }
+            let is_plain_user_fn =
+                matches!(&inner.kind, TypedExprKind::Function(FunctionRef::User(_)));
+            match &fn_ty {
+                Type::Function(params, ret) if !params.is_empty() => {
+                    if is_plain_user_fn {
+                        if params[0] != Type::I64 && !params[0].contains_unknown() {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ObjcBlockFunctionType,
+                                format!(
+                                    "'ObjC.block' requires a function whose first parameter is the 'i64' Anchor token; found {}",
+                                    fn_ty.display(&self.types)
+                                ),
+                                arguments[0].span,
+                            ));
+                        }
+                        self.same(&params[0], &Type::I64, arguments[0].span)?;
+                    } else if params[0].contains_unknown() {
+                        let _ = self.same(&params[0], &Type::I64, arguments[0].span);
+                    }
+                    let block_sig = if params.len() == 1 {
+                        Type::function(vec![Type::Unit], (**ret).clone())
+                    } else {
+                        Type::function(params[1..].to_vec(), (**ret).clone())
+                    };
+                    let block_sig = Type::normalize_fnptr_inner(block_sig);
+                    if is_plain_user_fn {
+                        self.same(&instance.types[1], &block_sig, expression.span)?;
+                    } else {
+                        let _ = self.same(&instance.types[1], &block_sig, expression.span);
+                    }
+                }
+                _ => {
+                    if is_plain_user_fn && !fn_ty.contains_unknown() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBlockFunctionType,
+                            format!(
+                                "'ObjC.block' requires a function whose first parameter is the 'i64' Anchor token; found {}",
+                                fn_ty.display(&self.types)
+                            ),
+                            arguments[0].span,
+                        ));
+                    }
+                    let fallback = Type::function(vec![Type::Unit], Type::Unit);
+                    let _ = self.same(&instance.types[1], &fallback, expression.span);
+                }
+            }
         }
         let value = self.finish_expression_with_soft(
             Self::call_kind(callee, arguments),

@@ -669,6 +669,12 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
             parameters.push(format!("const char *arg{index}"));
             continue;
         }
+        if let Type::Reference(inner, false) = ty
+            && inner.is_objc_block(&types)
+        {
+            parameters.push(format!("void *arg{index}"));
+            continue;
+        }
         let inner = if let Type::Reference(inner, false) = ty {
             inner.as_ref()
         } else {
@@ -912,6 +918,11 @@ pub(super) enum WrapperKind<'a> {
         member_params: &'a [Type],
         member_result: &'a Type,
     },
+    /// M04: an Objective-C / Apple C Block invoke function `tz.callback.objc-block.<name>`.
+    ObjcBlock {
+        block_params: &'a [Type],
+        block_result: &'a Type,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -935,8 +946,10 @@ pub(super) fn wrapper(
         specializations,
     );
     emitter.current_span = function.span;
-    if matches!(kind, WrapperKind::Callback | WrapperKind::ObjcImp { .. })
-        && emitter.globals.guard_callbacks_after_main
+    if matches!(
+        kind,
+        WrapperKind::Callback | WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. }
+    ) && emitter.globals.guard_callbacks_after_main
     {
         let done = emitter.value("load atomic i32, ptr @tz.main.done acquire, align 4");
         let after = emitter.value(format!("icmp ne i32 {done}, 0"));
@@ -971,15 +984,31 @@ pub(super) fn wrapper(
         ..
     } = kind
     {
-        return objc_imp_body(
+        return objc_callable_body(
             emitter,
             module,
             function,
-            class_runtime,
-            ivar_runtime,
-            member_name,
+            ObjcCallableTarget::Imp {
+                class_runtime,
+                ivar_runtime,
+                member_name,
+            },
             member_params,
             member_result,
+        );
+    }
+    if let WrapperKind::ObjcBlock {
+        block_params,
+        block_result,
+    } = kind
+    {
+        return objc_callable_body(
+            emitter,
+            module,
+            function,
+            ObjcCallableTarget::Block,
+            block_params,
+            block_result,
         );
     }
     let result = &function.signature.result;
@@ -1116,33 +1145,43 @@ pub(super) fn wrapper(
     let name = match kind {
         WrapperKind::Export => format!("tz_{}", function.name),
         WrapperKind::Callback => format!("tz.callback.{}", function.qualified_name()),
-        WrapperKind::ObjcImp { .. } => unreachable!("handled above"),
+        WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. } => {
+            unreachable!("handled above")
+        }
     };
     let definition = emitter.auxiliary(&format!("{result} @{name}({})", parameters.join(", ")));
     match kind {
         WrapperKind::Export => definition.replacen("define internal ", "define ", 1),
         WrapperKind::Callback => definition,
-        WrapperKind::ObjcImp { .. } => unreachable!("handled above"),
+        WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. } => {
+            unreachable!("handled above")
+        }
     }
 }
 
-/// M03: lowers the Objective-C ABI body of an IMP inside `wrapper` after the shared W12 and M09
-/// entry guards.
-#[allow(clippy::too_many_arguments)]
-fn objc_imp_body(
+enum ObjcCallableTarget<'a> {
+    Imp {
+        class_runtime: &'a str,
+        ivar_runtime: &'a str,
+        member_name: &'a str,
+    },
+    Block,
+}
+
+/// M03 / M04: lowers the Objective-C / Apple Block ABI body inside `wrapper` after the shared
+/// W12 and M09 entry guards (S1: one shared wrapper implementation).
+fn objc_callable_body(
     mut emitter: FunctionEmitter<'_, '_>,
     module: &CheckedModule,
     function: &CheckedFunction,
-    class_runtime: &str,
-    ivar_runtime: &str,
-    member_name: &str,
-    member_params: &[Type],
-    member_result: &Type,
+    target: ObjcCallableTarget<'_>,
+    explicit_params: &[Type],
+    callable_result: &Type,
 ) -> String {
     let types = module.types();
     let platform = crate::target::current_platform();
-    let by_value_result = crate::abi::c_layout_record(member_result, &types);
-    let result_layout = by_value_result.then(|| emitter.by_value_layout(member_result));
+    let by_value_result = crate::abi::c_layout_record(callable_result, &types);
+    let result_layout = by_value_result.then(|| emitter.by_value_layout(callable_result));
     let result_class = result_layout.as_ref().map(|layout| {
         byvalue::classify(layout, platform, true)
             .expect("byvalue::validate checked exported Objective-C member records")
@@ -1151,28 +1190,54 @@ fn objc_imp_body(
     if let (Some(layout), Some(byvalue::ByValue::Memory)) = (&result_layout, &result_class) {
         parameters.push(format!("{} %out", byvalue::ByValue::sret_parameter(layout)));
     }
-    parameters.push("ptr %self".into());
-    parameters.push("ptr %cmd".into());
-
-    let Type::Reference(self_handle, false) = &function.signature.parameters[0] else {
-        unreachable!("IMP first parameter is ref Class")
+    let (mut values, prefix_len, name) = match target {
+        ObjcCallableTarget::Imp {
+            class_runtime,
+            ivar_runtime,
+            member_name,
+        } => {
+            parameters.push("ptr %self".into());
+            parameters.push("ptr %cmd".into());
+            let Type::Reference(self_handle, false) = &function.signature.parameters[0] else {
+                unreachable!("IMP first parameter is ref Class")
+            };
+            let self_slot = emitter.spill(self_handle, "%self");
+            let offset = emitter.value(format!(
+                "load i64, ptr @tz.objc.ivar.{ivar_runtime}, align 8"
+            ));
+            let ivar_ptr = emitter.value(format!(
+                "getelementptr inbounds i8, ptr %self, i64 {offset}"
+            ));
+            let token = emitter.value(format!(
+                "load atomic i64, ptr {ivar_ptr} monotonic, align 8"
+            ));
+            (
+                vec![format!("ptr {self_slot}"), format!("i64 {token}")],
+                2usize,
+                format!("tz.callback.objc-imp.{class_runtime}.{member_name}"),
+            )
+        }
+        ObjcCallableTarget::Block => {
+            parameters.push("ptr %block".into());
+            let slot = emitter.value("getelementptr inbounds i8, ptr %block, i64 32");
+            let token = emitter.value(format!("load i64, ptr {slot}, align 8"));
+            (
+                vec![format!("i64 {token}")],
+                1usize,
+                format!("tz.callback.objc-block.{}", function.qualified_name()),
+            )
+        }
     };
-    let self_slot = emitter.spill(self_handle, "%self");
-    let offset = emitter.value(format!(
-        "load i64, ptr @tz.objc.ivar.{ivar_runtime}, align 8"
-    ));
-    let ivar_ptr = emitter.value(format!(
-        "getelementptr inbounds i8, ptr %self, i64 {offset}"
-    ));
-    let token = emitter.value(format!(
-        "load atomic i64, ptr {ivar_ptr} monotonic, align 8"
-    ));
-
-    let mut values = vec![format!("ptr {self_slot}"), format!("i64 {token}")];
     let mut copy_backs: Vec<(String, String, &'static str, usize, bool)> = Vec::new();
+    let effective_params: &[Type] = if matches!(explicit_params, [Type::Unit]) {
+        &[]
+    } else {
+        explicit_params
+    };
 
-    for (index, ty) in member_params.iter().enumerate() {
-        let param_read_borrowed = function.read_by_default.get(2 + index).copied() == Some(true);
+    for (index, ty) in effective_params.iter().enumerate() {
+        let param_read_borrowed =
+            function.read_by_default.get(prefix_len + index).copied() == Some(true);
         if crate::abi::c_layout_record(ty, &types) {
             let layout = emitter.by_value_layout(ty);
             let class = byvalue::classify(&layout, platform, false)
@@ -1252,6 +1317,21 @@ fn objc_imp_body(
             values.push(format!("ptr {slot}"));
             continue;
         }
+        if let Type::Reference(block_ty, false) = ty
+            && block_ty.is_objc_block(&types)
+        {
+            parameters.push(format!("ptr {pname}"));
+            let valid = emitter.value(format!("icmp ne ptr {pname}, null"));
+            emitter.guard(&valid, TrapKind::NullHandle);
+            let word = emitter.value(format!("ptrtoint ptr {pname} to i64"));
+            let rec_llvm = emitter.ty(block_ty);
+            let rec = emitter.value(format!(
+                "insertvalue {rec_llvm} zeroinitializer, i64 {word}, 0"
+            ));
+            let slot = emitter.spill(block_ty, &rec);
+            values.push(format!("ptr {slot}"));
+            continue;
+        }
         if let Some(ext) = objc::small_scalar_extension(ty) {
             let llvm_ty = emitter.ty(ty);
             parameters.push(format!("{llvm_ty} {ext} {pname}"));
@@ -1269,7 +1349,7 @@ fn objc_imp_body(
 
     let value = emitter.value(format!(
         "call {} @tz.fn.{}({})",
-        emitter.ty(member_result),
+        emitter.ty(callable_result),
         function.qualified_name(),
         values.join(", ")
     ));
@@ -1285,17 +1365,17 @@ fn objc_imp_body(
         }
     }
 
-    let ret_llvm = if *member_result == Type::Unit {
+    let ret_llvm = if *callable_result == Type::Unit {
         emitter.instruction("ret void");
         String::from("void")
     } else if let (Some(layout), Some(class)) = (&result_layout, &result_class) {
         if *class == byvalue::ByValue::Memory {
-            emitter.write_host_record(member_result, &value, "%out");
+            emitter.write_host_record(callable_result, &value, "%out");
             emitter.instruction("ret void");
             String::from("void")
         } else {
             let slot = emitter.by_value_slot(layout, class);
-            emitter.write_host_record(member_result, &value, &slot);
+            emitter.write_host_record(callable_result, &value, &slot);
             let [(ret_ty, ret_val)] = emitter
                 .by_value_to_abi(class, true, &slot, layout)
                 .try_into()
@@ -1303,9 +1383,9 @@ fn objc_imp_body(
             emitter.instruction(format!("ret {ret_ty} {ret_val}"));
             ret_ty
         }
-    } else if crate::abi::objc_object_result(member_result, &types) {
-        let raw = if crate::abi::nullable(member_result, &types).is_some() {
-            emitter.nullable_to_c(member_result, &value)
+    } else if crate::abi::objc_object_result(callable_result, &types) {
+        let raw = if crate::abi::nullable(callable_result, &types).is_some() {
+            emitter.nullable_to_c(callable_result, &value)
         } else {
             value
         };
@@ -1317,21 +1397,20 @@ fn objc_imp_body(
             emitter.value(format!("call ptr @objc_autoreleaseReturnValue(ptr {raw})"));
         emitter.instruction(format!("ret ptr {autoreleased}"));
         String::from("ptr")
-    } else if let Some(ext) = objc::small_scalar_extension(member_result) {
-        let llvm_ty = emitter.ty(member_result);
+    } else if let Some(ext) = objc::small_scalar_extension(callable_result) {
+        let llvm_ty = emitter.ty(callable_result);
         emitter.instruction(format!("ret {llvm_ty} {value}"));
         format!("{ext} {llvm_ty}")
-    } else if crate::abi::nullable(member_result, &types).is_some() {
-        let c_ptr = emitter.nullable_to_c(member_result, &value);
+    } else if crate::abi::nullable(callable_result, &types).is_some() {
+        let c_ptr = emitter.nullable_to_c(callable_result, &value);
         emitter.instruction(format!("ret ptr {c_ptr}"));
         String::from("ptr")
     } else {
-        let llvm_ty = abi_type(member_result);
+        let llvm_ty = abi_type(callable_result);
         emitter.instruction(format!("ret {llvm_ty} {value}"));
         llvm_ty
     };
 
-    let name = format!("tz.callback.objc-imp.{class_runtime}.{member_name}");
     emitter.auxiliary(&format!("{ret_llvm} @{name}({})", parameters.join(", ")))
 }
 
@@ -1461,8 +1540,25 @@ impl FunctionEmitter<'_, '_> {
                     "phi ptr [ null, %{from_none} ], [ {data}, %{from_some} ]"
                 ))
             }
-            crate::abi::Nullable::OwnedZUtf8String(_) => {
-                unreachable!("Maybe<ZUtf8String> is only an extern result")
+            crate::abi::Nullable::OwnedZUtf8String(_) | crate::abi::Nullable::OwnedBlock(_) => {
+                unreachable!("Maybe<ZUtf8String> and Maybe<ObjC.Block> are only extern results")
+            }
+            crate::abi::Nullable::BorrowedBlock(block_ty) => {
+                let nonnull = self.value(format!("icmp ne ptr {value}, null"));
+                let from_none = self.block.clone();
+                let some_block = self.label();
+                let done_block = self.label();
+                self.branch(&nonnull, &some_block, &done_block);
+                self.begin(&some_block);
+                let rec = self.value(format!("load {}, ptr {value}", self.ty(block_ty)));
+                let word = self.value(format!("extractvalue {} {rec}, 0", self.ty(block_ty)));
+                let ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+                let from_some = self.block.clone();
+                self.jump(&done_block);
+                self.begin(&done_block);
+                self.value(format!(
+                    "phi ptr [ null, %{from_none} ], [ {ptr}, %{from_some} ]"
+                ))
             }
             crate::abi::Nullable::BorrowedRecord(record) => {
                 let slot = self.host_result_slot(record);
@@ -1519,6 +1615,49 @@ impl FunctionEmitter<'_, '_> {
                 let slot = self.spill(handle, pointer);
                 let is_null = self.value(format!("icmp eq ptr {pointer}, null"));
                 self.value(format!("select i1 {is_null}, ptr null, ptr {slot}"))
+            }
+            crate::abi::Nullable::BorrowedBlock(block_ty) => {
+                let word = self.value(format!("ptrtoint ptr {pointer} to i64"));
+                let rec_llvm = self.ty(block_ty);
+                let rec = self.value(format!(
+                    "insertvalue {rec_llvm} zeroinitializer, i64 {word}, 0"
+                ));
+                let slot = self.spill(block_ty, &rec);
+                let is_null = self.value(format!("icmp eq ptr {pointer}, null"));
+                self.value(format!("select i1 {is_null}, ptr null, ptr {slot}"))
+            }
+            crate::abi::Nullable::OwnedBlock(block_ty) => {
+                let Type::Union(id, _) = ty else {
+                    unreachable!()
+                };
+                let some_case = self.module.unions[*id]
+                    .cases
+                    .iter()
+                    .position(|(name, payload)| name == "Some" && payload.is_some())
+                    .expect("std::Maybe has Some");
+                let is_nonnull = self.value(format!("icmp ne ptr {pointer}, null"));
+                let none_block = self.label();
+                let some_block = self.label();
+                let done_block = self.label();
+                self.branch(&is_nonnull, &some_block, &none_block);
+
+                self.begin(&none_block);
+                let none_val = self.nullary_value(ty, "None");
+                let from_none = self.block.clone();
+                self.jump(&done_block);
+
+                self.begin(&some_block);
+                let rec_val = self.objc_block_value(block_ty, pointer);
+                let rec_llvm = self.ty(block_ty);
+                let some_val = self.construct_value(ty, some_case, Some((rec_val, rec_llvm)));
+                let from_some = self.block.clone();
+                self.jump(&done_block);
+
+                self.begin(&done_block);
+                let llvm = self.ty(ty);
+                self.value(format!(
+                    "phi {llvm} [ {none_val}, %{from_none} ], [ {some_val}, %{from_some} ]"
+                ))
             }
             crate::abi::Nullable::OwnedZUtf8String(zutf8_ty) => {
                 let Type::Union(id, _) = ty else {

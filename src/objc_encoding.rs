@@ -22,7 +22,6 @@ pub(crate) enum Receiver {
     /// An Objective-C method (`IMP`): `id self` (`@0`) and `SEL _cmd` (`:8`).
     Method,
     /// An Objective-C Block invoke function: the Block literal (`@?0`).
-    #[allow(dead_code)]
     Block,
 }
 

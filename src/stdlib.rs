@@ -289,6 +289,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "TensorIO.MappedTensor"
             | "Fft.Plan"
             | "ObjC.Weak"
+            | "ObjC.Block"
     )
 }
 

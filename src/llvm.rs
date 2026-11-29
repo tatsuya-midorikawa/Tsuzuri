@@ -2566,11 +2566,13 @@ fn emit_program_in(
         &mut output,
     );
     *exhausted = specializations.exhausted();
-    // The functions passed to the host as callbacks get C-ABI wrappers, in id order.
+    // The functions passed to the host as callbacks or Block invoke functions get ABI wrappers, in id order.
     let callback_ids = std::mem::take(&mut globals.callbacks);
+    let objc_block_ids = std::mem::take(&mut globals.objc_blocks);
     let has_exported_objc = !wasm && module.objc.has_exported_classes();
     let mark_main_done =
-        (!callback_ids.is_empty() || has_exported_objc) && globals.guard_callbacks_after_main;
+        (!callback_ids.is_empty() || !objc_block_ids.is_empty() || has_exported_objc)
+            && globals.guard_callbacks_after_main;
     let mut needs_trap_write = false;
     if mark_main_done {
         const AFTER_MAIN_MSG: &str = "Tsuzuri runtime: a callback was called after main returned; stop the timers, threads and windows that call it before main returns\n";
@@ -2609,6 +2611,35 @@ entry:\n\
             module,
             function,
             &format!("@tz.callback.{}", function.qualified_name()),
+            &mut globals,
+        ));
+    }
+    for id in objc_block_ids {
+        let function = &module.functions[id];
+        let b_params: Vec<Type> = if function.signature.parameters.len() == 1 {
+            vec![Type::Unit]
+        } else {
+            function.signature.parameters[1..].to_vec()
+        };
+        let b_result = &function.signature.result;
+        let wrapper = host_abi::wrapper(
+            module,
+            function,
+            id,
+            host_abi::WrapperKind::ObjcBlock {
+                block_params: &b_params,
+                block_result: b_result,
+            },
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        );
+        output.push_str(&debug::wrapper(
+            wrapper,
+            module,
+            function,
+            &format!("@tz.callback.objc-block.{}", function.qualified_name()),
             &mut globals,
         ));
     }
@@ -3481,6 +3512,8 @@ struct Globals {
     user_drops: std::rc::Rc<BTreeMap<Type, usize>>,
     /// User functions the program hands to the host as C function pointers.
     callbacks: BTreeSet<usize>,
+    /// M04: user functions the program wraps in `ObjC.block`.
+    objc_blocks: BTreeSet<usize>,
     /// M06: C global data symbols read or addressed by the emitted code, with their first declaration span.
     data_symbols: BTreeMap<String, Span>,
     /// M17: explicit function symbols checked against `null` for `@weak` calls.
@@ -3557,6 +3590,7 @@ impl Default for Globals {
             anchor_types: BTreeSet::new(),
             user_drops: std::rc::Rc::default(),
             callbacks: BTreeSet::new(),
+            objc_blocks: BTreeSet::new(),
             data_symbols: BTreeMap::new(),
             weak_checked_symbols: BTreeSet::new(),
             objc: objc::ObjcGlobals::default(),
@@ -4806,36 +4840,37 @@ pub(crate) fn validate_objc_target(
             Type::Reference(inner, _) => inner.as_ref(),
             other => other,
         };
-        payload.is_objc_object()
+        payload.is_objc_object() || payload.is_objc_block(&types)
     };
-    // M23: a value that owns an `ObjC.Weak` drops through `objc_destroyWeak`, even one that only
-    // ever holds `None` (`Maybe<ObjC.Weak<C>>`), so a reached function that has one is a use.
+    // M23/M04: a value that owns an `ObjC.Weak` or `ObjC.Block` drops through `objc_destroyWeak`
+    // or `_Block_release`, even one that only ever holds `None` (`Maybe<ObjC.Block<F>>`), so a
+    // reached function that has one is a use.
     let types = module.types();
-    let weak_loaded = module
-        .records
-        .iter()
-        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak");
-    let mut weak_types: BTreeMap<Type, bool> = BTreeMap::new();
-    let mut holds_weak = |ty: &Type| -> bool {
-        *weak_types
+    let weak_or_block_loaded = module.records.iter().any(|record| {
+        record.origin == ModuleOrigin::Std
+            && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
+    });
+    let mut tracked_types: BTreeMap<Type, bool> = BTreeMap::new();
+    let mut holds_tracked = |ty: &Type| -> bool {
+        *tracked_types
             .entry(ty.clone())
-            .or_insert_with(|| ty.holds_objc_weak(&types))
+            .or_insert_with(|| ty.holds_objc_weak(&types) || ty.holds_objc_block(&types))
     };
     for &id in reachable {
         let function = &module.functions[id];
-        if weak_loaded && !matches!(function.body.kind, TypedExprKind::HostCall(..)) {
+        if weak_or_block_loaded && !matches!(function.body.kind, TypedExprKind::HostCall(..)) {
             let mut span = function
                 .signature
                 .parameters
                 .iter()
                 .chain(std::iter::once(&function.signature.result))
-                .any(&mut holds_weak)
+                .any(&mut holds_tracked)
                 .then_some(function.span);
             let mut pending = vec![&function.body];
             while span.is_none()
                 && let Some(expression) = pending.pop()
             {
-                if holds_weak(&expression.ty) {
+                if holds_tracked(&expression.ty) {
                     span = Some(expression.span);
                 }
                 pending.extend(expression.children());
@@ -5695,6 +5730,42 @@ pub fn uses_weak_references(module: &CheckedModule) -> bool {
     module.functions.iter().enumerate().any(|(id, function)| {
         (function.origin.module == ModuleOrigin::User || reachable.contains(&id))
             && mentions(&function.body)
+    })
+}
+
+/// M04: whether any reached or user function owns an `ObjC.Block` value (whose drop calls
+/// `_Block_release`, incompatible with `--trap-mode return` unwinding).
+pub fn uses_objc_blocks(module: &CheckedModule) -> bool {
+    let types = module.types();
+    if !module
+        .records
+        .iter()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Block")
+    {
+        return false;
+    }
+    let reachable = reachable_functions(module, None, true);
+    module.functions.iter().enumerate().any(|(id, function)| {
+        if !(function.origin.module == ModuleOrigin::User || reachable.contains(&id)) {
+            return false;
+        }
+        if function
+            .signature
+            .parameters
+            .iter()
+            .chain(std::iter::once(&function.signature.result))
+            .any(|ty| ty.holds_objc_block(&types))
+        {
+            return true;
+        }
+        let mut pending = vec![&function.body];
+        while let Some(expr) = pending.pop() {
+            if expr.ty.holds_objc_block(&types) {
+                return true;
+            }
+            pending.extend(expr.children());
+        }
+        false
     })
 }
 
@@ -7656,6 +7727,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let word = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
                 self.objc_destroy_weak(&word);
             }
+            // M04: the heap Block of an `ObjC.Block`; moved-out storage holds zero.
+            Type::Record(..) if ty.is_objc_block(&self.module.types()) => {
+                let word = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                self.objc_release_block(&word);
+            }
             Type::Record(id, arguments) => {
                 let fields = self.module.types().record_fields(*id, arguments);
                 for (index, field) in fields.iter().enumerate() {
@@ -8512,8 +8588,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return self.dyn_of(instance, value);
         }
-        // M01, M03: the functions of the built-in module `ObjC` lower inline; only a direct call
-        // names one.
+        // M01, M03, M04: the functions of the built-in module `ObjC` lower inline; only a direct
+        // call names one.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
             && instance.builtin.is_objc()
         {
@@ -8521,6 +8597,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && let [key, object] = arguments
             {
                 return self.objc_set_state(instance, key, object);
+            }
+            if instance.builtin == Builtin::ObjcBlock
+                && let [fn_arg, key_arg] = arguments
+            {
+                let result = callee.ty.after_arguments(2);
+                return self.objc_make_block(instance, fn_arg, key_arg, &result);
+            }
+            if instance.builtin == Builtin::ObjcCallBlock {
+                let result = callee.ty.after_arguments(arguments.len());
+                return self.objc_call_block(instance, arguments, &result);
             }
             if let [argument] = arguments {
                 let result = callee.ty.after_arguments(1);

@@ -7,3 +7,9 @@
 /// is, and code that touches a weak reference to a class that is not `sync` is `pinned`, as that
 /// class is.
 record Weak<'c> { location: i64 }
+
+/// An owned reference to a heap-allocated Objective-C / Apple C Block of signature `'f` (M04).
+/// Make one with `ObjC.block`, copy it with `ObjC.copy_block`, and call a received Block with
+/// `ObjC.call_block`; its drop calls `_Block_release`. It is Send and Sync, and neither Copy nor
+/// captured by a reusable function value.
+record Block<'f> { pointer: i64 }

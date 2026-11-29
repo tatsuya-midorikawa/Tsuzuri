@@ -700,6 +700,9 @@ pub fn analyze_with_limits(
                                 | crate::check::Builtin::ObjcLoadWeak
                                 | crate::check::Builtin::ObjcCopyWeak
                                 | crate::check::Builtin::ObjcSetState
+                                | crate::check::Builtin::ObjcBlock
+                                | crate::check::Builtin::ObjcCopyBlock
+                                | crate::check::Builtin::ObjcCallBlock
                         )
                         .then_some(instance.builtin.name());
                         let mut named = false;

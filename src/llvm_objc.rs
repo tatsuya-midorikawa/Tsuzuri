@@ -12,7 +12,7 @@ use super::*;
 
 /// The libobjc functions that the compiler calls, with their `declare` lines. The IR declares
 /// each one once, and only when the program's own `extern` does not declare the symbol already.
-const RUNTIME: [(&str, &str); 27] = [
+const RUNTIME: [(&str, &str); 28] = [
     ("objc_retain", "declare ptr @objc_retain(ptr)"),
     ("objc_release", "declare void @objc_release(ptr)"),
     (
@@ -92,6 +92,8 @@ const RUNTIME: [(&str, &str); 27] = [
     ),
     ("ivar_getOffset", "declare i64 @ivar_getOffset(ptr)"),
     ("sel_registerName", "declare ptr @sel_registerName(ptr)"),
+    // M04 Phase 2: retaining/copying a +0 Block returned from an extern function or member.
+    ("objc_retainBlock", "declare ptr @objc_retainBlock(ptr)"),
 ];
 
 /// M05: the type information that a landing pad names to catch every Objective-C object, as
@@ -139,6 +141,14 @@ pub(super) struct ObjcGlobals {
     boundaries: BTreeMap<(String, String), usize>,
     /// Some code reads the name or the reason of a caught exception (M05).
     exception_text: bool,
+    /// M04: Block `@encode` signatures in order of first use (`signature -> descriptor index`).
+    pub(super) block_signatures: BTreeMap<String, usize>,
+    /// M04: whether `_NSConcreteStackBlock` is referenced (`ObjC.block`).
+    pub(super) block_stack_isa: bool,
+    /// M04: whether `_Block_copy` is referenced (`ObjC.block` or `ObjC.copy_block`).
+    pub(super) block_copy: bool,
+    /// M04: whether `_Block_release` is referenced (`Drop` of `ObjC.Block<F>`).
+    pub(super) block_release: bool,
 }
 
 impl ObjcGlobals {
@@ -674,6 +684,29 @@ impl FunctionEmitter<'_, '_> {
         self.mark_live(ty, value)
     }
 
+    /// An `ObjC.Block<F>` of type `ty` that owns the heap Block at `pointer` (M04), live for its `Drop`.
+    pub(super) fn objc_block_value(&mut self, ty: &Type, pointer: &str) -> String {
+        let llvm = self.ty(ty);
+        let word = self.value(format!("ptrtoint ptr {pointer} to i64"));
+        let value = self.value(format!("insertvalue {llvm} zeroinitializer, i64 {word}, 0"));
+        self.mark_live(ty, value)
+    }
+
+    /// The drop of an `ObjC.Block` whose heap Block address is `word` (M04): releases one reference
+    /// via `_Block_release`. Moved-out storage holds zero and skips the call.
+    pub(super) fn objc_release_block(&mut self, word: &str) {
+        let present = self.value(format!("icmp ne i64 {word}, 0"));
+        let release_block = self.label();
+        let done_block = self.label();
+        self.branch(&present, &release_block, &done_block);
+        self.begin(&release_block);
+        let ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+        self.globals.objc.block_release = true;
+        self.instruction(format!("call void @_Block_release(ptr {ptr})"));
+        self.jump(&done_block);
+        self.begin(&done_block);
+    }
+
     /// The drop of an `ObjC.Weak` whose box is at the address `word` (M23): libobjc forgets the
     /// location, and the box is freed. Moved-out storage is zero and has no box. A location that
     /// holds nil (the object is gone) is forgotten as any other.
@@ -778,6 +811,28 @@ impl FunctionEmitter<'_, '_> {
                 ));
                 self.objc_weak_value(result, &copy)
             }
+            Builtin::ObjcCopyBlock => {
+                let mut operands = Vec::new();
+                let borrowed = if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                    self.operand_borrow(argument, operand, &mut operands)
+                } else {
+                    self.expression(argument)
+                };
+                let Type::Reference(block_ty, false) = &argument.ty else {
+                    unreachable!("ObjC.copy_block borrows ObjC.Block")
+                };
+                let rec_llvm = self.ty(block_ty);
+                let rec = self.value(format!("load {rec_llvm}, ptr {borrowed}"));
+                let word = self.value(format!("extractvalue {rec_llvm} {rec}, 0"));
+                let orig = self.value(format!("inttoptr i64 {word} to ptr"));
+                self.globals.objc.block_copy = true;
+                let copy = self.value(format!("call ptr @_Block_copy(ptr {orig})"));
+                let valid = self.value(format!("icmp ne ptr {copy}, null"));
+                self.guard(&valid, TrapKind::AllocationFailure);
+                let out = self.objc_block_value(result, &copy);
+                self.release_operands(operands);
+                out
+            }
             Builtin::ObjcDowncast => {
                 let borrowed = self.expression(argument);
                 let object = self.value(format!("load ptr, ptr {borrowed}"));
@@ -865,6 +920,212 @@ impl FunctionEmitter<'_, '_> {
         ));
         self.release_operands(operands);
         "0".into()
+    }
+
+    /// M04 spec 2: `ObjC.block f key` constructs a 40-byte stack Block literal capturing `key` and
+    /// moves it to the heap with `_Block_copy`.
+    pub(super) fn objc_make_block(
+        &mut self,
+        instance: &BuiltinInstance,
+        fn_arg: &TypedExpr,
+        key_arg: &TypedExpr,
+        result: &Type,
+    ) -> String {
+        let mut target = fn_arg;
+        while let TypedExprKind::Cast(inner) = &target.kind {
+            target = inner;
+        }
+        let TypedExprKind::Function(FunctionRef::User(id)) = target.kind else {
+            unreachable!("validate_callbacks checked ObjC.block function argument")
+        };
+        let key = self.expression(key_arg);
+        self.globals.objc_blocks.insert(id);
+
+        let Type::Function(f_params, f_ret) = &instance.types[1] else {
+            unreachable!("validated ObjC.Block signature")
+        };
+        let types = self.module.types();
+        let encoded = crate::objc_encoding::signature(
+            crate::objc_encoding::Receiver::Block,
+            f_params,
+            f_ret,
+            &types,
+        )
+        .expect("validated ObjC.Block signature is encodable");
+        let next_idx = self.globals.objc.block_signatures.len();
+        let desc_idx = *self
+            .globals
+            .objc
+            .block_signatures
+            .entry(encoded)
+            .or_insert(next_idx);
+
+        self.globals.objc.block_stack_isa = true;
+        self.globals.objc.block_copy = true;
+
+        let lit = self.fresh();
+        self.allocas.push(format!(
+            "{lit} = alloca <{{ ptr, i32, i32, ptr, ptr, i64 }}>, align 8"
+        ));
+        self.instruction(format!(
+            "store ptr @_NSConcreteStackBlock, ptr {lit}, align 8"
+        ));
+        let flags_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 1"
+        ));
+        // BLOCK_HAS_SIGNATURE (1 << 30) | BLOCK_HAS_EXTENDED_LAYOUT (1 << 31) = 0xC0000000 = -1073741824.
+        self.instruction(format!("store i32 -1073741824, ptr {flags_ptr}, align 8"));
+        let res_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 2"
+        ));
+        self.instruction(format!("store i32 0, ptr {res_ptr}, align 4"));
+        let inv_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 3"
+        ));
+        let qname = self.module.functions[id].qualified_name();
+        self.instruction(format!(
+            "store ptr @tz.callback.objc-block.{qname}, ptr {inv_ptr}, align 8"
+        ));
+        let desc_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 4"
+        ));
+        self.instruction(format!(
+            "store ptr @tz.objc.block.descriptor.{desc_idx}, ptr {desc_ptr}, align 8"
+        ));
+        let cap_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 5"
+        ));
+        self.instruction(format!("store i64 {key}, ptr {cap_ptr}, align 8"));
+
+        let heap = self.value(format!("call ptr @_Block_copy(ptr {lit})"));
+        let valid = self.value(format!("icmp ne ptr {heap}, null"));
+        self.guard(&valid, TrapKind::AllocationFailure);
+        self.objc_block_value(result, &heap)
+    }
+
+    /// M04 Phase 2: `ObjC.call_block (ref b) a1 ... an` loads `b->invoke` at byte offset 16 and
+    /// calls it with `ptr %b` followed by the lowered arguments.
+    pub(super) fn objc_call_block(
+        &mut self,
+        instance: &BuiltinInstance,
+        arguments: &[TypedExpr],
+        result: &Type,
+    ) -> String {
+        let mut operands = Vec::new();
+        let blk_expr = &arguments[0];
+        let borrowed_blk = if let TypedExprKind::BorrowOperand(operand) = &blk_expr.kind {
+            self.operand_borrow(blk_expr, operand, &mut operands)
+        } else {
+            self.expression(blk_expr)
+        };
+        let Type::Reference(block_ty, false) = &blk_expr.ty else {
+            unreachable!("ObjC.call_block first argument is ref ObjC.Block")
+        };
+        let rec_llvm = self.ty(block_ty);
+        let rec = self.value(format!("load {rec_llvm}, ptr {borrowed_blk}"));
+        let word = self.value(format!("extractvalue {rec_llvm} {rec}, 0"));
+        let blk_ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+
+        let Type::Function(f_params, _) = &instance.types[0] else {
+            unreachable!("validated ObjC.Block signature")
+        };
+        let mut call_args = vec![format!("ptr {blk_ptr}")];
+        let mut copy_outs: Vec<(String, String, &'static str, usize, bool)> = Vec::new();
+        let types_ctx = self.module.types();
+
+        for (arg, param_ty) in arguments[1..].iter().zip(f_params.iter()) {
+            let val = if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                self.operand_borrow(arg, operand, &mut operands)
+            } else {
+                self.expression(arg)
+            };
+            if *param_ty == Type::Unit {
+                continue;
+            }
+            if let Type::Reference(inner, true) = param_ty {
+                let (c_ty, align, is_bool) = match inner.as_ref() {
+                    Type::Bool => ("i8", 1usize, true),
+                    Type::Integer(8, _) => ("i8", 1, false),
+                    Type::Integer(16, _) => ("i16", 2, false),
+                    Type::Integer(32, _) => ("i32", 4, false),
+                    Type::Integer(64, _) => ("i64", 8, false),
+                    Type::Binary(32) => ("float", 4, false),
+                    Type::Binary(64) => ("double", 8, false),
+                    _ => unreachable!("validated mutable Block scalar: {inner:?}"),
+                };
+                let slot = self.fresh();
+                self.allocas
+                    .push(format!("{slot} = alloca {c_ty}, align {align}"));
+                if is_bool {
+                    let cur = self.value(format!("load i1, ptr {val}"));
+                    let byte = self.value(format!("zext i1 {cur} to i8"));
+                    self.instruction(format!("store i8 {byte}, ptr {slot}, align 1"));
+                } else {
+                    let cur = self.value(format!("load {c_ty}, ptr {val}"));
+                    self.instruction(format!("store {c_ty} {cur}, ptr {slot}, align {align}"));
+                }
+                call_args.push(format!("ptr {slot}"));
+                copy_outs.push((slot, val, c_ty, align, is_bool));
+                continue;
+            }
+            if crate::abi::nullable(param_ty, &types_ctx).is_some() {
+                let c_ptr = self.nullable_to_c(param_ty, &val);
+                call_args.push(format!("ptr {c_ptr}"));
+                continue;
+            }
+            if let Type::Reference(inner, false) = param_ty
+                && inner.is_objc_block(&types_ctx)
+            {
+                let inner_llvm = self.ty(inner);
+                let inner_rec = self.value(format!("load {inner_llvm}, ptr {val}"));
+                let inner_word = self.value(format!("extractvalue {inner_llvm} {inner_rec}, 0"));
+                let inner_ptr = self.value(format!("inttoptr i64 {inner_word} to ptr"));
+                call_args.push(format!("ptr {inner_ptr}"));
+                continue;
+            }
+            if let Type::Reference(inner, false) = param_ty
+                && matches!(inner.as_ref(), Type::Handle(..))
+            {
+                let h_ptr = self.value(format!("load ptr, ptr {val}"));
+                call_args.push(format!("ptr {h_ptr}"));
+                continue;
+            }
+            if let Some(ext) = small_scalar_extension(param_ty) {
+                let llvm_ty = self.ty(param_ty);
+                call_args.push(format!("{llvm_ty} {ext} {val}"));
+                continue;
+            }
+            let llvm_ty = abi_type(param_ty);
+            call_args.push(format!("{llvm_ty} {val}"));
+        }
+
+        let inv_slot = self.value(format!("getelementptr inbounds i8, ptr {blk_ptr}, i64 16"));
+        let invoke = self.value(format!("load ptr, ptr {inv_slot}, align 8"));
+        let ret_spec = if *result == Type::Unit {
+            String::from("void")
+        } else if let Some(ext) = small_scalar_extension(result) {
+            format!("{ext} {}", self.ty(result))
+        } else {
+            abi_type(result)
+        };
+        let call_line = format!("call {ret_spec} {invoke}({})", call_args.join(", "));
+        let out_val = self.objc_bracketed(call_line);
+
+        for (slot, place, c_ty, align, is_bool) in copy_outs {
+            let raw = self.value(format!("load {c_ty}, ptr {slot}, align {align}"));
+            if is_bool {
+                let b = self.value(format!("icmp ne i8 {raw}, 0"));
+                self.instruction(format!("store i1 {b}, ptr {place}"));
+            } else {
+                self.instruction(format!("store {c_ty} {raw}, ptr {place}"));
+            }
+        }
+        self.release_operands(operands);
+        if *result == Type::Unit {
+            "0".into()
+        } else {
+            out_val
+        }
     }
 }
 
@@ -1186,6 +1447,42 @@ fn declares(line: &str, symbol: &str) -> bool {
 /// function is emitted. Nothing for a program that uses no Objective-C.
 pub(super) fn finish(globals: &mut Globals, output: &mut String) {
     let objc = std::mem::take(&mut globals.objc);
+    if !objc.block_signatures.is_empty() {
+        let _ = writeln!(
+            output,
+            "@tz.objc.block.layout = private unnamed_addr constant [1 x i8] zeroinitializer, align 1"
+        );
+        let mut ordered_sigs: Vec<(&String, usize)> = objc
+            .block_signatures
+            .iter()
+            .map(|(sig, idx)| (sig, *idx))
+            .collect();
+        ordered_sigs.sort_by_key(|(_, idx)| *idx);
+        for (sig, idx) in ordered_sigs {
+            let _ = writeln!(
+                output,
+                "@tz.objc.block.signature.{idx} = private unnamed_addr constant [{} x i8] c\"{sig}\\00\", align 1",
+                sig.len() + 1
+            );
+            let _ = writeln!(
+                output,
+                "@tz.objc.block.descriptor.{idx} = private unnamed_addr constant {{ i64, i64, ptr, ptr }} {{ i64 0, i64 40, ptr @tz.objc.block.signature.{idx}, ptr @tz.objc.block.layout }}, align 8"
+            );
+        }
+    }
+    if objc.block_stack_isa
+        && !output
+            .lines()
+            .any(|line| line.starts_with("@_NSConcreteStackBlock = "))
+    {
+        let _ = writeln!(output, "@_NSConcreteStackBlock = external global ptr");
+    }
+    if objc.block_copy && !output.lines().any(|line| declares(line, "_Block_copy")) {
+        let _ = writeln!(output, "declare ptr @_Block_copy(ptr)");
+    }
+    if objc.block_release && !output.lines().any(|line| declares(line, "_Block_release")) {
+        let _ = writeln!(output, "declare void @_Block_release(ptr)");
+    }
     if !objc.used {
         return;
     }

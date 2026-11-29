@@ -1,0 +1,246 @@
+// M04 Phase 1 + Phase 2: Objective-C / Apple C Blocks, end to end on macOS.
+// Linked with tests/objc_blocks_host.m and Foundation by tests/objc_blocks.mjs.
+
+@trusted
+extern class NSObject : ObjC.Object {
+    class "new" new_ :: unit -> Self
+}
+
+@trusted
+extern class NSArray : NSObject {
+    "enumerateObjectsUsingBlock:" enumerate :: ref ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)> -> unit
+}
+
+@trusted
+extern "TzBlockFetcher" class export TzBlockFetcher : NSObject {
+    "fetchWithCompletion:" fetch :: ref ObjC.Block<(i64 -> unit)> -> unit = on_fetch
+}
+
+@trusted
+extern "tzblk_dispatch_sync_main" def host_dispatch_sync :: ref ObjC.Block<(unit -> unit)> -> unit
+
+@trusted
+extern "tzblk_call_now" def host_call_now :: ref ObjC.Block<(i64 -> unit)> -> unit
+
+@trusted
+extern "tzblk_call_worker" def host_call_worker :: ref ObjC.Block<(i64 -> unit)> -> unit
+
+@trusted
+extern "tzblk_record" def host_record :: i64 -> unit
+
+@trusted
+extern "tzblk_last_recorded" def host_last_recorded :: unit -> i64
+
+@trusted
+extern "tzblk_enumerate" def host_enumerate :: ref ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)> -> i64
+
+@trusted
+extern "tzblk_check_signature" def host_check_signature :: ref ObjC.Block<(Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit)> -> i64
+
+@trusted
+extern "tzblk_refcount" def host_refcount :: ref ObjC.Block<(unit -> unit)> -> i64
+
+@trusted
+extern "tzblk_is_malloc_block" def host_is_malloc_block :: ref ObjC.Block<(unit -> unit)> -> bool
+
+@trusted
+extern "tzblk_retain_raw" def host_retain_raw :: ref ObjC.Block<(unit -> unit)> -> i64
+
+@trusted
+extern "tzblk_release_raw" def host_release_raw :: i64 -> unit
+
+@trusted
+extern "tzblk_drive_bool_result" def host_drive_bool_result :: ref ObjC.Block<(Maybe<ref ObjC.Object> -> bool)> -> i64
+
+@trusted
+extern "tzblk_stash_for_atexit" def host_stash_for_atexit :: ref ObjC.Block<(unit -> unit)> -> unit
+
+@trusted
+extern "tzblk_make_sample_array" def host_make_sample_array :: unit -> NSArray
+
+@trusted
+extern "tzblk_drive_stack_completion" def host_drive_stack_completion :: ref TzBlockFetcher -> i64
+
+@trusted
+extern "tzblk_completion_total" def host_completion_total :: unit -> i64
+
+@trusted
+extern "tzblk_invoke_i64_block" def host_invoke_i64_block :: ref ObjC.Block<(i64 -> unit)> -> i64 -> unit
+
+@trusted
+extern "tzblk_make_plus0" def host_make_plus0 :: i64 -> ObjC.Block<(i64 -> i64)>
+
+@trusted
+@returns_retained
+extern "tzblk_new_plus1" def host_new_plus1 :: i64 -> Maybe<ObjC.Block<(i64 -> i64)>>
+
+@trusted
+extern "tzblk_tracked_live" def host_tracked_live :: unit -> i64
+
+@trusted
+extern "tzblk_make_mut_adder" def host_make_mut_adder :: i64 -> ObjC.Block<(i64 -> ref mut bool -> i64)>
+
+def anchor_code :: Anchor.Error -> i64 = \err ->
+    match err with
+    | Anchor.Stale -> -101
+    | Anchor.WrongType -> -102
+    | Anchor.WrongThread -> -103
+    | Anchor.Busy -> -104
+
+def read_i64 :: ref Anchor<i64> -> i64 = \state ->
+    match Anchor.token state |> Anchor.read (\(n: ref i64) -> deref n) with
+    | Result.Ok n -> n
+    | Result.Error err -> anchor_code err
+
+def on_dispatch :: i64 -> unit = \tok ->
+    let _ = tok |> Anchor.update (\(n: i64) -> n + 42)
+    ()
+
+def on_add :: i64 -> i64 -> unit = \tok delta ->
+    let _ = tok |> Anchor.update (\(n: i64) -> n + delta)
+    ()
+
+def on_worker :: i64 -> i64 -> unit = \tok delta ->
+    let code = match tok |> Anchor.update (\(n: i64) -> n + delta) with
+        | Result.Ok () -> 1
+        | Result.Error err -> anchor_code err
+    host_record code
+
+def on_enumerate :: i64 -> Maybe<ref ObjC.Object> -> i64u -> ref mut bool -> unit = \tok _obj idx stop ->
+    let _ = tok |> Anchor.update (\(n: i64) -> n + 1)
+    if idx == 1i64u then
+        deref stop = true
+    else
+        ()
+
+def on_noop :: i64 -> unit = \_tok -> ()
+
+def on_nonnull :: i64 -> Maybe<ref ObjC.Object> -> bool = \_tok obj ->
+    match obj with
+    | Maybe.Some _ -> true
+    | Maybe.None -> false
+
+def on_fetch :: ref TzBlockFetcher -> i64 -> ref ObjC.Block<(i64 -> unit)> -> unit = \_self tok completion ->
+    let _ = tok |> Anchor.update (\(_old: Maybe<ObjC.Block<(i64 -> unit)>>) -> Maybe.Some (ObjC.copy_block completion))
+    ()
+
+def on_nested_apply :: i64 -> ref ObjC.Block<(i64 -> i64)> -> i64 = \tok inner ->
+    tok + ObjC.call_block inner 15
+
+def copy_then_drop :: ref ObjC.Block<(unit -> unit)> -> i64 = \b ->
+    let c = ObjC.copy_block b
+    host_refcount (ref c)
+
+def exercise_returned_blocks :: unit -> i64 = \() ->
+    let b0 = host_make_plus0 10
+    let b1_opt = host_new_plus1 20
+    let v0 = ObjC.call_block (ref b0) 5
+    let v1 = match b1_opt with
+        | Maybe.Some b1 -> ObjC.call_block (ref b1) 7
+        | Maybe.None -> -1000
+    v0 + v1
+
+def run_case :: ref string -> i32 = \mode ->
+    if mode == "dispatch" then
+        let total = Anchor.create 0
+        let b = ObjC.block on_dispatch (Anchor.token (ref total))
+        host_dispatch_sync (ref b)
+        do! IO.writeln $"{read_i64 (ref total)}"
+        0
+    elif mode == "call_now" then
+        let total = Anchor.create 0
+        let b = ObjC.block on_add (Anchor.token (ref total))
+        host_call_now (ref b)
+        do! IO.writeln $"{read_i64 (ref total)}"
+        0
+    elif mode == "worker" then
+        let total = Anchor.create 10
+        let b = ObjC.block on_worker (Anchor.token (ref total))
+        host_call_worker (ref b)
+        do! IO.writeln $"{host_last_recorded ()} {read_i64 (ref total)}"
+        0
+    elif mode == "enumerate" then
+        let count = Anchor.create 0
+        let b = ObjC.block on_enumerate (Anchor.token (ref count))
+        let guard_ok = host_enumerate (ref b)
+        do! IO.writeln $"{read_i64 (ref count)} {guard_ok}"
+        0
+    elif mode == "signature" then
+        let b = ObjC.block on_enumerate 0
+        do! IO.writeln $"{host_check_signature (ref b)}"
+        0
+    elif mode == "refcount" then
+        let b = ObjC.block on_noop 0
+        let is_malloc = host_is_malloc_block (ref b)
+        let rc1 = host_refcount (ref b)
+        let raw = host_retain_raw (ref b)
+        let rc2 = host_refcount (ref b)
+        let rc3 = copy_then_drop (ref b)
+        let rc4 = host_refcount (ref b)
+        host_release_raw raw
+        do! IO.writeln $"{rc1} {rc2} {rc3} {rc4} {is_malloc}"
+        0
+    elif mode == "bool_result" then
+        let b = ObjC.block on_nonnull 0
+        do! IO.writeln $"{host_drive_bool_result (ref b)}"
+        0
+    elif mode == "blocking" then
+        let ch: Channel<i64> = Channel.make 1
+        let sig = Channel.share ch
+        tzroutine {
+            Channel.send sig 77
+        }
+        let total = Anchor.create 0
+        let b = ObjC.block on_add (Anchor.token (ref total))
+        host_call_now (ref b)
+        let got = match Channel.recv ch with
+            | Maybe.Some v -> v
+            | Maybe.None -> -1
+        do! IO.writeln $"{read_i64 (ref total)} {got}"
+        0
+    elif mode == "member" then
+        let count = Anchor.create 0
+        let b = ObjC.block on_enumerate (Anchor.token (ref count))
+        let arr = host_make_sample_array ()
+        NSArray.enumerate (ref arr) (ref b)
+        do! IO.writeln $"{read_i64 (ref count)}"
+        0
+    elif mode == "completion" then
+        let slot: Anchor<Maybe<ObjC.Block<(i64 -> unit)>>> = Anchor.create Maybe.None
+        let fetcher = TzBlockFetcher.new_ ()
+        ObjC.set_state (Anchor.token (ref slot)) (ref fetcher)
+        let _ = host_drive_stack_completion (ref fetcher)
+        let _ = Anchor.token (ref slot) |> Anchor.read (\(saved: ref Maybe<ObjC.Block<(i64 -> unit)>>) ->
+            match saved with
+            | Maybe.Some b ->
+                host_invoke_i64_block b 12
+                ObjC.call_block b 30
+            | Maybe.None -> ())
+        do! IO.writeln $"{host_completion_total ()}"
+        0
+    elif mode == "returned" then
+        let sum = ObjC.with_autorelease_pool (\() -> exercise_returned_blocks ())
+        let live = host_tracked_live ()
+        do! IO.writeln $"{sum} {live}"
+        0
+    elif mode == "call_received" then
+        let adder = host_make_mut_adder 100
+        let mut flipped = false
+        let r1 = ObjC.call_block (ref adder) 23 (ref mut flipped)
+        let inner = host_make_plus0 50
+        let outer = ObjC.block on_nested_apply 10
+        let r2 = ObjC.call_block (ref outer) (ref inner)
+        do! IO.writeln $"{r1} {flipped} {r2}"
+        0
+    elif mode == "after_main" then
+        let b = ObjC.block on_noop 0
+        host_stash_for_atexit (ref b)
+        0
+    else
+        1
+
+def main :: Array<string> -> i32 = \args ->
+    if args.length < 1 then
+        2
+    else
+        run_case (ref args[0])
