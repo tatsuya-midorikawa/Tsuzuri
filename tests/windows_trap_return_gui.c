@@ -99,5 +99,5 @@ int main(int argc, char **argv) {
         DispatchMessageW(&msg);
     }
     if (guard) KillTimer(NULL, guard);
-    return (int)msg.wParam;
+    return g_exit_code;
 }

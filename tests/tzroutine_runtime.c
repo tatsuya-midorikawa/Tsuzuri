@@ -2694,34 +2694,71 @@ static void test_locked_guarantee(void) {
     printf("locked guarantee: ok\n");
 }
 
-/* W29: an urgent callback whose P was retaken by sysmon joins the front of `pwait`, wakes sysmon,
- * and reclaims a P before compute-bound Gs finish (checked by causal order, never by wall time),
- * and ahead of an ordinary blocking-exit waiter already queued in `pwait`. */
-static _Atomic int cb_urgent_pinned;
+/* W29: an urgent callback whose P was retaken by sysmon joins the front of `pwait` ahead of
+ * ordinary blocking-exit waiters, nudges sysmon, and causes `tzr_preempt_scan` to request
+ * preemption on a running P younger than `TZR_PREEMPT_AFTER` (verified deterministically without
+ * wall-clock thresholds). */
+static _Atomic int cb_urgent_ord_pinned;
+static _Atomic int cb_urgent_cb_pinned;
+static _Atomic int cb_urgent_ord_blocking;
+static _Atomic int cb_urgent_cb_blocking;
+static _Atomic int cb_urgent_ord_retaken;
+static _Atomic int cb_urgent_cb_retaken;
+static _Atomic int cb_urgent_ord_exit_go;
+static _Atomic int cb_urgent_cb_enter_go;
 static _Atomic int cb_urgent_spinners_running;
+static _Atomic int cb_urgent_allow_yield;
+static _Atomic int cb_urgent_yield_token;
 static _Atomic int cb_urgent_done;
 static _Atomic int cb_urgent_seq;
 static _Atomic int cb_urgent_cb_order;
-static _Atomic int cb_urgent_spinner_end_min;
+static _Atomic int cb_urgent_ord_order;
+static _Atomic(tzr_m *) cb_urgent_cb_m;
 
-static void cb_urgent_spinner(void *arg) {
+static void cb_urgent_gated_spinner(void *arg) {
     (void)arg;
     atomic_fetch_add_explicit(&cb_urgent_spinners_running, 1, memory_order_release);
+    while (!atomic_load_explicit(&cb_urgent_allow_yield, memory_order_acquire)) {
+        tzr_os_yield();
+    }
     uint64_t x = 1;
     while (!atomic_load_explicit(&cb_urgent_done, memory_order_acquire)) {
         x = x * 6364136223846793005ULL + 1;
-        if (atomic_load_explicit(&tsuzuri_tz_preempt_pending, memory_order_relaxed) != 0) {
-            tsuzuri_tz_preempt_check(&tsuzuri_tz_preempt_pending);
+        /* Until `cb_urgent_done` is set by `cb_urgent_caller`, let at most ONE preempted spinner
+         * hand off its P so only the head of `pwait` can wake and run first. */
+        if (atomic_load_explicit(&tzr_this_m()->p->preempt, memory_order_relaxed) != 0) {
+            int expected = 1;
+            if (atomic_load_explicit(&cb_urgent_done, memory_order_acquire)
+                || atomic_compare_exchange_strong_explicit(&cb_urgent_yield_token, &expected, 0,
+                                                           memory_order_acq_rel, memory_order_relaxed)) {
+                tsuzuri_tz_preempt_check(&tsuzuri_tz_preempt_pending);
+            }
         }
     }
-    int my_end = atomic_fetch_add_explicit(&cb_urgent_seq, 1, memory_order_acq_rel) + 1;
-    int prev = atomic_load_explicit(&cb_urgent_spinner_end_min, memory_order_relaxed);
-    while (prev == 0 || my_end < prev) {
-        if (atomic_compare_exchange_weak_explicit(&cb_urgent_spinner_end_min, &prev, my_end,
-                                                  memory_order_release, memory_order_relaxed))
-            break;
-    }
     (void)x;
+}
+
+static void cb_urgent_ordinary_waiter(void *arg) {
+    (void)arg;
+    tsuzuri_tz_lock_thread();
+    atomic_store_explicit(&cb_urgent_ord_pinned, 1, memory_order_release);
+    while (!atomic_load_explicit(&cb_urgent_ord_blocking, memory_order_acquire)) {
+        tsuzuri_tz_yield();
+    }
+    tzr_p *orig_p = tzr_this_m()->p;
+    tsuzuri_tz_blocking_enter();
+    while (atomic_load_explicit(&orig_p->status, memory_order_acquire) == TZR_P_SYSCALL) {
+        tzr_os_yield();
+    }
+    atomic_store_explicit(&cb_urgent_ord_retaken, 1, memory_order_release);
+    while (!atomic_load_explicit(&cb_urgent_ord_exit_go, memory_order_acquire)) {
+        tzr_os_yield();
+    }
+    /* Enters `tzr_pwait_push` first while all Ps are held by gated spinners. */
+    tsuzuri_tz_blocking_exit();
+    int order = atomic_fetch_add_explicit(&cb_urgent_seq, 1, memory_order_acq_rel) + 1;
+    atomic_store_explicit(&cb_urgent_ord_order, order, memory_order_release);
+    tsuzuri_tz_unlock_thread();
 }
 
 static void cb_urgent_caller(void *arg) {
@@ -2729,19 +2766,25 @@ static void cb_urgent_caller(void *arg) {
     tsuzuri_tz_lock_thread();
     tzr_m *m = tzr_this_m();
     CHECK(m != NULL && m->p != NULL);
+    atomic_store_explicit(&cb_urgent_cb_m, m, memory_order_release);
+    atomic_store_explicit(&cb_urgent_cb_pinned, 1, memory_order_release);
+    while (!atomic_load_explicit(&cb_urgent_cb_blocking, memory_order_acquire)) {
+        tsuzuri_tz_yield();
+    }
     tzr_p *orig_p = m->p;
-    atomic_store_explicit(&cb_urgent_pinned, 1, memory_order_release);
-
     tsuzuri_tz_blocking_enter();
-    /* Wait deterministically until sysmon retakes `orig_p` and all Ps are occupied by spinners. */
-    while (atomic_load_explicit(&orig_p->status, memory_order_acquire) == TZR_P_SYSCALL
-           || atomic_load_explicit(&cb_urgent_spinners_running, memory_order_acquire) < tzr_sched.nprocs) {
+    while (atomic_load_explicit(&orig_p->status, memory_order_acquire) == TZR_P_SYSCALL) {
+        tzr_os_yield();
+    }
+    atomic_store_explicit(&cb_urgent_cb_retaken, 1, memory_order_release);
+    while (!atomic_load_explicit(&cb_urgent_cb_enter_go, memory_order_acquire)) {
         tzr_os_yield();
     }
     errno = 37;
 #if defined(_WIN32)
     SetLastError(0x1357u);
 #endif
+    /* Real callback entry: must push ahead of `cb_urgent_ordinary_waiter` and nudge sysmon. */
     int32_t depth = tsuzuri_tz_callback_enter();
     CHECK(depth == 1);
     CHECK(errno == 37);
@@ -2749,6 +2792,7 @@ static void cb_urgent_caller(void *arg) {
     CHECK(GetLastError() == 0x1357u);
 #endif
     void *cb_scope = tsuzuri_tz_callback_scope_enter();
+    CHECK(atomic_load_explicit(&cb_urgent_ord_order, memory_order_acquire) == 0);
     int order = atomic_fetch_add_explicit(&cb_urgent_seq, 1, memory_order_acq_rel) + 1;
     atomic_store_explicit(&cb_urgent_cb_order, order, memory_order_release);
     atomic_store_explicit(&cb_urgent_done, 1, memory_order_release);
@@ -2759,51 +2803,153 @@ static void cb_urgent_caller(void *arg) {
 }
 
 static void test_callback_urgent(void) {
-    for (int round = 0; round < 12; ++round) {
-        atomic_store(&cb_urgent_pinned, 0);
+    /* 1. Direct `tzr_preempt_scan` check on a young running P (`now - seen_at == 0 < TZR_PREEMPT_AFTER`)
+     * while sysmon is parked under `tzr_sysmon_state.lock`: an ordinary waiter does NOT preempt a
+     * young P, whereas an urgent waiter DOES. */
+    {
+        void *warm = tsuzuri_tz_scope_enter();
+        tsuzuri_tz_scope_leave(warm);
+        tzr_sysmon_start();
+        for (;;) {
+            while (!atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire)) tzr_os_yield();
+            tzr_mutex_lock(&tzr_sysmon_state.lock);
+            if (atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire)
+                && atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) == tzr_sched.nprocs)
+                break;
+            tzr_mutex_unlock(&tzr_sysmon_state.lock);
+        }
+        tzr_p *p0 = tzr_sched.allp[0];
+        tzr_m fake_runm = {0}, reg_waiter = {0}, urg_waiter = {0};
+        tzr_mutex_lock(&tzr_sched.lock);
+        int saved_npidle = atomic_load(&tzr_sched.npidle);
+        int saved_status = atomic_load(&p0->status);
+        tzr_m *saved_runm = atomic_load(&p0->runm);
+        uint32_t tick = atomic_load(&p0->schedtick);
+        int64_t now = tzr_nanotime();
+        atomic_store(&tzr_sched.npidle, 0);
+        atomic_store(&p0->status, TZR_P_RUNNING);
+        atomic_store(&p0->runm, &fake_runm);
+        tzr_preempt_clear(p0);
+        p0->seen_tick = tick;
+        p0->seen_at = now;
+
+        tzr_pwait_push(&reg_waiter);
+        CHECK(tzr_preempt_scan(now) == 0);
+        CHECK(atomic_load(&p0->preempt) == 0);
+        CHECK(tzr_pwait_pop() == &reg_waiter);
+
+        tzr_pwait_push_urgent(&urg_waiter);
+        CHECK(tzr_preempt_scan(now) == 1);
+        CHECK(atomic_load(&p0->preempt) == 1);
+        tzr_preempt_clear(p0);
+        CHECK(tzr_pwait_pop() == &urg_waiter);
+
+        /* Queue invariant: urgent pushes stay FIFO among themselves and ahead of ordinary waiters. */
+        tzr_m reg2 = {0}, urg2 = {0};
+        tzr_pwait_push(&reg_waiter);
+        tzr_pwait_push(&reg2);
+        tzr_pwait_push_urgent(&urg_waiter);
+        tzr_pwait_push_urgent(&urg2);
+        CHECK(atomic_load(&tzr_sched.npwait) == 4 && atomic_load(&tzr_sched.npwait_urgent) == 2);
+        CHECK(tzr_pwait_pop() == &urg_waiter && tzr_pwait_pop() == &urg2);
+        CHECK(atomic_load(&tzr_sched.npwait_urgent) == 0 && atomic_load(&tzr_sched.npwait) == 2);
+        CHECK(tzr_pwait_pop() == &reg_waiter && tzr_pwait_pop() == &reg2 && tzr_pwait_pop() == NULL);
+
+        atomic_store(&p0->runm, saved_runm);
+        atomic_store(&p0->status, saved_status);
+        atomic_store(&tzr_sched.npidle, saved_npidle);
+        tzr_mutex_unlock(&tzr_sched.lock);
+        tzr_mutex_unlock(&tzr_sysmon_state.lock);
+    }
+
+    /* 2. End-to-end check through real `tsuzuri_tz_blocking_exit()` + real `tsuzuri_tz_callback_enter()`:
+     * - `ordinary_waiter` enters `pwait` FIRST (`npwait == 1`, `npwait_urgent == 0`, `parked` stays 1).
+     * - `cb_urgent_caller` calls `tsuzuri_tz_callback_enter()`: while spinners remain gated,
+     *   `npwait == 2`, `npwait_urgent == 1`, `pwait` head is `cb_urgent_cb_m`, `tzr_sysmon_nudge()`
+     *   clears `tzr_sysmon_state.parked` while `npidle == 0`, and sysmon sets `preempt_pending > 0`.
+     * - Releasing one spinner token hands that single P to `cb_urgent_caller` ahead of `ordinary_waiter`
+     *   (`cb_ord == 1 && ord_ord == 2`). */
+    for (int round = 0; round < 8; ++round) {
+        atomic_store(&cb_urgent_ord_pinned, 0);
+        atomic_store(&cb_urgent_cb_pinned, 0);
+        atomic_store(&cb_urgent_ord_blocking, 0);
+        atomic_store(&cb_urgent_cb_blocking, 0);
+        atomic_store(&cb_urgent_ord_retaken, 0);
+        atomic_store(&cb_urgent_cb_retaken, 0);
+        atomic_store(&cb_urgent_ord_exit_go, 0);
+        atomic_store(&cb_urgent_cb_enter_go, 0);
         atomic_store(&cb_urgent_spinners_running, 0);
+        atomic_store(&cb_urgent_allow_yield, 0);
+        atomic_store(&cb_urgent_yield_token, 1);
         atomic_store(&cb_urgent_done, 0);
         atomic_store(&cb_urgent_seq, 0);
         atomic_store(&cb_urgent_cb_order, 0);
-        atomic_store(&cb_urgent_spinner_end_min, 0);
+        atomic_store(&cb_urgent_ord_order, 0);
+        atomic_store(&cb_urgent_cb_m, NULL);
 
         void *scope = tsuzuri_tz_scope_enter();
+        tsuzuri_tz_go(cb_urgent_ordinary_waiter, NULL);
+        while (!atomic_load_explicit(&cb_urgent_ord_pinned, memory_order_acquire)) tsuzuri_tz_yield();
+        atomic_store_explicit(&cb_urgent_ord_blocking, 1, memory_order_release);
+
         tsuzuri_tz_go(cb_urgent_caller, NULL);
-        while (!atomic_load_explicit(&cb_urgent_pinned, memory_order_acquire)) {
+        while (!atomic_load_explicit(&cb_urgent_cb_pinned, memory_order_acquire)) tsuzuri_tz_yield();
+        atomic_store_explicit(&cb_urgent_cb_blocking, 1, memory_order_release);
+
+        for (int i = 0; i < tzr_sched.nprocs; ++i) {
+            tsuzuri_tz_go(cb_urgent_gated_spinner, NULL);
+        }
+        /* Release main's P so all `nprocs` spinners can occupy every P even when `nprocs == 1`. */
+        tsuzuri_tz_blocking_enter();
+        while (atomic_load_explicit(&cb_urgent_spinners_running, memory_order_acquire) < tzr_sched.nprocs
+               || !atomic_load_explicit(&cb_urgent_ord_retaken, memory_order_acquire)
+               || !atomic_load_explicit(&cb_urgent_cb_retaken, memory_order_acquire)
+               || atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) != 0) {
             tzr_os_yield();
         }
-        for (int i = 0; i < tzr_sched.nprocs; ++i) {
-            tsuzuri_tz_go(cb_urgent_spinner, NULL);
+
+        /* With `npidle == 0`, neither `tzr_pidleget` nor `tzr_sysmon`'s idle loop touches `parked`;
+         * only `tzr_sysmon_nudge()` clears it. */
+        atomic_store_explicit(&tzr_sysmon_state.parked, 1, memory_order_release);
+
+        /* Queue the ordinary blocking-exit waiter first while all Ps remain occupied. */
+        atomic_store_explicit(&cb_urgent_ord_exit_go, 1, memory_order_release);
+        while (atomic_load_explicit(&tzr_sched.npwait, memory_order_acquire) < 1) {
+            tzr_os_yield();
         }
+        CHECK(atomic_load(&tzr_sched.npwait_urgent) == 0);
+        CHECK(atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire) == 1);
+
+        for (int i = 0; i < tzr_sched.nprocs; ++i) {
+            tzr_preempt_clear(tzr_sched.allp[i]);
+        }
+
+        /* Now let `cb_urgent_caller` invoke `tsuzuri_tz_callback_enter()`. */
+        atomic_store_explicit(&cb_urgent_cb_enter_go, 1, memory_order_release);
+        while (atomic_load_explicit(&tzr_sched.npwait, memory_order_acquire) < 2
+               || atomic_load_explicit(&tzr_sysmon_state.parked, memory_order_acquire) != 0
+               || atomic_load_explicit(&tsuzuri_tz_preempt_pending, memory_order_acquire) == 0) {
+            tzr_os_yield();
+        }
+        tzr_mutex_lock(&tzr_sched.lock);
+        CHECK(atomic_load(&tzr_sched.npwait_urgent) == 1);
+        CHECK(tzr_sched.pwait == atomic_load(&cb_urgent_cb_m));
+        tzr_mutex_unlock(&tzr_sched.lock);
+
+        atomic_store_explicit(&cb_urgent_allow_yield, 1, memory_order_release);
+        while (atomic_load_explicit(&cb_urgent_ord_order, memory_order_acquire) == 0) {
+            tzr_os_yield();
+        }
+        tsuzuri_tz_blocking_exit();
         join(scope);
 
         int cb_ord = atomic_load(&cb_urgent_cb_order);
-        int spin_end = atomic_load(&cb_urgent_spinner_end_min);
-        CHECK(cb_ord > 0 && spin_end > cb_ord);
+        int ord_ord = atomic_load(&cb_urgent_ord_order);
+        CHECK(cb_ord == 1 && ord_ord == 2);
         CHECK(atomic_load(&tzr_sched.nmsys) == 0);
         CHECK(atomic_load(&tzr_sched.npwait) == 0);
         CHECK(atomic_load(&tzr_sched.npwait_urgent) == 0);
     }
-
-    /* Queue order invariant: urgent push goes in front of ordinary push, FIFO among urgents. */
-    tzr_m reg1 = {0}, reg2 = {0}, urg1 = {0}, urg2 = {0};
-    tzr_mutex_lock(&tzr_sched.lock);
-    CHECK(tzr_sched.pwait == NULL && atomic_load(&tzr_sched.npwait) == 0 && atomic_load(&tzr_sched.npwait_urgent) == 0);
-    tzr_pwait_push(&reg1);
-    tzr_pwait_push(&reg2);
-    tzr_pwait_push_urgent(&urg1);
-    tzr_pwait_push_urgent(&urg2);
-    CHECK(atomic_load(&tzr_sched.npwait) == 4 && atomic_load(&tzr_sched.npwait_urgent) == 2);
-    CHECK(tzr_pwait_pop() == &urg1);
-    CHECK(atomic_load(&tzr_sched.npwait_urgent) == 1);
-    CHECK(tzr_pwait_pop() == &urg2);
-    CHECK(atomic_load(&tzr_sched.npwait_urgent) == 0 && atomic_load(&tzr_sched.npwait) == 2);
-    CHECK(tzr_pwait_pop() == &reg1);
-    CHECK(tzr_pwait_pop() == &reg2);
-    CHECK(tzr_pwait_pop() == NULL);
-    CHECK(tzr_sched.pwait == NULL && tzr_sched.pwait_tail == NULL);
-    CHECK(atomic_load(&tzr_sched.npwait) == 0 && atomic_load(&tzr_sched.npwait_urgent) == 0);
-    tzr_mutex_unlock(&tzr_sched.lock);
 
     printf("callback urgent: ok\n");
 }

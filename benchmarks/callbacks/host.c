@@ -60,8 +60,10 @@ static int w29_cmp_i64(const void *a, const void *b) {
 
 static double w29_pct_ms(int64_t *sorted, int count, int num, int den) {
     if (count <= 0) return -1.0;
-    int idx = (count - 1) * num / den;
-    return (double)sorted[idx] / 1e6;
+    int rank = ((int)((int64_t)count * num + den - 1) / den) - 1;
+    if (rank < 0) rank = 0;
+    if (rank >= count) rank = count - 1;
+    return (double)sorted[rank] / 1e6;
 }
 
 static int64_t *g_latencies = NULL;
