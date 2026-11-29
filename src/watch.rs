@@ -81,8 +81,11 @@ pub struct Watcher {
     polls: u32,
     /// A file changed while the last run went on: the next wait returns at once.
     pending: bool,
-    /// The last wait returned because of [`Watcher::after_run`], not because of a poll.
-    forced: bool,
+    /// The files whose unknown consumed text made the last wait return at once (see
+    /// [`Watcher::after_run`]); empty when a poll ended it.
+    forced: BTreeSet<PathBuf>,
+    /// The files whose unknown consumed text [`Watcher::after_run`] found this time.
+    unsure: BTreeSet<PathBuf>,
 }
 
 impl Watcher {
@@ -95,7 +98,8 @@ impl Watcher {
             observation: observe(input, tests, None),
             polls: 0,
             pending: false,
-            forced: false,
+            forced: BTreeSet::new(),
+            unsure: BTreeSet::new(),
         }
     }
 
@@ -109,14 +113,15 @@ impl Watcher {
     /// `resident` remembers only the sources that a run reads where a stamp shows every write
     /// (Unix), and no manifest, and it may have been trimmed. For any other file what the run
     /// consumed is not known: when it holds the snapshot's text again, one more run follows, to
-    /// be sure, unless the last run was itself such a run (a run that rewrites the file with the
-    /// same bytes every time then costs one run, not a loop). A file is read only when its length
+    /// be sure, unless the last run was such a run for this very file (a run that rewrites the
+    /// file with the same bytes every time then costs one run, not a loop; another file still gets
+    /// its own run, so a forced run of one file never hides another's). A file is read only when its length
     /// is that of the text that it is compared with (a file that grew without bound is not read),
     /// and only when it is a regular file (a FIFO would block); otherwise it counts as changed.
     pub fn after_run(&mut self, resident: &crate::resident::ResidentState) {
         let now = SystemTime::now();
         let mut pending = false;
-        let mut unsure = false;
+        self.unsure.clear();
         for (path, entry) in &mut self.observation.files {
             let stamp = FileStamp::of(path);
             if stamp == entry.stamp {
@@ -133,12 +138,14 @@ impl Watcher {
                 pending = true;
                 continue;
             }
-            unsure |= remembered.is_none();
+            if remembered.is_none() {
+                self.unsure.insert(path.clone());
+            }
             entry.text = compared.to_owned();
             entry.stamp = stamp;
             entry.verify_after = FileStamp::verify_after(stamp, now);
         }
-        self.pending = pending || (unsure && !self.forced);
+        self.pending = pending || !self.unsure.is_subset(&self.forced);
     }
 
     /// Returns when something that a run reads has changed since the last snapshot, and takes the
@@ -151,7 +158,7 @@ impl Watcher {
             }
             self.observation = observe(&self.input, self.tests, Some(&self.observation));
             self.polls = 0;
-            self.forced = true;
+            self.forced = std::mem::take(&mut self.unsure);
             return Wait::Changed;
         }
         loop {
@@ -162,7 +169,7 @@ impl Watcher {
             if self.poll(SystemTime::now()) {
                 self.observation = observe(&self.input, self.tests, Some(&self.observation));
                 self.polls = 0;
-                self.forced = false;
+                self.forced.clear();
                 return Wait::Changed;
             }
         }
@@ -471,6 +478,24 @@ mod tests {
         fs::write(&path, "43\n").unwrap();
         forgotten.after_run(&ResidentState::new());
         assert!(forgotten.pending);
+        // Two files that the state does not remember: a run forced by one of them does not use up
+        // the other's run (a manifest or lockfile restored during a run that a source forced).
+        let package = root.join("pkg");
+        crate::package::create_project(&package, Some("Pkg"), false).unwrap();
+        let source = package.join("Main.tz");
+        let manifest = package.join("Tsuzuri.toml");
+        let mut two = Watcher::new(&package, false);
+        let text = fs::read_to_string(&source).unwrap();
+        fs::write(&source, &text).unwrap();
+        set_modified(&source, SystemTime::now() + Duration::from_secs(30));
+        two.after_run(&ResidentState::new());
+        assert!(two.pending);
+        assert_eq!(two.wait_for_change(), Wait::Changed);
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, &text).unwrap();
+        set_modified(&manifest, SystemTime::now() + Duration::from_secs(35));
+        two.after_run(&ResidentState::new());
+        assert!(two.pending, "the other file gets its own run");
         // A file of another length is not read.
         let mut grown = Watcher::new(&root, false);
         fs::write(&path, "4242\n").unwrap();
