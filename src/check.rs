@@ -10387,7 +10387,7 @@ fn check_modules_collect(
             {
                 return Err(Diagnostic::of(
                     DiagnosticKind::UnsupportedExportSignature,
-                    "exports support scalar values, borrowed i64/f64/ubyte arrays and string/utf8string inputs, owned buffer results, and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
+                    "exports support scalar values, borrowed arrays of i64, f64 or ubyte (on native targets also of i8, i16, i32, i16u, i32u, i64u and f32) and string/utf8string inputs, owned buffer results, and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
                     function.name.span,
                 ));
             }
@@ -10740,7 +10740,7 @@ fn check_modules_collect(
                     {
                         return Err(Diagnostic::of(
                             DiagnosticKind::UnsupportedExternSignature,
-                            "extern parameters support scalars, unit, extern handles, callbacks, scalar records by value or by shared or mutable borrow, mutable scalars, and shared or mutable buffers of i64, f64, ubyte, i16u, i32 or i32u (plus string and utf8string inputs); results support scalars, unit, handles, owned buffers and scalar records",
+                            "extern parameters support scalars, unit, extern handles, callbacks, scalar records by value or by shared or mutable borrow, mutable scalars, and shared or mutable buffers of i8, i16, i32, i64, ubyte, i16u, i32u, i64u, f32, f64, Complex<f32> or Complex<f64> (plus string and utf8string inputs); results support scalars, unit, handles, owned buffers and scalar records",
                             function.name.span,
                         ));
                     }
@@ -10760,8 +10760,11 @@ fn check_modules_collect(
                                 ));
                             }
                             let index = pos - 1;
-                            if crate::abi::extern_buffer_parameter(&signature.parameters[index])
-                                .is_none()
+                            if crate::abi::extern_buffer_parameter(
+                                &signature.parameters[index],
+                                &types,
+                            )
+                            .is_none()
                             {
                                 return Err(Diagnostic::of(
                                     DiagnosticKind::CountNotBuffer,
@@ -13480,7 +13483,7 @@ fn validate_objc_member(
         }
     }
     let colons = crate::objc::selector_arity(&send.selector);
-    let lowered = crate::abi::objc_c_arguments(parameters);
+    let lowered = crate::abi::objc_c_arguments(parameters, types);
     if lowered != colons {
         if arguments > colons {
             return Err(Diagnostic::of(
@@ -13494,7 +13497,7 @@ fn validate_objc_member(
         }
         let buffers = parameters
             .iter()
-            .any(|parameter| crate::abi::extern_buffer_parameter(parameter).is_some());
+            .any(|parameter| crate::abi::extern_buffer_parameter(parameter, types).is_some());
         return Err(Diagnostic::of(
             DiagnosticKind::ObjcSelectorArity,
             format!(

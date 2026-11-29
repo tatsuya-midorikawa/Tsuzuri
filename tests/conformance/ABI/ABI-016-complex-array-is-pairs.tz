@@ -1,0 +1,15 @@
+extern def scale :: ref Complex<f64> -> ref [Complex<f32>] -> ref mut [Complex<f64>..] -> unit
+
+export def run :: f64 -> f64 = \x ->
+    let factor = Complex { re: x, im: 0.0 }
+    let single = [Complex { re: 1.0f32, im: 2.0f32 }]
+    let mut double = [Complex { re: x, im: x }]
+    scale (ref factor) (ref single) (ref mut double)
+    double[0].im
+
+0
+
+// rule: ABI-016
+// cli: build $DIR --emit header -o $DIR/out.h
+// expect: exit 0
+// expect: file-has out.h "const float *arg1_ptr, int64_t arg1_len, double *arg2_ptr, int64_t arg2_len);"

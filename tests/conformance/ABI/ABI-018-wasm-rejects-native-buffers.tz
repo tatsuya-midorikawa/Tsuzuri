@@ -1,0 +1,10 @@
+export def total :: ref [f32] -> f32 = \values ->
+    Array.fold (\sum value -> sum + value) 0.0f32 values
+
+0
+
+// rule: ABI-018
+// cli: build $DIR --target wasm32 -o $DIR/out.wasm
+// expect: exit 1
+// expect: stderr-has "error[E1008]"
+// expect: stderr-has "only on native targets"

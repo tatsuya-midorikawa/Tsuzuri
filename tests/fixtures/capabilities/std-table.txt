@@ -5,6 +5,10 @@ Array.random_shuffle: random
 Array.random_shuffle_in_place: random
 Bench.of: time
 Bench.with_input: time
+Blas.matmul: ffi
+Blas.matmul_complex: ffi
+Blas.matmul_complex_f32: ffi
+Blas.matmul_f32: ffi
 Context.with_deadline: time
 Context.with_timeout: time
 Debug.print: stdio
@@ -57,6 +61,11 @@ IO.write: stdio
 IO.write_err: stdio
 IO.write_errln: stdio
 IO.writeln: stdio
+Lapack.cholesky: ffi
+Lapack.eigh: ffi
+Lapack.solve: ffi
+Lapack.svd: ffi
+Lapack.svd_full: ffi
 List.random_choice: random
 List.random_choices: random
 List.random_sample: random

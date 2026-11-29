@@ -22,6 +22,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Atomic", 0),
     ("Bench", 2),
     ("BigInt", 4),
+    ("Blas", 4),
     ("Cbor", 4),
     ("Channel", 0),
     ("Char", 6),
@@ -46,6 +47,7 @@ const FLOORS: &[(&str, usize)] = &[
     // E17 merged `write_line` and its alias `writeln` into `writeln`: 14 public functions became 13.
     ("IO", 13),
     ("Json", 28),
+    ("Lapack", 5),
     ("Linalg", 44),
     ("List", 126),
     ("Map", 16),

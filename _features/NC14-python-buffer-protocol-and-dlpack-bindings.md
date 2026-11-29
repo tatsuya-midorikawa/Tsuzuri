@@ -5,7 +5,7 @@
 | ID | NC14 |
 | 優先度 | P3（Tsuzuri 製数値カーネルを Python / NumPy / PyTorch からコピーなしで直接呼び出す） |
 | 規模 | M（`abi.rs` へのストライドテンソル記述子＋`bindings_native.rs` の Python バインディング拡張） |
-| 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md) |
+| 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) |
 | 後続 | – |
 | 状態 | todo |
 | 起票 | 2026-11-24（[GUIDE D-65](GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
@@ -32,7 +32,7 @@ Tsuzuri で書いた安全かつ高速な数値計算関数を、既存の Pytho
 
 ### 着手条件
 
-- [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（負/0 ストライド対応の `Tensor.View`）と [NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md)（全数値型バッファの ABI 基盤）が done。
+- [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（負/0 ストライド対応の `Tensor.View`）と [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md)（全数値型バッファの ABI 基盤）が done。
 - 決定事項 D1・D2 の承認。
 
 ### 停止条件
@@ -105,7 +105,7 @@ Tsuzuri で書いた安全かつ高速な数値計算関数を、既存の Pytho
 ## 前提とする他チケットのインターフェース
 
 - [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md): 負/0 ストライド `Tensor.View` と境界検査関数。
-- [NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md): `f32`/`i32`/`Complex` 等の C ABI 型マッピング。
+- [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md): `f32`/`i32`/`Complex` 等の C ABI 型マッピング。実装された形（2026-11-29）: `abi::Buffer` の 14 種類（`I8`・`I16`・`I64U`・`F32`・`Complex32`・`Complex64` が NC12 の分）と、要素ごとの `name`・`c_element`（`Complex` は成分の `float`・`double`）・`components`（`Complex` は 2）・`width`・`align`。`abi::complex_float` が標準の `Complex<f32>`・`Complex<f64>` を判定する。native の `export def` は、`Complex` を除く数値の配列を共有の引数（`const T *arg_ptr, int64_t arg_len`）に取る（`Buffer::of_export_parameter`。C#・Python・C++ のバインディングも対応）。バッファの**結果**の記述子は 5 種類のままで、`COMMON_DECLARATIONS_VERSION` は 1 のまま。このチケットの `tsuzuri_tensor_view_<t>`・`tsuzuri_tensor_buffer_<t>` を全ヘッダー共通の宣言に置くなら版を上げ、関数ごとの宣言に置くなら上げない（NC12 の D4）。WebAssembly は、5 種類の外のバッファを取る `export` を `E1008` `abi_native_only` にする（`abi::uses_native_only_export_buffer`）。
 
 ## 他チケットへ提供するインターフェース
 

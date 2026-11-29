@@ -222,7 +222,8 @@ fn rejections_cover_all_w13_rules() {
             Some(DiagnosticKind::UnsupportedExportSignature),
         ),
         (
-            "export def f :: ref [i16u] -> i32\nfn f _xs = 0i32\n",
+            // NC12 lets a native export take a shared `[i16u]`; a mutable one stays refused.
+            "export def f :: ref mut [i16u..] -> i32\nfn f _xs = 0i32\n",
             "E1008",
             Some(DiagnosticKind::UnsupportedExportSignature),
         ),

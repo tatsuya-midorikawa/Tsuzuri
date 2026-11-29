@@ -1,0 +1,24 @@
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+extern "cblas_sgemm" def sgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f32 -> ref [f32] -> i32 -> ref [f32] -> i32 -> f32 -> ref mut [f32..] -> i32 -> unit
+
+@trusted
+extern "sum_bytes" def sum_bytes :: ref [i8] -> ref mut [i64u] -> i64
+
+export def run :: i32 -> i64 = \n ->
+    let a: [f32] = [1.0f32]
+    let mut c: [f32] = [0.0f32]
+    sgemm 101i32 111i32 111i32 n n n 1.0f32 (ref a) n (ref a) n 0.0f32 (ref mut c) n
+    let bytes: [i8] = [1i8]
+    let mut words: [i64u] = [2i64u]
+    sum_bytes (ref bytes) (ref mut words)
+
+0
+
+// rule: ABI-015
+// cli: build $DIR --emit llvm -o $DIR/out.ll
+// expect: exit 0
+// expect: file-has out.ll "declare void @cblas_sgemm(i32, i32, i32, i32, i32, i32, float, ptr, i32, ptr, i32, float, ptr, i32)"
+// expect: file-has out.ll "declare i64 @sum_bytes(ptr, i64, ptr, i64)"

@@ -186,6 +186,81 @@ try {
     assert.equal(built.status, 0, built.stderr);
     assert.equal(execute(out, []).stdout.trim(), "42");
   }
+  // NC12: buffers of f32, i8, i16, i64u, Complex<f32> and Complex<f64> reach C functions with the
+  // prototypes of cblas_sgemm, cblas_dgemm and cblas_zgemm without a copy. The expected values are
+  // computed by hand: [[1,2,3],[4,5,6]] x [[7,8],[9,10],[11,12]] = [[58,64],[139,154]].
+  const nc12Dir = join(root, "nc12-numeric-buffers");
+  mkdirSync(nc12Dir);
+  writeFileSync(join(nc12Dir, "Main.tz"), [
+    "@count(8, none)",
+    "@count(10, none)",
+    "@count(13, none)",
+    'extern "nc12_sgemm" def sgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f32 -> ref [f32] -> i32 -> ref [f32] -> i32 -> f32 -> ref mut [f32..] -> i32 -> unit',
+    "@count(8, none)",
+    "@count(10, none)",
+    "@count(13, none)",
+    'extern "nc12_dgemm" def dgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f64 -> ref [f64] -> i32 -> ref [f64] -> i32 -> f64 -> ref mut [f64..] -> i32 -> unit',
+    "@count(8, none)",
+    "@count(10, none)",
+    "@count(13, none)",
+    'extern "nc12_zgemm" def zgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> ref Complex<f64> -> ref [Complex<f64>] -> i32 -> ref [Complex<f64>] -> i32 -> ref Complex<f64> -> ref mut [Complex<f64>..] -> i32 -> unit',
+    'extern "nc12_conj_c32" def conj_c32 :: ref [Complex<f32>] -> ref mut [Complex<f32>] -> f32',
+    'extern "nc12_integers" def integers :: ref [i8] -> ref [i16] -> ref [i64u] -> ref mut [i8..] -> ref mut [i16] -> ref mut [i64u..] -> i64',
+    'extern "nc12_same_storage" def same_storage :: ref [f32] -> ref [f32] -> i32',
+    "",
+    "def run_all :: unit -> i64 = \\() ->",
+    "    let a32: [f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]",
+    "    let b32: [f32] = [7.0f32, 8.0f32, 9.0f32, 10.0f32, 11.0f32, 12.0f32]",
+    "    let mut c32: [f32] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]",
+    "    sgemm 101i32 111i32 111i32 2i32 2i32 3i32 1.0f32 (ref a32) 3i32 (ref b32) 2i32 0.0f32 (ref mut c32[0..<4]) 2i32",
+    "    let s_ok = c32[0] == 58.0f32 && c32[1] == 64.0f32 && c32[2] == 139.0f32 && c32[3] == 154.0f32",
+    "    let a64 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]",
+    "    let b64 = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]",
+    // alpha = 2 and beta = 1 over ones: 2 * [[58,64],[139,154]] + 1. The window leaves both ends.
+    "    let mut c64 = [-1.0, 1.0, 1.0, 1.0, 1.0, -2.0]",
+    "    dgemm 101i32 111i32 111i32 2i32 2i32 3i32 2.0 (ref a64) 3i32 (ref b64) 2i32 1.0 (ref mut c64[1..<5]) 2i32",
+    "    let d_ok = c64[0] == -1.0 && c64[1] == 117.0 && c64[2] == 129.0 && c64[3] == 279.0 && c64[4] == 309.0 && c64[5] == -2.0",
+    // The transpose of A is stored as 3 x 2 with lda = 2; the flag 112 reads it as A.
+    "    let at64 = [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]",
+    "    let mut t64 = [0.0, 0.0, 0.0, 0.0]",
+    "    dgemm 101i32 112i32 111i32 2i32 2i32 3i32 1.0 (ref at64) 2i32 (ref b64) 2i32 0.0 (ref mut t64[0..<4]) 2i32",
+    "    let t_ok = t64[0] == 58.0 && t64[1] == 64.0 && t64[2] == 139.0 && t64[3] == 154.0",
+    // [[1+i, 2]] x [[3],[4-i]] = 11+i, and alpha = i gives -1+11i.
+    "    let za = [Complex { re: 1.0, im: 1.0 }, Complex { re: 2.0, im: 0.0 }]",
+    "    let zb = [Complex { re: 3.0, im: 0.0 }, Complex { re: 4.0, im: -1.0 }]",
+    "    let mut zc = [Complex { re: 9.0, im: 9.0 }]",
+    "    let alpha = Complex { re: 0.0, im: 1.0 }",
+    "    let beta = Complex { re: 0.0, im: 0.0 }",
+    "    zgemm 101i32 111i32 111i32 1i32 1i32 2i32 (ref alpha) (ref za) 2i32 (ref zb) 1i32 (ref beta) (ref mut zc[0..<1]) 1i32",
+    "    let z_ok = zc[0].re == -1.0 && zc[0].im == 11.0",
+    "    let cs = [Complex { re: 1.5f32, im: 2.0f32 }, Complex { re: -3.0f32, im: 0.25f32 }]",
+    "    let mut cd = [Complex { re: 0.0f32, im: 0.0f32 }, Complex { re: 0.0f32, im: 0.0f32 }]",
+    "    let re_sum = conj_c32 (ref cs) (ref mut cd)",
+    "    let c_ok = re_sum == -1.5f32 && cd[0].re == 3.0f32 && cd[0].im == -4.0f32 && cd[1].re == -6.0f32 && cd[1].im == -0.5f32",
+    "    let i8s: [i8] = [-128i8, 5i8, 127i8]",
+    "    let i16s: [i16] = [-32768i16, 300i16]",
+    "    let u64s: [i64u] = [18446744073709551614i64u, 9223372036854775808i64u]",
+    "    let mut o8: [i8] = [0i8, 0i8, 0i8]",
+    "    let mut o16: [i16] = [0i16, 0i16]",
+    "    let mut o64: [i64u] = [0i64u, 0i64u]",
+    "    let read = integers (ref i8s) (ref i16s) (ref u64s) (ref mut o8[0..<3]) (ref mut o16) (ref mut o64[0..<2])",
+    // -128 + 5 + 127 - 32768 + 300 + 15 + 8; -(-128) wraps to -128 in int8_t.
+    "    let i_ok = read == -32441 && o8[0] == -128i8 && o8[1] == -5i8 && o8[2] == -127i8 && o16[0] == -16384i16 && o16[1] == 150i16 && o64[0] == 18446744073709551615i64u && o64[1] == 9223372036854775809i64u",
+    "    let same_ok = same_storage (ref a32) (ref a32) == 1i32",
+    "    let empty: [f32] = []",
+    "    let empty_ok = same_storage (ref empty) (ref empty) == 1i32",
+    "    if s_ok && d_ok && t_ok && z_ok && c_ok && i_ok && same_ok && empty_ok then 42 else -1",
+    "",
+    "run_all ()",
+    "",
+  ].join("\n"));
+  for (const extra of [["-O0"], ["-O3"], ["--backend", "fast"]]) {
+    const out = join(root, `nc12-${extra.join("")}`);
+    const built = execute(compiler, ["build", nc12Dir, ...extra, "--link", host, "-l", "pthread", "-o", out], false);
+    if (extra[0] === "--backend" && /built without the fast backend|not available on/.test(built.stderr)) continue;
+    assert.equal(built.status, 0, built.stderr);
+    assert.equal(execute(out, []).stdout.trim(), "42");
+  }
   // W20: ZString.literal, ZString.of (Latin-1 & non-BMP), ZString.to_string, and Maybe<ref ZString> under default and compact strings.
   const w20Dir = join(root, "w20-zstring");
   mkdirSync(w20Dir);

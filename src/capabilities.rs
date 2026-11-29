@@ -561,6 +561,9 @@ fn declared_name_key(function: &crate::check::CheckedFunction) -> String {
 enum Step {
     Direct(Span, &'static str),
     Via(usize, Span),
+    /// NC12: a std function names an `extern` function of std (`std/Blas.tz`, `std/Lapack.tz`):
+    /// the declaration is the source of its `ffi`.
+    Extern(usize),
     Explicit,
 }
 
@@ -759,6 +762,19 @@ pub fn analyze_with_limits(
             caps[id].insert(capability);
             first[id].entry(capability).or_insert(Step::Explicit);
         }
+        // NC12: std declares `extern` functions too. A std function that names one calls
+        // foreign code, so it uses `ffi` as a user function that names an extern does; without
+        // this a policy that denies `ffi` would let `Blas.matmul` through.
+        if !is_extern(id) {
+            for &(target, _) in &edges[id] {
+                if is_std(target) && is_extern(target) {
+                    caps[id].insert(Capability::Ffi);
+                    first[id]
+                        .entry(Capability::Ffi)
+                        .or_insert(Step::Extern(target));
+                }
+            }
+        }
     }
     loop {
         let mut changed = false;
@@ -799,6 +815,8 @@ pub fn analyze_with_limits(
                     current = *next;
                 }
                 Some(Step::Direct(span, name)) => return (via, Some(*span), Some(*name)),
+                // The source of `ffi` is the declaration; no builtin reaches the host.
+                Some(Step::Extern(target)) => return (via, Some(functions[*target].span), None),
                 Some(Step::Explicit) | None => break,
             }
         }
@@ -1059,6 +1077,11 @@ pub fn analyze_with_limits(
             continue;
         };
         if import.objc.is_some() {
+            continue;
+        }
+        // NC12: an extern function that std declares is no declaration of a package. A program
+        // that reaches one shows it as an `ffi` site of the std function that it calls.
+        if is_std(id) {
             continue;
         }
         let uses = externs

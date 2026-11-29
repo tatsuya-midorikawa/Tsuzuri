@@ -192,7 +192,7 @@ fn shape(ty: &Type, module: &CheckedModule) -> Shape {
         Type::Unit => Shape::Unit,
         Type::Handle(name, _) => Shape::Handle(handle_c_name(name)),
         Type::Record(..) => Shape::Record(record_name(ty, module)),
-        Type::Reference(inner, false) => match Buffer::of(inner) {
+        Type::Reference(inner, false) => match Buffer::of_export_parameter(inner) {
             Some(buffer) => Shape::Slice(buffer),
             None => shape(inner, module),
         },
@@ -359,17 +359,70 @@ fn csharp_owned(buffer: Buffer) -> &'static str {
         Buffer::UByte => "OwnedBuffer<byte>",
         Buffer::String => "OwnedString",
         Buffer::Utf8String => "OwnedUtf8String",
-        Buffer::I16U | Buffer::I32 | Buffer::I32U => unreachable!("export buffers are checked"),
+        _ => unreachable!("an owned result is a portable buffer"),
     }
 }
 
+/// The C# element of a borrowed input buffer (`Buffer::of_export_parameter`).
 fn csharp_element(buffer: Buffer) -> &'static str {
     match buffer {
         Buffer::I64 => "long",
         Buffer::F64 => "double",
         Buffer::UByte | Buffer::Utf8String => "byte",
         Buffer::String => "char",
-        Buffer::I16U | Buffer::I32 | Buffer::I32U => unreachable!("export buffers are checked"),
+        Buffer::I16U => "ushort",
+        Buffer::I32 => "int",
+        Buffer::I32U => "uint",
+        Buffer::I8 => "sbyte",
+        Buffer::I16 => "short",
+        Buffer::I64U => "ulong",
+        Buffer::F32 => "float",
+        Buffer::Complex32 | Buffer::Complex64 => {
+            unreachable!("a Complex buffer is an extern parameter only")
+        }
+    }
+}
+
+/// NC12: how the Python wrapper converts a borrowed buffer of numbers: the `ctypes` element, the
+/// `struct` formats of a buffer object that it takes without a conversion, and the check of an
+/// element of a sequence.
+fn python_numbers(buffer: Buffer) -> (&'static str, &'static str, String) {
+    let integer = |low: &str, high: &str| {
+        format!(
+            "lambda item, where: _integer(item, {low}, {high}, \"{}\", where)",
+            buffer.name()
+        )
+    };
+    match buffer {
+        Buffer::I64 => (
+            "_ctypes.c_int64",
+            "(\"q\", \"l\")",
+            integer("-9223372036854775808", "9223372036854775807"),
+        ),
+        Buffer::F64 => ("_ctypes.c_double", "(\"d\",)", "_float".to_owned()),
+        Buffer::UByte => ("_ctypes.c_uint8", "(\"B\",)", integer("0", "255")),
+        Buffer::I16U => ("_ctypes.c_uint16", "(\"H\",)", integer("0", "65535")),
+        Buffer::I32 => (
+            "_ctypes.c_int32",
+            "(\"i\", \"l\")",
+            integer("-2147483648", "2147483647"),
+        ),
+        Buffer::I32U => (
+            "_ctypes.c_uint32",
+            "(\"I\", \"L\")",
+            integer("0", "4294967295"),
+        ),
+        Buffer::I8 => ("_ctypes.c_int8", "(\"b\",)", integer("-128", "127")),
+        Buffer::I16 => ("_ctypes.c_int16", "(\"h\",)", integer("-32768", "32767")),
+        Buffer::I64U => (
+            "_ctypes.c_uint64",
+            "(\"Q\", \"L\")",
+            integer("0", "18446744073709551615"),
+        ),
+        Buffer::F32 => ("_ctypes.c_float", "(\"f\",)", "_float".to_owned()),
+        Buffer::String | Buffer::Utf8String | Buffer::Complex32 | Buffer::Complex64 => {
+            unreachable!("not a buffer of numbers of an export")
+        }
     }
 }
 
@@ -1443,26 +1496,14 @@ fn python_export(
             }
             Shape::Slice(buffer) => {
                 let (ctype, convert) = match buffer {
-                    Buffer::I64 => (
-                        "_ctypes.c_int64",
-                        format!(
-                            "_numbers({argument}, _ctypes.c_int64, (\"q\", \"l\"), lambda item, where: _integer(item, -9223372036854775808, 9223372036854775807, \"i64\", where), {at})"
-                        ),
-                    ),
-                    Buffer::F64 => (
-                        "_ctypes.c_double",
-                        format!("_numbers({argument}, _ctypes.c_double, (\"d\",), _float, {at})"),
-                    ),
-                    Buffer::UByte => (
-                        "_ctypes.c_uint8",
-                        format!(
-                            "_numbers({argument}, _ctypes.c_uint8, (\"B\",), lambda item, where: _integer(item, 0, 255, \"ubyte\", where), {at})"
-                        ),
-                    ),
                     Buffer::String => ("_ctypes.c_uint16", format!("_utf16({argument}, {at})")),
                     Buffer::Utf8String => ("_ctypes.c_uint8", format!("_utf8({argument}, {at})")),
-                    Buffer::I16U | Buffer::I32 | Buffer::I32U => {
-                        unreachable!("export buffers are checked")
+                    _ => {
+                        let (ctype, formats, check) = python_numbers(buffer);
+                        (
+                            ctype,
+                            format!("_numbers({argument}, {ctype}, {formats}, {check}, {at})"),
+                        )
                     }
                 };
                 argtypes.push(format!("_ctypes.POINTER({ctype})"));
@@ -1513,9 +1554,7 @@ fn python_export(
                 Buffer::UByte => "B",
                 Buffer::String => "string",
                 Buffer::Utf8String => "utf8string",
-                Buffer::I16U | Buffer::I32 | Buffer::I32U => {
-                    unreachable!("export buffers are checked")
-                }
+                _ => unreachable!("an owned result is a portable buffer"),
             };
             format!("return _take(library, out, \"{kind}\")")
         }
@@ -1993,6 +2032,28 @@ fn cpp_export(
                         "std::span<const std::uint8_t>",
                         format!("{argument}.data()"),
                     ),
+                    Buffer::I16U => (
+                        "std::span<const std::uint16_t>",
+                        format!("{argument}.data()"),
+                    ),
+                    Buffer::I32 => (
+                        "std::span<const std::int32_t>",
+                        format!("{argument}.data()"),
+                    ),
+                    Buffer::I32U => (
+                        "std::span<const std::uint32_t>",
+                        format!("{argument}.data()"),
+                    ),
+                    Buffer::I8 => ("std::span<const std::int8_t>", format!("{argument}.data()")),
+                    Buffer::I16 => (
+                        "std::span<const std::int16_t>",
+                        format!("{argument}.data()"),
+                    ),
+                    Buffer::I64U => (
+                        "std::span<const std::uint64_t>",
+                        format!("{argument}.data()"),
+                    ),
+                    Buffer::F32 => ("std::span<const float>", format!("{argument}.data()")),
                     Buffer::String => (
                         "std::u16string_view",
                         format!("reinterpret_cast<const std::uint16_t *>({argument}.data())"),
@@ -2001,8 +2062,8 @@ fn cpp_export(
                         "std::string_view",
                         format!("reinterpret_cast<const std::uint8_t *>({argument}.data())"),
                     ),
-                    Buffer::I16U | Buffer::I32 | Buffer::I32U => {
-                        unreachable!("export buffers are checked")
+                    Buffer::Complex32 | Buffer::Complex64 => {
+                        unreachable!("a Complex buffer is an extern parameter only")
                     }
                 };
                 if buffer == Buffer::Utf8String {
@@ -2037,9 +2098,7 @@ fn cpp_export(
                 Buffer::UByte => ("buffer<std::uint8_t>", "tsuzuri_ubyte_buffer"),
                 Buffer::String => ("string_buffer", "tsuzuri_string_buffer"),
                 Buffer::Utf8String => ("utf8string_buffer", "tsuzuri_utf8string_buffer"),
-                Buffer::I16U | Buffer::I32 | Buffer::I32U => {
-                    unreachable!("export buffers are checked")
-                }
+                _ => unreachable!("an owned result is a portable buffer"),
             };
             (
                 owner.to_owned(),

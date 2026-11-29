@@ -1,0 +1,236 @@
+/// Errors returned by the explicit BLAS backend (NC12): operands whose shapes do not multiply
+/// (`ShapeMismatch (left, right)`), an operand that is not a vector or a matrix (`InvalidRank rank`), and a
+/// dimension above 2147483647, the largest that the 32-bit integer interface (LP64) of a BLAS library takes
+/// (`DimensionTooLarge dimension`).
+union Error =
+    | ShapeMismatch of ([i64] * [i64])
+    | InvalidRank of i64
+    | DimensionTooLarge of i64
+    deriving (Eq)
+
+instance Display<Error> {
+    fn display err =
+        match err with
+        | Error.ShapeMismatch (left, right) -> $"shape mismatch: {left} vs {right}"
+        | Error.InvalidRank rank -> $"invalid tensor rank: {rank}"
+        | Error.DimensionTooLarge dimension -> $"dimension {dimension} exceeds the 32-bit integer of the BLAS interface"
+}
+
+// `CBLAS_ORDER` and `CBLAS_TRANSPOSE` of cblas.h.
+private const RowMajor: i32 = 101i32
+private const NoTrans: i32 = 111i32
+private const Trans: i32 = 112i32
+
+// The largest dimension of the 32-bit integer interface.
+private const Limit: i64 = 2147483647
+
+// The prototypes of cblas.h. The arrays pass their element storage without a copy and without a length
+// (`@count(position, none)`): BLAS takes the extents as the integer arguments.
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+private extern "cblas_sgemm" def cblas_sgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f32 -> ref [f32] -> i32 -> ref [f32] -> i32 -> f32 -> ref mut [f32..] -> i32 -> unit
+
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+private extern "cblas_dgemm" def cblas_dgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f64 -> ref [f64] -> i32 -> ref [f64] -> i32 -> f64 -> ref mut [f64..] -> i32 -> unit
+
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+private extern "cblas_cgemm" def cblas_cgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> ref Complex<f32> -> ref [Complex<f32>] -> i32 -> ref [Complex<f32>] -> i32 -> ref Complex<f32> -> ref mut [Complex<f32>..] -> i32 -> unit
+
+@trusted
+@count(8, none)
+@count(10, none)
+@count(13, none)
+private extern "cblas_zgemm" def cblas_zgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> ref Complex<f64> -> ref [Complex<f64>] -> i32 -> ref [Complex<f64>] -> i32 -> ref Complex<f64> -> ref mut [Complex<f64>..] -> i32 -> unit
+
+// A matrix operand as BLAS reads it: `rows` x `cols`, the transposition flag of the stored matrix and its
+// leading dimension. `direct` says that BLAS reads the storage of the window itself; otherwise it reads a
+// packed row-major copy.
+private record Operand { rows: i64, cols: i64, trans: i32, lead: i32, direct: bool }
+
+// The operands and the shape of the product.
+private record Operands { left: Operand, right: Operand, shape: [i64] }
+
+// The operand of a window of rank 1 or 2 whose extents fit the interface. A vector on the left is one row
+// and a vector on the right is one column (`as_row`). BLAS reads the window in place when the window starts
+// at the first element of its buffer and is a row-major matrix with a leading dimension (`NoTrans`: the
+// columns are adjacent and the rows are `lead` apart) or the transpose of one (`Trans`).
+private def operand :: own bool -> ref Tensor.View<'a> -> Operand
+fn operand as_row view =
+    let shape = Tensor.shape view
+    let strides = Tensor.strides view
+    let matrix = shape.length == 2
+    let rows = if matrix || !as_row then shape[0] else 1
+    let cols = if matrix then shape[1] elif as_row then shape[0] else 1
+    let step0 = if matrix || !as_row then strides[0] else 0
+    let step1 = if matrix then strides[1] elif as_row then strides[0] else 0
+    let start = Tensor.offset view == 0
+    if start && (cols == 1 || step1 == 1) && (rows == 1 || (step0 >= cols && step0 <= Limit)) then
+        Operand { rows: rows, cols: cols, trans: NoTrans, lead: (if rows == 1 then cols else step0) as i32, direct: true }
+    elif start && (rows == 1 || step0 == 1) && (cols == 1 || (step1 >= rows && step1 <= Limit)) then
+        Operand { rows: rows, cols: cols, trans: Trans, lead: (if cols == 1 then rows else step1) as i32, direct: true }
+    else
+        Operand { rows: rows, cols: cols, trans: NoTrans, lead: cols as i32, direct: false }
+
+// Checks the ranks, the extents and the inner dimension of a product. The shape of the product follows
+// `Linalg.matmul` for vectors and matrices: a vector operand drops its axis from the result.
+private def operands :: ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Operands, Error>
+fn operands left right =
+    let left_shape = Tensor.shape left
+    let right_shape = Tensor.shape right
+    let left_rank = left_shape.length
+    let right_rank = right_shape.length
+    if left_rank != 1 && left_rank != 2 then Result.Error (Error.InvalidRank left_rank)
+    elif right_rank != 1 && right_rank != 2 then Result.Error (Error.InvalidRank right_rank)
+    else
+        let mut large = 0
+        for extent in left_shape do
+            if extent > Limit && large == 0 then large = extent
+        for extent in right_shape do
+            if extent > Limit && large == 0 then large = extent
+        if large != 0 then Result.Error (Error.DimensionTooLarge large)
+        else
+            let a = operand true left
+            let b = operand false right
+            if a.cols != b.rows then Result.Error (Error.ShapeMismatch (Array.copy left_shape, Array.copy right_shape))
+            else
+                let shape =
+                    if left_rank == 2 && right_rank == 2 then [a.rows, b.cols]
+                    elif left_rank == 2 then [a.rows]
+                    elif right_rank == 2 then [b.cols]
+                    else []
+                Result.Ok (Operands { left: a, right: b, shape: shape })
+
+/// Matrix product of `f64` operands by the `cblas_dgemm` of the BLAS library that the program links
+/// (the explicit backend of NC12; `Linalg.matmul` is the portable implementation with bit-for-bit
+/// reproducible results). Each operand is a vector or a matrix, and the shape of the product is that of
+/// `Linalg.matmul`: a vector on the left is a row, a vector on the right is a column, and the result drops
+/// that axis. The rounding of the result is that of the library: it may use fused multiply-add, another
+/// order of the sums, and several threads, so the bits may differ from `Linalg.matmul` and from run to run.
+///
+/// A window that starts at the first element of its buffer and is a row-major matrix with a leading
+/// dimension, or the transpose of one, is read in place (an owned tensor, its transpose, and a column
+/// range of either). Any other window (an offset, a negative or zero stride, a step along the columns) is
+/// first copied to a packed matrix. The program must link a library with the 32-bit integer (LP64) CBLAS
+/// interface, for example `--framework Accelerate` on macOS or `-l openblas`; without one the link fails
+/// with `E2002`, and WebAssembly targets refuse the call with `E1008`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// let b = Tensor.of_array [3, 2] [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+/// let va = Tensor.view (ref a)
+/// let vb = Tensor.view (ref b)
+/// match Blas.matmul (ref va) (ref vb) with
+/// | Result.Ok c -> Tensor.to_array c
+/// | Result.Error _ -> []
+/// ```
+def matmul :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
+fn matmul left right =
+    match operands left right with
+    | Result.Error error -> Result.Error error
+    | Result.Ok plan ->
+        let m = plan.left.rows
+        let k = plan.left.cols
+        let n = plan.right.cols
+        let mut out = new [f64](m * n, \_ -> 0.0)
+        if m > 0 && n > 0 && k > 0 then
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
+            cblas_dgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 (ref mut out) (n as i32)
+        Result.Ok (Tensor.of_array plan.shape out)
+
+/// Matrix product of `f32` operands by `cblas_sgemm`; the contract is that of `Blas.matmul`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 2] [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+/// let va = Tensor.view (ref a)
+/// match Blas.matmul_f32 (ref va) (ref va) with
+/// | Result.Ok c -> Tensor.to_array c
+/// | Result.Error _ -> []
+/// ```
+def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<f32>, Error>
+fn matmul_f32 left right =
+    match operands left right with
+    | Result.Error error -> Result.Error error
+    | Result.Ok plan ->
+        let m = plan.left.rows
+        let k = plan.left.cols
+        let n = plan.right.cols
+        let mut out = new [f32](m * n, \_ -> 0.0f32)
+        if m > 0 && n > 0 && k > 0 then
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
+            cblas_sgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0f32 a plan.left.lead b plan.right.lead 0.0f32 (ref mut out) (n as i32)
+        Result.Ok (Tensor.of_array plan.shape out)
+
+/// Matrix product of `Complex<f64>` operands by `cblas_zgemm` (no conjugation, as `Linalg.matmul_complex`);
+/// the contract is that of `Blas.matmul`. An element is two adjacent `f64` (`re`, then `im`), which is
+/// the complex number of C and of BLAS.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [1, 1] [Complex.of 1.0 2.0]
+/// let b = Tensor.of_array [1, 1] [Complex.of 3.0 4.0]
+/// let va = Tensor.view (ref a)
+/// let vb = Tensor.view (ref b)
+/// match Blas.matmul_complex (ref va) (ref vb) with
+/// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
+/// | Result.Error _ -> ""
+/// ```
+def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f64>> -> Result<Tensor<Complex<f64>>, Error>
+fn matmul_complex left right =
+    match operands left right with
+    | Result.Error error -> Result.Error error
+    | Result.Ok plan ->
+        let m = plan.left.rows
+        let k = plan.left.cols
+        let n = plan.right.cols
+        let zero = Complex { re: 0.0, im: 0.0 }
+        let one = Complex { re: 1.0, im: 0.0 }
+        let mut out = new [Complex<f64>](m * n, \_ -> Complex { re: 0.0, im: 0.0 })
+        if m > 0 && n > 0 && k > 0 then
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
+            cblas_zgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+        Result.Ok (Tensor.of_array plan.shape out)
+
+/// Matrix product of `Complex<f32>` operands by `cblas_cgemm`; the contract is that of
+/// `Blas.matmul_complex`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [1, 1] [Complex.of 1.0f32 2.0f32]
+/// let va = Tensor.view (ref a)
+/// match Blas.matmul_complex_f32 (ref va) (ref va) with
+/// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
+/// | Result.Error _ -> ""
+/// ```
+def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Complex<f32>> -> Result<Tensor<Complex<f32>>, Error>
+fn matmul_complex_f32 left right =
+    match operands left right with
+    | Result.Error error -> Result.Error error
+    | Result.Ok plan ->
+        let m = plan.left.rows
+        let k = plan.left.cols
+        let n = plan.right.cols
+        let zero = Complex { re: 0.0f32, im: 0.0f32 }
+        let one = Complex { re: 1.0f32, im: 0.0f32 }
+        let mut out = new [Complex<f32>](m * n, \_ -> Complex { re: 0.0f32, im: 0.0f32 })
+        if m > 0 && n > 0 && k > 0 then
+            let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.to_tensor left
+            let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.to_tensor right
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
+            cblas_cgemm RowMajor plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+        Result.Ok (Tensor.of_array plan.shape out)

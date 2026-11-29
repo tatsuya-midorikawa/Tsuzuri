@@ -1,0 +1,338 @@
+/// Errors returned by the explicit LAPACK backend (NC12): operands whose shapes do not fit together
+/// (`ShapeMismatch (left, right)`), a matrix that must be square and is not (`NotSquare shape`), an operand
+/// of another rank than the routine takes (`InvalidRank rank`), a dimension or a workspace above 2147483647,
+/// the largest that the 32-bit integer interface (LP64) of a LAPACK library takes (`DimensionTooLarge value`),
+/// a singular matrix, a matrix that is not positive definite, an iteration that did not converge, and an
+/// argument that the library itself refused (`IllegalArgument position`, the `-info` of the routine).
+union Error =
+    | ShapeMismatch of ([i64] * [i64])
+    | NotSquare of [i64]
+    | InvalidRank of i64
+    | DimensionTooLarge of i64
+    | SingularMatrix
+    | NotPositiveDefinite
+    | DidNotConverge
+    | IllegalArgument of i64
+    deriving (Eq)
+
+instance Display<Error> {
+    fn display err =
+        match err with
+        | Error.ShapeMismatch (left, right) -> $"shape mismatch: {left} vs {right}"
+        | Error.NotSquare shape -> $"matrix is not square: {shape}"
+        | Error.InvalidRank rank -> $"invalid tensor rank: {rank}"
+        | Error.DimensionTooLarge value -> $"{value} exceeds the 32-bit integer of the LAPACK interface"
+        | Error.SingularMatrix -> "singular matrix"
+        | Error.NotPositiveDefinite -> "matrix is not symmetric positive definite"
+        | Error.DidNotConverge -> "iterative decomposition did not converge"
+        | Error.IllegalArgument position -> $"the LAPACK routine refused its argument {position}"
+}
+
+// The largest dimension and workspace of the 32-bit integer interface.
+private const Limit: i64 = 2147483647
+
+// The Fortran symbols of LAPACK (every argument by address, column-major matrices). A character argument is
+// one byte, and its hidden length follows the last argument, as gfortran passes it; a library that does not
+// take the hidden lengths ignores them. The arrays pass their element storage without a length.
+@trusted
+@count(3, none)
+@count(5, none)
+@count(6, none)
+private extern "dgesv_" def dgesv :: ref mut i32 -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [i32..] -> ref mut [f64..] -> ref mut i32 -> ref mut i32 -> unit
+
+@trusted
+@count(1, none)
+@count(3, none)
+private extern "dpotrf_" def dpotrf :: ref [ubyte] -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut i32 -> i64 -> unit
+
+@trusted
+@count(1, none)
+@count(4, none)
+@count(6, none)
+@count(7, none)
+@count(9, none)
+@count(11, none)
+@count(13, none)
+private extern "dgesdd_" def dgesdd :: ref [ubyte] -> ref mut i32 -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [f64..] -> ref mut [f64..] -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [i32..] -> ref mut i32 -> i64 -> unit
+
+@trusted
+@count(1, none)
+@count(2, none)
+@count(4, none)
+@count(6, none)
+@count(7, none)
+@count(9, none)
+private extern "dsyevd_" def dsyevd :: ref [ubyte] -> ref [ubyte] -> ref mut i32 -> ref mut [f64..] -> ref mut i32 -> ref mut [f64..] -> ref mut [f64..] -> ref mut i32 -> ref mut [i32..] -> ref mut i32 -> ref mut i32 -> i64 -> i64 -> unit
+
+// The first extent above the interface limit, or 0.
+private def too_large :: ref [i64] -> i64
+fn too_large shape =
+    let mut large = 0
+    for extent in shape do
+        if extent > Limit && large == 0 then large = extent
+    large
+
+// The smallest workspace that a routine documents, `square * k * k + linear * k + rest`, or the error for one
+// above the interface limit. The sum is formed in 128 bits, so no extent overflows it, and the reported value
+// stops at the largest `i64`. A routine asks this before it copies its operand: a window of zero strides can
+// name far more elements than its buffer holds.
+private def workspace :: own i64 -> own i64 -> own i64 -> own i64 -> Result<i64, Error>
+fn workspace square linear rest k =
+    let wide = (square as i128) * (k as i128) * (k as i128) + (linear as i128) * (k as i128) + (rest as i128)
+    if wide <= (Limit as i128) then Result.Ok (wide as i64)
+    elif wide > 9223372036854775807i128 then Result.Error (Error.DimensionTooLarge 9223372036854775807)
+    else Result.Error (Error.DimensionTooLarge (wide as i64))
+
+// What a routine reported: 0 is success, a negative value names the argument that the library refused.
+private def status :: own i32 -> own Error -> Result<unit, Error>
+fn status info failure =
+    if info == 0i32 then Result.Ok ()
+    elif info < 0i32 then Result.Error (Error.IllegalArgument (0 - (info as i64)))
+    else Result.Error failure
+
+// The transpose of a packed row-major `rows` x `cols` matrix, as a packed row-major `cols` x `rows` matrix:
+// the conversion between the row-major order of a tensor and the column-major order of LAPACK.
+private def flip :: own i64 -> own i64 -> own [f64] -> [f64]
+fn flip rows cols values =
+    let packed = Tensor.of_array [rows, cols] values
+    let window = Tensor.view (ref packed)
+    let turned = Tensor.transpose (ref window)
+    Tensor.to_array (Tensor.to_tensor (ref turned))
+
+/// Solves the square system `A * X = B` of `f64` operands by the `dgesv` of the LAPACK library that the
+/// program links (LU decomposition with partial pivoting; the explicit backend of NC12, where `Linalg.solve`
+/// is the portable implementation with bit-for-bit reproducible results). `coefficients` is an `[n, n]`
+/// matrix; a right-hand side `[n]` gives `[n]`, and `[n, k]` gives `[n, k]`. A singular matrix is
+/// `Error.SingularMatrix`. The rounding of the result is that of the library, so the bits may differ from
+/// `Linalg.solve` and from run to run.
+///
+/// The operands are copied to the column-major order of LAPACK. The program must link a library with the
+/// 32-bit integer (LP64) Fortran interface of LAPACK, for example `--framework Accelerate` on macOS or
+/// `-l openblas`; without one the link fails with `E2002`, and WebAssembly targets refuse the call with
+/// `E1008`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 2] [3.0, 1.0, 1.0, 2.0]
+/// let b = Tensor.of_array [2] [5.0, 5.0]
+/// let va = Tensor.view (ref a)
+/// let vb = Tensor.view (ref b)
+/// match Lapack.solve (ref va) (ref vb) with
+/// | Result.Ok x -> Tensor.to_array x
+/// | Result.Error _ -> []
+/// ```
+def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
+fn solve coefficients rhs =
+    let shape = Tensor.shape coefficients
+    let rhs_shape = Tensor.shape rhs
+    if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
+    elif shape[0] != shape[1] then Result.Error (Error.NotSquare (Array.copy shape))
+    elif rhs_shape.length != 1 && rhs_shape.length != 2 then Result.Error (Error.InvalidRank rhs_shape.length)
+    elif rhs_shape[0] != shape[0] then Result.Error (Error.ShapeMismatch (Array.copy shape, Array.copy rhs_shape))
+    elif too_large shape != 0 then Result.Error (Error.DimensionTooLarge (too_large shape))
+    elif too_large rhs_shape != 0 then Result.Error (Error.DimensionTooLarge (too_large rhs_shape))
+    else
+        let n = shape[0]
+        let vector = rhs_shape.length == 1
+        let count = if vector then 1 else rhs_shape[1]
+        if n == 0 || count == 0 then Result.Ok (Tensor.of_array (Array.copy rhs_shape) (new [f64](n * count, \_ -> 0.0)))
+        else
+            let turned = Tensor.transpose coefficients
+            let mut a = Tensor.to_array (Tensor.to_tensor (ref turned))
+            let mut b = flip n count (Tensor.to_array (Tensor.to_tensor rhs))
+            let mut pivots = new [i32](n, \_ -> 0i32)
+            let mut order = n as i32
+            let mut columns = count as i32
+            let mut lda = n as i32
+            let mut ldb = n as i32
+            let mut info = 0i32
+            dgesv (ref mut order) (ref mut columns) (ref mut a) (ref mut lda) (ref mut pivots) (ref mut b) (ref mut ldb) (ref mut info)
+            match status info Error.SingularMatrix with
+            | Result.Error error -> Result.Error error
+            | Result.Ok () -> Result.Ok (Tensor.of_array (Array.copy rhs_shape) (flip count n b))
+
+/// Cholesky decomposition `A = L * transpose L` of a symmetric positive definite `f64` matrix by `dpotrf`:
+/// returns the lower triangular `L` with zeros above the diagonal. Only the lower triangle of the operand
+/// is read. A matrix that is not positive definite is `Error.NotPositiveDefinite`. The linking and the
+/// rounding are those of `Lapack.solve`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 2] [4.0, 2.0, 2.0, 5.0]
+/// let va = Tensor.view (ref a)
+/// match Lapack.cholesky (ref va) with
+/// | Result.Ok l -> Tensor.to_array l
+/// | Result.Error _ -> []
+/// ```
+def cholesky :: ref Tensor.View<f64> -> Result<Tensor<f64>, Error>
+fn cholesky view =
+    let shape = Tensor.shape view
+    if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
+    elif shape[0] != shape[1] then Result.Error (Error.NotSquare (Array.copy shape))
+    elif too_large shape != 0 then Result.Error (Error.DimensionTooLarge (too_large shape))
+    else
+        let n = shape[0]
+        if n == 0 then Result.Ok (Tensor.of_array [0, 0] [])
+        else
+            // The row-major matrix is the transpose in column-major order, so the upper triangle that
+            // LAPACK reads and writes is the lower triangle of the tensor.
+            let mut a = Tensor.to_array (Tensor.to_tensor view)
+            let upper: [ubyte] = [85 as ubyte]
+            let mut order = n as i32
+            let mut lda = n as i32
+            let mut info = 0i32
+            dpotrf (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut info) 1
+            match status info Error.NotPositiveDefinite with
+            | Result.Error error -> Result.Error error
+            | Result.Ok () ->
+                let lower = new [f64](n * n, \index -> if index % n <= index / n then a[index] else 0.0)
+                Result.Ok (Tensor.of_array [n, n] lower)
+
+// The divide-and-conquer SVD of an `[m, n]` matrix: `full` gives `U [m, m]` and `Vt [n, n]`, otherwise
+// `U [m, k]` and `Vt [k, n]` with `k = min m n`.
+private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
+fn decompose full view =
+    let shape = Tensor.shape view
+    if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
+    elif too_large shape != 0 then Result.Error (Error.DimensionTooLarge (too_large shape))
+    else
+        let m = shape[0]
+        let n = shape[1]
+        let k = if m < n then m else n
+        let u_cols = if full then m else k
+        let vt_rows = if full then n else k
+        let most = if m < n then n else m
+        if k == 0 then
+            // No singular value: the full factors are identity matrices.
+            let u = new [f64](m * u_cols, \index -> if index / u_cols == index % u_cols then 1.0 else 0.0)
+            let vt = new [f64](vt_rows * n, \index -> if index / n == index % n then 1.0 else 0.0)
+            Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [0] [], Tensor.of_array [vt_rows, n] vt)
+        else
+            // The documented minimum of `dgesdd` for both jobs is at most `4 k k + 7 k + max m n`.
+            match workspace 4 7 most k with
+            | Result.Error error -> Result.Error error
+            | Result.Ok least ->
+                // The row-major `[m, n]` matrix is its transpose (`n` rows, `m` columns) in column-major order.
+                // The transpose of `U * S * Vt` is `transpose Vt * S * transpose U`, so the left factor that
+                // LAPACK writes in column-major order is `Vt` in row-major order, and its right factor is `U`.
+                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut s = new [f64](k, \_ -> 0.0)
+                let mut u = new [f64](m * u_cols, \_ -> 0.0)
+                let mut vt = new [f64](vt_rows * n, \_ -> 0.0)
+                let mut pivots = new [i32](8 * k, \_ -> 0i32)
+                let job: [ubyte] = [(if full then 65 else 83) as ubyte]
+                let mut rows = n as i32
+                let mut cols = m as i32
+                let mut lda = n as i32
+                let mut ld_left = n as i32
+                let mut ld_right = u_cols as i32
+                let mut info = 0i32
+                let mut query = [0.0]
+                let mut asked = -1i32
+                dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut query) (ref mut asked) (ref mut pivots) (ref mut info) 1
+                match status info Error.DidNotConverge with
+                | Result.Error error -> Result.Error error
+                | Result.Ok () ->
+                    // The library may ask for more than the minimum; a size above the limit is refused
+                    // (the conversion of a floating-point number saturates).
+                    let wanted = query[0] as i64
+                    let size = if wanted > least then wanted else least
+                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    else
+                        let mut work = new [f64](size, \_ -> 0.0)
+                        let mut lwork = size as i32
+                        dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut info) 1
+                        match status info Error.DidNotConverge with
+                        | Result.Error error -> Result.Error error
+                        | Result.Ok () -> Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [k] s, Tensor.of_array [vt_rows, n] vt)
+
+/// Reduced singular value decomposition `A = U * diag S * Vt` of an `[m, n]` `f64` matrix by the
+/// divide-and-conquer `dgesdd`: returns `(U, S, Vt)` with `U [m, k]`, `S [k]` in descending order and
+/// `Vt [k, n]`, where `k` is the smaller of `m` and `n`. An iteration that does not converge is
+/// `Error.DidNotConverge`. The signs of the singular vectors are those of the library and may differ from
+/// `Linalg.svd`. The linking and the rounding are those of `Lapack.solve`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 2] [3.0, 0.0, 0.0, 4.0]
+/// let va = Tensor.view (ref a)
+/// match Lapack.svd (ref va) with
+/// | Result.Ok (_, s, _) -> Tensor.to_array s
+/// | Result.Error _ -> []
+/// ```
+def svd :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
+fn svd view = decompose false view
+
+/// Full singular value decomposition by `dgesdd`: as `Lapack.svd`, with the square orthogonal factors
+/// `U [m, m]` and `Vt [n, n]`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [1, 2] [3.0, 4.0]
+/// let va = Tensor.view (ref a)
+/// match Lapack.svd_full (ref va) with
+/// | Result.Ok (_, s, vt) ->
+///     let window = Tensor.view (ref vt)
+///     $"{Tensor.to_array s} {Tensor.shape (ref window)}"
+/// | Result.Error _ -> ""
+/// ```
+def svd_full :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error>
+fn svd_full view = decompose true view
+
+/// Eigenvalues and eigenvectors of a symmetric `f64` matrix by the divide-and-conquer `dsyevd`: returns
+/// `(W, V)` with the eigenvalues `W [n]` in ascending order and the orthonormal eigenvectors in the columns
+/// of `V [n, n]`, so that `A * V = V * diag W`. Only the lower triangle of the operand is read. An
+/// iteration that does not converge is `Error.DidNotConverge`. The signs of the eigenvectors are those of
+/// the library and may differ from `Linalg.eigh`. The linking and the rounding are those of `Lapack.solve`.
+///
+/// ```tsuzuri
+/// let a = Tensor.of_array [2, 2] [2.0, 1.0, 1.0, 2.0]
+/// let va = Tensor.view (ref a)
+/// match Lapack.eigh (ref va) with
+/// | Result.Ok (w, _) -> Tensor.to_array w
+/// | Result.Error _ -> []
+/// ```
+def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error>
+fn eigh view =
+    let shape = Tensor.shape view
+    if shape.length != 2 then Result.Error (Error.InvalidRank shape.length)
+    elif shape[0] != shape[1] then Result.Error (Error.NotSquare (Array.copy shape))
+    elif too_large shape != 0 then Result.Error (Error.DimensionTooLarge (too_large shape))
+    else
+        let n = shape[0]
+        if n == 0 then Result.Ok (Tensor.of_array [0] [], Tensor.of_array [0, 0] [])
+        else
+            // The documented minimum of `dsyevd` with eigenvectors is `1 + 6 n + 2 n n` numbers and `3 + 5 n`
+            // integers. Once the first fits the limit, `n` is below 32767 and the second is small.
+            match workspace 2 6 1 n with
+            | Result.Error error -> Result.Error error
+            | Result.Ok least ->
+                // As in `cholesky`, the upper triangle of the column-major matrix is the lower triangle of
+                // the tensor.
+                let mut a = Tensor.to_array (Tensor.to_tensor view)
+                let mut w = new [f64](n, \_ -> 0.0)
+                let vectors: [ubyte] = [86 as ubyte]
+                let upper: [ubyte] = [85 as ubyte]
+                let mut order = n as i32
+                let mut lda = n as i32
+                let mut info = 0i32
+                let mut query = [0.0]
+                let mut asked = -1i32
+                let mut pivot_query = [0i32]
+                let mut pivots_asked = -1i32
+                dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut query) (ref mut asked) (ref mut pivot_query) (ref mut pivots_asked) (ref mut info) 1 1
+                match status info Error.DidNotConverge with
+                | Result.Error error -> Result.Error error
+                | Result.Ok () ->
+                    let wanted = query[0] as i64
+                    let size = if wanted > least then wanted else least
+                    // The integer workspace is asked as a 32-bit integer, so it cannot exceed the limit.
+                    let least_pivots = 3 + 5 * n
+                    let wanted_pivots = pivot_query[0] as i64
+                    let pivot_size = if wanted_pivots > least_pivots then wanted_pivots else least_pivots
+                    if size > Limit then Result.Error (Error.DimensionTooLarge size)
+                    else
+                        let mut work = new [f64](size, \_ -> 0.0)
+                        let mut lwork = size as i32
+                        let mut pivots = new [i32](pivot_size, \_ -> 0i32)
+                        let mut liwork = pivot_size as i32
+                        dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut liwork) (ref mut info) 1 1
+                        match status info Error.DidNotConverge with
+                        | Result.Error error -> Result.Error error
+                        | Result.Ok () -> Result.Ok (Tensor.of_array [n] w, Tensor.of_array [n, n] (flip n n a))
