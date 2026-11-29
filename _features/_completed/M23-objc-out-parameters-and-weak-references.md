@@ -5,13 +5,13 @@
 | ID | M23 |
 | 優先度 | P2（Cocoa の失敗の報告の大半は `NSError **` で返り、M01・M02 だけでは型付きで受け取れない。今も `ref mut i64` と手で書く retain で受け取れ、循環も手で切れるので P1 にしない） |
 | 規模 | L（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [M01](_completed/M01-objc-class-types.md), [M02](_completed/M02-objc-typed-message-send.md) |
-| 後続 | –（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md)。今は `NSError **` を取るメンバーを `W2002` で省いている） |
-| 状態 | todo |
+| 依存 | [M01](M01-objc-class-types.md), [M02](M02-objc-typed-message-send.md) |
+| 後続 | –（弱い後続: [M07](../M07-apple-sdk-bindgen-and-package.md)。今は `NSError **` を取るメンバーを `W2002` で省いている） |
+| 状態 | done（2026-11-29。Phase 1・2。「実装と検証（2026-11-29）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1「Objective-C との型付きの連携がない」のうち ARC の一部（物体の出力引数 `NSError **` と弱い参照 `__weak`）。M01 の対象外に理由なしで置かれ、M07 は `NSError **` を取るメンバーを `W2002` で省くので、行き先のチケットがなかった。起票の後の網羅性の検査で見つけた」に当たる。HEAD `804b7970` で確認） |
-| 承認 | [GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 1（X′）は承認済み（2026-11-26）。要承認: D-55（Phase 1 の出力引数の型の位置の受理と `E1008` の kind `objc_inout_object`（D4・D7）、Phase 2 の `ObjC.Weak` と、その作成・読み出し・複写の関数の名前 `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`）。決定事項のうち、出力引数の型の綴り（D1）・所有の規則（D2）・弱い参照の表現（D8）と名前（D9）は要承認。ほかは既定案 |
+| 承認 | 承認済み（D-67 の委任で決定、2026-11-29。GUIDE D-67 の「委任による決定（2026-11-29、M23）」。D1・D2・D8・D9 と D-55 の登録はチケットの案のとおり）。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 1（X′）は承認済み（2026-11-26）。起票の時点の要承認: D-55（Phase 1 の出力引数の型の位置の受理と `E1008` の kind `objc_inout_object`（D4・D7）、Phase 2 の `ObjC.Weak` と、その作成・読み出し・複写の関数の名前 `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`）。決定事項のうち、出力引数の型の綴り（D1）・所有の規則（D2）・弱い参照の表現（D8）と名前（D9）は要承認。ほかは既定案 |
 | 改善する劣位 | Objective-C（clang の ARC）・Swift 比: `NSError **` の API を型付きで呼べず、`ref mut i64` と手で書く retain に頼る（忘れると解放後の使用。「現状」3）。`__weak` に当たるものがなく、W13 の `ref mut` で `objc_initWeak` を呼ぶと libobjc が誤用を報告して落ちる（「現状」5） |
-| 手本にする既存実装 | `src/llvm_imports.rs` の `host_call` の `CopyOut`（87-99 行）と `finish_copy_outs`（380-413 行。W13）、`src/abi.rs` の `extern_parameter`（601 行）・`has_invalid_extern_maybe`（625 行）、`src/llvm_abi.rs` の `nullable_to_c`（1032 行）。箱は `src/llvm_anchor.rs:61` の `@tz.alloc`、不透明な std の record は `std/Anchor.tz:3` と [M04](M04-objc-blocks.md) の D10。出力引数の前例は [W25](W25-extern-interface-com.md) の仕様 4。独立した参照は clang の `-fobjc-arc -S -emit-llvm`（GUIDE-LITE §2 規則 10） |
+| 手本にする既存実装 | `src/llvm_imports.rs` の `host_call` の `CopyOut`（87-99 行）と `finish_copy_outs`（380-413 行。W13）、`src/abi.rs` の `extern_parameter`（601 行）・`has_invalid_extern_maybe`（625 行）、`src/llvm_abi.rs` の `nullable_to_c`（1032 行）。箱は `src/llvm_anchor.rs:61` の `@tz.alloc`、不透明な std の record は `std/Anchor.tz:3` と [M04](../M04-objc-blocks.md) の D10。出力引数の前例は [W25](../W25-extern-interface-com.md) の仕様 4。独立した参照は clang の `-fobjc-arc -S -emit-llvm`（GUIDE-LITE §2 規則 10） |
 | 主な影響ファイル | `src/abi.rs`, `src/check.rs`, `src/llvm_imports.rs`, `src/llvm_objc.rs`（M01 が作る）, `src/llvm.rs`, `src/polymorph.rs`, `src/effects.rs`, `src/pure_rules.rs`, `src/kg/effects.rs`, `src/capabilities.rs`, `src/pinned_rules.rs`, `src/diagnostic_kinds.rs`, `src/explain/codes/E1008.md`, `tests/objc_out_params.rs`（新規）, `tests/objc_out_params.mjs`（新規）, `tests/objc_out_params_host.m`（新規）, `tests/fixtures/objc_out_params/Main.tz`（新規）, Phase 2 の `tests/objc_weak.rs`・`tests/objc_weak.mjs`・`tests/objc_weak_host.m`・`tests/fixtures/objc_weak/Main.tz`（新規）, `.github/workflows/targets.yml`, `docs/language.md`, `docs/architecture.md`, `_tsuzuri/language-reference/compiler/objective-c.md`（M01 が作る）, `_tsuzuri/language-reference/compiler/native-interop.md`, `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md`, `_features/README.md` |
 
 ## 方針の最新化（2026-11-29、HEAD `73facbd3`）
@@ -35,7 +35,7 @@
 - 最初に読む: ① 「現状」2（W13 の下げ方）・6（clang の参照）・7（計画の形を手で書いた IR の結果）② 仕様 2 の所有の表 ③ M01 の仕様 3 と D6 ④ M05 の仕様 2（例外の経路では書き戻さない）。
 - 最初に書くテスト: `tests/objc_out_params.rs` の `accepts_object_out_parameters` と `lowers_like_arc_writeback`（`--emit llvm --target aarch64-apple-darwin`）→ `tests/objc_out_params.mjs` の `fail_then_drain`。
 - 触ってはいけない: W13 の `ref mut R`・`ref mut T`・`ref mut H`（`copy`）の意味・IR・診断。M01 の所有の規則。出力引数と `ObjC.Weak` を使わないプログラムの IR・object・header・診断・既定の `.wasm`（1 byte も変えない）。
-- 完了の見分け方（Phase 1）: 次のプログラムを arm64 の Mac で `--link <SDK>/System/Library/Frameworks/Foundation.framework/Foundation.tbd`（[M20](_completed/M20-macos-framework-link-inputs.md) があれば `--framework Foundation`）で作ると、`-O0`・`-O3` で `true false 260 4` を出して 0 で終わる。`NSZombieEnabled=YES` でも同じで、`deallocated instance` を出さない（260 は `NSFileReadNoSuchFileError`、4 は `NSFileNoSuchFileError`）。
+- 完了の見分け方（Phase 1）: 次のプログラムを arm64 の Mac で `--link <SDK>/System/Library/Frameworks/Foundation.framework/Foundation.tbd`（[M20](M20-macos-framework-link-inputs.md) があれば `--framework Foundation`）で作ると、`-O0`・`-O3` で `true false 260 4` を出して 0 で終わる。`NSZombieEnabled=YES` でも同じで、`deallocated instance` を出さない（260 は `NSFileReadNoSuchFileError`、4 は `NSFileNoSuchFileError`）。
 
 ```tsuzuri
 @trusted
@@ -98,9 +98,9 @@ def main :: unit -> i32 = \() ->
 ### 着手条件
 
 - **人間が求めない限り Phase 1 だけを実装する**（GUIDE §0）。承認が記録されるまで、該当する Phase に着手しない（`grep -n '利用者が決めた点' _features/GUIDE.md`）。
-- Phase 1: D1・D2 の承認と D-55 の登録（D-67 の分岐 1 は X′ で承認済み、2026-11-26）。[M01](_completed/M01-objc-class-types.md) と [M02](_completed/M02-objc-typed-message-send.md) の Phase 1 が done（`grep -nE "^\| M0[12] " _features/README.md`）。`extern def` の形は M01 だけで足りるが、テストと完了の例がメンバーを使う。
+- Phase 1: D1・D2 の承認と D-55 の登録（D-67 の分岐 1 は X′ で承認済み、2026-11-26）。[M01](M01-objc-class-types.md) と [M02](M02-objc-typed-message-send.md) の Phase 1 が done（`grep -nE "^\| M0[12] " _features/README.md`）。`extern def` の形は M01 だけで足りるが、テストと完了の例がメンバーを使う。
 - Phase 2: D8・D9 の承認と D-55 の登録（D-67 の分岐 1 は X′ で承認済み）、M01 が done。Phase 1 が done でなくてもよい。
-- 任意: [M05](M05-objc-exception-boundary.md) があれば例外の経路のテストを足す。[M10](_completed/M10-objc-autorelease-pools.md) があれば E2E のプールを `ObjC.with_autorelease_pool` で書く（なければ `extern` の `objc_autoreleasePoolPush`・`Pop`）。[M03](M03-objc-classes-defined-in-tsuzuri.md) のプロトコルの型と [M09](_completed/M09-main-thread-dispatch-and-handles.md) の Phase 2 の `main` のクラスも、入っていれば `C` に含める。[M04](M04-objc-blocks.md) が先なら、型引数を持つ std の record の仕組み（M04 の D10）を Phase 2 が使う。
+- 任意: [M05](../M05-objc-exception-boundary.md) があれば例外の経路のテストを足す。[M10](M10-objc-autorelease-pools.md) があれば E2E のプールを `ObjC.with_autorelease_pool` で書く（なければ `extern` の `objc_autoreleasePoolPush`・`Pop`）。[M03](../M03-objc-classes-defined-in-tsuzuri.md) のプロトコルの型と [M09](M09-main-thread-dispatch-and-handles.md) の Phase 2 の `main` のクラスも、入っていれば `C` に含める。[M04](../M04-objc-blocks.md) が先なら、型引数を持つ std の record の仕組み（M04 の D10）を Phase 2 が使う。
 - 環境: arm64 の macOS と Apple clang と SDK。Rust のテストはどのホストでも走る。
 - ベースライン: `tests/fixtures/*`・`examples/*` の `--emit llvm`（native・`--target aarch64-apple-darwin`・`--target wasm32`）・`--emit header`・`check --json` を `target/scratch/m23/base/` に保存する。`node scripts/repo-kb.mjs brief M23`。
 
@@ -122,7 +122,7 @@ macOS 27.2.1 arm64、Apple clang 21.0.0、SDK 27.2、HEAD の `target/debug/tsuz
 
 - M01 の仕様 3（`_features/M01-objc-class-types.md:366`）は、物体の型を `ref mut` に置くと `E1008` `objc_object_position` にする。対象外（同 513 行）は起票の時点で弱い参照と `NSError **` を理由なしで外していた（M23 の起票に合わせて M23 を指す文に直された）。
 - M07 の仕様 7（`_features/M07-apple-sdk-bindgen-and-package.md:339`）は `NSError **` を `pointer to an object pointer` で `// skipped` にして `W2002` を出し、D13（574 行）の理由は起票の時点で「M01・M02 に出力の物体の形が無い」だった（M23 の起票に合わせて「M23 の Phase 1 の前は」の文に直された）。200 行は `-fobjc-arc` の AST の綴り `NSError *__autoreleasing _Nullable * _Nullable` を記録している。
-- `__weak` を扱うチケットはない（`rg -n '__weak|objc_initWeak|ObjC\.Weak' _features` はこのファイルのほかに M01 の対象外だけ）。[M17](_completed/M17-macos-min-version-and-weak-import.md) の「弱い参照」は symbol の弱い import で、別のものである。
+- `__weak` を扱うチケットはない（`rg -n '__weak|objc_initWeak|ObjC\.Weak' _features` はこのファイルのほかに M01 の対象外だけ）。[M17](M17-macos-min-version-and-weak-import.md) の「弱い参照」は symbol の弱い import で、別のものである。
 
 ### 2. W13 の `ref mut` の下げ方
 
@@ -478,20 +478,20 @@ def stop :: ref Controller -> unit = \controller ->
 
 ## 前提とする他チケットのインターフェース
 
-- [M01](_completed/M01-objc-class-types.md): 物体の型の判定（`HandleKind::ObjcLocal`・`ObjcSync` と述語）、`Maybe<C>` の niche、位置の検査と kind `objc_object_position`・`objc_target_not_class`・`objc_builtin_not_called`・`abi_apple_only`、`validate_objc_target`、`objc_used`、`declare` の 1 行の規則、D6、監査の行。名前が違えば止めて報告する（GUIDE-LITE §11）。
-- [M02](_completed/M02-objc-typed-message-send.md): `abi::objc_parameter`、セレクターの数の `c`、`host_call` の分割、`ObjcCallSite`。
-- [W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md): `CopyOut`・`finish_copy_outs`・`uses_w13_native_only`。[W15](_completed/W15-abi-nullable-handles.md): `nullable_to_c`、`abi_nullable_payload`。[W23](_completed/W23-anchor-state.md): `Anchor<T>` に入れる規則。
-- 任意: [M04](M04-objc-blocks.md) の D10（Phase 2）、[M05](M05-objc-exception-boundary.md) の例外の経路、[M10](_completed/M10-objc-autorelease-pools.md) の `ObjC.with_autorelease_pool`。
+- [M01](M01-objc-class-types.md): 物体の型の判定（`HandleKind::ObjcLocal`・`ObjcSync` と述語）、`Maybe<C>` の niche、位置の検査と kind `objc_object_position`・`objc_target_not_class`・`objc_builtin_not_called`・`abi_apple_only`、`validate_objc_target`、`objc_used`、`declare` の 1 行の規則、D6、監査の行。名前が違えば止めて報告する（GUIDE-LITE §11）。
+- [M02](M02-objc-typed-message-send.md): `abi::objc_parameter`、セレクターの数の `c`、`host_call` の分割、`ObjcCallSite`。
+- [W13](W13-extern-ref-mut-and-mutable-buffers.md): `CopyOut`・`finish_copy_outs`・`uses_w13_native_only`。[W15](W15-abi-nullable-handles.md): `nullable_to_c`、`abi_nullable_payload`。[W23](W23-anchor-state.md): `Anchor<T>` に入れる規則。
+- 任意: [M04](../M04-objc-blocks.md) の D10（Phase 2）、[M05](../M05-objc-exception-boundary.md) の例外の経路、[M10](M10-objc-autorelease-pools.md) の `ObjC.with_autorelease_pool`。
 
 ## 他チケットへ提供するインターフェース
 
-- [M07](M07-apple-sdk-bindgen-and-package.md)（弱い後続。M07 の D13 が参照する）:
+- [M07](../M07-apple-sdk-bindgen-and-package.md)（弱い後続。M07 の D13 が参照する）:
   - `-x objective-c -fobjc-arc` の AST の引数の型が物体のポインターへのポインターで、内側の修飾が `__autoreleasing`（`T **` の引数の既定。綴りは `NSError *__autoreleasing _Nullable * _Nullable`）なら `ref mut Maybe<C>`。`C` は内側のポインターを M07 の仕様 5 の表で写した型（`NSError *` は `NSError`、`id` は `ObjC.Object`、`id<P>` は M03 があれば `P`）。外側の `_Nullable`・`_Nonnull` と `out` の印は写像を変えない。
   - 内側が `__strong`（`NSNetServices.h:230` など）か `__unsafe_unretained` のものは今のとおり `// skipped`・`W2002`（理由の文案 `strong object out-parameter`・`unretained object out-parameter`）。`const` の物体のポインター（`const ObjectType []`）は ARC では `__unsafe_unretained` なので、この行に入る。`CFErrorRef *` は対象外。
   - `Result` への自動の写像はしない（D5）。`swift_error` から `Result` を返す Tsuzuri の包みを生成するかは M07 の後の Phase で決める。
-- [M05](M05-objc-exception-boundary.md): 書き戻しは `CopyOut` の表の中にあり、例外の経路では行われない。
-- [M03](M03-objc-classes-defined-in-tsuzuri.md)・[M09](_completed/M09-main-thread-dispatch-and-handles.md): 状態（`Anchor` の値）に `ObjC.Weak<C>` を置ける。M03 の IMP の引数の `ref mut Maybe<C>`（呼ばれる側が書く向き）は `objc_object_position` のまま。
-- [M04](M04-objc-blocks.md): Phase 2 が先なら、型引数を持つ std の record の仕組みを使える。
+- [M05](../M05-objc-exception-boundary.md): 書き戻しは `CopyOut` の表の中にあり、例外の経路では行われない。
+- [M03](../M03-objc-classes-defined-in-tsuzuri.md)・[M09](M09-main-thread-dispatch-and-handles.md): 状態（`Anchor` の値）に `ObjC.Weak<C>` を置ける。M03 の IMP の引数の `ref mut Maybe<C>`（呼ばれる側が書く向き）は `objc_object_position` のまま。
+- [M04](../M04-objc-blocks.md): Phase 2 が先なら、型引数を持つ std の record の仕組みを使える。
 
 ## 実装手順
 
@@ -599,3 +599,28 @@ def stop :: ref Controller -> unit = \controller ->
 | D12 | 読み出しは `objc_loadWeakRetained`（+1） | `objc_loadWeak`（autorelease する） | プールに入らず、所有値にそのままなる | 既定案（実装者はこの案に従う） |
 | D13 | `objc_storeWeak` の代入の関数は足さない | `ObjC.store_weak :: ref C -> ref mut ObjC.Weak<C> -> unit` | 新しい値を作って前の値を drop すれば書ける。確保 1 回を省く関数は測ってから足す（AGENTS.md） | 既定案（実装者はこの案に従う） |
 | D14 | target の誤りは `build` で出す（M01 の D16） | `check` で拒む | 同じプロジェクトを wasm と Linux でも検査できる | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-11-29）
+
+ブランチ `feat/m23-objc-out-params-weak-refs`（HEAD `73facbd3` から）。Phase 1・2 を実装した。方針の改め方は上の「方針の最新化」にある。
+
+### 実装
+
+- **型の検査**（`src/abi.rs`・`src/check.rs`）: `abi::objc_out_parameter` を足し、`extern_parameter` が受け、`has_invalid_extern_maybe` が除き、`objc_extern_misuse` が通す。`ref mut C` は `ObjcMisuse::InoutObject`・`ObjcMemberError::InoutObject` で `E1008` `objc_inout_object`（`src/diagnostic_kinds.rs`）。`ref mut Maybe<ref C>` は `objc_extern_misuse` が W15 の規則に任せるので `extern def` で `abi_nullable_payload`（メンバーは M02 のまま `objc_member_type`）。`objc_object_position` の文に出力引数を書き足した。
+- **生成**（`src/llvm_imports.rs`・`src/llvm_objc.rs`・`src/llvm_abi.rs`）: W13 の `CopyOut` に `Object { slot, place }` を足した。写し込みは `nullable_to_c`（niche なのでポインターそのもの）を入口の `alloca ptr, align 8` へ。書き戻しは `objc_storeStrong`（`RUNTIME` の 1 行）。物体の出力引数を持つ呼び出しだけ、W14 の `i64` の結果の `inttoptr` と素の retain を書き戻しの前に置く。ブロッキングの包みを使うプログラムでは、`host_call` が呼び出しの前に `tsuzuri_tz_blocking_enter`、書き戻しの後に `_exit` を置く（M10 の `bracket_retain` と 1 つにした）。header は `tz_handle_... *argN`。
+- **弱い参照**（`std/ObjC.tz`・`src/stdlib.rs`・`src/check.rs`・`src/type_arena.rs`・`src/llvm_objc.rs`・`src/llvm.rs`）: opt-in の `std/ObjC.tz` に `record Weak<'c> { location: i64 }`（`opaque_record`）。`Type::objc_weak_target` と、`is_noncopy_record`・`can_capture`・`needs_drop`・`can_send` の名指し、`type_arena` の子（`Anchor.Anchor` と同じ）。`Builtin::ObjcWeak`・`ObjcLoadWeak`・`ObjcCopyWeak`（`is_objc`）と、効果（`extern`、作成と複製は `alloc`）・`pure_rules`・`kg/effects`・`pinned_rules`（`Escaping`）・`capabilities`（`ffi` の site とクラスの行の `used`）。drop は `drop_value` の record の腕の前で、0 でない箱に `objc_destroyWeak` と `@tz.free`。型引数の検査は `validate_objc_builtins` と `validate_objc_weak_types`。捕捉の `E1005` は弱い参照の理由を言う文にした。
+- **設計から外した点**: (1) `instance Drop` と非公開の組み込み（`ObjC.__destroy_weak`）で drop を書く形は、`ObjC` を書く M01・M02・M10 のプログラムの IR を変えた（関数が 1 つ増え、生成する組み込みの関数の番号 `$intrinsic...N` がずれた。停止条件 S3）ので、名前で drop を付ける形にした。(2) テスト計画の `ref mut x.field` は edition 2027 以降の形（A39）で、`analyze` の既定の edition では書けないので、受理の検査は局所の場所と、受け取った `ref mut` の場所を渡し直す形にした。(3) ObjC の組み込みは M01 と同じく総称の関数の中では使えない（`validate_objc_builtins` が型変数を物体の型として受けない）。
+
+### 検証
+
+- `cargo fmt --all -- --check`・`cargo clippy --all-targets -- -D warnings`: 通る。
+- `tests/objc_out_params.rs`（9）・`tests/objc_weak.rs`（7）、既存の `objc_classes`（`ref mut C` の kind の分割に合わせて表を直した）・`objc_send`・`objc_pools`・`ffi_extensions`: 通る。
+- `node tests/objc_out_params.mjs target/debug/tsuzuri`（macOS 27.2 arm64、Apple clang、`-O0`・`-O3`、`NSZombieEnabled=YES` を含む、Apple の ld と同梱の zig）: 86 checks。C の関数とクラスメソッドの両方で `fail_then_drain`・`succeed_keeps`・`peek`・`replace`・`write_nil`・`in_tzroutine`、Foundation の `foundation`（`true false 260 4`）・`json`（`true 3840`）。`deallocated instance` は出ない。
+- `node tests/objc_weak.mjs target/debug/tsuzuri`（`--allocator counting`、`-O0`・`-O3`、Apple の ld と同梱の zig）: 23 checks。`alive_then_dead`・`moves`（record・20 個の `Vec`・関数の結果）・`copy`・`immortal`・`sync_thread`・`timer`、どれも生きている数と確保と解放の差が 0、`objc[` の行なし。`refusing` は SIGABRT と libobjc の文。
+- 不変: HEAD の `target/debug/tsuzuri` で、`tests/fixtures/*`・`examples/*`・`tests/objc/*`（182）の `--emit llvm`（native・`wasm32`・`x86_64-unknown-linux-gnu`）・`--emit header`・`check --json` を保存し、M23 の版と比べて同じ（新しい `tests/objc/out_params`・`tests/objc/weak` を除く）。
+- 費用: 弱い参照の作成・複製は確保 1 回と libobjc の呼び出し 1 回、読み出しは呼び出し 1 回、drop は呼び出し 1 回と解放 1 回（生成コードで確かめた。速さの主張はしない。release の `__weak` との時間の比較はしていない）。
+
+### 確かめていないこと
+
+- M05 の例外の経路（書き戻さないこと）: M05 が入っていない。
+- 本物のアプリでの `NSWindow` の delegate の循環: E2E は NSTimer の target で弱い参照が `None` になることだけを確かめた。
