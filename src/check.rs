@@ -12179,36 +12179,61 @@ fn validate_objc_builtins(
 }
 
 /// M23: the first `T` of an `ObjC.Weak<T>` in `ty` that is not an Objective-C object type: in
-/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), element,
-/// reference and function type. A type variable is judged where it is substituted.
+/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), in the fields
+/// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
+/// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
+/// types. A type variable is judged where it is substituted. Nothing to walk for a program that
+/// does not load `std/ObjC.tz`.
 fn objc_weak_misuse(ty: &Type, types: &TypeContext<'_>) -> Option<Type> {
-    if let Some(target) = ty.objc_weak_target(types)
-        && !target.is_objc_object()
-        && !target.contains_unknown()
+    /// A walk of more types than this stops: polymorphic recursion could grow types forever.
+    const MAX_TYPES: usize = 4096;
+    if !types
+        .records
+        .iter()
+        .rev()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak")
     {
-        return Some(target.clone());
+        return None;
     }
-    let parts: Vec<&Type> = match ty {
-        Type::Record(_, arguments) | Type::Union(_, arguments) => arguments.iter().collect(),
-        Type::Array(inner)
-        | Type::ArrayView(inner)
-        | Type::List(inner)
-        | Type::Vec(inner)
-        | Type::FixedArray(inner, _)
-        | Type::Shared(inner, _)
-        | Type::Once(inner)
-        | Type::FnPtr(inner)
-        | Type::Reference(inner, _) => vec![inner.as_ref()],
-        Type::Tuple(elements) => elements.iter().collect(),
-        Type::Function(parameters, result) => parameters
-            .iter()
-            .chain(std::iter::once(result.as_ref()))
-            .collect(),
-        _ => Vec::new(),
-    };
-    parts
-        .into_iter()
-        .find_map(|part| objc_weak_misuse(part, types))
+    let mut seen: BTreeSet<Type> = BTreeSet::new();
+    let mut pending = vec![ty.clone()];
+    while let Some(ty) = pending.pop() {
+        if seen.len() >= MAX_TYPES || !seen.insert(ty.clone()) {
+            continue;
+        }
+        if let Some(target) = ty.objc_weak_target(types)
+            && !target.is_objc_object()
+            && !target.contains_unknown()
+        {
+            return Some(target.clone());
+        }
+        match &ty {
+            Type::Record(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.record_fields(*id, arguments));
+            }
+            Type::Union(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
+            }
+            Type::Array(inner)
+            | Type::ArrayView(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::Shared(inner, _)
+            | Type::Once(inner)
+            | Type::FnPtr(inner)
+            | Type::Reference(inner, _) => pending.push((**inner).clone()),
+            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
+            Type::Function(parameters, result) => {
+                pending.extend(parameters.iter().cloned());
+                pending.push((**result).clone());
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C

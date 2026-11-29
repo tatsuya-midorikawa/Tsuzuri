@@ -166,6 +166,29 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
         &with_classes("def f :: ref Anchor<ObjC.Weak<i64>> -> i64 = \\_a -> 0\n0\n"),
         DiagnosticKind::ObjcTargetNotClass,
     );
+    // In the field of a generic record and the payload of a generic union at their arguments
+    // (the fourth Copilot review of #160).
+    rejects(
+        &with_classes(
+            "record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }\n\ndef f :: ref Holder<i64> -> i64 = \\_h -> 0\n0\n",
+        ),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    rejects(
+        &with_classes(
+            "union Slot<'a> = Empty | Full of ObjC.Weak<'a>\n\ndef f :: ref Slot<i64> -> i64 = \\_s -> 0\n0\n",
+        ),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    rejects(
+        &with_classes(
+            "record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }\n\ndef f :: ref Anchor<Holder<i64>> -> i64 = \\_a -> 0\n0\n",
+        ),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    accepts(&with_classes(
+        "record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }\n\ndef f :: ref Holder<NSWindow> -> i64 = \\_h -> 0\n0\n",
+    ));
     // The same generic function at an object type is a weak reference.
     accepts(&with_classes(
         "def helper :: 'a -> i64 = \\_value ->\n    let _w: Maybe<ObjC.Weak<'a>> = None\n    0\n\ndef f :: unit -> i64 = \\() ->\n    let window = make ()\n    helper window\n\nf ()\n",

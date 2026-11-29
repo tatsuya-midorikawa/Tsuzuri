@@ -625,6 +625,7 @@ def stop :: ref Controller -> unit = \controller ->
 - Copilot（#160 の 1 回目）: `ObjC.Weak<T>` の型引数の検査が関数型と具体化の後の型を見ていなかった。`Validation::check` へ移し、2 つの回帰（`(ObjC.Weak<i64> -> unit)` の引数と、`i64` で具体化した総称の関数の `Maybe<ObjC.Weak<'a>>`）を足した。
 - Copilot（2 回目）: (1) `--trap-mode return` では、ホストへ戻るトラップの後始末が追跡したヒープの箱を `objc_destroyWeak` なしに解放し、libobjc が解放済みの場所を表に残す。`ObjC.weak`・`ObjC.copy_weak` に到達するプログラムを M10 の pool と同じく `E2000` `option_conflict` で拒否した（`llvm::uses_weak_references`）。(2) アドレスを受け取る `extern view` が `ObjC.Weak<C>` とそれを含む record を受理し、写した整数から所有する箱を作っていた。`reaches_objc` の型を `objc_object_position` にし、`view_record` も `ObjC.Weak` を含む record を拒むようにした（データシンボルの読み出しは M01 の位置の規則が先に拒む）。
 - Copilot（3 回目。本文だけの指摘）: (1) `None` しか持たない `Maybe<ObjC.Weak<C>>` も drop で `objc_destroyWeak` の分岐を出すのに、`validate_objc_target` は組み込みの参照と extern の呼び出ししか見ていなかった。`std/ObjC.tz` を読んだプログラムでは、到達した関数の引数・結果・式の型が `ObjC.Weak` を所有すれば、wasm で `abi_native_only`、Apple でない native で `abi_apple_only` にした。(2) 型引数の検査が、どのフィールドも持たない型引数（`Anchor<ObjC.Weak<i64>>`）を見ていなかった。`validate_size` の入口で、型の全体（型引数・要素・参照・関数型）を見る `objc_weak_misuse` にした。
+- Copilot（4 回目）: 総称の record・union を具体的な引数で使う形（`record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }` の `Holder<i64>`）は、置き換えた後のフィールドを見ていなかった。`objc_weak_misuse` が型引数に加えて、引数で置き換えたフィールドとペイロードもたどるようにした（訪問済みの型の集合と 4096 個の上限。`std/ObjC.tz` を読まないプログラムは何もしない）。`in_place_writes` と `tests/objc/*` の `--emit llvm` の時間は変わらなかった。
 
 ### 確かめていないこと
 
