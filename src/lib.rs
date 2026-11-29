@@ -45,6 +45,7 @@ pub mod lexer;
 pub mod llvm;
 pub mod lsp;
 pub mod mcp;
+pub mod notarize;
 pub mod numeric;
 pub mod objc;
 pub mod overflow;

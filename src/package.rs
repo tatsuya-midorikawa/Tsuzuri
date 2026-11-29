@@ -187,10 +187,22 @@ pub struct MacosSettings {
     pub category: Option<String>,
     /// `ui_element`: `LSUIElement`.
     pub ui_element: Option<bool>,
+    /// `sign_identity` (M16): the `codesign --sign` identity of `--emit app`; `-` (and no key) signs ad hoc.
+    pub sign_identity: Option<String>,
+    /// `entitlements`: a property list that `codesign --entitlements` gives the bundle's executable.
+    pub entitlements: Option<PathBuf>,
+    /// `hardened_runtime`: `codesign --options runtime` (no key is `false`).
+    pub hardened_runtime: Option<bool>,
+    /// `timestamp`: `codesign --timestamp`, a secure timestamp from Apple's server (no key is `false`).
+    pub timestamp: Option<bool>,
 }
 
 /// The `[macos]` keys, in the order that the error for an unknown key lists them.
-const MACOS_KEYS: &str = "min_version, bundle_id, name, version, build, icon, resources, embed, info_plist, category, or ui_element";
+const MACOS_KEYS: &str = "min_version, bundle_id, name, version, build, icon, resources, embed, info_plist, category, ui_element, sign_identity, entitlements, hardened_runtime, or timestamp";
+
+/// The error of `timestamp = true` without a Developer ID identity (M16): an ad-hoc signature has no timestamp.
+pub const MACOS_TIMESTAMP_NEEDS_IDENTITY: &str =
+    "timestamp needs a sign_identity other than \"-\"; ad-hoc signatures carry no timestamp";
 
 /// A bundle identifier: letters, digits, `-` and `.`, without an empty component.
 fn valid_bundle_id(text: &str) -> bool {
@@ -1025,6 +1037,8 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
     // The names that `icon` and `resources` take in `Contents/Resources`, and `embed` in `Contents/Frameworks`.
     let mut macos_resource_names: Vec<(PathBuf, Span)> = Vec::new();
     let mut macos_embed_names: Vec<(PathBuf, Span)> = Vec::new();
+    // The value of `[macos] timestamp`, checked against `sign_identity` once the section is read (M16).
+    let mut macos_timestamp_at: Option<Span> = None;
     let mut registry: Option<(Option<String>, Option<String>, Span)> = None;
     let mut capabilities: Option<(Option<CapabilitySet>, Span)> = None;
     let mut offset = 0;
@@ -1394,6 +1408,10 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                         | "info_plist"
                         | "category"
                         | "ui_element"
+                        | "sign_identity"
+                        | "entitlements"
+                        | "hardened_runtime"
+                        | "timestamp"
                 ) {
                     return Err(at_key(
                         DiagnosticKind::UnknownManifestKey,
@@ -1405,16 +1423,24 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 };
                 const PATHS: &str = "macos paths must be nonempty relative paths";
                 match key.as_str() {
-                    "ui_element" => {
+                    "ui_element" | "hardened_runtime" | "timestamp" => {
                         cursor.space();
                         let at = cursor.here();
-                        macos.ui_element = Some(if cursor.take("true") {
+                        let value = if cursor.take("true") {
                             true
                         } else if cursor.take("false") {
                             false
                         } else {
-                            return Err(invalid("ui_element must be true or false", at));
-                        });
+                            return Err(invalid(&format!("{key} must be true or false"), at));
+                        };
+                        match key.as_str() {
+                            "ui_element" => macos.ui_element = Some(value),
+                            "hardened_runtime" => macos.hardened_runtime = Some(value),
+                            _ => {
+                                macos.timestamp = Some(value);
+                                macos_timestamp_at = Some(cursor.since(at.start));
+                            }
+                        }
                     }
                     "resources" | "embed" => {
                         const FORM: &str = "resources and embed must be arrays of relative paths on one line, such as [\"assets/help\"]";
@@ -1505,6 +1531,21 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                                     macos_path(text).ok_or_else(|| invalid(PATHS, value_span))?,
                                 );
                             }
+                            "entitlements" => {
+                                macos.entitlements = Some(
+                                    macos_path(text).ok_or_else(|| invalid(PATHS, value_span))?,
+                                );
+                            }
+                            "sign_identity" => {
+                                // Passed to codesign as one argument, never through a shell (M16 D1).
+                                if text.is_empty() || text.chars().any(char::is_control) {
+                                    return Err(invalid(
+                                        "sign_identity must be nonempty and must not contain control characters",
+                                        value_span,
+                                    ));
+                                }
+                                macos.sign_identity = Some(text);
+                            }
                             "category" => {
                                 if !valid_category(&text) {
                                     return Err(invalid(
@@ -1546,6 +1587,19 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
             }
         }
         cursor.finish()?;
+    }
+    // M16: a timestamp is a property of a Developer ID signature; an ad-hoc one silently carries none.
+    if macos.timestamp == Some(true)
+        && macos
+            .sign_identity
+            .as_deref()
+            .is_none_or(|identity| identity == "-")
+    {
+        return Err(Diagnostic::of(
+            DiagnosticKind::InvalidMacosSetting,
+            MACOS_TIMESTAMP_NEEDS_IDENTITY,
+            macos_timestamp_at.expect("a timestamp value has a span"),
+        ));
     }
     let missing = || {
         Diagnostic::of(

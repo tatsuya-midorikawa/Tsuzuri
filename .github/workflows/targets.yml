@@ -160,11 +160,16 @@ jobs:
       # M15: application bundles (--emit app). The Info.plist is compared with plutil's canonical form, the ad-hoc
       # signature with codesign --verify --deep --strict, the dSYM with dwarfdump and lldb, and the bundle is started
       # through LaunchServices (open), which gives it the working directory /.
-      - name: macOS application bundles (M15)
+      # M16: the [macos] signing keys (ad hoc with the hardened runtime and entitlements, a fake TSUZURI_CODESIGN for the
+      # Developer ID arguments), the check that `tsuzuri notarize` makes before it uploads anything, and the hardening
+      # record (PIE, no W+X segment, no executable stack, no JIT, the hardened runtime, library validation, no ssp in the
+      # generated code). No real Developer ID and no notarization run here.
+      - name: macOS application bundles, signing and hardening (M15, M16)
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           node tests/macos_bundle.mjs target/release/tsuzuri
+          node tests/macos_hardening.mjs target/release/tsuzuri
       # M01, M02: Objective-C classes and typed message sends against ARC hosts that count their objects, with Apple's
       # ld and with the bundled toolchain, and the type of every objc_msgSend call against Apple clang's lowering of
       # the same message (tests/objc_send_reference.m). The window of the AppKit case is never shown.
