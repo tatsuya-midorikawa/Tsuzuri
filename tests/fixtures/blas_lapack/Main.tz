@@ -1,0 +1,497 @@
+// NC12: `Blas` and `Lapack` against the portable `Linalg` and against identities that hold for any
+// backend (tests/blas_lapack.mjs links the reference backend, Accelerate or OpenBLAS). The matrices
+// come from a small linear congruential generator, so every run sees the same numbers.
+
+def gap :: ref [f64] -> ref [f64] -> f64
+fn gap left right =
+    assert (left.length == right.length)
+    let mut worst = 0.0
+    for i in 0i64 ..< left.length do
+        let d = Math.abs (left[i] - right[i])
+        if !(d <= worst) then worst = d
+    worst
+
+def gap32 :: ref [f32] -> ref [f32] -> f64
+fn gap32 left right =
+    assert (left.length == right.length)
+    let mut worst = 0.0
+    for i in 0i64 ..< left.length do
+        let d = Math.abs ((left[i] as f64) - (right[i] as f64))
+        if !(d <= worst) then worst = d
+    worst
+
+def complex_gap :: ref [Complex<f64>] -> ref [Complex<f64>] -> f64
+fn complex_gap left right =
+    assert (left.length == right.length)
+    let mut worst = 0.0
+    for i in 0i64 ..< left.length do
+        let d = Math.hypot (left[i].re - right[i].re) (left[i].im - right[i].im)
+        if !(d <= worst) then worst = d
+    worst
+
+// `count` numbers in [-1, 1) from the generator state `seed`.
+def numbers :: own i64 -> own i64 -> [f64]
+fn numbers seed count =
+    let mut state = seed
+    let mut out = new [f64](count, \_ -> 0.0)
+    for i in 0i64 ..< count do
+        state = (state * 1103515245 + 12345) % 2147483648
+        out[i] = (state as f64) / 1073741824.0 - 1.0
+    out
+
+def matrix :: own i64 -> own i64 -> own i64 -> Tensor<f64>
+fn matrix seed rows cols = Tensor.of_array [rows, cols] (numbers seed (rows * cols))
+
+def values :: own Result<Tensor<f64>, Blas.Error> -> [f64]
+fn values result =
+    match result with
+    | Result.Ok tensor -> Tensor.to_array tensor
+    | Result.Error _ ->
+        assert false
+        []
+
+def portable :: own Result<Tensor<f64>, Linalg.Error> -> [f64]
+fn portable result =
+    match result with
+    | Result.Ok tensor -> Tensor.to_array tensor
+    | Result.Error _ ->
+        assert false
+        []
+
+def solved :: own Result<Tensor<f64>, Lapack.Error> -> [f64]
+fn solved result =
+    match result with
+    | Result.Ok tensor -> Tensor.to_array tensor
+    | Result.Error _ ->
+        assert false
+        []
+
+// Whether a call failed with exactly `expected` (`Tensor` has no `Eq`, so the results are not compared).
+def blas_fails :: own Blas.Error -> Result<'t, Blas.Error> -> bool
+fn blas_fails expected result =
+    match result with
+    | Result.Ok _ -> false
+    | Result.Error problem -> problem == expected
+
+def lapack_fails :: own Lapack.Error -> Result<'t, Lapack.Error> -> bool
+fn lapack_fails expected result =
+    match result with
+    | Result.Ok _ -> false
+    | Result.Error problem -> problem == expected
+
+// The product of two windows by both implementations.
+def same_product :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> bool
+fn same_product left right =
+    let fast = values (Blas.matmul left right)
+    let reference = portable (Linalg.matmul left right)
+    gap (ref fast) (ref reference) < 1e-12
+
+// The largest distance of `transpose q * q` from the identity, for the columns of `q`.
+def orthonormal_gap :: ref Tensor.View<f64> -> f64
+fn orthonormal_gap q =
+    let qt = Tensor.transpose q
+    let product = portable (Linalg.matmul (ref qt) q)
+    let size = (Tensor.shape q)[1]
+    let identity = new [f64](size * size, \index -> if index / size == index % size then 1.0 else 0.0)
+    gap (ref product) (ref identity)
+
+test "matmul agrees with Linalg.matmul for every window layout" =
+    let a = matrix 11 7 5
+    let b = matrix 23 5 6
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    assert (same_product (ref va) (ref vb))
+    // The transposes of stored matrices.
+    let at = matrix 31 5 7
+    let bt = matrix 47 6 5
+    let vat = Tensor.view (ref at)
+    let vbt = Tensor.view (ref bt)
+    let ta = Tensor.transpose (ref vat)
+    let tb = Tensor.transpose (ref vbt)
+    assert (same_product (ref ta) (ref tb))
+    assert (same_product (ref ta) (ref vb))
+    assert (same_product (ref va) (ref tb))
+    // A column range from the first column keeps the leading dimension of the buffer.
+    let wide = matrix 59 5 9
+    let vwide = Tensor.view (ref wide)
+    let lead = Tensor.narrow 1 0 6 (ref vwide)
+    assert (same_product (ref va) (ref lead))
+    // Windows that do not start at the first element, that step or that run backwards.
+    let inner = Tensor.narrow 1 2 6 (ref vwide)
+    assert (same_product (ref va) (ref inner))
+    let rows = Tensor.narrow 0 1 3 (ref vb)
+    assert (same_product (ref va) (ref vb) && same_product (ref ta) (ref vb))
+    let tall = matrix 61 9 5
+    let vtall = Tensor.view (ref tall)
+    let lower = Tensor.narrow 0 2 7 (ref vtall)
+    assert (same_product (ref lower) (ref vb))
+    let short = Tensor.narrow 1 1 3 (ref va)
+    assert (same_product (ref short) (ref rows))
+    let backwards = Tensor.flipud (ref va)
+    assert (same_product (ref backwards) (ref vb))
+    let mirrored = Tensor.fliplr (ref vb)
+    assert (same_product (ref va) (ref mirrored))
+    let data = numbers 71 40
+    let stepped = Tensor.strided 0 [3, 5] [10, 2] (ref data)
+    assert (same_product (ref stepped) (ref vb))
+    let turned = Tensor.strided 0 [5, 4] [1, 9] (ref data)
+    assert (same_product (ref va) (ref turned))
+    let shared = Tensor.strided 3 [7, 5] [0, 1] (ref data)
+    assert (same_product (ref shared) (ref vb))
+
+test "matmul takes vectors as a row on the left and a column on the right" =
+    let a = matrix 5 4 3
+    let va = Tensor.view (ref a)
+    let x = Tensor.of_array [3] (numbers 7 3)
+    let y = Tensor.of_array [4] (numbers 9 4)
+    let vx = Tensor.view (ref x)
+    let vy = Tensor.view (ref y)
+    match Blas.matmul (ref va) (ref vx) with
+    | Result.Ok product ->
+        let window = Tensor.view (ref product)
+        assert (Tensor.shape (ref window) == [4])
+    | Result.Error _ -> assert false
+    match Blas.matmul (ref vy) (ref va) with
+    | Result.Ok product ->
+        let window = Tensor.view (ref product)
+        assert (Tensor.shape (ref window) == [3])
+    | Result.Error _ -> assert false
+    match Blas.matmul (ref vx) (ref vx) with
+    | Result.Ok product ->
+        let window = Tensor.view (ref product)
+        let empty: [i64] = []
+        assert (Tensor.shape (ref window) == empty)
+    | Result.Error _ -> assert false
+    assert (same_product (ref va) (ref vx) && same_product (ref vy) (ref va) && same_product (ref vx) (ref vx))
+    // Every second and every third element of a buffer, and a vector that runs backwards.
+    let data = numbers 13 12
+    let second = Tensor.strided 0 [4] [2] (ref data)
+    let third = Tensor.strided 0 [3] [3] (ref data)
+    let reversed = Tensor.flip (ref vx)
+    assert (same_product (ref va) (ref third) && same_product (ref second) (ref va))
+    assert (same_product (ref third) (ref third) && same_product (ref va) (ref reversed))
+    let late = Tensor.strided 1 [3] [1] (ref data)
+    assert (same_product (ref va) (ref late) && same_product (ref late) (ref third))
+
+test "matmul reports shapes and ranks instead of calling the library" =
+    let a = matrix 3 2 3
+    let va = Tensor.view (ref a)
+    assert (blas_fails (Blas.Error.ShapeMismatch ([2, 3], [2, 3])) (Blas.matmul (ref va) (ref va)))
+    let cube = Tensor.of_array [2, 2, 2] (numbers 1 8)
+    let vcube = Tensor.view (ref cube)
+    assert (blas_fails (Blas.Error.InvalidRank 3) (Blas.matmul (ref vcube) (ref va)))
+    assert (blas_fails (Blas.Error.InvalidRank 3) (Blas.matmul (ref va) (ref vcube)))
+    let scalar = Tensor.of_array [] [2.0]
+    let vscalar = Tensor.view (ref scalar)
+    assert (blas_fails (Blas.Error.InvalidRank 0) (Blas.matmul (ref vscalar) (ref va)))
+    let x = Tensor.of_array [2] [1.0, 2.0]
+    let vx = Tensor.view (ref x)
+    assert (blas_fails (Blas.Error.ShapeMismatch ([2, 3], [2])) (Blas.matmul (ref va) (ref vx)))
+    assert ($"{Blas.Error.ShapeMismatch ([2, 3], [2])}" == "shape mismatch: [2, 3] vs [2]")
+    assert ($"{Blas.Error.InvalidRank 3}" == "invalid tensor rank: 3")
+    assert ($"{Blas.Error.DimensionTooLarge 4294967296}" == "dimension 4294967296 exceeds the 32-bit integer of the BLAS interface")
+
+test "matmul of operands without elements is a tensor of zeros" =
+    let none: [f64] = []
+    let rows = Tensor.of_array [0, 3] none
+    let b = matrix 3 3 2
+    let vrows = Tensor.view (ref rows)
+    let vb = Tensor.view (ref b)
+    match Blas.matmul (ref vrows) (ref vb) with
+    | Result.Ok product ->
+        let window = Tensor.view (ref product)
+        assert (Tensor.shape (ref window) == [0, 2])
+    | Result.Error _ -> assert false
+    let left = Tensor.of_array [2, 0] none
+    let right = Tensor.of_array [0, 3] none
+    let vleft = Tensor.view (ref left)
+    let vright = Tensor.view (ref right)
+    match Blas.matmul (ref vleft) (ref vright) with
+    | Result.Ok product ->
+        let window = Tensor.view (ref product)
+        assert (Tensor.shape (ref window) == [2, 3])
+        assert (Tensor.to_array product == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    | Result.Error _ -> assert false
+
+test "matmul_f32 agrees with Linalg.matmul" =
+    let a = Tensor.of_array [4, 3] (Array.map (\x -> x as f32) (numbers 3 12))
+    let b = Tensor.of_array [3, 5] (Array.map (\x -> x as f32) (numbers 5 15))
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let bt = Tensor.transpose (ref vb)
+    let at = Tensor.transpose (ref va)
+    match (Blas.matmul_f32 (ref va) (ref vb), Linalg.matmul (ref va) (ref vb)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (gap32 (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-5)
+    | _ -> assert false
+    match (Blas.matmul_f32 (ref bt) (ref at), Linalg.matmul (ref bt) (ref at)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (gap32 (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-5)
+    | _ -> assert false
+    let inner = Tensor.narrow 0 1 2 (ref vb)
+    let cut = Tensor.narrow 1 0 2 (ref va)
+    match (Blas.matmul_f32 (ref cut) (ref inner), Linalg.matmul (ref cut) (ref inner)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (gap32 (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-5)
+    | _ -> assert false
+    assert (blas_fails (Blas.Error.ShapeMismatch ([4, 3], [4, 3])) (Blas.matmul_f32 (ref va) (ref va)))
+
+test "matmul_complex agrees with Linalg.matmul_complex" =
+    let re = numbers 17 24
+    let im = numbers 19 24
+    let a = Tensor.of_array [3, 4] (new [Complex<f64>](12, \i -> Complex.of re[i] im[i]))
+    let b = Tensor.of_array [4, 3] (new [Complex<f64>](12, \i -> Complex.of re[i + 12] im[i + 12]))
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let at = Tensor.transpose (ref va)
+    let bt = Tensor.transpose (ref vb)
+    let inner = Tensor.narrow 1 1 2 (ref vb)
+    let cut = Tensor.narrow 0 1 2 (ref vb)
+    match (Blas.matmul_complex (ref va) (ref vb), Linalg.matmul_complex (ref va) (ref vb)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (complex_gap (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-12)
+    | _ -> assert false
+    // No conjugation: the transposes multiply as plain transposes.
+    match (Blas.matmul_complex (ref bt) (ref at), Linalg.matmul_complex (ref bt) (ref at)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (complex_gap (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-12)
+    | _ -> assert false
+    match (Blas.matmul_complex (ref inner) (ref cut), Linalg.matmul_complex (ref inner) (ref cut)) with
+    | (Result.Ok fast, Result.Ok reference) -> assert (complex_gap (Tensor.as_array (ref fast)) (Tensor.as_array (ref reference)) < 1e-12)
+    | _ -> assert false
+    // (1 + 2i) (3 + 4i) = -5 + 10i.
+    let one = Tensor.of_array [1, 1] [Complex.of 1.0 2.0]
+    let other = Tensor.of_array [1, 1] [Complex.of 3.0 4.0]
+    let vone = Tensor.view (ref one)
+    let vother = Tensor.view (ref other)
+    match Blas.matmul_complex (ref vone) (ref vother) with
+    | Result.Ok product -> assert (Tensor.to_array product == [Complex.of (-5.0) 10.0])
+    | Result.Error _ -> assert false
+
+test "matmul_complex_f32 multiplies Complex<f32>" =
+    let a = Tensor.of_array [2, 2] [Complex.of 1.0f32 2.0f32, Complex.of 0.0f32 (-1.0f32), Complex.of 3.0f32 0.0f32, Complex.of 0.5f32 0.5f32]
+    let b = Tensor.of_array [2, 1] [Complex.of 3.0f32 4.0f32, Complex.of 2.0f32 0.0f32]
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    // (1 + 2i)(3 + 4i) + (-i)(2) = -5 + 8i, and 3 (3 + 4i) + (0.5 + 0.5i) 2 = 10 + 13i.
+    match Blas.matmul_complex_f32 (ref va) (ref vb) with
+    | Result.Ok product -> assert (Tensor.to_array product == [Complex.of (-5.0f32) 8.0f32, Complex.of 10.0f32 13.0f32])
+    | Result.Error _ -> assert false
+    let x = Tensor.of_array [2] [Complex.of 1.0f32 0.0f32, Complex.of 0.0f32 1.0f32]
+    let vx = Tensor.view (ref x)
+    // (1)(1) + (i)(i) = 0: the product of vectors does not conjugate.
+    match Blas.matmul_complex_f32 (ref vx) (ref vx) with
+    | Result.Ok product -> assert (Tensor.to_array product == [Complex.of 0.0f32 0.0f32])
+    | Result.Error _ -> assert false
+
+test "solve agrees with Linalg.solve" =
+    let a = matrix 101 6 6
+    let b = matrix 103 6 3
+    let x = Tensor.of_array [6] (numbers 107 6)
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let vx = Tensor.view (ref x)
+    let many = solved (Lapack.solve (ref va) (ref vb))
+    assert (gap (ref many) (ref (portable (Linalg.solve (ref va) (ref vb)))) < 1e-9)
+    let one = solved (Lapack.solve (ref va) (ref vx))
+    assert (gap (ref one) (ref (portable (Linalg.solve (ref va) (ref vx)))) < 1e-9)
+    // The residual of the system itself.
+    let solution = Tensor.of_array [6, 3] many
+    let vsolution = Tensor.view (ref solution)
+    assert (gap (ref (portable (Linalg.matmul (ref va) (ref vsolution)))) (Tensor.as_array (ref b)) < 1e-9)
+    // A transposed coefficient matrix and a right-hand side that is a window.
+    let at = Tensor.transpose (ref va)
+    let wide = matrix 109 6 5
+    let vwide = Tensor.view (ref wide)
+    let inner = Tensor.narrow 1 1 3 (ref vwide)
+    let turned = solved (Lapack.solve (ref at) (ref inner))
+    assert (gap (ref turned) (ref (portable (Linalg.solve (ref at) (ref inner)))) < 1e-9)
+    // 3x + y = 5 and x + 2y = 5.
+    let small = Tensor.of_array [2, 2] [3.0, 1.0, 1.0, 2.0]
+    let rhs = Tensor.of_array [2] [5.0, 5.0]
+    let vsmall = Tensor.view (ref small)
+    let vrhs = Tensor.view (ref rhs)
+    assert (gap (ref (solved (Lapack.solve (ref vsmall) (ref vrhs)))) [1.0, 2.0] < 1e-14)
+
+test "solve reports what cannot be solved" =
+    let singular = Tensor.of_array [2, 2] [1.0, 2.0, 2.0, 4.0]
+    let rhs = Tensor.of_array [2] [1.0, 1.0]
+    let vsingular = Tensor.view (ref singular)
+    let vrhs = Tensor.view (ref rhs)
+    assert (lapack_fails (Lapack.Error.SingularMatrix) (Lapack.solve (ref vsingular) (ref vrhs)))
+    let wide = matrix 3 2 3
+    let vwide = Tensor.view (ref wide)
+    assert (lapack_fails (Lapack.Error.NotSquare [2, 3]) (Lapack.solve (ref vwide) (ref vrhs)))
+    assert (lapack_fails (Lapack.Error.InvalidRank 1) (Lapack.solve (ref vrhs) (ref vrhs)))
+    let long = Tensor.of_array [3] [1.0, 1.0, 1.0]
+    let vlong = Tensor.view (ref long)
+    assert (lapack_fails (Lapack.Error.ShapeMismatch ([2, 2], [3])) (Lapack.solve (ref vsingular) (ref vlong)))
+    let cube = Tensor.of_array [2, 1, 1] [1.0, 1.0]
+    let vcube = Tensor.view (ref cube)
+    assert (lapack_fails (Lapack.Error.InvalidRank 3) (Lapack.solve (ref vsingular) (ref vcube)))
+    let none: [f64] = []
+    let empty = Tensor.of_array [0, 0] none
+    let no_rhs = Tensor.of_array [0] none
+    let vempty = Tensor.view (ref empty)
+    let vno_rhs = Tensor.view (ref no_rhs)
+    assert (solved (Lapack.solve (ref vempty) (ref vno_rhs)) == none)
+    assert ($"{Lapack.Error.SingularMatrix}" == "singular matrix")
+    assert ($"{Lapack.Error.NotSquare [2, 3]}" == "matrix is not square: [2, 3]")
+    assert ($"{Lapack.Error.IllegalArgument 4}" == "the LAPACK routine refused its argument 4")
+    assert ($"{Lapack.Error.DimensionTooLarge 4294967296}" == "4294967296 exceeds the 32-bit integer of the LAPACK interface")
+
+test "cholesky returns the lower factor and reads the lower triangle" =
+    // [[4, 12, -16], [12, 37, -43], [-16, -43, 98]] = L transpose(L) with L = [[2, 0, 0], [6, 1, 0], [-8, 5, 3]].
+    // The upper triangle of the operand holds other numbers, which are not read.
+    let a = Tensor.of_array [3, 3] [4.0, 99.0, 99.0, 12.0, 37.0, 99.0, -16.0, -43.0, 98.0]
+    let va = Tensor.view (ref a)
+    assert (gap (ref (solved (Lapack.cholesky (ref va)))) [2.0, 0.0, 0.0, 6.0, 1.0, 0.0, -8.0, 5.0, 3.0] < 1e-13)
+    // M transpose(M) + 5 I is positive definite.
+    let m = matrix 211 5 5
+    let vm = Tensor.view (ref m)
+    let mt = Tensor.transpose (ref vm)
+    let mut spd = portable (Linalg.matmul (ref vm) (ref mt))
+    for i in 0i64 ..< 5 do
+        spd[i * 5 + i] = spd[i * 5 + i] + 5.0
+    let tensor = Tensor.of_array [5, 5] spd
+    let vtensor = Tensor.view (ref tensor)
+    let factor = solved (Lapack.cholesky (ref vtensor))
+    assert (gap (ref factor) (ref (portable (Linalg.cholesky (ref vtensor)))) < 1e-10)
+    let lower = Tensor.of_array [5, 5] factor
+    let vlower = Tensor.view (ref lower)
+    let upper = Tensor.transpose (ref vlower)
+    assert (gap (ref (portable (Linalg.matmul (ref vlower) (ref upper)))) (Tensor.as_array (ref tensor)) < 1e-10)
+    let indefinite = Tensor.of_array [2, 2] [1.0, 2.0, 2.0, 1.0]
+    let vindefinite = Tensor.view (ref indefinite)
+    assert (lapack_fails (Lapack.Error.NotPositiveDefinite) (Lapack.cholesky (ref vindefinite)))
+    let wide = matrix 3 2 3
+    let vwide = Tensor.view (ref wide)
+    assert (lapack_fails (Lapack.Error.NotSquare [2, 3]) (Lapack.cholesky (ref vwide)))
+
+// Checks `a = u * diag s * vt`, the orthonormal columns of `u` and rows of `vt`, the order of `s`,
+// and `s` against the portable singular values.
+def check_svd :: ref Tensor.View<f64> -> own i64 -> own i64 -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Lapack.Error> -> bool
+fn check_svd a u_cols vt_rows result =
+    match result with
+    | Result.Error _ -> false
+    | Result.Ok (u, s, vt) ->
+        let shape = Tensor.shape a
+        let m = shape[0]
+        let n = shape[1]
+        let k = if m < n then m else n
+        let vu = Tensor.view (ref u)
+        let vs = Tensor.view (ref s)
+        let vvt = Tensor.view (ref vt)
+        let sizes = Tensor.shape (ref vu) == [m, u_cols] && Tensor.shape (ref vs) == [k] && Tensor.shape (ref vvt) == [vt_rows, n]
+        let sigma = Tensor.as_array (ref s)
+        let mut ordered = true
+        for i in 0i64 ..< k do
+            if sigma[i] < 0.0 || (i > 0 && sigma[i - 1] < sigma[i]) then ordered = false
+        // u[:, 0..k] * diag s * vt[0..k, :]
+        let left = Tensor.as_array (ref u)
+        let right = Tensor.as_array (ref vt)
+        let rebuilt = new [f64](m * n, \index ->
+            let i = index / n
+            let j = index % n
+            let mut sum = 0.0
+            for p in 0i64 ..< k do
+                sum = sum + left[i * u_cols + p] * sigma[p] * right[p * n + j]
+            sum)
+        let original = Tensor.to_array (Tensor.to_tensor a)
+        let vtt = Tensor.transpose (ref vvt)
+        let known = portable (Linalg.svdvals a)
+        sizes && ordered && gap (ref rebuilt) (ref original) < 1e-6 && orthonormal_gap (ref vu) < 1e-6 && orthonormal_gap (ref vtt) < 1e-6 && gap (ref sigma) (ref known) < 1e-6
+
+test "svd and svd_full decompose tall, wide and square matrices" =
+    let tall = matrix 307 6 4
+    let wide = matrix 311 3 5
+    let square = matrix 313 4 4
+    let vtall = Tensor.view (ref tall)
+    let vwide = Tensor.view (ref wide)
+    let vsquare = Tensor.view (ref square)
+    assert (check_svd (ref vtall) 4 4 (Lapack.svd (ref vtall)))
+    assert (check_svd (ref vwide) 3 3 (Lapack.svd (ref vwide)))
+    assert (check_svd (ref vsquare) 4 4 (Lapack.svd (ref vsquare)))
+    assert (check_svd (ref vtall) 6 4 (Lapack.svd_full (ref vtall)))
+    assert (check_svd (ref vwide) 3 5 (Lapack.svd_full (ref vwide)))
+    // A window: the transpose of the tall matrix is a wide one.
+    let turned = Tensor.transpose (ref vtall)
+    assert (check_svd (ref turned) 4 4 (Lapack.svd (ref turned)))
+    assert (check_svd (ref turned) 4 6 (Lapack.svd_full (ref turned)))
+    // diag(3, 4) has the singular values 4 and 3.
+    let diagonal = Tensor.of_array [2, 2] [3.0, 0.0, 0.0, 4.0]
+    let vdiagonal = Tensor.view (ref diagonal)
+    match Lapack.svd (ref vdiagonal) with
+    | Result.Ok (_, s, _) -> assert (gap (Tensor.as_array (ref s)) [4.0, 3.0] < 1e-12)
+    | Result.Error _ -> assert false
+    let x = Tensor.of_array [2] [1.0, 2.0]
+    let vx = Tensor.view (ref x)
+    assert (lapack_fails (Lapack.Error.InvalidRank 1) (Lapack.svd (ref vx)))
+    let none: [f64] = []
+    let empty = Tensor.of_array [0, 3] none
+    let vempty = Tensor.view (ref empty)
+    match Lapack.svd_full (ref vempty) with
+    | Result.Ok (u, s, vt) ->
+        let vu = Tensor.view (ref u)
+        let vs = Tensor.view (ref s)
+        assert (Tensor.shape (ref vu) == [0, 0] && Tensor.shape (ref vs) == [0])
+        assert (Tensor.to_array vt == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+    | Result.Error _ -> assert false
+
+test "eigh gives ascending eigenvalues and orthonormal eigenvectors" =
+    let m = matrix 401 5 5
+    let vm = Tensor.view (ref m)
+    let mt = Tensor.transpose (ref vm)
+    // M + transpose(M) is symmetric.
+    let symmetric = Tensor.of_array [5, 5] (Array.map2 (\x y -> x + y) (Tensor.as_array (ref m)) (ref (Tensor.to_array (Tensor.to_tensor (ref mt)))))
+    let vsymmetric = Tensor.view (ref symmetric)
+    match Lapack.eigh (ref vsymmetric) with
+    | Result.Ok (w, v) ->
+        let values = Tensor.as_array (ref w)
+        let vv = Tensor.view (ref v)
+        for i in 1i64 ..< 5 do
+            assert (values[i - 1] <= values[i])
+        assert (gap values (ref (portable (Linalg.eigvalsh (ref vsymmetric)))) < 1e-9)
+        assert (orthonormal_gap (ref vv) < 1e-9)
+        // A V = V diag(W): column j of A V is W[j] times column j of V.
+        let av = portable (Linalg.matmul (ref vsymmetric) (ref vv))
+        let vectors = Tensor.as_array (ref v)
+        let scaled = new [f64](25, \index -> vectors[index] * values[index % 5])
+        assert (gap (ref av) (ref scaled) < 1e-9)
+    | Result.Error _ -> assert false
+    // [[2, 1], [1, 2]] has the eigenvalues 1 and 3. The upper triangle is not read.
+    let small = Tensor.of_array [2, 2] [2.0, 99.0, 1.0, 2.0]
+    let vsmall = Tensor.view (ref small)
+    match Lapack.eigh (ref vsmall) with
+    | Result.Ok (w, v) ->
+        assert (gap (Tensor.as_array (ref w)) [1.0, 3.0] < 1e-12)
+        let vectors = Tensor.as_array (ref v)
+        // The eigenvector of 1 is (1, -1) / sqrt 2 up to its sign, and that of 3 is (1, 1) / sqrt 2.
+        assert (Math.abs (vectors[0] + vectors[2]) < 1e-12 && Math.abs (vectors[1] - vectors[3]) < 1e-12)
+    | Result.Error _ -> assert false
+    let wide = matrix 3 2 3
+    let vwide = Tensor.view (ref wide)
+    assert (lapack_fails (Lapack.Error.NotSquare [2, 3]) (Lapack.eigh (ref vwide)))
+
+test "a window of zero strides is refused by its workspace before it is copied" =
+    // One number seen as a square matrix of any size: the window names far more elements than its buffer
+    // holds, and copying it first would take gigabytes.
+    let one = [1.0]
+    // dsyevd needs 1 + 6 n + 2 n n numbers: 2147418109 for 32766 fits, and 32767 does not.
+    let symmetric = Tensor.strided 0 [32767, 32767] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147549181) (Lapack.eigh (ref symmetric)))
+    // dgesdd needs at most 4 k k + 7 k + max m n numbers: 2147395596 for a square 23169 fits, and 23170
+    // does not.
+    let square = Tensor.strided 0 [23170, 23170] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147580960) (Lapack.svd (ref square)))
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147580960) (Lapack.svd_full (ref square)))
+    // One long row: k is 1, and the longer extent alone passes the limit.
+    let row = Tensor.strided 0 [1, 2147483647] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147483658) (Lapack.svd (ref row)))
+    // The sum does not fit 64 bits: the reported value stops at the largest i64.
+    let largest = Tensor.strided 0 [2147483647, 2147483647] [0, 0] (ref one)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 9223372036854775807) (Lapack.svd (ref largest)))
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 9223372036854775807) (Lapack.eigh (ref largest)))
+    // An extent above the interface is refused as an extent, whatever the other one is.
+    let none: [f64] = []
+    let taller = Tensor.of_array [2147483648, 0] none
+    let vtaller = Tensor.view (ref taller)
+    assert (lapack_fails (Lapack.Error.DimensionTooLarge 2147483648) (Lapack.svd (ref vtaller)))
+    let rhs = Tensor.of_array [2] [1.0, 1.0]
+    let vrhs = Tensor.view (ref rhs)
+    assert (lapack_fails (Lapack.Error.NotSquare [2147483648, 0]) (Lapack.solve (ref vtaller) (ref vrhs)))

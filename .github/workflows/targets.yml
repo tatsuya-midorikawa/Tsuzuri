@@ -155,6 +155,8 @@ jobs:
           node tests/macos_link_inputs.mjs target/release/tsuzuri
           node tests/data_symbols.mjs target/release/tsuzuri
           node tests/weak_import.mjs target/release/tsuzuri
+          # NC12: Blas and Lapack against the reference backend and against Accelerate.
+          node tests/blas_lapack.mjs target/release/tsuzuri
       # M15: application bundles (--emit app). The Info.plist is compared with plutil's canonical form, the ad-hoc
       # signature with codesign --verify --deep --strict, the dSYM with dwarfdump and lldb, and the bundle is started
       # through LaunchServices (open), which gives it the working directory /.

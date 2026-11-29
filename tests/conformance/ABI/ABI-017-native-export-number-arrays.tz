@@ -1,0 +1,9 @@
+export def total :: ref [f32] -> ref [i8] -> ref [i64u] -> f32 = \values bytes words ->
+    Array.fold (\sum value -> sum + value) 0.0f32 values + ((Array.length bytes + Array.length words) as f32)
+
+0
+
+// rule: ABI-017
+// cli: build $DIR --emit header -o $DIR/out.h
+// expect: exit 0
+// expect: file-has out.h "float tz_total(const float *arg0_ptr, int64_t arg0_len, const int8_t *arg1_ptr, int64_t arg1_len, const uint64_t *arg2_ptr, int64_t arg2_len);"

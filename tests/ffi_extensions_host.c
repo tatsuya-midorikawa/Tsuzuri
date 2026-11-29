@@ -182,6 +182,93 @@ void w13_write_counted_none(int32_t n, int32_t *buf) {
     }
 }
 
+/* NC12: functions with the prototypes of cblas_sgemm, cblas_dgemm and cblas_zgemm, written as
+   the naive triple loop (row-major, `NoTrans` or `Trans`). They read and write the storage of the
+   Tsuzuri arrays in place. */
+enum { NC12_ROW_MAJOR = 101, NC12_NO_TRANS = 111, NC12_TRANS = 112 };
+
+#define NC12_REAL_GEMM(name, real)                                                                 \
+    void name(int order, int trans_a, int trans_b, int m, int n, int k, real alpha, const real *a, \
+              int lda, const real *b, int ldb, real beta, real *c, int ldc) {                      \
+        assert(order == NC12_ROW_MAJOR);                                                           \
+        assert(trans_a == NC12_NO_TRANS || trans_a == NC12_TRANS);                                 \
+        assert(trans_b == NC12_NO_TRANS || trans_b == NC12_TRANS);                                 \
+        for (int i = 0; i < m; i++) {                                                              \
+            for (int j = 0; j < n; j++) {                                                          \
+                real sum = 0;                                                                      \
+                for (int p = 0; p < k; p++) {                                                      \
+                    real left = trans_a == NC12_NO_TRANS ? a[i * lda + p] : a[p * lda + i];        \
+                    real right = trans_b == NC12_NO_TRANS ? b[p * ldb + j] : b[j * ldb + p];       \
+                    sum += left * right;                                                           \
+                }                                                                                  \
+                c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];                              \
+            }                                                                                      \
+        }                                                                                          \
+    }
+
+NC12_REAL_GEMM(nc12_sgemm, float)
+NC12_REAL_GEMM(nc12_dgemm, double)
+
+void nc12_zgemm(int order, int trans_a, int trans_b, int m, int n, int k, const void *alpha, const void *a,
+                int lda, const void *b, int ldb, const void *beta, void *c, int ldc) {
+    const double *al = alpha, *be = beta, *left = a, *right = b;
+    double *out = c;
+    assert(order == NC12_ROW_MAJOR && trans_a == NC12_NO_TRANS && trans_b == NC12_NO_TRANS);
+    for (int i = 0; i < m; i++) {
+        for (int j = 0; j < n; j++) {
+            double re = 0, im = 0;
+            for (int p = 0; p < k; p++) {
+                const double *x = left + 2 * (i * lda + p), *y = right + 2 * (p * ldb + j);
+                re += x[0] * y[0] - x[1] * y[1];
+                im += x[0] * y[1] + x[1] * y[0];
+            }
+            double *slot = out + 2 * (i * ldc + j);
+            double old_re = slot[0], old_im = slot[1];
+            slot[0] = al[0] * re - al[1] * im + be[0] * old_re - be[1] * old_im;
+            slot[1] = al[0] * im + al[1] * re + be[0] * old_im + be[1] * old_re;
+        }
+    }
+}
+
+/* Writes the conjugate of each number of `in`, doubled, and returns the sum of the real parts. */
+float nc12_conj_c32(const float *in, int64_t len, float *out, int64_t out_len) {
+    float sum = 0;
+    assert(len == out_len);
+    for (int64_t i = 0; i < len; i++) {
+        sum += in[2 * i];
+        out[2 * i] = 2 * in[2 * i];
+        out[2 * i + 1] = -2 * in[2 * i + 1];
+    }
+    return sum;
+}
+
+/* Negates `i8`, halves `i16` and adds one to `i64u` in place; returns what it read. */
+int64_t nc12_integers(const int8_t *a, int64_t a_len, const int16_t *b, int64_t b_len, const uint64_t *c,
+                      int64_t c_len, int8_t *x, int64_t x_len, int16_t *y, int64_t y_len, uint64_t *z,
+                      int64_t z_len) {
+    int64_t sum = 0;
+    assert(a_len == x_len && b_len == y_len && c_len == z_len);
+    for (int64_t i = 0; i < a_len; i++) {
+        sum += a[i];
+        x[i] = (int8_t)-a[i];
+    }
+    for (int64_t i = 0; i < b_len; i++) {
+        sum += b[i];
+        y[i] = (int16_t)(b[i] / 2);
+    }
+    for (int64_t i = 0; i < c_len; i++) {
+        /* The top bit is set: an unsigned element is not sign-extended anywhere. */
+        sum += (int64_t)(c[i] >> 60);
+        z[i] = c[i] + 1;
+    }
+    return sum;
+}
+
+/* The same storage twice: the address of a shared buffer is the address of the array. */
+int32_t nc12_same_storage(const float *first, int64_t first_len, const float *second, int64_t second_len) {
+    return first == second && first_len == second_len && ((uintptr_t)first % _Alignof(float)) == 0;
+}
+
 int64_t w20_zlen(const uint16_t *s) {
     if (s == NULL) return -1;
     int64_t n = 0;

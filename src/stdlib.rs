@@ -97,6 +97,8 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/TensorIO.tz", include_str!("../std/TensorIO.tz")),
     ("std/Fft.tz", include_str!("../std/Fft.tz")),
     ("std/Polynomial.tz", include_str!("../std/Polynomial.tz")),
+    ("std/Blas.tz", include_str!("../std/Blas.tz")),
+    ("std/Lapack.tz", include_str!("../std/Lapack.tz")),
 ];
 
 /// Module names reserved for the standard library, whether or not a source
@@ -207,6 +209,9 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Fft",
     // NC09: polynomial arithmetic, least-squares fits and roots.
     "Polynomial",
+    // NC12: the explicit backends that call the BLAS and LAPACK library that the program links.
+    "Blas",
+    "Lapack",
 ];
 
 /// The namespace of every std module, as `std::Maybe`. User code cannot
@@ -587,6 +592,18 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         names: &["Polynomial"],
         aliases: &[],
         uses: &["Complex", "Tensor", "Linalg"],
+    },
+    OptIn {
+        module: "Blas",
+        names: &["Blas"],
+        aliases: &[],
+        uses: &["Complex", "Tensor"],
+    },
+    OptIn {
+        module: "Lapack",
+        names: &["Lapack"],
+        aliases: &[],
+        uses: &["Tensor"],
     },
 ];
 
@@ -1091,7 +1108,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 89);
+        assert_eq!(RESERVED_MODULES.len(), 91);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));
