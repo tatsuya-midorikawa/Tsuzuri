@@ -189,6 +189,19 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
     accepts(&with_classes(
         "record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }\n\ndef f :: ref Holder<NSWindow> -> i64 = \\_h -> 0\n0\n",
     ));
+    // A recursive type that doubles its argument through a function field, which the layout
+    // check does not follow, stops at the bound of a type instead of growing (the sixth Copilot
+    // review of #160).
+    let grow = check_err(&with_classes(
+        "record Grow<'a> { next: Grow<('a * 'a)> -> unit }\n\ndef f :: ref Grow<i64> -> i64 = \\_g -> 0\n0\n",
+    ));
+    assert_eq!(grow.code, "E1017", "{}", grow.message);
+    assert_eq!(
+        grow.kind,
+        Some(DiagnosticKind::PolymorphicTypeExpansionLimit.id()),
+        "{}",
+        grow.message
+    );
     // A holder whose other fields reach more than 4096 distinct types before the weak reference
     // is still checked (the fifth Copilot review of #160: no walk stops short and accepts).
     // 700 fields of 32 bytes (below the 64 KiB of a value), each a function of six fixed arrays

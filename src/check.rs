@@ -12183,10 +12183,11 @@ fn validate_objc_builtins(
 /// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
 /// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
 /// types. A type variable is judged where it is substituted. Nothing to walk for a program that
-/// does not load `std/ObjC.tz`. The set of types that substitution reaches from one type is finite
-/// (a recursive generic type that changes its arguments is `E1017`), so the walk ends; a walk of
-/// more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never an
-/// incomplete check.
+/// does not load `std/ObjC.tz`. Every type that the walk takes up is first bounded like a
+/// substituted field (`polymorph::bounded_type`: a recursive type that grows its arguments through
+/// a function field, which the layout check does not see, is `E1017` before it can grow further);
+/// a walk of more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never
+/// an incomplete check.
 fn objc_weak_misuse(
     ty: &Type,
     types: &TypeContext<'_>,
@@ -12204,6 +12205,7 @@ fn objc_weak_misuse(
     let mut seen: BTreeSet<Type> = BTreeSet::new();
     let mut pending = vec![ty.clone()];
     while let Some(ty) = pending.pop() {
+        polymorph::bounded_type(&ty, span)?;
         if seen.contains(&ty) {
             continue;
         }

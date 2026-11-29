@@ -627,6 +627,7 @@ def stop :: ref Controller -> unit = \controller ->
 - Copilot（3 回目。本文だけの指摘）: (1) `None` しか持たない `Maybe<ObjC.Weak<C>>` も drop で `objc_destroyWeak` の分岐を出すのに、`validate_objc_target` は組み込みの参照と extern の呼び出ししか見ていなかった。`std/ObjC.tz` を読んだプログラムでは、到達した関数の引数・結果・式の型が `ObjC.Weak` を所有すれば、wasm で `abi_native_only`、Apple でない native で `abi_apple_only` にした。(2) 型引数の検査が、どのフィールドも持たない型引数（`Anchor<ObjC.Weak<i64>>`）を見ていなかった。`validate_size` の入口で、型の全体（型引数・要素・参照・関数型）を見る `objc_weak_misuse` にした。
 - Copilot（4 回目）: 総称の record・union を具体的な引数で使う形（`record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }` の `Holder<i64>`）は、置き換えた後のフィールドを見ていなかった。`objc_weak_misuse` が型引数に加えて、引数で置き換えたフィールドとペイロードもたどるようにした（訪問済みの型の集合。`std/ObjC.tz` を読まないプログラムは何もしない）。`in_place_writes` と `tests/objc/*` の `--emit llvm` の時間は変わらなかった。
 - Copilot（5 回目）: 4096 個で走査を黙って打ち切ると、その先の `ObjC.Weak<i64>` を見逃す。置き換えでたどれる型は有限（引数を変える再帰の総称の型は `E1017`）なので打ち切らず、念のための上限（65536 個）を超えたら `E1017` `recursive_type_expansion_limit` を報告するようにした。4096 個を超える型（32 バイトの関数のフィールド 700 個、型 4900 個）の先の弱い参照を `E1005` にする回帰を足した（上限を 4096 にした版では `E1017` になり、黙って受理しないことも確かめた）。
+- Copilot（6 回目）: 関数のフィールドを通して引数を倍にする再帰の型（`record Grow<'a> { next: Grow<('a * 'a)> -> unit }`）は、レイアウトの再帰の検査が関数型で止まるので `E1017` にならず、走査の中で型が指数的に育ちうる。走査が取り出す型ごとに `polymorph::bounded_type`（置き換えたフィールドと同じ上限）をかけ、`E1017` `polymorphic_type_expansion_limit` で止めるようにした（回帰を足した）。
 
 ### 確かめていないこと
 
