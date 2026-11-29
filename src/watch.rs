@@ -15,10 +15,11 @@
 //! - A compiler file that was replaced (rebuilt) ends the wait at once, without a change in the
 //!   project: the process runs an image that is no longer on disk, and a run now would show the
 //!   result of the old compiler to somebody who waits for the new one's.
-//! - A file whose stamp changed while a run went on ([`Watcher::after_run`]) starts another run
-//!   whatever its text is: the run read it after the snapshot, so it may have read another text
-//!   than the snapshot holds (a save that truncates the file and writes the same text again),
-//!   and only another run reads the file as it is now.
+//! - A file whose stamp changed while a run went on ([`Watcher::after_run`]) is compared with the
+//!   text that the run consumed (the resident state remembers the last text read of each file),
+//!   not with the snapshot: a save that truncates the file and writes the snapshot's text again
+//!   may have let the run read the empty file, and another run follows; a rewrite of the bytes
+//!   that the run read (a test that writes a source again) starts none.
 //!
 //! Opening a file is the expensive part of loading a project on some machines (an on-access scan
 //! makes it 0.3 to 0.7 ms), and a stamp is a `stat`, so a project of a thousand modules costs a
@@ -95,16 +96,33 @@ impl Watcher {
         }
     }
 
-    /// Called when a run has finished: a file whose stamp is no longer the snapshot's was written
-    /// after the snapshot, so the run may have read a text that the snapshot does not hold (a run
-    /// reads a file again when its stamp changed). The next wait then returns at once, even when
-    /// the file holds the snapshot's text again by now.
-    pub fn after_run(&mut self) {
-        self.pending = self
-            .observation
-            .files
-            .iter()
-            .any(|(path, entry)| FileStamp::of(path) != entry.stamp);
+    /// Called when a run has finished, before its result is reported. A file whose stamp is no
+    /// longer the snapshot's was written after the snapshot, and the run read it again (a run
+    /// reads a file whose stamp changed), so what the run consumed is the text that `resident`
+    /// remembers for it, not the snapshot's. When the file holds another text now, the next wait
+    /// returns at once, even when that text is the snapshot's again (a truncate-and-restore
+    /// during the run). When it holds the consumed text, that text and the stamp taken before
+    /// reading it become the snapshot's, so neither this wait nor a later one runs again for it.
+    /// A file that `resident` does not remember (it was trimmed) counts as changed.
+    pub fn after_run(&mut self, resident: &crate::resident::ResidentState) {
+        let now = SystemTime::now();
+        let mut pending = false;
+        for (path, entry) in &mut self.observation.files {
+            let stamp = FileStamp::of(path);
+            if stamp == entry.stamp {
+                continue;
+            }
+            let consumed = resident.remembered_source(path);
+            match (consumed, fs::read(path)) {
+                (Some(consumed), Ok(bytes)) if bytes == consumed.as_bytes() => {
+                    entry.text = consumed.to_owned();
+                    entry.stamp = stamp;
+                    entry.verify_after = FileStamp::verify_after(stamp, now);
+                }
+                _ => pending = true,
+            }
+        }
+        self.pending = pending;
     }
 
     /// Returns when something that a run reads has changed since the last snapshot, and takes the
@@ -375,27 +393,54 @@ mod tests {
     }
 
     #[test]
-    fn a_file_written_during_a_run_starts_another_run_even_with_the_snapshot_text() {
+    fn a_file_written_during_a_run_is_compared_with_what_the_run_consumed() {
+        use crate::resident::{ResidentState, Scope, remember_source};
         let (_temporary, root) = project();
         let path = root.join("Main.tz");
+        // What a run consumed of the file: the resident state remembers the last text read.
+        let consumed = |text: &str| {
+            let mut state = ResidentState::new();
+            {
+                let _scope = Scope::enter(&mut state);
+                remember_source(
+                    &path,
+                    &fs::metadata(&path).unwrap(),
+                    SystemTime::now(),
+                    text,
+                );
+            }
+            state
+        };
         let mut watcher = Watcher::new(&root, false);
         // Nothing changed during the run: the wait polls as usual.
-        watcher.after_run();
+        watcher.after_run(&consumed("42\n"));
         assert!(!watcher.pending);
-        // During the run the file was truncated (the run read it so) and its text was written
-        // back: the stamp is not the snapshot's, though the text is.
-        fs::write(&path, "").unwrap();
+        // During the run the file was truncated, the run read it so, and the snapshot's text was
+        // written back: the stamp is not the snapshot's, and the text is not what the run read.
         fs::write(&path, "42\n").unwrap();
         set_modified(&path, SystemTime::now() + Duration::from_secs(5));
-        watcher.after_run();
+        watcher.after_run(&consumed(""));
         assert!(watcher.pending);
         assert_eq!(watcher.wait_for_change(), Wait::Changed);
         assert!(!watcher.pending);
-        // A poll alone would have absorbed the write: the text is the snapshot's.
+        // A poll alone would have absorbed that write: the text is the snapshot's.
         let mut absorbing = Watcher::new(&root, false);
         fs::write(&path, "42\n").unwrap();
         set_modified(&path, SystemTime::now() + Duration::from_secs(10));
         assert!(!absorbing.poll(SystemTime::now()));
+        // A run (a test) that writes the bytes that it read starts no run, now or at a poll.
+        let mut rewriting = Watcher::new(&root, false);
+        fs::write(&path, "42\n").unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(15));
+        rewriting.after_run(&consumed("42\n"));
+        assert!(!rewriting.pending);
+        assert!(!rewriting.poll(SystemTime::now() + Duration::from_secs(60)));
+        // The state forgot the file (it was trimmed): another run, to be sure.
+        let mut forgotten = Watcher::new(&root, false);
+        fs::write(&path, "42\n").unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(20));
+        forgotten.after_run(&ResidentState::new());
+        assert!(forgotten.pending);
     }
 
     #[test]

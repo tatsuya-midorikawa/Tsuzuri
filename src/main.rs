@@ -4743,6 +4743,9 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
             let _report = tsuzuri::timings::Report::start();
             cli(arguments, None, &mut io::stdout(), &mut io::stderr())
         };
+        // A file written during the run is compared with what the run consumed, before the result
+        // is reported: a client that acts on the status line (a touch) is seen by the polls.
+        watcher.after_run(&resident);
         if json {
             errln!(
                 io::stderr(),
@@ -4755,9 +4758,6 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
             );
         }
         resident.trim();
-        // A file written during the run may have been read in a state that the snapshot does not
-        // hold, and the run that follows reads it as it is now.
-        watcher.after_run();
         let _scope = tsuzuri::resident::Scope::enter(&mut resident);
         watcher.wait_for_change();
     }

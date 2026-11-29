@@ -192,6 +192,12 @@ impl ResidentState {
         true
     }
 
+    /// The last text that was read of the file at `path` (by a run or a snapshot of a watch), if
+    /// the state still holds it.
+    pub(crate) fn remembered_source(&self, path: &Path) -> Option<&str> {
+        self.sources.get(path).map(|entry| entry.value.as_str())
+    }
+
     /// Whether the compiler file is no longer the one that this process started from: it was
     /// replaced, rebuilt, or removed. A process that went on would write its caches and keys for
     /// a binary that it is not.
