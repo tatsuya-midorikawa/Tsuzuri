@@ -753,6 +753,11 @@ pub fn objc_extern_misuse(
             continue;
         }
         if let Type::Reference(inner, true) = parameter {
+            // M05: what the host writes to an out-parameter is no exception that a boundary
+            // caught.
+            if std_maybe_payload(inner, types).is_some_and(objc_exception) {
+                return Some(ObjcMisuse::Position);
+            }
             if objc_out_parameter(parameter, types)
                 || std_maybe_payload(inner, types).is_some_and(borrowed_object)
             {

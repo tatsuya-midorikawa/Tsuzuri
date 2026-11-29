@@ -30,7 +30,19 @@ extern class TzThrower : NSObject {
     nilReason :: unit -> Result<unit, ObjC.Exception>
     "pointFor:" point_for :: i64 -> Result<TzPoint, ObjC.Exception>
     "bigFor:" big_for :: i64 -> Result<TzBig, ObjC.Exception>
+    "write:error:" write_out :: i64 -> ref mut Maybe<TzCounted> -> Result<bool, ObjC.Exception>
+    "counted:" counted :: i64 -> TzCounted
 }
+
+// M23 with M05: what an out-parameter receives.
+@trusted
+extern class TzCounted : NSObject
+
+@trusted
+extern "tzhost_counted_live" def counted_live :: unit -> i64
+
+@trusted
+extern "tzhost_tag" def tag :: ref TzCounted -> i64
 
 // An owned buffer that the host allocates with `tsuzuri_alloc`.
 @trusted
@@ -218,6 +230,37 @@ def temporaries :: unit -> string = \() ->
         | Error e -> text (ref e)
     $"{reason} | {pair.a} {pair.b}"
 
+def tag_of :: ref Maybe<TzCounted> -> i64 = \place ->
+    match place with
+    | Maybe.Some c -> tag c
+    | Maybe.None -> 0
+
+// One call that writes the out-parameter and throws, one that writes it and returns, on a place
+// that holds an object (tag 7): the throw leaves the place as it was and stores nothing of what
+// the host wrote; the return stores the written object. Inside a pool, so that what the host
+// autoreleased is gone after it: then only the place's object is alive, and none after its drop.
+def out_round :: unit -> string * Maybe<TzCounted> = \() ->
+    let thrower = TzThrower.make ()
+    let mut place: Maybe<TzCounted> = Maybe.Some (TzThrower.counted (ref thrower) 7)
+    let thrown =
+        match TzThrower.write_out (ref thrower) 1 (ref mut place) with
+        | Ok _ -> "not caught"
+        | Error e -> text (ref e)
+    let kept = tag_of (ref place)
+    let returned =
+        match TzThrower.write_out (ref thrower) 0 (ref mut place) with
+        | Ok ok -> $"{ok}"
+        | Error e -> text (ref e)
+    ($"{thrown} | {kept} | {returned} {tag_of (ref place)}", place)
+
+def drop_place :: own Maybe<TzCounted> -> unit = \_place -> ()
+
+def out_params :: unit -> string = \() ->
+    let (line, place) = ObjC.with_autorelease_pool out_round
+    let held = counted_live ()
+    drop_place place
+    $"{line} | {held} {counted_live ()}"
+
 def run :: string -> string = \name ->
     if name == "nsexception" then nsexception ()
     elif name == "not_nsexception" then not_nsexception ()
@@ -231,6 +274,7 @@ def run :: string -> string = \name ->
     elif name == "tzroutine" then tzroutine_case ()
     elif name == "temporaries" then temporaries ()
     elif name == "records" then records ()
+    elif name == "out_params" then out_params ()
     else $"unknown case {name}"
 
 def report_case :: string -> unit = \name ->

@@ -469,6 +469,14 @@ tz.objc.join.<n>:
 - 後工程: `llvm::header_insertion`（`personality` の前、なければ ` !dbg ` の前、なければ ` {` の前）を `with_stack_probes`・`with_generated_section` が使い、`push_line` と `with_function_attribute` も `personality` の前に足す。`with_blocking_externs` は入力が `declare void @tsuzuri_tz_blocking_enter()` を持てば末尾に足さない（補助関数がその宣言を `intrinsics` に入れる）。
 - `ObjC.exception_name`・`exception_reason` の本体（`objc_exception_text`）: `objc_lookUpClass` が nil でなく `objc_opt_isKindOfClass` が真なら `-name`／`-reason`、そうでなく reason なら `class_respondsToSelector(object_getClass(e), @selector(description))` が真のとき `-description`。文字列は bundle で retain し、`-length`、`tz.alloc`、`-getCharacters:range:`（`[2 x i64]`）、`objc_release` の順で、コンパクト文字列では `tz.string.from_units` に渡す。送信は `blocking_externs` のプログラムで包む。
 
+### M23 との統合（2026-11-29、M23 の出荷の後）
+
+- 物体の出力引数（`ref mut Maybe<C>`）を持つ境界は、戻った経路でだけ `objc_storeStrong` で書き戻す。例外の経路では一時の領域を場所に置かず、retain も release もしない（場所は呼び出しの前の物体のまま。ARC の `@catch` と同じ）。
+- tzroutine を起動するプログラムでは、M23 は呼び出し・結果の retain・書き戻しを 1 つのブロッキングの包みに入れる。境界では書き戻しが補助関数の外にあるので、出力引数を持つ境界だけは包みを呼び出し元に移した: enter は補助関数の呼び出しの直前（`objc_boundary_call`。`BoundaryCall::caller_bracket`）、exit は戻った経路では書き戻しの後、例外の経路では `Error` を作る前。補助関数は包みを持たない（呼び出しの形の鍵も別になる）。
+- M23 の「W14 の `i64` の結果を書き戻しの前に変換して retain する」は、補助関数が既に retain した結果（`retain_plain`）には行わない（二重の retain をしない）。
+- `ref mut Maybe<ObjC.Exception>` の出力引数は `E1008` `objc_object_position`（ホストが書いた物体は境界が受けた例外ではない）。
+- テスト: `tests/objc_exceptions.rs` の `a_boundary_writes_an_out_parameter_back_only_when_the_call_returns`（メンバーと `extern def` のそれぞれで、例外の経路に書き戻しがなく、包みの enter・exit の位置）、E2E の `out_params`（`-write:error:` が書いてから投げると場所は呼び出しの前の物体のまま、書いて戻ると書いた物体。pool の後で生きているのは場所の物体だけで、drop の後は 0）。E2E のホストは `-fobjc-arc-exceptions` でコンパイルする（ARC の既定は例外の経路でホストの局所変数を release しないので、ホスト側の漏れが数に入る）。
+
 ### 見つけて直した不具合
 
 - M02 の族の判定は、メンバーの結果を構文のまま見ていたので、物体を型の別名（`type Made = NSObject`）か `std::Maybe<C>` で書くと族が当てはまらなかった。`copy`・`new` の +1 の結果を重ねて retain して漏らし、`init` の族は消費する受け手を借用として渡していた（init が受け手を解放した後に Tsuzuri がもう一度 release する）。境界の `Result` の別名と `std::Result` を正しく扱うために、`declare_objc_sends` は結果を `resolve_type` で解決してから族を決めるようにしたので、境界でないメンバーのこの不具合も同時に直った（Copilot の #161 の指摘。`docs/stability.md` に互換の変化を書いた。`tests/objc_exceptions.rs` の `aliases_and_qualified_results_keep_the_family`）。別名も `std::Maybe` も使わないメンバーの出力は変わらない（S2 の比較の対象には該当するメンバーがない）。

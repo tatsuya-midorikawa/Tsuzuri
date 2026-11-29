@@ -3,6 +3,7 @@
 // retain count tzhost_rc_now reads), and a C++ exception (tests/objc_exceptions_cxx.cpp). The names
 // and reasons are the expected lines of the cases.
 #import <Foundation/Foundation.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -33,6 +34,28 @@ typedef struct {
 void *tsuzuri_alloc(uint64_t size);
 
 static NSException *last;
+
+// M23 with M05: the objects that an out-parameter receives, counted between init and dealloc.
+static atomic_long counted_live;
+
+@interface TzCounted : NSObject
+@property(nonatomic) long tag;
+@end
+
+@implementation TzCounted
+- (instancetype)init {
+    self = [super init];
+    if (self) atomic_fetch_add(&counted_live, 1);
+    return self;
+}
+- (void)dealloc {
+    atomic_fetch_sub(&counted_live, 1);
+}
+@end
+
+long tzhost_counted_live(void) { return atomic_load(&counted_live); }
+
+long tzhost_tag(TzCounted *counted) { return counted.tag; }
 
 @interface TzThrower : NSObject
 @end
@@ -73,6 +96,20 @@ static NSException *last;
 - (struct TzBig)bigFor:(long)kind {
     if (kind == 1) @throw [NSException exceptionWithName:@"TzRecord" reason:@"big" userInfo:nil];
     return (struct TzBig){1.25, 2, 3, 4, 5, 6.75};
+}
+// Writes a new object to the out-parameter (autoreleased, as ARC writes `TzCounted **`), then
+// throws when `kind` is 1 or returns YES.
+- (BOOL)write:(long)kind error:(TzCounted **)error {
+    TzCounted *counted = [TzCounted new];
+    counted.tag = 40 + kind;
+    *error = counted;
+    if (kind == 1) @throw [NSException exceptionWithName:@"TzOut" reason:@"written, then thrown" userInfo:nil];
+    return YES;
+}
+- (TzCounted *)counted:(long)tag {
+    TzCounted *counted = [TzCounted new];
+    counted.tag = tag;
+    return counted;
 }
 - (void)nilReason {
     @throw [NSException exceptionWithName:@"TzNil" reason:nil userInfo:nil];

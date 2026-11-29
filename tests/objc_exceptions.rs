@@ -764,6 +764,145 @@ def main :: unit -> i32 = \\() ->
 }
 
 #[test]
+fn a_boundary_writes_an_out_parameter_back_only_when_the_call_returns() {
+    // M23 with M05: the object out-parameter's temporary is stored (`objc_storeStrong`) on the
+    // returned path only; the caught path leaves the place as it was. Where the scheduler runs,
+    // the caller brackets the helper's call with the writeback (the helper has no bracket of
+    // its own), and the caught path leaves the bracket at once.
+    let source = |main: &str| {
+        format!(
+            "\
+@trusted
+extern class NSObject : ObjC.Object
+
+@trusted
+extern class TzErr : NSObject
+
+@trusted
+extern class TzThrower : NSObject {{
+    \"write:error:\" write_out :: i64 -> ref mut Maybe<TzErr> -> Result<bool, ObjC.Exception>
+}}
+
+@trusted
+extern \"tzhost_out\" def host_out :: ref mut Maybe<TzErr> -> Result<i64, ObjC.Exception>
+
+def work :: ref TzThrower -> i64 = \\thrower ->
+    let mut place: Maybe<TzErr> = Maybe.None
+    let a =
+        match TzThrower.write_out thrower 1 (ref mut place) with
+        | Ok _ -> 1
+        | Error _ -> 2
+    let b =
+        match host_out (ref mut place) with
+        | Ok v -> v
+        | Error _ -> 3
+    a + b
+
+{main}"
+        )
+    };
+    let spawning = apple(
+        &accepts(&source(
+            "def main :: unit -> i32 = \\() ->\n    tzroutine {\n        let _n = 1\n    }\n    0\n",
+        )),
+        llvm::Entry::Console,
+    );
+    let library = apple(
+        &accepts(&source("export def run :: i64 = \\() -> 0\n")),
+        llvm::Entry::Library,
+    );
+    for (ir, bracketed) in [(&spawning, true), (&library, false)] {
+        // The helpers have no bracket of their own and store nothing.
+        for header in personalities(ir) {
+            let at = header.find("@tz.objc.boundary.").unwrap();
+            let name = header[at..].split('(').next().unwrap();
+            let lines = body(ir, &format!("{name}("));
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.contains("@tsuzuri_tz_blocking_")
+                        || line.contains("@objc_storeStrong")),
+                "{}",
+                lines.join("\n")
+            );
+        }
+        // The member's send lowers in `work`; the extern function's call in its own function.
+        for function in ["@tz.fn.Main.work(", "@tz.fn.Main.host_out("] {
+            let lines = body(ir, function);
+            let calls: Vec<usize> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.contains(" @tz.objc.boundary."))
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(calls.len(), 1, "{}", lines.join("\n"));
+            let call = calls[0];
+            assert_eq!(
+                lines[call - 1].trim() == "call void @tsuzuri_tz_blocking_enter()",
+                bracketed,
+                "{}",
+                lines[call - 1]
+            );
+            // `br i1 %caught, label %<catch>, label %<ok>`; the caught block comes first.
+            let branch = (call..lines.len())
+                .find(|&index| lines[index].trim_start().starts_with("br i1 "))
+                .unwrap();
+            let labels: Vec<&str> = lines[branch]
+                .split("label %")
+                .skip(1)
+                .map(|label| label.trim_end_matches(", ").trim())
+                .collect();
+            let start = |label: &str| {
+                lines
+                    .iter()
+                    .position(|line| *line == format!("{label}:"))
+                    .unwrap()
+            };
+            let (caught, returned) = (start(labels[0]), start(labels[1]));
+            assert!(caught < returned);
+            let caught_block = &lines[caught..returned];
+            assert!(
+                !caught_block
+                    .iter()
+                    .any(|line| line.contains("@objc_storeStrong")),
+                "{}",
+                caught_block.join("\n")
+            );
+            assert_eq!(
+                caught_block
+                    .iter()
+                    .filter(|line| line.contains("call void @tsuzuri_tz_blocking_exit()"))
+                    .count(),
+                usize::from(bracketed),
+                "{}",
+                caught_block.join("\n")
+            );
+            let join = (returned..lines.len())
+                .find(|&index| lines[index].contains(" = phi "))
+                .unwrap();
+            let returned_block = &lines[returned..join];
+            let store = returned_block
+                .iter()
+                .position(|line| line.contains("call void @objc_storeStrong("))
+                .unwrap_or_else(|| panic!("{}", returned_block.join("\n")));
+            let exit = returned_block
+                .iter()
+                .position(|line| line.contains("call void @tsuzuri_tz_blocking_exit()"));
+            if bracketed {
+                assert!(exit.unwrap() > store, "{}", returned_block.join("\n"));
+            } else {
+                assert!(exit.is_none(), "{}", returned_block.join("\n"));
+            }
+        }
+    }
+    // An out-parameter never yields an `ObjC.Exception`: only a boundary makes one.
+    assert_kind(
+        "@trusted\nextern \"f\" def f :: ref mut Maybe<ObjC.Exception> -> bool\n",
+        DiagnosticKind::ObjcObjectPosition,
+    );
+}
+
+#[test]
 fn header_passes_insert_before_the_personality() {
     // The boundary's helper in a program that spawns (`"probe-stack"`), with debug information
     // and frame pointers: every pass keeps the attributes and the section before `personality`,

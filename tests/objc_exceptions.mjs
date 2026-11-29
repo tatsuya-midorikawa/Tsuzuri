@@ -81,6 +81,11 @@ const expected = {
   // - `records`: `-pointFor:` returns (1.5, 2.5) in registers, `-bigFor:` (1.25 … 6.75) through
   //   `sret`, `tzhost_text` the owned "ok"; each throws when asked to.
   records: "1.5 2.5 | TzRecord: point | 1.25 6.75 | TzRecord: big | ok | TzText: owned buffer",
+  // - `out_params` (M23): `-write:error:` writes a new object (tag 40 + kind) to the out-parameter
+  //   and throws for kind 1: the place keeps the object with tag 7; for kind 0 it returns YES and
+  //   the place holds the object with tag 40. After the pool only that object is alive, and none
+  //   once the place is dropped.
+  out_params: "TzOut: written, then thrown | 7 | true 40 | 1 0",
 };
 
 // The cases that end the process: a C++ exception is not caught (and the search stops before any
@@ -147,8 +152,12 @@ const env = { ...process.env, TSUZURI_CACHE_DIR: "" };
 let ran = 0;
 try {
   const hostObject = join(scratch, "host.o");
+  // `-fobjc-arc-exceptions`: ARC releases the host's own locals on the exception path too, so
+  // the counts of `out_params` see what the program keeps, not what ARC's default leaves behind
+  // (it skips those releases, as the language reference says).
   must(clang, [
     "-fobjc-arc",
+    "-fobjc-arc-exceptions",
     "-O2",
     "-mmacosx-version-min=12.0",
     ...sysroot,
