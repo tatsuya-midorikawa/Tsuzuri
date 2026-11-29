@@ -2268,7 +2268,7 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
     if new
         .members
         .iter()
-        .all(|member| !matches!(member.kind, "method" | "objc member"))
+        .all(|member| !matches!(member.kind, "method" | "objc member" | "protocol member"))
     {
         let common = |item: &Item, other: &BTreeMap<String, usize>| -> Vec<String> {
             item.members

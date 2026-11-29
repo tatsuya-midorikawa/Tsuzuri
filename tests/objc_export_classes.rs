@@ -765,6 +765,53 @@ def main :: unit -> i32 = \\() ->
         String::from_utf8_lossy(&diff_opt.stdout)
     );
 
+    // Reordering unchanged protocol selectors is compatible (not a layout/order break).
+    let v_ord1 = temp_project(
+        "tools-proto-ord1",
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+            ),
+            (
+                "Main.tz",
+                &src.replace(
+                    proto_orig,
+                    "extern \"TzUiProto\" protocol UiProto {\n    \"refresh\" refresh :: unit -> i64\n    optional \"layoutHeight\" layout_height :: unit -> i64\n}",
+                ),
+            ),
+        ],
+    );
+    let v_ord2 = temp_project(
+        "tools-proto-ord2",
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"uiprobe\"\nversion = \"0.1.0\"\nedition = \"2028\"\n",
+            ),
+            (
+                "Main.tz",
+                &src.replace(
+                    proto_orig,
+                    "extern \"TzUiProto\" protocol UiProto {\n    optional \"layoutHeight\" layout_height :: unit -> i64\n    \"refresh\" refresh :: unit -> i64\n}",
+                ),
+            ),
+        ],
+    );
+    let diff_ord = Command::new(bin())
+        .args(["api-diff", "--json"])
+        .arg(&v_ord1)
+        .arg(&v_ord2)
+        .output()
+        .unwrap();
+    assert!(
+        diff_ord.status.success(),
+        "reordering protocol selectors must be compatible: {}",
+        String::from_utf8_lossy(&diff_ord.stdout)
+    );
+    let _ = fs::remove_dir_all(&v_ord1);
+    let _ = fs::remove_dir_all(&v_ord2);
+
     // Private implementation functions (and their transitive private callees) on `extern class export`
     // are rooted in library and filtered-test emission as well as console executables.
     let reach_src = "\

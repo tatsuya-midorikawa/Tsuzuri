@@ -1034,11 +1034,12 @@ impl FunctionEmitter<'_, '_> {
         // Objective-C image pops the pool of a tzroutine that gives its thread back: inside the
         // blocking call the tzroutine is not preempted and stays on its thread. (A call with the
         // bundle retains in the same instruction, which the pass brackets as one line.)
-        // M05: a boundary's helper retains the plain result inside its own bracket or inside the
-        // caller's, which `objc_boundary_call` opened before the helper's call.
-        let bracket_retain = paths.is_none()
-            && ((retain_result && convert_ptr_result) || retain_block_result)
-            && self.globals.blocking_externs;
+        // M05, M04: a boundary's helper (`objc_boundary_call`) retains a plain `+0` object or `+0`
+        // Block result inside its own `ok:` blocking interval before `tsuzuri_tz_blocking_exit`
+        // (or inside the caller's `caller_bracket` when `writes_objects` is set), so `bracket_retain`
+        // applies only when `paths.is_none()`.
+        let needs_plain_retain = (retain_result && convert_ptr_result) || retain_block_result;
+        let bracket_retain = paths.is_none() && needs_plain_retain && self.globals.blocking_externs;
         let bracket = bracket_retain || bracket_objects;
         if bracket && paths.is_none() {
             self.instruction("call void @tsuzuri_tz_blocking_enter()");

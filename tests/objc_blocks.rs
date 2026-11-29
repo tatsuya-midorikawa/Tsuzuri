@@ -483,6 +483,16 @@ extern class TzFactory : NSObject {
 extern \"c_canon_blk\" def c_canon_i64 :: ref mut Maybe<NSError> -> i64
 @trusted
 extern \"c_canon_blk\" def c_canon_blk :: ref mut Maybe<NSError> -> ObjC.Block<(i64 -> i64)>
+@trusted
+extern \"c_risky_blk\" def c_risky_blk :: unit -> Result<ObjC.Block<(i64 -> i64)>, ObjC.Exception>
+
+def unit_implicit :: i64 -> i64 = \\tok -> tok + 1
+def unit_explicit :: i64 -> unit -> i64 = \\tok () -> tok + 2
+
+export def test_unit_blocks :: i64 = \\() ->
+    let b1 = ObjC.block unit_implicit 10
+    let b2 = ObjC.block unit_explicit 20
+    ObjC.call_block (ref b1) () + ObjC.call_block (ref b2) ()
 
 def test_family :: ref TzFactory -> i64 = \\f ->
     let a = TzFactory.copy_handler ()
@@ -499,12 +509,15 @@ export def test_boundary_and_out :: i64 = \\() ->
     let r1 = match TzFactory.risky_handler () with
         | Result.Ok b -> ObjC.call_block (ref b) 4
         | Result.Error _ -> 0
+    let r1b = match c_risky_blk () with
+        | Result.Ok b -> ObjC.call_block (ref b) 4
+        | Result.Error _ -> 0
     let mut e1: Maybe<NSError> = Maybe.None
     let b2 = TzFactory.handler_err (ref mut e1)
     let mut e2: Maybe<NSError> = Maybe.None
     let _ = c_canon_i64 (ref mut e2)
     let b3 = c_canon_blk (ref mut e2)
-    r1 + ObjC.call_block (ref b2) 5 + ObjC.call_block (ref b3) 6
+    r1 + r1b + ObjC.call_block (ref b2) 5 + ObjC.call_block (ref b3) 6
 ",
     );
     let edge_ir = apple(&edge_mod, llvm::Entry::Library);
@@ -566,5 +579,30 @@ export def test_boundary_and_out :: i64 = \\() ->
         canon_body.find("@objc_retainBlock(").unwrap()
             < canon_body.find("@objc_storeStrong(").unwrap(),
         "{canon_body}"
+    );
+    // Zero-argument Block wrappers handle both `i64 -> R` (1 Tsuzuri arg) and `i64 -> unit -> R` (passes `i8 0`).
+    let (_, wrap_imp_rest) = edge_ir
+        .split_once("@tz.callback.objc-block.Main.unit_implicit(ptr %block)")
+        .unwrap();
+    let (wrap_imp_body, _) = wrap_imp_rest.split_once("\n}\n").unwrap();
+    assert!(
+        wrap_imp_body.contains("call i64 @tz.fn.Main.unit_implicit(i64 "),
+        "{wrap_imp_body}"
+    );
+    let (_, wrap_exp_rest) = edge_ir
+        .split_once("@tz.callback.objc-block.Main.unit_explicit(ptr %block)")
+        .unwrap();
+    let (wrap_exp_body, _) = wrap_exp_rest.split_once("\n}\n").unwrap();
+    assert!(wrap_exp_body.contains(", i8 0)"), "{wrap_exp_body}");
+    // `extern def` boundary `c_risky_blk` also retains inside `@tz.objc.boundary.1` before `blocking_exit`.
+    let (_, bnd1_rest) = edge_ir
+        .split_once("define internal { i1, ptr, ptr } @tz.objc.boundary.1(")
+        .unwrap();
+    let (bnd1_body, _) = bnd1_rest.split_once("\n}\n").unwrap();
+    let (_, ok1_part) = bnd1_body.split_once("\nok:\n").unwrap();
+    assert!(
+        ok1_part.find("@objc_retainBlock(").unwrap()
+            < ok1_part.find("@tsuzuri_tz_blocking_exit()").unwrap(),
+        "{bnd1_body}"
     );
 }

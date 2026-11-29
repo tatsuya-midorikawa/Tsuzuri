@@ -133,6 +133,10 @@ def on_fetch :: ref TzBlockFetcher -> i64 -> ref ObjC.Block<(i64 -> unit)> -> un
     let _ = tok |> Anchor.update (\(_old: Maybe<ObjC.Block<(i64 -> unit)>>) -> Maybe.Some (ObjC.copy_block completion))
     ()
 
+def on_dispatch_unit :: i64 -> unit -> unit = \tok () ->
+    let _ = Anchor.update (\(n: i64) -> n + 100) tok
+    ()
+
 def on_nested_apply :: i64 -> ref ObjC.Block<(i64 -> i64)> -> i64 = \tok inner ->
     tok + ObjC.call_block inner 15
 
@@ -158,8 +162,11 @@ def run_case :: ref string -> i32 = \mode ->
     if mode == "dispatch" then
         let total = Anchor.create 0
         let b = ObjC.block on_dispatch (Anchor.token (ref total))
+        let bu = ObjC.block on_dispatch_unit (Anchor.token (ref total))
         host_dispatch_sync (ref b)
-        do! IO.writeln $"{read_i64 (ref total)}"
+        host_dispatch_sync (ref bu)
+        let res = read_i64 (ref total) - 100
+        do! IO.writeln $"{res}"
         0
     elif mode == "call_now" then
         let total = Anchor.create 0

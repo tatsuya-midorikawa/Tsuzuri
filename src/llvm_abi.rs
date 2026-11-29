@@ -1230,6 +1230,16 @@ fn objc_callable_body(
     };
     let mut copy_backs: Vec<(String, String, &'static str, usize, bool)> = Vec::new();
     let effective_params: &[Type] = if matches!(explicit_params, [Type::Unit]) {
+        // A zero-argument Block or IMP may bind a Tsuzuri function that either omits the trailing
+        // `unit` parameter (`def f :: i64 -> R`) or writes it explicitly (`def f :: i64 -> unit -> R`).
+        if function.signature.parameters.len() > prefix_len {
+            if function.read_by_default.get(prefix_len).copied() == Some(true) {
+                let spilled = emitter.spill(&Type::Unit, "0");
+                values.push(format!("ptr {spilled}"));
+            } else {
+                values.push("i8 0".into());
+            }
+        }
         &[]
     } else {
         explicit_params
