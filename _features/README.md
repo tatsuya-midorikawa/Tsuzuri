@@ -333,6 +333,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | TZ14 | [spawn しないプログラムの `Parallel.*` でも、スレッドの記憶域を読むランタイムの IR 関数を `noinline` にする](_completed/TZ14-thread-storage-across-parallel-waits.md) | P2 | S | TZ10, TZ11 | done（spawn せず `Parallel.*` を呼ぶネイティブのプログラムのうち、手伝いの tzroutine が待ちうるもの（入れ子の `Parallel.*`、ポインターを通す呼び出しや extern に届くコールバック。IR の保守的な解析）で、`--allocator small` の `tz_small_realloc` を `noinline` にする。横取りの検査は入れず、ほかのプログラムの IR は 1 byte も変わらない。すべてに付けると `Vec` を伸ばす核が 17 % 遅くなったので D1 を狭めた。`-O3` の SIGSEGV と TSan のデータ競合を再現して直した） |
 | TZ15 | [ランタイムの IR の断片を改行で終え、次の断片が閉じ括弧の行から始まらないようにする](_completed/TZ15-runtime-ir-pieces-newline.md) | P3 | S | TZ02, TZ10, TZ14 | done（2026-11-08。`src/runtime/` のすべての `.ll` が改行で終わり（単体テスト `runtime_pieces_end_with_a_newline` が保つ）、つないだ IR に `}` の後に同じ行で何かが続く行は無い。spawn するか `Parallel.*` を呼ぶネイティブのプログラムでは、以前は `}define` の行にあった関数（`@tz.string.copy`・`@tz.closure.clone` など）の見出しにも `"probe-stack"="inline-asm"` が付き（Windows を除く）、その関数を通してだけ重い呼び出しに数えられていたループの横取りの検査（検査が残らなければ `@tz.preempt.poll` の定義も）が消える。174 の project の IR の違いは、行の分割、`rc`・`recursive_types` の `@tz.closure.clone` の probe、空の行 1 つ（ネイティブの `effects_sweep`、wasm32 の `concurrency`）と、スタック検査の動く wasm32 の build で分かれた行の関数の入口に入る `@tz.stack.check` の呼び出し（9 個の project に 1 つずつ）だけで、横取りの検査と `noinline` の付き方・実行結果・診断は変わらない。`runtime_definitions`・`ir_lines`・`definition_start` などの継ぎ目の処理は、別の形でつないだ IR への備えとして残す） |
 | TZ16 | [tzroutine のランタイムの C のテストが CI でときどき落ちる（Windows x64 の `stack_size` は Xeon Platinum 8573C の runner だけで、`donor` の spinning の数は Windows x64 と Linux arm64 の ThreadSanitizer で）](TZ16-runtime-test-flakes.md) | P2 | M | TZ01, TZ02, TZ08 | todo |
+| TZ17 | [単一の結果を返す 1 回消費の並行ジョブハンドル（`Job<'a>`）](TZ17-job-handle.md) | P2 | S | TZ02, TZ03, A30 | todo |
 
 ### W. Tsuzuri だけで Win32 のアプリを書く（D-63）
 
@@ -1419,3 +1420,11 @@ NC09・NC10・NC11 の実装中（PR #153）に見つけ、その PR では書�
 - G46 と F16 は互いに独立で、順を問わない。
 - F16 は計測（手順 1）が先で、その結果でヒントをやめるか条件を狭めるかが決まる。`benchmarks/` の 19 個のうち 9 個のプログラムがヒントを持つ。
 - 同じ作業で見つけたもののうち、Tsuzuri-Reference の網羅検査の未同期（`Linalg` のページ、`Tensor` の 140 関数、`ExternAddr`、`ZUtf8String`、`W1011`、`--framework`・`--rpath`）は、`_features/` のチケットではなく Tsuzuri-Reference の側の作業なので起票していません（Tsuzuri-Reference の PR #5 の説明に一覧があります）。
+
+## 追加チケット（2026-11-29。単一結果の並行ジョブハンドル `Job<'a>`：案 C + `Job<'a>`）
+
+C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの検討、および現行仕様維持案（案 C）での記述対比（HEAD `77689df5`）を経て、利用者の指示「案C + Job<'a> を定義する方向で進めてほしい。実現のための開発チケットを `_features` に作成して。」に基づき、[TZ17](TZ17-job-handle.md) を起票した。共通の記録は [GUIDE D-68](GUIDE.md#d-68-単一結果の並行ジョブハンドル-jobtz17) にある。
+
+| 種別 | チケット | 概要 | 承認 |
+| --- | --- | --- | --- |
+| 機能 | [TZ17](TZ17-job-handle.md) | 言語構文・組み込み関数・C ランタイムを増やさず（案 C）、`Channel`（容量 1）・`SendOnly`・`ReceiveOnly`・`Owned.Function`・`tzroutine` の上に純粋な Tsuzuri で組んだ opt-in 標準モジュール `std/Job.tz`（`Job<'a>`、`Job.spawn`・`wait`・`try_wait`・`into_channel`）を追加する | 承認済み（D-68） |
