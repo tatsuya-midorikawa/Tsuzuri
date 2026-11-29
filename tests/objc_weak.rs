@@ -161,6 +161,11 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
         ),
         DiagnosticKind::ObjcTargetNotClass,
     );
+    // In a type argument that no field stores (the third Copilot review of #160).
+    rejects(
+        &with_classes("def f :: ref Anchor<ObjC.Weak<i64>> -> i64 = \\_a -> 0\n0\n"),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
     // The same generic function at an object type is a weak reference.
     accepts(&with_classes(
         "def helper :: 'a -> i64 = \\_value ->\n    let _w: Maybe<ObjC.Weak<'a>> = None\n    0\n\ndef f :: unit -> i64 = \\() ->\n    let window = make ()\n    helper window\n\nf ()\n",
@@ -383,13 +388,22 @@ export def run :: i64 = \\() ->
     if Maybe.is_some (ref (ObjC.load_weak (ref weak))) then 1 else 0
 ",
     ));
-    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap_err();
-    assert_eq!(wasm.kind, Some(DiagnosticKind::AbiNativeOnly.id()));
-    for triple in [Triple::X86_64LinuxGnu, Triple::Aarch64LinuxGnu] {
-        let _guard = PlatformScope::enter(Platform::new(Some(triple)));
-        let other = llvm::emit(&module, llvm::Entry::Library).unwrap_err();
-        assert_eq!(other.kind, Some(DiagnosticKind::AbiAppleOnly.id()));
+    // A value that only ever holds `None` still drops through `objc_destroyWeak`: the third
+    // Copilot review of #160.
+    let drop_only = accepts(
+        "export def run :: i64 = \\() ->\n    let _w: Maybe<ObjC.Weak<ObjC.Object>> = None\n    1\n",
+    );
+    for module in [&module, &drop_only] {
+        let wasm = llvm::emit_target(module, llvm::Entry::Library, true).unwrap_err();
+        assert_eq!(wasm.kind, Some(DiagnosticKind::AbiNativeOnly.id()));
+        for triple in [Triple::X86_64LinuxGnu, Triple::Aarch64LinuxGnu] {
+            let _guard = PlatformScope::enter(Platform::new(Some(triple)));
+            let other = llvm::emit(module, llvm::Entry::Library).unwrap_err();
+            assert_eq!(other.kind, Some(DiagnosticKind::AbiAppleOnly.id()));
+        }
     }
+    // On an Apple target the same program builds.
+    apple(&drop_only, llvm::Entry::Library);
 }
 
 #[test]

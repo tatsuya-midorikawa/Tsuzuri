@@ -12178,9 +12178,42 @@ fn validate_objc_builtins(
     Ok(())
 }
 
+/// M23: the first `T` of an `ObjC.Weak<T>` in `ty` that is not an Objective-C object type: in
+/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), element,
+/// reference and function type. A type variable is judged where it is substituted.
+fn objc_weak_misuse(ty: &Type, types: &TypeContext<'_>) -> Option<Type> {
+    if let Some(target) = ty.objc_weak_target(types)
+        && !target.is_objc_object()
+        && !target.contains_unknown()
+    {
+        return Some(target.clone());
+    }
+    let parts: Vec<&Type> = match ty {
+        Type::Record(_, arguments) | Type::Union(_, arguments) => arguments.iter().collect(),
+        Type::Array(inner)
+        | Type::ArrayView(inner)
+        | Type::List(inner)
+        | Type::Vec(inner)
+        | Type::FixedArray(inner, _)
+        | Type::Shared(inner, _)
+        | Type::Once(inner)
+        | Type::FnPtr(inner)
+        | Type::Reference(inner, _) => vec![inner.as_ref()],
+        Type::Tuple(elements) => elements.iter().collect(),
+        Type::Function(parameters, result) => parameters
+            .iter()
+            .chain(std::iter::once(result.as_ref()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    parts
+        .into_iter()
+        .find_map(|part| objc_weak_misuse(part, types))
+}
+
 /// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C
-/// object type. `Validation::check` reports it for every type that it validates (signatures,
-/// record fields and every expression type after substitution, also inside function types).
+/// object type. `validate_size` reports it for every type that it validates (signatures, record
+/// fields and every expression type after substitution).
 fn objc_weak_target_error(target: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::ObjcTargetNotClass,
@@ -14946,6 +14979,10 @@ fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize
     if ty.contains_error() {
         return Ok(0);
     }
+    // M23: a weak reference is to an Objective-C object, wherever the type writes one.
+    if let Some(target) = objc_weak_misuse(ty, types) {
+        return Err(objc_weak_target_error(&target, types, span));
+    }
     Validation {
         layouts: Layouts::new(*types),
         instances: BTreeSet::new(),
@@ -15268,14 +15305,6 @@ impl Validation<'_> {
                 // only needs its substituted fields checked, once per call.
                 if self.instances.insert(ty.clone()) {
                     let types = self.layouts.types;
-                    // M23: a weak reference is to an Objective-C object. This runs on every type
-                    // after substitution, also inside function types.
-                    if let Some(target) = ty.objc_weak_target(&types)
-                        && !target.is_objc_object()
-                        && !target.contains_unknown()
-                    {
-                        return Err(objc_weak_target_error(target, &types, span));
-                    }
                     let record = &types.records[*id];
                     for (index, field) in types.record_fields(*id, args).into_iter().enumerate() {
                         polymorph::bounded_type(&field, span)?;

@@ -4771,8 +4771,42 @@ pub(crate) fn validate_objc_target(
         };
         payload.is_objc_object()
     };
+    // M23: a value that owns an `ObjC.Weak` drops through `objc_destroyWeak`, even one that only
+    // ever holds `None` (`Maybe<ObjC.Weak<C>>`), so a reached function that has one is a use.
+    let types = module.types();
+    let weak_loaded = module
+        .records
+        .iter()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak");
+    let mut weak_types: BTreeMap<Type, bool> = BTreeMap::new();
+    let mut holds_weak = |ty: &Type| -> bool {
+        *weak_types
+            .entry(ty.clone())
+            .or_insert_with(|| ty.holds_objc_weak(&types))
+    };
     for &id in reachable {
         let function = &module.functions[id];
+        if weak_loaded && !matches!(function.body.kind, TypedExprKind::HostCall(..)) {
+            let mut span = function
+                .signature
+                .parameters
+                .iter()
+                .chain(std::iter::once(&function.signature.result))
+                .any(&mut holds_weak)
+                .then_some(function.span);
+            let mut pending = vec![&function.body];
+            while span.is_none()
+                && let Some(expression) = pending.pop()
+            {
+                if holds_weak(&expression.ty) {
+                    span = Some(expression.span);
+                }
+                pending.extend(expression.children());
+            }
+            if let Some(span) = span {
+                return Err(objc_target_error(wasm, span));
+            }
+        }
         let span = if let TypedExprKind::HostCall(import, _) = &function.body.kind {
             // M02: a message send is a use whatever its types are.
             (import.objc.is_some()
@@ -4789,21 +4823,27 @@ pub(crate) fn validate_objc_target(
         let Some(span) = span else {
             continue;
         };
-        return Err(if wasm {
-            Diagnostic::of(
-                DiagnosticKind::AbiNativeOnly,
-                "Objective-C classes and 'ObjC' need the Objective-C runtime, which WebAssembly targets do not have; build for aarch64-apple-darwin",
-                span,
-            )
-        } else {
-            Diagnostic::of(
-                DiagnosticKind::AbiAppleOnly,
-                "Objective-C classes and 'ObjC' need an Apple target; build for aarch64-apple-darwin",
-                span,
-            )
-        });
+        return Err(objc_target_error(wasm, span));
     }
     Ok(())
+}
+
+/// M01: `E1008` `abi_native_only` on WebAssembly and `abi_apple_only` on another native target for
+/// a reached use of Objective-C at `span`.
+fn objc_target_error(wasm: bool, span: Span) -> Diagnostic {
+    if wasm {
+        Diagnostic::of(
+            DiagnosticKind::AbiNativeOnly,
+            "Objective-C classes and 'ObjC' need the Objective-C runtime, which WebAssembly targets do not have; build for aarch64-apple-darwin",
+            span,
+        )
+    } else {
+        Diagnostic::of(
+            DiagnosticKind::AbiAppleOnly,
+            "Objective-C classes and 'ObjC' need an Apple target; build for aarch64-apple-darwin",
+            span,
+        )
+    }
 }
 
 /// Tsuzuri signature. Unreached declarations do not become imports and are ignored.
