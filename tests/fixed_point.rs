@@ -103,6 +103,11 @@ fn strict_literals_reject_inexact_or_overflowing_values_at_compile_time() {
         DiagnosticKind::FixedPointLiteralInexact,
     );
     rejects_kind(
+        "let x: fix64<0> = 1e-9223372036854775808\n0",
+        "E1003",
+        DiagnosticKind::FixedPointLiteralInexact,
+    );
+    rejects_kind(
         "let x: fix64<2> = 100000000000000000.0\n0",
         "E1003",
         DiagnosticKind::FixedPointLiteralOutOfRange,

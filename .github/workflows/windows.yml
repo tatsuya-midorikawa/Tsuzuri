@@ -262,9 +262,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WASM heap failed: $LASTEXITCODE" }
           node tests/small_allocator.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "Small allocator failed: $LASTEXITCODE" }
-      - name: Numeric casts
+      - name: Numeric casts and decimal/fixed-point suites (D15, D17)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/numeric_casts.mjs target/release/tsuzuri.exe
+        run: |
+          node tests/numeric_casts.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "Numeric casts failed: $LASTEXITCODE" }
+          node tests/decimal_fast_path.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "decimal_fast_path.mjs failed: $LASTEXITCODE" }
+          node tests/features.mjs target/release/tsuzuri.exe fixed_point
+          if ($LASTEXITCODE -ne 0) { throw "features.mjs fixed_point failed: $LASTEXITCODE" }
+          node tests/fixed_point.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "fixed_point.mjs failed: $LASTEXITCODE" }
+          node tests/features.mjs target/release/tsuzuri.exe job
+          if ($LASTEXITCODE -ne 0) { throw "features.mjs job failed: $LASTEXITCODE" }
       - name: Memory and LLVM fact semantics
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:

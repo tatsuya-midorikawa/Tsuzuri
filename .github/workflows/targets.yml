@@ -350,7 +350,16 @@ jobs:
           node tests/features.mjs target/release/tsuzuri sync_types
           node tests/features.mjs target/release/tsuzuri sync_single
           node tests/features.mjs target/release/tsuzuri context
+          node tests/features.mjs target/release/tsuzuri job
           node tests/features.mjs target/release/tsuzuri parallel_scheduler
+      - name: Decimal BID fast path and fixed-point primitives (D15, D17)
+        if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
+        run: |
+          export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
+          export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
+          node tests/decimal_fast_path.mjs target/release/tsuzuri
+          node tests/features.mjs target/release/tsuzuri fixed_point
+          node tests/fixed_point.mjs target/release/tsuzuri
       # E14 and B10: trap boundaries and failure domains. trap_return.mjs builds C hosts of --trap-mode return objects and IR
       # and the runtime's own unit tests (tests/trap_boundary_runtime.c, tests/domain_runtime.c); domain.mjs runs Domain.run
       # through run, build and test and a C host that alternates 10,000 successes and traps with no block left alive;

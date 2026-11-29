@@ -161,12 +161,6 @@ instance TensorElement<i64> {
     fn of_le_bytes offset count bytes = TensorCodec.__of_bytes offset count bytes
 }
 
-instance TensorElement<fix64<S>> {
-    fn element_type _unit = ElementType { dtype: I64 }
-    fn to_le_bytes values = TensorCodec.__to_bytes values
-    fn of_le_bytes offset count bytes = TensorCodec.__of_bytes offset count bytes
-}
-
 instance TensorElement<i8u> {
     fn element_type _unit = ElementType { dtype: U8 }
     fn to_le_bytes values = TensorCodec.__to_bytes values

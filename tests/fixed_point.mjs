@@ -87,23 +87,35 @@ fn div_s4 a b =
   }
   console.log(`fixed_point: ${samples.length * samples.length * 4 * 2} BigInt oracle checks at WASM -O0/-O3 passed (0 imports)`);
 
-  // 2. --overflow-report via `tsuzuri test`
+  // 2. --overflow-report via `tsuzuri run --overflow-report` (exit 0 + warnings) and `tsuzuri test` (exit 1 on overflow)
   const ovfDir = mkdtempSync(join(tmpdir(), "tsuzuri-fixed-ovf-"));
   try {
-    const ovfSrc = join(ovfDir, "OverflowCheck.tz");
-    writeFileSync(ovfSrc, `test "wraps_and_reports" =
+    const ovfRunSrc = join(ovfDir, "Main.tz");
+    writeFileSync(ovfRunSrc, `def main :: unit -> i32 = \\() ->
     let big: fix64<2> = Fixed.from_raw 9223372036854775807i64
     let a = big + 0.01
     let b = big * 2.00
     let c = big / 0.10
     assert (Fixed.to_raw a < 0 && Fixed.to_raw b != 0 && Fixed.to_raw c != 0)
+    0i32
 `);
-    const testRes = run(bin, ["test", ovfSrc]);
-    const combined = `${testRes.stdout}\n${testRes.stderr}`;
-    assert.match(combined, /\(fix64<2> add\)/, combined);
-    assert.match(combined, /\(fix64<2> mul\)/, combined);
-    assert.match(combined, /\(fix64<2> div\)/, combined);
-    console.log("fixed_point: --overflow-report detected fix64<2> add/mul/div sites");
+    const runRes = run(bin, ["run", "--overflow-report", ovfRunSrc]);
+    assert.equal(runRes.status, 0, `expected status 0:\n${runRes.stdout}\n${runRes.stderr}`);
+    assert.match(runRes.stderr, /\(fix64<2> add\)/, runRes.stderr);
+    assert.match(runRes.stderr, /\(fix64<2> mul\)/, runRes.stderr);
+    assert.match(runRes.stderr, /\(fix64<2> div\)/, runRes.stderr);
+    rmSync(ovfRunSrc);
+
+    const ovfTestSrc = join(ovfDir, "OverflowCheck.tz");
+    writeFileSync(ovfTestSrc, `test "wraps_and_reports" =
+    let big: fix64<2> = Fixed.from_raw 9223372036854775807i64
+    let a = big + 0.01
+    assert (Fixed.to_raw a < 0)
+`);
+    const testRes = run(bin, ["test", ovfTestSrc]);
+    assert.equal(testRes.status, 1, `expected status 1 when overflow occurs in test:\n${testRes.stdout}\n${testRes.stderr}`);
+    assert.match(`${testRes.stdout}\n${testRes.stderr}`, /failure: integer overflow wrapped.*\(fix64<2> add\)/);
+    console.log("fixed_point: --overflow-report verified exit status and fix64<2> add/mul/div sites");
   } finally {
     rmSync(ovfDir, { recursive: true, force: true });
   }

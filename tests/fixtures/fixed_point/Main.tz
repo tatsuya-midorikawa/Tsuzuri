@@ -174,14 +174,16 @@ fn text_json_monoid_tensor =
     let dec128: fix128<18> = match Json.deserialize (ref j128) with | Result.Ok x -> x | Result.Error _ -> unreachable ()
     assert (dec128 == exact128)
 
-    // Associative Monoids.Sum + TensorCodec roundtrip
+    // Associative Monoids.Sum + Tensor<fix64<S>> with explicit raw-integer TensorCodec roundtrip (D6)
     let arr: [fix64<2>] = [0.10, 0.20, 0.30, 0.40]
     let sums = Array.map (\x -> Monoids.Sum { value: x }) (ref arr)
     let folded = Array.fold_monoid (ref sums)
     assert (folded.value == 1.00)
     let t = Tensor.of_array [2, 2] arr
-    let npy = match TensorCodec.encode_npy (Tensor.view (ref t)) with | Result.Ok b -> b | Result.Error _ -> unreachable ()
-    let t2: Tensor<fix64<2>> = match TensorCodec.decode_npy (ref npy) with | Result.Ok d -> d | Result.Error _ -> unreachable ()
+    let t_raw = Tensor.map Fixed.to_raw (Tensor.view (ref t))
+    let npy = match TensorCodec.encode_npy (Tensor.view (ref t_raw)) with | Result.Ok b -> b | Result.Error _ -> unreachable ()
+    let t_raw2: Tensor<i64> = match TensorCodec.decode_npy (ref npy) with | Result.Ok d -> d | Result.Error _ -> unreachable ()
+    let t2: Tensor<fix64<2>> = Tensor.map Fixed.from_raw (Tensor.view (ref t_raw2))
     assert (Tensor.to_array t2 == [0.10, 0.20, 0.30, 0.40])
     // Hash deterministic & scale-sensitive
     let h2 = Hash.hash (ref (f2 1.20))

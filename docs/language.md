@@ -5028,8 +5028,8 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
   - 整数スカラーとの乗除算 OEI（`fix64<S> * i64`、`i64 * fix64<S>`、`fix64<S> / i64` および `fix128<S>` と `i128`、複合代入 `*=`・`/=` を含む）を提供し、乗算は単一の整数乗算命令、除算は最近接偶数丸めで評価されます。
 - **型変換・文字列・エコシステム統合**:
   - `as` キャストは実数値ベースの変換を行い、縮小スケール時は最近接偶数丸め、整数への変換時はゼロ方向切り捨て、表現範囲外は最小値／最大値へ飽和、`NaN` は `0` となります。
-  - `Display`（`to_string`）はスケール桁数 $S$ を保持した 10 進文字列（例: `fix64<2>` の `1.2` は `"1.20"`）を出力し、補間書式指定（`f`・`e`・精度・`+`）、`Parse`、`Hash`、`const`／`const def` コンパイル時評価、`Json`（`f64` 非経由の厳密 10 進数値トークン往復）、`Monoids.Sum`／`MaxOf`／`MinOf`、`TensorElement`（`fix64<S>`）、および `tsuzuri prove`（加減算・比較のビットベクタ検証）に対応します。
-  - 公開 C／WASM ABI（`export def`／`extern def`）では、スケール $S$ を持たない外部の整数型との混同を防止するため直接公開せず（`E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
+  - `Display`（`to_string`）はスケール桁数 $S$ を保持した 10 進文字列（例: `fix64<2>` の `1.2` は `"1.20"`）を出力し、補間書式指定（`f`・`e`・精度・`+`）、`Parse`、`Hash`、`const`／`const def` コンパイル時評価、`Json`（`f64` 非経由の厳密 10 進数値トークン往復）、`Monoids.Sum`／`MaxOf`／`MinOf`、`Tensor`（インメモリ多次元配列）、および `tsuzuri prove`（加減算・比較のビットベクタ検証）に対応します。
+  - 公開 C／WASM ABI（`export def`／`extern def`）やスケールメタデータを持たない外部バイナリ形式（`TensorCodec` の `.npy`／Safetensors）では、異なるスケール間の暗黙混同を防止するため直接公開・暗黙変換せず（ABI は `E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
 - **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。
 
 ### f16 の計算経路

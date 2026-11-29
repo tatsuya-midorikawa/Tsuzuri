@@ -118,7 +118,7 @@ pub fn fixed_point_literal(
         .checked_add(scale as i64)
         .ok_or_else(out_of_range)?;
     if net_shift < 0 {
-        let needed = (-effective_exp) as u64;
+        let needed = effective_exp.unsigned_abs();
         let max_s = fixed_point_max_scale(bits);
         let help = if needed <= max_s {
             format!(
