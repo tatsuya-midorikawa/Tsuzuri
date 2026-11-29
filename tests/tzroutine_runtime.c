@@ -1413,6 +1413,7 @@ enum {
 static _Atomic int hires_fault_mode;
 static _Atomic int hires_close_count;
 static _Atomic int hires_cond_waits;
+static _Atomic int hires_timer_timed_cond_waits;
 static _Atomic int hires_in_unlocked_wait;
 static _Atomic int hires_kick_ready;
 
@@ -1475,7 +1476,10 @@ static BOOL hires_hook_close_handle(HANDLE handle) {
     return CloseHandle(handle);
 }
 static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns) {
-    atomic_fetch_add_explicit(&hires_cond_waits, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&hires_cond_waits, 1, memory_order_release);
+    if (c == &tzr_timers.wake && ns >= 0) {
+        atomic_fetch_add_explicit(&hires_timer_timed_cond_waits, 1, memory_order_release);
+    }
     tzr_cond_wait_for(c, m, ns);
 }
 
@@ -1593,20 +1597,24 @@ static void hires_faults_body(void) {
     timer_chan_drop(long_c);
 
     /* Confirm condition-variable fallback continues waking early sleepers promptly. */
-    int before_cond = atomic_load(&hires_cond_waits);
+    int before_cond = atomic_load_explicit(&hires_cond_waits, memory_order_acquire);
+    int before_timed = atomic_load_explicit(&hires_timer_timed_cond_waits, memory_order_acquire);
     scope = tsuzuri_tz_scope_enter();
     long_start = tzr_nanotime();
     long_t = timer_handle(TZR_TIMER_SEND, (int64_t)10 * 1000000000);
     long_c = tsuzuri_tz_timer_chan(long_t);
-    int64_t spin = tzr_nanotime();
-    while (tzr_nanotime() - spin < 2000000) tzr_os_yield();
+    int64_t fb_limit = tzr_nanotime() + (int64_t)10 * 1000000000;
+    while (atomic_load_explicit(&hires_timer_timed_cond_waits, memory_order_acquire) == before_timed) {
+        CHECK(tzr_nanotime() < fb_limit);
+        SwitchToThread();
+    }
     early.woke_at = 0;
     tsuzuri_tz_go(timer_hires_early_sleeper, &early);
     token = 0;
     CHECK(tsuzuri_tz_chan_recv(done, &token, 1) == TZR_OK && token == 1);
     CHECK(early.woke_at < long_start + (int64_t)10 * 1000000000);
     CHECK(tsuzuri_tz_timer_stop(long_t) == 1);
-    CHECK(atomic_load(&hires_cond_waits) > before_cond);
+    CHECK(atomic_load_explicit(&hires_cond_waits, memory_order_acquire) > before_cond);
     tsuzuri_tz_timer_free(long_t);
     tsuzuri_tz_boundary_leave(scope);
     timer_chan_drop(long_c);
