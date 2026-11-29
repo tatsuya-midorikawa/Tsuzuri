@@ -69,6 +69,8 @@ static double w29_pct_ms(int64_t *sorted, int count, int num, int den) {
 static int64_t *g_latencies = NULL;
 static int g_cap = 0;
 static int g_recorded = 0;
+static _Atomic int g_worker_ready = 0;
+static _Atomic int g_go = 0;
 static _Atomic int64_t g_call_start_ns = 0;
 static _Atomic int64_t g_invoked = 0;
 static int64_t g_t0_ns = 0;
@@ -77,9 +79,27 @@ void w29_begin(int32_t cap) {
     free(g_latencies);
     g_cap = (int)cap;
     g_recorded = 0;
+    atomic_store(&g_worker_ready, 0);
+    atomic_store(&g_go, 0);
     g_latencies = g_cap > 0 ? (int64_t *)calloc((size_t)g_cap, sizeof(int64_t)) : NULL;
     atomic_store(&g_invoked, 0);
     g_t0_ns = w29_now_ns();
+}
+
+void w29_wait_go(void) {
+    atomic_store_explicit(&g_worker_ready, 1, memory_order_release);
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {
+        w29_busy_wait_ns(50000LL);
+    }
+}
+
+int32_t w29_is_worker_ready(void) {
+    return (int32_t)atomic_load_explicit(&g_worker_ready, memory_order_acquire);
+}
+
+void w29_signal_go(void) {
+    g_t0_ns = w29_now_ns();
+    atomic_store_explicit(&g_go, 1, memory_order_release);
 }
 
 int64_t w29_mark_entry(int32_t record_latency) {
@@ -132,6 +152,9 @@ typedef struct {
 
 static DWORD WINAPI w29_poster_proc(LPVOID param) {
     w29_poster_arg *p = param;
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {
+        w29_busy_wait_ns(50000LL);
+    }
     for (int i = 0; i < p->calls; ++i) {
         w29_busy_wait_ns(p->interval_ns);
         atomic_store_explicit(&g_call_start_ns, w29_now_ns(), memory_order_release);
@@ -157,6 +180,7 @@ int64_t w29_run_modal(int32_t calls, int64_t interval_ns, w29_cb_fn cb) {
 
     w29_poster_arg arg = { hwnd, (int)calls, interval_ns };
     HANDLE th = CreateThread(NULL, 0, w29_poster_proc, &arg, 0, NULL);
+    atomic_store_explicit(&g_worker_ready, 1, memory_order_release);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

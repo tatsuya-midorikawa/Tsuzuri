@@ -65,10 +65,12 @@ static void compute_spinner(void *arg) {
 
 typedef struct {
     int calls;
+    int expected_spinners;
     int64_t wait_ns;
     int64_t *latencies;
     _Atomic int64_t invoked;
     _Atomic int pinned;
+    _Atomic int go;
 } cb_bench_ctx;
 
 static void invoke_simulated_callback(cb_bench_ctx *ctx, int record_index) {
@@ -98,6 +100,13 @@ static void locked_wait_worker(void *arg) {
     cb_bench_ctx *ctx = arg;
     tsuzuri_tz_lock_thread();
     atomic_store_explicit(&ctx->pinned, 1, memory_order_release);
+    if (ctx->expected_spinners > 0) {
+        tsuzuri_tz_blocking_enter();
+        while (!atomic_load_explicit(&ctx->go, memory_order_acquire)) {
+            tzr_os_yield();
+        }
+        tsuzuri_tz_blocking_exit();
+    }
     for (int i = 0; i < ctx->calls; ++i) {
         tsuzuri_tz_blocking_enter();
         busy_sleep_ns(ctx->wait_ns);
@@ -112,6 +121,7 @@ typedef struct {
     HWND hwnd;
     int calls;
     int64_t interval_ns;
+    _Atomic int *go;
     _Atomic int64_t post_ns;
     HANDLE ack;
 } modal_poster_ctx;
@@ -148,6 +158,9 @@ static LRESULT CALLBACK modal_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
 
 static DWORD WINAPI modal_poster_thread(LPVOID param) {
     modal_poster_ctx *p = param;
+    while (!atomic_load_explicit(p->go, memory_order_acquire)) {
+        tzr_os_yield();
+    }
     for (int i = 0; i < p->calls; ++i) {
         busy_sleep_ns(p->interval_ns);
         atomic_store_explicit(&p->post_ns, tzr_nanotime(), memory_order_release);
@@ -160,7 +173,6 @@ static DWORD WINAPI modal_poster_thread(LPVOID param) {
 static void locked_modal_worker(void *arg) {
     cb_bench_ctx *ctx = arg;
     tsuzuri_tz_lock_thread();
-    atomic_store_explicit(&ctx->pinned, 1, memory_order_release);
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof wc);
     wc.cbSize = sizeof wc;
@@ -175,6 +187,7 @@ static void locked_modal_worker(void *arg) {
     poster.hwnd = hwnd;
     poster.calls = ctx->calls;
     poster.interval_ns = ctx->wait_ns;
+    poster.go = &ctx->go;
     atomic_init(&poster.post_ns, 0);
     poster.ack = CreateEventW(NULL, FALSE, FALSE, NULL);
     assert(poster.ack != NULL);
@@ -189,6 +202,7 @@ static void locked_modal_worker(void *arg) {
     /* Inside a single blocking host modal call (matching `MessageBoxW` / `DialogBoxW` / `w29_run_modal`),
      * each `WM_APP` enters Tsuzuri through `tsuzuri_tz_callback_enter()`. */
     tsuzuri_tz_blocking_enter();
+    atomic_store_explicit(&ctx->pinned, 1, memory_order_release);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -237,11 +251,13 @@ int main(int argc, char **argv) {
 
     cb_bench_ctx ctx;
     ctx.calls = calls;
+    ctx.expected_spinners = 0;
     ctx.wait_ns = 0;
     ctx.latencies = calloc((size_t)calls, sizeof(int64_t));
     assert(ctx.latencies != NULL);
     atomic_init(&ctx.invoked, 0);
     atomic_init(&ctx.pinned, 0);
+    atomic_init(&ctx.go, 0);
 
     /* Ensure scheduler & sysmon are started before timed region for locked workloads. */
     if (strcmp(mode, "main") != 0) {
@@ -273,20 +289,29 @@ int main(int argc, char **argv) {
         has_latencies = 1;
         ctx.wait_ns = 3 * 1000 * 1000LL;
         int nspin = tzr_sched.nprocs;
+        ctx.expected_spinners = nspin;
         atomic_store(&stop_spinners, 0);
         atomic_store(&spinners_started, 0);
         void *scope = tsuzuri_tz_scope_enter();
         tsuzuri_tz_go(locked_wait_worker, &ctx);
         while (!atomic_load_explicit(&ctx.pinned, memory_order_acquire)) {
-            tzr_os_yield();
+            tsuzuri_tz_yield();
         }
         for (int s = 0; s < nspin; ++s) {
             tsuzuri_tz_go(compute_spinner, NULL);
         }
+        tsuzuri_tz_blocking_enter();
+        while (atomic_load_explicit(&spinners_started, memory_order_acquire) < nspin) {
+            tzr_os_yield();
+        }
+        reset_cb_stats();
+        t_start = tzr_nanotime();
+        atomic_store_explicit(&ctx.go, 1, memory_order_release);
         while (atomic_load_explicit(&ctx.invoked, memory_order_acquire) < calls) {
             busy_sleep_ns(200 * 1000LL);
         }
         atomic_store_explicit(&stop_spinners, 1, memory_order_release);
+        tsuzuri_tz_blocking_exit();
         tsuzuri_tz_scope_leave(scope);
     }
 #if defined(_WIN32)
@@ -294,20 +319,29 @@ int main(int argc, char **argv) {
         has_latencies = 1;
         ctx.wait_ns = 4 * 1000 * 1000LL;
         int nspin = tzr_sched.nprocs;
+        ctx.expected_spinners = nspin;
         atomic_store(&stop_spinners, 0);
         atomic_store(&spinners_started, 0);
         void *scope = tsuzuri_tz_scope_enter();
         tsuzuri_tz_go(locked_modal_worker, &ctx);
         while (!atomic_load_explicit(&ctx.pinned, memory_order_acquire)) {
-            tzr_os_yield();
+            tsuzuri_tz_yield();
         }
         for (int s = 0; s < nspin; ++s) {
             tsuzuri_tz_go(compute_spinner, NULL);
         }
+        tsuzuri_tz_blocking_enter();
+        while (atomic_load_explicit(&spinners_started, memory_order_acquire) < nspin) {
+            tzr_os_yield();
+        }
+        reset_cb_stats();
+        t_start = tzr_nanotime();
+        atomic_store_explicit(&ctx.go, 1, memory_order_release);
         while (atomic_load_explicit(&ctx.invoked, memory_order_acquire) < calls) {
             busy_sleep_ns(200 * 1000LL);
         }
         atomic_store_explicit(&stop_spinners, 1, memory_order_release);
+        tsuzuri_tz_blocking_exit();
         tsuzuri_tz_scope_leave(scope);
     }
 #endif

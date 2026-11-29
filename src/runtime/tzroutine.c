@@ -732,7 +732,8 @@ struct tzr_g {
     void *tsan_fiber;
 #endif
 #if defined(_WIN32)
-    void *fiber;        /* the G's stack and registers; kept with the G for the next spawn */
+    void *fiber;            /* the G's stack and registers; kept with the G for the next spawn */
+    int fiber_guaranteed;   /* 1 once SetThreadStackGuarantee ran on this G's fiber (W28) */
 #endif
 };
 
@@ -2333,7 +2334,10 @@ TZR_API void tsuzuri_tz_lock_thread(void) {
     tzr_m *m = tzr_this_m();
     if (m == NULL || m->curg == NULL) return;
 #if defined(_WIN32)
-    if (m->curg->locks == 0) tzr_lock_stack_guarantee(tzr_sched.stack_size);
+    if (m->curg->fiber != NULL && !m->curg->fiber_guaranteed) {
+        tzr_lock_stack_guarantee(tzr_sched.stack_size);
+        m->curg->fiber_guaranteed = 1;
+    }
 #endif
     tzr_lockm(m, m->curg);
 }

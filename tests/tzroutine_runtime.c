@@ -2626,16 +2626,18 @@ static _Atomic int guarantee_unlocked_zero;
 static _Atomic int guarantee_locked_ok;
 
 static void locked_guarantee_worker(void *arg) {
-    int lock_it = (int)(intptr_t)arg;
+    int mode = (int)(intptr_t)arg; /* 0 = unlocked, 1 = fresh lock_thread, 2 = already anchor-pinned */
     atomic_fetch_add(&guarantee_arrived, 1);
     while (!atomic_load(&guarantee_release)) tsuzuri_tz_yield();
 #if defined(_WIN32)
     ULONG before = 0;
     CHECK(SetThreadStackGuarantee(&before));
-    if (!lock_it) {
+    if (mode == 0) {
         if (before == 0) atomic_fetch_add(&guarantee_unlocked_zero, 1);
         return;
     }
+    uint64_t anchor = mode == 2 ? tzr_anchor_pin_current() : 0;
+    if (mode == 2) CHECK(tzr_this_m()->curg->locks > 0);
     tsuzuri_tz_lock_thread();
     ULONG after = 0;
     CHECK(SetThreadStackGuarantee(&after));
@@ -2646,11 +2648,14 @@ static void locked_guarantee_worker(void *arg) {
     }
     atomic_fetch_add(&guarantee_locked_ok, 1);
     tsuzuri_tz_unlock_thread();
+    if (anchor != 0) tzr_anchor_unpin_current(anchor);
 #else
-    if (lock_it) {
+    if (mode != 0) {
+        uint64_t anchor = mode == 2 ? tzr_anchor_pin_current() : 0;
         tsuzuri_tz_lock_thread();
         atomic_fetch_add(&guarantee_locked_ok, 1);
         tsuzuri_tz_unlock_thread();
+        if (anchor != 0) tzr_anchor_unpin_current(anchor);
     } else {
         atomic_fetch_add(&guarantee_unlocked_zero, 1);
     }
@@ -2680,7 +2685,8 @@ static void test_locked_guarantee(void) {
     atomic_store(&guarantee_locked_ok, 0);
     void *scope = tsuzuri_tz_scope_enter();
     for (int i = 0; i < 8; i++) {
-        tsuzuri_tz_go(locked_guarantee_worker, (void *)(intptr_t)(i < 4 ? 1 : 0));
+        int mode = i < 2 ? 1 : (i < 4 ? 2 : 0);
+        tsuzuri_tz_go(locked_guarantee_worker, (void *)(intptr_t)mode);
     }
     while (atomic_load(&guarantee_arrived) < 8) tzr_os_yield();
     atomic_store(&guarantee_release, 1);

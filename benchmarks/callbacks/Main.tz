@@ -19,6 +19,15 @@ extern "w29_finish" def finish_bench :: i32 -> i32 -> i64
 @trusted
 extern "w29_pause_us" def pause_us :: i32 -> unit
 
+@trusted
+extern "w29_wait_go" def wait_go :: unit -> unit
+
+@trusted
+extern "w29_is_worker_ready" def is_worker_ready :: unit -> i32
+
+@trusted
+extern "w29_signal_go" def signal_go :: unit -> unit
+
 def on_callback :: i64 -> i64 = \record_flag ->
     mark_entry (record_flag as i32)
 
@@ -102,18 +111,17 @@ def main :: Array<string> -> i32 = \args ->
             else
                 let nprocs = Routine.max_procs ()
                 let stop = Arc.new (Atomic.create 0i64)
-                let pinned = Arc.new (Atomic.create 0i64)
-                let pinned_w = Arc.share (ref pinned)
+                let started = Arc.new (Atomic.create 0i64)
 
                 begin_bench calls
                 let done: Channel<i64> = Channel.make 1
                 let done_out = Channel.share done
                 tzroutine {
                     let r = Routine.with_locked_thread (\() -> {
-                        Atomic.store (Arc.get (ref pinned_w)) 1i64;
                         if mode_id == 4i32 then
                             run_modal calls 4000000i64 on_callback
                         else {
+                            wait_go ();
                             let mut i = 0i32;
                             let mut last = 0i64;
                             while i < calls do {
@@ -125,16 +133,21 @@ def main :: Array<string> -> i32 = \args ->
                     })
                     Channel.send done_out r
                 }
-                while Atomic.load (Arc.get (ref pinned)) == 0i64 do
+                while is_worker_ready () == 0i32 do
                     pause_us 50i32
                 let mut s = 0
                 while s < nprocs do
                     let stop_s = Arc.share (ref stop)
+                    let started_s = Arc.share (ref started)
                     tzroutine {
+                        let _ = Atomic.fetch_add (Arc.get (ref started_s)) 1i64
                         let _ = spin_until (ref stop_s)
                         ()
                     }
                     s = s + 1
+                while Atomic.load (Arc.get (ref started)) < (nprocs as i64) do
+                    pause_us 50i32
+                signal_go ()
                 let _ = Channel.recv done
                 Atomic.store (Arc.get (ref stop)) 1i64
                 let got = finish_bench mode_id calls

@@ -365,7 +365,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W26 | [COM オブジェクトを Tsuzuri で実装する（UI Automation・TSF・ドラッグ＆ドロップのため）](W26-com-objects-in-tsuzuri.md) | P2 | XL | W22, W23, W25 | todo |
 | W27 | [win32metadata（`.winmd`）からの生成器と公式の `win32` パッケージ](W27-win32-package-from-winmd.md) | P2 | XL | W01, W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25 | todo |
 | W28 | [UI を固定した tzroutine（ファイバー）の上で動かすときのスタックと検証](_completed/W28-ui-on-fibers.md) | P2 | M | W06 | done（`tests/windows_ui_fiber.c` の 7 場面 `p`・`a`〜`f` を `main` と `Routine.with_locked_thread` で検証し最大 `84.0 KiB`（予約 1 MiB の 8.2%）、固定ファイバーに `SetThreadStackGuarantee(64 KiB)` を設定） |
-| W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](_completed/W29-callback-latency.md) | P2 | M | W12 | done（`benchmarks/run-callbacks.mjs` による計測と優先 P 再取得 `tzr_acquirep_for(m, 1)`・`npwait_urgent`・`tzr_sysmon_nudge` 導入、`locked-busy` p99 `8.69 ms → 0.045 ms`・`modal` p99 `3.92 ms → 0.294 ms`） |
+| W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](_completed/W29-callback-latency.md) | P2 | M | W12 | done（`benchmarks/run-callbacks.mjs` による計測と優先 P 再取得 `tzr_acquirep_for(m, 1)`・`npwait_urgent`・`tzr_sysmon_nudge` 導入、`locked-busy` p99 `9.06 ms → 0.038 ms`・`modal` p99 `3.77 ms → 0.137 ms`） |
 | W30 | [Windows の実行ファイルのセキュリティの硬化（ASLR・NX・CET・CFG）](W30-windows-hardening.md) | P2 | M | W07（Phase 2: W25） | todo |
 | W31 | [トップレベルのコードで、最初の `let!`・`do!` より前にループがあると `E1018` になる](_completed/W31-top-level-loop-before-do.md) | P2 | S | – | done |
 | W32 | [書き込みの失敗を黙って捨てる経路を塞ぐ（トップレベルの式の表示、`--overflow-report`）](_completed/W32-silent-write-failures.md) | P2 | S | W08 | done（トップレベル表示を `@write(1, ...)` 直書きにして失敗時は終了コード `1`、Windows の `--overflow-report` を `@tz.trap.write`／`OutputDebugStringW` へ転送） |
