@@ -2704,10 +2704,8 @@ static void test_locked_guarantee(void) {
  * ordinary blocking-exit waiters, nudges sysmon, and causes `tzr_preempt_scan` to request
  * preemption on a running P younger than `TZR_PREEMPT_AFTER` (verified deterministically without
  * wall-clock thresholds). */
-static _Atomic int cb_urgent_ord_pinned;
-static _Atomic int cb_urgent_cb_pinned;
-static _Atomic int cb_urgent_ord_blocking;
-static _Atomic int cb_urgent_cb_blocking;
+static _Atomic int cb_urgent_ord_in_syscall;
+static _Atomic int cb_urgent_cb_in_syscall;
 static _Atomic int cb_urgent_ord_retaken;
 static _Atomic int cb_urgent_cb_retaken;
 static _Atomic int cb_urgent_ord_exit_go;
@@ -2738,7 +2736,11 @@ static void cb_urgent_gated_spinner(void *arg) {
                 || atomic_compare_exchange_strong_explicit(&cb_urgent_yield_token, &expected, 0,
                                                            memory_order_acq_rel, memory_order_relaxed)) {
                 tsuzuri_tz_preempt_check(&tsuzuri_tz_preempt_pending);
+                continue;
             }
+        }
+        if (atomic_load_explicit(&cb_urgent_yield_token, memory_order_acquire) == 0) {
+            tzr_os_yield();
         }
     }
     (void)x;
@@ -2747,12 +2749,9 @@ static void cb_urgent_gated_spinner(void *arg) {
 static void cb_urgent_ordinary_waiter(void *arg) {
     (void)arg;
     tsuzuri_tz_lock_thread();
-    atomic_store_explicit(&cb_urgent_ord_pinned, 1, memory_order_release);
-    while (!atomic_load_explicit(&cb_urgent_ord_blocking, memory_order_acquire)) {
-        tsuzuri_tz_yield();
-    }
     tzr_p *orig_p = tzr_this_m()->p;
     tsuzuri_tz_blocking_enter();
+    atomic_store_explicit(&cb_urgent_ord_in_syscall, 1, memory_order_release);
     while (atomic_load_explicit(&orig_p->status, memory_order_acquire) == TZR_P_SYSCALL) {
         tzr_os_yield();
     }
@@ -2773,12 +2772,9 @@ static void cb_urgent_caller(void *arg) {
     tzr_m *m = tzr_this_m();
     CHECK(m != NULL && m->p != NULL);
     atomic_store_explicit(&cb_urgent_cb_m, m, memory_order_release);
-    atomic_store_explicit(&cb_urgent_cb_pinned, 1, memory_order_release);
-    while (!atomic_load_explicit(&cb_urgent_cb_blocking, memory_order_acquire)) {
-        tsuzuri_tz_yield();
-    }
     tzr_p *orig_p = m->p;
     tsuzuri_tz_blocking_enter();
+    atomic_store_explicit(&cb_urgent_cb_in_syscall, 1, memory_order_release);
     while (atomic_load_explicit(&orig_p->status, memory_order_acquire) == TZR_P_SYSCALL) {
         tzr_os_yield();
     }
@@ -2876,10 +2872,8 @@ static void test_callback_urgent(void) {
      * - Releasing one spinner token hands that single P to `cb_urgent_caller` ahead of `ordinary_waiter`
      *   (`cb_ord == 1 && ord_ord == 2`). */
     for (int round = 0; round < 8; ++round) {
-        atomic_store(&cb_urgent_ord_pinned, 0);
-        atomic_store(&cb_urgent_cb_pinned, 0);
-        atomic_store(&cb_urgent_ord_blocking, 0);
-        atomic_store(&cb_urgent_cb_blocking, 0);
+        atomic_store(&cb_urgent_ord_in_syscall, 0);
+        atomic_store(&cb_urgent_cb_in_syscall, 0);
         atomic_store(&cb_urgent_ord_retaken, 0);
         atomic_store(&cb_urgent_cb_retaken, 0);
         atomic_store(&cb_urgent_ord_exit_go, 0);
@@ -2895,27 +2889,36 @@ static void test_callback_urgent(void) {
 
         void *scope = tsuzuri_tz_scope_enter();
         tsuzuri_tz_go(cb_urgent_ordinary_waiter, NULL);
-        while (!atomic_load_explicit(&cb_urgent_ord_pinned, memory_order_acquire)) tsuzuri_tz_yield();
-        atomic_store_explicit(&cb_urgent_ord_blocking, 1, memory_order_release);
+        while (!atomic_load_explicit(&cb_urgent_ord_in_syscall, memory_order_acquire)) tzr_os_yield();
 
         tsuzuri_tz_go(cb_urgent_caller, NULL);
-        while (!atomic_load_explicit(&cb_urgent_cb_pinned, memory_order_acquire)) tsuzuri_tz_yield();
-        atomic_store_explicit(&cb_urgent_cb_blocking, 1, memory_order_release);
+        while (!atomic_load_explicit(&cb_urgent_cb_in_syscall, memory_order_acquire)) tzr_os_yield();
 
-        for (int i = 0; i < tzr_sched.nprocs; ++i) {
-            tsuzuri_tz_go(cb_urgent_gated_spinner, NULL);
-        }
-        /* Release main's P so all `nprocs` spinners can occupy every P even when `nprocs == 1`. */
-        tsuzuri_tz_blocking_enter();
-        while (atomic_load_explicit(&cb_urgent_spinners_running, memory_order_acquire) < tzr_sched.nprocs
-               || !atomic_load_explicit(&cb_urgent_ord_retaken, memory_order_acquire)
+        /* Wait until sysmon retakes both syscall Ps back to `pidle`, then spawn one gated spinner at
+         * a time so `tzr_globrunqget` never batches two gated spinners onto one P's local runq. */
+        while (!atomic_load_explicit(&cb_urgent_ord_retaken, memory_order_acquire)
                || !atomic_load_explicit(&cb_urgent_cb_retaken, memory_order_acquire)
-               || atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) != 0) {
+               || atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) != tzr_sched.nprocs) {
             tzr_os_yield();
         }
+        for (int i = 0; i < tzr_sched.nprocs; ++i) {
+            tsuzuri_tz_go(cb_urgent_gated_spinner, NULL);
+            while (atomic_load_explicit(&cb_urgent_spinners_running, memory_order_acquire) < i + 1) {
+                tzr_os_yield();
+            }
+        }
+        CHECK(atomic_load_explicit(&tzr_sched.npidle, memory_order_acquire) == 0);
 
-        /* With `npidle == 0`, neither `tzr_pidleget` nor `tzr_sysmon`'s idle loop touches `parked`;
-         * only `tzr_sysmon_nudge()` clears it. */
+        /* Flush sysmon past its idle-wakeup block (`parked = 0`) into its `npidle == 0` periodic loop;
+         * from here while `npidle == 0`, only `tzr_sysmon_nudge()` touches `parked`. */
+        tzr_sysmon_nudge();
+        for (;;) {
+            tzr_mutex_lock(&tzr_sysmon_state.lock);
+            int settled = !tzr_sysmon_state.nudged;
+            tzr_mutex_unlock(&tzr_sysmon_state.lock);
+            if (settled) break;
+            tzr_os_yield();
+        }
         atomic_store_explicit(&tzr_sysmon_state.parked, 1, memory_order_release);
 
         /* Queue the ordinary blocking-exit waiter first while all Ps remain occupied. */
@@ -2943,10 +2946,6 @@ static void test_callback_urgent(void) {
         tzr_mutex_unlock(&tzr_sched.lock);
 
         atomic_store_explicit(&cb_urgent_allow_yield, 1, memory_order_release);
-        while (atomic_load_explicit(&cb_urgent_ord_order, memory_order_acquire) == 0) {
-            tzr_os_yield();
-        }
-        tsuzuri_tz_blocking_exit();
         join(scope);
 
         int cb_ord = atomic_load(&cb_urgent_cb_order);
