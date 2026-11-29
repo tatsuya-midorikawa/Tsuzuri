@@ -10674,6 +10674,12 @@ fn check_modules_collect(
                             ));
                         }
                     };
+                    // M01, M23: an extern view takes no Objective-C type, also not an
+                    // `ObjC.Weak` (or a record that holds one), whose drop would free a box
+                    // that the view fabricated from memory.
+                    if crate::abi::reaches_objc(target_record, &types) {
+                        return Err(objc_position(function.name.span));
+                    }
                     if let Err(reason) =
                         crate::abi::view_record(target_record, &types, &function.name.text)
                     {

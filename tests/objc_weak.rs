@@ -208,6 +208,73 @@ def f :: unit -> i64 = \\() ->
 }
 
 #[test]
+fn no_view_of_memory_makes_a_weak_reference() {
+    // A view copies a record from memory; an `ObjC.Weak` in it would own a box that no
+    // `ObjC.weak` made, and its drop would free that address (the second Copilot review of #160).
+    for declaration in [
+        "@trusted\nextern view def peek :: ExternAddr -> ObjC.Weak<NSWindow>",
+        "@trusted\nextern view def poke :: ExternAddr -> ref ObjC.Weak<NSWindow> -> unit",
+        "record Holder { count: i64, weak: ObjC.Weak<NSWindow> }\n@trusted\nextern view def peek :: ExternAddr -> Holder",
+    ] {
+        rejects(
+            &with_classes(&format!("{declaration}\n0\n")),
+            DiagnosticKind::ObjcObjectPosition,
+        );
+    }
+    // A data symbol reads a view record too; M01's rule of positions refuses it first.
+    for declaration in [
+        "@trusted\nextern \"tzweak_global\" view def global :: unit -> ObjC.Weak<NSWindow>",
+        "record Holder { count: i64, weak: ObjC.Weak<NSWindow> }\n@trusted\nextern \"tzweak_global\" view def global :: unit -> Holder",
+    ] {
+        rejects(
+            &with_classes(&format!("{declaration}\n0\n")),
+            DiagnosticKind::ObjcObjectPosition,
+        );
+    }
+}
+
+#[test]
+fn trap_mode_return_excludes_weak_references() {
+    // A trap that returns to the host frees the tracked box of a weak reference without
+    // `objc_destroyWeak`; libobjc would then write through a location in freed memory when the
+    // object goes (the second Copilot review of #160). The driver refuses the combination.
+    for body in [
+        "    let weak = ObjC.weak (ref window)\n    1\n",
+        "    let weak = ObjC.weak (ref window)\n    let copy = ObjC.copy_weak (ref weak)\n    1\n",
+    ] {
+        let source = with_classes(&format!(
+            "export def run :: i64 = \\() ->\n    let window = make ()\n{body}"
+        ));
+        let root = temp_project("trap-return", &[("Main.tz", &source)]);
+        let output = Command::new(bin())
+            .arg("build")
+            .arg(&root)
+            .args(["--trap-mode", "return", "--emit", "object", "--json", "-o"])
+            .arg(root.join("out.o"))
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success(), "{text}");
+        assert!(text.contains("\"code\":\"E2000\""), "{text}");
+        assert!(text.contains("\"kind\":\"option_conflict\""), "{text}");
+        assert!(
+            text.contains("--trap-mode return cannot be combined with ObjC.weak or ObjC.copy_weak"),
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+    // A program that only loads weak references makes no box, and the check does not count it.
+    let module = accepts(&with_classes(
+        "def alive :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load_weak weak))\n0\n",
+    ));
+    assert!(!llvm::uses_weak_references(&module));
+}
+
+#[test]
 fn has_the_thread_properties_of_its_class() {
     // A weak reference to a class that is not `sync` stays on its thread, as the class does.
     let local = check_err(&with_classes(

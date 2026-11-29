@@ -620,6 +620,11 @@ def stop :: ref Controller -> unit = \controller ->
 - 不変: HEAD の `target/debug/tsuzuri` で、`tests/fixtures/*`・`examples/*`・`tests/objc/*`（182）の `--emit llvm`（native・`wasm32`・`x86_64-unknown-linux-gnu`）・`--emit header`・`check --json` を保存し、M23 の版と比べて同じ（新しい `tests/objc/out_params`・`tests/objc/weak` を除く）。
 - 費用: 弱い参照の作成・複製は確保 1 回と libobjc の呼び出し 1 回、読み出しは呼び出し 1 回、drop は呼び出し 1 回と解放 1 回（生成コードで確かめた。速さの主張はしない。release の `__weak` との時間の比較はしていない）。
 
+### レビュー対応
+
+- Copilot（#160 の 1 回目）: `ObjC.Weak<T>` の型引数の検査が関数型と具体化の後の型を見ていなかった。`Validation::check` へ移し、2 つの回帰（`(ObjC.Weak<i64> -> unit)` の引数と、`i64` で具体化した総称の関数の `Maybe<ObjC.Weak<'a>>`）を足した。
+- Copilot（2 回目）: (1) `--trap-mode return` では、ホストへ戻るトラップの後始末が追跡したヒープの箱を `objc_destroyWeak` なしに解放し、libobjc が解放済みの場所を表に残す。`ObjC.weak`・`ObjC.copy_weak` に到達するプログラムを M10 の pool と同じく `E2000` `option_conflict` で拒否した（`llvm::uses_weak_references`）。(2) アドレスを受け取る `extern view` が `ObjC.Weak<C>` とそれを含む record を受理し、写した整数から所有する箱を作っていた。`reaches_objc` の型を `objc_object_position` にし、`view_record` も `ObjC.Weak` を含む record を拒むようにした（データシンボルの読み出しは M01 の位置の規則が先に拒む）。
+
 ### 確かめていないこと
 
 - M05 の例外の経路（書き戻さないこと）: M05 が入っていない。

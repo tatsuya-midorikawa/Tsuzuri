@@ -498,6 +498,13 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
         let Type::Record(id, arguments) = ty else {
             return Err(format!("extern view '{view_name}' must copy a record type"));
         };
+        // M23: an `ObjC.Weak` owns the box of a weak reference, which its drop frees; a copy from
+        // memory would make an owner of an address that no `ObjC.weak` made.
+        if ty.objc_weak_target(types).is_some() {
+            return Err(format!(
+                "extern view '{view_name}' cannot copy '{record_name}': it holds an ObjC.Weak, which owns the box of a weak reference"
+            ));
+        }
         let rec = &types.records[*id];
         if rec.fields.is_empty() {
             return Err(format!(

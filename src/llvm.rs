@@ -5602,6 +5602,23 @@ pub fn uses_autorelease_pool(module: &CheckedModule) -> bool {
     })
 }
 
+/// M23: whether the program makes a weak reference (`ObjC.weak`, `ObjC.copy_weak`) in a user
+/// function or in a function that the program reaches.
+pub fn uses_weak_references(module: &CheckedModule) -> bool {
+    fn mentions(expression: &TypedExpr) -> bool {
+        matches!(
+            &expression.kind,
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if matches!(instance.builtin, Builtin::ObjcWeak | Builtin::ObjcCopyWeak)
+        ) || expression.children().into_iter().any(mentions)
+    }
+    let reachable = reachable_functions(module, None, true);
+    module.functions.iter().enumerate().any(|(id, function)| {
+        (function.origin.module == ModuleOrigin::User || reachable.contains(&id))
+            && mentions(&function.body)
+    })
+}
+
 /// W23: whether the program reaches any `Anchor` builtin.
 pub fn uses_anchor(module: &CheckedModule) -> bool {
     let reachable = reachable_functions(module, None, true);
