@@ -209,6 +209,12 @@ const STAPLER_HINT: &str =
     "notarize staples the ticket with xcrun stapler of the Xcode Command Line Tools";
 const DITTO_HINT: &str = "notarize puts the bundle in a zip with ditto from /usr/bin";
 
+/// The bundle as the tools get it: its absolute path, which no tool can read as an option (a relative
+/// `-Probe.app` would be one to codesign, ditto, notarytool and stapler).
+fn absolute(app: &Path) -> Result<std::path::PathBuf, Diagnostic> {
+    std::fs::canonicalize(app).map_err(|error| driver::io_error("resolve bundle", app, error))
+}
+
 /// The name of the bundle in messages.
 fn name_of(app: &Path) -> String {
     app.file_name()
@@ -221,6 +227,7 @@ fn name_of(app: &Path) -> String {
 /// environment. Returns the line that the command prints.
 pub fn notarize(app: &Path, profile: &str) -> Result<String, Diagnostic> {
     let name = name_of(app);
+    let app = &absolute(app)?;
     let codesign = driver::resolve_tool("TSUZURI_CODESIGN", "codesign").1;
     let shown = codesign.to_string_lossy().into_owned();
     let verified = Command::new(&codesign)
@@ -259,6 +266,7 @@ pub fn submit_and_staple(
     tools: &NotarizeTools,
 ) -> Result<String, Diagnostic> {
     let name = name_of(app);
+    let app = &absolute(app)?;
     let parent = app
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

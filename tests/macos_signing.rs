@@ -6,7 +6,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use tsuzuri::app_bundle::{DISABLE_LIBRARY_VALIDATION, SignPlan, codesign_args, signing_conflict};
+use tsuzuri::app_bundle::{
+    DISABLE_LIBRARY_VALIDATION, NestedCodeError, SignPlan, codesign_args, nested_code,
+    path_argument, signing_conflict,
+};
 use tsuzuri::diagnostic_kinds::DiagnosticKind;
 use tsuzuri::notarize::{MAX_ISSUES, Missing, issues, readiness, submission, unsuitable};
 use tsuzuri::package::{MACOS_TIMESTAMP_NEEDS_IDENTITY, MacosSettings, parse_manifest};
@@ -203,6 +206,138 @@ fn codesign_args_follow_the_plan() {
             .iter()
             .any(|argument| argument == "--deep")
     );
+    // A Developer ID without `timestamp = true` turns the timestamp off explicitly: what codesign does
+    // without either option depends on the system and the identity.
+    let untimestamped = SignPlan {
+        timestamp: false,
+        entitlements: None,
+        ..plan.clone()
+    };
+    assert_eq!(
+        strings(&codesign_args(&untimestamped, nested, false)),
+        [
+            "--force",
+            "--sign",
+            "Developer ID Application: Example \"Corp\" (ABCDE12345)",
+            "--options",
+            "runtime",
+            "--timestamp=none",
+            nested.to_str().unwrap(),
+        ]
+    );
+    let plain_identity = SignPlan {
+        identity: "ABCDEF0123456789ABCDEF0123456789ABCDEF01".into(),
+        ..SignPlan::ad_hoc()
+    };
+    assert_eq!(
+        strings(&codesign_args(&plain_identity, bundle, true)),
+        [
+            "--force",
+            "--sign",
+            "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+            "--timestamp=none",
+            "/tmp/out/Probe.app"
+        ]
+    );
+    // No path reaches codesign as an option: a relative one that starts with `-` gets `./`.
+    let dashed = SignPlan {
+        entitlements: Some(PathBuf::from("-app.entitlements")),
+        ..SignPlan::ad_hoc()
+    };
+    let arguments = codesign_args(&dashed, Path::new("-Probe.app"), true);
+    let arguments = strings(&arguments);
+    assert_eq!(arguments[..3], ["--force", "--sign", "-"]);
+    assert_eq!(arguments[3], "--entitlements");
+    assert_eq!(
+        Path::new(arguments[4]),
+        Path::new(".").join("-app.entitlements")
+    );
+    assert_eq!(Path::new(arguments[5]), Path::new(".").join("-Probe.app"));
+    assert_eq!(
+        path_argument(Path::new("Probe.app")),
+        OsStr::new("Probe.app")
+    );
+    assert_eq!(path_argument(Path::new("a/-b.app")), OsStr::new("a/-b.app"));
+}
+
+/// The code inside an embedded framework is listed deepest first; the framework's own executable, the
+/// symbolic links and the files that are not Mach-O are not.
+#[test]
+fn nested_code_is_listed_deepest_first() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("tsuzuri-m16-nested-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let outer = root.join("Outer.framework");
+    let mach_o = [0xcfu8, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1];
+    let write = |relative: &str, bytes: &[u8]| {
+        let path = outer.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    write("Versions/A/Outer", &mach_o);
+    write("Versions/A/Resources/Info.plist", b"<plist/>");
+    write(
+        "Versions/A/Resources/Images.bundle/Contents/Resources/a.png",
+        b"png",
+    );
+    write("Versions/A/Libraries/libhelper.dylib", &mach_o);
+    write("Versions/A/Libraries/notes.txt", b"notes");
+    write(
+        "Versions/A/Frameworks/Inner.framework/Versions/B/Inner",
+        &mach_o,
+    );
+    write(
+        "Versions/A/Frameworks/Inner.framework/Versions/B/Helpers/tool",
+        &mach_o,
+    );
+    write("Versions/A/Frameworks/Shallow.framework/Shallow", &mach_o);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("A", outer.join("Versions/Current")).unwrap();
+        std::os::unix::fs::symlink("Versions/Current/Outer", outer.join("Outer")).unwrap();
+        std::os::unix::fs::symlink(
+            "Versions/A/Libraries/libhelper.dylib",
+            outer.join("libhelper.dylib"),
+        )
+        .unwrap();
+    }
+    let listed: Vec<String> = nested_code(&outer)
+        .unwrap()
+        .iter()
+        .map(|path| path.to_str().unwrap().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "Versions/A/Frameworks/Inner.framework/Versions/B/Helpers/tool",
+            "Versions/A/Frameworks/Inner.framework",
+            "Versions/A/Frameworks/Shallow.framework",
+            "Versions/A/Libraries/libhelper.dylib",
+        ]
+    );
+    // A framework without nested code: nothing more than M15 signed.
+    assert!(
+        nested_code(&outer.join("Versions/A/Frameworks/Shallow.framework"))
+            .unwrap()
+            .is_empty()
+    );
+    // An application with code inside a framework is refused; one without code is a resource.
+    write(
+        "Versions/A/Helpers/Empty.app/Contents/Info.plist",
+        b"<plist/>",
+    );
+    assert!(nested_code(&outer).is_ok());
+    write(
+        "Versions/A/Helpers/Updater.app/Contents/MacOS/Updater",
+        &mach_o,
+    );
+    match nested_code(&outer) {
+        Err(NestedCodeError::UnsupportedBundle(path)) => {
+            assert_eq!(path, Path::new("Versions/A/Helpers/Updater.app"))
+        }
+        other => panic!("{other:?}"),
+    }
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

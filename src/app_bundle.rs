@@ -75,23 +75,135 @@ impl SignPlan {
 }
 
 /// The arguments of the `codesign` run that signs `path`: `--force --sign <identity>`, then
-/// `--options runtime` and `--timestamp` when the plan asks, then `--entitlements <file>` only for the
+/// `--options runtime` when the plan asks, then the timestamp, then `--entitlements <file>` only for the
 /// bundle itself (`is_bundle`), and the path. `--deep` is never used.
+///
+/// A signature other than ad hoc says what it wants of the timestamp either way: `--timestamp` for
+/// `timestamp = true` and `--timestamp=none` otherwise, because what codesign does without either depends
+/// on the system and the identity. An ad-hoc signature gets neither (it has no timestamp, and the manifest
+/// refuses `timestamp = true` with it), so M15's arguments stay as they were.
 pub fn codesign_args(plan: &SignPlan, path: &Path, is_bundle: bool) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = vec!["--force".into(), "--sign".into()];
     arguments.push(plan.identity.clone().into());
     if plan.hardened_runtime {
         arguments.extend(["--options".into(), "runtime".into()]);
     }
-    if plan.timestamp {
-        arguments.push("--timestamp".into());
+    if !plan.is_ad_hoc() {
+        arguments.push(if plan.timestamp {
+            "--timestamp".into()
+        } else {
+            "--timestamp=none".into()
+        });
     }
     if is_bundle && let Some(entitlements) = &plan.entitlements {
         arguments.push("--entitlements".into());
-        arguments.push(entitlements.clone().into_os_string());
+        arguments.push(path_argument(entitlements));
     }
-    arguments.push(path.as_os_str().to_owned());
+    arguments.push(path_argument(path));
     arguments
+}
+
+/// A path as an argument of a tool, which can never be read as an option: a relative path that starts
+/// with `-` gets `./` in front of it.
+pub fn path_argument(path: &Path) -> OsString {
+    if path.is_relative() && path.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+        Path::new(".").join(path).into_os_string()
+    } else {
+        path.as_os_str().to_owned()
+    }
+}
+
+/// The extensions of the bundles with code other than frameworks: applications, XPC services, app
+/// extensions, loadable bundles and plug-ins. Inside an embedded framework they are refused when they
+/// hold Mach-O code, because they are signed as bundles of their own kind, which `--emit app` does not do.
+const OTHER_CODE_BUNDLES: [&str; 5] = ["app", "xpc", "appex", "bundle", "plugin"];
+
+/// What is wrong with the code inside an embedded framework.
+#[derive(Debug)]
+pub enum NestedCodeError {
+    Io(PathBuf, io::Error),
+    /// A bundle other than a framework that holds Mach-O code, relative to the embedded framework.
+    UnsupportedBundle(PathBuf),
+    TooDeep,
+}
+
+/// The code inside the embedded framework `framework` that is signed before it, deepest first, relative
+/// to it (M16): each nested `.framework` after the code inside it, and each other Mach-O file. The
+/// framework's own executable (`<Name>` at its root or directly in `Versions/<version>`) is signed with the
+/// framework. Symbolic links are not followed (`Versions/Current` and the links at the root reach code
+/// that is listed at its real path), and the order is the order of the names, so the list is
+/// deterministic. A framework without nested code gives an empty list, which keeps M15's signatures.
+pub fn nested_code(framework: &Path) -> Result<Vec<PathBuf>, NestedCodeError> {
+    let mut found = Vec::new();
+    collect_nested(framework, Path::new(""), Path::new(""), 0, &mut found)?;
+    Ok(found)
+}
+
+/// Adds the code below `root/directory` to `found`; `bundle` is the framework that `directory` is in, both
+/// relative to `root`.
+fn collect_nested(
+    root: &Path,
+    bundle: &Path,
+    directory: &Path,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+) -> Result<(), NestedCodeError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(NestedCodeError::TooDeep);
+    }
+    let absolute = root.join(directory);
+    let io = |error| NestedCodeError::Io(absolute.clone(), error);
+    let mut entries = fs::read_dir(&absolute)
+        .map_err(io)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io)?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let main = bundle
+        .file_stem()
+        .map_or_else(|| root.file_stem(), Some)
+        .map(OsStr::to_owned);
+    for entry in entries {
+        let relative = directory.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            let extension = relative.extension().and_then(OsStr::to_str);
+            if extension == Some("framework") {
+                collect_nested(root, &relative, &relative, depth + 1, found)?;
+                found.push(relative);
+            } else if extension.is_some_and(|extension| OTHER_CODE_BUNDLES.contains(&extension)) {
+                let mut inside = Vec::new();
+                collect_nested(root, &relative, &relative, depth + 1, &mut inside)?;
+                if !inside.is_empty() {
+                    return Err(NestedCodeError::UnsupportedBundle(relative));
+                }
+            } else {
+                collect_nested(root, bundle, &relative, depth + 1, found)?;
+            }
+        } else if kind.is_file() {
+            // The executable of the framework: `<Name>` at its root, or in `Versions/<version>`.
+            let parent = relative.parent().unwrap_or(Path::new(""));
+            let in_version = parent.parent().is_some_and(|versions| {
+                versions.file_name() == Some(OsStr::new("Versions"))
+                    && versions.parent() == Some(bundle)
+            });
+            if relative.file_name() == main.as_deref() && (parent == bundle || in_version) {
+                continue;
+            }
+            let mut prefix = Vec::new();
+            fs::File::open(root.join(&relative))
+                .and_then(|file| file.take(4).read_to_end(&mut prefix))
+                .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?;
+            if mach_o_magic(&prefix) {
+                found.push(relative);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The entitlement that lets a process under the hardened runtime load code of another Team ID.
@@ -342,6 +454,8 @@ struct Entry {
     source: PathBuf,
     relative: PathBuf,
     name: OsString,
+    /// For an embedded framework, the code inside it that is signed before it ([`nested_code`]).
+    nested: Vec<PathBuf>,
 }
 
 /// What the manifest names, read and checked before the executable is built.
@@ -366,6 +480,7 @@ impl Inputs {
                     .file_name()
                     .expect("the manifest checked the file name")
                     .to_owned(),
+                nested: Vec::new(),
             }
         };
         let mut resources = Vec::new();
@@ -413,6 +528,23 @@ impl Inputs {
                     "'{}' in embed is neither a Mach-O file nor a .framework directory; put it in resources",
                     shown(relative)
                 )));
+            }
+            let mut entry = entry;
+            if metadata.is_dir() {
+                entry.nested = nested_code(&entry.source).map_err(|error| match error {
+                    NestedCodeError::Io(path, error) => {
+                        io_error("read embedded framework", &path, error)
+                    }
+                    NestedCodeError::UnsupportedBundle(inside) => invalid_input(format!(
+                        "'{}' in embed holds '{}', a bundle with code that --emit app does not sign (it signs the frameworks and Mach-O files inside an embedded framework, not applications, XPC services, app extensions or plug-ins)",
+                        shown(relative),
+                        inside.display()
+                    )),
+                    NestedCodeError::TooDeep => invalid_input(format!(
+                        "'{}' in embed is nested more than {MAX_TREE_DEPTH} directories deep",
+                        shown(relative)
+                    )),
+                })?;
             }
             embed.push(entry);
         }
@@ -981,6 +1113,8 @@ pub fn build_app(
         for entry in &inputs.embed {
             let destination = directory.join(&entry.name);
             copy_entry(entry, &destination)?;
+            // The code inside a framework first, deepest first, so that each signature covers signed code.
+            nested.extend(entry.nested.iter().map(|inside| destination.join(inside)));
             nested.push(destination);
         }
     }

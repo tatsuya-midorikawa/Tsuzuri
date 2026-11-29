@@ -227,7 +227,7 @@ timestamp = true
 ### 2. 署名の段（`--emit app` の最後）
 
 - 順は M15 と同じく内側から。`embed` の各 Mach-O のファイルと各 `.framework` に、次に bundle に `codesign` を走らせる。
-- 引数: `--force --sign <identity>`。`hardened_runtime` なら `--options runtime`、`timestamp` なら `--timestamp`。`--entitlements <file>` は bundle（本体の実行ファイル）にだけ付け、内側のコードには付けない（D7）。`--deep` は使わない。
+- 引数: `--force --sign <identity>`。`hardened_runtime` なら `--options runtime`、`timestamp` なら `--timestamp`（実装では、ad-hoc でなければ `timestamp` でないときに `--timestamp=none`。D10）。`--entitlements <file>` は bundle（本体の実行ファイル）にだけ付け、内側のコードには付けない（D7）。`--deep` は使わない。
 - identity の文字列はシェルを経ずに `Command` の引数として渡す（D1）。
 - `codesign` は `resolve_tool("TSUZURI_CODESIGN", "codesign")` で探す（空でも設定済み）。M15 の ad-hoc の段も同じ関数で探すように改める。
 - `sign_identity` が `"-"`（か省略）、`hardened_runtime` が `true`、`embed` が空でなく（M15 の `embed` は Mach-O のファイルと `.framework` だけで、どちらもコード）、entitlements に `com.apple.security.cs.disable-library-validation` の `true` がなければ、`E2000`（kind 案 `macos_signing_conflict`、文案 `an ad-hoc signature with hardened_runtime cannot load the embedded 'libfoo.dylib': dyld requires the same Team ID; sign with a Developer ID or add com.apple.security.cs.disable-library-validation to the entitlements`）。`embed` したコードを読み込んだ時点で dyld が必ず拒む組み合わせを、ビルドの時点で止める（再現 3。D6）。
@@ -420,6 +420,7 @@ N1 は CLI で走らせる。N2〜N4 は ad-hoc の bundle では事前の検査
 | D7 | 内側のコードは同じ identity・runtime・timestamp で署名し、entitlements は付けない | Team ID をそろえるとライブラリの検証を通る。entitlements はプロセスの性質で、本体の実行ファイルが持つ。採らない案: 内側のコードにも同じ entitlements を付ける（dylib と framework には効かない） | 既定案（実装者はこの案に従う） |
 | D8 | 硬化はリンカーの旗を足さず、今の性質をテストで固定して記録する | PIE・W+X なし・実行できるスタックなしは、今の Apple ld の既定で成り立つ（再現 1）。旗を渡すとリンク行が変わるだけで、既定が外れたらテストが落ちる（W30 の D5 と同じ）。採らない案: `-Wl,-pie` などを明示で渡す（リンク行が変わるだけで、出力の性質は同じ） | 既定案（実装者はこの案に従う） |
 | D9 | 公証は `ditto -c -k --keepParent`、`notarytool submit --wait --output-format json`、`stapler staple`・`validate` の順。`stapler` には環境変数を足さない | Apple の文書の手順どおり。`stapler` は `notarytool` と同じ CLT にあり、利用者が差し替える理由がない。テストは `submit_and_staple` に偽の `notarytool`・`stapler` を渡して両方の道を確かめ、本物の成功の道は手で確かめる。採らない案: `stapler` にも環境変数を足す（D-55 の登録が増えるだけ）、送信の後に待たない（ステープルできず、利用者が 2 回目のコマンドを走らせる必要がある） | 既定案（実装者はこの案に従う） |
+| D10 | `sign_identity` が `"-"` でない署名は、`timestamp = true` なら `--timestamp`、`false` か省略なら `--timestamp=none` を必ず渡す。ad-hoc はどちらも渡さない。`embed` の framework の中のコード（入れ子の `.framework` と、framework の実行ファイル以外の Mach-O のファイル）を深いものから先に同じ引数で署名し、コードを持つほかの種類のバンドル（`app`・`xpc`・`appex`・`bundle`・`plugin`）は `E2001` で拒む。道具に渡すパスはオプションとして読まれない形にする | `codesign` は、どちらも渡さないときの timestamp の扱いがシステムと identity で違う（Apple の TN2206 は Developer ID の署名が既定でタイムスタンプを得ると書く）ので、`timestamp = false` がオフラインで署名できることを保証するには明示が要る。M15 の段は外側の framework だけを署名したので、中に署名のないコードを持つ framework では `codesign` が `code object is not signed at all` で失敗し、署名のあるコードでも別の Team ID のまま残ってライブラリの検証に落ちうる。アプリケーションや XPC サービスはそれぞれの種類のバンドルとして署名する必要があり、Mach-O として署名すると壊れる。採らない案: 省略時は何も渡さない（`timestamp = false` の意味がシステムで変わる）、`--deep` で署名する（Apple が署名に勧めず、順序も見えない） | 委任による決定（2026-11-29、M16、Copilot のレビューへの対応） |
 
 ## 実装と検証（2026-11-29）
 
@@ -460,6 +461,15 @@ N1 は CLI で走らせる。N2〜N4 は ad-hoc の bundle では事前の検査
 - GPU のランタイムの再現（Homebrew の `libvulkan` と MoltenVK）: 署名なしで `vulkan sum=24`、hardened runtime の ad-hoc で `vulkan unavailable`（終了コード 3）、`disable-library-validation` 付きで `vulkan sum=24`。
 - `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`（Reference を渡すと、M16 と関係のない std のページの食い違い 3 件だけが残る）、Reference の `check-docs.mjs`（変更した 9 ページ）と `check-cli-docs.mjs --only cli --only codes`。
 - T1・T2 の結果は PR に書く。
+
+### レビューへの対応（2026-11-29）
+
+Copilot のレビューの指摘に、委任による決定（D10）で次のとおり対応した。
+
+- **timestamp**: ad-hoc でない署名は、`timestamp = true` なら `--timestamp`、`false` か省略なら `--timestamp=none` を渡す（`codesign` のどちらもないときの扱いはシステムと identity で違う）。ad-hoc はどちらも渡さないので、M15 の引数は変わらない。`codesign_args_follow_the_plan`、`macos_bundle.mjs` の G3 の 2 回目の偽の `codesign`。
+- **framework の中のコード**: `app_bundle::nested_code` が、`embed` の `.framework` の中の入れ子の `.framework` と、framework の実行ファイル以外の Mach-O のファイルを深いものから並べ、外側の framework の前に同じ引数で署名する。中にコードのない framework は M15 と同じ呼び出しのまま。M15 の段は、中に署名のないコードを持つ framework で `codesign` が `code object is not signed at all` で失敗していた（ad-hoc でも再現した）。コードを持つアプリケーション・XPC サービス・app extension・`.bundle`・`.plugin` は `E2001`（`macos_bundle_input_invalid`）。`nested_code_is_listed_deepest_first`、G3（偽の `codesign` の順序）、G5（本物の `codesign` の ad-hoc と hardened runtime で `--verify --deep --strict` が通り、入れ子のコードの flags がそろう。`Updater.app` の拒否）。
+- **`-` で始まるパス**: `codesign_args` は `-` で始まる相対パスに `./` を前置する（`app_bundle::path_argument`）。`notarize` はバンドルを `canonicalize` した絶対パスを `codesign`・`ditto`・`notarytool`・`stapler` に渡す。N1 の `notarize --keychain-profile p -- -Dash.app`。
+- **`tests/macos_hardening.mjs`**: `otool -hv` は MH_ALLOW_STACK_EXECUTION を `ALLOW_STACK_EXECUTION` と出すので、以前の検査は決して失敗しなかった。検査を 1 つの関数にまとめ、各検査が失敗しうることを対照で確かめる（ヘッダーの旗を書き換えた実行ファイルで「PIE なし」と「実行できるスタック」、`-segprot __WX rwx` の C のプログラムで W+X、`pthread_jit_write_protect_np` を呼ぶ C のプログラムで JIT、IR の `ssp` の正規表現）。
 
 ### 見つけた制限（報告）
 

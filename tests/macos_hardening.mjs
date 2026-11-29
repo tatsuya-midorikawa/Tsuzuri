@@ -67,6 +67,24 @@ function header(path) {
   return { flags, segments };
 }
 
+/// The properties of the table that `path` breaks: no PIE, an executable stack (`otool -hv` prints
+/// MH_ALLOW_STACK_EXECUTION as `ALLOW_STACK_EXECUTION`), a segment that may be written and executed, and
+/// JIT. The controls at the end of the file show that each check can fail.
+function violations(path) {
+  const { flags, segments } = header(path);
+  const found = [];
+  if (!flags.includes("PIE")) found.push("no PIE");
+  if (flags.includes("ALLOW_STACK_EXECUTION") || flags.includes("MH_ALLOW_STACK_EXECUTION")) found.push("executable stack");
+  for (const segment of segments) {
+    if ((segment.maxprot & 6) === 6 || (segment.initprot & 6) === 6) found.push(`W+X segment ${segment.name}`);
+  }
+  if (must("nm", ["-u", path]).stdout.split("\n").includes("_pthread_jit_write_protect_np")) found.push("JIT");
+  return found;
+}
+
+/// Whether IR text has a stack protector on a function.
+const protectedIr = text => /\bssp(strong|req)?\b/.test(text);
+
 /// The output and the exit code of a run; `TSUZURI_MAXPROCS=1` for the preemption case.
 function outcome(path, args, extra = {}) {
   const result = run(path, args, { env: { ...env, ...extra }, cwd: scratch });
@@ -89,16 +107,9 @@ try {
     for (const program of programs) {
       const executable = join(scratch, `${program.name}${level}`);
       must(compiler, ["build", program.source, level, "-o", executable]);
-      const { flags, segments } = header(executable);
-      assert.ok(flags.includes("PIE"), `${program.name} ${level}: ${flags}`);
-      assert.ok(!flags.includes("MH_ALLOW_STACK_EXECUTION"), `${program.name} ${level}: ${flags}`);
-      assert.ok(segments.length >= 4, JSON.stringify(segments));
-      for (const segment of segments) {
-        assert.ok((segment.maxprot & 6) !== 6, `${program.name} ${level}: segment ${segment.name} may be written and executed`);
-        assert.ok((segment.initprot & 6) !== 6, `${program.name} ${level}: segment ${segment.name}`);
-      }
-      const imports = must("nm", ["-u", executable]).stdout.split("\n");
-      assert.ok(!imports.includes("_pthread_jit_write_protect_np"), `${program.name} ${level}`);
+      const { segments } = header(executable);
+      assert.ok(segments.length >= 4 && segments.every(segment => Number.isInteger(segment.maxprot) && Number.isInteger(segment.initprot)), JSON.stringify(segments));
+      assert.deepEqual(violations(executable), [], `${program.name} ${level}`);
       // The hardened runtime: an ad-hoc signature with `--options runtime` runs the same.
       const plain = outcome(executable, program.args, program.env);
       assert.equal(plain.status, 0, `${program.name} ${level}: ${plain.stderr}`);
@@ -124,7 +135,7 @@ try {
       must(compiler, ["build", program.source, level, "--emit", "llvm", "-o", ir]);
       const text = readFileSync(ir, "utf8");
       assert.ok(/^define /m.test(text));
-      assert.doesNotMatch(text, /\bssp(strong|req)?\b/, `${program.name} ${level}`);
+      assert.ok(!protectedIr(text), `${program.name} ${level}`);
     }
   }
 
@@ -159,6 +170,31 @@ try {
       const shown = must("codesign", ["-d", "--entitlements", "-", "--xml", allowed]).stdout;
       assert.match(shown, /com\.apple\.security\.cs\.disable-library-validation<\/key><true\/>/);
     }
+  }
+  // The controls: each check fails on an executable that breaks its property.
+  {
+    const controls = join(scratch, "controls");
+    mkdirSync(controls);
+    // The header flags of a Tsuzuri executable, changed: MH_ALLOW_STACK_EXECUTION set, MH_PIE cleared.
+    const patched = join(controls, "patched");
+    const bytes = readFileSync(join(scratch, "hello-O0"));
+    assert.equal(bytes.readUInt32LE(0), 0xfeedfacf);
+    bytes.writeUInt32LE(((bytes.readUInt32LE(24) | 0x20000) & ~0x200000) >>> 0, 24);
+    writeFileSync(patched, bytes);
+    assert.deepEqual(violations(patched), ["no PIE", "executable stack"]);
+    // A segment that may be written and executed, and JIT.
+    writeFileSync(join(controls, "main.c"), "int main(void) { return 0; }\n");
+    const wx = join(controls, "wx");
+    must("clang", [join(controls, "main.c"), "-Wl,-segprot,__WX,rwx,rwx", "-Wl,-sectcreate,__WX,__x," + join(controls, "main.c"), "-o", wx]);
+    assert.deepEqual(violations(wx), ["W+X segment __WX"]);
+    writeFileSync(join(controls, "jit.c"), "#include <pthread.h>\nint main(void) { pthread_jit_write_protect_np(1); return 0; }\n");
+    const jit = join(controls, "jit");
+    must("clang", [join(controls, "jit.c"), "-o", jit]);
+    assert.deepEqual(violations(jit), ["JIT"]);
+    for (const attribute of ["ssp", "sspstrong", "sspreq"]) {
+      assert.ok(protectedIr(`define void @f() #0 ${attribute} {\n`), attribute);
+    }
+    assert.ok(!protectedIr('attributes #0 = { "stack-protector-buffer-size"="8" }\n'));
   }
   console.log("macOS hardening: passed");
 } finally {
