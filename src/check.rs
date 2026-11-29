@@ -12068,7 +12068,6 @@ fn validate_objc_builtins(
             )),
         }
     };
-    validate_objc_weak_types(functions, types)?;
     for function in functions {
         let mut pending = vec![&function.body];
         while let Some(expr) = pending.pop() {
@@ -12173,71 +12172,18 @@ fn validate_objc_builtins(
     Ok(())
 }
 
-/// M23: `E1005` `objc_target_not_class` where the program writes `ObjC.Weak<T>` with a `T` that
-/// is not an Objective-C object type, in a signature or in the type of an expression of its own
-/// functions. Nothing to do for a program that does not load `std/ObjC.tz`.
-fn validate_objc_weak_types(
-    functions: &[CheckedFunction],
-    types: &TypeContext<'_>,
-) -> Result<(), Diagnostic> {
-    let loaded = types
-        .records
-        .iter()
-        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak");
-    if !loaded {
-        return Ok(());
-    }
-    let mut seen: BTreeSet<Type> = BTreeSet::new();
-    let mut misused = |ty: &Type| -> Option<Type> {
-        if !seen.insert(ty.clone()) {
-            return None;
-        }
-        let found = std::cell::RefCell::new(None);
-        types.reaches(ty, |part| match part.objc_weak_target(types) {
-            Some(target) if !target.is_objc_object() && !target.contains_unknown() => {
-                *found.borrow_mut() = Some(target.clone());
-                true
-            }
-            _ => false,
-        });
-        found.into_inner()
-    };
-    let error = |target: &Type, span: Span| {
-        Diagnostic::of(
-            DiagnosticKind::ObjcTargetNotClass,
-            format!(
-                "'ObjC.Weak' is a weak reference to an Objective-C object: its type argument is an extern class or 'ObjC.Object'; {} is not one",
-                target.display(types)
-            ),
-            span,
-        )
-    };
-    for function in functions
-        .iter()
-        .filter(|function| function.origin.module != ModuleOrigin::Std)
-    {
-        for ty in function
-            .signature
-            .parameters
-            .iter()
-            .chain(std::iter::once(&function.signature.result))
-        {
-            if let Some(target) = misused(ty) {
-                return Err(error(&target, function.span));
-            }
-        }
-        let mut pending = vec![&function.body];
-        while let Some(expr) = pending.pop() {
-            if let Some(target) = misused(&expr.ty) {
-                return Err(error(&target, expr.span));
-            }
-            expr.try_for_each_child(&mut |child| {
-                pending.push(child);
-                Ok(())
-            })?;
-        }
-    }
-    Ok(())
+/// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C
+/// object type. `Validation::check` reports it for every type that it validates (signatures,
+/// record fields and every expression type after substitution, also inside function types).
+fn objc_weak_target_error(target: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcTargetNotClass,
+        format!(
+            "'ObjC.Weak' is a weak reference to an Objective-C object: its type argument is an extern class or 'ObjC.Object'; {} is not one",
+            target.display(types)
+        ),
+        span,
+    )
 }
 
 /// The text of `expr` when it is a string literal or a `const` string that the compiler folded
@@ -15316,6 +15262,14 @@ impl Validation<'_> {
                 // only needs its substituted fields checked, once per call.
                 if self.instances.insert(ty.clone()) {
                     let types = self.layouts.types;
+                    // M23: a weak reference is to an Objective-C object. This runs on every type
+                    // after substitution, also inside function types.
+                    if let Some(target) = ty.objc_weak_target(&types)
+                        && !target.is_objc_object()
+                        && !target.contains_unknown()
+                    {
+                        return Err(objc_weak_target_error(target, &types, span));
+                    }
                     let record = &types.records[*id];
                     for (index, field) in types.record_fields(*id, args).into_iter().enumerate() {
                         polymorph::bounded_type(&field, span)?;

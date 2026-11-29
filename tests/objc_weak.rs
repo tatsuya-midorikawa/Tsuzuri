@@ -149,6 +149,22 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
         &with_classes("def f :: unit -> i64 = \\() ->\n    let w = ObjC.weak (ref 5)\n    1\n0\n"),
         DiagnosticKind::ObjcTargetNotClass,
     );
+    // Inside a function type, and in a generic function specialized at a type that is not an
+    // object (the first Copilot review of #160).
+    rejects(
+        &with_classes("def f :: (ObjC.Weak<i64> -> unit) -> unit = \\_g -> ()\n0\n"),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    rejects(
+        &with_classes(
+            "def helper :: 'a -> i64 = \\_value ->\n    let _w: Maybe<ObjC.Weak<'a>> = None\n    0\n\ndef f :: unit -> i64 = \\() -> helper 5\n\nf ()\n",
+        ),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    // The same generic function at an object type is a weak reference.
+    accepts(&with_classes(
+        "def helper :: 'a -> i64 = \\_value ->\n    let _w: Maybe<ObjC.Weak<'a>> = None\n    0\n\ndef f :: unit -> i64 = \\() ->\n    let window = make ()\n    helper window\n\nf ()\n",
+    ));
     // A function value of the three functions.
     rejects(
         &with_classes(
