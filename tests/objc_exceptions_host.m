@@ -14,6 +14,24 @@ struct TzPair {
     int64_t b;
 };
 
+// The records that `-pointFor:` and `-bigFor:` return: in floating-point registers and in memory.
+struct TzPoint {
+    double x;
+    double y;
+};
+
+struct TzBig {
+    double a, b, c, d, e, f;
+};
+
+// The owned buffer of a `string` result, allocated with the program's allocator.
+typedef struct {
+    uint16_t *ptr;
+    int64_t len;
+} TzTextBuffer;
+
+void *tsuzuri_alloc(uint64_t size);
+
 static NSException *last;
 
 @interface TzThrower : NSObject
@@ -48,6 +66,14 @@ static NSException *last;
                                    reason:[NSString stringWithCharacters:text length:(NSUInteger)length]
                                  userInfo:nil];
 }
+- (struct TzPoint)pointFor:(long)kind {
+    if (kind == 1) @throw [NSException exceptionWithName:@"TzRecord" reason:@"point" userInfo:nil];
+    return (struct TzPoint){1.5, 2.5};
+}
+- (struct TzBig)bigFor:(long)kind {
+    if (kind == 1) @throw [NSException exceptionWithName:@"TzRecord" reason:@"big" userInfo:nil];
+    return (struct TzBig){1.25, 2, 3, 4, 5, 6.75};
+}
 - (void)nilReason {
     @throw [NSException exceptionWithName:@"TzNil" reason:nil userInfo:nil];
 }
@@ -62,6 +88,16 @@ long tzhost_rc_now(void) {
 long tzhost_value(long kind) {
     if (kind == 1) @throw [NSException exceptionWithName:@"TzExtern" reason:@"from a C function" userInfo:nil];
     return kind * 2;
+}
+
+// An owned `string` result written to the out descriptor, or an exception before anything is
+// allocated.
+void tzhost_text(TzTextBuffer *out, long kind) {
+    if (kind == 1) @throw [NSException exceptionWithName:@"TzText" reason:@"owned buffer" userInfo:nil];
+    out->ptr = tsuzuri_alloc(4);
+    out->len = 2;
+    out->ptr[0] = 'o';
+    out->ptr[1] = 'k';
 }
 
 // Calls a Tsuzuri callback inside the host's @try (the reproduction of the ticket).

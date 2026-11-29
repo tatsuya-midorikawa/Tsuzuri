@@ -10503,9 +10503,15 @@ fn check_modules_collect(
                     }
                     // M01: a data symbol reads an Objective-C object (with a retain) and
                     // nothing else of the Objective-C types.
+                    // M05: no data symbol holds an `ObjC.Exception`, which only a boundary makes.
+                    let exception = crate::abi::objc_exception(
+                        crate::abi::std_maybe_payload(&signature.result, &types)
+                            .unwrap_or(&signature.result),
+                    );
                     if crate::abi::reaches_objc(&signature.result, &types)
-                        && !(data.access == crate::syntax::DataAccess::Read
-                            && crate::abi::objc_object_result(&signature.result, &types))
+                        && (exception
+                            || !(data.access == crate::syntax::DataAccess::Read
+                                && crate::abi::objc_object_result(&signature.result, &types)))
                     {
                         return Err(objc_position(function.name.span));
                     }

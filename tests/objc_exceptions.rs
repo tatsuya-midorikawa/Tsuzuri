@@ -257,6 +257,20 @@ def failed :: Result<i64, ObjC.Exception> -> bool = \\r ->
         "@trusted\n@last_error\nextern \"f\" def f :: i64 -> Result<i64, ObjC.Exception>\n",
         DiagnosticKind::LastErrorResultShape,
     );
+    // Only a boundary makes an `ObjC.Exception`: no host return value, member result, `Ok`
+    // payload or data symbol is one (`Maybe` included).
+    for source in [
+        "@trusted\nextern \"f\" def f :: unit -> ObjC.Exception\n",
+        "@trusted\nextern \"f\" def f :: unit -> Maybe<ObjC.Exception>\n",
+        "@trusted\nextern \"f\" def f :: unit -> Result<ObjC.Exception, ObjC.Exception>\n",
+        "@trusted\nextern \"f\" def f :: unit -> Result<Maybe<ObjC.Exception>, ObjC.Exception>\n",
+        "@trusted\nextern class A : ObjC.Object {\n    last :: unit -> ObjC.Exception\n}\n",
+        "@trusted\nextern class A : ObjC.Object {\n    last :: unit -> Result<Maybe<ObjC.Exception>, ObjC.Exception>\n}\n",
+        "@trusted\nextern \"host_last\" view def last :: unit -> ObjC.Exception\n",
+        "@trusted\nextern \"host_last\" view def last :: unit -> Maybe<ObjC.Exception>\n",
+    ] {
+        assert_kind(source, DiagnosticKind::ObjcObjectPosition);
+    }
     // M01's positions: an export, a callback, a `@c_layout` field.
     for source in [
         "export def f :: i64 -> Result<i64, ObjC.Exception> = \\n -> Ok n\n",

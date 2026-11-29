@@ -6,6 +6,13 @@
 @c_layout
 record TzPair { a: i64, b: i64 }
 
+// Returned in floating-point registers (an HFA) and through `sret` (48 bytes).
+@c_layout
+record TzPoint { x: f64, y: f64 }
+
+@c_layout
+record TzBig { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
+
 @trusted
 extern class NSObject : ObjC.Object
 
@@ -21,7 +28,13 @@ extern class TzThrower : NSObject {
     made :: unit -> Result<NSObject, ObjC.Exception>
     "takeText:length:record:" take :: ref string -> ref mut TzPair -> Result<unit, ObjC.Exception>
     nilReason :: unit -> Result<unit, ObjC.Exception>
+    "pointFor:" point_for :: i64 -> Result<TzPoint, ObjC.Exception>
+    "bigFor:" big_for :: i64 -> Result<TzBig, ObjC.Exception>
 }
+
+// An owned buffer that the host allocates with `tsuzuri_alloc`.
+@trusted
+extern "tzhost_text" def host_text :: i64 -> Result<string, ObjC.Exception>
 
 @trusted
 extern "tzhost_rc_now" def rc_now :: unit -> i64
@@ -157,16 +170,41 @@ def catch_thousand :: unit -> i64 = \() ->
     catch_all (ref thrower) 1000 0
 
 // A thousand catches on a tzroutine, inside a pool of its own (the host autoreleases what it
-// throws).
+// throws). The scope joins the tzroutine before the case returns, so nothing of it is left
+// when `main` counts the heap.
 def tzroutine_case :: unit -> string = \() ->
-    let finished: Channel<i64> = Channel.make 1
-    let signal = Channel.share finished
-    tzroutine {
-        Channel.send signal (ObjC.with_autorelease_pool catch_thousand)
-    }
-    match Channel.recv finished with
-    | Maybe.Some count -> $"{count}"
-    | Maybe.None -> "closed"
+    let shared = 0
+    let counts = Routine.scope (ref shared) 1 (\_ _ -> ObjC.with_autorelease_pool catch_thousand)
+    $"{counts[0]}"
+
+// The record results (in registers and through `sret`) and an owned buffer, returned and thrown.
+def records :: unit -> string = \() ->
+    let thrower = TzThrower.make ()
+    let point =
+        match TzThrower.point_for (ref thrower) 0 with
+        | Ok p -> $"{p.x} {p.y}"
+        | Error e -> text (ref e)
+    let point_thrown =
+        match TzThrower.point_for (ref thrower) 1 with
+        | Ok _ -> "not caught"
+        | Error e -> text (ref e)
+    let big =
+        match TzThrower.big_for (ref thrower) 0 with
+        | Ok b -> $"{b.a} {b.f}"
+        | Error e -> text (ref e)
+    let big_thrown =
+        match TzThrower.big_for (ref thrower) 1 with
+        | Ok _ -> "not caught"
+        | Error e -> text (ref e)
+    let owned =
+        match host_text 0 with
+        | Ok t -> t
+        | Error e -> text (ref e)
+    let owned_thrown =
+        match host_text 1 with
+        | Ok _ -> "not caught"
+        | Error e -> text (ref e)
+    $"{point} | {point_thrown} | {big} | {big_thrown} | {owned} | {owned_thrown}"
 
 // A `ref string` (copied into UTF-16 for the host when the program's strings are compact) and a
 // `ref mut` record that the host writes before it throws: the copy is freed and the record keeps
@@ -192,6 +230,7 @@ def run :: string -> string = \name ->
     elif name == "callback_after_boundary_aborts" then callback_after_boundary_aborts ()
     elif name == "tzroutine" then tzroutine_case ()
     elif name == "temporaries" then temporaries ()
+    elif name == "records" then records ()
     else $"unknown case {name}"
 
 def report_case :: string -> unit = \name ->

@@ -78,6 +78,9 @@ const expected = {
   ok_path: `Ok 7, Ok object, Ok ${21 * 2}, TzExtern: from a C function`,
   tzroutine: "1000",
   temporaries: "TzTemporaries: latin text | 1 2",
+  // - `records`: `-pointFor:` returns (1.5, 2.5) in registers, `-bigFor:` (1.25 … 6.75) through
+  //   `sret`, `tzhost_text` the owned "ok"; each throws when asked to.
+  records: "1.5 2.5 | TzRecord: point | 1.25 6.75 | TzRecord: big | ok | TzText: owned buffer",
 };
 
 // The cases that end the process: a C++ exception is not caught (and the search stops before any
