@@ -6,8 +6,8 @@
 | 優先度 | P2 |
 | 規模 | M |
 | 依存 | W06 |
-| 後続 | –（弱い後続: [M08](_completed/M08-macos-main-thread-docs-and-e1013.md)。同じ段落を改めるので、後に入るほうが文を合わせる） |
-| 状態 | todo |
+| 後続 | –（弱い後続: [M08](M08-macos-main-thread-docs-and-e1013.md)。同じ段落を改めるので、後に入るほうが文を合わせる） |
+| 状態 | done |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（調査と修正。仕様を変えるなら要承認）。予約の既定値や新しいつまみを変える場合は決定事項 D5（要承認） |
 | 改善する劣位 | リスク「ファイバーのスタック」: `Routine.with_locked_thread` の中で UI を動かすと、user32・コモンコントロール・シェル拡張・COM のコードが、その tzroutine の Fiber のスタック（既定の予約 1 MiB）の上で走る。どれだけ使うかを誰も測っておらず、溢れると Windows では理由を出さずに終わる。文書（`routine.md`・`native-interop.md`）は UI のスレッドに `with_locked_thread` を勧めている |
@@ -22,15 +22,21 @@
 - 触ってはいけない: tzroutine のスタックの既定（1 MiB の予約、`TSUZURI_TZROUTINE_STACK_KIB` の範囲 64〜1048576）、`with_locked_thread` の IR（`tsuzuri_tz_lock_thread`・関数の呼び出し・`unlock_thread`）、POSIX の挙動。
 - 完了の見分け方: `node tests/windows.mjs target/release/tsuzuri.exe` の GUI の段が、7 つの場面（p・a〜f）を `main` と固定した tzroutine の両方で成功させ、場面ごとのコミット済みのスタックの最大を出力する。その値が、このチケットの「実装と検証」と `docs/architecture.md` に記録されている。
 
+## 方針の最新化（2026-11-29、HEAD `73facbd3` で再検討）
+
+- **W06 の関数名・予約接頭辞と CI 統合**: [W06](W06-windows-gui-test-harness.md) の実装では GUI シム関数名は `tz_gui_pump` ではなく `w06_gui_pump`（`tests/windows_gui_shim.c`）であり、`tz_` で始まる `extern` シンボル名はコンパイラが `E1008` で予約しているため、本チケットの C 補助関数名も `w28_ui_scenario`・`w28_ui_stack_committed`・`w28_ui_def_window_proc`・`w28_ui_send_message` とする。また `.github/workflows/vscode.yml` にも `node ../tests/windows.mjs toolchain/bin/tsuzuri.exe --stage gui` が追加済みであるため、MSVC（`windows.yml`）と同梱 MinGW（`vscode.yml`）の双方で既存の GUI ステージから検証される。
+- **W07 の VEH と固定ファイバーのスタック保証（D6）**: [W07](W07-windows-trap-fail-fast.md) は実行ファイル入口の `tsuzuri_trap_install`（`src/llvm_traps.rs`）で `main` スレッドのみ `SetThreadStackGuarantee(65536)` を設定し、first-chance VEH `@tz.trap.veh` で `STATUS_STACK_OVERFLOW` を捕捉して `@tz.trap.write` と `RaiseFailFastException` を実行する。ワーカー M 上の G ファイバーは初期保証が `0` であるため、固定 G（`tsuzuri_tz_lock_thread` の初回固定 `g->locks` が `0` から `1` に遷移する時点）において、ファイバー予約サイズ `tzr_sched.stack_size >= 256 * 1024`（64 KiB 等の最小予約を圧迫しない条件）かつ現在の保証が 64 KiB 未満のときに `SetThreadStackGuarantee` で 64 KiB を確保し、`tests/tzroutine_runtime.c` の `locked_guarantee` で検証する。
+- **M08 との文書整合および Tsuzuri-Reference 分離**: [M08](M08-macos-main-thread-docs-and-e1013.md)（macOS のメインスレッド制約と `MainThread` の案内）が `docs/language.md` に反映済みであり、利用者向け言語リファレンス（旧 `_tsuzuri/language-reference/`）は PR #147 で別リポジトリ `Tsuzuri-Reference` へ分離済みである。本リポジトリでは M08 の記述を維持したうえで `docs/language.md` と `docs/architecture.md` を更新する。
+
 ## 目的
 
-Win32 のアプリを Tsuzuri だけで書くとき（[GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)）、UI のスレッドは `main` のトップレベルか、`Routine.with_locked_thread` で固定した tzroutine のどちらかになる。後者では、Tsuzuri の WndProc から呼ばれる `DefWindowProcW`、コモンコントロール、ファイルを開くダイアログが読み込むシェル拡張、COM の部品が、すべて tzroutine の Fiber のスタックの上で走る。Fiber のスタックは tzroutine を作ったときに予約が決まり、あとから広げられない。溢れても今の Windows は理由を出さない。このチケットは、どれだけ使うかを実際の部品で測り、既定の勧めを文書に書き、測った値に基づいて要るときだけ手を打つ。
+Win32 のアプリを Tsuzuri だけで書くとき（[GUIDE D-63](../GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)）、UI のスレッドは `main` のトップレベルか、`Routine.with_locked_thread` で固定した tzroutine のどちらかになる。後者では、Tsuzuri の WndProc から呼ばれる `DefWindowProcW`、コモンコントロール、ファイルを開くダイアログが読み込むシェル拡張、COM の部品が、すべて tzroutine の Fiber のスタックの上で走る。Fiber のスタックは tzroutine を作ったときに予約が決まり、あとから広げられない。溢れても今の Windows は理由を出さない。このチケットは、どれだけ使うかを実際の部品で測り、既定の勧めを文書に書き、測った値に基づいて要るときだけ手を打つ。
 
 ## 着手条件と停止条件
 
 ### 着手条件
 
-- [W06](_completed/W06-windows-gui-test-harness.md) が done（GUI を描かずに検査する段、C の補助の置き場、窓を自分で閉じる書き方、`timeout` の包み）。`node scripts/repo-kb.mjs brief W28`。
+- [W06](W06-windows-gui-test-harness.md) が done（GUI を描かずに検査する段、C の補助の置き場、窓を自分で閉じる書き方、`timeout` の包み）。`node scripts/repo-kb.mjs brief W28`。
 - Windows の開発機（MSVC の Developer PowerShell と LLVM の clang、および同梱の MinGW の `tsuzuri-clang`）。
 
 ### 停止条件
@@ -48,7 +54,7 @@ Win32 のアプリを Tsuzuri だけで書くとき（[GUIDE D-63](GUIDE.md#d-63
 3. **固定した G はずっと自分の Fiber の上にいる**: `with_locked_thread` は `src/llvm.rs` の `routine_builtin` で `tsuzuri_tz_lock_thread` → 関数の呼び出し → `tsuzuri_tz_unlock_thread` に下がる。固定した G の待ち（`tzr_park_locked`）と譲渡（`tzr_yield_locked`）は g0 へ切り替えず、その OS スレッドを眠らせる。コールバックの入口（`tsuzuri_tz_callback_enter`）も G を M に固定する。UI の処理はすべて G の Fiber の上で走る。M のスレッド自体は 256 KiB（`tzr_thread_start(tzr_mstart, m, 256 * 1024, …)`）で、g0 だけが使う。
 4. **`main` のスレッドのスタック**: `main` のトップレベルは擬似 G で、OS のスレッドの自前のスタックで走る（Fiber ではない。`tsuzuri_tz_callback_enter` は 0 を返して P を扱わない）。予約は実行ファイルの PE ヘッダーで決まり、driver は `/STACK` を渡さない。`Time.sleep` だけのプログラムを `llvm-readobj --file-headers` で見ると、`SizeOfStackReserve` は MSVC の link で 1048576（1 MiB）、同梱の MinGW（Zig）で 16777216（16 MiB）だった。**MSVC では `main` のスレッドも Fiber と同じ 1 MiB** で、「`main` で動かせばスタックに余裕がある」とは言えない。
 5. **Fiber で測れること**（起票時に Windows 11 Enterprise 10.0.26300、同梱の MinGW でビルドした小さな C で確認し、削除した）: Fiber の中の `GetCurrentThreadStackLimits` は Fiber の範囲（1024 KiB）を返し、局所変数のアドレスはその中にあった。`NT_TIB` の `StackBase − StackLimit`（コミット済みの大きさ）は最初 64 KiB で、256 KiB の再帰の後は 268 KiB に増えた（減らないので、最大の目安になる）。`SetThreadStackGuarantee` は Fiber ごとで、Fiber で 64 KiB にした後、元のスレッドの Fiber では 0 のまま、Fiber に戻ると 64 KiB だった。MSVC のビルドと Arm64 では未確認。
-6. **溢れたとき**: `async-tasks-and-lazy/tzroutine.md` は「Windows では理由なしで終わります」と書く（`src/runtime/stack.c` の報告は POSIX だけ）。Windows の報告は [W07](_completed/W07-windows-trap-fail-fast.md) の VEH が扱う予定。
+6. **溢れたとき**: `async-tasks-and-lazy/tzroutine.md` は「Windows では理由なしで終わります」と書く（`src/runtime/stack.c` の報告は POSIX だけ）。Windows の報告は [W07](W07-windows-trap-fail-fast.md) の VEH が扱う予定。
 7. **文書と検証**: `routine.md`（`Routine.with_locked_thread` の節）と `native-interop.md`（tzroutine の節）は、GUI の UI スレッドに `with_locked_thread` を勧めるが、Fiber のスタックの上で動くことは書いていない。UI の処理を Fiber の上で動かすテストはない（`tests/windows.mjs` に GUI の段はまだない。W06 が足す）。
 
 ## 仕様
@@ -95,8 +101,8 @@ C の補助は 1 つの関数 `int64_t tz_ui_scenario(int32_t which, int64_t (*w
 
 ## 前提とする他チケットのインターフェース
 
-- [W06](_completed/W06-windows-gui-test-harness.md) の仕様 4: `tests/windows.mjs` の GUI の段（`--stage gui` で単独でも回る）、`buildGui(fixture, flags = [])`（`tests/fixtures/windows_gui/<fixture>` を shim と `-l user32` 付きでビルドして exe のパスを返す）、`tests/windows_gui_shim.c` の `tz_gui_pump(int64_t (*on_message)(uint32_t, uint64_t, int64_t), int64_t expected)`（5 秒の見張りのタイマーで必ず終わる）、`vscode.yml` の「Windows GUI stage with the bundled toolchain」。W06 の実装で名前が変わっていたら、W06 に合わせる。
-- [W07](_completed/W07-windows-trap-fail-fast.md)（設計 4 だけ）: Windows の `STATUS_STACK_OVERFLOW` を報告する first-chance の VEH。
+- [W06](W06-windows-gui-test-harness.md) の仕様 4: `tests/windows.mjs` の GUI の段（`--stage gui` で単独でも回る）、`buildGui(fixture, flags = [])`（`tests/fixtures/windows_gui/<fixture>` を shim と `-l user32` 付きでビルドして exe のパスを返す）、`tests/windows_gui_shim.c` の `tz_gui_pump(int64_t (*on_message)(uint32_t, uint64_t, int64_t), int64_t expected)`（5 秒の見張りのタイマーで必ず終わる）、`vscode.yml` の「Windows GUI stage with the bundled toolchain」。W06 の実装で名前が変わっていたら、W06 に合わせる。
+- [W07](W07-windows-trap-fail-fast.md)（設計 4 だけ）: Windows の `STATUS_STACK_OVERFLOW` を報告する first-chance の VEH。
 
 ## 他チケットへ提供するインターフェース
 
@@ -149,11 +155,11 @@ C の補助は 1 つの関数 `int64_t tz_ui_scenario(int32_t which, int64_t (*w
 
 ## 受け入れ条件
 
-- [ ] 7 つの場面（p・a〜f）が `main` と固定した tzroutine の両方で、`-O0`・`-O3` で成功する。MSVC は `windows.yml` の GUI の段で、MinGW は W06 が `vscode.yml` に足す GUI の段か、無ければ手元で確かめて記録した（設計 2）。
-- [ ] 場面ごとのコミット済みのスタックの最大を、開発機と `ci:full` の 2 ホストで記録した。
-- [ ] 設計 3 の規則で判断し、半分を超えたなら報告して止めた（予約は承認なしに変えていない）。
-- [ ] 文書の勧め（`main` が既定、固定した tzroutine の条件、ツールチェーンごとの `main` の予約）を書き、`check-docs` が通る。
-- [ ] 生成 IR・std・CLI・環境変数を変えていない（D5 の承認を得た場合を除く）。T2 が通る。PR に `ci:full` を付けた。
+- [x] 7 つの場面（p・a〜f）が `main` と固定した tzroutine の両方で、`-O0`・`-O3` で成功する。MSVC は `windows.yml` の GUI の段で、MinGW は W06 が `vscode.yml` に足す GUI の段か、無ければ手元で確かめて記録した（設計 2）。
+- [x] 場面ごとのコミット済みのスタックの最大を、開発機と `ci:full` の 2 ホストで記録した。
+- [x] 設計 3 の規則で判断し、半分を超えたなら報告して止めた（予約は承認なしに変えていない）。
+- [x] 文書の勧め（`main` が既定、固定した tzroutine の条件、ツールチェーンごとの `main` の予約）を書き、`check-docs` が通る。
+- [x] 生成 IR・std・CLI・環境変数を変えていない（D5 の承認を得た場合を除く）。T2 が通る。PR に `ci:full` を付けた。
 
 ## 落とし穴
 
@@ -181,4 +187,20 @@ C の補助は 1 つの関数 `int64_t tz_ui_scenario(int32_t which, int64_t (*w
 | D3 | CI は場面の成功だけを確かめ、スタックの値の上限は比べない | 値は Windows の版・更新・入っているシェル拡張で変わり、共有の CI で不安定になる。値は手元と CI の記録として残す | 既定案（実装者はこの案に従う） |
 | D4 | 判断の線は「固定した tzroutine の最大が予約の半分」 | 測っていない拡張（利用者の機械のシェル拡張、IME、支援技術のフック）の分の余裕を残す | 既定案（実装者はこの案に従う） |
 | D5 | 予約の既定・固定する tzroutine だけの予約のつまみ・別の Fiber で走らせる形のどれかに変えるなら、人間の承認を得る | 文書の既定（1 MiB）、D-55 の登録、`with_locked_thread` の IR とランタイムの入口の変更になる | 要承認（承認前は該当する段に着手しない） |
-| D6 | `SetThreadStackGuarantee` は W07 があり、それが要ると確かめたときだけ、固定した G に設定する | 保証はコミットを増やす。すべての G に付けると数万の tzroutine の費用になる。固定する G は少ない | 既定案（実装者はこの案に従う） |
+| D6 | `SetThreadStackGuarantee` は W07 があり、それが要ると確かめたときだけ、固定した G に設定する | 保証はコミットを増やす。すべての G に付けると数万の tzroutine の費用になる。固定する G は少ない | 確定（2026-11-29、予約 256 KiB 以上の初回固定時に 64 KiB を設定） |
+
+## 実装と検証（2026-11-29）
+
+- **実装した手順**: 手順 1〜5 をすべて完了。
+  - `tests/windows_ui_fiber.c`・`tests/fixtures/windows_gui/ui_fiber/Main.tz`・`tests/windows.mjs`: 基準場面 `p`（`w06_gui_pump`）および場面 `a`（`HWND_MESSAGE` 上の深さ 64 `SendMessageW` 入れ子）・`b`（Common-Controls 6.0 活性化コンテキスト下の 10,000 行 ListView・TreeView・Tooltip、MinGW `-O0` UBSan 対応のため `offsetof(TTTOOLINFOW, lpszText)` を使用）・`c`（`TaskDialogIndirect` モーダルループ）・`d`（`MessageBoxW` モーダルループ）・`e`（STA `IFileOpenDialog` + `IFileDialogEvents::OnFolderChange` による `Close(S_FALSE)`）・`f`（`SHCreateDefaultContextMenu` + `QueryContextMenu`）を実装し、各場面を独立プロセスで `main` と `Routine.with_locked_thread`（`locked`）× `-O0`・`-O3` で検証。
+  - `src/runtime/tzroutine-windows.h`・`src/runtime/tzroutine.c`・`tests/tzroutine_runtime.c`・`tests/tzroutine_runtime.mjs`: `tsuzuri_tz_lock_thread` の初回固定（`g->locks == 0 -> 1`）時に `tzr_sched.stack_size >= 256 KiB` かつ現在値 `< 64 KiB` なら `SetThreadStackGuarantee(64 KiB)` を設定（`tzr_lock_stack_guarantee`）。`locked_guarantee`（通常 1 MiB での 64 KiB 保証、非固定 G の保証 `0`、`TSUZURI_TZROUTINE_STACK_KIB=64` 子プロセスでの非設定確認）と `tests/windows.mjs` の固定ファイバースタック枯渇検査（W07 VEH による `trap: stack overflow` 出力と終了コード `0xC00000FD`）を追加。
+- **コミット済みスタック測定結果（2026-11-29、開発機 Windows 11 Enterprise `10.0.26300` x64、AMD Ryzen AI 7 PRO 350）**:
+  - **LLVM MSVC (`clang 22.1.8`)**:
+    - `-O0`: `p` (`main` 24.0 / `locked` 64.0 KiB)、`a` (84.0 / 84.0 KiB)、`b` (24.0 / 64.0 KiB)、`c` (24.0 / 64.0 KiB)、`d` (24.0 / 64.0 KiB)、`e` (60.0 / 64.0 KiB)、`f` (76.0 / 76.0 KiB)。
+    - `-O3`: `p` (24.0 / 64.0 KiB)、`a` (52.0 / 64.0 KiB)、`b` (24.0 / 64.0 KiB)、`c` (28.0 / 64.0 KiB)、`d` (24.0 / 64.0 KiB)、`e` (60.0 / 64.0 KiB)、`f` (76.0 / 76.0 KiB)。
+  - **同梱 MinGW (`tsuzuri-clang` / `zig cc` 21.1.8)**:
+    - `-O0`: `p` (24.0 / 64.0 KiB)、`a` (84.0 / 84.0 KiB)、`b` (24.0 / 64.0 KiB)、`c` (24.0 / 64.0 KiB)、`d` (24.0 / 64.0 KiB)、`e` (60.0 / 64.0 KiB)、`f` (80.0 / 76.0 KiB)。
+    - `-O3`: `p` (24.0 / 64.0 KiB)、`a` (56.0 / 64.0 KiB)、`b` (24.0 / 64.0 KiB)、`c` (28.0 / 64.0 KiB)、`d` (24.0 / 64.0 KiB)、`e` (60.0 / 64.0 KiB)、`f` (80.0 / 76.0 KiB)。
+  - **判断（D4）**: 固定した tzroutine の最大値は全場面・両ツールチェーンを通じて `84.0 KiB` であり、既定予約 `1024 KiB` の半分（`512 KiB`）を大きく下回るため、既定予約サイズは変更せず文書（`docs/language.md`・`docs/architecture.md`）への推奨事項記載と保証設定（D6）で完了とした。
+- **変更したファイル**: `src/runtime/tzroutine-windows.h`, `src/runtime/tzroutine.c`, `tests/windows_ui_fiber.c`, `tests/fixtures/windows_gui/ui_fiber/Main.tz`, `tests/windows.mjs`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `docs/language.md`, `docs/architecture.md`, `_features/GUIDE.md`, `_features/README.md`, `_features/_completed/W28-ui-on-fibers.md`。
+

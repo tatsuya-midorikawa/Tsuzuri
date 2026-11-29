@@ -214,12 +214,20 @@ jobs:
         run: |
           node tests/c_layout_by_value.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "c_layout_by_value.mjs failed: $LASTEXITCODE" }
-      # W05: Windows shared libraries (--emit shared) and C++, Python and C# host bindings.
-      - name: Shared libraries and host bindings (W05)
+      # W05 & W35: Windows shared libraries (--emit shared), --trap-mode return, Domain.run, and C++, Python and C# host bindings.
+      - name: Shared libraries, trap boundaries, failure domains, and host bindings (W05, W35)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           PYTHON: python
-        run: node tests/host_bindings.mjs target/release/tsuzuri.exe
+        run: |
+          node tests/host_bindings.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "host_bindings.mjs failed: $LASTEXITCODE" }
+          node tests/trap_return.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "trap_return.mjs failed: $LASTEXITCODE" }
+          node tests/trap_return_sync.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "trap_return_sync.mjs failed: $LASTEXITCODE" }
+          node tests/domain.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "domain.mjs failed: $LASTEXITCODE" }
       # TZ02: tzroutine { } end to end on fibers.
       - name: tzroutine end to end (TZ02)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

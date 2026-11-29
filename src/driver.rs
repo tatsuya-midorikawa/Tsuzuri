@@ -1428,18 +1428,12 @@ impl BuildOptions {
         Ok(())
     }
 
-    /// The options of `--emit shared` (E13 Phase 2, W05): a native library that hosts load at run time.
+    /// The options of `--emit shared` (E13 Phase 2, W05, W35): a native library that hosts load at run time.
     fn validate_shared(self) -> Result<(), Diagnostic> {
         if self.target != Target::Native {
             return Err(driver_error_of(
                 DiagnosticKind::OptionRequiresBuild,
                 "'--emit shared' requires '--target native'",
-            ));
-        }
-        if self.platform().windows() && self.trap_return {
-            return Err(driver_error_of(
-                DiagnosticKind::OptionUnsupportedPlatform,
-                "--trap-mode return is not supported for Windows shared libraries yet: its runtime needs POSIX threads and unwind tables; build without --trap-mode return",
             ));
         }
         if self.allocator == llvm::Allocator::Host {
@@ -4630,8 +4624,6 @@ fn build_complete_keyed(
             Some("--freestanding has no trap runtime")
         } else if options.allocator != llvm::Allocator::System {
             Some("the allocator is not the system allocator")
-        } else if platform.windows() {
-            Some("Windows is not supported")
         } else if options.emit == Emit::Llvm && !options.trap_return {
             Some("--emit llvm needs --trap-mode return")
         } else {
@@ -5107,9 +5099,8 @@ fn build_complete_keyed(
         ]
         .iter()
         .any(|symbol| runtime_symbols.prefix(symbol));
-    let native_runtime = tzroutine_runtime
+    let other_native_runtime = tzroutine_runtime
         || cpu_runtime
-        || trap_runtime
         || gpu_runtime
         || (options.target == Target::Native
             && (io_runtime
@@ -5117,6 +5108,13 @@ fn build_complete_keyed(
                 || net_runtime
                 || arguments_runtime
                 || main_thread_runtime));
+    let native_runtime = trap_runtime || other_native_runtime;
+    let windows_trap_object = windows_trap_only_object(
+        platform.windows(),
+        options.emit,
+        trap_runtime,
+        other_native_runtime,
+    );
     // Native executables of programs that can recurse report a stack overflow themselves (E14 Phase 3);
     // objects leave the host's signals alone, and a program without recursion cannot exhaust its stack.
     // A tzroutine's stack is smaller than a thread's, so a program with tzroutines reports its
@@ -5262,7 +5260,8 @@ fn build_complete_keyed(
             os_message(platform),
         ));
     }
-    if platform.windows() && native_runtime && options.emit == Emit::Object {
+    if platform.windows() && native_runtime && !windows_trap_object && options.emit == Emit::Object
+    {
         return Err(driver_error_of(
             DiagnosticKind::PlatformUnsupportedApi,
             "Windows COFF objects with embedded tzroutine, CPU, IO, Net, or operating-system runtime are not supported; emit LLVM and link the runtime once, or build an executable",
@@ -5661,7 +5660,11 @@ fn build_complete_keyed(
                 fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
             }
         }
-        let runtime_object = temporary.path.join("runtime.o");
+        let runtime_object = temporary.path.join(if windows_trap_object {
+            "runtime.bc"
+        } else {
+            "runtime.o"
+        });
         // The Clang run that links the units reads their objects; a debug build on macOS links in a step of its own,
         // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
         let units_linked_by_clang =
@@ -5801,6 +5804,10 @@ fn build_complete_keyed(
             if merge_runtime_ir {
                 // `zig cc` adds its own `-c` to a `-S` compile, and then reports it as unused.
                 runtime.args(["-S", "-emit-llvm", "-Wno-unused-command-line-argument"]);
+            } else if windows_trap_object {
+                // `zig cc` enables `-fsanitize=undefined` at `-O0`, whose runtime symbols an `-O1`/`-O3`
+                // or MSVC host link does not carry; a shipped trap-return object stays self-contained.
+                runtime.args(["-emit-llvm", "-fno-sanitize=undefined"]);
             }
             if options.cpu == Cpu::Native {
                 runtime.arg(native_cpu_flag(platform.arch_name())?);
@@ -6194,6 +6201,9 @@ fn build_complete_keyed(
         if options.emit != Emit::Executable || dwarf_sidecar.is_some() {
             clang.arg("-c");
         }
+        if windows_trap_object {
+            clang.args(llvm::LINK_BITCODE).arg(&runtime_object);
+        }
         // The bitcode carries the summary that a host's ThinLTO link imports from (PR08 D2).
         if options.emit == Emit::Bitcode {
             clang.arg("-flto=thin");
@@ -6208,7 +6218,10 @@ fn build_complete_keyed(
                 || dwarf_sidecar.is_some()
                 || ((options.wasm_threads || wasi_runtime || tzroutine_single || tzroutine_jspi)
                     && options.emit == Emit::Object)
-                || (native_runtime && options.emit == Emit::Object && !merge_debug_ir)
+                || (native_runtime
+                    && options.emit == Emit::Object
+                    && !merge_debug_ir
+                    && !windows_trap_object)
             {
                 &object
             } else {
@@ -6431,6 +6444,7 @@ fn build_complete_keyed(
         if (native_runtime || unit_objects.is_some())
             && options.emit == Emit::Object
             && !merge_debug_ir
+            && !windows_trap_object
         {
             let mut linker = Command::new(tool("TSUZURI_CLANG", "clang"));
             linker
@@ -6649,6 +6663,16 @@ fn build_complete_keyed(
     units::remove_files(&temporary.path.join("units"));
     temporary.close()?;
     Ok((messages, trap_sites, overflow_sites))
+}
+
+/// W35: whether a Windows `Emit::Object` build embeds `src/runtime/trap.c` alone, merged as bitcode.
+fn windows_trap_only_object(
+    windows: bool,
+    emit: Emit,
+    trap_runtime: bool,
+    other_native_runtime: bool,
+) -> bool {
+    windows && emit == Emit::Object && trap_runtime && !other_native_runtime
 }
 
 /// The C names a shared library exports: the header's entry points that the IR defines.
@@ -9293,43 +9317,36 @@ mod tests {
             }
             assert!(options.validate().is_ok(), "{options:?}");
         }
-        if cfg!(windows) {
-            assert_eq!(
-                BuildOptions {
-                    trap_return: true,
-                    trap_info: true,
-                    ..shared
-                }
-                .validate()
-                .unwrap_err()
-                .message,
-                "--trap-mode return is not supported for Windows shared libraries yet: its runtime needs POSIX threads and unwind tables; build without --trap-mode return"
-            );
-        } else {
-            assert!(
-                BuildOptions {
-                    trap_return: true,
-                    trap_info: true,
-                    ..shared
-                }
-                .validate()
-                .is_ok()
-            );
-        }
+        assert!(
+            BuildOptions {
+                trap_return: true,
+                trap_info: true,
+                ..shared
+            }
+            .validate()
+            .is_ok()
+        );
         let win_shared = BuildOptions {
             triple: Some(Triple::X86_64WindowsGnu),
             ..shared
         };
         assert!(win_shared.validate().is_ok());
-        assert_eq!(
+        assert!(
             BuildOptions {
                 trap_return: true,
                 ..win_shared
             }
             .validate()
-            .unwrap_err()
-            .message,
-            "--trap-mode return is not supported for Windows shared libraries yet: its runtime needs POSIX threads and unwind tables; build without --trap-mode return"
+            .is_ok()
+        );
+        assert!(
+            BuildOptions {
+                triple: Some(Triple::X86_64WindowsMsvc),
+                trap_return: true,
+                ..shared
+            }
+            .validate()
+            .is_ok()
         );
         for valid in ["tag.dll", "TAG.DLL", "dir/my lib.dll"] {
             assert!(
@@ -9641,6 +9658,22 @@ mod tests {
             module_definition("tag.dll", &symbols),
             "LIBRARY \"tag.dll\"\nEXPORTS\n    tsuzuri_alloc\n    tsuzuri_free\n    tz_add\n    tz_make_tag\n"
         );
+        assert_eq!(
+            llvm::LINK_BITCODE,
+            ["-Xclang", "-mlink-bitcode-file", "-Xclang"]
+        );
+        assert!(windows_trap_only_object(true, Emit::Object, true, false));
+        assert!(!windows_trap_only_object(true, Emit::Object, true, true));
+        assert!(!windows_trap_only_object(true, Emit::Object, false, false));
+        assert!(!windows_trap_only_object(true, Emit::Object, false, true));
+        assert!(!windows_trap_only_object(false, Emit::Object, true, false));
+        assert!(!windows_trap_only_object(true, Emit::Shared, true, false));
+        assert!(!windows_trap_only_object(
+            true,
+            Emit::Executable,
+            true,
+            false
+        ));
         assert_eq!(
             module_definition("my lib.dll", &symbols[..2]),
             "LIBRARY \"my lib.dll\"\nEXPORTS\n    tsuzuri_alloc\n    tsuzuri_free\n"

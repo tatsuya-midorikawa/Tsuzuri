@@ -128,6 +128,7 @@ static void buffer_cases(void) {
     LIVE_IS(0);
 }
 
+#ifndef PLAIN_ONLY
 static void parallel_cases(void) {
     tsuzuri_trap_info trap = { 0, 0 };
     int64_t result = -1;
@@ -152,6 +153,7 @@ static void parallel_cases(void) {
     LIVE_IS(0);
     trapped("nested_div", tsuzuri_try_nested_div(&trap, &result, 5), &trap);
 }
+#endif
 
 static void alternating(int rounds) {
     tsuzuri_trap_info trap = { 0, 0 };
@@ -166,6 +168,7 @@ static void alternating(int rounds) {
             assert(trap.site != 0);
         }
         LIVE_IS(0);
+#ifndef PLAIN_ONLY
         if (round % 10 == 0) {
             assert(tsuzuri_try_parallel_div(&trap, &result, 16, 1) == 0 && result == 256);
             assert(tsuzuri_try_parallel_div(&trap, &result, 16, 0) == 1);
@@ -177,6 +180,7 @@ static void alternating(int rounds) {
             assert((mixed == 0 && result == 1003) || (mixed == 1 && trap.site != 0));
             LIVE_IS(0);
         }
+#endif
     }
 }
 
@@ -190,12 +194,16 @@ int main(int argc, char **argv) {
     tz_ordinary_make(&ordinary, 4);
     assert(ordinary.len == 4 && ordinary.ptr[3] == 3);
     tsuzuri_free(ordinary.ptr);
+#ifndef PLAIN_ONLY
     assert(tz_ordinary_parallel(64) == 2016);
+#endif
 #endif
 #endif
     scalar_cases();
     buffer_cases();
+#ifndef PLAIN_ONLY
     parallel_cases();
+#endif
     alternating(rounds);
     printf("ok %d\n", rounds);
     return 0;

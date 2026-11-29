@@ -369,7 +369,30 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hoo
 #endif
 #endif
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+/* W35: on Windows, src/runtime/trap.c defines the hook structures strongly once; a translation unit
+ * compiled without trap.c (`tsuzuri test`, a host of `--emit llvm`) sees weak undefined references,
+ * whose address is NULL when trap.c is not linked. */
+#ifndef TSUZURI_TRAP_HOOKS_DEFINED
+#define TSUZURI_TRAP_HOOKS_DEFINED
+#define TZ_TRAP_HOOKS_PRESENT (&tsuzuri_trap_hooks != NULL)
+struct tz_trap_hooks {
+    void *(*owner)(void);
+    void *reserved[2];
+    void *(*allocate)(size_t);
+    void (*release)(void *);
+};
+extern __attribute__((weak)) struct tz_trap_hooks tsuzuri_trap_hooks;
+#endif
+#ifndef TSUZURI_SYNC_HOOKS_DEFINED
+#define TSUZURI_SYNC_HOOKS_DEFINED
+#define TZ_SYNC_HOOKS_PRESENT (&tsuzuri_sync_hooks != NULL)
+struct tz_sync_hooks {
+    void (*abandon)(void);
+};
+extern __attribute__((weak)) struct tz_sync_hooks tsuzuri_sync_hooks;
+#endif
+#else
 /* The hooks of src/runtime/trap.c, declared as trap.c declares them: without trap.c they are NULL.
  * `owner` says whether the thread is inside a trap boundary; `abandon` releases, after a trap that
  * a boundary caught, the locks that the trap left held (F10, TZ12). */
@@ -745,6 +768,7 @@ struct tzr_m {
     tzr_note park;
     tzr_m *link;
     int spinning;
+    int pwait_urgent;  /* 1 while queued at the front of pwait for a callback entry (W29) */
     int syscall_depth; /* the nesting of tsuzuri_tz_blocking_enter (TZ08) */
     tzr_p *oldp;   /* the P that it had before its blocking call */
     void (*after)(tzr_m *, tzr_g *);
@@ -783,6 +807,7 @@ static struct {
     int nmidle;
     tzr_m *pwait, *pwait_tail;    /* Ms back from a blocking call, waiting for a P (first in, first out) */
     _Atomic int npwait;           /* their number, read without the lock by the scheduling loop */
+    _Atomic int npwait_urgent;    /* callback Ms at the front of pwait that preempt without the 10 ms wait (W29) */
     _Atomic int nmsys;            /* Ms in a blocking call that let sysmon take their P (TZ08) */
     int nmlocked;                 /* Ms asleep while their locked G waits (TZ08) */
     int mcount;
@@ -1030,11 +1055,25 @@ static tzr_p *tzr_pidleget(void) {
 /* The Ms that wait for a P, served in the order they came (tzr_sched.lock held): an M that waits
  * again after a turn goes behind the others. */
 static void tzr_pwait_push(tzr_m *m) {
+    m->pwait_urgent = 0;
     m->link = NULL;
     if (tzr_sched.pwait_tail != NULL) tzr_sched.pwait_tail->link = m;
     else tzr_sched.pwait = m;
     tzr_sched.pwait_tail = m;
     atomic_fetch_add(&tzr_sched.npwait, 1);
+}
+
+/* W29: places a callback M ahead of ordinary blocking-exit waiters (in arrival order among urgent
+ * callbacks) under tzr_sched.lock, so UI / host callbacks reclaim a P first. */
+static void tzr_pwait_push_urgent(tzr_m *m) {
+    m->pwait_urgent = 1;
+    tzr_m **slot = &tzr_sched.pwait;
+    while (*slot != NULL && (*slot)->pwait_urgent) slot = &(*slot)->link;
+    m->link = *slot;
+    *slot = m;
+    if (m->link == NULL) tzr_sched.pwait_tail = m;
+    atomic_fetch_add(&tzr_sched.npwait, 1);
+    atomic_fetch_add(&tzr_sched.npwait_urgent, 1);
 }
 
 static tzr_m *tzr_pwait_pop(void) {
@@ -1043,6 +1082,10 @@ static tzr_m *tzr_pwait_pop(void) {
         tzr_sched.pwait = m->link;
         if (tzr_sched.pwait == NULL) tzr_sched.pwait_tail = NULL;
         atomic_fetch_sub(&tzr_sched.npwait, 1);
+        if (m->pwait_urgent) {
+            m->pwait_urgent = 0;
+            atomic_fetch_sub(&tzr_sched.npwait_urgent, 1);
+        }
     }
     return m;
 }
@@ -1463,9 +1506,7 @@ __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_os_sleep_h
 static int32_t tzr_sleep_if_routine(int64_t ns);
 TZR_API void tsuzuri_tz_blocking_enter(void);
 TZR_API void tsuzuri_tz_blocking_exit(void);
-#if !defined(_WIN32)
 static void tzr_abandon(void);
-#endif
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
 static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
                                 int64_t handle);
@@ -1486,7 +1527,9 @@ static void tzr_init(void) {
     atomic_store_explicit(&tsuzuri_os_sleep_hook, tzr_sleep_if_routine, memory_order_release);
     atomic_store_explicit(&tsuzuri_blocking_enter_hook, tsuzuri_tz_blocking_enter, memory_order_release);
     atomic_store_explicit(&tsuzuri_blocking_exit_hook, tsuzuri_tz_blocking_exit, memory_order_release);
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    if (TZ_SYNC_HOOKS_PRESENT) tsuzuri_sync_hooks.abandon = tzr_abandon;
+#else
     tsuzuri_sync_hooks.abandon = tzr_abandon; /* trap.c, after a trap that a boundary caught */
 #endif
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
@@ -2083,24 +2126,55 @@ TZR_API void tsuzuri_tz_boundary_leave(void *opaque) {
 #if !defined(TZR_JSPI) /* tzroutine-jspi.h has its own of these, to tsuzuri_tz_cpu_count */
 /* ---------------------------------------------------------------- blocking calls */
 
+static void tzr_sysmon_nudge(void);
+
+#if defined(TZR_CALLBACK_STATS)
+#define TZR_CALLBACK_STATS_AVAILABLE 1
+static struct {
+    _Atomic int64_t fast;
+    _Atomic int64_t idle;
+    _Atomic int64_t wait;
+    _Atomic int64_t wait_ns;
+} tzr_cb_stats;
+#endif
+
 /* Takes an idle P for the M, or waits until an M gives one back (tzr_pidleput, tzr_serve_pwait).
- * Meanwhile the M counts as running: a P that becomes idle goes to it first. */
-static void tzr_acquirep(tzr_m *m) {
+ * Meanwhile the M counts as running: a P that becomes idle goes to it first. When `callback` is 1
+ * (W29), the M joins the urgent front of `pwait` and wakes sysmon inside its periodic sleep. */
+static void tzr_acquirep_for(tzr_m *m, int callback) {
     tzr_mutex_lock(&tzr_sched.lock);
     tzr_p *p = tzr_pidleget();
     if (p == NULL) {
-        tzr_pwait_push(m);
-        tzr_mutex_unlock(&tzr_sched.lock);
+        if (callback) {
+            tzr_pwait_push_urgent(m);
+            tzr_mutex_unlock(&tzr_sched.lock);
+            tzr_sysmon_nudge();
+        } else {
+            tzr_pwait_push(m);
+            tzr_mutex_unlock(&tzr_sched.lock);
+        }
+#if defined(TZR_CALLBACK_STATS)
+        int64_t w0 = callback ? tzr_nanotime() : 0;
+        if (callback) atomic_fetch_add_explicit(&tzr_cb_stats.wait, 1, memory_order_relaxed);
+#endif
         tzr_note_sleep(&m->park);
+#if defined(TZR_CALLBACK_STATS)
+        if (callback) atomic_fetch_add_explicit(&tzr_cb_stats.wait_ns, tzr_nanotime() - w0, memory_order_relaxed);
+#endif
         p = m->nextp;
         m->nextp = NULL;
     } else {
+#if defined(TZR_CALLBACK_STATS)
+        if (callback) atomic_fetch_add_explicit(&tzr_cb_stats.idle, 1, memory_order_relaxed);
+#endif
         tzr_mutex_unlock(&tzr_sched.lock);
     }
     tzr_wirep(m, p);
     /* back from a blocking call or a locked G's wait: its G goes on running here (TZ10) */
     if (m->curg) tzr_p_running(p, m, m->curg);
 }
+
+static void tzr_acquirep(tzr_m *m) { tzr_acquirep_for(m, 0); }
 
 /* A P that its M gave up (a blocking call that sysmon took it from, a locked G that waits): to an M
  * that runs what is queued, or to the idle list, where an M back from its call or new work takes it. */
@@ -2152,7 +2226,7 @@ static void tzr_entersyscall(tzr_m *m) {
     atomic_store_explicit(&p->status, TZR_P_SYSCALL, memory_order_release);
 }
 
-static void tzr_exitsyscall(tzr_m *m) {
+static void tzr_exitsyscall_for(tzr_m *m, int callback) {
 #if defined(TZR_ASYNC)
     atomic_store_explicit(&m->async_gate, 0, memory_order_release);
 #endif
@@ -2162,6 +2236,9 @@ static void tzr_exitsyscall(tzr_m *m) {
     int expected = TZR_P_SYSCALL;
     if (atomic_compare_exchange_strong_explicit(&p->status, &expected, TZR_P_RUNNING, memory_order_acquire,
                                                 memory_order_relaxed)) {
+#if defined(TZR_CALLBACK_STATS)
+        if (callback) atomic_fetch_add_explicit(&tzr_cb_stats.fast, 1, memory_order_relaxed);
+#endif
         m->p = p;
         return;
     }
@@ -2170,12 +2247,14 @@ static void tzr_exitsyscall(tzr_m *m) {
 #if defined(_WIN32)
     DWORD last = GetLastError();
 #endif
-    tzr_acquirep(m);
+    tzr_acquirep_for(m, callback);
 #if defined(_WIN32)
     SetLastError(last);
 #endif
     errno = saved;
 }
+
+static void tzr_exitsyscall(tzr_m *m) { tzr_exitsyscall_for(m, 0); }
 
 TZR_API void tsuzuri_tz_blocking_enter(void) {
     tzr_m *m = tzr_this_m();
@@ -2214,7 +2293,7 @@ TZR_API int32_t tsuzuri_tz_callback_enter(void) {
     if (m == NULL || m->curg == NULL || m->syscall_depth == 0) return 0;
     int32_t depth = m->syscall_depth;
     m->syscall_depth = 0;
-    tzr_exitsyscall(m);
+    tzr_exitsyscall_for(m, 1);
     tzr_lockm(m, m->curg);
     return depth;
 }
@@ -2253,6 +2332,9 @@ TZR_API void tsuzuri_tz_callback_scope_leave(void *scope) {
 TZR_API void tsuzuri_tz_lock_thread(void) {
     tzr_m *m = tzr_this_m();
     if (m == NULL || m->curg == NULL) return;
+#if defined(_WIN32)
+    if (m->curg->locks == 0) tzr_lock_stack_guarantee(tzr_sched.stack_size);
+#endif
     tzr_lockm(m, m->curg);
 }
 
@@ -2802,6 +2884,7 @@ static struct {
     tzr_once once;
     _Atomic int started;
     _Atomic int parked;
+    int nudged;
 } tzr_sysmon_state = {
     .lock = TZR_MUTEX_INIT,
 #if !defined(__linux__)
@@ -2810,11 +2893,27 @@ static struct {
     .once = TZR_ONCE_INIT,
 };
 
+static void tzr_sysmon_start(void);
+
 static void tzr_sysmon_kick(void) {
     if (!atomic_load(&tzr_sysmon_state.parked)) return;
     tzr_mutex_lock(&tzr_sysmon_state.lock);
     atomic_store(&tzr_sysmon_state.parked, 0);
     tzr_cond_signal(&tzr_sysmon_state.wake);
+    tzr_mutex_unlock(&tzr_sysmon_state.lock);
+}
+
+/* W29: wakes sysmon even inside its periodic wait (condition variable or Windows high-resolution
+ * waitable timer + wake event) so `tzr_preempt_scan` asks a running P to yield for an urgent callback. */
+static void tzr_sysmon_nudge(void) {
+    tzr_sysmon_start();
+    tzr_mutex_lock(&tzr_sysmon_state.lock);
+    tzr_sysmon_state.nudged = 1;
+    atomic_store(&tzr_sysmon_state.parked, 0);
+    tzr_cond_signal(&tzr_sysmon_state.wake);
+#if defined(_WIN32)
+    tzr_hires_wake(&tzr_sysmon_wait_state);
+#endif
     tzr_mutex_unlock(&tzr_sysmon_state.lock);
 }
 
@@ -2853,6 +2952,10 @@ static int tzr_retake(int64_t now) {
 #define TZR_PREEMPT_AFTER 10000000 /* ns */
 static int tzr_preempt_scan(int64_t now) {
     int asked = 0;
+    int urgent_need = atomic_load(&tzr_sched.npwait_urgent) > 0 && atomic_load(&tzr_sched.npidle) == 0;
+    int urgent_asked = 0;
+    tzr_p *urgent_candidate = NULL;
+    int64_t urgent_oldest = 0;
     for (int i = 0; i < tzr_sched.nprocs; i++) {
         tzr_p *p = tzr_sched.allp[i];
         uint32_t tick = atomic_load_explicit(&p->schedtick, memory_order_relaxed);
@@ -2866,7 +2969,17 @@ static int tzr_preempt_scan(int64_t now) {
         if (tick != p->seen_tick) {
             p->seen_tick = tick;
             p->seen_at = now;
+            if (urgent_need && !atomic_load_explicit(&p->preempt, memory_order_relaxed)
+                && (urgent_candidate == NULL || p->seen_at < urgent_oldest)) {
+                urgent_candidate = p;
+                urgent_oldest = p->seen_at;
+            }
             continue;
+        }
+        if (urgent_need && !atomic_load_explicit(&p->preempt, memory_order_relaxed)
+            && (urgent_candidate == NULL || p->seen_at < urgent_oldest)) {
+            urgent_candidate = p;
+            urgent_oldest = p->seen_at;
         }
         if (now - p->seen_at < TZR_PREEMPT_AFTER) continue;
         /* Only for work that waits for this P: its own queue, or the global queue or an M back from
@@ -2877,7 +2990,14 @@ static int tzr_preempt_scan(int64_t now) {
             continue;
         p->seen_at = now;
         if (!tzr_preempt_ask(p)) tzr_async_kick(p); /* Phase 2: asked 10 ms ago, and no check answered */
+        if (p == urgent_candidate) urgent_asked = 1;
         asked = 1;
+    }
+    /* W29 D2: when an urgent callback waits and no P is idle, ask the longest-running un-asked P
+     * immediately instead of waiting up to 10 ms (`TZR_PREEMPT_AFTER`). */
+    if (urgent_need && !urgent_asked && urgent_candidate != NULL
+        && atomic_load(&tzr_sched.npwait_urgent) > 0 && atomic_load(&tzr_sched.npidle) == 0) {
+        if (tzr_preempt_ask(urgent_candidate)) asked = 1;
     }
     return asked;
 }
@@ -2886,9 +3006,6 @@ static void *tzr_sysmon(void *arg) {
     (void)arg;
 #if defined(TZR_ASYNC)
     tzr_async_init();
-#endif
-#if defined(_WIN32)
-    tzr_sysmon_wait_init();
 #endif
     int64_t delay = TZR_SYSMON_MIN;
     int quiet = 0;
@@ -2906,11 +3023,17 @@ static void *tzr_sysmon(void *arg) {
             delay = TZR_SYSMON_MIN;
             quiet = 0;
         }
+        if (!tzr_sysmon_state.nudged) {
 #if defined(_WIN32)
-        tzr_sysmon_wait(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
+            tzr_sysmon_wait(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
 #else
-        tzr_cond_wait_for(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
+            tzr_cond_wait_for(&tzr_sysmon_state.wake, &tzr_sysmon_state.lock, delay);
 #endif
+        }
+#if defined(_WIN32)
+        else tzr_hires_clear_wake(&tzr_sysmon_wait_state);
+#endif
+        tzr_sysmon_state.nudged = 0;
         tzr_mutex_unlock(&tzr_sysmon_state.lock);
         int64_t now = tzr_nanotime();
         int took = tzr_retake(now);
@@ -2928,6 +3051,9 @@ static void *tzr_sysmon(void *arg) {
 
 static void tzr_sysmon_init(void) {
     tzr_timer_cond_init(&tzr_sysmon_state.wake);
+#if defined(_WIN32)
+    tzr_sysmon_wait_init();
+#endif
     tzr_thread_start(tzr_sysmon, NULL, 256 * 1024, "cannot start the sysmon thread");
     atomic_store(&tzr_sysmon_state.started, 1);
 }
@@ -3099,7 +3225,7 @@ static int64_t tzr_addr_wake(void *addr, int64_t n) {
  * it: such a call of Parallel runs every index on the caller, where a trap reaches the frame. */
 static int tzr_trap_boundary(void) {
 #if defined(_WIN32)
-    return 0;
+    return TZ_TRAP_HOOKS_PRESENT && tsuzuri_trap_hooks.owner != NULL && tsuzuri_trap_hooks.owner() != NULL;
 #else
     return tsuzuri_trap_hooks.owner != NULL && tsuzuri_trap_hooks.owner() != NULL;
 #endif
@@ -3527,7 +3653,7 @@ TZR_API void tsuzuri_tz_held_restore(int32_t depth) {
     }
 }
 
-#if !defined(_WIN32) && !defined(TZR_JSPI)
+#if !defined(TZR_JSPI)
 /* A trap that a boundary of --trap-mode return caught leaves its call: the locks that the call's
  * thread took are released (its thread held none when it entered the boundary). */
 static void tzr_abandon(void) { tsuzuri_tz_held_restore(0); }

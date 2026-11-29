@@ -145,7 +145,7 @@ fn with_coff_comdats(ir: &str) -> String
 - Windows の IR の弱い定義の行の形: `define weak ptr @tsuzuri_alloc(i64 %size) nounwind comdat {`、`define weak void @tsuzuri_free(ptr %value) nounwind comdat {`、末尾に `$tsuzuri_alloc = comdat any`。
 - [W05](W05-windows-shared-library.md): D2 の書き換え（2 行の完全一致で `weak` を `dllexport` にする）は、このチケットの後では一致しなくなる。行頭の `define weak ` を `define dllexport ` に変え、`comdat` は残してよい（両方のリンカーで export と import library が正しいことを確かめた）。このチケットの後なら、`.def` で弱い定義を export する案も成り立つ（link.exe が export できた）。どちらにするかは W05 が決める。
 - [W03](W03-windows-interop-doc-fixes.md): R3 の回避策の文（link.exe は `tsuzuri_alloc`・`tsuzuri_free` を export できない、import library は `.def` から作り直す）は、このチケットの後では正しくない。後に入る方が直す。
-- [W35](../W35-windows-trap-mode-return.md): D4 の理由（2 つの object の `__multi3` が衝突する）と、テストの `-DMIXED_OBJECTS` を Windows で飛ばす理由は、このチケットの後では成り立たない。trap ランタイムの強い定義（`TZ_TRAP_API` が空）の重複は残るので、W35 の結論が変わるかは W35 が確かめる。
+- [W35](W35-windows-trap-mode-return.md): D4 の理由（2 つの object の `__multi3` が衝突する）と、テストの `-DMIXED_OBJECTS` を Windows で飛ばす理由は、このチケットの後では成り立たない。trap ランタイムの強い定義（`TZ_TRAP_API` が空）の重複は残るので、W35 の結論が変わるかは W35 が確かめる。
 
 ## 実装手順
 
@@ -198,7 +198,7 @@ fn with_coff_comdats(ir: &str) -> String
 ## 対象外
 
 - **Windows x86-64 の `i128` の除算の呼び出し規約**: [W42](W42-windows-i128-division.md) で Win64 の C の ABI の包み `src/runtime/i128-windows-x64.ll` に修正済み。このチケットは補助の包みの linkage（`comdat`）だけを変え、本文と規約は変えない。
-- ランタイムを含む COFF の object の `E2002`（G10 D8 の前半）と、trap ランタイムの強い定義（[W35](../W35-windows-trap-mode-return.md)）。
+- ランタイムを含む COFF の object の `E2002`（G10 D8 の前半）と、trap ランタイムの強い定義（[W35](W35-windows-trap-mode-return.md)）。
 - DLL の出力（[W05](W05-windows-shared-library.md)）。
 - 今の版のコンパイラで作った object どうしの組（2 つ以上あれば今と同じく失敗する）。
 

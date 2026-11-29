@@ -255,9 +255,19 @@ fn main() -> ExitCode {
         };
         let mut compilation = Command::new(&clang);
         compilation.args(["-target", &request.llvm, "-x", "ir", "-c"]);
-        for argument in &arguments {
+        let mut index = 0;
+        while index < arguments.len() {
+            let argument = &arguments[index];
             let text = argument.to_string_lossy();
-            if text.starts_with("-O")
+            // W35: forward cc1 `-Xclang <arg>` pairs (`-Xclang -mlink-bitcode-file -Xclang <bc>`) intact,
+            // instead of splitting `-mlink-bitcode-file` through the `-m*` rule below.
+            if text == "-Xclang" {
+                if let Some(next) = arguments.get(index + 1) {
+                    compilation.arg("-Xclang").arg(next);
+                    index += 2;
+                    continue;
+                }
+            } else if text.starts_with("-O")
                 || text.starts_with("-W")
                 || text.starts_with("-m")
                 || text == "-g"
@@ -269,6 +279,7 @@ fn main() -> ExitCode {
             {
                 compilation.arg(argument);
             }
+            index += 1;
         }
         compilation.arg(&arguments[input]);
         if arguments.iter().any(|argument| argument == "-c") {

@@ -417,6 +417,9 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
     with_coff_comdats(&traps::with_unwind_tables(&output))
 }
 
+/// W35: Clang cc1 flags that merge the bitcode of `src/runtime/trap.c` into a Windows COFF object.
+pub(crate) const LINK_BITCODE: [&str; 3] = ["-Xclang", "-mlink-bitcode-file", "-Xclang"];
+
 const WEAK_ALLOC_HEADER: &str = "define weak ptr @tsuzuri_alloc(i64 %size) nounwind";
 const WEAK_FREE_HEADER: &str = "define weak void @tsuzuri_free(ptr %value) nounwind";
 
@@ -1821,7 +1824,7 @@ fn domain_without_callbacks(module: &CheckedModule, ir: &str) -> Result<(), Diag
 pub(crate) fn domain_unsupported(module: &CheckedModule, why: &str) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::DomainTargetUnsupported,
-        format!("'Domain.run' needs a native POSIX build with the system allocator: {why}"),
+        format!("'Domain.run' needs a native build with the system allocator: {why}"),
         crate::check::domain_calls(module)
             .first()
             .copied()

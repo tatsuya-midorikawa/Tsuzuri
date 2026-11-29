@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const isWindows = process.platform === "win32";
-const supportsTrapReturn = !isWindows;
+const supportsTrapReturn = true;
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const isBundledClang = /tsuzuri-clang(?:\.exe)?$/i.test(clang);
 const winTargetArgs = isWindows && !isBundledClang
@@ -145,9 +145,11 @@ try {
     console.log(`host bindings: ${optimization} passed (${[pythonVersion && "Python", clangxxVersion && "C++"].filter(Boolean).join(", ") || "no host language found"})`);
   }
   if (clangxxVersion && supportsTrapReturn) {
-    const program = join(root, "cpp-trap");
-    copyFileSync(trapLibrary, join(directories.cpp, `libnative_trap.${extension}`));
-    execute(clangxx, ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", "-DTRAP_MODE", join(repository, "tests/host_bindings_test.cpp"), "-I", directories.cpp, join(directories.cpp, `libnative_trap.${extension}`), `-Wl,-rpath,${directories.cpp}`, "-o", program]);
+    const program = join(directories.cpp, `cpp-trap${exeExt}`);
+    const dstTrapLib = join(directories.cpp, `${libPrefix}native_trap.${extension}`);
+    copyFileSync(trapLibrary, dstTrapLib);
+    if (isWindows) copyFileSync(trapLibrary.replace(/\.dll$/i, ".lib"), dstTrapLib.replace(/\.dll$/i, ".lib"));
+    execute(clangxx, [...winTargetArgs, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", "-DTRAP_MODE", join(repository, "tests/host_bindings_test.cpp"), "-I", directories.cpp, ...linkLibraryArgs(dstTrapLib, directories.cpp), "-o", program]);
     execute(program, []);
     console.log(`host bindings: C++ --trap-mode return passed (${clangxxVersion})`);
   } else if (!clangxxVersion) {
@@ -448,8 +450,8 @@ try {
       "}",
       "",
     ].join("\n"));
-    const ns02AlignBin = join(ns02Dir, "ns02_align");
-    execute(clang, ["-std=c11", "-O2", "-I", ns02Out, ns02AlignC, ns02TrapLib, `-Wl,-rpath,${ns02Out}`, "-o", ns02AlignBin]);
+    const ns02AlignBin = join(ns02Out, `ns02_align${exeExt}`);
+    execute(clang, [...winTargetArgs, "-std=c11", "-O2", "-I", ns02Out, ns02AlignC, ...linkLibraryArgs(ns02TrapLib, ns02Out), "-o", ns02AlignBin]);
     execute(ns02AlignBin, []);
   }
 
@@ -530,7 +532,7 @@ try {
     execute(ns02CppPlain, []);
     if (supportsTrapReturn) {
       const ns02CppTrap = join(ns02Out, `ns02_cpp_trap${exeExt}`);
-      execute(clangxx, ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", "-DTRAP_MODE", ns02CppTest, "-I", ns02Out, ...linkLibraryArgs(ns02TrapLib, ns02Out), "-o", ns02CppTrap]);
+      execute(clangxx, [...winTargetArgs, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", "-DTRAP_MODE", ns02CppTest, "-I", ns02Out, ...linkLibraryArgs(ns02TrapLib, ns02Out), "-o", ns02CppTrap]);
       execute(ns02CppTrap, []);
     }
   }

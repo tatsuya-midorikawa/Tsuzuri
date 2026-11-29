@@ -1,0 +1,31 @@
+extern "e14_reenter" def reenter :: i64 -> i64
+extern "e14_host_buffer" def host_buffer :: i64 -> [i64]
+
+export def div :: own i64 -> own i64 -> i64
+fn div a b = a / b
+
+export def noop :: i64
+fn noop = 7
+
+export def fill_div :: own i64 -> own i64 -> i64
+fn fill_div count divisor =
+    let values = new [i64](count, \i -> i * 3 + 1)
+    let text = "buffer" + to_string count
+    values[count - 1] / divisor + text.length
+
+export def imported_div :: own i64 -> own i64 -> i64
+fn imported_div count divisor =
+    let numbers = host_buffer count
+    numbers[count - 1] / divisor
+
+export def make :: own i64 -> [i64]
+fn make count = new [i64](count, \i -> i * i)
+
+export def label :: own i64 -> string
+fn label n = "value " + to_string n
+
+export def label_div :: own i64 -> string
+fn label_div n = "value " + to_string (100 / n)
+
+export def call_host :: own i64 -> i64
+fn call_host n = reenter n + 1

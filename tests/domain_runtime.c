@@ -5,7 +5,9 @@
 #endif
 #undef NDEBUG
 #include <assert.h>
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -159,6 +161,45 @@ static void *thread_main(void *argument) {
     return NULL;
 }
 
+#if defined(_WIN32)
+typedef HANDLE tz_test_thread;
+struct tz_test_thread_call {
+    void *(*start)(void *);
+    void *argument;
+};
+static DWORD WINAPI tz_test_thread_entry(LPVOID parameter) {
+    struct tz_test_thread_call call = *(struct tz_test_thread_call *)parameter;
+    free(parameter);
+    call.start(call.argument);
+    return 0;
+}
+static int tz_test_thread_start(tz_test_thread *thread, void *(*start)(void *), void *argument) {
+    struct tz_test_thread_call *call = malloc(sizeof *call);
+    if (!call) return -1;
+    call->start = start;
+    call->argument = argument;
+    *thread = CreateThread(NULL, 0, tz_test_thread_entry, call, 0, NULL);
+    if (!*thread) {
+        free(call);
+        return -1;
+    }
+    return 0;
+}
+static int tz_test_thread_join(tz_test_thread thread) {
+    DWORD waited = WaitForSingleObject(thread, INFINITE);
+    BOOL closed = CloseHandle(thread);
+    return waited == WAIT_OBJECT_0 && closed ? 0 : -1;
+}
+#else
+typedef pthread_t tz_test_thread;
+static int tz_test_thread_start(tz_test_thread *thread, void *(*start)(void *), void *argument) {
+    return pthread_create(thread, NULL, start, argument);
+}
+static int tz_test_thread_join(tz_test_thread thread) {
+    return pthread_join(thread, NULL);
+}
+#endif
+
 int main(void) {
     tsuzuri_trap_info trap = { 0, 0 };
     struct work work = { .count = 100 };
@@ -231,9 +272,9 @@ int main(void) {
     CHECK(live == 0);
 
     /* Threads keep their own frames. */
-    pthread_t threads[4];
-    for (int index = 0; index < 4; ++index) assert(pthread_create(&threads[index], NULL, thread_main, NULL) == 0);
-    for (int index = 0; index < 4; ++index) assert(pthread_join(threads[index], NULL) == 0);
+    tz_test_thread threads[4];
+    for (int index = 0; index < 4; ++index) assert(tz_test_thread_start(&threads[index], thread_main, NULL) == 0);
+    for (int index = 0; index < 4; ++index) assert(tz_test_thread_join(threads[index]) == 0);
     CHECK(live == 0);
 
     printf("domain runtime: %u checks passed\n", atomic_load(&checks));

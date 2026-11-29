@@ -207,13 +207,9 @@ fn programs_without_a_channel_keep_their_ir() {
 
 #[test]
 fn parallel_work_that_traps_in_a_failure_domain_leaves_the_detector_working() {
-    // Inside Domain.run every chunk of Parallel runs on the calling thread (TZ12). A trap in a chunk,
+    // Inside Domain.run every chunk of Parallel runs on the calling thread (TZ12, W35). A trap in a chunk,
     // nested in another one or after a call of parallel work that ended, must leave nothing that
-    // holds off the detector: the deadlock after the domain is reported, not a hang. Domain.run
-    // needs a POSIX build (Windows: E1038).
-    if !cfg!(unix) {
-        return;
-    }
+    // holds off the detector: the deadlock after the domain is reported, not a hang.
     for (name, item) in [
         ("nested-batches", "inner (n + index)"),
         (
@@ -489,8 +485,6 @@ fn the_children_of_a_scope_that_wait_for_ever_are_a_deadlock() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-// Domain.run needs a POSIX build: Windows refuses it (E1038).
-#[cfg(unix)]
 #[test]
 fn a_failure_domain_leaves_no_parallel_work_that_a_trap_left() {
     // A chunk of Parallel traps inside Domain.run, where the chunks run on the calling thread

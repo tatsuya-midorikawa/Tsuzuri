@@ -348,16 +348,55 @@ static void *host_thread(void *argument) {
     return NULL;
 }
 
+#if defined(_WIN32)
+typedef HANDLE tz_test_thread;
+struct tz_test_thread_call {
+    void *(*start)(void *);
+    void *argument;
+};
+static DWORD WINAPI tz_test_thread_entry(LPVOID parameter) {
+    struct tz_test_thread_call call = *(struct tz_test_thread_call *)parameter;
+    free(parameter);
+    call.start(call.argument);
+    return 0;
+}
+static int tz_test_thread_start(tz_test_thread *thread, void *(*start)(void *), void *argument) {
+    struct tz_test_thread_call *call = malloc(sizeof *call);
+    if (!call) return -1;
+    call->start = start;
+    call->argument = argument;
+    *thread = CreateThread(NULL, 0, tz_test_thread_entry, call, 0, NULL);
+    if (!*thread) {
+        free(call);
+        return -1;
+    }
+    return 0;
+}
+static int tz_test_thread_join(tz_test_thread thread) {
+    DWORD waited = WaitForSingleObject(thread, INFINITE);
+    BOOL closed = CloseHandle(thread);
+    return waited == WAIT_OBJECT_0 && closed ? 0 : -1;
+}
+#else
+typedef pthread_t tz_test_thread;
+static int tz_test_thread_start(tz_test_thread *thread, void *(*start)(void *), void *argument) {
+    return pthread_create(thread, NULL, start, argument);
+}
+static int tz_test_thread_join(tz_test_thread thread) {
+    return pthread_join(thread, NULL);
+}
+#endif
+
 static void concurrent_hosts(void) {
-    pthread_t threads[6];
+    tz_test_thread threads[6];
     struct host hosts[6];
     for (unsigned index = 0; index < 6; ++index) {
         hosts[index].id = index;
         hosts[index].failures = 0;
-        assert(pthread_create(&threads[index], NULL, host_thread, &hosts[index]) == 0);
+        assert(tz_test_thread_start(&threads[index], host_thread, &hosts[index]) == 0);
     }
     for (unsigned index = 0; index < 6; ++index) {
-        assert(pthread_join(threads[index], NULL) == 0);
+        assert(tz_test_thread_join(threads[index]) == 0);
         CHECK(hosts[index].failures == 0);
     }
     check_clean();

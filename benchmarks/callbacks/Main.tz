@@ -1,0 +1,141 @@
+@trusted
+extern "w29_begin" def begin_bench :: i32 -> unit
+
+@trusted
+extern "w29_mark_entry" def mark_entry :: i32 -> i64
+
+@trusted
+extern "w29_run_fast" def run_fast :: i32 -> (i64 -> i64) -> i64
+
+@trusted
+extern "w29_run_after_wait" def run_after_wait :: i64 -> (i64 -> i64) -> i64
+
+@trusted
+extern "w29_run_modal" def run_modal :: i32 -> i64 -> (i64 -> i64) -> i64
+
+@trusted
+extern "w29_finish" def finish_bench :: i32 -> i32 -> i64
+
+@trusted
+extern "w29_pause_us" def pause_us :: i32 -> unit
+
+def on_callback :: i64 -> i64 = \record_flag ->
+    mark_entry (record_flag as i32)
+
+// Recursive `fib` triggers Tsuzuri's Phase 1 cooperative preemption check (`@tsuzuri_tz_preempt_check`)
+// on every recursive entry, including on Windows where asynchronous SIGURG preemption is absent (TZ10).
+def rec fib :: i64 -> i64
+fn rec fib n =
+    if n < 2 then n
+    else fib (n - 1) + fib (n - 2)
+
+def spin_until :: ref Arc<Atomic<i64>> -> i64 = \stop ->
+    let mut x = 0i64
+    while Atomic.load (Arc.get stop) == 0i64 do
+        x = x + fib 10
+    x
+
+def mode_id_of :: ref string -> i32 = \name ->
+    if name == "main" then 0i32
+    elif name == "locked-fast" then 1i32
+    elif name == "locked-idle" then 2i32
+    elif name == "locked-busy" then 3i32
+    elif name == "modal" then 4i32
+    else -1i32
+
+def parse_positive :: ref string -> i32 = \s ->
+    let parsed: Maybe<i32> = Parse.parse s
+    match parsed with
+    | Maybe.Some n -> n
+    | Maybe.None -> -1i32
+
+def main :: Array<string> -> i32 = \args ->
+    if args.length < 2 then 2i32
+    else
+        let mode_id = mode_id_of (ref args[0])
+        let calls = parse_positive (ref args[1])
+        if mode_id < 0i32 || calls <= 0i32 then 2i32
+        elif mode_id == 0i32 then
+            begin_bench 0i32
+            let _ = run_fast calls on_callback
+            let got = finish_bench mode_id calls
+            if got == (calls as i64) then 0i32 else 1i32
+        else
+            // Warm scheduler & sysmon before timed section.
+            let warm: Channel<i64> = Channel.make 1
+            let warm_out = Channel.share warm
+            tzroutine {
+                Channel.send warm_out 1
+            }
+            let _ = Channel.recv warm
+
+            if mode_id == 1i32 then
+                begin_bench 0i32
+                let done: Channel<i64> = Channel.make 1
+                let done_out = Channel.share done
+                tzroutine {
+                    let r = Routine.with_locked_thread (\() -> run_fast calls on_callback)
+                    Channel.send done_out r
+                }
+                let _ = Channel.recv done
+                let got = finish_bench mode_id calls
+                if got == (calls as i64) then 0i32 else 1i32
+            elif mode_id == 2i32 then
+                begin_bench calls
+                let done: Channel<i64> = Channel.make 1
+                let done_out = Channel.share done
+                tzroutine {
+                    let r = Routine.with_locked_thread (\() -> {
+                        let mut i = 0i32;
+                        let mut last = 0i64;
+                        while i < calls do {
+                            last = run_after_wait 12000000i64 on_callback;
+                            i = i + 1i32
+                        };
+                        last
+                    })
+                    Channel.send done_out r
+                }
+                let _ = Channel.recv done
+                let got = finish_bench mode_id calls
+                if got == (calls as i64) then 0i32 else 1i32
+            else
+                let nprocs = Routine.max_procs ()
+                let stop = Arc.new (Atomic.create 0i64)
+                let pinned = Arc.new (Atomic.create 0i64)
+                let pinned_w = Arc.share (ref pinned)
+
+                begin_bench calls
+                let done: Channel<i64> = Channel.make 1
+                let done_out = Channel.share done
+                tzroutine {
+                    let r = Routine.with_locked_thread (\() -> {
+                        Atomic.store (Arc.get (ref pinned_w)) 1i64;
+                        if mode_id == 4i32 then
+                            run_modal calls 4000000i64 on_callback
+                        else {
+                            let mut i = 0i32;
+                            let mut last = 0i64;
+                            while i < calls do {
+                                last = run_after_wait 3000000i64 on_callback;
+                                i = i + 1i32
+                            };
+                            last
+                        }
+                    })
+                    Channel.send done_out r
+                }
+                while Atomic.load (Arc.get (ref pinned)) == 0i64 do
+                    pause_us 50i32
+                let mut s = 0
+                while s < nprocs do
+                    let stop_s = Arc.share (ref stop)
+                    tzroutine {
+                        let _ = spin_until (ref stop_s)
+                        ()
+                    }
+                    s = s + 1
+                let _ = Channel.recv done
+                Atomic.store (Arc.get (ref stop)) 1i64
+                let got = finish_bench mode_id calls
+                if got == (calls as i64) then 0i32 else 1i32
