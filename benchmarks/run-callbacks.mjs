@@ -53,13 +53,29 @@ const defaultDebug = join(root, `target/debug/tsuzuri${exeSuffix}`);
 const compiler = resolve(
   positional[0] ?? (existsSync(defaultRelease) || options["--metrics"] ? defaultRelease : defaultDebug),
 );
+if (!existsSync(compiler)) {
+  throw new Error(`compiler binary not found: ${compiler}`);
+}
 const baselineCompiler = options["--baseline"] ? resolve(options["--baseline"]) : null;
+if (baselineCompiler && !existsSync(baselineCompiler)) {
+  throw new Error(`baseline compiler binary not found: ${baselineCompiler}`);
+}
 const runtimeDir = resolve(options["--runtime"] ?? join(root, "src/runtime"));
-const baselineRuntimeDir = options["--baseline-runtime"]
-  ? resolve(options["--baseline-runtime"])
-  : baselineCompiler
-    ? resolve(dirname(baselineCompiler), "runtime-before")
-    : null;
+if (!existsSync(join(runtimeDir, "tzroutine.c"))) {
+  throw new Error(`runtime directory missing tzroutine.c: ${runtimeDir}`);
+}
+let baselineRuntimeDir = null;
+if (options["--baseline-runtime"]) {
+  baselineRuntimeDir = resolve(options["--baseline-runtime"]);
+  if (!existsSync(join(baselineRuntimeDir, "tzroutine.c"))) {
+    throw new Error(`baseline runtime directory missing tzroutine.c: ${baselineRuntimeDir}`);
+  }
+} else if (baselineCompiler) {
+  const inferred = resolve(dirname(baselineCompiler), "runtime-before");
+  if (existsSync(join(inferred, "tzroutine.c"))) {
+    baselineRuntimeDir = inferred;
+  }
+}
 if ((baselineCompiler || options["--baseline-runtime"]) && variantOpt === "before") {
   throw new Error("--variant cannot be 'before' when --baseline or --baseline-runtime is set");
 }
@@ -177,14 +193,13 @@ try {
     };
   };
   const variants = [];
-  const hasBaselineRuntime = Boolean(baselineRuntimeDir && existsSync(baselineRuntimeDir));
-  if (baselineCompiler || hasBaselineRuntime) {
+  if (baselineCompiler || baselineRuntimeDir) {
     variants.push({
       name: "before",
       compiler: baselineCompiler,
-      runtimeDir: hasBaselineRuntime ? baselineRuntimeDir : null,
+      runtimeDir: baselineRuntimeDir,
       context: variantContext(baselineCompiler),
-      cBin: hasBaselineRuntime ? buildCHarness(baselineRuntimeDir, "before") : null,
+      cBin: baselineRuntimeDir ? buildCHarness(baselineRuntimeDir, "before") : null,
       tzBin: baselineCompiler ? buildTzHarness(baselineCompiler, "before") : null,
     });
   }
