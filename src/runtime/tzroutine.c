@@ -388,7 +388,7 @@ extern __attribute__((weak)) struct tz_trap_hooks tsuzuri_trap_hooks;
 #define TSUZURI_SYNC_HOOKS_DEFINED
 #define TZ_SYNC_HOOKS_PRESENT (&tsuzuri_sync_hooks != NULL)
 struct tz_sync_hooks {
-    void (*abandon)(void);
+    _Atomic(void (*)(void)) abandon;
 };
 extern __attribute__((weak)) struct tz_sync_hooks tsuzuri_sync_hooks;
 #endif
@@ -412,7 +412,7 @@ __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_ho
 #ifndef TSUZURI_SYNC_HOOKS_DEFINED
 #define TSUZURI_SYNC_HOOKS_DEFINED
 struct tz_sync_hooks {
-    void (*abandon)(void);
+    _Atomic(void (*)(void)) abandon;
 };
 __attribute__((weak, visibility("hidden"))) struct tz_sync_hooks tsuzuri_sync_hooks;
 #endif
@@ -1529,9 +1529,10 @@ static void tzr_init(void) {
     atomic_store_explicit(&tsuzuri_blocking_enter_hook, tsuzuri_tz_blocking_enter, memory_order_release);
     atomic_store_explicit(&tsuzuri_blocking_exit_hook, tsuzuri_tz_blocking_exit, memory_order_release);
 #if defined(_WIN32)
-    if (TZ_SYNC_HOOKS_PRESENT) tsuzuri_sync_hooks.abandon = tzr_abandon;
+    if (TZ_SYNC_HOOKS_PRESENT)
+        atomic_store_explicit(&tsuzuri_sync_hooks.abandon, tzr_abandon, memory_order_release);
 #else
-    tsuzuri_sync_hooks.abandon = tzr_abandon; /* trap.c, after a trap that a boundary caught */
+    atomic_store_explicit(&tsuzuri_sync_hooks.abandon, tzr_abandon, memory_order_release); /* trap.c, after a trap that a boundary caught */
 #endif
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
     atomic_store_explicit(&tsuzuri_net_wait_hook, tzr_netpoll_wait, memory_order_release);

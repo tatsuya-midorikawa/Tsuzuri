@@ -24,6 +24,7 @@ typedef pthread_mutex_t tz_lock;
 #define TZ_UNLOCK(lock) pthread_mutex_unlock(lock)
 #endif
 #include <setjmp.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -101,7 +102,7 @@ __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_ho
 #define TSUZURI_SYNC_HOOKS_DEFINED
 #define TZ_SYNC_HOOKS_PRESENT 1
 struct tz_sync_hooks {
-    void (*abandon)(void);
+    _Atomic(void (*)(void)) abandon;
 };
 #if defined(_WIN32)
 struct tz_sync_hooks tsuzuri_sync_hooks;
@@ -192,7 +193,10 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
     if (TZ_SETJMP(frame.env) == 0) thunk(argument);
     else trapped = 1;
     tz_frame = NULL;
-    if (trapped && tsuzuri_sync_hooks.abandon) tsuzuri_sync_hooks.abandon();
+    if (trapped) {
+        void (*abandon)(void) = atomic_load_explicit(&tsuzuri_sync_hooks.abandon, memory_order_acquire);
+        if (abandon) abandon();
+    }
     /* A finished call hands what is left (results the host owns) over; a trapped one drops it all. */
     tz_boundary_release(boundary, trapped);
     TZ_LOCK_DESTROY(&boundary->lock);
