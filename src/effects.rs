@@ -4266,7 +4266,8 @@ mod tests {
         // M05 added `ObjC.exception_name` and `ObjC.exception_reason`, of the effect `extern`.
         // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
         // M03 added `ObjC.set_state`, of the effect `extern`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 190);
+        // M04 added `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block`, of the effect `extern`.
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 193);
         assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 214);
     }
 
@@ -4288,13 +4289,15 @@ mod tests {
     fn alloc_builtins_are_pinned() {
         // M05: `ObjC.exception_name` and `ObjC.exception_reason` copy the text into a new string.
         // M23: `ObjC.weak` and `ObjC.copy_weak` allocate the box of a weak reference.
-        assert_eq!(count(|facts| facts.alloc), 89);
+        // M04: `ObjC.block` and `ObjC.copy_block` allocate on the heap via `_Block_copy`.
+        assert_eq!(count(|facts| facts.alloc), 91);
     }
 
     #[test]
     fn trap_builtins_are_pinned() {
         // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
-        assert_eq!(count(|facts| facts.trap), 64);
+        // M04: `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block` may trap.
+        assert_eq!(count(|facts| facts.trap), 67);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 

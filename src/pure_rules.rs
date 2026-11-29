@@ -1611,7 +1611,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            189
+            193
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));

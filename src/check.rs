@@ -16934,8 +16934,16 @@ impl Validation<'_> {
                         span,
                     ));
                 }
-                if crate::abi::reaches_objc(inner, &self.layouts.types) {
-                    return Err(objc_position(span));
+                if let Type::Function(cb_params, cb_result) = inner.as_ref() {
+                    let types = &self.layouts.types;
+                    let is_block_form = |t: &Type| {
+                        let p = crate::abi::std_maybe_payload(t, types).unwrap_or(t);
+                        p.is_objc_block(types)
+                            || matches!(p, Type::Reference(i, false) if i.is_objc_block(types))
+                    };
+                    if cb_params.iter().any(is_block_form) || is_block_form(cb_result) {
+                        return Err(objc_position(span));
+                    }
                 }
                 if !crate::abi::callback(inner, &self.layouts.types) {
                     return Err(Diagnostic::of(
