@@ -177,6 +177,11 @@ fn enforces_non_copy_send_sync_and_capture_rules() {
     );
     assert_eq!(err.code, "E1012");
 
+    // Staged function with intermediate `let` returning a closure cannot be passed to `ObjC.block` (`E1008` `fnptr_argument`).
+    rejects(
+        "def staged_let :: i64 -> (unit -> i64) = \\tok ->\n    let y = tok + 1\n    \\() -> y\ndef bad :: unit -> i64 = \\() ->\n    let b = ObjC.block staged_let 0\n    ObjC.call_block (ref b) ()\n",
+        DiagnosticKind::FnptrArgument,
+    );
     // Reusable function cannot capture `ObjC.Block<F>` (`E1005` `capture_exclusive_in_reusable_function`).
     rejects(
         "def tick :: i64 -> unit = \\_t -> ()\ndef bad :: unit -> (unit -> unit) = \\() ->\n    let b = ObjC.block tick 0\n    \\() -> ObjC.call_block (ref b) ()\n",
@@ -488,11 +493,13 @@ extern \"c_risky_blk\" def c_risky_blk :: unit -> Result<ObjC.Block<(i64 -> i64)
 
 def unit_implicit :: i64 -> i64 = \\tok -> tok + 1
 def unit_explicit :: i64 -> unit -> i64 = \\tok () -> tok + 2
+def unit_staged :: i64 -> (unit -> i64) = \\tok -> (\\() -> tok + 3)
 
 export def test_unit_blocks :: i64 = \\() ->
     let b1 = ObjC.block unit_implicit 10
     let b2 = ObjC.block unit_explicit 20
-    ObjC.call_block (ref b1) () + ObjC.call_block (ref b2) ()
+    let b3 = ObjC.block unit_staged 30
+    ObjC.call_block (ref b1) () + ObjC.call_block (ref b2) () + ObjC.call_block (ref b3) ()
 
 def test_family :: ref TzFactory -> i64 = \\f ->
     let a = TzFactory.copy_handler ()

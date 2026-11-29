@@ -251,6 +251,12 @@ fn rejects_member_override_protocol_and_super_type_errors() {
         ),
         DiagnosticKind::ObjcMemberReserved,
     );
+    // `ObjC.Object` (`id`) is not a concrete runtime superclass for `extern class export` (allocating
+    // a root class without `NSObject`'s `isa` ivar would place `tz_state` at offset 0).
+    rejects(
+        "@trusted\nextern class export TzRoot : ObjC.Object\n",
+        DiagnosticKind::ObjcClassBaseNotClass,
+    );
     // Duplicate runtime name across two exported classes.
     rejects(
         &format!(

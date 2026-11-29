@@ -2616,14 +2616,10 @@ entry:\n\
     }
     for id in objc_block_ids {
         let function = &module.functions[id];
-        // `def f :: i64 -> R` omits the trailing `unit`; `def f :: i64 -> unit -> R` keeps
-        // `&function.signature.parameters[1..] == &[Type::Unit]`, and `objc_callable_body`
-        // passes `i8 0` only when `function.signature.parameters.len() > prefix_len`.
-        let b_params: &[Type] = if function.signature.parameters.len() == 1 {
-            std::slice::from_ref(&Type::Unit)
-        } else {
-            &function.signature.parameters[1..]
-        };
+        // Pass the target's actual parameters after the leading `i64` token (`&[]` for `i64 -> R`
+        // and `&[Type::Unit]` for `i64 -> unit -> R`) so `objc_callable_body` distinguishes an
+        // explicit `unit` parameter from a token-only target.
+        let b_params: &[Type] = &function.signature.parameters[1..];
         let b_result = &function.signature.result;
         let wrapper = host_abi::wrapper(
             module,

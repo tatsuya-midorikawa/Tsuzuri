@@ -13132,10 +13132,20 @@ fn validate_callbacks(module: &CheckedModule) -> Result<(), Diagnostic> {
                         expression.span,
                     ));
                 };
-                if !plain_function(fn_arg) {
+                if !plain_function(fn_arg) || {
+                    let mut inner = fn_arg;
+                    while let TypedExprKind::Cast(sub) = &inner.kind {
+                        inner = sub;
+                    }
+                    matches!(
+                        &inner.kind,
+                        TypedExprKind::Function(FunctionRef::User(id))
+                            if matches!(module.functions[*id].signature.result, Type::Function(..))
+                    )
+                } {
                     return Err(Diagnostic::of(
                         DiagnosticKind::FnptrArgument,
-                        "'ObjC.block' requires a concrete top-level user function without captures; move the logic into a 'def' and pass its name",
+                        "'ObjC.block' requires a concrete top-level user function without captures; move the logic into a 'def' taking all parameters directly and pass its name",
                         fn_arg.span,
                     ));
                 }
@@ -13804,6 +13814,14 @@ fn resolve_objc_classes(
                 unreachable!("the parser reads the base of an extern class as a name")
             };
             let base = if base_name == crate::syntax::OBJC_OBJECT {
+                if is_export {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ObjcClassBaseNotClass,
+                        "the base of an 'extern class export' must be a declared extern class such as 'NSObject'; 'ObjC.Object' is 'id', not a concrete runtime superclass",
+                        class.base.span,
+                    ));
+                    continue;
+                }
                 None
             } else if base_name == crate::syntax::OBJC_CLASS || base_name == crate::syntax::OBJC_SEL
             {
