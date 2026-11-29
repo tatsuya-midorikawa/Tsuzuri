@@ -203,6 +203,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ObjcLiteral
         | Builtin::ObjcExceptionName
         | Builtin::ObjcExceptionReason
+        | Builtin::ObjcWeak
+        | Builtin::ObjcLoadWeak
+        | Builtin::ObjcCopyWeak
         | Builtin::ListCons
         | Builtin::ListTail
         | Builtin::ArrayConcat

@@ -547,9 +547,10 @@ def h :: ref NSMutableString -> i64u = \\text -> NSString.length (ObjC.upcast te
         &member("\"adopt:\" adopt :: A -> unit"),
         DiagnosticKind::ObjcOwnedObjectArgument,
     );
+    // M23 D4: `ref mut C` has a kind of its own; the out-parameter is `ref mut Maybe<C>`.
     rejects(
         &member("\"swap:\" swap :: ref mut A -> unit"),
-        DiagnosticKind::ObjcObjectPosition,
+        DiagnosticKind::ObjcInoutObject,
     );
 }
 

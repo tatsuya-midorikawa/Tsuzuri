@@ -625,6 +625,19 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         ObjcExceptionName | ObjcExceptionReason => {
             facts(Some(Effect::Extern), true, false, false, false, false, None)
         }
+        // M23: a weak reference is a heap box that libobjc registers; making one allocates it.
+        ObjcWeak | ObjcCopyWeak => {
+            facts(Some(Effect::Extern), true, true, false, false, false, None)
+        }
+        ObjcLoadWeak => facts(
+            Some(Effect::Extern),
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+        ),
         // W23: `Anchor` stores and borrows values in the runtime's anchor table.
         AnchorCreate | AnchorCreateShared => {
             facts(Some(Effect::Atomic), true, true, false, false, false, None)
@@ -4228,14 +4241,16 @@ mod tests {
             );
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
-        assert_eq!(Builtin::ALL.len(), 400);
+        // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak.
+        assert_eq!(Builtin::ALL.len(), 403);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
         // NC11 added 2 Os builtins of the mappings and 3 pure ones.
         // M10 added `ObjC.with_autorelease_pool`, of the effect `extern`.
         // M05 added `ObjC.exception_name` and `ObjC.exception_reason`, of the effect `extern`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 186);
+        // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 189);
         assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 214);
     }
 
@@ -4255,12 +4270,15 @@ mod tests {
 
     #[test]
     fn alloc_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.alloc), 87);
+        // M05: `ObjC.exception_name` and `ObjC.exception_reason` copy the text into a new string.
+        // M23: `ObjC.weak` and `ObjC.copy_weak` allocate the box of a weak reference.
+        assert_eq!(count(|facts| facts.alloc), 89);
     }
 
     #[test]
     fn trap_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.trap), 62);
+        // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
+        assert_eq!(count(|facts| facts.trap), 64);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 

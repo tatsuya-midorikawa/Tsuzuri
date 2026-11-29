@@ -498,6 +498,13 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
         let Type::Record(id, arguments) = ty else {
             return Err(format!("extern view '{view_name}' must copy a record type"));
         };
+        // M23: an `ObjC.Weak` owns the box of a weak reference, which its drop frees; a copy from
+        // memory would make an owner of an address that no `ObjC.weak` made.
+        if ty.objc_weak_target(types).is_some() {
+            return Err(format!(
+                "extern view '{view_name}' cannot copy '{record_name}': it holds an ObjC.Weak, which owns the box of a weak reference"
+            ));
+        }
         let rec = &types.records[*id];
         if rec.fields.is_empty() {
             return Err(format!(
@@ -699,18 +706,31 @@ fn objc_runtime_value(ty: &Type, types: &TypeContext<'_>) -> bool {
     plain(ty) || std_maybe_payload(ty, types).is_some_and(plain)
 }
 
+/// M23: whether `ty` is `ref mut Maybe<C>` with `C` an Objective-C object type: an object
+/// out-parameter (C's `C * __autoreleasing *`), which an `extern def` and a member pass by
+/// writeback.
+pub fn objc_out_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    matches!(ty, Type::Reference(inner, true)
+        if std_maybe_payload(inner, types).is_some_and(Type::is_objc_object))
+}
+
 /// M01: how an `extern def` signature misuses an Objective-C type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjcMisuse {
     /// An owned object as an argument: the host borrows its arguments (`ref C`).
     OwnedArgument,
+    /// M23: `ref mut C`, an in-out object that may not be nil: an out-parameter is
+    /// `ref mut Maybe<C>`.
+    InoutObject,
     /// A position that takes no Objective-C type.
     Position,
 }
 
 /// M01 spec 3: the first misuse of an Objective-C type in the signature of an `extern def`.
-/// An object is an argument as `ref C` or `Maybe<ref C>` (+0) and a result as `C` or `Maybe<C>`;
-/// `ObjC.Class` and `ObjC.Sel` are also arguments of a static callback.
+/// An object is an argument as `ref C` or `Maybe<ref C>` (+0), or as the out-parameter
+/// `ref mut Maybe<C>` (M23), and a result as `C` or `Maybe<C>`; `ObjC.Class` and `ObjC.Sel` are
+/// also arguments of a static callback. `ref mut Maybe<ref C>` is left to the rule of `Maybe` at
+/// the C ABI (`abi_nullable_payload`), as for any other payload that is not a handle.
 pub fn objc_extern_misuse(
     parameters: &[Type],
     result: &Type,
@@ -731,6 +751,16 @@ pub fn objc_extern_misuse(
                 return Some(ObjcMisuse::Position);
             }
             continue;
+        }
+        if let Type::Reference(inner, true) = parameter {
+            if objc_out_parameter(parameter, types)
+                || std_maybe_payload(inner, types).is_some_and(borrowed_object)
+            {
+                continue;
+            }
+            if inner.is_objc_object() {
+                return Some(ObjcMisuse::InoutObject);
+            }
         }
         let payload = std_maybe_payload(parameter, types).unwrap_or(parameter);
         if borrowed_object(payload) || objc_runtime_value(parameter, types) {
@@ -770,6 +800,8 @@ pub fn objc_object_result(ty: &Type, types: &TypeContext<'_>) -> bool {
 pub enum ObjcMemberError {
     /// An owned object as an argument (the receiver of `init` aside).
     OwnedArgument,
+    /// M23: `ref mut C` instead of the out-parameter `ref mut Maybe<C>`.
+    InoutObject,
     /// An Objective-C type in a position that takes none (M01 spec 3).
     Position,
     /// A type that a message cannot carry: a record without `@c_layout` by value (as a parameter
@@ -789,6 +821,7 @@ pub fn objc_member_types(
 ) -> Result<(), ObjcMemberError> {
     match objc_extern_misuse(parameters, result, types) {
         Some(ObjcMisuse::OwnedArgument) => return Err(ObjcMemberError::OwnedArgument),
+        Some(ObjcMisuse::InoutObject) => return Err(ObjcMemberError::InoutObject),
         Some(ObjcMisuse::Position) => return Err(ObjcMemberError::Position),
         None => {}
     }
@@ -971,6 +1004,7 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
             Type::Reference(inner, true)
                 if host_record_bidirectional(inner, types) || mutable_extern_scalar(inner)
         )
+        || objc_out_parameter(ty, types)
 }
 
 /// NC12: whether an `export def` takes a shared buffer that only native targets pass: an array
@@ -1006,9 +1040,10 @@ pub fn has_invalid_extern_maybe(
             }) || std_maybe_payload(cb_result, types).is_some()
                 || ref_to_maybe(cb_result)
         }
+        // M23: `ref mut Maybe<C>` is an object out-parameter.
         _ => {
             (std_maybe_payload(param, types).is_some() && !extern_parameter(param, types))
-                || ref_to_maybe(param)
+                || (ref_to_maybe(param) && !objc_out_parameter(param, types))
         }
     });
     bad_param

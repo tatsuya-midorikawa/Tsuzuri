@@ -596,7 +596,7 @@ macOS の対応は Apple Silicon（Arm64）だけです。`clang -dumpmachine` �
 
 #### Objective-C のクラスとメッセージ送信
 
-Apple のターゲット（macOS Arm64）では、Objective-C のクラスを型として宣言し、メソッドを宣言どおりの C の型で呼び出せます（M01・M02）。生ポインター型・ポインター演算・`unsafe` は導入しません。安全性の根拠は `extern def` と同じく「宣言が正しいこと」であり、`@trusted` と権限 `ffi` の監査の対象です。
+Apple のターゲット（macOS Arm64）では、Objective-C のクラスを型として宣言し、メソッドを宣言どおりの C の型で呼び出せます（M01・M02）。物体の出力引数（`NSError **`）と弱い参照も型で書けます（M23）。生ポインター型・ポインター演算・`unsafe` は導入しません。安全性の根拠は `extern def` と同じく「宣言が正しいこと」であり、`@trusted` と権限 `ffi` の監査の対象です。
 
 ```text
 class_decl  = [doc] ["@trusted"] ["@weak"] ["private"] "extern" [RuntimeName] "class" ["sync"] Name ":" Base [ "{" { member } "}" ]
@@ -610,7 +610,7 @@ member      = [doc] { "@returns_retained" | "@returns_not_retained" } ["class"] 
 - `extern class main C : Base`（M09）は、プロセスのメインスレッドでしか使えないクラスです（AppKit の `NSWindow`・`NSView` など）。値は `extern type main` と同じ規則（効果 `main_thread`、`E1013` `main_thread_code_spawned`・`main_thread_function_value`、入口の検査）に従います。`main` は `sync` と同じ位置に書き、両方は書けません（`E0002` `extern_type_modifier_conflict`）。`main` の基底を持つクラスは `main` でなければなりません（`E1008` `objc_class_main_base`）。`main` のクラスへのメッセージ送信は、型に物体が現れないクラスメソッドも含めて `main_thread` の源です。tzroutine を使うプログラムでも、この送信には OS を待つ呼び出しの包み（`tsuzuri_tz_blocking_enter`・`_exit`）を付けません（メインスレッドは P を持たないためです）。
 - `ObjC.Class`（`Class`）と `ObjC.Sel`（`SEL`）は `extern type copy` と同じ性質（Copy・所有なし）の組み込みの型です。
 
-組み込みのモジュール `ObjC`（std のファイルを持たない予約モジュール。利用者の `ObjC.tz` は `E1011`）の関数は、`ObjC.with_autorelease_pool`・`ObjC.exception_name`・`ObjC.exception_reason` を除き、直接の呼び出しでだけ使えます（関数値は `E1008` `objc_builtin_not_called`）。
+組み込みのモジュール `ObjC`（予約モジュール。利用者の `ObjC.tz` は `E1011`。型引数を持つ型 `ObjC.Weak` だけを opt-in の std のファイル `std/ObjC.tz` に置き、`ObjC` を書くプログラムが読み込みます）の関数は、`ObjC.with_autorelease_pool`・`ObjC.exception_name`・`ObjC.exception_reason` を除き、直接の呼び出しでだけ使えます（関数値は `E1008` `objc_builtin_not_called`）。
 
 | 名前 | 型 | 意味 |
 | --- | --- | --- |
@@ -623,10 +623,13 @@ member      = [doc] { "@returns_retained" | "@returns_not_retained" } ["class"] 
 | `ObjC.with_autorelease_pool` | `(unit -> 'a) -> 'a` | 関数を autorelease pool の中で 1 回呼び、その結果を返します（M10。下の「autorelease pool」）。関数値としても渡せます |
 | `ObjC.exception_name` | `ref ObjC.Exception -> string` | 受け取った例外が NSException（とその派生）なら `-name`、そうでなければ空の文字列（M05。下の「Objective-C の例外の境界」）。関数値としても渡せます |
 | `ObjC.exception_reason` | `ref ObjC.Exception -> string` | NSException なら `-reason`（nil は空）、そうでなく `-description` に応答する物体なら `-description`、どちらでもなければ空の文字列（M05）。関数値としても渡せます |
+| `ObjC.weak` | `ref C -> ObjC.Weak<C>` | 物体への弱い参照を作ります（M23。下の「弱い参照」） |
+| `ObjC.load_weak` | `ref ObjC.Weak<C> -> Maybe<C>` | 物体が生きていれば retain して `Some`、解放済みか解放中なら `None` |
+| `ObjC.copy_weak` | `ref ObjC.Weak<C> -> ObjC.Weak<C>` | 同じ物体への弱い参照をもう 1 つ作ります |
 
-`B`・`D` と `ObjC.literal` の結果は期待型から決まります（決まらなければ `E1015`）。`B` は `C` 自身か宣言の連鎖の祖先でなければならず（`E1003` `objc_not_superclass`）、型引数がクラスでなければ `E1005` `objc_target_not_class` です。セレクターは識別子 1 つ（`length`）か、`識別子:` のくり返し（`setTitle:`、`initWithBytes:length:encoding:`）で、1,024 バイトまでです（形の誤りは `E1008` `objc_invalid_selector`、長さは `E1017` `objc_class_limit`）。
+`B`・`D` と `ObjC.literal` の結果、`ObjC.weak` の `C` は引数か期待型から決まります（決まらなければ `E1015`）。`B` は `C` 自身か宣言の連鎖の祖先でなければならず（`E1003` `objc_not_superclass`）、型引数がクラスでなければ `E1005` `objc_target_not_class` です。セレクターは識別子 1 つ（`length`）か、`識別子:` のくり返し（`setTitle:`、`initWithBytes:length:encoding:`）で、1,024 バイトまでです（形の誤りは `E1008` `objc_invalid_selector`、長さは `E1017` `objc_class_limit`）。
 
-`extern def` では、物体は引数に `ref C`・`Maybe<ref C>`（+0 の借用）、結果に `C`・`Maybe<C>` と書けます。結果は +0 として受け取り、直後に retain します（呼び出しに `clang.arc.attachedcall` の bundle を付けます）。`@returns_retained` を `extern def` の前に書くと +1 として受け取り、retain しません（`@returns_not_retained` は既定と同じ意味）。`ObjC.Class`・`ObjC.Sel` は `extern def` の引数・結果と静的コールバックの引数に書けます。所有する `C` の引数は `E1008` `objc_owned_object_argument`、それ以外の位置（`export def`、`@c_layout` の field、`FnPtr<F>`、コールバックの物体、アドレスを受け取る `extern view`（`ExternAddr -> T` のメモリービュー）、`ref mut`、バッファの要素）は `E1008` `objc_object_position` です。名前付きのデータシンボルを読む `extern view` は別で、物体を保持する C の大域変数を `extern "sym" view def f :: unit -> C`（または `Maybe<C>`）で読めます。読んだ値は retain されます。
+`extern def` では、物体は引数に `ref C`・`Maybe<ref C>`（+0 の借用）、結果に `C`・`Maybe<C>` と書けます。結果は +0 として受け取り、直後に retain します（呼び出しに `clang.arc.attachedcall` の bundle を付けます）。`@returns_retained` を `extern def` の前に書くと +1 として受け取り、retain しません（`@returns_not_retained` は既定と同じ意味）。`ObjC.Class`・`ObjC.Sel` は `extern def` の引数・結果と静的コールバックの引数に書けます。物体の出力引数は `ref mut Maybe<C>` です（M23。下の「物体の出力引数」）。所有する `C` の引数は `E1008` `objc_owned_object_argument`、`ref mut C` は `E1008` `objc_inout_object`、それ以外の位置（`export def`、`@c_layout` の field、`FnPtr<F>`、コールバックの物体、アドレスを受け取る `extern view`（`ExternAddr -> T` のメモリービュー）、ほかの `ref mut`、バッファの要素、`ObjC.Weak<C>`）は `E1008` `objc_object_position` です。名前付きのデータシンボルを読む `extern view` は別で、物体を保持する C の大域変数を `extern "sym" view def f :: unit -> C`（または `Maybe<C>`）で読めます。読んだ値は retain されます。
 
 クラスとカテゴリーの本体にはメンバー（メソッド）を宣言します。先頭の `class` はクラスメソッド、文字列はセレクターです（引数のないメンバーは省略でき、名前がセレクターになります）。インスタンスメソッド `m :: P1 -> ... -> R` は `C.m :: ref C -> P1 -> ... -> R`、クラスメソッドは受け手を取らずに `C.m :: P1 -> ... -> R` として呼びます。カテゴリー `extern category Cat : C { ... }` は型ではなく名前空間で、`Cat.m` と呼びます。基底のメンバーは派生の名前で呼べ（`NSWindow.alloc ()`）、受け手の型と、結果の `Self`・`Maybe<Self>`（instancetype）は呼び出しに使ったクラスになります。呼び出しはすべての引数を与えた直接の呼び出しに限ります（`E1008` `objc_method_not_called`）。連鎖の中（基底を含む）で同じ名前を 2 度宣言すると `E1001` `duplicate_objc_member` です。
 
@@ -663,6 +666,46 @@ autorelease pool（M10）: Cocoa の多くの API は、物体を今の OS ス�
 
 到達した `ObjC.with_autorelease_pool` も、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。利用者が `objc_autoreleasePoolPush`・`objc_autoreleasePoolPop` を `extern` で宣言しただけのプログラムは Objective-C を使うプログラムではなく、`main` の pool も区間の pool も持ちません。
 
+物体の出力引数（M23）: Cocoa の失敗の報告の多くは `NSError **` の引数で返ります。`extern def` とメンバーの引数に `ref mut Maybe<C>`（`C` は物体の型）を書くと、C の `C * __autoreleasing *` の引数 1 つになり、セレクターの `:` 1 つに数えます。実引数は排他借用の場所（`ref mut error`）で、同じ呼び出しで同じ場所を 2 度借りると `E1014` です。
+
+```tsuzuri
+@trusted
+extern class NSFileManager : NSObject {
+    class "defaultManager" default_manager :: unit -> Self
+    "contentsOfDirectoryAtPath:error:" contents_of_directory :: ref NSString -> ref mut Maybe<NSError> -> Maybe<NSArray>
+}
+```
+
+- 呼び出しは clang の ARC の pass-by-writeback と同じです。呼ぶ前に場所の値（`Some p` なら `p`、`None` なら nil）を一時の領域へ写し（retain しません。場所は排他借用のあいだ参照を持ち続けます）、呼び出しには一時の領域のアドレスを渡し、戻った直後に `objc_storeStrong(場所, 一時の領域の値)` で書き戻します。書き戻しは新しい物体を retain して場所に置き、前の物体を release します（同じ物体なら何もしません。nil は `None` です）。呼ばれた側が書かなければ場所は前の値のままです。
+- 書かれた物体は Cocoa の規約で autorelease 済みですが、場所は自分の参照を持つので、pool の pop の後も使えます。tzroutine を起動するプログラムでは、呼び出し、結果の retain、書き戻しを OS を待つ呼び出しの包み 1 つ（`tsuzuri_tz_blocking_enter`・`_exit`）の中で行うので、その間に区間の pool が書かれた物体を解放することはありません。
+- 結果の型が `i64` に下がる同じ記号の宣言（W14）と組み合わせた呼び出しでは、結果の retain を書き戻しの前に行います（前の物体だけが生かしていた +0 の結果を書き戻しの release が解放しないためです）。
+- 引数の `out` の印（ARC は nil で始めます）は宣言に書けません。呼ぶ前が `Some` で呼ばれた側が書かなかったときだけ ARC と結果が違い、Tsuzuri では前の値のままです。ARC と同じにしたければ呼ぶ前に `None` を入れます。エラーが要らなければ捨てる場所を渡します（`NULL` を渡す形はありません）。
+- `ref mut C`（`Maybe` でない物体）は `E1008` `objc_inout_object` です（呼ばれた側は書かないことも nil を書くこともあり、`__strong` の in-out の引数は扱いません）。`ref mut Maybe<ref C>` と物体でない `ref mut Maybe<T>` は `E1008` `abi_nullable_payload`（メンバーでは `objc_member_type`）、`export def`・コールバック・`FnPtr`（`fnptr_signature`）・`extern view` の位置は `E1008` `objc_object_position` です。`__strong` の出力引数（`T * __strong *`）と、要素数を別に渡す物体の配列（`id *`）を `ref mut Maybe<C>` と宣言するのは宣言の誤りで、コンパイラは見分けられません（監査の対象です）。
+- 効果と権限は呼び出しのまま（`extern`・`ffi`）です。到達した呼び出しは、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。`--emit header` の C の型は `C *` へのポインター（`tz_handle_... *`）です。
+
+弱い参照（M23）: `ObjC.Weak<C>` は物体への弱い参照を 1 つ所有する値です（clang の `__weak` に当たります。M17 の `@weak` は記号の弱い import で、別のものです）。物体を生かさず、物体が解放されると `ObjC.load_weak` は `None` を返します。
+
+```tsuzuri
+@trusted
+extern class NSTimer : NSObject {
+    invalidate :: unit -> unit
+}
+
+/// The run loop owns the scheduled timer; the controller only watches it.
+record Controller { timer: ObjC.Weak<NSTimer> }
+
+def stop :: ref Controller -> unit = \controller ->
+    match ObjC.load_weak (ref controller.timer) with
+    | Maybe.Some timer -> NSTimer.invalidate (ref timer)
+    | Maybe.None -> ()
+```
+
+- 値は、libobjc に登録した弱い参照の場所を入れたヒープの箱（8 バイト、`@tz.alloc`）を所有します。値の move は箱のアドレスの複写で、箱は動かないので、record・union・タプル・`Maybe`・`Vec`・配列・`Anchor<T>` に入れても動かしてもかまいません。drop で `objc_destroyWeak` を呼んで箱を解放します。表現は外から見えません（`E1022`）。
+- Copy でも Clone でもありません（複製は `ObjC.copy_weak`）。drop で外部の関数を呼ぶので、再利用できる関数値には捕捉できません（`E1005`）。`Eq`・`Display`・`Hash` はありません。スレッドの性質は `C` と同じで、既定のクラスへの弱い参照は Send でも Sync でもなく、触る関数は `pinned` です。`sync` のクラスへの弱い参照は tzroutine へムーブできます。
+- `ObjC.weak` は箱を確保して `objc_initWeak`、`ObjC.copy_weak` は新しい箱に `objc_copyWeak`、`ObjC.load_weak` は `objc_loadWeakRetained`（+1 で、pool に入りません）を呼びます。費用は、作成と複製が確保 1 回と libobjc の呼び出し 1 回（弱い参照の表のロック）、読み出しが呼び出し 1 回、drop が呼び出し 1 回と解放 1 回です。`objc_moveWeak`・`objc_storeWeak`・`objc_loadWeak` は使いません（代入は新しい値を作って前の値を drop します）。
+- 弱い参照を許さないクラス（`-allowsWeakReference` が `NO`）の物体に `ObjC.weak` を呼ぶと、`__weak` と同じく libobjc が `Cannot form weak reference to instance ...` を出して異常終了します。タグ付きポインターの物体（小さい `NSNumber` など）と定数の文字列（`ObjC.literal`）は解放されないので、`None` になりません。
+- `ObjC.Weak<T>` の `T` と `ObjC.weak` などの型引数が物体の型でなければ `E1005` `objc_target_not_class`、ABI の位置（`extern def`・メンバー・`export def`・コールバック・`FnPtr`・`@c_layout`・`extern view`）の `ObjC.Weak<C>` は `E1008` `objc_object_position` です。3 つの関数とその drop の効果は `extern`（`ObjC.weak`・`ObjC.copy_weak` は加えて `alloc`）、権限は `ffi` で、組み込みなので `W1010` は出ません。到達した 3 つの関数と drop は、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。型を書くだけなら出力は変わりません。`ObjC.weak`・`ObjC.copy_weak` に到達するプログラムは `--trap-mode return` と組み合わせられません（`E2000` `option_conflict`。ホストへ戻るトラップは追跡したヒープの箱を `objc_destroyWeak` なしに解放し、libobjc が解放済みの場所へ書くことになるためです）。メモリーを写す `extern view`（アドレスを受け取る形とデータシンボルの読み出し）の record に `ObjC.Weak` を含めることもできません（`E1008` `objc_object_position`。写した値が、`ObjC.weak` の作っていない箱を所有することになるためです）。
+
 <a id="objective-c-の例外の境界"></a>
 Objective-C の例外の境界（M05）: AppKit と Foundation は、プログラムの誤り（範囲外の添字、知らないセレクター、nil を許さない引数への nil など）を NSException で知らせます。メンバー（`extern class`・`extern category`）と `extern def` の結果を `Result<R, ObjC.Exception>`（void は `Result<unit, ObjC.Exception>`）と書くと、その呼び出しは**例外の境界**になり、呼び出しの間にホストが投げた Objective-C の物体を、その呼び出しの地点で `Error` として返します。
 
@@ -684,14 +727,14 @@ def main :: unit -> i32 = \() ->
 
 - `R` は、その位置に `Result` なしで書ける結果の型です（スカラー、`unit`、`bool`、物体 `C`・`Maybe<C>`（`ObjC.Exception` を除く）、`Self`・`Maybe<Self>`、ハンドル、`@c_layout` の record、`extern def` では所有バッファ）。C の関数の型は `R` のものです（境界は C の型を変えず、同じ symbol の複数の宣言の照合も `R` で行います）。所有の規則（族、`@returns_retained`）も `R` に当てはめます。`Result` と誤りの型は型の別名や `std::Result` で書いてもかまいません（族は別名を解決した `R` で決まります）。ただし `Self`・`Maybe<Self>` を `R` に書けるのは、`Result<_, ObjC.Exception>` か `std::Result<_, ObjC.Exception>` と綴ったときだけです（ほかは `E0002` `objc_self_position`）。`R` が規則に合わなければ、`Result` なしと同じ診断です（`extern def` は `E1008` `unsupported_extern_signature`、メンバーは `E1008` `objc_member_type`、`ObjC.Exception` を含む `R` は `E1008` `objc_object_position`）。誤りの型が `ObjC.Exception` でない `Result` は境界ではなく、今までどおり `E1008` です。`@last_error` との組み合わせは `E1008` `last_error_result_shape` です。
 - 結果: 呼び出しが戻れば `Ok r`（`r` の作り方は `Result` なしの宣言と同じで、`Maybe` でない物体の結果の nil は `null extern handle` のトラップです）。ホストが Objective-C の物体を投げれば（`@throw`、`-[NSException raise]`。NSException でない物体も含みます）`Error e` で、`e` は投げられた物体の強い参照を 1 つ所有します。C++ の例外とそのほかの外来の例外は受けず、今までどおり探索の段階で異常終了します（ホストのフレームのデストラクターは走りません）。
-- 巻き戻すのは、投げたホストのフレームから境界の呼び出しまでのホストのフレームだけで、Tsuzuri のフレームは巻き戻しません。ホストのフレームの後始末はホストのコードの性質に従います（clang の ARC は既定で例外の経路の release を省くので、Objective-C の `@catch` と同じくホストの側で物体が漏れることがあります）。例外の経路でも、呼び出しが借りた一時の値（コンパクト文字列の UTF-16 の複写、借用のために退避した値）は解放します。`ref mut` の record とスカラーの書き戻しは行わず、Tsuzuri の場所は呼び出しの前の値のままです（複写せずに渡すバッファには、ホストが投げる前に書いた分が残りえます）。`init` の族のメンバーが投げたときは、受け手は消費済みとして扱い、release しません。
+- 巻き戻すのは、投げたホストのフレームから境界の呼び出しまでのホストのフレームだけで、Tsuzuri のフレームは巻き戻しません。ホストのフレームの後始末はホストのコードの性質に従います（clang の ARC は既定で例外の経路の release を省くので、Objective-C の `@catch` と同じくホストの側で物体が漏れることがあります）。例外の経路でも、呼び出しが借りた一時の値（コンパクト文字列の UTF-16 の複写、借用のために退避した値）は解放します。`ref mut` の record・スカラーの書き戻しと、物体の出力引数（`ref mut Maybe<C>`。M23）の `objc_storeStrong` は行わず、Tsuzuri の場所は呼び出しの前の値のままです（ホストが投げる前に一時の領域へ書いた物体は場所に置かず、retain も release もしません。ARC の `@catch` と同じです）（複写せずに渡すバッファには、ホストが投げる前に書いた分が残りえます）。`init` の族のメンバーが投げたときは、受け手は消費済みとして扱い、release しません。
 - 境界でない呼び出し、コールバック・export のフレームを越える例外は、今までどおり最初の Tsuzuri のフレームで探索が止まり、異常終了します（exit 134。外側にホストの `@catch` があっても届きません）。最適化で末尾呼び出しになり Tsuzuri のフレームがスタックに残らない場合は、外側のホストの `@catch` に届くことがありますが、言語はこれを保証しません。境界は、呼び出しの地点に `noinline` の補助関数（`tz.objc.boundary.<n>`。呼び出しの形ごとに 1 つ）を置き、その中だけで `invoke` し、personality `__objc_personality_v0` と `catch ptr @OBJC_EHTYPE_id` の landing pad で受けます。巻き戻しの表を持つのはこの補助関数だけで、Tsuzuri の関数の `nounwind` と属性は変わりません。このため、境界と同じ関数の中の境界でない呼び出しが投げた例外も、インライン化の後でも、Tsuzuri のフレームを巻き戻してホストの `@catch` に届くことはありません。
 - `ObjC.Exception` は根が `ObjC.Object` の組み込みの物体の型で、`sync`（Send かつ Sync）です。drop で `objc_release` を 1 回呼びます。Copy ではなく、所有の物体なので再利用できる関数値には捕捉できません。`ObjC.upcast (ref e)`・`ObjC.upcast_owned e` で `ObjC.Object` に、`ObjC.downcast` で宣言したクラス（`NSException` など）に変換でき、`ref ObjC.Exception` を `extern def` に借用で渡せます。境界のほかに値を作る方法はなく（`ObjC.retain` は受け取った物体の参照を増やすだけです）、`extern def`・メンバーの結果（`Maybe` と `Result` の `Ok` の中も）と、データシンボルを読む `extern view` の結果にすると `E1008` `objc_object_position`、`ObjC.downcast` の型引数にすると `E1005` `objc_target_not_class`、`extern class` の基底にすると `E1003` `objc_class_base_not_class` です。`export def`・コールバック・`FnPtr`・`@c_layout` の field には置けません（`E1008` `objc_object_position`）。std の `Exception`（`Err`）とは別の型で、`try ... with` の節には現れず、`Display`・`Eq` のインスタンスもありません。
 - `ObjC.exception_name`・`ObjC.exception_reason` は、NSException かどうかを実行時に `objc_lookUpClass("NSException")` と `objc_opt_isKindOfClass` で決めます（CoreFoundation のリンクを要しません）。文字列は `-length` と `-getCharacters:range:` で UTF-16 のコード単位をそのまま写します（対になっていないサロゲートもそのまま）。取り出しの送信は境界ではなく、投げられた物体は送信の間 retain して保持します。効果は `extern` と `alloc`、権限は `ffi` です（利用者の宣言を持たないので `W1010` は出ません）。
-- 境界の呼び出しの効果と権限は、`Result` なしの同じ宣言と同じです（効果 `extern`、権限 `ffi`、`@trusted` がなければ `W1010`）。`tsuzuri audit` の行は変わりません。tzroutine を起動するネイティブのプログラムでは、境界の呼び出しも OS を待つ呼び出しとして包みます（enter は `invoke` の直前、exit は戻った経路の先頭と、受けた物体を retain した直後。`main` のクラスへの送信は包みません）。tzroutine の中でも受けられ、巻き戻しはその tzroutine のスタックの中で終わります。境界を繰り返し呼ぶ tzroutine の処理は `ObjC.with_autorelease_pool` で包みます（ホストが autorelease してから投げた物体が溜まらないようにするためです）。
+- 境界の呼び出しの効果と権限は、`Result` なしの同じ宣言と同じです（効果 `extern`、権限 `ffi`、`@trusted` がなければ `W1010`）。`tsuzuri audit` の行は変わりません。tzroutine を起動するネイティブのプログラムでは、境界の呼び出しも OS を待つ呼び出しとして包みます（enter は `invoke` の直前、exit は戻った経路の先頭と、受けた物体を retain した直後。物体の出力引数を持つ境界では、補助関数の呼び出しの前から、戻った経路では書き戻しの後まで、例外の経路では受けた物体の retain の後までを 1 つの包みにします。`main` のクラスへの送信は包みません）。tzroutine の中でも受けられ、巻き戻しはその tzroutine のスタックの中で終わります。境界を繰り返し呼ぶ tzroutine の処理は `ObjC.with_autorelease_pool` で包みます（ホストが autorelease してから投げた物体が溜まらないようにするためです）。
 - 宣言はどのターゲットでも受理します（`check` は通ります）。到達した境界は、WebAssembly では `E1008` `abi_native_only`、Apple でないネイティブのターゲットでは `E1008` `abi_apple_only` です。`--backend fast` は personality を訳さないので、境界を含むプログラムは `E2002` `fast_backend_unsupported_construct` になります（`--backend llvm` に黙って切り替えません）。境界を使わないプログラムの IR・object・header・診断・既定の `.wasm` は変わりません。
 
-制限: メンバーの本体・プロトコル・`super` への送信、Block、物体の出力引数（`NSError **`）と弱い参照はありません。境界でない呼び出しで Objective-C の例外が Tsuzuri のフレームを越えると異常終了します。コードで作った `NSWindow` は、`close` の前に `setReleasedWhenClosed:` へ `false` を送ります（既定では `close` が自分を release し、所有と二重になります）。
+制限: メンバーの本体・プロトコル・`super` への送信、Block はありません。境界でない呼び出しで Objective-C の例外が Tsuzuri のフレームを越えると異常終了します。コードで作った `NSWindow` は、`close` の前に `setReleasedWhenClosed:` へ `false` を送ります（既定では `close` が自分を release し、所有と二重になります）。
 
 ### コンパイル時定数
 
@@ -5684,7 +5727,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1005` | `array_slice_with_step`, `atomic_element_type`, `builtin_index_one_component`, `call_non_function`, `capture_exclusive_in_reusable_function`, `capture_rc_in_function_value`, `capture_sync_primitive_in_function_value`, `capture_unsendable_in_function_value`, `collection_element_exclusive_borrow`, `compound_assign_unsupported_target`, `cpu_function_wide_vector_boundary`, `deref_non_reference`, `exclusive_slice_whole_array_parameter`, `fixed_array_init_annotation`, `fixed_slice_source`, `for_over_fixed_array`, `for_source_not_iterable`, `from_end_needs_length`, `function_constraint_unresolvable`, `function_constraint_unsatisfied`, `index_non_indexable`, `invalid_length_constant`, `misplaced_mut_convention`, `misplaced_own_convention`, `mut_parameter_needs_edition_2027`, `new_on_fixed_array`, `no_instance`, `no_instance_for_operator`, `no_wider_integer`, `objc_literal_argument`, `objc_target_not_class`, `range_as_value`, `rec_function_captures_generic`, `record_update_non_record`, `shared_container_exclusive_borrow`, `simd_lane_count_mismatch`, `simd_operation_vector_type`, `slice_non_array`, `slice_of_fixed_array`, `std_representation_mismatch`, `unsized_slice_type_position`, `use_requires_drop`, `zstring_literal_argument`, `zstring_literal_interior_nul`, `zutf8string_literal_argument`, `zutf8string_literal_interior_nul` |
 | `E1006` | `active_pattern_argument_count`, `active_recognizer_parameters`, `definition_parameter_count_mismatch`, `instance_method_parameter_count`, `owned_function_parameter_count`, `too_many_arguments_applied` |
 | `E1007` | `field_access_non_record`, `missing_record_fields`, `record_has_no_field`, `unknown_field` |
-| `E1008` | `abi_apple_only`, `abi_native_only`, `abi_nullable_payload`, `abi_record_by_value_target`, `c_layout_bool_field`, `c_layout_drop`, `c_layout_empty`, `c_layout_field_type`, `c_layout_generic`, `c_layout_in_plain_record`, `c_layout_input_only`, `c_layout_nested_record`, `c_layout_owned_handle_field`, `conflicting_extern_declaration`, `count_not_buffer`, `count_position_out_of_range`, `count_repeated`, `data_symbol_signature`, `data_symbol_target`, `export_active_recognizer`, `export_on_extern_declaration`, `extern_callback_argument`, `extern_callback_call_form`, `extern_declaration_constraints`, `extern_view_call_form`, `extern_view_record`, `extern_view_signature`, `fnptr_argument`, `fnptr_call_form`, `fnptr_from_host`, `fnptr_signature`, `invalid_extern_symbol`, `invalid_objc_class_name`, `invalid_wasm_import_module`, `last_error_helper_conflict`, `last_error_repeated`, `last_error_result_shape`, `link_invalid_name`, `link_needs_symbol`, `link_repeated`, `objc_builtin_not_called`, `objc_class_base_cycle`, `objc_class_main_base`, `objc_class_sync_base`, `objc_invalid_selector`, `objc_member_type`, `objc_method_not_called`, `objc_object_position`, `objc_owned_object_argument`, `objc_returns_retained_not_object`, `objc_selector_arity`, `objc_selector_not_constant`, `objc_variadic_method`, `reserved_extern_symbol`, `unsupported_export_signature`, `unsupported_extern_signature`, `weak_data_symbol_result`, `weak_needs_symbol` |
+| `E1008` | `abi_apple_only`, `abi_native_only`, `abi_nullable_payload`, `abi_record_by_value_target`, `c_layout_bool_field`, `c_layout_drop`, `c_layout_empty`, `c_layout_field_type`, `c_layout_generic`, `c_layout_in_plain_record`, `c_layout_input_only`, `c_layout_nested_record`, `c_layout_owned_handle_field`, `conflicting_extern_declaration`, `count_not_buffer`, `count_position_out_of_range`, `count_repeated`, `data_symbol_signature`, `data_symbol_target`, `export_active_recognizer`, `export_on_extern_declaration`, `extern_callback_argument`, `extern_callback_call_form`, `extern_declaration_constraints`, `extern_view_call_form`, `extern_view_record`, `extern_view_signature`, `fnptr_argument`, `fnptr_call_form`, `fnptr_from_host`, `fnptr_signature`, `invalid_extern_symbol`, `invalid_objc_class_name`, `invalid_wasm_import_module`, `last_error_helper_conflict`, `last_error_repeated`, `last_error_result_shape`, `link_invalid_name`, `link_needs_symbol`, `link_repeated`, `objc_builtin_not_called`, `objc_class_base_cycle`, `objc_class_main_base`, `objc_class_sync_base`, `objc_inout_object`, `objc_invalid_selector`, `objc_member_type`, `objc_method_not_called`, `objc_object_position`, `objc_owned_object_argument`, `objc_returns_retained_not_object`, `objc_selector_arity`, `objc_selector_not_constant`, `objc_variadic_method`, `reserved_extern_symbol`, `unsupported_export_signature`, `unsupported_extern_signature`, `weak_data_symbol_result`, `weak_needs_symbol` |
 | `E1009` | `decimal_literal_out_of_range`, `float_literal_out_of_range`, `float_literal_type`, `integer_literal_out_of_range`, `integer_literal_type`, `invalid_bigint_digit`, `invalid_float_literal` |
 | `E1010` | `fixed_array_too_long`, `infinite_recursive_layout`, `layout_nesting_limit`, `recursive_union_without_base_case`, `value_layout_too_large` |
 | `E1011` | `ambiguous_package_root`, `conflicting_dependency_source`, `cyclic_package_dependency`, `dependency_kind_not_allowed`, `dependency_name_mismatch`, `dependency_path_not_relative`, `duplicate_dependency`, `duplicate_module`, `incompatible_dependency_versions`, `invalid_module_filename`, `invalid_module_name`, `invalid_package_name`, `invalid_package_namespace`, `invalid_publish_version`, `invalid_source_path`, `invalid_std_path`, `invalid_using_declaration`, `manifest_not_regular_file`, `module_namespace_collision`, `module_source_not_regular_file`, `publish_non_registry_dependency`, `reserved_package_namespace`, `reserved_std_namespace`, `source_filename_case_mismatch`, `source_outside_package_root`, `source_without_filename`, `symlink_not_followed` |

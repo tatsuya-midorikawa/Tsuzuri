@@ -1,0 +1,210 @@
+// M23 Phase 1: object out-parameters (`ref mut Maybe<C>`, C's `C * __autoreleasing *`) end to end.
+// tests/objc_out_params.mjs links this program with tests/objc_out_params_host.m and Foundation
+// and runs one case for each argument; a second argument `m` sends the class methods instead of
+// calling the C functions. The host counts its objects between init and dealloc (`tzout_live`),
+// so the expected output of every case comes from the host, not from this compiler.
+
+@trusted
+extern class NSObject : ObjC.Object
+
+@trusted
+extern class sync TzErr : NSObject
+
+@trusted
+extern class TzOut : NSObject {
+    class "fail:error:" fail :: i64 -> ref mut Maybe<TzErr> -> bool
+    class "succeed:" succeed :: ref mut Maybe<TzErr> -> bool
+    class "peek:" peek :: ref mut Maybe<TzErr> -> i64
+    class "writeNil:" write_nil :: ref mut Maybe<TzErr> -> bool
+}
+
+@trusted
+extern "tzout_fail" def c_fail :: i64 -> ref mut Maybe<TzErr> -> bool
+
+@trusted
+extern "tzout_succeed" def c_succeed :: ref mut Maybe<TzErr> -> bool
+
+@trusted
+extern "tzout_peek" def c_peek :: ref mut Maybe<TzErr> -> i64
+
+@trusted
+extern "tzout_write_nil" def c_write_nil :: ref mut Maybe<TzErr> -> bool
+
+@trusted
+extern "tzout_live" def live :: unit -> i64
+
+@trusted
+extern "tzout_tag" def tag :: ref TzErr -> i64
+
+@trusted
+extern class NSError : NSObject {
+    code :: unit -> i64
+}
+
+@trusted
+extern class NSArray : NSObject
+
+@trusted
+extern class NSString : NSObject {
+    "writeToFile:atomically:encoding:error:" write_to_file :: ref NSString -> bool -> i64u -> ref mut Maybe<NSError> -> bool
+}
+
+@trusted
+extern class NSFileManager : NSObject {
+    class "defaultManager" default_manager :: unit -> Self
+    "contentsOfDirectoryAtPath:error:" contents_of_directory :: ref NSString -> ref mut Maybe<NSError> -> Maybe<NSArray>
+}
+
+@trusted
+extern class NSData : NSObject {
+    class "dataWithBytes:length:" with_bytes :: ref utf8string -> Self
+}
+
+@trusted
+extern class NSJSONSerialization : NSObject {
+    class "JSONObjectWithData:options:error:" parse :: ref NSData -> i64u -> ref mut Maybe<NSError> -> Maybe<ObjC.Object>
+}
+
+def fail :: bool -> i64 -> ref mut Maybe<TzErr> -> bool = \method -> \code -> \place ->
+    if method then TzOut.fail code place else c_fail code place
+
+def succeed :: bool -> ref mut Maybe<TzErr> -> bool = \method -> \place ->
+    if method then TzOut.succeed place else c_succeed place
+
+def peek :: bool -> ref mut Maybe<TzErr> -> i64 = \method -> \place ->
+    if method then TzOut.peek place else c_peek place
+
+def write_nil :: bool -> ref mut Maybe<TzErr> -> bool = \method -> \place ->
+    if method then TzOut.write_nil place else c_write_nil place
+
+def tag_of :: ref Maybe<TzErr> -> i64 = \error ->
+    match error with
+    | Maybe.Some e -> tag e
+    | Maybe.None -> 0
+
+def discard :: own Maybe<TzErr> -> unit = \_error -> ()
+
+// What the place holds after the pool: its tag, the live count, and the count once it is dropped.
+def after :: string -> own Maybe<TzErr> -> string = \inside -> \error ->
+    let code = tag_of (ref error)
+    let held = live ()
+    discard error
+    $"{inside} {code} {held} {live ()}"
+
+// Runs `body` on a tzroutine and returns what it returns.
+def on_routine :: own Owned.Function<unit, string> -> string = \body ->
+    let finished: Channel<string> = Channel.make 1
+    let signal = Channel.share finished
+    tzroutine {
+        Channel.send signal (Owned.call (ref body) ())
+    }
+    match Channel.recv finished with
+    | Maybe.Some text -> text
+    | Maybe.None -> "closed"
+
+// Waits until the host counts no object, for at most `rounds` milliseconds; the count at the end.
+def rec wait_for_zero :: i64 -> i64 = \rounds ->
+    if live () == 0 || rounds == 0 then live ()
+    else
+        Time.sleep (Time.millisecond())
+        wait_for_zero (rounds - 1)
+
+// The written object is retained: once the pool is gone the place alone holds it.
+def fail_then_drain :: bool -> string = \method ->
+    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<TzErr> = None
+        let failed = fail method 7 (ref mut error)
+        ($"{failed} {live ()}", error))
+    after inside error
+
+// A call that writes nothing leaves the place as it was.
+def succeed_keeps :: bool -> string = \method ->
+    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<TzErr> = None
+        let _ = fail method 3 (ref mut error)
+        let ok = succeed method (ref mut error)
+        ($"{ok} {tag_of (ref error)}", error))
+    after inside error
+
+// The callee reads the object that the place held before the call.
+def peek_reads :: bool -> string = \method ->
+    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<TzErr> = None
+        let _ = fail method 5 (ref mut error)
+        let seen = peek method (ref mut error)
+        let mut empty: Maybe<TzErr> = None
+        let none = peek method (ref mut empty)
+        ($"{seen} {none}", error))
+    after inside error
+
+// A second object replaces the first, which the writeback releases.
+def replace :: bool -> string = \method ->
+    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<TzErr> = None
+        let _ = fail method 1 (ref mut error)
+        let _ = fail method 2 (ref mut error)
+        ($"{live ()}", error))
+    after inside error
+
+// A written nil makes the place `None` and releases what it held.
+def write_nil_clears :: bool -> string = \method ->
+    let (inside, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<TzErr> = None
+        let _ = fail method 4 (ref mut error)
+        let _ = write_nil method (ref mut error)
+        ($"{Maybe.is_none (ref error)}", error))
+    after inside error
+
+// On a tzroutine without a pool of the program's: the scheduler's pool of the run is popped when
+// the tzroutine gives its thread back, and the place still holds the written object.
+def in_tzroutine :: bool -> string = \method -> on_routine (Owned.function (\() ->
+    let mut error: Maybe<TzErr> = None
+    let _ = fail method 9 (ref mut error)
+    Routine.yield ()
+    Time.sleep (Time.millisecond())
+    let code = tag_of (ref error)
+    discard error
+    $"{code} {wait_for_zero 1000}"))
+
+def code_of :: Maybe<NSError> -> i64 = \error ->
+    match error with
+    | Maybe.Some e -> NSError.code (ref e)
+    | Maybe.None -> 0
+
+// Foundation's own out-parameters, read after the pool that held what Foundation autoreleased.
+def foundation :: unit -> string = \() ->
+    let (items, written, listing, writing) = ObjC.with_autorelease_pool (\() ->
+        let mut listing: Maybe<NSError> = None
+        let mut writing: Maybe<NSError> = None
+        let manager = NSFileManager.default_manager ()
+        let dir: NSString = ObjC.literal "/nonexistent/tz-m23"
+        let file: NSString = ObjC.literal "/nonexistent/tz-m23/a.txt"
+        let items = NSFileManager.contents_of_directory (ref manager) (ref dir) (ref mut listing)
+        let written = NSString.write_to_file (ref dir) (ref file) true 4 (ref mut writing)
+        (Maybe.is_none (ref items), written, listing, writing))
+    $"{items} {written} {code_of listing} {code_of writing}"
+
+// NSJSONSerialization reports a parse error (NSPropertyListReadCorruptError, 3840).
+def json :: unit -> string = \() ->
+    let (parsed, error) = ObjC.with_autorelease_pool (\() ->
+        let mut error: Maybe<NSError> = None
+        let data = NSData.with_bytes (ref u8"{oops")
+        let parsed = NSJSONSerialization.parse (ref data) 0 (ref mut error)
+        (Maybe.is_none (ref parsed), error))
+    $"{parsed} {code_of error}"
+
+def main :: Array<string> -> i32 = \arguments ->
+    let given = arguments.length > 0
+    let method = arguments.length > 1 && arguments[1] == "m"
+    let text =
+        if given && arguments[0] == "fail_then_drain" then fail_then_drain method
+        elif given && arguments[0] == "succeed_keeps" then succeed_keeps method
+        elif given && arguments[0] == "peek" then peek_reads method
+        elif given && arguments[0] == "replace" then replace method
+        elif given && arguments[0] == "write_nil" then write_nil_clears method
+        elif given && arguments[0] == "in_tzroutine" then in_tzroutine method
+        elif given && arguments[0] == "foundation" then foundation ()
+        elif given && arguments[0] == "json" then json ()
+        else "unknown case"
+    do! IO.writeln text
+    0

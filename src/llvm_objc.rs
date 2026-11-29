@@ -1,6 +1,7 @@
-//! The Objective-C lowering (M01, M02, M05, M10): class and selector references, the module flags
-//! of an Objective-C image, retain and release, the autorelease pools, the exception boundaries,
-//! and the functions of the built-in module `ObjC`.
+//! The Objective-C lowering (M01, M02, M05, M10, M23): class and selector references, the
+//! module flags of an Objective-C image, retain and release, the autorelease pools, the
+//! exception boundaries, the writeback of object out-parameters, weak references, and the
+//! functions of the built-in module `ObjC`.
 //!
 //! The shapes follow what clang emits for `-fobjc-arc` on an arm64 Apple target (classrefs,
 //! selrefs, `@llvm.compiler.used`, the six module flags). Retain and release are plain calls of
@@ -11,7 +12,7 @@ use super::*;
 
 /// The libobjc functions that the compiler calls, with their `declare` lines. The IR declares
 /// each one once, and only when the program's own `extern` does not declare the symbol already.
-const RUNTIME: [(&str, &str); 12] = [
+const RUNTIME: [(&str, &str); 17] = [
     ("objc_retain", "declare ptr @objc_retain(ptr)"),
     ("objc_release", "declare void @objc_release(ptr)"),
     (
@@ -46,6 +47,19 @@ const RUNTIME: [(&str, &str); 12] = [
         "class_respondsToSelector",
         "declare zeroext i1 @class_respondsToSelector(ptr, ptr)",
     ),
+    // M23: the writeback of an object out-parameter, clang's `-O0` ARC function.
+    (
+        "objc_storeStrong",
+        "declare void @objc_storeStrong(ptr, ptr)",
+    ),
+    // M23: the weak references, as clang's `__weak` calls them. No SDK header declares them.
+    ("objc_initWeak", "declare ptr @objc_initWeak(ptr, ptr)"),
+    (
+        "objc_loadWeakRetained",
+        "declare ptr @objc_loadWeakRetained(ptr)",
+    ),
+    ("objc_copyWeak", "declare void @objc_copyWeak(ptr, ptr)"),
+    ("objc_destroyWeak", "declare void @objc_destroyWeak(ptr)"),
 ];
 
 /// M05: the type information that a landing pad names to catch every Objective-C object, as
@@ -160,6 +174,10 @@ pub(super) struct BoundaryCall<'a> {
     pub(super) bundle: &'a str,
     pub(super) retain_plain: bool,
     pub(super) blocking: bool,
+    /// The caller brackets the helper's call as one blocking call with what follows it on the
+    /// returned path (M23: the writeback of an object out-parameter): the bracket opens before
+    /// the call, and the caught path closes it.
+    pub(super) caller_bracket: bool,
 }
 
 /// M05: where a boundary's call stands once the helper returned: the result of a call that
@@ -289,11 +307,14 @@ impl FunctionEmitter<'_, '_> {
         }
         let next = objc.boundaries.len();
         let number = *objc.boundaries.entry(shape).or_insert(next);
-        if call.blocking {
+        if call.blocking || call.caller_bracket {
             self.intrinsics
                 .insert("declare void @tsuzuri_tz_blocking_enter()".into());
             self.intrinsics
                 .insert("declare void @tsuzuri_tz_blocking_exit()".into());
+        }
+        if call.caller_bracket {
+            self.instruction("call void @tsuzuri_tz_blocking_enter()");
         }
         let values: Vec<String> = call
             .types
@@ -318,6 +339,10 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&caught, &catch_block, &ok_block);
         self.begin(&catch_block);
         let exception = self.value(format!("extractvalue {result} {pair}, 1"));
+        if call.caller_bracket {
+            // The caught object is retained already; nothing is written back.
+            self.instruction("call void @tsuzuri_tz_blocking_exit()");
+        }
         let error = self.result_case(full_result, "Error", Some(exception));
         let error_block = self.block.clone();
         self.jump(&join);
@@ -568,6 +593,52 @@ impl FunctionEmitter<'_, '_> {
         self.instruction(format!("call void @objc_release(ptr {object})"));
     }
 
+    /// `objc_storeStrong(place, object)` (M23): the place retains `object` and releases what it
+    /// held; nothing happens when both are the same object.
+    pub(super) fn objc_store_strong(&mut self, place: &str, object: &str) {
+        self.globals.objc.runtime("objc_storeStrong");
+        self.instruction(format!(
+            "call void @objc_storeStrong(ptr {place}, ptr {object})"
+        ));
+    }
+
+    /// The location of the weak reference that `weak` (a borrow of an `ObjC.Weak<C>` of type
+    /// `ty`) owns: the address of its box (M23).
+    fn objc_weak_location(&mut self, ty: &Type, weak: &str) -> String {
+        let Type::Reference(record, _) = ty else {
+            unreachable!("the argument of a weak reference function is a borrow")
+        };
+        let llvm = self.ty(record);
+        let value = self.value(format!("load {llvm}, ptr {weak}"));
+        let word = self.value(format!("extractvalue {llvm} {value}, 0"));
+        self.value(format!("inttoptr i64 {word} to ptr"))
+    }
+
+    /// An `ObjC.Weak<C>` of type `ty` that owns the box at `location` (M23), live for its `Drop`.
+    fn objc_weak_value(&mut self, ty: &Type, location: &str) -> String {
+        let llvm = self.ty(ty);
+        let word = self.value(format!("ptrtoint ptr {location} to i64"));
+        let value = self.value(format!("insertvalue {llvm} zeroinitializer, i64 {word}, 0"));
+        self.mark_live(ty, value)
+    }
+
+    /// The drop of an `ObjC.Weak` whose box is at the address `word` (M23): libobjc forgets the
+    /// location, and the box is freed. Moved-out storage is zero and has no box. A location that
+    /// holds nil (the object is gone) is forgotten as any other.
+    pub(super) fn objc_destroy_weak(&mut self, word: &str) {
+        let present = self.value(format!("icmp ne i64 {word}, 0"));
+        let destroy_block = self.label();
+        let done_block = self.label();
+        self.branch(&present, &destroy_block, &done_block);
+        self.begin(&destroy_block);
+        let location = self.value(format!("inttoptr i64 {word} to ptr"));
+        self.globals.objc.runtime("objc_destroyWeak");
+        self.instruction(format!("call void @objc_destroyWeak(ptr {location})"));
+        self.instruction(format!("call void @tz.free(ptr {location})"));
+        self.jump(&done_block);
+        self.begin(&done_block);
+    }
+
     /// Retains a +0 result that came without the attached-call bundle: the result of a call
     /// whose canonical C type is `i64` (W14), after its `inttoptr`. The object stays in the
     /// autorelease pool, as with any plain retain.
@@ -624,6 +695,37 @@ impl FunctionEmitter<'_, '_> {
             }
             // A base class is the same object: no code.
             Builtin::ObjcUpcast | Builtin::ObjcUpcastOwned => self.expression(argument),
+            // M23 spec 8: the location of a weak reference is a heap box that never moves, so
+            // libobjc's table of weak locations stays right however the value moves. The result
+            // of `objc_initWeak` is the object again, which clang ignores too.
+            Builtin::ObjcWeak => {
+                let borrowed = self.expression(argument);
+                let object = self.value(format!("load ptr, ptr {borrowed}"));
+                let location = self.value("call ptr @tz.alloc(i64 8)");
+                self.globals.objc.runtime("objc_initWeak");
+                let _ = self.value(format!(
+                    "call ptr @objc_initWeak(ptr {location}, ptr {object})"
+                ));
+                self.objc_weak_value(result, &location)
+            }
+            // A live object comes retained (+1), and a deallocated or deallocating one as nil.
+            Builtin::ObjcLoadWeak => {
+                let borrowed = self.expression(argument);
+                let location = self.objc_weak_location(&argument.ty, &borrowed);
+                self.globals.objc.runtime("objc_loadWeakRetained");
+                let object = self.value(format!("call ptr @objc_loadWeakRetained(ptr {location})"));
+                self.nullable_from_c(result, &object)
+            }
+            Builtin::ObjcCopyWeak => {
+                let borrowed = self.expression(argument);
+                let location = self.objc_weak_location(&argument.ty, &borrowed);
+                let copy = self.value("call ptr @tz.alloc(i64 8)");
+                self.globals.objc.runtime("objc_copyWeak");
+                self.instruction(format!(
+                    "call void @objc_copyWeak(ptr {copy}, ptr {location})"
+                ));
+                self.objc_weak_value(result, &copy)
+            }
             Builtin::ObjcDowncast => {
                 let borrowed = self.expression(argument);
                 let object = self.value(format!("load ptr, ptr {borrowed}"));

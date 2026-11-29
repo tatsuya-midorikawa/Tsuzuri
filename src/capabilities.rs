@@ -689,9 +689,14 @@ pub fn analyze_with_limits(
                         ));
                     }
                     if instance.builtin.is_objc() {
+                        // M23: the weak references call the Objective-C runtime too.
                         let calls = matches!(
                             instance.builtin,
-                            crate::check::Builtin::ObjcRetain | crate::check::Builtin::ObjcDowncast
+                            crate::check::Builtin::ObjcRetain
+                                | crate::check::Builtin::ObjcDowncast
+                                | crate::check::Builtin::ObjcWeak
+                                | crate::check::Builtin::ObjcLoadWeak
+                                | crate::check::Builtin::ObjcCopyWeak
                         )
                         .then_some(instance.builtin.name());
                         let mut named = false;
