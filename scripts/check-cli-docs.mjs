@@ -114,6 +114,7 @@ export const STD_PAGES = {
     Env: 'stdlib/sys/env.md',
     ErrGroup: 'stdlib/sync/errgroup.md',
     Exception: 'stdlib/core/exception.md',
+    ExternAddr: 'stdlib/memory/externaddr.md',
     Fft: 'stdlib/numeric/fft.md',
     File: 'stdlib/sys/file.md',
     FnPtr: 'stdlib/memory/fnptr.md',

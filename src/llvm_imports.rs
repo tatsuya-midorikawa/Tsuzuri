@@ -329,6 +329,7 @@ impl FunctionEmitter<'_, '_> {
         // `@count(..., i32 | i32u)`: `(slot_in_values_or_none_for_widen, length_ssa, max_limit)`.
         let mut count_checks: Vec<(Option<usize>, String, u64)> = Vec::new();
         // W13: `ref mut` records, scalars, and `copy` handles copied back immediately after the call.
+        // M23: an object out-parameter (`ref mut Maybe<C>`) is written back with `objc_storeStrong`.
         enum CopyOut {
             Record {
                 slot: String,
@@ -340,6 +341,10 @@ impl FunctionEmitter<'_, '_> {
                 place: String,
                 ty: Type,
                 c_llvm_ty: &'static str,
+            },
+            Object {
+                slot: String,
+                place: String,
             },
         }
         let mut copy_outs: Vec<CopyOut> = Vec::new();
@@ -462,6 +467,20 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             }
             if let Type::Reference(inner, true) = &argument.ty {
+                if crate::abi::objc_out_parameter(&argument.ty, &self.module.types()) {
+                    // M23: ARC's pass-by-writeback. The place's object, or nil, goes to a
+                    // temporary without a retain: the place keeps its reference through the call,
+                    // and the exclusive borrow lets nothing drop it.
+                    let current = self.value(format!("load {}, ptr {value}", self.ty(inner)));
+                    let object = self.nullable_to_c(inner, &current);
+                    let slot = self.fresh();
+                    self.allocas.push(format!("{slot} = alloca ptr, align 8"));
+                    self.instruction(format!("store ptr {object}, ptr {slot}"));
+                    types.push("ptr".into());
+                    values.push(format!("ptr {slot}"));
+                    copy_outs.push(CopyOut::Object { slot, place: value });
+                    continue;
+                }
                 if matches!(inner.as_ref(), Type::Record(..)) {
                     let cur = self.value(format!("load {}, ptr {value}", self.ty(inner)));
                     let slot = self.host_result_slot(inner);
@@ -899,13 +918,33 @@ impl FunctionEmitter<'_, '_> {
                             emitter.ty(ty)
                         ));
                     }
+                    // M23: the place holds the written object at +1 and the previous one is
+                    // released; the same object is left as it is. A nil place is `None`, so no
+                    // null check: a call that reports no error writes nothing or nil.
+                    CopyOut::Object { slot, place } => {
+                        let object = emitter.value(format!("load ptr, ptr {slot}"));
+                        emitter.objc_store_strong(place, &object);
+                    }
                 }
             }
         };
+        // M23, M10: the written object is autoreleased, and the scheduler of an Objective-C image
+        // pops the pool of a tzroutine that gives its thread back. The call, the retain of the
+        // result and the writeback are one blocking call, as the plain retain below is.
+        let writes_objects = copy_outs
+            .iter()
+            .any(|item| matches!(item, CopyOut::Object { .. }));
+        let bracket_objects = writes_objects && self.globals.blocking_externs;
         if *result == Type::Unit || out.is_some() || sret.is_some() {
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_enter()");
+            }
             self.instruction(call);
             let captured = capture_last_error(self, errno_ptr.as_deref());
             finish_copy_outs(self, &copy_outs);
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
             self.free_copies(&copies);
             let output = if let Some(slot) = out {
                 self.read_host_result(result, &slot)
@@ -923,15 +962,32 @@ impl FunctionEmitter<'_, '_> {
         // blocking call the tzroutine is not preempted and stays on its thread. (A call with the
         // bundle retains in the same instruction, which the pass brackets as one line.)
         let bracket_retain = retain_result && convert_ptr_result && self.globals.blocking_externs;
-        if bracket_retain {
+        let bracket = bracket_retain || bracket_objects;
+        if bracket {
             self.instruction("call void @tsuzuri_tz_blocking_enter()");
         }
         let value = self.value(call);
         let captured = capture_last_error(self, errno_ptr.as_deref());
+        // M23: with an object out-parameter, a canonical `i64` result is converted and retained
+        // before the writeback, whose release could free a +0 result that only the previous
+        // object kept alive. Other calls keep M01's order.
+        let converted = if writes_objects && convert_ptr_result {
+            let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
+            Some(if retain_result {
+                self.objc_retain_autoreleased(&pointer)
+            } else {
+                pointer
+            })
+        } else {
+            None
+        };
         finish_copy_outs(self, &copy_outs);
         if let (Some(class), Some(layout)) = (&result_class, &result_layout) {
             // W36: the registers of the result go to a temporary, and the record is read from it
             // like any `@c_layout` record that the host wrote.
+            if bracket {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
             self.free_copies(&copies);
             let slot = self.by_value_slot(layout, class);
             self.by_value_from_abi(class, &[(output, value)], &slot);
@@ -939,18 +995,26 @@ impl FunctionEmitter<'_, '_> {
             self.release_operands(operands);
             return pack_last_error(self, record, captured);
         }
-        let value = if convert_ptr_result {
+        let value = if let Some(converted) = converted {
+            if bracket {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
+            converted
+        } else if convert_ptr_result {
             let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
-            if retain_result {
-                let retained = self.objc_retain_autoreleased(&pointer);
-                if bracket_retain {
-                    self.instruction("call void @tsuzuri_tz_blocking_exit()");
-                }
-                retained
+            let pointer = if retain_result {
+                self.objc_retain_autoreleased(&pointer)
             } else {
                 pointer
+            };
+            if bracket {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
+            pointer
         } else {
+            if bracket {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
             value
         };
         self.free_copies(&copies);

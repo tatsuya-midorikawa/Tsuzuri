@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | G08, (G10), (G14) |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。2026-09-29 実装者向けに詳細化（HEAD `f8dc655`） |
 | 承認 | 不要（Phase 1 の決定はすべて既定案。Phase 2・3 は人間が求めた場合だけ着手する）。2026-10-08 に利用者が全 Phase の実装を求め、GUIDE D-41 で承認済み |
 | 改善する劣位 | C/C++ 比: デバッガーの成熟度（[なぜ Tsuzuri か](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md#cc-に対する劣位点)）、C#/F# 比: 開発体験（[同](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md#cf-に対する劣位点)） |

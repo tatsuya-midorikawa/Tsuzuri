@@ -7,7 +7,7 @@
 | 規模 | L |
 | 依存 | G11, (G20), (G17) |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。2026-09-29 実装者向けに詳細化（HEAD `f8dc655`） |
 | 承認 | 要承認: D12（Phase 2 の `script` コマンドと shebang 行）, D13（Phase 3 の JIT）。Phase 1 は承認不要。D12・D13 は承認済み（2026-10-08、D-41。全 Phase の実装の依頼） |
 | 改善する劣位 | C#/F# 比: 対話環境がない（[なぜ Tsuzuri か](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md#cf-に対する劣位点)） |

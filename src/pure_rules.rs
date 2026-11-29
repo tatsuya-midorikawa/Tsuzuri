@@ -218,6 +218,8 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         ObjcRetain | ObjcDowncast => Some(Outside),
         // M10: the pool calls the Objective-C runtime around the function.
         ObjcWithAutoreleasePool => Some(Outside),
+        // M23: the weak references call the Objective-C runtime.
+        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak => Some(Outside),
         ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some(State)
@@ -1606,9 +1608,10 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            184
+            187
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
+        assert!(builtin_impure(Builtin::ObjcLoadWeak));
         assert!(!builtin_impure(Builtin::ArrayUpdate));
         assert!(!builtin_impure(Builtin::ZUtf8StringLiteral));
         assert!(builtin_impure(Builtin::OsVersion));

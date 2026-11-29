@@ -6,7 +6,7 @@
 | 優先度 | P2（配布の土台。今は `.app`・`Info.plist`・`.dSYM` を手で組み、署名をやり直し、実行ファイルのパスは `extern` で引くしかない） |
 | 規模 | L |
 | 依存 | ([M17](M17-macos-min-version-and-weak-import.md)), ([M20](M20-macos-framework-link-inputs.md))（M17 は `LSMinimumSystemVersion`、M20 は `embed` した dylib の rpath） |
-| 後続 | [M16](../M16-macos-signing-notarization-hardening.md)（弱い後続: [M12](../M12-gpu-presentation-to-window.md), [M13](../M13-desktop-os-services-package.md)） |
+| 後続 | [M16](M16-macos-signing-notarization-hardening.md)（弱い後続: [M12](../M12-gpu-presentation-to-window.md), [M13](../M13-desktop-os-services-package.md)） |
 | 状態 | done（2026-11-28。`--emit app`（`Info.plist`・`PkgInfo`・`Resources`・`Frameworks`、内側からの ad-hoc 署名と `bundle_id` の Identifier）、`-g` の `Name.app.dSYM`、`[macos]` の `bundle_id`・`name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element`、`Env.executable_path`（macOS・Linux・Windows。WASI は `ENOSYS`）。Developer ID の署名と公証は M16。「実装と検証（2026-11-28）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「配布 1（.app・Info.plist・アイコン・資源・.dSYM を作る支援がない。実行ファイルのパスを得る std の API もない）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-28。D1・D3・D4 と D-55 の登録）。起票時の記述: 要承認: [GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の D-55 の登録（`--emit app`、`[macos]` のキー `bundle_id`・`name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element`、std の `Env.executable_path`）。決定事項 D1（`--emit app`）・D3（`[macos]` のキー）・D4（`Env.executable_path`）が要承認、ほかは既定案 |
@@ -18,7 +18,7 @@
 
 - 範囲:
   - `tsuzuri build --emit app -o Name.app`。実行ファイルを `Name.app/Contents/MacOS/Name` に置き、`Contents/Info.plist`（決定的な XML）、`Contents/PkgInfo`、`Contents/Resources`（`icon` と `resources`）、`Contents/Frameworks`（`embed`）を作る。
-  - 最後に bundle を内側（`Contents/Frameworks`）から ad-hoc で署名し直す。署名の Identifier は `bundle_id` になる。Developer ID の署名は [M16](../M16-macos-signing-notarization-hardening.md) が足す。
+  - 最後に bundle を内側（`Contents/Frameworks`）から ad-hoc で署名し直す。署名の Identifier は `bundle_id` になる。Developer ID の署名は [M16](M16-macos-signing-notarization-hardening.md) が足す。
   - `-g` では `Name.app.dSYM/Contents/Resources/DWARF/Name` と、その `Info.plist` を作る。今の平らな `.dwarf` を bundle の外へ移す。
   - `[macos]` に `bundle_id`・`name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element` を足す。節は M17 が先に作っていればキーを足し、なければ作る。
   - `Env.executable_path :: own unit -> IO<Result<string, Os.Error>>`。macOS は `_NSGetExecutablePath` と `realpath`、Linux は `/proc/self/exe`、Windows は `GetModuleFileNameW`。
@@ -47,7 +47,7 @@ macOS のデスクトップアプリは `.app` の bundle で配る。Finder・D
 
 Finder から起動すると作業ディレクトリは `/` になる。資源を探すには実行ファイルのパスが要るが、std にそれを返す関数がない。
 
-このチケットは、bundle の組み立て・ad-hoc の署名・`.dSYM` をコンパイラの 1 つの出力の種類にし、実行ファイルのパスを std に足す。Developer ID の署名と公証（[M16](../M16-macos-signing-notarization-hardening.md)）、bundle の中の GPU ランタイムの探索（[M12](../M12-gpu-presentation-to-window.md)）、通知の bundle の識別子（[M13](../M13-desktop-os-services-package.md)）が、この bundle の上に立つ。
+このチケットは、bundle の組み立て・ad-hoc の署名・`.dSYM` をコンパイラの 1 つの出力の種類にし、実行ファイルのパスを std に足す。Developer ID の署名と公証（[M16](M16-macos-signing-notarization-hardening.md)）、bundle の中の GPU ランタイムの探索（[M12](../M12-gpu-presentation-to-window.md)）、通知の bundle の識別子（[M13](../M13-desktop-os-services-package.md)）が、この bundle の上に立つ。
 
 ## 着手条件と停止条件
 
@@ -536,7 +536,7 @@ def main :: unit -> i32 = \() ->
 
 ## 他チケットへ提供するインターフェース
 
-- `crate::plist`（`Value`・`read`・`write`）。[M16](../M16-macos-signing-notarization-hardening.md) が entitlements のファイルの検査に使う。
+- `crate::plist`（`Value`・`read`・`write`）。[M16](M16-macos-signing-notarization-hardening.md) が entitlements のファイルの検査に使う。
 - `crate::app_bundle::build_app` と `SignPlan`。M16 が identity・entitlements・hardened runtime・timestamp を足し、同じ内側からの順で署名する。
 - `MacosSettings` の bundle のキー。M16 は同じ節に `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp` を足す。
 - bundle の形（`Contents/Frameworks`・`Contents/Resources`）。[M12](../M12-gpu-presentation-to-window.md) の Phase 1 が bundle の中の GPU ランタイムを探す場所、[M13](../M13-desktop-os-services-package.md) が通知に使う `bundle_id` と資源の場所。
@@ -639,7 +639,7 @@ def main :: unit -> i32 = \() ->
 
 ## 対象外
 
-- Developer ID の署名・hardened runtime・entitlements・公証（[M16](../M16-macos-signing-notarization-hardening.md)）。
+- Developer ID の署名・hardened runtime・entitlements・公証（[M16](M16-macos-signing-notarization-hardening.md)）。
 - App Sandbox と Mac App Store の提出。
 - `.png` から `.icns` への変換（`iconutil` には `.iconset` の形が要る。D11）。
 - NIB・storyboard・asset catalog（`.xcassets`）のコンパイル。
