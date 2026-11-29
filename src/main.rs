@@ -4860,6 +4860,10 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
             let _report = tsuzuri::timings::Report::start();
             cli(arguments, None, &mut io::stdout(), &mut io::stderr())
         };
+        // The files written during the run are compared with what the run consumed now, before the
+        // status line is printed: a change that a client makes once it has read the status line (a
+        // touch) comes later, and the polls of the next wait judge it by its content.
+        watcher.after_run(&resident);
         if json {
             errln!(
                 io::stderr(),
