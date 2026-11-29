@@ -1,9 +1,10 @@
 // M15: `tsuzuri build --emit app` on macOS. The expectations come from Apple's tools (codesign, plutil,
 // dwarfdump, lldb, xattr, otool, open), not from the compiler.
 //
-//   node tests/macos_bundle.mjs [compiler] [--stage bundle|cache|open]
+//   node tests/macos_bundle.mjs [compiler] [--stage bundle|cache|open|signing]
 //
-// `bundle` is E1 to E5, E7, E9 and E10 of the ticket, `cache` is E6, `open` is E8; without `--stage` all run.
+// `bundle` is E1 to E5, E7, E9 and E10 of the ticket, `cache` is E6, `open` is E8, and `signing` is G1 to G4
+// and N1 of M16 (the [macos] signing keys and `tsuzuri notarize`); without `--stage` all run.
 // TSUZURI_MACOS_BUNDLE_NO_OPEN=1 skips E8 on a machine without LaunchServices (a session without a GUI).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -25,7 +26,7 @@ const positional = process.argv.slice(2).filter((argument, index, all) => !argum
 const compiler = resolve(positional[0] ?? join(root, "target", "debug", "tsuzuri"));
 const stageAt = process.argv.indexOf("--stage");
 const stage = stageAt < 0 ? null : process.argv[stageAt + 1];
-assert.ok(stage === null || ["bundle", "cache", "open"].includes(stage), "--stage takes bundle, cache or open");
+assert.ok(stage === null || ["bundle", "cache", "open", "signing"].includes(stage), "--stage takes bundle, cache, open or signing");
 const runs = name => stage === null || stage === name;
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "tsuzuri-m15-")));
@@ -556,6 +557,325 @@ try {
     assert.equal(built[0], built[1]);
     verified(debug);
     console.log("macOS application bundles: cache stage passed");
+  }
+
+  if (runs("signing")) {
+    // M16. An entitlements file of the given keys, each `<true/>`.
+    const entitlements = (...keys) => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${keys.map(key => `\t<key>${key}</key>\n\t<true/>`).join("\n")}
+</dict>
+</plist>
+`;
+    const NETWORK = "com.apple.security.network.client";
+    const VALIDATION = "com.apple.security.cs.disable-library-validation";
+    const net = readFileSync(join(root, "tests", "fixtures", "net_tzroutine", "Main.tz"), "utf8");
+    const flagsOf = described => /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(described)[1].split(",");
+    /// An unsigned framework `name` in `directory`, in the layout with `Versions/A` and its links.
+    const framework = (directory, name) => {
+      const root = join(directory, `${name}.framework`);
+      mkdirSync(join(root, "Versions", "A", "Resources"), { recursive: true });
+      const source = join(directory, `${name}.c`);
+      writeFileSync(source, `int ${name.toLowerCase()}_value(void) { return 7; }\n`);
+      must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", `@rpath/${name}.framework/Versions/A/${name}`, source, "-o", join(root, "Versions", "A", name)]);
+      rmSync(source);
+      must("codesign", ["--remove-signature", join(root, "Versions", "A", name)]);
+      writeFileSync(join(root, "Versions", "A", "Resources", "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>${name}</string>
+<key>CFBundleIdentifier</key><string>dev.example.${name.toLowerCase()}</string>
+<key>CFBundlePackageType</key><string>FMWK</string>
+<key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+`);
+      symlinkSync("A", join(root, "Versions", "Current"));
+      symlinkSync(`Versions/Current/${name}`, join(root, name));
+      symlinkSync("Versions/Current/Resources", join(root, "Resources"));
+      return root;
+    };
+    /// `Outer.framework` in `directory`, with an unsigned framework and an unsigned dylib inside it.
+    const nestedFramework = directory => {
+      mkdirSync(directory, { recursive: true });
+      const outer = framework(directory, "Outer");
+      const frameworks = join(outer, "Versions", "A", "Frameworks");
+      mkdirSync(frameworks);
+      framework(frameworks, "Inner");
+      const libraries = join(outer, "Versions", "A", "Libraries");
+      mkdirSync(libraries);
+      must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", "@rpath/libhelper.dylib", "-x", "c", "/dev/null", "-o", join(libraries, "libhelper.dylib")]);
+      must("codesign", ["--remove-signature", join(libraries, "libhelper.dylib")]);
+      return outer;
+    };
+
+    // G1: ad hoc with the hardened runtime and entitlements; the networked tzroutines run as unsigned.
+    const SIGNED = '[macos]\nbundle_id = "dev.example.signed"\nsign_identity = "-"\nhardened_runtime = true\nentitlements = "app.entitlements"\n';
+    const reference = join(scratch, "g1-reference");
+    const netSource = project("", net);
+    must(compiler, ["build", netSource, "-O0", "-o", reference]);
+    const expected = must(reference, []).stdout;
+    assert.match(expected, /^echoes: 100\n/);
+    for (const level of ["-O0", "-O3"]) {
+      const source = project(SIGNED, net);
+      writeFileSync(join(source, "app.entitlements"), entitlements(NETWORK));
+      const bundle = join(scratch, `g1${level}`, "Signed.app");
+      must(compiler, ["build", source, "--emit", "app", level, "-o", bundle]);
+      verified(bundle);
+      const described = signature(bundle);
+      assert.deepEqual(flagsOf(described).sort(), ["adhoc", "runtime"], described);
+      assert.match(described, /^Identifier=dev\.example\.signed$/m);
+      assert.match(described, /^Runtime Version=/m);
+      const shown = must("codesign", ["-d", "--entitlements", "-", "--xml", bundle]).stdout;
+      assert.match(shown, new RegExp(`<key>${NETWORK.replaceAll(".", "\\.")}</key><true/>`), shown);
+      const ran = must(join(bundle, "Contents", "MacOS", "Signed"), []);
+      assert.equal(ran.stdout, expected);
+    }
+    // Without `sign_identity` the hardened runtime alone is ad hoc too, and without entitlements none are shown.
+    {
+      const source = project('[macos]\nbundle_id = "dev.example.runtime"\nhardened_runtime = true\n');
+      const bundle = join(scratch, "g1-runtime", "Probe.app");
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle]);
+      verified(bundle);
+      assert.deepEqual(flagsOf(signature(bundle)).sort(), ["adhoc", "runtime"]);
+      assert.doesNotMatch(must("codesign", ["-d", "--entitlements", "-", "--xml", bundle]).stdout, /<key>/);
+      assert.match(must(join(bundle, "Contents", "MacOS", "Probe"), [], { cwd: scratch }).stdout, /^cwd=/);
+    }
+
+    // G2: embedded code under an ad-hoc hardened runtime needs library validation off.
+    {
+      const library = join(scratch, "g2-native");
+      mkdirSync(library);
+      writeFileSync(join(library, "lib.c"), "int m16_value(void) { return 7; }\n");
+      const vendor = join(scratch, "g2-vendor");
+      mkdirSync(vendor);
+      const dylib = join(vendor, "libm16.dylib");
+      must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", "@rpath/libm16.dylib", join(library, "lib.c"), "-o", dylib]);
+      must("codesign", ["--remove-signature", dylib]);
+      const main = '@trusted\nextern "m16_value" def m16_value :: unit -> i32\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln $"value={m16_value ()}"\n    0\n';
+      const manifest = keys => '[macos]\nbundle_id = "dev.example.embedded"\nhardened_runtime = true\nentitlements = "app.entitlements"\nembed = ["../g2-vendor/libm16.dylib"]\n' + keys;
+      const source = project(manifest(""), main);
+      writeFileSync(join(source, "app.entitlements"), entitlements(NETWORK));
+      const out = join(scratch, "g2");
+      const bundle = join(out, "Embedded.app");
+      const build = level => ["build", source, "--emit", "app", level, "--link", dylib, "--rpath", "@executable_path/../Frameworks", "-o", bundle];
+      assert.equal(
+        rejected(build("-O0"), "E2000", "macos_signing_conflict"),
+        "an ad-hoc signature with hardened_runtime cannot load the embedded 'libm16.dylib': dyld requires the same Team ID; sign with a Developer ID or add com.apple.security.cs.disable-library-validation to the entitlements",
+      );
+      assert.ok(!existsSync(out) || readdirSync(out).length === 0, "the conflict is reported before anything is built");
+      writeFileSync(join(source, "app.entitlements"), entitlements(NETWORK, VALIDATION));
+      for (const level of ["-O0", "-O3"]) {
+        must(compiler, build(level));
+        verified(bundle);
+        const nested = signature(join(bundle, "Contents", "Frameworks", "libm16.dylib"));
+        assert.deepEqual(flagsOf(nested).sort(), ["adhoc", "runtime"], nested);
+        // Entitlements belong to the process: the library inside has none.
+        assert.doesNotMatch(must("codesign", ["-d", "--entitlements", "-", "--xml", join(bundle, "Contents", "Frameworks", "libm16.dylib")]).stdout, /<key>/);
+        const ran = must(join(bundle, "Contents", "MacOS", "Embedded"), []);
+        assert.equal(ran.stdout, "value=7\n");
+      }
+      // The entitlements must be an XML property list with a dictionary at the top.
+      writeFileSync(join(source, "app.entitlements"), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<array/>\n</plist>\n');
+      assert.equal(
+        rejected(build("-O0"), "E2001", "macos_bundle_input_invalid"),
+        "'app.entitlements' is not a property list that codesign can use as entitlements: its top-level value must be a <dict>",
+      );
+      rmSync(join(source, "app.entitlements"));
+      assert.match(rejected(build("-O0"), "E2001", "io_failure"), /^cannot read macOS bundle input 'app\.entitlements': /);
+      // The bundle of the last good build is still there.
+      verified(bundle);
+    }
+
+    // G3: TSUZURI_CODESIGN runs instead of codesign, from the inside out, with one argument per value.
+    {
+      const fake = join(scratch, "fake-codesign");
+      mkdirSync(fake);
+      const log = join(fake, "calls.txt");
+      writeFileSync(join(fake, "codesign"), `#!/bin/sh\nfor argument in "$@"; do printf '[%s]' "$argument" >> '${log}'; done\necho >> '${log}'\n`);
+      chmodSync(join(fake, "codesign"), 0o755);
+      const vendor = join(scratch, "g3-vendor");
+      mkdirSync(vendor);
+      for (const name of ["liba.dylib", "libb.dylib"]) {
+        must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", `@rpath/${name}`, "-x", "c", "/dev/null", "-o", join(vendor, name)]);
+      }
+      const identity = 'Developer ID Application: Example "Corp" (ABCDE12345)';
+      const source = project(`[macos]\nbundle_id = "dev.example.fake"\nsign_identity = ${JSON.stringify(identity)}\nhardened_runtime = true\ntimestamp = true\nentitlements = "signing/app.entitlements"\nembed = ["../g3-vendor/liba.dylib", "../g3-vendor/libb.dylib"]\n`);
+      mkdirSync(join(source, "signing"));
+      writeFileSync(join(source, "signing", "app.entitlements"), entitlements(NETWORK));
+      const bundle = join(scratch, "g3", "Fake.app");
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle], { env: { ...baseEnv, TSUZURI_CODESIGN: join(fake, "codesign") } });
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      // The signing happens in the staged bundle beside the output, which is then moved into place.
+      const staged = calls.map(call => call.replace(/\[[^\]]*\/\.tsuzuri-[^/\]]+\/Fake\.app/g, "[STAGED"));
+      const common = `[--force][--sign][${identity}][--options][runtime][--timestamp]`;
+      assert.deepEqual(staged, [
+        `${common}[STAGED/Contents/Frameworks/liba.dylib]`,
+        `${common}[STAGED/Contents/Frameworks/libb.dylib]`,
+        `${common}[--entitlements][${realpathSync(join(source, "signing", "app.entitlements"))}][STAGED]`,
+      ]);
+      assert.ok(existsSync(join(bundle, "Contents", "MacOS", "Fake")));
+      // A Developer ID without `timestamp = true` turns the timestamp off; the code inside an embedded
+      // framework is signed before it, deepest first.
+      nestedFramework(join(scratch, "g3-nested"));
+      writeFileSync(join(source, "Tsuzuri.toml"), PACKAGE + `[macos]\nbundle_id = "dev.example.fake"\nsign_identity = ${JSON.stringify(identity)}\nembed = ["../g3-nested/Outer.framework"]\n`);
+      rmSync(log);
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle], { env: { ...baseEnv, TSUZURI_CODESIGN: join(fake, "codesign") } });
+      const untimestamped = `[--force][--sign][${identity}][--timestamp=none]`;
+      const outer = "STAGED/Contents/Frameworks/Outer.framework";
+      assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(call => call.replace(/\[[^\]]*\/\.tsuzuri-[^/\]]+\/Fake\.app/g, "[STAGED")), [
+        `${untimestamped}[${outer}/Versions/A/Frameworks/Inner.framework]`,
+        `${untimestamped}[${outer}/Versions/A/Libraries/libhelper.dylib]`,
+        `${untimestamped}[${outer}]`,
+        `${untimestamped}[STAGED]`,
+      ]);
+    }
+
+    // G5: with the real codesign, the code inside an embedded framework is signed too, so the bundle verifies
+    // (M15 failed here: codesign refuses a framework whose nested code is unsigned).
+    {
+      nestedFramework(join(scratch, "g5-vendor"));
+      for (const [keys, expected] of [["", ["adhoc"]], ['hardened_runtime = true\nentitlements = "app.entitlements"\n', ["adhoc", "runtime"]]]) {
+        const source = project(`[macos]\nbundle_id = "dev.example.nested"\nembed = ["../g5-vendor/Outer.framework"]\n${keys}`);
+        writeFileSync(join(source, "app.entitlements"), entitlements(VALIDATION));
+        const bundle = join(scratch, "g5", "Nested.app");
+        must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle]);
+        verified(bundle);
+        const outer = join(bundle, "Contents", "Frameworks", "Outer.framework");
+        for (const code of [outer, join(outer, "Versions", "A", "Frameworks", "Inner.framework"), join(outer, "Versions", "A", "Libraries", "libhelper.dylib")]) {
+          assert.deepEqual(flagsOf(signature(code)).sort(), expected, code);
+        }
+        must("codesign", ["--verify", "--deep", "--strict", outer]);
+      }
+      // A framework with two versions is refused before the build: an app that embeds one fails codesign
+      // verification whatever is signed (M15's bundle of it did not verify either).
+      {
+        const vendor = join(scratch, "g5-versions");
+        const two = join(vendor, "Two.framework");
+        for (const version of ["A", "B"]) {
+          mkdirSync(join(two, "Versions", version, "Resources"), { recursive: true });
+          must("clang", ["-dynamiclib", "-mmacosx-version-min=12.0", "-install_name", `@rpath/Two.framework/Versions/${version}/Two`, "-x", "c", "/dev/null", "-o", join(two, "Versions", version, "Two")]);
+          must("codesign", ["--remove-signature", join(two, "Versions", version, "Two")]);
+          writeFileSync(join(two, "Versions", version, "Resources", "Info.plist"), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Two</string><key>CFBundleIdentifier</key><string>dev.example.two</string><key>CFBundlePackageType</key><string>FMWK</string></dict></plist>\n');
+        }
+        symlinkSync("B", join(two, "Versions", "Current"));
+        symlinkSync("Versions/Current/Two", join(two, "Two"));
+        symlinkSync("Versions/Current/Resources", join(two, "Resources"));
+        const source = project('[macos]\nbundle_id = "dev.example.versions"\nembed = ["../g5-versions/Two.framework"]\n');
+        const bundle = join(scratch, "g5-two", "Versions.app");
+        assert.equal(
+          rejected(["build", source, "--emit", "app", "-O0", "-o", bundle], "E2001", "macos_bundle_input_invalid"),
+          "'../g5-versions/Two.framework' in embed has 'Versions/A' besides the version that Versions/Current names; an app that embeds a framework with more than one version fails codesign verification (embedded framework contains modified or invalid version), so keep only the current version",
+        );
+        assert.ok(!existsSync(join(scratch, "g5-two")));
+        // With the other version removed, the bundle is built and verifies.
+        rmSync(join(two, "Versions", "A"), { recursive: true });
+        must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle]);
+        verified(bundle);
+      }
+      // A bundle with code that is not a framework, inside an embedded framework, is refused before the build.
+      const updater = join(scratch, "g5-vendor", "Outer.framework", "Versions", "A", "Helpers", "Updater.app", "Contents", "MacOS");
+      mkdirSync(updater, { recursive: true });
+      must("clang", ["-x", "c", "-", "-o", join(updater, "Updater")], { input: "int main(void) { return 0; }\n" });
+      const source = project('[macos]\nbundle_id = "dev.example.nested"\nembed = ["../g5-vendor/Outer.framework"]\n');
+      assert.equal(
+        rejected(["build", source, "--emit", "app", "-O0", "-o", join(scratch, "g5-refused", "Nested.app")], "E2001", "macos_bundle_input_invalid"),
+        "'../g5-vendor/Outer.framework' in embed holds 'Versions/A/Helpers/Updater.app', a bundle with code that --emit app does not sign (it signs the frameworks and Mach-O files inside an embedded framework, not applications, XPC services, app extensions or plug-ins)",
+      );
+      assert.ok(!existsSync(join(scratch, "g5-refused")));
+    }
+
+    // The trap table beside the bundle never overwrites a [macos] input: the entitlements, or a file inside a
+    // resources directory.
+    {
+      const source = project('[macos]\nbundle_id = "dev.example.traps"\nhardened_runtime = true\nentitlements = "Trap.app.trap.json"\n');
+      const plist = join(source, "Trap.app.trap.json");
+      writeFileSync(plist, entitlements(NETWORK));
+      const before = readFileSync(plist, "utf8");
+      assert.equal(
+        rejected(["build", source, "--emit", "app", "-O0", "--trap-info", "-o", join(source, "Trap.app")], "E2003", "output_overwrites_input"),
+        "refusing to write 'Trap.app.trap.json': it is a [macos] input of this build or inside one; choose a different -o path",
+      );
+      assert.equal(readFileSync(plist, "utf8"), before);
+      assert.ok(!existsSync(join(source, "Trap.app")));
+      const resourced = project('[macos]\nbundle_id = "dev.example.traps"\nresources = ["assets"]\n');
+      rejected(["build", resourced, "--emit", "app", "-O0", "--trap-info", "-o", join(resourced, "assets", "Trap.app")], "E2003", "output_overwrites_input");
+      assert.ok(!existsSync(join(resourced, "assets", "Trap.app.trap.json")));
+      // Without --trap-info nothing is written beside the bundle, and the same build succeeds.
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", join(source, "Trap.app")]);
+      assert.equal(readFileSync(plist, "utf8"), before);
+    }
+
+    // G4: a timestamp needs a Developer ID; the manifest refuses it with ad hoc, for every output.
+    {
+      for (const keys of ['timestamp = true\n', 'sign_identity = "-"\ntimestamp = true\n']) {
+        const source = project(`[macos]\nbundle_id = "dev.example.time"\n${keys}`);
+        assert.equal(
+          rejected(["build", source, "--emit", "app", "-O0", "-o", join(scratch, "g4", "Probe.app")], "E0002", "invalid_macos_setting"),
+          'timestamp needs a sign_identity other than "-"; ad-hoc signatures carry no timestamp',
+        );
+        rejected(["build", source, "-O0", "-o", join(scratch, "g4", "probe")], "E0002", "invalid_macos_setting");
+      }
+      rejected(["build", project('[macos]\nsign_identity = ""\n'), "-O0", "-o", join(scratch, "g4", "probe")], "E0002", "invalid_macos_setting");
+      assert.ok(!existsSync(join(scratch, "g4")));
+    }
+
+    // N1: `tsuzuri notarize` refuses an ad-hoc bundle before it makes a zip or runs notarytool.
+    {
+      const source = project('[macos]\nbundle_id = "dev.example.notary"\nhardened_runtime = true\n');
+      const out = join(scratch, "n1");
+      const bundle = join(out, "Probe.app");
+      must(compiler, ["build", source, "--emit", "app", "-O0", "-o", bundle]);
+      const fake = join(scratch, "fake-notarytool");
+      mkdirSync(fake);
+      const marker = join(fake, "called");
+      writeFileSync(join(fake, "notarytool"), `#!/bin/sh\necho "$@" > '${marker}'\nexit 0\n`);
+      chmodSync(join(fake, "notarytool"), 0o755);
+      const notaryEnv = { ...baseEnv, TSUZURI_NOTARYTOOL: join(fake, "notarytool") };
+      const before = tree(out);
+      const refused = run(compiler, ["notarize", bundle, "--keychain-profile", "tsuzuri-m16-test"], { env: notaryEnv });
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.equal(
+        refused.stderr.trim(),
+        "<command line>:1:1: error[E2000]: 'Probe.app' is not ready for notarization: it needs a Developer ID Application signature and a secure timestamp; set [macos] sign_identity and timestamp = true, then build it again with --emit app",
+      );
+      assert.ok(!existsSync(marker), "notarytool was not run");
+      assert.deepEqual(tree(out), before, "no zip and no temporary directory");
+      // The bundle of M15's default signature lacks the hardened runtime too.
+      const plain = join(out, "Plain.app");
+      must(compiler, ["build", project(PROBE_MACOS), "--emit", "app", "-O0", "-o", plain]);
+      assert.match(
+        run(compiler, ["notarize", plain, "--keychain-profile", "p"], { env: notaryEnv }).stderr,
+        /it needs a Developer ID Application signature, the hardened runtime and a secure timestamp; set \[macos\] sign_identity, hardened_runtime = true and timestamp = true/,
+      );
+      // A signature that does not verify any more (a file added after signing) is not ready either.
+      writeFileSync(join(plain, "Contents", "Resources", "added.txt"), "added\n");
+      const broken = run(compiler, ["notarize", plain, "--keychain-profile", "p"], { env: notaryEnv });
+      assert.equal(broken.status, 1);
+      assert.match(broken.stderr, /error\[E2000\]: 'Plain\.app' is not ready for notarization: its signature does not verify/);
+      assert.ok(!existsSync(marker));
+      // A bundle whose name starts with `-` reaches codesign as a path, not as options.
+      const dashed = join(out, "-Dash.app");
+      must(compiler, ["build", project(PROBE_MACOS), "--emit", "app", "-O0", "-o", dashed]);
+      const refusedDash = run(compiler, ["notarize", "--keychain-profile", "p", "--", "-Dash.app"], { env: notaryEnv, cwd: out });
+      assert.equal(refusedDash.status, 1, refusedDash.stderr);
+      assert.match(refusedDash.stderr, /error\[E2000\]: '-Dash\.app' is not ready for notarization: it needs a Developer ID Application signature, the hardened runtime and a secure timestamp/);
+      assert.ok(!existsSync(marker));
+      // The usage errors.
+      for (const [args, message] of [
+        [["notarize", bundle], "notarize needs --keychain-profile NAME; create the profile once with xcrun notarytool store-credentials"],
+        [["notarize", bundle, "--keychain-profile"], "--keychain-profile needs the name of a keychain profile"],
+        [["notarize", bundle, "--keychain-profile", "a", "--keychain-profile", "b"], "--keychain-profile may be given once"],
+        [["notarize", join(out, "Missing.app"), "--keychain-profile", "a"], `'${join(out, "Missing.app")}' is not an .app directory; notarize takes the bundle that build --emit app wrote`],
+      ]) {
+        const result = run(compiler, args, { env: notaryEnv });
+        assert.equal(result.status, 2, result.stderr);
+        assert.equal(result.stderr.trim(), `<command line>:1:1: error[E2000]: ${message}`);
+      }
+      assert.ok(!existsSync(marker));
+    }
+    console.log("macOS application bundles: signing stage passed");
   }
 
   if (runs("open")) {

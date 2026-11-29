@@ -3,9 +3,10 @@
 //! The bundle is the native executable of the same options as `--emit exe`, put at
 //! `Name.app/Contents/MacOS/Name` next to an `Info.plist` that this module writes, `PkgInfo`, the
 //! `icon` and `resources` of `[macos]` in `Contents/Resources` and its `embed` in `Contents/Frameworks`.
-//! The whole is assembled in a temporary directory beside the output, signed ad hoc from the inside
-//! out (the linker's signature names the executable `artifact` and does not bind `Info.plist`), and
-//! then swapped in, so a build that fails leaves the previous bundle as it was.
+//! The whole is assembled in a temporary directory beside the output, signed from the inside out (ad
+//! hoc, or as the `[macos]` signing keys of M16 say; the linker's signature names the executable
+//! `artifact` and does not bind `Info.plist`), and then swapped in, so a build that fails leaves the
+//! previous bundle as it was.
 //!
 //! Nothing but the executable is cached: the bundle is assembled and signed on every build.
 
@@ -27,19 +28,230 @@ use crate::plist::{self, Dictionary, Key, Value};
 /// The deepest directory nesting of a `resources` or `embed` entry that is copied.
 const MAX_TREE_DEPTH: usize = 64;
 
-/// How a bundle is signed. M15 signs ad hoc (the identity `-`); M16 adds the Developer ID identity,
-/// the entitlements, the hardened runtime and the timestamp here, and [`sign`] passes them on.
+/// How a bundle is signed: the `[macos]` keys `sign_identity`, `entitlements`, `hardened_runtime` and
+/// `timestamp` (M16). Without them it is M15's ad-hoc signature, and [`codesign_args`] gives the same
+/// arguments as M15 did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignPlan {
-    /// The argument of `codesign --sign`.
+    /// The argument of `codesign --sign`: `-` for ad hoc, or a Developer ID name or SHA-1, passed as one
+    /// argument without a shell.
     pub identity: String,
+    /// The property list that `codesign --entitlements` gives the bundle (its executable), never the code
+    /// inside it: entitlements belong to the process.
+    pub entitlements: Option<PathBuf>,
+    /// `codesign --options runtime`, on every signature.
+    pub hardened_runtime: bool,
+    /// `codesign --timestamp`, on every signature; the manifest refuses it for an ad-hoc identity.
+    pub timestamp: bool,
 }
 
 impl SignPlan {
     pub fn ad_hoc() -> Self {
         Self {
             identity: "-".to_owned(),
+            entitlements: None,
+            hardened_runtime: false,
+            timestamp: false,
         }
+    }
+
+    /// The plan of `[macos]`, whose `entitlements` path is relative to `root`. Nothing is filled in: no key
+    /// is ad hoc, without the hardened runtime and without a timestamp (M16 D5).
+    pub fn of(settings: &MacosSettings, root: &Path) -> Self {
+        Self {
+            identity: settings
+                .sign_identity
+                .clone()
+                .unwrap_or_else(|| "-".to_owned()),
+            entitlements: settings.entitlements.as_ref().map(|path| root.join(path)),
+            hardened_runtime: settings.hardened_runtime == Some(true),
+            timestamp: settings.timestamp == Some(true),
+        }
+    }
+
+    pub fn is_ad_hoc(&self) -> bool {
+        self.identity == "-"
+    }
+}
+
+/// The arguments of the `codesign` run that signs `path`: `--force --sign <identity>`, then
+/// `--options runtime` when the plan asks, then the timestamp, then `--entitlements <file>` only for the
+/// bundle itself (`is_bundle`), and the path. `--deep` is never used.
+///
+/// A signature other than ad hoc says what it wants of the timestamp either way: `--timestamp` for
+/// `timestamp = true` and `--timestamp=none` otherwise, because what codesign does without either depends
+/// on the system and the identity. An ad-hoc signature gets neither (it has no timestamp, and the manifest
+/// refuses `timestamp = true` with it), so M15's arguments stay as they were.
+pub fn codesign_args(plan: &SignPlan, path: &Path, is_bundle: bool) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = vec!["--force".into(), "--sign".into()];
+    arguments.push(plan.identity.clone().into());
+    if plan.hardened_runtime {
+        arguments.extend(["--options".into(), "runtime".into()]);
+    }
+    if !plan.is_ad_hoc() {
+        arguments.push(if plan.timestamp {
+            "--timestamp".into()
+        } else {
+            "--timestamp=none".into()
+        });
+    }
+    if is_bundle && let Some(entitlements) = &plan.entitlements {
+        arguments.push("--entitlements".into());
+        arguments.push(path_argument(entitlements));
+    }
+    arguments.push(path_argument(path));
+    arguments
+}
+
+/// A path as an argument of a tool, which can never be read as an option: a relative path that starts
+/// with `-` gets `./` in front of it.
+pub fn path_argument(path: &Path) -> OsString {
+    if path.is_relative() && path.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+        Path::new(".").join(path).into_os_string()
+    } else {
+        path.as_os_str().to_owned()
+    }
+}
+
+/// The extensions of the bundles with code other than frameworks: applications, XPC services, app
+/// extensions, loadable bundles and plug-ins. Inside an embedded framework they are refused when they
+/// hold Mach-O code, because they are signed as bundles of their own kind, which `--emit app` does not do.
+const OTHER_CODE_BUNDLES: [&str; 5] = ["app", "xpc", "appex", "bundle", "plugin"];
+
+/// What is wrong with the code inside an embedded framework.
+#[derive(Debug)]
+pub enum NestedCodeError {
+    Io(PathBuf, io::Error),
+    /// A bundle other than a framework that holds Mach-O code, relative to the embedded framework.
+    UnsupportedBundle(PathBuf),
+    /// A version directory of a framework besides the one that `Versions/Current` names, relative to the
+    /// embedded framework.
+    ExtraVersion(PathBuf),
+    TooDeep,
+}
+
+/// The code inside the embedded framework `framework` that is signed before it, deepest first, relative
+/// to it (M16): each nested `.framework` after the code inside it, and each other Mach-O file. The
+/// framework's own executable (`<Name>` at its root or directly in `Versions/<version>`) is signed with the
+/// framework. A framework (embedded or nested) with a version besides the one `Versions/Current` names is
+/// refused: codesign signs only the current version, and an app that embeds such a framework fails
+/// verification whatever is signed ("embedded framework contains modified or invalid version"). Symbolic links are not followed (`Versions/Current` and the links at the root reach code
+/// that is listed at its real path), and the order is the order of the names, so the list is
+/// deterministic. A framework without nested code gives an empty list, which keeps M15's signatures.
+pub fn nested_code(framework: &Path) -> Result<Vec<PathBuf>, NestedCodeError> {
+    let mut found = Vec::new();
+    collect_nested(framework, Some(Path::new("")), Path::new(""), 0, &mut found)?;
+    Ok(found)
+}
+
+/// Adds the code below `root/directory` to `found`. `framework` is the framework that `directory` is in,
+/// relative to `root` (`""` is the embedded framework itself), whose executable is not listed; it is
+/// `None` inside a bundle of another kind, where every Mach-O file counts, so that a plug-in whose
+/// executable sits at its root (`Plugin.bundle/Plugin`) is refused like one in `Contents/MacOS`.
+fn collect_nested(
+    root: &Path,
+    framework: Option<&Path>,
+    directory: &Path,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+) -> Result<(), NestedCodeError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(NestedCodeError::TooDeep);
+    }
+    let absolute = root.join(directory);
+    let io = |error| NestedCodeError::Io(absolute.clone(), error);
+    let mut entries = fs::read_dir(&absolute)
+        .map_err(io)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io)?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let main = framework.and_then(|framework| {
+        framework
+            .file_stem()
+            .map_or_else(|| root.file_stem(), Some)
+            .map(OsStr::to_owned)
+    });
+    // In `<framework>/Versions`, only the version that `Current` names may be there.
+    let versions = framework.is_some_and(|framework| directory == framework.join("Versions"));
+    let current = if versions {
+        fs::read_link(absolute.join("Current"))
+            .ok()
+            .and_then(|target| target.file_name().map(OsStr::to_owned))
+    } else {
+        None
+    };
+    for entry in entries {
+        let relative = directory.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            let extension = relative.extension().and_then(OsStr::to_str);
+            if extension == Some("framework") {
+                collect_nested(root, Some(&relative), &relative, depth + 1, found)?;
+                found.push(relative);
+            } else if extension.is_some_and(|extension| OTHER_CODE_BUNDLES.contains(&extension)) {
+                let mut inside = Vec::new();
+                collect_nested(root, None, &relative, depth + 1, &mut inside)?;
+                if !inside.is_empty() {
+                    return Err(NestedCodeError::UnsupportedBundle(relative));
+                }
+            } else {
+                if versions && current.as_deref() != Some(entry.file_name().as_os_str()) {
+                    return Err(NestedCodeError::ExtraVersion(relative));
+                }
+                collect_nested(root, framework, &relative, depth + 1, found)?;
+            }
+        } else if kind.is_file() {
+            // The executable of the framework: `<Name>` at its root, or in `Versions/<version>`.
+            if let (Some(framework), Some(main)) = (framework, main.as_deref()) {
+                let parent = relative.parent().unwrap_or(Path::new(""));
+                let in_version = parent.parent().is_some_and(|versions| {
+                    versions.file_name() == Some(OsStr::new("Versions"))
+                        && versions.parent() == Some(framework)
+                });
+                if relative.file_name() == Some(main) && (parent == framework || in_version) {
+                    continue;
+                }
+            }
+            if is_mach_o_file(&root.join(&relative))
+                .map_err(|error| NestedCodeError::Io(root.join(&relative), error))?
+            {
+                found.push(relative);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The entitlement that lets a process under the hardened runtime load code of another Team ID.
+pub const DISABLE_LIBRARY_VALIDATION: &str = "com.apple.security.cs.disable-library-validation";
+
+/// M16 D6: an ad-hoc signature has no Team ID, so a process under the hardened runtime that it signs
+/// cannot load any code embedded in its bundle (dyld refuses it at launch), unless the entitlements turn
+/// library validation off. `embedded` are the names in `Contents/Frameworks`, in the manifest's order.
+pub fn signing_conflict(
+    plan: &SignPlan,
+    embedded: &[&OsStr],
+    entitlements: Option<&Dictionary>,
+) -> Result<(), Diagnostic> {
+    let validation_off = entitlements.is_some_and(|entries| {
+        entries.get(&Key::new(DISABLE_LIBRARY_VALIDATION)) == Some(&Value::Bool(true))
+    });
+    match embedded.first() {
+        Some(name) if plan.is_ad_hoc() && plan.hardened_runtime && !validation_off => {
+            Err(driver_error_of(
+                DiagnosticKind::MacosSigningConflict,
+                format!(
+                    "an ad-hoc signature with hardened_runtime cannot load the embedded '{}': dyld requires the same Team ID; sign with a Developer ID or add {DISABLE_LIBRARY_VALIDATION} to the entitlements",
+                    name.to_string_lossy()
+                ),
+            ))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -231,12 +443,34 @@ pub fn valid_icns(bytes: &[u8]) -> bool {
         && u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize == bytes.len()
 }
 
-/// Whether a file that starts with `prefix` is Mach-O code: thin 64-bit, or a fat file.
+/// How many bytes of a file [`mach_o_magic`] reads.
+pub const MACH_O_PREFIX: usize = 8;
+
+/// The most architectures that a fat file is taken to have. A Java class file starts with the same
+/// `0xCAFEBABE` as a fat Mach-O file, and has its major version (45 or more) where a fat file has its
+/// number of architectures; cctools and LLVM tell them apart the same way.
+const MAX_FAT_ARCHITECTURES: u32 = 30;
+
+/// Whether a file that starts with `prefix` (its first [`MACH_O_PREFIX`] bytes) is Mach-O code: thin
+/// 64-bit, or a fat file (`0xCAFEBABE`, or `0xCAFEBABF` for 64-bit offsets) with 1 to 30 architectures.
 pub fn mach_o_magic(prefix: &[u8]) -> bool {
-    matches!(
-        prefix.get(..4),
-        Some([0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xca, 0xfe, 0xba, 0xbf])
-    )
+    match prefix.get(..4) {
+        Some([0xcf, 0xfa, 0xed, 0xfe]) => true,
+        Some([0xca, 0xfe, 0xba, 0xbe] | [0xca, 0xfe, 0xba, 0xbf]) => prefix
+            .get(4..8)
+            .map(|count| u32::from_be_bytes([count[0], count[1], count[2], count[3]]))
+            .is_some_and(|count| (1..=MAX_FAT_ARCHITECTURES).contains(&count)),
+        _ => false,
+    }
+}
+
+/// Whether the file at `path` is Mach-O code ([`mach_o_magic`] of its first bytes).
+fn is_mach_o_file(path: &Path) -> io::Result<bool> {
+    let mut prefix = Vec::with_capacity(MACH_O_PREFIX);
+    fs::File::open(path)?
+        .take(MACH_O_PREFIX as u64)
+        .read_to_end(&mut prefix)?;
+    Ok(mach_o_magic(&prefix))
 }
 
 fn invalid_input(message: String) -> Diagnostic {
@@ -263,6 +497,8 @@ struct Entry {
     source: PathBuf,
     relative: PathBuf,
     name: OsString,
+    /// For an embedded framework, the code inside it that is signed before it ([`nested_code`]).
+    nested: Vec<PathBuf>,
 }
 
 /// What the manifest names, read and checked before the executable is built.
@@ -273,6 +509,8 @@ struct Inputs {
     embed: Vec<Entry>,
     /// The name of the `info_plist` file and its top-level dictionary.
     extra: Option<(String, Dictionary)>,
+    /// The top-level dictionary of the `entitlements` file (M16).
+    entitlements: Option<Dictionary>,
 }
 
 impl Inputs {
@@ -285,6 +523,7 @@ impl Inputs {
                     .file_name()
                     .expect("the manifest checked the file name")
                     .to_owned(),
+                nested: Vec::new(),
             }
         };
         let mut resources = Vec::new();
@@ -319,11 +558,7 @@ impl Inputs {
             let code = if metadata.is_dir() {
                 relative.extension() == Some(OsStr::new("framework"))
             } else if metadata.is_file() {
-                let mut prefix = Vec::new();
-                fs::File::open(&entry.source)
-                    .and_then(|file| file.take(4).read_to_end(&mut prefix))
-                    .map_err(|error| unreadable(relative, error))?;
-                mach_o_magic(&prefix)
+                is_mach_o_file(&entry.source).map_err(|error| unreadable(relative, error))?
             } else {
                 false
             };
@@ -333,31 +568,59 @@ impl Inputs {
                     shown(relative)
                 )));
             }
+            let mut entry = entry;
+            if metadata.is_dir() {
+                entry.nested = nested_code(&entry.source).map_err(|error| match error {
+                    NestedCodeError::Io(path, error) => {
+                        io_error("read embedded framework", &path, error)
+                    }
+                    NestedCodeError::UnsupportedBundle(inside) => invalid_input(format!(
+                        "'{}' in embed holds '{}', a bundle with code that --emit app does not sign (it signs the frameworks and Mach-O files inside an embedded framework, not applications, XPC services, app extensions or plug-ins)",
+                        shown(relative),
+                        inside.display()
+                    )),
+                    NestedCodeError::ExtraVersion(version) => invalid_input(format!(
+                        "'{}' in embed has '{}' besides the version that Versions/Current names; an app that embeds a framework with more than one version fails codesign verification (embedded framework contains modified or invalid version), so keep only the current version",
+                        shown(relative),
+                        version.display()
+                    )),
+                    NestedCodeError::TooDeep => invalid_input(format!(
+                        "'{}' in embed is nested more than {MAX_TREE_DEPTH} directories deep",
+                        shown(relative)
+                    )),
+                })?;
+            }
             embed.push(entry);
         }
+        // `info_plist` and `entitlements` (M16): the top-level dictionary of an XML property list.
+        let dictionary = |relative: &Path, purpose: &str| -> Result<Dictionary, Diagnostic> {
+            let mut bytes = Vec::new();
+            fs::File::open(root.join(relative))
+                .and_then(|file| {
+                    file.take(plist::MAX_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|error| unreadable(relative, error))?;
+            plist::read_dictionary(&bytes).map_err(|reason| {
+                invalid_input(format!(
+                    "'{}' is not a property list that {purpose}: {reason}",
+                    shown(relative)
+                ))
+            })
+        };
         let extra = match &settings.info_plist {
-            Some(relative) => {
-                let mut bytes = Vec::new();
-                fs::File::open(root.join(relative))
-                    .and_then(|file| {
-                        file.take(plist::MAX_BYTES as u64 + 1)
-                            .read_to_end(&mut bytes)
-                    })
-                    .map_err(|error| unreadable(relative, error))?;
-                let entries = plist::read_dictionary(&bytes).map_err(|reason| {
-                    invalid_input(format!(
-                        "'{}' is not a property list that info_plist can add: {reason}",
-                        shown(relative)
-                    ))
-                })?;
-                Some((shown(relative), entries))
-            }
+            Some(relative) => Some((shown(relative), dictionary(relative, "info_plist can add")?)),
+            None => None,
+        };
+        let entitlements = match &settings.entitlements {
+            Some(relative) => Some(dictionary(relative, "codesign can use as entitlements")?),
             None => None,
         };
         Ok(Self {
             resources,
             embed,
             extra,
+            entitlements,
         })
     }
 
@@ -497,20 +760,40 @@ fn copy_tree(
     Ok(())
 }
 
-const CODESIGN_HINT: &str = "macOS application bundles are signed with codesign from /usr/bin or the Xcode Command Line Tools";
+const CODESIGN_HINT: &str = "macOS application bundles are signed with codesign from /usr/bin or the Xcode Command Line Tools (TSUZURI_CODESIGN names another)";
+
+/// The hint of a failed signature: where codesign comes from, and what the plan's options need.
+fn codesign_hint(plan: &SignPlan) -> String {
+    let mut hint = CODESIGN_HINT.to_owned();
+    if !plan.is_ad_hoc() {
+        hint.push_str(&format!(
+            "; [macos] sign_identity '{}' must name a signing identity in the keychain (security find-identity -v -p codesigning lists them)",
+            plan.identity
+        ));
+    }
+    if plan.timestamp {
+        hint.push_str("; timestamp = true asks Apple's timestamp server over the network: set it to false to sign offline");
+    }
+    hint
+}
 
 /// Signs the bundle from the inside out: each of `nested` (the Mach-O files and frameworks in
-/// `Contents/Frameworks`), then `bundle`. `--deep` is not used: Apple advises against it for signing, and
-/// it would hide the order. The identifier of the bundle is the `CFBundleIdentifier` of its `Info.plist`.
+/// `Contents/Frameworks`), then `bundle`, with the arguments of [`codesign_args`]. `--deep` is not used:
+/// Apple advises against it for signing, and it would hide the order. The identifier of the bundle is the
+/// `CFBundleIdentifier` of its `Info.plist`. codesign comes from `TSUZURI_CODESIGN` (even when empty), a
+/// distribution's `bin/`, or `PATH`.
 pub fn sign(plan: &SignPlan, bundle: &Path, nested: &[PathBuf]) -> Result<(), Diagnostic> {
-    for path in nested.iter().map(PathBuf::as_path).chain([bundle]) {
-        let mut command = Command::new("codesign");
-        command
-            .args(["--force", "--sign"])
-            .arg(&plan.identity)
-            .arg(path);
+    let codesign = driver::resolve_tool("TSUZURI_CODESIGN", "codesign").1;
+    let hint = codesign_hint(plan);
+    for (path, is_bundle) in nested
+        .iter()
+        .map(|path| (path.as_path(), false))
+        .chain([(bundle, true)])
+    {
+        let mut command = Command::new(&codesign);
+        command.args(codesign_args(plan, path, is_bundle));
         // What codesign prints when it succeeds ("replacing existing signature") is not a notice of the build.
-        driver::run_tool(&mut command, CODESIGN_HINT)?;
+        driver::run_tool(&mut command, &hint)?;
     }
     Ok(())
 }
@@ -622,6 +905,17 @@ impl Outputs {
             Some(path) => {
                 driver::protect_sources(project, path)?;
                 driver::protect_links(links, path)?;
+                // The table beside the bundle must not land on a `[macos]` input either (the entitlements,
+                // `info_plist`, the icon, or a file in or under `resources` and `embed`).
+                if macos_input_holds(inputs, root, settings, path) {
+                    return Err(driver_error_of(
+                        DiagnosticKind::OutputOverwritesInput,
+                        format!(
+                            "refusing to write '{}': it is a [macos] input of this build or inside one; choose a different -o path",
+                            file_name_of(path)
+                        ),
+                    ));
+                }
                 fs::symlink_metadata(path).is_ok()
             }
             None => false,
@@ -643,10 +937,10 @@ impl Outputs {
                 .chain(&project.manifests)
                 .any(|source| source.origin == ModuleOrigin::User && holds(&source.path));
             let input = inputs.sources().any(|entry| holds(&entry.source))
-                || settings
-                    .info_plist
-                    .as_ref()
-                    .is_some_and(|path| holds(&root.join(path)));
+                || [&settings.info_plist, &settings.entitlements]
+                    .into_iter()
+                    .flatten()
+                    .any(|path| holds(&root.join(path)));
             if source || input {
                 return Err(driver_error_of(
                     DiagnosticKind::OutputOverwritesInput,
@@ -673,6 +967,32 @@ impl Outputs {
         }
         Ok([bundle, dsym, traps])
     }
+}
+
+/// Whether `path` (an output file, which may not exist yet) is a `[macos]` input of the build or lies inside
+/// one: the entitlements, `info_plist`, and each entry of `icon`, `resources` and `embed` (a directory holds
+/// what is below it). Paths are compared after resolving links.
+fn macos_input_holds(inputs: &Inputs, root: &Path, settings: &MacosSettings, path: &Path) -> bool {
+    let target = fs::canonicalize(path).ok().or_else(|| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
+    });
+    let Some(target) = target else {
+        return false;
+    };
+    inputs
+        .sources()
+        .map(|entry| entry.source.clone())
+        .chain(
+            [&settings.info_plist, &settings.entitlements]
+                .into_iter()
+                .flatten()
+                .map(|relative| root.join(relative)),
+        )
+        .any(|input| fs::canonicalize(input).is_ok_and(|input| target.starts_with(input)))
 }
 
 /// Moves each staged output to its place, first moving what is there into `temporary`. When a move
@@ -767,6 +1087,13 @@ pub fn build_app(
         .map(|package| package.root.clone())
         .ok_or_else(missing_bundle_id)?;
     let inputs = Inputs::read(&root, settings)?;
+    let plan = SignPlan::of(settings, &root);
+    let embedded: Vec<&OsStr> = inputs
+        .embed
+        .iter()
+        .map(|entry| entry.name.as_os_str())
+        .collect();
+    signing_conflict(&plan, &embedded, inputs.entitlements.as_ref())?;
     let extra = inputs
         .extra
         .as_ref()
@@ -867,6 +1194,8 @@ pub fn build_app(
         for entry in &inputs.embed {
             let destination = directory.join(&entry.name);
             copy_entry(entry, &destination)?;
+            // The code inside a framework first, deepest first, so that each signature covers signed code.
+            nested.extend(entry.nested.iter().map(|inside| destination.join(inside)));
             nested.push(destination);
         }
     }
@@ -897,7 +1226,7 @@ pub fn build_app(
         .as_ref()
         .map(|_| driver::trap_sidecar_path(&program));
 
-    sign(&SignPlan::ad_hoc(), &staged_bundle, &nested)?;
+    sign(&plan, &staged_bundle, &nested)?;
 
     // What is there now may have changed while the executable was built.
     let [bundle, dsym, traps] = outputs.check(
