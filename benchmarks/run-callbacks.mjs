@@ -4,7 +4,8 @@
 // across samples when comparing `--baseline` / `--baseline-runtime` against current.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -155,20 +156,43 @@ function buildTzHarness(compBin, tag) {
   return out;
 }
 
+function fileSha256(filePath) {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
+
 try {
-  const context = metricsDir
-    ? captureRun(metricsDir, { compiler, clang, mode: quick ? "quick" : "benchmark" })
+  const mode = quick ? "quick" : "benchmark";
+  const baseContext = metricsDir
+    ? captureRun(metricsDir, { compiler, clang, mode })
     : null;
+  const variantContext = (compBin) => {
+    if (!baseContext) return null;
+    if (!compBin || compBin === compiler) return baseContext;
+    return {
+      ...baseContext,
+      host: {
+        ...baseContext.host,
+        tsuzuri_sha256: fileSha256(compBin),
+      },
+    };
+  };
   const variants = [];
-  if (baselineCompiler || (baselineRuntimeDir && existsSync(baselineRuntimeDir))) {
+  const hasBaselineRuntime = Boolean(baselineRuntimeDir && existsSync(baselineRuntimeDir));
+  if (baselineCompiler || hasBaselineRuntime) {
     variants.push({
       name: "before",
-      cBin: baselineRuntimeDir && existsSync(baselineRuntimeDir) ? buildCHarness(baselineRuntimeDir, "before") : null,
+      compiler: baselineCompiler,
+      runtimeDir: hasBaselineRuntime ? baselineRuntimeDir : null,
+      context: variantContext(baselineCompiler),
+      cBin: hasBaselineRuntime ? buildCHarness(baselineRuntimeDir, "before") : null,
       tzBin: baselineCompiler ? buildTzHarness(baselineCompiler, "before") : null,
     });
   }
   variants.push({
     name: variantOpt,
+    compiler,
+    runtimeDir,
+    context: baseContext,
     cBin: buildCHarness(runtimeDir, variantOpt),
     tzBin: buildTzHarness(compiler, variantOpt),
   });
@@ -218,7 +242,18 @@ try {
   };
 
   for (const v of variants) {
-    summaryOut.variants[v.name] = { c: {}, tsuzuri: {} };
+    const tzroutinePath = v.runtimeDir ? join(v.runtimeDir, "tzroutine.c") : null;
+    summaryOut.variants[v.name] = {
+      compiler: v.compiler ? { path: v.compiler, sha256: fileSha256(v.compiler) } : null,
+      runtime: v.runtimeDir
+        ? {
+            dir: v.runtimeDir,
+            tzroutine_sha256: tzroutinePath && existsSync(tzroutinePath) ? fileSha256(tzroutinePath) : null,
+          }
+        : null,
+      c: {},
+      tsuzuri: {},
+    };
     for (const lang of ["c", "tsuzuri"]) {
       const langMap = buckets.get(v.name)[lang];
       for (const w of workloads) {
@@ -256,9 +291,9 @@ try {
           `[${v.name} ${lang} ${w.name}] wall_med=${detail.wall_ms.median.toFixed(3)}ms ` +
           `(min=${detail.wall_ms.min.toFixed(3)}, max=${detail.wall_ms.max.toFixed(3)})${latStr}${statsStr}`,
         );
-        if (context) {
+        if (v.context) {
           records.push(
-            makeRecord(context, {
+            makeRecord(v.context, {
               suite: "callbacks",
               workload: w.name,
               size: w.calls,
