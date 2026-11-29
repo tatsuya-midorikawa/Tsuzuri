@@ -730,6 +730,8 @@ impl Type {
             | Self::Once(_)
             | Self::Dyn(_)
             | Self::Shared(..) => true,
+            // M23: an `ObjC.Weak` owns its box, which its drop unregisters and frees.
+            Self::Record(..) if self.objc_weak_target(types).is_some() => true,
             Self::Record(id, args) => {
                 !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
             }
@@ -763,7 +765,7 @@ impl Type {
 
     pub(crate) fn is_noncopy_record(&self, types: &TypeContext<'_>) -> bool {
         self.has_user_drop(types)
-            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue"))
+            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue" | "ObjC.Weak"))
     }
 
     /// The std `Atomic.Atomic`, `Mutex.Mutex` and, since TZ06, `RwMutex.RwMutex` and
@@ -1137,7 +1139,11 @@ impl Type {
     pub(crate) fn can_capture(&self, types: &TypeContext<'_>) -> bool {
         // Copying a function value copies its captures, which would drop a resource twice, and
         // would make a second, independent counter or lock out of an `Atomic` or `Mutex`.
-        if self.has_user_drop(types) || self.is_owned_function(types) || self.is_shared_cell(types)
+        // M23: an `ObjC.Weak` owns a box that its drop frees; a copy would free it twice.
+        if self.has_user_drop(types)
+            || self.is_owned_function(types)
+            || self.is_shared_cell(types)
+            || self.objc_weak_target(types).is_some()
         {
             return false;
         }
@@ -1892,9 +1898,6 @@ pub enum Builtin {
     /// `ObjC.copy_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
     /// same object, in a box of its own (`objc_copyWeak`).
     ObjcCopyWeak,
-    /// `ObjC.__destroy_weak :: i64 -> unit` (M23): the body of the `Drop` instance of `ObjC.Weak`
-    /// in `std/ObjC.tz` (`objc_destroyWeak` and the free of the box), private to that module.
-    ObjcDestroyWeak,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2566,7 +2569,6 @@ impl Builtin {
         Self::ObjcWeak,
         Self::ObjcLoadWeak,
         Self::ObjcCopyWeak,
-        Self::ObjcDestroyWeak,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -2977,7 +2979,6 @@ impl Builtin {
             Self::ObjcWeak => "ObjC.weak",
             Self::ObjcLoadWeak => "ObjC.load_weak",
             Self::ObjcCopyWeak => "ObjC.copy_weak",
-            Self::ObjcDestroyWeak => "ObjC.__destroy_weak",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -3892,7 +3893,6 @@ impl Builtin {
                 },
                 Vec::new(),
             ),
-            Self::ObjcDestroyWeak => (vec![Concrete(Type::I64)], Concrete(Type::Unit), Vec::new()),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -4776,10 +4776,9 @@ impl Builtin {
     }
 
     /// Whether a reached reference to this builtin needs the Objective-C runtime: the functions of
-    /// `is_objc`, `ObjC.with_autorelease_pool` (M10), which is an ordinary function value, and the
-    /// drop of `ObjC.Weak` (M23).
+    /// `is_objc` and `ObjC.with_autorelease_pool` (M10), which is an ordinary function value.
     pub(crate) fn needs_objc_runtime(self) -> bool {
-        self.is_objc() || matches!(self, Self::ObjcWithAutoreleasePool | Self::ObjcDestroyWeak)
+        self.is_objc() || self == Self::ObjcWithAutoreleasePool
     }
 
     pub(crate) fn is_anchor(self) -> bool {

@@ -624,7 +624,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         ObjcWeak | ObjcCopyWeak => {
             facts(Some(Effect::Extern), true, true, false, false, false, None)
         }
-        ObjcLoadWeak | ObjcDestroyWeak => facts(
+        ObjcLoadWeak => facts(
             Some(Effect::Extern),
             false,
             false,

@@ -168,16 +168,16 @@ fn rejects_what_is_not_a_weak_reference_to_an_object() {
             DiagnosticKind::ObjcObjectPosition,
         );
     }
-    // The representation is opaque, and the drop's primitive is private to std.
+    // The representation is opaque: no program reads or makes the address of a box.
     let opaque = check_err(&with_classes(
         "def f :: ref ObjC.Weak<NSWindow> -> i64 = \\w -> w.location\n0\n",
     ));
     assert_eq!(opaque.code, "E1022", "{}", opaque.message);
-    let private = check_err(&with_classes(
-        "def f :: unit -> unit = \\() -> ObjC.__destroy_weak 0\n0\n",
+    let forged = check_err(&with_classes(
+        "def f :: unit -> ObjC.Weak<NSWindow> = \\() -> ObjC.Weak { location: 8 }\n0\n",
     ));
-    assert_eq!(private.code, "E1022", "{}", private.message);
-    // It drops through an extern call, so no reusable function value captures it.
+    assert_eq!(forged.code, "E1022", "{}", forged.message);
+    // It owns a box that its drop frees, so no reusable function value captures it.
     let captured = check_err(&with_classes(
         "\
 def f :: unit -> i64 = \\() ->
@@ -252,12 +252,24 @@ export def run :: i64 = \\() ->
     );
     let load = body(&ir, "@tz.fn.$builtin.ObjC.load_weak.");
     at(&load, "call ptr @objc_loadWeakRetained(ptr ");
-    let destroy = body(&ir, "@tz.builtin.ObjC.__destroy_weak(");
-    let call = at(&destroy, "call void @objc_destroyWeak(ptr ");
+    // The drop: a moved-out value (zero) has no box; any other unregisters and frees its box.
+    let run = body(&ir, "@tz.fn.Main.run(");
+    let call = at(&run, "call void @objc_destroyWeak(ptr ");
+    assert!(run[call - 2].ends_with(":"), "{}", run.join("\n"));
     assert!(
-        destroy[call + 1].contains("call void @tz.free(ptr "),
+        run[call - 1].contains("inttoptr i64 "),
         "{}",
-        destroy.join("\n")
+        run.join("\n")
+    );
+    assert!(
+        run[call + 1].contains("call void @tz.free(ptr "),
+        "{}",
+        run.join("\n")
+    );
+    assert!(
+        run[..call].iter().any(|line| line.contains("icmp ne i64 ")),
+        "{}",
+        run.join("\n")
     );
     for declaration in [
         "declare ptr @objc_initWeak(ptr, ptr)",
@@ -365,12 +377,7 @@ fn a_program_without_weak_references_loads_no_code_of_them() {
         )),
         llvm::Entry::Library,
     );
-    for absent in [
-        "Weak",
-        "objc_initWeak",
-        "objc_destroyWeak",
-        "__destroy_weak",
-    ] {
+    for absent in ["Weak", "objc_initWeak", "objc_destroyWeak"] {
         assert!(!ir.contains(absent), "{absent}\n{ir}");
     }
 }

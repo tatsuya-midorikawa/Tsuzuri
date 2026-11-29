@@ -226,13 +226,20 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// The drop of an `ObjC.Weak` whose box is at the address `word` (M23): libobjc forgets the
-    /// location, and the box is freed. `objc_destroyWeak` of a location that holds nil does
-    /// nothing, as for a weak reference whose object is gone.
+    /// location, and the box is freed. Moved-out storage is zero and has no box. A location that
+    /// holds nil (the object is gone) is forgotten as any other.
     pub(super) fn objc_destroy_weak(&mut self, word: &str) {
+        let present = self.value(format!("icmp ne i64 {word}, 0"));
+        let destroy_block = self.label();
+        let done_block = self.label();
+        self.branch(&present, &destroy_block, &done_block);
+        self.begin(&destroy_block);
         let location = self.value(format!("inttoptr i64 {word} to ptr"));
         self.globals.objc.runtime("objc_destroyWeak");
         self.instruction(format!("call void @objc_destroyWeak(ptr {location})"));
         self.instruction(format!("call void @tz.free(ptr {location})"));
+        self.jump(&done_block);
+        self.begin(&done_block);
     }
 
     /// Retains a +0 result that came without the attached-call bundle: the result of a call

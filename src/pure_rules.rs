@@ -219,7 +219,7 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         // M10: the pool calls the Objective-C runtime around the function.
         ObjcWithAutoreleasePool => Some(Outside),
         // M23: the weak references call the Objective-C runtime.
-        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcDestroyWeak => Some(Outside),
+        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak => Some(Outside),
         ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some(State)

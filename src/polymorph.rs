@@ -7378,8 +7378,6 @@ impl Checker<'_> {
             // TZ07: every `Context` builtin is behind `std/Context.tz`.
             builtin if builtin.is_context() => Some("Context"),
             Builtin::AnchorRelease | Builtin::AnchorDetach => Some("Anchor"),
-            // M23: the drop of `ObjC.Weak`.
-            Builtin::ObjcDestroyWeak => Some("ObjC"),
             _ => None,
         };
         if let Some(module) = sync_module

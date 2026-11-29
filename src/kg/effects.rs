@@ -56,7 +56,7 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         // M10: the pool calls the Objective-C runtime around the function.
         ObjcWithAutoreleasePool => Some("extern"),
         // M23: the weak references call the Objective-C runtime.
-        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcDestroyWeak => Some("extern"),
+        ObjcWeak | ObjcLoadWeak | ObjcCopyWeak => Some("extern"),
         ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some("atomic")

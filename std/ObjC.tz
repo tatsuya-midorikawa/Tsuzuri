@@ -3,10 +3,7 @@
 /// box of 8 bytes that libobjc registers as the location of the weak reference; a move copies the
 /// address of the box and never moves the box. Make one with `ObjC.weak`, read it with
 /// `ObjC.load_weak`, and copy it with `ObjC.copy_weak`; its drop unregisters and frees the box.
-/// It is Send and Sync when `'c` is, and code that touches a weak reference to a class that is
-/// not `sync` is `pinned`, as that class is.
+/// It is neither Copy nor captured by a reusable function value. It is Send and Sync when `'c`
+/// is, and code that touches a weak reference to a class that is not `sync` is `pinned`, as that
+/// class is.
 record Weak<'c> { location: i64 }
-
-instance Drop<Weak<'c>> {
-    fn drop weak = ObjC.__destroy_weak weak.location
-}

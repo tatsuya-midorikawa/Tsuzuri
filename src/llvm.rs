@@ -7555,6 +7555,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let pointer = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
                 self.instruction(format!("call void @tz.free(ptr {pointer})"));
             }
+            // M23: the box of an `ObjC.Weak`; moved-out storage holds no box.
+            Type::Record(..) if ty.objc_weak_target(&self.module.types()).is_some() => {
+                let word = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                self.objc_destroy_weak(&word);
+            }
             Type::Record(id, arguments) => {
                 let fields = self.module.types().record_fields(*id, arguments);
                 for (index, field) in fields.iter().enumerate() {
@@ -9494,8 +9499,7 @@ fn emit_builtin(
                 || builtin.is_wait()
                 || builtin.is_context()
                 || builtin.is_anchor()
-                || builtin == Builtin::ObjcWithAutoreleasePool
-                || builtin == Builtin::ObjcDestroyWeak =>
+                || builtin == Builtin::ObjcWithAutoreleasePool =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9656,9 +9660,6 @@ fn emit_typed_builtin(
         emitter.routine_builtin(instance.builtin, ty)
     } else if instance.builtin == Builtin::ObjcWithAutoreleasePool {
         emitter.objc_with_autorelease_pool(ty)
-    } else if instance.builtin == Builtin::ObjcDestroyWeak {
-        emitter.objc_destroy_weak("%arg0");
-        "0".to_owned()
     } else if instance.builtin.is_main_thread() {
         emitter.main_thread_builtin(instance.builtin, ty)
     } else if instance.builtin.is_channel() {
