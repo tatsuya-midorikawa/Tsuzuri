@@ -127,6 +127,8 @@ const MODULES: &[(&str, Kind)] = &[
     ("Monoids", SingleArgument),
     ("Mutex", Exempt(BUILTIN_HANDLE)),
     ("Net", Exempt(HANDLE)),
+    // M23: only the opaque record `Weak`; the functions of `ObjC` are builtins of one argument.
+    ("ObjC", SingleArgument),
     ("Once", Exempt(BUILTIN_HANDLE)),
     ("OnceValue", Exempt(BUILTIN_HANDLE)),
     ("Os", subject(&["[ubyte]"])),

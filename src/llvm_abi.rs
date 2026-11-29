@@ -625,6 +625,12 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
         if let Type::Reference(inner, true) = ty {
             if matches!(inner.as_ref(), Type::Record(..)) {
                 parameters.push(format!("{} *arg{index}", record_name(inner, module)));
+            } else if crate::abi::objc_out_parameter(ty, &types) {
+                // M23: an object out-parameter is a pointer to the object pointer (`NSError **`).
+                parameters.push(format!(
+                    "{} *arg{index}",
+                    c_type(&crate::abi::c_view(inner, &types))
+                ));
             } else {
                 let pointee = match inner.as_ref() {
                     Type::Integer(8, true) => "int8_t".to_owned(),

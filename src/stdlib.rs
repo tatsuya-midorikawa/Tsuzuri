@@ -99,6 +99,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Polynomial.tz", include_str!("../std/Polynomial.tz")),
     ("std/Blas.tz", include_str!("../std/Blas.tz")),
     ("std/Lapack.tz", include_str!("../std/Lapack.tz")),
+    ("std/ObjC.tz", include_str!("../std/ObjC.tz")),
 ];
 
 /// Module names reserved for the standard library, whether or not a source
@@ -197,7 +198,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Linalg",
     // NC10: tensors of random numbers, multivariate distributions and random reorderings.
     "RandomTensor",
-    // M01: Objective-C classes, selectors and ownership; a built-in module without a std file.
+    // M01: Objective-C classes, selectors and ownership, a built-in module; M23 gives it the opt-in
+    // std file of its records with type arguments (`ObjC.Weak<'c>`).
     "ObjC",
     // M09: handing work to the process main thread; a built-in module without a std file.
     "MainThread",
@@ -286,6 +288,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "TensorCodec.ElementType"
             | "TensorIO.MappedTensor"
             | "Fft.Plan"
+            | "ObjC.Weak"
     )
 }
 
@@ -604,6 +607,13 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         names: &["Lapack"],
         aliases: &[],
         uses: &["Tensor"],
+    },
+    // M23: the records of the built-in module `ObjC` that carry a type argument (M04 D10).
+    OptIn {
+        module: "ObjC",
+        names: &["ObjC"],
+        aliases: &[],
+        uses: &[],
     },
 ];
 

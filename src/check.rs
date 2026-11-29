@@ -730,6 +730,8 @@ impl Type {
             | Self::Once(_)
             | Self::Dyn(_)
             | Self::Shared(..) => true,
+            // M23: an `ObjC.Weak` owns its box, which its drop unregisters and frees.
+            Self::Record(..) if self.objc_weak_target(types).is_some() => true,
             Self::Record(id, args) => {
                 !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
             }
@@ -763,7 +765,7 @@ impl Type {
 
     pub(crate) fn is_noncopy_record(&self, types: &TypeContext<'_>) -> bool {
         self.has_user_drop(types)
-            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue"))
+            || matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Regex.Regex" | "Matrix.Matrix" | "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut" | "Atomic.Atomic" | "Mutex.Mutex" | "RwMutex.RwMutex" | "OnceValue.OnceValue" | "ObjC.Weak"))
     }
 
     /// The std `Atomic.Atomic`, `Mutex.Mutex` and, since TZ06, `RwMutex.RwMutex` and
@@ -787,6 +789,26 @@ impl Type {
 
     fn is_unsend_record(&self, types: &TypeContext<'_>) -> bool {
         matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && types.records[*id].name == "Anchor.Anchor")
+    }
+
+    /// M23: `C` when this is the std `ObjC.Weak<C>`. The value holds no `C`, but its thread
+    /// properties are those of `C` (a load makes a strong reference on the thread that loads),
+    /// and its type argument counts as a part of the value where types are walked (`type_arena`).
+    pub(crate) fn objc_weak_target<'a>(&'a self, types: &TypeContext<'_>) -> Option<&'a Type> {
+        match self {
+            Self::Record(id, arguments)
+                if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "ObjC.Weak" =>
+            {
+                arguments.first()
+            }
+            _ => None,
+        }
+    }
+
+    /// M23: whether a value of this type owns an `ObjC.Weak`, whose box its drop frees.
+    pub(crate) fn holds_objc_weak(&self, types: &TypeContext<'_>) -> bool {
+        !types.stored_all(self, |ty| ty.objc_weak_target(types).is_none())
     }
 
     /// The std `Owned.Function`, whose environment has no clone (B07).
@@ -1122,7 +1144,11 @@ impl Type {
     pub(crate) fn can_capture(&self, types: &TypeContext<'_>) -> bool {
         // Copying a function value copies its captures, which would drop a resource twice, and
         // would make a second, independent counter or lock out of an `Atomic` or `Mutex`.
-        if self.has_user_drop(types) || self.is_owned_function(types) || self.is_shared_cell(types)
+        // M23: an `ObjC.Weak` owns a box that its drop frees; a copy would free it twice.
+        if self.has_user_drop(types)
+            || self.is_owned_function(types)
+            || self.is_shared_cell(types)
+            || self.objc_weak_target(types).is_some()
         {
             return false;
         }
@@ -1238,6 +1264,9 @@ impl Type {
             Self::Record(id, args) => {
                 !self.is_unsend_record(types)
                     && types.record_fields_all(*id, args, |ty| ty.can_send(types))
+                    && self
+                        .objc_weak_target(types)
+                        .is_none_or(|target| target.can_send(types))
             }
             Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.can_send(types)),
             // Plain data, a tzroutine body (its result was judged where it was made) and a function
@@ -1865,6 +1894,15 @@ pub enum Builtin {
     /// autorelease pool of its own, with the calling tzroutine kept on its OS thread from the push
     /// to the pop (a pool belongs to one thread).
     ObjcWithAutoreleasePool,
+    /// `ObjC.weak :: ref C -> ObjC.Weak<C>` (M23): a weak reference to the object, whose location
+    /// is a heap box that `objc_initWeak` registers.
+    ObjcWeak,
+    /// `ObjC.load_weak :: ref ObjC.Weak<C> -> Maybe<C>` (M23): the object retained
+    /// (`objc_loadWeakRetained`), or `None` once it is deallocated.
+    ObjcLoadWeak,
+    /// `ObjC.copy_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
+    /// same object, in a box of its own (`objc_copyWeak`).
+    ObjcCopyWeak,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2533,6 +2571,9 @@ impl Builtin {
         Self::ObjcSel,
         Self::ObjcLiteral,
         Self::ObjcWithAutoreleasePool,
+        Self::ObjcWeak,
+        Self::ObjcLoadWeak,
+        Self::ObjcCopyWeak,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -2940,6 +2981,9 @@ impl Builtin {
             Self::ObjcSel => "ObjC.sel",
             Self::ObjcLiteral => "ObjC.literal",
             Self::ObjcWithAutoreleasePool => "ObjC.with_autorelease_pool",
+            Self::ObjcWeak => "ObjC.weak",
+            Self::ObjcLoadWeak => "ObjC.load_weak",
+            Self::ObjcCopyWeak => "ObjC.copy_weak",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -3812,6 +3856,48 @@ impl Builtin {
             ),
             // M02: the expected type decides the result.
             Self::ObjcLiteral => (vec![Concrete(Type::String)], a(), Vec::new()),
+            // M23: the class is the type argument, which `validate_objc_builtins` checks.
+            Self::ObjcWeak => (
+                vec![Reference(Box::new(a()), false)],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Weak",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcLoadWeak => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Weak",
+                        args: vec![a()],
+                    }),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcCopyWeak => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Weak",
+                        args: vec![a()],
+                    }),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Weak",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -4678,7 +4764,7 @@ impl Builtin {
     }
 
     /// Whether this is a function of the built-in module `ObjC`, which only a direct call names
-    /// and the LLVM lowering emits inline (M01, M02).
+    /// and the LLVM lowering emits inline (M01, M02, M23).
     pub(crate) fn is_objc(self) -> bool {
         matches!(
             self,
@@ -4688,6 +4774,9 @@ impl Builtin {
                 | Self::ObjcDowncast
                 | Self::ObjcSel
                 | Self::ObjcLiteral
+                | Self::ObjcWeak
+                | Self::ObjcLoadWeak
+                | Self::ObjcCopyWeak
         )
     }
 
@@ -10585,6 +10674,12 @@ fn check_modules_collect(
                             ));
                         }
                     };
+                    // M01, M23: an extern view takes no Objective-C type, also not an
+                    // `ObjC.Weak` (or a record that holds one), whose drop would free a box
+                    // that the view fabricated from memory.
+                    if crate::abi::reaches_objc(target_record, &types) {
+                        return Err(objc_position(function.name.span));
+                    }
                     if let Err(reason) =
                         crate::abi::view_record(target_record, &types, &function.name.text)
                     {
@@ -10624,6 +10719,9 @@ fn check_modules_collect(
                                 "an extern function borrows its Objective-C arguments; write the parameter as 'ref C' or 'Maybe<ref C>'",
                                 function.name.span,
                             ));
+                        }
+                        Some(crate::abi::ObjcMisuse::InoutObject) => {
+                            return Err(objc_inout_object(function.name.span));
                         }
                         Some(crate::abi::ObjcMisuse::Position) => {
                             return Err(objc_position(function.name.span));
@@ -12014,6 +12112,10 @@ fn validate_objc_builtins(
                         class_of(&instance.types[0], builtin, argument.span)?;
                         class_of(&instance.types[1], builtin, expr.span)?;
                     }
+                    // M23: the class of the weak reference.
+                    Builtin::ObjcWeak | Builtin::ObjcLoadWeak | Builtin::ObjcCopyWeak => {
+                        class_of(&instance.types[0], builtin, argument.span)?;
+                    }
                     Builtin::ObjcSel => {
                         let Some(selector) = constant_string(argument, statics) else {
                             return Err(Diagnostic::of(
@@ -12076,6 +12178,96 @@ fn validate_objc_builtins(
     Ok(())
 }
 
+/// M23: the first `T` of an `ObjC.Weak<T>` in `ty` that is not an Objective-C object type: in
+/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), in the fields
+/// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
+/// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
+/// types. A type variable is judged where it is substituted. Nothing to walk for a program that
+/// does not load `std/ObjC.tz`. Every type that the walk takes up is first bounded like a
+/// substituted field (`polymorph::bounded_type`: a recursive type that grows its arguments through
+/// a function field, which the layout check does not see, is `E1017` before it can grow further);
+/// a walk of more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never
+/// an incomplete check.
+fn objc_weak_misuse(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<Option<Type>, Diagnostic> {
+    const MAX_TYPES: usize = 1 << 16;
+    if !types
+        .records
+        .iter()
+        .rev()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak")
+    {
+        return Ok(None);
+    }
+    let mut seen: BTreeSet<Type> = BTreeSet::new();
+    let mut pending = vec![ty.clone()];
+    while let Some(ty) = pending.pop() {
+        polymorph::bounded_type(&ty, span)?;
+        if seen.contains(&ty) {
+            continue;
+        }
+        if seen.len() >= MAX_TYPES {
+            return Err(Diagnostic::of(
+                DiagnosticKind::RecursiveTypeExpansionLimit,
+                format!(
+                    "checking the class of every ObjC.Weak in this type reaches more than {MAX_TYPES} types; simplify the type"
+                ),
+                span,
+            ));
+        }
+        seen.insert(ty.clone());
+        if let Some(target) = ty.objc_weak_target(types)
+            && !target.is_objc_object()
+            && !target.contains_unknown()
+        {
+            return Ok(Some(target.clone()));
+        }
+        match &ty {
+            Type::Record(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.record_fields(*id, arguments));
+            }
+            Type::Union(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
+            }
+            Type::Array(inner)
+            | Type::ArrayView(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::Shared(inner, _)
+            | Type::Once(inner)
+            | Type::FnPtr(inner)
+            | Type::Reference(inner, _) => pending.push((**inner).clone()),
+            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
+            Type::Function(parameters, result) => {
+                pending.extend(parameters.iter().cloned());
+                pending.push((**result).clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C
+/// object type. `validate_size` reports it for every type that it validates (signatures, record
+/// fields and every expression type after substitution).
+fn objc_weak_target_error(target: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcTargetNotClass,
+        format!(
+            "'ObjC.Weak' is a weak reference to an Objective-C object: its type argument is an extern class or 'ObjC.Object'; {} is not one",
+            target.display(types)
+        ),
+        span,
+    )
+}
+
 /// The text of `expr` when it is a string literal or a `const` string that the compiler folded
 /// (M01). A string with unpaired surrogates has no text.
 pub(crate) fn constant_string(
@@ -12099,7 +12291,16 @@ pub(crate) fn constant_string(
 fn objc_position(span: Span) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::ObjcObjectPosition,
-        "an Objective-C type cannot be here: an extern function takes an object as 'ref C' or 'Maybe<ref C>' and returns 'C' or 'Maybe<C>', and 'ObjC.Class' and 'ObjC.Sel' are also arguments of a static callback; exports, '@c_layout' fields, FnPtr, callbacks, extern views, 'ref mut' and buffers take none",
+        "an Objective-C type cannot be here: an extern function takes an object as 'ref C' or 'Maybe<ref C>' or as the out-parameter 'ref mut Maybe<C>' and returns 'C' or 'Maybe<C>', and 'ObjC.Class' and 'ObjC.Sel' are also arguments of a static callback; exports, '@c_layout' fields, FnPtr, callbacks, extern views, other 'ref mut' forms and buffers take none",
+        span,
+    )
+}
+
+/// M23: `E1008` `objc_inout_object` at `span`: `ref mut C` in an extern function or a member.
+fn objc_inout_object(span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ObjcInoutObject,
+        "an Objective-C object out-parameter is 'ref mut Maybe<C>': the callee may leave it nil or write nil, and an in-out '__strong' parameter is not supported",
         span,
     )
 }
@@ -13470,6 +13671,7 @@ fn validate_objc_member(
                 span,
             ));
         }
+        Err(crate::abi::ObjcMemberError::InoutObject) => return Err(objc_inout_object(span)),
         Err(crate::abi::ObjcMemberError::Position) => return Err(objc_position(span)),
         Err(crate::abi::ObjcMemberError::Type) => {
             return Err(Diagnostic::of(
@@ -14819,6 +15021,10 @@ impl<'a> Layouts<'a> {
 fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize, Diagnostic> {
     if ty.contains_error() {
         return Ok(0);
+    }
+    // M23: a weak reference is to an Objective-C object, wherever the type writes one.
+    if let Some(target) = objc_weak_misuse(ty, types, span)? {
+        return Err(objc_weak_target_error(&target, types, span));
     }
     Validation {
         layouts: Layouts::new(*types),

@@ -328,9 +328,8 @@ fn rejects_objects_outside_the_table_of_positions() {
         // A static callback takes no object and returns no Objective-C type.
         "@trusted\nextern \"f\" def f :: (ref TzProbe -> i64) -> i64",
         "@trusted\nextern \"f\" def f :: (i64 -> ObjC.Sel) -> i64",
-        // `ref mut`.
-        "@trusted\nextern \"f\" def f :: ref mut TzProbe -> i64",
-        "@trusted\nextern \"f\" def f :: ref mut Maybe<TzProbe> -> i64",
+        // `ref mut` of a class or selector. An object's out-parameter is `ref mut Maybe<C>`
+        // (M23), and `ref mut C` has the kind `objc_inout_object` of its own (below).
         "@trusted\nextern \"f\" def f :: ref mut ObjC.Class -> i64",
         // A borrowed result, and a buffer of objects.
         "@trusted\nextern \"f\" def f :: unit -> ref TzProbe",
@@ -345,6 +344,11 @@ fn rejects_objects_outside_the_table_of_positions() {
             DiagnosticKind::ObjcObjectPosition,
         );
     }
+    // M23 D4: `ref mut C` split from `objc_object_position` into a kind of its own.
+    rejects(
+        &with_classes("@trusted\nextern \"f\" def f :: ref mut TzProbe -> i64\n0\n"),
+        DiagnosticKind::ObjcInoutObject,
+    );
     // The positions of the table.
     analyze(&with_classes(
         "\
@@ -356,6 +360,8 @@ extern \"b\" def b :: ObjC.Class -> ObjC.Sel -> Maybe<ObjC.Class>
 extern \"c\" def c :: (ObjC.Class -> Maybe<ObjC.Sel> -> i64) -> ref ObjC.Sel -> ObjC.Sel
 @trusted
 extern \"d\" view def d :: unit -> Maybe<TzProbe>
+@trusted
+extern \"e\" def e :: ref mut Maybe<TzProbe> -> ref mut Maybe<ObjC.Object> -> bool
 0
 ",
     ))

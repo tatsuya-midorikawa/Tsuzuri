@@ -201,6 +201,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ObjcDowncast
         | Builtin::ObjcSel
         | Builtin::ObjcLiteral
+        | Builtin::ObjcWeak
+        | Builtin::ObjcLoadWeak
+        | Builtin::ObjcCopyWeak
         | Builtin::ListCons
         | Builtin::ListTail
         | Builtin::ArrayConcat
