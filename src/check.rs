@@ -10176,6 +10176,7 @@ fn check_modules_collect(
     // program may call, after every other declaration so that their ids stay as they are.
     let objc_members = declare_objc_sends(
         &mut names,
+        types,
         &mut function_declarations,
         &mut external_functions,
         &mut trusted_by_id,
@@ -13241,6 +13242,7 @@ struct ObjcMemberCheck {
 /// Returns the checks of the declared members by function id. Without members nothing changes.
 fn declare_objc_sends(
     names: &mut Names,
+    types: TypeContext<'_>,
     function_declarations: &mut Vec<(String, FunctionDecl)>,
     external_functions: &mut BTreeMap<usize, HostImport>,
     trusted_by_id: &mut BTreeMap<usize, u8>,
@@ -13373,60 +13375,37 @@ fn declare_objc_sends(
             }
             _ => result.clone(),
         };
-        // M05: a boundary's `Result<R, ObjC.Exception>`, where `R` may be `Self` or `Maybe<Self>`.
-        let boundary = |result: &TypeExpr| match &result.kind {
+        // M05: the `R` of a boundary's `Result<R, ObjC.Exception>` may be `Self` or `Maybe<Self>`
+        // (the parser allows `Self` there only with the error written `ObjC.Exception`). The
+        // standard `Result` may be spelled `std::Result`.
+        let result = match &declaration.result.kind {
             TypeExprKind::Apply(head, arguments)
-                if head.text == "Result"
-                    && matches!(
-                        arguments.as_ref(),
-                        [_, TypeExpr { kind: TypeExprKind::Named(error), span }]
-                            if matches!(
-                                names.quiet_named_type(&member.module, error, *span),
-                                Some(NamedType::Handle(info)) if info.name == crate::syntax::OBJC_EXCEPTION
-                            )
-                    ) =>
+                if arguments.len() == 2
+                    && (head.text == "Result"
+                        || head
+                            .text
+                            .strip_prefix(crate::stdlib::NAMESPACE)
+                            .and_then(|rest| rest.strip_prefix(KEY_PATH))
+                            == Some("Result")) =>
             {
-                Some((head.clone(), arguments.clone()))
-            }
-            _ => None,
-        };
-        let (result, payload) = match boundary(&declaration.result) {
-            Some((head, arguments)) => {
-                let payload = instancetype(&arguments[0]);
-                let result = TypeExpr {
+                TypeExpr {
                     kind: TypeExprKind::Apply(
-                        head,
-                        vec![payload.clone(), arguments[1].clone()].into_boxed_slice(),
+                        head.clone(),
+                        vec![instancetype(&arguments[0]), arguments[1].clone()].into_boxed_slice(),
                     ),
                     span: declaration.result.span,
-                };
-                (result, payload)
+                }
             }
-            None => {
-                let result = instancetype(&declaration.result);
-                (result.clone(), result)
-            }
+            _ => instancetype(&declaration.result),
         };
         // A family applies to a member that returns an object; `init` only to an instance method
-        // (clang's rule). The object types are the classes and `ObjC.Object`.
-        let result_object = {
-            let payload = match &payload.kind {
-                TypeExprKind::Apply(head, arguments)
-                    if head.text == "Maybe" && arguments.len() == 1 =>
-                {
-                    &arguments[0]
-                }
-                _ => &payload,
-            };
-            matches!(
-                &payload.kind,
-                TypeExprKind::Named(name)
-                    if matches!(
-                        names.quiet_named_type(&member.module, name, payload.span),
-                        Some(NamedType::Handle(info)) if names.handle_kinds[info.id].objc()
-                    )
-            )
-        };
+        // (clang's rule). The object types are the classes and `ObjC.Object`. The result is
+        // resolved as the signature check resolves it, aliases and qualified names included, and
+        // a boundary's object is its `R` (M05). A result that does not resolve is reported there.
+        let result_object = resolve_type(&result, &member.module, names).is_ok_and(|ty| {
+            let payload = crate::abi::objc_boundary_payload(&ty, &types).unwrap_or(&ty);
+            crate::abi::objc_object_result(payload, &types)
+        });
         let family = crate::objc::method_family(&member.selector).filter(|family| {
             result_object && (*family != crate::objc::Family::Init || !member.class_method)
         });

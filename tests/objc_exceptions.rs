@@ -310,6 +310,72 @@ def report :: ref ObjC.Exception -> bool = \\e ->
 }
 
 #[test]
+fn aliases_and_qualified_results_keep_the_family() {
+    // The family of a boundary's member is decided on its resolved `R`: an alias of the error,
+    // an alias of the whole `Result` and the qualified `std::Result` are the same boundary, with
+    // the +1 result of `copy` and `new` and the consumed receiver of `init`.
+    let module = accepts(
+        "\
+type Ex = ObjC.Exception
+type Made = Result<NSObject, ObjC.Exception>
+
+@trusted
+extern class NSObject : ObjC.Object {
+    \"copyAliased\" copy_aliased :: unit -> Result<NSObject, Ex>
+    class \"newMade\" new_made :: unit -> Made
+    \"initQualified\" init_qualified :: unit -> std::Result<Maybe<Self>, ObjC.Exception>
+    \"copySelf\" copy_self :: unit -> std::Result<Self, ObjC.Exception>
+    \"describe\" describe :: unit -> Result<NSObject, Ex>
+}
+",
+    );
+    let types = module.types();
+    let member = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find_map(|function| match &function.body.kind {
+                TypedExprKind::HostCall(import, _)
+                    if import
+                        .objc
+                        .as_ref()
+                        .is_some_and(|send| send.display == format!("NSObject.{name}")) =>
+                {
+                    Some((
+                        import.objc_boundary,
+                        import.objc.as_ref().unwrap().retained,
+                        function
+                            .signature
+                            .parameters
+                            .first()
+                            .map(|receiver| receiver.display(&types)),
+                    ))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no member {name}"))
+    };
+    assert_eq!(
+        member("copy_aliased"),
+        (true, true, Some("ref Main.NSObject".to_owned()))
+    );
+    assert_eq!(member("new_made"), (true, true, Some("unit".to_owned())));
+    assert_eq!(
+        member("init_qualified"),
+        (true, true, Some("Main.NSObject".to_owned()))
+    );
+    assert_eq!(
+        member("copy_self"),
+        (true, true, Some("ref Main.NSObject".to_owned()))
+    );
+    // No family: the +0 result is retained after the send.
+    assert_eq!(
+        member("describe"),
+        (true, false, Some("ref Main.NSObject".to_owned()))
+    );
+}
+
+#[test]
 fn boundary_lowers_to_invoke_only_where_declared() {
     let module = accepts(&with_thrower(USE_ALL));
     let ir = apple(&module, llvm::Entry::Library);

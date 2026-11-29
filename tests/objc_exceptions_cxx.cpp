@@ -4,7 +4,11 @@
 
 namespace {
 struct Noisy {
-    ~Noisy() { std::puts("host destructor ran"); }
+    // Flushed at once: an abort right after it would drop a buffered line (stdout is a pipe).
+    ~Noisy() {
+        std::puts("host destructor ran");
+        std::fflush(stdout);
+    }
 };
 }  // namespace
 

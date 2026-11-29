@@ -6333,7 +6333,12 @@ impl Parser<'_> {
         match &result.kind {
             _ if instancetype(&result) => {}
             TypeExprKind::Apply(head, arguments)
-                if head.text == "Result"
+                if (head.text == "Result"
+                    || head
+                        .text
+                        .strip_prefix(crate::stdlib::NAMESPACE)
+                        .and_then(|rest| rest.strip_prefix("::"))
+                        == Some("Result"))
                     && matches!(
                         arguments.as_ref(),
                         [payload, TypeExpr { kind: TypeExprKind::Named(error), .. }]
