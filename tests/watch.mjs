@@ -83,7 +83,7 @@ function save(path, text) {
   if (existsSync(path) && statSync(path).size === bytes.length) {
     const descriptor = openSync(path, "r+");
     try {
-      writeSync(descriptor, bytes, 0, bytes.length, 0);
+      writeAll(descriptor, bytes, 0);
     } finally {
       closeSync(descriptor);
     }
@@ -91,9 +91,36 @@ function save(path, text) {
     return;
   }
   const temporary = join(dirname(path), `.${basename(path)}.saving`);
-  writeFileSync(temporary, bytes);
-  utimesSync(temporary, fixed, fixed);
-  renameSync(temporary, path);
+  try {
+    writeFileSync(temporary, bytes);
+    utimesSync(temporary, fixed, fixed);
+    replace(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+// Writes every byte of `bytes` at `position` (`writeSync` may write fewer than it is given).
+function writeAll(descriptor, bytes, position) {
+  let written = 0;
+  while (written < bytes.length) {
+    written += writeSync(descriptor, bytes, written, bytes.length - written, position === null ? null : position + written);
+  }
+}
+
+// Renames `from` over `to`. Node replaces an existing file on Windows too (MoveFileEx with MOVEFILE_REPLACE_EXISTING),
+// but there a process that has the file open without FILE_SHARE_DELETE (a scanner) makes the rename fail for a moment:
+// it is tried again for up to two seconds.
+function replace(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error.code) || attempt >= 40) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 }
 
 try {
@@ -275,7 +302,7 @@ try {
   const between = await stepping.run(2);
   assert.equal(between.exit, 0, "the run in between is the run of the empty file");
   assert.equal(between.stderr, "");
-  writeSync(descriptor, "missing\n");
+  writeAll(descriptor, Buffer.from("missing\n"), null);
   closeSync(descriptor);
   const final = cold(["check", "app"]);
   const settled = await stepping.run(3);
