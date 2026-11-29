@@ -7,9 +7,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use tsuzuri::app_bundle::{
-    DISABLE_LIBRARY_VALIDATION, NestedCodeError, SignPlan, codesign_args, nested_code,
-    path_argument, signing_conflict,
+    DISABLE_LIBRARY_VALIDATION, SignPlan, codesign_args, path_argument, signing_conflict,
 };
+// The tests of the code inside frameworks build their layouts with symbolic links (Unix only).
+#[cfg(unix)]
+use tsuzuri::app_bundle::{NestedCodeError, nested_code};
 use tsuzuri::diagnostic_kinds::DiagnosticKind;
 use tsuzuri::notarize::{MAX_ISSUES, Missing, issues, readiness, submission, unsuitable};
 use tsuzuri::package::{MACOS_TIMESTAMP_NEEDS_IDENTITY, MacosSettings, parse_manifest};
