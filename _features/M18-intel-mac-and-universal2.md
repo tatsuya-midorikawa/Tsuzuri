@@ -253,7 +253,7 @@ double alpha_of(NSWindow *w) { return [w alphaValue]; }
 - [W36](_completed/W36-c-layout-by-value.md)（弱い）: Phase 2 の System V x86-64 の分類（`llvm_byvalue::classify`）。W36:164 の「Intel の macOS」は、この target がある場合に効く。M18 が先なら、W36 の Phase 2 は x86_64-apple-darwin を Linux と同じ分類で扱う（macOS の x86-64 は System V に従う）。
 - [M17](_completed/M17-macos-min-version-and-weak-import.md)（弱い）: `[macos] min_version` と、版を Clang の target と launcher に渡す口。x86_64 にも同じ版を使う。
 - [M02](_completed/M02-objc-typed-message-send.md)（弱い）: ObjC の送信の下げ方。M02 が後なら、M02 が仕様 2 の差を足す（このチケットの参照の表を使う）。
-- [M16](M16-macos-signing-notarization-hardening.md)（あれば）: `TSUZURI_CODESIGN` と署名の手順。M16 の Developer ID の署名は bundle の中の fat のファイルの全スライスを署名し直すので、仕様 1 の ad-hoc の署名と矛盾しない。
+- [M16](_completed/M16-macos-signing-notarization-hardening.md)（あれば）: `TSUZURI_CODESIGN` と署名の手順。M16 の Developer ID の署名は bundle の中の fat のファイルの全スライスを署名し直すので、仕様 1 の ad-hoc の署名と矛盾しない。
 
 ## 他チケットへ提供するインターフェース
 

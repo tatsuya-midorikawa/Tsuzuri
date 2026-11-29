@@ -7,9 +7,9 @@
 | 規模 | M |
 | 依存 | [M15](_completed/M15-macos-app-bundle.md) |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done（2026-11-29。手順 1〜8 をすべて実装。D3 は測定の後に「付けない」と決めたので、手順 7 は測定と記録だけ。「実装と検証（2026-11-29）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「配布 1（署名と公証は外部の手順。生成コードに ssp がない。ad-hoc の dylib は hardened runtime のホストで拒まれる）」に当たる。HEAD `804b7970` で確認） |
-| 承認 | 要承認: [GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の D-55 の登録（`[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、サブコマンド `tsuzuri notarize`、環境変数 `TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`）。生成コードへの `ssp` の D3（測定の後）。決定事項 D3・D4 が要承認、ほかは既定案 |
+| 承認 | 承認済み（D-67 の委任で決定、2026-11-29）: D4（[GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の D-55 の登録。`[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、サブコマンド `tsuzuri notarize` と引数 `--keychain-profile`、環境変数 `TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`）は案のとおり登録した。D3（生成コードの `ssp`）は測定の後に「付けない」と決めた。ほかは既定案 |
 | 改善する劣位 | Xcode は「Signing & Capabilities」で Developer ID の署名・hardened runtime・entitlements を付け、Organizer か `xcrun notarytool` で公証する。Go・Rust は外部の道具（`gon`・`rcodesign` など）に頼る。Tsuzuri の出力はリンカーの ad-hoc の署名（Identifier は `artifact`）だけで、hardened runtime・entitlements・公証の口がない。生成コードには `ssp` がなく、ランタイムの C だけが Apple clang の既定の `ssp` を持つ。どれも記録も検査もされていない |
 | 手本にする既存実装 | [W30](W30-windows-hardening.md)（硬化の状態の記録・固定のテスト・既定の変更を要承認にする書き方）、[M15](_completed/M15-macos-app-bundle.md) の `app_bundle::build_app` と `SignPlan`（内側からの署名）、`src/driver.rs` の `resolve_tool`・`tool`（環境変数 → 配布物 → PATH。`src/driver.rs:6918-6940`）・`run_tool`、`src/llvm_traps.rs` の `with_function_attribute`（関数の属性を IR に足す。`src/llvm_traps.rs:449`）、`tsuzuri audit`・`publish` のサブコマンドの解析（`src/main.rs:4033・4045`） |
 | 主な影響ファイル | `src/app_bundle.rs`, `src/package.rs`, `src/driver.rs`, `src/main.rs`, `src/notarize.rs`（新規）, `src/lib.rs`, `src/diagnostic_kinds.rs`, `src/llvm_traps.rs`（D3 の承認の後だけ）, `tests/macos_signing.rs`（新規）, `tests/macos_hardening.mjs`（新規）, `tests/macos_bundle.mjs`, `.github/workflows/targets.yml`, `_tsuzuri/language-reference/compiler/platforms.md`, `_tsuzuri/language-reference/organizing-tsuzuri/packages.md`, `_tsuzuri/language-reference/compiler/usage.md`, `_tsuzuri/language-reference/compiler/option.md`, `_tsuzuri/language-reference/compiler/native-interop.md`, `_tsuzuri/language-reference/compiler/diagnostics.md`（生成）, `README.md`, `docs/architecture.md`, `docs/benchmarks.md`（D3 の測定） |
@@ -413,10 +413,56 @@ N1 は CLI で走らせる。N2〜N4 は ad-hoc の bundle では事前の検査
 | --- | --- | --- | --- |
 | D1 | 署名は M15 の bundle の組み立ての最後の段にし、`sign_identity` の文字列をシェルを経ずに `codesign -s` へ渡す。`"-"` は ad-hoc | 組み立てと署名を分けると、署名の後の変更で署名が壊れる（M15 の再現 2）。シェルを経ないので、identity の空白・括弧・引用符で誤らない。採らない案: 署名を別のサブコマンドにする（組み立て直しのたびに 2 つのコマンドが要る） | 既定案（実装者はこの案に従う） |
 | D2 | `notarize` は秘密を受け取らず、`--keychain-profile` の名前だけを `notarytool` に渡す。`store-credentials` の手順は文書に書く | 秘密を manifest・引数・環境変数に置くと、履歴・ログ・プロセスの一覧に残る。keychain の profile は Apple の推奨の形。採らない案: `--apple-id`・`--password`・`--key` を中継する | 既定案（実装者はこの案に従う） |
-| D3 | 生成コードの `ssp`・`sspstrong` は、`examples` と `benches` の `-O0`・`-O3` で測ってから決める。付けるなら関数の属性で native の全 target に付け、WASM には付けない。決めるまでは記録だけ | 生成コードは境界検査で守られ、利益は同じプロセスの C から来る破壊の検出に限られる。費用は関数ごとのカナリアの読み書き。AGENTS の「性能の主張は計測の後」。採らない案: 測らずに `sspstrong` を既定にする（費用の裏付けがない）、測らずに付けないと決める（利益と費用を比べていない） | 要承認（承認前は手順 7 に着手しない） |
-| D4 | `[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、サブコマンド `notarize`、環境変数 `TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL` を足す（D-55） | 署名はアプリの性質なので manifest に置く（M15 と同じ節）。公証は bundle を作った後の別の操作で、ネットワークが要り時間もかかるのでサブコマンドにする。道具の変数は `TSUZURI_DSYMUTIL` などと同じ探し方。採らない案: 署名の値を `build` の旗にする（ビルドのたびに書くことになり、手元と CI で食い違う）、公証を `--emit app` の段に入れる（ビルドがネットワークと数分の待ちに縛られる） | 要承認（D-55。承認前は手順 3〜5 に着手しない） |
+| D3 | 生成コードの `ssp`・`sspstrong` は、`examples` と `benches` の `-O0`・`-O3` で測ってから決める。付けるなら関数の属性で native の全 target に付け、WASM には付けない。決めるまでは記録だけ | 生成コードは境界検査で守られ、利益は同じプロセスの C から来る破壊の検出に限られる。費用は関数ごとのカナリアの読み書き。AGENTS の「性能の主張は計測の後」。採らない案: 測らずに `sspstrong` を既定にする（費用の裏付けがない）、測らずに付けないと決める（利益と費用を比べていない） | 委任による決定（2026-11-29、M16）: 測った上で付けない。保護される生成コードの関数は 1 プログラムにつき `ssp` で 0〜2 個、`sspstrong` で 0〜4 個（`[N x i8]` の配列を持つ関数。`hello` では IO の書き込みの 256 バイトの UTF-8 の作業領域）で、実行時間の差は標本のばらつきの範囲だった。付けると `--freestanding` の object が C ライブラリの `__stack_chk_guard` を要り、native の全 target の生成 IR が変わる。測定は `docs/benchmarks.md` の「生成コードの stack protector（M16 の D3、2026-11-29）」 |
+| D4 | `[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、サブコマンド `notarize`、環境変数 `TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL` を足す（D-55） | 署名はアプリの性質なので manifest に置く（M15 と同じ節）。公証は bundle を作った後の別の操作で、ネットワークが要り時間もかかるのでサブコマンドにする。道具の変数は `TSUZURI_DSYMUTIL` などと同じ探し方。採らない案: 署名の値を `build` の旗にする（ビルドのたびに書くことになり、手元と CI で食い違う）、公証を `--emit app` の段に入れる（ビルドがネットワークと数分の待ちに縛られる） | 委任による決定（2026-11-29、M16）: 案のとおり。GUIDE の D-55 の表に 1 行を足した。kind は案の 3 つ（`macos_signing_conflict`・`notarize_signature_unsuitable`（`E2000`）、`notarization_rejected`（`E2002`）） |
 | D5 | `hardened_runtime`・`timestamp` の既定は `false` で、Developer ID から補わない。`timestamp` と ad-hoc の組は誤り。`notarize` は送信の前に署名を検査する | GUIDE §1 規則 2（暗黙の既定値を置かない）。明示した要求を黙って捨てない（規則 4）。公証の条件の欠けは、Apple に送って待つ前に分かる。採らない案: Developer ID の identity なら hardened runtime と timestamp を自動で有効にする（暗黙の既定値）、`timestamp` と ad-hoc の組を黙って無視する（明示した要求を捨てる） | 既定案（実装者はこの案に従う） |
 | D6 | ad-hoc と hardened runtime と `embed` のコードの組み合わせは、`disable-library-validation` がなければ `E2000` | `embed` したコードを読み込むと、dyld が必ず拒む（再現 3。dylib をどう ad-hoc で署名し直しても 134）。`embed` は読み込むためのコードなので、ビルドの時点で理由と直し方を示す。GPU のランタイムの `dlopen` と `--link` の外の dylib はビルドの時点で区別しにくいので、文書だけにする。採らない案: 警告だけにする（必ず起動しない bundle を作る）、`disable-library-validation` を黙って足す（明示しない権限の緩和） | 既定案（実装者はこの案に従う） |
 | D7 | 内側のコードは同じ identity・runtime・timestamp で署名し、entitlements は付けない | Team ID をそろえるとライブラリの検証を通る。entitlements はプロセスの性質で、本体の実行ファイルが持つ。採らない案: 内側のコードにも同じ entitlements を付ける（dylib と framework には効かない） | 既定案（実装者はこの案に従う） |
 | D8 | 硬化はリンカーの旗を足さず、今の性質をテストで固定して記録する | PIE・W+X なし・実行できるスタックなしは、今の Apple ld の既定で成り立つ（再現 1）。旗を渡すとリンク行が変わるだけで、既定が外れたらテストが落ちる（W30 の D5 と同じ）。採らない案: `-Wl,-pie` などを明示で渡す（リンク行が変わるだけで、出力の性質は同じ） | 既定案（実装者はこの案に従う） |
 | D9 | 公証は `ditto -c -k --keepParent`、`notarytool submit --wait --output-format json`、`stapler staple`・`validate` の順。`stapler` には環境変数を足さない | Apple の文書の手順どおり。`stapler` は `notarytool` と同じ CLT にあり、利用者が差し替える理由がない。テストは `submit_and_staple` に偽の `notarytool`・`stapler` を渡して両方の道を確かめ、本物の成功の道は手で確かめる。採らない案: `stapler` にも環境変数を足す（D-55 の登録が増えるだけ）、送信の後に待たない（ステープルできず、利用者が 2 回目のコマンドを走らせる必要がある） | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-11-29）
+
+実装手順 1〜8 をすべて実装した。D3・D4 は利用者の委任（GUIDE D-67 の「委任による決定（2026-11-29、M16）」）で決めた: D4 はチケットの案のとおり、D3 は測定の後に「付けない」。macOS 27.2.1（arm64、Apple M1 Max）、Apple clang 21.0.0、Apple ld、`target/debug/tsuzuri`（dev profile）で確かめた。本物の Developer ID と公証は使っていない。
+
+### 着手時に確かめ直したこと（チケットの改め）
+
+- 「現状」の再現 1〜4 を HEAD `73facbd3` で実行し、表のとおりだった（hello・tzroutines・net_tzroutine・preemption の `tight` の旗・セグメント・`nm -u`、`--emit llvm` の `ssp` が 0 件、hardened runtime の ad-hoc の署名で同じ出力、ライブラリの検証で 134 と 7、GPU のランタイムの `vulkan unavailable` と `vulkan sum=24`、ad-hoc の `--timestamp` が黙ってタイムスタンプなしになること、`notarytool` 1.1.4 が `xcrun` からだけ呼べること）。食い違いはなかった。
+- 古くなっていた記述: (1) 主な影響ファイルとドキュメントの `_tsuzuri/language-reference/...` は、今は別のリポジトリ Tsuzuri-Reference の `docs/` にある。`compiler/usage.md` は `docs/compiler/cli.md`、`compiler/option.md` は `docs/compiler/options.md`、`organizing-tsuzuri/packages.md` は `docs/modules/packages.md` で、M15 のページ `docs/compiler/macos-app-bundle.md`・`docs/compiler/directives.md`・`docs/index.md` も直した。(2) 行番号: `resolve_tool` は `src/driver.rs:8295`、`audit`・`publish` のサブコマンドの振り分けは `src/main.rs` の `main` の中（4120 行付近）、`with_function_attribute` は `src/llvm_traps.rs:453`。(3) 仕様 5 の `benches` は `benchmarks/` のこと（`benches/` はない）。仕様と設計の中身に食い違いはなかったので、上の読み替えだけで実装した。
+
+### 実装したこと（手順ごと）
+
+1. `tests/macos_hardening.mjs`（H1）: 仕様 4 の表のすべての行（PIE、`MH_ALLOW_STACK_EXECUTION`、`maxprot`・`initprot` の W+X、`_pthread_jit_write_protect_np`、ad-hoc の `--options runtime` での同じ出力と終了コード、`lvapp` の `SIGABRT` と entitlements 付きの 7、tzroutines の `___stack_chk_guard`、生成 IR の `ssp` が 0 件）を `-O0`・`-O3` で確かめる。HEAD の出力で通った（停止条件 S2 に当たらない）。`.github/workflows/targets.yml` の M15 の段に足し、段の名前を「macOS application bundles, signing and hardening (M15, M16)」にした。
+2. `tests/macos_signing.rs` の `runtime_has_no_executable_mappings`: `src/runtime` の `.c`・`.h`・`.m` に `PROT_EXEC`・`MAP_JIT`・`pthread_jit_write_protect_np` がないこと。
+3. `src/package.rs`: `MacosSettings` の 4 つの欄、`ui_element` と同じ読み方の `hardened_runtime`・`timestamp`、`sign_identity` の検査、`entitlements` の相対パス。`timestamp` と ad-hoc の検査は節を読み終えた後（キーの順序によらない）で、誤りの位置は `timestamp` の値。`MACOS_KEYS` の文に 4 つを足した（`tests/packages.rs` の M15 の文も）。
+4. `src/app_bundle.rs`: `SignPlan` の 4 つの欄と `SignPlan::of`・`is_ad_hoc`、純粋な関数 `codesign_args`、`signing_conflict`（D6）、`Inputs::read` での entitlements の読み（`info_plist` と同じ読み手）、`Outputs::check` の `output_overwrites_input` に entitlements のファイル、`sign` は `resolve_tool("TSUZURI_CODESIGN", "codesign")`。`src/diagnostic_kinds.rs` に 3 つの kind。`tests/macos_bundle.mjs` に `--stage signing`（G1〜G4・N1）。
+5. `src/notarize.rs`（新規）: `notarize`、`readiness`・`unsuitable`・`submission`・`issues`（純粋な関数）、`#[doc(hidden)] pub fn submit_and_staple(app, profile, &NotarizeTools)`、`NotarizeTools::from_environment`。`src/main.rs` の `notarize_command`・`parse_notarize_arguments`・`--help`、`src/lib.rs`。N2〜N4 は `tests/macos_signing.rs` の `fake_tools`（macOS だけ）が偽の `notarytool`・`stapler` で確かめる。
+6. 手での確認（Developer ID）: 未確認。Developer ID の証明書を持つ機械がない。手順は「テスト計画」の「手での確認」と Reference の `macos-app-bundle.md` に書いた。
+7. D3: 測定のためだけに、`src/llvm.rs` の native の出力の最後で全 `define` に ` ssp`・` sspstrong` を足す一時の変更をしたコンパイラを作り（コミットしていない）、`examples` 8 個の `-O0`・`-O3` と `benchmarks` の `fft`・`ordered`・`tzroutine` の `-O3` で比べた。結果と決定は `docs/benchmarks.md`。停止条件 S4 には当たらない（どちらの属性も Clang が受け付け、3 つの版の出力と終了コードが一致した）。
+8. 文書: `docs/language.md`（`--emit app` の表と署名の段、新しい節「公証（`tsuzuri notarize`）」、macOS の実行ファイルのセキュリティ機能の段落）、`docs/architecture.md`（署名の段と `src/notarize.rs`）、`docs/benchmarks.md`（D3）、`README.md`（機能の一覧、CLI の概要、`--emit` の表、道具の変数、テストの表、検証のコマンド）、`node scripts/gen-docs.mjs`（kind の表）。Tsuzuri-Reference の 9 ページ。
+
+### チケットから外した判断
+
+- **検証の通らない署名も `notarize_signature_unsuitable`**: 仕様 3 は「`--verify --deep --strict` が通り」とだけ書いていた。通らないとき（署名の後にファイルを足したバンドルなど）も、何も送らずに同じ kind で止め、`codesign` の出力を付ける（`codesign` を起動できなければ `external_tool_not_runnable`）。`notarize` の検査の `codesign` も `TSUZURI_CODESIGN` で探す。
+- **誤りの文の末尾に `, then build it again with --emit app`**: 署名を変えるにはバンドルを作り直す必要があるため。
+- **`--keychain-profile` がないときの kind は `usage_error`**: `option_missing_value` は値のない `--keychain-profile`（次の引数が `-` で始まる場合を含む）に使う。`.app` で終わるディレクトリでないパス（ない、ファイル、拡張子が違う）も `usage_error`。
+- **終了コード**: 引数の誤りと macOS でないホストは 2、事前の検査・送信・ステープルの失敗は 1、成功は 0。`--json` は受け付けない（対象外のとおり。`--json` は知らないオプションの `usage_error`）。
+- **`codesign` の失敗の文に確かめ方を足した**: identity が `-` でなければ `security find-identity -v -p codesigning`、`timestamp = true` ならネットワークと `timestamp = false`。
+- **entitlements は manifest のファイルをそのまま `codesign` に渡す**: 読んで検査した後に一時ディレクトリへ写すことはしない（パスはパッケージの根の絶対パス）。
+- **`ditto` は `PATH` の `ditto`**: 変数は足さない（D-55 に登録がない）。
+- **`notarytool log` が失敗したとき**: 不受理の誤りの中に `the log of the submission could not be read (...)` を足し、どの場合も `'<notarytool> log <id> --keychain-profile <名前>' prints the whole log` で終える。`issues` の 1 件は `severity: message (path)`、`message` のない項目は JSON をそのまま出す。
+- **Reference の check-cli-docs が見つけた既存の食い違いも直した**: `options.md` の `--framework`・`-F`・`--rpath`・`TSUZURI_RC`、`diagnostics.md` の `W1011`（M16 の前からの食い違い。std のページの食い違いは量が多いので触れていない）。
+
+### 確かめたこと
+
+- `cargo test --locked --test macos_signing`（7 個。macOS では偽の道具の 1 個を含む）、`--test packages`（24 個）、`--bin tsuzuri parses_notarize_arguments`。
+- `node tests/macos_hardening.mjs target/debug/tsuzuri`、`node tests/macos_bundle.mjs target/debug/tsuzuri`（全段）。
+- GPU のランタイムの再現（Homebrew の `libvulkan` と MoltenVK）: 署名なしで `vulkan sum=24`、hardened runtime の ad-hoc で `vulkan unavailable`（終了コード 3）、`disable-library-validation` 付きで `vulkan sum=24`。
+- `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`（Reference を渡すと、M16 と関係のない std のページの食い違い 3 件だけが残る）、Reference の `check-docs.mjs`（変更した 9 ページ）と `check-cli-docs.mjs --only cli --only codes`。
+- T1・T2 の結果は PR に書く。
+
+### 見つけた制限（報告）
+
+- 本物の Developer ID による署名・公証・ステープル、同じ Team ID で署名した dylib を hardened runtime の下で読むこと（手での確認の 1〜4）は未確認。
+- `notarytool` が公証を受理したときの JSON の形（`id`・`status`）と、`Invalid` のときの終了コードは、Apple の文書の形から作った偽の道具でだけ確かめた。
+- D6 の検査は `embed` だけを見る。`--link`・`[native]` でバンドルの外の dylib をリンクしたアプリと GPU のランタイムは、文書で説明するだけ。
