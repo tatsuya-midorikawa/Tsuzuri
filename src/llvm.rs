@@ -2616,10 +2616,13 @@ entry:\n\
     }
     for id in objc_block_ids {
         let function = &module.functions[id];
-        let b_params: Vec<Type> = if function.signature.parameters.len() == 1 {
-            vec![Type::Unit]
+        // `def f :: i64 -> R` omits the trailing `unit`; `def f :: i64 -> unit -> R` keeps
+        // `&function.signature.parameters[1..] == &[Type::Unit]`, and `objc_callable_body`
+        // passes `i8 0` only when `function.signature.parameters.len() > prefix_len`.
+        let b_params: &[Type] = if function.signature.parameters.len() == 1 {
+            std::slice::from_ref(&Type::Unit)
         } else {
-            function.signature.parameters[1..].to_vec()
+            &function.signature.parameters[1..]
         };
         let b_result = &function.signature.result;
         let wrapper = host_abi::wrapper(
@@ -2627,7 +2630,7 @@ entry:\n\
             function,
             id,
             host_abi::WrapperKind::ObjcBlock {
-                block_params: &b_params,
+                block_params: b_params,
                 block_result: b_result,
             },
             &mut builtins,
