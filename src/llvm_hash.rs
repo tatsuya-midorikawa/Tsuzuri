@@ -175,7 +175,11 @@ impl FunctionEmitter<'_, '_> {
                 infinity | (1u128 << (fraction - 1))
             ));
         }
-        if matches!(ty, Type::Decimal(_)) {
+        if let Type::Decimal(bits @ (32 | 64)) = ty {
+            value = self.value(format!(
+                "call i{bits} @tz_bid{bits}_hash_canonical(i{bits} {value})"
+            ));
+        } else if matches!(ty, Type::Decimal(_)) {
             let output = self.slot(ty);
             self.instruction(format!(
                 "call void @tz_soft_hash_canonical(ptr {output}, ptr %arg0, i32 {})",

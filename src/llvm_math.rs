@@ -50,6 +50,12 @@ impl FunctionEmitter<'_, '_> {
                 &[left, right],
             );
         }
+        if let Type::Decimal(bits @ (32 | 64)) = ty {
+            return self.value(format!(
+                "call i{bits} @tz_bid{bits}_minmax(i{bits} {left}, i{bits} {right}, i32 {})",
+                u8::from(maximum)
+            ));
+        }
         let left = self.spill(ty, left);
         let right = self.spill(ty, right);
         let output = self.slot(ty);
@@ -186,12 +192,18 @@ impl FunctionEmitter<'_, '_> {
             let zero = crate::numeric::float_literal("0.0", ty, Span::default()).unwrap();
             let (bits, raw) = self.math_bits(ty, "%arg0");
             let is_neg = self.value(format!("icmp slt i{bits} {raw}, 0"));
-            let left = self.spill(ty, "%arg0");
-            let right = self.spill(ty, &zero);
-            let ord = self.value(format!(
-                "call i32 @tz_soft_cmp(ptr {left}, ptr {right}, i32 {})",
-                numeric_kind(ty)
-            ));
+            let ord = if matches!(ty, Type::Decimal(32 | 64)) {
+                self.value(format!(
+                    "call i32 @tz_bid{bits}_cmp(i{bits} %arg0, i{bits} {zero})"
+                ))
+            } else {
+                let left = self.spill(ty, "%arg0");
+                let right = self.spill(ty, &zero);
+                self.value(format!(
+                    "call i32 @tz_soft_cmp(ptr {left}, ptr {right}, i32 {})",
+                    numeric_kind(ty)
+                ))
+            };
             let is_zero = self.value(format!("icmp eq i32 {ord}, 0"));
             let is_nan = self.value(format!("icmp eq i32 {ord}, 2"));
             let keep = self.value(format!("or i1 {is_zero}, {is_nan}"));
@@ -215,6 +227,11 @@ impl FunctionEmitter<'_, '_> {
                 && matches!(ty, Type::Binary(32 | 64))
             {
                 return self.math_intrinsic("fma", ty, &["%arg0", "%arg1", "%arg2"]);
+            }
+            if let Type::Decimal(bits @ (32 | 64)) = ty {
+                return self.value(format!(
+                    "call i{bits} @tz_bid{bits}_fma(i{bits} %arg0, i{bits} %arg1, i{bits} %arg2)"
+                ));
             }
             let left = self.spill(ty, "%arg0");
             let right = self.spill(ty, "%arg1");
@@ -273,6 +290,11 @@ impl FunctionEmitter<'_, '_> {
         if operation == MathClamp {
             let valid = if matches!(ty, Type::Binary(32 | 64)) {
                 self.value(format!("fcmp ole {lowered} %arg1, %arg2"))
+            } else if let Type::Decimal(bits @ (32 | 64)) = ty {
+                let order = self.value(format!(
+                    "call i32 @tz_bid{bits}_cmp(i{bits} %arg1, i{bits} %arg2)"
+                ));
+                self.value(format!("icmp sle i32 {order}, 0"))
             } else {
                 let left = self.spill(ty, "%arg1");
                 let right = self.spill(ty, "%arg2");
@@ -351,6 +373,11 @@ impl FunctionEmitter<'_, '_> {
             MathRoundEven => 5,
             _ => unreachable!(),
         };
+        if let Type::Decimal(bits @ (32 | 64)) = ty {
+            return self.value(format!(
+                "call i{bits} @tz_bid{bits}_unary(i{bits} %arg0, i32 {opcode})"
+            ));
+        }
         let input = self.spill(ty, "%arg0");
         let output = self.slot(ty);
         self.instruction(format!(

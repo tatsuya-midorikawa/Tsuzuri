@@ -5549,11 +5549,19 @@ fn build_complete_keyed(
                     .into_iter()
                     .map(OsString::from),
             );
-            for (unit, source, prefix) in [
-                ("numeric", include_str!("runtime/numeric.ll"), "tz_soft_"),
-                ("math", crate::runtime_cache::math_source(), "tz_math_"),
+            for (unit, source, prefixes) in [
+                (
+                    "numeric",
+                    include_str!("runtime/numeric.ll"),
+                    &["tz_soft_", "tz_bid"][..],
+                ),
+                (
+                    "math",
+                    crate::runtime_cache::math_source(),
+                    &["tz_math_"][..],
+                ),
             ] {
-                if runtime_symbols.prefix(prefix) {
+                if prefixes.iter().any(|prefix| runtime_symbols.prefix(prefix)) {
                     numeric_objects.push(compile_runtime_object(
                         unit,
                         source,

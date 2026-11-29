@@ -447,6 +447,13 @@ impl FunctionEmitter<'_, '_> {
             let back = self.value(format!("sub i64 0, {length}"));
             let start = self.value(format!("getelementptr inbounds i8, ptr {end}, i64 {back}"));
             (start, length)
+        } else if let Type::Decimal(bits @ (32 | 64)) = ty {
+            let loaded = self.value(format!("load i{bits}, ptr {operand}"));
+            let count = self.value(format!(
+                "call i32 @tz_bid{bits}_format_spec(ptr {buffer}, i{bits} {loaded}, i32 {flags}, i32 {})",
+                spec.precision.unwrap_or(0)
+            ));
+            (buffer, self.value(format!("zext i32 {count} to i64")))
         } else {
             let count = self.value(format!(
                 "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 {}, i32 {flags}, i32 {})",

@@ -3043,7 +3043,118 @@ entry:\n\
             &string_form.integer_runtime(include_str!("runtime/integer.ll"))?,
         );
     }
-    if runtime_symbols.prefix("tz_soft_") {
+    if runtime_symbols.contains("tz.bid64.add") {
+        runtime_symbols.append(
+            &mut output,
+            "define internal i64 @tz.bid64.add(i64 %a, i64 %b) nounwind {\n\
+             entry:\n\
+               %ta = lshr i64 %a, 53\n\
+               %tb = lshr i64 %b, 53\n\
+               %comb = and i64 %ta, 768\n\
+               %not_hi = icmp ne i64 %comb, 768\n\
+               %same_top = icmp eq i64 %ta, %tb\n\
+               %fast_top = and i1 %not_hi, %same_top\n\
+               br i1 %fast_top, label %same_q, label %slow\n\
+             same_q:\n\
+               %ca = and i64 %a, 9007199254740991\n\
+               %cb = and i64 %b, 9007199254740991\n\
+               %csum = add i64 %ca, %cb\n\
+               %fits = icmp ult i64 %csum, 9007199254740992\n\
+               br i1 %fits, label %done, label %slow\n\
+             done:\n\
+               %head = and i64 %a, -9007199254740992\n\
+               %fast = or i64 %head, %csum\n\
+               ret i64 %fast\n\
+             slow:\n\
+               %res = call i64 @tz_bid64_add(i64 %a, i64 %b)\n\
+               ret i64 %res\n\
+             }\n\n",
+        );
+    }
+    if runtime_symbols.contains("tz.bid64.sub") {
+        runtime_symbols.append(
+            &mut output,
+            "define internal i64 @tz.bid64.sub(i64 %a, i64 %b) nounwind {\n\
+             entry:\n\
+               %bf = xor i64 %b, -9223372036854775808\n\
+               %ta = lshr i64 %a, 53\n\
+               %tbf = lshr i64 %bf, 53\n\
+               %comb = and i64 %ta, 768\n\
+               %not_hi = icmp ne i64 %comb, 768\n\
+               br i1 %not_hi, label %check_top, label %slow\n\
+             check_top:\n\
+               %same_top = icmp eq i64 %ta, %tbf\n\
+               br i1 %same_top, label %same_sign, label %check_opp\n\
+             same_sign:\n\
+               %ca = and i64 %a, 9007199254740991\n\
+               %cb = and i64 %b, 9007199254740991\n\
+               %csum = add i64 %ca, %cb\n\
+               %fits = icmp ult i64 %csum, 9007199254740992\n\
+               br i1 %fits, label %done_same, label %slow\n\
+             done_same:\n\
+               %head = and i64 %a, -9007199254740992\n\
+               %fast = or i64 %head, %csum\n\
+               ret i64 %fast\n\
+             check_opp:\n\
+               %tx = xor i64 %ta, %tbf\n\
+               %opp = icmp eq i64 %tx, 1024\n\
+               br i1 %opp, label %opp_sign, label %slow\n\
+             opp_sign:\n\
+               %ca2 = and i64 %a, 9007199254740991\n\
+               %cb2 = and i64 %b, 9007199254740991\n\
+               %eq = icmp eq i64 %ca2, %cb2\n\
+               br i1 %eq, label %zero_res, label %diff_res\n\
+             zero_res:\n\
+               %qbits = and i64 %ta, 1023\n\
+               %z = shl i64 %qbits, 53\n\
+               ret i64 %z\n\
+             diff_res:\n\
+               %gt = icmp ugt i64 %ca2, %cb2\n\
+               %d1 = sub i64 %ca2, %cb2\n\
+               %d2 = sub i64 %cb2, %ca2\n\
+               %diff = select i1 %gt, i64 %d1, i64 %d2\n\
+               %rtop = select i1 %gt, i64 %ta, i64 %tbf\n\
+               %rhead = shl i64 %rtop, 53\n\
+               %rval = or i64 %rhead, %diff\n\
+               ret i64 %rval\n\
+             slow:\n\
+               %res = call i64 @tz_bid64_sub(i64 %a, i64 %b)\n\
+               ret i64 %res\n\
+             }\n\n",
+        );
+    }
+    if runtime_symbols.contains("tz.bid64.cmp") {
+        runtime_symbols.append(
+            &mut output,
+            "define internal i32 @tz.bid64.cmp(i64 %a, i64 %b) nounwind {\n\
+             entry:\n\
+               %ta = lshr i64 %a, 53\n\
+               %tb = lshr i64 %b, 53\n\
+               %comb = and i64 %ta, 768\n\
+               %not_hi = icmp ne i64 %comb, 768\n\
+               %same_top = icmp eq i64 %ta, %tb\n\
+               %fast_top = and i1 %not_hi, %same_top\n\
+               br i1 %fast_top, label %same_q, label %slow\n\
+             same_q:\n\
+               %ca = and i64 %a, 9007199254740991\n\
+               %cb = and i64 %b, 9007199254740991\n\
+               %gt = icmp ugt i64 %ca, %cb\n\
+               %lt = icmp ult i64 %ca, %cb\n\
+               %gti = zext i1 %gt to i32\n\
+               %lti = zext i1 %lt to i32\n\
+               %ord = sub i32 %gti, %lti\n\
+               %sbit = and i64 %ta, 1024\n\
+               %neg = icmp ne i64 %sbit, 0\n\
+               %nord = sub i32 0, %ord\n\
+               %res_fast = select i1 %neg, i32 %nord, i32 %ord\n\
+               ret i32 %res_fast\n\
+             slow:\n\
+               %res = call i32 @tz_bid64_cmp(i64 %a, i64 %b)\n\
+               ret i32 %res\n\
+             }\n\n",
+        );
+    }
+    if runtime_symbols.prefix("tz_soft_") || runtime_symbols.prefix("tz_bid") {
         if instrumentation.runtime_objects {
             runtime_symbols.append(&mut output, crate::runtime_cache::numeric_declarations());
         } else {
@@ -8961,6 +9072,74 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(converted) = self.half_cast(&expression.ty, to, &value) {
             return converted;
         }
+        match (&expression.ty, to) {
+            (Type::Decimal(32), Type::Decimal(64)) => {
+                return self.value(format!("call i64 @tz_bid32_to_bid64(i32 {value})"));
+            }
+            (Type::Decimal(64), Type::Decimal(32)) => {
+                return self.value(format!("call i32 @tz_bid64_to_bid32(i64 {value})"));
+            }
+            (Type::Integer(from_bits, signed), Type::Decimal(to_bits @ (32 | 64))) => {
+                let sgn = i32::from(*signed);
+                if *from_bits == 128 {
+                    let lo = self.value(format!("trunc i128 {value} to i64"));
+                    let shifted = self.value(format!("lshr i128 {value}, 64"));
+                    let hi = self.value(format!("trunc i128 {shifted} to i64"));
+                    return self.value(format!(
+                        "call i{to_bits} @tz_bid{to_bits}_from_i128(i64 {lo}, i64 {hi}, i32 {sgn})"
+                    ));
+                }
+                let wide = if *from_bits == 64 {
+                    value
+                } else {
+                    let ext = if *signed { "sext" } else { "zext" };
+                    self.value(format!("{ext} i{from_bits} {value} to i64"))
+                };
+                return self.value(format!(
+                    "call i{to_bits} @tz_bid{to_bits}_from_i64(i64 {wide}, i32 {sgn})"
+                ));
+            }
+            (Type::Decimal(from_bits @ (32 | 64)), Type::Integer(to_bits, signed)) => {
+                let sgn = i32::from(*signed);
+                if *to_bits == 128 {
+                    let lo_slot = self.slot(&Type::Integer(64, false));
+                    let hi_slot = self.slot(&Type::Integer(64, false));
+                    self.instruction(format!(
+                        "call void @tz_bid{from_bits}_to_i128(ptr {lo_slot}, ptr {hi_slot}, i{from_bits} {value}, i32 {sgn})"
+                    ));
+                    let lo64 = self.value(format!("load i64, ptr {lo_slot}"));
+                    let hi64 = self.value(format!("load i64, ptr {hi_slot}"));
+                    let lo = self.value(format!("zext i64 {lo64} to i128"));
+                    let hi_ext = self.value(format!("zext i64 {hi64} to i128"));
+                    let hi = self.value(format!("shl i128 {hi_ext}, 64"));
+                    return self.value(format!("or i128 {hi}, {lo}"));
+                }
+                let wide = self.value(format!(
+                    "call i64 @tz_bid{from_bits}_to_i64(i{from_bits} {value}, i32 {to_bits}, i32 {sgn})"
+                ));
+                return if *to_bits == 64 {
+                    wide
+                } else {
+                    self.value(format!("trunc i64 {wide} to i{to_bits}"))
+                };
+            }
+            (Type::Decimal(from_bits @ (32 | 64)), Type::Binary(to_bits @ (32 | 64))) => {
+                let raw = self.value(format!(
+                    "call i{to_bits} @tz_bid{from_bits}_to_f{to_bits}(i{from_bits} {value})"
+                ));
+                return self.value(format!("bitcast i{to_bits} {raw} to {}", self.ty(to)));
+            }
+            (Type::Binary(from_bits @ (32 | 64)), Type::Decimal(to_bits @ (32 | 64))) => {
+                let raw = self.value(format!(
+                    "bitcast {} {value} to i{from_bits}",
+                    self.ty(&expression.ty)
+                ));
+                return self.value(format!(
+                    "call i{to_bits} @tz_bid{to_bits}_from_f{from_bits}(i{from_bits} {raw})"
+                ));
+            }
+            _ => {}
+        }
         let input = self.spill(&expression.ty, &value);
         let output = self.slot(to);
         self.instruction(format!(
@@ -9090,6 +9269,42 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let ty = self.ty(&left.ty);
         if matches!(left.ty, Type::Binary(16)) && self.globals.f16.arithmetic() {
             return self.half_binary(operator, &lhs, &rhs);
+        }
+        if let Type::Decimal(bits @ (32 | 64)) = left.ty {
+            if matches!(operator, Add | Subtract | Multiply | Divide) {
+                if bits == 64 && matches!(operator, Add | Subtract) {
+                    let helper = if operator == Add {
+                        "@tz.bid64.add"
+                    } else {
+                        "@tz.bid64.sub"
+                    };
+                    return self.value(format!("call i64 {helper}(i64 {lhs}, i64 {rhs})"));
+                }
+                let name = match operator {
+                    Add => "add",
+                    Subtract => "sub",
+                    Multiply => "mul",
+                    _ => "div",
+                };
+                return self.value(format!(
+                    "call i{bits} @tz_bid{bits}_{name}(i{bits} {lhs}, i{bits} {rhs})"
+                ));
+            }
+            let order = if bits == 64 {
+                self.value(format!("call i32 @tz.bid64.cmp(i64 {lhs}, i64 {rhs})"))
+            } else {
+                self.value(format!("call i32 @tz_bid32_cmp(i32 {lhs}, i32 {rhs})"))
+            };
+            let (predicate, value) = match operator {
+                Equal => ("eq", 0),
+                NotEqual => ("ne", 0),
+                Less => ("slt", 0),
+                LessEqual => ("sle", 0),
+                Greater => ("eq", 1),
+                GreaterEqual => ("ule", 1),
+                _ => unreachable!("decimal operator checked"),
+            };
+            return self.value(format!("icmp {predicate} i32 {order}, {value}"));
         }
         if matches!(left.ty, Type::Decimal(_) | Type::Binary(16 | 128)) {
             let a = self.spill(&left.ty, &lhs);
@@ -10770,6 +10985,22 @@ fn emit_display(instance: &BuiltinInstance, module: &CheckedModule) -> String {
                 "  %r = call %tz.string @tz.string.from_ascii(ptr %text, i64 %length)\n  ret %tz.string %r\n",
             );
         }
+        Type::Decimal(bits @ (32 | 64)) => {
+            let value = if borrowed {
+                let _ = writeln!(body, "  %value = load {value_type}, ptr %x");
+                "%value"
+            } else {
+                "%x"
+            };
+            let _ = writeln!(
+                body,
+                "  %buffer = alloca [128 x i8], align 16\n\
+                   %count = call i32 @tz_bid{bits}_format(ptr %buffer, {value_type} {value})\n\
+                   %length = zext i32 %count to i64\n\
+                   %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
+                   ret %tz.string %r"
+            );
+        }
         _ => {
             let pointer = if borrowed {
                 "%x"
@@ -10872,6 +11103,28 @@ fn emit_parse(
                %slot = alloca {slot_type}, align 16\n\
                %ok = {call}\n\
                br i1 %ok, label %some, label %none\nsome:\n{load}"
+        );
+    } else if let Type::Decimal(bits @ (32 | 64)) = payload {
+        let (count, count_operand) = match form {
+            StringForm::Utf16 => (String::new(), "%length"),
+            StringForm::Compact => (
+                format!("  %count = and i64 %length, {}\n", strings::MASK),
+                "%count",
+            ),
+        };
+        let _ = writeln!(
+            body,
+            "  %data = extractvalue %tz.string %text, 0\n\
+               %length = extractvalue %tz.string %text, 1\n\
+               %slot = alloca {value_type}, align 16\n\
+               %buffer = alloca [4096 x i8], align 16\n\
+               %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
+               br i1 %ascii, label %parse, label %none\nparse:\n\
+               {count}\
+               %parsed = call i32 @tz_bid{bits}_parse(ptr %slot, ptr %buffer, i64 {count_operand})\n\
+               %ok = icmp ne i32 %parsed, 0\n\
+               br i1 %ok, label %some, label %none\nsome:\n\
+               %value = load {value_type}, ptr %slot"
         );
     } else {
         // The numeric parser reads the ASCII bytes that `to_ascii` wrote, and counts them.
@@ -11176,6 +11429,12 @@ fn console_main(
         Type::Integer(bits, signed) => {
             output.push_str(&integer_text("%result", *bits, *signed));
             output.push_str("  %printed = call i32 @tz.console.write(ptr %text, i64 %length)\n");
+        }
+        Type::Decimal(bits @ (32 | 64)) => {
+            let _ = writeln!(
+                output,
+                "  %buffer = alloca [128 x i8], align 16\n  %count = call i32 @tz_bid{bits}_format(ptr %buffer, i{bits} %result)\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+            );
         }
         _ if ty.is_numeric() => {
             let _ = writeln!(
@@ -11954,13 +12213,18 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(ir.contains("call i32 @tz.integer.format128(ptr %end, i128 %x, i1 true)"));
         // Nothing of the numeric runtime: no formatter and no intrinsic declaration.
         assert!(!ir.contains("tz_soft_"), "{ir}");
+        assert!(!ir.contains("tz_bid"), "{ir}");
         // A float or a decimal, parsed or shown, still links it.
         for source in [
             "def run :: f64 -> string\nfn run x = to_string x",
             "def run :: string -> Maybe<f64>\nfn run text = Parse.parse ref text",
             "def run :: string -> Maybe<d64>\nfn run text = Parse.parse ref text",
         ] {
-            assert!(library(source).contains("tz_soft_"), "{source}");
+            let emitted = library(source);
+            assert!(
+                emitted.contains("tz_soft_") || emitted.contains("tz_bid"),
+                "{source}"
+            );
         }
     }
 
