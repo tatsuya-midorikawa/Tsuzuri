@@ -789,6 +789,21 @@ impl Type {
         matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && types.records[*id].name == "Anchor.Anchor")
     }
 
+    /// M23: `C` when this is the std `ObjC.Weak<C>`. The value holds no `C`, but its thread
+    /// properties are those of `C` (a load makes a strong reference on the thread that loads),
+    /// and its type argument counts as a part of the value where types are walked (`type_arena`).
+    pub(crate) fn objc_weak_target<'a>(&'a self, types: &TypeContext<'_>) -> Option<&'a Type> {
+        match self {
+            Self::Record(id, arguments)
+                if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "ObjC.Weak" =>
+            {
+                arguments.first()
+            }
+            _ => None,
+        }
+    }
+
     /// The std `Owned.Function`, whose environment has no clone (B07).
     pub(crate) fn is_owned_function(&self, types: &TypeContext<'_>) -> bool {
         matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && types.records[*id].name == "Owned.Function")
@@ -1238,6 +1253,9 @@ impl Type {
             Self::Record(id, args) => {
                 !self.is_unsend_record(types)
                     && types.record_fields_all(*id, args, |ty| ty.can_send(types))
+                    && self
+                        .objc_weak_target(types)
+                        .is_none_or(|target| target.can_send(types))
             }
             Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.can_send(types)),
             // Plain data, a tzroutine body (its result was judged where it was made) and a function
@@ -1865,6 +1883,18 @@ pub enum Builtin {
     /// autorelease pool of its own, with the calling tzroutine kept on its OS thread from the push
     /// to the pop (a pool belongs to one thread).
     ObjcWithAutoreleasePool,
+    /// `ObjC.weak :: ref C -> ObjC.Weak<C>` (M23): a weak reference to the object, whose location
+    /// is a heap box that `objc_initWeak` registers.
+    ObjcWeak,
+    /// `ObjC.load_weak :: ref ObjC.Weak<C> -> Maybe<C>` (M23): the object retained
+    /// (`objc_loadWeakRetained`), or `None` once it is deallocated.
+    ObjcLoadWeak,
+    /// `ObjC.copy_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
+    /// same object, in a box of its own (`objc_copyWeak`).
+    ObjcCopyWeak,
+    /// `ObjC.__destroy_weak :: i64 -> unit` (M23): the body of the `Drop` instance of `ObjC.Weak`
+    /// in `std/ObjC.tz` (`objc_destroyWeak` and the free of the box), private to that module.
+    ObjcDestroyWeak,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2533,6 +2563,10 @@ impl Builtin {
         Self::ObjcSel,
         Self::ObjcLiteral,
         Self::ObjcWithAutoreleasePool,
+        Self::ObjcWeak,
+        Self::ObjcLoadWeak,
+        Self::ObjcCopyWeak,
+        Self::ObjcDestroyWeak,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -2940,6 +2974,10 @@ impl Builtin {
             Self::ObjcSel => "ObjC.sel",
             Self::ObjcLiteral => "ObjC.literal",
             Self::ObjcWithAutoreleasePool => "ObjC.with_autorelease_pool",
+            Self::ObjcWeak => "ObjC.weak",
+            Self::ObjcLoadWeak => "ObjC.load_weak",
+            Self::ObjcCopyWeak => "ObjC.copy_weak",
+            Self::ObjcDestroyWeak => "ObjC.__destroy_weak",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -3812,6 +3850,49 @@ impl Builtin {
             ),
             // M02: the expected type decides the result.
             Self::ObjcLiteral => (vec![Concrete(Type::String)], a(), Vec::new()),
+            // M23: the class is the type argument, which `validate_objc_builtins` checks.
+            Self::ObjcWeak => (
+                vec![Reference(Box::new(a()), false)],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Weak",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcLoadWeak => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Weak",
+                        args: vec![a()],
+                    }),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcCopyWeak => (
+                vec![Reference(
+                    Box::new(BuiltinType::Std {
+                        module: "ObjC",
+                        name: "Weak",
+                        args: vec![a()],
+                    }),
+                    false,
+                )],
+                BuiltinType::Std {
+                    module: "ObjC",
+                    name: "Weak",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::ObjcDestroyWeak => (vec![Concrete(Type::I64)], Concrete(Type::Unit), Vec::new()),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -4678,7 +4759,7 @@ impl Builtin {
     }
 
     /// Whether this is a function of the built-in module `ObjC`, which only a direct call names
-    /// and the LLVM lowering emits inline (M01, M02).
+    /// and the LLVM lowering emits inline (M01, M02, M23).
     pub(crate) fn is_objc(self) -> bool {
         matches!(
             self,
@@ -4688,13 +4769,17 @@ impl Builtin {
                 | Self::ObjcDowncast
                 | Self::ObjcSel
                 | Self::ObjcLiteral
+                | Self::ObjcWeak
+                | Self::ObjcLoadWeak
+                | Self::ObjcCopyWeak
         )
     }
 
     /// Whether a reached reference to this builtin needs the Objective-C runtime: the functions of
-    /// `is_objc` and `ObjC.with_autorelease_pool` (M10), which is an ordinary function value.
+    /// `is_objc`, `ObjC.with_autorelease_pool` (M10), which is an ordinary function value, and the
+    /// drop of `ObjC.Weak` (M23).
     pub(crate) fn needs_objc_runtime(self) -> bool {
-        self.is_objc() || self == Self::ObjcWithAutoreleasePool
+        self.is_objc() || matches!(self, Self::ObjcWithAutoreleasePool | Self::ObjcDestroyWeak)
     }
 
     pub(crate) fn is_anchor(self) -> bool {
@@ -11979,6 +12064,7 @@ fn validate_objc_builtins(
             )),
         }
     };
+    validate_objc_weak_types(functions, types)?;
     for function in functions {
         let mut pending = vec![&function.body];
         while let Some(expr) = pending.pop() {
@@ -12016,6 +12102,10 @@ fn validate_objc_builtins(
                     Builtin::ObjcDowncast => {
                         class_of(&instance.types[0], builtin, argument.span)?;
                         class_of(&instance.types[1], builtin, expr.span)?;
+                    }
+                    // M23: the class of the weak reference.
+                    Builtin::ObjcWeak | Builtin::ObjcLoadWeak | Builtin::ObjcCopyWeak => {
+                        class_of(&instance.types[0], builtin, argument.span)?;
                     }
                     Builtin::ObjcSel => {
                         let Some(selector) = constant_string(argument, statics) else {
@@ -12069,6 +12159,73 @@ fn validate_objc_builtins(
                     ),
                     expr.span,
                 ));
+            }
+            expr.try_for_each_child(&mut |child| {
+                pending.push(child);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// M23: `E1005` `objc_target_not_class` where the program writes `ObjC.Weak<T>` with a `T` that
+/// is not an Objective-C object type, in a signature or in the type of an expression of its own
+/// functions. Nothing to do for a program that does not load `std/ObjC.tz`.
+fn validate_objc_weak_types(
+    functions: &[CheckedFunction],
+    types: &TypeContext<'_>,
+) -> Result<(), Diagnostic> {
+    let loaded = types
+        .records
+        .iter()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak");
+    if !loaded {
+        return Ok(());
+    }
+    let mut seen: BTreeSet<Type> = BTreeSet::new();
+    let mut misused = |ty: &Type| -> Option<Type> {
+        if !seen.insert(ty.clone()) {
+            return None;
+        }
+        let found = std::cell::RefCell::new(None);
+        types.reaches(ty, |part| match part.objc_weak_target(types) {
+            Some(target) if !target.is_objc_object() && !target.contains_unknown() => {
+                *found.borrow_mut() = Some(target.clone());
+                true
+            }
+            _ => false,
+        });
+        found.into_inner()
+    };
+    let error = |target: &Type, span: Span| {
+        Diagnostic::of(
+            DiagnosticKind::ObjcTargetNotClass,
+            format!(
+                "'ObjC.Weak' is a weak reference to an Objective-C object: its type argument is an extern class or 'ObjC.Object'; {} is not one",
+                target.display(types)
+            ),
+            span,
+        )
+    };
+    for function in functions
+        .iter()
+        .filter(|function| function.origin.module != ModuleOrigin::Std)
+    {
+        for ty in function
+            .signature
+            .parameters
+            .iter()
+            .chain(std::iter::once(&function.signature.result))
+        {
+            if let Some(target) = misused(ty) {
+                return Err(error(&target, function.span));
+            }
+        }
+        let mut pending = vec![&function.body];
+        while let Some(expr) = pending.pop() {
+            if let Some(target) = misused(&expr.ty) {
+                return Err(error(&target, expr.span));
             }
             expr.try_for_each_child(&mut |child| {
                 pending.push(child);

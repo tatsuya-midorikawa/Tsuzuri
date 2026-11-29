@@ -1,0 +1,376 @@
+//! M23 Phase 2: weak references to Objective-C objects (`ObjC.Weak<C>`, `ObjC.weak`,
+//! `ObjC.load_weak`, `ObjC.copy_weak`).
+//!
+//! The expected shapes are written by hand from clang's lowering of `__weak` (ticket section
+//! 現状 6: `objc_initWeak`, `objc_loadWeakRetained`, `objc_copyWeak`, `objc_destroyWeak`) and from
+//! the ticket's specification 8: the location is a heap box of 8 bytes that never moves, so no
+//! `objc_moveWeak`. `tests/objc_weak.mjs` runs the references against libobjc on a Mac.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tsuzuri::check::CheckedModule;
+use tsuzuri::check::effects::{self, Effect, EffectSet};
+use tsuzuri::diagnostic::{Diagnostic, DiagnosticKind};
+use tsuzuri::target::{Platform, PlatformScope, Triple};
+use tsuzuri::{analyze, llvm};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_tsuzuri")
+}
+
+fn temp_project(label: &str, files: &[(&str, &str)]) -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-m23-{label}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).unwrap();
+    for (path, text) in files {
+        fs::write(root.join(path), text).unwrap();
+    }
+    root
+}
+
+fn accepts(source: &str) -> CheckedModule {
+    analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message))
+}
+
+fn check_err(source: &str) -> Diagnostic {
+    analyze(source).expect_err(source)
+}
+
+fn rejects(source: &str, kind: DiagnosticKind) {
+    let error = check_err(source);
+    assert_eq!(
+        error.kind,
+        Some(kind.id()),
+        "{source}\n{}: {}",
+        error.code,
+        error.message
+    );
+    assert_eq!(error.code, kind.code(), "{source}");
+}
+
+fn apple(module: &CheckedModule, entry: llvm::Entry) -> String {
+    let _guard = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+    let ir = llvm::emit(module, entry).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    // The IR is deterministic.
+    assert_eq!(ir, llvm::emit(module, entry).unwrap());
+    assert!(
+        llvm::duplicate_declarations(&ir).is_empty(),
+        "{:?}",
+        llvm::duplicate_declarations(&ir)
+    );
+    ir
+}
+
+/// The lines of the definition whose `define` line contains `name`, without the braces.
+fn body<'a>(ir: &'a str, name: &str) -> Vec<&'a str> {
+    let mut lines = ir.lines().skip_while(|line| {
+        !(line.starts_with("define ") && line.contains(name) && line.ends_with('{'))
+    });
+    assert!(lines.next().is_some(), "no definition of {name}\n{ir}");
+    lines.take_while(|line| *line != "}").collect()
+}
+
+/// The position of the first line of `lines` that contains `needle`.
+fn at(lines: &[&str], needle: &str) -> usize {
+    lines
+        .iter()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle}\n{}", lines.join("\n")))
+}
+
+const CLASSES: &str = "\
+@trusted
+extern class NSObject : ObjC.Object
+
+@trusted
+extern class NSResponder : NSObject
+
+@trusted
+extern class NSWindow : NSResponder
+
+@trusted
+extern class sync TzShared : NSObject
+
+@trusted
+extern \"tzweak_make\" def make :: unit -> NSWindow
+
+@trusted
+extern \"tzweak_make_shared\" def make_shared :: unit -> TzShared
+";
+
+fn with_classes(rest: &str) -> String {
+    format!("{CLASSES}\n{rest}")
+}
+
+#[test]
+fn accepts_weak_references_in_values() {
+    accepts(&with_classes(
+        "\
+record Controller { window: ObjC.Weak<NSWindow>, others: Vec<ObjC.Weak<NSWindow>> }
+
+def alive :: ref ObjC.Weak<NSWindow> -> bool = \\weak ->
+    let loaded = ObjC.load_weak weak
+    Maybe.is_some (ref loaded)
+
+def keep :: own ObjC.Weak<NSWindow> -> Maybe<ObjC.Weak<NSWindow>> = \\weak -> Maybe.Some weak
+
+export def run :: i64 = \\() ->
+    let window = make ()
+    let weak = ObjC.weak (ref window)
+    let copy = ObjC.copy_weak (ref weak)
+    // A weak reference to a base class: the class comes from the expected type.
+    let base: ObjC.Weak<NSResponder> = ObjC.weak (ObjC.upcast (ref window))
+    let mut others: Vec<ObjC.Weak<NSWindow>> = Vec.empty()
+    Vec.push_mut copy (ref mut others)
+    let controller = Controller { window: weak, others: others }
+    let kept = keep (ObjC.copy_weak (ref controller.window))
+    let pair = (ObjC.copy_weak (ref controller.window), 1)
+    let anchored = Anchor.create (ObjC.copy_weak (ref controller.window))
+    if alive (ref controller.window) && Maybe.is_some (ref kept) && Maybe.is_some (ref (ObjC.load_weak (ref base))) then 1 else 0
+",
+    ));
+}
+
+#[test]
+fn rejects_what_is_not_a_weak_reference_to_an_object() {
+    // The type argument is an object type.
+    rejects(
+        &with_classes("def f :: ObjC.Weak<i64> -> i64 = \\_w -> 1\n0\n"),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    rejects(
+        &with_classes("def f :: unit -> i64 = \\() ->\n    let w = ObjC.weak (ref 5)\n    1\n0\n"),
+        DiagnosticKind::ObjcTargetNotClass,
+    );
+    // A function value of the three functions.
+    rejects(
+        &with_classes(
+            "def f :: unit -> i64 = \\() ->\n    let g: ref ObjC.Weak<NSWindow> -> Maybe<NSWindow> = ObjC.load_weak\n    1\n0\n",
+        ),
+        DiagnosticKind::ObjcBuiltinNotCalled,
+    );
+    // The positions of the C ABI take no weak reference.
+    for declaration in [
+        "@trusted\nextern \"f\" def f :: ObjC.Weak<NSWindow> -> i64",
+        "@trusted\nextern \"f\" def f :: ref ObjC.Weak<NSWindow> -> i64",
+        "@trusted\nextern \"f\" def f :: unit -> ObjC.Weak<NSWindow>",
+        "export def f :: ref ObjC.Weak<NSWindow> -> i64 = \\_w -> 1",
+    ] {
+        rejects(
+            &with_classes(&format!("{declaration}\n0\n")),
+            DiagnosticKind::ObjcObjectPosition,
+        );
+    }
+    // The representation is opaque, and the drop's primitive is private to std.
+    let opaque = check_err(&with_classes(
+        "def f :: ref ObjC.Weak<NSWindow> -> i64 = \\w -> w.location\n0\n",
+    ));
+    assert_eq!(opaque.code, "E1022", "{}", opaque.message);
+    let private = check_err(&with_classes(
+        "def f :: unit -> unit = \\() -> ObjC.__destroy_weak 0\n0\n",
+    ));
+    assert_eq!(private.code, "E1022", "{}", private.message);
+    // It drops through an extern call, so no reusable function value captures it.
+    let captured = check_err(&with_classes(
+        "\
+def f :: unit -> i64 = \\() ->
+    let shared = make_shared ()
+    let weak = ObjC.weak (ref shared)
+    let g = \\() -> Maybe.is_some (ref (ObjC.load_weak (ref weak)))
+    if g () then 1 else 0
+0
+",
+    ));
+    assert_eq!(captured.code, "E1005", "{}", captured.message);
+}
+
+#[test]
+fn has_the_thread_properties_of_its_class() {
+    // A weak reference to a class that is not `sync` stays on its thread, as the class does.
+    let local = check_err(&with_classes(
+        "\
+def main :: unit -> i32 = \\() ->
+    let window = make ()
+    let weak = ObjC.weak (ref window)
+    tzroutine {
+        let _w = weak
+    }
+    0
+",
+    ));
+    assert_eq!(local.code, "E1013", "{}", local.message);
+    // One to a `sync` class moves to a tzroutine.
+    accepts(&with_classes(
+        "\
+def main :: unit -> i32 = \\() ->
+    let shared = make_shared ()
+    let weak = ObjC.weak (ref shared)
+    tzroutine {
+        let loaded = ObjC.load_weak (ref weak)
+        let _alive = Maybe.is_some (ref loaded)
+    }
+    0
+",
+    ));
+}
+
+#[test]
+fn lowers_to_a_box_that_libobjc_registers() {
+    let ir = apple(
+        &accepts(&with_classes(
+            "\
+export def run :: i64 = \\() ->
+    let window = make ()
+    let weak = ObjC.weak (ref window)
+    let copy = ObjC.copy_weak (ref weak)
+    let loaded = ObjC.load_weak (ref copy)
+    if Maybe.is_some (ref loaded) then 1 else 0
+",
+        )),
+        llvm::Entry::Library,
+    );
+    let weak = body(&ir, "@tz.fn.$builtin.ObjC.weak.");
+    let alloc = at(&weak, "call nonnull ptr @tz.alloc(i64 8)");
+    assert!(
+        weak[alloc + 1].contains("call ptr @objc_initWeak(ptr "),
+        "{}",
+        weak.join("\n")
+    );
+    let copy = body(&ir, "@tz.fn.$builtin.ObjC.copy_weak.");
+    let alloc = at(&copy, "call nonnull ptr @tz.alloc(i64 8)");
+    assert!(
+        copy[alloc + 1].contains("call void @objc_copyWeak(ptr "),
+        "{}",
+        copy.join("\n")
+    );
+    let load = body(&ir, "@tz.fn.$builtin.ObjC.load_weak.");
+    at(&load, "call ptr @objc_loadWeakRetained(ptr ");
+    let destroy = body(&ir, "@tz.builtin.ObjC.__destroy_weak(");
+    let call = at(&destroy, "call void @objc_destroyWeak(ptr ");
+    assert!(
+        destroy[call + 1].contains("call void @tz.free(ptr "),
+        "{}",
+        destroy.join("\n")
+    );
+    for declaration in [
+        "declare ptr @objc_initWeak(ptr, ptr)",
+        "declare ptr @objc_loadWeakRetained(ptr)",
+        "declare void @objc_copyWeak(ptr, ptr)",
+        "declare void @objc_destroyWeak(ptr)",
+    ] {
+        assert_eq!(
+            ir.lines().filter(|line| *line == declaration).count(),
+            1,
+            "{declaration}"
+        );
+    }
+    // The box never moves, the load is retained, and no store replaces a location in place.
+    for absent in ["@objc_moveWeak", "@objc_storeWeak", "@objc_loadWeak("] {
+        assert!(!ir.contains(absent), "{absent}");
+    }
+    assert!(llvm::uses_objc(&ir));
+}
+
+#[test]
+fn only_an_apple_target_reaches_a_weak_reference() {
+    let module = accepts(&with_classes(
+        "\
+export def run :: i64 = \\() ->
+    let window = make ()
+    let weak = ObjC.weak (ref window)
+    if Maybe.is_some (ref (ObjC.load_weak (ref weak))) then 1 else 0
+",
+    ));
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap_err();
+    assert_eq!(wasm.kind, Some(DiagnosticKind::AbiNativeOnly.id()));
+    for triple in [Triple::X86_64LinuxGnu, Triple::Aarch64LinuxGnu] {
+        let _guard = PlatformScope::enter(Platform::new(Some(triple)));
+        let other = llvm::emit(&module, llvm::Entry::Library).unwrap_err();
+        assert_eq!(other.kind, Some(DiagnosticKind::AbiAppleOnly.id()));
+    }
+}
+
+#[test]
+fn has_the_effect_extern_and_needs_ffi() {
+    let module = accepts(&with_classes(
+        "\
+def make_weak :: ref NSWindow -> ObjC.Weak<NSWindow> = \\window -> ObjC.weak window
+
+def read :: ref ObjC.Weak<NSWindow> -> bool = \\weak -> Maybe.is_some (ref (ObjC.load_weak weak))
+0
+",
+    ));
+    let summary = effects::summarize(
+        &module,
+        effects::Options::new(effects::Scope::All, EffectSet::ALL),
+    )
+    .unwrap();
+    let effects_of = |name: &str| {
+        let id = module
+            .functions
+            .iter()
+            .position(|function| function.name == name)
+            .unwrap();
+        summary.summary(id).effects
+    };
+    let made = effects_of("make_weak");
+    assert!(made.contains(Effect::Extern));
+    assert!(made.contains(Effect::Alloc));
+    let read = effects_of("read");
+    assert!(read.contains(Effect::Extern));
+    let impure = check_err(&with_classes(
+        "pure def f :: ref NSWindow -> bool = \\w -> Maybe.is_some (ref (ObjC.load_weak (ref (ObjC.weak w))))\n0\n",
+    ));
+    assert_eq!(impure.code, "E1029", "{}", impure.message);
+    let root = temp_project(
+        "ffi",
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"weak\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = []\n",
+            ),
+            (
+                "Main.tz",
+                &with_classes(
+                    "def main :: unit -> i32 = \\() ->\n    let window = make ()\n    let weak = ObjC.weak (ref window)\n    0\n",
+                ),
+            ),
+        ],
+    );
+    let output = Command::new(bin())
+        .arg("check")
+        .arg(&root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("'ObjC.weak'"), "{text}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_program_without_weak_references_loads_no_code_of_them() {
+    // `std/ObjC.tz` is loaded by every program that names `ObjC`; one that makes no weak
+    // reference emits nothing of it.
+    let ir = apple(
+        &accepts(&with_classes(
+            "export def run :: i64 = \\() ->\n    let window = make ()\n    let other = ObjC.retain (ref window)\n    1\n",
+        )),
+        llvm::Entry::Library,
+    );
+    for absent in [
+        "Weak",
+        "objc_initWeak",
+        "objc_destroyWeak",
+        "__destroy_weak",
+    ] {
+        assert!(!ir.contains(absent), "{absent}\n{ir}");
+    }
+}

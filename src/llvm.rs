@@ -9494,7 +9494,8 @@ fn emit_builtin(
                 || builtin.is_wait()
                 || builtin.is_context()
                 || builtin.is_anchor()
-                || builtin == Builtin::ObjcWithAutoreleasePool =>
+                || builtin == Builtin::ObjcWithAutoreleasePool
+                || builtin == Builtin::ObjcDestroyWeak =>
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9655,6 +9656,9 @@ fn emit_typed_builtin(
         emitter.routine_builtin(instance.builtin, ty)
     } else if instance.builtin == Builtin::ObjcWithAutoreleasePool {
         emitter.objc_with_autorelease_pool(ty)
+    } else if instance.builtin == Builtin::ObjcDestroyWeak {
+        emitter.objc_destroy_weak("%arg0");
+        "0".to_owned()
     } else if instance.builtin.is_main_thread() {
         emitter.main_thread_builtin(instance.builtin, ty)
     } else if instance.builtin.is_channel() {

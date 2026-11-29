@@ -620,6 +620,19 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         ObjcWithAutoreleasePool => {
             facts(Some(Effect::Extern), false, false, false, true, false, None)
         }
+        // M23: a weak reference is a heap box that libobjc registers; making one allocates it.
+        ObjcWeak | ObjcCopyWeak => {
+            facts(Some(Effect::Extern), true, true, false, false, false, None)
+        }
+        ObjcLoadWeak | ObjcDestroyWeak => facts(
+            Some(Effect::Extern),
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+        ),
         // W23: `Anchor` stores and borrows values in the runtime's anchor table.
         AnchorCreate | AnchorCreateShared => {
             facts(Some(Effect::Atomic), true, true, false, false, false, None)
