@@ -337,6 +337,16 @@ fn nested_code_is_listed_deepest_first() {
         }
         other => panic!("{other:?}"),
     }
+    fs::remove_dir_all(outer.join("Versions/A/Helpers/Updater.app")).unwrap();
+    // A plug-in whose executable sits at its root is refused too: only a framework's own executable is
+    // left out of the list.
+    write("Versions/A/PlugIns/Plugin.bundle/Plugin", &mach_o);
+    match nested_code(&outer) {
+        Err(NestedCodeError::UnsupportedBundle(path)) => {
+            assert_eq!(path, Path::new("Versions/A/PlugIns/Plugin.bundle"))
+        }
+        other => panic!("{other:?}"),
+    }
     fs::remove_dir_all(&root).unwrap();
 }
 

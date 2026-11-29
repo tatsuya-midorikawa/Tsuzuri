@@ -135,15 +135,17 @@ pub enum NestedCodeError {
 /// deterministic. A framework without nested code gives an empty list, which keeps M15's signatures.
 pub fn nested_code(framework: &Path) -> Result<Vec<PathBuf>, NestedCodeError> {
     let mut found = Vec::new();
-    collect_nested(framework, Path::new(""), Path::new(""), 0, &mut found)?;
+    collect_nested(framework, Some(Path::new("")), Path::new(""), 0, &mut found)?;
     Ok(found)
 }
 
-/// Adds the code below `root/directory` to `found`; `bundle` is the framework that `directory` is in, both
-/// relative to `root`.
+/// Adds the code below `root/directory` to `found`. `framework` is the framework that `directory` is in,
+/// relative to `root` (`""` is the embedded framework itself), whose executable is not listed; it is
+/// `None` inside a bundle of another kind, where every Mach-O file counts, so that a plug-in whose
+/// executable sits at its root (`Plugin.bundle/Plugin`) is refused like one in `Contents/MacOS`.
 fn collect_nested(
     root: &Path,
-    bundle: &Path,
+    framework: Option<&Path>,
     directory: &Path,
     depth: usize,
     found: &mut Vec<PathBuf>,
@@ -158,10 +160,12 @@ fn collect_nested(
         .collect::<Result<Vec<_>, _>>()
         .map_err(io)?;
     entries.sort_by_key(fs::DirEntry::file_name);
-    let main = bundle
-        .file_stem()
-        .map_or_else(|| root.file_stem(), Some)
-        .map(OsStr::to_owned);
+    let main = framework.and_then(|framework| {
+        framework
+            .file_stem()
+            .map_or_else(|| root.file_stem(), Some)
+            .map(OsStr::to_owned)
+    });
     for entry in entries {
         let relative = directory.join(entry.file_name());
         let kind = entry
@@ -173,26 +177,28 @@ fn collect_nested(
         if kind.is_dir() {
             let extension = relative.extension().and_then(OsStr::to_str);
             if extension == Some("framework") {
-                collect_nested(root, &relative, &relative, depth + 1, found)?;
+                collect_nested(root, Some(&relative), &relative, depth + 1, found)?;
                 found.push(relative);
             } else if extension.is_some_and(|extension| OTHER_CODE_BUNDLES.contains(&extension)) {
                 let mut inside = Vec::new();
-                collect_nested(root, &relative, &relative, depth + 1, &mut inside)?;
+                collect_nested(root, None, &relative, depth + 1, &mut inside)?;
                 if !inside.is_empty() {
                     return Err(NestedCodeError::UnsupportedBundle(relative));
                 }
             } else {
-                collect_nested(root, bundle, &relative, depth + 1, found)?;
+                collect_nested(root, framework, &relative, depth + 1, found)?;
             }
         } else if kind.is_file() {
             // The executable of the framework: `<Name>` at its root, or in `Versions/<version>`.
-            let parent = relative.parent().unwrap_or(Path::new(""));
-            let in_version = parent.parent().is_some_and(|versions| {
-                versions.file_name() == Some(OsStr::new("Versions"))
-                    && versions.parent() == Some(bundle)
-            });
-            if relative.file_name() == main.as_deref() && (parent == bundle || in_version) {
-                continue;
+            if let (Some(framework), Some(main)) = (framework, main.as_deref()) {
+                let parent = relative.parent().unwrap_or(Path::new(""));
+                let in_version = parent.parent().is_some_and(|versions| {
+                    versions.file_name() == Some(OsStr::new("Versions"))
+                        && versions.parent() == Some(framework)
+                });
+                if relative.file_name() == Some(main) && (parent == framework || in_version) {
+                    continue;
+                }
             }
             let mut prefix = Vec::new();
             fs::File::open(root.join(&relative))
