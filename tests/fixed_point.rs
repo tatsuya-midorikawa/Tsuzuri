@@ -205,3 +205,44 @@ fn check_all =
         Some(DiagnosticKind::PrivateStdPrimitive.id())
     );
 }
+
+#[cfg(feature = "fast-backend")]
+#[test]
+fn fast_backend_translates_fixed_point_fixture() {
+    use std::path::Path;
+    use tsuzuri::backend::{self, Options};
+    use tsuzuri::driver::Project;
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fixed_point");
+    let module = Project::load_for_tests(&dir).unwrap().analyze().unwrap();
+    for triple in [
+        Triple::X86_64LinuxGnu,
+        Triple::Aarch64LinuxGnu,
+        Triple::Aarch64AppleDarwin,
+    ] {
+        let platform = Platform::new(Some(triple));
+        for entry in [llvm::Entry::Library, llvm::Entry::TestRunner] {
+            let ir = {
+                let _scope = PlatformScope::enter(platform);
+                llvm::emit(&module, entry).unwrap()
+            };
+            let bytes = backend::compile(
+                &ir,
+                &Options {
+                    platform,
+                    threads: 2,
+                    verify: true,
+                },
+            )
+            .unwrap_or_else(|e| panic!("{triple:?} {entry:?}: {}", e.message));
+            assert!(!bytes.is_empty());
+        }
+    }
+    let wasm_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    for multivalue in [false, true] {
+        let bytes = backend::compile_wasm(&wasm_ir, 2, multivalue)
+            .unwrap_or_else(|e| panic!("wasm multivalue={multivalue}: {}", e.message));
+        assert!(!bytes.is_empty());
+    }
+}

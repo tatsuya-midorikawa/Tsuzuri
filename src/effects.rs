@@ -2028,11 +2028,18 @@ impl<'s, 'a> Scan<'s, 'a> {
                     BinaryOp::Add if left.ty.is_string() => {
                         self.source(Effect::Alloc, span, "string-concat");
                     }
-                    BinaryOp::Divide | BinaryOp::Remainder if integer => {
+                    BinaryOp::Divide | BinaryOp::Remainder
+                        if integer || expression.ty.is_fixed_point() =>
+                    {
                         let exempt = match (&right.kind, &right.ty) {
                             (K::Int(value), Type::Integer(bits, signed)) => {
                                 *value != 0
                                     && (!*signed
+                                        || *value != (u128::MAX >> (128 - u32::from(*bits))))
+                            }
+                            (K::Int(value), Type::FixedPoint(bits, _)) => {
+                                *value != 0
+                                    && (*operator == BinaryOp::Divide
                                         || *value != (u128::MAX >> (128 - u32::from(*bits))))
                             }
                             _ => false,

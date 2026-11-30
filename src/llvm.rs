@@ -3162,6 +3162,7 @@ entry:\n\
             let helper = format!(
                 "define internal {{ i64, i1 }} @{sym}(i64 %a, i64 %b) nounwind {{\n\
                  entry:\n\
+                   %st = alloca i32, align 4\n\
                    %na = icmp slt i64 %a, 0\n\
                    %nb = icmp slt i64 %b, 0\n\
                    %neg = xor i1 %na, %nb\n\
@@ -3193,7 +3194,6 @@ entry:\n\
                    %p1 = insertvalue {{ i64, i1 }} %p0, i1 false, 1\n\
                    ret {{ i64, i1 }} %p1\n\
                  slow:\n\
-                   %st = alloca i32, align 4\n\
                    %sres = call i64 @tz_fix64_mul_mode(i64 %a, i64 %b, i32 {scale}, i32 0, ptr %st)\n\
                    %stval = load i32, ptr %st\n\
                    %sovf = icmp ne i32 %stval, 0\n\

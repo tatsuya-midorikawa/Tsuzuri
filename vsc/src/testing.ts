@@ -130,7 +130,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		for (const document of vscode.workspace.textDocuments) {
 			if (document.languageId === 'tsuzuri' && document.uri.scheme === 'file') {
 				const found = await projectRootFor(document.uri);
-				if (await documentHasProject(document.uri, found)) { used.add(found.root); }
+				if (await documentHasProject(document.uri, found, document)) { used.add(found.root); }
 			}
 		}
 		return used;
@@ -174,7 +174,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const used = await usedRoots();
 		const stale: string[] = [];
 		for (const root of [...roots.keys()]) {
-			if (!used.has(root) && (!(await directoryExists(root)) || (await directoryRoot(root)).root !== root)) { stale.push(root); }
+			if (!used.has(root) && (!(await directoryExists(root)) || !(await projectRoots.hasSources(root)) || (await directoryRoot(root)).root !== root)) { stale.push(root); }
 		}
 		stale.forEach(removeProject);
 		for (const root of used) { addProject(root); }

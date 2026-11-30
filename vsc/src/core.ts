@@ -150,6 +150,15 @@ export class ProjectRoots {
 		}
 	}
 
+	/** Whether `directory` holds a project marker or at least one Tsuzuri source file below it. */
+	async hasSources(directory: string): Promise<boolean> {
+		if (await this.files.exists(path.join(directory, 'Tsuzuri.toml')) || await this.files.exists(path.join(directory, 'Main.tz'))) {
+			return true;
+		}
+		const contents = await this.holds(this.cache, directory);
+		return contents.holds || contents.sources > 0;
+	}
+
 	/**
 	 * The root of `file`, or of the directory `file`, in the workspace folder `workspaceRoot`. The workspace folder is a
 	 * directory also when it was deleted, so that its root is not the folder above it.

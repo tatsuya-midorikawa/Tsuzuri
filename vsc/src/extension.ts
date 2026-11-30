@@ -40,7 +40,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			const found = await projectRootFor(document.uri);
 			// A document left open in a folder that was deleted or moved has no project: its root would be a directory that
 			// does not exist or one above the deleted folder, whose server could not read the document either (G40 D4).
-			return { ...found, readable: pending.has(found.root) || clients.has(found.root) || await documentHasProject(document.uri, found) };
+			return { ...found, readable: pending.has(found.root) || clients.has(found.root) || await documentHasProject(document.uri, found, document) };
 		}, found => {
 			const { root, remaining, configured } = found;
 			if (!found.readable) {
@@ -128,11 +128,19 @@ export async function activate(context: vscode.ExtensionContext) {
 	async function reroot() {
 		projectRoots.clear();
 		await Promise.allSettled(pending.values());
+		const used = new Set<string>();
+		for (const document of vscode.workspace.textDocuments) {
+			if (document.languageId === 'tsuzuri' && document.uri.scheme === 'file') {
+				const found = await projectRootFor(document.uri);
+				if (await documentHasProject(document.uri, found, document)) { used.add(found.root); }
+			}
+		}
 		const stale: string[] = [];
 		for (const [root, kind] of kinds) {
 			if (kind.configured) { continue; }
 			const found = await directoryRoot(root);
-			if (found.root !== root || found.remaining !== kind.remaining || !(await directoryExists(root))) { stale.push(root); }
+			const emptyUnused = !used.has(root) && !kind.remaining && !(await projectRoots.hasSources(root));
+			if (emptyUnused || found.root !== root || found.remaining !== kind.remaining || !(await directoryExists(root))) { stale.push(root); }
 		}
 		await Promise.all(stale.map(stop));
 		await Promise.all(vscode.workspace.textDocuments.map(document => open(document).catch(error => output.appendLine(String(error)))));

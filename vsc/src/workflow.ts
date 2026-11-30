@@ -67,7 +67,11 @@ export async function projectRootFor(resource?: vscode.Uri, directory = false): 
  * was deleted or moved has none, also when the walk up from it ends at a folder above that remains; a root of
  * `tsuzuri.projectPath` must exist itself (G40 D4).
  */
-export function documentHasProject(uri: vscode.Uri, found: ResourceRoot): Promise<boolean> {
+export async function documentHasProject(uri: vscode.Uri, found: ResourceRoot, document?: vscode.TextDocument): Promise<boolean> {
+	// A clean saved document whose file was already unlinked during recursive directory deletion has no project either.
+	if (document && document.isDirty === false && !document.isUntitled && !(await exists(uri.fsPath))) {
+		return false;
+	}
 	// Any other root is the document's directory or one above it, which exists when the document's directory does.
 	return directoryExists(found.configured ? found.root : path.dirname(uri.fsPath));
 }

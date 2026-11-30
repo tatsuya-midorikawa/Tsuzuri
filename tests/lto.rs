@@ -947,8 +947,12 @@ fn the_c_runtime_is_merged_into_the_bitcode_and_hidden() {
     assert_eq!(defined(&nm, &bitcode, "TDBR"), exports);
     let weak = defined(&nm, &bitcode, "WV");
     assert!(
-        weak.iter()
-            .all(|name| name.starts_with("tz_soft_") || name.starts_with("tsuzuri_")),
+        weak.iter().all(|name| {
+            name.starts_with("tz_soft_")
+                || name.starts_with("tz_bid")
+                || name.starts_with("tz_fix")
+                || name.starts_with("tsuzuri_")
+        }),
         "{weak:?}"
     );
     let host = write(&directory, "host.c", TZROUTINE_HOST);
