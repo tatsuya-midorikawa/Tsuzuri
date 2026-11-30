@@ -303,6 +303,8 @@ pub struct Program {
     pub constants: Vec<ConstDecl>,
     pub externs: Vec<SignatureDecl>,
     pub extern_types: Vec<ExternTypeDecl>,
+    /// `extern interface` declarations: COM interfaces as owned vtable handles (W25).
+    pub extern_interfaces: Vec<ExternInterfaceDecl>,
     /// `extern class` declarations: Objective-C classes as types (M01, M03).
     pub extern_classes: Vec<ExternClassDecl>,
     /// `extern category` declarations: more members of an Objective-C class (M02).
@@ -921,13 +923,18 @@ pub enum HandleKind {
     /// `extern class main C`: one strong reference to an Objective-C object that only the process
     /// main thread may use, like `Main` (M09).
     ObjcMain,
+    /// `extern interface I` and `Com.IUnknown`: one strong reference to a COM interface pointer,
+    /// released through vtable slot 2 on drop and bound to its OS thread like `Local` (W25).
+    Interface,
 }
 
 impl HandleKind {
-    /// The modifier after `extern type`; an Objective-C class is not written as an `extern type`.
+    /// The modifier after `extern type`; an Objective-C class or COM interface is not written as an `extern type`.
     pub fn keyword(self) -> Option<&'static str> {
         match self {
-            Self::Owned | Self::ObjcLocal | Self::ObjcSync | Self::ObjcMain => None,
+            Self::Owned | Self::ObjcLocal | Self::ObjcSync | Self::ObjcMain | Self::Interface => {
+                None
+            }
             Self::Copy => Some("copy"),
             Self::Local => Some("local"),
             Self::Main => Some("main"),
@@ -943,7 +950,8 @@ impl HandleKind {
             | Self::ObjcLocal
             | Self::ObjcSync
             | Self::Main
-            | Self::ObjcMain => false,
+            | Self::ObjcMain
+            | Self::Interface => false,
         }
     }
 
@@ -953,10 +961,10 @@ impl HandleKind {
     }
 
     /// Bound to one OS thread, the one that created it or the process main thread: neither Send
-    /// nor Sync, and the code that touches it is `pinned` (W19, M01, M09).
+    /// nor Sync, and the code that touches it is `pinned` (W19, M01, M09, W25).
     pub fn thread_bound(self) -> bool {
         match self {
-            Self::Local | Self::ObjcLocal | Self::Main | Self::ObjcMain => true,
+            Self::Local | Self::ObjcLocal | Self::Main | Self::ObjcMain | Self::Interface => true,
             Self::Owned | Self::Copy | Self::ObjcSync => false,
         }
     }
@@ -966,7 +974,12 @@ impl HandleKind {
     pub fn main_thread(self) -> bool {
         match self {
             Self::Main | Self::ObjcMain => true,
-            Self::Owned | Self::Copy | Self::Local | Self::ObjcLocal | Self::ObjcSync => false,
+            Self::Owned
+            | Self::Copy
+            | Self::Local
+            | Self::ObjcLocal
+            | Self::ObjcSync
+            | Self::Interface => false,
         }
     }
 
@@ -974,16 +987,88 @@ impl HandleKind {
     pub fn objc(self) -> bool {
         match self {
             Self::ObjcLocal | Self::ObjcSync | Self::ObjcMain => true,
-            Self::Owned | Self::Copy | Self::Local | Self::Main => false,
+            Self::Owned | Self::Copy | Self::Local | Self::Main | Self::Interface => false,
         }
+    }
+
+    /// A strong reference to a COM interface, which a drop releases via vtable slot 2 (W25).
+    pub fn interface(self) -> bool {
+        matches!(self, Self::Interface)
     }
 
     /// Whether several threads may share a borrow of the value.
     pub fn syncable(self) -> bool {
         match self {
             Self::Copy | Self::ObjcSync => true,
-            Self::Owned | Self::Local | Self::ObjcLocal | Self::Main | Self::ObjcMain => false,
+            Self::Owned
+            | Self::Local
+            | Self::ObjcLocal
+            | Self::Main
+            | Self::ObjcMain
+            | Self::Interface => false,
         }
+    }
+}
+
+/// The built-in root of every `extern interface` chain: COM's `IUnknown` (W25).
+pub const COM_IUNKNOWN: &str = "Com.IUnknown";
+
+/// `extern interface Name : Base "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" { methods }`: a COM
+/// interface as a type (W25).
+#[derive(Clone, Debug)]
+pub struct ExternInterfaceDecl {
+    pub doc: Option<Documentation>,
+    pub visibility: Visibility,
+    pub name: Ident,
+    pub base: TypeExpr,
+    /// The 16-byte IID in COM `GUID` binary layout, and the span of its string literal.
+    pub iid: ([u8; 16], Span),
+    pub methods: Vec<InterfaceMethod>,
+    /// The span of `@trusted` before the declaration (E15).
+    pub trusted: Option<Span>,
+}
+
+impl ExternInterfaceDecl {
+    pub fn header(&self) -> String {
+        self.header_with(&self.name.text)
+    }
+
+    pub fn header_with(&self, name: &str) -> String {
+        format!(
+            "extern interface {name} : {} \"{}\"",
+            crate::docgen::type_text(&self.base),
+            crate::com::format_uuid(&self.iid.0)
+        )
+    }
+}
+
+/// A method of an `extern interface` (W25).
+#[derive(Clone, Debug)]
+pub struct InterfaceMethod {
+    pub doc: Option<Documentation>,
+    /// `@count(position, length)` attributes before the method (W25 Phase 3), 1-based on the
+    /// method's declared parameters.
+    pub counts: Vec<(u32, CountLength, Span)>,
+    pub name: Ident,
+    pub parameters: Vec<TypeExpr>,
+    pub result: TypeExpr,
+}
+
+impl InterfaceMethod {
+    pub fn header(&self) -> String {
+        let mut out = String::new();
+        for &(pos, len, _) in &self.counts {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "@count({pos}, {}) ", len.name());
+        }
+        out.push_str(&self.name.text);
+        out.push_str(" :: ");
+        for parameter in &self.parameters {
+            out.push_str(&crate::docgen::type_text(parameter));
+            out.push_str(" -> ");
+        }
+        out.push_str(&crate::docgen::type_text(&self.result));
+        out
     }
 }
 

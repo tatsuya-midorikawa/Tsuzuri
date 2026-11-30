@@ -240,6 +240,10 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ObjcSetState
         | Builtin::ObjcCopyBlock
         | Builtin::ObjcCallBlock
+        | Builtin::ComClone
+        | Builtin::ComCast
+        | Builtin::ComCreate
+        | Builtin::ComIid
         | Builtin::ListCons
         | Builtin::ListTail
         | Builtin::ArrayConcat

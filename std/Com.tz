@@ -1,0 +1,5 @@
+/// A type-checked COM interface identifier (`REFIID`) for the interface `'i` (W25 Phase 2).
+/// Obtain its value with `Com.iid` where an `extern` function or COM method takes `Com.Iid<'i>`
+/// and returns `Result<'i, i32>` or `Result<Maybe<'i>, i32>`; at the native C ABI it passes a
+/// pointer to the 16-byte IID constant of `'i`.
+record Iid<'i> { address: i64 }

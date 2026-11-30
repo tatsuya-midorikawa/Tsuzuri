@@ -9247,6 +9247,7 @@ pub(super) fn specialize(
         weak_symbols: module.weak_symbols,
         compound_assigns: module.compound_assigns,
         objc,
+        com: module.com,
     })
 }
 

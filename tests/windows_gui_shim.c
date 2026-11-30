@@ -367,4 +367,31 @@ void w12_gui_start_idle_thread(int64_t (*cb)(int64_t)) {
     while (InterlockedCompareExchange(&g_w12_idle_ready, 0, 0) == 0) SwitchToThread();
 }
 
+/* W25 Phase 2: STA timer that closes a `#32770` modal dialog (such as IFileOpenDialog::Show) on the current thread. */
+static BOOL CALLBACK tz_close_thread_dialog_enum(HWND hwnd, LPARAM lparam) {
+    (void)lparam;
+    WCHAR cls[64];
+    if (GetClassNameW(hwnd, cls, 64) > 0 && lstrcmpW(cls, L"#32770") == 0) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void CALLBACK tz_close_later_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time) {
+    (void)hwnd;
+    (void)msg;
+    (void)time;
+    if (!EnumThreadWindows(GetCurrentThreadId(), tz_close_thread_dialog_enum, 0)) {
+        KillTimer(NULL, id);
+    }
+}
+
+void w25_gui_close_later(int32_t delay_ms) {
+    UINT elapse = delay_ms > 0 ? (UINT)delay_ms : 10u;
+    (void)SetTimer(NULL, 0, elapse, tz_close_later_timer_proc);
+}
+
+
+
 

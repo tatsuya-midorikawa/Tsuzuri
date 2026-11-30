@@ -285,7 +285,8 @@ unit_enum!(HandleKind {
     Main,
     ObjcLocal,
     ObjcSync,
-    ObjcMain
+    ObjcMain,
+    Interface
 });
 unit_enum!(DataAccess { Read, Address });
 unit_enum!(LinkKind { Library, Framework });
@@ -570,6 +571,7 @@ impl Wire for Program {
             constants,
             externs,
             extern_types,
+            extern_interfaces,
             extern_classes,
             extern_categories,
             extern_protocols,
@@ -604,6 +606,7 @@ impl Wire for Program {
         constants.put(out)?;
         externs.put(out)?;
         extern_types.put(out)?;
+        extern_interfaces.put(out)?;
         extern_classes.put(out)?;
         extern_categories.put(out)?;
         extern_protocols.put(out)?;
@@ -649,6 +652,7 @@ impl Wire for Program {
             constants: Vec::get(input)?,
             externs: Vec::get(input)?,
             extern_types: Vec::get(input)?,
+            extern_interfaces: Vec::get(input)?,
             extern_classes: Vec::get(input)?,
             extern_categories: Vec::get(input)?,
             extern_protocols: Vec::get(input)?,
@@ -1328,6 +1332,106 @@ impl Wire for ExternTypeDecl {
             kind: HandleKind::get(input)?,
             kind_span: Option::get(input)?,
             name: Ident::get(input)?,
+        })
+    }
+}
+
+impl Wire for ExternInterfaceDecl {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let ExternInterfaceDecl {
+            doc,
+            visibility,
+            name,
+            base,
+            iid,
+            methods,
+            trusted,
+        } = self;
+        put_doc(doc, out)?;
+        visibility.put(out)?;
+        name.put(out)?;
+        base.put(out)?;
+        for byte in &iid.0 {
+            byte.put(out)?;
+        }
+        iid.1.put(out)?;
+        methods.put(out)?;
+        trusted.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        let doc = Option::get(input)?;
+        let visibility = Visibility::get(input)?;
+        let name = Ident::get(input)?;
+        let base = TypeExpr::get(input)?;
+        let mut iid_bytes = [0u8; 16];
+        for slot in &mut iid_bytes {
+            *slot = u8::get(input)?;
+        }
+        let iid_span = Span::get(input)?;
+        Ok(ExternInterfaceDecl {
+            doc,
+            visibility,
+            name,
+            base,
+            iid: (iid_bytes, iid_span),
+            methods: Vec::get(input)?,
+            trusted: Option::get(input)?,
+        })
+    }
+}
+
+impl Wire for InterfaceMethod {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let InterfaceMethod {
+            doc,
+            counts,
+            name,
+            parameters,
+            result,
+        } = self;
+        put_doc(doc, out)?;
+        counts.len().put(out)?;
+        for (pos, len, span) in counts {
+            pos.put(out)?;
+            (match len {
+                CountLength::I32 => 0u8,
+                CountLength::I32U => 1u8,
+                CountLength::I64 => 2u8,
+                CountLength::I64U => 3u8,
+                CountLength::None => 4u8,
+            })
+            .put(out)?;
+            span.put(out)?;
+        }
+        name.put(out)?;
+        parameters.put(out)?;
+        result.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        let doc = Option::get(input)?;
+        let n = usize::get(input)?;
+        let mut counts = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let pos = u32::get(input)?;
+            let len = match u8::get(input)? {
+                0 => CountLength::I32,
+                1 => CountLength::I32U,
+                2 => CountLength::I64,
+                3 => CountLength::I64U,
+                4 => CountLength::None,
+                5..=u8::MAX => return Err(Invalid),
+            };
+            let span = Span::get(input)?;
+            counts.push((pos, len, span));
+        }
+        Ok(InterfaceMethod {
+            doc,
+            counts,
+            name: Ident::get(input)?,
+            parameters: Vec::get(input)?,
+            result: TypeExpr::get(input)?,
         })
     }
 }
@@ -3619,7 +3723,7 @@ add_one 41
     }
 
     const GOLDEN: &str = concat!(
-        "000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
+        "00000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
         "036936341b1e01000000000100016626270100000000000000010178393a010000036936342b2e01",
         "00000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",

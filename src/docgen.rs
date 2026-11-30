@@ -482,6 +482,26 @@ fn render_declarations(program: &Program) -> String {
             section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
         ));
     }
+    for declaration in &program.extern_interfaces {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let mut code = declaration.header();
+        code.push_str(" {");
+        for method in &declaration.methods {
+            code.push_str("\n    ");
+            code.push_str(&method.header());
+        }
+        code.push_str(if declaration.methods.is_empty() {
+            "}"
+        } else {
+            "\n}"
+        });
+        declarations.push((
+            declaration.name.span.start,
+            section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
+        ));
+    }
     for declaration in &program.records {
         if declaration.visibility == Visibility::Private {
             continue;

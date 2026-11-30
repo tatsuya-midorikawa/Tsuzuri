@@ -915,6 +915,9 @@ mod imports;
 mod objc;
 pub(crate) use objc::class_symbol as objc_class_symbol;
 pub use objc::uses_objc;
+#[path = "llvm_com.rs"]
+pub mod com;
+pub use com::uses_com_ole32;
 #[path = "llvm_io.rs"]
 mod io;
 #[path = "llvm_list.rs"]
@@ -2124,12 +2127,25 @@ pub(crate) fn tzroutine_exports(module: &CheckedModule) -> BTreeSet<String> {
 /// (`tsuzuri_tz_callback_enter`) and goes back into the call before each `ret`
 /// (`tsuzuri_tz_callback_exit`). On a thread that is not a scheduler worker in such a call, each of
 /// them does nothing.
+/// Whether `body` is a COM vtable slot indirect call (`call <ret> %tz.com.slot.<n>(...)`, W25).
+fn indirect_com_slot_call(body: &str) -> bool {
+    let Some((_, after)) = body.split_once("call ") else {
+        return false;
+    };
+    let Some((_, rest)) = after.split_once(" %tz.com.slot.") else {
+        return false;
+    };
+    rest.find('(')
+        .is_some_and(|end| end > 0 && rest[..end].bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn with_blocking_externs(
     ir: String,
     symbols: &BTreeSet<String>,
     entries: &BTreeSet<String>,
 ) -> String {
-    if symbols.is_empty() && !ir.contains(" @tz.callback.") {
+    let has_com_blocking = ir.contains(" %tz.com.slot.") || ir.contains("@CoCreateInstance(");
+    if symbols.is_empty() && !ir.contains(" @tz.callback.") && !has_com_blocking {
         return ir;
     }
     let mut output = String::with_capacity(ir.len() + 256);
@@ -2201,8 +2217,18 @@ pub(crate) fn with_blocking_externs(
                 }
                 Some(callee)
                     if bracket_depth == 0
-                        && symbols.contains(callee)
+                        && (symbols.contains(callee) || callee == "CoCreateInstance")
                         && !body.contains(MAIN_THREAD_CALL) =>
+                {
+                    calls = true;
+                    output.push_str("  call void @tsuzuri_tz_blocking_enter()\n");
+                    output.push_str(line);
+                    output.push_str("  call void @tsuzuri_tz_blocking_exit()\n");
+                    continue;
+                }
+                None if bracket_depth == 0
+                    && indirect_com_slot_call(body)
+                    && !body.contains(MAIN_THREAD_CALL) =>
                 {
                     calls = true;
                     output.push_str("  call void @tsuzuri_tz_blocking_enter()\n");
@@ -2318,6 +2344,7 @@ fn emit_program_in(
         });
     let pruned = roots.is_some() && tests.is_none();
     let (roots, reachable) = program_reach(module, roots.as_deref(), entry == Entry::BenchRunner);
+    com::validate_com_target(module, &reachable, wasm)?;
     if wasm {
         validate_wasm_externs(module, &reachable)?;
     } else {
@@ -2945,6 +2972,8 @@ entry:\n\
     );
     // M01: the Objective-C references, declarations and module flags, once every function exists.
     objc::finish(&mut globals, &mut output);
+    // W25: the COM IID / CLSID constants and CoTaskMemFree helper.
+    com::finish(&mut globals, module, &mut output);
     for global in globals.definitions {
         output.push_str(&global);
         output.push('\n');
@@ -3684,6 +3713,8 @@ struct Globals {
     weak_checked_symbols: BTreeSet<String>,
     /// M01: the Objective-C class and selector references and runtime calls of the emitted code.
     objc: objc::ObjcGlobals,
+    /// W25: the COM IID / CLSID constants and `ole32` helpers of the emitted code.
+    com: com::ComGlobals,
     /// W12: whether native `Entry::Console` callback wrappers check `@tz.main.done`.
     guard_callbacks_after_main: bool,
     /// M09: the functions with the effect `main_thread`, whose wrappers check the calling thread.
@@ -3758,6 +3789,7 @@ impl Default for Globals {
             data_symbols: BTreeMap::new(),
             weak_checked_symbols: BTreeSet::new(),
             objc: objc::ObjcGlobals::default(),
+            com: com::ComGlobals::default(),
             guard_callbacks_after_main: false,
             main_thread: std::rc::Rc::default(),
             main_thread_checked: false,
@@ -7987,6 +8019,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             Type::List(element) => self.list_drop(element, value),
             // M01: an Objective-C object value owns one strong reference.
             Type::Handle(_, kind) if kind.objc() => self.objc_release(value),
+            // W25: a COM interface value owns one strong reference, released via vtable slot 2.
+            Type::Handle(_, kind) if kind.interface() => self.com_release(value),
             _ => {}
         }
     }
@@ -8069,7 +8103,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 | HandleKind::Main
                 | HandleKind::ObjcLocal
                 | HandleKind::ObjcSync
-                | HandleKind::ObjcMain,
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             ) => {
                 unreachable!("extern handles cannot be cloned")
             }
@@ -8753,8 +8788,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &self.module.functions[id].signature.result,
                 );
             }
-            // M02: a message send lowers where it is called, like a callback extern.
-            if import.callbacks || import.objc.is_some() {
+            // M02, W25: a message send or COM slot call lowers where it is called, like a callback extern.
+            if import.callbacks || import.objc.is_some() || import.com.is_some() {
                 return self.host_call(
                     import,
                     arguments,
@@ -8799,6 +8834,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let result = callee.ty.after_arguments(1);
                 return self.objc_builtin(instance, argument, &result);
             }
+        }
+        // W25: the built-ins of `Com` lower inline at their call sites.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin.is_com()
+        {
+            let result = callee.ty.after_arguments(arguments.len());
+            return self.com_builtin(instance, arguments, &result);
         }
         // W22: `FnPtr.of target` produces the static C callback wrapper address of `target`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
@@ -10460,6 +10502,11 @@ fn emit_typed_builtin(
         } else {
             objc::ObjcGlobals::default()
         },
+        com: if separate {
+            std::mem::take(&mut shared_globals.com)
+        } else {
+            com::ComGlobals::default()
+        },
         ..Globals::default()
     };
     let globals = if separate {
@@ -10771,6 +10818,9 @@ fn emit_typed_builtin(
             .anchor_types
             .append(&mut local_globals.anchor_types);
         shared_globals.objc = std::mem::take(&mut local_globals.objc);
+        shared_globals
+            .com
+            .merge_from(std::mem::take(&mut local_globals.com));
     }
     definition
 }

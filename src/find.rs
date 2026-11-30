@@ -1420,6 +1420,12 @@ impl OptInNames {
                     )
                     .chain(
                         program
+                            .extern_interfaces
+                            .iter()
+                            .map(|iface| (&iface.name, iface.visibility)),
+                    )
+                    .chain(
+                        program
                             .type_aliases
                             .iter()
                             .map(|alias| (&alias.name, alias.visibility)),

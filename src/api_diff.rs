@@ -1456,6 +1456,7 @@ fn add_items(
         constants,
         externs,
         extern_types,
+        extern_interfaces,
         extern_classes,
         extern_categories,
         extern_protocols,
@@ -1731,6 +1732,34 @@ fn add_items(
                     shown: text.clone(),
                     text,
                     default: member.optional_span.is_some(),
+                    pure: None,
+                    contract: None,
+                }
+            })
+            .collect();
+        add(item);
+    }
+    for declaration in extern_interfaces {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let mut item = Item::new(
+            "extern interface",
+            qualified(&declaration.name.text),
+            declaration.header(),
+        )
+        .documented(declaration.doc.as_ref());
+        item.members = declaration
+            .methods
+            .iter()
+            .map(|method| {
+                let text = method.header();
+                Member {
+                    kind: "interface method",
+                    name: method.name.text.clone(),
+                    shown: text.clone(),
+                    text,
+                    default: false,
                     pure: None,
                     contract: None,
                 }
@@ -2209,7 +2238,12 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             changes.push(member_change(old, member, Action::Removed, true, note));
         }
     }
-    for member in &new.members {
+    let prefix_preserved = old
+        .members
+        .iter()
+        .enumerate()
+        .all(|(i, m)| new.members.get(i).is_some_and(|nm| nm.name == m.name));
+    for (new_index, member) in new.members.iter().enumerate() {
         if before.contains_key(&member.name) {
             continue;
         }
@@ -2221,6 +2255,18 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
+            // W25: appending a method at the end of an extern interface preserves existing vtable
+            // slot indices, whereas inserting before an existing method shifts them.
+            "interface method" => {
+                if prefix_preserved && new_index >= old.members.len() {
+                    (false, "")
+                } else {
+                    (
+                        true,
+                        "inserting before an existing method shifts vtable slots",
+                    )
+                }
+            }
             // M03: adding a required protocol member breaks conforming `extern class export`
             // declarations, whereas adding an `optional` member (`default == true`) is compatible.
             "protocol member" if !member.default => {

@@ -4,12 +4,12 @@
 | --- | --- |
 | ID | W25 |
 | 優先度 | P2 |
-| 規模 | XL（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
+| 規模 | XL（Phase 1〜3） |
 | 依存 | [W19](_completed/W19-thread-bound-handles.md), [W21](_completed/W21-c-layout-records.md), [W24](_completed/W24-extern-view.md)（Phase ごとに使うほかのチケットの型は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
 | 後続 | [W26](W26-com-objects-in-tsuzuri.md), [W27](W27-win32-package-from-winmd.md), [W30](W30-windows-hardening.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
-| 承認 | 承認済み（D-63）。細目は要承認（決定事項の D1・D3・D4・D7・D9・D10） |
+| 承認 | 承認済み（D-63、および 2026-11-30 の委任による決定で Phase 1〜3 と D1・D3・D4・D7・D9・D10 を承認） |
 | 改善する劣位 | C/C++ 比: COM の API（ファイルダイアログ、Direct2D、DirectWrite、タスクバー、UI Automation のクライアント）を C の shim なしに呼べない（E12 の「対象外」の C++ ABI、[E12](_completed/E12-ffi-extensions.md) D13） |
 | 手本にする既存実装 | 構文: `src/parser.rs` の `Parser::extern_declaration`（`extern type` の読み取り）と `instance` の本体（`{` と改行区切りの要素）。名前: `src/check.rs` の `Checker::case_path`（`Union.Case` と `Module.Union.Case`）。型: `Type::Handle` の性質（`is_copy`・`needs_drop`・`can_capture`・`sync_here`）。呼び出し: `src/llvm_imports.rs` の `FunctionEmitter::host_call`・`host_result_slot`。読み込んだポインターの型付きの間接呼び出し: `src/llvm_abi.rs` の `native_allocator`（`@tsuzuri_trap_hooks` から読んだ `%allocate` を呼ぶ）。型の制限の診断: `Atomic.create` の `atomic_element_type`（`E1005`）。リンク: `src/driver.rs` の `-lws2_32`（Net を使う Windows のリンク）と `PlatformUnsupportedApi` の判定。印: E15 の `@trusted` |
 | 主な影響ファイル | `src/syntax.rs`・`src/parser.rs`・`src/syntax_codec.rs`・`src/frontend_cache.rs`（`FRONTEND_FORMAT`）・`src/formatter.rs`・`src/docgen.rs`・`src/api_diff.rs`・`src/semantic.rs`・`src/kg_capture.rs`・`src/find.rs`・`src/repl.rs`・`src/doctest.rs`・`src/guide_std.rs`（`grep -rln extern_types src` の全件）、`src/stdlib.rs`（`RESERVED_MODULES`）、`src/check.rs`・`src/abi.rs`・`src/llvm.rs`・`src/llvm_imports.rs`・`src/llvm_com.rs`（新規）・`src/effects.rs`・`src/pure_rules.rs`・`src/kg/effects.rs`・`src/capabilities.rs`・`src/driver.rs`・`src/diagnostic_kinds.rs`、`tests/com_interfaces.rs`（新規）・`tests/com_interfaces.mjs`（新規）・`tests/com_interfaces_host.c`（新規）・`tests/fixtures/com_interfaces/Main.tz`（新規）・`tests/windows.mjs`（Phase 2）、文書 |
@@ -332,14 +332,27 @@ Iid        = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"  16 進 32 桁（大文字�
 
 | ID | 決定 | 理由 | 状態 |
 | --- | --- | --- | --- |
-| D1 | 構文は `extern interface Name : Base "IID" { m :: T }`。基底は必須で、根は組み込みの `Com.IUnknown`。`interface` を `extern` の直後だけの文脈キーワードとして D-55 に登録する | 共通契約（[共通の綴り](README.md#共通の綴り起票時に決めた契約)）の綴りに従う。根を暗黙にしない（GUIDE §1 規則 2）。予約語は増やさないが、文脈キーワードの追加は D-55 の登録で、D-63 の承認は登録までは含まない | 要承認（承認前は手順 2 に着手しない） |
+| D1 | 構文は `extern interface Name : Base "IID" { m :: T }`。基底は必須で、根は組み込みの `Com.IUnknown`。`interface` を `extern` の直後だけの文脈キーワードとして D-55 に登録する | 共通契約（[共通の綴り](README.md#共通の綴り起票時に決めた契約)）の綴りに従う。根を暗黙にしない（GUIDE §1 規則 2）。予約語は増やさないが、文脈キーワードの追加は D-55 の登録で、D-63 の承認は登録までは含まない | 承認済み（2026-11-30、委任による決定） |
 | D2 | 型は W18 の `Type::Handle(_, HandleKind)` に `HandleKind::Interface` を足して表し、`Type` に variant を足さない。スロットと IID は修飾名で引く `InterfaceInfo` に持つ | E12 の停止条件（`Type` の大きさ）を守り、ABI の既存のハンドルの扱いと W19 の `holds_thread_bound` を再利用する | 既定案（実装者はこの案に従う） |
-| D3 | メソッドの名前は union の case と同じ規則（`I.m`・`Module.I.m`）で解決する | `Checker::case_path` という既存の型で修飾した名前の規則があり、新しい解決の規則を作らずに 共通契約の `IFileDialog.show` の綴りを満たす（宣言したモジュールの中と `I.tz`）。別のモジュールからは `Module.I.m` | 要承認（承認前は手順 3 に着手しない） |
-| D4 | 組み込みのモジュール `Com`（`clone`・`cast`・`create`、Phase 2 の `iid`・`Iid`、型 `IUnknown`）を予約する | D-55 の登録。`Com.tz` を壊す（`docs/stability.md`）。`AddRef`・`Release` を直接呼ばせない（共通契約） | 要承認（承認前は手順 3 に着手しない） |
+| D3 | メソッドの名前は union の case と同じ規則（`I.m`・`Module.I.m`）で解決する | `Checker::case_path` という既存の型で修飾した名前の規則があり、新しい解決の規則を作らずに 共通契約の `IFileDialog.show` の綴りを満たす（宣言したモジュールの中と `I.tz`）。別のモジュールからは `Module.I.m` | 承認済み（2026-11-30、委任による決定） |
+| D4 | 組み込みのモジュール `Com`（`clone`・`cast`・`create`、Phase 2 の `iid`・`Iid`、型 `IUnknown`）を予約する | D-55 の登録。`Com.tz` を壊す（`docs/stability.md`）。`AddRef`・`Release` を直接呼ばせない（共通契約） | 承認済み（2026-11-30、委任による決定） |
 | D5 | `[out] J**` は `Result<J, i32>`（成功で NULL は `Error E_POINTER`）と `Result<Maybe<J>, i32>`（`Ok None`）、失敗のときは `*out` を読まない | 成功で NULL を黙って既定値にしない（GUIDE §1 規則 2）。COM の決まりに従い、信用できない値を `Release` しない | 既定案（実装者はこの案に従う） |
 | D6 | メソッドは直接の完全な呼び出しだけ | コールバックを取る `extern` と同じ。スロットの呼び出しの関数本体と関数値の ABI を作らない | 既定案（実装者はこの案に従う） |
-| D7 | `Com.create`（と Phase 2 の out 文字列）は Windows だけで、コンパイラが宣言した `ole32` の symbol があれば driver が `-lole32` を足す。`CoInitializeEx` は呼ばない | 同梱の MinGW は `-l ole32` なしでリンクに失敗する（現状）。`-lws2_32` の前例。初期化を暗黙にしない | 要承認（承認前は手順 6 に着手しない） |
+| D7 | `Com.create`（と Phase 2 の out 文字列）は Windows だけで、コンパイラが宣言した `ole32` の symbol があれば driver が `-lole32` を足す。`CoInitializeEx` は呼ばない | 同梱の MinGW は `-l ole32` なしでリンクに失敗する（現状）。`-lws2_32` の前例。初期化を暗黙にしない | 承認済み（2026-11-30、委任による決定） |
 | D8 | interface は既定で W19 の `local`。agile は対象外 | 共通契約（STA を想定）。Send にする宣言の形は使う例が出てから決める | 既定案（実装者はこの案に従う） |
-| D9 | Phase 2 に out 文字列 `Result<ZString, i32>`（`CoTaskMemFree`）と `Com.Iid<I>` を足す | `IShellItem::GetDisplayName` が `LPWSTR *` を返すので、共通契約の項目だけでは例がパスを出せない。`riid`・`ppv` の API を、IID と結果の型が食い違わない形で宣言する | 要承認（承認前は Phase 2 に着手しない） |
-| D10 | Phase 3 に、MSVC のメンバー関数の record の結果と interface の本体の `@count` を足す。メソッドの値渡しの `@c_layout` record の引数は [W36](_completed/W36-c-layout-by-value.md) の規則で受け、分類を W25 に持たない | Direct2D の `DrawLine`・`GetSize`、DirectWrite の `UINT32` の長さに要る。値渡しの分類は `extern def` とスロットの呼び出しで同じなので 1 か所（W36 の `llvm_byvalue`）に置く。E05 の決定と W21 D4 の改訂は W36 の D1 が持つ。`@count` の置き場の追加は D-53 の改訂 | 要承認（承認前は Phase 3 に着手しない） |
+| D9 | Phase 2 に out 文字列 `Result<ZString, i32>`（`CoTaskMemFree`）と `Com.Iid<I>` を足す | `IShellItem::GetDisplayName` が `LPWSTR *` を返すので、共通契約の項目だけでは例がパスを出せない。`riid`・`ppv` の API を、IID と結果の型が食い違わない形で宣言する | 承認済み（2026-11-30、委任による決定） |
+| D10 | Phase 3 に、MSVC のメンバー関数の record の結果と interface の本体の `@count` を足す。メソッドの値渡しの `@c_layout` record の引数は [W36](_completed/W36-c-layout-by-value.md) の規則で受け、分類を W25 に持たない | Direct2D の `DrawLine`・`GetSize`、DirectWrite の `UINT32` の長さに要る。値渡しの分類は `extern def` とスロットの呼び出しで同じなので 1 か所（W36 の `llvm_byvalue`）に置く。E05 の決定と W21 D4 の改訂は W36 の D1 が持つ。`@count` の置き場の追加は D-53 の改訂 | 承認済み（2026-11-30、委任による決定） |
 | D11 | WASM は到達した使用を生成の段で `E1008`（`abi_native_only`）にし、宣言は受理する | 型検査は target を知らない。宣言だけで拒むと、Windows のモジュールを含むプロジェクトを wasm で検査できない | 既定案（実装者はこの案に従う） |
+
+## 方針の最新化（2026-11-30、HEAD `f308921f`）
+
+起票時（`fa40eede`）以降にマージされた前提チケット（NS01〜NS08・NC17・W13〜W24・W36・M01〜M06・M23・D15・TZ17）と照合し、実装前に次のとおり仕様・設計を最新化した。
+
+1. **最新の番号と言語版**: `Edition::LATEST` は `2028`（NC17）、`RESERVED_MODULES` は `93`（`Com` の追加で `94`）、`FRONTEND_FORMAT` は `39`（`extern_interfaces` と `HandleKind::Interface` の追加で `40`）に更新する。`extern interface` は全 edition（2026・2027・2028）で受理する。
+2. **`HostImport` 共有による中間表現の統合（M02 と同一構成）**: 起票時の `TypedExprKind::InterfaceCall` 新設案に替え、後発の [M02](_completed/M02-objc-typed-message-send.md)（`HostImport::objc`）と同様に、メソッドごとに合成関数 `$com$<owner>$<member>` と `HostImport { com: Some(Box<ComSlotCall>), com_out: ... }` を生成して `lowers_inline()` 経路から直接 `FunctionEmitter::host_call` へ送る。これにより所有権・最終使用移動・効果解析・権限監査・`BorrowOperand` 一時借用（M21／W01）・`llvm_byvalue::validate`（W36）が新しい `TypedExprKind` 分岐なしで完全に共有され、停止条件 S2・S3 を満たす。
+3. **NS01・M23 との整合（非 Null 不変条件・移動済みスロット・`Com.Iid<'i>`）**:
+   - `Type::Handle(_, HandleKind::Interface)` は [NS01](_completed/NS01-nonnull-extern-handles.md) によりネイティブで `Maybe<I>` が `Niche::NullPointer`（1 ポインタ）を持つ。移動済みの局所スロットはゼロ（`null`）を保持するため、`Release`（スロット 2）の drop は [M04](_completed/M04-objc-blocks.md) の `objc_release_block` と同様に非 `null` のときだけ vtable を参照する。
+   - Phase 2 の `Com.Iid<I>` は [M23](_completed/M23-objc-out-parameters-and-weak-references.md) の `std/ObjC.tz`（`ObjC.Weak<'c>`）と同じ仕組みで opt-in 標準ファイル `std/Com.tz` の不透明レコード `record Iid<'i> { address: i64 }` として定義する。これにより `Type` のサイズ（`<= 32` bytes、S1）を増やさず、`Com` を参照しないプログラムは `std/Com.tz` をロードしない。`Com.iid` は `Vec.empty` と同じ 0 引数多相組み込み値（`Builtin::ComIid`）とし、部分適用・関数値化が起きる 1〜2 引数組み込み（`Com.clone`・`Com.cast`・`Com.create`）は `E1008` `com_builtin_not_called` で拒否する。
+4. **Phase 2 の out 文字列契約確認**: Windows SDK 10.0.26100.0 の `ShObjIdl_core.h:8879`（`IShellItem::GetDisplayName`、`_Outptr_result_nullonfailure_ LPWSTR *ppszName`）および `ShlObj_core.h:1049`（`SHGetKnownFolderPath`、`// free *ppszPath with CoTaskMemFree`）を確認した。`Result<ZString, i32>` は `CoTaskMemFree` で解放する契約の COM／Shell API 専用とし、`SysFreeString`（`BSTR`）や `LocalFree` を求める API には使わないことを文書に明記する。また `driver` と `test_runner` の両方で、コンパイラ自身が生成した `@tz.com.clsid.` または `@tz.com.read_zstring` が IR にあるときだけ Windows で `-lole32` を付与し、他 OS のネイティブビルド（`--emit llvm` を除く）では `E2002`（`platform_unsupported_api`）とする（利用者が独自に `extern "CoCreateInstance"` を宣言した Linux テストを妨げない）。
+5. **Phase 3 の C++ メンバー関数構造体戻り値と `@count`**: Clang 22.1.8 で `x86_64-pc-windows-msvc` および `aarch64-pc-windows-msvc` の仮想メンバー関数 `STDMETHOD_(D2D1_SIZE_F, GetSize)()` の生成コードを確認し、両アーキテクチャとも第 1 引数 `this`（`rcx`／`x0`）の直後の第 2 引数（`rdx`／`x1`）に隠れた戻り値バッファポインタを取り `ptr` を返す呼び出し形と機械語が一致することを検証した。メソッド宣言の `@count(pos, len)` は宣言上の引数番号（1 始まり、`this` を含めない）で指定し、合成関数では `this` の分だけ +1 オフセットして `HostImport::counts` に格納する。
+6. **ドキュメント配置**: 利用者向け言語リファレンスは別リポジトリ `Tsuzuri-Reference` に分離済みのため、本リポジトリ内の `docs/language.md`・`docs/architecture.md`・`docs/stability.md`・`README.md`・`_features/README.md`・`scripts/gen-docs.mjs`・`scripts/check-cli-docs.mjs` を更新する。

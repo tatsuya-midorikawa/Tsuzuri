@@ -380,6 +380,36 @@ pub(crate) fn add_objc_libraries(
     }
 }
 
+/// W25: appends `ole32` on Windows when compiler-emitted COM helpers (`Com.create` or
+/// `Result<ZString, i32>`) appear in `ir`, and rejects non-Windows native builds with `E2002`.
+pub(crate) fn add_com_libraries(
+    system_libraries: &mut Vec<String>,
+    ir: &str,
+    platform: crate::target::Platform,
+    links: &LinkInputs,
+) -> Result<(), Diagnostic> {
+    if !llvm::uses_com_ole32(ir) {
+        return Ok(());
+    }
+    if !platform.windows() {
+        return Err(driver_error_of(
+            DiagnosticKind::PlatformUnsupportedApi,
+            "Com.create and COM out-strings need Windows (ole32); declare the platform's own functions with extern instead",
+        ));
+    }
+    if !links
+        .libraries
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("ole32"))
+        && !system_libraries
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("ole32"))
+    {
+        system_libraries.push("ole32".to_owned());
+    }
+    Ok(())
+}
+
 /// M20 Phase 2: macOS frameworks requested by `@link(framework = "name")` on extern symbols referenced in `ir`,
 /// sorted and excluding frameworks already listed in `links.frameworks`.
 pub fn system_frameworks(module: &CheckedModule, ir: &str, links: &LinkInputs) -> Vec<String> {
@@ -4985,6 +5015,9 @@ fn build_complete_keyed(
     let mut sys_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
     if options.target == Target::Native {
         add_objc_libraries(&mut sys_libraries, &text, platform, links);
+        if options.emit != Emit::Llvm {
+            add_com_libraries(&mut sys_libraries, &text, platform, links)?;
+        }
     }
     let sys_frameworks = system_frameworks_from_symbols(module, &runtime_symbols, links);
     let sdk_link_args = if options.target == Target::Native

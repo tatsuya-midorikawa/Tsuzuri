@@ -226,8 +226,8 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         ObjcExceptionName | ObjcExceptionReason => Some(Outside),
         // M23: the weak references call the Objective-C runtime.
         ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcSetState | ObjcBlock | ObjcCopyBlock
-        | ObjcCallBlock => Some(Outside),
-        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
+        | ObjcCallBlock | ComClone | ComCast | ComCreate => Some(Outside),
+        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral | ComIid => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some(State)
         }
@@ -1645,7 +1645,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            193
+            196
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));

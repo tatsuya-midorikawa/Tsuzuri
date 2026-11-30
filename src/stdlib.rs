@@ -102,6 +102,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Blas.tz", include_str!("../std/Blas.tz")),
     ("std/Lapack.tz", include_str!("../std/Lapack.tz")),
     ("std/ObjC.tz", include_str!("../std/ObjC.tz")),
+    ("std/Com.tz", include_str!("../std/Com.tz")),
 ];
 
 /// Module names reserved for the standard library, whether or not a source
@@ -219,6 +220,9 @@ pub const RESERVED_MODULES: &[&str] = &[
     // NC12: the explicit backends that call the BLAS and LAPACK library that the program links.
     "Blas",
     "Lapack",
+    // W25: COM interfaces, reference counting and IID constants, a built-in module with the opt-in
+    // std file `std/Com.tz` for its parameterized `Com.Iid<'i>` record.
+    "Com",
 ];
 
 /// The namespace of every std module, as `std::Maybe`. User code cannot
@@ -296,6 +300,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "Fft.Plan"
             | "ObjC.Weak"
             | "ObjC.Block"
+            | "Com.Iid"
     )
 }
 
@@ -634,6 +639,13 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &[],
     },
+    // W25 Phase 2: `Com.Iid<'i>` carries a type argument for `REFIID` parameters.
+    OptIn {
+        module: "Com",
+        names: &["Com"],
+        aliases: &[],
+        uses: &[],
+    },
 ];
 
 /// The builtins of an always-loaded module whose types name an opt-in module (TZ05): a program
@@ -908,6 +920,11 @@ mod tests {
                 names.push(("type", protocol.name.text.clone()));
             }
         }
+        for iface in &program.extern_interfaces {
+            if iface.visibility == Visibility::Public {
+                names.push(("type", iface.name.text.clone()));
+            }
+        }
         for class in &program.classes {
             names.push(("class", class.name.text.clone()));
         }
@@ -1151,7 +1168,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 93);
+        assert_eq!(RESERVED_MODULES.len(), 94);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

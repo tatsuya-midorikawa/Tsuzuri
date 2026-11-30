@@ -502,6 +502,7 @@ pub fn build_debug_runner(
     }
     let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
+    crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
     let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
     let sdk_link_args = crate::driver::prepare_link_extras(
         platform,
@@ -1055,6 +1056,7 @@ fn compile_native_runner(
     }
     let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
+    crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
     let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
     let sdk_link_args = crate::driver::prepare_link_extras(
         platform,
