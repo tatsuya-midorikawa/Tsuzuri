@@ -1,0 +1,26 @@
+// Operator extension instances pairing exact decimal fixed-point values (`fix64<S>` / `fix128<S>`)
+// with integer scalars (`i64` / `i128`). All `Fixed.*` functions are compiler builtins.
+
+instance Mul<fix64<S>, i64, fix64<S>> {
+    fn mul left right = Fixed.from_raw (Fixed.to_raw (deref left) * deref right)
+}
+
+instance Mul<i64, fix64<S>, fix64<S>> {
+    fn mul left right = Fixed.from_raw (deref left * Fixed.to_raw (deref right))
+}
+
+instance Div<fix64<S>, i64, fix64<S>> {
+    fn div left right = Fixed.__scalar_div (deref left) (deref right)
+}
+
+instance Mul<fix128<S>, i128, fix128<S>> {
+    fn mul left right = Fixed.from_raw (Fixed.to_raw (deref left) * deref right)
+}
+
+instance Mul<i128, fix128<S>, fix128<S>> {
+    fn mul left right = Fixed.from_raw (deref left * Fixed.to_raw (deref right))
+}
+
+instance Div<fix128<S>, i128, fix128<S>> {
+    fn div left right = Fixed.__scalar_div (deref left) (deref right)
+}

@@ -36,7 +36,12 @@ fn basic_math_preserves_each_float_type_and_old_signatures() {
             assert!(!ir.contains("@llvm.round.") && !ir.contains("@llvm.rint."));
             if wasm {
                 assert!(!ir.contains("@llvm.fma."));
-                assert!(ir.contains("call void @tz_soft_fma("));
+                let expected_fma = match ty {
+                    "d32" => "call i32 @tz_bid32_fma(",
+                    "d64" => "call i64 @tz_bid64_fma(",
+                    _ => "call void @tz_soft_fma(",
+                };
+                assert!(ir.contains(expected_fma), "{ty}: missing {expected_fma}");
             }
         }
     }

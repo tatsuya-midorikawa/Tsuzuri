@@ -203,7 +203,7 @@ pub(crate) fn sites(
                     _ => {}
                 }
             }
-            TypedExprKind::Binary(BinaryOp::Divide | BinaryOp::Remainder, left, right) => {
+            TypedExprKind::Binary(op @ (BinaryOp::Divide | BinaryOp::Remainder), left, right) => {
                 if let Type::Integer(bits, signed) = left.ty {
                     let constant = match right.kind {
                         TypedExprKind::Int(value) => Some(value),
@@ -214,6 +214,21 @@ pub(crate) fn sites(
                         constant.is_some_and(|value| value != 0),
                     );
                     if signed {
+                        trap(
+                            "integer_division_overflow",
+                            constant.is_some_and(|value| !minus_one(value, bits)),
+                        );
+                    }
+                } else if let Type::FixedPoint(bits, _) = left.ty {
+                    let constant = match right.kind {
+                        TypedExprKind::Int(value) => Some(value),
+                        _ => None,
+                    };
+                    trap(
+                        "integer_division_by_zero",
+                        constant.is_some_and(|value| value != 0),
+                    );
+                    if *op == BinaryOp::Remainder {
                         trap(
                             "integer_division_overflow",
                             constant.is_some_and(|value| !minus_one(value, bits)),

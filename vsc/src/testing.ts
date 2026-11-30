@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { directoryExists, excludedPattern, exists, jsonLines, lldbLaunch, plainPath, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
 import { runCompiler } from './toolchain';
-import { directoryRoot, documentHasProject, formatters, missingProject, projectFor, projectRootFor, projectRoots, reportError, ResourceRoot, RunStart } from './workflow';
+import { directoryRoot, documentHasProject, documentProjectError, formatters, projectFor, projectRootFor, projectRoots, reportError, ResourceRoot, RunStart } from './workflow';
 
 interface TestCase {
 	index: number;
@@ -130,7 +130,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		for (const document of vscode.workspace.textDocuments) {
 			if (document.languageId === 'tsuzuri' && document.uri.scheme === 'file') {
 				const found = await projectRootFor(document.uri);
-				if (await documentHasProject(document.uri, found)) { used.add(found.root); }
+				if (await documentHasProject(document.uri, found, document)) { used.add(found.root); }
 			}
 		}
 		return used;
@@ -149,11 +149,12 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	 * Calls `use` with the root of the open document `uri` and whether it has a project (`documentHasProject`), in the same
 	 * task as the last check: the lookup is read again when a change cleared the cache meanwhile (G40 D4).
 	 */
-	function documentRoot<R>(uri: vscode.Uri, use: (found: ResourceRoot, readable: boolean) => R) {
+	function documentRoot<R>(uri: vscode.Uri, use: (found: ResourceRoot, readable: boolean, problem?: Error) => R) {
 		return projectRoots.settled(async () => {
 			const found = await projectRootFor(uri);
-			return { found, readable: await documentHasProject(uri, found) };
-		}, ({ found, readable }) => use(found, readable));
+			const problem = await documentProjectError(uri, found);
+			return { found, problem };
+		}, ({ found, problem }) => use(found, problem === undefined, problem));
 	}
 
 	function removeProject(root: string) {
@@ -174,7 +175,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const used = await usedRoots();
 		const stale: string[] = [];
 		for (const root of [...roots.keys()]) {
-			if (!used.has(root) && (!(await directoryExists(root)) || (await directoryRoot(root)).root !== root)) { stale.push(root); }
+			if (!used.has(root) && (!(await directoryExists(root)) || !(await projectRoots.hasSources(root)) || (await directoryRoot(root)).root !== root)) { stale.push(root); }
 		}
 		stale.forEach(removeProject);
 		for (const root of used) { addProject(root); }
@@ -441,8 +442,8 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				// is a workspace folder's, which the cache does not decide, and reading it again would ask the user to pick
 				// the folder again.
 				const active = vscode.window.activeTextEditor?.document.uri;
-				const project = active?.scheme === 'file' ? await documentRoot(active, (found, readable) => {
-					if (!readable) { throw missingProject(active, found); }
+				const project = active?.scheme === 'file' ? await documentRoot(active, (found, _readable, problem) => {
+					if (problem) { throw problem; }
 					return addProject(found.root);
 				}) : addProject(await projectFor());
 				return await run(new vscode.TestRunRequest([project]), cancellation.token, 0);

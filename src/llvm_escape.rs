@@ -158,7 +158,10 @@ pub(super) fn tail_groups(module: &CheckedModule) -> Vec<usize> {
 pub(super) fn guaranteed_result(ty: &Type) -> bool {
     match ty {
         Type::Bool | Type::Unit | Type::Char | Type::Utf8Char => true,
-        Type::Integer(bits, _) | Type::Binary(bits) | Type::Decimal(bits) => *bits <= 64,
+        Type::Integer(bits, _)
+        | Type::Binary(bits)
+        | Type::Decimal(bits)
+        | Type::FixedPoint(bits, _) => *bits <= 64,
         _ => false,
     }
 }

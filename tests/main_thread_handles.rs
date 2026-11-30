@@ -256,6 +256,7 @@ fn code_of_the_main_thread_cannot_be_started_elsewhere() {
         "Routine.go (Owned.function (\\() -> touch ()))",
         "let wg = WaitGroup.create ()\nWaitGroup.go (ref wg) (Owned.function (\\() -> touch ()))",
         "let _timer = Time.after_func 5 (Owned.function (\\() -> touch ()))",
+        "let _job = Job.spawn (Owned.function (\\() -> { touch (); 1 }))",
         "let shared = 10\nlet _out = Routine.scope (ref shared) 2 (\\s _i -> { touch (); *s })",
         "let _arr = Parallel.init 4 (\\i -> { touch (); i })",
     ] {

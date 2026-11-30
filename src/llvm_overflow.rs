@@ -266,8 +266,15 @@ impl FunctionEmitter<'_, '_> {
         left: &str,
         right: &str,
     ) {
-        let Type::Integer(bits, signed) = *ty else {
-            return;
+        let (bits, signed, fixed_scale) = match ty {
+            Type::Integer(bits, signed) => (*bits, *signed, None),
+            Type::FixedPoint(bits, scale_ty) => {
+                let Type::Length(scale) = **scale_ty else {
+                    return;
+                };
+                (*bits, true, Some(scale as u8))
+            }
+            _ => return,
         };
         let Some(source) = span.source else {
             return;
@@ -283,6 +290,7 @@ impl FunctionEmitter<'_, '_> {
             operation,
             bits,
             signed,
+            fixed_scale,
         };
         let report = self
             .globals
@@ -297,9 +305,56 @@ impl FunctionEmitter<'_, '_> {
             Operation::Add => ("add", left, right),
             Operation::Subtract => ("sub", left, right),
             Operation::Multiply | Operation::Power => ("mul", left, right),
+            Operation::Divide => unreachable!("fixed-point division uses overflow_flag"),
             Operation::Negate => ("sub", "0", left),
         };
         let (_, overflow) = self.checked_integer_arithmetic(bits, signed, name, a, b);
+        self.record_overflow_flag(index, length, &overflow);
+    }
+
+    pub(super) fn overflow_flag(
+        &mut self,
+        operation: Operation,
+        ty: &Type,
+        span: Span,
+        anchor: usize,
+        overflow: &str,
+    ) {
+        let Type::FixedPoint(bits, ref scale_ty) = *ty else {
+            return;
+        };
+        let Type::Length(scale) = **scale_ty else {
+            return;
+        };
+        let Some(source) = span.source else {
+            return;
+        };
+        if !self.overflow_counted {
+            return;
+        }
+        let site = Site {
+            source,
+            start: span.start,
+            end: span.end,
+            anchor,
+            operation,
+            bits,
+            signed: true,
+            fixed_scale: Some(scale as u8),
+        };
+        let report = self
+            .globals
+            .overflow
+            .as_mut()
+            .expect("a counted function has a report");
+        let Some(index) = report.number(site) else {
+            return;
+        };
+        let length = (!self.globals.wasm).then(|| report.line(index).len());
+        self.record_overflow_flag(index, length, overflow);
+    }
+
+    fn record_overflow_flag(&mut self, index: usize, length: Option<usize>, overflow: &str) {
         self.intrinsics
             .insert("declare i1 @llvm.expect.i1(i1, i1)".into());
         let likely = self.value(format!("call i1 @llvm.expect.i1(i1 {overflow}, i1 false)"));
@@ -375,6 +430,7 @@ mod tests {
             operation: Operation::Add,
             bits: 32,
             signed: true,
+            fixed_scale: None,
         };
         assert_eq!(report.number(site(0)), Some(0));
         assert_eq!(report.number(site(4)), Some(1));

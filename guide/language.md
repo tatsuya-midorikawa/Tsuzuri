@@ -2,7 +2,7 @@
 
 ## Modules, namespaces, packages
 - One file is one module, named after the file and starting uppercase (`point.tz` is E1011): `.tz` code, `.tt` type classes, `.tc` one computation builder. Every file below the root is loaded; the root `Main.tz` is the entry.
-- A file's namespace is its first line `namespace A::B`, else the package namespace plus its folders. `::` joins namespaces and modules, `.` reaches members: `Geometry::Shape.area`; `using Geometry` allows `Shape.area`. `union Shape` in `Shape.tz` is the module's type: `Shape.Rect`.
+- A file's namespace is a first-line `namespace A::B`, else the package namespace plus folders. `::` joins namespaces/modules, `.` reaches members: `Geometry::Shape.area`; `using Geometry` allows `Shape.area`. `union Shape` in `Shape.tz` is `Shape.Rect`.
 - Declarations are public; `private` keeps one in its module. `export` is for C and WASM hosts. Std module names (`Array`, `IO`...) cannot name a root file.
 - `Tsuzuri.toml`: `[package]` has `name`, `version`, `edition`, `namespace`. `[dependencies]` takes `geo = { path = "../geo" }`, `{ git = "URL", rev = "COMMIT" }` or `{ version = "1.2.3" }`; `tsuzuri fetch .` writes `Tsuzuri.lock`. Call a dependency by its namespace.
 ```tsuzuri project=geo file=Geometry/Shape.tz
@@ -103,7 +103,7 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Computation expressions and effects
-- Failures are values; a trap (`assert`, bounds, division by zero) stops the program. The one exception is the `OverflowException` of `@checked` arithmetic: `try @checked x + 1 with | e -> e` turns it into a `Result` in the same function; nothing unwinds across functions.
+- Failures are values; traps (`assert`, bounds, `/ 0`) stop the program. `@checked` arithmetic raises `OverflowException`: `try @checked x + 1 with | e -> e` catches it in the same function; nothing unwinds across functions.
 - `IO<T>` is an action that runs only when bound. In `main`, `do! a` runs `a` and `let! x = a` binds its result. `IO { ... }` builds an action to return.
 - In a body returning `Maybe` or `Result` (or in `Maybe { }`, `Result { }`), `let! x = m` unwraps, the first `None` or `Error` skips the rest, and `return v` wraps.
 - `return` only ends a builder block; it is not an early exit. `and!` runs left to right. `match! m with` unwraps, then matches.
@@ -112,7 +112,7 @@ def main :: unit -> i32 = \() ->
 ## Concurrency and parallelism
 - `tzroutine { ... }` starts a tzroutine (a goroutine) and returns `()`; `main`, export calls, tests and benches wait for theirs.
 - It captures owned or Copy `Send` values (a reference or `Rc` is E1013); share with `Arc.share`, mutate through `Atomic` or `Mutex`.
-- Use `WaitGroup`, `Channel` and `select`, `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results in order.
+- Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results.
 - `Parallel.init n f`, `Parallel.map f xs`, `Parallel.reduce z f xs`, `Parallel.sum xs` split arrays into fixed chunks; call them with every argument.
 - `task { }`, `Task`, `Async` and `Net.*_async` were removed (E1040).
 ```tsuzuri run=7%20is%20odd
@@ -133,9 +133,9 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Strings, characters, numbers
-- `string` is UTF-16: `s.length` and `s[i]` (an `i16u`) count code units. `u8"..."` is a `utf8string` (bytes). `char` (`'a'`) is one UTF-16 unit, `utf8char` one scalar. Copy a string with `clone_string s`.
+- `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `clone_string s`.
 - `$"x = {x}, {f:.2}, {n:>4}"` interpolates (holes borrow; `{{` is a brace). `to_string v` uses `Display`.
-- An integer literal is `i32` unless the context or a type-name suffix decides: `5i64`, `5i8u`, `1.5f32`; `1.5` is `f64`, `5I` `bigint`.
+- Integer literals default to `i32` unless context or a suffix decides: `5i64`, `5i8u`, `1.5f32`; `1.5` is `f64`, `5I` `bigint`. `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are exact `10^-S` fixed-point (`Fixed`).
 - `as` converts numbers only: narrowing wraps, float to integer truncates and saturates (NaN gives 0). For `char` use `Char.to_u16`.
 
 ## Std map
@@ -145,4 +145,4 @@ Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsu
 - `Maybe`, `Result`, `Seq` (lazy). `Map`, `Set` (ordered), `HashMap`, `HashSet`: `insert`, `get` or `contains`, `remove`, `iter`.
 - `Int` (`abs`, `min`, `checked_add`), `Math` (`sqrt`, `pi`), `BigInt`, `Random`.
 - `IO`, `File` (`read_text`, `write_text`), `Dir`, `Path`, `Env` (`args`), `Process`, `Time`, `Json`, `Regex`, `Format`, `Debug`.
-- `Routine`, `Parallel`, `Channel`, `Atomic`, `Mutex`, `DataChannel`, `Rc`, `Arc`, `Arena`, `Owned`; `Test`, `Gen`, `Bench`.
+- `Routine`, `Parallel`, `Channel`, `Job`, `Atomic`, `Mutex`, `DataChannel`, `Rc`, `Arc`, `Arena`, `Owned`; `Test`, `Gen`, `Bench`.

@@ -137,7 +137,8 @@ pub(super) fn resolve_constructor(
             ));
         }
     };
-    if crate::numeric::primitive(name).is_some() {
+    if crate::numeric::primitive(name).is_some() || crate::numeric::fixed_point_bits(name).is_some()
+    {
         return Err(Diagnostic::of(
             DiagnosticKind::ScalarAsTypeConstructor,
             "a scalar value type is not a type constructor",

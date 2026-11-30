@@ -431,6 +431,12 @@ fn leave _ =
 
 leave ()
 `, "7\n"],
+  // TZ17: heterogeneous concurrent jobs waited once, and an unawaited job dropped without blocking.
+  [`let name_job = Job.spawn (Owned.function (\\() -> "alice"))
+let count_job = Job.spawn (Owned.function (\\() -> 1 + 2))
+let _dropped = Job.spawn (Owned.function (\\() -> "unused"))
+$"{Job.wait name_job}:{Job.wait count_job}"
+`, "alice:3\n"],
 ];
 
 let runs = 0;
@@ -563,6 +569,8 @@ Mutex.with_lock (Arc.get (ref second)) (\\_y -> {
     Mutex.with_lock inner (\\x -> deref x)
 })
 `, /all tzroutines are asleep - deadlock! .*Mutex lock/],
+    [`let never: Channel<i64> = Channel.make 0\nlet job = Job.spawn (Owned.function (\\() -> Maybe.default_value 0i64 (Channel.recv never)))\nJob.wait job\n`,
+      /all tzroutines are asleep - deadlock!/],
   ];
   for (const [source, message] of failing) {
     const directory = project(source);

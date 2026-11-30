@@ -4,10 +4,10 @@
 | --- | --- |
 | ID | D17 |
 | 優先度 | P1（既存の `d32`／`d64` コードを、言語仕様・ビット表現を 1 bit も変えずに現行の汎用多倍長経路から桁違いに高速化する） |
-| 規模 | L（Phase 1: 値渡しレジスタ ABI 化＋`u64`／`u128` 完結の `d32`／`d64` 四則・比較カーネル、Phase 2: `Math`・`Hash`・型変換 `as`・`Display`／`Parse` の BID 専用ファストパス、Phase 3: 同 quantum インライン展開の実測検証・`const` 評価高速化・ベンチマーク記録） |
+| 規模 | L（Phase 1: 値渡しレジスタ ABI 化＋`u64`／`u128` 完結の `d32`／`d64` 四則・比較カーネル、Phase 2: `Math`・`Hash`・型変換 `as`・`Display`／`Parse` の BID 専用ファストパス、Phase 3: 同 quantum インライン展開の実測検証・リテラル／単項定数経路確認・ベンチマーク記録） |
 | 依存 | [D03](_completed/D03-generic-math.md), [D05](_completed/D05-fma-ordered-reductions.md) |
-| 後続 | –（[D15](D15-fixed-point-decimal-primitives.md)・[D16](D16-rational-primitives.md) の `d32`／`d64` 変換とも組み合わせ可能、着手順は独立） |
-| 状態 | todo |
+| 後続 | –（[D15](_completed/D15-fixed-point-decimal-primitives.md)・[D16](D16-rational-primitives.md) の `d32`／`d64` 変換とも組み合わせ可能、着手順は独立） |
+| 状態 | done |
 | 起票 | 2026-11-29（[GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17)。利用者の依頼「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを _features に作成してください。」から起票。HEAD `fc5d77ac` で確認） |
 | 承認 | 不要（言語の構文・型・CLI・公開 ABI・IEEE 754-2008 BID 演算結果のビットを一切変えない純粋な内部最適化。[D10](_completed/D10-f16-hardware.md) と同じ位置付け） |
 | 改善する劣位 | C# の `decimal` や Intel `libbid` 比: 現行の `d32`／`d64` は 1 演算ごとにスタックへ `alloca` スピルしてポインタ渡しを行い、`numeric.c` 内で `f128`／`d128` 共通の 5.6 KB 多倍長整数 `tzrt_big`（`u32 w[1400]`）へ毎回展開してループ計算しているため、本来の BID 表現の利点（仮数が `u32`／`u64` 1 語に収まる 2進整数）が活かされていない |
@@ -19,7 +19,7 @@
 - 範囲: `d32`（IEEE 754-2008 `decimal32`、BID）と `d64`（`decimal64`、BID）の実行時演算・比較・数学関数・ハッシュ・型変換・文字列変換を、`tzrt_big`（1400 語多倍長配列）とスタック `alloca` ポインタ渡しを使わない **SSA 値渡し（`i32`／`i64`）＋ `u64`／`u128` レジスタ完結アルゴリズム** へ置き換える。**非 NaN・NaN・符号付きゼロ・preferred quantum（末尾ゼロ保持）を含む全出力ビットを現行 `tz_soft_*` と 100% 同一に保つ。**
   - **Phase 1**: `@tz_bid32_{add,sub,mul,div,cmp}`（`i32` 値渡し）と `@tz_bid64_{add,sub,mul,div,cmp}`（`i64` 値渡し）の実装と `src/llvm.rs` 接続。
   - **Phase 2**: `Math`（`fma`・`min`／`max`／`clamp`・`floor`／`ceil`／`trunc`／`round`／`round_even`・`sqrt`）、`Hash`（`tz_bid32_hash`／`tz_bid64_hash`）、整数および `f32`／`f64` との `as` キャスト、`Display`／`Parse` の `u64`／`u128` BID 専用経路化。
-  - **Phase 3**: 同 quantum（同じ小数桁数）の加減算・比較を呼び出し元 IR に小さくインライン展開する案の実測評価（PM08 のバイナリサイズと速度の両面で勝つ場合のみ採用）、`src/constants.rs` のコンパイル時評価高速化、`benchmarks/` での 9 サンプル計測記録。
+  - **Phase 3**: 同 quantum（同じ小数桁数）の加減算・比較を呼び出し元 IR に小さくインライン展開する案の実測評価（PM08 のバイナリサイズと速度の両面で勝つ場合のみ採用）、現行仕様（`docs/language.md:796`・`tests/constants.rs:719`：`const`／`const def` では decimal 値と単項 `-` の受け渡しのみ受理し二項演算・キャストは `E1026` で拒否）を維持したうえでのリテラル符号化（`src/numeric.rs`）確認、`benchmarks/` での 9 サンプル計測記録。
 - 最初に読む: ① `src/runtime/numeric.c` の `decode`・`pack`・`tz_soft_op`・`tz_soft_fma`・`tz_soft_cmp`・`tz_soft_hash_canonical`（230〜480 行） ② `src/runtime/generate.py` ③ `src/llvm.rs` の `binary`・`cast`（8960〜9125 行） ④ [D10](_completed/D10-f16-hardware.md) のビット一致検証方法。
 - 最初に書くテスト: 既存の `tz_soft_op`／`tz_soft_cmp` を参照オラクルとして残したハーネスで、境界値・preferred quantum（`1.20d64 + 1.30d64 == 2.50d64`）・ties-to-even 中点・非正規化数・極端な指数差・非正準 BID ビット列（係数 $\ge 10^{16}$）・`±0`・`±Inf`・`NaN` 符号の **全ケースが 1 bit の狂いもなく一致する** 差分テスト（`tests/decimal_fast_path.mjs`）。
 - 触ってはいけない: IEEE 754-2008 の丸め・preferred quantum・`NaN` の quiet 化と符号規則。`f128` および `d128` の既存経路（無理に混ぜず `tz_soft_*` を維持）。`d32`／`d64` を使わないプログラムの生成 IR とバイナリサイズ。`numeric.ll` の手編集（必ず `python3 src/runtime/generate.py` で生成する）。
@@ -104,10 +104,10 @@
    - `i8..i64u` ↔ `d32`／`d64`、`d32` ↔ `d64`、`f32`／`f64` ↔ `d32`／`d64` の変換で、`d32`／`d64` 側を値渡し専用関数へ切り替え（`f64` ↔ `d64` の Schubfach / `tzrt_pow5` テーブルが使える箇所は活用し、境界で 1 bit でも疑わしいケースは厳密判定またはスローパスでビット一致を保証）。
    - `tz_bid32_format`／`tz_bid64_format`・`parse`: `u64` の 2 桁テーブル展開（PR04 と同方式）と 8 桁一括 10進読み取りで、`tzrt_big` を一切確保せずに高速変換する。
 
-### Phase 3: インライン fast-path 評価・`const` 評価高速化・ベンチマーク
+### Phase 3: インライン fast-path 評価・定数仕様整合・ベンチマーク
 
 - 呼び出し元 IR に「非特殊かつ同 quantum かつ加算結果 $< 10^{16}$」の数命令 fast-path を展開して cold で `@tz_bid64_add` を呼ぶ形と、素直に `@tz_bid64_add(i64, i64)` を呼ぶ形（ThinLTO や同一モジュール内インライン化を含む）を、実行速度とコードサイズ（PM08）の両面で実測比較し、優位な方を採る。
-- `src/constants.rs` のコンパイル時定数畳み込みで `d32`／`d64` を `u64`／`u128` BID 実装に切り替え、`const def` 内での大量の decimal 計算も高速化する。
+- 現行言語仕様（`docs/language.md` § `const` 関数・`src/const_rules.rs`・`tests/constants.rs:719`）では、`const`／`const def` における decimal はリテラル・単項負符号・引数／結果の受け渡しのみを受理し、二項算術演算および `as` キャストは仕様として `E1026`（`const_unsupported_operation`）で拒否している。本チケットは言語意味・診断を一切変えない内部最適化であるため、この `E1026` 契約は厳格に維持し、コンパイル時の decimal リテラル符号化（`src/numeric.rs` の `u128` 直接計算）とのビット一致を検証する。
 - `benchmarks/` に `decimal` ベンチマーク（金融集計・移動平均・税計算・文字列往復）を追加し、旧経路・新経路・`f64`・C# `decimal`（参考）の 9 サンプル計測を `docs/benchmarks.md` に記録する。
 
 ## 前提とする他チケットのインターフェース
@@ -166,3 +166,10 @@
 
 - **D1（確定）意味保存の原則**: [D10](_completed/D10-f16-hardware.md) と同じく、出力ビット列（NaN の符号と quiet ペイロード、符号付きゼロ、preferred quantum を含む）は現行 `src/runtime/numeric.c` と完全に同一とする。利用者が切り替える CLI フラグや環境変数は設けない。
 - **D2（確定）ランタイム分割とバイナリサイズ保護**: 新関数は `@tz_bid32_*`／`@tz_bid64_*` として `define weak hidden`（`generate.py` の標準変換）で出力し、到達定義抽出（PM08）によって未使用の関数・テーブルが最終バイナリに残らない構造にする。
+
+## 実装と検証（2026-11-30）
+
+- **方針の最新化**: 起票時 Phase 3 に記載していた「`src/constants.rs` の decimal 定数畳み込み高速化」は、現行言語仕様（`docs/language.md:796`・`src/const_rules.rs:208`・`tests/constants.rs:719`：`const`／`const def` では decimal の値・単項 `-` の受け渡しのみ受理し二項演算・キャストは `E1026` で拒否）と齟齬があったため、実装前にチケット仕様を最新化した。
+- **実装（Phase 1〜3）**: `src/runtime/numeric.c` に `@tz_bid32_*`・`@tz_bid64_*`（四則・比較・`fma`・`min`/`max`/`clamp`・`sqrt`・丸め・正準化 `hash`・整数／`f32`／`f64`／`d32`⇔`d64` 変換・`format`・`format_spec`・単一パス `parse`）を実装し、`src/llvm.rs` では `d64` の `+`・`-`・比較に対して同 quantum・53-bit 係数内の `define internal` インライン高速経路（`@tz.bid64.{add,sub,cmp}`）を導入した。また LLVM 22 `wasm32 -O0` FastISel が静的 `[200 x i8]` 配列への `i64` GEP で `i32.wrap_i64` を欠落させるバックエンド不具合を回避するため、2 桁文字展開を純算術除算で実装した。
+- **検証と性能計測**: `tz_soft_*` との 500 万件超の差分検証および `tests/decimal_fast_path.rs`・`tests/decimal_fast_path.mjs`（native／WASM × `-O0`／`-O3`）で 100% ビット一致を確認し、`benchmarks/run-decimal.mjs` による 9 サンプル計測（`d64_same_quantum_sum` 120.3x、純加算ループ 1,607x、`d64_ema` 98.8x、`d64_format_parse` 20.8x）を `docs/benchmarks.md` に記録した。
+

@@ -1,0 +1,254 @@
+record Ledger<const S: i64> { balance: fix64<S> }
+
+const def tax_const :: fix64<4> -> fix64<4> -> fix64<4>
+fn tax_const price rate = price * rate
+
+const TAXED_100: fix64<4> = 100.0000 + tax_const 100.0000 0.0825
+
+private pure def f1 :: own fix64<1> -> fix64<1>
+fn f1 x = x
+
+private pure def f2 :: own fix64<2> -> fix64<2>
+fn f2 x = x
+
+private pure def f4 :: own fix64<4> -> fix64<4>
+fn f4 x = x
+
+private def sum_generic :: ref [fix64<S>] -> fix64<S>
+fn sum_generic xs =
+    let mut acc: fix64<S> = 0
+    for i in 0i64 ..< xs.length do acc += xs[i]
+    acc
+
+export def exact_tenths :: i64
+fn exact_tenths =
+    let a: fix64<2> = 0.10
+    let b: fix64<2> = 0.20
+    let c = a + b
+    assert (c == 0.30)
+    assert (f1 0.1 + f1 0.2 == f1 0.3)
+    Fixed.to_raw c
+
+export def mul_s2 :: i64 -> i64 -> i64
+fn mul_s2 a_raw b_raw =
+    let a: fix64<2> = Fixed.from_raw a_raw
+    let b: fix64<2> = Fixed.from_raw b_raw
+    Fixed.to_raw (a * b)
+
+export def div_s2 :: i64 -> i64 -> i64
+fn div_s2 a_raw b_raw =
+    let a: fix64<2> = Fixed.from_raw a_raw
+    let b: fix64<2> = Fixed.from_raw b_raw
+    Fixed.to_raw (a / b)
+
+export def wide_intermediate :: i64
+fn wide_intermediate =
+    // 10_000.00000000 * 10_000.00000000 in fix64<8>: raw product is 10^24 (> 2^64), quotient is 10^16 (< 2^63).
+    let x: fix64<8> = 10000.00000000
+    let y = x * x
+    assert (y == 100000000.00000000)
+    // 1_000_000_000.0 (10^27 raw) ^ 2 = 10^54 (> 2^128), / 10^18 = 10^36 (< 2^127) in fix128<18>.
+    let w: fix128<18> = 1000000000.000000000000000000
+    let w2 = w * w
+    assert (w2 == 1000000000000000000.000000000000000000)
+    let q = w2 / w
+    assert (q == w)
+    Fixed.to_raw y
+
+export def fix128_checked_and_scales :: i64
+fn fix128_checked_and_scales =
+    // Scale 0: exact signed i128 boundary & @checked overflow
+    let max0: fix128<0> = Fixed.from_raw 170141183460469231731687303715884105727i128
+    let min0: fix128<0> = Fixed.from_raw (0i128 - 170141183460469231731687303715884105727i128 - 1i128)
+    let neg3_0: fix128<0> = -3
+    let prod0 = match (try @checked (neg3_0 * -7) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> Fixed.to_raw v
+        | Result.Error _ -> -1i128
+    assert (prod0 == 21i128)
+    let ovf0_mul = try @checked (max0 * 2) with | e is Exception.OverflowException -> e
+    let ovf0_min = try @checked (min0 * -1) with | e is Exception.OverflowException -> e
+    assert (Result.is_error (ref ovf0_mul) && Result.is_error (ref ovf0_min))
+
+    // Scale 38 (maximum scale): 1.0 = 10^38 (~2^126.2, max ~1.70141183460469231731687303715884105727).
+    // 1.2 * -1.2 = -1.44: intermediate is 1.44 * 10^76 (~2^253 > 2^128), fits after / 10^38 under @checked!
+    let a38: fix128<38> = 1.2
+    let b38: fix128<38> = -1.2
+    let fit38 = match (try @checked (a38 * b38) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> 0.0
+    assert (fit38 == -1.44)
+
+    // Post-rescaling overflow in fix128<38>: 1.5 * 1.5 = 2.25 > 1.7014..., and -1.5 * 1.5 = -2.25 < -1.7014...
+    let big38: fix128<38> = 1.5
+    let neg_big38: fix128<38> = -1.5
+    let ovf38_pos = try @checked (big38 * big38) with | e is Exception.OverflowException -> e
+    let ovf38_neg = try @checked (neg_big38 * big38) with | e is Exception.OverflowException -> e
+    let ovf38_div = try @checked (big38 / 0.5) with | e is Exception.OverflowException -> e
+    assert (Result.is_error (ref ovf38_pos) && Result.is_error (ref ovf38_neg) && Result.is_error (ref ovf38_div))
+
+    // Ties-to-even symmetry at scale 38 on 1 ulp (10^-38): 1 ulp * 0.5 = 0.5 ulp -> 0 (even), 3 ulp * 0.5 = 1.5 ulp -> 2 ulp (even)
+    let ulp1: fix128<38> = Fixed.from_raw 1i128
+    let ulp3: fix128<38> = Fixed.from_raw 3i128
+    let nulp1: fix128<38> = Fixed.from_raw (-1i128)
+    let nulp3: fix128<38> = Fixed.from_raw (-3i128)
+    let half38: fix128<38> = 0.5
+    assert (Fixed.to_raw (ulp1 * half38) == 0i128 && Fixed.to_raw (ulp3 * half38) == 2i128)
+    assert (Fixed.to_raw (nulp1 * half38) == 0i128 && Fixed.to_raw (nulp3 * half38) == -2i128)
+    assert (Fixed.checked_mul big38 big38 |> Maybe.is_none)
+    128
+
+export def rounding_and_std_api :: i64
+fn rounding_and_std_api =
+    // Ties-to-even symmetry for positive and negative halfway products/quotients:
+    let p_even: fix64<2> = 0.05 * 0.10     // 0.005 -> 0.00
+    let p_odd: fix64<2> = 0.15 * 0.10      // 0.015 -> 0.02
+    let n_even: fix64<2> = -0.05 * 0.10    // -0.005 -> 0.00
+    let n_odd: fix64<2> = -0.15 * 0.10     // -0.015 -> -0.02
+    assert (Fixed.to_raw p_even == 0 && Fixed.to_raw p_odd == 2)
+    assert (Fixed.to_raw n_even == 0 && Fixed.to_raw n_odd == -2)
+
+    assert (Fixed.mul_trunc (f2 0.15) 0.10 == 0.01)
+    assert (Fixed.mul_trunc (f2 (-0.15)) 0.10 == -0.01)
+    assert (Fixed.div_trunc (f2 2.00) 3.00 == 0.66)
+    assert (Fixed.div_trunc (f2 (-2.00)) 3.00 == -0.66)
+
+    // Exact APIs
+    assert ((Fixed.div_exact (f2 1.00) 4.00 |> Maybe.default_value 0.00) == 0.25)
+    assert (Maybe.is_none (ref (Fixed.div_exact (f2 1.00) 3.00)))
+    assert (Maybe.is_none (ref (Fixed.div_exact (f2 1.00) 0.00)))
+    assert ((Fixed.mul_exact (f2 2.50) 0.20 |> Maybe.default_value 0.00) == 0.50)
+    assert (Maybe.is_none (ref (Fixed.mul_exact (f2 0.15) 0.10)))
+    let up: Maybe<fix64<4>> = Fixed.rescale_exact (f2 1.25)
+    let down_bad: Maybe<fix64<1>> = Fixed.rescale_exact (f2 1.25)
+    let down_even: Maybe<fix64<1>> = Fixed.rescale_round_even (f2 1.25)
+    let down_odd: Maybe<fix64<1>> = Fixed.rescale_round_even (f2 1.35)
+    let down_tr: Maybe<fix64<1>> = Fixed.rescale_trunc (f2 (-1.39))
+    assert ((up |> Maybe.default_value 0.0000) == 1.2500 && Maybe.is_none (ref down_bad))
+    assert ((down_even |> Maybe.default_value 0.0) == 1.2 && (down_odd |> Maybe.default_value 0.0) == 1.4 && (down_tr |> Maybe.default_value 0.0) == -1.3)
+
+    // Unit rounding
+    assert (Fixed.floor (f2 1.25) == 1.00 && Fixed.floor (f2 (-1.25)) == -2.00)
+    assert (Fixed.ceil (f2 1.25) == 2.00 && Fixed.ceil (f2 (-1.25)) == -1.00)
+    assert (Fixed.trunc (f2 1.99) == 1.00 && Fixed.trunc (f2 (-1.99)) == -1.00)
+    assert (Fixed.round (f2 2.50) == 3.00 && Fixed.round (f2 (-2.50)) == -3.00)
+    assert (Fixed.round_even (f2 2.50) == 2.00 && Fixed.round_even (f2 3.50) == 4.00)
+    assert (Fixed.round_even (f2 (-2.50)) == -2.00 && Fixed.round_even (f2 (-3.50)) == -4.00)
+
+    // Scalar OEIs & compound assign
+    let mut price: fix64<2> = 12.50
+    price *= 3i64
+    assert (price == 37.50 && 2i64 * price == 75.00)
+    price /= 2i64
+    assert (price == 18.75)
+
+    // Scale polymorphism & const def
+    let items2: [fix64<2>] = [1.10, 2.20, 3.30]
+    let items4: [fix64<4>] = [TAXED_100, 0.1750]
+    assert (sum_generic (ref items2) == 6.60)
+    assert (sum_generic (ref items4) == 108.4250)
+    Fixed.scale price + Fixed.to_raw price
+
+export def checked_and_casts :: i64
+fn checked_and_casts =
+    let max_val: fix64<2> = Fixed.from_raw 9223372036854775807i64
+    let min_val: fix64<2> = Fixed.from_raw (-9223372036854775808i64)
+    assert (Maybe.is_none (ref (Fixed.checked_add max_val 0.01)))
+    assert (Maybe.is_none (ref (Fixed.checked_sub min_val 0.01)))
+    assert (Maybe.is_none (ref (Fixed.checked_neg min_val)))
+    assert (Maybe.is_none (ref (Fixed.checked_mul max_val 2.00)))
+    assert (Maybe.is_none (ref (Fixed.checked_div min_val (-1.00))))
+    assert (Fixed.saturating_add max_val 1.00 == max_val)
+    assert (Fixed.saturating_sub min_val 1.00 == min_val)
+    assert (Fixed.saturating_mul max_val 2.00 == max_val)
+    assert (Fixed.saturating_mul max_val (-2.00) == min_val)
+
+    let caught_add = match (try @checked (max_val + 0.01) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-1.00)
+    let caught_mul = match (try @checked (max_val * 2.00) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-2.00)
+    let caught_div = match (try @checked (max_val / 0.10) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-3.00)
+    let caught_neg = match (try @checked (-min_val) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-4.00)
+    let caught_smul_r = match (try @checked (max_val * 2i64) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-5.00)
+    let caught_smul_l = match (try @checked (2i64 * max_val) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-6.00)
+    let caught_sdiv = match (try @checked (min_val / (-1i64)) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-7.00)
+    assert (caught_add == -1.00 && caught_mul == -2.00 && caught_div == -3.00 && caught_neg == -4.00)
+    assert (caught_smul_r == -5.00 && caught_smul_l == -6.00 && caught_sdiv == -7.00)
+
+    // Casts
+    let c1 = f2 1.25 as fix64<4>
+    let c2 = f2 1.25 as fix64<1>
+    let c3 = f2 (-1.99) as i64
+    let c4 = 42i32 as fix64<2>
+    let c5 = 0.5f64 as fix64<2>
+    let c6 = 1.25d64 as fix64<2>
+    let nan_f64 = 0.0f64 / 0.0f64
+    let inf_f64 = 1.0f64 / 0.0f64
+    assert (c1 == 1.2500 && c2 == 1.2 && c3 == -1 && c4 == 42.00 && c5 == 0.50 && c6 == 1.25)
+    assert ((nan_f64 as fix64<2>) == 0.00 && (inf_f64 as fix64<2>) == max_val)
+    assert ((f2 1.25 as d64) == 1.25d64 && (f2 1.50 as f64) == 1.5f64)
+    1
+
+export def text_json_monoid_tensor :: i64
+fn text_json_monoid_tensor =
+    let v: fix64<2> = 1.20
+    let big_v: fix64<2> = 1250.00
+    let shown = $"{v} {v:.4f} {v:+.1f} {big_v:.2e}"
+    assert (shown == "1.20 1.2000 +1.2 1.25e3")
+    let p1: Maybe<fix64<2>> = Parse.parse (ref "12.34")
+    let p2: Maybe<fix64<2>> = Parse.parse (ref "0.015")
+    let p3: Maybe<fix64<2>> = Parse.parse (ref "0.005")
+    let p_bad: Maybe<fix64<2>> = Parse.parse (ref "abc")
+    assert ((p1 |> Maybe.default_value 0.00) == 12.34 && (p2 |> Maybe.default_value 0.00) == 0.02 && (p3 |> Maybe.default_value 9.99) == 0.00 && Maybe.is_none (ref p_bad))
+
+    // Exact JSON roundtrip for values that f64 cannot represent exactly!
+    let exact64: fix64<2> = 90071992547409.93
+    let json_bytes = match Json.serialize (ref exact64) with | Result.Ok s -> s | Result.Error _ -> unreachable ()
+    assert (json_bytes == u8"90071992547409.93")
+    let decoded64: fix64<2> = match Json.deserialize (ref json_bytes) with | Result.Ok x -> x | Result.Error _ -> unreachable ()
+    assert (decoded64 == exact64)
+
+    let exact128: fix128<18> = 12345678901234567890.123456789012345678
+    let j128 = match Json.serialize (ref exact128) with | Result.Ok s -> s | Result.Error _ -> unreachable ()
+    assert (j128 == u8"12345678901234567890.123456789012345678")
+    let dec128: fix128<18> = match Json.deserialize (ref j128) with | Result.Ok x -> x | Result.Error _ -> unreachable ()
+    assert (dec128 == exact128)
+
+    // Associative Monoids.Sum + Tensor<fix64<S>> with explicit raw-integer TensorCodec roundtrip (D6)
+    let arr: [fix64<2>] = [0.10, 0.20, 0.30, 0.40]
+    let sums = Array.map (\x -> Monoids.Sum { value: x }) (ref arr)
+    let folded = Array.fold_monoid (ref sums)
+    assert (folded.value == 1.00)
+    let t = Tensor.of_array [2, 2] arr
+    let t_raw = Tensor.map Fixed.to_raw (Tensor.view (ref t))
+    let npy = match TensorCodec.encode_npy (Tensor.view (ref t_raw)) with | Result.Ok b -> b | Result.Error _ -> unreachable ()
+    let t_raw2: Tensor<i64> = match TensorCodec.decode_npy (ref npy) with | Result.Ok d -> d | Result.Error _ -> unreachable ()
+    let t2: Tensor<fix64<2>> = Tensor.map Fixed.from_raw (Tensor.view (ref t_raw2))
+    assert (Tensor.to_array t2 == [0.10, 0.20, 0.30, 0.40])
+    // Hash deterministic & scale-sensitive
+    let h2 = Hash.hash (ref (f2 1.20))
+    let h4 = Hash.hash (ref (f4 1.2000))
+    assert (h2 != h4)
+    42
+
+export def trap_div_zero :: i64
+fn trap_div_zero =
+    let a: fix64<2> = 1.00
+    let b: fix64<2> = 0.00
+    Fixed.to_raw (a / b)
+
+export def trap_clamp_order :: i64
+fn trap_clamp_order =
+    let x: fix64<2> = 1.00
+    Fixed.to_raw (Fixed.clamp 5.00 2.00 x)

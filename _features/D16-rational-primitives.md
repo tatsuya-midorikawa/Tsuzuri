@@ -5,12 +5,12 @@
 | ID | D16 |
 | 優先度 | P2（`0.1` のような 10進小数だけでなく `1/3`・`1/7` のような循環小数を含む加減乗除で丸め誤差を完全にゼロにしつつ、レジスタ内・ヒープ確保ゼロで高速実行する） |
 | 規模 | XL（Phase 1: プリミティブ型 `r64`／`r128`・リテラル・表現非依存の遅延約分インライン経路＋Binary GCD ランタイム・比較・`as` キャスト・基本型クラス、Phase 2: `std/Rational.tz`・整数との OEI・連分数近似・`const def`・`Json`・性能実測） |
-| 依存 | [A23](_completed/A23-integer-overflow-intent.md), [D01](_completed/D01-display-parse-format.md), [NC01](_completed/NC01-complex-and-extended-math.md), [NC19](_completed/NC19-operator-extension-instances.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), ([D15](D15-fixed-point-decimal-primitives.md)) |
-| 後続 | –（[D15](D15-fixed-point-decimal-primitives.md) と相互に `as` キャストで接続。後に入るチケットが直接変換を足す） |
+| 依存 | [A23](_completed/A23-integer-overflow-intent.md), [D01](_completed/D01-display-parse-format.md), [NC01](_completed/NC01-complex-and-extended-math.md), [NC19](_completed/NC19-operator-extension-instances.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), ([D15](_completed/D15-fixed-point-decimal-primitives.md)) |
+| 後続 | –（[D15](_completed/D15-fixed-point-decimal-primitives.md) と相互に `as` キャストで接続。D15 完了済みのため本チケット側で直接変換を足す） |
 | 状態 | todo |
 | 起票 | 2026-11-29（[GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17)。利用者の依頼「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを _features に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」から起票。HEAD `fc5d77ac` で確認） |
 | 承認 | 方向性（新しいプリミティブ型としての実装）は利用者指示により承認済み（D-69）。決定事項 D1〜D6 の細目（型名とビット幅定義・対称範囲不変条件・オーバーフロー契約・D-55 登録）は着手前に確認または既定案で進める |
-| 改善する劣位 | `f32`／`f64` は 2進循環小数で誤差が出て、`d32`／`d64` や [D15](D15-fixed-point-decimal-primitives.md) の 10進固定小数点型でも `(1 / 3) * 3 != 1` のように 2・5 以外の素因数を持つ除算で丸め誤差が生じる。また一般的な有理数ライブラリは毎演算のユークリッド互除法（`sdiv`/`srem`）がボトルネックになり 10〜50 倍遅い |
+| 改善する劣位 | `f32`／`f64` は 2進循環小数で誤差が出て、`d32`／`d64` や [D15](_completed/D15-fixed-point-decimal-primitives.md) の 10進固定小数点型でも `(1 / 3) * 3 != 1` のように 2・5 以外の素因数を持つ除算で丸め誤差が生じる。また一般的な有理数ライブラリは毎演算のユークリッド互除法（`sdiv`/`srem`）がボトルネックになり 10〜50 倍遅い |
 | 手本にする既存実装 | 値の 2 フィールド集成体: `Type::Tuple` と `std/Complex.tz`（SSA `{ i64, i64 }` 値渡し）、`src/numeric.rs`（`NUMERIC_NAMES` とリテラル接尾辞解析）、`src/runtime/numeric.c` の `tz_soft_hash_canonical`（等価類の正準化ハッシュ）、`Int.gcd`（[NC01](_completed/NC01-complex-and-extended-math.md)） |
 | 主な影響ファイル | `src/check.rs`・`src/numeric.rs`・`src/polymorph.rs`・`src/type_arena.rs`・`src/ownership.rs`・`src/call_specialization.rs`・`src/constants.rs`・`src/const_rules.rs`・`src/const_static.rs`・`src/const_machine.rs`・`src/pure_rules.rs`・`src/exhaustiveness.rs`・`src/anonymous_union.rs`・`src/prove_smt.rs`・`src/llvm.rs`・`src/llvm_layout.rs`・`src/llvm_frame.rs`・`src/llvm_escape.rs`・`src/llvm_facts.rs`・`src/llvm_overflow.rs`・`src/llvm_display.rs`・`src/llvm_hash.rs`・`src/llvm_debug.rs`・`src/abi.rs`・`src/kg/ids.rs`・`src/kg/layout.rs`・`src/stdlib.rs`・`src/diagnostic_kinds.rs`・`src/runtime/numeric.c`（または新規 `src/runtime/rational.ll`）・`std/Rational.tz`（新規）・`std/Monoids.tz`・`tests/rational.rs`（新規）・`tests/fixtures/rational/Main.tz`（新規）・`tests/features.mjs`・`benchmarks/`・`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`（および Tsuzuri-Reference の関連ページ） |
 
@@ -26,7 +26,7 @@
 
 ## 目的
 
-10進浮動小数点（`d32`／`d64`）や 10進固定小数点（[D15](D15-fixed-point-decimal-primitives.md)）は $0.1 = 1/10$ を厳密に扱えるが、$1/3$ や $1/7$、比率計算、幾何演算の交点、単位換算（例: $1\text{ inch} / 3$、秒⇔フレームレート $1001/30000$）など、分母に $2, 5$ 以外の素因数が入る除算では丸め誤差が避けられない。一方で、教科書的な有理数型は加算・乗算のたびにユークリッド互除法（重い整数除算ループ）を走らせるため極端に遅い。
+10進浮動小数点（`d32`／`d64`）や 10進固定小数点（[D15](_completed/D15-fixed-point-decimal-primitives.md)）は $0.1 = 1/10$ を厳密に扱えるが、$1/3$ や $1/7$、比率計算、幾何演算の交点、単位換算（例: $1\text{ inch} / 3$、秒⇔フレームレート $1001/30000$）など、分母に $2, 5$ 以外の素因数が入る除算では丸め誤差が避けられない。一方で、教科書的な有理数型は加算・乗算のたびにユークリッド互除法（重い整数除算ループ）を走らせるため極端に遅い。
 
 本チケットは、ヒープ確保を一切使わないプリミティブ値型 `r64`／`r128` に「観測意味を 1 bit も変えない遅延約分インライン高速経路」と「除算命令を使わない Binary GCD 正規化経路」を組み合わせることで、有理体 $\mathbb{Q}$ の厳密な四則演算を実用的なレジスタ速度で提供する。
 
@@ -103,7 +103,7 @@
   - `r64 as r128`（厳密拡大）、`r128 as r64`（既約化して収まれば厳密、超えれば最近接有理数または飽和、D4 で規定）。
   - 整数 `i8..i128u` → `rW`: `{ n, 1 }`（`|n| > M_W` の符号なし最大値などは飽和）。`rW` → 整数: $\text{trunc}(p / d)$、範囲外は飽和。
   - `f16..f128`／`d32..d128` ↔ `rW`: `rW` → 浮動小数点は単一丸めの最近接偶数丸め $(p / d)$、浮動小数点 → `rW` は正確な有理数値（範囲外は飽和、`NaN` は `0rW`）。
-  - [D15](D15-fixed-point-decimal-primitives.md) が実装済みの場合は `fix64<S>`／`fix128<S>` ↔ `rW` の相互変換も接続する。
+  - [D15](_completed/D15-fixed-point-decimal-primitives.md) が実装済みの場合は `fix64<S>`／`fix128<S>` ↔ `rW` の相互変換も接続する。
 - **型クラス**: `Eq`・`Ord`・`Hash`・`Display`・`Format`（既定は `"p/d"` または `"p"`、`f`／`e` 指定時は指定桁へ最近接偶数丸めした 10進表記）・`Parse`（`"3/7"` の分数形式と `"-0.125"` の 10進小数形式の両方を受理）・`Default`（`0rW`）・算術／複合代入クラス。
 
 ### Phase 2: `std/Rational.tz`・OEI・連分数近似・エコシステム統合
@@ -130,7 +130,7 @@
 ## 前提とする他チケットのインターフェース
 
 - [A23](_completed/A23-integer-overflow-intent.md)・[D01](_completed/D01-display-parse-format.md)・[NC01](_completed/NC01-complex-and-extended-math.md)・[NC19](_completed/NC19-operator-extension-instances.md)・[NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md)。
-- 弱い依存 [D15](D15-fixed-point-decimal-primitives.md): `fix64<S>`／`fix128<S>` との直接 `as` 変換。
+- 弱い依存 [D15](_completed/D15-fixed-point-decimal-primitives.md): `fix64<S>`／`fix128<S>` との直接 `as` 変換。
 
 ## 他チケットへ提供するインターフェース
 

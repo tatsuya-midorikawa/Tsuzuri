@@ -21,6 +21,7 @@ fn scalar(ty: &Type) -> bool {
         Type::Integer(..)
             | Type::Binary(_)
             | Type::Decimal(_)
+            | Type::FixedPoint(..)
             | Type::Bool
             | Type::Unit
             | Type::Char

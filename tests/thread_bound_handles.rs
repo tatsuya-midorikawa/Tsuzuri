@@ -393,6 +393,7 @@ tzroutine {
         "let ctx = Context.background ()\nlet eg: ErrGroup<i64> = ErrGroup.with_context (ref ctx)\nErrGroup.set_limit (ref eg) 2\nlet _ok = ErrGroup.try_go (ref eg) (Owned.function (\\() -> { touch (); Result.Ok () }))",
         "let _t = Time.after_func 1000 (Owned.function (\\() -> touch ()))",
         "let ctx = Context.background ()\nlet _af = Context.after_func (ref ctx) (Owned.function (\\() -> touch ()))",
+        "let _job = Job.spawn (Owned.function (\\() -> { touch (); 1 }))",
         "let shared = 10\nlet _out = Routine.scope (ref shared) 2 (\\s _i -> { touch (); *s })",
         "let _arr = Parallel.init 4 (\\i -> { touch (); i })",
     ] {

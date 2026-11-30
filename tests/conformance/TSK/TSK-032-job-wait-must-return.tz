@@ -1,0 +1,6 @@
+let name_job = Job.spawn (Owned.function (\() -> "alice"))
+let count_job = Job.spawn (Owned.function (\() -> 1 + 2))
+$"{Job.wait name_job}:{Job.wait count_job}"
+
+// rule: TSK-032
+// expect: stdout "alice:3\n"

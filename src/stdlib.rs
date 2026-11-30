@@ -30,6 +30,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Env.tz", include_str!("../std/Env.tz")),
     ("std/Exception.tz", include_str!("../std/Exception.tz")),
     ("std/File.tz", include_str!("../std/File.tz")),
+    ("std/Fixed.tz", include_str!("../std/Fixed.tz")),
     ("std/Format.tz", include_str!("../std/Format.tz")),
     ("std/Gen.tz", include_str!("../std/Gen.tz")),
     ("std/Gpu.tz", include_str!("../std/Gpu.tz")),
@@ -69,6 +70,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/SyncMap.tz", include_str!("../std/SyncMap.tz")),
     ("std/Context.tz", include_str!("../std/Context.tz")),
     ("std/ErrGroup.tz", include_str!("../std/ErrGroup.tz")),
+    ("std/Job.tz", include_str!("../std/Job.tz")),
     ("std/Unicode.tz", include_str!("../std/Unicode.tz")),
     ("std/Utf8Char.tz", include_str!("../std/Utf8Char.tz")),
     ("std/Utf8String.tz", include_str!("../std/Utf8String.tz")),
@@ -141,6 +143,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Format",
     "Exception",
     "BigInt",
+    "Fixed",
     "FixedArray",
     "Dyn",
     "Arena",
@@ -183,6 +186,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     // TZ07: cancellation and groups of work.
     "Context",
     "ErrGroup",
+    // TZ17: single-result concurrent job handle.
+    "Job",
     // W22: static function pointer values.
     "FnPtr",
     // W23: callback-reachable application state.
@@ -279,6 +284,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "Context.Context"
             | "Context.AfterFunc"
             | "ErrGroup.ErrGroup"
+            | "Job.Job"
             | "Anchor.Anchor"
             | "Anchor.Shared"
             | "ZString.ZString"
@@ -505,6 +511,18 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         names: &["ErrGroup"],
         aliases: &[],
         uses: &["WaitGroup", "Mutex", "Cond", "Channel", "Context"],
+    },
+    OptIn {
+        module: "Job",
+        names: &["Job"],
+        aliases: &[],
+        uses: &["Channel", "SendOnly", "ReceiveOnly"],
+    },
+    OptIn {
+        module: "Fixed",
+        names: &["Fixed", "fix64", "fix128"],
+        aliases: &[],
+        uses: &[],
     },
     OptIn {
         module: "RegexText",
@@ -737,7 +755,15 @@ pub fn sources_for<'a>(
     let texts: Vec<&'a str> = texts.into_iter().collect();
     let aliases: Vec<&str> = OPT_IN
         .iter()
-        .flat_map(|module| module.aliases.iter().copied())
+        .flat_map(|module| {
+            module.aliases.iter().copied().chain(
+                module
+                    .names
+                    .iter()
+                    .copied()
+                    .filter(|name| !name.as_bytes()[0].is_ascii_uppercase()),
+            )
+        })
         .collect();
     let mut words = std::collections::BTreeSet::new();
     let mut triggered = Vec::new();
@@ -971,10 +997,11 @@ mod tests {
                         let head = head
                             .strip_prefix(&format!("{}.", module.module))
                             .unwrap_or(head);
-                        program
-                            .records
-                            .iter()
-                            .any(|record| record.name.text == head)
+                        (module.module == "Fixed" && matches!(head, "fix64" | "fix128"))
+                            || program
+                                .records
+                                .iter()
+                                .any(|record| record.name.text == head)
                             || program.unions.iter().any(|union| union.name.text == head)
                             || program
                                 .type_aliases
@@ -1124,7 +1151,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 91);
+        assert_eq!(RESERVED_MODULES.len(), 93);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

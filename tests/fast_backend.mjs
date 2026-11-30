@@ -649,7 +649,7 @@ function programs(compilerArgument) {
   // path, which the fast backend always takes; the LLVM backend takes it only where the host has no
   // half-precision hardware.
   const exported = (object) => execute("nm", ["-g", "-U", object]).stdout.split("\n")
-    .map((line) => line.trim().split(/\s+/).at(-1)).filter((name) => name && !/^_?tz_soft_/.test(name)).sort();
+    .map((line) => line.trim().split(/\s+/).at(-1)).filter((name) => name && !/^_?tz_(?:soft_|bid|fix)/.test(name)).sort();
   let same = 0;
   let libraries = 0;
   const differ = [];

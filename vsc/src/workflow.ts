@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, inRoot, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, supportsDebug } from './core';
+import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, supportsDebug } from './core';
 import { runCompiler, toolchain } from './toolchain';
 
 /**
@@ -63,13 +63,32 @@ export async function projectRootFor(resource?: vscode.Uri, directory = false): 
 }
 
 /**
+ * Returns the missing-project or missing-file error for the open document `uri` whose root is `found`, or `undefined`
+ * when its project can be read (G40 D4).
+ */
+export async function documentProjectError(uri: vscode.Uri, found: ResourceRoot, document?: vscode.TextDocument): Promise<Error | undefined> {
+	if (found.configured) {
+		return (await directoryExists(found.root)) ? undefined
+			: new Error(`The project folder of tsuzuri.projectPath does not exist: ${found.root}`);
+	}
+	if (!(await directoryExists(path.dirname(uri.fsPath)))) {
+		return new Error(`The folder of ${path.basename(uri.fsPath)} does not exist: ${path.dirname(uri.fsPath)}`);
+	}
+	document ??= vscode.workspace.textDocuments.find(item => item.uri.scheme === 'file' && item.uri.fsPath === uri.fsPath);
+	// A clean saved document whose file was already unlinked during recursive directory deletion has no project either.
+	if (document && document.isDirty === false && !document.isUntitled && !(await filePresent(uri.fsPath))) {
+		return new Error(`The file does not exist: ${uri.fsPath}`);
+	}
+	return undefined;
+}
+
+/**
  * Whether the open document `uri`, whose root is `found`, has a project that can be read. One left open in a folder that
  * was deleted or moved has none, also when the walk up from it ends at a folder above that remains; a root of
  * `tsuzuri.projectPath` must exist itself (G40 D4).
  */
-export function documentHasProject(uri: vscode.Uri, found: ResourceRoot): Promise<boolean> {
-	// Any other root is the document's directory or one above it, which exists when the document's directory does.
-	return directoryExists(found.configured ? found.root : path.dirname(uri.fsPath));
+export async function documentHasProject(uri: vscode.Uri, found: ResourceRoot, document?: vscode.TextDocument): Promise<boolean> {
+	return (await documentProjectError(uri, found, document)) === undefined;
 }
 
 /** The error of a command for the open document `uri` that has no project (`documentHasProject`): it names the missing folder. */

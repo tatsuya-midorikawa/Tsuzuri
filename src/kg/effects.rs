@@ -212,6 +212,36 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         | ArraySwapIn
         | ArraySplitAtMut
         | FixedArrayInit
+        | FixedFromRaw
+        | FixedToRaw
+        | FixedScale
+        | FixedDivExact
+        | FixedMulExact
+        | FixedRescaleExact
+        | FixedRescaleRoundEven
+        | FixedRescaleTrunc
+        | FixedMulTrunc
+        | FixedDivTrunc
+        | FixedCheckedAdd
+        | FixedCheckedSub
+        | FixedCheckedMul
+        | FixedCheckedDiv
+        | FixedCheckedNeg
+        | FixedSaturatingAdd
+        | FixedSaturatingSub
+        | FixedSaturatingMul
+        | FixedWrappingAdd
+        | FixedWrappingSub
+        | FixedAbs
+        | FixedMin
+        | FixedMax
+        | FixedClamp
+        | FixedFloor
+        | FixedCeil
+        | FixedTrunc
+        | FixedRound
+        | FixedRoundEven
+        | FixedScalarDiv
         | DynOf
         | ListCons
         | ListTail

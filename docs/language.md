@@ -374,12 +374,13 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 以下のモジュール名は標準ライブラリ用として予約されており、ユーザー定義ファイルのファイル名（拡張子を除いたモジュール名）として使用することはできません（`E1011`）。
 現時点でまだ std に正式導入されていない予約モジュール名も含まれています（なお、関数名、レコード名、union の型名としてこれらを使用することは可能です）。
 
-`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`
+`Maybe`、`Result`、`Array`、`List`、`Vec`、`String`、`Utf8String`、`Char`、`Utf8Char`、`Math`、`Int`、`Debug`、`Parallel`、`Simd`、`Map`、`Set`、`HashMap`、`HashSet`、`Seq`、`Test`、`Gpu`、`IO`、`Owned`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Job`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex`、`ZUtf8String`、`Linalg`、`RandomTensor`、`ObjC`、`MainThread`、`TensorCodec`、`TensorElement`、`TensorIO`、`Fft`、`Polynomial`、`Blas`、`Lapack`
 
 `Arena`、`Rc`、`Arc` は C10 で追加した予約モジュール名です。`Rc` と `Arc` は組み込みの型名でもあるため、`Vec` と同じく、この 2 つの名前のレコード、union、型エイリアス、extern type、型クラス、union の case は `E1001` です。`Atomic` と `Mutex` は F10 で、`Channel` は F10 Phase 2 で（TZ03 で `DataChannel` に改名し、`Channel` は Go の双方向のチャンネルの名前になりました）、`DataChannel` は TZ03 で、`Alloc` は F14 で、`Text` と `RegexText` は D14 で、`Domain` は B10 で、`Monoid`（常時ロードの型クラス）と `Monoids`（opt-in）は F15 で追加した予約モジュール名です。`Routine`（std のファイルを持たない組み込みのモジュール）は TZ02 で、`SendOnly` と `ReceiveOnly`（`Channel` の向きのあるハンドル）は TZ03 で、`Timer` と `Ticker` は TZ05 で、`WaitGroup`・`Once`・`OnceValue`・`RwMutex`・`Cond`・`Semaphore`・`SyncMap` は TZ06 で、`Context`・`ErrGroup` は TZ07 で、`ZString` は W20 で、`FnPtr`（std のファイルを持たない組み込みのモジュール。組み込みの型名でもあるので、`Rc` と同じく同名の宣言は `E1001`）は W22 で、`Anchor` は W23 で、`Complex` は NC01 で、`Slice` は NC04 で、`ZUtf8String` は M06 で、`Linalg` は NC08 で、`RandomTensor` は NC10 で、`ObjC`（std のファイルを持たない組み込みのモジュール。型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数を持ちます。[Objective-C のクラスとメッセージ送信](#objective-c-のクラスとメッセージ送信)）は M01 で追加した予約モジュール名です。`Arena` や `Map` と同じく、同名のレコードや型エイリアスは宣言でき、std の型は `std::Atomic<T>`・`DataChannel.Sender<T>` のように書いて区別します。`TensorCodec`・`TensorElement`（opt-in の型クラス）・`TensorIO` は NC11 で追加した予約モジュール名です（[TensorCodec / TensorIO](#tensorcodec--tensorio)）。`Async` は TZ13 で std から削除し、予約も外しました。利用者のモジュール `Async.tz` は普通のモジュールです（[非同期計算（Async）](#非同期計算async)）。
 
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
 `Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
+`Job` は TZ17 で追加した予約モジュール名です（opt-in の std モジュール。単一結果を返却する 1 回消費の並行ジョブハンドルです。[単一結果の並行ジョブハンドル Job（TZ17）](#単一結果の並行ジョブハンドル-jobtz17)）。
 
 `HashMap`、`HashSet`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex` は後から予約語として追加されたモジュール名です。
 これらの名前を持つファイル（例: `Path.tz`）を含む既存のプロジェクトは `E1011` エラーとなるため、ファイル名の変更が必要です（互換性を破る変更点です）。
@@ -556,7 +557,7 @@ Tsuzuri コード内でハンドル型の値を直接構築するリテラル構
 - `MainThread.post`・`MainThread.after` に `Owned.function` でじかに渡した関数の本体。メインスレッドで呼ばれることが決まっているので、検査はありません。
 - コールバック `extern` の関数引数、`FnPtr.of`、`export def`、`test`、`bench`、ライブラリ出力の `tsuzuri_main` の本体。どのスレッドから呼ばれるかをコンパイル時に決められないので、これらの入口の包みだけが、本体を呼ぶ前に呼んだスレッドを調べます。メインスレッドでなければ `Tsuzuri runtime: a callback that uses main-thread handles was called on another thread` を標準エラーに書いてトラップします。本体が `main_thread` を持たない包みには検査を入れません。
 
-tzroutine の本体、`Routine.go`・`WaitGroup.go`・`ErrGroup.go`・`Routine.scope`・`Time.after_func`・`Context.after_func`・`Parallel.*` の関数引数で始めると `E1013` `main_thread_code_spawned`（tzroutine の中の `Routine.with_locked_thread` を通しても同じ）、それ以外の位置で関数値にすると `E1013` `main_thread_function_value` です。同じ関数値に `pinned_code_spawned`・`pinned_function_value` は重ねて出しません。入口の検査は Apple の target でだけ下げられます。検査が要るプログラムは、ほかの native の target では `E2002` `platform_unsupported_api`、WebAssembly では `E2000` `wasm_main_thread_unsupported` です（`--emit llvm` は native のどの target でも出せます）。`main` ハンドルを `main` の本体でだけ使い、検査の要る入口を持たないプログラムは、どの target でも作れます。
+tzroutine の本体、`Routine.go`・`WaitGroup.go`・`ErrGroup.go`・`Job.spawn`・`Routine.scope`・`Time.after_func`・`Context.after_func`・`Parallel.*` の関数引数で始めると `E1013` `main_thread_code_spawned`（tzroutine の中の `Routine.with_locked_thread` を通しても同じ）、それ以外の位置で関数値にすると `E1013` `main_thread_function_value` です。同じ関数値に `pinned_code_spawned`・`pinned_function_value` は重ねて出しません。入口の検査は Apple の target でだけ下げられます。検査が要るプログラムは、ほかの native の target では `E2002` `platform_unsupported_api`、WebAssembly では `E2000` `wasm_main_thread_unsupported` です（`--emit llvm` は native のどの target でも出せます）。`main` ハンドルを `main` の本体でだけ使い、検査の要る入口を持たないプログラムは、どの target でも作れます。
 ハンドル値はスコープを抜けて破棄される際、コンパイラによって自動でデストラクタが実行されることはありません（drop glue なし）。リソースの解放は、利用者がハンドル値をクローズ用の extern 関数へ値渡しで引き渡すことによって明示的に行います。明示的なクローズを怠った場合はホストリソースのメモリリークとなります。
 スコープ終了時にリソースを確実に自動クローズさせたい場合は、修飾のないハンドル値を record 型でラップしたうえで `instance Drop` を実装し、その `drop` メソッド内部から借用参照を受け取るクローズ用 extern 関数を呼び出す設計パターンを採用してください（詳細は [利用者定義の解放](#利用者定義の解放drop) 参照）。
 
@@ -1945,6 +1946,7 @@ seed は時刻に依存しない固定値 `11400714819323198485` で、`tsuzuri 
 | `i8u` / `i16u` / `i32u` / `i64u` / `i128u` | 各ビット幅の符号なし整数型 |
 | `f16` / `f32` / `f64` / `f128` | IEEE 754 準拠の binary16 / binary32 / binary64 / binary128 浮動小数点型 |
 | `d32` / `d64` / `d128` | IEEE 754 準拠の decimal32 / decimal64 / decimal128 浮動小数点型（BID エンコーディング） |
+| `fix64<S>` / `fix128<S>` | コンパイル時スケール $10^{-S}$ を持つ厳密 10 進固定小数点プリミティブ型（`fix64<S>` は $0 \le S \le 18$ で符号付き 64-bit 整数、`fix128<S>` は $0 \le S \le 38$ で符号付き 128-bit 整数として表現） |
 | `byte` / `ubyte` / `sbyte` | `byte` および `ubyte` は `i8u`、`sbyte` は `i8` の便利な型別名 |
 | `bigint` | 任意精度の多倍長整数型。標準ライブラリの不透明レコード `BigInt`（[bigint](#bigint) 参照） |
 | `string` | ECMA-262 の String 値モデルに準拠する、所有権を持つ不変の UTF-16 コード単位列（孤立サロゲートも完全保持） |
@@ -4287,6 +4289,23 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 - **ランタイム**: `Context` の木は 1 つのロックで守り、タイマーのロックと入れ子にしません。取り消しは明示のスタックで子孫をたどります（再帰しない）。期限は TZ05 のタイマー（種類 `CTX`、`Context` の記録に埋め込み）で、まだ発火していない間は `Context` の参照を 1 つ持ちます。境界の終わりは、まだ発火していない期限と、呼ばれていない `after_func` の関数を止めます（TZ05 の規則）。
 - **ターゲット**: ネイティブの macOS・Linux・Windows と、`--wasm-feature jspi` の wasm32。スケジューラーのタイマーを使うので、`jspi` のない WebAssembly と `--trap-mode return` は `E2000` です。
 
+### 単一結果の並行ジョブハンドル Job（TZ17）
+
+<!-- rule: TSK-032 --> <!-- rule: TSK-033 -->
+
+`Job` は、新規の tzroutine で 1 個の計算を実行し、その単一結果を 1 回消費で受領する opt-in の標準モジュールです（D-68、TZ17）。異種型の複数の並行処理を起動して各結果を待機する場面で、容量 1 の `Channel` 生成・複製・送信・受信の定型記述を不要にし、送信漏れおよび二重待機を型検査で静的に防止します。
+
+| API | 型シグネチャ | 意味 |
+| --- | --- | --- |
+| `Job.spawn work` | `Send<'a> => own Owned.Function<unit, 'a> -> Job<'a>` | `work` を新規 tzroutine で即座に起動し、完了を待機せず `Job<'a>` を返却する |
+| `Job.wait job` | `own Job<'a> -> 'a` | `job` の完了まで待機してハンドルを消費し、結果 `'a` をムーブで返却する（同一 `Job` の再待機は `E1012`） |
+| `Job.try_wait job` | `own Job<'a> -> Result<'a, Job<'a>>` | 非ブロッキングで完了を確認し、完了時は消費して `Result.Ok value`、未完了時は `Result.Error job` で所有権を返却する |
+| `Job.into_channel job` | `own Job<'a> -> ReceiveOnly<'a>` | `job` を消費し、単一結果の送信直後に閉鎖される容量 1 の受信端 `ReceiveOnly<'a>` へ変換する（`select` 式での同時待機用） |
+
+- **型と不透明性**: `Job<'a>` は `{ rx: ReceiveOnly<'a> }` を保持する非 `Copy` の不透明レコードです（利用者コードからの構築・フィールド参照・パターン分解・レコード更新は `E1022`、`export def`／`extern def` は `E1008`、`const` 初期化は `E1026`）。`Send` かつ `Sync` であり、再利用可能な関数値への捕捉は `E1005`（`tzroutine { ... }` や `Owned.function` へのムーブは可）です。全公開関数が 1 引数のためパイプライン（`job |> Job.wait`）に対応します。
+- **未待機での破棄と境界待機**: `Job<'a>` を `wait` せずスコープ終了で破棄しても呼び出し元はブロッキングしません。内部チャネルの容量が `1` のため子 tzroutine の送信も停止せず完走し、最終端の破棄時点で未受信値 `'a` が 1 回だけ破棄されます。外側の境界（`main`・`export`・`test`・`bench`）は起動済み tzroutine の完了を待機します（`TSK-012`）。
+- **所有権・効果・ターゲット**: `Job.spawn` は `Owned.Function` を要求するため借用捕捉を `E1013` で拒否し、`pinned`／`main_thread` 効果を持つ処理も `E1013`（`pinned_code_spawned`／`main_thread_code_spawned`）で拒否します。効果は `Job.spawn` が `task`・`alloc`（`pure def` 内は `E1029`、`@no_alloc` 内は `E1031`）、`Job.wait` が不純呼び出し（`pure def` 内は `E1029`）であり、OS 権限は不要です。対応ターゲットはネイティブ 5 環境と `--target wasm32 --wasm-feature jspi`（`jspi` なし WASM・`--wasm-feature threads`・`--freestanding`・`--trap-mode return` は `E2000`）です。
+
 ### DataChannel
 
 `DataChannel` は、容量の決まった MPMC のキューです（F10 Phase 2。TZ03 より前の名前は `Channel`）。予約モジュール `DataChannel` として、ソースに名前が現れたプログラムだけに読み込まれます。`DataChannel.Sender<'a>` と `DataChannel.Receiver<'a>` は、どちらも非 Copy の不透明な record（`{ block: i64 }`）で、`std/DataChannel.tz` が宣言し、drop でチャンネルを閉じる `Drop` の instance も書きます（std のモジュールが自分で宣言した型にだけ、std が `Drop` の instance を書けます。利用者が std の型に書くことは `E1016` のままです）。
@@ -5009,6 +5028,24 @@ binary リテラルは目的のビット幅へと直接丸められ、中間表�
 組み込みの `to_float`／`to_int` 関数と明示的な `as` キャストの間で変換セマンティクスおよびハードウェア実行パスが完全に一致するように統一されています。
 `i128`、`f128`、decimal 型、および整数と `f16` の間を含む複雑な型変換についても、正確無比なソフトウェア処理パスが維持されます。`f16` と `f32`／`f64` の間の変換は、次節の経路が `half` 命令のビルドでは LLVM の `fpext`／`fptrunc` で、いずれも 1 回だけ丸めます。
 CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内部のコード生成最適化であり、上記の厳格な言語数値仕様が緩和されることはありません。
+
+### 10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）と `Fixed` モジュール
+
+<!-- rule: NUM-031 --> <!-- rule: NUM-032 --> <!-- rule: NUM-033 -->
+
+`fix64<S>`（$0 \le S \le 18$、内部表現 `i64`）および `fix128<S>`（$0 \le S \le 38$、内部表現 `i128`）は、実数値 $m \times 10^{-S}$ を単一の符号付き 2 の補数整数 $m$ として保持する 10 進固定小数点プリミティブ型です。`NaN`・`±inf`・負のゼロ `-0` を持たず、`0` の内部表現は `m == 0` に一意化されています。
+
+- **スケール引数と多相性**: `S` には非負整数リテラル、`i64` リテラル定数、またはスケール型パラメータ（`record Money<const S: i64> { amount: fix64<S> }`、`def sum :: ref [fix64<S>] -> fix64<S>`）を指定できます。型引数欠落や複数指定は `E1004`（`fixed_point_scale_arity`）、上限超過は `E1003`（`fixed_point_scale_out_of_range`）としてコンパイル時に拒否されます。
+- **厳密リテラル検査**: 期待型が `fix64<S>` または `fix128<S>` に解決される文脈では、接尾辞なしの整数・小数・指数リテラルを 2 進浮動小数点数を経由せず直接 10 進文字列から $m = \text{value} \times 10^S$ へ変換します。$10^{-S}$ 未満の非ゼロ有効桁を含むリテラル（例: `let x: fix64<2> = 0.125`）は暗黙の丸めを行わず `E1003`（`fixed_point_literal_inexact`）で拒否し、表現範囲超過は `E1003`（`fixed_point_literal_out_of_range`）で拒否します。
+- **算術演算・丸め・オーバーフロー規則**:
+  - `+`・`-`・単項 `-`・比較（`==`〜`>=`）は同一型 `fixW<S>` 同士で単一の `i64`／`i128` 命令へ降ろされ、表現誤差・丸め誤差は一切発生しません（`[fix64<S>]` の総和ループは SIMD ベクトル加算命令へ自動ベクトル化されます）。
+  - `*`・`/` は倍幅中間整数（`fix64<S>` は 128-bit、`fix128<S>` は 256-bit `u64[4]`）上で正確な積 $m_a \times m_b$ またはスケーリング被除数 $m_a \times 10^S$ を計算したのち、$10^S$ または $m_b$ で対称な**最近接偶数丸め（ties-to-even）**を行います。中間値での早発オーバーフローは発生せず、丸め後の商が $W$-bit を超過したときのみ $2^W$ モジュロ折り返し（`@checked` スコープ内では `OverflowException` 送出、`--overflow-report`／`tsuzuri test` では検出報告）となります。ゼロ除算は `IntegerDivisionByZero` でトラップします。`%` はゼロ方向切り捨て除算に対応する厳密な剰余 $m_a \bmod m_b$ を返します。
+  - 整数スカラーとの乗除算 OEI（`fix64<S> * i64`、`i64 * fix64<S>`、`fix64<S> / i64` および `fix128<S>` と `i128`、複合代入 `*=`・`/=` を含む）を提供し、乗算は単一の整数乗算命令、除算は最近接偶数丸めで評価されます。
+- **型変換・文字列・エコシステム統合**:
+  - `as` キャストは実数値ベースの変換を行い、縮小スケール時は最近接偶数丸め、整数への変換時はゼロ方向切り捨て、表現範囲外は最小値／最大値へ飽和、`NaN` は `0` となります。
+  - `Display`（`to_string`）はスケール桁数 $S$ を保持した 10 進文字列（例: `fix64<2>` の `1.2` は `"1.20"`）を出力し、補間書式指定（`f`・`e`・精度・`+`）、`Parse`、`Hash`、`const`／`const def` コンパイル時評価、`Json`（`f64` 非経由の厳密 10 進数値トークン往復）、`Monoids.Sum`／`MaxOf`／`MinOf`、`Tensor`（インメモリ多次元配列）、および `tsuzuri prove`（加減算・比較のビットベクタ検証）に対応します。
+  - 公開 C／WASM ABI（`export def`／`extern def`）やスケールメタデータを持たない外部バイナリ形式（`TensorCodec` の `.npy`／Safetensors）では、異なるスケール間の暗黙混同を防止するため直接公開・暗黙変換せず（ABI は `E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
+- **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。
 
 ### f16 の計算経路
 
@@ -5759,8 +5796,8 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E0004` | `bare_range_in_for_rejected`, `legacy_lambda_rejected`, `short_literal_suffix_rejected`, `symbolic_borrow_rejected`, `symbolic_deref_rejected`, `symbolic_reference_type_rejected` |
 | `E1001` | `duplicate_and_binding`, `duplicate_derived_class`, `duplicate_export_name`, `duplicate_extern_declaration`, `duplicate_function_definition`, `duplicate_function_signature`, `duplicate_name`, `duplicate_objc_member`, `duplicate_objc_runtime_name`, `duplicate_objc_selector`, `objc_member_reserved` |
 | `E1002` | `class_has_no_method`, `objc_super_unknown_member`, `unknown_function`, `unknown_length_constant`, `unknown_module_member`, `unknown_union_case`, `unknown_value` |
-| `E1003` | `active_recognizer_result`, `anonymous_union_not_member`, `anonymous_union_not_subset`, `fixed_array_literal_length`, `format_spec_type_mismatch`, `format_spec_type_unknown`, `index_component_type`, `index_not_integer`, `index_ref_on_value`, `objc_block_function_type`, `objc_class_base_not_class`, `objc_impl_type`, `objc_literal_type`, `objc_not_conforming`, `objc_not_superclass`, `objc_override_mismatch`, `objc_protocol_member_mismatch`, `objc_protocol_not_protocol`, `type_mismatch` |
-| `E1004` | `ambiguous_builder_alias`, `ambiguous_name`, `ambiguous_pattern_name`, `dyn_needs_type_class`, `empty_list_needs_annotation`, `expected_length`, `length_used_as_type`, `not_a_record_type`, `repeated_module_name`, `std_item_missing`, `type_argument_count`, `type_used_as_length`, `unknown_type_name` |
+| `E1003` | `active_recognizer_result`, `anonymous_union_not_member`, `anonymous_union_not_subset`, `fixed_array_literal_length`, `fixed_point_literal_inexact`, `fixed_point_literal_out_of_range`, `fixed_point_scale_out_of_range`, `format_spec_type_mismatch`, `format_spec_type_unknown`, `index_component_type`, `index_not_integer`, `index_ref_on_value`, `objc_block_function_type`, `objc_class_base_not_class`, `objc_impl_type`, `objc_literal_type`, `objc_not_conforming`, `objc_not_superclass`, `objc_override_mismatch`, `objc_protocol_member_mismatch`, `objc_protocol_not_protocol`, `type_mismatch` |
+| `E1004` | `ambiguous_builder_alias`, `ambiguous_name`, `ambiguous_pattern_name`, `dyn_needs_type_class`, `empty_list_needs_annotation`, `expected_length`, `fixed_point_scale_arity`, `length_used_as_type`, `not_a_record_type`, `repeated_module_name`, `std_item_missing`, `type_argument_count`, `type_used_as_length`, `unknown_type_name` |
 | `E1005` | `array_slice_with_step`, `atomic_element_type`, `builtin_index_one_component`, `call_non_function`, `capture_exclusive_in_reusable_function`, `capture_rc_in_function_value`, `capture_sync_primitive_in_function_value`, `capture_unsendable_in_function_value`, `collection_element_exclusive_borrow`, `compound_assign_unsupported_target`, `cpu_function_wide_vector_boundary`, `deref_non_reference`, `exclusive_slice_whole_array_parameter`, `fixed_array_init_annotation`, `fixed_slice_source`, `for_over_fixed_array`, `for_source_not_iterable`, `from_end_needs_length`, `function_constraint_unresolvable`, `function_constraint_unsatisfied`, `index_non_indexable`, `invalid_length_constant`, `misplaced_mut_convention`, `misplaced_own_convention`, `mut_parameter_needs_edition_2027`, `new_on_fixed_array`, `no_instance`, `no_instance_for_operator`, `no_wider_integer`, `objc_block_not_function`, `objc_literal_argument`, `objc_state_target_not_export_class`, `objc_target_not_class`, `range_as_value`, `rec_function_captures_generic`, `record_update_non_record`, `shared_container_exclusive_borrow`, `simd_lane_count_mismatch`, `simd_operation_vector_type`, `slice_non_array`, `slice_of_fixed_array`, `std_representation_mismatch`, `unsized_slice_type_position`, `use_requires_drop`, `zstring_literal_argument`, `zstring_literal_interior_nul`, `zutf8string_literal_argument`, `zutf8string_literal_interior_nul` |
 | `E1006` | `active_pattern_argument_count`, `active_recognizer_parameters`, `definition_parameter_count_mismatch`, `instance_method_parameter_count`, `owned_function_parameter_count`, `too_many_arguments_applied` |
 | `E1007` | `field_access_non_record`, `missing_record_fields`, `record_has_no_field`, `unknown_field` |

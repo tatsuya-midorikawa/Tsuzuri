@@ -24,6 +24,7 @@ pub const RESERVED_HOST_SYMBOLS: &[&str] = &[
     "divide",
     "divide_u128_small",
     "eight_decimal_digits",
+    "eisel_lemire",
     "format_binary_fast",
     "format_exponent",
     "format_fixed",

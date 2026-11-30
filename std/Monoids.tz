@@ -25,7 +25,7 @@ record All { value: bool }
 /// Whether some `bool` is `true`: `empty` is `false`.
 record Any { value: bool }
 
-instance (Integer<'a>, Numeric<'a>, Add<'a>, Copy<'a>) => Monoid<Sum<'a>> {
+instance (Numeric<'a>, Add<'a>, Copy<'a>) => Monoid<Sum<'a>> {
     let empty = \() -> Sum { value: 0i64 as 'a }
     fn combine left right = Sum { value: left.value + right.value }
 }
@@ -35,7 +35,7 @@ instance (Integer<'a>, Numeric<'a>, Mul<'a>, Copy<'a>) => Monoid<Product<'a>> {
     fn combine left right = Product { value: left.value * right.value }
 }
 
-instance (Integer<'a>, Ord<'a>, Copy<'a>) => Monoid<MaxOf<'a>> {
+instance (Numeric<'a>, Ord<'a>, Copy<'a>) => Monoid<MaxOf<'a>> {
     let empty = \() -> MaxOf { value: Maybe.None }
     fn combine left right =
         match (left.value, right.value) with
@@ -44,7 +44,7 @@ instance (Integer<'a>, Ord<'a>, Copy<'a>) => Monoid<MaxOf<'a>> {
         | (Maybe.Some a, Maybe.Some b) -> if Ord.lt (ref a) (ref b) then right else left
 }
 
-instance (Integer<'a>, Ord<'a>, Copy<'a>) => Monoid<MinOf<'a>> {
+instance (Numeric<'a>, Ord<'a>, Copy<'a>) => Monoid<MinOf<'a>> {
     let empty = \() -> MinOf { value: Maybe.None }
     fn combine left right =
         match (left.value, right.value) with

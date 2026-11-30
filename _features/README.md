@@ -213,9 +213,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D12 | [ランタイム IR と生成コードの intrinsic 宣言の重複の修正](_completed/D12-intrinsic-declaration-duplicates.md) | P1 | S | D04 | done |
 | D13 | [補間の穴の一時値（`{s.length}` の `E1013` の解消）](_completed/D13-interpolation-hole-temporaries.md) | P1 | S | – | done（2026-10-23。全 Phase・検証済み） |
 | D14 | [`Text` クラス（`String`／`Utf8String` の API の統一）](_completed/D14-text-class.md) | P2 | L | – | done（全 Phase。`Text` 21 メソッド、opt-in の `RegexText` と `Regex.*_text` 7 関数） |
-| D15 | [10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）](D15-fixed-point-decimal-primitives.md) | P1 | XL | A16, A23, D01, NC19, NC20, (D16) | todo |
+| D15 | [10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）](_completed/D15-fixed-point-decimal-primitives.md) | P1 | XL | A16, A23, D01, NC19, NC20, (D16) | done（2026-11-30。Phase 1・2 完遂。`fix64<S>`／`fix128<S>`・`std/Fixed.tz`・27 組み込み関数・整数スカラー OEI・`const def`・`Json`・`Monoids`・`TensorElement`・SIMD 自動ベクトル化と 9 サンプル計測を確認） |
 | D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | todo |
-| D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | todo |
+| D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](_completed/D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | done（2026-11-30。Phase 1〜3 完遂。`@tz_bid32_*`・`@tz_bid64_*` 値渡し高速経路と同 quantum インライン展開、`tz_soft_*` と 500 万件超で 100% ビット一致、100 万要素同 quantum 総和 120.3x 高速化） |
 
 ### E. モジュール・ホスト連携
 
@@ -336,7 +336,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | TZ14 | [spawn しないプログラムの `Parallel.*` でも、スレッドの記憶域を読むランタイムの IR 関数を `noinline` にする](_completed/TZ14-thread-storage-across-parallel-waits.md) | P2 | S | TZ10, TZ11 | done（spawn せず `Parallel.*` を呼ぶネイティブのプログラムのうち、手伝いの tzroutine が待ちうるもの（入れ子の `Parallel.*`、ポインターを通す呼び出しや extern に届くコールバック。IR の保守的な解析）で、`--allocator small` の `tz_small_realloc` を `noinline` にする。横取りの検査は入れず、ほかのプログラムの IR は 1 byte も変わらない。すべてに付けると `Vec` を伸ばす核が 17 % 遅くなったので D1 を狭めた。`-O3` の SIGSEGV と TSan のデータ競合を再現して直した） |
 | TZ15 | [ランタイムの IR の断片を改行で終え、次の断片が閉じ括弧の行から始まらないようにする](_completed/TZ15-runtime-ir-pieces-newline.md) | P3 | S | TZ02, TZ10, TZ14 | done（2026-11-08。`src/runtime/` のすべての `.ll` が改行で終わり（単体テスト `runtime_pieces_end_with_a_newline` が保つ）、つないだ IR に `}` の後に同じ行で何かが続く行は無い。spawn するか `Parallel.*` を呼ぶネイティブのプログラムでは、以前は `}define` の行にあった関数（`@tz.string.copy`・`@tz.closure.clone` など）の見出しにも `"probe-stack"="inline-asm"` が付き（Windows を除く）、その関数を通してだけ重い呼び出しに数えられていたループの横取りの検査（検査が残らなければ `@tz.preempt.poll` の定義も）が消える。174 の project の IR の違いは、行の分割、`rc`・`recursive_types` の `@tz.closure.clone` の probe、空の行 1 つ（ネイティブの `effects_sweep`、wasm32 の `concurrency`）と、スタック検査の動く wasm32 の build で分かれた行の関数の入口に入る `@tz.stack.check` の呼び出し（9 個の project に 1 つずつ）だけで、横取りの検査と `noinline` の付き方・実行結果・診断は変わらない。`runtime_definitions`・`ir_lines`・`definition_start` などの継ぎ目の処理は、別の形でつないだ IR への備えとして残す） |
 | TZ16 | [tzroutine のランタイムの C のテストが CI でときどき落ちる（Windows x64 の `stack_size` は Xeon Platinum 8573C の runner だけで、`donor` の spinning の数は Windows x64 と Linux arm64 の ThreadSanitizer で）](TZ16-runtime-test-flakes.md) | P2 | M | TZ01, TZ02, TZ08 | todo |
-| TZ17 | [単一の結果を返す 1 回消費の並行ジョブハンドル（`Job<'a>`）](TZ17-job-handle.md) | P2 | S | TZ02, TZ03, A30 | todo |
+| TZ17 | [単一の結果を返す 1 回消費の並行ジョブハンドル（`Job<'a>`）](_completed/TZ17-job-handle.md) | P2 | S | TZ02, TZ03, A30 | done（2026-11-30。`std/Job.tz` 4 関数、native／WASM JSPI E2E と適合性規則 `TSK-032`・`TSK-033`、Windows 一時ディレクトリ削除の共有違反リトライ修正） |
 
 ### W. Tsuzuri だけで Win32 のアプリを書く（D-63）
 
@@ -1427,21 +1427,21 @@ NC09・NC10・NC11 の実装中（PR #153）に見つけ、その PR では書�
 
 ## 追加チケット（2026-11-29。単一結果の並行ジョブハンドル `Job<'a>`：案 C + `Job<'a>`）
 
-C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの検討、および現行仕様維持案（案 C）での記述対比（HEAD `77689df5`）を経て、利用者の指示「案C + Job<'a> を定義する方向で進めてほしい。実現のための開発チケットを `_features` に作成して。」に基づき、[TZ17](TZ17-job-handle.md) を起票した。共通の記録は [GUIDE D-68](GUIDE.md#d-68-単一結果の並行ジョブハンドル-jobtz17) にある。
+C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの検討、および現行仕様維持案（案 C）での記述対比（HEAD `77689df5`）を経て、利用者の指示「案C + Job<'a> を定義する方向で進めてほしい。実現のための開発チケットを `_features` に作成して。」に基づき、[TZ17](_completed/TZ17-job-handle.md) を起票した。共通の記録は [GUIDE D-68](GUIDE.md#d-68-単一結果の並行ジョブハンドル-jobtz17) にある。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| 機能 | [TZ17](TZ17-job-handle.md) | 言語構文・組み込み関数・C ランタイムを増やさず（案 C）、`Channel`（容量 1）・`SendOnly`・`ReceiveOnly`・`Owned.Function`・`tzroutine` の上に純粋な Tsuzuri で組んだ opt-in 標準モジュール `std/Job.tz`（`Job<'a>`、`Job.spawn`・`wait`・`try_wait`・`into_channel`）を追加する | 承認済み（D-68） |
+| 機能 | [TZ17](_completed/TZ17-job-handle.md) | 言語構文・組み込み関数・C ランタイムを増やさず（案 C）、`Channel`（容量 1）・`SendOnly`・`ReceiveOnly`・`Owned.Function`・`tzroutine` の上に純粋な Tsuzuri で組んだ opt-in 標準モジュール `std/Job.tz`（`Job<'a>`、`Job.spawn`・`wait`・`try_wait`・`into_channel`）を追加する | 承認済み・実装完了（D-68） |
 
 ## 追加チケット（2026-11-29。高速・厳密な小数数値基盤：D15〜D17）
 
-「`f32`／`f64` の誤差と `d32`／`d64` の速度低下に対し、高速かつ誤差が生じない小数数値型を実現する 3 つのアプローチ」の検討（HEAD `fc5d77ac`）と、利用者の指示「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを `_features` に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」に基づき、[D15](D15-fixed-point-decimal-primitives.md)・[D16](D16-rational-primitives.md)・[D17](D17-decimal-bid-fast-path.md) を起票した。共通の記録は [GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17) にある。
+「`f32`／`f64` の誤差と `d32`／`d64` の速度低下に対し、高速かつ誤差が生じない小数数値型を実現する 3 つのアプローチ」の検討（HEAD `fc5d77ac`）と、利用者の指示「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを `_features` に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」に基づき、[D15](_completed/D15-fixed-point-decimal-primitives.md)・[D16](D16-rational-primitives.md)・[D17](_completed/D17-decimal-bid-fast-path.md) を起票した。共通の記録は [GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17) にある。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| 言語 | [D15](D15-fixed-point-decimal-primitives.md) | コンパイル時固定スケール $10^{-S}$ を持つ 10進固定小数点プリミティブ型 `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）と opt-in `std/Fixed.tz`（`div_exact`／`mul_exact`／`rescale_exact` 等・整数スカラー OEI）を導入し、10進表現・加減算誤差ゼロと整数 1 命令・SIMD 速度を両立する | プリミティブ型化は承認済み（D-69）。D1〜D6 は既定案 |
+| 言語 | [D15](_completed/D15-fixed-point-decimal-primitives.md) | コンパイル時固定スケール $10^{-S}$ を持つ 10進固定小数点プリミティブ型 `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）と opt-in `std/Fixed.tz`（`div_exact`／`mul_exact`／`rescale_exact` 等・整数スカラー OEI）を導入し、10進表現・加減算誤差ゼロと整数 1 命令・SIMD 速度を両立する | 実装完了（D-69） |
 | 言語 | [D16](D16-rational-primitives.md) | 分子・分母ペアを値型で持つ固定幅有理数プリミティブ型 `r64`・`r128` と opt-in `std/Rational.tz`（連分数近似 `approximate` 等）を導入し、表現非依存の遅延約分インライン経路＋Binary GCD により `1/3` 等の循環小数も含む四則演算の丸め誤差ゼロと高速実行を両立する | プリミティブ型化は承認済み（D-69）。D1〜D5 は既定案 |
-| 性能 | [D17](D17-decimal-bid-fast-path.md) | 既存の `d32`／`d64` の演算・比較・`Math`・`Hash`・変換・表示解析を、`alloca` ポインタ渡しと 5.6 KB 多倍長配列 `tzrt_big` 経由から SSA 値渡し（`i32`／`i64`）＋`u64`／`u128` レジスタ完結の `@tz_bid32_*`／`@tz_bid64_*` へ置き換え、全ビット一致を維持したまま高速化する | 不要（純粋な内部最適化） |
+| 性能 | [D17](_completed/D17-decimal-bid-fast-path.md) | 既存の `d32`／`d64` の演算・比較・`Math`・`Hash`・変換・表示解析を、`alloca` ポインタ渡しと 5.6 KB 多倍長配列 `tzrt_big` 経由から SSA 値渡し（`i32`／`i64`）＋`u64`／`u128` レジスタ完結の `@tz_bid32_*`／`@tz_bid64_*` へ置き換え、全ビット一致を維持したまま高速化する | 実装完了 |
 
 ### 進め方
 

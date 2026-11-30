@@ -683,6 +683,13 @@ impl Checker<'_> {
                 }
             }
             TypedExprKind::Float(bits) => float_key(&ty, bits, negative),
+            TypedExprKind::GenericFloat(text) if ty.is_fixed_point() => ty
+                .fixed_point_scale()
+                .and_then(|(bits, scale)| {
+                    crate::numeric::fixed_point_literal(text, bits, scale, negative, literal.span)
+                        .ok()
+                })
+                .map(|raw| raw.to_string()),
             TypedExprKind::GenericFloat(text) if ty.is_float() => {
                 crate::numeric::float_literal(text, &ty, literal.span)
                     .ok()

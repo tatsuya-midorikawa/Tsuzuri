@@ -35,7 +35,7 @@ struct Member {
 /// The DWARF encoding of a scalar type.
 fn encoding(ty: &Type) -> Option<&'static str> {
     Some(match ty {
-        Type::Integer(_, true) => "DW_ATE_signed",
+        Type::Integer(_, true) | Type::FixedPoint(..) => "DW_ATE_signed",
         Type::Integer(_, false) | Type::Decimal(_) | Type::Unit => "DW_ATE_unsigned",
         Type::Char | Type::Utf8Char => "DW_ATE_UTF",
         Type::Binary(_) => "DW_ATE_float",
@@ -1016,9 +1016,10 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
     let pointer = if wasm { 4 } else { 8 };
     match ty {
         Type::Simd(vector) => (vector.bytes(), vector.bytes()),
-        Type::Integer(bits, _) | Type::Binary(bits) | Type::Decimal(bits) => {
-            (usize::from(*bits) / 8, usize::from(*bits) / 8)
-        }
+        Type::Integer(bits, _)
+        | Type::Binary(bits)
+        | Type::Decimal(bits)
+        | Type::FixedPoint(bits, _) => (usize::from(*bits) / 8, usize::from(*bits) / 8),
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),
         Type::Utf8Char => (4, 4),

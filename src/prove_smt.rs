@@ -181,7 +181,7 @@ impl<'a> Translator<'a> {
     /// The value of a type: `None` with the reason when the type is not supported (C.2).
     fn shape(&self, ty: &Type) -> Result<Shape, String> {
         Ok(match ty {
-            Type::Integer(width, _) => Shape::Bits(*width),
+            Type::Integer(width, _) | Type::FixedPoint(width, _) => Shape::Bits(*width),
             Type::Bool => Shape::Bool,
             Type::Unit => Shape::Unit,
             Type::Reference(inner, false) => self.shape(inner)?,
@@ -649,7 +649,27 @@ impl<'a> Translator<'a> {
         let right_value = self.translate(right, path)?;
         match (&left_value, &right_value) {
             (Value::Bits(a, width), Value::Bits(b, _)) => {
-                let signed = matches!(left.ty, Type::Integer(_, true))
+                let is_fixed = matches!(left.ty, Type::FixedPoint(..))
+                    || matches!(&left.ty, Type::Reference(inner, _) if matches!(**inner, Type::FixedPoint(..)));
+                if is_fixed {
+                    let scaled_mul = operator == BinaryOp::Multiply
+                        && match &left.ty {
+                            Type::FixedPoint(_, s) => !matches!(**s, Type::Length(0)),
+                            Type::Reference(inner, _) => match &**inner {
+                                Type::FixedPoint(_, s) => !matches!(**s, Type::Length(0)),
+                                _ => true,
+                            },
+                            _ => true,
+                        };
+                    if scaled_mul || operator == BinaryOp::Divide {
+                        return Err(unsupported(
+                            "scaled fixed-point multiplication or division",
+                            span,
+                        ));
+                    }
+                }
+                let signed = is_fixed
+                    || matches!(left.ty, Type::Integer(_, true))
                     || matches!(&left.ty, Type::Reference(inner, _) if matches!(**inner, Type::Integer(_, true)));
                 let width = *width;
                 if matches!(operator, BinaryOp::Divide | BinaryOp::Remainder) {

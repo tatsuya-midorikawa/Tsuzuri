@@ -25,6 +25,7 @@ fn value_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Array(_)
         | Type::Tuple(_) => true,
         Type::FixedArray(_, length) => matches!(**length, Type::Length(_)),
+        Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
         Type::Record(id, _) => !types.records[*id].user_drop && !types.records[*id].opaque(),
         Type::Union(id, _) => !types.unions[*id].user_drop,
         // A vector is built by instructions, not written as a literal.
@@ -156,7 +157,11 @@ pub(super) fn validate_function(
             K::Unary(_, value) => {
                 if !matches!(
                     value.ty,
-                    Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::Bool
+                    Type::Integer(..)
+                        | Type::Binary(_)
+                        | Type::Decimal(_)
+                        | Type::FixedPoint(..)
+                        | Type::Bool
                 ) {
                     return Err(operator_on_aggregate(span));
                 }
@@ -164,8 +169,13 @@ pub(super) fn validate_function(
             }
             K::SaturatingIndex(value) => pending.push((value, Position::Value)),
             K::Cast(value) => {
-                let numeric = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Binary(_));
-                if value.ty != expression.ty && !(numeric(&value.ty) && numeric(&expression.ty)) {
+                let float_or_int = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Binary(_));
+                let fixed_or_int =
+                    |ty: &Type| matches!(ty, Type::Integer(..) | Type::FixedPoint(..));
+                if value.ty != expression.ty
+                    && !((float_or_int(&value.ty) && float_or_int(&expression.ty))
+                        || (fixed_or_int(&value.ty) && fixed_or_int(&expression.ty)))
+                {
                     return Err(failure(
                         DiagnosticKind::ConstUnsupportedOperation,
                         span,
@@ -215,6 +225,7 @@ pub(super) fn validate_function(
                     }
                     Type::Integer(..)
                     | Type::Binary(_)
+                    | Type::FixedPoint(..)
                     | Type::Bool
                     | Type::Unit
                     | Type::Char

@@ -591,10 +591,12 @@ fn unary(operator: UnaryOp, value: &TypedExpr, span: Span) -> Result<TypedExprKi
     use TypedExprKind as Expr;
     Ok(match (operator, &value.kind, &value.ty) {
         (UnaryOp::Not, Expr::Bool(value), _) => Expr::Bool(!value),
-        (UnaryOp::Plus, Expr::Int(_) | Expr::Float(_), Type::Integer(..) | Type::Binary(_)) => {
-            value.kind.clone()
-        }
-        (UnaryOp::Negate, Expr::Int(value), Type::Integer(bits, _)) => {
+        (
+            UnaryOp::Plus,
+            Expr::Int(_) | Expr::Float(_),
+            Type::Integer(..) | Type::Binary(_) | Type::FixedPoint(..),
+        ) => value.kind.clone(),
+        (UnaryOp::Negate, Expr::Int(value), Type::Integer(bits, _) | Type::FixedPoint(bits, _)) => {
             Expr::Int(value.wrapping_neg() & mask(*bits))
         }
         (UnaryOp::BitNot, Expr::Int(value), Type::Integer(bits, _)) => {
@@ -723,6 +725,24 @@ fn binary(
                 }
             };
             Ok(Expr::Int(result & mask(*bits)))
+        }
+        (Expr::Int(left), Expr::Int(right), Type::FixedPoint(bits, scale_ty)) => {
+            let Type::Length(scale) = **scale_ty else {
+                return Err(failure(
+                    DiagnosticKind::ConstUnsupportedOperation,
+                    span,
+                    "unresolved fixed-point scale in const evaluation",
+                ));
+            };
+            fixed_binary(
+                operator,
+                *left,
+                *right,
+                *bits,
+                scale as u32,
+                comparing,
+                span,
+            )
         }
         (Expr::Float(left), Expr::Float(right), Type::Binary(bits)) => match bits {
             16 => float_binary::<Half>(operator, left, right, span),
@@ -887,6 +907,21 @@ fn cast(value: &TypedExpr, target: &Type, span: Span) -> Result<TypedExprKind, D
         };
         return Ok(TypedExprKind::Int(integer & mask(*target)));
     }
+    if let (TypedExprKind::Int(raw), Type::FixedPoint(..), Type::FixedPoint(..)) =
+        (&value.kind, &value.ty, target)
+    {
+        return fixed_cast_to_fixed(*raw, &value.ty, target);
+    }
+    if let (TypedExprKind::Int(raw), Type::Integer(bits, is_signed), Type::FixedPoint(..)) =
+        (&value.kind, &value.ty, target)
+    {
+        return fixed_cast_from_int(*raw, *bits, *is_signed, target);
+    }
+    if let (TypedExprKind::Int(raw), Type::FixedPoint(..), Type::Integer(target_bits, is_signed)) =
+        (&value.kind, &value.ty, target)
+    {
+        return fixed_cast_to_int(*raw, &value.ty, *target_bits, *is_signed);
+    }
     match target {
         Type::Binary(16) => return to_float::<Half>(value, span),
         Type::Binary(32) => return to_float::<Single>(value, span),
@@ -899,4 +934,315 @@ fn cast(value: &TypedExpr, target: &Type, span: Span) -> Result<TypedExprKind, D
         span,
         "this const cast is unsupported; keep the conversion in runtime code",
     ))
+}
+
+fn u256_from128(v: u128) -> [u64; 4] {
+    [v as u64, (v >> 64) as u64, 0, 0]
+}
+
+fn u256_mul128(a: u128, b: u128) -> [u64; 4] {
+    let (a0, a1) = (a as u64, (a >> 64) as u64);
+    let (b0, b1) = (b as u64, (b >> 64) as u64);
+    let p00 = u128::from(a0) * u128::from(b0);
+    let p01 = u128::from(a0) * u128::from(b1);
+    let p10 = u128::from(a1) * u128::from(b0);
+    let p11 = u128::from(a1) * u128::from(b1);
+    let w0 = p00 as u64;
+    let mid = (p00 >> 64) + u128::from(p01 as u64) + u128::from(p10 as u64);
+    let w1 = mid as u64;
+    let hi = (mid >> 64) + (p01 >> 64) + (p10 >> 64) + u128::from(p11 as u64);
+    let w2 = hi as u64;
+    let w3 = ((hi >> 64) + (p11 >> 64)) as u64;
+    [w0, w1, w2, w3]
+}
+
+fn u256_mul_u64(a: &mut [u64; 4], m: u64) -> bool {
+    let mut carry = 0u64;
+    for w in a.iter_mut() {
+        let p = u128::from(*w) * u128::from(m) + u128::from(carry);
+        *w = p as u64;
+        carry = (p >> 64) as u64;
+    }
+    carry != 0
+}
+
+fn u256_mul_pow10(a: &mut [u64; 4], mut k: u32) -> bool {
+    while k >= 19 {
+        if u256_mul_u64(a, 10_000_000_000_000_000_000) {
+            return true;
+        }
+        k -= 19;
+    }
+    k > 0 && u256_mul_u64(a, 10u64.pow(k))
+}
+
+fn u256_inc(a: &mut [u64; 4]) {
+    for w in a.iter_mut() {
+        *w = w.wrapping_add(1);
+        if *w != 0 {
+            break;
+        }
+    }
+}
+
+fn u256_div_u32(a: &mut [u64; 4], d: u32) -> u32 {
+    let d64 = u64::from(d);
+    let mut rem = 0u64;
+    for i in (0..4).rev() {
+        let hi = (rem << 32) | (a[i] >> 32);
+        let q_hi = hi / d64;
+        rem = hi % d64;
+        let lo = (rem << 32) | u64::from(a[i] as u32);
+        let q_lo = lo / d64;
+        rem = lo % d64;
+        a[i] = (q_hi << 32) | q_lo;
+    }
+    rem as u32
+}
+
+fn u256_div_pow10_even(v: &mut [u64; 4], mut drop: u32) {
+    if drop == 0 {
+        return;
+    }
+    let mut sticky = false;
+    while drop > 9 {
+        if u256_div_u32(v, 1_000_000_000) != 0 {
+            sticky = true;
+        }
+        drop -= 9;
+    }
+    let d = 10u32.pow(drop);
+    let rem = u256_div_u32(v, d);
+    let half = d / 2;
+    if rem > half || (rem == half && (sticky || (v[0] & 1) == 1)) {
+        u256_inc(v);
+    }
+}
+
+fn u256_cmp(a: &[u64; 4], b: &[u64; 4]) -> std::cmp::Ordering {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i].cmp(&b[i]);
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn u256_shl(a: &mut [u64; 4], s: u32) {
+    if s == 0 {
+        return;
+    }
+    let words = (s / 64) as usize;
+    let bits = s % 64;
+    for i in (0..4).rev() {
+        let mut v = if i >= words { a[i - words] } else { 0 };
+        if bits > 0 {
+            if i > words {
+                v = (v << bits) | (a[i - words - 1] >> (64 - bits));
+            } else {
+                v <<= bits;
+            }
+        }
+        a[i] = v;
+    }
+}
+
+fn u256_div128_even(mut rem: [u64; 4], den128: u128) -> [u64; 4] {
+    let mut q = [0u64; 4];
+    let mut den = u256_from128(den128);
+    let bits_of = |x: &[u64; 4]| -> i32 {
+        for i in (0..4).rev() {
+            if x[i] != 0 {
+                return (i as i32) * 64 + (64 - x[i].leading_zeros() as i32);
+            }
+        }
+        0
+    };
+    let dist = bits_of(&rem) - bits_of(&den);
+    if dist >= 0 {
+        u256_shl(&mut den, dist as u32);
+        for i in (0..=dist).rev() {
+            if u256_cmp(&rem, &den) != std::cmp::Ordering::Less {
+                let mut borrow = 0u64;
+                for k in 0..4 {
+                    let (d1, b1) = rem[k].overflowing_sub(den[k]);
+                    let (d2, b2) = d1.overflowing_sub(borrow);
+                    rem[k] = d2;
+                    borrow = u64::from(b1 || b2);
+                }
+                q[(i as usize) / 64] |= 1u64 << ((i as usize) % 64);
+            }
+            den[0] = (den[0] >> 1) | (den[1] << 63);
+            den[1] = (den[1] >> 1) | (den[2] << 63);
+            den[2] = (den[2] >> 1) | (den[3] << 63);
+            den[3] >>= 1;
+        }
+    }
+    if (rem[0] | rem[1] | rem[2] | rem[3]) != 0 {
+        let mut twice = rem;
+        u256_shl(&mut twice, 1);
+        let den_orig = u256_from128(den128);
+        let ord = u256_cmp(&twice, &den_orig);
+        if ord == std::cmp::Ordering::Greater
+            || (ord == std::cmp::Ordering::Equal && (q[0] & 1) == 1)
+        {
+            u256_inc(&mut q);
+        }
+    }
+    q
+}
+
+fn fixed_binary(
+    operator: BinaryOp,
+    left: u128,
+    right: u128,
+    bits: u16,
+    scale: u32,
+    comparing: bool,
+    span: Span,
+) -> Result<TypedExprKind, Diagnostic> {
+    use BinaryOp::*;
+    let sl = signed(left, bits);
+    let sr = signed(right, bits);
+    if comparing {
+        return Ok(TypedExprKind::Bool(comparison(operator, Some(sl.cmp(&sr)))));
+    }
+    let result = match operator {
+        Add => left.wrapping_add(right),
+        Subtract => left.wrapping_sub(right),
+        Remainder => {
+            if right == 0 || (left == 1u128 << (bits - 1) && right == mask(bits)) {
+                return Err(failure(
+                    DiagnosticKind::ConstEvaluationTrapped,
+                    span,
+                    "const division trapped on zero or signed overflow; use a nonzero divisor without overflow",
+                ));
+            }
+            (sl % sr) as u128
+        }
+        Multiply => {
+            let neg = (sl < 0) ^ (sr < 0);
+            let mut prod = u256_mul128(sl.unsigned_abs(), sr.unsigned_abs());
+            u256_div_pow10_even(&mut prod, scale);
+            let q = (u128::from(prod[1]) << 64) | u128::from(prod[0]);
+            if neg { q.wrapping_neg() } else { q }
+        }
+        Divide => {
+            if right == 0 {
+                return Err(failure(
+                    DiagnosticKind::ConstEvaluationTrapped,
+                    span,
+                    "const division trapped on zero or signed overflow; use a nonzero divisor without overflow",
+                ));
+            }
+            let neg = (sl < 0) ^ (sr < 0);
+            let mut num = u256_from128(sl.unsigned_abs());
+            u256_mul_pow10(&mut num, scale);
+            let q_wide = u256_div128_even(num, sr.unsigned_abs());
+            let q = (u128::from(q_wide[1]) << 64) | u128::from(q_wide[0]);
+            if neg { q.wrapping_neg() } else { q }
+        }
+        _ => {
+            return Err(failure(
+                DiagnosticKind::ConstUnsupportedOperation,
+                span,
+                "unsupported const fixed-point operation; use a runtime let",
+            ));
+        }
+    };
+    Ok(TypedExprKind::Int(result & mask(bits)))
+}
+
+fn fixed_cast_to_fixed(raw: u128, from: &Type, to: &Type) -> Result<TypedExprKind, Diagnostic> {
+    let (Some((fb, fs)), Some((tb, ts))) = (from.fixed_point_scale(), to.fixed_point_scale())
+    else {
+        unreachable!()
+    };
+    let s = signed(raw, fb);
+    let neg = s < 0;
+    let mag = s.unsigned_abs();
+    if mag == 0 {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let mut w = u256_from128(mag);
+    let ovf_mul = if ts > fs {
+        u256_mul_pow10(&mut w, (ts - fs) as u32)
+    } else if ts < fs {
+        u256_div_pow10_even(&mut w, (fs - ts) as u32);
+        false
+    } else {
+        false
+    };
+    let max_mag = (1u128 << (tb - 1)) - u128::from(!neg);
+    let mut q = (u128::from(w[1]) << 64) | u128::from(w[0]);
+    if ovf_mul || (w[3] | w[2]) != 0 || q > max_mag {
+        q = max_mag;
+    }
+    let res = if neg { q.wrapping_neg() } else { q };
+    Ok(TypedExprKind::Int(res & mask(tb)))
+}
+
+fn fixed_cast_from_int(
+    raw: u128,
+    from_bits: u16,
+    is_signed: bool,
+    to: &Type,
+) -> Result<TypedExprKind, Diagnostic> {
+    let Some((tb, ts)) = to.fixed_point_scale() else {
+        unreachable!()
+    };
+    let (neg, mag) = if is_signed {
+        let s = signed(raw, from_bits);
+        (s < 0, s.unsigned_abs())
+    } else {
+        (false, raw)
+    };
+    if mag == 0 {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let mut w = u256_from128(mag);
+    let ovf_mul = u256_mul_pow10(&mut w, ts as u32);
+    let max_mag = (1u128 << (tb - 1)) - u128::from(!neg);
+    let mut q = (u128::from(w[1]) << 64) | u128::from(w[0]);
+    if ovf_mul || (w[3] | w[2]) != 0 || q > max_mag {
+        q = max_mag;
+    }
+    let res = if neg { q.wrapping_neg() } else { q };
+    Ok(TypedExprKind::Int(res & mask(tb)))
+}
+
+fn fixed_cast_to_int(
+    raw: u128,
+    from: &Type,
+    to_bits: u16,
+    to_signed: bool,
+) -> Result<TypedExprKind, Diagnostic> {
+    let Some((fb, fs)) = from.fixed_point_scale() else {
+        unreachable!()
+    };
+    let s = signed(raw, fb);
+    let neg = s < 0;
+    if neg && !to_signed {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let mut w = u256_from128(s.unsigned_abs());
+    let mut drop = fs as u32;
+    while drop > 9 {
+        u256_div_u32(&mut w, 1_000_000_000);
+        drop -= 9;
+    }
+    if drop > 0 {
+        u256_div_u32(&mut w, 10u32.pow(drop));
+    }
+    let maximum = if to_signed {
+        (1u128 << (to_bits - 1)) - u128::from(!neg)
+    } else {
+        mask(to_bits)
+    };
+    let mut q = (u128::from(w[1]) << 64) | u128::from(w[0]);
+    if (w[3] | w[2]) != 0 || q > maximum {
+        q = maximum;
+    }
+    let res = if neg { q.wrapping_neg() } else { q };
+    Ok(TypedExprKind::Int(res & mask(to_bits)))
 }

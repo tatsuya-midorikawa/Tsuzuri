@@ -269,6 +269,7 @@ pub(super) fn map_type(ty: &Type, f: &mut impl FnMut(&Type) -> Type) -> Type {
         ),
         Type::Array(element) => Type::Array(Box::new(map_type(element, f))),
         Type::ArrayView(element) => Type::ArrayView(Box::new(map_type(element, f))),
+        Type::FixedPoint(bits, scale) => Type::FixedPoint(*bits, Box::new(map_type(scale, f))),
         Type::FixedArray(element, length) => Type::FixedArray(
             Box::new(map_type(element, f)),
             Box::new(map_type(length, f)),
@@ -326,7 +327,11 @@ pub(super) fn substitute(ty: &Type, substitutions: &BTreeMap<String, Type>) -> T
 }
 
 pub(super) fn bounded_type(ty: &Type, span: Span) -> Result<(), Diagnostic> {
-    if ty.contains_error() || type_size(ty).is_some() {
+    if ty.contains_error() {
+        return Ok(());
+    }
+    validate_fixed_scales(ty, span)?;
+    if type_size(ty).is_some() {
         Ok(())
     } else {
         Err(Diagnostic::of(
@@ -334,6 +339,56 @@ pub(super) fn bounded_type(ty: &Type, span: Span) -> Result<(), Diagnostic> {
             "polymorphic type expansion exceeds the compiler limit; simplify the type or recursion",
             span,
         ))
+    }
+}
+
+fn validate_fixed_scales(ty: &Type, span: Span) -> Result<(), Diagnostic> {
+    match ty {
+        Type::FixedPoint(bits, scale) => {
+            if let Type::Length(s) = **scale {
+                let max_s = crate::numeric::fixed_point_max_scale(*bits);
+                if s > max_s {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FixedPointScaleOutOfRange,
+                        format!(
+                            "scale {s} is out of range for fix{bits}<S>; expected S in 0..={max_s}"
+                        ),
+                        span,
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Type::Array(inner)
+        | Type::ArrayView(inner)
+        | Type::List(inner)
+        | Type::Vec(inner)
+        | Type::Shared(inner, _)
+        | Type::Once(inner)
+        | Type::FnPtr(inner)
+        | Type::Reference(inner, _) => validate_fixed_scales(inner, span),
+        Type::FixedArray(element, _) => validate_fixed_scales(element, span),
+        Type::Tuple(elements) => elements
+            .iter()
+            .try_for_each(|el| validate_fixed_scales(el, span)),
+        Type::Function(parameters, result) => {
+            parameters
+                .iter()
+                .try_for_each(|p| validate_fixed_scales(p, span))?;
+            validate_fixed_scales(result, span)
+        }
+        Type::Record(_, args) | Type::Union(_, args) => {
+            args.iter().try_for_each(|a| validate_fixed_scales(a, span))
+        }
+        Type::Application(head, args) => {
+            validate_fixed_scales(head, span)?;
+            args.iter().try_for_each(|a| validate_fixed_scales(a, span))
+        }
+        Type::Partial(partial) => partial
+            .trailing
+            .iter()
+            .try_for_each(|a| validate_fixed_scales(a, span)),
+        _ => Ok(()),
     }
 }
 
@@ -370,6 +425,7 @@ fn type_size(ty: &Type) -> Option<usize> {
                     && visit(result, depth + 1, count)
             }
             Type::Tuple(elements) => elements.iter().all(|ty| visit(ty, depth + 1, count)),
+            Type::FixedPoint(_, scale) => visit(scale, depth + 1, count),
             Type::FixedArray(element, length) => {
                 visit(element, depth + 1, count) && visit(length, depth + 1, count)
             }
@@ -516,6 +572,7 @@ impl Inference {
             ),
             Type::Array(element) => Type::Array(Box::new(self.resolve(element))),
             Type::ArrayView(element) => Type::ArrayView(Box::new(self.resolve(element))),
+            Type::FixedPoint(bits, scale) => Type::FixedPoint(*bits, Box::new(self.resolve(scale))),
             Type::FixedArray(element, length) => Type::FixedArray(
                 Box::new(self.resolve(element)),
                 Box::new(self.resolve(length)),
@@ -646,6 +703,20 @@ impl Inference {
             }
             (Type::Shared(a, n), Type::Shared(b, m)) if n == m => {
                 return self.unify(a, b, types, span);
+            }
+            (Type::FixedPoint(a_bits, a_scale), Type::FixedPoint(b_bits, b_scale))
+                if a_bits == b_bits =>
+            {
+                return self.unify(a_scale, b_scale, types, span).map_err(|error| {
+                    if error.code == "E1003" {
+                        return self.type_mismatch(
+                            error.span,
+                            || self.resolve(&expected).display(types),
+                            || self.resolve(&actual).display(types),
+                        );
+                    }
+                    error
+                });
             }
             // Lengths first, so a mismatch reports both array types (A16).
             (Type::FixedArray(a, n), Type::FixedArray(b, m)) => {
@@ -836,6 +907,7 @@ impl Inference {
             | Type::Once(inner)
             | Type::FnPtr(inner)
             | Type::Reference(inner, _) => self.reaches(inner, open),
+            Type::FixedPoint(_, scale) => self.reaches(scale, open),
             Type::FixedArray(element, length) => {
                 self.reaches(element, open) || self.reaches(length, open)
             }
@@ -2188,7 +2260,8 @@ impl Classes {
         let mut constraints = Vec::new();
         match &expression.kind {
             TypeExprKind::Apply(head, arguments)
-                if crate::numeric::primitive(&head.text).is_none() =>
+                if crate::numeric::primitive(&head.text).is_none()
+                    && crate::numeric::fixed_point_bits(&head.text).is_none() =>
             {
                 if !builtin_type_head(&head.text)
                     && !head.text.starts_with('\'')
@@ -3387,6 +3460,10 @@ impl Classes {
         }
     }
 
+    pub(super) fn can_dispatch_oei(ty: &Type, names: &Names) -> bool {
+        Self::is_named_non_builtin_type(ty, names) || ty.is_fixed_point()
+    }
+
     fn insert_operator_template(&mut self, template: OperatorInstanceTemplate) {
         let idx = self.operator_instances.len();
         let class = template.class;
@@ -3556,8 +3633,11 @@ impl Classes {
         }
 
         // NC19 §2: head rule, same-type rule, and coverage rule (`operator_instance_form`, E1016).
+        let allow_std_fixed = names.origin(module) == ModuleOrigin::Std
+            && (left.is_fixed_point() || right.as_ref().is_some_and(Type::is_fixed_point));
         if let Some(ref r) = right {
-            if !Self::is_named_non_builtin_type(&left, names)
+            if !allow_std_fixed
+                && !Self::is_named_non_builtin_type(&left, names)
                 && !Self::is_named_non_builtin_type(r, names)
             {
                 return Err(Diagnostic::of(
@@ -5979,7 +6059,7 @@ impl Classes {
         use anonymous_union::{JsonKind::*, JsonKinds};
         match member {
             Type::Bool => return JsonKinds::Fixed(&[Boolean]),
-            Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) => {
+            Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::FixedPoint(..) => {
                 return JsonKinds::Fixed(&[Number]);
             }
             Type::String | Type::Utf8String => return JsonKinds::Fixed(&[Text]),
@@ -6417,6 +6497,7 @@ fn head_constructor(ty: &Type) -> Option<HeadKey> {
         Type::Tuple(elements) => (14, elements.len()),
         Type::Once(_) => (15, 0),
         Type::FnPtr(_) => (16, 0),
+        Type::FixedPoint(bits, _) => (17, usize::from(*bits)),
         _ => return None,
     })
 }
@@ -7149,6 +7230,14 @@ pub(super) fn type_expression(ty: &Type, types: &TypeContext<'_>, span: Span) ->
         Type::Variable(name) => TypeExprKind::Variable(name.clone()),
         Type::Array(ty) => TypeExprKind::Array(Box::new(type_expression(ty, types, span))),
         Type::ArrayView(ty) => TypeExprKind::ArrayView(Box::new(type_expression(ty, types, span))),
+        Type::FixedPoint(bits, scale) => TypeExprKind::Apply(
+            Box::new(Ident {
+                text: format!("fix{bits}"),
+                span,
+                provenance: Provenance::Generated,
+            }),
+            vec![type_expression(scale, types, span)].into(),
+        ),
         Type::FixedArray(ty, length) => TypeExprKind::FixedArray(
             Box::new(type_expression(ty, types, span)),
             Box::new(type_expression(length, types, span)),
@@ -7313,9 +7402,19 @@ enum FamilyKind {
     SimdMask,
     /// `input` is the result of `FixedArray.init`, a fixed-length array of `output` (A16).
     FixedArrayElement,
+    /// D15: `input` is `fix64<S>` / `fix128<S>` and `output` is `i64` / `i128`.
+    FixedRaw,
 }
 
 impl Checker<'_> {
+    pub(super) fn has_fixed_raw_family(&self, ty: &Type) -> bool {
+        let resolved = self.inference.resolve(ty);
+        self.families.iter().any(|fam| {
+            matches!(fam.kind, FamilyKind::FixedRaw)
+                && self.inference.resolve(&fam.input) == resolved
+        })
+    }
+
     /// Instantiates a builtin's scheme with fresh inference variables, which
     /// become the types of its `BuiltinInstance`.
     pub(super) fn builtin(
@@ -7521,6 +7620,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::FixedScalarDiv
+            && !(self.module == "Fixed" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "fixed-point helper primitives are private to the standard Fixed module; use '/' or Fixed.checked_div instead",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::TensorCodecToBytes | Builtin::TensorCodecOfBytes
@@ -7647,6 +7755,19 @@ impl Checker<'_> {
             let ty = self.builtin_type(&constraint.ty, &bindings, span)?;
             self.require(constraint.class, ty, span)?;
         }
+        // Every `Fixed.*` builtin constrains its type parameters (`'a`, and `'b` for `rescale_*`)
+        // to concrete or scale-polymorphic `fix64<S>` / `fix128<S>` types via `FixedRaw`.
+        if builtin.name().starts_with("Fixed.") {
+            for &var in &scheme.variables {
+                let raw = self.inference.fresh();
+                self.families.push(Family {
+                    kind: FamilyKind::FixedRaw,
+                    input: bindings[var].clone(),
+                    output: raw,
+                    span,
+                });
+            }
+        }
         // The array type, and so its length, also tells `FixedArray.init` instances apart (A16).
         let mut types = types;
         if builtin == Builtin::FixedArrayInit {
@@ -7716,6 +7837,17 @@ impl Checker<'_> {
                 });
                 output
             }
+            BuiltinType::FixedRawOf(fixed) => {
+                let fixed = self.builtin_type(fixed, bindings, span)?;
+                let raw = self.inference.fresh();
+                self.families.push(Family {
+                    kind: FamilyKind::FixedRaw,
+                    input: fixed,
+                    output: raw.clone(),
+                    span,
+                });
+                raw
+            }
             BuiltinType::FixedArrayOf(element) => {
                 // The expected type decides the array and so its length.
                 let element = self.builtin_type(element, bindings, span)?;
@@ -7736,6 +7868,34 @@ impl Checker<'_> {
     /// phase 1 resolves them only at concrete call sites.
     pub(super) fn solve_families(&mut self, last: bool) -> Result<(), Diagnostic> {
         for family in std::mem::take(&mut self.families) {
+            if matches!(family.kind, FamilyKind::FixedRaw) {
+                let input = self.inference.resolve(&family.input);
+                match input {
+                    Type::FixedPoint(bits, _) => {
+                        self.same(&family.output, &Type::Integer(bits, true), family.span)?;
+                    }
+                    ty if ty.contains_error() => {}
+                    Type::Infer(_) if !last => self.families.push(family),
+                    Type::Infer(_) => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ConcreteTypeRequired,
+                            "cannot determine the fixed-point type; annotate a concrete type such as 'fix64<2>' or 'fix128<8>'",
+                            family.span,
+                        ));
+                    }
+                    other => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::TypeMismatch,
+                            format!(
+                                "expected a fixed-point type such as 'fix64<2>' or 'fix128<8>', found {}",
+                                other.display(&self.types)
+                            ),
+                            family.span,
+                        ));
+                    }
+                }
+                continue;
+            }
             if matches!(family.kind, FamilyKind::FixedArrayElement) {
                 let input = self.inference.resolve(&family.input);
                 match input {
@@ -9444,194 +9604,226 @@ impl Specializer<'_> {
 
     fn lower(&mut self, expression: &mut TypedExpr) -> Result<(), Diagnostic> {
         use TypedExprKind::*;
-        let replacement =
-            match &expression.kind {
-                Function(FunctionRef::User(id)) => Some(Function(FunctionRef::User(
-                    self.request(*id, Vec::new(), expression.span)?,
-                ))),
-                GenericFunction(id, types) => Some(Function(FunctionRef::User(self.request(
-                    *id,
-                    types.clone(),
-                    expression.span,
-                )?))),
-                Method(class, method, ty) => {
-                    // F15: a generic function's `Monoid` method gets its concrete receiver only here.
-                    if self.classes.declarations[*class].name == MONOID_CLASS
-                        && ty.holds_float(&self.types)
-                    {
-                        return Err(monoid_float(ty, &self.types, expression.span));
-                    }
-                    if let Some((function, arguments)) =
-                        self.classes
-                            .resolved_method(*class, *method, ty, &self.types)
-                    {
-                        let arguments = if self.classes.declarations[*class].arity > 0 {
-                            let target = &self.templates[function];
-                            let mut inference = Inference::default();
-                            let variables: Vec<_> = target
-                                .type_parameters
-                                .iter()
-                                .map(|_| inference.fresh())
-                                .collect();
-                            let substitutions = target
-                                .type_parameters
-                                .iter()
-                                .cloned()
-                                .zip(variables.iter().cloned())
-                                .collect();
-                            inference.unify(
-                                &substitute(&target.signature.as_type(), &substitutions),
-                                &expression.ty,
-                                &self.types,
-                                expression.span,
-                            )?;
-                            variables.iter().map(|ty| inference.resolve(ty)).collect()
-                        } else {
-                            arguments
-                        };
-                        if borrowed_arithmetic_class(&self.classes.declarations[*class].name) {
-                            let id = self.borrowed_arithmetic_adapter(
-                                *class,
-                                *method,
-                                ty,
-                                function,
-                                arguments,
-                                expression.span,
-                            )?;
-                            Some(Function(FunctionRef::User(id)))
-                        } else {
-                            Some(Function(FunctionRef::User(self.request(
-                                function,
-                                arguments,
-                                expression.span,
-                            )?)))
-                        }
-                    } else {
-                        // Intrinsic method values get ordinary monomorphic wrappers as well.
-                        let id = self.intrinsic_function(*class, *method, ty, expression.span)?;
-                        Some(Function(FunctionRef::User(id)))
-                    }
-                }
-                Function(FunctionRef::Builtin(instance))
-                    if instance.builtin == Builtin::DisplayQuoted
-                        && !matches!(
-                            instance.types[0],
-                            Type::String | Type::Utf8String | Type::Char | Type::Utf8Char
-                        ) =>
+        let replacement = match &expression.kind {
+            Function(FunctionRef::User(id)) => Some(Function(FunctionRef::User(self.request(
+                *id,
+                Vec::new(),
+                expression.span,
+            )?))),
+            GenericFunction(id, types) => Some(Function(FunctionRef::User(self.request(
+                *id,
+                types.clone(),
+                expression.span,
+            )?))),
+            Method(class, method, ty) => {
+                // F15: a generic function's `Monoid` method gets its concrete receiver only here.
+                if self.classes.declarations[*class].name == MONOID_CLASS
+                    && ty.holds_float(&self.types)
                 {
-                    let class = self.classes.names["Display"];
-                    let function = if self.classes.anonymous_union(&instance.types[0]) {
-                        // A26: the payload keeps its quotes, which `Display.display` drops.
-                        let ty = instance.types[0].clone();
-                        self.quoted_display_function(&ty, expression.span)?
-                    } else if let Some((function, arguments)) =
-                        self.classes
-                            .resolved_method(class, 0, &instance.types[0], &self.types)
-                    {
-                        self.request(function, arguments, expression.span)?
-                    } else {
-                        self.intrinsic_function(class, 0, &instance.types[0], expression.span)?
-                    };
-                    Some(Function(FunctionRef::User(function)))
+                    return Err(monoid_float(ty, &self.types, expression.span));
                 }
-                Function(FunctionRef::Builtin(instance))
-                    if instance.builtin == Builtin::ToString
-                        && !self.classes.intrinsic(
-                            self.classes.names["Display"],
-                            &instance.types[0],
+                if let Some((function, arguments)) =
+                    self.classes
+                        .resolved_method(*class, *method, ty, &self.types)
+                {
+                    let arguments = if self.classes.declarations[*class].arity > 0 {
+                        let target = &self.templates[function];
+                        let mut inference = Inference::default();
+                        let variables: Vec<_> = target
+                            .type_parameters
+                            .iter()
+                            .map(|_| inference.fresh())
+                            .collect();
+                        let substitutions = target
+                            .type_parameters
+                            .iter()
+                            .cloned()
+                            .zip(variables.iter().cloned())
+                            .collect();
+                        inference.unify(
+                            &substitute(&target.signature.as_type(), &substitutions),
+                            &expression.ty,
                             &self.types,
-                        ) =>
+                            expression.span,
+                        )?;
+                        variables.iter().map(|ty| inference.resolve(ty)).collect()
+                    } else {
+                        arguments
+                    };
+                    if borrowed_arithmetic_class(&self.classes.declarations[*class].name) {
+                        let id = self.borrowed_arithmetic_adapter(
+                            *class,
+                            *method,
+                            ty,
+                            function,
+                            arguments,
+                            expression.span,
+                        )?;
+                        Some(Function(FunctionRef::User(id)))
+                    } else {
+                        Some(Function(FunctionRef::User(self.request(
+                            function,
+                            arguments,
+                            expression.span,
+                        )?)))
+                    }
+                } else {
+                    // Intrinsic method values get ordinary monomorphic wrappers as well.
+                    let id = self.intrinsic_function(*class, *method, ty, expression.span)?;
+                    Some(Function(FunctionRef::User(id)))
+                }
+            }
+            Function(FunctionRef::Builtin(instance))
+                if instance.builtin == Builtin::DisplayQuoted
+                    && !matches!(
+                        instance.types[0],
+                        Type::String | Type::Utf8String | Type::Char | Type::Utf8Char
+                    ) =>
+            {
+                let class = self.classes.names["Display"];
+                let function = if self.classes.anonymous_union(&instance.types[0]) {
+                    // A26: the payload keeps its quotes, which `Display.display` drops.
+                    let ty = instance.types[0].clone();
+                    self.quoted_display_function(&ty, expression.span)?
+                } else if let Some((function, arguments)) =
+                    self.classes
+                        .resolved_method(class, 0, &instance.types[0], &self.types)
                 {
-                    Some(Function(FunctionRef::User(
-                        self.string_function(&instance.types[0], expression.span)?,
-                    )))
-                }
-                Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf => {
-                    let instance = instance.clone();
-                    self.dyn_of(&instance, expression.span)?;
-                    None
-                }
-                GenericInteger(value, negative) => Some(
-                    Checker::integer_literal(
-                        *value,
-                        None,
-                        Some(&expression.ty),
-                        *negative,
-                        expression.span,
+                    self.request(function, arguments, expression.span)?
+                } else {
+                    self.intrinsic_function(class, 0, &instance.types[0], expression.span)?
+                };
+                Some(Function(FunctionRef::User(function)))
+            }
+            Function(FunctionRef::Builtin(instance))
+                if instance.builtin == Builtin::ToString
+                    && !self.classes.intrinsic(
+                        self.classes.names["Display"],
+                        &instance.types[0],
                         &self.types,
-                    )?
-                    .0,
-                ),
-                GenericFloat(value) => Some(Float(crate::numeric::float_literal(
-                    value,
-                    &expression.ty,
+                    ) =>
+            {
+                Some(Function(FunctionRef::User(
+                    self.string_function(&instance.types[0], expression.span)?,
+                )))
+            }
+            Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf => {
+                let instance = instance.clone();
+                self.dyn_of(&instance, expression.span)?;
+                None
+            }
+            GenericInteger(value, negative) => Some(
+                Checker::integer_literal(
+                    *value,
+                    None,
+                    Some(&expression.ty),
+                    *negative,
                     expression.span,
-                )?)),
-                Binary(operator, left, right)
-                    if !matches!(operator, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
-                {
-                    let (class, method) = self.classes.operation(Operation::Binary(*operator));
-                    if self.classes.intrinsic(class, &left.ty, &self.types) {
-                        if !(*operator == BinaryOp::Add && left.ty.is_string())
-                            && (matches!(left.kind, TypedExprKind::ReferenceOperand(_))
-                                || matches!(right.kind, TypedExprKind::ReferenceOperand(_)))
-                        {
-                            let unwrap_ref_op = |op: &TypedExpr| {
-                                if let TypedExprKind::ReferenceOperand(inner) = &op.kind {
-                                    TypedExpr {
-                                        kind: TypedExprKind::Dereference(inner.clone()),
-                                        ty: op.ty.clone(),
-                                        span: op.span,
-                                    }
-                                } else {
-                                    op.clone()
-                                }
-                            };
-                            Some(Binary(
-                                *operator,
-                                Box::new(unwrap_ref_op(left)),
-                                Box::new(unwrap_ref_op(right)),
-                            ))
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(self.operator_call(
-                            class,
-                            method,
-                            &left.ty,
-                            vec![(**left).clone(), (**right).clone()],
-                            expression.span,
-                        )?)
-                    }
-                }
-                Unary(operator, operand) if *operator != UnaryOp::Not => {
-                    let (class, method) = self.classes.operation(Operation::Unary(*operator));
-                    if self.classes.intrinsic(class, &operand.ty, &self.types) {
-                        if let TypedExprKind::ReferenceOperand(inner) = &operand.kind {
-                            Some(Unary(
-                                *operator,
-                                Box::new(TypedExpr {
+                    &self.types,
+                )?
+                .0,
+            ),
+            Unary(UnaryOp::Negate, operand)
+                if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_fixed_point() =>
+            {
+                let GenericFloat(value) = &operand.kind else {
+                    unreachable!()
+                };
+                let (bits, scale) = expression
+                    .ty
+                    .fixed_point_scale()
+                    .expect("specialized fixed-point has concrete scale");
+                Some(Int(crate::numeric::fixed_point_literal(
+                    value,
+                    bits,
+                    scale,
+                    true,
+                    expression.span,
+                )?))
+            }
+            GenericFloat(value) if expression.ty.is_fixed_point() => {
+                let (bits, scale) = expression
+                    .ty
+                    .fixed_point_scale()
+                    .expect("specialized fixed-point has concrete scale");
+                Some(Int(crate::numeric::fixed_point_literal(
+                    value,
+                    bits,
+                    scale,
+                    false,
+                    expression.span,
+                )?))
+            }
+            GenericFloat(value) => Some(Float(crate::numeric::float_literal(
+                value,
+                &expression.ty,
+                expression.span,
+            )?)),
+            Binary(operator, left, right)
+                if !matches!(operator, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
+            {
+                let (class, method) = self.classes.operation(Operation::Binary(*operator));
+                if self.classes.intrinsic(class, &left.ty, &self.types) {
+                    if !(*operator == BinaryOp::Add && left.ty.is_string())
+                        && (matches!(left.kind, TypedExprKind::ReferenceOperand(_))
+                            || matches!(right.kind, TypedExprKind::ReferenceOperand(_)))
+                    {
+                        let unwrap_ref_op = |op: &TypedExpr| {
+                            if let TypedExprKind::ReferenceOperand(inner) = &op.kind {
+                                TypedExpr {
                                     kind: TypedExprKind::Dereference(inner.clone()),
-                                    ty: operand.ty.clone(),
-                                    span: operand.span,
-                                }),
-                            ))
-                        } else {
-                            None
-                        }
+                                    ty: op.ty.clone(),
+                                    span: op.span,
+                                }
+                            } else {
+                                op.clone()
+                            }
+                        };
+                        Some(Binary(
+                            *operator,
+                            Box::new(unwrap_ref_op(left)),
+                            Box::new(unwrap_ref_op(right)),
+                        ))
                     } else {
-                        Some(self.operator_call(
-                            class,
-                            method,
-                            &operand.ty,
-                            vec![(**operand).clone()],
-                            expression.span,
-                        )?)
+                        None
                     }
+                } else {
+                    Some(self.operator_call(
+                        class,
+                        method,
+                        &left.ty,
+                        vec![(**left).clone(), (**right).clone()],
+                        expression.span,
+                    )?)
                 }
-                _ => None,
-            };
+            }
+            Unary(operator, operand) if *operator != UnaryOp::Not => {
+                let (class, method) = self.classes.operation(Operation::Unary(*operator));
+                if self.classes.intrinsic(class, &operand.ty, &self.types) {
+                    if let TypedExprKind::ReferenceOperand(inner) = &operand.kind {
+                        Some(Unary(
+                            *operator,
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Dereference(inner.clone()),
+                                ty: operand.ty.clone(),
+                                span: operand.span,
+                            }),
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(self.operator_call(
+                        class,
+                        method,
+                        &operand.ty,
+                        vec![(**operand).clone()],
+                        expression.span,
+                    )?)
+                }
+            }
+            _ => None,
+        };
         if let Some(kind) = replacement {
             expression.kind = kind;
         }
@@ -10440,11 +10632,12 @@ pub(crate) fn builtin_instance_by_type(class: &str, ty: &Type) -> Option<bool> {
         "Add" => ty.is_numeric() || ty.is_string(),
         "Sub" | "Mul" | "Div" | "Numeric" => ty.is_numeric(),
         "Ord" => ty.is_numeric() || ty.is_string() || matches!(ty, Type::Char | Type::Utf8Char),
-        "Rem" | "Bits" | "Integer" => ty.is_integer(),
+        "Rem" => ty.is_integer() || ty.is_fixed_point(),
+        "Bits" | "Integer" => ty.is_integer(),
         "Pow" => ty.is_integer() || matches!(ty, Type::Binary(32 | 64)),
         "SignedInteger" => matches!(ty, Type::Integer(_, true)),
         "UnsignedInteger" => matches!(ty, Type::Integer(_, false)),
-        "Neg" => ty.is_float() || matches!(ty, Type::Integer(_, true)),
+        "Neg" => ty.is_float() || ty.is_fixed_point() || matches!(ty, Type::Integer(_, true)),
         "Float" => ty.is_float(),
         "Elementary" => matches!(ty, Type::Binary(32 | 64)),
         "Eq" => ty.is_scalar() || ty.is_string() || *ty == Type::Unit,

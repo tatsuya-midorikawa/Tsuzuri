@@ -86,6 +86,8 @@ const MODULES: &[(&str, Kind)] = &[
     // `execute_into` and `execute_in_place` write an exclusive slice, their last parameter.
     ("Fft", subject(&["Tensor.View", "Tensor", "Plan", "[]"])),
     ("File", Exempt(HANDLE)),
+    // Only operator extension instances; all `Fixed.*` functions are compiler builtins.
+    ("Fixed", SingleArgument),
     ("Format", subject(&["string"])),
     (
         "Gen",
@@ -105,6 +107,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("HashMap", subject(&["HashMap"])),
     ("HashSet", subject(&["HashSet"])),
     ("IO", subject(&["IO"])),
+    ("Job", subject(&["Job"])),
     (
         "Json",
         Subject {

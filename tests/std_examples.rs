@@ -39,6 +39,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("ExternAddr", 5),
     ("Fft", 48),
     ("File", 14),
+    // Operator extension instances only; `Fixed.*` functions are compiler builtins.
+    ("Fixed", 0),
     ("Format", 2),
     ("Gen", 24),
     ("Gpu", 9),
@@ -46,6 +48,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("HashSet", 17),
     // E17 merged `write_line` and its alias `writeln` into `writeln`: 14 public functions became 13.
     ("IO", 13),
+    ("Job", 4),
     ("Json", 28),
     ("Lapack", 5),
     ("Linalg", 44),

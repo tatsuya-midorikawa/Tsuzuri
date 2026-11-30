@@ -192,7 +192,7 @@ async function host() {
 		},
 	};
 	// Whether a document has a project, and the error that names its missing folder, read the disk as the extension does.
-	const { documentHasProject, missingProject } = load('workflow', { vscode, './core': core, './toolchain': toolchain }, fakeTimers);
+	const { documentHasProject, documentProjectError, missingProject } = load('workflow', { vscode, './core': core, './toolchain': toolchain }, fakeTimers);
 	const modules = {
 		vscode,
 		'vscode-languageclient/node': { LanguageClient },
@@ -200,7 +200,7 @@ async function host() {
 		'./editor': { registerEditor() {} },
 		'./toolchain': toolchain,
 		'./workflow': {
-			projectRoots, projectRootFor, documentHasProject, missingProject,
+			projectRoots, projectRootFor, documentHasProject, documentProjectError, missingProject,
 			async projectFor(resource?: Uri) { return (await projectRootFor(resource)).root; },
 			directoryRoot: (directory: string) => projectRootFor(uri(directory), true),
 			formatters: () => '',
@@ -476,3 +476,28 @@ test('a client that starts while Restart Language Server stops the others stays 
 		assert.deepEqual(stubbed.output, []);
 	} finally { await stubbed.dispose(); }
 });
+
+test('a clean saved document whose file is unlinked before its folder is removed starts no client or test root above it', async () => {
+	const stubbed = await host();
+	const { app, commands, compiled, documents, file, files } = stubbed;
+	try {
+		Object.assign(documents[0], { isDirty: false, isUntitled: false });
+		// Simulate recursive deletion mid-flight: the marker/source file in `top/a` was already unlinked (so the walk up
+		// reaches `top`), while `top/a` itself has not been rmdir'd yet.
+		files.package = false;
+		const testing = await stubbed.testing();
+		assert.deepEqual([...testing.roots.keys()], []);
+		const unlinkedOther = Object.assign(stubbed.document(path.join(app, 'Z.tz')), { isDirty: false, isUntitled: false });
+		stubbed.open(unlinkedOther);
+		await settle();
+		assert.deepEqual([...testing.roots.keys()], []);
+		const summary = await commands.get('tsuzuri.test')!();
+		assert.deepEqual([...testing.roots.keys()], []);
+		assert.deepEqual(compiled, []);
+		assert.deepEqual(stubbed.output, [`Error: The file does not exist: ${file}`]);
+		assert.equal(summary, undefined);
+		const api = await stubbed.activate(testing);
+		assert.deepEqual([...api.clients.keys()], []);
+	} finally { await stubbed.dispose(); }
+});
+
