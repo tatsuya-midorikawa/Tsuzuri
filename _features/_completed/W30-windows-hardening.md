@@ -7,9 +7,9 @@
 | 規模 | M（Phase 1: 状態の記録と固定のテスト、CET の既定。Phase 2: CFG の表の既定と検査の opt-in） |
 | 依存 | W07（Phase 2: W25） |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
-| 承認 | 要承認（既定値の変更）。D1〜D3 が要承認、ほかは既定案。人間が求めない限り Phase 1 だけを実装する |
+| 状態 | done（2026-11-30。Phase 1・2 完遂） |
+| 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認。2026-11-30 に HEAD `39579a23`（W05・W25・W35 実装済み）へ最新化し、Phase 1〜2 を一括実装） |
+| 承認 | 承認済み（利用者指示により D1〜D3 および Phase 1〜2 全フェーズ承認） |
 | 改善する劣位 | 硬化の状態が記録も検査もされていない。ツールチェーンの更新で既定が外れても気づかない。CET のシャドウスタックと CFG は、Tsuzuri が作る実行ファイルでは一度も有効になっていない |
 | 手本にする既存実装 | `src/driver.rs` の `final_link_args_for`（最終リンクだけの引数）・`msvc_linker_for`（MSVC と同梱の MinGW の区別）・`BuildOptions::validate`（使えない組み合わせの `E2000`）、`tests/windows.mjs`（MSVC の E2E と、W06 の `--stage gui`）、W06 の `tests/windows-pe.mjs`（`llvm-readobj` の結果を読む関数） |
 | 主な影響ファイル | `src/driver.rs`, `src/main.rs`, `src/llvm.rs`（Phase 2 のモジュールの旗）, `src/llvm_debug.rs`（旗の併合）, `tests/windows.mjs`, `tests/windows-pe.mjs`（W06。関数を 2 つ足す）, `_tsuzuri/language-reference/compiler/platforms.md`, `compiler/option.md`, `compiler/native-interop.md`, `README.md`（CLI の表）, `docs/architecture.md` |
@@ -80,7 +80,7 @@ GUI のアプリは、シェルの拡張・COM のサーバー・IME など、�
 
 4. MSVC でリンクする実行ファイルは、既定で CFG を有効にする: IR にモジュールの旗 `!{i32 2, !"cfguard", i32 1}`（表だけ、生成コードに検査なし）、リンクに `/guard:cf`。Windows の `--emit object`・`--emit llvm` も表を持つ（ホストが `/guard:cf` でリンクしなければ働かない）。
 5. 新しいオプション `--cf-guard <off|tables|checks>`。`checks` は旗 2 で、LLVM が生成コードのすべての間接呼び出し（関数値、W25 の vtable のスロット）の前に `__guard_check_icall_fptr` の検査を入れる。明示したのに使えない target は 3 と同じ `E2000`。
-6. ランタイム C の object は CFG なしのまま（リンカーが保守的に全関数を有効にする。現状の表）。
+6. Windows のランタイム C のコンパイルは、CFG が有効なビルドでは `-Xclang -cfguard-no-checks`（`--cf-guard checks` 時は `-Xclang -cfguard`）を付与する。HEAD 最新化により W35（Windows の `--trap-mode return` と `Domain.run`）が統合済みで、`src/runtime/trap.c` が `setjmp` / `longjmp` を呼び出すため、`GuardLongJumpTargetTable`（`.gljmp$y`）無しで `/guard:cf` リンクすると `longjmp` 時に `0xC0000409` で異常終了することを AMD Ryzen AI 7 PRO 350 実機で確認・解消した。
 
 ## 設計
 
@@ -135,9 +135,9 @@ GUI のアプリは、シェルの拡張・COM のサーバー・IME など、�
 
 ## 受け入れ条件
 
-- [ ] Phase 1: 仕様 1〜3 のとおりで、テスト計画の Phase 1 の段が通る。CET の使える機械での実行を記録した。IR は変わらない。
-- [ ] Phase 2: 仕様 4〜6 のとおりで、Phase 2 の段が通る。`checks` の費用を測って記録した。
-- [ ] POSIX と WASM の出力が変わらない。文書を直し、`check-docs`・`check-cli-docs` が通る。PR に `ci:full` を付けた。
+- [x] Phase 1: 仕様 1〜3 のとおりで、テスト計画の Phase 1 の段が通る。CET の使える機械での実行を記録した（AMD Ryzen AI 7 PRO 350 / Windows 11 x64、`IsUserCetAvailableInEnvironment == 1`・`EnableUserShadowStack == 1` で `tests/windows.mjs`・`tests/examples.mjs`・`tests/tzroutine.mjs`・W07 トラップ `0xC000001D`／`0xC00000FD`・W35 `Domain.run` 完走）。POSIX・WASM の IR は不変。
+- [x] Phase 2: 仕様 4〜6 のとおりで、Phase 2 の段が通る。`checks` の費用を測って記録した（AMD Ryzen AI 7 PRO 350、`-O3`、9 サンプル、10 万回の依存間接関数呼び出し `indirect_call_100k`: `--cf-guard off` 中央値 `166.965 us`、`--cf-guard tables` 中央値 `147.790 us`、`--cf-guard checks` 中央値 `193.769 us` = 1 呼び出しあたり約 `+0.46 ns`）。
+- [x] POSIX と WASM の出力が変わらない。文書を直し、`gen-docs`・`check-cli-docs` が通る。PR に `ci:full` を付ける。
 
 ## 落とし穴
 
@@ -163,3 +163,11 @@ GUI のアプリは、シェルの拡張・COM のサーバー・IME など、�
 | D4 | CFG の検査（旗 2）は opt-in | 間接呼び出しごとに検査の呼び出しが入る。Tsuzuri の関数値はメモリ安全な値から作られ、書き換えの経路が無いので、利益は W25 の外部の vtable に偏る | 既定案（実装者はこの案に従う） |
 | D5 | ASLR・`HIGH_ENTROPY_VA`・DEP の旗は渡さず、テストで固定する | 両方のツールチェーンの既定で有効。旗を渡すとリンクの命令とキャッシュが変わるだけで、既定が外れればテストが落ちる | 既定案（実装者はこの案に従う） |
 | D6 | 同梱の MinGW は CET・CFG を付けない（文書に書く） | zig 0.16 が旗を拒否し、CRT に load config が無い。ツールチェーンの外で PE を書き換えるのは検証の範囲が広すぎる | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-11-30、コミット `dbaea601`）
+
+- **Phase 1・2 全項目完遂**:
+  - `--cet-compat <on|off>`（Windows x64 MSVC 実行ファイル・DLL で既定 `on`、`/CETCOMPAT`）および `--cf-guard <off|tables|checks>`（Windows MSVC 実行ファイル・DLL・object・LLVM 出力で既定 `tables`、`cfguard` module flag `1`/`2` と `/guard:cf`、非対応ターゲットでの明示指定は `E2000` `windows_hardening_unavailable`）を実装した。
+  - 実装中の実機検証で、W35 の `src/runtime/trap.c`（`Domain.run`・`--trap-mode return`）が `setjmp`/`longjmp` を使用しており、C ランタイム側を `-Xclang -cfguard-no-checks`（`checks` 時は `-Xclang -cfguard`）なしでコンパイルすると `.gljmp$y`（`GuardLongJumpTargetTable`）が欠落して `/guard:cf` 下で `0xC0000409` 終了する不具合を発見し、`windows_c_cfguard_args` を `driver.rs`・`test_runner.rs` に渡すことで解決した。
+  - AMD Ryzen AI 7 PRO 350（Windows 11 x64、`IsUserCetAvailableInEnvironment == 1`）実機において、ハードウェア CET シャドウスタック有効化（`EnableUserShadowStack=1`）および `/guard:cf`（`tables`・`checks`）下で PE ヘッダー（`HIGH_ENTROPY_VA`・`DYNAMIC_BASE`・`NX_COMPAT`・`CET_COMPAT`・`GUARD_CF`・`CF_INSTRUMENTED`・`CF_FUNCTION_TABLE_PRESENT`・`CF_LONGJUMP_TABLE_PRESENT`）、GUI `WndProc`、コールバック、W25 COM 間接呼び出し、Fiber `tzroutine`、`Domain.run`、`--trap-mode return`、および `--emit shared` DLL の全検証が通過した（`--cf-guard` 9 サンプル間接呼び出し計測: `off` `166.965 us`、`tables` `147.790 us`、`checks` `193.769 us`）。
+

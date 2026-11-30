@@ -16,6 +16,7 @@ fn value_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         Type::Integer(..)
         | Type::Binary(_)
         | Type::Decimal(_)
+        | Type::Rational(_)
         | Type::Bool
         | Type::Unit
         | Type::Char
@@ -142,6 +143,7 @@ pub(super) fn validate_function(
         match &expression.kind {
             K::Int(_)
             | K::Float(_)
+            | K::Rational(_)
             | K::GenericInteger(..)
             | K::GenericFloat(_)
             | K::String(_)
@@ -161,6 +163,7 @@ pub(super) fn validate_function(
                         | Type::Binary(_)
                         | Type::Decimal(_)
                         | Type::FixedPoint(..)
+                        | Type::Rational(_)
                         | Type::Bool
                 ) {
                     return Err(operator_on_aggregate(span));
@@ -172,9 +175,16 @@ pub(super) fn validate_function(
                 let float_or_int = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Binary(_));
                 let fixed_or_int =
                     |ty: &Type| matches!(ty, Type::Integer(..) | Type::FixedPoint(..));
+                let rat_or_int = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::Integer(..) | Type::FixedPoint(..) | Type::Rational(_)
+                    )
+                };
                 if value.ty != expression.ty
                     && !((float_or_int(&value.ty) && float_or_int(&expression.ty))
-                        || (fixed_or_int(&value.ty) && fixed_or_int(&expression.ty)))
+                        || (fixed_or_int(&value.ty) && fixed_or_int(&expression.ty))
+                        || (rat_or_int(&value.ty) && rat_or_int(&expression.ty)))
                 {
                     return Err(failure(
                         DiagnosticKind::ConstUnsupportedOperation,
@@ -226,6 +236,7 @@ pub(super) fn validate_function(
                     Type::Integer(..)
                     | Type::Binary(_)
                     | Type::FixedPoint(..)
+                    | Type::Rational(_)
                     | Type::Bool
                     | Type::Unit
                     | Type::Char

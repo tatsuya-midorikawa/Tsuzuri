@@ -662,11 +662,14 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
         let Type::Record(id, arguments) = ty else {
             return Err(format!("extern view '{view_name}' must copy a record type"));
         };
-        // M23/M04: an `ObjC.Weak` or `ObjC.Block` owns runtime-allocated state freed on drop;
-        // copying one from raw memory would fabricate ownership.
-        if ty.objc_weak_target(types).is_some() || ty.is_objc_block(types) {
+        // M23/M04/W25: an `ObjC.Weak` or `ObjC.Block` owns runtime-allocated state freed on drop,
+        // and `Com.Iid` stands for a compiler-checked static IID constant.
+        if ty.objc_weak_target(types).is_some()
+            || ty.is_objc_block(types)
+            || ty.com_iid_target(types).is_some()
+        {
             return Err(format!(
-                "extern view '{view_name}' cannot copy '{record_name}': it holds an Objective-C weak reference or Block"
+                "extern view '{view_name}' cannot copy '{record_name}': it holds an Objective-C weak reference, Block, or COM IID"
             ));
         }
         let rec = &types.records[*id];
@@ -993,9 +996,9 @@ pub fn objc_block_result(ty: &Type, types: &TypeContext<'_>) -> bool {
 pub fn objc_block_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
     if let Some(payload) = std_maybe_payload(ty, types) {
         return match payload {
-            Type::Handle(_, kind) => !kind.objc(),
+            Type::Handle(_, kind) => !kind.objc() && !kind.interface(),
             Type::Reference(inner, false) => {
-                (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc()))
+                (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc() && !kind.interface()))
                     || (inner.is_objc_object() && !objc_exception(inner))
                     || inner.is_objc_block(types)
             }
@@ -1005,9 +1008,9 @@ pub fn objc_block_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
     match ty {
         Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => true,
         _ if ty.is_objc_runtime_handle() => true,
-        Type::Handle(_, kind) => !kind.objc(),
+        Type::Handle(_, kind) => !kind.objc() && !kind.interface(),
         Type::Reference(inner, false) => {
-            (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc()))
+            (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc() && !kind.interface()))
                 || (inner.is_objc_object() && !objc_exception(inner))
                 || inner.is_objc_block(types)
         }
@@ -1017,6 +1020,192 @@ pub fn objc_block_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
         ),
         _ => false,
     }
+}
+
+/// W25: whether `ty` reaches any COM interface (`extern interface` or `Com.IUnknown`) or `Com.Iid<I>`,
+/// including through references, functions or `FnPtr`.
+pub fn reaches_com(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let com = |part: &Type| part.is_com_interface() || part.com_iid_target(types).is_some();
+    match ty {
+        Type::Function(parameters, result) => {
+            parameters.iter().any(|ty| reaches_com(ty, types)) || reaches_com(result, types)
+        }
+        Type::FnPtr(inner) | Type::Reference(inner, _) => reaches_com(inner, types),
+        _ => {
+            com(ty)
+                || types.reaches(ty, com)
+                || match ty {
+                    Type::Record(_, args) | Type::Union(_, args) => {
+                        args.iter().any(|arg| reaches_com(arg, types))
+                    }
+                    _ => false,
+                }
+        }
+    }
+}
+
+/// W25: inspects `Result<Ok, i32>` for COM `[out]` return conventions (`Result<J, i32>`,
+/// `Result<Maybe<J>, i32>`, and Phase 2's `Result<ZString, i32>`), returning `(kind, Some(J))`
+/// for interface out-results and `(ZString, None)` for `CoTaskMemAlloc` out-strings.
+pub fn com_out_result<'a>(
+    ty: &'a Type,
+    types: &TypeContext<'_>,
+) -> Option<(crate::com::ComOutKind, Option<&'a Type>)> {
+    let Type::Union(id, arguments) = ty else {
+        return None;
+    };
+    let union = &types.unions[*id];
+    if union.origin != crate::check::ModuleOrigin::Std || union.name != "Result.Result" {
+        return None;
+    }
+    let [ok, Type::Integer(32, true)] = &**arguments else {
+        return None;
+    };
+    if ok.is_com_interface() {
+        return Some((crate::com::ComOutKind::Interface, Some(ok)));
+    }
+    if let Some(inner) = std_maybe_payload(ok, types)
+        && inner.is_com_interface()
+    {
+        return Some((crate::com::ComOutKind::NullableInterface, Some(inner)));
+    }
+    if zstring(ok, types) {
+        return Some((crate::com::ComOutKind::ZString, None));
+    }
+    None
+}
+
+/// W25: how an `extern def` or COM interface method misuses a COM interface or `Com.Iid<I>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComMisuse {
+    /// Owned `J` or `Maybe<J>` passed as an argument (`com_owned_interface_argument`).
+    OwnedArgument,
+    /// `J` or `Maybe<J>` returned directly without `Result<..., i32>` (`com_interface_result`).
+    DirectResult,
+    /// `Com.Iid<T>` instantiated with a non-interface `T` (`com_target_not_interface`).
+    TargetNotInterface,
+    /// `Com.Iid<I>` where the signature does not return `Result<I, i32>` / `Result<Maybe<I>, i32>`,
+    /// or `Com.Iid` placed in a borrow/result/compound position (`com_iid_mismatch`).
+    IidMismatch,
+    /// Any other disallowed position (`ref mut J`, callback, `FnPtr`, etc.).
+    Position,
+}
+
+/// W25 specs 3, 4, 6, 8: validates COM interface and `Com.Iid<I>` positions in an `extern def`
+/// or `extern interface` method signature, returning the COM `[out]` return kind when present.
+pub fn com_extern_signature(
+    parameters: &[Type],
+    result: &Type,
+    types: &TypeContext<'_>,
+) -> Result<Option<crate::com::ComOutKind>, ComMisuse> {
+    let out = com_out_result(result, types);
+    let expected_iid_iface = out.and_then(|(_, iface)| iface);
+    for parameter in parameters {
+        if let Some(target) = parameter.com_iid_target(types) {
+            if !target.is_com_interface() {
+                return Err(ComMisuse::TargetNotInterface);
+            }
+            if expected_iid_iface != Some(target) {
+                return Err(ComMisuse::IidMismatch);
+            }
+            continue;
+        }
+        if !reaches_com(parameter, types) {
+            continue;
+        }
+        let payload = std_maybe_payload(parameter, types).unwrap_or(parameter);
+        if matches!(payload, Type::Reference(inner, false) if inner.is_com_interface()) {
+            continue;
+        }
+        if payload.is_com_interface() {
+            return Err(ComMisuse::OwnedArgument);
+        }
+        if let Type::Reference(inner, _) = payload
+            && let Some(target) = inner.com_iid_target(types)
+        {
+            return Err(if target.is_com_interface() {
+                ComMisuse::IidMismatch
+            } else {
+                ComMisuse::TargetNotInterface
+            });
+        }
+        return Err(ComMisuse::Position);
+    }
+    if let Some((kind, _)) = out {
+        return Ok(Some(kind));
+    }
+    if reaches_com(result, types) {
+        if let Some(target) = result.com_iid_target(types) {
+            return Err(if target.is_com_interface() {
+                ComMisuse::IidMismatch
+            } else {
+                ComMisuse::TargetNotInterface
+            });
+        }
+        let payload = std_maybe_payload(result, types).unwrap_or(result);
+        if payload.is_com_interface() {
+            return Err(ComMisuse::DirectResult);
+        }
+        return Err(ComMisuse::Position);
+    }
+    Ok(None)
+}
+
+/// W25 specs 3, 8, 9: what is wrong with the declared signature of an `extern interface` method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComMethodError {
+    Com(ComMisuse),
+    Objc(ObjcMisuse),
+    /// Unmarked record, input-only `@c_layout` record, or buffer returned from a COM method.
+    RecordOrBufferResult,
+    /// Unsupported parameter or result type.
+    Unsupported,
+}
+
+/// W25 specs 3, 8, 9: validates the explicit parameters (after implicit `ref Self`) and result
+/// of an `extern interface` method.
+pub fn com_method_types(
+    parameters: &[Type],
+    result: &Type,
+    types: &TypeContext<'_>,
+) -> Result<Option<crate::com::ComOutKind>, ComMethodError> {
+    if let Some(misuse) = objc_extern_misuse(parameters, result, types) {
+        return Err(ComMethodError::Objc(misuse));
+    }
+    let com_out = com_extern_signature(parameters, result, types).map_err(ComMethodError::Com)?;
+    let alone = matches!(parameters, [Type::Unit]);
+    for parameter in parameters {
+        let allowed = match parameter {
+            Type::Unit => alone,
+            Type::Function(..) => callback(parameter, types),
+            Type::FnPtr(_) => fnptr(parameter, types),
+            _ => extern_parameter(parameter, types),
+        };
+        if !allowed || has_invalid_extern_maybe(std::slice::from_ref(parameter), &Type::Unit, types)
+        {
+            return Err(ComMethodError::Unsupported);
+        }
+    }
+    if com_out.is_some() {
+        return Ok(com_out);
+    }
+    if matches!(result, Type::Record(..)) || Buffer::of(result).is_some() {
+        if c_layout_record(result, types) && !c_layout_input_only(result, types) {
+            return Ok(None);
+        }
+        return Err(ComMethodError::RecordOrBufferResult);
+    }
+    let allowed_result = result.exportable()
+        || *result == Type::Unit
+        || (is_handle(result) && !result.is_com_interface() && !result.is_objc_object())
+        || matches!(
+            nullable(result, types),
+            Some(Nullable::Handle(h)) if !h.is_com_interface() && !h.is_objc_object()
+        );
+    if !allowed_result {
+        return Err(ComMethodError::Unsupported);
+    }
+    Ok(None)
 }
 
 /// M04 spec 5: whether `(parameters, result)` is a valid function signature `F` for `ObjC.Block<F>`.
@@ -1309,6 +1498,7 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
                 if host_record_bidirectional(inner, types) || mutable_extern_scalar(inner)
         )
         || objc_out_parameter(ty, types)
+        || ty.com_iid_target(types).is_some_and(Type::is_com_interface)
 }
 
 /// NC12: whether an `export def` takes a shared buffer that only native targets pass: an array
@@ -1414,7 +1604,10 @@ pub enum RecordPassing {
 pub fn extern_record_passing(ty: &Type, types: &TypeContext<'_>) -> Option<RecordPassing> {
     match ty {
         Type::Record(..)
-            if any_zstring(ty, types) || extern_addr(ty, types) || ty.is_objc_block(types) =>
+            if any_zstring(ty, types)
+                || extern_addr(ty, types)
+                || ty.is_objc_block(types)
+                || ty.com_iid_target(types).is_some() =>
         {
             None
         }
@@ -1629,11 +1822,16 @@ pub fn c_signature(
         })
     };
     let mut lowered = Vec::new();
+    let is_com_out = com_out_result(result, types).is_some();
     let viewed_result = c_view(result, types);
     // W36: a `@c_layout` record result is the C struct by value, not the leading out pointer. Where
     // the target returns it in memory, the `sret` pointer is not a parameter of this signature.
-    let result_by_value = by_value(&viewed_result);
-    if result_by_value.is_none() && out_result(&viewed_result) {
+    let result_by_value = if is_com_out {
+        None
+    } else {
+        by_value(&viewed_result)
+    };
+    if !is_com_out && result_by_value.is_none() && out_result(&viewed_result) {
         lowered.push(CType::Ptr);
     }
     for (index, parameter) in parameters.iter().enumerate() {
@@ -1682,7 +1880,12 @@ pub fn c_signature(
             lowered.push(c_scalar(&viewed));
         }
     }
-    let lowered_result = if let Some(record) = result_by_value {
+    if is_com_out {
+        lowered.push(CType::Ptr);
+    }
+    let lowered_result = if is_com_out {
+        CType::I32
+    } else if let Some(record) = result_by_value {
         record
     } else if *viewed_result == Type::Unit || out_result(&viewed_result) {
         CType::Void

@@ -118,9 +118,99 @@ impl FunctionEmitter<'_, '_> {
         Some(result)
     }
 
-    /// `@checked` integer `+ - * **` and negation, plus fixed-point `+ - * /` and negation,
-    /// raise `OverflowException` instead of wrapping; other operations are unchanged.
+    /// D16: lowers a `std/Rational.tz` scalar `Add`/`Sub`/`Mul`/`Div` OEI call inside `@checked`
+    /// so symmetric-range overflow raises `OverflowException` instead of trapping.
+    pub(super) fn rational_scalar_oei_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+        bits: u16,
+    ) -> Option<String> {
+        if arguments.len() != 2 {
+            return None;
+        }
+        let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind else {
+            return None;
+        };
+        let func = &self.module.functions[*id];
+        let base = func.name.split(".$mono.").next().unwrap_or(&func.name);
+        if func.module != "Rational" || !base.starts_with("$instance.") {
+            return None;
+        }
+        let op_name = base.rsplit('.').next()?;
+        let left_is_rat = matches!(
+            &arguments[0].ty,
+            Type::Reference(inner, false) if matches!(**inner, Type::Rational(_))
+        );
+        let mode: i32 = match (op_name, left_is_rat) {
+            ("add", _) => 0,
+            ("sub", true) => 1,
+            ("sub", false) => 2,
+            ("mul", _) => 3,
+            ("div", true) => 4,
+            ("div", false) => 5,
+            _ => return None,
+        };
+        let load_arg = |emitter: &mut Self, arg: &TypedExpr, elem_ty: &Type| match &arg.kind {
+            TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false) => {
+                emitter.expression(inner)
+            }
+            _ => {
+                let p = emitter.expression(arg);
+                emitter.value(format!("load {}, ptr {p}", emitter.ty(elem_ty)))
+            }
+        };
+        let rat_ty = Type::Rational(bits);
+        let int_ty = Type::Integer(bits, true);
+        let (rat_val, int_val) = if left_is_rat {
+            let l = load_arg(self, &arguments[0], &rat_ty);
+            let r = load_arg(self, &arguments[1], &int_ty);
+            (l, r)
+        } else {
+            let l = load_arg(self, &arguments[0], &int_ty);
+            let r = load_arg(self, &arguments[1], &rat_ty);
+            (r, l)
+        };
+        let (res, ovf) = self.rational_scalar_op_with_overflow(bits, mode, &rat_val, &int_val);
+        self.raise_overflow_if(&ovf);
+        Some(res)
+    }
+
+    /// `@checked` integer `+ - * **` and negation, fixed-point `+ - * /` and negation, and
+    /// rational `+ - * / %` raise `OverflowException` instead of wrapping/trapping.
     pub(super) fn checked(&mut self, value: &TypedExpr) -> String {
+        if let Type::Rational(bits) = value.ty {
+            return match &value.kind {
+                TypedExprKind::Binary(
+                    operator @ (BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Remainder),
+                    left,
+                    right,
+                ) => {
+                    let left = self.expression(left);
+                    let right = self.expression(right);
+                    let op = match operator {
+                        BinaryOp::Add => 0,
+                        BinaryOp::Subtract => 1,
+                        BinaryOp::Multiply => 2,
+                        BinaryOp::Divide => 3,
+                        BinaryOp::Remainder => 4,
+                        _ => unreachable!(),
+                    };
+                    let (result, overflow) =
+                        self.rational_op_with_overflow(bits, op, &left, &right);
+                    self.raise_overflow_if(&overflow);
+                    result
+                }
+                TypedExprKind::Call(callee, arguments) => self
+                    .rational_scalar_oei_call(callee, arguments, bits)
+                    .unwrap_or_else(|| self.expression(value)),
+                _ => self.expression(value),
+            };
+        }
         if let Type::FixedPoint(bits, ref scale_ty) = value.ty {
             let Type::Length(scale) = **scale_ty else {
                 unreachable!("specialization substitutes fixed-point scale");

@@ -123,11 +123,13 @@ fn reduce_pass_256 combine values =
     let n = values.length
     let groups = (n + 255) / 256
     let mut out = new ['a](groups, \_ -> values[0])
+    let mut scratch = new ['a](256, \_ -> values[0])
     for g in 0i64 ..< groups do
         let base = g * 256
         let rem = n - base
         let valid = if rem < 256 then rem else 256
-        let mut scratch = new ['a](valid, \t -> values[base + t])
+        for t in 0i64 ..< valid do
+            Array.write t values[base + t] (ref mut scratch)
         let mut stride = 128
         while stride >= 1 do
             for tid in 0i64 ..< stride do

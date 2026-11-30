@@ -24,7 +24,7 @@ mod control;
 mod debug;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
-pub use debug::with_codeview;
+pub use debug::{with_cfguard, with_codeview};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
 pub(crate) use strings::compact_replacement;
 pub use strings::{ENVIRONMENT_VARIABLE as STRINGS_VARIABLE, StringForm};
@@ -919,6 +919,9 @@ mod imports;
 mod objc;
 pub(crate) use objc::class_symbol as objc_class_symbol;
 pub use objc::uses_objc;
+#[path = "llvm_com.rs"]
+pub mod com;
+pub use com::uses_com_ole32;
 #[path = "llvm_io.rs"]
 mod io;
 #[path = "llvm_list.rs"]
@@ -2128,12 +2131,25 @@ pub(crate) fn tzroutine_exports(module: &CheckedModule) -> BTreeSet<String> {
 /// (`tsuzuri_tz_callback_enter`) and goes back into the call before each `ret`
 /// (`tsuzuri_tz_callback_exit`). On a thread that is not a scheduler worker in such a call, each of
 /// them does nothing.
+/// Whether `body` is a COM vtable slot indirect call (`call <ret> %tz.com.slot.<n>(...)`, W25).
+fn indirect_com_slot_call(body: &str) -> bool {
+    let Some((_, after)) = body.split_once("call ") else {
+        return false;
+    };
+    let Some((_, rest)) = after.split_once(" %tz.com.slot.") else {
+        return false;
+    };
+    rest.find('(')
+        .is_some_and(|end| end > 0 && rest[..end].bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn with_blocking_externs(
     ir: String,
     symbols: &BTreeSet<String>,
     entries: &BTreeSet<String>,
 ) -> String {
-    if symbols.is_empty() && !ir.contains(" @tz.callback.") {
+    let has_com_blocking = ir.contains(" %tz.com.slot.") || ir.contains("@CoCreateInstance(");
+    if symbols.is_empty() && !ir.contains(" @tz.callback.") && !has_com_blocking {
         return ir;
     }
     let mut output = String::with_capacity(ir.len() + 256);
@@ -2205,8 +2221,18 @@ pub(crate) fn with_blocking_externs(
                 }
                 Some(callee)
                     if bracket_depth == 0
-                        && symbols.contains(callee)
+                        && (symbols.contains(callee) || callee == "CoCreateInstance")
                         && !body.contains(MAIN_THREAD_CALL) =>
+                {
+                    calls = true;
+                    output.push_str("  call void @tsuzuri_tz_blocking_enter()\n");
+                    output.push_str(line);
+                    output.push_str("  call void @tsuzuri_tz_blocking_exit()\n");
+                    continue;
+                }
+                None if bracket_depth == 0
+                    && indirect_com_slot_call(body)
+                    && !body.contains(MAIN_THREAD_CALL) =>
                 {
                     calls = true;
                     output.push_str("  call void @tsuzuri_tz_blocking_enter()\n");
@@ -2322,6 +2348,7 @@ fn emit_program_in(
         });
     let pruned = roots.is_some() && tests.is_none();
     let (roots, reachable) = program_reach(module, roots.as_deref(), entry == Entry::BenchRunner);
+    com::validate_com_target(module, &reachable, wasm)?;
     if wasm {
         validate_wasm_externs(module, &reachable)?;
     } else {
@@ -2949,6 +2976,8 @@ entry:\n\
     );
     // M01: the Objective-C references, declarations and module flags, once every function exists.
     objc::finish(&mut globals, &mut output);
+    // W25: the COM IID / CLSID constants and CoTaskMemFree helper.
+    com::finish(&mut globals, module, &mut output);
     for global in globals.definitions {
         output.push_str(&global);
         output.push('\n');
@@ -3256,9 +3285,19 @@ entry:\n\
             runtime_symbols.append(&mut output, &helper);
         }
     }
+    for bits in [64u16, 128u16] {
+        for op in 0u8..=3u8 {
+            let sym = format!("tz.rat.op{op}.b{bits}");
+            if runtime_symbols.contains(&sym) {
+                let helper = emit_rational_fast_helper(&sym, bits, op);
+                runtime_symbols.append(&mut output, &helper);
+            }
+        }
+    }
     if runtime_symbols.prefix("tz_soft_")
         || runtime_symbols.prefix("tz_bid")
         || runtime_symbols.prefix("tz_fix")
+        || runtime_symbols.prefix("tz_rat")
     {
         if instrumentation.runtime_objects {
             runtime_symbols.append(&mut output, crate::runtime_cache::numeric_declarations());
@@ -3490,6 +3529,167 @@ fn repeats_a_declaration(ir: &str) -> bool {
 /// as the generated code declared it and the runtime's copy, which only adds an attribute group
 /// that LLVM gives the intrinsic by name anyway, is dropped (D12). IR without a repeated
 /// declaration is returned as it is, byte for byte.
+/// D16: emits `@tz.rat.op{op}.b{bits}` (`op`: `0=add, 1=sub, 2=mul, 3=div`), combining a
+/// zero-GCD inline register fast path (same-denominator `+-` and half-width `< 2^(bits/2 - 1)`
+/// arithmetic) with the Binary GCD + Knuth pre-reduction slow path `@tz_rat64_op` / `@tz_rat128_op`.
+fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
+    let shift = (bits / 2) - 1;
+    let min_val = format!("-{}", 1u128 << (bits - 1));
+    let pair_ty = format!("{{ i{bits}, i{bits} }}");
+    let ret_ty = format!("{{ {pair_ty}, i1 }}");
+    let entry_allocas = if bits == 64 {
+        "  %sn_slot = alloca i64, align 8\n  %sd_slot = alloca i64, align 8\n"
+    } else {
+        "  %sn_lo = alloca i64, align 8\n  %sn_hi = alloca i64, align 8\n  %sd_lo = alloca i64, align 8\n  %sd_hi = alloca i64, align 8\n"
+    };
+    let mut body = format!(
+        "define internal {ret_ty} @{sym}({pair_ty} %a, {pair_ty} %b) nounwind alwaysinline {{\n\
+         entry:\n\
+         {entry_allocas}\
+           %na = extractvalue {pair_ty} %a, 0\n\
+           %da = extractvalue {pair_ty} %a, 1\n\
+           %nb = extractvalue {pair_ty} %b, 0\n\
+           %db = extractvalue {pair_ty} %b, 1\n"
+    );
+    if op == 0 || op == 1 {
+        let intr = if op == 0 { "sadd" } else { "ssub" };
+        let _ = write!(
+            body,
+            "  %same_d = icmp eq i{bits} %da, %db\n\
+               br i1 %same_d, label %same_den, label %check_half\n\
+             same_den:\n\
+               %sd_pair = call {{ i{bits}, i1 }} @llvm.{intr}.with.overflow.i{bits}(i{bits} %na, i{bits} %nb)\n\
+               %sd_sum = extractvalue {{ i{bits}, i1 }} %sd_pair, 0\n\
+               %sd_ovf = extractvalue {{ i{bits}, i1 }} %sd_pair, 1\n\
+               %sd_not_min = icmp ne i{bits} %sd_sum, {min_val}\n\
+               %sd_not_ovf = xor i1 %sd_ovf, true\n\
+               %sd_ok = and i1 %sd_not_ovf, %sd_not_min\n\
+               br i1 %sd_ok, label %same_fast, label %slow\n\
+             same_fast:\n\
+               %sf0 = insertvalue {pair_ty} undef, i{bits} %sd_sum, 0\n\
+               %sf1 = insertvalue {pair_ty} %sf0, i{bits} %da, 1\n\
+               %sfr0 = insertvalue {ret_ty} undef, {pair_ty} %sf1, 0\n\
+               %sfr1 = insertvalue {ret_ty} %sfr0, i1 false, 1\n\
+               ret {ret_ty} %sfr1\n\
+             check_half:\n"
+        );
+    }
+    let _ = write!(
+        body,
+        "  %na_neg = icmp slt i{bits} %na, 0\n\
+           %na_inv = sub i{bits} 0, %na\n\
+           %abs_na = select i1 %na_neg, i{bits} %na_inv, i{bits} %na\n\
+           %nb_neg = icmp slt i{bits} %nb, 0\n\
+           %nb_inv = sub i{bits} 0, %nb\n\
+           %abs_nb = select i1 %nb_neg, i{bits} %nb_inv, i{bits} %nb\n\
+           %or0 = or i{bits} %abs_na, %da\n\
+           %or1 = or i{bits} %abs_nb, %db\n\
+           %or_all = or i{bits} %or0, %or1\n\
+           %hi = lshr i{bits} %or_all, {shift}\n\
+           %is_fast = icmp eq i{bits} %hi, 0\n\
+           br i1 %is_fast, label %fast, label %slow\n\
+         fast:\n"
+    );
+    match op {
+        0 | 1 => {
+            let insn = if op == 0 { "add" } else { "sub" };
+            let _ = write!(
+                body,
+                "  %t1 = mul i{bits} %na, %db\n\
+                   %t2 = mul i{bits} %nb, %da\n\
+                   %fn = {insn} i{bits} %t1, %t2\n\
+                   %fd = mul i{bits} %da, %db\n"
+            );
+        }
+        2 => {
+            let _ = write!(
+                body,
+                "  %fn = mul i{bits} %na, %nb\n\
+                   %fd = mul i{bits} %da, %db\n"
+            );
+        }
+        3 => {
+            let _ = write!(
+                body,
+                "  %p_num = mul i{bits} %na, %db\n\
+                   %n_num = sub i{bits} 0, %p_num\n\
+                   %fn = select i1 %nb_neg, i{bits} %n_num, i{bits} %p_num\n\
+                   %fd = mul i{bits} %da, %abs_nb\n"
+            );
+        }
+        _ => unreachable!(),
+    }
+    let _ = write!(
+        body,
+        "  %fp0 = insertvalue {pair_ty} undef, i{bits} %fn, 0\n\
+           %fp1 = insertvalue {pair_ty} %fp0, i{bits} %fd, 1\n\
+           %fr0 = insertvalue {ret_ty} undef, {pair_ty} %fp1, 0\n\
+           %fr1 = insertvalue {ret_ty} %fr0, i1 false, 1\n\
+           ret {ret_ty} %fr1\n\
+         slow:\n"
+    );
+    if bits == 64 {
+        let _ = write!(
+            body,
+            "  %st = call i32 @tz_rat64_op(ptr %sn_slot, ptr %sd_slot, i64 %na, i64 %da, i64 %nb, i64 %db, i32 {op})\n\
+               %sn = load i64, ptr %sn_slot\n\
+               %sd = load i64, ptr %sd_slot\n"
+        );
+    } else {
+        let _ = write!(
+            body,
+            "  %alo = trunc i128 %na to i64\n\
+               %ash = lshr i128 %na, 64\n\
+               %ahi = trunc i128 %ash to i64\n\
+               %dalo = trunc i128 %da to i64\n\
+               %dash = lshr i128 %da, 64\n\
+               %dahi = trunc i128 %dash to i64\n\
+               %blo = trunc i128 %nb to i64\n\
+               %bsh = lshr i128 %nb, 64\n\
+               %bhi = trunc i128 %bsh to i64\n\
+               %dblo = trunc i128 %db to i64\n\
+               %dbsh = lshr i128 %db, 64\n\
+               %dbhi = trunc i128 %dbsh to i64\n\
+               %st = call i32 @tz_rat128_op(ptr %sn_lo, ptr %sn_hi, ptr %sd_lo, ptr %sd_hi, i64 %alo, i64 %ahi, i64 %dalo, i64 %dahi, i64 %blo, i64 %bhi, i64 %dblo, i64 %dbhi, i32 {op})\n\
+               %rn_lo64 = load i64, ptr %sn_lo\n\
+               %rn_hi64 = load i64, ptr %sn_hi\n\
+               %rn_lo = zext i64 %rn_lo64 to i128\n\
+               %rn_hie = zext i64 %rn_hi64 to i128\n\
+               %rn_hi = shl i128 %rn_hie, 64\n\
+               %sn = or i128 %rn_hi, %rn_lo\n\
+               %rd_lo64 = load i64, ptr %sd_lo\n\
+               %rd_hi64 = load i64, ptr %sd_hi\n\
+               %rd_lo = zext i64 %rd_lo64 to i128\n\
+               %rd_hie = zext i64 %rd_hi64 to i128\n\
+               %rd_hi = shl i128 %rd_hie, 64\n\
+               %sd = or i128 %rd_hi, %rd_lo\n"
+        );
+    }
+    let _ = write!(
+        body,
+        "  %sovf = icmp ne i32 %st, 0\n\
+           %sp0 = insertvalue {pair_ty} undef, i{bits} %sn, 0\n\
+           %sp1 = insertvalue {pair_ty} %sp0, i{bits} %sd, 1\n\
+           %sr0 = insertvalue {ret_ty} undef, {pair_ty} %sp1, 0\n\
+           %sr1 = insertvalue {ret_ty} %sr0, i1 %sovf, 1\n\
+           ret {ret_ty} %sr1\n\
+         }}\n\n"
+    );
+    let mut decls = String::new();
+    if op == 0 {
+        let _ = writeln!(
+            decls,
+            "declare {{ i{bits}, i1 }} @llvm.sadd.with.overflow.i{bits}(i{bits}, i{bits})"
+        );
+    } else if op == 1 {
+        let _ = writeln!(
+            decls,
+            "declare {{ i{bits}, i1 }} @llvm.ssub.with.overflow.i{bits}(i{bits}, i{bits})"
+        );
+    }
+    format!("{decls}{body}")
+}
+
 fn unique_declarations(ir: String) -> String {
     if !repeats_a_declaration(&ir) {
         return ir;
@@ -3693,6 +3893,8 @@ struct Globals {
     weak_checked_symbols: BTreeSet<String>,
     /// M01: the Objective-C class and selector references and runtime calls of the emitted code.
     objc: objc::ObjcGlobals,
+    /// W25: the COM IID / CLSID constants and `ole32` helpers of the emitted code.
+    com: com::ComGlobals,
     /// W12: whether native `Entry::Console` callback wrappers check `@tz.main.done`.
     guard_callbacks_after_main: bool,
     /// M09: the functions with the effect `main_thread`, whose wrappers check the calling thread.
@@ -3767,6 +3969,7 @@ impl Default for Globals {
             data_symbols: BTreeMap::new(),
             weak_checked_symbols: BTreeSet::new(),
             objc: objc::ObjcGlobals::default(),
+            com: com::ComGlobals::default(),
             guard_callbacks_after_main: false,
             main_thread: std::rc::Rc::default(),
             main_thread_checked: false,
@@ -4291,6 +4494,7 @@ fn llvm_type(ty: &Type, module: &CheckedModule) -> String {
         | Type::Binary(bits @ (16 | 128)) => {
             format!("i{bits}")
         }
+        Type::Rational(bits) => format!("{{ i{bits}, i{bits} }}"),
         Type::Binary(32) => "float".into(),
         Type::Binary(64) => "double".into(),
         Type::Binary(_) => unreachable!("binary widths checked"),
@@ -4354,6 +4558,12 @@ fn static_constant(value: &TypedExpr, module: &CheckedModule) -> String {
     match &value.kind {
         TypedExprKind::Int(number) => number.to_string(),
         TypedExprKind::Float(text) => text.clone(),
+        TypedExprKind::Rational(pair) => {
+            let Type::Rational(bits) = value.ty else {
+                unreachable!("a rational literal has a rational type");
+            };
+            format!("{{ i{bits} {}, i{bits} {} }}", pair.0, pair.1)
+        }
         TypedExprKind::Bool(flag) => u8::from(*flag).to_string(),
         TypedExprKind::Unit => "0".into(),
         TypedExprKind::Tuple(elements) if elements.is_empty() => "zeroinitializer".into(),
@@ -4783,6 +4993,7 @@ pub(crate) fn codegen_identity(ty: &Type) -> Type {
             | Type::Integer(..)
             | Type::Binary(_)
             | Type::Decimal(_)
+            | Type::Rational(_)
             | Type::Simd(_)
             | Type::Bool
             | Type::Unit
@@ -4855,6 +5066,7 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
         Type::FixedPoint(bits, scale) => {
             format!("fix{bits}[{}]", canonical_type(scale, module))
         }
+        Type::Rational(bits) => format!("r{bits}"),
         // Digits never start a type's spelling, so a length argument stays injective.
         Type::Length(length) => length.to_string(),
         Type::List(element) => format!("list[{}]", canonical_type(element, module)),
@@ -7229,6 +7441,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 payload
             }
             TypedExprKind::Float(value) => value.clone(),
+            TypedExprKind::Rational(pair) => {
+                let Type::Rational(bits) = expression.ty else {
+                    unreachable!("a rational literal has a rational type");
+                };
+                format!("{{ i{bits} {}, i{bits} {} }}", pair.0, pair.1)
+            }
             TypedExprKind::HostCall(import, arguments) => {
                 self.host_call(import, arguments, &expression.ty)
             }
@@ -7352,6 +7570,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let value = self.expression(operand);
                 if let Type::Simd(vector) = operand.ty {
                     return self.simd_unary(*operator, vector, &value);
+                }
+                if let Type::Rational(bits) = operand.ty
+                    && *operator == UnaryOp::Negate
+                {
+                    let na = self.value(format!("extractvalue {{ i{bits}, i{bits} }} {value}, 0"));
+                    let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                    return self.value(format!(
+                        "insertvalue {{ i{bits}, i{bits} }} {value}, i{bits} {neg_na}, 0"
+                    ));
                 }
                 let ty = self.ty(&operand.ty);
                 if *operator == UnaryOp::Negate
@@ -8009,6 +8236,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             Type::List(element) => self.list_drop(element, value),
             // M01: an Objective-C object value owns one strong reference.
             Type::Handle(_, kind) if kind.objc() => self.objc_release(value),
+            // W25: a COM interface value owns one strong reference, released via vtable slot 2.
+            Type::Handle(_, kind) if kind.interface() => self.com_release(value),
             _ => {}
         }
     }
@@ -8091,7 +8320,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 | HandleKind::Main
                 | HandleKind::ObjcLocal
                 | HandleKind::ObjcSync
-                | HandleKind::ObjcMain,
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             ) => {
                 unreachable!("extern handles cannot be cloned")
             }
@@ -8775,8 +9005,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &self.module.functions[id].signature.result,
                 );
             }
-            // M02: a message send lowers where it is called, like a callback extern.
-            if import.callbacks || import.objc.is_some() {
+            // M02, W25: a message send or COM slot call lowers where it is called, like a callback extern.
+            if import.callbacks || import.objc.is_some() || import.com.is_some() {
                 return self.host_call(
                     import,
                     arguments,
@@ -8821,6 +9051,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let result = callee.ty.after_arguments(1);
                 return self.objc_builtin(instance, argument, &result);
             }
+        }
+        // W25: the built-ins of `Com` lower inline at their call sites.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin.is_com()
+        {
+            let result = callee.ty.after_arguments(arguments.len());
+            return self.com_builtin(instance, arguments, &result);
         }
         // W22: `FnPtr.of target` produces the static C callback wrapper address of `target`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
@@ -9281,6 +9518,165 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return converted;
         }
         match (&expression.ty, to) {
+            (Type::Rational(from_bits), Type::Rational(to_bits)) => {
+                if from_bits == to_bits {
+                    return value;
+                }
+                if *from_bits == 64 && *to_bits == 128 {
+                    let na = self.value(format!("extractvalue {{ i64, i64 }} {value}, 0"));
+                    let da = self.value(format!("extractvalue {{ i64, i64 }} {value}, 1"));
+                    let wn = self.value(format!("sext i64 {na} to i128"));
+                    let wd = self.value(format!("sext i64 {da} to i128"));
+                    let p0 =
+                        self.value(format!("insertvalue {{ i128, i128 }} undef, i128 {wn}, 0"));
+                    return self.value(format!("insertvalue {{ i128, i128 }} {p0}, i128 {wd}, 1"));
+                }
+                let na = self.value(format!("extractvalue {{ i128, i128 }} {value}, 0"));
+                let da = self.value(format!("extractvalue {{ i128, i128 }} {value}, 1"));
+                let (nlo, nhi) = self.split_fixed_words(128, &na);
+                let (dlo, dhi) = self.split_fixed_words(128, &da);
+                let out_n = self.slot(&Type::I64);
+                let out_d = self.slot(&Type::I64);
+                self.instruction(format!(
+                    "call void @tz_rat128_to_rat64(ptr {out_n}, ptr {out_d}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                ));
+                let rn = self.value(format!("load i64, ptr {out_n}"));
+                let rd = self.value(format!("load i64, ptr {out_d}"));
+                let p0 = self.value(format!("insertvalue {{ i64, i64 }} undef, i64 {rn}, 0"));
+                return self.value(format!("insertvalue {{ i64, i64 }} {p0}, i64 {rd}, 1"));
+            }
+            (Type::FixedPoint(from_bits, from_scale), Type::Rational(to_bits)) => {
+                let Type::Length(fs) = **from_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
+                return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
+                    this.instruction(format!(
+                        "call void @tz_rat_from_fix(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits})"
+                    ));
+                });
+            }
+            (Type::Rational(from_bits), Type::FixedPoint(to_bits, to_scale)) => {
+                let Type::Length(ts) = **to_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let na = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 0"
+                ));
+                let da = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 1"
+                ));
+                let (nlo, nhi) = self.split_fixed_words(*from_bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(*from_bits, &da);
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_rat_to_fix(ptr {lo_slot}, ptr {hi_slot}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {to_bits}, i32 {ts})"
+                ));
+                return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
+            }
+            (from_ty, Type::Rational(to_bits)) => {
+                if let Type::Integer(fb, signed) = from_ty {
+                    let max_mag = (1u128 << (*to_bits - 1)) - 1;
+                    let wn = if *fb < *to_bits {
+                        let ext = if *signed { "sext" } else { "zext" };
+                        self.value(format!("{ext} i{fb} {value} to i{to_bits}"))
+                    } else if *fb == *to_bits {
+                        if *signed {
+                            let min_val = format!("-{}", 1u128 << (*to_bits - 1));
+                            let neg_max = format!("-{max_mag}");
+                            let is_min =
+                                self.value(format!("icmp eq i{to_bits} {value}, {min_val}"));
+                            self.value(format!(
+                                "select i1 {is_min}, i{to_bits} {neg_max}, i{to_bits} {value}"
+                            ))
+                        } else {
+                            let hi = self.value(format!("icmp ugt i{to_bits} {value}, {max_mag}"));
+                            self.value(format!(
+                                "select i1 {hi}, i{to_bits} {max_mag}, i{to_bits} {value}"
+                            ))
+                        }
+                    } else if *signed {
+                        let neg_max = format!("-{max_mag}");
+                        let hi = self.value(format!("icmp sgt i{fb} {value}, {max_mag}"));
+                        let c1 =
+                            self.value(format!("select i1 {hi}, i{fb} {max_mag}, i{fb} {value}"));
+                        let lo = self.value(format!("icmp slt i{fb} {c1}, {neg_max}"));
+                        let c2 = self.value(format!("select i1 {lo}, i{fb} {neg_max}, i{fb} {c1}"));
+                        self.value(format!("trunc i{fb} {c2} to i{to_bits}"))
+                    } else {
+                        let hi = self.value(format!("icmp ugt i{fb} {value}, {max_mag}"));
+                        let c1 =
+                            self.value(format!("select i1 {hi}, i{fb} {max_mag}, i{fb} {value}"));
+                        self.value(format!("trunc i{fb} {c1} to i{to_bits}"))
+                    };
+                    let p0 = self.value(format!(
+                        "insertvalue {{ i{to_bits}, i{to_bits} }} undef, i{to_bits} {wn}, 0"
+                    ));
+                    return self.value(format!(
+                        "insertvalue {{ i{to_bits}, i{to_bits} }} {p0}, i{to_bits} 1, 1"
+                    ));
+                }
+                let input = self.spill(from_ty, &value);
+                return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
+                    this.instruction(format!(
+                        "call void @tz_rat_from_numeric(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, ptr {input}, i32 {}, i32 {to_bits})",
+                        numeric_kind(from_ty)
+                    ));
+                });
+            }
+            (Type::Rational(from_bits), to_ty) => {
+                let na = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 0"
+                ));
+                let da = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 1"
+                ));
+                if *from_bits == 64
+                    && let Type::Integer(tb, signed) = to_ty
+                {
+                    let q = self.value(format!("sdiv i64 {na}, {da}"));
+                    if *signed {
+                        return match *tb {
+                            64 => q,
+                            128 => self.value(format!("sext i64 {q} to i128")),
+                            _ => {
+                                let hi_bound = (1i64 << (*tb - 1)) - 1;
+                                let lo_bound = -(1i64 << (*tb - 1));
+                                let hi = self.value(format!("icmp sgt i64 {q}, {hi_bound}"));
+                                let c1 =
+                                    self.value(format!("select i1 {hi}, i64 {hi_bound}, i64 {q}"));
+                                let lo = self.value(format!("icmp slt i64 {c1}, {lo_bound}"));
+                                let c2 =
+                                    self.value(format!("select i1 {lo}, i64 {lo_bound}, i64 {c1}"));
+                                self.value(format!("trunc i64 {c2} to i{tb}"))
+                            }
+                        };
+                    } else {
+                        let neg = self.value(format!("icmp slt i64 {q}, 0"));
+                        let qpos = self.value(format!("select i1 {neg}, i64 0, i64 {q}"));
+                        return match *tb {
+                            64 => qpos,
+                            128 => self.value(format!("zext i64 {qpos} to i128")),
+                            _ => {
+                                let hi_bound = (1i64 << *tb) - 1;
+                                let hi = self.value(format!("icmp sgt i64 {qpos}, {hi_bound}"));
+                                let c1 = self
+                                    .value(format!("select i1 {hi}, i64 {hi_bound}, i64 {qpos}"));
+                                self.value(format!("trunc i64 {c1} to i{tb}"))
+                            }
+                        };
+                    }
+                }
+                let (nlo, nhi) = self.split_fixed_words(*from_bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(*from_bits, &da);
+                let output = self.slot(to_ty);
+                self.instruction(format!(
+                    "call void @tz_rat_to_numeric(ptr {output}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {})",
+                    numeric_kind(to_ty)
+                ));
+                return self.value(format!("load {}, ptr {output}", self.ty(to_ty)));
+            }
             (Type::FixedPoint(from_bits, from_scale), Type::FixedPoint(to_bits, to_scale)) => {
                 let (Type::Length(fs), Type::Length(ts)) = (&**from_scale, &**to_scale) else {
                     unreachable!("specialization substitutes fixed-point scale");
@@ -9603,6 +9999,468 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    pub(super) fn call_rat_out<F>(&mut self, bits: u16, emit_call: F) -> String
+    where
+        F: FnOnce(&mut Self, &str, &str, &str, &str),
+    {
+        let nlo = self.slot(&Type::Integer(64, false));
+        let nhi = self.slot(&Type::Integer(64, false));
+        let dlo = self.slot(&Type::Integer(64, false));
+        let dhi = self.slot(&Type::Integer(64, false));
+        emit_call(self, &nlo, &nhi, &dlo, &dhi);
+        let rn = self.join_fixed_words(bits, &nlo, &nhi);
+        let rd = self.join_fixed_words(bits, &dlo, &dhi);
+        let p0 = self.value(format!(
+            "insertvalue {{ i{bits}, i{bits} }} undef, i{bits} {rn}, 0"
+        ));
+        self.value(format!(
+            "insertvalue {{ i{bits}, i{bits} }} {p0}, i{bits} {rd}, 1"
+        ))
+    }
+
+    pub(super) fn rational_op_with_overflow(
+        &mut self,
+        bits: u16,
+        op: u8,
+        lhs: &str,
+        rhs: &str,
+    ) -> (String, String) {
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        if matches!(op, 3 | 4) {
+            let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+            let nz = self.value(format!("icmp ne i{bits} {nb}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        }
+        if op <= 3 {
+            let sym = format!("@tz.rat.op{op}.b{bits}");
+            let res_pair = self.value(format!(
+                "call {{ {pair_ty}, i1 }} {sym}({pair_ty} {lhs}, {pair_ty} {rhs})"
+            ));
+            let val = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 0"));
+            let ovf = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 1"));
+            return (val, ovf);
+        }
+        let na = self.value(format!("extractvalue {pair_ty} {lhs}, 0"));
+        let da = self.value(format!("extractvalue {pair_ty} {lhs}, 1"));
+        let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+        let db = self.value(format!("extractvalue {pair_ty} {rhs}, 1"));
+        if bits == 64 {
+            let sn_slot = self.slot(&Type::I64);
+            let sd_slot = self.slot(&Type::I64);
+            let st = self.value(format!(
+                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {na}, i64 {da}, i64 {nb}, i64 {db}, i32 {op})"
+            ));
+            let rn = self.value(format!("load i64, ptr {sn_slot}"));
+            let rd = self.value(format!("load i64, ptr {sd_slot}"));
+            let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+            let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+            let ovf = self.value(format!("icmp ne i32 {st}, 0"));
+            (p1, ovf)
+        } else {
+            let (alo, ahi) = self.split_fixed_words(128, &na);
+            let (dalo, dahi) = self.split_fixed_words(128, &da);
+            let (blo, bhi) = self.split_fixed_words(128, &nb);
+            let (dblo, dbhi) = self.split_fixed_words(128, &db);
+            let mut st_val = String::new();
+            let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                st_val = this.value(format!(
+                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op})"
+                ));
+            });
+            let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
+            (val, ovf)
+        }
+    }
+
+    pub(super) fn rational_scalar_op_with_overflow(
+        &mut self,
+        bits: u16,
+        mode: i32,
+        rat_val: &str,
+        int_val: &str,
+    ) -> (String, String) {
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        if mode == 4 {
+            let nz = self.value(format!("icmp ne i{bits} {int_val}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        } else if mode == 5 {
+            let r_na = self.value(format!("extractvalue {pair_ty} {rat_val}, 0"));
+            let nz = self.value(format!("icmp ne i{bits} {r_na}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        }
+        let min_val = format!("-{}", 1u128 << (bits - 1));
+        let is_min = self.value(format!("icmp eq i{bits} {int_val}, {min_val}"));
+        let fast_lbl = self.label();
+        let slow_lbl = self.label();
+        let merge_lbl = self.label();
+        self.branch(&is_min, &slow_lbl, &fast_lbl);
+
+        // Non-MIN integer fits directly in `{ int_val, 1 }` and uses `@tz.rat.op*`.
+        self.begin(&fast_lbl);
+        let ip0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {int_val}, 0"));
+        let ip1 = self.value(format!("insertvalue {pair_ty} {ip0}, i{bits} 1, 1"));
+        let (op_code, left, right) = match mode {
+            0 => (0u8, rat_val, ip1.as_str()),
+            1 => (1u8, rat_val, ip1.as_str()),
+            2 => (1u8, ip1.as_str(), rat_val),
+            3 => (2u8, rat_val, ip1.as_str()),
+            4 => (3u8, rat_val, ip1.as_str()),
+            5 => (3u8, ip1.as_str(), rat_val),
+            _ => unreachable!(),
+        };
+        let (f_val, f_ovf) = self.rational_op_with_overflow(bits, op_code, left, right);
+        let fast_end = self.block.clone();
+        self.jump(&merge_lbl);
+
+        // `i64::MIN` / `i128::MIN` goes through `@tz_rat*_op` which handles full unsigned magnitude `2^(bits-1)`.
+        self.begin(&slow_lbl);
+        let r_na = self.value(format!("extractvalue {pair_ty} {rat_val}, 0"));
+        let r_da = self.value(format!("extractvalue {pair_ty} {rat_val}, 1"));
+        let one = "1";
+        let (sna, sda, snb, sdb) = match mode {
+            0 | 1 | 3 | 4 => (r_na.as_str(), r_da.as_str(), int_val, one),
+            2 | 5 => (int_val, one, r_na.as_str(), r_da.as_str()),
+            _ => unreachable!(),
+        };
+        let (s_val, s_ovf) = if bits == 64 {
+            let sn_slot = self.slot(&Type::I64);
+            let sd_slot = self.slot(&Type::I64);
+            let st = self.value(format!(
+                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_code})"
+            ));
+            let rn = self.value(format!("load i64, ptr {sn_slot}"));
+            let rd = self.value(format!("load i64, ptr {sd_slot}"));
+            let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+            let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+            let ovf = self.value(format!("icmp ne i32 {st}, 0"));
+            (p1, ovf)
+        } else {
+            let (alo, ahi) = self.split_fixed_words(128, sna);
+            let (dalo, dahi) = self.split_fixed_words(128, sda);
+            let (blo, bhi) = self.split_fixed_words(128, snb);
+            let (dblo, dbhi) = self.split_fixed_words(128, sdb);
+            let mut st_val = String::new();
+            let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                st_val = this.value(format!(
+                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_code})"
+                ));
+            });
+            let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
+            (val, ovf)
+        };
+        let slow_end = self.block.clone();
+        self.jump(&merge_lbl);
+
+        self.begin(&merge_lbl);
+        let val = self.value(format!(
+            "phi {pair_ty} [ {f_val}, %{fast_end} ], [ {s_val}, %{slow_end} ]"
+        ));
+        let ovf = self.value(format!(
+            "phi i1 [ {f_ovf}, %{fast_end} ], [ {s_ovf}, %{slow_end} ]"
+        ));
+        (val, ovf)
+    }
+
+    fn rational_builtin(&mut self, instance: &BuiltinInstance, signature: &Type) -> String {
+        use Builtin::*;
+        let Type::Rational(bits) = instance.types[0] else {
+            unreachable!("Rational builtin expects Rational type");
+        };
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        let canonical_arg = |this: &mut Self, arg: &str| -> (String, String) {
+            let na = this.value(format!("extractvalue {pair_ty} {arg}, 0"));
+            let da = this.value(format!("extractvalue {pair_ty} {arg}, 1"));
+            if bits == 64 {
+                let cn_s = this.slot(&Type::I64);
+                let cd_s = this.slot(&Type::I64);
+                this.instruction(format!(
+                    "call void @tz_rat64_canonical(ptr {cn_s}, ptr {cd_s}, i64 {na}, i64 {da})"
+                ));
+                (
+                    this.value(format!("load i64, ptr {cn_s}")),
+                    this.value(format!("load i64, ptr {cd_s}")),
+                )
+            } else {
+                let (nlo, nhi) = this.split_fixed_words(128, &na);
+                let (dlo, dhi) = this.split_fixed_words(128, &da);
+                let cn_lo = this.slot(&Type::Integer(64, false));
+                let cn_hi = this.slot(&Type::Integer(64, false));
+                let cd_lo = this.slot(&Type::Integer(64, false));
+                let cd_hi = this.slot(&Type::Integer(64, false));
+                this.instruction(format!(
+                    "call void @tz_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                ));
+                (
+                    this.join_fixed_words(128, &cn_lo, &cn_hi),
+                    this.join_fixed_words(128, &cd_lo, &cd_hi),
+                )
+            }
+        };
+        match instance.builtin {
+            RationalMake | RationalCheckedMake => {
+                let mut status = String::new();
+                let val = if bits == 64 {
+                    let out_n = self.slot(&Type::I64);
+                    let out_d = self.slot(&Type::I64);
+                    status = self.value(format!(
+                        "call i32 @tz_rat64_make(ptr {out_n}, ptr {out_d}, i64 %arg0, i64 %arg1)"
+                    ));
+                    let rn = self.value(format!("load i64, ptr {out_n}"));
+                    let rd = self.value(format!("load i64, ptr {out_d}"));
+                    let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+                    self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"))
+                } else {
+                    let (nlo, nhi) = self.split_fixed_words(128, "%arg0");
+                    let (dlo, dhi) = self.split_fixed_words(128, "%arg1");
+                    self.call_rat_out(128, |this, onlo, onhi, odlo, odhi| {
+                        status = this.value(format!(
+                            "call i32 @tz_rat128_make(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                        ));
+                    })
+                };
+                if instance.builtin == RationalMake {
+                    let non_zero = self.value(format!("icmp ne i32 {status}, 3"));
+                    self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                    let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                    self.guard(&ok, TrapKind::RationalOverflow);
+                    val
+                } else {
+                    let bad = self.value(format!("icmp ne i32 {status}, 0"));
+                    let result = signature.after_arguments(2);
+                    self.integer_none_on(&result, &bad);
+                    self.integer_some(&result, &instance.types[0], &val)
+                }
+            }
+            RationalNum => canonical_arg(self, "%arg0").0,
+            RationalDen => canonical_arg(self, "%arg0").1,
+            RationalToPair => {
+                let (cn, cd) = canonical_arg(self, "%arg0");
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {cn}, 0"));
+                self.value(format!("insertvalue {pair_ty} {p0}, i{bits} {cd}, 1"))
+            }
+            RationalReciprocal | RationalCheckedReciprocal => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                if instance.builtin == RationalReciprocal {
+                    let nz = self.value(format!("icmp ne i{bits} {na}, 0"));
+                    self.guard(&nz, TrapKind::IntegerDivisionByZero);
+                } else {
+                    let is_zero = self.value(format!("icmp eq i{bits} {na}, 0"));
+                    let result = signature.after_arguments(1);
+                    self.integer_none_on(&result, &is_zero);
+                }
+                let neg = self.value(format!("icmp slt i{bits} {na}, 0"));
+                let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                let abs_na = self.value(format!("select i1 {neg}, i{bits} {neg_na}, i{bits} {na}"));
+                let neg_da = self.value(format!("sub i{bits} 0, {da}"));
+                let rn = self.value(format!("select i1 {neg}, i{bits} {neg_da}, i{bits} {da}"));
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {rn}, 0"));
+                let val = self.value(format!("insertvalue {pair_ty} {p0}, i{bits} {abs_na}, 1"));
+                if instance.builtin == RationalReciprocal {
+                    val
+                } else {
+                    let result = signature.after_arguments(1);
+                    self.integer_some(&result, &instance.types[0], &val)
+                }
+            }
+            RationalAbs => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let neg = self.value(format!("icmp slt i{bits} {na}, 0"));
+                let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                let abs_na = self.value(format!("select i1 {neg}, i{bits} {neg_na}, i{bits} {na}"));
+                self.value(format!("insertvalue {pair_ty} %arg0, i{bits} {abs_na}, 0"))
+            }
+            RationalPowi => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg1, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let mut status = String::new();
+                let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
+                    status = this.value(format!(
+                        "call i32 @tz_rat_powi(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 %arg0)"
+                    ));
+                });
+                let non_zero = self.value(format!("icmp ne i32 {status}, 3"));
+                self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                self.guard(&ok, TrapKind::RationalOverflow);
+                val
+            }
+            RationalFloor | RationalCeil | RationalTrunc | RationalRound | RationalRoundEven => {
+                let mode = match instance.builtin {
+                    RationalFloor => 0,
+                    RationalCeil => 1,
+                    RationalTrunc => 2,
+                    RationalRound => 3,
+                    RationalRoundEven => 4,
+                    _ => unreachable!(),
+                };
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let lo_s = self.slot(&Type::Integer(64, false));
+                let hi_s = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_rat_round_unit(ptr {lo_s}, ptr {hi_s}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {mode})"
+                ));
+                let q = self.join_fixed_words(bits, &lo_s, &hi_s);
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {q}, 0"));
+                self.value(format!("insertvalue {pair_ty} {p0}, i{bits} 1, 1"))
+            }
+            RationalCheckedAdd | RationalCheckedSub | RationalCheckedMul | RationalCheckedDiv => {
+                if instance.builtin == RationalCheckedDiv {
+                    let nb = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                    let is_zero = self.value(format!("icmp eq i{bits} {nb}, 0"));
+                    let result = signature.after_arguments(2);
+                    self.integer_none_on(&result, &is_zero);
+                }
+                let op = match instance.builtin {
+                    RationalCheckedAdd => 0,
+                    RationalCheckedSub => 1,
+                    RationalCheckedMul => 2,
+                    RationalCheckedDiv => 3,
+                    _ => unreachable!(),
+                };
+                let sym = format!("@tz.rat.op{op}.b{bits}");
+                let res_pair = self.value(format!(
+                    "call {{ {pair_ty}, i1 }} {sym}({pair_ty} %arg0, {pair_ty} %arg1)"
+                ));
+                let val = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 0"));
+                let ovf = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 1"));
+                let result = signature.after_arguments(2);
+                self.integer_none_on(&result, &ovf);
+                self.integer_some(&result, &instance.types[0], &val)
+            }
+            RationalApproximate => {
+                let (mlo, mhi) = self.split_fixed_words(bits, "%arg0");
+                let na = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg1, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let mut status = String::new();
+                let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
+                    status = this.value(format!(
+                        "call i32 @tz_rat_approximate(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i64 {mlo}, i64 {mhi}, i32 {bits})"
+                    ));
+                });
+                let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                self.guard(&ok, TrapKind::NumericRuntime);
+                val
+            }
+            RationalScalarOp => {
+                // Modes 0..=5 passed as constant i32 %arg2 from `std/Rational.tz`.
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                // Check division by zero for mode 4 (`r / i`) and mode 5 (`i / r`).
+                let is_m4 = self.value("icmp eq i32 %arg2, 4");
+                let i_zero = self.value(format!("icmp eq i{bits} %arg1, 0"));
+                let bad4 = self.value(format!("and i1 {is_m4}, {i_zero}"));
+                let is_m5 = self.value("icmp eq i32 %arg2, 5");
+                let r_zero = self.value(format!("icmp eq i{bits} {na}, 0"));
+                let bad5 = self.value(format!("and i1 {is_m5}, {r_zero}"));
+                let div_zero = self.value(format!("or i1 {bad4}, {bad5}"));
+                let nz = self.value(format!("xor i1 {div_zero}, true"));
+                self.guard(&nz, TrapKind::IntegerDivisionByZero);
+
+                // Map mode (0=add, 1=r-i, 2=i-r, 3=mul, 4=r/i, 5=i/r) to `op` and operand order.
+                let rev = self.value("icmp eq i32 %arg2, 2");
+                let rev5 = self.value("icmp eq i32 %arg2, 5");
+                let is_rev = self.value(format!("or i1 {rev}, {rev5}"));
+                let sna = self.value(format!("select i1 {is_rev}, i{bits} %arg1, i{bits} {na}"));
+                let sda = self.value(format!("select i1 {is_rev}, i{bits} 1, i{bits} {da}"));
+                let snb = self.value(format!("select i1 {is_rev}, i{bits} {na}, i{bits} %arg1"));
+                let sdb = self.value(format!("select i1 {is_rev}, i{bits} {da}, i{bits} 1"));
+                let is_add = self.value("icmp eq i32 %arg2, 0");
+                let is_mul = self.value("icmp eq i32 %arg2, 3");
+                let is_div = self.value("icmp sge i32 %arg2, 4");
+                let op1 = self.value(format!("select i1 {is_add}, i32 0, i32 1"));
+                let op2 = self.value(format!("select i1 {is_mul}, i32 2, i32 {op1}"));
+                let op_c = self.value(format!("select i1 {is_div}, i32 3, i32 {op2}"));
+
+                let min_val = format!("-{}", 1u128 << (bits - 1));
+                let is_min = self.value(format!("icmp eq i{bits} %arg1, {min_val}"));
+                let fast_add = self.label();
+                let fast_sub = self.label();
+                let fast_mul = self.label();
+                let fast_div = self.label();
+                let dispatch_lbl = self.label();
+                let slow_lbl = self.label();
+                let merge_lbl = self.label();
+                self.branch(&is_min, &slow_lbl, &dispatch_lbl);
+
+                self.begin(&dispatch_lbl);
+                let lp0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {sna}, 0"));
+                let lhs_p = self.value(format!("insertvalue {pair_ty} {lp0}, i{bits} {sda}, 1"));
+                let rp0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {snb}, 0"));
+                let rhs_p = self.value(format!("insertvalue {pair_ty} {rp0}, i{bits} {sdb}, 1"));
+                self.instruction(format!(
+                    "switch i32 {op_c}, label %{fast_div} [ i32 0, label %{fast_add} i32 1, label %{fast_sub} i32 2, label %{fast_mul} ]"
+                ));
+
+                let mut fast_arms = Vec::with_capacity(4);
+                for (op_idx, lbl) in [
+                    (0u8, &fast_add),
+                    (1u8, &fast_sub),
+                    (2u8, &fast_mul),
+                    (3u8, &fast_div),
+                ] {
+                    self.begin(lbl);
+                    let (fv, fovf) = self.rational_op_with_overflow(bits, op_idx, &lhs_p, &rhs_p);
+                    let end_lbl = self.block.clone();
+                    self.jump(&merge_lbl);
+                    fast_arms.push((fv, fovf, end_lbl));
+                }
+
+                self.begin(&slow_lbl);
+                let (s_val, st) = if bits == 64 {
+                    let sn_s = self.slot(&Type::I64);
+                    let sd_s = self.slot(&Type::I64);
+                    let st = self.value(format!(
+                        "call i32 @tz_rat64_op(ptr {sn_s}, ptr {sd_s}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_c})"
+                    ));
+                    let rn = self.value(format!("load i64, ptr {sn_s}"));
+                    let rd = self.value(format!("load i64, ptr {sd_s}"));
+                    let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+                    let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+                    (p1, st)
+                } else {
+                    let (alo, ahi) = self.split_fixed_words(128, &sna);
+                    let (dalo, dahi) = self.split_fixed_words(128, &sda);
+                    let (blo, bhi) = self.split_fixed_words(128, &snb);
+                    let (dblo, dbhi) = self.split_fixed_words(128, &sdb);
+                    let mut st_v = String::new();
+                    let v = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                        st_v = this.value(format!(
+                            "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_c})"
+                        ));
+                    });
+                    (v, st_v)
+                };
+                let s_ovf = self.value(format!("icmp ne i32 {st}, 0"));
+                let slow_end = self.block.clone();
+                self.jump(&merge_lbl);
+
+                self.begin(&merge_lbl);
+                let mut val_phi = format!("phi {pair_ty} ");
+                let mut ovf_phi = String::from("phi i1 ");
+                for (fv, fovf, lbl) in &fast_arms {
+                    let _ = write!(val_phi, "[ {fv}, %{lbl} ], ");
+                    let _ = write!(ovf_phi, "[ {fovf}, %{lbl} ], ");
+                }
+                let _ = write!(val_phi, "[ {s_val}, %{slow_end} ]");
+                let _ = write!(ovf_phi, "[ {s_ovf}, %{slow_end} ]");
+                let val = self.value(val_phi);
+                let ovf = self.value(ovf_phi);
+                let ok = self.value(format!("xor i1 {ovf}, true"));
+                self.guard(&ok, TrapKind::RationalOverflow);
+                val
+            }
+            _ => unreachable!("Rational builtin handled"),
+        }
+    }
+
     pub(super) fn split_fixed_words(&mut self, bits: u16, value: &str) -> (String, String) {
         if bits == 64 {
             (value.to_owned(), "0".to_owned())
@@ -9783,6 +10641,57 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let ty = self.ty(&left.ty);
         if matches!(left.ty, Type::Binary(16)) && self.globals.f16.arithmetic() {
             return self.half_binary(operator, &lhs, &rhs);
+        }
+        if let Type::Rational(bits) = left.ty {
+            match operator {
+                Add | Subtract | Multiply | Divide | Remainder => {
+                    let op = match operator {
+                        Add => 0,
+                        Subtract => 1,
+                        Multiply => 2,
+                        Divide => 3,
+                        Remainder => 4,
+                        _ => unreachable!(),
+                    };
+                    let (val, ovf) = self.rational_op_with_overflow(bits, op, &lhs, &rhs);
+                    let ok = self.value(format!("xor i1 {ovf}, true"));
+                    self.guard(&ok, TrapKind::RationalOverflow);
+                    return val;
+                }
+                Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
+                    let pred = match operator {
+                        Equal => "eq",
+                        NotEqual => "ne",
+                        Less => "slt",
+                        LessEqual => "sle",
+                        Greater => "sgt",
+                        _ => "sge",
+                    };
+                    let pair_ty = format!("{{ i{bits}, i{bits} }}");
+                    let na = self.value(format!("extractvalue {pair_ty} {lhs}, 0"));
+                    let da = self.value(format!("extractvalue {pair_ty} {lhs}, 1"));
+                    let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+                    let db = self.value(format!("extractvalue {pair_ty} {rhs}, 1"));
+                    if bits == 64 {
+                        let na128 = self.value(format!("sext i64 {na} to i128"));
+                        let da128 = self.value(format!("sext i64 {da} to i128"));
+                        let nb128 = self.value(format!("sext i64 {nb} to i128"));
+                        let db128 = self.value(format!("sext i64 {db} to i128"));
+                        let p1 = self.value(format!("mul nsw i128 {na128}, {db128}"));
+                        let p2 = self.value(format!("mul nsw i128 {nb128}, {da128}"));
+                        return self.value(format!("icmp {pred} i128 {p1}, {p2}"));
+                    }
+                    let (alo, ahi) = self.split_fixed_words(128, &na);
+                    let (dalo, dahi) = self.split_fixed_words(128, &da);
+                    let (blo, bhi) = self.split_fixed_words(128, &nb);
+                    let (dblo, dbhi) = self.split_fixed_words(128, &db);
+                    let cmp = self.value(format!(
+                        "call i32 @tz_rat128_cmp(i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi})"
+                    ));
+                    return self.value(format!("icmp {pred} i32 {cmp}, 0"));
+                }
+                _ => unreachable!("rational operator checked"),
+            }
         }
         if let Type::FixedPoint(bits, ref scale_ty) = left.ty {
             let Type::Length(scale) = **scale_ty else {
@@ -10271,9 +11180,15 @@ fn emit_builtin(
         | Builtin::NetWrite
         | Builtin::NetClose
         | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
-        Builtin::Default => format!(
-            "define internal {result} {symbol}() nounwind {{\nentry:\n  ret {result} zeroinitializer\n}}\n"
-        ),
+        Builtin::Default => {
+            let init = match ty.after_arguments(count) {
+                Type::Rational(bits) => format!("{{ i{bits} 0, i{bits} 1 }}"),
+                _ => "zeroinitializer".into(),
+            };
+            format!(
+                "define internal {result} {symbol}() nounwind {{\nentry:\n  ret {result} {init}\n}}\n"
+            )
+        }
         // Arena ids only need to be unique, so a monotonic increment suffices; the counter
         // publishes no other memory. Default wasm32 lowers the atomic to a plain add.
         // The clock is defined only by the C entry of `tsuzuri bench` (`runtime/bench-runner.c`);
@@ -10361,6 +11276,9 @@ fn emit_builtin(
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
         builtin if builtin.name().starts_with("Fixed.") => {
+            emit_typed_builtin(instance, ty, module, intrinsics, globals)
+        }
+        builtin if builtin.name().starts_with("Rational.") => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
         builtin if builtin.name().starts_with("Vec.") => {
@@ -10485,6 +11403,11 @@ fn emit_typed_builtin(
             std::mem::take(&mut shared_globals.objc)
         } else {
             objc::ObjcGlobals::default()
+        },
+        com: if separate {
+            std::mem::take(&mut shared_globals.com)
+        } else {
+            com::ComGlobals::default()
         },
         ..Globals::default()
     };
@@ -10643,6 +11566,8 @@ fn emit_typed_builtin(
         emitter.integer_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Fixed.") {
         emitter.fixed_builtin(instance, ty)
+    } else if instance.builtin.name().starts_with("Rational.") {
+        emitter.rational_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Vec.") {
         emitter.vector_builtin(instance, ty)
     } else if instance.builtin.shared_kind().is_some() {
@@ -10797,6 +11722,9 @@ fn emit_typed_builtin(
             .anchor_types
             .append(&mut local_globals.anchor_types);
         shared_globals.objc = std::mem::take(&mut local_globals.objc);
+        shared_globals
+            .com
+            .merge_from(std::mem::take(&mut local_globals.com));
     }
     definition
 }
@@ -11619,6 +12547,44 @@ fn emit_display(instance: &BuiltinInstance, module: &CheckedModule) -> String {
                    ret %tz.string %r"
             );
         }
+        Type::Rational(bits) => {
+            let value = if borrowed {
+                let _ = writeln!(body, "  %value = load {value_type}, ptr %x");
+                "%value"
+            } else {
+                "%x"
+            };
+            let split = if *bits == 64 {
+                format!(
+                    "  %na = extractvalue {value_type} {value}, 0\n  %da = extractvalue {value_type} {value}, 1\n"
+                )
+            } else {
+                format!(
+                    "  %na128 = extractvalue {value_type} {value}, 0\n\
+                       %da128 = extractvalue {value_type} {value}, 1\n\
+                       %na = trunc i128 %na128 to i64\n\
+                       %nash = lshr i128 %na128, 64\n\
+                       %nahi = trunc i128 %nash to i64\n\
+                       %da = trunc i128 %da128 to i64\n\
+                       %dash = lshr i128 %da128, 64\n\
+                       %dahi = trunc i128 %dash to i64\n"
+                )
+            };
+            let (nahi, dahi) = if *bits == 64 {
+                ("0", "0")
+            } else {
+                ("%nahi", "%dahi")
+            };
+            let _ = writeln!(
+                body,
+                "  %buffer = alloca [96 x i8], align 16\n\
+                 {split}\
+                   %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n\
+                   %length = zext i32 %count to i64\n\
+                   %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
+                   ret %tz.string %r"
+            );
+        }
         _ => {
             let pointer = if borrowed {
                 "%x"
@@ -11777,6 +12743,54 @@ fn emit_parse(
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
                %parsed = call i32 @tz_fix_parse(ptr %lo_slot, ptr %hi_slot, ptr %buffer, i64 {count_operand}, i32 {bits}, i32 {scale})\n\
+               %ok = icmp ne i32 %parsed, 0\n\
+               br i1 %ok, label %some, label %none\nsome:\n\
+             {load}"
+        );
+    } else if let Type::Rational(bits) = payload {
+        let (count, count_operand) = match form {
+            StringForm::Utf16 => (String::new(), "%length"),
+            StringForm::Compact => (
+                format!("  %count = and i64 %length, {}\n", strings::MASK),
+                "%count",
+            ),
+        };
+        let load = if *bits == 64 {
+            "  %rn = load i64, ptr %nlo_slot\n\
+               %rd = load i64, ptr %dlo_slot\n\
+               %p0 = insertvalue { i64, i64 } undef, i64 %rn, 0\n\
+               %value = insertvalue { i64, i64 } %p0, i64 %rd, 1"
+                .to_owned()
+        } else {
+            "  %nlo64 = load i64, ptr %nlo_slot\n\
+               %nhi64 = load i64, ptr %nhi_slot\n\
+               %nlo = zext i64 %nlo64 to i128\n\
+               %nhie = zext i64 %nhi64 to i128\n\
+               %nhi = shl i128 %nhie, 64\n\
+               %rn = or i128 %nhi, %nlo\n\
+               %dlo64 = load i64, ptr %dlo_slot\n\
+               %dhi64 = load i64, ptr %dhi_slot\n\
+               %dlo = zext i64 %dlo64 to i128\n\
+               %dhie = zext i64 %dhi64 to i128\n\
+               %dhi = shl i128 %dhie, 64\n\
+               %rd = or i128 %dhi, %dlo\n\
+               %p0 = insertvalue { i128, i128 } undef, i128 %rn, 0\n\
+               %value = insertvalue { i128, i128 } %p0, i128 %rd, 1"
+                .to_owned()
+        };
+        let _ = writeln!(
+            body,
+            "  %data = extractvalue %tz.string %text, 0\n\
+               %length = extractvalue %tz.string %text, 1\n\
+               %nlo_slot = alloca i64, align 8\n\
+               %nhi_slot = alloca i64, align 8\n\
+               %dlo_slot = alloca i64, align 8\n\
+               %dhi_slot = alloca i64, align 8\n\
+               %buffer = alloca [1024 x i8], align 16\n\
+               %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
+               br i1 %ascii, label %parse, label %none\nparse:\n\
+               {count}\
+               %parsed = call i32 @tz_rat_parse(ptr %nlo_slot, ptr %nhi_slot, ptr %dlo_slot, ptr %dhi_slot, ptr %buffer, i64 {count_operand}, i32 {bits})\n\
                %ok = icmp ne i32 %parsed, 0\n\
                br i1 %ok, label %some, label %none\nsome:\n\
              {load}"
@@ -12106,6 +13120,30 @@ fn console_main(
             let _ = writeln!(
                 output,
                 "  %buffer = alloca [64 x i8], align 16\n{split}  %count = call i32 @tz_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+            );
+        }
+        Type::Rational(bits) => {
+            let split = if *bits == 64 {
+                "  %na = extractvalue { i64, i64 } %result, 0\n  %da = extractvalue { i64, i64 } %result, 1\n".to_owned()
+            } else {
+                "  %na128 = extractvalue { i128, i128 } %result, 0\n\
+                   %da128 = extractvalue { i128, i128 } %result, 1\n\
+                   %na = trunc i128 %na128 to i64\n\
+                   %nash = lshr i128 %na128, 64\n\
+                   %nahi = trunc i128 %nash to i64\n\
+                   %da = trunc i128 %da128 to i64\n\
+                   %dash = lshr i128 %da128, 64\n\
+                   %dahi = trunc i128 %dash to i64\n"
+                    .to_owned()
+            };
+            let (nahi, dahi) = if *bits == 64 {
+                ("0", "0")
+            } else {
+                ("%nahi", "%dahi")
+            };
+            let _ = writeln!(
+                output,
+                "  %buffer = alloca [96 x i8], align 16\n{split}  %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         _ if ty.is_numeric() => {

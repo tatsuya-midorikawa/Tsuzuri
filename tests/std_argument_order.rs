@@ -72,6 +72,8 @@ const MODULES: &[(&str, Kind)] = &[
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),
+    // W25 Phase 2: only the opaque record `Iid`; the functions of `Com` are compiler built-ins.
+    ("Com", SingleArgument),
     ("Complex", subject(&["Complex"])),
     ("Cond", Exempt(BUILTIN_HANDLE)),
     ("Context", Exempt(BUILTIN_HANDLE)),
@@ -145,6 +147,8 @@ const MODULES: &[(&str, Kind)] = &[
         "RandomTensor",
         subject(&["Random.Pcg64", "Tensor.Mut", "Tensor.View"]),
     ),
+    // Only operator extension instances; all `Rational.*` functions are compiler builtins.
+    ("Rational", SingleArgument),
     ("ReceiveOnly", Exempt(BUILTIN_HANDLE)),
     // `'s` is the text of the `*_text` functions, a `string` or a `utf8string` chosen by `RegexText`.
     ("Regex", text(&["string", "utf8string", "'s"], &["text"])),

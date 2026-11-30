@@ -27,6 +27,7 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
         Type::Integer(..)
         | Type::Binary(_)
         | Type::Decimal(_)
+        | Type::Rational(_)
         | Type::Bool
         | Type::Unit
         | Type::Char
@@ -87,6 +88,10 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
         | Type::FixedPoint(bits, _) => {
             let bytes = usize::from(*bits).div_ceil(8);
             (bytes, bytes)
+        }
+        Type::Rational(bits) => {
+            let comp = usize::from(*bits).div_ceil(8);
+            (comp * 2, comp)
         }
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),

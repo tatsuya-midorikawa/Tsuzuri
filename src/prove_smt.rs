@@ -215,6 +215,7 @@ impl<'a> Translator<'a> {
                 return Err("a floating-point value".into());
             }
             Type::Char | Type::Utf8Char => return Err("a character".into()),
+            Type::Rational(_) => return Err("a rational value".into()),
             Type::String | Type::Utf8String => return Err("a string".into()),
             Type::Array(_)
             | Type::ArrayView(_)
@@ -580,6 +581,7 @@ impl<'a> Translator<'a> {
             | K::SaturatingIndex(_)
             | K::FromEnd { .. } => Err(unsupported("an unresolved expression", span)),
             K::Float(_) => Err(unsupported("a floating-point value", span)),
+            K::Rational(_) => Err(unsupported("a rational value", span)),
             K::String(_) | K::StringLength(_) => Err(unsupported("a string", span)),
             K::StructuralHash(_) => Err(unsupported("a hash", span)),
             K::StructuralDisplay(_) | K::Interpolated(_) => {

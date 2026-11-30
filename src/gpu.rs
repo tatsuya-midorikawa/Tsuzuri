@@ -292,6 +292,7 @@ pub fn extract_kernel_arity(
             match &expression.kind {
                 TypedExprKind::Int(_)
                 | TypedExprKind::Float(_)
+                | TypedExprKind::Rational(_)
                 | TypedExprKind::Bool(_)
                 | TypedExprKind::Unit
                 | TypedExprKind::Local(_) => {}

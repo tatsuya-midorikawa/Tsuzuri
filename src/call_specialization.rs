@@ -333,7 +333,11 @@ pub(super) fn intrinsic_operation(function: &CheckedFunction) -> Option<BinaryOp
     let scalar = |ty: &Type| {
         matches!(
             ty,
-            Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::FixedPoint(..)
+            Type::Integer(..)
+                | Type::Binary(_)
+                | Type::Decimal(_)
+                | Type::FixedPoint(..)
+                | Type::Rational(_)
         )
     };
     (operand(left, 0)

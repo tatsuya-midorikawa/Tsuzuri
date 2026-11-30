@@ -7,9 +7,9 @@
 | 規模 | XL（Phase 1: プリミティブ型 `r64`／`r128`・リテラル・表現非依存の遅延約分インライン経路＋Binary GCD ランタイム・比較・`as` キャスト・基本型クラス、Phase 2: `std/Rational.tz`・整数との OEI・連分数近似・`const def`・`Json`・性能実測） |
 | 依存 | [A23](_completed/A23-integer-overflow-intent.md), [D01](_completed/D01-display-parse-format.md), [NC01](_completed/NC01-complex-and-extended-math.md), [NC19](_completed/NC19-operator-extension-instances.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), ([D15](_completed/D15-fixed-point-decimal-primitives.md)) |
 | 後続 | –（[D15](_completed/D15-fixed-point-decimal-primitives.md) と相互に `as` キャストで接続。D15 完了済みのため本チケット側で直接変換を足す） |
-| 状態 | todo |
-| 起票 | 2026-11-29（[GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17)。利用者の依頼「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを _features に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」から起票。HEAD `fc5d77ac` で確認） |
-| 承認 | 方向性（新しいプリミティブ型としての実装）は利用者指示により承認済み（D-69）。決定事項 D1〜D6 の細目（型名とビット幅定義・対称範囲不変条件・オーバーフロー契約・D-55 登録）は着手前に確認または既定案で進める |
+| 状態 | done（2026-11-30。Phase 1・2 完遂） |
+| 起票 | 2026-11-29（[GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17)。利用者の依頼「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを _features に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」から起票。HEAD `fc5d77ac` で確認。2026-11-30 に HEAD `dbaea601`（D15 `fix64<S>`／`fix128<S>`・W25・W30 実装済み）へ最新化し、Phase 1〜2 および D15 との相互 `as` キャストを一括実装） |
+| 承認 | 承認済み（利用者指示により D-69 および D1〜D5、Phase 1〜2 全フェーズ承認） |
 | 改善する劣位 | `f32`／`f64` は 2進循環小数で誤差が出て、`d32`／`d64` や [D15](_completed/D15-fixed-point-decimal-primitives.md) の 10進固定小数点型でも `(1 / 3) * 3 != 1` のように 2・5 以外の素因数を持つ除算で丸め誤差が生じる。また一般的な有理数ライブラリは毎演算のユークリッド互除法（`sdiv`/`srem`）がボトルネックになり 10〜50 倍遅い |
 | 手本にする既存実装 | 値の 2 フィールド集成体: `Type::Tuple` と `std/Complex.tz`（SSA `{ i64, i64 }` 値渡し）、`src/numeric.rs`（`NUMERIC_NAMES` とリテラル接尾辞解析）、`src/runtime/numeric.c` の `tz_soft_hash_canonical`（等価類の正準化ハッシュ）、`Int.gcd`（[NC01](_completed/NC01-complex-and-extended-math.md)） |
 | 主な影響ファイル | `src/check.rs`・`src/numeric.rs`・`src/polymorph.rs`・`src/type_arena.rs`・`src/ownership.rs`・`src/call_specialization.rs`・`src/constants.rs`・`src/const_rules.rs`・`src/const_static.rs`・`src/const_machine.rs`・`src/pure_rules.rs`・`src/exhaustiveness.rs`・`src/anonymous_union.rs`・`src/prove_smt.rs`・`src/llvm.rs`・`src/llvm_layout.rs`・`src/llvm_frame.rs`・`src/llvm_escape.rs`・`src/llvm_facts.rs`・`src/llvm_overflow.rs`・`src/llvm_display.rs`・`src/llvm_hash.rs`・`src/llvm_debug.rs`・`src/abi.rs`・`src/kg/ids.rs`・`src/kg/layout.rs`・`src/stdlib.rs`・`src/diagnostic_kinds.rs`・`src/runtime/numeric.c`（または新規 `src/runtime/rational.ll`）・`std/Rational.tz`（新規）・`std/Monoids.tz`・`tests/rational.rs`（新規）・`tests/fixtures/rational/Main.tz`（新規）・`tests/features.mjs`・`benchmarks/`・`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`（および Tsuzuri-Reference の関連ページ） |
@@ -188,3 +188,15 @@
 - **D3（既定案）オーバーフロー動作**: 有理数のモジュロ折り返しは分母 0 や符号反転など数学的に無意味な値を生むため、`@checked` 内では `OverflowException` を送出し、`@checked` 外では `TrapKind::RationalOverflow` で安全にトラップする（検査付き計算は `Rational.checked_*` で `Maybe` を返す）。
 - **D4（既定案）`r128 as r64` の縮小変換**: 既約化して `r64` に収まれば厳密変換、範囲外は分母上限 $M_{64}$ への最良有理数近似（Stern-Brocot 丸め、超過時は `±M_64 / 1` へ飽和）とする。
 - **D5（既定案）D-55 登録**: プリミティブ型・接尾辞 `r64`・`r128`、opt-in モジュール `Rational`（`RESERVED_MODULES` +1）、`TrapKind::RationalOverflow`、診断 kind `rational_literal_out_of_range`（`E1003`）。
+
+## 実装と検証（2026-11-30、HEAD `dbaea601` ベース）
+
+- **Phase 1・2 全項目完遂**:
+  - `Type::Rational(u16)`（`size_of::<Type>() <= 32` 維持）、`TypedExprKind::Rational(Box<(i128, i128)>)`、対称有効範囲 $|n| \le 2^{W-1}-1, 1 \le d \le 2^{W-1}-1$ の厳密リテラル検査（`E1003` `rational_literal_out_of_range`）、および `TrapKind::RationalOverflow`（`@checked` 内では `Exception.OverflowException` へ変換）を実装した。
+  - 実行時支援 `src/runtime/numeric.c`（および `numeric.ll`）に `i128` 除算 libcall を一切生成しない Stein 法 Binary GCD（`tz_rat_gcd64`／`tz_rat_gcd128`）、Knuth 事前約分付き 128-bit／256-bit（固定 4 語 `u64[4]`）加減乗除・剰余、連分数展開（Stern–Brocot 木）による分母上限付き最良有理近似（`tz_rat_approximate`・`tz_rat128_to_rat64`・`tz_rat_from_numeric`・`tz_rat_from_fix`）、単一ステップ最近接偶数丸め変換（`tz_rat_to_numeric`・`tz_rat_to_fix`）、および正準化文字列表示・解析（`tz_rat_format`・`tz_rat_format_spec`・`tz_rat_parse`）を実装した。
+  - LLVM IR 生成（`src/llvm.rs`）では、モジュール内 `define internal ... alwaysinline` 補助 `@tz.rat.op{0..3}.b{64|128}`（`entry` ブロック配置 `alloca` によりインライン展開時の動的スタック確保を排除）で同分母加減算と半幅（$< 2^{W/2-1}$）四則演算をレジスタ命令のみで処理し、整数型からの `as` キャストおよび `r64 -> 整数型` キャストもランタイム呼び出しゼロの整数命令列へ直接展開した。
+  - 19 個の公開 `Rational.*` 組み込み関数と `std/Rational.tz`（`i64`／`i128` との四則 OEI・複合代入・`@checked` 対応）、`const`／`const def` 評価、`std/Json.tz` 無損失往復、`std/Monoids.tz`（`Sum`・`Product`、非結合的な丸め固定小数点 `Product<fixW<S>>` ($S > 0$) は `E1039` で拒否）、適合性規則 `NUM-034`〜`NUM-036`、および VS Code シンタックス／補完対応を接続した。
+- **検証と性能実測**:
+  - `tests/rational.rs`（レイアウト不変性・未使用時 IR 完全一致・`const` 評価・匿名共用体・D15 相互キャスト）および `tests/rational.mjs`（ゼロアロケーション・UTF-16／compact 文字列・トラップ・1,280 件の独立 BigInt オラクル照合、native／`wasm32` × `-O0`／`-O3`）が全件通過した。
+  - 9 サンプル release 実測（`benchmarks/run-rational.mjs`）において、6 演算循環小数連鎖（$N=10^6$）で `0.601 ms`（毎演算 GCD 参照 `52.548 ms` 比 **87.4x**、`d64` `150.029 ms` 比 **249.6x**、`f64` `2.160 ms` 比 **3.59x** 高速かつ丸め誤差ゼロ）、交互調和累積で `20.204 ms`（毎演算 GCD 参照 `37.393 ms` 比 **1.85x** 高速）を確認し、`docs/benchmarks.md` に記録した。
+

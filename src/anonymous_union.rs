@@ -159,6 +159,7 @@ fn rank(ty: &Type) -> Option<u8> {
         Type::Shared(..) => 24,
         Type::FnPtr(_) => 25,
         Type::FixedPoint(..) => 26,
+        Type::Rational(_) => 27,
     })
 }
 
@@ -182,9 +183,9 @@ pub(super) fn order(left: &Type, right: &Type, names: &dyn DeclarationNames) -> 
         (Type::Integer(bits, signed), Type::Integer(other_bits, other_signed)) => {
             Order::of((bits, signed).cmp(&(other_bits, other_signed)))
         }
-        (Type::Binary(bits), Type::Binary(other)) | (Type::Decimal(bits), Type::Decimal(other)) => {
-            Order::of(bits.cmp(other))
-        }
+        (Type::Binary(bits), Type::Binary(other))
+        | (Type::Decimal(bits), Type::Decimal(other))
+        | (Type::Rational(bits), Type::Rational(other)) => Order::of(bits.cmp(other)),
         (Type::FixedPoint(bits, scale), Type::FixedPoint(other_bits, other_scale)) => {
             Order::of(bits.cmp(other_bits)).then(|| order(scale, other_scale, names))
         }
@@ -756,7 +757,7 @@ impl Checker<'_> {
         let groups: [&dyn Fn(&Type) -> bool; 3] = [
             &|member| class == LiteralClass::Integer && matches!(member, Type::Integer(..)),
             &|member| class == LiteralClass::Integer && self.is_bigint(member),
-            &|member| member.is_float() || member.is_fixed_point(),
+            &|member| member.is_float() || member.is_fixed_point() || member.is_rational(),
         ];
         for fits in groups {
             let fitting: Vec<usize> = members
@@ -1263,6 +1264,14 @@ impl Checker<'_> {
                         kind: TypedExprKind::Int(crate::numeric::fixed_point_literal(
                             text, bits, scale, negative, span,
                         )?),
+                        ty: member.clone(),
+                        span,
+                    }
+                } else if let Type::Rational(bits) = member {
+                    TypedExpr {
+                        kind: TypedExprKind::Rational(Box::new(crate::numeric::rational_literal(
+                            text, *bits, negative, span,
+                        )?)),
                         ty: member.clone(),
                         span,
                     }

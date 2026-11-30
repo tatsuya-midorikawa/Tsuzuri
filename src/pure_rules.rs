@@ -60,6 +60,7 @@ fn plain_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Binary(_)
         | Type::Decimal(_)
         | Type::FixedPoint(..)
+        | Type::Rational(_)
         | Type::Simd(_)
         | Type::Bool
         | Type::Unit
@@ -226,8 +227,8 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         ObjcExceptionName | ObjcExceptionReason => Some(Outside),
         // M23: the weak references call the Objective-C runtime.
         ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcSetState | ObjcBlock | ObjcCopyBlock
-        | ObjcCallBlock => Some(Outside),
-        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
+        | ObjcCallBlock | ComClone | ComCast | ComCreate => Some(Outside),
+        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral | ComIid => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some(State)
         }
@@ -427,6 +428,26 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         | FixedRound
         | FixedRoundEven
         | FixedScalarDiv
+        | RationalMake
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalReciprocal
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalPowi
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv
+        | RationalApproximate
+        | RationalScalarOp
         | ListCons
         | ListTail
         | ArrayConcat
@@ -1118,6 +1139,7 @@ impl<'a> Scanner<'a> {
                     K::Function(_) | K::Closure(..) => None,
                     K::Int(_)
                     | K::Float(_)
+                    | K::Rational(_)
                     | K::GenericInteger(..)
                     | K::GenericFloat(_)
                     | K::String(_)
@@ -1646,7 +1668,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            197
+            200
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));

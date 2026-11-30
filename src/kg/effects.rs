@@ -12,7 +12,7 @@ use crate::diagnostic::Span;
 
 /// The number of built-in functions that have an effect in Level B.
 #[cfg(test)]
-const IMPURE_BUILTINS: usize = 196;
+const IMPURE_BUILTINS: usize = 199;
 
 /// The D-53 effect of a built-in function in Level B, or `None` (every built-in by name).
 pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
@@ -59,8 +59,8 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         ObjcExceptionName | ObjcExceptionReason => Some("extern"),
         // M23: the weak references call the Objective-C runtime.
         ObjcWeak | ObjcLoadWeak | ObjcCopyWeak | ObjcSetState | ObjcBlock | ObjcCopyBlock
-        | ObjcCallBlock => Some("extern"),
-        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral => None,
+        | ObjcCallBlock | ComClone | ComCast | ComCreate => Some("extern"),
+        ObjcUpcast | ObjcUpcastOwned | ObjcSel | ObjcLiteral | ComIid => None,
         TimerChannel | TimerStop | TimerFree | TickerChannel | TickerStop | TickerFree => {
             Some("atomic")
         }
@@ -243,6 +243,26 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         | FixedRound
         | FixedRoundEven
         | FixedScalarDiv
+        | RationalMake
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalReciprocal
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalPowi
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv
+        | RationalApproximate
+        | RationalScalarOp
         | DynOf
         | ListCons
         | ListTail

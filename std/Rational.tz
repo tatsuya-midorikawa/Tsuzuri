@@ -1,0 +1,66 @@
+// Operator extension instances pairing exact fixed-width rationals (`r64` / `r128`)
+// with integer scalars (`i64` / `i128`). All `Rational.*` functions are compiler builtins.
+
+instance Add<r64, i64, r64> {
+    fn add left right = Rational.__scalar_op (deref left) (deref right) 0i32
+}
+
+instance Add<i64, r64, r64> {
+    fn add left right = Rational.__scalar_op (deref right) (deref left) 0i32
+}
+
+instance Sub<r64, i64, r64> {
+    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1i32
+}
+
+instance Sub<i64, r64, r64> {
+    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2i32
+}
+
+instance Mul<r64, i64, r64> {
+    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3i32
+}
+
+instance Mul<i64, r64, r64> {
+    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3i32
+}
+
+instance Div<r64, i64, r64> {
+    fn div left right = Rational.__scalar_op (deref left) (deref right) 4i32
+}
+
+instance Div<i64, r64, r64> {
+    fn div left right = Rational.__scalar_op (deref right) (deref left) 5i32
+}
+
+instance Add<r128, i128, r128> {
+    fn add left right = Rational.__scalar_op (deref left) (deref right) 0i32
+}
+
+instance Add<i128, r128, r128> {
+    fn add left right = Rational.__scalar_op (deref right) (deref left) 0i32
+}
+
+instance Sub<r128, i128, r128> {
+    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1i32
+}
+
+instance Sub<i128, r128, r128> {
+    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2i32
+}
+
+instance Mul<r128, i128, r128> {
+    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3i32
+}
+
+instance Mul<i128, r128, r128> {
+    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3i32
+}
+
+instance Div<r128, i128, r128> {
+    fn div left right = Rational.__scalar_op (deref left) (deref right) 4i32
+}
+
+instance Div<i128, r128, r128> {
+    fn div left right = Rational.__scalar_op (deref right) (deref left) 5i32
+}

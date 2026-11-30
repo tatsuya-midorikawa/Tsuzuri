@@ -10,8 +10,18 @@ pub(super) fn header(module: &CheckedModule) -> String {
         let TypedExprKind::HostCall(import, _) = &function.body.kind else {
             continue;
         };
-        // An explicit symbol belongs to the host; an extern view or data symbol links no generated prototype.
-        if import.explicit || import.lowers_inline() {
+        // An explicit symbol belongs to the host; an extern view, data symbol, or signature
+        // using COM interfaces / `[out]` HRESULT conventions emits no generated C prototype (W25).
+        if import.explicit
+            || import.lowers_inline()
+            || import.com_out.is_some()
+            || function
+                .signature
+                .parameters
+                .iter()
+                .chain(std::iter::once(&function.signature.result))
+                .any(|ty| crate::abi::reaches_com(ty, &module.types()))
+        {
             continue;
         }
         let parameters = host_abi::c_parameters(function, module);
@@ -299,10 +309,19 @@ impl FunctionEmitter<'_, '_> {
         // callee (`objc_msgSend` with the receiver and the selector first) and the widths of
         // `bool` and of the small integers differ.
         let send = import.objc.as_deref();
+        // W25: a COM vtable slot call (`%tz.com.slot.<n>`). Phase 3 returns `@c_layout` records
+        // through a hidden buffer pointer immediately after `this` (MSVC C++ member ABI) rather
+        // than C's free-function `ByValue` return rule.
+        let com = import.com.as_deref();
+        let com_out = import.com_out;
+        let com_record_result =
+            com.is_some() && com_out.is_none() && matches!(result, Type::Record(..));
+        let com_ret_slot = com_record_result.then(|| self.host_result_slot(result));
         // W36: a `@c_layout` record result is the C struct by value. Its class does not depend on
         // the parameters, and a result in memory has its temporary before any argument is evaluated.
-        let by_value_result =
-            extern_record_passing(result, &self.module.types()) == Some(RecordPassing::ByValue);
+        let by_value_result = !com_record_result
+            && com_out.is_none()
+            && extern_record_passing(result, &self.module.types()) == Some(RecordPassing::ByValue);
         let result_layout = by_value_result.then(|| self.by_value_layout(result));
         let result_class = result_layout.as_ref().map(|layout| {
             byvalue::classify(layout, platform, true)
@@ -312,15 +331,18 @@ impl FunctionEmitter<'_, '_> {
             .as_ref()
             .filter(|_| result_class == Some(ByValue::Memory))
             .map(|layout| self.by_value_slot(layout, &ByValue::Memory));
-        let out =
-            if !by_value_result && out_result(&crate::abi::c_view(result, &self.module.types())) {
-                let slot = self.host_result_slot(result);
-                types.push("ptr".into());
-                values.push(format!("ptr {slot}"));
-                Some(slot)
-            } else {
-                None
-            };
+        let out = if !by_value_result
+            && !com_record_result
+            && com_out.is_none()
+            && out_result(&crate::abi::c_view(result, &self.module.types()))
+        {
+            let slot = self.host_result_slot(result);
+            types.push("ptr".into());
+            values.push(format!("ptr {slot}"));
+            Some(slot)
+        } else {
+            None
+        };
         // W36: the by-value record arguments: where each stands in `values`, its temporary and its
         // layout. `types` holds one empty entry for each until the whole call is lowered, because
         // System V counts the registers of every parameter before it.
@@ -378,6 +400,12 @@ impl FunctionEmitter<'_, '_> {
                 self.expression(argument)
             };
             if argument.ty == Type::Unit {
+                continue;
+            }
+            if let Some(target) = argument.ty.com_iid_target(&self.module.types()) {
+                let iid_const = self.com_iid_for_type(target);
+                types.push("ptr".into());
+                values.push(format!("ptr {iid_const}"));
                 continue;
             }
             if let Some(nullable) = crate::abi::nullable(&argument.ty, &self.module.types()) {
@@ -693,9 +721,33 @@ impl FunctionEmitter<'_, '_> {
             let converted = self.nullable_to_c(&ty, &value);
             values[position] = format!("ptr {converted}");
         }
-        let result_nullable = crate::abi::nullable(result, &self.module.types()).is_some();
+        if let Some(slot) = &com_ret_slot {
+            // W25 Phase 3: MSVC C++ instance methods pass the hidden return buffer pointer right
+            // after `this` (index 1) and return that pointer.
+            types.insert(1, "ptr".into());
+            values.insert(1, format!("ptr {slot}"));
+            for (position, ..) in &mut by_values {
+                if *position >= 1 {
+                    *position += 1;
+                }
+            }
+        }
+        let com_out_slot = com_out.map(|_| {
+            let slot = self.fresh();
+            self.allocas.push(format!("{slot} = alloca ptr, align 8"));
+            self.instruction(format!("store ptr null, ptr {slot}, align 8"));
+            types.push("ptr".into());
+            values.push(format!("ptr {slot}"));
+            slot
+        });
+        let result_nullable =
+            com_out.is_none() && crate::abi::nullable(result, &self.module.types()).is_some();
         let small_result = send.and_then(|_| objc::small_scalar_extension(result));
-        let mut output = if let Some(class) = &result_class {
+        let mut output = if com_out.is_some() {
+            "i32".to_owned()
+        } else if com_record_result {
+            "ptr".to_owned()
+        } else if let Some(class) = &result_class {
             class.result_type()
         } else if *result == Type::Unit || out.is_some() {
             "void".to_owned()
@@ -775,7 +827,20 @@ impl FunctionEmitter<'_, '_> {
             types = lowered_types;
             values = lowered_values;
         }
-        if let Some(send) = send {
+        let com_fn_ptr = if let Some(com) = com {
+            let this_ptr = values[0]
+                .strip_prefix("ptr ")
+                .expect("a COM method's first argument is 'this' as ptr")
+                .to_owned();
+            let vt = self.value(format!("load ptr, ptr {this_ptr}"));
+            let sp = self.value(format!(
+                "getelementptr inbounds ptr, ptr {vt}, i64 {}",
+                com.slot
+            ));
+            let fn_ptr = self.fresh_com_slot();
+            self.instruction(format!("{fn_ptr} = load ptr, ptr {sp}"));
+            Some(fn_ptr)
+        } else if let Some(send) = send {
             // M02 D11, M03 spec 7: `objc_msgSend` and `objc_msgSendSuper2` each have one variadic
             // declaration; each call names its own function type.
             if send.super_class.is_some() {
@@ -783,6 +848,7 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 self.globals.objc.msg_send();
             }
+            None
         } else {
             self.intrinsics.insert(extern_declare(
                 self.module,
@@ -793,7 +859,8 @@ impl FunctionEmitter<'_, '_> {
                 &output,
                 &types,
             ));
-        }
+            None
+        };
         if !self.globals.wasm
             && import.explicit
             && self.module.weak_symbols.contains(&import.native_symbol)
@@ -897,11 +964,15 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 ""
             };
-        let call = format!(
-            "call {output} @{}({}){main_thread}{bundle}",
-            import.native_symbol,
-            values.join(", ")
-        );
+        let call = if let Some(fn_ptr) = &com_fn_ptr {
+            format!("call {output} {fn_ptr}({}){main_thread}", values.join(", "))
+        } else {
+            format!(
+                "call {output} @{}({}){main_thread}{bundle}",
+                import.native_symbol,
+                values.join(", ")
+            )
+        };
         // M23, M10: the written object is autoreleased, and the scheduler of an Objective-C image
         // pops the pool of a tzroutine that gives its thread back. The call, the retain of the
         // result and the writeback are one blocking call, as the plain retain below is.
@@ -998,6 +1069,65 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
         };
+        if let Some(slot) = com_ret_slot {
+            if paths.is_none() {
+                if bracket_objects {
+                    self.instruction("call void @tsuzuri_tz_blocking_enter()");
+                }
+                let _ = self.value(call);
+            }
+            let captured = capture_last_error(self, errno_ptr.as_deref());
+            finish_copy_outs(self, &copy_outs);
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
+            let record = self.read_host_record(result, &slot);
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, record);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
+            self.release_operands(operands);
+            return pack_last_error(self, record, captured);
+        }
+        if let (Some(kind), Some(out_slot)) = (com_out, com_out_slot.as_deref()) {
+            if paths.is_none() && bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_enter()");
+            }
+            let hr_raw = match &mut paths {
+                Some(paths) => paths
+                    .value
+                    .take()
+                    .expect("the helper of a call with a result returns it"),
+                None => self.value(call),
+            };
+            let captured = capture_last_error(self, errno_ptr.as_deref());
+            finish_copy_outs(self, &copy_outs);
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
+            let hr = if convert_ptr_result {
+                self.value(format!("trunc i64 {hr_raw} to i32"))
+            } else {
+                hr_raw
+            };
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
+            let unpacked = self.com_finish_out_result(kind, result, &hr, out_slot);
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, unpacked);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
+            self.release_operands(operands);
+            return pack_last_error(self, unpacked, captured);
+        }
         if *result == Type::Unit || out.is_some() || sret.is_some() {
             if paths.is_none() {
                 if bracket_objects {

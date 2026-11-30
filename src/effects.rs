@@ -582,7 +582,22 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | FixedCeil
         | FixedTrunc
         | FixedRound
-        | FixedRoundEven => facts(None, false, false, false, false, false, None),
+        | FixedRoundEven
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv => facts(None, false, false, false, false, false, None),
         #[cfg(test)]
         TestAdd | TestUnsigned | TestWiden => facts(None, false, false, false, false, false, None),
         // B2: the index is checked before the bounds guard, which never fails.
@@ -619,7 +634,12 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntRemFloor
         | FixedDivTrunc
         | FixedClamp
-        | FixedScalarDiv => facts(None, false, true, false, false, false, None),
+        | FixedScalarDiv
+        | RationalMake
+        | RationalReciprocal
+        | RationalPowi
+        | RationalApproximate
+        | RationalScalarOp => facts(None, false, true, false, false, false, None),
         // B5
         ArrayUpdate => facts(None, false, true, false, true, false, None),
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
@@ -783,6 +803,20 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             None,
         ),
+        // W25: COM reference counting (`AddRef`), `QueryInterface` (`Com.cast`) and `CoCreateInstance`
+        // (`Com.create`) invoke external vtable slots or `ole32`; `Com.cast` and `Com.create` also
+        // validate 8-byte alignment on returned pointers (`trap`). `Com.iid` produces a static IID.
+        ComClone => facts(
+            Some(Effect::Extern),
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+        ),
+        ComCast | ComCreate => facts(Some(Effect::Extern), false, true, false, false, false, None),
+        ComIid => facts(None, false, false, false, false, false, None),
         // W23: `Anchor` stores and borrows values in the runtime's anchor table.
         AnchorCreate | AnchorCreateShared => {
             facts(Some(Effect::Atomic), true, true, false, false, false, None)
@@ -1626,8 +1660,9 @@ impl<'s, 'a> Scan<'s, 'a> {
             {
                 self.source(Effect::Trap, span, "weak-symbol");
             }
-            if import.callbacks {
-                if takes_string(function) {
+            if import.callbacks || (import.lowers_inline() && !import.reads_host_memory()) {
+                if takes_string(function) || import.com_out == Some(crate::com::ComOutKind::ZString)
+                {
                     self.source(Effect::Alloc, span, "string-marshalling");
                 }
                 if import
@@ -1636,22 +1671,26 @@ impl<'s, 'a> Scan<'s, 'a> {
                     .any(|(_, len)| len.max_length().is_some())
                 {
                     self.source(Effect::Trap, span, "count-bounds");
+                } else {
+                    self.exempt(Effect::Trap, span, "host-call");
                 }
             }
         }
     }
 
-    /// M01/M04/M23: a value of type `ty` that owns an Objective-C object, weak reference, or
-    /// Block is released when it is dropped (`objc_release`, `objc_destroyWeak`, `_Block_release`),
-    /// which calls the runtime: a source of `extern`, not of `user_drop`.
+    /// M01/M04/M23/W25: a value of type `ty` that owns an Objective-C object, weak reference,
+    /// Block, or COM interface is released when dropped (`objc_release`, `objc_destroyWeak`,
+    /// `_Block_release`, or COM vtable slot 2 `Release`), which calls external code: a source of
+    /// `extern`, not of `user_drop`.
     fn objc_release(&mut self, ty: &Type, span: Span) {
         let types = self.state.module.types();
         if !types.stored_all(ty, |part| {
             !part.is_objc_object()
+                && !part.is_com_interface()
                 && !part.is_objc_block(&types)
                 && part.objc_weak_target(&types).is_none()
         }) {
-            self.source(Effect::Extern, span, "objc-release");
+            self.source(Effect::Extern, span, "foreign-release");
         }
     }
 
@@ -1720,6 +1759,7 @@ impl<'s, 'a> Scan<'s, 'a> {
         let function = self.function;
         let user_drops = !self.state.module.user_drops.is_empty();
         let objc = self.state.module.objc.has_objects()
+            || self.state.module.com.has_interfaces()
             || self.state.module.records.iter().rev().any(|record| {
                 record.origin == ModuleOrigin::Std
                     && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
@@ -1813,6 +1853,7 @@ impl<'s, 'a> Scan<'s, 'a> {
         let types = module.types();
         let user_drops = !module.user_drops.is_empty();
         let objc = module.objc.has_objects()
+            || module.com.has_interfaces()
             || module.records.iter().rev().any(|record| {
                 record.origin == ModuleOrigin::Std
                     && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
@@ -2007,6 +2048,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             }
             K::Int(_)
             | K::Float(_)
+            | K::Rational(_)
             | K::Bool(_)
             | K::Unit
             | K::Break
@@ -2041,6 +2083,15 @@ impl<'s, 'a> Scan<'s, 'a> {
             K::Binary(operator, left, right) => {
                 let integer = matches!(expression.ty, Type::Integer(..));
                 match operator {
+                    BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Remainder
+                        if expression.ty.is_rational() =>
+                    {
+                        self.source(Effect::Trap, span, "rational-arithmetic");
+                    }
                     BinaryOp::Add if left.ty.is_string() => {
                         self.source(Effect::Alloc, span, "string-concat");
                     }
@@ -2190,14 +2241,23 @@ impl<'s, 'a> Scan<'s, 'a> {
                 {
                     self.source(Effect::Alloc, span, "partial-application");
                 }
-                // M01, M02: the argument of `ObjC.sel` and `ObjC.literal` is a compile-time
-                // string that the lowering reads where it is called; no string exists at run
-                // time, so there is nothing to scan.
+                // M01, M02, W25: the string argument of `ObjC.sel`, `ObjC.literal` and `Com.create`
+                // is a compile-time constant read at the call site, so no runtime string is built.
                 if matches!(
                     &callee.kind,
                     K::Function(FunctionRef::Builtin(instance))
                         if matches!(instance.builtin, Builtin::ObjcSel | Builtin::ObjcLiteral)
                 ) {
+                    return true;
+                }
+                if matches!(
+                    &callee.kind,
+                    K::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::ComCreate
+                ) {
+                    if let Some(ctx_arg) = arguments.get(1) {
+                        stack.push(Item::Node(ctx_arg, Ctx::default()));
+                    }
                     return true;
                 }
                 let mut pinning_mask =
@@ -2311,7 +2371,9 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // The call itself may copy a string argument for the host (into UTF-16, when the
                 // program's strings are compact): an allocation of the marshalling, which no
                 // property of the C function covers.
-                if takes_string(self.function) {
+                if takes_string(self.function)
+                    || import.com_out == Some(crate::com::ComOutKind::ZString)
+                {
                     self.source(Effect::Alloc, span, "string-marshalling");
                 }
                 if import
@@ -4409,8 +4471,9 @@ mod tests {
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
         // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak; M03 added ObjC.set_state.
-        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div); NC13 Phase 4 added 4 Gpu builtins.
-        assert_eq!(Builtin::ALL.len(), 441);
+        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div).
+        // D16 added 20 pure Rational builtins (19 public + Rational.__scalar_op); W25 added 4 Com builtins; NC13 Phase 4 added 4 Gpu builtins.
+        assert_eq!(Builtin::ALL.len(), 465);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
@@ -4420,9 +4483,10 @@ mod tests {
         // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
         // M03 added `ObjC.set_state`, of the effect `extern`.
         // M04 added `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block`, of the effect `extern`.
+        // W25 added `Com.clone`, `Com.cast` and `Com.create` (`extern`) and pure `Com.iid`.
         // NC13 Phase 4 added `Gpu.__select_op`, `Gpu.__run_map2`, `Gpu.__run_reduce` and `Gpu.__run_matmul`, of the effect `gpu`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 197);
-        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 244);
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 200);
+        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 265);
     }
 
     #[test]
@@ -4453,7 +4517,9 @@ mod tests {
         // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
         // M04: `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block` may trap.
         // D15: `Fixed.div_trunc`, `Fixed.clamp`, and `Fixed.__scalar_div` may trap on `/ 0` or `low > high`.
-        assert_eq!(count(|facts| facts.trap), 70);
+        // W25: `Com.cast` and `Com.create` guard 8-byte alignment on returned COM interface pointers.
+        // D16: `Rational.make`, `Rational.reciprocal`, `Rational.powi`, `Rational.approximate`, and `Rational.__scalar_op` may trap.
+        assert_eq!(count(|facts| facts.trap), 77);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 

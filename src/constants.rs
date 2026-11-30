@@ -593,9 +593,12 @@ fn unary(operator: UnaryOp, value: &TypedExpr, span: Span) -> Result<TypedExprKi
         (UnaryOp::Not, Expr::Bool(value), _) => Expr::Bool(!value),
         (
             UnaryOp::Plus,
-            Expr::Int(_) | Expr::Float(_),
-            Type::Integer(..) | Type::Binary(_) | Type::FixedPoint(..),
+            Expr::Int(_) | Expr::Float(_) | Expr::Rational(_),
+            Type::Integer(..) | Type::Binary(_) | Type::FixedPoint(..) | Type::Rational(_),
         ) => value.kind.clone(),
+        (UnaryOp::Negate, Expr::Rational(pair), Type::Rational(_)) => {
+            Expr::Rational(Box::new((-pair.0, pair.1)))
+        }
         (UnaryOp::Negate, Expr::Int(value), Type::Integer(bits, _) | Type::FixedPoint(bits, _)) => {
             Expr::Int(value.wrapping_neg() & mask(*bits))
         }
@@ -725,6 +728,9 @@ fn binary(
                 }
             };
             Ok(Expr::Int(result & mask(*bits)))
+        }
+        (Expr::Rational(left), Expr::Rational(right), Type::Rational(bits)) => {
+            rational_binary(operator, **left, **right, *bits, comparing, span)
         }
         (Expr::Int(left), Expr::Int(right), Type::FixedPoint(bits, scale_ty)) => {
             let Type::Length(scale) = **scale_ty else {
@@ -921,6 +927,31 @@ fn cast(value: &TypedExpr, target: &Type, span: Span) -> Result<TypedExprKind, D
         (&value.kind, &value.ty, target)
     {
         return fixed_cast_to_int(*raw, &value.ty, *target_bits, *is_signed);
+    }
+    if let (TypedExprKind::Rational(pair), Type::Rational(from_bits), Type::Rational(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_to_rational(**pair, *from_bits, *to_bits);
+    }
+    if let (TypedExprKind::Int(raw), Type::Integer(from_bits, is_signed), Type::Rational(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_from_int(*raw, *from_bits, *is_signed, *to_bits);
+    }
+    if let (TypedExprKind::Rational(pair), Type::Rational(_), Type::Integer(to_bits, is_signed)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_to_int(**pair, *to_bits, *is_signed);
+    }
+    if let (TypedExprKind::Int(raw), Type::FixedPoint(..), Type::Rational(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_from_fixed(*raw, &value.ty, *to_bits);
+    }
+    if let (TypedExprKind::Rational(pair), Type::Rational(_), Type::FixedPoint(..)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_to_fixed(**pair, target);
     }
     match target {
         Type::Binary(16) => return to_float::<Half>(value, span),
@@ -1245,4 +1276,360 @@ fn fixed_cast_to_int(
     }
     let res = if neg { q.wrapping_neg() } else { q };
     Ok(TypedExprKind::Int(res & mask(to_bits)))
+}
+
+fn rational_binary(
+    operator: BinaryOp,
+    left: (i128, i128),
+    right: (i128, i128),
+    bits: u16,
+    comparing: bool,
+    span: Span,
+) -> Result<TypedExprKind, Diagnostic> {
+    if comparing {
+        let ord = crate::numeric::rational_cmp_const(left, right);
+        return Ok(TypedExprKind::Bool(comparison(operator, Some(ord))));
+    }
+    let op = match operator {
+        BinaryOp::Add => 0,
+        BinaryOp::Subtract => 1,
+        BinaryOp::Multiply => 2,
+        BinaryOp::Divide => 3,
+        BinaryOp::Remainder => 4,
+        _ => {
+            return Err(failure(
+                DiagnosticKind::ConstUnsupportedOperation,
+                span,
+                "unsupported const rational operation; use a runtime let",
+            ));
+        }
+    };
+    match crate::numeric::rational_op_const(bits, left, right, op) {
+        Ok(pair) => Ok(TypedExprKind::Rational(Box::new(pair))),
+        Err(true) => Err(failure(
+            DiagnosticKind::ConstEvaluationTrapped,
+            span,
+            "const division trapped on zero; use a nonzero divisor",
+        )),
+        Err(false) => Err(failure(
+            DiagnosticKind::ConstEvaluationTrapped,
+            span,
+            "const rational operation overflowed the symmetric range",
+        )),
+    }
+}
+
+fn rational_approx_u256(num: [u64; 4], den: [u64; 4], max_mag: u128) -> (u128, u128) {
+    if num == [0, 0, 0, 0] {
+        return (0, 1);
+    }
+    let cmp256 = |a: &[u64; 4], b: &[u64; 4]| -> std::cmp::Ordering {
+        for i in (0..4).rev() {
+            if a[i] != b[i] {
+                return a[i].cmp(&b[i]);
+            }
+        }
+        std::cmp::Ordering::Equal
+    };
+    let sub256 = |a: [u64; 4], b: [u64; 4]| -> [u64; 4] {
+        let mut out = [0u64; 4];
+        let mut brw = 0u64;
+        for i in 0..4 {
+            let (d1, o1) = a[i].overflowing_sub(b[i]);
+            let (d2, o2) = d1.overflowing_sub(brw);
+            out[i] = d2;
+            brw = u64::from(o1 || o2);
+        }
+        out
+    };
+    let bits256 = |a: &[u64; 4]| -> u32 {
+        for i in (0..4).rev() {
+            if a[i] != 0 {
+                return (i as u32) * 64 + (64 - a[i].leading_zeros());
+            }
+        }
+        0
+    };
+    let shl256 = |a: [u64; 4], s: u32| -> [u64; 4] {
+        if s == 0 {
+            return a;
+        }
+        let words = (s / 64) as usize;
+        let b = s % 64;
+        let mut out = [0u64; 4];
+        for i in (0..4).rev() {
+            let mut v = if i >= words { a[i - words] } else { 0 };
+            if b != 0 && i > words {
+                v = (v << b) | (a[i - words - 1] >> (64 - b));
+            } else if b != 0 {
+                v <<= b;
+            }
+            out[i] = v;
+        }
+        out
+    };
+    let divmod256 = |mut rem: [u64; 4], den_in: [u64; 4]| -> ([u64; 4], [u64; 4]) {
+        let mut q = [0u64; 4];
+        let rb = bits256(&rem);
+        let db = bits256(&den_in);
+        if rb < db {
+            return (q, rem);
+        }
+        let dist = rb - db;
+        let mut d = shl256(den_in, dist);
+        for i in (0..=dist).rev() {
+            if cmp256(&rem, &d).is_ge() {
+                rem = sub256(rem, d);
+                q[(i / 64) as usize] |= 1u64 << (i % 64);
+            }
+            d = [
+                (d[0] >> 1) | (d[1] << 63),
+                (d[1] >> 1) | (d[2] << 63),
+                (d[2] >> 1) | (d[3] << 63),
+                d[3] >> 1,
+            ];
+        }
+        (q, rem)
+    };
+    let mul256_u128 = |a: [u64; 4], m: u128| -> [u64; 6] {
+        let m0 = m as u64;
+        let m1 = (m >> 64) as u64;
+        let mut out = [0u64; 6];
+        for (j, mj) in [(0usize, m0), (1usize, m1)] {
+            let mut carry = 0u128;
+            for i in 0..4 {
+                let p = u128::from(a[i]) * u128::from(mj) + u128::from(out[i + j]) + carry;
+                out[i + j] = p as u64;
+                carry = p >> 64;
+            }
+            out[4 + j] = carry as u64;
+        }
+        out
+    };
+    let cmp384 = |a: &[u64; 6], b: &[u64; 6]| -> std::cmp::Ordering {
+        for i in (0..6).rev() {
+            if a[i] != b[i] {
+                return a[i].cmp(&b[i]);
+            }
+        }
+        std::cmp::Ordering::Equal
+    };
+    let sub384 = |a: [u64; 6], b: [u64; 6]| -> [u64; 6] {
+        let mut out = [0u64; 6];
+        let mut brw = 0u64;
+        for i in 0..6 {
+            let (d1, o1) = a[i].overflowing_sub(b[i]);
+            let (d2, o2) = d1.overflowing_sub(brw);
+            out[i] = d2;
+            brw = u64::from(o1 || o2);
+        }
+        out
+    };
+    let mul384_u128 = |a: [u64; 6], m: u128| -> [u64; 8] {
+        let m0 = m as u64;
+        let m1 = (m >> 64) as u64;
+        let mut out = [0u64; 8];
+        for (j, mj) in [(0usize, m0), (1usize, m1)] {
+            let mut carry = 0u128;
+            for i in 0..6 {
+                let p = u128::from(a[i]) * u128::from(mj) + u128::from(out[i + j]) + carry;
+                out[i + j] = p as u64;
+                carry = p >> 64;
+            }
+            out[6 + j] = carry as u64;
+        }
+        out
+    };
+    let cmp512 = |a: &[u64; 8], b: &[u64; 8]| -> std::cmp::Ordering {
+        for i in (0..8).rev() {
+            if a[i] != b[i] {
+                return a[i].cmp(&b[i]);
+            }
+        }
+        std::cmp::Ordering::Equal
+    };
+    let num384 = [num[0], num[1], num[2], num[3], 0, 0];
+    let max_prod = mul256_u128(den, max_mag);
+    if cmp384(&num384, &max_prod).is_ge() {
+        return (max_mag, 1);
+    }
+    let (mut p0, mut q0, mut p1, mut q1) = (0u128, 1u128, 1u128, 0u128);
+    let (mut r0, mut r1) = (num, den);
+    while r1 != [0, 0, 0, 0] {
+        let (a_w, rem) = divmod256(r0, r1);
+        let room_q = (max_mag - q0).checked_div(q1).unwrap_or(max_mag);
+        let room_p = (max_mag - p0).checked_div(p1).unwrap_or(max_mag);
+        let k = room_q.min(room_p);
+        let k_w = [k as u64, (k >> 64) as u64, 0, 0];
+        if cmp256(&a_w, &k_w).is_gt() {
+            if k == 0 {
+                return if q1 == 0 { (0, 1) } else { (p1, q1) };
+            }
+            let p2 = p0 + k * p1;
+            let q2 = q0 + k * q1;
+            if q1 == 0 {
+                let lhs = mul384_u128(mul256_u128(num, q2), 2);
+                let rhs = mul384_u128(mul256_u128(den, p2), 1);
+                return if cmp512(&lhs, &rhs).is_le() {
+                    (0, 1)
+                } else {
+                    (p2, q2)
+                };
+            }
+            let nq1 = mul256_u128(num, q1);
+            let dp1 = mul256_u128(den, p1);
+            let diff1 = if cmp384(&nq1, &dp1).is_ge() {
+                sub384(nq1, dp1)
+            } else {
+                sub384(dp1, nq1)
+            };
+            let nq2 = mul256_u128(num, q2);
+            let dp2 = mul256_u128(den, p2);
+            let diff2 = if cmp384(&nq2, &dp2).is_ge() {
+                sub384(nq2, dp2)
+            } else {
+                sub384(dp2, nq2)
+            };
+            let err1 = mul384_u128(diff1, q2);
+            let err2 = mul384_u128(diff2, q1);
+            return if cmp512(&err1, &err2).is_le() {
+                (p1, q1)
+            } else {
+                (p2, q2)
+            };
+        }
+        let a = (u128::from(a_w[1]) << 64) | u128::from(a_w[0]);
+        let (pn, qn) = (p0 + a * p1, q0 + a * q1);
+        p0 = p1;
+        q0 = q1;
+        p1 = pn;
+        q1 = qn;
+        r0 = r1;
+        r1 = rem;
+    }
+    (p1, q1.max(1))
+}
+
+fn rational_cast_to_rational(
+    pair: (i128, i128),
+    from_bits: u16,
+    to_bits: u16,
+) -> Result<TypedExprKind, Diagnostic> {
+    if to_bits >= from_bits {
+        return Ok(TypedExprKind::Rational(Box::new(pair)));
+    }
+    let (cn, cd) =
+        crate::numeric::rational_canonical_checked(from_bits, pair.0, pair.1).unwrap_or((0, 1));
+    if cn == 0 {
+        return Ok(TypedExprKind::Rational(Box::new((0, 1))));
+    }
+    let neg = cn < 0;
+    let mn = cn.unsigned_abs();
+    let md = cd.unsigned_abs();
+    let max_mag = crate::numeric::rational_max_mag(to_bits);
+    let (p, q) = if mn <= max_mag && md <= max_mag {
+        (mn, md)
+    } else {
+        rational_approx_u256(u256_from128(mn), u256_from128(md), max_mag)
+    };
+    let sn = if p != 0 && neg {
+        -(p as i128)
+    } else {
+        p as i128
+    };
+    Ok(TypedExprKind::Rational(Box::new((sn, q as i128))))
+}
+
+fn rational_cast_from_int(
+    raw: u128,
+    from_bits: u16,
+    is_signed: bool,
+    to_bits: u16,
+) -> Result<TypedExprKind, Diagnostic> {
+    let (neg, mag) = if is_signed {
+        let s = signed(raw, from_bits);
+        (s < 0, s.unsigned_abs())
+    } else {
+        (false, raw)
+    };
+    if mag == 0 {
+        return Ok(TypedExprKind::Rational(Box::new((0, 1))));
+    }
+    let max_mag = crate::numeric::rational_max_mag(to_bits);
+    let clamped = mag.min(max_mag) as i128;
+    Ok(TypedExprKind::Rational(Box::new((
+        if neg { -clamped } else { clamped },
+        1,
+    ))))
+}
+
+fn rational_cast_to_int(
+    pair: (i128, i128),
+    to_bits: u16,
+    to_signed: bool,
+) -> Result<TypedExprKind, Diagnostic> {
+    let neg = pair.0 < 0;
+    if neg && !to_signed {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let q = pair.0.unsigned_abs() / pair.1.unsigned_abs();
+    let maximum = if to_signed {
+        (1u128 << (to_bits - 1)) - u128::from(!neg)
+    } else {
+        mask(to_bits)
+    };
+    let clamped = q.min(maximum);
+    let res = if neg { clamped.wrapping_neg() } else { clamped };
+    Ok(TypedExprKind::Int(res & mask(to_bits)))
+}
+
+fn rational_cast_from_fixed(
+    raw: u128,
+    from: &Type,
+    to_bits: u16,
+) -> Result<TypedExprKind, Diagnostic> {
+    let Some((fb, fs)) = from.fixed_point_scale() else {
+        unreachable!()
+    };
+    let s = signed(raw, fb);
+    if s == 0 {
+        return Ok(TypedExprKind::Rational(Box::new((0, 1))));
+    }
+    let neg = s < 0;
+    let mag = s.unsigned_abs();
+    let mut den = u256_from128(1);
+    u256_mul_pow10(&mut den, fs as u32);
+    let max_mag = crate::numeric::rational_max_mag(to_bits);
+    let (p, q) = rational_approx_u256(u256_from128(mag), den, max_mag);
+    let sn = if p != 0 && neg {
+        -(p as i128)
+    } else {
+        p as i128
+    };
+    Ok(TypedExprKind::Rational(Box::new((sn, q as i128))))
+}
+
+fn rational_cast_to_fixed(pair: (i128, i128), to: &Type) -> Result<TypedExprKind, Diagnostic> {
+    let Some((tb, ts)) = to.fixed_point_scale() else {
+        unreachable!()
+    };
+    if pair.0 == 0 {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let neg = pair.0 < 0;
+    let mn = pair.0.unsigned_abs();
+    let md = pair.1.unsigned_abs();
+    let mut num = u256_from128(mn);
+    let max_mag = (1u128 << (tb - 1)) - u128::from(!neg);
+    if u256_mul_pow10(&mut num, ts as u32) {
+        let res = if neg { max_mag.wrapping_neg() } else { max_mag };
+        return Ok(TypedExprKind::Int(res & mask(tb)));
+    }
+    let q_wide = u256_div128_even(num, md);
+    let mut q = (u128::from(q_wide[1]) << 64) | u128::from(q_wide[0]);
+    if (q_wide[2] | q_wide[3]) != 0 || q > max_mag {
+        q = max_mag;
+    }
+    let res = if neg { q.wrapping_neg() } else { q };
+    Ok(TypedExprKind::Int(res & mask(tb)))
 }

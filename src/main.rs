@@ -336,6 +336,12 @@ Build options:
     --subsystem console|windows
                          Windows PE subsystem of a native executable (build or run; default: console;
                          Tsuzuri.toml [windows] subsystem sets the project default)
+    --cet-compat on|off  Windows x86_64 MSVC CET shadow-stack compatibility (build, run, test, or bench;
+                         default: on where supported by the MSVC x86_64 linker, omitted elsewhere)
+    --cf-guard off|tables|checks
+                         Windows MSVC Control Flow Guard (build, run, test, or bench; default: tables on
+                         Windows MSVC executable, shared library, object, and llvm output; checks also
+                         guards indirect calls in generated code)
     --wasm-opt             Run Binaryen's wasm-opt -Oz over the linked .wasm (build with --target wasm32
                          only; not with -g or threads). It is never run unless asked: install Binaryen
                          or set TSUZURI_WASM_OPT, or the build fails with E2002
@@ -587,6 +593,8 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut freestanding = false;
     let mut strip = false;
     let mut subsystem = None;
+    let mut cet_compat = None;
+    let mut cf_guard = None;
     let mut wasm_opt = false;
     let mut profile_generate = None;
     let mut profile_use = None;
@@ -1065,6 +1073,49 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                                 return Err(command_line_error(
                                     DiagnosticKind::OptionInvalidValue,
                                     "--subsystem must be console or windows",
+                                ));
+                            }
+                        },
+                    );
+                    continue;
+                }
+                Some("--cet-compat") => {
+                    if cet_compat.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "cet-compat specified more than once",
+                        ));
+                    }
+                    cet_compat = Some(
+                        match next_value(arguments, &mut position, "--cet-compat")?.to_str() {
+                            Some("on") => true,
+                            Some("off") => false,
+                            _ => {
+                                return Err(command_line_error(
+                                    DiagnosticKind::OptionInvalidValue,
+                                    "--cet-compat must be on or off",
+                                ));
+                            }
+                        },
+                    );
+                    continue;
+                }
+                Some("--cf-guard") => {
+                    if cf_guard.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "cf-guard specified more than once",
+                        ));
+                    }
+                    cf_guard = Some(
+                        match next_value(arguments, &mut position, "--cf-guard")?.to_str() {
+                            Some("off") => driver::CfGuard::Off,
+                            Some("tables") => driver::CfGuard::Tables,
+                            Some("checks") => driver::CfGuard::Checks,
+                            _ => {
+                                return Err(command_line_error(
+                                    DiagnosticKind::OptionInvalidValue,
+                                    "--cf-guard must be off, tables, or checks",
                                 ));
                             }
                         },
@@ -1582,6 +1633,28 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--subsystem is only valid with build or run",
         ));
     }
+    if cet_compat.is_some()
+        && !matches!(
+            action,
+            Action::Build | Action::Run | Action::Test | Action::Bench
+        )
+    {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--cet-compat is only valid with build, run, test, or bench",
+        ));
+    }
+    if cf_guard.is_some()
+        && !matches!(
+            action,
+            Action::Build | Action::Run | Action::Test | Action::Bench
+        )
+    {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--cf-guard is only valid with build, run, test, or bench",
+        ));
+    }
     if wasm_opt && action != Action::Build {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
@@ -1874,6 +1947,8 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         triple,
         overflow_report,
         subsystem,
+        cet_compat,
+        cf_guard,
         macos_min_version: None,
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
@@ -2288,6 +2363,8 @@ fn run_test_action(
             sources: project.overflow_sources(),
         }),
         macos_min_version: arguments.options.macos_min_version,
+        cet_compat: arguments.options.cet_compat,
+        cf_guard: arguments.options.cf_guard,
     };
     if let Some(base) = &arguments.affected {
         match select_affected(arguments, project, base, affected_base) {
@@ -2713,6 +2790,8 @@ fn run_bench_action(
         allocs: arguments.bench_allocs,
         triple: arguments.options.triple,
         macos_min_version: arguments.options.macos_min_version,
+        cet_compat: arguments.options.cet_compat,
+        cf_guard: arguments.options.cf_guard,
     };
     if options
         .indices
@@ -5589,6 +5668,108 @@ mod tests {
             assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
         }
         assert!(HELP.contains("--subsystem console|windows"));
+    }
+
+    #[test]
+    fn windows_hardening_options_parse_and_validate() {
+        assert_eq!(
+            parse(&["build", "Main.tz"]).unwrap().options.cet_compat,
+            None
+        );
+        assert_eq!(parse(&["build", "Main.tz"]).unwrap().options.cf_guard, None);
+        for cmd in ["build", "run", "test", "bench"] {
+            assert_eq!(
+                parse(&[cmd, "Main.tz", "--cet-compat", "off"])
+                    .unwrap()
+                    .options
+                    .cet_compat,
+                Some(false),
+            );
+            assert_eq!(
+                parse(&[cmd, "Main.tz", "--cf-guard", "off"])
+                    .unwrap()
+                    .options
+                    .cf_guard,
+                Some(driver::CfGuard::Off),
+            );
+        }
+        assert_eq!(
+            parse(&[
+                "build",
+                "Main.tz",
+                "--target",
+                "x86_64-pc-windows-msvc",
+                "--emit",
+                "llvm",
+                "--cf-guard",
+                "checks",
+            ])
+            .unwrap()
+            .options
+            .cf_guard,
+            Some(driver::CfGuard::Checks),
+        );
+        for (values, message) in [
+            (
+                vec![
+                    "build",
+                    "Main.tz",
+                    "--cet-compat",
+                    "off",
+                    "--cet-compat",
+                    "off",
+                ],
+                "cet-compat specified more than once",
+            ),
+            (
+                vec!["build", "Main.tz", "--cet-compat", "strict"],
+                "--cet-compat must be on or off",
+            ),
+            (
+                vec!["check", "Main.tz", "--cet-compat", "off"],
+                "--cet-compat is only valid with build, run, test, or bench",
+            ),
+            (
+                vec!["build", "Main.tz", "--cet-compat", "on", "--emit", "object"],
+                "--cet-compat on requires native executable or shared library output (--emit exe or --emit shared)",
+            ),
+            (
+                vec![
+                    "build",
+                    "Main.tz",
+                    "--cf-guard",
+                    "off",
+                    "--cf-guard",
+                    "tables",
+                ],
+                "cf-guard specified more than once",
+            ),
+            (
+                vec!["build", "Main.tz", "--cf-guard", "ehcont"],
+                "--cf-guard must be off, tables, or checks",
+            ),
+            (
+                vec!["check", "Main.tz", "--cf-guard", "off"],
+                "--cf-guard is only valid with build, run, test, or bench",
+            ),
+            (
+                vec![
+                    "build",
+                    "Main.tz",
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--emit",
+                    "llvm",
+                    "--cf-guard",
+                    "tables",
+                ],
+                "--cf-guard tables applies only to Windows MSVC targets",
+            ),
+        ] {
+            assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
+        }
+        assert!(HELP.contains("--cet-compat on|off"));
+        assert!(HELP.contains("--cf-guard off|tables|checks"));
     }
 
     /// What `validate_fast` says last, to options that pass all of its own checks: a host that has no
