@@ -48,9 +48,10 @@ pub(crate) enum Position {
 pub(crate) fn builtin_position(builtin: Builtin) -> Position {
     match builtin {
         // M10: `ObjC.with_autorelease_pool` keeps the thread from its push to its pop.
-        Builtin::RoutineWithLockedThread | Builtin::ObjcWithAutoreleasePool | Builtin::FnPtrOf => {
-            Position::Pinning
-        }
+        Builtin::RoutineWithLockedThread
+        | Builtin::ObjcWithAutoreleasePool
+        | Builtin::FnPtrOf
+        | Builtin::ObjcBlock => Position::Pinning,
 
         Builtin::MutexWith
         | Builtin::RwMutexWithRead
@@ -236,6 +237,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ObjcWeak
         | Builtin::ObjcLoadWeak
         | Builtin::ObjcCopyWeak
+        | Builtin::ObjcSetState
+        | Builtin::ObjcCopyBlock
+        | Builtin::ObjcCallBlock
         | Builtin::ListCons
         | Builtin::ListTail
         | Builtin::ArrayConcat

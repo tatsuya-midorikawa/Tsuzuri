@@ -472,6 +472,16 @@ fn render_declarations(program: &Program) -> String {
             section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
         ));
     }
+    for declaration in &program.extern_protocols {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let code = objc_body(declaration.header(), declaration.body, &declaration.members);
+        declarations.push((
+            declaration.name.span.start,
+            section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
+        ));
+    }
     for declaration in &program.records {
         if declaration.visibility == Visibility::Private {
             continue;

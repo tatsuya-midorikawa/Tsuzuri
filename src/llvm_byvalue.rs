@@ -545,6 +545,56 @@ pub(crate) fn validate(
             });
         }
     }
+    // M03 Phase 2: validate `@c_layout` records on exported Objective-C class methods even when
+    // no Tsuzuri expression sends those methods directly.
+    for info in module.objc.classes.values().filter(|info| info.export) {
+        let short_cls = info.name.rsplit('.').next().unwrap_or(&info.name);
+        for member in &info.members {
+            let Some(imp_id) = member.implementation else {
+                continue;
+            };
+            let imp_sig = &module.functions[imp_id].signature;
+            let refused = imp_sig.parameters[2..]
+                .iter()
+                .map(|ty| (ty, false))
+                .chain([(&imp_sig.result, true)])
+                .filter(|(ty, _)| {
+                    crate::abi::extern_record_passing(ty, &types)
+                        == Some(crate::abi::RecordPassing::ByValue)
+                })
+                .find_map(|(ty, result)| {
+                    let reason = if wasm {
+                        Some(Unsupported::Wasm)
+                    } else {
+                        CLayoutLeaves::of(ty, module)
+                            .and_then(|layout| classify(&layout, platform, result).err())
+                    };
+                    reason.map(|reason| (ty, result, reason))
+                });
+            if let Some((ty, result, reason)) = refused {
+                let qualified = ty.display(&types);
+                let record = qualified.rsplit('.').next().unwrap_or(&qualified);
+                let name = format!("{short_cls}.{}", member.name);
+                let verb = if result { "returns" } else { "passes" };
+                return Err(match reason {
+                    Unsupported::Wasm => Diagnostic::of(
+                        DiagnosticKind::AbiNativeOnly,
+                        format!(
+                            "exported Objective-C method '{name}' {verb} the '@c_layout' record '{record}' by value, which only native targets support; build for aarch64-apple-darwin"
+                        ),
+                        member.span,
+                    ),
+                    Unsupported::Target => Diagnostic::of(
+                        DiagnosticKind::AbiRecordByValueTarget,
+                        format!(
+                            "exported Objective-C method '{name}' {verb} the '@c_layout' record '{record}' by value, which requires records aligned to at most 8 bytes"
+                        ),
+                        member.span,
+                    ),
+                });
+            }
+        }
+    }
     Ok(())
 }
 

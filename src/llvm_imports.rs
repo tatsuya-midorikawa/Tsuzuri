@@ -312,14 +312,15 @@ impl FunctionEmitter<'_, '_> {
             .as_ref()
             .filter(|_| result_class == Some(ByValue::Memory))
             .map(|layout| self.by_value_slot(layout, &ByValue::Memory));
-        let out = if !by_value_result && out_result(result) {
-            let slot = self.host_result_slot(result);
-            types.push("ptr".into());
-            values.push(format!("ptr {slot}"));
-            Some(slot)
-        } else {
-            None
-        };
+        let out =
+            if !by_value_result && out_result(&crate::abi::c_view(result, &self.module.types())) {
+                let slot = self.host_result_slot(result);
+                types.push("ptr".into());
+                values.push(format!("ptr {slot}"));
+                Some(slot)
+            } else {
+                None
+            };
         // W36: the by-value record arguments: where each stands in `values`, its temporary and its
         // layout. `types` holds one empty entry for each until the whole call is lowered, because
         // System V counts the registers of every parameter before it.
@@ -393,6 +394,17 @@ impl FunctionEmitter<'_, '_> {
                     let converted = self.nullable_to_c(&argument.ty, &value);
                     values.push(format!("ptr {converted}"));
                 }
+                continue;
+            }
+            if let Type::Reference(inner, false) = &argument.ty
+                && inner.is_objc_block(&self.module.types())
+            {
+                let rec_ty = self.ty(inner);
+                let rec = self.value(format!("load {rec_ty}, ptr {value}"));
+                let word = self.value(format!("extractvalue {rec_ty} {rec}, 0"));
+                let ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+                types.push("ptr".into());
+                values.push(format!("ptr {ptr}"));
                 continue;
             }
             if let Type::Reference(inner, false) = &argument.ty
@@ -588,10 +600,28 @@ impl FunctionEmitter<'_, '_> {
             values.push(format!("{abi} {value}"));
         }
         if let Some(send) = send {
-            // M02 spec 6: the receiver and the selector are the first two arguments. An instance
-            // method's receiver is its first argument, already lowered to the object's pointer;
-            // a class method reads the reference of its class. The selector is read after every
-            // argument is evaluated. The places behind the insertion move by its length.
+            // M02 spec 6, M03 spec 7: the receiver (or `{ receiver, class }` for `Super`) and the
+            // selector are the first two arguments. An instance method's receiver is its first
+            // argument, already lowered to the object's pointer; a class method reads the reference
+            // of its class. The selector is read after every argument is evaluated.
+            if let Some(super_class) = &send.super_class {
+                let receiver = values[0]
+                    .strip_prefix("ptr ")
+                    .expect("a Super send's first argument is a borrowed object")
+                    .to_owned();
+                let super_slot = self.fresh();
+                self.allocas
+                    .push(format!("{super_slot} = alloca {{ ptr, ptr }}, align 8"));
+                self.instruction(format!("store ptr {receiver}, ptr {super_slot}, align 8"));
+                let cur_cls = self.value(format!(
+                    "load ptr, ptr @tz.objc.class.{super_class}, align 8"
+                ));
+                let cls_slot = self.value(format!(
+                    "getelementptr inbounds i8, ptr {super_slot}, i64 8"
+                ));
+                self.instruction(format!("store ptr {cur_cls}, ptr {cls_slot}, align 8"));
+                values[0] = format!("ptr {super_slot}");
+            }
             let at = usize::from(send.class.is_none());
             let mut inserted = Vec::new();
             if let Some(class) = &send.class {
@@ -745,10 +775,14 @@ impl FunctionEmitter<'_, '_> {
             types = lowered_types;
             values = lowered_values;
         }
-        if send.is_some() {
-            // M02 D11: `objc_msgSend` has one variadic declaration; each call names its own
-            // function type, so the arguments go to the registers of that type.
-            self.globals.objc.msg_send();
+        if let Some(send) = send {
+            // M02 D11, M03 spec 7: `objc_msgSend` and `objc_msgSendSuper2` each have one variadic
+            // declaration; each call names its own function type.
+            if send.super_class.is_some() {
+                self.globals.objc.msg_send_super();
+            } else {
+                self.globals.objc.msg_send();
+            }
         } else {
             self.intrinsics.insert(extern_declare(
                 self.module,
@@ -839,10 +873,16 @@ impl FunctionEmitter<'_, '_> {
         // bundle and is retained by a plain call after its `inttoptr`.
         let objc_result =
             !self.globals.wasm && crate::abi::objc_object_result(result, &self.module.types());
+        let objc_block_result =
+            !self.globals.wasm && crate::abi::objc_block_result(result, &self.module.types());
         if objc_result {
             self.globals.objc.used = true;
         }
         let retain_result = objc_result && !import.returns_retained;
+        let retain_block_result = objc_block_result && !import.returns_retained;
+        if retain_block_result {
+            self.globals.objc.use_runtime("objc_retainBlock");
+        }
         let bundle = if retain_result && !convert_ptr_result {
             self.globals.objc.attached_call();
             objc::ATTACHED_CALL
@@ -882,6 +922,7 @@ impl FunctionEmitter<'_, '_> {
             types: &types,
             bundle,
             retain_plain: retain_result && convert_ptr_result,
+            retain_block: retain_block_result,
             blocking: self.globals.blocking_externs
                 && send.is_none_or(|send| !send.main_thread)
                 && !bracket_objects,
@@ -993,10 +1034,12 @@ impl FunctionEmitter<'_, '_> {
         // Objective-C image pops the pool of a tzroutine that gives its thread back: inside the
         // blocking call the tzroutine is not preempted and stays on its thread. (A call with the
         // bundle retains in the same instruction, which the pass brackets as one line.)
-        // M05: a boundary's helper retains the plain result inside its own bracket or inside the
-        // caller's, which `objc_boundary_call` opened before the helper's call.
-        let bracket_retain =
-            paths.is_none() && retain_result && convert_ptr_result && self.globals.blocking_externs;
+        // M05, M04: a boundary's helper (`objc_boundary_call`) retains a plain `+0` object or `+0`
+        // Block result inside its own `ok:` blocking interval before `tsuzuri_tz_blocking_exit`
+        // (or inside the caller's `caller_bracket` when `writes_objects` is set), so `bracket_retain`
+        // applies only when `paths.is_none()`.
+        let needs_plain_retain = (retain_result && convert_ptr_result) || retain_block_result;
+        let bracket_retain = paths.is_none() && needs_plain_retain && self.globals.blocking_externs;
         let bracket = bracket_retain || bracket_objects;
         if bracket && paths.is_none() {
             self.instruction("call void @tsuzuri_tz_blocking_enter()");
@@ -1009,21 +1052,27 @@ impl FunctionEmitter<'_, '_> {
             None => self.value(call),
         };
         let captured = capture_last_error(self, errno_ptr.as_deref());
-        // M23: with an object out-parameter, a canonical `i64` result is converted and retained
-        // before the writeback, whose release could free a +0 result that only the previous
-        // object kept alive. Other calls keep M01's order.
-        let converted = if writes_objects && convert_ptr_result {
-            Some(if paths.is_some() && retain_result {
-                // M05: the boundary's helper converted and retained it: no second retain.
-                value.clone()
-            } else {
-                let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
-                if retain_result {
-                    self.objc_retain_autoreleased(&pointer)
+        // M23, M04: with an object out-parameter, a canonical `i64` result or a `+0` Block result
+        // is converted and retained before the writeback, whose release could free a `+0` result
+        // that only the previous object kept alive. Other calls keep M01's order.
+        let converted = if writes_objects && (convert_ptr_result || retain_block_result) {
+            Some(
+                if paths.is_some() && (retain_result || retain_block_result) {
+                    // M05, M04: the boundary's helper converted and retained it: no second retain.
+                    value.clone()
+                } else if convert_ptr_result {
+                    let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
+                    if retain_result {
+                        self.objc_retain_autoreleased(&pointer)
+                    } else if retain_block_result {
+                        self.value(format!("call ptr @objc_retainBlock(ptr {pointer})"))
+                    } else {
+                        pointer
+                    }
                 } else {
-                    pointer
-                }
-            })
+                    self.value(format!("call ptr @objc_retainBlock(ptr {value})"))
+                },
+            )
         } else {
             None
         };
@@ -1054,13 +1103,16 @@ impl FunctionEmitter<'_, '_> {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
             converted
-        } else if paths.is_some() && retain_result && convert_ptr_result {
-            // M05: the helper of a boundary retained a plain +0 result already.
+        } else if paths.is_some() && ((retain_result && convert_ptr_result) || retain_block_result)
+        {
+            // M05, M04: the helper of a boundary retained a plain +0 object or Block result already.
             value
         } else if convert_ptr_result {
             let pointer = self.value(format!("inttoptr i64 {value} to ptr"));
             let pointer = if retain_result {
                 self.objc_retain_autoreleased(&pointer)
+            } else if retain_block_result {
+                self.value(format!("call ptr @objc_retainBlock(ptr {pointer})"))
             } else {
                 pointer
             };
@@ -1069,6 +1121,11 @@ impl FunctionEmitter<'_, '_> {
             }
             pointer
         } else {
+            let value = if retain_block_result {
+                self.value(format!("call ptr @objc_retainBlock(ptr {value})"))
+            } else {
+                value
+            };
             if bracket {
                 self.instruction("call void @tsuzuri_tz_blocking_exit()");
             }
@@ -1079,6 +1136,10 @@ impl FunctionEmitter<'_, '_> {
         }
         let output = if result_nullable {
             self.nullable_from_c(result, &value)
+        } else if result.is_objc_block(&self.module.types()) {
+            let valid = self.value(format!("icmp ne ptr {value}, null"));
+            self.guard(&valid, TrapKind::NullHandle);
+            self.objc_block_value(result, &value)
         } else {
             if !self.globals.wasm && matches!(result, Type::Handle(..)) {
                 let valid = self.value(format!("icmp ne ptr {value}, null"));

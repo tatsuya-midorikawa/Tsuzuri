@@ -1,0 +1,326 @@
+// M03 Phase 1 + Phase 2: Objective-C classes defined in Tsuzuri, end to end on macOS.
+// Linked with tests/objc_export_classes_host.m and Foundation/AppKit by tests/objc_export_classes.mjs.
+
+@c_layout
+record CGPoint { x: f64, y: f64 }
+
+@c_layout
+record CGSize { width: f64, height: f64 }
+
+@c_layout
+record CGRect { origin: CGPoint, size: CGSize }
+
+@c_layout
+record TzRange { location: i64u, length: i64u }
+
+@c_layout
+record TzBig6 { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 }
+
+@trusted
+extern class NSObject : ObjC.Object {
+    class "new" new_ :: unit -> Self
+    "hash" hash :: unit -> i64u
+    "isEqual:" is_equal :: Maybe<ref ObjC.Object> -> bool
+}
+
+@trusted
+extern class TzTracked : NSObject {
+    class "newWithTag:" new_with_tag :: i64 -> Self
+    class "liveCount" live_count :: unit -> i64
+    "tag" tag :: unit -> i64
+}
+
+@trusted
+extern class NSView : NSObject {
+    "isFlipped" is_flipped :: unit -> bool
+    "acceptsFirstResponder" accepts_first_responder :: unit -> bool
+    "intrinsicContentSize" intrinsic_content_size :: unit -> CGSize
+    "drawRect:" draw_rect :: CGRect -> unit
+    "fittingSize" fitting_size :: unit -> CGSize
+}
+
+@trusted
+extern "TzCounting" protocol Counting {
+    "countBy:" count_by :: i64 -> i64
+    optional "resetCount" reset_count :: unit -> unit
+}
+
+@trusted
+extern "TzMissingRuntimeProto" protocol MissingProto {
+    "pingMissing" ping_missing :: unit -> i64
+}
+
+@trusted
+extern "TzCounter" class export TzCounter : NSObject with Counting, MissingProto {
+    override "isEqual:" is_equal :: Maybe<ref ObjC.Object> -> bool = counter_is_equal
+    override "hash" hash :: unit -> i64u = counter_hash
+    "countBy:" count_by :: i64 -> i64 = counter_count_by
+    "pingMissing" ping_missing :: unit -> i64 = counter_ping_missing
+    "onAction:" on_action :: Maybe<ref ObjC.Object> -> unit = counter_on_action
+    "reenterWith:" reenter_with :: i64 -> i64 = counter_reenter
+}
+
+@trusted
+extern "TzCounterChild" class export TzCounterChild : TzCounter {
+    override "hash" hash :: unit -> i64u = child_hash
+}
+
+@trusted
+extern "TzProbeExport" class export TzProbeExport : NSObject {
+    "mixFlag:f:s:b:sel:cls:obj:outFlag:outWord:" mix_all :: bool -> f32 -> i16 -> i8u -> ObjC.Sel -> ObjC.Class -> Maybe<ref ObjC.Object> -> ref mut bool -> ref mut i64 -> f64 = probe_mix_all
+    "makeTracked:" make_tracked :: i64 -> Maybe<TzTracked> = probe_make_tracked
+    "selectedRange" selected_range :: unit -> TzRange = probe_selected_range
+    "transformBig:" transform_big :: TzBig6 -> TzBig6 = probe_transform_big
+}
+
+@trusted
+extern "TzCanvasView" class export main TzCanvasView : NSView {
+    override "isFlipped" is_flipped :: unit -> bool = canvas_is_flipped
+    override "acceptsFirstResponder" accepts_first_responder :: unit -> bool = canvas_accepts_first_responder
+    override "intrinsicContentSize" intrinsic_content_size :: unit -> CGSize = canvas_intrinsic_size
+    override "drawRect:" draw_rect :: CGRect -> unit = canvas_draw_rect
+}
+
+@trusted
+extern "tzobjc_host_reenter" def host_reenter :: ref TzCounter -> i64 -> i64
+
+@trusted
+extern "tzobjc_last_reenter" def host_last_reenter :: unit -> i64
+
+@trusted
+extern "tzobjc_drive_invoke" def host_drive_invoke :: ref TzProbeExport -> i64
+
+@trusted
+extern "tzobjc_check_conforms" def host_check_conforms :: ref TzCounter -> i64
+
+@trusted
+extern "tzobjc_drive_object_result" def host_drive_object_result :: ref TzProbeExport -> i64
+
+@trusted
+extern "tzobjc_drive_wrong_thread" def host_drive_wrong_thread :: ref TzCounter -> i64
+
+@trusted
+extern "tzobjc_drive_by_name" def host_drive_by_name :: ref TzCounter -> i64
+
+@trusted
+extern "tzobjc_drive_blocking" def host_drive_blocking :: ref TzCounter -> i64 -> i64
+
+@trusted
+extern "tzobjc_check_encodings" def host_check_encodings :: ref TzProbeExport -> ref TzCanvasView -> i64
+
+@trusted
+extern "tzobjc_drive_appkit" def host_drive_appkit :: ref TzCanvasView -> ref TzCounter -> i64
+
+@trusted
+extern "tzobjc_fill_red_rect" def host_fill_red_rect :: CGRect -> unit
+
+@trusted
+extern "tzobjc_stash_for_atexit" def host_stash_for_atexit :: ref TzCounter -> unit
+
+@trusted
+extern "tzobjc_call_canvas_off_main" def host_call_canvas_off_main :: ref TzCanvasView -> i64
+
+def anchor_code :: Anchor.Error -> i64 = \err ->
+    match err with
+    | Anchor.Stale -> -101
+    | Anchor.WrongType -> -102
+    | Anchor.WrongThread -> -103
+    | Anchor.Busy -> -104
+
+def counter_is_equal :: ref TzCounter -> i64 -> Maybe<ref ObjC.Object> -> bool = \self _tok other ->
+    TzCounter.Super.is_equal self other
+
+def counter_hash :: ref TzCounter -> i64 -> i64u = \self _tok ->
+    TzCounter.Super.hash self + 10i64u
+
+def child_hash :: ref TzCounterChild -> i64 -> i64u = \self tok ->
+    let bonus = match tok |> Anchor.read (\(n: ref i64) -> deref n) with
+        | Result.Ok n -> n as i64u
+        | Result.Error _ -> 0i64u
+    TzCounterChild.Super.hash self + bonus
+
+def counter_count_by :: ref TzCounter -> i64 -> i64 -> i64 = \_self tok delta ->
+    match tok |> Anchor.update (\(n: i64) -> n + delta) with
+    | Result.Ok () ->
+        match tok |> Anchor.read (\(n: ref i64) -> deref n) with
+        | Result.Ok n -> n
+        | Result.Error err -> anchor_code err
+    | Result.Error err -> anchor_code err
+
+def counter_ping_missing :: ref TzCounter -> i64 -> i64 = \_self _tok -> 77
+
+def counter_on_action :: ref TzCounter -> i64 -> Maybe<ref ObjC.Object> -> unit = \_self tok sender ->
+    let step = match sender with
+        | Maybe.Some _ -> 10
+        | Maybe.None -> 1
+    let _ = tok |> Anchor.update (\(n: i64) -> n + step)
+    ()
+
+def counter_reenter :: ref TzCounter -> i64 -> i64 -> i64 = \self tok delta ->
+    let outer = tok |> Anchor.update (\(n: i64) ->
+        let _ = host_reenter self 99
+        n + delta)
+    match outer with
+    | Result.Ok () -> host_last_reenter ()
+    | Result.Error err -> anchor_code err
+
+def probe_mix_all :: ref TzProbeExport -> i64 -> bool -> f32 -> i16 -> i8u -> ObjC.Sel -> ObjC.Class -> Maybe<ref ObjC.Object> -> ref mut bool -> ref mut i64 -> f64 = \_self tok flag f s b _sel _cls obj out_flag out_word ->
+    deref out_flag = not flag
+    let has_obj: i64 = match obj with
+        | Maybe.Some _ -> 1
+        | Maybe.None -> 0
+    deref out_word = tok + (s as i64) + (b as i64) + has_obj
+    (f as f64) * 2.0 + (if flag then 0.5 else -0.5)
+
+def probe_make_tracked :: ref TzProbeExport -> i64 -> i64 -> Maybe<TzTracked> = \_self _tok tag ->
+    if tag < 0 then
+        Maybe.None
+    else
+        Maybe.Some (TzTracked.new_with_tag tag)
+
+def probe_selected_range :: ref TzProbeExport -> i64 -> TzRange = \_self _tok ->
+    TzRange { location: 7i64u, length: 3i64u }
+
+def probe_transform_big :: ref TzProbeExport -> i64 -> TzBig6 -> TzBig6 = \_self _tok big ->
+    TzBig6 {
+        a: big.a + 1.0,
+        b: big.b + 2.0,
+        c: big.c + 3.0,
+        d: big.d + 4.0,
+        e: big.e + 5.0,
+        f: big.f + 6.0,
+    }
+
+def canvas_is_flipped :: ref TzCanvasView -> i64 -> bool = \_self _tok -> true
+
+def canvas_accepts_first_responder :: ref TzCanvasView -> i64 -> bool = \_self _tok -> true
+
+def canvas_intrinsic_size :: ref TzCanvasView -> i64 -> CGSize = \_self _tok ->
+    CGSize { width: 12.5, height: 40.0 }
+
+def canvas_draw_rect :: ref TzCanvasView -> i64 -> CGRect -> unit = \_self tok rect ->
+    let _ = tok |> Anchor.update (\(n: i64) -> n + 1)
+    host_fill_red_rect rect
+
+def read_total :: ref Anchor<i64> -> i64 = \state ->
+    match Anchor.token state |> Anchor.read (\(n: ref i64) -> deref n) with
+    | Result.Ok n -> n
+    | Result.Error err -> anchor_code err
+
+def bind_then_drop :: ref TzCounter -> unit = \counter ->
+    let temp = Anchor.create 0
+    ObjC.set_state (Anchor.token (ref temp)) counter
+    let _ = TzCounter.count_by counter 7
+    ()
+
+def run_case :: ref string -> i32 = \mode ->
+    if mode == "counter" then
+        let total = Anchor.create 0
+        let counter = TzCounter.new_ ()
+        ObjC.set_state (Anchor.token (ref total)) (ref counter)
+        let _ = Counting.count_by (ObjC.upcast (ref counter)) 5
+        let _ = Counting.count_by (ObjC.upcast (ref counter)) 37
+        let same = TzCounter.is_equal (ref counter) (Maybe.Some (ObjC.upcast (ref counter)))
+        do! IO.writeln $"{read_total (ref total)} {same}"
+        0
+    elif mode == "invoke" then
+        let probe = TzProbeExport.new_ ()
+        ObjC.set_state 100 (ref probe)
+        let res = host_drive_invoke (ref probe)
+        do! IO.writeln $"{res}"
+        0
+    elif mode == "conforms" then
+        let counter = TzCounter.new_ ()
+        let mask = host_check_conforms (ref counter)
+        do! IO.writeln $"{mask}"
+        0
+    elif mode == "super" then
+        let state = Anchor.create 5
+        let child = TzCounterChild.new_ ()
+        ObjC.set_state (Anchor.token (ref state)) (ref child)
+        let base_obj = NSObject.new_ ()
+        let h_child = TzCounterChild.hash (ref child)
+        let eq_self = TzCounter.is_equal (ObjC.upcast (ref child)) (Maybe.Some (ObjC.upcast (ref child)))
+        let eq_other = TzCounter.is_equal (ObjC.upcast (ref child)) (Maybe.Some (ObjC.upcast (ref base_obj)))
+        let h_dyn = TzCounter.hash (ObjC.upcast (ref child))
+        do! IO.writeln $"{h_child == h_dyn} {eq_self} {eq_other}"
+        0
+    elif mode == "object_result" then
+        let probe = TzProbeExport.new_ ()
+        let ok = host_drive_object_result (ref probe)
+        let after = TzTracked.live_count ()
+        do! IO.writeln $"{ok} {after}"
+        0
+    elif mode == "stale" then
+        let counter = TzCounter.new_ ()
+        let before = TzCounter.count_by (ref counter) 10
+        bind_then_drop (ref counter)
+        let stale_again = TzCounter.count_by (ref counter) 1
+        do! IO.writeln $"{before} {stale_again}"
+        0
+    elif mode == "wrong_thread" then
+        let total = Anchor.create 20
+        let counter = TzCounter.new_ ()
+        ObjC.set_state (Anchor.token (ref total)) (ref counter)
+        let bg = host_drive_wrong_thread (ref counter)
+        do! IO.writeln $"{bg} {read_total (ref total)}"
+        0
+    elif mode == "reentry" then
+        let total = Anchor.create 10
+        let counter = TzCounter.new_ ()
+        ObjC.set_state (Anchor.token (ref total)) (ref counter)
+        let inner = TzCounter.reenter_with (ref counter) 5
+        do! IO.writeln $"{inner} {read_total (ref total)}"
+        0
+    elif mode == "by_name" then
+        let counter = TzCounter.new_ ()
+        let r = host_drive_by_name (ref counter)
+        do! IO.writeln $"{r}"
+        0
+    elif mode == "blocking" then
+        let ch: Channel<i64> = Channel.make 1
+        let signal = Channel.share ch
+        tzroutine {
+            Channel.send signal 300
+        }
+        let total = Anchor.create 0
+        let counter = TzCounter.new_ ()
+        ObjC.set_state (Anchor.token (ref total)) (ref counter)
+        let r = host_drive_blocking (ref counter) 25
+        let from_go = match Channel.recv ch with
+            | Maybe.Some v -> v
+            | Maybe.None -> -1
+        do! IO.writeln $"{r} {read_total (ref total)} {from_go}"
+        0
+    elif mode == "encoding" then
+        let probe = TzProbeExport.new_ ()
+        let canvas = TzCanvasView.new_ ()
+        let r = host_check_encodings (ref probe) (ref canvas)
+        do! IO.writeln $"{r}"
+        0
+    elif mode == "appkit" then
+        let draws = Anchor.create 0
+        let clicks = Anchor.create 0
+        let canvas = TzCanvasView.new_ ()
+        let target = TzCounter.new_ ()
+        ObjC.set_state (Anchor.token (ref draws)) (ref canvas)
+        ObjC.set_state (Anchor.token (ref clicks)) (ref target)
+        let r = host_drive_appkit (ref canvas) (ref target)
+        do! IO.writeln $"{r} {read_total (ref draws) > 0} {read_total (ref clicks)}"
+        0
+    elif mode == "after_main" then
+        let counter = TzCounter.new_ ()
+        host_stash_for_atexit (ref counter)
+        0
+    elif mode == "main_wrong_thread" then
+        let canvas = TzCanvasView.new_ ()
+        let _ = host_call_canvas_off_main (ref canvas)
+        0
+    else
+        1
+
+def main :: Array<string> -> i32 = \args ->
+    if args.length < 1 then
+        2
+    else
+        run_case (ref args[0])

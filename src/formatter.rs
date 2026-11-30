@@ -177,6 +177,12 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
             if let Some((_, span)) = &mut member.returns {
                 *span = Span::default();
             }
+            if let Some(span) = &mut member.override_span {
+                *span = Span::default();
+            }
+            if let Some(span) = &mut member.optional_span {
+                *span = Span::default();
+            }
             if let Some(span) = &mut member.class_method {
                 *span = Span::default();
             }
@@ -188,6 +194,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
                 canonical.ty(parameter);
             }
             canonical.ty(&mut member.result);
+            if let Some(imp) = &mut member.implementation {
+                canonical.ident(imp);
+            }
         }
     };
     for class in &mut program.extern_classes {
@@ -196,6 +205,7 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
             *span = Span::default();
         }
         for span in [
+            &mut class.export,
             &mut class.sync,
             &mut class.main,
             &mut class.trusted,
@@ -209,6 +219,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         canonical.hints.objc_headers.insert(class.name.span.end);
         canonical.ident(&mut class.name);
         canonical.ty(&mut class.base);
+        for protocol in &mut class.protocols {
+            canonical.ty(protocol);
+        }
         objc_members(&mut canonical, &mut class.members);
     }
     for category in &mut program.extern_categories {
@@ -220,6 +233,21 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         canonical.ident(&mut category.name);
         canonical.ty(&mut category.class);
         objc_members(&mut canonical, &mut category.members);
+    }
+    for protocol in &mut program.extern_protocols {
+        Canonical::doc(&mut protocol.doc);
+        if let Some((_, span)) = &mut protocol.runtime_name {
+            *span = Span::default();
+        }
+        if let Some(span) = &mut protocol.trusted {
+            *span = Span::default();
+        }
+        canonical.hints.objc_headers.insert(protocol.name.span.end);
+        canonical.ident(&mut protocol.name);
+        for base in &mut protocol.bases {
+            canonical.ty(base);
+        }
+        objc_members(&mut canonical, &mut protocol.members);
     }
     for constant in &mut program.constants {
         Canonical::doc(&mut constant.doc);

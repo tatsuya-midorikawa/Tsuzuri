@@ -1414,6 +1414,12 @@ impl OptInNames {
                     )
                     .chain(
                         program
+                            .extern_protocols
+                            .iter()
+                            .map(|protocol| (&protocol.name, protocol.visibility)),
+                    )
+                    .chain(
+                        program
                             .type_aliases
                             .iter()
                             .map(|alias| (&alias.name, alias.visibility)),

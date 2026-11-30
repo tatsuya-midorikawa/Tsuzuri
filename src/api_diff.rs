@@ -1458,6 +1458,7 @@ fn add_items(
         extern_types,
         extern_classes,
         extern_categories,
+        extern_protocols,
         records,
         unions,
         functions,
@@ -1707,6 +1708,34 @@ fn add_items(
         )
         .documented(declaration.doc.as_ref());
         item.members = objc_members(&declaration.members);
+        add(item);
+    }
+    for declaration in extern_protocols {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let mut item = Item::new(
+            "extern protocol",
+            qualified(&declaration.name.text),
+            declaration.header(),
+        )
+        .documented(declaration.doc.as_ref());
+        item.members = declaration
+            .members
+            .iter()
+            .map(|member| {
+                let text = member.header();
+                Member {
+                    kind: "protocol member",
+                    name: member.name.text.clone(),
+                    shown: text.clone(),
+                    text,
+                    default: member.optional_span.is_some(),
+                    pure: None,
+                    contract: None,
+                }
+            })
+            .collect();
         add(item);
     }
     for declaration in records {
@@ -2192,6 +2221,11 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
+            // M03: adding a required protocol member breaks conforming `extern class export`
+            // declarations, whereas adding an `optional` member (`default == true`) is compatible.
+            "protocol member" if !member.default => {
+                (true, "conforming classes do not define the selector")
+            }
             _ if member.default => (false, ""),
             _ => (true, "existing instances do not define the method"),
         };
@@ -2234,7 +2268,7 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
     if new
         .members
         .iter()
-        .all(|member| !matches!(member.kind, "method" | "objc member"))
+        .all(|member| !matches!(member.kind, "method" | "objc member" | "protocol member"))
     {
         let common = |item: &Item, other: &BTreeMap<String, usize>| -> Vec<String> {
             item.members

@@ -303,10 +303,12 @@ pub struct Program {
     pub constants: Vec<ConstDecl>,
     pub externs: Vec<SignatureDecl>,
     pub extern_types: Vec<ExternTypeDecl>,
-    /// `extern class` declarations: Objective-C classes as types (M01).
+    /// `extern class` declarations: Objective-C classes as types (M01, M03).
     pub extern_classes: Vec<ExternClassDecl>,
     /// `extern category` declarations: more members of an Objective-C class (M02).
     pub extern_categories: Vec<ExternCategoryDecl>,
+    /// `extern protocol` declarations: Objective-C protocols as types (M03).
+    pub extern_protocols: Vec<ExternProtocolDecl>,
     pub records: Vec<RecordDecl>,
     pub unions: Vec<UnionDecl>,
     pub functions: Vec<FunctionDecl>,
@@ -1003,12 +1005,16 @@ pub struct ExternClassDecl {
     pub visibility: Visibility,
     /// The class's name in the Objective-C runtime, when it differs from `name`.
     pub runtime_name: Option<(String, Span)>,
+    /// The span of `export`: a class defined in Tsuzuri and registered at load time (M03).
+    pub export: Option<Span>,
     /// The span of `sync`: the values are Send and Sync.
     pub sync: Option<Span>,
     /// The span of `main`: only the process main thread may use the values (M09).
     pub main: Option<Span>,
     pub name: Ident,
     pub base: TypeExpr,
+    /// Declared protocol conformances after `with` (M03).
+    pub protocols: Vec<TypeExpr>,
     /// Whether a `{ ... }` body follows, which may be empty.
     pub body: bool,
     pub members: Vec<ObjcMember>,
@@ -1038,6 +1044,9 @@ impl ExternClassDecl {
             header.push(' ');
         }
         header.push_str("class ");
+        if self.export.is_some() {
+            header.push_str("export ");
+        }
         if self.sync.is_some() {
             header.push_str("sync ");
         }
@@ -1047,6 +1056,62 @@ impl ExternClassDecl {
         header.push_str(name);
         header.push_str(" : ");
         header.push_str(&crate::docgen::type_text(&self.base));
+        if !self.protocols.is_empty() {
+            header.push_str(" with ");
+            for (index, protocol) in self.protocols.iter().enumerate() {
+                if index > 0 {
+                    header.push_str(", ");
+                }
+                header.push_str(&crate::docgen::type_text(protocol));
+            }
+        }
+        header
+    }
+}
+
+/// `extern ["RuntimeName"] protocol Name [: Base, ...] [{ members }]`: an Objective-C protocol
+/// as a type and conformance target (M03).
+#[derive(Clone, Debug)]
+pub struct ExternProtocolDecl {
+    pub doc: Option<Documentation>,
+    pub visibility: Visibility,
+    pub runtime_name: Option<(String, Span)>,
+    pub name: Ident,
+    pub bases: Vec<TypeExpr>,
+    pub body: bool,
+    pub members: Vec<ObjcMember>,
+    /// The span of `@trusted` before the declaration (E15).
+    pub trusted: Option<Span>,
+}
+
+impl ExternProtocolDecl {
+    pub fn runtime_name(&self) -> &str {
+        self.runtime_name
+            .as_ref()
+            .map_or(self.name.text.as_str(), |(name, _)| name.as_str())
+    }
+
+    pub fn header(&self) -> String {
+        self.header_with(&self.name.text)
+    }
+
+    pub fn header_with(&self, name: &str) -> String {
+        let mut header = String::from("extern ");
+        if let Some((runtime, _)) = &self.runtime_name {
+            header.push_str(&LinkName::quote_str(runtime));
+            header.push(' ');
+        }
+        header.push_str("protocol ");
+        header.push_str(name);
+        if !self.bases.is_empty() {
+            header.push_str(" : ");
+            for (index, base) in self.bases.iter().enumerate() {
+                if index > 0 {
+                    header.push_str(", ");
+                }
+                header.push_str(&crate::docgen::type_text(base));
+            }
+        }
         header
     }
 }
@@ -1074,12 +1139,16 @@ impl ExternCategoryDecl {
     }
 }
 
-/// A method of an `extern class` or `extern category`: `[class] ["selector:"] name :: Type` (M02).
+/// A method of an `extern class`, `extern category` or `extern protocol` (M02, M03).
 #[derive(Clone, Debug)]
 pub struct ObjcMember {
     pub doc: Option<Documentation>,
     /// `@returns_retained` (`true`) or `@returns_not_retained` (`false`) and its span.
     pub returns: Option<(bool, Span)>,
+    /// The span of a leading `override` on an `extern class export` member (M03).
+    pub override_span: Option<Span>,
+    /// The span of a leading `optional` on an `extern protocol` member (M03).
+    pub optional_span: Option<Span>,
     /// The span of a leading `class`: a class method.
     pub class_method: Option<Span>,
     /// The Objective-C selector when it is written; a member without arguments may leave it out.
@@ -1088,6 +1157,8 @@ pub struct ObjcMember {
     /// The parameters after the receiver; `unit` alone for a method without arguments.
     pub parameters: Vec<TypeExpr>,
     pub result: TypeExpr,
+    /// The top-level function that implements a member of an `extern class export` (`= impl`, M03).
+    pub implementation: Option<Ident>,
 }
 
 impl ObjcMember {
@@ -1098,7 +1169,7 @@ impl ObjcMember {
             .map_or(self.name.text.as_str(), |(selector, _)| selector)
     }
 
-    /// The member as its declaration writes it, on one line.
+    /// The member as its declaration writes its public contract, on one line.
     pub fn header(&self) -> String {
         let mut header = String::new();
         if let Some((retained, _)) = self.returns {
@@ -1107,6 +1178,12 @@ impl ObjcMember {
             } else {
                 "@returns_not_retained "
             });
+        }
+        if self.override_span.is_some() {
+            header.push_str("override ");
+        }
+        if self.optional_span.is_some() {
+            header.push_str("optional ");
         }
         if self.class_method.is_some() {
             header.push_str("class ");

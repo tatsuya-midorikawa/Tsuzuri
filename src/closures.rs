@@ -728,7 +728,10 @@ fn lower_expression(
             if matches!(
                 &callee.kind,
                 Function(FunctionRef::Builtin(instance))
-                    if matches!(instance.builtin, Builtin::ObjcSel | Builtin::ObjcLiteral)
+                    if matches!(
+                        instance.builtin,
+                        Builtin::ObjcSel | Builtin::ObjcLiteral | Builtin::ObjcCallBlock
+                    )
             ) =>
         {
             for argument in arguments {
@@ -739,7 +742,7 @@ fn lower_expression(
             if matches!(
                 &callee.kind,
                 Function(FunctionRef::Builtin(instance))
-                    if matches!(instance.builtin, Builtin::FnPtrOf)
+                    if matches!(instance.builtin, Builtin::FnPtrOf | Builtin::ObjcBlock)
             ) =>
         {
             for argument in arguments {

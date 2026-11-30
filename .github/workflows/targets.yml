@@ -179,7 +179,11 @@ jobs:
       # and -O3, with codegen units, compact strings and the bundled toolchain, and the -O3 assembly of the helpers.
       # M23: object out-parameters (ref mut Maybe<C>) against an ARC host and Foundation, also with NSZombieEnabled=YES,
       # and weak references (ObjC.Weak) against a host without ARC, with the boxes counted by --allocator counting.
-      - name: Objective-C classes, message sends, autorelease pools, exceptions, out-parameters and weak references (M01, M02, M05, M10, M23)
+      # M03: Objective-C classes defined in Tsuzuri (extern class export, extern protocol, Super, ObjC.set_state, and
+      # Phase 2 struct-by-value IMPs) against an ARC host, Foundation and headless AppKit.
+      # M04: Objective-C / Apple C Blocks (ObjC.Block, ObjC.block, ObjC.copy_block, ObjC.call_block, and Phase 2
+      # received/returned Blocks) against an ARC host, Foundation and libdispatch.
+      - name: Objective-C classes, message sends, autorelease pools, exceptions, out-parameters, weak references, exported classes and Blocks (M01, M02, M03, M04, M05, M10, M23)
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
@@ -190,6 +194,8 @@ jobs:
           node tests/objc_exceptions.mjs target/release/tsuzuri
           node tests/objc_out_params.mjs target/release/tsuzuri
           node tests/objc_weak.mjs target/release/tsuzuri
+          node tests/objc_export_classes.mjs target/release/tsuzuri
+          node tests/objc_blocks.mjs target/release/tsuzuri
       # M19: an executable whose standard error is closed or /dev/null (as under Finder, the Dock, `open` and launchd)
       # sends its trap and runtime reports to unified logging, with Apple's ld and with the bundled toolchain; a pipe
       # and a file get the bytes they got before. The entries are read back with `log show` by process ID; where the

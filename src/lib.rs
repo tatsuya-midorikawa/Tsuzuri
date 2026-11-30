@@ -48,6 +48,7 @@ pub mod mcp;
 pub mod notarize;
 pub mod numeric;
 pub mod objc;
+pub(crate) mod objc_encoding;
 pub mod overflow;
 pub mod ownership;
 pub mod package;
