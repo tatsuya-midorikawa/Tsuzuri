@@ -422,6 +422,7 @@ pub(crate) const LINK_BITCODE: [&str; 3] = ["-Xclang", "-mlink-bitcode-file", "-
 
 const WEAK_ALLOC_HEADER: &str = "define weak ptr @tsuzuri_alloc(i64 %size) nounwind";
 const WEAK_FREE_HEADER: &str = "define weak void @tsuzuri_free(ptr %value) nounwind";
+const WEAK_FREE_TENSOR_PREFIX: &str = "define weak void @tsuzuri_free_tensor_";
 
 /// W05: the copy of `tsuzuri_alloc` and `tsuzuri_free` that a Windows DLL exports. `link.exe`
 /// cannot export a weak definition without COMDAT and LLD names a weak import `.weak.<name>.default.<symbol>`,
@@ -430,7 +431,10 @@ const WEAK_FREE_HEADER: &str = "define weak void @tsuzuri_free(ptr %value) nounw
 pub(crate) fn with_exported_allocator(ir: String) -> String {
     let mut output = String::with_capacity(ir.len() + 16);
     for line in ir.lines() {
-        if line.starts_with(WEAK_ALLOC_HEADER) || line.starts_with(WEAK_FREE_HEADER) {
+        if line.starts_with(WEAK_ALLOC_HEADER)
+            || line.starts_with(WEAK_FREE_HEADER)
+            || line.starts_with(WEAK_FREE_TENSOR_PREFIX)
+        {
             let _ = writeln!(output, "define dllexport {}", &line["define weak ".len()..]);
         } else {
             let _ = writeln!(output, "{line}");
@@ -3029,6 +3033,11 @@ entry:\n\
         } else {
             runtime_symbols.append(&mut output, &host_abi::native_allocator());
         }
+        if !wasm {
+            for elem in host_abi::exported_tensor_results(module) {
+                runtime_symbols.append(&mut output, &host_abi::tensor_free_ir(elem));
+            }
+        }
     }
     // The driver links `cpu.c` when a line declares a `tsuzuri_cpu_` function (F08). The runtime
     // pieces end with a newline (TZ15); the check keeps each declaration on a line of its own
@@ -5371,6 +5380,19 @@ pub(crate) fn validate_wasm_externs(
             return Err(Diagnostic::of(
                 DiagnosticKind::AbiNativeOnly,
                 "'Maybe' at the C ABI passes None as a null pointer, which only native targets support; build for a native target",
+                function.span,
+            ));
+        }
+        if function.exported
+            && crate::abi::uses_tensor_abi(
+                &function.signature.parameters,
+                &function.signature.result,
+                &types,
+            )
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AbiNativeOnly,
+                "Tensor and Tensor.View at the C ABI are supported only on native targets; build for a native target",
                 function.span,
             ));
         }
@@ -11114,6 +11136,10 @@ fn emit_builtin(
         | Builtin::GpuFeatures
         | Builtin::GpuRun
         | Builtin::GpuSelect
+        | Builtin::GpuSelectOp
+        | Builtin::GpuRunMap2
+        | Builtin::GpuRunReduce
+        | Builtin::GpuRunMatmul
         | Builtin::GpuLast => gpu_host::emit(instance, module, intrinsics, globals, &symbol),
         Builtin::DomainRun | Builtin::DomainMessage => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)

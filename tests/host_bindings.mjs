@@ -80,7 +80,7 @@ try {
   execute(clang, [...winTargetArgs, "-c", ...picFlags, "-O2", join(repository, "tests/host_bindings_host.c"), "-o", host]);
   // The bindings come from the sources alone and are byte-identical every time.
   const directories = {};
-  for (const kind of ["py", "cpp", "cs"]) mkdirSync((directories[kind] = join(root, kind)));
+  for (const kind of ["py", "cpp", "cs", "swift"]) mkdirSync((directories[kind] = join(root, kind)));
   mkdirSync(join(root, "again"));
   const bindings = (kind, output, ...flags) => {
     // The file name names the library, so the second copy keeps it in another directory.
@@ -94,6 +94,8 @@ try {
   bindings("cpp", join(directories.cpp, "native_trap.hpp"), "--trap-mode", "return");
   bindings("cs", join(directories.cs, "native.cs"));
   bindings("cs", join(directories.cs, "native_trap.cs"), "--trap-mode", "return");
+  bindings("swift", join(directories.swift, "native.swift"));
+  bindings("swift", join(directories.swift, "native_trap.swift"), "--trap-mode", "return");
   execute(compiler, ["build", fixture, "--emit", "header", "--allocator", "counting", "-o", join(directories.cpp, "native.h")]);
   execute(compiler, ["build", fixture, "--emit", "header", "--trap-mode", "return", "-o", join(directories.cpp, "native_trap.h")]);
 
@@ -334,6 +336,98 @@ try {
     console.log("host bindings: C# skipped (no .NET 8 or later SDK)");
   }
 
+  // Swift (M11): bridging header (`-import-objc-header`) and module map (`NativeC`), in Swift 5,
+  // Swift 6, and `-default-isolation MainActor`, plus `--trap-mode return` and NS02 Optional.
+  const swiftc = process.env.TSUZURI_SWIFTC ?? "swiftc";
+  const swiftVersion = process.platform === "darwin" ? available(swiftc, ["--version"])?.split("\n")[0] : null;
+  if (swiftVersion) {
+    const swiftDir = directories.swift;
+    copyFileSync(join(directories.cpp, "native.h"), join(swiftDir, "native.h"));
+    copyFileSync(join(directories.cpp, "native_trap.h"), join(swiftDir, "native_trap.h"));
+    copyFileSync(join(root, "-O3", `${libPrefix}native.${extension}`), join(swiftDir, `${libPrefix}native.${extension}`));
+    copyFileSync(trapLibrary, join(swiftDir, `${libPrefix}native_trap.${extension}`));
+    const swiftTest = join(repository, "tests/host_bindings_test.swift");
+    const rpathArgs = ["-Xlinker", "-rpath", "-Xlinker", swiftDir];
+    const supportsMainActorDefault = spawnSync(
+      swiftc,
+      ["-typecheck", "-swift-version", "6", "-default-isolation", "MainActor", "-import-objc-header", join(swiftDir, "native.h"), join(swiftDir, "native.swift")],
+      { encoding: "utf8" },
+    ).status === 0;
+
+    for (const opt of ["-Onone", "-O"]) {
+      const exe = join(swiftDir, `swift_bridge_${opt}`);
+      execute(swiftc, ["-swift-version", "6", "-warnings-as-errors", opt, "-import-objc-header", join(swiftDir, "native.h"), join(swiftDir, "native.swift"), swiftTest, join(swiftDir, `${libPrefix}native.${extension}`), ...rpathArgs, "-o", exe]);
+      execute(exe, []);
+      const trapped = execute(exe, ["trap"], { allowFailure: true });
+      assert.ok(trapped.status !== 0 || trapped.signal !== null, "unwrapped trap ends the Swift host process");
+    }
+    execute(swiftc, ["-swift-version", "5", "-warnings-as-errors", "-import-objc-header", join(swiftDir, "native.h"), join(swiftDir, "native.swift"), swiftTest, join(swiftDir, `${libPrefix}native.${extension}`), ...rpathArgs, "-o", join(swiftDir, "swift5")]);
+    execute(join(swiftDir, "swift5"), []);
+
+    if (supportsMainActorDefault) {
+      const actorExe = join(swiftDir, "swift_main_actor");
+      execute(swiftc, ["-swift-version", "6", "-default-isolation", "MainActor", "-warnings-as-errors", "-import-objc-header", join(swiftDir, "native.h"), join(swiftDir, "native.swift"), swiftTest, join(swiftDir, `${libPrefix}native.${extension}`), ...rpathArgs, "-o", actorExe]);
+      execute(actorExe, []);
+    }
+
+    // Module map path without `-import-objc-header`.
+    const modDir = join(swiftDir, "mod");
+    mkdirSync(modDir);
+    copyFileSync(join(swiftDir, "native.h"), join(modDir, "native.h"));
+    writeFileSync(join(modDir, "module.modulemap"), 'module NativeC {\n  header "native.h"\n  export *\n}\n');
+    const modExe = join(swiftDir, "swift_modmap");
+    execute(swiftc, ["-swift-version", "6", "-warnings-as-errors", "-I", modDir, join(swiftDir, "native.swift"), swiftTest, join(swiftDir, `${libPrefix}native.${extension}`), ...rpathArgs, "-o", modExe]);
+    execute(modExe, []);
+
+    // `--trap-mode return` throws `NativeTrap.TrapError` and recovers cleanly.
+    const trapArgs = ["-swift-version", "6", "-warnings-as-errors", "-DTRAP_MODE", ...(supportsMainActorDefault ? ["-default-isolation", "MainActor"] : []), "-import-objc-header", join(swiftDir, "native_trap.h"), join(swiftDir, "native_trap.swift"), swiftTest, join(swiftDir, `${libPrefix}native_trap.${extension}`), ...rpathArgs, "-o", join(swiftDir, "swift_trap")];
+    execute(swiftc, trapArgs);
+    execute(join(swiftDir, "swift_trap"), []);
+
+    // NS02 Optional (`Maybe<H>`, `Maybe<ref R>`) and NC12 numeric slice (`[f32]`, `[i16]`) round-trip in Swift.
+    const optDir = join(swiftDir, "optional");
+    mkdirSync(optDir);
+    writeFileSync(
+      join(optDir, "Main.tz"),
+      [
+        "extern type Token",
+        "record Boxed { count: i64 }",
+        "export def keep_token :: own Maybe<Token> -> Maybe<ref Boxed> -> Maybe<Token>",
+        "fn keep_token tok boxed = match boxed with",
+        "    | Maybe.Some b -> if b.count > 0 then tok else Maybe.None",
+        "    | Maybe.None -> Maybe.None",
+        "export def dot_f32 :: ref [f32] -> ref [i16] -> f32",
+        "fn dot_f32 xs ys =",
+        "    let mut acc: f32 = 0.0f32",
+        "    for i in 0 ..< xs.length do",
+        "        acc = acc + xs[i] * (ys[i] as f32)",
+        "    acc",
+        "",
+      ].join("\n"),
+    );
+    execute(compiler, ["build", optDir, "--emit", "header", "-o", join(optDir, "opt.h")]);
+    execute(compiler, ["build", optDir, "--emit", "bindings-swift", "-o", join(optDir, "opt.swift")]);
+    execute(compiler, ["build", optDir, "--emit", "object", "-o", join(optDir, "opt.o")]);
+    writeFileSync(
+      join(optDir, "main.swift"),
+      [
+        'let tok = Opt.Token(raw: OpaquePointer(bitPattern: 0x5678)!)',
+        'assert(Opt.keep_token(tok, tz_record_4Main_5Boxed(count: 3)) == tok)',
+        'assert(Opt.keep_token(tok, tz_record_4Main_5Boxed(count: 0)) == nil)',
+        'assert(Opt.keep_token(tok, nil) == nil)',
+        'assert(Opt.keep_token(nil, tz_record_4Main_5Boxed(count: 3)) == nil)',
+        'assert(Opt.dot_f32([1.5, 2.0], [2, -3]) == -3.0)',
+        "",
+      ].join("\n"),
+    );
+    const optExe = join(optDir, "opt_swift");
+    execute(swiftc, ["-swift-version", "6", "-warnings-as-errors", "-import-objc-header", join(optDir, "opt.h"), join(optDir, "opt.swift"), join(optDir, "main.swift"), join(optDir, "opt.o"), "-o", optExe]);
+    execute(optExe, []);
+    console.log(`host bindings: Swift passed (${swiftVersion})`);
+  } else if (process.platform === "darwin") {
+    console.log("host bindings: Swift skipped (no swiftc)");
+  }
+
   // The build cache: a library records its file name as its install name (soname / import-library DLL name), so a build to
   // another name does not restore the cached library; the same name in another directory does.
   const cacheable = join(root, "cacheable");
@@ -365,6 +459,8 @@ try {
   rejected(["build", fixture, "--emit", "bindings-cs", "--target", "wasm32", "-o", `${out}.cs`], "E2000", 2, "'--emit bindings-cs' requires '--target native'");
   rejected(["build", fixture, "--emit", "bindings-py", "-o", `${out}.txt`], "E2000", 2, "bindings output must end with '.py'; its file name, without the extension, names the shared library");
   rejected(["build", fixture, "--emit", "bindings-cpp", "-o", `${out}.h`], "E2000", 2, "bindings output must end with '.hpp'");
+  rejected(["build", fixture, "--emit", "bindings-swift", "-o", `${out}.h`], "E2000", 2, "bindings output must end with '.swift'");
+  rejected(["build", fixture, "--emit", "bindings-swift", "--trap-info", "-o", `${out}.swift`], "E2000", 2, "--trap-info is not valid for bindings output; pass it when building the shared library");
   rejected(["build", fixture, "--emit", "bindings-cpp", "--trap-info", "-o", `${out}.hpp`], "E2000", 2, "--trap-info is not valid for bindings output; pass it when building the shared library");
   rejected(["build", fixture, "--emit", "bindings-cs", "--allocator", "counting", "-o", `${out}.cs`], "E2000", 2, "--allocator is not valid for bindings output; pass it when building the shared library");
   rejected(["build", fixture, "--emit", "shared", "--allocator", "host", "-o", `${out}.${extension}`], "E2000", 2, "--allocator host cannot be combined with --emit shared");
@@ -376,7 +472,7 @@ try {
   writeFileSync(join(empty, "Lib.tz"), "def one :: i64\nfn one = 1\n");
   rejected(["build", join(empty, "Lib.tz"), "--emit", "shared", "-o", `${out}.${extension}`], "E2004", 1, "a shared library needs at least one 'export def' entry point");
   rejected(["build", join(empty, "Lib.tz"), "--emit", "bindings-cs", "-o", `${out}.cs`], "E2004", 1, "bindings need at least one 'export def' entry point");
-  for (const suffix of [`.${extension}`, ".lib", ".so", ".cs", ".py", ".hpp", ".txt", ".h"]) assert.ok(!existsSync(`${out}${suffix}`));
+  for (const suffix of [`.${extension}`, ".lib", ".so", ".cs", ".py", ".hpp", ".swift", ".txt", ".h"]) assert.ok(!existsSync(`${out}${suffix}`));
   console.log("host bindings: command line checks passed");
 
   // NS02: nullable `Maybe<H>`, `Maybe<ref H>`, and `Maybe<ref R>` in `export def` across C, C++, Python, and C# (normal and --trap-mode return where supported).
@@ -797,6 +893,300 @@ try {
     execute("dotnet", [join(nc12CsOut, "nc12.dll"), nc12Lib], { env: environment });
   }
   console.log("host bindings: NC12 numeric export buffers and host bindings passed");
+
+  // NC14: zero-copy strided `ref Tensor.View<T>` inputs and owned `Tensor<T>` results across C, Python
+  // `memoryview` (NumPy-free, read-only, negative-stride), NumPy (`__array_interface__`), and DLPack
+  // (`__dlpack__` / `__dlpack_device__` / `from_dlpack`), with C ABI boundary checks and zero-leak verification.
+  const nc14Dir = join(root, "nc14");
+  const nc14Out = join(nc14Dir, "out");
+  mkdirSync(nc14Out, { recursive: true });
+  const nc14PtrC = join(nc14Dir, "nc14_ptr.c");
+  const nc14PtrObj = join(nc14Dir, `nc14_ptr.${objExt}`);
+  writeFileSync(nc14PtrC, [
+    "#include <stdint.h>",
+    "int64_t nc14_slice_addr(const double *ptr, int64_t len) { (void)len; return (int64_t)(uintptr_t)ptr; }",
+    "",
+  ].join("\n"));
+  execute(clang, [...winTargetArgs, "-c", ...picFlags, "-O2", nc14PtrC, "-o", nc14PtrObj]);
+  writeFileSync(join(nc14Dir, "Main.tz"), [
+    'extern "nc14_slice_addr" def slice_addr :: ref [f64] -> i64',
+    "export def element0_addr :: ref Tensor.View<f64> -> i64",
+    "fn element0_addr v =",
+    "    if Tensor.count v == 0 then 0",
+    "    else slice_addr (Tensor.data v) + (Tensor.offset v) * 8",
+    "export def scale_add :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> f64 -> Tensor<f64>",
+    "fn scale_add a b scale =",
+    "    match Tensor.map2 (\\x y -> x * scale + y) a b with",
+    "    | Ok out -> out",
+    "    | Error _ ->",
+    "        assert false",
+    "        Tensor.zeros [0]",
+    "export def sum_f32_3d :: ref Tensor.View<f32> -> f32",
+    "fn sum_f32_3d v = Tensor.fold (\\acc x -> acc + x) 0.0f32 v",
+    "export def sum_i16 :: ref Tensor.View<i16> -> i64",
+    "fn sum_i16 v = Tensor.fold (\\acc x -> acc + (x as i64)) 0 v",
+    "export def mask_not :: ref Tensor.View<bool> -> Tensor<bool>",
+    "fn mask_not v = Tensor.map (\\b -> !b) v",
+    "export def conj_c64 :: ref Tensor.View<Complex<f64>> -> Tensor<Complex<f64>>",
+    "fn conj_c64 v = Tensor.map (\\z -> Complex.of z.re (0.0 - z.im)) v",
+    "",
+  ].join("\n"));
+  const nc14Lib = join(nc14Out, `${libPrefix}nc14.${extension}`);
+  execute(compiler, ["build", nc14Dir, "--emit", "shared", "--allocator", "counting", "-O2", "--link", nc14PtrObj, "-o", nc14Lib]);
+  execute(compiler, ["build", nc14Dir, "--emit", "header", "--allocator", "counting", "-o", join(nc14Out, "nc14.h")]);
+  execute(compiler, ["build", nc14Dir, "--emit", "bindings-py", "-o", join(nc14Out, "nc14.py")]);
+  const nc14TrapLib = join(nc14Out, `${libPrefix}nc14_trap.${extension}`);
+  if (supportsTrapReturn) {
+    execute(compiler, ["build", nc14Dir, "--emit", "shared", "--trap-mode", "return", "-O2", "--link", nc14PtrObj, "-o", nc14TrapLib]);
+    execute(compiler, ["build", nc14Dir, "--emit", "header", "--trap-mode", "return", "-o", join(nc14Out, "nc14_trap.h")]);
+    execute(compiler, ["build", nc14Dir, "--emit", "bindings-py", "--trap-mode", "return", "-o", join(nc14Out, "nc14_trap.py")]);
+  }
+  rejected(["build", nc14Dir, "--target", "wasm32", "-o", join(nc14Out, "nc14.wasm")], "E1008", 1);
+  rejected(["build", nc14Dir, "--target", "wasm32", "--emit", "bindings-js", "-o", join(nc14Out, "nc14.mjs")], "E1008", 1);
+  rejected(["build", nc14Dir, "--emit", "bindings-cs", "-o", join(nc14Out, "nc14.cs")], "E1008", 1);
+  rejected(["build", nc14Dir, "--emit", "bindings-cpp", "-o", join(nc14Out, "nc14.hpp")], "E1008", 1);
+  rejected(["build", nc14Dir, "--emit", "bindings-swift", "-o", join(nc14Out, "nc14.swift")], "E1008", 1);
+
+  const nc14HostC = join(nc14Dir, "nc14_host.c");
+  writeFileSync(nc14HostC, [
+    "#undef NDEBUG",
+    "#include <assert.h>",
+    "#include <limits.h>",
+    "#include <stdint.h>",
+    supportsTrapReturn ? '#include "nc14_trap.h"' : '#include "nc14.h"',
+    "int main(void) {",
+    "  const double buf_a[6] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };",
+    "  const double buf_b[6] = { 10.0, 20.0, 30.0, 40.0, 50.0, 60.0 };",
+    "  const int64_t shape[2] = { 2, 3 };",
+    "  const int64_t strides_c[2] = { 3, 1 };",
+    "  const int64_t strides_rev[2] = { -3, -1 };",
+    "  tsuzuri_tensor_view_f64 va = { buf_a, 6, 0, 2, shape, strides_c };",
+    "  tsuzuri_tensor_view_f64 vb = { buf_b, 6, 5, 2, shape, strides_rev };",
+    "  tsuzuri_tensor_buffer_f64 out = { 0, 0, 0, 0 };",
+    supportsTrapReturn
+      ? "  tsuzuri_trap_info trap = { 0, 0 };\n  assert(tsuzuri_try_scale_add(&trap, &out, &va, &vb, 2.0) == 0);"
+      : "  tz_scale_add(&out, &va, &vb, 2.0);",
+    "  assert(out.rank == 2 && out.shape[0] == 2 && out.shape[1] == 3 && out.data_len == 6);",
+    "  assert(out.data[0] == 62.0 && out.data[1] == 54.0 && out.data[5] == 22.0);",
+    "  tsuzuri_free_tensor_f64(&out);",
+    "  tsuzuri_free_tensor_f64(&out);",
+    ...(supportsTrapReturn
+      ? [
+          "  int64_t dummy = 0;",
+          "  tsuzuri_tensor_view_f64 bad_rank = { buf_a, 6, 0, -1, shape, strides_c };",
+          "  assert(tsuzuri_try_element0_addr(&trap, &dummy, &bad_rank) == 1);",
+          "  tsuzuri_tensor_view_f64 bad_off = { buf_a, 6, 6, 2, shape, strides_c };",
+          "  assert(tsuzuri_try_element0_addr(&trap, &dummy, &bad_off) == 1);",
+          "  tsuzuri_tensor_view_f64 bad_neg = { buf_a, 6, 0, 2, shape, strides_rev };",
+          "  assert(tsuzuri_try_element0_addr(&trap, &dummy, &bad_neg) == 1);",
+          "  tsuzuri_tensor_view_f64 bad_align = { (const double *)((const char *)buf_a + 1), 5, 0, 1, shape, &strides_c[1] };",
+          "  assert(tsuzuri_try_element0_addr(&trap, &dummy, &bad_align) == 1);",
+          "  const int64_t huge_stride[2] = { INT64_MAX, 1 };",
+          "  tsuzuri_tensor_view_f64 bad_ovf = { buf_a, 6, 0, 2, shape, huge_stride };",
+          "  assert(tsuzuri_try_element0_addr(&trap, &dummy, &bad_ovf) == 1);",
+          "  const uint8_t bad_bool_bytes[2] = { 1, 2 };",
+          "  const int64_t shape1[1] = { 2 };",
+          "  const int64_t stride1[1] = { 1 };",
+          "  tsuzuri_tensor_view_bool bad_bool = { bad_bool_bytes, 2, 0, 1, shape1, stride1 };",
+          "  tsuzuri_tensor_buffer_bool bool_out = { 0, 0, 0, 0 };",
+          "  assert(tsuzuri_try_mask_not(&trap, &bool_out, &bad_bool) == 1);",
+        ]
+      : [
+          "  tsuzuri_allocation_stats stats = { 0, 0, 0 };",
+          "  tsuzuri_alloc_stats(&stats);",
+          "  assert(stats.live_bytes == 0);",
+        ]),
+    "  return 0;",
+    "}",
+    "",
+  ].join("\n"));
+  const nc14HostBin = join(nc14Out, `nc14_host${exeExt}`);
+  const nc14TargetLib = supportsTrapReturn ? nc14TrapLib : nc14Lib;
+  execute(clang, [...winTargetArgs, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", nc14Out, nc14HostC, ...linkLibraryArgs(nc14TargetLib, nc14Out), "-o", nc14HostBin]);
+  execute(nc14HostBin, [], isWindows ? { env: { ...process.env, PATH: `${nc14Out};${process.env.PATH}` } } : {});
+
+  if (pythonVersion) {
+    const nc14PyTest = join(nc14Dir, "test_nc14.py");
+    writeFileSync(nc14PyTest, [
+      "import array, ctypes, gc, struct, sys",
+      `sys.path.insert(0, ${JSON.stringify(nc14Out)})`,
+      `lib_path = ${JSON.stringify(nc14Lib)}`,
+      `trap_lib_path = ${JSON.stringify(supportsTrapReturn ? nc14TrapLib : "")}`,
+      "",
+      "class _AllocStats(ctypes.Structure):",
+      "    _fields_ = [('allocations', ctypes.c_uint64), ('frees', ctypes.c_uint64), ('live_bytes', ctypes.c_uint64)]",
+      "",
+      "def live_bytes(cdll):",
+      "    fn = cdll.tsuzuri_alloc_stats",
+      "    fn.argtypes = (ctypes.POINTER(_AllocStats),)",
+      "    fn.restype = None",
+      "    st = _AllocStats()",
+      "    fn(ctypes.byref(st))",
+      "    return st.live_bytes",
+      "",
+      "# --- Part 1: NumPy-free mode (pure ctypes + memoryview, read-only & negative-stride) ---",
+      "saved_np = sys.modules.get('numpy', ...)",
+      "sys.modules['numpy'] = None",
+      "try:",
+      "    import nc14",
+      "    lib = nc14.load(lib_path)",
+      "    raw_a = array.array('d', [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])",
+      "    mv_a = memoryview(raw_a).cast('B').cast('d', shape=(2, 3))",
+      "    assert lib.element0_addr(mv_a) == raw_a.buffer_info()[0]",
+      "    # Read-only bytes buffer: ctypes.from_buffer would raise TypeError, PyObject_GetBuffer succeeds zero-copy!",
+      "    ro_bytes = struct.pack('<6d', 10.0, 20.0, 30.0, 40.0, 50.0, 60.0)",
+      "    ro_ptr = ctypes.cast(ctypes.c_char_p(ro_bytes), ctypes.c_void_p).value",
+      "    mv_ro = memoryview(ro_bytes).cast('d', shape=(2, 3))",
+      "    assert mv_ro.readonly",
+      "    assert lib.element0_addr(mv_ro) == ro_ptr",
+      "    mv_rev = mv_ro[::-1]",
+      "    assert mv_rev.strides[0] < 0 and mv_rev.readonly",
+      "    assert lib.element0_addr(mv_rev) == ro_ptr + 3 * 8",
+      "    tb = lib.scale_add(mv_a, mv_rev, 2.0)",
+      "    assert isinstance(tb, nc14.TensorBuffer) and tb.shape == (2, 3)",
+      "    mv_out = tb.memoryview()",
+      "    assert mv_out.tolist() == [[42.0, 54.0, 66.0], [18.0, 30.0, 42.0]]",
+      "    # mv_out keeps TensorBuffer alive even after dropping local `tb`.",
+      "    del tb; gc.collect()",
+      "    assert mv_out[0, 2] == 66.0",
+      "    del mv_out; gc.collect()",
+      "    # Dtype mismatch on memoryview raises TypeError (no implicit conversion).",
+      "    for bad_mv in (memoryview(array.array('f', [1.0, 2.0])), memoryview(b'\\x00' * 16).cast('B')):",
+      "        try:",
+      "            lib.element0_addr(bad_mv)",
+      "            assert False, 'expected TypeError'",
+      "        except TypeError:",
+      "            pass",
+      "finally:",
+      "    if saved_np is ...:",
+      "        sys.modules.pop('numpy', None)",
+      "    else:",
+      "        sys.modules['numpy'] = saved_np",
+      "",
+      "# --- Part 2: NumPy (__array_interface__) + DLPack (__dlpack__ / from_dlpack) zero-copy ---",
+      "try:",
+      "    import numpy as np",
+      "except ImportError:",
+      "    np = None",
+      "",
+      "if np is not None:",
+      "    import nc14",
+      "    lib = nc14.load(lib_path)",
+      "    # 0D, 1D, 2D, 3D, transposed, negative-stride, sliced, and writeable=False zero-copy checks",
+      "    s0 = np.array(7.5, dtype=np.float64)",
+      "    assert lib.element0_addr(s0) == s0.__array_interface__['data'][0]",
+      "    out0 = lib.scale_add(s0, np.array(2.5, dtype=np.float64), 2.0)",
+      "    assert out0.shape == () and float(out0) == 17.5",
+      "    assert out0.__array_interface__['data'][0] == out0.base.data_ptr",
+      "    del out0",
+      "",
+      "    base2d = np.arange(1, 13, dtype=np.float64).reshape(3, 4)",
+      "    views = [",
+      "        base2d,",
+      "        base2d.T,",
+      "        base2d[::-1],",
+      "        base2d[:, ::-1],",
+      "        base2d[::-2, 1::2],",
+      "    ]",
+      "    ro2d = base2d.copy()",
+      "    ro2d.flags.writeable = False",
+      "    views.append(ro2d)",
+      "    views.append(ro2d[::-1, ::-1])",
+      "    for v in views:",
+      "        assert lib.element0_addr(v) == v.__array_interface__['data'][0], f'copied on {v.shape}/{v.strides}'",
+      "        partner = np.ones(v.shape, dtype=np.float64)[::-1]",
+      "        res = lib.scale_add(v, partner, 3.0)",
+      "        assert isinstance(res, np.ndarray)",
+      "        assert res.__array_interface__['data'][0] == res.base.data_ptr",
+      "        assert np.array_equal(res, v * 3.0 + partner)",
+      "        del res",
+      "",
+      "    # 3D f32, i16, bool, and Complex<f64> views",
+      "    t3d = np.arange(24, dtype=np.float32).reshape(2, 3, 4).transpose(2, 0, 1)[::-1]",
+      "    assert lib.sum_f32_3d(t3d) == float(t3d.sum())",
+      "    i16_arr = np.array([[-300, 1000], [42, -7]], dtype=np.int16)[:, ::-1]",
+      "    assert lib.sum_i16(i16_arr) == int(i16_arr.sum())",
+      "    b_arr = np.array([[True, False, True], [False, False, True]], dtype=np.bool_)[::-1]",
+      "    b_out = lib.mask_not(b_arr)",
+      "    assert np.array_equal(b_out, ~b_arr)",
+      "    c_arr = np.array([1.5 + 2.0j, -3.25 + 0.5j, 0.0 - 4.0j], dtype=np.complex128)[::-1]",
+      "    c_out = lib.conj_c64(c_arr)",
+      "    assert np.array_equal(c_out, np.conj(c_arr))",
+      "    del b_out, c_out",
+      "",
+      "    # Phase 2 DLPack: export TensorBuffer -> np.from_dlpack zero-copy",
+      "    owned_np = lib.scale_add(base2d, base2d, 1.0)",
+      "    tb_owner = owned_np.base",
+      "    assert tb_owner.__dlpack_device__() == (1, 0)",
+      "    dl_imported = np.from_dlpack(tb_owner)",
+      "    assert dl_imported.__array_interface__['data'][0] == tb_owner.data_ptr",
+      "    assert np.array_equal(dl_imported, base2d * 2.0)",
+      "    try:",
+      "        tb_owner.__dlpack__(dl_device=(2, 0))",
+      "        assert False",
+      "    except BufferError:",
+      "        pass",
+      "    del dl_imported, owned_np, tb_owner",
+      "",
+      "    # Phase 2 DLPack: import DLPack-only producer, negative-stride DLPack, and raw capsule via from_dlpack",
+      "    class OnlyDLPack:",
+      "        def __init__(self, arr): self._arr = arr",
+      "        def __dlpack__(self, **kw): return self._arr.__dlpack__(**kw)",
+      "        def __dlpack_device__(self): return self._arr.__dlpack_device__()",
+      "",
+      "    rev_src = base2d[::-1, ::2]",
+      "    assert lib.element0_addr(OnlyDLPack(rev_src)) == rev_src.__array_interface__['data'][0]",
+      "    dl_res = lib.scale_add(OnlyDLPack(rev_src), rev_src, 2.0)",
+      "    assert np.array_equal(dl_res, rev_src * 3.0)",
+      "    cap = rev_src.__dlpack__()",
+      "    wrapped_dl = nc14.from_dlpack(cap)",
+      "    assert wrapped_dl.data_ptr == rev_src.__array_interface__['data'][0]",
+      "    assert lib.element0_addr(wrapped_dl) == rev_src.__array_interface__['data'][0]",
+      "    try:",
+      "        nc14.from_dlpack(cap)",
+      "        assert False, 'consumed capsule must be rejected'",
+      "    except TypeError:",
+      "        pass",
+      "    del dl_res, wrapped_dl",
+      "",
+      "    # Dtype / endianness / unaligned-stride rejection",
+      "    for bad in (np.ones((2, 2), dtype=np.float32), np.ones((2, 2), dtype='>f8')):",
+      "        try:",
+      "            lib.element0_addr(bad)",
+      "            assert False",
+      "        except TypeError:",
+      "            pass",
+      "",
+      "    # Stress round-trips + leak check",
+      "    for _ in range(300):",
+      "        r = lib.scale_add(base2d.T, base2d.T[::-1], 0.5)",
+      "        d = np.from_dlpack(r.base)",
+      "        _ = lib.element0_addr(OnlyDLPack(d))",
+      "        del d, r",
+      "",
+      "if trap_lib_path:",
+      "    import nc14_trap",
+      "    tlib = nc14_trap.load(trap_lib_path)",
+      "    # Crafted __array_interface__ with invalid bool value 2 triggers C ABI bool validation trap -> TsuzuriTrap",
+      "    bad_byte = (ctypes.c_uint8 * 2)(1, 2)",
+      "    class FakeBool:",
+      "        __array_interface__ = {",
+      "            'version': 3, 'shape': (2,), 'strides': (1,), 'typestr': '|b1',",
+      "            'data': (ctypes.addressof(bad_byte), True),",
+      "        }",
+      "    try:",
+      "        tlib.mask_not(FakeBool())",
+      "        assert False, 'expected TsuzuriTrap'",
+      "    except nc14_trap.TsuzuriTrap:",
+      "        pass",
+      "",
+      "gc.collect()",
+      "assert live_bytes(ctypes.CDLL(lib_path)) == 0",
+      "",
+    ].join("\n"));
+    execute(python, [nc14PyTest]);
+  }
+  console.log("host bindings: NC14 zero-copy Tensor/Tensor.View C ABI, Python buffer protocol, NumPy, and DLPack passed");
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }

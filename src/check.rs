@@ -2250,6 +2250,16 @@ pub enum Builtin {
     /// serves it, and `Gpu.Auto` picks the CPU reference (0) or a device by the runtime's cost
     /// rule (F09 Phase 3).
     GpuSelect,
+    /// `Gpu.__select_op :: i32 -> i64 -> i32 -> i64 -> i64 -> i32` (NC13 Phase 4): backend choice
+    /// for `map2` (mode 2), `reduce` (mode 3), and `matmul` (mode 4), pricing `work_units` and
+    /// `total_elements`.
+    GpuSelectOp,
+    /// `Gpu.__run_map2 :: i32 -> i64 -> ref ['a] -> ref ['b] -> i64 -> ['c]` (NC13 Phase 4).
+    GpuRunMap2,
+    /// `Gpu.__run_reduce :: i32 -> i64 -> ref ['a] -> 'a` (NC13 Phase 4).
+    GpuRunReduce,
+    /// `Gpu.__run_matmul :: i32 -> i64 -> i64 -> i64 -> i64 -> ref ['a] -> ref ['a] -> ['a]` (NC13 Phase 4).
+    GpuRunMatmul,
     /// `Gpu.__last :: i32`, called as `Gpu.__last()`: the backend tag that `Gpu.__select` chose
     /// for the most recent device call (0 before any) (F09 Phase 3).
     GpuLast,
@@ -2933,6 +2943,10 @@ impl Builtin {
         Self::GpuFeatures,
         Self::GpuRun,
         Self::GpuSelect,
+        Self::GpuSelectOp,
+        Self::GpuRunMap2,
+        Self::GpuRunReduce,
+        Self::GpuRunMatmul,
         Self::GpuLast,
         Self::DomainRun,
         Self::DomainMessage,
@@ -3523,6 +3537,10 @@ impl Builtin {
             Self::GpuFeatures => "Gpu.__features",
             Self::GpuRun => "Gpu.__run",
             Self::GpuSelect => "Gpu.__select",
+            Self::GpuSelectOp => "Gpu.__select_op",
+            Self::GpuRunMap2 => "Gpu.__run_map2",
+            Self::GpuRunReduce => "Gpu.__run_reduce",
+            Self::GpuRunMatmul => "Gpu.__run_matmul",
             Self::GpuLast => "Gpu.__last",
             Self::DomainRun => "Domain.__run",
             Self::DomainMessage => "Domain.__message",
@@ -4869,6 +4887,50 @@ impl Builtin {
                     Concrete(Type::I64),
                 ],
                 Concrete(Type::Integer(32, true)),
+                Vec::new(),
+            ),
+            Self::GpuSelectOp => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                ],
+                Concrete(Type::Integer(32, true)),
+                Vec::new(),
+            ),
+            Self::GpuRunMap2 => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Reference(Box::new(Array(Box::new(a()))), false),
+                    Reference(Box::new(Array(Box::new(Var("b")))), false),
+                    Concrete(Type::I64),
+                ],
+                Array(Box::new(Var("c"))),
+                Vec::new(),
+            ),
+            Self::GpuRunReduce => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Reference(Box::new(Array(Box::new(a()))), false),
+                ],
+                a(),
+                Vec::new(),
+            ),
+            Self::GpuRunMatmul => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(Box::new(Array(Box::new(a()))), false),
+                    Reference(Box::new(Array(Box::new(a()))), false),
+                ],
+                Array(Box::new(a())),
                 Vec::new(),
             ),
             Self::GpuLast => (Vec::new(), Concrete(Type::Integer(32, true)), Vec::new()),
@@ -11179,12 +11241,12 @@ fn check_modules_collect(
             if function.exported
                 && (public_parameters
                     .iter()
-                    .any(|ty| !crate::abi::parameter(ty, &types))
-                    || !crate::abi::result(public_result, &types))
+                    .any(|ty| !crate::abi::export_parameter(ty, &types))
+                    || !crate::abi::export_result(public_result, &types))
             {
                 return Err(Diagnostic::of(
                     DiagnosticKind::UnsupportedExportSignature,
-                    "exports support scalar values, borrowed arrays of i64, f64 or ubyte (on native targets also of i8, i16, i32, i16u, i32u, i64u and f32) and string/utf8string inputs, owned buffer results, and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
+                    "exports support scalar values, borrowed arrays of i64, f64 or ubyte (on native targets also of i8, i16, i32, i16u, i32u, i64u and f32), string/utf8string inputs, owned buffer results, strided Tensor.View<T> inputs and owned Tensor<T> results (on native targets for numeric, bool and Complex<f32>/Complex<f64> elements), and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
                     function.name.span,
                 ));
             }

@@ -199,30 +199,101 @@ fn scale factor matrix =
 // independent and the optimizer can vectorize it without reordering any sum. The row of `left` is
 // sliced first: with `left[base + k]` the optimizer guarded the vector loop with an overlap test
 // built from the array lengths, and the out-of-line kernel ran at half speed whenever it failed.
+// NC13 Phase 3: L1/L2 cache-tiled (Kc = 64, Nc = 128), 4-row register-blocked GEMM directly over
+// contiguous `right` slices with zero auxiliary heap allocations, preserving ascending
+// k = 0, 1, ..., inner - 1 accumulation per output cell bit-for-bit.
+@cpu ["avx2", "avx512"]
 private def multiply_rows :: Numeric<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
 fn multiply_rows left right inner cols first out =
-    for r in 0i64 ..= (out.length / cols - 1) do
-        let row = ref mut out[r * cols ..< r * cols + cols]
-        let line = ref left[(first + r) * inner ..< (first + r) * inner + inner]
-        for k in 0i64 ..= (line.length - 1) do
-            let a = line[k]
-            let source = ref right[k * cols ..< k * cols + cols]
-            for j in 0i64 ..= (row.length - 1) do
-                let value = row[j] + a * source[j]
-                Array.write j value row
+    let rows = out.length / cols
+    let mut jc = 0
+    while jc < cols do
+        let jb = if cols - jc < 128 then cols - jc else 128
+        let mut kc = 0
+        while kc < inner do
+            let kb = if inner - kc < 64 then inner - kc else 64
+            let mut r = 0
+            while r + 4 <= rows do
+                let block4 = ref mut out[r * cols ..< (r + 4) * cols]
+                let o0 = jc
+                let o1 = cols + jc
+                let o2 = 2 * cols + jc
+                let o3 = 3 * cols + jc
+                let line0 = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
+                let line1 = ref left[(first + r + 1) * inner + kc ..< (first + r + 1) * inner + kc + kb]
+                let line2 = ref left[(first + r + 2) * inner + kc ..< (first + r + 2) * inner + kc + kb]
+                let line3 = ref left[(first + r + 3) * inner + kc ..< (first + r + 3) * inner + kc + kb]
+                for k in 0i64 ..< kb do
+                    let a0 = line0[k]
+                    let a1 = line1[k]
+                    let a2 = line2[k]
+                    let a3 = line3[k]
+                    let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
+                    for j in 0i64 ..< jb do
+                        let bj = b_row[j]
+                        Array.write (o0 + j) (block4[o0 + j] + a0 * bj) block4
+                        Array.write (o1 + j) (block4[o1 + j] + a1 * bj) block4
+                        Array.write (o2 + j) (block4[o2 + j] + a2 * bj) block4
+                        Array.write (o3 + j) (block4[o3 + j] + a3 * bj) block4
+                r = r + 4
+            while r < rows do
+                let row = ref mut out[r * cols + jc ..< r * cols + jc + jb]
+                let line = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
+                for k in 0i64 ..< kb do
+                    let a = line[k]
+                    let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
+                    for j in 0i64 ..< jb do
+                        Array.write j (row[j] + a * b_row[j]) row
+                r = r + 1
+            kc = kc + kb
+        jc = jc + jb
 
-// The same loops with one explicit fused multiply-add per step: out = fma(a, b, out).
+// The same zero-allocation cache-tiled 4-row kernel with one explicit fused multiply-add per step.
+@cpu ["avx2", "avx512"]
 private def fma_rows :: Float<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
 fn fma_rows left right inner cols first out =
-    for r in 0i64 ..= (out.length / cols - 1) do
-        let row = ref mut out[r * cols ..< r * cols + cols]
-        let line = ref left[(first + r) * inner ..< (first + r) * inner + inner]
-        for k in 0i64 ..= (line.length - 1) do
-            let a = line[k]
-            let source = ref right[k * cols ..< k * cols + cols]
-            for j in 0i64 ..= (row.length - 1) do
-                let value = Math.fma a source[j] row[j]
-                Array.write j value row
+    let rows = out.length / cols
+    let mut jc = 0
+    while jc < cols do
+        let jb = if cols - jc < 128 then cols - jc else 128
+        let mut kc = 0
+        while kc < inner do
+            let kb = if inner - kc < 64 then inner - kc else 64
+            let mut r = 0
+            while r + 4 <= rows do
+                let block4 = ref mut out[r * cols ..< (r + 4) * cols]
+                let o0 = jc
+                let o1 = cols + jc
+                let o2 = 2 * cols + jc
+                let o3 = 3 * cols + jc
+                let line0 = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
+                let line1 = ref left[(first + r + 1) * inner + kc ..< (first + r + 1) * inner + kc + kb]
+                let line2 = ref left[(first + r + 2) * inner + kc ..< (first + r + 2) * inner + kc + kb]
+                let line3 = ref left[(first + r + 3) * inner + kc ..< (first + r + 3) * inner + kc + kb]
+                for k in 0i64 ..< kb do
+                    let a0 = line0[k]
+                    let a1 = line1[k]
+                    let a2 = line2[k]
+                    let a3 = line3[k]
+                    let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
+                    for j in 0i64 ..< jb do
+                        let bj = b_row[j]
+                        Array.write (o0 + j) (Math.fma a0 bj block4[o0 + j]) block4
+                        Array.write (o1 + j) (Math.fma a1 bj block4[o1 + j]) block4
+                        Array.write (o2 + j) (Math.fma a2 bj block4[o2 + j]) block4
+                        Array.write (o3 + j) (Math.fma a3 bj block4[o3 + j]) block4
+                r = r + 4
+            while r < rows do
+                let row = ref mut out[r * cols + jc ..< r * cols + jc + jb]
+                let line = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
+                for k in 0i64 ..< kb do
+                    let a = line[k]
+                    let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
+                    for j in 0i64 ..< jb do
+                        Array.write j (Math.fma a b_row[j] row[j]) row
+                r = r + 1
+            kc = kc + kb
+        jc = jc + jb
 
 // A parallel chunk is a run of whole output rows that performs about 2^20 multiply-adds, and at
 // least one row. It depends only on the shape (inner and cols), never on the number of CPUs. A

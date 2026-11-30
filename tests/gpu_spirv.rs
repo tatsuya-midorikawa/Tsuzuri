@@ -1443,6 +1443,160 @@ fn the_probe_module_is_the_assembly_of_its_source_and_validates() {
     }
 }
 
+#[test]
+fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
+    let emit_bin = |source: &str, reduce: bool, relaxed: bool| -> SpirvKernel {
+        let m = analyze(source).unwrap();
+        let k = gpu::extract_kernel_arity(&m, kernel_id(&m), 2).unwrap();
+        if reduce {
+            k.spirv_reduce(relaxed).unwrap()
+        } else {
+            k.spirv_map2(relaxed).unwrap()
+        }
+    };
+
+    let mut modules: Vec<(&str, SpirvKernel)> = vec![
+        (
+            "map2_i32",
+            emit_bin(
+                "export def kernel :: i32 -> i32 -> i32\nfn kernel a b = a * 3 + b",
+                false,
+                false,
+            ),
+        ),
+        (
+            "map2_i64",
+            emit_bin(
+                "export def kernel :: i64 -> i64 -> i64\nfn kernel a b = a - b",
+                false,
+                false,
+            ),
+        ),
+        (
+            "map2_f32_strict",
+            emit_bin(
+                "export def kernel :: f32 -> f32 -> f32\nfn kernel a b = a * b + 0.5",
+                false,
+                false,
+            ),
+        ),
+        (
+            "map2_f32_relaxed",
+            emit_bin(
+                "export def kernel :: f32 -> i32 -> f32\nfn kernel a b = a / ((b as f32) + 2.0)",
+                false,
+                true,
+            ),
+        ),
+        (
+            "reduce_i32",
+            emit_bin(
+                "export def kernel :: i32 -> i32 -> i32\nfn kernel a b = a + b",
+                true,
+                false,
+            ),
+        ),
+        (
+            "reduce_i64",
+            emit_bin(
+                "export def kernel :: i64 -> i64 -> i64\nfn kernel a b = if a > b then a else b",
+                true,
+                false,
+            ),
+        ),
+        (
+            "reduce_f32_strict",
+            emit_bin(
+                "export def kernel :: f32 -> f32 -> f32\nfn kernel a b = a + b",
+                true,
+                false,
+            ),
+        ),
+        (
+            "reduce_f32_relaxed",
+            emit_bin(
+                "export def kernel :: f32 -> f32 -> f32\nfn kernel a b = a + b",
+                true,
+                true,
+            ),
+        ),
+        (
+            "matmul_i32",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(32, true),
+                false,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
+            "matmul_u32",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(32, false),
+                false,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
+            "matmul_i64",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(64, true),
+                false,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
+            "matmul_f32_strict",
+            gpu::matmul_spirv(&tsuzuri::check::Type::Binary(32), false, Default::default())
+                .unwrap(),
+        ),
+        (
+            "matmul_f32_relaxed",
+            gpu::matmul_spirv(&tsuzuri::check::Type::Binary(32), true, Default::default()).unwrap(),
+        ),
+    ];
+    // Determinism check for matmul_spirv too.
+    assert_eq!(
+        modules.last().unwrap().1,
+        gpu::matmul_spirv(&tsuzuri::check::Type::Binary(32), true, Default::default()).unwrap()
+    );
+
+    let Some(validator) = find_tool(
+        "SPIRV_VAL",
+        &[
+            "/opt/homebrew/opt/spirv-tools/bin/spirv-val",
+            "/usr/local/bin/spirv-val",
+            "/usr/bin/spirv-val",
+        ],
+        "spirv-val",
+    ) else {
+        skip(
+            "TSUZURI_REQUIRE_SPIRV_TOOLS",
+            "spirv-val was not found; map2/reduce/matmul SPIR-V validation did not run",
+        );
+        return;
+    };
+    let directory = scratch("validate_ops");
+    for (name, kernel) in modules.drain(..) {
+        let path = write_module(&directory, name, &kernel);
+        for environment in ["vulkan1.1", "vulkan1.2"] {
+            let output = Command::new(&validator)
+                .args(["--target-env", environment])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "spirv-val --target-env {environment} rejects {name}:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
 // ---- execution on a device ----
 
 /// The runtime harness together with the environment of one Vulkan implementation: the default one of the machine, and

@@ -5,13 +5,13 @@
 | ID | M12 |
 | 優先度 | P3（GPU の計算を使う `.app` と、GPU でウィンドウに描くアプリだけが要る。今の回避策は、Phase 1 が環境変数 `TSUZURI_VULKAN_LIBRARY`・`TSUZURI_WEBGPU_LIBRARY`、Phase 2 が C・ObjC・Swift のシムである） |
 | 規模 | L（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | ([NC13](NC13-tensor-simd-parallel-and-gpu-kernels.md)), ([M01](_completed/M01-objc-class-types.md)), ([M02](_completed/M02-objc-typed-message-send.md)), ([M15](_completed/M15-macos-app-bundle.md))（M01 は Phase 2 の前提。M15 は同梱の手順の文書だけ） |
+| 依存 | ([NC13](_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md)), ([M01](_completed/M01-objc-class-types.md)), ([M02](_completed/M02-objc-typed-message-send.md)), ([M15](_completed/M15-macos-app-bundle.md))（M01 は Phase 2 の前提。M15 は同梱の手順の文書だけ） |
 | 後続 | – |
 | 状態 | todo |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 5（Gpu は計算専用で、ウィンドウへの表示がない。GPU のランタイムが Homebrew の絶対パスを dlopen するので、.app に同梱した形にならない）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 要承認: Phase 1 の D1（macOS の既定の探索の順に、実行ファイルから求めた `../Frameworks` を足す。macOS で Gpu を使うプログラムのランタイムの object が変わるので、D-67 の「1 byte も変えない」の例外としても諮る。「変えてはいけない意味」）。Phase 2 の API の名前（D-55。D6）と、NC13 の D2（Metal）との関係（D7）。D2〜D5・D8〜D10 は既定案。Phase 1 は D-67 の分岐 1 に依らない。Phase 2 の layer の受け方は分岐 1 に従う。分岐 1 は X′ で承認済み（2026-11-26）なので、D6 の (a)（`ref ObjC.Object`）にする（[GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22)） |
 | 改善する劣位 | Rust（wgpu と winit の surface、アプリに同梱した MoltenVK）・Swift（MetalKit の `MTKView`）・C++（SDL・GLFW の Metal の layer）比: Tsuzuri の `Gpu` は計算だけで、結果をウィンドウに出す経路がない。`.app` に同梱した GPU のランタイムも探さないので、Homebrew のない Mac に配った `.app` では `Gpu.request` が `Unavailable` になる |
-| 手本にする既存実装 | `src/runtime/gpu-vulkan.c` の `tz_vk_find_library`・`tz_vk_open_default`・`TZ_VK_DEFAULT_LIBRARIES_LIST`（プラットフォームの既定の一覧）・`TZ_VK_LIBRARY_DEFAULTS`（テストが候補を差し替える口）、`src/runtime/gpu.c` の `tz_wgpu_load`・`tz_gpu_open_default`・`TZ_GPU_WGPU_DEFAULTS`（テストの口）、`gpu.c:61-65` の `TSUZURI_BLOCKING_HOOKS_DEFINED`（同じ翻訳単位に入るランタイムの部品のうち、先に来たほうが定義する形）、`src/runtime/backtrace.c` の `<mach-o/dyld.h>`（ランタイムが dyld の API を使う前例）、`tests/gpu_vulkan.mjs` の「loader: the search skips a library that is no Vulkan loader and finds the next candidate」と `tests/gpu_runtime.mjs` の作業ディレクトリの検査（印のファイルで読み込みを見る形）。Phase 2 は `src/llvm_gpu.rs` の `runtime_source`（IR のマーカーでランタイムの C を選ぶ形）と、[NC13](NC13-tensor-simd-parallel-and-gpu-kernels.md) の Phase の書き方 |
+| 手本にする既存実装 | `src/runtime/gpu-vulkan.c` の `tz_vk_find_library`・`tz_vk_open_default`・`TZ_VK_DEFAULT_LIBRARIES_LIST`（プラットフォームの既定の一覧）・`TZ_VK_LIBRARY_DEFAULTS`（テストが候補を差し替える口）、`src/runtime/gpu.c` の `tz_wgpu_load`・`tz_gpu_open_default`・`TZ_GPU_WGPU_DEFAULTS`（テストの口）、`gpu.c:61-65` の `TSUZURI_BLOCKING_HOOKS_DEFINED`（同じ翻訳単位に入るランタイムの部品のうち、先に来たほうが定義する形）、`src/runtime/backtrace.c` の `<mach-o/dyld.h>`（ランタイムが dyld の API を使う前例）、`tests/gpu_vulkan.mjs` の「loader: the search skips a library that is no Vulkan loader and finds the next candidate」と `tests/gpu_runtime.mjs` の作業ディレクトリの検査（印のファイルで読み込みを見る形）。Phase 2 は `src/llvm_gpu.rs` の `runtime_source`（IR のマーカーでランタイムの C を選ぶ形）と、[NC13](_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) の Phase の書き方 |
 | 主な影響ファイル | Phase 1: `src/runtime/gpu-vulkan.c`, `src/runtime/gpu.c`, `tests/gpu_vulkan.mjs`, `tests/gpu_runtime.mjs`, `tests/gpu_vulkan_language.mjs`, `docs/architecture.md`, `docs/language.md`, `_tsuzuri/language-reference/built-in-types-and-modules/gpu.md`。Phase 2: `std/Gpu.tz`, `src/llvm_gpu.rs`, `src/check.rs`, `src/capabilities.rs`, `src/driver.rs`, `tests/std_argument_order.rs`, `tests/gpu_present.mjs`（新規）, `tests/gpu_present_host.m`（新規） |
 
 ## 実装者向け早見
@@ -217,7 +217,7 @@ def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error>
 - Phase 2:
   - [M01](_completed/M01-objc-class-types.md): `ObjC.Object`（`ref ObjC.Object` の引数）と `objc_opt_isKindOfClass` の下げ方（D6 の (a)）。D-67 の分岐 1 が X′ に決まったので D6 の (b) は採らず、M01 が done になってから Phase 2 に着手する。
   - [M02](_completed/M02-objc-typed-message-send.md): 利用者が CAMetalLayer を作り（`CAMetalLayer.layer ()`）、ビューの `setLayer:`・`setWantsLayer:` を呼ぶ型付きの送信。M02 がなければ、利用者は今の `objc_msgSend` の手書きの宣言で layer を作る。
-  - [NC13](NC13-tensor-simd-parallel-and-gpu-kernels.md) の D2: Metal のバックエンドの判断（D7）。
+  - [NC13](_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) の D2: Metal のバックエンドの判断（D7）。
 - 文書: [M15](_completed/M15-macos-app-bundle.md) の `[macos] embed`（`Contents/Frameworks` に写すファイル）と、[M16](_completed/M16-macos-signing-notarization-hardening.md) の Developer ID 署名。出荷されていなければ、手で bundle を作る手順と `codesign` の手順を書く。
 
 ## 他チケットへ提供するインターフェース

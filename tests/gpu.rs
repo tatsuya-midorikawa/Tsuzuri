@@ -886,3 +886,75 @@ fn gpu_run_passes_no_source_for_a_kernel_with_other_lanes_than_its_element_types
         }
     }
 }
+
+#[test]
+fn map2_reduce_and_matmul_wgsl_and_lowering() {
+    let m2_src = "export def kernel :: i32 -> i32 -> i32\nfn kernel a b = a * 3 + b";
+    let m2_mod = analyze(m2_src).unwrap();
+    let m2_id = m2_mod
+        .functions
+        .iter()
+        .position(|f| f.qualified_name() == "Main.kernel")
+        .unwrap();
+    let m2_k = tsuzuri::gpu::extract_kernel_arity(&m2_mod, m2_id, 2).unwrap();
+    let wgsl = m2_k.wgsl_map2(false).unwrap();
+    assert!(wgsl.contains("fn map2_main(") && wgsl.contains("params.left_stride"));
+    assert_eq!(wgsl, m2_k.wgsl_map2(false).unwrap());
+
+    let red_src = "def kernel :: f16 -> f16 -> f16\nfn kernel a b = a + b\n0";
+    let red_mod = analyze(red_src).unwrap();
+    let red_id = red_mod
+        .functions
+        .iter()
+        .position(|f| f.qualified_name() == "Main.kernel")
+        .unwrap();
+    let red_k = tsuzuri::gpu::extract_kernel_arity(&red_mod, red_id, 2).unwrap();
+    assert!(red_k.wgsl_reduce(false).is_err());
+    let red_wgsl = red_k.wgsl_reduce(true).unwrap();
+    assert!(red_wgsl.contains("enable f16;\n") && red_wgsl.contains("fn reduce_main("));
+    assert!(red_wgsl.contains("workgroupBarrier();"));
+
+    let mm_i32 = tsuzuri::gpu::matmul_wgsl(
+        &tsuzuri::check::Type::Integer(32, true),
+        false,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(mm_i32.contains("@workgroup_size(16, 16, 1)") && mm_i32.contains("fn matmul_main("));
+    let mm_f32_strict =
+        tsuzuri::gpu::matmul_wgsl(&tsuzuri::check::Type::Binary(32), false, Default::default());
+    assert!(mm_f32_strict.is_err());
+    let mm_f16 =
+        tsuzuri::gpu::matmul_wgsl(&tsuzuri::check::Type::Binary(16), true, Default::default())
+            .unwrap();
+    assert!(
+        mm_f16.contains("enable f16;\n")
+            && mm_f16.contains("var<workgroup> tile_a: array<f16, 256>;")
+    );
+
+    for private_name in ["Gpu.map2_on", "Gpu.reduce_on", "Gpu.matmul_on"] {
+        let err = analyze(&format!(
+            "let _d = Gpu.request Gpu.Vulkan\nlet escaped = {private_name}\n0"
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, "E1022", "{private_name}: {err:?}");
+    }
+
+    let full = analyze(
+        "let dev = Result.get (Gpu.request Gpu.Vulkan)\n\
+         let a = Gpu.from_array (&dev) (&[1, 2, 3, 4])\n\
+         let b = Gpu.from_array (&dev) (&[5, 6, 7, 8])\n\
+         let s = Gpu.map2 (&dev) (\\x y -> x + y) (&a) (&b)\n\
+         let r = Gpu.reduce (&dev) 0 (\\x y -> x + y) (&s)\n\
+         let p = Gpu.matmul (&dev) 2i64 2i64 2i64 (&a) (&b)\n\
+         let arr = Gpu.to_array p\n\
+         r + arr[0]",
+    )
+    .unwrap();
+    assert_eq!(full.gpu.kernels.len(), 3);
+    let ir = tsuzuri::llvm::emit_target(&full, tsuzuri::llvm::Entry::Console, false).unwrap();
+    assert!(ir.contains("@tsuzuri_gpu_run_map2("));
+    assert!(ir.contains("@tsuzuri_gpu_run_reduce("));
+    assert!(ir.contains("@tsuzuri_gpu_run_matmul("));
+    assert!(ir.contains("@tsuzuri_gpu_select_op("));
+}

@@ -801,6 +801,7 @@ mod tests {
             Emit::BindingsCs,
             Emit::BindingsPy,
             Emit::BindingsCpp,
+            Emit::BindingsSwift,
         ] {
             let options = BuildOptions {
                 emit,

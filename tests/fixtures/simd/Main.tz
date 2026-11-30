@@ -225,3 +225,25 @@ fn simd_store_narrow index =
     let vector: f64x2 = Simd.of_lanes2 1.5 2.5
     Simd.store (ref mut data) index vector
     ((data[0] + data[1] * 10.0 + data[2] * 100.0 + data[3] * 1000.0) * 2.0) as i64
+
+export def half_simd :: bool
+fn half_simd =
+    let nan = 0.0f16 / 0.0f16
+    let v8: f16x8 = Simd.of_lanes8 (-0.0f16) 0.0f16 nan 2.0f16 0.5f16 (-1.5f16) 5.9604645e-8f16 65504.0f16
+    let ones8: f16x8 = Simd.splat 1.0f16
+    let eq8 = Simd.eq v8 v8
+    let gt8 = Simd.gt v8 ones8
+    let sel8 = Simd.select gt8 v8 (-ones8)
+    let sum_finite: f16x8 = Simd.of_lanes8 1024.0f16 0.5f16 (-1024.0f16) 0.5f16 0.25f16 0.25f16 0.25f16 0.25f16
+    let v16: f16x16 = Simd.splat 0.5f16
+    let v16_2 = v16 * (Simd.splat 3.0f16) - (Simd.splat 0.5f16)
+    Simd.extract eq8 0
+        && !(Simd.extract eq8 2)
+        && Simd.any (Simd.ne v8 v8)
+        && Simd.extract sel8 3 == 2.0f16
+        && Simd.extract sel8 2 == -1.0f16
+        && Math.signbit (Simd.extract v8 0)
+        && !(Math.signbit (Simd.extract (-v8) 0))
+        && Simd.sum_lanes sum_finite == 1.5f16
+        && Simd.sum_lanes v16_2 == 16.0f16
+

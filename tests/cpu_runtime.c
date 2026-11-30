@@ -100,11 +100,12 @@ static void *check_kernels(void *unused) {
 }
 
 int main(void) {
-    unsigned avx = (1u << 27) | (1u << 28);
+    unsigned avx = (1u << 12) | (1u << 27) | (1u << 28);
     unsigned avx512 = (1u << 5) | (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
     assert(tz_cpu_decode(0, 0, 0) == 0);
     assert(tz_cpu_decode(1u << 20, 0, 0) == 1);
     assert(tz_cpu_decode(avx, 1u << 5, 6) == 2);
+    assert(tz_cpu_decode((1u << 27) | (1u << 28), 1u << 5, 6) == 0);
     assert(tz_cpu_decode(avx, 1u << 5, 2) == 0);
     assert(tz_cpu_decode(1u << 28, 1u << 5, 6) == 0);
     assert(tz_cpu_decode(avx, avx512, 0xE6) == (TZ_CPU_HAS_AVX2 | TZ_CPU_HAS_AVX512));

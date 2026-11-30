@@ -5,11 +5,11 @@
 | ID | NC14 |
 | 優先度 | P3（Tsuzuri 製数値カーネルを Python / NumPy / PyTorch からコピーなしで直接呼び出す） |
 | 規模 | M（`abi.rs` へのストライドテンソル記述子＋`bindings_native.rs` の Python バインディング拡張） |
-| 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) |
+| 依存 | [NC02](NC02-tensor-core-views-and-broadcasting.md), [NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md) |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-11-24（[GUIDE D-65](GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
-| 承認 | 要承認（C ABI へのストライドテンソル記述子 `tsuzuri_tensor_view` / `tsuzuri_tensor_buffer` 追加と Python バインディング契約。決定事項 D1・D2 が要承認、ほかは既定案） |
+| 状態 | done（2026-11-30。Phase 1・2 すべて完遂・NumPy／DLPack 検証済み） |
+| 起票 | 2026-11-24（[GUIDE D-65](../GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
+| 承認 | 承認済み（D-65 の委任で決定、2026-11-30。D1・D2 を承認し Phase 1・2 を一括実装） |
 | 手本にする既存実装 | `src/bindings_native.rs`（`--emit bindings-py` の `ctypes` ラッパー生成）、`src/abi.rs`、`src/llvm_abi.rs`、`tests/host_bindings.mjs` |
 | 主な影響ファイル | `src/abi.rs`、`src/llvm_abi.rs`、`src/llvm.rs`、`src/bindings_native.rs`、`tests/python_tensor_interop.rs`（新規）、`tests/host_bindings.mjs`、`spec/rules/ABI.md`、`docs/language.md`、`_tsuzuri/language-reference/compiler/native-interop.md` |
 
@@ -146,6 +146,16 @@ Tsuzuri で書いた安全かつ高速な数値計算関数を、既存の Pytho
 
 ## 決定事項
 
-- **D1（要承認）**: `export def` の C ABI に `ref Tensor.View<T>`（入力）と `Tensor<T>`（所有返却）を追加し、要素単位ストライドの記述子構造体と入口境界検査を標準化する。
-- **D2（要承認）**: 生成される Python バインディングは NumPy を実行時必須依存とせず、NumPy 導入時は `__array_interface__`（Phase 2 で DLPack）でゼロコピー `ndarray` 連携、未導入時は標準 `memoryview` で動作する設計とする。
+- **D1（承認済み）**: `export def` の C ABI に `ref Tensor.View<T>`（入力）と `Tensor<T>`（所有返却）を追加し、要素単位ストライドの記述子構造体と入口境界検査を標準化する。
+- **D2（承認済み）**: 生成される Python バインディングは NumPy を実行時必須依存とせず、NumPy 導入時は `__array_interface__` および Phase 2 の DLPack（`__dlpack__` / `__dlpack_device__` / `from_dlpack`）でゼロコピー連携、未導入時は標準 `memoryview` で動作する設計とする。
 - **D3（既定案）**: 暗黙の dtype 変換や暗黙コピーは行わない（型・エンディアン・ストライド整除の不一致は明示エラー）。
+
+## 方針の最新化（2026-11-30）
+
+着手時点（HEAD `f308921f`）の最新仕様と照合し、以下の設計細目を確定して Phase 1・2 を完遂する。
+
+1. **`COMMON_DECLARATIONS_VERSION` の維持（NC12 D4 準拠）**: `tsuzuri_tensor_view_<t>`・`tsuzuri_tensor_buffer_<t>`・`tsuzuri_free_tensor_<t>` は共通宣言ブロックに入れず、モジュールが該当要素型のテンソルをエクスポートする場合にのみ個別ガード（`#ifndef TSUZURI_TENSOR_VIEW_<T>_DEFINED` / `#ifndef TSUZURI_TENSOR_BUFFER_<T>_DEFINED`）付きで出力する。これによりテンソル非使用モジュールの C ヘッダーは 1 byte も変化しない。
+2. **要素型の範囲とターゲット制約**: 対応要素型は `i8`・`i16`・`i32`・`i64`・`i8u`（記述子名サフィックス `ubyte` ではなく `Buffer::name` と整合させた `i8`・`i16`・`i32`・`i64`・`ubyte`・`i16u`・`i32u`・`i64u`・`f32`・`f64`・`bool`・`complex_f32`・`complex_f64` の 13 種）とし、`Complex` は隣接 2 要素の `float`/`double`、`bool` は `uint8_t`（入口で `0`/`1` 検証または非ゼロ正規化、返却は `0`/`1`）とする。WASM ターゲットでは `E1008` `abi_native_only`、C#・C++・Swift バインディング生成では `E1008` `unsupported_export_signature` で明示拒否する。
+3. **DLPack 双方向ゼロコピー（Phase 2）**: 出力ラッパーに `__dlpack__`・`__dlpack_device__`（CPU デバイス `(1, 0)`、`PyCapsule` `"dltensor"` と消費済み `"used_dltensor"` の二重解放防止管理）を実装し、入力側でも `__array_interface__` → `__dlpack__` → `PyObject_GetBuffer(PyBUF_STRIDED_RO)` の優先順でゼロコピー受け取りと負ストライド正規化を行う。
+4. **リファレンス配置**: `_tsuzuri/language-reference/...` は別リポジトリ `Tsuzuri-Reference` の `docs/compiler/native-interop.md` へ読み替える。
+

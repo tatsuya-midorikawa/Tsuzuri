@@ -306,7 +306,8 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         | ArcUpgrade
         | ArcPtrEq
         | ArenaNextId => Some(State),
-        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuLast => Some(Gpu),
+        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuSelectOp | GpuRunMap2 | GpuRunReduce
+        | GpuRunMatmul | GpuLast => Some(Gpu),
         DynOf => Some(Dyn),
         DomainRun => Some(Category::Domain),
         SyncMapReplace => None,
@@ -1667,7 +1668,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            196
+            200
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));

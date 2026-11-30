@@ -34,7 +34,7 @@ impl SimdType {
                 bits.trim_end_matches('u').parse::<u16>().ok()?,
             )
         };
-        if !matches!(bits, 8 | 16 | 32 | 64) || (kind == SimdKind::Float && bits < 32) {
+        if !matches!(bits, 8 | 16 | 32 | 64) || (kind == SimdKind::Float && bits < 16) {
             return None;
         }
         let width = lanes.parse::<u16>().ok()?.checked_mul(bits)?;

@@ -254,6 +254,276 @@ fn rec matmul_generic zero_val add_fn mul_fn left right =
                                 Array.write (dst_base + idx) block[idx] (ref mut out)
                         Result.Ok (Tensor.of_array out_shape out)
 
+// NC13 Phase 3: cache-tiled, panel-packed, 4-row register-blocked 2-D GEMM for `Numeric<'a>`
+// views (`[m, k] x [k, n] -> out[0 ..< m * n]`), strictly preserving k = 0 ..< K evaluation order.
+@cpu ["avx2", "avx512"]
+private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> own i64 -> own i64 -> ref mut ['a..] -> unit
+fn gemm_2d_numeric_rows a_view b_view first rows out =
+    let a_sh = Tensor.shape a_view
+    let b_sh = Tensor.shape b_view
+    let k_len = a_sh[1]
+    let n = b_sh[1]
+    let a_data = Tensor.data a_view
+    let b_data = Tensor.data b_view
+    let a_off = Tensor.offset a_view
+    let b_off = Tensor.offset b_view
+    let a_st = Tensor.strides a_view
+    let b_st = Tensor.strides b_view
+    let a_rs = a_st[0]
+    let a_cs = a_st[1]
+    let b_rs = b_st[0]
+    let b_cs = b_st[1]
+    if rows < 4 || n < 16 || k_len < 16 then
+        if b_cs == 1 && b_rs >= 0 then
+            for r in 0i64 ..< rows do
+                let row = ref mut out[r * n ..< (r + 1) * n]
+                let row_a = a_off + (first + r) * a_rs
+                for k in 0i64 ..< k_len do
+                    let aik = a_data[row_a + k * a_cs]
+                    let rb = b_off + k * b_rs
+                    let src_b = ref b_data[rb ..< rb + n]
+                    for j in 0i64 ..< n do
+                        Array.write j (row[j] + aik * src_b[j]) row
+        else
+            for r in 0i64 ..< rows do
+                let row = ref mut out[r * n ..< (r + 1) * n]
+                let row_a = a_off + (first + r) * a_rs
+                for k in 0i64 ..< k_len do
+                    let aik = a_data[row_a + k * a_cs]
+                    let rb = b_off + k * b_rs
+                    for j in 0i64 ..< n do
+                        Array.write j (row[j] + aik * b_data[rb + j * b_cs]) row
+    else
+        let zero: 'a = 0i64 as 'a
+        let max_kb = if k_len < 64 then k_len else 64
+        let max_jb = if n < 128 then n else 128
+        let a_unit = a_cs == 1 && a_rs >= 0
+        let b_unit = b_cs == 1 && b_rs >= 0
+        let mut pack_b = new ['a](max_kb * max_jb, \_ -> zero)
+        let mut pack_a = new ['a](if a_unit then 0 else 2 * max_kb, \_ -> zero)
+        let mut jc = 0
+        while jc < n do
+            let jb = if n - jc < 128 then n - jc else 128
+            let mut kc = 0
+            while kc < k_len do
+                let kb = if k_len - kc < 64 then k_len - kc else 64
+                if b_unit then
+                    for k in 0i64 ..< kb do
+                        let rb = b_off + (kc + k) * b_rs + jc
+                        let src_b = ref b_data[rb ..< rb + jb]
+                        let dst_b = ref mut pack_b[k * jb ..< (k + 1) * jb]
+                        for j in 0i64 ..< jb do
+                            Array.write j src_b[j] dst_b
+                else
+                    for k in 0i64 ..< kb do
+                        let rb = b_off + (kc + k) * b_rs + jc * b_cs
+                        let dst_b = ref mut pack_b[k * jb ..< (k + 1) * jb]
+                        for j in 0i64 ..< jb do
+                            Array.write j b_data[rb + j * b_cs] dst_b
+                let mut r = 0
+                while r + 2 <= rows do
+                    let block2 = ref mut out[r * n ..< (r + 2) * n]
+                    match Array.split_at_mut n block2 with
+                    | (r0_all, r1_all) ->
+                        if a_unit then
+                            let p0 = a_off + (first + r) * a_rs + kc
+                            let p1 = a_off + (first + r + 1) * a_rs + kc
+                            let line0 = ref a_data[p0 ..< p0 + kb]
+                            let line1 = ref a_data[p1 ..< p1 + kb]
+                            for k in 0i64 ..< kb do
+                                let a0 = line0[k]
+                                let a1 = line1[k]
+                                let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
+                                for j in 0i64 ..< jb do
+                                    let bj = b_row[j]
+                                    Array.write (jc + j) (r0_all[jc + j] + a0 * bj) r0_all
+                                    Array.write (jc + j) (r1_all[jc + j] + a1 * bj) r1_all
+                        else
+                            for q in 0i64 ..< 2 do
+                                let ra = a_off + (first + r + q) * a_rs + kc * a_cs
+                                let dst_a = ref mut pack_a[q * kb ..< (q + 1) * kb]
+                                for k in 0i64 ..< kb do
+                                    Array.write k a_data[ra + k * a_cs] dst_a
+                            let line0 = ref pack_a[0 ..< kb]
+                            let line1 = ref pack_a[kb ..< 2 * kb]
+                            for k in 0i64 ..< kb do
+                                let a0 = line0[k]
+                                let a1 = line1[k]
+                                let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
+                                for j in 0i64 ..< jb do
+                                    let bj = b_row[j]
+                                    Array.write (jc + j) (r0_all[jc + j] + a0 * bj) r0_all
+                                    Array.write (jc + j) (r1_all[jc + j] + a1 * bj) r1_all
+                    r = r + 2
+                while r < rows do
+                    let row = ref mut out[r * n + jc ..< r * n + jc + jb]
+                    let ra = a_off + (first + r) * a_rs
+                    for k in 0i64 ..< kb do
+                        let a = a_data[ra + (kc + k) * a_cs]
+                        let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
+                        for j in 0i64 ..< row.length do
+                            Array.write j (row[j] + a * b_row[j]) row
+                    r = r + 1
+                kc = kc + kb
+            jc = jc + jb
+
+private def gemm_2d_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a]
+fn gemm_2d_numeric a_view b_view =
+    let a_sh = Tensor.shape a_view
+    let b_sh = Tensor.shape b_view
+    let m = a_sh[0]
+    let k_len = a_sh[1]
+    let n = b_sh[1]
+    if m == 0 || n == 0 then []
+    elif k_len == 0 then new ['a](m * n, \_ -> 0i64 as 'a)
+    else
+        let mut out = new ['a](m * n, \_ -> 0i64 as 'a)
+        gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
+        out
+
+private def gemm_rows_per_chunk :: own i64 -> own i64 -> i64
+fn gemm_rows_per_chunk inner cols =
+    let rows = 4194304 / (inner * cols)
+    if rows < 16 then 16 else (rows / 4) * 4
+
+private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a]
+fn gemm_2d_numeric_parallel a_view b_view =
+    let a_sh = Tensor.shape a_view
+    let b_sh = Tensor.shape b_view
+    let m = a_sh[0]
+    let k_len = a_sh[1]
+    let n = b_sh[1]
+    if m == 0 || n == 0 then []
+    elif k_len == 0 then new ['a](m * n, \_ -> 0i64 as 'a)
+    else
+        let mut out = new ['a](m * n, \_ -> 0i64 as 'a)
+        let rpc = gemm_rows_per_chunk k_len n
+        if m <= rpc then
+            gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
+        else
+            let shared = (a_view, b_view, n)
+            Parallel.for_each_chunk_with (rpc * n) (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (av, bv, cols) -> gemm_2d_numeric_rows av bv (start / cols) (chunk.length / cols) chunk) (ref mut out)
+        out
+
+private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
+fn rec matmul_numeric left right =
+    let zero_val: 'a = 0i64 as 'a
+    let l_sh = Tensor.shape left
+    let r_sh = Tensor.shape right
+    let lr = l_sh.length
+    let rr = r_sh.length
+    if lr == 0 || rr == 0 then Result.Error (Error.InvalidRank 0)
+    elif lr == 1 && rr == 1 then
+        let k = l_sh[0]
+        if k != r_sh[0] then Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
+        else
+            let l_data = Tensor.data left
+            let r_data = Tensor.data right
+            let l_off = Tensor.offset left
+            let r_off = Tensor.offset right
+            let l_st = (Tensor.strides left)[0]
+            let r_st = (Tensor.strides right)[0]
+            let mut acc = zero_val
+            if l_st == 1 && r_st == 1 && l_off >= 0 && r_off >= 0 then
+                let ls = ref l_data[l_off ..< l_off + k]
+                let rs = ref r_data[r_off ..< r_off + k]
+                for i in 0i64 ..< k do
+                    acc = acc + ls[i] * rs[i]
+            else
+                for i in 0i64 ..< k do
+                    acc = acc + l_data[l_off + i * l_st] * r_data[r_off + i * r_st]
+            Result.Ok (Tensor.of_array [] [acc])
+    elif lr == 1 then
+        let k = l_sh[0]
+        let l2 = Tensor.strided (Tensor.offset left) [1, k] [0, (Tensor.strides left)[0]] (Tensor.data left)
+        match matmul_numeric (ref l2) right with
+        | Result.Error e -> Result.Error e
+        | Result.Ok prod_t ->
+            let pv = Tensor.view (ref prod_t)
+            let p_sh = Tensor.shape (ref pv)
+            let pr = p_sh.length
+            let out_sh = new [i64](pr - 1, \d -> if d < pr - 2 then p_sh[d] else p_sh[d + 1])
+            Result.Ok (Tensor.reshape out_sh prod_t)
+    elif rr == 1 then
+        let k = r_sh[0]
+        let r2 = Tensor.strided (Tensor.offset right) [k, 1] [(Tensor.strides right)[0], 0] (Tensor.data right)
+        match matmul_numeric left (ref r2) with
+        | Result.Error e -> Result.Error e
+        | Result.Ok prod_t ->
+            let pv = Tensor.view (ref prod_t)
+            let p_sh = Tensor.shape (ref pv)
+            let pr = p_sh.length
+            let out_sh = new [i64](pr - 1, \d -> p_sh[d])
+            Result.Ok (Tensor.reshape out_sh prod_t)
+    elif lr == 2 && rr == 2 then
+        let m = l_sh[0]
+        let k1 = l_sh[1]
+        let k2 = r_sh[0]
+        let n = r_sh[1]
+        if k1 != k2 then Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
+        else Result.Ok (Tensor.of_array [m, n] (gemm_2d_numeric left right))
+    else
+        let m = l_sh[lr - 2]
+        let k1 = l_sh[lr - 1]
+        let k2 = r_sh[rr - 2]
+        let n = r_sh[rr - 1]
+        if k1 != k2 then Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
+        else
+            let l_batch = Array.sub 0 (lr - 2) l_sh
+            let r_batch = Array.sub 0 (rr - 2) r_sh
+            match Tensor.broadcast_shape (ref l_batch) (ref r_batch) with
+            | Result.Error _ -> Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
+            | Result.Ok bcast_batch ->
+                let br = bcast_batch.length
+                let out_shape = new [i64](br + 2, \d ->
+                    if d < br then bcast_batch[d]
+                    elif d == br then m
+                    else n)
+                let batch_count = prod_shape (ref bcast_batch)
+                let total_out = batch_count * m * n
+                if total_out == 0 then Result.Ok (Tensor.of_array out_shape [])
+                elif k1 == 0 then Result.Ok (Tensor.of_array out_shape (new ['a](total_out, \_ -> zero_val)))
+                else
+                    let l_st = Tensor.strides left
+                    let r_st = Tensor.strides right
+                    let l_st_batch = Array.sub 0 (lr - 2) l_st
+                    let r_st_batch = Array.sub 0 (rr - 2) r_st
+                    let l_bst = broadcast_batch_strides (ref l_batch) (ref l_st_batch) (ref bcast_batch)
+                    let r_bst = broadcast_batch_strides (ref r_batch) (ref r_st_batch) (ref bcast_batch)
+                    let mut b_shared = true
+                    for d in 0i64 ..< br do
+                        if bcast_batch[d] > 1 && r_bst[d] != 0 then b_shared = false
+                    if b_shared && l_batch == bcast_batch && Tensor.is_contiguous left then
+                        let folded_a = Tensor.reshape_view [batch_count * m, k1] left
+                        let b2d = Tensor.strided (Tensor.offset right) [k1, n] [r_st[rr - 2], r_st[rr - 1]] (Tensor.data right)
+                        Result.Ok (Tensor.of_array out_shape (gemm_2d_numeric (ref folded_a) (ref b2d)))
+                    else
+                        let b_dense = row_major_strides (ref bcast_batch)
+                        let cell_len = m * n
+                        let mut out = new ['a](total_out, \_ -> zero_val)
+                        let l_data = Tensor.data left
+                        let r_data = Tensor.data right
+                        let l_base = Tensor.offset left
+                        let r_base = Tensor.offset right
+                        let l_m_st = l_st[lr - 2]
+                        let l_k_st = l_st[lr - 1]
+                        let r_k_st = r_st[rr - 2]
+                        let r_n_st = r_st[rr - 1]
+                        for b in 0i64 ..< batch_count do
+                            let mut loff = l_base
+                            let mut roff = r_base
+                            for d in 0i64 ..< br do
+                                let c = (b / b_dense[d]) % bcast_batch[d]
+                                loff = loff + c * l_bst[d]
+                                roff = roff + c * r_bst[d]
+                            let av = Tensor.strided loff [m, k1] [l_m_st, l_k_st] l_data
+                            let bv = Tensor.strided roff [k1, n] [r_k_st, r_n_st] r_data
+                            let dst_slice = ref mut out[b * cell_len ..< (b + 1) * cell_len]
+                            gemm_2d_numeric_rows (ref av) (ref bv) 0 m dst_slice
+                        Result.Ok (Tensor.of_array out_shape out)
+
 /// Batched matrix / vector product (`np.matmul`): 1D×1D inner product, 2D×2D matrix product,
 /// 1D×ND / ND×1D vector-matrix product, and N-D batch-broadcast matrix product.
 ///
@@ -267,7 +537,29 @@ fn rec matmul_generic zero_val add_fn mul_fn left right =
 /// | Result.Error _ -> []
 /// ```
 def matmul :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
-fn matmul left right = matmul_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) left right
+fn matmul left right = matmul_numeric left right
+
+/// Multi-threaded batched matrix / vector product with shape-determined row chunks and zero input
+/// copies; returns the exact same bits as `Linalg.matmul` for any thread count.
+///
+/// ```tsuzuri run=[19,%2022,%2043,%2050]
+/// let a = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// let b = Tensor.of_array [2, 2] [5, 6, 7, 8]
+/// let va = Tensor.view (ref a)
+/// let vb = Tensor.view (ref b)
+/// match Linalg.matmul_parallel (ref va) (ref vb) with
+/// | Result.Ok c -> Tensor.to_array c
+/// | Result.Error _ -> []
+/// ```
+def matmul_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error>
+fn matmul_parallel left right =
+    let l_sh = Tensor.shape left
+    let r_sh = Tensor.shape right
+    if l_sh.length == 2 && r_sh.length == 2 then
+        if l_sh[1] != r_sh[0] then Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
+        else Result.Ok (Tensor.of_array [l_sh[0], r_sh[1]] (gemm_2d_numeric_parallel left right))
+    else
+        matmul_numeric left right
 
 /// Batched matrix product written into pre-allocated writable window `out`.
 ///
@@ -1322,6 +1614,56 @@ fn lu view =
                 for i in 0i64 ..< m do Array.write (b * m + i) prm[i] (ref mut piv_out)
             Result.Ok (Tensor.of_array p_sh p_out, Tensor.of_array l_sh l_out, Tensor.of_array u_sh u_out, Tensor.of_array piv_sh piv_out)
 
+@cpu ["avx2", "avx512"]
+private def chol_sub_dot1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> 'a
+fn chol_sub_dot1 l n i j len init =
+    let ri = ref l[i * n ..< i * n + len]
+    let rj = ref l[j * n ..< j * n + len]
+    let mut acc = init
+    for k in 0i64 ..< len do
+        acc = acc - ri[k] * rj[k]
+    acc
+
+@cpu ["avx2", "avx512"]
+private def chol_sub_dot2x1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own 'a -> own 'a -> ('a * 'a)
+fn chol_sub_dot2x1 l n i j len init0 init1 =
+    let ri0 = ref l[i * n ..< i * n + len]
+    let ri1 = ref l[(i + 1) * n ..< (i + 1) * n + len]
+    let rj = ref l[j * n ..< j * n + len]
+    let mut s0 = init0
+    let mut s1 = init1
+    for k in 0i64 ..< len do
+        let bj = rj[k]
+        s0 = s0 - ri0[k] * bj
+        s1 = s1 - ri1[k] * bj
+    (s0, s1)
+
+@cpu ["avx2", "avx512"]
+private def chol_sub_dot2x2 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> ref ['a] -> ('a * 'a * 'a * 'a)
+fn chol_sub_dot2x2 l n i j len src =
+    if len == 0 then
+        (src[i * n + j], src[i * n + j + 1], src[(i + 1) * n + j], src[(i + 1) * n + j + 1])
+    else
+        let ri0 = ref l[i * n ..< i * n + len]
+        let ri1 = ref l[(i + 1) * n ..< (i + 1) * n + len]
+        let rj0 = ref l[j * n ..< j * n + len]
+        let rj1 = ref l[(j + 1) * n ..< (j + 1) * n + len]
+        let mut s00 = src[i * n + j]
+        let mut s01 = src[i * n + j + 1]
+        let mut s10 = src[(i + 1) * n + j]
+        let mut s11 = src[(i + 1) * n + j + 1]
+        for k in 0i64 ..< len do
+            let a0 = ri0[k]
+            let a1 = ri1[k]
+            let b0 = rj0[k]
+            let b1 = rj1[k]
+            s00 = s00 - a0 * b0
+            s01 = s01 - a0 * b1
+            s10 = s10 - a1 * b0
+            s11 = s11 - a1 * b1
+        (s00, s01, s10, s11)
+
+@cpu ["avx2", "avx512"]
 private def cholesky_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<['a], Error>
 fn cholesky_2d_core n src =
     let zero: 'a = 0i64 as 'a
@@ -1338,18 +1680,58 @@ fn cholesky_2d_core n src =
         else
             let mut l = new ['a](n * n, \_ -> zero)
             let mut ok_pd = true
-            for i in 0i64 ..< n do
-                if ok_pd then
-                    for j in 0i64 ..= i do
-                        if ok_pd then
-                            let mut s = src[i * n + j]
-                            for k in 0i64 ..< j do
-                                s = s - l[i * n + k] * l[j * n + k]
-                            if i == j then
-                                if !(s > zero) || Math.is_nan s then ok_pd = false
-                                else Array.write (i * n + i) (Math.sqrt s) (ref mut l)
-                            else
-                                Array.write (i * n + j) (s / l[j * n + j]) (ref mut l)
+            let mut jb = 0
+            while jb < n && ok_pd do
+                let bw = if n - jb < 32 then n - jb else 32
+                let j_end = jb + bw
+                for i in jb ..< j_end do
+                    if ok_pd then
+                        for j in jb ..= i do
+                            if ok_pd then
+                                let s = chol_sub_dot1 (ref l) n i j j src[i * n + j]
+                                if i == j then
+                                    if !(s > zero) || Math.is_nan s then ok_pd = false
+                                    else Array.write (i * n + i) (Math.sqrt s) (ref mut l)
+                                else
+                                    Array.write (i * n + j) (s / l[j * n + j]) (ref mut l)
+                if ok_pd && j_end < n then
+                    let mut i = j_end
+                    while i + 2 <= n do
+                        let mut j = jb
+                        while j + 2 <= j_end do
+                            let (p00, p01, p10, p11) = chol_sub_dot2x2 (ref l) n i j jb src
+                            let mut t00 = p00
+                            let mut t10 = p10
+                            for k in jb ..< j do
+                                let bj = l[j * n + k]
+                                t00 = t00 - l[i * n + k] * bj
+                                t10 = t10 - l[(i + 1) * n + k] * bj
+                            let d0 = l[j * n + j]
+                            Array.write (i * n + j) (t00 / d0) (ref mut l)
+                            Array.write ((i + 1) * n + j) (t10 / d0) (ref mut l)
+                            let mut t01 = p01
+                            let mut t11 = p11
+                            for k in jb ..< (j + 1) do
+                                let bj1 = l[(j + 1) * n + k]
+                                t01 = t01 - l[i * n + k] * bj1
+                                t11 = t11 - l[(i + 1) * n + k] * bj1
+                            let d1 = l[(j + 1) * n + (j + 1)]
+                            Array.write (i * n + j + 1) (t01 / d1) (ref mut l)
+                            Array.write ((i + 1) * n + j + 1) (t11 / d1) (ref mut l)
+                            j = j + 2
+                        while j < j_end do
+                            let (t0, t1) = chol_sub_dot2x1 (ref l) n i j j src[i * n + j] src[(i + 1) * n + j]
+                            let dj = l[j * n + j]
+                            Array.write (i * n + j) (t0 / dj) (ref mut l)
+                            Array.write ((i + 1) * n + j) (t1 / dj) (ref mut l)
+                            j = j + 1
+                        i = i + 2
+                    while i < n do
+                        for j in jb ..< j_end do
+                            let s = chol_sub_dot1 (ref l) n i j j src[i * n + j]
+                            Array.write (i * n + j) (s / l[j * n + j]) (ref mut l)
+                        i = i + 1
+                jb = j_end
             if ok_pd then Result.Ok l else Result.Error Error.NotPositiveDefinite
 
 /// Lower-triangular Cholesky decomposition `A = L * L^T` for symmetric positive-definite `[..., n, n]` matrices.

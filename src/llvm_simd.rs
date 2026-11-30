@@ -114,6 +114,209 @@ impl FunctionEmitter<'_, '_> {
         )
     }
 
+    fn f16_vec_splat_i16(&self, lanes: u16, value: i16) -> String {
+        format!(
+            "<{}>",
+            vec![format!("i16 {value}"); usize::from(lanes)].join(", ")
+        )
+    }
+
+    fn f16_vec_splat_i32(&self, lanes: u16, value: u32) -> String {
+        format!(
+            "<{}>",
+            vec![format!("i32 {}", value as i32); usize::from(lanes)].join(", ")
+        )
+    }
+
+    /// Replaces any NaN lane of `<lanes x i16>` with canonical `0x7E00` carrying `sign_src`'s sign bit.
+    fn f16_vec_canon_nan(&mut self, lanes: u16, bits: &str, sign_src: &str) -> String {
+        let vty = format!("<{lanes} x i16>");
+        let mask_abs = self.f16_vec_splat_i16(lanes, 0x7FFF);
+        let inf = self.f16_vec_splat_i16(lanes, 0x7C00);
+        let mask_sign = self.f16_vec_splat_i16(lanes, -32768);
+        let qnan = self.f16_vec_splat_i16(lanes, 0x7E00);
+        let mag = self.value(format!("and {vty} {bits}, {mask_abs}"));
+        let is_nan = self.value(format!("icmp ugt {vty} {mag}, {inf}"));
+        let sign = self.value(format!("and {vty} {sign_src}, {mask_sign}"));
+        let canon = self.value(format!("or {vty} {sign}, {qnan}"));
+        self.value(format!(
+            "select <{lanes} x i1> {is_nan}, {vty} {canon}, {vty} {bits}"
+        ))
+    }
+
+    /// Pure-SIMD IEEE 754 binary16 -> binary32 conversion for `F16Path::Soft` (no `half`, no libcalls).
+    fn f16_vec_to_f32_soft(&mut self, lanes: u16, h: &str) -> String {
+        let i16v = format!("<{lanes} x i16>");
+        let i32v = format!("<{lanes} x i32>");
+        let f32v = format!("<{lanes} x float>");
+        let m1 = format!("<{lanes} x i1>");
+        let u = self.value(format!("zext {i16v} {h} to {i32v}"));
+        let c_8000 = self.f16_vec_splat_i32(lanes, 0x8000);
+        let c_16 = self.f16_vec_splat_i32(lanes, 16);
+        let c_10 = self.f16_vec_splat_i32(lanes, 10);
+        let c_1f = self.f16_vec_splat_i32(lanes, 0x1F);
+        let c_3ff = self.f16_vec_splat_i32(lanes, 0x03FF);
+        let c_112 = self.f16_vec_splat_i32(lanes, 112);
+        let c_23 = self.f16_vec_splat_i32(lanes, 23);
+        let c_13 = self.f16_vec_splat_i32(lanes, 13);
+        let c_7f80 = self.f16_vec_splat_i32(lanes, 0x7F80_0000);
+        let c_0040 = self.f16_vec_splat_i32(lanes, 0x0040_0000);
+
+        let sign_raw = self.value(format!("and {i32v} {u}, {c_8000}"));
+        let sign = self.value(format!("shl {i32v} {sign_raw}, {c_16}"));
+        let exp_shifted = self.value(format!("lshr {i32v} {u}, {c_10}"));
+        let exp = self.value(format!("and {i32v} {exp_shifted}, {c_1f}"));
+        let mant = self.value(format!("and {i32v} {u}, {c_3ff}"));
+
+        let exp_bi = self.value(format!("add {i32v} {exp}, {c_112}"));
+        let exp_f32 = self.value(format!("shl {i32v} {exp_bi}, {c_23}"));
+        let mant_f32 = self.value(format!("shl {i32v} {mant}, {c_13}"));
+        let norm0 = self.value(format!("or {i32v} {sign}, {exp_f32}"));
+        let norm_bits = self.value(format!("or {i32v} {norm0}, {mant_f32}"));
+
+        let mant_nz = self.value(format!("icmp ne {i32v} {mant}, zeroinitializer"));
+        let qpayload = self.value(format!("or {i32v} {mant_f32}, {c_0040}"));
+        let nan_extra = self.value(format!(
+            "select {m1} {mant_nz}, {i32v} {qpayload}, {i32v} zeroinitializer"
+        ));
+        let inf0 = self.value(format!("or {i32v} {sign}, {c_7f80}"));
+        let inf_nan_bits = self.value(format!("or {i32v} {inf0}, {nan_extra}"));
+
+        let mant_fp = self.value(format!("uitofp {i32v} {mant} to {f32v}"));
+        let scale_bits = self.f16_vec_splat_i32(lanes, 0x3380_0000);
+        let scale_fp = self.value(format!("bitcast {i32v} {scale_bits} to {f32v}"));
+        let sub_fp = self.value(format!("fmul {f32v} {mant_fp}, {scale_fp}"));
+        let sub_u = self.value(format!("bitcast {f32v} {sub_fp} to {i32v}"));
+        let sub_bits = self.value(format!("or {i32v} {sub_u}, {sign}"));
+
+        let is_zero_exp = self.value(format!("icmp eq {i32v} {exp}, zeroinitializer"));
+        let is_max_exp = self.value(format!("icmp eq {i32v} {exp}, {c_1f}"));
+        let sel1 = self.value(format!(
+            "select {m1} {is_max_exp}, {i32v} {inf_nan_bits}, {i32v} {norm_bits}"
+        ));
+        let out_bits = self.value(format!(
+            "select {m1} {is_zero_exp}, {i32v} {sub_bits}, {i32v} {sel1}"
+        ));
+        self.value(format!("bitcast {i32v} {out_bits} to {f32v}"))
+    }
+
+    /// Pure-SIMD IEEE 754 round-to-nearest-even binary32 -> binary16 conversion for `F16Path::Soft`.
+    fn f32_vec_to_f16_soft(&mut self, lanes: u16, f: &str) -> String {
+        let i16v = format!("<{lanes} x i16>");
+        let i32v = format!("<{lanes} x i32>");
+        let f32v = format!("<{lanes} x float>");
+        let m1 = format!("<{lanes} x i1>");
+        let x = self.value(format!("bitcast {f32v} {f} to {i32v}"));
+        let c_16 = self.f16_vec_splat_i32(lanes, 16);
+        let c_8000 = self.f16_vec_splat_i32(lanes, 0x8000);
+        let c_7fff_ffff = self.f16_vec_splat_i32(lanes, 0x7FFF_FFFF);
+        let c_7f80_0000 = self.f16_vec_splat_i32(lanes, 0x7F80_0000);
+        let c_477f_f000 = self.f16_vec_splat_i32(lanes, 0x477F_F000);
+        let c_3300_0000 = self.f16_vec_splat_i32(lanes, 0x3300_0000);
+        let c_3880_0000 = self.f16_vec_splat_i32(lanes, 0x3880_0000);
+        let c_7e00 = self.f16_vec_splat_i32(lanes, 0x7E00);
+        let c_7c00 = self.f16_vec_splat_i32(lanes, 0x7C00);
+        let c_23 = self.f16_vec_splat_i32(lanes, 23);
+        let c_13 = self.f16_vec_splat_i32(lanes, 13);
+        let c_1 = self.f16_vec_splat_i32(lanes, 1);
+
+        let sign_sh = self.value(format!("lshr {i32v} {x}, {c_16}"));
+        let sign = self.value(format!("and {i32v} {sign_sh}, {c_8000}"));
+        let abs_x = self.value(format!("and {i32v} {x}, {c_7fff_ffff}"));
+
+        let c_bias = self.f16_vec_splat_i32(lanes, 0xC800_0FFF);
+        let q13 = self.value(format!("lshr {i32v} {abs_x}, {c_13}"));
+        let odd = self.value(format!("and {i32v} {q13}, {c_1}"));
+        let r0 = self.value(format!("add {i32v} {abs_x}, {c_bias}"));
+        let r1 = self.value(format!("add {i32v} {r0}, {odd}"));
+        let norm_mag = self.value(format!("lshr {i32v} {r1}, {c_13}"));
+        let norm_res = self.value(format!("or {i32v} {sign}, {norm_mag}"));
+
+        let fexp = self.value(format!("lshr {i32v} {abs_x}, {c_23}"));
+        let c_102 = self.f16_vec_splat_i32(lanes, 102);
+        let c_112 = self.f16_vec_splat_i32(lanes, 112);
+        let c_126 = self.f16_vec_splat_i32(lanes, 126);
+        let lt_102 = self.value(format!("icmp ult {i32v} {fexp}, {c_102}"));
+        let gt_112 = self.value(format!("icmp ugt {i32v} {fexp}, {c_112}"));
+        let fexp_lo = self.value(format!(
+            "select {m1} {lt_102}, {i32v} {c_102}, {i32v} {fexp}"
+        ));
+        let fexp_clamped = self.value(format!(
+            "select {m1} {gt_112}, {i32v} {c_112}, {i32v} {fexp_lo}"
+        ));
+        let shift = self.value(format!("sub {i32v} {c_126}, {fexp_clamped}"));
+        let c_7fffff = self.f16_vec_splat_i32(lanes, 0x007F_FFFF);
+        let c_800000 = self.f16_vec_splat_i32(lanes, 0x0080_0000);
+        let frac = self.value(format!("and {i32v} {abs_x}, {c_7fffff}"));
+        let sig = self.value(format!("or {i32v} {frac}, {c_800000}"));
+        let sub_q = self.value(format!("lshr {i32v} {sig}, {shift}"));
+        let sh_bit = self.value(format!("shl {i32v} {c_1}, {shift}"));
+        let rem_mask = self.value(format!("sub {i32v} {sh_bit}, {c_1}"));
+        let rem = self.value(format!("and {i32v} {sig}, {rem_mask}"));
+        let shift_m1 = self.value(format!("sub {i32v} {shift}, {c_1}"));
+        let half = self.value(format!("shl {i32v} {c_1}, {shift_m1}"));
+        let gt_half = self.value(format!("icmp ugt {i32v} {rem}, {half}"));
+        let eq_half = self.value(format!("icmp eq {i32v} {rem}, {half}"));
+        let q_odd_bits = self.value(format!("and {i32v} {sub_q}, {c_1}"));
+        let q_odd = self.value(format!("icmp ne {i32v} {q_odd_bits}, zeroinitializer"));
+        let tie_up = self.value(format!("and {m1} {eq_half}, {q_odd}"));
+        let do_inc = self.value(format!("or {m1} {gt_half}, {tie_up}"));
+        let inc = self.value(format!(
+            "select {m1} {do_inc}, {i32v} {c_1}, {i32v} zeroinitializer"
+        ));
+        let sub_mag = self.value(format!("add {i32v} {sub_q}, {inc}"));
+        let sub_res = self.value(format!("or {i32v} {sign}, {sub_mag}"));
+
+        let nan_res = self.value(format!("or {i32v} {sign}, {c_7e00}"));
+        let inf_res = self.value(format!("or {i32v} {sign}, {c_7c00}"));
+
+        let is_nan = self.value(format!("icmp ugt {i32v} {abs_x}, {c_7f80_0000}"));
+        let is_ovf = self.value(format!("icmp uge {i32v} {abs_x}, {c_477f_f000}"));
+        let is_zero = self.value(format!("icmp ule {i32v} {abs_x}, {c_3300_0000}"));
+        let is_sub = self.value(format!("icmp ult {i32v} {abs_x}, {c_3880_0000}"));
+
+        let s1 = self.value(format!(
+            "select {m1} {is_sub}, {i32v} {sub_res}, {i32v} {norm_res}"
+        ));
+        let s2 = self.value(format!("select {m1} {is_zero}, {i32v} {sign}, {i32v} {s1}"));
+        let s3 = self.value(format!(
+            "select {m1} {is_ovf}, {i32v} {inf_res}, {i32v} {s2}"
+        ));
+        let s4 = self.value(format!(
+            "select {m1} {is_nan}, {i32v} {nan_res}, {i32v} {s3}"
+        ));
+        self.value(format!("trunc {i32v} {s4} to {i16v}"))
+    }
+
+    /// Scalar `f16 + f16` for sequential `Simd.sum_lanes` across all `F16Path` variants.
+    fn f16_scalar_add(&mut self, left: &str, right: &str) -> String {
+        if self.globals.f16.arithmetic() {
+            return self.half_binary(BinaryOp::Add, left, right);
+        }
+        if self.globals.f16 == F16Path::Conversions {
+            let ha = self.value(format!("bitcast i16 {left} to half"));
+            let hb = self.value(format!("bitcast i16 {right} to half"));
+            let fa = self.value(format!("fpext half {ha} to float"));
+            let fb = self.value(format!("fpext half {hb} to float"));
+            let fc = self.value(format!("fadd float {fa}, {fb}"));
+            let hc = self.value(format!("fptrunc float {fc} to half"));
+            let bits = self.value(format!("bitcast half {hc} to i16"));
+            let mag = self.value(format!("and i16 {bits}, 32767"));
+            let nan = self.value(format!("icmp ugt i16 {mag}, 31744"));
+            let sign = self.value(format!("and i16 {left}, -32768"));
+            let canon = self.value(format!("or i16 {sign}, 32256"));
+            return self.value(format!("select i1 {nan}, i16 {canon}, i16 {bits}"));
+        }
+        let ty = Type::Binary(16);
+        let a = self.spill(&ty, left);
+        let b = self.spill(&ty, right);
+        let out = self.slot(&ty);
+        self.instruction(format!(
+            "call void @tz_soft_op(ptr {out}, ptr {a}, ptr {b}, i32 0, i32 0)"
+        ));
+        self.value(format!("load i16, ptr {out}"))
+    }
+
     pub(super) fn simd_unary(
         &mut self,
         operator: UnaryOp,
@@ -122,6 +325,10 @@ impl FunctionEmitter<'_, '_> {
     ) -> String {
         let ty = self.ty(&Type::Simd(vector));
         if operator == UnaryOp::Negate {
+            if vector.kind == SimdKind::Float && vector.bits == 16 {
+                let sign = self.f16_vec_splat_i16(vector.lanes(), -32768);
+                return self.value(format!("xor {ty} {value}, {sign}"));
+            }
             self.value(if vector.kind == SimdKind::Float {
                 format!("fneg {ty} {value}")
             } else {
@@ -149,6 +356,49 @@ impl FunctionEmitter<'_, '_> {
     ) -> String {
         use BinaryOp::*;
         let ty = self.ty(&Type::Simd(vector));
+        if vector.kind == SimdKind::Float && vector.bits == 16 {
+            let lanes = vector.lanes();
+            let (opcode, product) = match operator {
+                Add => ("fadd", false),
+                Subtract => ("fsub", false),
+                Multiply => ("fmul", true),
+                Divide => ("fdiv", true),
+                _ => unreachable!("f16 SIMD arithmetic validated"),
+            };
+            let bits = match self.globals.f16 {
+                F16Path::Hardware => {
+                    let hty = format!("<{lanes} x half>");
+                    let ha = self.value(format!("bitcast {ty} {left} to {hty}"));
+                    let hb = self.value(format!("bitcast {ty} {right} to {hty}"));
+                    let hc = self.value(format!("{opcode} {hty} {ha}, {hb}"));
+                    self.value(format!("bitcast {hty} {hc} to {ty}"))
+                }
+                F16Path::Conversions => {
+                    let hty = format!("<{lanes} x half>");
+                    let fty = format!("<{lanes} x float>");
+                    let ha = self.value(format!("bitcast {ty} {left} to {hty}"));
+                    let hb = self.value(format!("bitcast {ty} {right} to {hty}"));
+                    let fa = self.value(format!("fpext {hty} {ha} to {fty}"));
+                    let fb = self.value(format!("fpext {hty} {hb} to {fty}"));
+                    let fc = self.value(format!("{opcode} {fty} {fa}, {fb}"));
+                    let hc = self.value(format!("fptrunc {fty} {fc} to {hty}"));
+                    self.value(format!("bitcast {hty} {hc} to {ty}"))
+                }
+                F16Path::Soft => {
+                    let fty = format!("<{lanes} x float>");
+                    let fa = self.f16_vec_to_f32_soft(lanes, left);
+                    let fb = self.f16_vec_to_f32_soft(lanes, right);
+                    let fc = self.value(format!("{opcode} {fty} {fa}, {fb}"));
+                    self.f32_vec_to_f16_soft(lanes, &fc)
+                }
+            };
+            let sign_src = if product {
+                self.value(format!("xor {ty} {left}, {right}"))
+            } else {
+                left.to_owned()
+            };
+            return self.f16_vec_canon_nan(lanes, &bits, &sign_src);
+        }
         let float = vector.kind == SimdKind::Float;
         let opcode = match operator {
             Add => {
@@ -252,6 +502,16 @@ impl FunctionEmitter<'_, '_> {
             }
             SimdSum | SimdAll | SimdAny => {
                 let mut total = self.value(format!("extractelement {ty} %arg0, i32 0"));
+                if instance.builtin == SimdSum
+                    && vector.kind == SimdKind::Float
+                    && vector.bits == 16
+                {
+                    for index in 1..lanes {
+                        let next = self.value(format!("extractelement {ty} %arg0, i32 {index}"));
+                        total = self.f16_scalar_add(&total, &next);
+                    }
+                    return total;
+                }
                 let opcode = match instance.builtin {
                     SimdAll => "and",
                     SimdAny => "or",
@@ -298,6 +558,31 @@ impl FunctionEmitter<'_, '_> {
                     SimdGe => format!("{prefix}ge"),
                     _ => unreachable!("SIMD builtin"),
                 };
+                if float && vector.bits == 16 {
+                    return match self.globals.f16 {
+                        F16Path::Hardware => {
+                            let hty = format!("<{lanes} x half>");
+                            let ha = self.value(format!("bitcast {ty} %arg0 to {hty}"));
+                            let hb = self.value(format!("bitcast {ty} %arg1 to {hty}"));
+                            self.value(format!("fcmp {predicate} {hty} {ha}, {hb}"))
+                        }
+                        F16Path::Conversions => {
+                            let hty = format!("<{lanes} x half>");
+                            let fty = format!("<{lanes} x float>");
+                            let ha = self.value(format!("bitcast {ty} %arg0 to {hty}"));
+                            let hb = self.value(format!("bitcast {ty} %arg1 to {hty}"));
+                            let fa = self.value(format!("fpext {hty} {ha} to {fty}"));
+                            let fb = self.value(format!("fpext {hty} {hb} to {fty}"));
+                            self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
+                        }
+                        F16Path::Soft => {
+                            let fty = format!("<{lanes} x float>");
+                            let fa = self.f16_vec_to_f32_soft(lanes, "%arg0");
+                            let fb = self.f16_vec_to_f32_soft(lanes, "%arg1");
+                            self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
+                        }
+                    };
+                }
                 self.value(format!(
                     "{} {predicate} {ty} %arg0, %arg1",
                     if float { "fcmp" } else { "icmp" }

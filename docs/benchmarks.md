@@ -6066,6 +6066,25 @@ Apple Silicon（`darwin-arm64`、`-O3`、5 試行の中央値、共有 CI には
 - **生成機械語の確認**: `llvm-objdump -d` により、累積ループ `tz_sum_r64` では分子・分母が汎用レジスタ（`%r8`・`%r9`）に常駐し、同分母判定および 31-bit 半幅検査（`cmpq $0x7fffffff`）＋整数乗加算（`imulq`・`addq`）のみで進行し、`callq tz_rat64_op` がコールド分岐へ分離されていることを確認しました。また短連鎖 `tz_chain_r64` では LLVM が入力範囲から全 6 演算の半幅不変条件を静的に証明して `@tz_rat64_op` 呼び出しとスタックフレーム確保を完全に除去し、定数分母による最終 `sdiv` を逆数乗算命令へ強度削減することを確認しました。
 - **測定していない項目**: macOS Arm64・Linux x86-64／Arm64・Windows Arm64 実機および WebAssembly 実行時の同ベンチマーク速度。共有 CI ランナーには速度の合否閾値を設けません。
 
+## Tensor 並列／SIMD・キャッシュタイル GEMM・ブロック Cholesky・GPU 演算（NC13、2026-11-30）
+
+`std/Tensor.tz`・`std/Matrix.tz`・`std/Linalg.tz`・`std/Gpu.tz` および x86-64 FMA3／`f16x8`・`f16x16` SIMD／GPU `map2`・`reduce`・`matmul` 実装について、`node benchmarks/run-tensor.mjs target/release/tsuzuri --numpy` および `node benchmarks/run-gpu-ops.mjs target/debug/tsuzuri` による 9 サンプル計測結果（Apple M1 Max、10 コア、macOS `27.2.1` Arm64、Apple Clang 21.0.0、Python 3.14.7 + NumPy 2.5.1、MoltenVK 1.4.2、`-O3`、逐次版と並列版は全要素ビット完全一致）は以下のとおりです。
+
+| 種目 | 規模 | 改善前逐次 中央値 | 改善後逐次 中央値 | 改善後並列 中央値 | 参考（NumPy 1T ／ Vulkan GPU） | 備考 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `linalg-matmul-512`（連続 `f64`） | $512 \times 512 \times 512$ | 21.028 ms | **17.648 ms** | **5.107 ms** | NumPy 1T: 6.008 ms | $B$ パネルパッキング＋4×N レジスタブロック化＋並列チャンク（4.1x 高速化） |
+| `linalg-matmul-bt-512`（転置ビュー $B^T$ `f64`） | $512 \times 512 \times 512$ | 154.293 ms | **17.659 ms** | **5.135 ms** | NumPy 1T: 6.011 ms | パネルパッキングで転置ストライド劣化を解消（逐次 **8.7x**・並列 **30.0x** 高速化） |
+| `linalg-cholesky-384`（`f64`） | $384 \times 384$ | 9.000 ms | **3.856 ms** | — | NumPy 1T: 0.779 ms | $B=32$ 左参照 2×2 レジスタブロック化で昇順内積のビット一致を保ち **2.33x** 高速化 |
+| `tensor-sum-axis0-1024x1024`（`f64`） | $1024 \times 1024$ | 3.516 ms | **0.196 ms** | **0.176 ms** | NumPy 1T: 0.182 ms | 外側行ループ＋連続列加算へ専門化し逐次 **17.9x**・並列 **20.0x** 高速化 |
+| `tensor-exp-1m`（`f64`） | 1,048,576 | 2.974 ms | 2.971 ms | **0.652 ms** | NumPy 1T: 2.256 ms | 形状決定論的チャンク並列化により **4.56x** 高速化 |
+| `tensor-add-into-1m`（`f64` 事前確保出力） | 1,048,576 | 0.402 ms | **0.395 ms** | **0.244 ms** | NumPy `np.add(..., out=)`: 0.430 ms | 確保ゼロでメモリ帯域上限に到達 |
+| `gpu-matmul-f32-512`（`Gpu.matmul_relaxed`） | $512 \times 512 \times 512$ | — | 37.423 ms（`CpuReference`） | 2.673 ms（`Linalg.matmul_parallel`） | Vulkan warm: **1.400 ms** ／ 往復込み: **1.345 ms** | 16×16 共有メモリタイル SPIR-V カーネルが 10 コア並列 CPU 比 **2.0x** 高速 |
+| `gpu-matmul-f32-1024`（`Gpu.matmul_relaxed`） | $1024 \times 1024 \times 1024$ | — | — | 18.158 ms（`Linalg.matmul_parallel`） | Vulkan warm: **6.753 ms** ／ `Gpu.Auto`: **6.042 ms** | `Gpu.Auto` が統合 GPU の Vulkan を自動選択し並列 CPU 比 **3.0x** 高速 |
+| `gpu-map2-f32-1m` ／ `gpu-reduce-f32-1m` | 1,048,576 | — | 1.856 ms ／ 1.987 ms（`CpuReference`） | — | Vulkan: 1.973 ms ／ **1.577 ms** | 1 演算の `map2` は転送＋起動費で CPU 参照と同等となり、`Gpu.Auto` は CPU を維持 |
+
+- **x86-64 FMA3 生成機械語の確認**: `--target x86_64-unknown-linux-gnu -O3` のアセンブリ出力で、`@cpu ["avx2", "avx512"]` クローン内に `vfmadd213sd`／`vfmadd213ss` が出力され、baseline／SSE4.2 クローンは `tz_soft_fma` を保持することを確認しました（`tests/multiversion.rs`）。
+- **測定していない項目**: 離散 GPU（PCIe 転送あり）および Linux／Windows 実機上の Vulkan・WebGPU 実行速度。共有 CI ランナーには速度の合否閾値を設けません。
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

@@ -472,7 +472,8 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         "Os.__spawn" => Process,
         "Net.__resolve" | "Net.__open" | "Net.__accept" | "Net.__read" | "Net.__write"
         | "Net.__close" => Net,
-        "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__last" => Gpu,
+        "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"
+        | "Gpu.__run_map2" | "Gpu.__run_reduce" | "Gpu.__run_matmul" | "Gpu.__last" => Gpu,
         _ => return None,
     })
 }
@@ -2178,9 +2179,9 @@ mod tests {
         // Appendix A.2: 31 builtins reach the host (4 of them the timers of TZ05, 2 the deadlines
         // of TZ07; TZ13 removed the 3 of Async and the 5 of Net's async operations); the rest
         // touch only the CPU and memory.
-        // NC11 added `Os.__map`.
-        assert_eq!(world, 34);
-        assert_eq!(private.len(), 34 + PRIVATE_WITHOUT_CAPABILITY.len());
+        // NC11 added `Os.__map`; NC13 Phase 4 added 4 `Gpu.__*` host builtins.
+        assert_eq!(world, 38);
+        assert_eq!(private.len(), 38 + PRIVATE_WITHOUT_CAPABILITY.len());
         // The multiplexed builtins follow their file.
         assert_eq!(primitive("Os.__read", "Env"), Some(Capability::Env));
         assert_eq!(primitive("Os.__read", "Dir"), Some(Capability::Fs));

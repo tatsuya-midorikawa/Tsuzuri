@@ -6,7 +6,7 @@
 | 優先度 | P2（大規模行列積・分解でネイティブ最高速を得るための外部数値ライブラリ接続基盤） |
 | 規模 | L（`abi.rs` の数値バッファ拡張＋`Linalg.*_blas` の明示オプトイン接続） |
 | 依存 | [W13](W13-extern-ref-mut-and-mutable-buffers.md), [NC01](NC01-complex-and-extended-math.md), [NC08](NC08-linalg-core-and-einsum.md) |
-| 後続 | [NC14](../NC14-python-buffer-protocol-and-dlpack-bindings.md) |
+| 後続 | [NC14](NC14-python-buffer-protocol-and-dlpack-bindings.md) |
 | 状態 | done（2026-11-29。「実装と検証（2026-11-29）」） |
 | 起票 | 2026-11-24（[GUIDE D-65](../GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
 | 承認 | 承認済み（D-65 の委任で決定、2026-11-29。D1・D2 と、「方針の最新化」の D3〜D12） |

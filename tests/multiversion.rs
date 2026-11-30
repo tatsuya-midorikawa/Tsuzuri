@@ -107,14 +107,14 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
         avx2.lines()
             .next()
             .unwrap()
-            .ends_with("nounwind \"target-features\"=\"+avx2\" {")
+            .ends_with("nounwind \"target-features\"=\"+avx2,+fma\" {")
     );
     // The builtins that pass `<4 x double>` run with the same instruction set.
     assert!(avx2.contains(".cpu.avx2\"(%tz.array"), "{avx2}");
     assert!(ir.lines().any(|line| {
         line.starts_with("define internal <4 x double> @\"tz.fn.$builtin.Simd.load.")
             && line.contains(".cpu.avx2\"(")
-            && line.ends_with("\"target-features\"=\"+avx2\" {")
+            && line.ends_with("\"target-features\"=\"+avx2,+fma\" {")
     }));
     assert!(!ir.contains("cpu.sve") && !ir.contains("tz-cpu"));
     assert_eq!(
@@ -263,6 +263,144 @@ fn cpu_versions_compile_for_their_instruction_sets() {
         assert!(ir.contains("call i32 @tsuzuri_cpu_pick("));
         assert!(assembly(&ir, target).contains(".debug_info"));
     }
+}
+
+#[test]
+fn x86_64_fma_uses_hardware_in_avx2_avx512_and_native_fma_while_baseline_stays_soft() {
+    use tsuzuri::target::{NativeFmaScope, Platform, PlatformScope, Triple};
+    let source = "\
+def step64 :: f64 -> f64 -> f64 -> f64
+fn step64 a b c = Math.fma a b c
+
+@cpu [\"sse4.2\", \"avx2\", \"avx512\"]
+export def madd :: f64 -> f64 -> f64 -> f32 -> f32 -> f32 -> f64
+fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
+";
+    let x86_platform = Platform::new(Some(Triple::X86_64LinuxGnu));
+    let generic_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(source, None, false, X86)
+    };
+    let baseline = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.baseline\"");
+    let sse42 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.sse4.2\"");
+    let avx2 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.avx2\"");
+    let avx512 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.avx512\"");
+    assert!(!baseline.contains(".cpu.avx2") && !sse42.contains(".cpu.avx2"));
+    assert!(avx2.contains("step64.cpu.avx2"), "{avx2}");
+    assert!(avx512.contains("step64.cpu.avx512"), "{avx512}");
+    assert!(generic_ir.contains("call double @llvm.fma.f64("));
+    assert!(generic_ir.contains("call float @llvm.fma.f32("));
+    assert!(generic_ir.contains("call void @tz_soft_fma("));
+
+    let x86_asm = assembly(&generic_ir, "x86_64-unknown-linux-gnu");
+    let slice_fn = |name: &str| -> &str {
+        let begin = x86_asm
+            .find(&format!("\n{name}:"))
+            .map(|at| at + 1)
+            .unwrap_or_else(|| panic!("{name} has no label"));
+        let end = x86_asm[begin..]
+            .find("# -- End function")
+            .map_or(x86_asm.len(), |off| begin + off);
+        &x86_asm[begin..end]
+    };
+    for level in ["avx2", "avx512"] {
+        let fn_asm = slice_fn(&format!("tz.fn.Main.madd.cpu.{level}"));
+        assert!(
+            fn_asm.contains("vfmadd213sd") && fn_asm.contains("vfmadd213ss"),
+            "{level}:\n{fn_asm}"
+        );
+        assert!(!fn_asm.contains("tz_soft_fma"), "{level}:\n{fn_asm}");
+        assert!(!fn_asm.contains("callq\tfma"), "{level}:\n{fn_asm}");
+    }
+    let sse42_asm = slice_fn("tz.fn.Main.madd.cpu.sse4.2");
+    assert!(!sse42_asm.contains("vfmadd"), "sse4.2:\n{sse42_asm}");
+    assert!(sse42_asm.contains("tz_soft_fma"), "sse4.2:\n{sse42_asm}");
+    let stub_asm = slice_fn("tz_madd");
+    assert!(!stub_asm.contains("vfmadd"), "tz_madd:\n{stub_asm}");
+
+    // Trap-instrumented builds (`--trap-info`, `tsuzuri test --doc`) append a 4th `, i32 %tz.context`
+    // argument to `@tz.builtin.Math.fma.*`; rewriting to `@llvm.fma.*` must strip it cleanly.
+    let trap_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(source, None, true, X86)
+    };
+    assert!(
+        !trap_ir
+            .lines()
+            .any(|line| line.contains("@llvm.fma.") && line.contains("i32 ")),
+        "intrinsic call must not retain trap-context argument:\n{trap_ir}"
+    );
+    let trap_asm = assembly(&trap_ir, "x86_64-unknown-linux-gnu");
+    assert!(trap_asm.contains("vfmadd213sd") && trap_asm.contains("vfmadd213ss"));
+
+    let plain_source =
+        "export def fma64 :: f64 -> f64 -> f64 -> f64\nfn fma64 a b c = Math.fma a b c\n";
+    let native_fma_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        let _fma = NativeFmaScope::enter(true);
+        build(plain_source, None, false, 0)
+    };
+    assert!(native_fma_ir.contains("call double @llvm.fma.f64("));
+    assert!(!native_fma_ir.contains("@tz_soft_fma"));
+    assert!(llvm::duplicate_declarations(&generic_ir).is_empty());
+    assert!(llvm::duplicate_declarations(&native_fma_ir).is_empty());
+
+    // An AVX2-cloned scalar FMA helper that calls a wide-vector helper must also clone the
+    // wide-vector callee for AVX2 (and reject indirect wide-vector calls from that helper).
+    let mixed_source = "\
+def wide_sum :: f64x4 -> f64
+fn wide_sum v = Simd.sum_lanes v
+
+def fma_and_wide :: f64 -> f64 -> f64 -> f64
+fn fma_and_wide a b c =
+    let s = Math.fma a b c
+    let v: f64x4 = Simd.splat s
+    wide_sum v
+
+@cpu [\"sse4.2\", \"avx2\"]
+export def run_mixed :: f64 -> f64 -> f64 -> f64
+fn run_mixed a b c = fma_and_wide a b c
+";
+    let mixed_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(mixed_source, None, false, X86)
+    };
+    let helper_avx2 = definition(&mixed_ir, "@\"tz.fn.Main.fma_and_wide.cpu.avx2\"");
+    assert!(
+        helper_avx2.contains("wide_sum.cpu.avx2"),
+        "AVX2 FMA helper must call the AVX2 wide-vector clone:\n{helper_avx2}"
+    );
+    assert!(
+        !mixed_ir.contains("@\"tz.fn.Main.wide_sum.cpu.sse4.2\""),
+        "sse4.2 does not clone fma_and_wide or wide_sum:\n{mixed_ir}"
+    );
+
+    let indirect_wide_via_fma = "\
+def apply_wide :: (f64x4 -> f64) -> f64 -> f64
+fn apply_wide f x =
+    let s = Math.fma x x x
+    let v: f64x4 = Simd.splat s
+    f v
+
+@cpu [\"avx2\"]
+def bad_root :: (f64x4 -> f64) -> f64 -> f64
+fn bad_root f x = apply_wide f x
+0
+";
+    let module = analyze(indirect_wide_via_fma).unwrap();
+    let err = {
+        let _scope = PlatformScope::enter(x86_platform);
+        llvm::emit_native_build_for(
+            &module,
+            options(llvm::Entry::Console),
+            &sources(indirect_wide_via_fma),
+            None,
+            false,
+            X86,
+        )
+        .unwrap_err()
+    };
+    assert_eq!(err.code, "E1005", "{err:?}");
 }
 
 #[test]

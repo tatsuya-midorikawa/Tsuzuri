@@ -144,6 +144,23 @@ fn std_gpu_function(module: &CheckedModule, name: &str) -> Option<usize> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceOp {
+    Init,
+    Map,
+    Map2,
+    Reduce,
+    Matmul,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SiteKey {
+    Unary(usize, bool),
+    Map2(usize, bool),
+    Reduce(usize, bool),
+    Matmul(Type, bool),
+}
+
 /// Names the device-aware std functions at the user's calls (pass 1).
 pub(crate) fn retarget_calls(module: &mut CheckedModule) {
     if !uses_devices(module) {
@@ -158,15 +175,24 @@ pub(crate) fn retarget_calls(module: &mut CheckedModule) {
     ) else {
         return;
     };
+    let map2_on = find("map2_on");
+    let reduce_on = find("reduce_on");
+    let matmul_on = find("matmul_on");
     // (callee, retargeted callee, number of arguments before the kernel number, relaxed)
     let mut calls = BTreeMap::new();
     for (name, target, relaxed) in [
-        ("init", init_on, false),
-        ("init_relaxed", init_on, true),
-        ("map", map_on, false),
-        ("map_relaxed", map_on, true),
+        ("init", Some(init_on), false),
+        ("init_relaxed", Some(init_on), true),
+        ("map", Some(map_on), false),
+        ("map_relaxed", Some(map_on), true),
+        ("map2", map2_on, false),
+        ("map2_relaxed", map2_on, true),
+        ("reduce", reduce_on, false),
+        ("reduce_relaxed", reduce_on, true),
+        ("matmul", matmul_on, false),
+        ("matmul_relaxed", matmul_on, true),
     ] {
-        if let Some(id) = find(name) {
+        if let (Some(id), Some(target)) = (find(name), target) {
             calls.insert(
                 id,
                 (
@@ -223,8 +249,8 @@ fn retarget(
     }
 }
 
-/// The instances of `init_on` (true) and `map_on` (false) in the specialized module.
-fn instances(module: &CheckedModule) -> BTreeMap<usize, bool> {
+/// The specialized instances of `init_on`, `map_on`, `map2_on`, `reduce_on`, and `matmul_on`.
+fn instances(module: &CheckedModule) -> BTreeMap<usize, DeviceOp> {
     module
         .functions
         .iter()
@@ -233,31 +259,45 @@ fn instances(module: &CheckedModule) -> BTreeMap<usize, bool> {
             function.module == "Gpu" && function.origin.module == ModuleOrigin::Std
         })
         .filter_map(|(id, function)| match function.name.split('.').next() {
-            Some("init_on") => Some((id, true)),
-            Some("map_on") => Some((id, false)),
+            Some("init_on") => Some((id, DeviceOp::Init)),
+            Some("map_on") => Some((id, DeviceOp::Map)),
+            Some("map2_on") => Some((id, DeviceOp::Map2)),
+            Some("reduce_on") => Some((id, DeviceOp::Reduce)),
+            Some("matmul_on") => Some((id, DeviceOp::Matmul)),
             _ => None,
         })
         .collect()
 }
 
-/// The callback and the marker of a call of an `init_on` or `map_on` instance.
-fn device_call<'a>(
-    expression: &'a TypedExpr,
-    instances: &BTreeMap<usize, bool>,
-) -> Option<(usize, &'a TypedExpr)> {
+/// The site key of a call of a device-aware `_on` instance.
+fn device_call(expression: &TypedExpr, instances: &BTreeMap<usize, DeviceOp>) -> Option<SiteKey> {
     let TypedExprKind::Call(callee, arguments) = &expression.kind else {
         return None;
     };
     let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind else {
         return None;
     };
-    let init = *instances.get(id)?;
-    let callback = match &arguments.get(if init { 2 } else { 1 })?.kind {
-        TypedExprKind::Function(FunctionRef::User(callback)) => *callback,
-        TypedExprKind::Closure(callback, captures) if captures.is_empty() => *callback,
-        _ => return None,
+    let op = *instances.get(id)?;
+    let relaxed = marked(arguments.last()?)?;
+    let callback_of = |idx: usize| -> Option<usize> {
+        match &arguments.get(idx)?.kind {
+            TypedExprKind::Function(FunctionRef::User(callback)) => Some(*callback),
+            TypedExprKind::Closure(callback, captures) if captures.is_empty() => Some(*callback),
+            _ => None,
+        }
     };
-    Some((callback, arguments.last()?))
+    match op {
+        DeviceOp::Init => Some(SiteKey::Unary(callback_of(2)?, relaxed)),
+        DeviceOp::Map => Some(SiteKey::Unary(callback_of(1)?, relaxed)),
+        DeviceOp::Map2 => Some(SiteKey::Map2(callback_of(1)?, relaxed)),
+        DeviceOp::Reduce => Some(SiteKey::Reduce(callback_of(2)?, relaxed)),
+        DeviceOp::Matmul => {
+            let Type::Record(_, types) = &expression.ty else {
+                return None;
+            };
+            Some(SiteKey::Matmul(types.first()?.clone(), relaxed))
+        }
+    }
 }
 
 pub(crate) fn marked(marker: &TypedExpr) -> Option<bool> {
@@ -278,30 +318,100 @@ pub(crate) fn lane(ty: &Type) -> Option<u32> {
     }
 }
 
-/// The kernel of a callback for the backends that the program names, or `None` when a strict call
-/// has no source for any of them. A strict float call has WGSL on no device and SPIR-V only where
-/// the emitter can reproduce the CPU reference, so a kernel can have either source or both.
+/// The kernel of a call site for the backends that the program names, or `None` when a strict call
+/// has no source for any of them.
 fn blob(
     module: &CheckedModule,
-    callback: usize,
-    relaxed: bool,
+    site: &SiteKey,
     sources: Sources,
 ) -> Result<Option<GpuKernelBlob>, Diagnostic> {
-    let kernel = gpu::extract_kernel(module, callback)?;
-    let wgsl = match (sources.wgsl, relaxed) {
-        (false, _) => None,
-        (true, true) => Some(kernel.wgsl_relaxed()?),
-        (true, false) => kernel.wgsl().ok(),
-    };
-    let spirv = match (sources.spirv, relaxed) {
-        (false, _) => None,
-        (true, true) => kernel.spirv_relaxed().ok(),
-        (true, false) => kernel.spirv().ok(),
-    };
-    let signature = &module.functions[callback].signature;
-    let (Some(input), Some(output)) = (lane(&signature.parameters[0]), lane(&signature.result))
-    else {
-        return Ok(None);
+    let (callback, relaxed, lanes, wgsl, spirv) = match site {
+        SiteKey::Unary(cb, relaxed) => {
+            let kernel = gpu::extract_kernel(module, *cb)?;
+            let wgsl = match (sources.wgsl, *relaxed) {
+                (false, _) => None,
+                (true, true) => Some(kernel.wgsl_relaxed()?),
+                (true, false) => kernel.wgsl().ok(),
+            };
+            let spirv = match (sources.spirv, *relaxed) {
+                (false, _) => None,
+                (true, true) => kernel.spirv_relaxed().ok(),
+                (true, false) => kernel.spirv().ok(),
+            };
+            let signature = &module.functions[*cb].signature;
+            let (Some(input), Some(output)) =
+                (lane(&signature.parameters[0]), lane(&signature.result))
+            else {
+                return Ok(None);
+            };
+            (*cb, *relaxed, input | (output << 8), wgsl, spirv)
+        }
+        SiteKey::Map2(cb, relaxed) => {
+            let kernel = gpu::extract_kernel_arity(module, *cb, 2)?;
+            let wgsl = match (sources.wgsl, *relaxed) {
+                (false, _) => None,
+                (true, true) => Some(kernel.wgsl_map2(true)?),
+                (true, false) => kernel.wgsl_map2(false).ok(),
+            };
+            let spirv = match (sources.spirv, *relaxed) {
+                (false, _) => None,
+                (true, r) => kernel.spirv_map2(r).ok(),
+            };
+            let signature = &module.functions[*cb].signature;
+            let (Some(left), Some(right), Some(output)) = (
+                lane(&signature.parameters[0]),
+                lane(&signature.parameters[1]),
+                lane(&signature.result),
+            ) else {
+                return Ok(None);
+            };
+            (
+                *cb,
+                *relaxed,
+                left | (right << 8) | (output << 16),
+                wgsl,
+                spirv,
+            )
+        }
+        SiteKey::Reduce(cb, relaxed) => {
+            let kernel = gpu::extract_kernel_arity(module, *cb, 2)?;
+            let wgsl = match (sources.wgsl, *relaxed) {
+                (false, _) => None,
+                (true, true) => Some(kernel.wgsl_reduce(true)?),
+                (true, false) => kernel.wgsl_reduce(false).ok(),
+            };
+            let spirv = match (sources.spirv, *relaxed) {
+                (false, _) => None,
+                (true, r) => kernel.spirv_reduce(r).ok(),
+            };
+            let signature = &module.functions[*cb].signature;
+            let Some(elem) = lane(&signature.result) else {
+                return Ok(None);
+            };
+            (*cb, *relaxed, elem | (elem << 8), wgsl, spirv)
+        }
+        SiteKey::Matmul(ty, relaxed) => {
+            let span = crate::diagnostic::Span::default();
+            let wgsl = match (sources.wgsl, *relaxed) {
+                (false, _) => None,
+                (true, true) => Some(gpu::matmul_wgsl(ty, true, span)?),
+                (true, false) => gpu::matmul_wgsl(ty, false, span).ok(),
+            };
+            let spirv = match (sources.spirv, *relaxed) {
+                (false, _) => None,
+                (true, r) => gpu::matmul_spirv(ty, r, span).ok(),
+            };
+            let Some(elem) = lane(ty) else {
+                return Ok(None);
+            };
+            (
+                usize::MAX,
+                *relaxed,
+                elem | (elem << 8) | (elem << 16),
+                wgsl,
+                spirv,
+            )
+        }
     };
     if wgsl.is_none() && spirv.is_none() {
         return Ok(None);
@@ -320,7 +430,7 @@ fn blob(
         callback,
         relaxed,
         flags: if relaxed { FLAG_RELAXED } else { 0 },
-        lanes: input | (output << 8),
+        lanes,
         features,
         wgsl,
         spirv: spirv.map(|module| module.bytes()),
@@ -328,9 +438,7 @@ fn blob(
     }))
 }
 
-/// Builds the kernels of the calls of `init_on` and `map_on` and numbers them (pass 2). Whether it
-/// rewrote the bodies of user functions, which it does only when the module has an instance of
-/// `init_on` or `map_on`.
+/// Builds the kernels of the calls of `_on` functions and numbers them (pass 2).
 pub(crate) fn lower_kernels(module: &mut CheckedModule) -> Result<bool, Diagnostic> {
     let sources = Sources::of(module);
     module.gpu.vulkan = sources.spirv;
@@ -342,19 +450,17 @@ pub(crate) fn lower_kernels(module: &mut CheckedModule) -> Result<bool, Diagnost
     for id in (0..module.functions.len()).filter(|id| is_user(module, *id)) {
         let mut pending = vec![&module.functions[id].body];
         while let Some(expression) = pending.pop() {
-            if let Some((callback, marker)) = device_call(expression, &instances)
-                && let Some(relaxed) = marked(marker)
-            {
-                sites.insert((callback, relaxed));
+            if let Some(site) = device_call(expression, &instances) {
+                sites.insert(site);
             }
             pending.extend(expression.children());
         }
     }
     let mut kernels = Vec::new();
     let mut numbers = BTreeMap::new();
-    for (callback, relaxed) in sites {
-        if let Some(blob) = blob(module, callback, relaxed, sources)? {
-            numbers.insert((callback, relaxed), kernels.len() as u128);
+    for site in sites {
+        if let Some(blob) = blob(module, &site, sources)? {
+            numbers.insert(site, kernels.len() as u128);
             kernels.push(blob);
         }
     }
@@ -375,8 +481,8 @@ pub(crate) fn lower_kernels(module: &mut CheckedModule) -> Result<bool, Diagnost
 
 fn number(
     expression: &mut TypedExpr,
-    instances: &BTreeMap<usize, bool>,
-    numbers: &BTreeMap<(usize, bool), u128>,
+    instances: &BTreeMap<usize, DeviceOp>,
+    numbers: &BTreeMap<SiteKey, u128>,
 ) {
     expression
         .try_for_each_child_mut(&mut |child| {
@@ -384,16 +490,10 @@ fn number(
             Ok(())
         })
         .expect("numbering children cannot fail");
-    let Some((callback, marker)) = device_call(expression, instances) else {
+    let Some(site) = device_call(expression, instances) else {
         return;
     };
-    let Some(relaxed) = marked(marker) else {
-        return;
-    };
-    let value = numbers
-        .get(&(callback, relaxed))
-        .copied()
-        .unwrap_or(NO_KERNEL);
+    let value = numbers.get(&site).copied().unwrap_or(NO_KERNEL);
     if let TypedExprKind::Call(_, arguments) = &mut expression.kind
         && let Some(marker) = arguments.last_mut()
     {

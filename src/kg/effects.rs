@@ -12,7 +12,7 @@ use crate::diagnostic::Span;
 
 /// The number of built-in functions that have an effect in Level B.
 #[cfg(test)]
-const IMPURE_BUILTINS: usize = 195;
+const IMPURE_BUILTINS: usize = 199;
 
 /// The D-53 effect of a built-in function in Level B, or `None` (every built-in by name).
 pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
@@ -124,7 +124,8 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         RcNew | RcShare | RcGet | RcStrongCount | RcWeakCount | RcTryUnwrap | RcDowngrade
         | RcUpgrade | RcPtrEq | ArcNew | ArcShare | ArcGet | ArcStrongCount | ArcWeakCount
         | ArcTryUnwrap | ArcDowngrade | ArcUpgrade | ArcPtrEq => Some("rc"),
-        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuLast => Some("gpu"),
+        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuSelectOp | GpuRunMap2 | GpuRunReduce
+        | GpuRunMatmul | GpuLast => Some("gpu"),
         Sqrt
         | Floor
         | Ceil

@@ -542,9 +542,9 @@ fn cpu_versions_keep_the_features_of_their_half_operations() {
     const X86: u8 = 0b1110;
     const ARM: u8 = 0b11_0000;
     for (path, expected) in [
-        (F16Path::Soft, "+avx2"),
-        (F16Path::Conversions, "+avx2,+f16c"),
-        (F16Path::Hardware, "+avx2,+avx512fp16,+f16c"),
+        (F16Path::Soft, "+avx2,+fma"),
+        (F16Path::Conversions, "+avx2,+fma,+f16c"),
+        (F16Path::Hardware, "+avx2,+fma,+avx512fp16,+f16c"),
     ] {
         let ir = build(SOURCE, path, X86);
         assert_eq!(attribute(&ir, "Main.scale.cpu.avx2"), expected, "{path:?}");
@@ -557,7 +557,7 @@ fn cpu_versions_keep_the_features_of_their_half_operations() {
         assert!(!has_half(&plain), "{path:?}");
         assert_eq!(
             attribute(&plain, "Main.half_add.cpu.avx2"),
-            "+avx2",
+            "+avx2,+fma",
             "{path:?}"
         );
     }

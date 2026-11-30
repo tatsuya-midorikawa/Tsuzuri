@@ -17,7 +17,7 @@ use crate::llvm::host_abi::{c_layout_fields, handle_c_name, record_layout, recor
 
 #[path = "bindings_native.rs"]
 mod native;
-pub use native::{cpp, csharp, python};
+pub use native::{cpp, csharp, python, swift};
 
 /// The version of the descriptor table and of the runtime contract of the generated files.
 pub const ABI_VERSION: u32 = 1;
@@ -149,6 +149,13 @@ fn host_parameters(parameters: &[Type]) -> impl Iterator<Item = (usize, &Type)> 
 
 /// The descriptor of an ABI type in the table.
 fn descriptor(ty: &Type, module: &CheckedModule) -> Value {
+    let types = module.types();
+    if let Some(elem) = crate::abi::tensor_view(ty, &types) {
+        return json!(format!("tensor_view:{}", elem.name()));
+    }
+    if let Some(elem) = crate::abi::tensor_owned(ty, &types) {
+        return json!(format!("tensor:{}", elem.name()));
+    }
     match ty {
         Type::Integer(bits, signed) => json!(format!("i{bits}{}", if *signed { "" } else { "u" })),
         Type::Binary(bits) => json!(format!("f{bits}")),
@@ -187,6 +194,7 @@ fn records(module: &CheckedModule) -> BTreeMap<String, Type> {
             ty @ Type::Record(id, arguments)
                 if !crate::abi::any_zstring(ty, &module.types())
                     && !crate::abi::extern_addr(ty, &module.types())
+                    && !crate::abi::any_tensor(ty, &module.types())
                     && records
                         .insert(record_name(ty, module), ty.clone())
                         .is_none() =>

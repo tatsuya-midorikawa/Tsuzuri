@@ -1532,15 +1532,56 @@ mod tests {
         // Diagnostics, those with candidates, and those whose candidates hold an opt-in type, of
         // the texts without and with shadowing; and whether the `Tensor` type is a candidate of
         // the misspelt `Tensox` in a signature, by requester, with `Sample::Tensor` a value only.
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(2, 8))
+            .min(texts.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let evaluated: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let next = &next;
+                    let texts = &texts;
+                    std::thread::Builder::new()
+                        .stack_size(8 * 1024 * 1024)
+                        .spawn_scoped(scope, move || {
+                            let mut local = Vec::new();
+                            loop {
+                                let number =
+                                    next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if number >= texts.len() {
+                                    break;
+                                }
+                                let (_, users) = &texts[number];
+                                let named = stdlib::sources_for(
+                                    users.iter().map(|(_, text)| text.as_str()),
+                                );
+                                assert!(
+                                    named.len() < stdlib::SOURCES.len(),
+                                    "the probes load every std module"
+                                );
+                                local.push((
+                                    number,
+                                    analyze(users, &named),
+                                    analyze(users, stdlib::SOURCES),
+                                ));
+                            }
+                            local
+                        })
+                        .expect("spawn editor diagnostic worker")
+                })
+                .collect();
+            let mut merged: Vec<_> = handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("editor diagnostic worker panicked"))
+                .collect();
+            merged.sort_by_key(|(number, _, _)| *number);
+            merged
+        });
+
         let mut compared = [(0, 0, 0); 2];
         let mut tensor = std::collections::BTreeMap::new();
-        for (number, (kind, users)) in texts.iter().enumerate() {
-            let named = stdlib::sources_for(users.iter().map(|(_, text)| text.as_str()));
-            assert!(
-                named.len() < stdlib::SOURCES.len(),
-                "the probes load every std module"
-            );
-            let (with_named, with_all) = (analyze(users, &named), analyze(users, stdlib::SOURCES));
+        for (number, with_named, with_all) in evaluated {
+            let (kind, users) = &texts[number];
             let compared = &mut compared[usize::from(number >= base)];
             compared.0 += with_all.len();
             compared.1 += with_all

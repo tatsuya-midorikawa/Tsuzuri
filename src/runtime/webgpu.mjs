@@ -207,6 +207,184 @@ export async function createWebGpu(gpu = globalThis.navigator?.gpu, options = {}
         }
       });
     },
+    prepareEntry(source, entryPoint, options = {}) {
+      const relaxedHeader = source.startsWith("// tsuzuri-gpu float=relaxed");
+      if (source.startsWith("// tsuzuri-gpu") && !relaxedHeader) return Promise.reject(new Error("unsupported tsuzuri-gpu WGSL header"));
+      if (relaxedHeader && options.float !== "relaxed") return Promise.reject(new Error('relaxed floating-point WGSL requires { float: "relaxed" }'));
+      if (source.includes("\nenable f16;\n") && !device.features?.has("shader-f16")) {
+        return Promise.reject(new Error('this kernel needs the shader-f16 device feature: create the runtime with createWebGpu(gpu, { features: ["shader-f16"] })'));
+      }
+      return checked(async () => {
+        const shader = device.createShaderModule({ code: source });
+        const diagnostics = await shader.getCompilationInfo();
+        const errors = diagnostics.messages.filter(message => message.type === "error");
+        if (errors.length) throw new Error(errors.map(message => `${message.lineNum}:${message.linePos}: ${message.message}`).join("\n"));
+        const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module: shader, entryPoint } });
+        return { device, pipeline };
+      });
+    },
+    runMap2(program, leftBytes, leftLen, rightBytes, rightLen, count, outputBytes) {
+      if (program.device !== device) return Promise.reject(new Error("GPU kernel belongs to another device"));
+      const maxBuf = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+      const leftSize = Math.max(Math.ceil(leftBytes.byteLength / 4) * 4, 4);
+      const rightSize = Math.max(Math.ceil(rightBytes.byteLength / 4) * 4, 4);
+      const outputSize = Math.max(Math.ceil(outputBytes / 4) * 4, 4);
+      const groups = Math.ceil(count / 256);
+      if (!Number.isSafeInteger(count) || count < 0 || count > 2147483647 || Math.max(leftSize, rightSize, outputSize) > maxBuf || groups > device.limits.maxComputeWorkgroupsPerDimension) {
+        return Promise.reject(limitError("GPU buffer length exceeds the kernel or device limit"));
+      }
+      if (count === 0) return Promise.resolve(new Uint8Array());
+      return checked(async () => {
+        const created = [];
+        const make = (size, usage) => { const buffer = device.createBuffer({ size, usage }); created.push(buffer); return buffer; };
+        try {
+          const lb = make(leftSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+          const rb = make(rightSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+          const ob = make(outputSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+          const uniform = make(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+          const readback = make(outputSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+          const lp = new Uint8Array(leftSize); lp.set(leftBytes); device.queue.writeBuffer(lb, 0, lp);
+          const rp = new Uint8Array(rightSize); rp.set(rightBytes); device.queue.writeBuffer(rb, 0, rp);
+          const ls = leftLen === 1 && count > 1 ? 0 : 1;
+          const rs = rightLen === 1 && count > 1 ? 0 : 1;
+          device.queue.writeBuffer(uniform, 0, new Uint32Array([count, ls, rs, 0]));
+          const bindings = device.createBindGroup({
+            layout: program.pipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: lb } },
+              { binding: 1, resource: { buffer: rb } },
+              { binding: 2, resource: { buffer: ob } },
+              { binding: 3, resource: { buffer: uniform } },
+            ],
+          });
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(program.pipeline);
+          pass.setBindGroup(0, bindings);
+          pass.dispatchWorkgroups(groups);
+          pass.end();
+          encoder.copyBufferToBuffer(ob, 0, readback, 0, outputSize);
+          device.queue.submit([encoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const result = new Uint8Array(readback.getMappedRange().slice(0, outputBytes));
+          readback.unmap();
+          return result;
+        } finally {
+          for (const buffer of created) buffer.destroy();
+        }
+      });
+    },
+    runReduce(program, inputBytes, count, laneBytes) {
+      if (program.device !== device) return Promise.reject(new Error("GPU kernel belongs to another device"));
+      const maxBuf = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+      const inputSize = Math.max(Math.ceil(inputBytes.byteLength / 4) * 4, 4);
+      const groups0 = Math.ceil(count / 256);
+      if (!Number.isSafeInteger(count) || count < 0 || count > 2147483647 || inputSize > maxBuf || groups0 > device.limits.maxComputeWorkgroupsPerDimension) {
+        return Promise.reject(limitError("GPU buffer length exceeds the kernel or device limit"));
+      }
+      if (count === 0) return Promise.resolve(new Uint8Array());
+      return checked(async () => {
+        const created = [];
+        const make = (size, usage) => { const buffer = device.createBuffer({ size, usage }); created.push(buffer); return buffer; };
+        try {
+          const inBuf = make(inputSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+          const ip = new Uint8Array(inputSize); ip.set(inputBytes); device.queue.writeBuffer(inBuf, 0, ip);
+          const aSize = Math.max(Math.ceil((groups0 * laneBytes) / 4) * 4, 4);
+          const bSize = Math.max(Math.ceil((Math.ceil(groups0 / 256) * laneBytes) / 4) * 4, 4);
+          const bufA = make(aSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+          const bufB = groups0 > 1 ? make(bSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC) : undefined;
+          const outSize = Math.max(Math.ceil(laneBytes / 4) * 4, 4);
+          const readback = make(outSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+          const encoder = device.createCommandEncoder();
+          let curLen = count;
+          let passIdx = 0;
+          let finalBuf = bufA;
+          for (;;) {
+            const nextLen = Math.ceil(curLen / 256);
+            const srcBuf = passIdx === 0 ? inBuf : (passIdx & 1 ? bufA : bufB);
+            const dstBuf = passIdx === 0 ? bufA : (passIdx & 1 ? bufB : bufA);
+            const uniform = make(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+            device.queue.writeBuffer(uniform, 0, new Uint32Array([curLen, 0, 0, 0]));
+            const bindings = device.createBindGroup({
+              layout: program.pipeline.getBindGroupLayout(0),
+              entries: [
+                { binding: 0, resource: { buffer: srcBuf } },
+                { binding: 1, resource: { buffer: dstBuf } },
+                { binding: 2, resource: { buffer: uniform } },
+              ],
+            });
+            const pass = encoder.beginComputePass();
+            pass.setPipeline(program.pipeline);
+            pass.setBindGroup(0, bindings);
+            pass.dispatchWorkgroups(nextLen);
+            pass.end();
+            if (nextLen === 1) { finalBuf = dstBuf; break; }
+            curLen = nextLen;
+            passIdx++;
+          }
+          encoder.copyBufferToBuffer(finalBuf, 0, readback, 0, outSize);
+          device.queue.submit([encoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const result = new Uint8Array(readback.getMappedRange().slice(0, laneBytes));
+          readback.unmap();
+          return result;
+        } finally {
+          for (const buffer of created) buffer.destroy();
+        }
+      });
+    },
+    runMatmul(program, m, k, n, leftBytes, rightBytes, laneBytes) {
+      if (program.device !== device) return Promise.reject(new Error("GPU kernel belongs to another device"));
+      const maxBuf = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+      if (m === 0 || n === 0) return Promise.resolve(new Uint8Array());
+      if (k === 0) return Promise.resolve(new Uint8Array(m * n * laneBytes));
+      const leftSize = Math.max(Math.ceil(leftBytes.byteLength / 4) * 4, 4);
+      const rightSize = Math.max(Math.ceil(rightBytes.byteLength / 4) * 4, 4);
+      const outputBytes = m * n * laneBytes;
+      const outputSize = Math.max(Math.ceil(outputBytes / 4) * 4, 4);
+      const gx = Math.ceil(n / 16);
+      const gy = Math.ceil(m / 16);
+      if (Math.max(leftSize, rightSize, outputSize) > maxBuf || gx > device.limits.maxComputeWorkgroupsPerDimension || gy > device.limits.maxComputeWorkgroupsPerDimension) {
+        return Promise.reject(limitError("GPU matrix dimensions exceed the device limit"));
+      }
+      return checked(async () => {
+        const created = [];
+        const make = (size, usage) => { const buffer = device.createBuffer({ size, usage }); created.push(buffer); return buffer; };
+        try {
+          const lb = make(leftSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+          const rb = make(rightSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+          const ob = make(outputSize, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+          const uniform = make(32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+          const readback = make(outputSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+          const lp = new Uint8Array(leftSize); lp.set(leftBytes); device.queue.writeBuffer(lb, 0, lp);
+          const rp = new Uint8Array(rightSize); rp.set(rightBytes); device.queue.writeBuffer(rb, 0, rp);
+          device.queue.writeBuffer(uniform, 0, new Uint32Array([m, k, n, 0, 0, 0, 0, 0]));
+          const bindings = device.createBindGroup({
+            layout: program.pipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: { buffer: lb } },
+              { binding: 1, resource: { buffer: rb } },
+              { binding: 2, resource: { buffer: ob } },
+              { binding: 3, resource: { buffer: uniform } },
+            ],
+          });
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(program.pipeline);
+          pass.setBindGroup(0, bindings);
+          pass.dispatchWorkgroups(gx, gy);
+          pass.end();
+          encoder.copyBufferToBuffer(ob, 0, readback, 0, outputSize);
+          device.queue.submit([encoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const result = new Uint8Array(readback.getMappedRange().slice(0, outputBytes));
+          readback.unmap();
+          return result;
+        } finally {
+          for (const buffer of created) buffer.destroy();
+        }
+      });
+    },
     async close() {
       await pending;
       closed = true;
@@ -278,11 +456,91 @@ export function createGpuImports(gpu, getMemory, options = {}) {
       return error?.cause === "limit" ? 3 : 4;
     }
   };
+  const prepareEntryCached = async (wgsl, wgslLength, entryPoint, flags) => {
+    const key = `${entryPoint}:${wgsl}:${wgslLength}`;
+    if (!programs.has(key)) {
+      const source = new TextDecoder().decode(new Uint8Array(getMemory().buffer, wgsl, wgslLength));
+      programs.set(key, runtime.prepareEntry(source, entryPoint, flags & 1 ? { float: "relaxed" } : {}));
+    }
+    return programs.get(key);
+  };
+  const run_map2 = async (backend, flags, lanes, wgsl, wgslLength, spirv, spirvLength, left, leftLen, right, rightLen, count, output) => {
+    wgsl >>>= 0; left >>>= 0; right >>>= 0; output >>>= 0;
+    if (backend !== 1 || !runtime) { report("webgpu: no device is open"); return 1; }
+    if (!wgsl || wgslLength <= 0) { report("webgpu: this call has no WGSL kernel"); return 2; }
+    leftLen = Number(leftLen); rightLen = Number(rightLen); count = Number(count);
+    try {
+      const lane = kind => (kind === 3 ? 2 : 4);
+      const lBytes = leftLen * lane(lanes & 255);
+      const rBytes = rightLen * lane((lanes >> 8) & 255);
+      const oBytes = count * lane((lanes >> 16) & 255);
+      const size = getMemory().buffer.byteLength;
+      if (wgsl + wgslLength > size || left + lBytes > size || right + rBytes > size || output + oBytes > size) throw new Error("a buffer of the call lies outside memory");
+      const program = await prepareEntryCached(wgsl, wgslLength, "map2_main", flags);
+      const mem = getMemory();
+      const result = await runtime.runMap2(program, new Uint8Array(mem.buffer.slice(left, left + lBytes)), leftLen, new Uint8Array(mem.buffer.slice(right, right + rBytes)), rightLen, count, oBytes);
+      new Uint8Array(getMemory().buffer, output, result.byteLength).set(result);
+      return 0;
+    } catch (error) {
+      report(`webgpu: ${error.message}`);
+      return error?.cause === "limit" ? 3 : 4;
+    }
+  };
+  const run_reduce = async (backend, flags, lanes, wgsl, wgslLength, spirv, spirvLength, input, count, output) => {
+    wgsl >>>= 0; input >>>= 0; output >>>= 0;
+    if (backend !== 1 || !runtime) { report("webgpu: no device is open"); return 1; }
+    if (!wgsl || wgslLength <= 0) { report("webgpu: this call has no WGSL kernel"); return 2; }
+    count = Number(count);
+    try {
+      const laneBytes = (lanes & 255) === 3 ? 2 : 4;
+      const iBytes = count * laneBytes;
+      const oBytes = count > 0 ? laneBytes : 0;
+      const size = getMemory().buffer.byteLength;
+      if (wgsl + wgslLength > size || input + iBytes > size || output + oBytes > size) throw new Error("a buffer of the call lies outside memory");
+      const program = await prepareEntryCached(wgsl, wgslLength, "reduce_main", flags);
+      if (count === 0) return 0;
+      const mem = getMemory();
+      const result = await runtime.runReduce(program, new Uint8Array(mem.buffer.slice(input, input + iBytes)), count, laneBytes);
+      new Uint8Array(getMemory().buffer, output, result.byteLength).set(result);
+      return 0;
+    } catch (error) {
+      report(`webgpu: ${error.message}`);
+      return error?.cause === "limit" ? 3 : 4;
+    }
+  };
+  const run_matmul = async (backend, flags, lanes, wgsl, wgslLength, spirv, spirvLength, m, k, n, left, right, output) => {
+    wgsl >>>= 0; left >>>= 0; right >>>= 0; output >>>= 0;
+    if (backend !== 1 || !runtime) { report("webgpu: no device is open"); return 1; }
+    if (!wgsl || wgslLength <= 0) { report("webgpu: this call has no WGSL kernel"); return 2; }
+    m = Number(m); k = Number(k); n = Number(n);
+    try {
+      const laneBytes = (lanes & 255) === 3 ? 2 : 4;
+      const lBytes = m * k * laneBytes;
+      const rBytes = k * n * laneBytes;
+      const oBytes = m * n * laneBytes;
+      const size = getMemory().buffer.byteLength;
+      if (wgsl + wgslLength > size || left + lBytes > size || right + rBytes > size || output + oBytes > size) throw new Error("a buffer of the call lies outside memory");
+      const program = await prepareEntryCached(wgsl, wgslLength, "matmul_main", flags);
+      const mem = getMemory();
+      const result = await runtime.runMatmul(program, m, k, n, new Uint8Array(mem.buffer.slice(left, left + lBytes)), new Uint8Array(mem.buffer.slice(right, right + rBytes)), laneBytes);
+      new Uint8Array(getMemory().buffer, output, result.byteLength).set(result);
+      return 0;
+    } catch (error) {
+      report(`webgpu: ${error.message}`);
+      return error?.cause === "limit" ? 3 : 4;
+    }
+  };
   return {
-    imports: { open: new WebAssembly.Suspending(open), run: new WebAssembly.Suspending(run) },
+    imports: {
+      open: new WebAssembly.Suspending(open),
+      run: new WebAssembly.Suspending(run),
+      run_map2: new WebAssembly.Suspending(run_map2),
+      run_reduce: new WebAssembly.Suspending(run_reduce),
+      run_matmul: new WebAssembly.Suspending(run_matmul),
+    },
     // The functions behind the imports, for a host that drives them without a module (the tests call them with the
     // signed i32 pointers that a module passes).
-    functions: { open, run },
+    functions: { open, run, run_map2, run_reduce, run_matmul },
     async close() { await runtime?.close(); runtime = undefined; },
   };
 }

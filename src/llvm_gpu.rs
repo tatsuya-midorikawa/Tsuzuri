@@ -22,6 +22,12 @@ const RUN_DECLARATION: &str =
     "declare i32 @tsuzuri_gpu_run(i32, i32, i32, i32, ptr, i32, ptr, i32, ptr, i64, ptr)";
 const SELECT_DECLARATION: &str =
     "declare i32 @tsuzuri_gpu_select(i32, i32, i32, ptr, i32, i32, i64)";
+const SELECT_OP_DECLARATION: &str =
+    "declare i32 @tsuzuri_gpu_select_op(i32, i32, i32, ptr, i32, i32, i64, i64)";
+const RUN_MAP2_DECLARATION: &str = "declare i32 @tsuzuri_gpu_run_map2(i32, i32, i32, ptr, i32, ptr, i32, ptr, i64, ptr, i64, i64, ptr)";
+const RUN_REDUCE_DECLARATION: &str =
+    "declare i32 @tsuzuri_gpu_run_reduce(i32, i32, i32, ptr, i32, ptr, i32, ptr, i64, ptr)";
+const RUN_MATMUL_DECLARATION: &str = "declare i32 @tsuzuri_gpu_run_matmul(i32, i32, i32, ptr, i32, ptr, i32, i64, i64, i64, ptr, ptr, ptr)";
 
 /// Defines `Gpu.__open`, `Gpu.__features`, `Gpu.__run`, `Gpu.__select`, and `Gpu.__last` (F09
 /// Phases 2 and 3). The runtime functions are declared plainly for every target;
@@ -55,6 +61,10 @@ pub(super) fn emit(
         }
         Builtin::GpuRun => run(instance, module, intrinsics, globals, symbol),
         Builtin::GpuSelect => select(module, intrinsics, globals, symbol),
+        Builtin::GpuSelectOp => select_op(module, intrinsics, globals, symbol),
+        Builtin::GpuRunMap2 => run_map2(instance, module, intrinsics, globals, symbol),
+        Builtin::GpuRunReduce => run_reduce(instance, module, intrinsics, globals, symbol),
+        Builtin::GpuRunMatmul => run_matmul(instance, module, intrinsics, globals, symbol),
         Builtin::GpuLast => {
             define_last(globals);
             format!(
@@ -119,6 +129,50 @@ fn select(
          %descriptor = getelementptr inbounds {KERNEL}, ptr @tz.gpu.kernels, i64 %kernel\n\
          {lanes}{features}{spirv}{spirv_length}{weight}  \
          %chosen = call i32 @tsuzuri_gpu_select(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %count)\n  \
+         br label %done\n\
+         cpu:\n  \
+         br label %done\n\
+         done:\n  \
+         %result = phi i32 [ %backend, %entry ], [ %chosen, %lookup ], [ 0, %cpu ]\n  \
+         store atomic i32 %result, ptr @tz.gpu.last monotonic, align 4\n  \
+         ret i32 %result\n}}\n\n",
+        lanes = field("lanes", 1, "i32"),
+        features = field("features", 2, "i32"),
+        spirv = field("spirv", 5, "ptr"),
+        spirv_length = field("spirv_length", 6, "i32"),
+        weight = field("weight", 7, "i32"),
+    )
+}
+
+fn select_op(
+    module: &CheckedModule,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    symbol: &str,
+) -> String {
+    intrinsics.insert(SELECT_OP_DECLARATION.into());
+    define_table(module, globals);
+    define_last(globals);
+    let kernels = module.gpu.kernels.len();
+    let field = |name: &str, index: usize, ty: &str| {
+        format!(
+            "  %{name}_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 {index}\n  \
+             %{name} = load {ty}, ptr %{name}_slot{}\n",
+            if ty == "ptr" { "" } else { ", align 4" }
+        )
+    };
+    format!(
+        "define internal i32 {symbol}(i32 %backend, i64 %kernel, i32 %mode, i64 %work, i64 %elements) nounwind {{\n\
+         entry:\n  \
+         %auto = icmp eq i32 %backend, 5\n  \
+         br i1 %auto, label %check, label %done\n\
+         check:\n  \
+         %known = icmp ult i64 %kernel, {kernels}\n  \
+         br i1 %known, label %lookup, label %cpu\n\
+         lookup:\n  \
+         %descriptor = getelementptr inbounds {KERNEL}, ptr @tz.gpu.kernels, i64 %kernel\n\
+         {lanes}{features}{spirv}{spirv_length}{weight}  \
+         %chosen = call i32 @tsuzuri_gpu_select_op(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %work, i64 %elements)\n  \
          br label %done\n\
          cpu:\n  \
          br label %done\n\
@@ -226,6 +280,181 @@ fn lane_kind(ty: &Type) -> i64 {
     crate::gpu_devices::lane(ty).map_or(-1, i64::from)
 }
 
+fn kernel_lookup_ir(kernels: usize, expected_lanes: i64) -> String {
+    format!(
+        "  %known = icmp ult i64 %kernel, {kernels}\n  \
+         br i1 %known, label %lookup, label %call\n\
+         lookup:\n  \
+         %descriptor = getelementptr inbounds {KERNEL}, ptr @tz.gpu.kernels, i64 %kernel\n  \
+         %flags_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 0\n  \
+         %found_flags = load i32, ptr %flags_slot, align 4\n  \
+         %lanes_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 1\n  \
+         %found_lanes = load i32, ptr %lanes_slot, align 4\n  \
+         %wgsl_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 3\n  \
+         %found_wgsl = load ptr, ptr %wgsl_slot\n  \
+         %wgsl_length_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 4\n  \
+         %found_wgsl_length = load i32, ptr %wgsl_length_slot, align 4\n  \
+         %spirv_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 5\n  \
+         %found_spirv = load ptr, ptr %spirv_slot\n  \
+         %spirv_length_slot = getelementptr inbounds {KERNEL}, ptr %descriptor, i32 0, i32 6\n  \
+         %found_spirv_length = load i32, ptr %spirv_length_slot, align 4\n  \
+         %matches = icmp eq i32 %found_lanes, {expected_lanes}\n  \
+         %kept_flags = select i1 %matches, i32 %found_flags, i32 0\n  \
+         %kept_lanes = select i1 %matches, i32 %found_lanes, i32 0\n  \
+         %kept_wgsl = select i1 %matches, ptr %found_wgsl, ptr null\n  \
+         %kept_wgsl_length = select i1 %matches, i32 %found_wgsl_length, i32 0\n  \
+         %kept_spirv = select i1 %matches, ptr %found_spirv, ptr null\n  \
+         %kept_spirv_length = select i1 %matches, i32 %found_spirv_length, i32 0\n  \
+         br label %call\n\
+         call:\n  \
+         %flags = phi i32 [ %kept_flags, %lookup ], [ 0, %prepare ]\n  \
+         %lanes = phi i32 [ %kept_lanes, %lookup ], [ 0, %prepare ]\n  \
+         %wgsl = phi ptr [ %kept_wgsl, %lookup ], [ null, %prepare ]\n  \
+         %wgsl_length = phi i32 [ %kept_wgsl_length, %lookup ], [ 0, %prepare ]\n  \
+         %spirv = phi ptr [ %kept_spirv, %lookup ], [ null, %prepare ]\n  \
+         %spirv_length = phi i32 [ %kept_spirv_length, %lookup ], [ 0, %prepare ]\n"
+    )
+}
+
+fn run_map2(
+    instance: &BuiltinInstance,
+    module: &CheckedModule,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    symbol: &str,
+) -> String {
+    intrinsics.insert(RUN_MAP2_DECLARATION.into());
+    define_table(module, globals);
+    let output = llvm_type(&instance.types[2], module);
+    let l_kind = lane_kind(&instance.types[0]);
+    let r_kind = lane_kind(&instance.types[1]);
+    let o_kind = lane_kind(&instance.types[2]);
+    let expected = if l_kind < 0 || r_kind < 0 || o_kind < 0 {
+        -1
+    } else {
+        l_kind | (r_kind << 8) | (o_kind << 16)
+    };
+    let lookup = kernel_lookup_ir(module.gpu.kernels.len(), expected);
+    format!(
+        "define internal %tz.array {symbol}(i32 %backend, i64 %kernel, %tz.array %left, %tz.array %right, i64 %count) nounwind {{\n\
+         entry:\n  \
+         %fits = icmp ule i64 %count, 2147483647\n  \
+         br i1 %fits, label %prepare, label %fail\n\
+         prepare:\n\
+         {lookup}  \
+         %size_end = getelementptr {output}, ptr null, i32 1\n  \
+         %size = ptrtoint ptr %size_end to i64\n  \
+         %total = mul i64 %count, %size\n  \
+         %empty = icmp eq i64 %count, 0\n  \
+         %bytes = select i1 %empty, i64 1, i64 %total\n  \
+         %data = call ptr @tz.alloc(i64 %bytes)\n  \
+         %l_ptr = extractvalue %tz.array %left, 0\n  \
+         %l_len = extractvalue %tz.array %left, 1\n  \
+         %r_ptr = extractvalue %tz.array %right, 0\n  \
+         %r_len = extractvalue %tz.array %right, 1\n  \
+         %status = call i32 @tsuzuri_gpu_run_map2(i32 %backend, i32 %flags, i32 %lanes, ptr %wgsl, i32 %wgsl_length, ptr %spirv, i32 %spirv_length, ptr %l_ptr, i64 %l_len, ptr %r_ptr, i64 %r_len, i64 %count, ptr %data)\n  \
+         %done = icmp eq i32 %status, 0\n  \
+         br i1 %done, label %finish, label %release\n\
+         release:\n  \
+         call void @tz.free(ptr %data)\n  \
+         call void @llvm.trap()\n  \
+         unreachable\n\
+         finish:\n  \
+         %partial = insertvalue %tz.array zeroinitializer, ptr %data, 0\n  \
+         %array = insertvalue %tz.array %partial, i64 %count, 1\n  \
+         ret %tz.array %array\n\
+         fail:\n  \
+         call void @llvm.trap()\n  \
+         unreachable\n}}\n\n"
+    )
+}
+
+fn run_reduce(
+    instance: &BuiltinInstance,
+    module: &CheckedModule,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    symbol: &str,
+) -> String {
+    intrinsics.insert(RUN_REDUCE_DECLARATION.into());
+    define_table(module, globals);
+    let elem = llvm_type(&instance.types[0], module);
+    let kind = lane_kind(&instance.types[0]);
+    let expected = if kind < 0 { -1 } else { kind | (kind << 8) };
+    let lookup = kernel_lookup_ir(module.gpu.kernels.len(), expected);
+    format!(
+        "define internal {elem} {symbol}(i32 %backend, i64 %kernel, %tz.array %input) nounwind {{\n\
+         entry:\n  \
+         %slot = alloca {elem}, align 8\n  \
+         store {elem} zeroinitializer, ptr %slot, align 8\n  \
+         %count = extractvalue %tz.array %input, 1\n  \
+         %fits = icmp ule i64 %count, 2147483647\n  \
+         br i1 %fits, label %prepare, label %fail\n\
+         prepare:\n\
+         {lookup}  \
+         %in_ptr = extractvalue %tz.array %input, 0\n  \
+         %status = call i32 @tsuzuri_gpu_run_reduce(i32 %backend, i32 %flags, i32 %lanes, ptr %wgsl, i32 %wgsl_length, ptr %spirv, i32 %spirv_length, ptr %in_ptr, i64 %count, ptr %slot)\n  \
+         %done = icmp eq i32 %status, 0\n  \
+         br i1 %done, label %finish, label %fail\n\
+         finish:\n  \
+         %result = load {elem}, ptr %slot, align 8\n  \
+         ret {elem} %result\n\
+         fail:\n  \
+         call void @llvm.trap()\n  \
+         unreachable\n}}\n\n"
+    )
+}
+
+fn run_matmul(
+    instance: &BuiltinInstance,
+    module: &CheckedModule,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    symbol: &str,
+) -> String {
+    intrinsics.insert(RUN_MATMUL_DECLARATION.into());
+    define_table(module, globals);
+    let elem = llvm_type(&instance.types[0], module);
+    let kind = lane_kind(&instance.types[0]);
+    let expected = if kind < 0 {
+        -1
+    } else {
+        kind | (kind << 8) | (kind << 16)
+    };
+    let lookup = kernel_lookup_ir(module.gpu.kernels.len(), expected);
+    format!(
+        "define internal %tz.array {symbol}(i32 %backend, i64 %kernel, i64 %m, i64 %k, i64 %n, %tz.array %left, %tz.array %right) nounwind {{\n\
+         entry:\n  \
+         %count = mul i64 %m, %n\n  \
+         %fits = icmp ule i64 %count, 2147483647\n  \
+         br i1 %fits, label %prepare, label %fail\n\
+         prepare:\n\
+         {lookup}  \
+         %size_end = getelementptr {elem}, ptr null, i32 1\n  \
+         %size = ptrtoint ptr %size_end to i64\n  \
+         %total = mul i64 %count, %size\n  \
+         %empty = icmp eq i64 %count, 0\n  \
+         %bytes = select i1 %empty, i64 1, i64 %total\n  \
+         %data = call ptr @tz.alloc(i64 %bytes)\n  \
+         %l_ptr = extractvalue %tz.array %left, 0\n  \
+         %r_ptr = extractvalue %tz.array %right, 0\n  \
+         %status = call i32 @tsuzuri_gpu_run_matmul(i32 %backend, i32 %flags, i32 %lanes, ptr %wgsl, i32 %wgsl_length, ptr %spirv, i32 %spirv_length, i64 %m, i64 %k, i64 %n, ptr %l_ptr, ptr %r_ptr, ptr %data)\n  \
+         %done = icmp eq i32 %status, 0\n  \
+         br i1 %done, label %finish, label %release\n\
+         release:\n  \
+         call void @tz.free(ptr %data)\n  \
+         call void @llvm.trap()\n  \
+         unreachable\n\
+         finish:\n  \
+         %partial = insertvalue %tz.array zeroinitializer, ptr %data, 0\n  \
+         %array = insertvalue %tz.array %partial, i64 %count, 1\n  \
+         ret %tz.array %array\n\
+         fail:\n  \
+         call void @llvm.trap()\n  \
+         unreachable\n}}\n\n"
+    )
+}
+
 /// The descriptors `{ flags, lanes, features, wgsl, wgsl_length, spirv, spirv_length, weight }` of the
 /// program's kernels, and their source texts, in kernel order.
 fn kernel_table(module: &CheckedModule) -> String {
@@ -290,16 +519,29 @@ pub(crate) fn with_wasm_gpu_host(ir: String, webgpu: bool) -> String {
     if !ir.contains(OPEN_DECLARATION)
         && !ir.contains(RUN_DECLARATION)
         && !ir.contains(SELECT_DECLARATION)
+        && !ir.contains(SELECT_OP_DECLARATION)
+        && !ir.contains(RUN_MAP2_DECLARATION)
+        && !ir.contains(RUN_REDUCE_DECLARATION)
+        && !ir.contains(RUN_MATMUL_DECLARATION)
     {
         return ir;
     }
-    let (open, run) = if webgpu {
+    let (open, run, run_map2, run_reduce, run_matmul) = if webgpu {
         (
             format!(
                 "{OPEN_DECLARATION} \"wasm-import-module\"=\"tsuzuri_gpu\" \"wasm-import-name\"=\"open\""
             ),
             format!(
                 "{RUN_DECLARATION} \"wasm-import-module\"=\"tsuzuri_gpu\" \"wasm-import-name\"=\"run\""
+            ),
+            format!(
+                "{RUN_MAP2_DECLARATION} \"wasm-import-module\"=\"tsuzuri_gpu\" \"wasm-import-name\"=\"run_map2\""
+            ),
+            format!(
+                "{RUN_REDUCE_DECLARATION} \"wasm-import-module\"=\"tsuzuri_gpu\" \"wasm-import-name\"=\"run_reduce\""
+            ),
+            format!(
+                "{RUN_MATMUL_DECLARATION} \"wasm-import-module\"=\"tsuzuri_gpu\" \"wasm-import-name\"=\"run_matmul\""
             ),
         )
     } else {
@@ -308,12 +550,23 @@ pub(crate) fn with_wasm_gpu_host(ir: String, webgpu: bool) -> String {
                 .to_owned(),
             "define internal i32 @tsuzuri_gpu_run(i32 %backend, i32 %mode, i32 %flags, i32 %lanes, ptr %wgsl, i32 %wgsl_length, ptr %spirv, i32 %spirv_length, ptr %input, i64 %count, ptr %output) nounwind {\nentry:\n  ret i32 1\n}"
                 .to_owned(),
+            "define internal i32 @tsuzuri_gpu_run_map2(i32 %b, i32 %f, i32 %l, ptr %w, i32 %wl, ptr %s, i32 %sl, ptr %lp, i64 %ll, ptr %rp, i64 %rl, i64 %c, ptr %o) nounwind {\nentry:\n  ret i32 1\n}"
+                .to_owned(),
+            "define internal i32 @tsuzuri_gpu_run_reduce(i32 %b, i32 %f, i32 %l, ptr %w, i32 %wl, ptr %s, i32 %sl, ptr %ip, i64 %il, ptr %o) nounwind {\nentry:\n  ret i32 1\n}"
+                .to_owned(),
+            "define internal i32 @tsuzuri_gpu_run_matmul(i32 %b, i32 %f, i32 %l, ptr %w, i32 %wl, ptr %s, i32 %sl, i64 %m, i64 %k, i64 %n, ptr %lp, ptr %rp, ptr %o) nounwind {\nentry:\n  ret i32 1\n}"
+                .to_owned(),
         )
     };
     let select = "define internal i32 @tsuzuri_gpu_select(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %count) nounwind {\nentry:\n  ret i32 0\n}";
+    let select_op = "define internal i32 @tsuzuri_gpu_select_op(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %work, i64 %elements) nounwind {\nentry:\n  ret i32 0\n}";
     ir.replace(OPEN_DECLARATION, &open)
         .replace(RUN_DECLARATION, &run)
         .replace(SELECT_DECLARATION, select)
+        .replace(SELECT_OP_DECLARATION, select_op)
+        .replace(RUN_MAP2_DECLARATION, &run_map2)
+        .replace(RUN_REDUCE_DECLARATION, &run_reduce)
+        .replace(RUN_MATMUL_DECLARATION, &run_matmul)
 }
 
 /// The C source of the native GPU runtime of a program (F09 Phases 2 and 3): the WebGPU backend,

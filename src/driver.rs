@@ -721,6 +721,8 @@ pub enum Emit {
     BindingsPy,
     /// `--emit bindings-cpp` (E13 Phase 2): a header-only C++20 wrapper over the C header.
     BindingsCpp,
+    /// `--emit bindings-swift` (M11): Swift wrappers over the C header of the same sources.
+    BindingsSwift,
     /// `--emit app` (M15): a macOS application bundle `Name.app` around the native executable, signed
     /// ad hoc. [`crate::app_bundle::build_app`] builds the executable with `Emit::Executable` options,
     /// so `build_complete` never sees this kind.
@@ -748,7 +750,11 @@ impl Emit {
     pub fn is_bindings(self) -> bool {
         matches!(
             self,
-            Self::BindingsJs | Self::BindingsCs | Self::BindingsPy | Self::BindingsCpp
+            Self::BindingsJs
+                | Self::BindingsCs
+                | Self::BindingsPy
+                | Self::BindingsCpp
+                | Self::BindingsSwift
         )
     }
 
@@ -759,6 +765,7 @@ impl Emit {
             Self::BindingsCs => Some(("bindings-cs", "cs")),
             Self::BindingsPy => Some(("bindings-py", "py")),
             Self::BindingsCpp => Some(("bindings-cpp", "hpp")),
+            Self::BindingsSwift => Some(("bindings-swift", "swift")),
             _ => None,
         }
     }
@@ -964,7 +971,8 @@ impl BuildOptions {
             | Emit::Shared
             | Emit::BindingsCs
             | Emit::BindingsPy
-            | Emit::BindingsCpp => self.target != Target::Native,
+            | Emit::BindingsCpp
+            | Emit::BindingsSwift => self.target != Target::Native,
             Emit::Wasm => !self.target.is_wasm(),
             Emit::BindingsJs => self.target != Target::Wasm32,
             _ => false,
@@ -1163,6 +1171,7 @@ impl BuildOptions {
                         | Emit::BindingsCs
                         | Emit::BindingsPy
                         | Emit::BindingsCpp
+                        | Emit::BindingsSwift
                 ))
         {
             return Err(driver_error_of(
@@ -1693,6 +1702,7 @@ impl BuildOptions {
             Emit::BindingsCs => "cs",
             Emit::BindingsPy => "py",
             Emit::BindingsCpp => "hpp",
+            Emit::BindingsSwift => "swift",
             Emit::App => "app",
         })
     }
@@ -1873,6 +1883,8 @@ pub(crate) struct CpuFeatures {
     pub f16c: bool,
     /// x86-64 AVX512-FP16: binary16 arithmetic and conversions in single instructions.
     pub avx512fp16: bool,
+    /// x86-64 FMA3: `vfmadd*` computes single-rounding `Math.fma` on `f32` and `f64` (NC13 Phase 1).
+    pub fma: bool,
     /// AArch64 FEAT_FP16: binary16 arithmetic in single instructions.
     pub fp16: bool,
 }
@@ -1884,6 +1896,7 @@ impl CpuFeatures {
         Self {
             f16c: std::arch::is_x86_feature_detected!("f16c"),
             avx512fp16: std::arch::is_x86_feature_detected!("avx512fp16"),
+            fma: std::arch::is_x86_feature_detected!("fma"),
             fp16: false,
         }
     }
@@ -1891,6 +1904,7 @@ impl CpuFeatures {
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn detect() -> Self {
         Self {
+            fma: true,
             fp16: std::arch::is_aarch64_feature_detected!("fp16"),
             ..Self::default()
         }
@@ -1986,6 +2000,32 @@ pub(crate) fn f16_path_for(
     }
 }
 
+/// Whether a build emits `@llvm.fma` directly for `Math.fma` (`f32`/`f64`) without `@cpu`
+/// multiversioning (NC13 Phase 1): always on AArch64, and on x86-64 `--cpu native` with LLVM
+/// when the host CPU reports FMA3.
+pub(crate) fn fma_with(wasm: bool, arch: &str, cpu: Cpu, host: CpuFeatures) -> bool {
+    if wasm {
+        return false;
+    }
+    match arch {
+        "aarch64" => true,
+        "x86_64" => cpu == Cpu::Native && host.fma,
+        _ => false,
+    }
+}
+
+pub(crate) fn fma_for(backend: Backend, platform: Platform, target: Target, cpu: Cpu) -> bool {
+    if backend == Backend::Fast && platform.arch_name() == "x86_64" {
+        return false;
+    }
+    let host = if platform.cross() {
+        CpuFeatures::default()
+    } else {
+        CpuFeatures::detect()
+    };
+    fma_with(target.is_wasm(), platform.arch_name(), cpu, host)
+}
+
 /// The Clang options that give `path` its instructions in a `--cpu native` build. `-march=native`
 /// lets Clang detect the CPU itself, and these make it use the instructions that the compiler
 /// detected, so a `half` operation never becomes a libcall (`__extendhfsf2`, `__truncsfhf2`,
@@ -1999,10 +2039,17 @@ fn f16_cpu_flags(arch: &str, path: llvm::F16Path) -> &'static [&'static str] {
     }
 }
 
-/// The Clang options of the IR of a `--cpu native` build: the CPU, and what its f16 path needs.
-fn native_ir_cpu_args(arch: &str, f16: llvm::F16Path) -> Result<Vec<&'static str>, Diagnostic> {
+/// The Clang options of the IR of a `--cpu native` build: the CPU, its f16 path, and FMA3.
+fn native_ir_cpu_args(
+    arch: &str,
+    f16: llvm::F16Path,
+    fma: bool,
+) -> Result<Vec<&'static str>, Diagnostic> {
     let mut args = vec![native_cpu_flag(arch)?];
     args.extend_from_slice(f16_cpu_flags(arch, f16));
+    if arch == "x86_64" && fma {
+        args.push("-mfma");
+    }
     Ok(args)
 }
 
@@ -4607,8 +4654,10 @@ fn build_complete_keyed(
     // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below.
     let codegen_mode = units::mode()?;
     let platform = options.platform();
+    let fma = fma_for(options.backend, platform, options.target, options.cpu);
     // The IR of a native build follows the target, not the machine the compiler runs on.
     let _platform_scope = PlatformScope::enter(platform);
+    let _fma_scope = crate::target::NativeFmaScope::enter(fma);
     // A23: the overflow report instruments the emission below; the sites come back from the scope.
     let overflow = options
         .overflow_report
@@ -5631,7 +5680,7 @@ fn build_complete_keyed(
                 args.extend(no_sdk_args(platform));
                 if options.cpu == Cpu::Native {
                     args.extend(
-                        native_ir_cpu_args(platform.arch_name(), f16)?
+                        native_ir_cpu_args(platform.arch_name(), f16, fma)?
                             .into_iter()
                             .map(OsString::from),
                     );
@@ -5672,7 +5721,15 @@ fn build_complete_keyed(
         // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
         if options.emit == Emit::Bitcode && (options.target == Target::Native || options.wasm_simd)
         {
-            text = bitcode_ir(&text, options, platform, macos_choice, f16, &temporary.path)?;
+            text = bitcode_ir(
+                &text,
+                options,
+                platform,
+                macos_choice,
+                f16,
+                fma,
+                &temporary.path,
+            )?;
         }
         // The merge of the C runtime hides every symbol that only the runtime defines, so the ones a host calls are
         // named to keep (PR08 D5).
@@ -5728,7 +5785,7 @@ fn build_complete_keyed(
                     args.extend(compile_args(platform, macos_choice));
                     if options.cpu == Cpu::Native {
                         args.extend(
-                            native_ir_cpu_args(platform.arch_name(), f16)?
+                            native_ir_cpu_args(platform.arch_name(), f16, fma)?
                                 .into_iter()
                                 .map(OsString::from),
                         );
@@ -6300,7 +6357,7 @@ fn build_complete_keyed(
         } else {
             clang.args(compile_args(platform, macos_choice));
             if options.cpu == Cpu::Native {
-                clang.args(native_ir_cpu_args(platform.arch_name(), f16)?);
+                clang.args(native_ir_cpu_args(platform.arch_name(), f16, fma)?);
             }
             if gc_sections && !platform.mach_o() {
                 clang.args(["-ffunction-sections", "-fdata-sections"]);
@@ -6835,6 +6892,12 @@ pub(crate) fn shared_exports(ir: &str, module: &CheckedModule, trap_return: bool
             symbols.push(symbol.to_owned());
         }
     }
+    for elem in crate::abi::TensorElement::ALL {
+        let symbol = format!("tsuzuri_free_tensor_{}", elem.name());
+        if defined(&symbol) {
+            symbols.push(symbol);
+        }
+    }
     symbols.sort();
     symbols
 }
@@ -7047,10 +7110,31 @@ fn build_bindings(
         .file_stem()
         .and_then(OsStr::to_str)
         .expect("bindings_output_error checked the file name");
+    if matches!(
+        options.emit,
+        Emit::BindingsCs | Emit::BindingsCpp | Emit::BindingsSwift
+    ) {
+        let types = module.types();
+        if let Some(function) = module.functions.iter().find(|function| {
+            function.exported
+                && crate::abi::uses_tensor_abi(
+                    &function.signature.parameters,
+                    &function.signature.result,
+                    &types,
+                )
+        }) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::UnsupportedExportSignature,
+                "Tensor and Tensor.View exports are supported by '--emit header' and '--emit bindings-py'; other host binding generators do not wrap strided tensors",
+                function.span,
+            ));
+        }
+    }
     let text = match options.emit {
         Emit::BindingsCs => crate::bindings::csharp(module, stem, options.trap_return),
         Emit::BindingsPy => crate::bindings::python(module, stem, options.trap_return),
         Emit::BindingsCpp => crate::bindings::cpp(module, stem, options.trap_return),
+        Emit::BindingsSwift => crate::bindings::swift(module, stem, options.trap_return),
         // A module that reaches no socket has no `tsuzuri_net` import and exports no allocator for one, so it gets the glue
         // of `--wasm-feature jspi` alone, which needs no Node.js modules.
         _ if options.wasm_net && crate::llvm::reaches_net(module) => {
@@ -8513,6 +8597,7 @@ fn bitcode_ir(
     platform: Platform,
     macos_choice: MacosChoice,
     f16: llvm::F16Path,
+    fma: bool,
     directory: &Path,
 ) -> Result<String, Diagnostic> {
     let wasm = options.target.is_wasm();
@@ -8531,7 +8616,7 @@ fn bitcode_ir(
     };
     if options.cpu == Cpu::Native {
         flags.extend(
-            native_ir_cpu_args(platform.arch_name(), f16)?
+            native_ir_cpu_args(platform.arch_name(), f16, fma)?
                 .into_iter()
                 .map(OsString::from),
         );
@@ -9726,6 +9811,7 @@ mod tests {
             (Emit::BindingsCs, "bindings-cs", "cs"),
             (Emit::BindingsPy, "bindings-py", "py"),
             (Emit::BindingsCpp, "bindings-cpp", "hpp"),
+            (Emit::BindingsSwift, "bindings-swift", "swift"),
         ] {
             let bindings = BuildOptions {
                 emit,
@@ -10877,6 +10963,7 @@ mod tests {
             Emit::BindingsCs,
             Emit::BindingsPy,
             Emit::BindingsCpp,
+            Emit::BindingsSwift,
         ] {
             let error = BuildOptions { emit, ..fast }.validate().unwrap_err();
             assert_eq!(error.code, "E2000", "{emit:?}");
@@ -12052,22 +12139,65 @@ mod tests {
         }
         // The Clang options of the IR of a native build: the CPU first, then the instructions.
         assert_eq!(
-            native_ir_cpu_args("x86_64", Conversions).unwrap(),
+            native_ir_cpu_args("x86_64", Conversions, false).unwrap(),
             ["-march=native", "-mf16c"]
         );
         assert_eq!(
-            native_ir_cpu_args("x86_64", Hardware).unwrap(),
-            ["-march=native", "-mavx512fp16", "-mf16c"]
+            native_ir_cpu_args("x86_64", Conversions, true).unwrap(),
+            ["-march=native", "-mf16c", "-mfma"]
         );
         assert_eq!(
-            native_ir_cpu_args("x86_64", Soft).unwrap(),
+            native_ir_cpu_args("x86_64", Hardware, true).unwrap(),
+            ["-march=native", "-mavx512fp16", "-mf16c", "-mfma"]
+        );
+        assert_eq!(
+            native_ir_cpu_args("x86_64", Soft, false).unwrap(),
             ["-march=native"]
         );
         assert_eq!(
-            native_ir_cpu_args("aarch64", Hardware).unwrap(),
+            native_ir_cpu_args("aarch64", Hardware, true).unwrap(),
             ["-mcpu=native"]
         );
-        assert!(native_ir_cpu_args("riscv64", Soft).is_err());
+        assert!(native_ir_cpu_args("riscv64", Soft, false).is_err());
+        assert!(!fma_with(
+            false,
+            "x86_64",
+            Cpu::Generic,
+            CpuFeatures {
+                fma: true,
+                ..CpuFeatures::default()
+            }
+        ));
+        assert!(fma_with(
+            false,
+            "x86_64",
+            Cpu::Native,
+            CpuFeatures {
+                fma: true,
+                ..CpuFeatures::default()
+            }
+        ));
+        assert!(!fma_with(
+            false,
+            "x86_64",
+            Cpu::Native,
+            CpuFeatures::default()
+        ));
+        assert!(!fma_with(
+            true,
+            "x86_64",
+            Cpu::Native,
+            CpuFeatures {
+                fma: true,
+                ..CpuFeatures::default()
+            }
+        ));
+        assert!(fma_with(
+            false,
+            "aarch64",
+            Cpu::Generic,
+            CpuFeatures::default()
+        ));
         // Every path that a `--cpu native` build can pick on x86-64 has the flags it needs.
         for host in [
             CpuFeatures::default(),
