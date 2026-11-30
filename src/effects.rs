@@ -1658,8 +1658,9 @@ impl<'s, 'a> Scan<'s, 'a> {
             {
                 self.source(Effect::Trap, span, "weak-symbol");
             }
-            if import.callbacks {
-                if takes_string(function) {
+            if import.callbacks || (import.lowers_inline() && !import.reads_host_memory()) {
+                if takes_string(function) || import.com_out == Some(crate::com::ComOutKind::ZString)
+                {
                     self.source(Effect::Alloc, span, "string-marshalling");
                 }
                 if import
@@ -1668,6 +1669,8 @@ impl<'s, 'a> Scan<'s, 'a> {
                     .any(|(_, len)| len.max_length().is_some())
                 {
                     self.source(Effect::Trap, span, "count-bounds");
+                } else {
+                    self.exempt(Effect::Trap, span, "host-call");
                 }
             }
         }
@@ -2366,7 +2369,9 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // The call itself may copy a string argument for the host (into UTF-16, when the
                 // program's strings are compact): an allocation of the marshalling, which no
                 // property of the C function covers.
-                if takes_string(self.function) {
+                if takes_string(self.function)
+                    || import.com_out == Some(crate::com::ComOutKind::ZString)
+                {
                     self.source(Effect::Alloc, span, "string-marshalling");
                 }
                 if import
