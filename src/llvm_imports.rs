@@ -1070,25 +1070,61 @@ impl FunctionEmitter<'_, '_> {
             }
         };
         if let Some(slot) = com_ret_slot {
-            let _ = self.value(call);
+            if paths.is_none() {
+                if bracket_objects {
+                    self.instruction("call void @tsuzuri_tz_blocking_enter()");
+                }
+                let _ = self.value(call);
+            }
             let captured = capture_last_error(self, errno_ptr.as_deref());
             finish_copy_outs(self, &copy_outs);
-            self.free_copies(&copies);
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
             let record = self.read_host_record(result, &slot);
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, record);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
             self.release_operands(operands);
             return pack_last_error(self, record, captured);
         }
         if let (Some(kind), Some(out_slot)) = (com_out, com_out_slot.as_deref()) {
-            let hr_raw = self.value(call);
+            if paths.is_none() && bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_enter()");
+            }
+            let hr_raw = match &mut paths {
+                Some(paths) => paths
+                    .value
+                    .take()
+                    .expect("the helper of a call with a result returns it"),
+                None => self.value(call),
+            };
             let captured = capture_last_error(self, errno_ptr.as_deref());
             finish_copy_outs(self, &copy_outs);
+            if bracket_objects {
+                self.instruction("call void @tsuzuri_tz_blocking_exit()");
+            }
             let hr = if convert_ptr_result {
                 self.value(format!("trunc i64 {hr_raw} to i32"))
             } else {
                 hr_raw
             };
-            self.free_copies(&copies);
+            if paths.is_none() {
+                self.free_copies(&copies);
+            }
             let unpacked = self.com_finish_out_result(kind, result, &hr, out_slot);
+            if let Some(paths) = paths {
+                let joined = self.objc_boundary_join(paths, full_result, unpacked);
+                self.free_copies(&copies);
+                self.release_operands(operands);
+                return joined;
+            }
             self.release_operands(operands);
             return pack_last_error(self, unpacked, captured);
         }

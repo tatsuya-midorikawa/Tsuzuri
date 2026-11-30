@@ -1751,17 +1751,63 @@ fn add_items(
         if declaration.visibility == Visibility::Private {
             continue;
         }
+        let header = if canonical {
+            fresh().least(|renaming| {
+                let base = renaming.ty(&declaration.base);
+                format!(
+                    "extern interface {} : {} \"{}\"",
+                    declaration.name.text,
+                    type_text(&base),
+                    crate::com::format_uuid(&declaration.iid.0)
+                )
+            })
+        } else {
+            declaration.header()
+        };
         let mut item = Item::new(
             "extern interface",
             qualified(&declaration.name.text),
-            declaration.header(),
+            header,
         )
         .documented(declaration.doc.as_ref());
         item.members = declaration
             .methods
             .iter()
             .map(|method| {
-                let text = method.header();
+                let text = if canonical {
+                    let sig = effective
+                        .and_then(|resolved| resolved.signatures.get(&api_key(method.name.span)));
+                    let params: Vec<_> = sig.map_or_else(
+                        || method.parameters.iter().collect(),
+                        |s| s.parameters.iter().collect(),
+                    );
+                    let res = sig.map_or(&method.result, |s| &s.result);
+                    fresh().least(|renaming| {
+                        let mut out = String::new();
+                        for &(pos, len, _) in &method.counts {
+                            use std::fmt::Write;
+                            if len != CountLength::I64 {
+                                let _ = write!(&mut out, "@count({pos}, {}) ", len.name());
+                            }
+                        }
+                        out.push_str(&method.name.text);
+                        out.push_str(" :: ");
+                        for (idx, param) in params.iter().enumerate() {
+                            let rendered = renaming.placed(
+                                || format!("{idx}/{}", params.len()),
+                                |this| this.ty(param),
+                            );
+                            out.push_str(&type_text(&rendered));
+                            out.push_str(" -> ");
+                        }
+                        let rendered_res =
+                            renaming.placed(|| format!("r/{}", params.len()), |this| this.ty(res));
+                        out.push_str(&type_text(&rendered_res));
+                        out
+                    })
+                } else {
+                    method.header()
+                };
                 Member {
                     kind: "interface method",
                     name: method.name.text.clone(),
@@ -2118,6 +2164,9 @@ fn api_with_resolution(
         .and_then(|manifest| crate::package::parse_manifest(&manifest.text, 0).ok());
     let mut items = Items::new();
     let mut shown = Items::new();
+    let mut known_modules: BTreeSet<String> = BTreeSet::new();
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut local_types: BTreeSet<(String, String)> = BTreeSet::new();
     let mut iface_defs: BTreeMap<String, (String, Vec<String>, String, usize, bool)> =
         BTreeMap::new();
     let standard_root = resolved.is_some()
@@ -2137,7 +2186,30 @@ fn api_with_resolution(
         } else {
             ""
         };
+        let declared = program.namespace.as_ref().map(|ns| &ns.path);
+        let (mod_key, _) =
+            crate::module_identity(&source.relative_path.to_string_lossy(), declared, namespace)
+                .map_err(|mut error| {
+                    error.span.source = Some(id);
+                    error
+                })?;
         let module = module_name(source, &program, namespace, id)?;
+        known_modules.insert(module.clone());
+        by_key.insert(mod_key, module.clone());
+        for name in program
+            .records
+            .iter()
+            .map(|d| &d.name.text)
+            .chain(program.unions.iter().map(|d| &d.name.text))
+            .chain(program.type_aliases.iter().map(|d| &d.name.text))
+            .chain(program.extern_types.iter().map(|d| &d.name.text))
+            .chain(program.extern_interfaces.iter().map(|d| &d.name.text))
+            .chain(program.extern_classes.iter().map(|d| &d.name.text))
+            .chain(program.extern_protocols.iter().map(|d| &d.name.text))
+            .chain(program.classes.iter().map(|d| &d.name.text))
+        {
+            local_types.insert((module.clone(), name.clone()));
+        }
         let usings: Vec<String> = program
             .usings
             .iter()
@@ -2172,32 +2244,77 @@ fn api_with_resolution(
             resolved,
         );
     }
+    let resolve_mod = |requester_mod: &str, usings: &[String], path: &str| -> Option<String> {
+        if path.contains('.') {
+            return None;
+        }
+        let bare = !path.contains("::");
+        let mut scope = requester_mod.rsplit_once("::").map_or("", |(ns, _)| ns);
+        let mut first_usings = bare.then_some(usings);
+        loop {
+            let cand = if scope.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{scope}::{path}")
+            };
+            if known_modules.contains(&cand) {
+                return Some(cand);
+            }
+            if let Some(ns_list) = first_usings.take() {
+                let mut imported = ns_list
+                    .iter()
+                    .map(|ns| format!("{ns}::{path}"))
+                    .filter(|m| known_modules.contains(m));
+                match (imported.next(), imported.next()) {
+                    (Some(found), None) => return Some(found),
+                    (Some(_), Some(_)) => return None,
+                    _ => {}
+                }
+            }
+            if scope.is_empty() {
+                break;
+            }
+            scope = scope.rsplit_once("::").map_or("", |(parent, _)| parent);
+        }
+        bare.then(|| by_key.get(path).cloned()).flatten()
+    };
     let resolve_iface_parent = |qname: &str| -> Option<String> {
+        if let Some(resolved) = resolved
+            && let Some(parent) = resolved.interface_bases.get(qname)
+        {
+            return parent.clone();
+        }
         let (mod_name, usings, base_raw, _, _) = iface_defs.get(qname)?;
         if base_raw == "Com.IUnknown" {
             return None;
         }
-        let base = base_raw.replace('.', "::");
-        let mut candidates = vec![format!("{mod_name}.{base_raw}"), base_raw.clone()];
-        if let Some((ns, _)) = mod_name.rsplit_once("::") {
-            candidates.push(format!("{ns}::{base_raw}"));
-            if !base_raw.contains('.') {
-                candidates.push(format!("{ns}::{base}.{base_raw}"));
+        if let Some((mod_part, type_part)) = base_raw.rsplit_once('.') {
+            if mod_part.contains('.') {
+                return None;
             }
-        }
-        if !base_raw.contains('.') {
-            candidates.push(format!("{base}.{base_raw}"));
-        }
-        for u in usings {
-            candidates.push(format!("{u}::{base_raw}"));
-            candidates.push(format!("{u}.{base_raw}"));
-            if !base_raw.contains('.') {
-                candidates.push(format!("{u}::{base}.{base_raw}"));
+            let target_mod = resolve_mod(mod_name, usings, mod_part)?;
+            let short_mod = target_mod
+                .rsplit_once("::")
+                .map_or(target_mod.as_str(), |(_, m)| m);
+            if short_mod == type_part {
+                return None;
             }
+            let cand = format!("{target_mod}.{type_part}");
+            return iface_defs.contains_key(&cand).then_some(cand);
         }
-        candidates
-            .into_iter()
-            .find(|cand| iface_defs.contains_key(cand))
+        if !base_raw.contains("::") {
+            if local_types.contains(&(mod_name.clone(), base_raw.clone())) {
+                let cand = format!("{mod_name}.{base_raw}");
+                return iface_defs.contains_key(&cand).then_some(cand);
+            }
+            let target_mod = resolve_mod(mod_name, usings, base_raw)?;
+            let cand = format!("{target_mod}.{base_raw}");
+            return iface_defs.contains_key(&cand).then_some(cand);
+        }
+        let (_, last_seg) = base_raw.rsplit_once("::")?;
+        let target_mod = resolve_mod(mod_name, usings, base_raw)?;
+        let cand = format!("{target_mod}.{last_seg}");
+        iface_defs.contains_key(&cand).then_some(cand)
     };
     let mut has_public_descendant = BTreeSet::new();
     let mut base_slots: BTreeMap<String, usize> = BTreeMap::new();

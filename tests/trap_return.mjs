@@ -26,6 +26,10 @@ const fixture = join(repository, "tests/fixtures/trap_return");
 const plainFixture = join(repository, "tests/fixtures/trap_return_plain");
 const source = readFileSync(join(fixture, "Main.tz"), "utf8");
 const plainSource = readFileSync(join(plainFixture, "Main.tz"), "utf8");
+const trapKindCount = Number(
+  readFileSync(join(repository, "src/trap.rs"), "utf8").match(/pub const ALL:\s*\[Self;\s*(\d+)\]/)?.[1],
+);
+assert.ok(Number.isInteger(trapKindCount) && trapKindCount >= 20, `unexpected TrapKind::ALL length: ${trapKindCount}`);
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-trap-return-"));
 const rounds = 3000;
 
@@ -75,8 +79,8 @@ function checkRun(result, table, spec = expected) {
   assert.deepEqual([...traps.keys()], Object.keys(spec));
   for (const [name, [kind, line]] of Object.entries(spec)) {
     const { site, kind: number } = traps.get(name);
-    // The host-visible kind is the kind encoded in the site id: one of the 19 kinds of TrapKind::ALL.
-    assert.equal((site - 1) % 19, number, name);
+    // The host-visible kind is the kind encoded in the site id: one of the kinds of TrapKind::ALL.
+    assert.equal((site - 1) % trapKindCount, number, name);
     const entry = sites.find((candidate) => candidate.id === site);
     assert.ok(entry, `${name}: site ${site} is not in the table`);
     if (typeof kind === "string") assert.equal(entry.kind, kind, name);

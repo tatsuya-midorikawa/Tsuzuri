@@ -546,6 +546,133 @@ fn formats_diffs_and_audits_extern_interfaces() {
         diff_base_app.render_text()
     );
 
+    // Enclosing namespace (`Acme::Ui::Derived` -> `Base.IBase` in `Acme::Base`) and qualified same-name
+    // module (`Acme::ISame`) resolve parent slots in syntax-only `api-diff`, and `effective_api` compares
+    // resolved type aliases on COM interface method signatures.
+    let tmp_eff = std::env::temp_dir().join(format!("tz-com-eff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_eff);
+    let eff_v1 = tmp_eff.join("v1");
+    let eff_v2_same = tmp_eff.join("v2-same");
+    let eff_v3_break = tmp_eff.join("v3-break");
+    let manifest = "[package]\nname = \"acme\"\nversion = \"0.1.0\"\nnamespace = \"Acme\"\nedition = \"2028\"\n";
+    for (dir, base_extra, alias_rhs, method_ty) in [
+        (&eff_v1, "", "i32", "Word"),
+        (&eff_v2_same, "", "i32", "i32"),
+        (&eff_v3_break, "    extra :: unit -> i32\n", "i64", "Word"),
+    ] {
+        std::fs::create_dir_all(dir.join("Ui")).unwrap();
+        std::fs::write(dir.join("Tsuzuri.toml"), manifest).unwrap();
+        std::fs::write(
+            dir.join("Base.tz"),
+            format!(
+                "type Word = {alias_rhs}\nextern interface IBase : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {{\n    a :: {method_ty} -> i32\n{base_extra}}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("ISame.tz"),
+            format!(
+                "extern interface ISame : Com.IUnknown \"8b3fa040-6e3d-4b9f-9f5a-4d7c9e120233\" {{\n    s :: unit -> i32\n{base_extra}}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Ui/Derived.tz"),
+            "extern interface IDerived : Base.IBase \"7a2e9b3f-5d2c-4a8e-8e49-3c6b8d01f122\" {\n    b :: unit -> i32\n}\nextern interface ISameChild : Acme::ISame \"9c4fb151-7f4e-4ca0-806b-5e8daf231344\" {\n    c :: unit -> i32\n}\n",
+        )
+        .unwrap();
+    }
+    let syn1 =
+        tsuzuri::api_diff::api(&tsuzuri::driver::Project::load_for_docs(&eff_v1).unwrap()).unwrap();
+    let syn3 =
+        tsuzuri::api_diff::api(&tsuzuri::driver::Project::load_for_docs(&eff_v3_break).unwrap())
+            .unwrap();
+    let syn_diff = tsuzuri::api_diff::compare(&syn1, &syn3);
+    let syn_text = syn_diff.render_text();
+    assert!(
+        syn_text.contains("Acme::Ui::Derived.IDerived.b")
+            && syn_text.contains("Acme::Ui::Derived.ISameChild.c"),
+        "enclosing-namespace and qualified same-name COM bases must shift derived slots: {syn_text}"
+    );
+    let eff1 = tsuzuri::api_diff::effective_api(
+        &tsuzuri::driver::Project::load_for_docs(&eff_v1).unwrap(),
+    )
+    .unwrap();
+    let eff2 = tsuzuri::api_diff::effective_api(
+        &tsuzuri::driver::Project::load_for_docs(&eff_v2_same).unwrap(),
+    )
+    .unwrap();
+    let eff3 = tsuzuri::api_diff::effective_api(
+        &tsuzuri::driver::Project::load_for_docs(&eff_v3_break).unwrap(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp_eff);
+    assert_eq!(
+        tsuzuri::api_diff::compare(&eff1, &eff2).breaking(),
+        0,
+        "replacing alias `Word` with concrete `i32` must be compatible in --effective mode"
+    );
+    assert!(
+        tsuzuri::api_diff::compare(&eff1, &eff3)
+            .render_text()
+            .contains("Acme::Base.IBase.a"),
+        "changing `type Word = i32` to `i64` must report COM method `IBase.a` as breaking in --effective mode"
+    );
+
+    // Darwin `objc_boundary` + `com_out` (`Result<Result<Com.IUnknown, i32>, ObjC.Exception>`) joins
+    // cleanly without calling the host twice or leaving an undefined branch target.
+    {
+        let _darwin = tsuzuri::target::PlatformScope::enter(tsuzuri::target::Platform::new(Some(
+            tsuzuri::target::Triple::Aarch64AppleDarwin,
+        )));
+        let darwin_src = r#"
+            @trusted
+            extern "host_make_unk_objc" def make_unk_objc :: unit -> Result<Result<Com.IUnknown, i32>, ObjC.Exception>
+            export def probe_objc_com :: i32
+            fn probe_objc_com =
+                match make_unk_objc () with
+                | Ok (Ok _u) -> 1i32
+                | Ok (Error hr) -> hr
+                | Error _ex -> -99i32
+        "#;
+        let checked_darwin = analyze(darwin_src).expect("Darwin objc_boundary + com_out analyzes");
+        let darwin_ir = tsuzuri::llvm::emit(&checked_darwin, tsuzuri::llvm::Entry::Library)
+            .expect("Darwin objc_boundary + com_out emits IR");
+        let calls = darwin_ir.matches("@host_make_unk_objc(").count();
+        assert_eq!(
+            calls, 2,
+            "expected exactly 1 declare + 1 call in boundary helper (no duplicate direct call): {darwin_ir}"
+        );
+        let mut child = std::process::Command::new("clang")
+            .args([
+                "--target=aarch64-apple-darwin",
+                "-Wno-override-module",
+                "-x",
+                "ir",
+                "-c",
+                "-",
+                "-o",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("clang spawns");
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(darwin_ir.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "clang rejected Darwin objc_boundary + com_out IR:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     // Semantic index records parameter and result type references in `extern interface` methods.
     let sem_src = "@c_layout\nrecord Point { x: i32, y: i32 }\n@trusted\nextern interface IPainter : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n    draw :: Point -> i32\n}\n";
     let (_, sem_idx) = tsuzuri::analyze_modules_with_semantics(&[("Main", sem_src)])
