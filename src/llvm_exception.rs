@@ -47,6 +47,77 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&success);
     }
 
+    /// Lowers a `std/Fixed.tz` scalar `Mul` / `Div` OEI call when `@checked` or `--overflow-report`
+    /// is active so scalar overflow raises `OverflowException` or records the caller's operator site.
+    pub(super) fn fixed_scalar_oei_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+        ty: &Type,
+        span: Span,
+        checked: bool,
+    ) -> Option<String> {
+        let Type::FixedPoint(bits, _) = *ty else {
+            return None;
+        };
+        if arguments.len() != 2 {
+            return None;
+        }
+        let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind else {
+            return None;
+        };
+        let func = &self.module.functions[*id];
+        let base = func.name.split(".$mono.").next().unwrap_or(&func.name);
+        if func.module != "Fixed" || !base.starts_with("$instance.") {
+            return None;
+        }
+        let is_mul = if base.ends_with(".mul") {
+            true
+        } else if base.ends_with(".div") {
+            false
+        } else {
+            return None;
+        };
+        let eval_scalar = |emitter: &mut Self, arg: &TypedExpr| match &arg.kind {
+            TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false) => {
+                emitter.expression(inner)
+            }
+            _ => {
+                let p = emitter.expression(arg);
+                emitter.value(format!("load i{bits}, ptr {p}"))
+            }
+        };
+        let lhs = eval_scalar(self, &arguments[0]);
+        let rhs = eval_scalar(self, &arguments[1]);
+        let (result, overflow) = if is_mul {
+            self.checked_integer_arithmetic(bits, true, "mul", &lhs, &rhs)
+        } else {
+            self.fixed_div_with_overflow(bits, 0, &lhs, &rhs)
+        };
+        if checked {
+            self.raise_overflow_if(&overflow);
+        } else {
+            let anchor = self.overflow_anchor(
+                span,
+                arguments[0].span.end,
+                arguments[1].span.start,
+                if is_mul { "*" } else { "/" },
+            );
+            self.overflow_flag(
+                if is_mul {
+                    crate::overflow::Operation::Multiply
+                } else {
+                    crate::overflow::Operation::Divide
+                },
+                ty,
+                span,
+                anchor,
+                &overflow,
+            );
+        }
+        Some(result)
+    }
+
     /// `@checked` integer `+ - * **` and negation, plus fixed-point `+ - * /` and negation,
     /// raise `OverflowException` instead of wrapping; other operations are unchanged.
     pub(super) fn checked(&mut self, value: &TypedExpr) -> String {
@@ -96,37 +167,9 @@ impl FunctionEmitter<'_, '_> {
                     self.raise_overflow_if(&overflow);
                     result
                 }
-                TypedExprKind::Call(callee, arguments) if arguments.len() == 2 => {
-                    if let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind {
-                        let func = &self.module.functions[*id];
-                        let base = func.name.split(".$mono.").next().unwrap_or(&func.name);
-                        if func.module == "Fixed" && base.starts_with("$instance.") {
-                            let eval_scalar = |emitter: &mut Self, arg: &TypedExpr| match &arg.kind
-                            {
-                                TypedExprKind::BorrowOperand(inner)
-                                | TypedExprKind::Borrow(inner, false) => emitter.expression(inner),
-                                _ => {
-                                    let p = emitter.expression(arg);
-                                    emitter.value(format!("load i{bits}, ptr {p}"))
-                                }
-                            };
-                            let lhs = eval_scalar(self, &arguments[0]);
-                            let rhs = eval_scalar(self, &arguments[1]);
-                            if base.ends_with(".mul") {
-                                let (result, overflow) =
-                                    self.checked_integer_arithmetic(bits, true, "mul", &lhs, &rhs);
-                                self.raise_overflow_if(&overflow);
-                                return result;
-                            } else if base.ends_with(".div") {
-                                let (result, overflow) =
-                                    self.fixed_div_with_overflow(bits, 0, &lhs, &rhs);
-                                self.raise_overflow_if(&overflow);
-                                return result;
-                            }
-                        }
-                    }
-                    self.expression(value)
-                }
+                TypedExprKind::Call(callee, arguments) => self
+                    .fixed_scalar_oei_call(callee, arguments, &value.ty, value.span, true)
+                    .unwrap_or_else(|| self.expression(value)),
                 _ => self.expression(value),
             };
         }

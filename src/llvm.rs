@@ -7433,7 +7433,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Interpolated(interpolation) => {
                 self.interpolation(interpolation, &expression.ty)
             }
-            TypedExprKind::Call(callee, arguments) => self.call(callee, arguments),
+            TypedExprKind::Call(callee, arguments) => {
+                if self.overflow_counted
+                    && let Some(result) = self.fixed_scalar_oei_call(
+                        callee,
+                        arguments,
+                        &expression.ty,
+                        expression.span,
+                        false,
+                    )
+                {
+                    result
+                } else {
+                    self.call(callee, arguments)
+                }
+            }
             TypedExprKind::RoutineGo(task) => self.routine_go(task),
             TypedExprKind::SelectWait(wait) => self.select_wait(wait, &expression.ty),
             TypedExprKind::If {

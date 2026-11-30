@@ -479,7 +479,7 @@ test('a client that starts while Restart Language Server stops the others stays 
 
 test('a clean saved document whose file is unlinked before its folder is removed starts no client or test root above it', async () => {
 	const stubbed = await host();
-	const { documents, files } = stubbed;
+	const { app, commands, compiled, documents, files } = stubbed;
 	try {
 		Object.assign(documents[0], { isDirty: false, isUntitled: false });
 		// Simulate recursive deletion mid-flight: the marker/source file in `top/a` was already unlinked (so the walk up
@@ -487,6 +487,14 @@ test('a clean saved document whose file is unlinked before its folder is removed
 		files.package = false;
 		const testing = await stubbed.testing();
 		assert.deepEqual([...testing.roots.keys()], []);
+		const unlinkedOther = Object.assign(stubbed.document(path.join(app, 'Z.tz')), { isDirty: false, isUntitled: false });
+		stubbed.open(unlinkedOther);
+		await settle();
+		assert.deepEqual([...testing.roots.keys()], []);
+		const summary = await commands.get('tsuzuri.test')!();
+		assert.deepEqual([...testing.roots.keys()], []);
+		assert.deepEqual(compiled, []);
+		assert.equal(summary, undefined);
 		const api = await stubbed.activate(testing);
 		assert.deepEqual([...api.clients.keys()], []);
 	} finally { await stubbed.dispose(); }

@@ -68,6 +68,7 @@ export async function projectRootFor(resource?: vscode.Uri, directory = false): 
  * `tsuzuri.projectPath` must exist itself (G40 D4).
  */
 export async function documentHasProject(uri: vscode.Uri, found: ResourceRoot, document?: vscode.TextDocument): Promise<boolean> {
+	document ??= vscode.workspace.textDocuments.find(item => item.uri.scheme === 'file' && item.uri.fsPath === uri.fsPath);
 	// A clean saved document whose file was already unlinked during recursive directory deletion has no project either.
 	if (document && document.isDirty === false && !document.isUntitled && !(await exists(uri.fsPath))) {
 		return false;
