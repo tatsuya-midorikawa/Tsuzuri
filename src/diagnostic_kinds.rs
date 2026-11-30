@@ -957,6 +957,7 @@ diagnostic_kinds! {
         (WasmNetNeedsOptIn, "wasm_net_needs_opt_in", "E2000"),
         (WasmOsApiNeedsOptIn, "wasm_os_api_needs_opt_in", "E2000"),
         (WasmTestRunnerAsync, "wasm_test_runner_async", "E2000"),
+        (WindowsHardeningUnavailable, "windows_hardening_unavailable", "E2000"),
         (WindowsResourceConflict, "windows_resource_conflict", "E2000"),
         // E2001
         (BuildServerControlFailed, "build_server_control_failed", "E2001"),

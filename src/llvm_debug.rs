@@ -96,6 +96,41 @@ pub fn with_codeview(ir: String) -> String {
     )
 }
 
+/// W30 Phase 2: `ir` with the Windows Control Flow Guard module flag (`!{i32 2, !"cfguard", i32 1}`
+/// for address-taken tables only, or `i32 2` to emit indirect-call checks as well). Merges into an
+/// existing `!llvm.module.flags` list (such as `-g` and `CodeView`) so the module never defines two
+/// `!llvm.module.flags` records.
+pub fn with_cfguard(ir: String, checks: bool) -> String {
+    const FLAGS: &str = "\n!llvm.module.flags = !{";
+    if ir.contains("!\"cfguard\"") {
+        return ir;
+    }
+    let level = if checks { 2 } else { 1 };
+    let id = ir
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix('!')?
+                .split_once(" = ")?
+                .0
+                .parse::<usize>()
+                .ok()
+        })
+        .max()
+        .map_or(0, |id| id + 1);
+    let node = format!("!{id} = !{{i32 2, !\"cfguard\", i32 {level}}}");
+    if let Some(start) = ir.find(FLAGS) {
+        let end = start + ir[start..].find("}\n").unwrap_or(ir.len() - start);
+        return format!(
+            "{}\n{node}{}, !{id}{}",
+            &ir[..start],
+            &ir[start..end],
+            &ir[end..]
+        );
+    }
+    let sep = if ir.ends_with('\n') { "" } else { "\n" };
+    format!("{ir}{sep}!llvm.module.flags = !{{!{id}}}\n{node}\n")
+}
+
 pub(super) fn wrapper(
     ir: String,
     module: &CheckedModule,

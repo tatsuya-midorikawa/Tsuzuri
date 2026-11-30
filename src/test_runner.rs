@@ -32,6 +32,10 @@ pub struct TestOptions {
     pub overflow: Option<OverflowTests>,
     /// M17: `[macos] min_version` from the root manifest, if set.
     pub macos_min_version: Option<crate::target::MacosVersion>,
+    /// W30 Phase 1: `--cet-compat`.
+    pub cet_compat: Option<bool>,
+    /// W30 Phase 2: `--cf-guard`.
+    pub cf_guard: Option<CfGuard>,
 }
 
 /// The integer overflow report of a test run (A23).
@@ -60,6 +64,8 @@ impl Default for TestOptions {
             trap_sources: Vec::new(),
             overflow: None,
             macos_min_version: None,
+            cet_compat: None,
+            cf_guard: None,
         }
     }
 }
@@ -170,7 +176,26 @@ fn run_with_timeout(
             "--backend fast tests only the native target; use --backend llvm to test a WebAssembly target",
         ));
     }
+    if options.backend == Backend::Fast
+        && (options.cet_compat.is_some() || options.cf_guard.is_some())
+    {
+        return Err(driver_error_of(
+            DiagnosticKind::FastBackendUnsupportedOption,
+            "--backend fast does not support --cet-compat or --cf-guard; remove it or use --backend llvm",
+        ));
+    }
     let platform = options.platform();
+    validate_windows_hardening(
+        platform,
+        options.target,
+        if options.target.is_wasm() {
+            Emit::Wasm
+        } else {
+            Emit::Executable
+        },
+        options.cet_compat,
+        options.cf_guard,
+    )?;
     if let Some(triple) = options.triple {
         if options.target != Target::Native {
             return Err(driver_error_of(
@@ -456,6 +481,13 @@ pub fn build_debug_runner(
             "test optimization must be between 0 and 3",
         ));
     }
+    validate_windows_hardening(
+        platform,
+        options.target,
+        Emit::Executable,
+        options.cet_compat,
+        options.cf_guard,
+    )?;
     if !links.is_empty() {
         links.check_shape()?;
         links.check_readable()?;
@@ -499,6 +531,21 @@ pub fn build_debug_runner(
     }
     if pdb.is_some() {
         text = llvm::with_codeview(text);
+    }
+    let effective_cf = if platform.windows() && options.backend != Backend::Fast {
+        effective_cf_guard_for(
+            platform,
+            options.target,
+            Emit::Executable,
+            options.cf_guard,
+            cfg!(windows),
+            &tool("TSUZURI_CLANG", "clang"),
+        )
+    } else {
+        CfGuard::Off
+    };
+    if effective_cf != CfGuard::Off {
+        text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
     }
     let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
@@ -561,7 +608,14 @@ pub fn build_debug_runner(
     link.args(["-g", &optimization])
         .args(compile_args(platform, macos_choice))
         .args(sdk_args(platform)?)
-        .args(link_args(platform));
+        .args(link_args(platform))
+        .args(windows_hardening_link_args(
+            platform,
+            options.target,
+            Emit::Executable,
+            options.cet_compat,
+            options.cf_guard,
+        ));
     let has_os = sources.iter().any(|(name, _)| *name == "os.c");
     let has_net = sources.iter().any(|(name, _)| *name == "net.c");
     let has_gpu = sources.iter().any(|(name, _)| *name == "gpu.c");
@@ -573,7 +627,8 @@ pub fn build_debug_runner(
         compile
             .args(["-x", "c", "-std=c11", "-c", &optimization])
             .args(compile_args(platform, macos_choice))
-            .args(sdk_args(platform)?);
+            .args(sdk_args(platform)?)
+            .args(windows_c_cfguard_args(effective_cf));
         if name == "os.c" && os_version_runtime {
             compile.arg("-DTZ_OS_VERSION");
         }
@@ -853,6 +908,8 @@ fn build_runner(
                 platform: options.platform(),
                 backend: options.backend,
                 macos_min_version: options.macos_min_version,
+                cet_compat: options.cet_compat,
+                cf_guard: options.cf_guard,
             },
             links,
             directory,
@@ -1038,6 +1095,8 @@ struct NativeRunner<'a> {
     /// Who turns the IR into an object: Clang, or the fast backend (PB05).
     backend: Backend,
     macos_min_version: Option<crate::target::MacosVersion>,
+    cet_compat: Option<bool>,
+    cf_guard: Option<CfGuard>,
 }
 
 /// Compiles the runner IR `text` with its C entry, the runtimes the IR declares, and the host
@@ -1051,8 +1110,23 @@ fn compile_native_runner(
     messages: &mut Vec<String>,
 ) -> Result<PathBuf, Diagnostic> {
     let platform = runner.platform;
+    let effective_cf = if platform.windows() && runner.backend != Backend::Fast {
+        effective_cf_guard_for(
+            platform,
+            Target::Native,
+            Emit::Executable,
+            runner.cf_guard,
+            cfg!(windows),
+            &tool("TSUZURI_CLANG", "clang"),
+        )
+    } else {
+        CfGuard::Off
+    };
     if platform.windows() {
         text = llvm::windows_abi(text, module, true);
+        if effective_cf != CfGuard::Off {
+            text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
+        }
     }
     let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
@@ -1143,7 +1217,15 @@ fn compile_native_runner(
     clang
         .args(compile_args(platform, macos_choice))
         .args(sdk_args(platform)?)
-        .args(link_args(platform));
+        .args(link_args(platform))
+        .args(windows_c_cfguard_args(effective_cf))
+        .args(windows_hardening_link_args(
+            platform,
+            Target::Native,
+            Emit::Executable,
+            runner.cet_compat,
+            runner.cf_guard,
+        ));
     fs::write(&main, runner.entry)
         .map_err(|error| io_error(&format!("write {kind} entry"), &main, error))?;
     clang.args(["-x", "c", "-std=c11"]).args(runner.defines);
@@ -1252,6 +1334,8 @@ pub struct BenchOptions {
     /// machine it runs on, so no runner serves a foreign one.
     pub triple: Option<Triple>,
     pub macos_min_version: Option<crate::target::MacosVersion>,
+    pub cet_compat: Option<bool>,
+    pub cf_guard: Option<CfGuard>,
 }
 
 impl Default for BenchOptions {
@@ -1265,6 +1349,8 @@ impl Default for BenchOptions {
             allocs: false,
             triple: None,
             macos_min_version: None,
+            cet_compat: None,
+            cf_guard: None,
         }
     }
 }
@@ -1355,6 +1441,13 @@ pub fn run_benches_linked(
             "bench optimization must be between 0 and 3",
         ));
     }
+    validate_windows_hardening(
+        platform,
+        options.target,
+        Emit::Executable,
+        options.cet_compat,
+        options.cf_guard,
+    )?;
     if !(1..=1000).contains(&options.samples) {
         return Err(driver_error_of(
             DiagnosticKind::OptionInvalidValue,
@@ -1408,6 +1501,8 @@ pub fn run_benches_linked(
             platform,
             backend: Backend::Llvm,
             macos_min_version: options.macos_min_version,
+            cet_compat: options.cet_compat,
+            cf_guard: options.cf_guard,
         },
         links,
         &temporary.path,
@@ -1455,6 +1550,8 @@ pub fn run_benches_linked(
                 platform,
                 backend: Backend::Llvm,
                 macos_min_version: options.macos_min_version,
+                cet_compat: options.cet_compat,
+                cf_guard: options.cf_guard,
             },
             links,
             &temporary.path,
@@ -1925,6 +2022,8 @@ mod tests {
                 platform: Platform::HOST,
                 backend: Backend::Llvm,
                 macos_min_version: None,
+                cet_compat: None,
+                cf_guard: None,
             },
             &LinkInputs::default(),
             &temporary.path,

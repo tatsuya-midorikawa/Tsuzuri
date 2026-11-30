@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { peHeaders, peResources, unwindFunctions, writeTestRes } from "./windows-pe.mjs";
+import { peExtendedCharacteristics, peHeaders, peLoadConfig, peResources, peSections, unwindFunctions, writeTestRes } from "./windows-pe.mjs";
 
 const selfPath = fileURLToPath(import.meta.url);
 const repository = resolve(dirname(selfPath), "..");
@@ -642,6 +642,8 @@ function runGuiStage(compiler, clang, directory) {
 
   runComStage(compiler, clang, directory);
 
+  runHardeningStage(compiler, clang, directory);
+
   runUcrtArgumentsDifferential(compiler, clang, directory);
 
   console.log(`Windows GUI: launcher, message-only windows, callbacks, tzroutine wake and PE checks passed with ${toolchainLabel}`);
@@ -883,7 +885,260 @@ export function runComStage(compiler, clang, directory) {
     const res = execute(exe, [probeFolder], false);
     assert.equal(res.status, 42, `W25 COM (${toolchainLabel} ${optimization}) failed with status ${res.status}:\n${res.stdout}\n${res.stderr}`);
   }
+  if (!isBundledClang(clang)) {
+    // W30 Phase 2: `--cf-guard checks` guards every COM vtable indirect call with `__guard_*_icall_fptr`.
+    const exeChecks = join(directory, "w25-com-cfg-checks.exe");
+    execute(compiler, ["build", w25Dir, "--no-cache", "-O3", "--cf-guard", "checks", "--link", shimObj, "-o", exeChecks]);
+    const resChecks = execute(exeChecks, [probeFolder], false);
+    assert.equal(resChecks.status, 42, `W25 COM --cf-guard checks failed with status ${resChecks.status}:\n${resChecks.stdout}\n${resChecks.stderr}`);
+  }
   console.log(`Windows (${toolchainLabel}): W25 extern interface Phases 1-3 (IFileOpenDialog, IShellItem ZString out, WIC + Direct2D + DirectWrite) passed at -O0 and -O3`);
+}
+
+export function runHardeningStage(compiler, clang, directory) {
+  const bundled = isBundledClang(clang);
+  const toolchainLabel = bundled ? "bundled MinGW" : "LLVM MSVC";
+  const isX64 = process.arch === "x64";
+  const diag = (result) => JSON.parse(result.stderr.trim().split("\n").filter((line) => line.startsWith("{")).pop());
+
+  const helloDir = join(directory, "w30-hello");
+  mkdirSync(helloDir, { recursive: true });
+  writeFileSync(join(helloDir, "Main.tz"), "def main :: unit -> i32 = \\() -> 42i32\n");
+
+  const requiredPeChars = [
+    "IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE",
+    "IMAGE_DLL_CHARACTERISTICS_HIGH_ENTROPY_VA",
+    "IMAGE_DLL_CHARACTERISTICS_NX_COMPAT",
+  ];
+
+  for (const optimization of ["-O0", "-O3"]) {
+    for (const [label, src, expectedCode] of [
+      ["hello", helloDir, 42],
+      ["tzroutines", join(repository, "examples/tzroutines"), 0],
+    ]) {
+      const exe = join(directory, `w30-${label}${optimization}.exe`);
+      execute(compiler, ["build", src, "--no-cache", optimization, "-o", exe]);
+      const run = execute(exe, [], false);
+      assert.equal(run.status, expectedCode, `W30 ${label} ${optimization} (${toolchainLabel}): ${run.stderr}`);
+      if (label === "tzroutines") assert.equal(run.stdout, "21325334000\n");
+
+      const headers = peHeaders(exe);
+      for (const req of requiredPeChars) {
+        assert.ok(
+          headers.dllCharacteristics.includes(req),
+          `W30 ${label} ${optimization} (${toolchainLabel}) missing ${req}: ${headers.dllCharacteristics.join(", ")}`,
+        );
+      }
+      const extChars = peExtendedCharacteristics(exe);
+      const loadCfg = peLoadConfig(exe);
+      if (bundled) {
+        assert.ok(!extChars.includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"));
+        assert.ok(!headers.dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"));
+      } else {
+        assert.equal(
+          extChars.includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"),
+          isX64,
+          `W30 CET compat mismatch on ${process.arch}: ${extChars.join(", ")}`,
+        );
+        assert.ok(
+          headers.dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"),
+          `W30 ${label} ${optimization} missing GUARD_CF: ${headers.dllCharacteristics.join(", ")}`,
+        );
+        assert.ok(loadCfg !== null && loadCfg.guardCFFunctionCount > 0, `W30 ${label} ${optimization} GuardCFFunctionCount=0`);
+      }
+    }
+  }
+
+  // Unavailable explicit flags fail with E2000 `windows_hardening_unavailable`.
+  const objCetErr = diag(
+    execute(compiler, ["build", helloDir, "--emit", "object", "--cet-compat", "on", "-o", join(directory, "w30-bad.obj"), "--json"], false),
+  );
+  assert.equal(objCetErr.code, "E2000");
+  assert.equal(objCetErr.kind, "windows_hardening_unavailable");
+
+  if (bundled) {
+    for (const badArgs of [
+      ["--cet-compat", "on"],
+      ["--cf-guard", "tables"],
+      ["--cf-guard", "checks"],
+    ]) {
+      const err = diag(
+        execute(compiler, ["build", helloDir, ...badArgs, "-o", join(directory, "w30-bundled-bad.exe"), "--json"], false),
+      );
+      assert.equal(err.code, "E2000");
+      assert.equal(err.kind, "windows_hardening_unavailable");
+    }
+    console.log(`Windows (${toolchainLabel}): W30 PE ASLR/DEP invariants and unavailable hardening diagnostics passed`);
+    return;
+  }
+
+  if (!isX64) {
+    const armCetErr = diag(
+      execute(compiler, ["build", helloDir, "--cet-compat", "on", "-o", join(directory, "w30-arm-cet.exe"), "--json"], false),
+    );
+    assert.equal(armCetErr.code, "E2000");
+    assert.equal(armCetErr.kind, "windows_hardening_unavailable");
+  }
+  const armTargetErr = diag(
+    execute(
+      compiler,
+      ["build", helloDir, "--target", "aarch64-pc-windows-msvc", "--cet-compat", "on", "-o", join(directory, "w30-cross-arm.exe"), "--json"],
+      false,
+    ),
+  );
+  assert.equal(armTargetErr.code, "E2000");
+  assert.equal(armTargetErr.kind, "windows_hardening_unavailable");
+
+  // `--cet-compat off` and `--cf-guard off` omit the respective PE markers.
+  const unhardenedExe = join(directory, "w30-off.exe");
+  execute(compiler, ["build", helloDir, "--no-cache", "-O3", "--cet-compat", "off", "--cf-guard", "off", "-o", unhardenedExe]);
+  assert.equal(execute(unhardenedExe, [], false).status, 42);
+  assert.ok(!peExtendedCharacteristics(unhardenedExe).includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"));
+  assert.ok(!peHeaders(unhardenedExe).dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"));
+
+  // W05 `--emit shared` DLL receives the same default hardening flags.
+  const dllDir = join(directory, "w30-dll");
+  mkdirSync(dllDir, { recursive: true });
+  writeFileSync(join(dllDir, "Main.tz"), "export def twice :: i64 -> i64\nfn twice x = x * 2\n");
+  const dllPath = join(directory, "w30_lib.dll");
+  execute(compiler, ["build", dllDir, "--no-cache", "-O3", "--emit", "shared", "-o", dllPath]);
+  const dllHeaders = peHeaders(dllPath);
+  for (const req of [...requiredPeChars, "IMAGE_DLL_CHARACTERISTICS_GUARD_CF"]) {
+    assert.ok(dllHeaders.dllCharacteristics.includes(req), `W30 DLL missing ${req}`);
+  }
+  assert.equal(peExtendedCharacteristics(dllPath).includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"), isX64);
+  assert.ok((peLoadConfig(dllPath)?.guardCFFunctionCount ?? 0) > 0);
+
+  // `--cf-guard checks`: IR carries `cfguard` 2, object references `__guard_*_icall_fptr`, and execution succeeds.
+  const checksDir = join(directory, "w30-checks-src");
+  mkdirSync(checksDir, { recursive: true });
+  writeFileSync(
+    join(checksDir, "Main.tz"),
+    [
+      "def inc2 :: i64 -> i64 = \\x -> x + 2",
+      "def inc3 :: i64 -> i64 = \\x -> x + 3",
+      "export def call_probe :: i64 -> i64 = \\idx ->",
+      "    let fs = [inc2, inc3]",
+      "    fs[idx] 40",
+      "def main :: unit -> i32 = \\() -> (call_probe 0) as i32",
+      "",
+    ].join("\n"),
+  );
+  const checksIr = join(directory, "w30-checks.ll");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "--emit", "llvm", "-o", checksIr]);
+  assert.match(readFileSync(checksIr, "utf8"), /!\{i32 2, !"cfguard", i32 2\}/);
+  const checksObj = join(directory, "w30-checks.obj");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "--emit", "object", "-o", checksObj]);
+  const llvmNmCandidate = join(dirname(clang), "llvm-nm.exe");
+  const nmTool = existsSync(llvmNmCandidate) ? llvmNmCandidate : "llvm-nm";
+  assert.match(execute(nmTool, [checksObj]).stdout, /__guard_(?:dispatch|check)_icall_fptr/);
+  const checksExe = join(directory, "w30-checks.exe");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "-o", checksExe]);
+  assert.equal(execute(checksExe, [], false).status, 42);
+
+  // POSIX & WASM `--emit llvm` are untouched (no `cfguard` module flag).
+  const linuxIr = join(directory, "w30-linux.ll");
+  execute(compiler, ["build", helloDir, "--no-cache", "--target", "x86_64-unknown-linux-gnu", "--emit", "llvm", "-o", linuxIr]);
+  assert.doesNotMatch(readFileSync(linuxIr, "utf8"), /cfguard/);
+  const wasmIr = join(directory, "w30-wasm.ll");
+  execute(compiler, ["build", helloDir, "--no-cache", "--target", "wasm32", "--emit", "llvm", "-o", wasmIr]);
+  assert.doesNotMatch(readFileSync(wasmIr, "utf8"), /cfguard/);
+
+  // Windows `--emit object` carries `.gfids$y` and runs cleanly when called via a CFG-checked indirect call in a `/guard:cf` C host.
+  const cbObjDir = join(directory, "w30-cb-obj");
+  mkdirSync(cbObjDir, { recursive: true });
+  writeFileSync(
+    join(cbObjDir, "Main.tz"),
+    [
+      "extern def register_cb :: (i64 -> i64) -> i64",
+      "def on_event :: i64 -> i64 = \\x -> x + 2",
+      "export def run_cb :: i64 = register_cb on_event",
+      "",
+    ].join("\n"),
+  );
+  const cbObj = join(directory, "w30-cb.obj");
+  execute(compiler, ["build", cbObjDir, "--no-cache", "-O3", "--emit", "object", "-o", cbObj]);
+  assert.ok(peSections(cbObj).includes(".gfids$y"), `W30 object missing .gfids$y: ${peSections(cbObj).join(", ")}`);
+  const cbHostC = join(directory, "w30_cb_host.c");
+  writeFileSync(
+    cbHostC,
+    [
+      "#undef NDEBUG",
+      "#include <stdint.h>",
+      "extern int64_t tz_run_cb(void);",
+      "int64_t tsuzuri_host_Main_register_cb(int64_t (*cb)(int64_t)) {",
+      "  int64_t (* volatile fp)(int64_t) = cb;",
+      "  return fp(40);",
+      "}",
+      "int main(void) { return tz_run_cb() == 42 ? 0 : 1; }",
+      "",
+    ].join("\n"),
+  );
+  const cbHostExe = join(directory, "w30-cb-host.exe");
+  execute(clang, [...msvcNativeFlags(), "-O2", "-Xclang", "-cfguard", "-Xlinker", "/guard:cf", cbHostC, cbObj, "-o", cbHostExe]);
+  execute(cbHostExe, []);
+
+  // Hardware CET User Shadow Stack + W35 `Domain.run` (`setjmp` / `longjmp` `.gljmp$y`) verification.
+  const cetProbeC = join(directory, "w30_cet_probe.c");
+  writeFileSync(
+    cetProbeC,
+    [
+      "#include <windows.h>",
+      "#include <stdint.h>",
+      "int32_t w30_cet_available(void) {",
+      "  typedef BOOL (WINAPI *pfn_cet)(DWORD);",
+      "  HMODULE k32 = GetModuleHandleW(L\"kernel32.dll\");",
+      "  pfn_cet fn = k32 ? (pfn_cet)(void *)GetProcAddress(k32, \"IsUserCetAvailableInEnvironment\") : NULL;",
+      "  return fn && fn(0) ? 1 : 0;",
+      "}",
+      "int32_t w30_shadow_stack_enabled(void) {",
+      "  PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY pol;",
+      "  ZeroMemory(&pol, sizeof pol);",
+      "  if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessUserShadowStackPolicy, &pol, sizeof pol)) return 0;",
+      "  return pol.EnableUserShadowStack ? 1 : 0;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const cetProbeObj = join(directory, "w30_cet_probe.obj");
+  execute(clang, [...msvcNativeFlags(), "-O2", "-Xclang", "-cfguard-no-checks", "-c", cetProbeC, "-o", cetProbeObj]);
+  const cetDomainDir = join(directory, "w30-cet-domain");
+  mkdirSync(cetDomainDir, { recursive: true });
+  writeFileSync(
+    join(cetDomainDir, "Main.tz"),
+    [
+      "@trusted",
+      'extern "w30_cet_available" def cet_available :: unit -> i32',
+      "@trusted",
+      'extern "w30_shadow_stack_enabled" def shadow_enabled :: unit -> i32',
+      "pure def div_trap :: i64 -> i64 = \\x -> 100 / x",
+      "def main :: unit -> i32 = \\() ->",
+      "    let caught = match Domain.run (\\() -> div_trap 0) with | Ok _ -> 0i32 | Error _ -> 10i32",
+      "    let ok_val = match Domain.run (\\() -> div_trap 5) with | Ok v -> v as i32 | Error _ -> 0i32",
+      "    caught + ok_val + cet_available () * 2i32 + shadow_enabled ()",
+      "",
+    ].join("\n"),
+  );
+  for (const [label, extraFlags, expectShadowWhenAvailable] of [
+    ["default", [], isX64],
+    ["cet-off", ["--cet-compat", "off"], false],
+    ["cfg-checks", ["--cf-guard", "checks"], isX64],
+  ]) {
+    const exe = join(directory, `w30-cet-domain-${label}.exe`);
+    execute(compiler, ["build", cetDomainDir, "--no-cache", "-O3", ...extraFlags, "--link", cetProbeObj, "-o", exe]);
+    const code = execute(exe, [], false).status;
+    // code = 30 + 2 * cet_avail + shadow_enabled
+    const cetAvail = code >= 32;
+    const shadowOn = (code - 30 - (cetAvail ? 2 : 0)) === 1;
+    assert.ok(code === 30 || code === 32 || code === 33, `unexpected w30-cet-domain-${label} status: ${code}`);
+    if (cetAvail) {
+      assert.equal(shadowOn, expectShadowWhenAvailable, `W30 shadow stack mismatch for ${label}: cetAvail=${cetAvail} shadowOn=${shadowOn}`);
+    }
+    if (label === "default") {
+      console.log(`Windows (${toolchainLabel}): W30 CET hardware available=${cetAvail}, EnableUserShadowStack=${shadowOn}`);
+    }
+  }
+  console.log(`Windows (${toolchainLabel}): W30 hardening Phases 1-2 (ASLR/DEP, CET, CFG tables & checks, DLL, .gfids$y, Domain.run) passed`);
 }
 
 function runUcrtArgumentsDifferential(compiler, clang, directory) {

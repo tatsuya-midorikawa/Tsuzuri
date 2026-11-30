@@ -845,6 +845,15 @@ pub enum Subsystem {
     Windows,
 }
 
+/// Control Flow Guard mode on Windows MSVC targets (W30 Phase 2).
+/// `None` in `BuildOptions` selects `Tables` where available and `Off` elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfGuard {
+    Off,
+    Tables,
+    Checks,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BuildOptions {
     pub target: Target,
@@ -896,6 +905,10 @@ pub struct BuildOptions {
     pub overflow_report: bool,
     /// `--subsystem` or `[windows] subsystem` (W09): the PE subsystem of a Windows executable.
     pub subsystem: Option<Subsystem>,
+    /// `--cet-compat` (W30 Phase 1): Windows x64 MSVC CET shadow-stack compatibility (`None` enables where supported).
+    pub cet_compat: Option<bool>,
+    /// `--cf-guard` (W30 Phase 2): Windows MSVC Control Flow Guard (`None` selects `Tables` where supported).
+    pub cf_guard: Option<CfGuard>,
     /// `[macos] min_version` (M17): minimum macOS version for Mach-O compilation and linking.
     pub macos_min_version: Option<crate::target::MacosVersion>,
 }
@@ -929,6 +942,8 @@ impl Default for BuildOptions {
             triple: None,
             overflow_report: false,
             subsystem: None,
+            cet_compat: None,
+            cf_guard: None,
             macos_min_version: None,
         }
     }
@@ -1190,6 +1205,13 @@ impl BuildOptions {
                 ));
             }
         }
+        validate_windows_hardening(
+            self.platform(),
+            self.target,
+            self.emit,
+            self.cet_compat,
+            self.cf_guard,
+        )?;
         if self.wasm_opt {
             if self.target != Target::Wasm32 || self.emit != Emit::Wasm {
                 return Err(driver_error_of(
@@ -1295,8 +1317,22 @@ impl BuildOptions {
             triple,
             overflow_report: _,
             subsystem: _,
+            cet_compat,
+            cf_guard,
             macos_min_version: _,
         } = self;
+        if cet_compat.is_some() {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --cet-compat; remove it or use --backend llvm",
+            ));
+        }
+        if cf_guard.is_some() {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --cf-guard; remove it or use --backend llvm",
+            ));
+        }
         if optimization != OptLevel::O0 {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnsupportedOption,
@@ -1419,6 +1455,8 @@ impl BuildOptions {
                 (self.debug_output, "--debug-output"),
                 (self.allocator != llvm::Allocator::System, "--allocator"),
                 (self.freestanding, "--freestanding"),
+                (self.cet_compat.is_some(), "--cet-compat"),
+                (self.cf_guard.is_some(), "--cf-guard"),
             ] {
                 if set {
                     return Err(driver_error_of(
@@ -1445,6 +1483,8 @@ impl BuildOptions {
             // SIMD and tail calls do not change the glue.
             (self.wasm_simd || self.wasm_tail_call, "--wasm-feature"),
             (self.allocator != llvm::Allocator::System, "--allocator"),
+            (self.cet_compat.is_some(), "--cet-compat"),
+            (self.cf_guard.is_some(), "--cf-guard"),
         ] {
             if set {
                 return Err(driver_error_of(
@@ -4943,8 +4983,20 @@ fn build_complete_keyed(
             text = llvm::with_exported_allocator(text);
         }
         text = llvm::windows_abi(text, module, options.emit == Emit::Executable);
-        if options.debug_info && codeview_for(platform, &tool("TSUZURI_CLANG", "clang")) {
+        let clang_tool = tool("TSUZURI_CLANG", "clang");
+        if options.debug_info && codeview_for(platform, &clang_tool) {
             text = llvm::with_codeview(text);
+        }
+        let cf = effective_cf_guard_for(
+            platform,
+            options.target,
+            options.emit,
+            options.cf_guard,
+            cfg!(windows),
+            &clang_tool,
+        );
+        if cf != CfGuard::Off {
+            text = llvm::with_cfguard(text, cf == CfGuard::Checks);
         }
     }
     // M19: an executable for an Apple target sends its reports to unified logging when its standard error is
@@ -5855,6 +5907,17 @@ fn build_complete_keyed(
             if map_runtime {
                 runtime.arg("-DTZ_OS_MAP");
             }
+            if platform.windows() {
+                let cf = effective_cf_guard_for(
+                    platform,
+                    options.target,
+                    options.emit,
+                    options.cf_guard,
+                    cfg!(windows),
+                    &tool("TSUZURI_CLANG", "clang"),
+                );
+                runtime.args(windows_c_cfguard_args(cf));
+            }
             // The runtime has no debug information, like the stack guard below: stepping never
             // stops in it, and the program's DWARF is the compiler's unit alone, whose version a
             // runtime unit at Clang's default (DWARF 5) would otherwise raise when merged (G16).
@@ -6250,6 +6313,13 @@ fn build_complete_keyed(
                     .args(subsystem_link_args(
                         options.subsystem,
                         msvc_linker_for(platform),
+                    ))
+                    .args(windows_hardening_link_args(
+                        platform,
+                        options.target,
+                        options.emit,
+                        options.cet_compat,
+                        options.cf_guard,
                     ));
             } else {
                 clang.args(no_sdk_args(platform));
@@ -6807,7 +6877,16 @@ fn link_shared(
     }
     linker
         .args(sdk_args(platform)?)
-        .args(final_link_args(platform)?);
+        .args(final_link_args(platform)?)
+        .args(windows_hardening_link_args_for(
+            platform,
+            options.target,
+            options.emit,
+            options.cet_compat,
+            options.cf_guard,
+            cfg!(windows),
+            &clang_program,
+        ));
     if platform.windows() {
         let def_path = temporary.join("exports.def");
         fs::write(&def_path, module_definition(file_name, symbols))
@@ -7085,6 +7164,194 @@ fn subsystem_link_args(subsystem: Option<Subsystem>, msvc: bool) -> Vec<OsString
         .collect(),
         Some(Subsystem::Windows) => vec![OsString::from("-Wl,--subsystem,windows")],
     }
+}
+
+/// W30: whether CET shadow-stack compatibility (`/CETCOMPAT`) can be stamped onto this build.
+pub(crate) fn cet_compat_available_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    host_windows: bool,
+    clang: &OsStr,
+) -> bool {
+    target == Target::Native
+        && matches!(emit, Emit::Executable | Emit::Shared)
+        && host_windows
+        && platform.msvc()
+        && platform.arch_name() == "x86_64"
+        && !bundled_launcher(clang)
+}
+
+/// W30: whether Control Flow Guard can be applied to this build.
+pub(crate) fn cf_guard_available_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    host_windows: bool,
+    clang: &OsStr,
+) -> bool {
+    if target != Target::Native || !platform.msvc() || bundled_launcher(clang) {
+        return false;
+    }
+    match emit {
+        Emit::Executable | Emit::Shared => host_windows,
+        Emit::Object | Emit::Llvm => true,
+        _ => false,
+    }
+}
+
+/// W30: validates explicit `--cet-compat` and `--cf-guard` requests (`E2000` `windows_hardening_unavailable`).
+pub(crate) fn validate_windows_hardening(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cet_compat: Option<bool>,
+    cf_guard: Option<CfGuard>,
+) -> Result<(), Diagnostic> {
+    validate_windows_hardening_for(
+        platform,
+        target,
+        emit,
+        cet_compat,
+        cf_guard,
+        cfg!(windows),
+        &tool("TSUZURI_CLANG", "clang"),
+    )
+}
+
+pub(crate) fn validate_windows_hardening_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cet_compat: Option<bool>,
+    cf_guard: Option<CfGuard>,
+    host_windows: bool,
+    clang: &OsStr,
+) -> Result<(), Diagnostic> {
+    if cet_compat == Some(true)
+        && !cet_compat_available_for(platform, target, emit, host_windows, clang)
+    {
+        let message = if target != Target::Native
+            || !matches!(emit, Emit::Executable | Emit::Shared)
+        {
+            "--cet-compat on requires native executable or shared library output (--emit exe or --emit shared)"
+        } else if !platform.windows() {
+            "--cet-compat on applies only to Windows x86_64 MSVC targets"
+        } else if platform.arch_name() != "x86_64" {
+            "--cet-compat on requires an x86_64 Windows target; ARM64 Windows does not use /CETCOMPAT"
+        } else {
+            "--cet-compat on requires the MSVC linker (link.exe or lld-link); the MinGW or bundled toolchain does not support /CETCOMPAT"
+        };
+        return Err(driver_error_of(
+            DiagnosticKind::WindowsHardeningUnavailable,
+            message,
+        ));
+    }
+    if matches!(cf_guard, Some(CfGuard::Tables | CfGuard::Checks))
+        && !cf_guard_available_for(platform, target, emit, host_windows, clang)
+    {
+        let mode = if cf_guard == Some(CfGuard::Checks) {
+            "checks"
+        } else {
+            "tables"
+        };
+        let message = if target != Target::Native
+            || !matches!(
+                emit,
+                Emit::Executable | Emit::Shared | Emit::Object | Emit::Llvm
+            ) {
+            format!(
+                "--cf-guard {mode} requires native executable, shared library, object, or llvm output"
+            )
+        } else if !platform.windows() {
+            format!("--cf-guard {mode} applies only to Windows MSVC targets")
+        } else {
+            format!(
+                "--cf-guard {mode} requires the Windows MSVC toolchain; the MinGW or bundled toolchain does not support Control Flow Guard"
+            )
+        };
+        return Err(driver_error_of(
+            DiagnosticKind::WindowsHardeningUnavailable,
+            message,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn effective_cet_compat_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cet_compat: Option<bool>,
+    host_windows: bool,
+    clang: &OsStr,
+) -> bool {
+    match cet_compat {
+        Some(false) => false,
+        Some(true) | None => cet_compat_available_for(platform, target, emit, host_windows, clang),
+    }
+}
+
+pub(crate) fn effective_cf_guard_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cf_guard: Option<CfGuard>,
+    host_windows: bool,
+    clang: &OsStr,
+) -> CfGuard {
+    if !cf_guard_available_for(platform, target, emit, host_windows, clang) {
+        return CfGuard::Off;
+    }
+    cf_guard.unwrap_or(CfGuard::Tables)
+}
+
+pub(crate) fn windows_c_cfguard_args(cf_guard: CfGuard) -> &'static [&'static str] {
+    match cf_guard {
+        CfGuard::Off => &[],
+        CfGuard::Tables => &["-Xclang", "-cfguard-no-checks"],
+        CfGuard::Checks => &["-Xclang", "-cfguard"],
+    }
+}
+
+pub(crate) fn windows_hardening_link_args(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cet_compat: Option<bool>,
+    cf_guard: Option<CfGuard>,
+) -> Vec<OsString> {
+    windows_hardening_link_args_for(
+        platform,
+        target,
+        emit,
+        cet_compat,
+        cf_guard,
+        cfg!(windows),
+        &tool("TSUZURI_CLANG", "clang"),
+    )
+}
+
+pub(crate) fn windows_hardening_link_args_for(
+    platform: Platform,
+    target: Target,
+    emit: Emit,
+    cet_compat: Option<bool>,
+    cf_guard: Option<CfGuard>,
+    host_windows: bool,
+    clang: &OsStr,
+) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if effective_cet_compat_for(platform, target, emit, cet_compat, host_windows, clang) {
+        args.extend([OsString::from("-Xlinker"), OsString::from("/CETCOMPAT")]);
+    }
+    if matches!(emit, Emit::Executable | Emit::Shared)
+        && effective_cf_guard_for(platform, target, emit, cf_guard, host_windows, clang)
+            != CfGuard::Off
+    {
+        args.extend([OsString::from("-Xlinker"), OsString::from("/guard:cf")]);
+    }
+    args
 }
 
 /// Reads at most `limit` bytes from `full`, rejecting regular files larger than `limit` before
@@ -9862,6 +10129,166 @@ mod tests {
         assert!(is_wasm_ld_name("/usr/bin/wasm-ld-21"));
         assert!(is_wasm_ld_name(r"C:\llvm\bin\wasm-ld.exe"));
         assert!(!is_wasm_ld_name("clang"));
+    }
+
+    #[test]
+    fn windows_hardening_defaults_and_link_flags_follow_target_and_toolchain() {
+        let x64_msvc = Platform::new(Some(Triple::X86_64WindowsMsvc));
+        let arm64_msvc = Platform::new(Some(Triple::Aarch64WindowsMsvc));
+        let x64_gnu = Platform::new(Some(Triple::X86_64WindowsGnu));
+        let linux = Platform::new(Some(Triple::X86_64LinuxGnu));
+        let clang = OsStr::new("clang");
+        let bundled = OsStr::new("tsuzuri-clang.exe");
+
+        for emit in [Emit::Executable, Emit::Shared] {
+            assert_eq!(
+                windows_hardening_link_args_for(
+                    x64_msvc,
+                    Target::Native,
+                    emit,
+                    None,
+                    None,
+                    true,
+                    clang
+                ),
+                vec![
+                    OsString::from("-Xlinker"),
+                    OsString::from("/CETCOMPAT"),
+                    OsString::from("-Xlinker"),
+                    OsString::from("/guard:cf"),
+                ],
+            );
+            assert_eq!(
+                windows_hardening_link_args_for(
+                    x64_msvc,
+                    Target::Native,
+                    emit,
+                    Some(false),
+                    Some(CfGuard::Off),
+                    true,
+                    clang,
+                ),
+                Vec::<OsString>::new(),
+            );
+            assert_eq!(
+                windows_hardening_link_args_for(
+                    arm64_msvc,
+                    Target::Native,
+                    emit,
+                    None,
+                    None,
+                    true,
+                    clang
+                ),
+                vec![OsString::from("-Xlinker"), OsString::from("/guard:cf")],
+            );
+            assert!(
+                windows_hardening_link_args_for(
+                    x64_msvc,
+                    Target::Native,
+                    emit,
+                    None,
+                    None,
+                    true,
+                    bundled
+                )
+                .is_empty()
+            );
+            assert!(
+                windows_hardening_link_args_for(
+                    x64_gnu,
+                    Target::Native,
+                    emit,
+                    None,
+                    None,
+                    true,
+                    clang
+                )
+                .is_empty()
+            );
+        }
+
+        for platform in [x64_msvc, arm64_msvc] {
+            for emit in [Emit::Object, Emit::Llvm] {
+                assert_eq!(
+                    effective_cf_guard_for(platform, Target::Native, emit, None, false, clang),
+                    CfGuard::Tables,
+                );
+                assert_eq!(
+                    effective_cf_guard_for(platform, Target::Native, emit, None, true, bundled),
+                    CfGuard::Off,
+                );
+            }
+        }
+        assert_eq!(
+            effective_cf_guard_for(linux, Target::Native, Emit::Llvm, None, false, clang),
+            CfGuard::Off,
+        );
+
+        for (platform, emit, cet, cf, host_win, tool_name) in [
+            (arm64_msvc, Emit::Executable, Some(true), None, true, clang),
+            (x64_msvc, Emit::Executable, Some(true), None, true, bundled),
+            (x64_gnu, Emit::Executable, Some(true), None, true, clang),
+            (linux, Emit::Executable, Some(true), None, false, clang),
+            (x64_msvc, Emit::Object, Some(true), None, true, clang),
+            (
+                x64_msvc,
+                Emit::Executable,
+                None,
+                Some(CfGuard::Tables),
+                true,
+                bundled,
+            ),
+            (
+                x64_gnu,
+                Emit::Object,
+                None,
+                Some(CfGuard::Checks),
+                true,
+                clang,
+            ),
+            (linux, Emit::Llvm, None, Some(CfGuard::Tables), false, clang),
+            (
+                x64_msvc,
+                Emit::Header,
+                None,
+                Some(CfGuard::Tables),
+                true,
+                clang,
+            ),
+        ] {
+            let err = validate_windows_hardening_for(
+                platform,
+                Target::Native,
+                emit,
+                cet,
+                cf,
+                host_win,
+                tool_name,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "E2000");
+            assert_eq!(err.kind, Some("windows_hardening_unavailable"));
+        }
+
+        let plain = "define i32 @f() {\n  ret i32 1\n}\n".to_owned();
+        let tables = llvm::with_cfguard(plain.clone(), false);
+        assert!(
+            tables.contains("!llvm.module.flags = !{!0}\n!0 = !{i32 2, !\"cfguard\", i32 1}\n")
+        );
+        assert_eq!(llvm::with_cfguard(tables.clone(), true), tables);
+
+        let dbg_ir = "define i32 @f() {\n  ret i32 1\n}\n!0 = distinct !DICompileUnit()\n!1 = !{i32 7, !\"Dwarf Version\", i32 4}\n!llvm.dbg.cu = !{!0}\n!llvm.module.flags = !{!1}\n".to_owned();
+        let merged = llvm::with_cfguard(llvm::with_codeview(dbg_ir), true);
+        assert_eq!(
+            merged
+                .lines()
+                .filter(|l| l.starts_with("!llvm.module.flags = "))
+                .count(),
+            1,
+            "{merged}"
+        );
+        assert!(merged.contains("!2 = !{i32 2, !\"CodeView\", i32 1}\n!3 = !{i32 2, !\"cfguard\", i32 2}\n!llvm.module.flags = !{!1, !2, !3}"), "{merged}");
     }
 
     #[test]
