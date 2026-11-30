@@ -795,8 +795,13 @@ pub fn sources_for<'a>(
             // Every identifier token is a maximal run of these bytes, or the part of a
             // run after leading digits; scanning both over-approximates the tokens.
             if bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' {
-                while index < bytes.len() && bytes[index].is_ascii_digit() {
-                    index += 1;
+                let starts_with_digit = bytes[index].is_ascii_digit();
+                if starts_with_digit {
+                    while index < bytes.len()
+                        && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
+                    {
+                        index += 1;
+                    }
                 }
                 let start = index;
                 while index < bytes.len()
@@ -805,16 +810,21 @@ pub fn sources_for<'a>(
                     index += 1;
                 }
                 // Module names are capitalized; the lowercase words that matter are builder aliases
-                // and exact numeric type names/suffixes (`fix64`, `r64`, `1e2r64`).
+                // and exact numeric type names/suffixes (`fix64`, `r64`, `1_000r64`, `1E1_0r64`).
                 if start < index {
                     let word = &text[start..index];
-                    if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
-                        words.insert(word);
-                    } else if let Some(rest) = word.strip_prefix(['e', 'E']) {
-                        let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-                        if aliases.contains(&tail) {
-                            words.insert(tail);
+                    if starts_with_digit {
+                        if aliases.contains(&word) {
+                            words.insert(word);
+                        } else if let Some(rest) = word.strip_prefix(['e', 'E']) {
+                            let tail =
+                                rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+                            if aliases.contains(&tail) {
+                                words.insert(tail);
+                            }
                         }
+                    } else if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
+                        words.insert(word);
                     }
                 }
             } else {

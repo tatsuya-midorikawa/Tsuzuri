@@ -249,6 +249,8 @@ struct Item {
     contract: Option<String>,
     /// Fields, cases or methods, in declaration order.
     members: Vec<Member>,
+    /// Whether another public `extern interface` in the package inherits from this one (W25).
+    has_public_descendant: bool,
     derives: BTreeSet<&'static str>,
     doc: Option<String>,
     deprecated: Option<String>,
@@ -259,6 +261,8 @@ struct Member {
     name: String,
     text: String,
     shown: String,
+    /// Flattened COM vtable slot index for `"interface method"` members (W25).
+    slot: Option<usize>,
     /// A class method that has a default.
     default: bool,
     pure: Option<usize>,
@@ -286,6 +290,7 @@ impl Item {
             contracts: BTreeSet::new(),
             contract: None,
             members: Vec::new(),
+            has_public_descendant: false,
             derives: BTreeSet::new(),
             doc: None,
             deprecated: None,
@@ -336,6 +341,7 @@ impl Member {
             name,
             shown: text.clone(),
             text,
+            slot: None,
             default: false,
             pure: None,
             contract: None,
@@ -1678,6 +1684,7 @@ fn add_items(
                     name: member.name.text.clone(),
                     shown: text.clone(),
                     text,
+                    slot: None,
                     default: false,
                     pure: None,
                     contract: None,
@@ -1731,6 +1738,7 @@ fn add_items(
                     name: member.name.text.clone(),
                     shown: text.clone(),
                     text,
+                    slot: None,
                     default: member.optional_span.is_some(),
                     pure: None,
                     contract: None,
@@ -1759,6 +1767,7 @@ fn add_items(
                     name: method.name.text.clone(),
                     shown: text.clone(),
                     text,
+                    slot: None,
                     default: false,
                     pure: None,
                     contract: None,
@@ -2109,6 +2118,8 @@ fn api_with_resolution(
         .and_then(|manifest| crate::package::parse_manifest(&manifest.text, 0).ok());
     let mut items = Items::new();
     let mut shown = Items::new();
+    let mut iface_defs: BTreeMap<String, (String, Vec<String>, String, usize, bool)> =
+        BTreeMap::new();
     let standard_root = resolved.is_some()
         && project
             .sources
@@ -2127,6 +2138,23 @@ fn api_with_resolution(
             ""
         };
         let module = module_name(source, &program, namespace, id)?;
+        let usings: Vec<String> = program
+            .usings
+            .iter()
+            .map(|u| u.path.text.replace('.', "::"))
+            .collect();
+        for decl in &program.extern_interfaces {
+            iface_defs.insert(
+                format!("{module}.{}", decl.name.text),
+                (
+                    module.clone(),
+                    usings.clone(),
+                    type_text(&decl.base),
+                    decl.methods.len(),
+                    decl.visibility != Visibility::Private,
+                ),
+            );
+        }
         add_items(
             &module,
             &program,
@@ -2143,6 +2171,62 @@ fn api_with_resolution(
             source.edition,
             resolved,
         );
+    }
+    let resolve_iface_parent = |qname: &str| -> Option<String> {
+        let (mod_name, usings, base_raw, _, _) = iface_defs.get(qname)?;
+        if base_raw == "Com.IUnknown" {
+            return None;
+        }
+        let base = base_raw.replace('.', "::");
+        let mut candidates = vec![format!("{mod_name}.{base_raw}"), base_raw.clone()];
+        if let Some((ns, _)) = mod_name.rsplit_once("::") {
+            candidates.push(format!("{ns}::{base_raw}"));
+            if !base_raw.contains('.') {
+                candidates.push(format!("{ns}::{base}.{base_raw}"));
+            }
+        }
+        if !base_raw.contains('.') {
+            candidates.push(format!("{base}.{base_raw}"));
+        }
+        for u in usings {
+            candidates.push(format!("{u}::{base_raw}"));
+            candidates.push(format!("{u}.{base_raw}"));
+            if !base_raw.contains('.') {
+                candidates.push(format!("{u}::{base}.{base_raw}"));
+            }
+        }
+        candidates
+            .into_iter()
+            .find(|cand| iface_defs.contains_key(cand))
+    };
+    let mut has_public_descendant = BTreeSet::new();
+    let mut base_slots: BTreeMap<String, usize> = BTreeMap::new();
+    for (qname, (_, _, _, _, is_public)) in &iface_defs {
+        let mut inherited = 0usize;
+        let mut cur = resolve_iface_parent(qname);
+        let mut visited = BTreeSet::new();
+        visited.insert(qname.clone());
+        while let Some(parent) = cur {
+            if !visited.insert(parent.clone()) {
+                break;
+            }
+            if *is_public {
+                has_public_descendant.insert(parent.clone());
+            }
+            if let Some((_, _, _, len, _)) = iface_defs.get(&parent) {
+                inherited += *len;
+            }
+            cur = resolve_iface_parent(&parent);
+        }
+        base_slots.insert(qname.clone(), 3 + inherited);
+    }
+    for (qname, slot_start) in &base_slots {
+        if let Some(item) = items.get_mut(&(qname.clone(), "extern interface")) {
+            item.has_public_descendant = has_public_descendant.contains(qname);
+            for (idx, member) in item.members.iter_mut().enumerate() {
+                member.slot = Some(slot_start + idx);
+            }
+        }
     }
     // Both forms hold the same items and members in the same order.
     for (key, item) in &mut items {
@@ -2255,16 +2339,22 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
-            // W25: appending a method at the end of an extern interface preserves existing vtable
-            // slot indices, whereas inserting before an existing method shifts them.
+            // W25: appending a method at the end of a leaf extern interface preserves existing
+            // vtable slot indices, whereas inserting before an existing method or appending to a
+            // base interface with public descendants shifts vtable slots.
             "interface method" => {
-                if prefix_preserved && new_index >= old.members.len() {
-                    (false, "")
-                } else {
+                if !prefix_preserved || new_index < old.members.len() {
                     (
                         true,
                         "inserting before an existing method shifts vtable slots",
                     )
+                } else if old.has_public_descendant || new.has_public_descendant {
+                    (
+                        true,
+                        "appending to a base interface shifts derived interface vtable slots",
+                    )
+                } else {
+                    (false, "")
                 }
             }
             // M03: adding a required protocol member breaks conforming `extern class export`
@@ -2286,8 +2376,14 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         let signature_changed = was.text != now.text
             || was.pure != now.pure
             || (was.contract != now.contract && !added_default);
+        let slot_changed = was.slot != now.slot;
         let (shown_was, shown_now) = if signature_changed {
             (was.shown.clone(), now.shown.clone())
+        } else if slot_changed {
+            (
+                format!("{} (slot {})", was.shown, was.slot.unwrap_or(0)),
+                format!("{} (slot {})", now.shown, now.slot.unwrap_or(0)),
+            )
         } else if was.default != now.default {
             (with_default(was), with_default(now))
         } else {
@@ -2297,13 +2393,15 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         // that comes is a convenience.
         let lost_default = was.default && !now.default;
         changes.push(Change {
-            breaking: signature_changed || lost_default,
+            breaking: signature_changed || slot_changed || lost_default,
             action: Action::Changed,
             kind: was.kind,
             name: format!("{}.{name}", new.name),
             old: Some(shown_was),
             new: Some(shown_now),
-            note: if lost_default && !signature_changed {
+            note: if slot_changed && !signature_changed {
+                "vtable slot index changed"
+            } else if lost_default && !signature_changed {
                 "instances that relied on the default must define the method"
             } else {
                 ""

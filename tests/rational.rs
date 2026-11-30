@@ -158,4 +158,16 @@ fn check_all =
         "E1026",
         DiagnosticKind::ConstEvaluationTrapped,
     );
+
+    // Opt-in `std/Rational.tz` auto-discovery triggers on uppercase `E` and `_`-separated exponents/digits
+    // even when no explicit `r64` type annotation or `Rational.*` call is written.
+    for (expr, expected) in [
+        ("1E2r64 + 2i64", "102r64"),
+        ("1e1_0r64 + 2i64", "10000000002r64"),
+        ("1_000r64 + 2i64", "1002r64"),
+        ("1E1_0r128 + 2i128", "10000000002r128"),
+    ] {
+        let src = format!("export def f :: bool\nfn f = ({expr}) == {expected}\n");
+        let _ = accepts(&src);
+    }
 }

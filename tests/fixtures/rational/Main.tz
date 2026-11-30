@@ -121,9 +121,11 @@ def check_casts_rounding_oei_format_parse_json :: unit -> bool = \() ->
 
     let def_val: r64 = Default.default()
     let j_bytes = Json.serialize (ref (1r64 / 3r64)) |> Result.default_value u8""
+    let j_int_bytes = Json.serialize (ref ((2r64 / 6r64) * 6r64)) |> Result.default_value u8""
     let j_back1 = Json.deserialize (ref j_bytes) |> Result.default_value 0r64
     let j_back2 = Json.deserialize u8"0.1" |> Result.default_value 0r64
-    let json_ok = j_bytes == u8"\"1/3\"" && j_back1 == (1r64 / 3r64) && j_back2 == (1r64 / 10r64)
+    let j_back3 = Json.deserialize (ref j_int_bytes) |> Result.default_value 0r64
+    let json_ok = j_bytes == u8"\"1/3\"" && j_int_bytes == u8"2" && j_back1 == (1r64 / 3r64) && j_back2 == (1r64 / 10r64) && j_back3 == 2r64
 
     let ms = Array.fold_monoid [Monoids.Sum { value: 1r64 / 3r64 }, Monoids.Sum { value: 1r64 / 6r64 }, Monoids.Sum { value: 1r64 / 2r64 }]
     let mp = Array.fold_monoid [Monoids.Product { value: 2r64 / 3r64 }, Monoids.Product { value: 9r64 / 4r64 }]

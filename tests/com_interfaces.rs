@@ -506,12 +506,31 @@ fn formats_diffs_and_audits_extern_interfaces() {
         tsuzuri::api_diff::api(&tsuzuri::driver::Project::load(&app_dir).unwrap()).unwrap();
     let ins_api =
         tsuzuri::api_diff::api(&tsuzuri::driver::Project::load(&ins_dir).unwrap()).unwrap();
+    let base_old_dir = tmp.join("base-old");
+    let base_app_dir = tmp.join("base-app");
+    for (dir, body) in [
+        (
+            &base_old_dir,
+            "extern interface IBase : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n    a :: unit -> i32\n}\nextern interface IDerived : IBase \"7a2e9b3f-5d2c-4a8e-8e49-3c6b8d01f122\" {\n    b :: unit -> i32\n}\n",
+        ),
+        (
+            &base_app_dir,
+            "extern interface IBase : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n    a :: unit -> i32\n    c :: unit -> i32\n}\nextern interface IDerived : IBase \"7a2e9b3f-5d2c-4a8e-8e49-3c6b8d01f122\" {\n    b :: unit -> i32\n}\n",
+        ),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("Main.tz"), body).unwrap();
+    }
+    let base_old_api =
+        tsuzuri::api_diff::api(&tsuzuri::driver::Project::load(&base_old_dir).unwrap()).unwrap();
+    let base_app_api =
+        tsuzuri::api_diff::api(&tsuzuri::driver::Project::load(&base_app_dir).unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&tmp);
     let diff_app = tsuzuri::api_diff::compare(&old_api, &app_api);
     assert_eq!(
         diff_app.breaking(),
         0,
-        "appending COM method at end must be compatible: {}",
+        "appending COM method at end of leaf interface must be compatible: {}",
         diff_app.render_text()
     );
     assert_eq!(diff_app.non_breaking(), 1);
@@ -519,6 +538,30 @@ fn formats_diffs_and_audits_extern_interfaces() {
     assert!(
         diff_ins.breaking() > 0,
         "inserting COM method before existing method must be breaking"
+    );
+    let diff_base_app = tsuzuri::api_diff::compare(&base_old_api, &base_app_api);
+    assert!(
+        diff_base_app.breaking() >= 2,
+        "appending to base COM interface with public descendant shifts derived slots and must be breaking: {}",
+        diff_base_app.render_text()
+    );
+
+    // Semantic index records parameter and result type references in `extern interface` methods.
+    let sem_src = "@c_layout\nrecord Point { x: i32, y: i32 }\n@trusted\nextern interface IPainter : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n    draw :: Point -> i32\n}\n";
+    let (_, sem_idx) = tsuzuri::analyze_modules_with_semantics(&[("Main", sem_src)])
+        .expect("semantic analysis succeeds");
+    let point_def = sem_idx
+        .definitions
+        .iter()
+        .position(|d| d.name == "Point")
+        .expect("Point definition indexed");
+    let point_in_draw = sem_src.find("draw :: Point").unwrap() + "draw :: ".len();
+    assert!(
+        sem_idx
+            .occurrences(point_def)
+            .iter()
+            .any(|occ| occ.span.start == point_in_draw),
+        "COM method parameter type `Point` must be indexed as an occurrence in SemanticIndex"
     );
 
     // Untrusted `extern interface` emits `W1010` (`untrusted_extern`) when used and appears in audit report.

@@ -962,6 +962,9 @@ pub(super) fn collect(
             );
             for method in &iface.methods {
                 index.document(&method.name, method.doc.as_ref());
+                for ty in method.parameters.iter().chain([&method.result]) {
+                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                }
             }
         }
         for protocol in &program.extern_protocols {

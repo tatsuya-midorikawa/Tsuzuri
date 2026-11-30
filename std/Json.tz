@@ -570,7 +570,10 @@ fn rec decode_float value =
 	| _ -> Result.Error (expected "number")
 
 private def rec encode_rational :: Display<'a> => ref 'a -> Result<Value, Error>
-fn rec encode_rational value = Result.Ok (Text (Display.display value))
+fn rec encode_rational value =
+	let s = Display.display value
+	let utf8 = Utf8String.from_string (ref s)
+	if is_numeral (ref utf8) then Result.Ok (Number (Numeral { text: utf8 })) else Result.Ok (Text s)
 
 private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error>
 fn rec decode_rational value =

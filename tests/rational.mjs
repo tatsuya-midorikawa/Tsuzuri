@@ -167,6 +167,50 @@ try {
     [1n, (1n << 63n) - 1n],
   ];
 
+  const nativeOracleDir = join(dir, "oracle-native");
+  mkdirSync(nativeOracleDir);
+  const fracPairsLiteral = fractions
+    .map(([n, d]) => `(${n}i64, ${d}i64)`)
+    .join(", ");
+  writeFileSync(
+    join(nativeOracleDir, "Main.tz"),
+    [
+      "def op64 :: i64 -> i64 -> i64 -> i64 -> i32 -> (i64 * i64)",
+      "fn op64 na da nb db op =",
+      "    let a: r64 = Rational.make na da",
+      "    let b: r64 = Rational.make nb db",
+      "    let r = match op with",
+      "        | 0i32 -> Rational.checked_add a b",
+      "        | 1i32 -> Rational.checked_sub a b",
+      "        | 2i32 -> Rational.checked_mul a b",
+      "        | 3i32 -> Rational.checked_div a b",
+      "        | _ -> (match (try @checked (a % b) with | e is Exception.OverflowException -> e) with | Ok v -> Some v | Error _ -> None)",
+      "    match r with | Some v -> (Rational.num v, Rational.den v) | None -> (-999999999999999999i64, 0i64)",
+      "",
+      "def cmp64 :: i64 -> i64 -> i64 -> i64 -> i32",
+      "fn cmp64 na da nb db =",
+      "    let a: r64 = Rational.make na da",
+      "    let b: r64 = Rational.make nb db",
+      "    if a < b then -1i32 elif a > b then 1i32 else 0i32",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      `    let fs = [${fracPairsLiteral}]`,
+      "    for i in 0 ..< fs.length do",
+      "        let (na, da) = fs[i]",
+      "        for j in 0 ..< fs.length do",
+      "            let (nb, db) = fs[j]",
+      "            let c = cmp64 na da nb db",
+      "            let (n0, d0) = op64 na da nb db 0i32",
+      "            let (n1, d1) = op64 na da nb db 1i32",
+      "            let (n2, d2) = op64 na da nb db 2i32",
+      "            let (n3, d3) = op64 na da nb db 3i32",
+      "            let (n4, d4) = if nb == 0i64 then (0i64, 0i64) else op64 na da nb db 4i32",
+      "            do! IO.writeln $\"{c} {n0}:{d0} {n1}:{d1} {n2}:{d2} {n3}:{d3} {n4}:{d4}\"",
+      "    0i32",
+      "",
+    ].join("\n"),
+  );
+
   for (const opt of [0, 3]) {
     const wasmPath = join(dir, `rat-oracle-O${opt}.wasm`);
     const b = run(bin, ["build", oracleSrc, "--no-cache", "--target", "wasm32", `-O${opt}`, "-o", wasmPath]);
@@ -175,29 +219,47 @@ try {
     assert.equal(WebAssembly.Module.imports(mod).length, 0, "standalone rational WASM must have 0 imports");
     const { tz_op64_num, tz_op64_den, tz_cmp64 } = new WebAssembly.Instance(mod).exports;
 
+    const nativeRun = run(bin, ["run", nativeOracleDir, "--no-cache", `-O${opt}`]);
+    assert.equal(nativeRun.status, 0, nativeRun.stderr);
+    const nativeLines = nativeRun.stdout.trim().split(/\r?\n/);
+    assert.equal(nativeLines.length, fractions.length * fractions.length);
+
+    let row = 0;
     for (const [na, da] of fractions) {
       const ca = reduceBig(na, da, 64n);
       for (const [nb, db] of fractions) {
         const cb = reduceBig(nb, db, 64n);
         const expectedCmp = ca.num * cb.den < cb.num * ca.den ? -1 : ca.num * cb.den > cb.num * ca.den ? 1 : 0;
-        assert.equal(tz_cmp64(na, da, nb, db), expectedCmp, `O${opt} cmp(${na}/${da}, ${nb}/${db})`);
+        assert.equal(tz_cmp64(na, da, nb, db), expectedCmp, `wasm O${opt} cmp(${na}/${da}, ${nb}/${db})`);
+
+        const cols = nativeLines[row++].split(" ");
+        assert.equal(Number(cols[0]), expectedCmp, `native O${opt} cmp(${na}/${da}, ${nb}/${db})`);
 
         for (const [opIdx, opName] of [[0, "add"], [1, "sub"], [2, "mul"], [3, "div"], [4, "rem"]]) {
-          if (opIdx === 4 && nb === 0n) continue; // `% 0` traps even inside @checked
+          const [natNStr, natDStr] = cols[1 + opIdx].split(":");
+          const natN = BigInt(natNStr);
+          const natD = BigInt(natDStr);
+          if (opIdx === 4 && nb === 0n) {
+            assert.equal(natD, 0n);
+            continue; // `% 0` traps even inside @checked
+          }
           const ref = ratOpRef(ca.num, ca.den, cb.num, cb.den, opName, 64n);
           const gotN = tz_op64_num(na, da, nb, db, opIdx);
           const gotD = tz_op64_den(na, da, nb, db, opIdx);
           if (ref.divZero || ref.overflow) {
-            assert.equal(gotD, 0n, `O${opt} ${opName}(${na}/${da}, ${nb}/${db}) expected None, got ${gotN}/${gotD}`);
+            assert.equal(gotD, 0n, `wasm O${opt} ${opName}(${na}/${da}, ${nb}/${db}) expected None, got ${gotN}/${gotD}`);
+            assert.equal(natD, 0n, `native O${opt} ${opName}(${na}/${da}, ${nb}/${db}) expected None, got ${natN}/${natD}`);
           } else {
-            assert.equal(gotN, ref.num, `O${opt} ${opName}(${na}/${da}, ${nb}/${db}) num`);
-            assert.equal(gotD, ref.den, `O${opt} ${opName}(${na}/${da}, ${nb}/${db}) den`);
+            assert.equal(gotN, ref.num, `wasm O${opt} ${opName}(${na}/${da}, ${nb}/${db}) num`);
+            assert.equal(gotD, ref.den, `wasm O${opt} ${opName}(${na}/${da}, ${nb}/${db}) den`);
+            assert.equal(natN, ref.num, `native O${opt} ${opName}(${na}/${da}, ${nb}/${db}) num`);
+            assert.equal(natD, ref.den, `native O${opt} ${opName}(${na}/${da}, ${nb}/${db}) den`);
           }
         }
       }
     }
   }
-  console.log(`rational: zero-alloc, fixture (utf16 + compact), traps, and ${fractions.length * fractions.length * 5} BigInt oracle vectors passed at -O0 and -O3 (native + wasm32)`);
+  console.log(`rational: zero-alloc, fixture (utf16 + compact), traps, and ${fractions.length * fractions.length * 5} BigInt oracle vectors passed on native and wasm32 at -O0 and -O3`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
