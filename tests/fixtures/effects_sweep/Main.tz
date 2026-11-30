@@ -142,7 +142,14 @@ export def devices :: i64 -> i64 = \_n ->
         let relaxed = Gpu.map_relaxed (ref device) (\x -> x + 1i32) doubled
         let made = Gpu.init (ref device) 3 (\i -> i)
         let loose = Gpu.init_relaxed (ref device) 3 (\i -> i)
-        let total = (Gpu.to_array relaxed).length + (Gpu.to_array made).length + (Gpu.to_array loose).length
+        let m2 = Gpu.map2 (ref device) (\x y -> x + y) (ref made) (ref loose)
+        let m2r = Gpu.map2_relaxed (ref device) (\x y -> x + y) (ref made) (ref loose)
+        let r1 = Gpu.reduce (ref device) 0i32 (\x y -> x + y) (ref m2)
+        let r2 = Gpu.reduce_relaxed (ref device) 0i32 (\x y -> x + y) (ref m2r)
+        let sq = Gpu.from_array (ref device) (ref [1i32, 2i32, 3i32, 4i32])
+        let mm = Gpu.matmul (ref device) 2 2 2 (ref sq) (ref sq)
+        let mmr = Gpu.matmul_relaxed (ref device) 2 2 2 (ref sq) (ref sq)
+        let total = (Gpu.to_array relaxed).length + (Gpu.to_array made).length + (Gpu.to_array loose).length + (Gpu.to_array m2).length + (Gpu.to_array m2r).length + (Gpu.to_array mm).length + (Gpu.to_array mmr).length + ((r1 + r2) as i64)
         total + (match (mode, last) with
             | (Gpu.Backend.CpuReference, _) -> 1
             | _ -> 0)
@@ -462,7 +469,10 @@ export def tensors :: i64 -> i64 = \_n ->
     let _la6 = (Linalg.lu (ref spdv), Linalg.cholesky (ref spdv), Linalg.qr Linalg.QrMode.Reduced (ref spdv), Linalg.solve_triangular Linalg.Triangle.Lower false (ref spdv) (ref tf1v), Linalg.lu_solve (ref spdv) (ref spdv) (ref piv_v) (ref tf1v), Linalg.cholesky_solve (ref spdv) (ref tf1v), Linalg.solve (ref spdv) (ref tf1v))
     let _la7 = (Linalg.inv (ref spdv), Linalg.slogdet (ref spdv), Linalg.det (ref spdv), Linalg.matrix_power 2 (ref spdv), Linalg.norm (ref spdv), Linalg.vector_norm Linalg.VectorNorm.L2 (Maybe.Some 1) false (ref spdv), Linalg.matrix_norm Linalg.MatrixNorm.Frobenius (ref spdv), Linalg.cond Linalg.MatrixNorm.Spectral (ref spdv), Linalg.lstsq (ref spdv) (ref tf1v))
     let _la8 = (Linalg.svd (Linalg.SvdOptions { full_matrices: false }) (ref spdv), Linalg.svdvals (ref spdv), Linalg.pinv 1e-12 (ref spdv), Linalg.matrix_rank 0.0 (ref spdv))
-    let _la9 = (Linalg.eigh (ref spdv), Linalg.eigvalsh (ref spdv), Linalg.eigh_complex (ref tc2v), Linalg.eigvalsh_complex (ref tc2v), Linalg.eig (ref spdv), Linalg.eigvals (ref spdv))
+    let _la9 = (Linalg.eigh (ref spdv), Linalg.eigvalsh (ref spdv), Linalg.eigh_complex (ref tc2v), Linalg.eigvalsh_complex (ref tc2v), Linalg.eig (ref spdv), Linalg.eigvals (ref spdv), Linalg.matmul_parallel (ref spdv) (ref spdv))
+    let mut par_buf = [0.0, 0.0, 0.0, 0.0]
+    let mut par_dst = Tensor.borrow_mut [2, 2] (ref mut par_buf)
+    let _tpar = (Tensor.add_parallel (ref spdv) (ref spdv), Tensor.sub_parallel (ref spdv) (ref spdv), Tensor.mul_parallel (ref spdv) (ref spdv), Tensor.div_parallel (ref spdv) (ref spdv), Tensor.fma_parallel (ref spdv) (ref spdv) (ref spdv), Tensor.add_into_parallel (ref spdv) (ref spdv) (ref mut par_dst), Tensor.sqrt_parallel (ref spdv), Tensor.sin_parallel (ref spdv), Tensor.cos_parallel (ref spdv), Tensor.exp_parallel (ref spdv), Tensor.log_parallel (ref spdv), Tensor.sum_axis_parallel 0 (ref spdv))
     let _tops = ((tensor + upd) - tensor) * tensor / tensor % tensor + (-tensor) + (tensor ** tensor)
     let _ea1 = ExternAddr.of_i64 4096
     let _ea2 = ExternAddr.of_i64u 4096i64u

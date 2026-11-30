@@ -67,7 +67,7 @@ fn tensor_records_are_opaque_and_noncopy() {
         );
     }
     rejects(
-        "export def bad :: Tensor<i64>\nfn bad = Tensor.init [1] (\\i -> 0)",
+        "export def bad :: Tensor<string>\nfn bad = Tensor.init [1] (\\_i -> \"x\")",
         "E1008",
     );
     let error = tsuzuri::analyze_modules(&[("Tensor", "")]).unwrap_err();

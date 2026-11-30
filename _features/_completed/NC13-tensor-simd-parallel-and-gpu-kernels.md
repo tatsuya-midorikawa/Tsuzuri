@@ -5,10 +5,10 @@
 | ID | NC13 |
 | 優先度 | P2（外部 BLAS なし環境や WASM・GPU で実用的な数値計算性能を達成する） |
 | 規模 | XL（4 Phase に分割: Phase 1 x86-64 FMA & `f16` SIMD、Phase 2 テンソル SIMD & 軸並列カーネル、Phase 3 キャッシュタイリング GEMM、Phase 4 GPU 2D/リダクション/複数バッファ/行列積） |
-| 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC06](_completed/NC06-tensor-ufuncs-and-elementwise.md), [NC07](_completed/NC07-tensor-reductions-stats-and-sorting.md), [NC08](_completed/NC08-linalg-core-and-einsum.md), ([NC15](_completed/NC15-parallel-borrowed-chunk-input.md)) |
-| 後続 | –（弱い後続: [M12](M12-gpu-presentation-to-window.md)。M12 の Phase 2（CAMetalLayer への提示）は、このチケットの D2（Metal）が決まってから着手する） |
-| 状態 | doing |
-| 起票 | 2026-11-24（[GUIDE D-65](GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
+| 依存 | [NC02](NC02-tensor-core-views-and-broadcasting.md), [NC06](NC06-tensor-ufuncs-and-elementwise.md), [NC07](NC07-tensor-reductions-stats-and-sorting.md), [NC08](NC08-linalg-core-and-einsum.md), ([NC15](NC15-parallel-borrowed-chunk-input.md)) |
+| 後続 | –（弱い後続: [M12](../M12-gpu-presentation-to-window.md)。M12 の Phase 2（CAMetalLayer への提示）は、このチケットの D2（Metal）が決まってから着手する） |
+| 状態 | done（2026-11-30。Phase 1〜4 すべて完遂・9 サンプル実測済み） |
+| 起票 | 2026-11-24（[GUIDE D-65](../GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
 | 承認 | 承認済み（D-65 の委任で決定、2026-11-30。D1・D2 を承認し Phase 1〜4 を一括実装） |
 | 手本にする既存実装 | `src/llvm_math.rs`（AArch64 `llvm.fma` 判定）、`src/llvm_simd.rs`、`src/simd.rs`、`std/Matrix.tz`（`mul_parallel`）、`std/Gpu.tz`・`src/gpu.rs`・`src/llvm_gpu.rs`、`benchmarks/` |
 | 主な影響ファイル | `src/llvm_math.rs`、`src/llvm_cpu.rs`、`src/target.rs`、`src/runtime/cpu.c`、`src/simd.rs`、`src/llvm_simd.rs`、`src/check.rs`、`src/gpu.rs`、`src/llvm_gpu.rs`、`std/Tensor.tz`、`std/Matrix.tz`、`std/Linalg.tz`、`std/Gpu.tz`、`std/Parallel.tz`、`benchmarks/`、`docs/benchmarks.md`、`docs/architecture.md`、`_tsuzuri/language-reference/built-in-types-and-modules/simd.md`、`_tsuzuri/language-reference/built-in-types-and-modules/gpu.md`、`_tsuzuri/language-reference/built-in-types-and-modules/matrix.md`、`_tsuzuri/language-reference/built-in-types-and-modules/tensor.md` |

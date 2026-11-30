@@ -1013,11 +1013,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B35
         DebugPrintString => facts(Some(Effect::Debug), true, false, false, false, false, None),
         // B36
-        GpuOpen | GpuFeatures | GpuSelect | GpuSelectOp | GpuLast => {
+        GpuOpen | GpuFeatures | GpuSelect | GpuSelectOp | GpuRunReduce | GpuLast => {
             facts(Some(Effect::Gpu), false, false, false, false, false, None)
         }
         // B37
-        GpuRun | GpuRunMap2 | GpuRunReduce | GpuRunMatmul => {
+        GpuRun | GpuRunMap2 | GpuRunMatmul => {
             facts(Some(Effect::Gpu), true, false, false, false, false, None)
         }
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
@@ -4409,8 +4409,8 @@ mod tests {
         }
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
         // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak; M03 added ObjC.set_state.
-        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div).
-        assert_eq!(Builtin::ALL.len(), 437);
+        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div); NC13 Phase 4 added 4 Gpu builtins.
+        assert_eq!(Builtin::ALL.len(), 441);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
@@ -4420,7 +4420,8 @@ mod tests {
         // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
         // M03 added `ObjC.set_state`, of the effect `extern`.
         // M04 added `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block`, of the effect `extern`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 193);
+        // NC13 Phase 4 added `Gpu.__select_op`, `Gpu.__run_map2`, `Gpu.__run_reduce` and `Gpu.__run_matmul`, of the effect `gpu`.
+        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 197);
         assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 244);
     }
 
@@ -4434,7 +4435,7 @@ mod tests {
         assert_eq!(by(Effect::Atomic), 100);
         assert_eq!(by(Effect::Rc), 18);
         assert_eq!(by(Effect::Debug), 3);
-        assert_eq!(by(Effect::Gpu), 5);
+        assert_eq!(by(Effect::Gpu), 9);
         assert_eq!(count(|facts| facts.dynamic), 1);
     }
 
@@ -4443,7 +4444,8 @@ mod tests {
         // M05: `ObjC.exception_name` and `ObjC.exception_reason` copy the text into a new string.
         // M23: `ObjC.weak` and `ObjC.copy_weak` allocate the box of a weak reference.
         // M04: `ObjC.block` and `ObjC.copy_block` allocate on the heap via `_Block_copy`.
-        assert_eq!(count(|facts| facts.alloc), 91);
+        // NC13 Phase 4: `Gpu.__run_map2` and `Gpu.__run_matmul` allocate their result arrays.
+        assert_eq!(count(|facts| facts.alloc), 93);
     }
 
     #[test]

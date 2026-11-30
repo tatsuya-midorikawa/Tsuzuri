@@ -5,10 +5,10 @@
 | ID | NC14 |
 | 優先度 | P3（Tsuzuri 製数値カーネルを Python / NumPy / PyTorch からコピーなしで直接呼び出す） |
 | 規模 | M（`abi.rs` へのストライドテンソル記述子＋`bindings_native.rs` の Python バインディング拡張） |
-| 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) |
+| 依存 | [NC02](NC02-tensor-core-views-and-broadcasting.md), [NC12](NC12-ffi-numeric-buffers-and-blas-lapack.md) |
 | 後続 | – |
-| 状態 | doing |
-| 起票 | 2026-11-24（[GUIDE D-65](GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
+| 状態 | done（2026-11-30。Phase 1・2 すべて完遂・NumPy／DLPack 検証済み） |
+| 起票 | 2026-11-24（[GUIDE D-65](../GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
 | 承認 | 承認済み（D-65 の委任で決定、2026-11-30。D1・D2 を承認し Phase 1・2 を一括実装） |
 | 手本にする既存実装 | `src/bindings_native.rs`（`--emit bindings-py` の `ctypes` ラッパー生成）、`src/abi.rs`、`src/llvm_abi.rs`、`tests/host_bindings.mjs` |
 | 主な影響ファイル | `src/abi.rs`、`src/llvm_abi.rs`、`src/llvm.rs`、`src/bindings_native.rs`、`tests/python_tensor_interop.rs`（新規）、`tests/host_bindings.mjs`、`spec/rules/ABI.md`、`docs/language.md`、`_tsuzuri/language-reference/compiler/native-interop.md` |

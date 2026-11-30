@@ -4178,7 +4178,19 @@ fn add_parallel left right =
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec add_or_trap left right = map2_or_trap (\x y -> x + y) left right
+fn rec add_or_trap left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            for i in 0i64 ..< total do
+                Array.write i (ls[i] + rs[i]) (ref mut out)
+            Tensor { shape: Array.copy (ref left.shape), data: out }
+    else
+        map2_or_trap (\x y -> x + y) left right
 
 /// Element-wise difference (`left - right`) with broadcasting.
 ///
@@ -4245,7 +4257,19 @@ fn sub_parallel left right =
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec sub_or_trap left right = map2_or_trap (\x y -> x - y) left right
+fn rec sub_or_trap left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            for i in 0i64 ..< total do
+                Array.write i (ls[i] - rs[i]) (ref mut out)
+            Tensor { shape: Array.copy (ref left.shape), data: out }
+    else
+        map2_or_trap (\x y -> x - y) left right
 
 /// Element-wise product (`left * right`) with broadcasting.
 ///
@@ -4312,7 +4336,19 @@ fn mul_parallel left right =
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec mul_or_trap left right = map2_or_trap (\x y -> x * y) left right
+fn rec mul_or_trap left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            for i in 0i64 ..< total do
+                Array.write i (ls[i] * rs[i]) (ref mut out)
+            Tensor { shape: Array.copy (ref left.shape), data: out }
+    else
+        map2_or_trap (\x y -> x * y) left right
 
 /// Element-wise quotient (`left / right`) with broadcasting.
 ///
@@ -4379,7 +4415,19 @@ fn div_parallel left right =
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec div_or_trap :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
-fn rec div_or_trap left right = map2_or_trap (\x y -> x / y) left right
+fn rec div_or_trap left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            for i in 0i64 ..< total do
+                Array.write i (ls[i] / rs[i]) (ref mut out)
+            Tensor { shape: Array.copy (ref left.shape), data: out }
+    else
+        map2_or_trap (\x y -> x / y) left right
 
 /// Element-wise truncating remainder (`left % right`) with broadcasting.
 ///
@@ -4543,6 +4591,12 @@ fn logaddexp left right = map2 Math.logaddexp left right
 def logaddexp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
 fn logaddexp2 left right = map2 Math.logaddexp2 left right
 
+@cpu ["avx2", "avx512"]
+private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn fma_slice_range sa sb sc dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (Math.fma sa[i] sb[i] sc[i]) dst
+
 /// Element-wise explicit fused multiply-add `Math.fma a b c` with broadcasting.
 ///
 /// ```tsuzuri run=[7,%2017]
@@ -4551,12 +4605,6 @@ fn logaddexp2 left right = map2 Math.logaddexp2 left right
 /// let c = Tensor.of_array [2] [1.0, 2.0]
 /// match Tensor.fma (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
-@cpu ["avx2", "avx512"]
-private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
-fn fma_slice_range sa sb sc dst =
-    for i in 0i64 ..< dst.length do
-        Array.write i (Math.fma sa[i] sb[i] sc[i]) dst
-
 def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
 fn fma a b c =
     if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then

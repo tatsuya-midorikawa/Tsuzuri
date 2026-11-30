@@ -5,9 +5,9 @@
 | ID | M11 |
 | 優先度 | P3（Swift のホストは、`--emit header` の C ヘッダーを bridging header で読めば、今でも Tsuzuri のライブラリを呼べる。足りないのは型付きの包みと、UTF-16 の受け渡し・`tsuzuri_free`・トラップの扱いの自動化である） |
 | 規模 | L（生成器 1 つ、`--emit` の種類 1 つ、Rust の検査、swiftc の E2E、文書） |
-| 依存 | ([NS02](_completed/NS02-export-and-bindings-nullable.md)) |
+| 依存 | ([NS02](NS02-export-and-bindings-nullable.md)) |
 | 後続 | – |
-| 状態 | doing |
+| 状態 | done（2026-11-30。全要件実装・検証完了） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 5（SwiftUI など Swift 専用の API には届かない）」に当たる。Swift の ABI を直接呼ぶことは D-67 の「改めないもの」なので、Swift だけの API へはホストの構成（Swift のアプリが Tsuzuri のライブラリを呼ぶ）で届く。このチケットは、その構成のバインディングの生成を足す。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-30。D-55 の `--emit bindings-swift` 登録と D1 を承認、D2〜D9 は既定案） |
 | 改善する劣位 | Rust（UniFFI・swift-bridge）比: Rust のライブラリは Swift の包みを生成できる。Tsuzuri は C#・Python・C++ の包みを生成する（E13 の Phase 2）が、Swift の包みはない。Swift のホストは C ヘッダーを読み、UTF-16 の配列への複写、所有の結果の `tsuzuri_free`、`--trap-mode return` の状態の検査を手で書く |
