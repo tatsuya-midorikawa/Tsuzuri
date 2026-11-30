@@ -951,6 +951,7 @@ fn the_c_runtime_is_merged_into_the_bitcode_and_hidden() {
             name.starts_with("tz_soft_")
                 || name.starts_with("tz_bid")
                 || name.starts_with("tz_fix")
+                || name.starts_with("tz_rat")
                 || name.starts_with("tsuzuri_")
         }),
         "{weak:?}"
