@@ -4077,13 +4077,105 @@ fn divmod_float left right =
 // Binary arithmetic ufuncs (`left -> right`) & private `*_or_trap` kernels
 /// Element-wise sum (`left + right`) with broadcasting.
 ///
+// NC13 Phase 2: direct `@cpu` slice and broadcast kernels + zero-copy shape-deterministic parallel APIs.
+@cpu ["avx2", "avx512"]
+private def add_slice_range :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn add_slice_range ls rs dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (ls[i] + rs[i]) dst
+
+@cpu ["avx2", "avx512"]
+private def sub_slice_range :: (Sub<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn sub_slice_range ls rs dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (ls[i] - rs[i]) dst
+
+@cpu ["avx2", "avx512"]
+private def mul_slice_range :: (Mul<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn mul_slice_range ls rs dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (ls[i] * rs[i]) dst
+
+@cpu ["avx2", "avx512"]
+private def div_slice_range :: (Div<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn div_slice_range ls rs dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (ls[i] / rs[i]) dst
+
+private def broadcast_offset_at :: own i64 -> ref [i64] -> ref [i64] -> ref View<'a> -> i64
+fn broadcast_offset_at flat out_shape out_strides view =
+    let rank = out_shape.length
+    let pad = rank - view.shape.length
+    let mut off = view.offset
+    for d in 0i64 ..< rank do
+        let vd = d - pad
+        if vd >= 0 && view.shape[vd] != 1 then
+            let coord = (flat / out_strides[d]) % out_shape[d]
+            off = off + coord * view.strides[vd]
+    off
+
 /// ```tsuzuri run=[11,%2022]
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [10, 20]
 /// match Tensor.add (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def add :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn add left right = map2 (\x y -> x + y) left right
+fn add left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            add_slice_range ls rs (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        map2 (\x y -> x + y) left right
+
+/// Multi-threaded element-wise sum (`left + right`) with broadcasting, zero input copies, and
+/// shape-determined chunks (bit-identical to `Tensor.add` for any thread count).
+///
+/// ```tsuzuri run=[11,%2022]
+/// let a = Tensor.of_array [2] [1, 2]
+/// let b = Tensor.of_array [2] [10, 20]
+/// match Tensor.add_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
+/// ```
+def add_parallel :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
+fn add_parallel left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total < 65536 then add left right
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            let shared = (ls, rs)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (la, rb) ->
+                    let n = chunk.length
+                    add_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        match broadcast_shape (ref left.shape) (ref right.shape) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok out_shape ->
+            let total = volume (ref out_shape)
+            if total < 65536 then add left right
+            else
+                let out_strides = dense_strides (ref out_shape)
+                let seed = left.data[left.offset] + right.data[right.offset]
+                let mut out = new ['a](total, \_ -> seed)
+                let shared = (ref out_shape, ref out_strides, left, right)
+                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    match ctx with
+                    | (osh, ost, lv, rv) ->
+                        for i in 0i64 ..< chunk.length do
+                            let lo = broadcast_offset_at (start + i) osh ost lv
+                            let ro = broadcast_offset_at (start + i) osh ost rv
+                            Array.write i (lv.data[lo] + rv.data[ro]) chunk) (ref mut out)
+                Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
 fn rec add_or_trap left right = map2_or_trap (\x y -> x + y) left right
@@ -4096,7 +4188,61 @@ fn rec add_or_trap left right = map2_or_trap (\x y -> x + y) left right
 /// match Tensor.sub (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def sub :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn sub left right = map2 (\x y -> x - y) left right
+fn sub left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            sub_slice_range ls rs (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        map2 (\x y -> x - y) left right
+
+/// Multi-threaded element-wise difference (`left - right`) with broadcasting and zero input copies.
+///
+/// ```tsuzuri run=[9,%2018]
+/// let a = Tensor.of_array [2] [10, 20]
+/// let b = Tensor.of_array [2] [1, 2]
+/// match Tensor.sub_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
+/// ```
+def sub_parallel :: (Sub<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
+fn sub_parallel left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total < 65536 then sub left right
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            let shared = (ls, rs)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (la, rb) ->
+                    let n = chunk.length
+                    sub_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        match broadcast_shape (ref left.shape) (ref right.shape) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok out_shape ->
+            let total = volume (ref out_shape)
+            if total < 65536 then sub left right
+            else
+                let out_strides = dense_strides (ref out_shape)
+                let seed = left.data[left.offset] - right.data[right.offset]
+                let mut out = new ['a](total, \_ -> seed)
+                let shared = (ref out_shape, ref out_strides, left, right)
+                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    match ctx with
+                    | (osh, ost, lv, rv) ->
+                        for i in 0i64 ..< chunk.length do
+                            let lo = broadcast_offset_at (start + i) osh ost lv
+                            let ro = broadcast_offset_at (start + i) osh ost rv
+                            Array.write i (lv.data[lo] - rv.data[ro]) chunk) (ref mut out)
+                Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
 fn rec sub_or_trap left right = map2_or_trap (\x y -> x - y) left right
@@ -4109,7 +4255,61 @@ fn rec sub_or_trap left right = map2_or_trap (\x y -> x - y) left right
 /// match Tensor.mul (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def mul :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn mul left right = map2 (\x y -> x * y) left right
+fn mul left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            mul_slice_range ls rs (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        map2 (\x y -> x * y) left right
+
+/// Multi-threaded element-wise product (`left * right`) with broadcasting and zero input copies.
+///
+/// ```tsuzuri run=[10,%2040]
+/// let a = Tensor.of_array [2] [1, 2]
+/// let b = Tensor.of_array [2] [10, 20]
+/// match Tensor.mul_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
+/// ```
+def mul_parallel :: (Mul<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
+fn mul_parallel left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total < 65536 then mul left right
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            let shared = (ls, rs)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (la, rb) ->
+                    let n = chunk.length
+                    mul_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        match broadcast_shape (ref left.shape) (ref right.shape) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok out_shape ->
+            let total = volume (ref out_shape)
+            if total < 65536 then mul left right
+            else
+                let out_strides = dense_strides (ref out_shape)
+                let seed = left.data[left.offset] * right.data[right.offset]
+                let mut out = new ['a](total, \_ -> seed)
+                let shared = (ref out_shape, ref out_strides, left, right)
+                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    match ctx with
+                    | (osh, ost, lv, rv) ->
+                        for i in 0i64 ..< chunk.length do
+                            let lo = broadcast_offset_at (start + i) osh ost lv
+                            let ro = broadcast_offset_at (start + i) osh ost rv
+                            Array.write i (lv.data[lo] * rv.data[ro]) chunk) (ref mut out)
+                Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
 fn rec mul_or_trap left right = map2_or_trap (\x y -> x * y) left right
@@ -4122,7 +4322,61 @@ fn rec mul_or_trap left right = map2_or_trap (\x y -> x * y) left right
 /// match Tensor.div (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def div :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn div left right = map2 (\x y -> x / y) left right
+fn div left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            div_slice_range ls rs (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        map2 (\x y -> x / y) left right
+
+/// Multi-threaded element-wise quotient (`left / right`) with broadcasting and zero input copies.
+///
+/// ```tsuzuri run=[5,%204]
+/// let a = Tensor.of_array [2] [10, 20]
+/// let b = Tensor.of_array [2] [2, 5]
+/// match Tensor.div_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
+/// ```
+def div_parallel :: (Div<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
+fn div_parallel left right =
+    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
+        let total = volume (ref left.shape)
+        if total < 65536 then div left right
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let mut out = new ['a](total, \_ -> ls[0])
+            let shared = (ls, rs)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (la, rb) ->
+                    let n = chunk.length
+                    div_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+    else
+        match broadcast_shape (ref left.shape) (ref right.shape) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok out_shape ->
+            let total = volume (ref out_shape)
+            if total < 65536 then div left right
+            else
+                let out_strides = dense_strides (ref out_shape)
+                let seed = left.data[left.offset]
+                let mut out = new ['a](total, \_ -> seed)
+                let shared = (ref out_shape, ref out_strides, left, right)
+                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    match ctx with
+                    | (osh, ost, lv, rv) ->
+                        for i in 0i64 ..< chunk.length do
+                            let lo = broadcast_offset_at (start + i) osh ost lv
+                            let ro = broadcast_offset_at (start + i) osh ost rv
+                            Array.write i (lv.data[lo] / rv.data[ro]) chunk) (ref mut out)
+                Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec div_or_trap :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a>
 fn rec div_or_trap left right = map2_or_trap (\x y -> x / y) left right
@@ -4297,8 +4551,54 @@ fn logaddexp2 left right = map2 Math.logaddexp2 left right
 /// let c = Tensor.of_array [2] [1.0, 2.0]
 /// match Tensor.fma (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
+@cpu ["avx2", "avx512"]
+private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit
+fn fma_slice_range sa sb sc dst =
+    for i in 0i64 ..< dst.length do
+        Array.write i (Math.fma sa[i] sb[i] sc[i]) dst
+
 def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
-fn fma a b c = map3 Math.fma a b c
+fn fma a b c =
+    if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
+        let total = volume (ref a.shape)
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: [] })
+        else
+            let sa = ref a.data[a.offset ..< a.offset + total]
+            let sb = ref b.data[b.offset ..< b.offset + total]
+            let sc = ref c.data[c.offset ..< c.offset + total]
+            let mut out = new ['a](total, \_ -> sa[0])
+            fma_slice_range sa sb sc (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: out })
+    else
+        map3 Math.fma a b c
+
+/// Multi-threaded element-wise fused multiply-add `Math.fma a b c` with zero input copies.
+///
+/// ```tsuzuri run=[7,%2017]
+/// let a = Tensor.of_array [2] [2.0, 3.0]
+/// let b = Tensor.of_array [2] [3.0, 5.0]
+/// let c = Tensor.of_array [2] [1.0, 2.0]
+/// match Tensor.fma_parallel (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
+/// ```
+def fma_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error>
+fn fma_parallel a b c =
+    if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
+        let total = volume (ref a.shape)
+        if total < 65536 then fma a b c
+        else
+            let sa = ref a.data[a.offset ..< a.offset + total]
+            let sb = ref b.data[b.offset ..< b.offset + total]
+            let sc = ref c.data[c.offset ..< c.offset + total]
+            let mut out = new ['a](total, \_ -> sa[0])
+            let shared = (sa, sb, sc)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (xa, xb, xc) ->
+                    let n = chunk.length
+                    fma_slice_range (ref xa[start ..< start + n]) (ref xb[start ..< start + n]) (ref xc[start ..< start + n]) chunk) (ref mut out)
+            Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: out })
+    else
+        fma a b c
 
 // Bitwise & Logical ufuncs
 /// Element-wise bitwise AND (`left &&& right`) with broadcasting.
@@ -4636,7 +4936,68 @@ fn map3_into_triple f va vb vc target =
 /// $"{buf}"
 /// ```
 def add_into { a b r } :: (Add<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
-fn add_into left right target = map2_into_pair (\p -> match p with | (x, y) -> x + y) left right target
+fn add_into left right target =
+    if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
+        let total = volume (ref target.shape)
+        if total > 0 then
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let d_off = target.offset
+            let ds = ref mut target.data[d_off ..< d_off + total]
+            add_slice_range ls rs ds
+        Result.Ok ()
+    else
+        map2_into_pair (\p -> match p with | (x, y) -> x + y) left right target
+
+/// Multi-threaded element-wise sum written into `target` with zero heap allocations and zero input copies.
+///
+/// ```tsuzuri run=[11,%2022]
+/// let a = Tensor.of_array [2] [1, 2]
+/// let b = Tensor.of_array [2] [10, 20]
+/// let mut buf = [0, 0]
+/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let _ = Tensor.add_into_parallel (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// $"{buf}"
+/// ```
+def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error>
+fn add_into_parallel left right target =
+    if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
+        let total = volume (ref target.shape)
+        if total < 65536 then add_into left right target
+        else
+            let ls = ref left.data[left.offset ..< left.offset + total]
+            let rs = ref right.data[right.offset ..< right.offset + total]
+            let d_off = target.offset
+            let ds = ref mut target.data[d_off ..< d_off + total]
+            let shared = (ls, rs)
+            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (la, rb) ->
+                    let n = chunk.length
+                    add_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) ds
+            Result.Ok ()
+    else
+        match broadcast_shape (ref left.shape) (ref right.shape) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok common ->
+            if !(same_shape (ref common) (ref target.shape)) then
+                Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+            else
+                let total = volume (ref target.shape)
+                if total < 65536 || !(is_contiguous_mut target) then add_into left right target
+                else
+                    let out_strides = dense_strides (ref common)
+                    let d_off = target.offset
+                    let ds = ref mut target.data[d_off ..< d_off + total]
+                    let shared = (ref common, ref out_strides, left, right)
+                    Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                        match ctx with
+                        | (osh, ost, lv, rv) ->
+                            for i in 0i64 ..< chunk.length do
+                                let lo = broadcast_offset_at (start + i) osh ost lv
+                                let ro = broadcast_offset_at (start + i) osh ost rv
+                                Array.write i (lv.data[lo] + rv.data[ro]) chunk) ds
+                    Result.Ok ()
 
 /// Writes `left - right` into `target` with zero heap allocations.
 ///
@@ -5040,6 +5401,23 @@ fn abs_into src target = map_into abs_elem src target
 def sqrt :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
 fn sqrt view = map Math.sqrt view
 
+/// Multi-threaded element-wise `Math.sqrt` with zero input copy on contiguous windows.
+///
+/// ```tsuzuri run=[2,%203]
+/// let t = Tensor.of_array [2] [4.0, 9.0]
+/// Tensor.to_array (Tensor.sqrt_parallel (Tensor.view t))
+/// ```
+def sqrt_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
+fn sqrt_parallel view =
+    let total = volume (ref view.shape)
+    if total < 16384 then sqrt view
+    elif is_contiguous view then
+        let slice = ref view.data[view.offset ..< view.offset + total]
+        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sqrt slice }
+    else
+        let packed = to_tensor view
+        Tensor { shape: packed.shape, data: Parallel.map Math.sqrt (ref packed.data) }
+
 /// Writes `Math.sqrt` into `target` with zero heap allocations.
 ///
 /// ```tsuzuri run=[2,%203]
@@ -5142,6 +5520,23 @@ fn sign view = map sign_elem view
 def sin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
 fn sin view = map Math.sin view
 
+/// Multi-threaded element-wise `Math.sin` with zero input copy on contiguous windows.
+///
+/// ```tsuzuri run=[0]
+/// let t = Tensor.of_array [1] [0.0]
+/// Tensor.to_array (Tensor.sin_parallel (Tensor.view t))
+/// ```
+def sin_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
+fn sin_parallel view =
+    let total = volume (ref view.shape)
+    if total < 16384 then sin view
+    elif is_contiguous view then
+        let slice = ref view.data[view.offset ..< view.offset + total]
+        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sin slice }
+    else
+        let packed = to_tensor view
+        Tensor { shape: packed.shape, data: Parallel.map Math.sin (ref packed.data) }
+
 /// Element-wise `Math.cos`.
 ///
 /// ```tsuzuri run=[1]
@@ -5150,6 +5545,23 @@ fn sin view = map Math.sin view
 /// ```
 def cos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
 fn cos view = map Math.cos view
+
+/// Multi-threaded element-wise `Math.cos` with zero input copy on contiguous windows.
+///
+/// ```tsuzuri run=[1]
+/// let t = Tensor.of_array [1] [0.0]
+/// Tensor.to_array (Tensor.cos_parallel (Tensor.view t))
+/// ```
+def cos_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
+fn cos_parallel view =
+    let total = volume (ref view.shape)
+    if total < 16384 then cos view
+    elif is_contiguous view then
+        let slice = ref view.data[view.offset ..< view.offset + total]
+        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.cos slice }
+    else
+        let packed = to_tensor view
+        Tensor { shape: packed.shape, data: Parallel.map Math.cos (ref packed.data) }
 
 /// Element-wise `Math.tan`.
 ///
@@ -5250,6 +5662,24 @@ fn atanh view = map Math.atanh view
 def exp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
 fn exp view = map Math.exp view
 
+/// Multi-threaded element-wise `Math.exp` (`Parallel.map` with sequential fallback on small tensors
+/// and default WASM, bit-identical to `Tensor.exp`).
+///
+/// ```tsuzuri run=[1]
+/// let t = Tensor.of_array [1] [0.0]
+/// Tensor.to_array (Tensor.exp_parallel (Tensor.view t))
+/// ```
+def exp_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
+fn exp_parallel view =
+    let total = volume (ref view.shape)
+    if total < 16384 then exp view
+    elif is_contiguous view then
+        let slice = ref view.data[view.offset ..< view.offset + total]
+        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.exp slice }
+    else
+        let packed = to_tensor view
+        Tensor { shape: packed.shape, data: Parallel.map Math.exp (ref packed.data) }
+
 /// Writes `Math.exp` into `target` with zero heap allocations.
 ///
 /// ```tsuzuri run=[1]
@@ -5288,6 +5718,23 @@ fn expm1 view = map Math.expm1 view
 /// ```
 def log :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a>
 fn log view = map Math.log view
+
+/// Multi-threaded element-wise natural logarithm `Math.log` with zero input copy on contiguous windows.
+///
+/// ```tsuzuri run=[0]
+/// let t = Tensor.of_array [1] [1.0]
+/// Tensor.to_array (Tensor.log_parallel (Tensor.view t))
+/// ```
+def log_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a>
+fn log_parallel view =
+    let total = volume (ref view.shape)
+    if total < 16384 then log view
+    elif is_contiguous view then
+        let slice = ref view.data[view.offset ..< view.offset + total]
+        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.log slice }
+    else
+        let packed = to_tensor view
+        Tensor { shape: packed.shape, data: Parallel.map Math.log (ref packed.data) }
 
 /// Writes `Math.log` into `target` with zero heap allocations.
 ///
@@ -6048,6 +6495,53 @@ fn slice_nanargmax values =
 
 // ---- §1 Public Reductions & NaN-ignoring Reductions ----
 
+@cpu ["avx2", "avx512"]
+private def sum_contiguous_axis :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
+fn sum_contiguous_axis data base_off red_len inner col_start col_len dst =
+    if inner == 1 then
+        for r in 0i64 ..< dst.length do
+            let start = base_off + (col_start + r) * red_len
+            let row = ref data[start ..< start + red_len]
+            let mut acc = 0i64 as 'a
+            for k in 0i64 ..< red_len do
+                acc = acc + row[k]
+            Array.write r acc dst
+    else
+        // Each `dst` chunk covers either a range of outer rows (when col_len == inner) or a column
+        // sub-strip `[col_start ..< col_start + col_len]` of a single outer slab (when outer == 1).
+        let outer_count = dst.length / col_len
+        for o in 0i64 ..< outer_count do
+            let out_row = ref mut dst[o * col_len ..< (o + 1) * col_len]
+            for k in 0i64 ..< red_len do
+                let src_base = base_off + (o * red_len + k) * inner + col_start
+                let src_row = ref data[src_base ..< src_base + col_len]
+                for j in 0i64 ..< col_len do
+                    Array.write j (out_row[j] + src_row[j]) out_row
+
+private def sum_axis_fast :: Numeric<'a> => own i64 -> own bool -> ref View<'a> -> Tensor<'a>
+fn sum_axis_fast axis keepdims view =
+    if !(is_contiguous view) then
+        reduce_axis_core true slice_sum axis keepdims view
+    else
+        let rank = view.shape.length
+        let norm = normalize_axis axis rank
+        let out_shape =
+            if keepdims then
+                new [i64](rank, \d -> if d == norm then 1 else view.shape[d])
+            else
+                new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        if out_len == 0 then Tensor { shape: out_shape, data: [] }
+        else
+            let red_len = view.shape[norm]
+            let mut inner = 1
+            for d in (norm + 1) ..< rank do
+                inner = inner * view.shape[d]
+            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            if red_len > 0 then
+                sum_contiguous_axis view.data view.offset red_len inner 0 inner (ref mut out)
+            Tensor { shape: out_shape, data: out }
+
 /// Sums all elements of `view` (`0` when empty).
 ///
 /// ```tsuzuri run=21
@@ -6055,7 +6549,16 @@ fn slice_nanargmax values =
 /// Tensor.sum (Tensor.view t)
 /// ```
 def sum :: Numeric<'a> => ref View<'a> -> 'a
-fn sum view = reduce_full_slice true slice_sum view
+fn sum view =
+    if is_contiguous view then
+        let total = volume (ref view.shape)
+        if total == 0 then 0i64 as 'a
+        else
+            let mut out = [0i64 as 'a]
+            sum_contiguous_axis view.data view.offset total 1 0 1 (ref mut out)
+            out[0]
+    else
+        reduce_full_slice true slice_sum view
 
 /// Sums elements of `view` along `axis` (`keepdims = false`).
 ///
@@ -6064,7 +6567,82 @@ fn sum view = reduce_full_slice true slice_sum view
 /// Tensor.to_array (Tensor.sum_axis 0 (Tensor.view t))
 /// ```
 def sum_axis :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
-fn sum_axis axis view = reduce_axis_core true slice_sum axis false view
+fn sum_axis axis view = sum_axis_fast axis false view
+
+/// Multi-threaded sum along `axis` (`keepdims = false`) with zero temporary fiber allocations, zero
+/// input copies, and shape-determined chunks (100% bit-identical to `Tensor.sum_axis`).
+///
+/// ```tsuzuri run=[5,%207,%209]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// Tensor.to_array (Tensor.sum_axis_parallel 0 (Tensor.view t))
+/// ```
+def sum_axis_parallel :: (Numeric<'a>, Send<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
+fn sum_axis_parallel axis view =
+    let rank = view.shape.length
+    let norm = normalize_axis axis rank
+    let total_in = volume (ref view.shape)
+    if total_in < 65536 then
+        sum_axis_fast axis false view
+    elif is_contiguous view then
+        let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        let red_len = view.shape[norm]
+        let mut inner = 1
+        for d in (norm + 1) ..< rank do
+            inner = inner * view.shape[d]
+        let outer = out_len / inner
+        let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+        if red_len == 0 then
+            Tensor { shape: out_shape, data: out }
+        elif inner == 1 then
+            let rows_chunk = if 65536 / red_len < 1 then 1 else 65536 / red_len
+            let shared = (view.data, view.offset, red_len)
+            Parallel.for_each_chunk_with rows_chunk (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl) -> sum_contiguous_axis d off rl 1 start 1 chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+        elif outer == 1 then
+            let col_chunk = if 65536 / red_len < 64 then 64 else ((65536 / red_len + 63) / 64) * 64
+            let shared = (view.data, view.offset, red_len, inner)
+            Parallel.for_each_chunk_with col_chunk (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl, inn) -> sum_contiguous_axis d off rl inn start chunk.length chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+        else
+            let outer_chunk = if 65536 / (red_len * inner) < 1 then 1 else 65536 / (red_len * inner)
+            let shared = (view.data, view.offset, red_len, inner)
+            Parallel.for_each_chunk_with (outer_chunk * inner) (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl, inn) ->
+                    let o0 = start / inn
+                    sum_contiguous_axis d (off + o0 * rl * inn) rl inn 0 inn chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+    else
+        let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        if out_len == 0 then Tensor { shape: out_shape, data: [] }
+        else
+            let rem_strides = dense_strides (ref out_shape)
+            let rem_axes = new [i64](rank - 1, \i -> if i < norm then i else i + 1)
+            let red_len = view.shape[norm]
+            let red_stride = view.strides[norm]
+            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            let chunk_elems = if 65536 / (if red_len < 1 then 1 else red_len) < 1 then 1 else 65536 / (if red_len < 1 then 1 else red_len)
+            let shared = (view, ref out_shape, ref rem_strides, ref rem_axes, red_len, red_stride)
+            Parallel.for_each_chunk_with chunk_elems (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (v, osh, ost, rax, rl, rst) ->
+                    for i in 0i64 ..< chunk.length do
+                        let out_idx = start + i
+                        let mut base_off = v.offset
+                        for d in 0i64 ..< osh.length do
+                            let coord = (out_idx / ost[d]) % osh[d]
+                            base_off = base_off + coord * v.strides[rax[d]]
+                        let mut acc = 0i64 as 'a
+                        for k in 0i64 ..< rl do
+                            acc = acc + v.data[base_off + k * rst]
+                        Array.write i acc chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
 
 /// Sums elements of `view` along `opts.axis`, optionally retaining reduced axis extent `1`.
 ///
@@ -6075,7 +6653,7 @@ fn sum_axis axis view = reduce_axis_core true slice_sum axis false view
 /// $"{Tensor.shape ov} {Tensor.as_array out}"
 /// ```
 def sum_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
-fn sum_with opts view = reduce_axis_core true slice_sum opts.axis opts.keepdims view
+fn sum_with opts view = sum_axis_fast opts.axis opts.keepdims view
 
 /// Sums elements of `view` over multiple axes (`opts.axes`).
 ///
