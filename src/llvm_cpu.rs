@@ -167,52 +167,40 @@ pub(super) fn multiversion(
         if chosen == 0 {
             continue;
         }
-        let mut pending = vec![name];
-        let mut seen = BTreeSet::from([name]);
-        while let Some(function) = pending.pop() {
-            for line in bodies[function].lines().skip(1) {
-                let Some(call) = call_of(line) else {
-                    continue;
-                };
-                if !simd::holds_wide_vector(&line[..=call.close], &wide) {
-                    continue;
-                }
-                if !bodies.contains_key(call.name) {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::CpuFunctionWideVectorBoundary,
-                        "a '@cpu' function cannot pass a SIMD vector wider than 128 bits through a function value or an extern: its versions pass such vectors in different registers; call a named Tsuzuri function",
-                        module.functions[id].span,
-                    ));
-                }
-                if seen.insert(call.name) {
-                    pending.push(call.name);
-                    if call.name != name {
-                        *members.entry(call.name).or_default() |= chosen;
-                    }
-                }
+        let mut collect_for_mask = |mask: u8, follow_fma: bool| -> Result<(), Diagnostic> {
+            if mask == 0 {
+                return Ok(());
             }
-        }
-        let fma_chosen = chosen & X86_FMA_LEVELS;
-        if fma_chosen != 0 && !reaches_fma.is_empty() {
-            let mut fma_pending = vec![name];
-            let mut fma_seen = BTreeSet::from([name]);
-            while let Some(function) = fma_pending.pop() {
+            let mut pending = vec![name];
+            let mut seen = BTreeSet::from([name]);
+            while let Some(function) = pending.pop() {
                 for line in bodies[function].lines().skip(1) {
                     let Some(call) = call_of(line) else {
                         continue;
                     };
-                    if reaches_fma.contains(call.name)
-                        && bodies.contains_key(call.name)
-                        && fma_seen.insert(call.name)
-                    {
-                        fma_pending.push(call.name);
+                    let wide_edge = simd::holds_wide_vector(&line[..=call.close], &wide);
+                    if wide_edge && !bodies.contains_key(call.name) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::CpuFunctionWideVectorBoundary,
+                            "a '@cpu' function cannot pass a SIMD vector wider than 128 bits through a function value or an extern: its versions pass such vectors in different registers; call a named Tsuzuri function",
+                            module.functions[id].span,
+                        ));
+                    }
+                    let fma_edge = follow_fma
+                        && reaches_fma.contains(call.name)
+                        && bodies.contains_key(call.name);
+                    if (wide_edge || fma_edge) && seen.insert(call.name) {
+                        pending.push(call.name);
                         if call.name != name {
-                            *members.entry(call.name).or_default() |= fma_chosen;
+                            *members.entry(call.name).or_default() |= mask;
                         }
                     }
                 }
             }
-        }
+            Ok(())
+        };
+        collect_for_mask(chosen & !X86_FMA_LEVELS, false)?;
+        collect_for_mask(chosen & X86_FMA_LEVELS, !reaches_fma.is_empty())?;
     }
     members.retain(|callee, _| !roots.contains_key(callee));
     // The version of each function at each level, for renaming calls in other versions.

@@ -329,6 +329,63 @@ fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
     assert!(!native_fma_ir.contains("@tz_soft_fma"));
     assert!(llvm::duplicate_declarations(&generic_ir).is_empty());
     assert!(llvm::duplicate_declarations(&native_fma_ir).is_empty());
+
+    // An AVX2-cloned scalar FMA helper that calls a wide-vector helper must also clone the
+    // wide-vector callee for AVX2 (and reject indirect wide-vector calls from that helper).
+    let mixed_source = "\
+def wide_sum :: f64x4 -> f64
+fn wide_sum v = Simd.sum_lanes v
+
+def fma_and_wide :: f64 -> f64 -> f64 -> f64
+fn fma_and_wide a b c =
+    let s = Math.fma a b c
+    let v: f64x4 = Simd.splat s
+    wide_sum v
+
+@cpu [\"sse4.2\", \"avx2\"]
+export def run_mixed :: f64 -> f64 -> f64 -> f64
+fn run_mixed a b c = fma_and_wide a b c
+";
+    let mixed_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(mixed_source, None, false, X86)
+    };
+    let helper_avx2 = definition(&mixed_ir, "@\"tz.fn.Main.fma_and_wide.cpu.avx2\"");
+    assert!(
+        helper_avx2.contains("wide_sum.cpu.avx2"),
+        "AVX2 FMA helper must call the AVX2 wide-vector clone:\n{helper_avx2}"
+    );
+    assert!(
+        !mixed_ir.contains("@\"tz.fn.Main.wide_sum.cpu.sse4.2\""),
+        "sse4.2 does not clone fma_and_wide or wide_sum:\n{mixed_ir}"
+    );
+
+    let indirect_wide_via_fma = "\
+def apply_wide :: (f64x4 -> f64) -> f64 -> f64
+fn apply_wide f x =
+    let s = Math.fma x x x
+    let v: f64x4 = Simd.splat s
+    f v
+
+@cpu [\"avx2\"]
+def bad_root :: (f64x4 -> f64) -> f64 -> f64
+fn bad_root f x = apply_wide f x
+0
+";
+    let module = analyze(indirect_wide_via_fma).unwrap();
+    let err = {
+        let _scope = PlatformScope::enter(x86_platform);
+        llvm::emit_native_build_for(
+            &module,
+            options(llvm::Entry::Console),
+            &sources(indirect_wide_via_fma),
+            None,
+            false,
+            X86,
+        )
+        .unwrap_err()
+    };
+    assert_eq!(err.code, "E1005", "{err:?}");
 }
 
 #[test]

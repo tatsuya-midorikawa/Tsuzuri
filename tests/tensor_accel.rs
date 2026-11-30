@@ -93,14 +93,28 @@ fn main _ =
     | Ok lmp -> assert (same_tensor (ref lmp) (ref ref_c))
     | Error _ -> assert false
 
-    // 2. Transposed A^T and B^T strided views
-    let a_raw = Tensor.init [70, 66] (\idx -> (((idx * 13 + 5) % 29) as f64) * 0.125 - 1.75)
-    let b_raw = Tensor.init [130, 70] (\idx -> (((idx * 7 + 11) % 31) as f64) * 0.25 - 2.0)
+    // 2. Transposed A^T and B^T strided views above both Matrix (1M / (k*n)) and Linalg (4M / (k*n))
+    // parallel chunk thresholds (`m = 260, k = 192, n = 192` -> Matrix chunk = 28 rows [10 chunks],
+    // Linalg chunk = 113 rows [3 chunks]), exercising multi-worker parallel GEMM execution!
+    let m_par = 260
+    let k_par = 192
+    let n_par = 192
+    let a_raw = Tensor.init [k_par, m_par] (\idx -> (((idx * 13 + 5) % 29) as f64) * 0.125 - 1.75)
+    let b_raw = Tensor.init [n_par, k_par] (\idx -> (((idx * 7 + 11) % 31) as f64) * 0.25 - 2.0)
     let va_r = Tensor.view (ref a_raw)
     let vb_r = Tensor.view (ref b_raw)
     let vat = Tensor.permute [1, 0] (ref va_r)
     let vbt = Tensor.permute [1, 0] (ref vb_r)
     let ref_tr = naive_matmul_2d (ref vat) (ref vbt)
+    let ma_big = Matrix.init m_par k_par (\i p -> ((((p * m_par + i) * 13 + 5) % 29) as f64) * 0.125 - 1.75)
+    let mb_big = Matrix.init k_par n_par (\p j -> ((((j * k_par + p) * 7 + 11) % 31) as f64) * 0.25 - 2.0)
+    let mc_seq = Tensor.of_matrix (Matrix.mul (ref ma_big) (ref mb_big))
+    let mc_par = Tensor.of_matrix (Matrix.mul_parallel (ref ma_big) (ref mb_big))
+    assert (same_tensor (ref mc_seq) (ref ref_tr))
+    assert (same_tensor (ref mc_par) (ref ref_tr))
+    let mfma_seq = Tensor.of_matrix (Matrix.mul_fma (ref ma_big) (ref mb_big))
+    let mfma_par = Tensor.of_matrix (Matrix.mul_fma_parallel (ref ma_big) (ref mb_big))
+    assert (same_tensor (ref mfma_seq) (ref mfma_par))
     match Linalg.matmul (ref vat) (ref vbt) with
     | Ok got -> assert (same_tensor (ref got) (ref ref_tr))
     | Error _ -> assert false
