@@ -10227,6 +10227,10 @@ fn emit_builtin(
         | Builtin::GpuFeatures
         | Builtin::GpuRun
         | Builtin::GpuSelect
+        | Builtin::GpuSelectOp
+        | Builtin::GpuRunMap2
+        | Builtin::GpuRunReduce
+        | Builtin::GpuRunMatmul
         | Builtin::GpuLast => gpu_host::emit(instance, module, intrinsics, globals, &symbol),
         Builtin::DomainRun | Builtin::DomainMessage => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)

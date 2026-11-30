@@ -7556,6 +7556,10 @@ impl Checker<'_> {
                 | Builtin::GpuFeatures
                 | Builtin::GpuRun
                 | Builtin::GpuSelect
+                | Builtin::GpuSelectOp
+                | Builtin::GpuRunMap2
+                | Builtin::GpuRunReduce
+                | Builtin::GpuRunMatmul
                 | Builtin::GpuLast
         ) && !(self.module == "Gpu" && self.names.origin(self.module) == ModuleOrigin::Std)
         {

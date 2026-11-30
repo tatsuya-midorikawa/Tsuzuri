@@ -76,6 +76,166 @@ fn init_relaxed device count initializer = init device count initializer
 def map_relaxed :: Copy<'a> => ref Device -> own ('a -> 'b) -> own Buffer<'a> -> Buffer<'b>
 fn map_relaxed device transform buffer = map device transform buffer
 
+private def map2_cpu :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref ['a] -> ref ['b] -> ['c]
+fn map2_cpu combine left right =
+    let l_len = left.length
+    let r_len = right.length
+    if l_len == 0 && r_len == 0 then []
+    elif l_len == r_len then
+        assert (l_len <= 2147483647)
+        new ['c](l_len, \i -> combine left[i] right[i])
+    elif l_len == 1 && r_len > 0 then
+        assert (r_len <= 2147483647)
+        let l0 = left[0]
+        new ['c](r_len, \i -> combine l0 right[i])
+    else
+        assert (r_len == 1 && l_len > 0 && l_len <= 2147483647)
+        let r0 = right[0]
+        new ['c](l_len, \i -> combine left[i] r0)
+
+/// Combines `left` and `right` element-wise on `device` (equal lengths or 1-element scalar broadcast)
+/// and returns a new buffer. Traps if lengths are incompatible or exceed `2,147,483,647`.
+///
+/// ```tsuzuri run=[11,%2022,%2033]
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let a = Gpu.from_array device [1, 2, 3]
+/// let b = Gpu.from_array device [10, 20, 30]
+/// Gpu.to_array (Gpu.map2 device (\x y -> x + y) (ref a) (ref b))
+/// ```
+def map2 :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> Buffer<'c>
+fn map2 _device combine left right =
+    Buffer { values: map2_cpu combine (ref left.values) (ref right.values) }
+
+/// Combines `left` and `right` as `map2` does, allowing relaxed `f32`/`f16` precision on a GPU device.
+///
+/// ```tsuzuri run=[2.5,%204.5]
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let a = Gpu.from_array device [1.0f32, 2.0f32]
+/// let b = Gpu.from_array device [1.5f32, 2.5f32]
+/// Gpu.to_array (Gpu.map2_relaxed device (\x y -> x + y) (ref a) (ref b))
+/// ```
+def map2_relaxed :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> Buffer<'c>
+fn map2_relaxed device combine left right = map2 device combine left right
+
+// Deterministic 256-lane workgroup binary-tree reduction matching the GPU shared-memory shader bit-for-bit.
+private def reduce_pass_256 :: Copy<'a> => ('a -> 'a -> 'a) -> ref ['a] -> ['a]
+fn reduce_pass_256 combine values =
+    let n = values.length
+    let groups = (n + 255) / 256
+    let mut out = new ['a](groups, \_ -> values[0])
+    for g in 0i64 ..< groups do
+        let base = g * 256
+        let rem = n - base
+        let valid = if rem < 256 then rem else 256
+        let mut scratch = new ['a](valid, \t -> values[base + t])
+        let mut stride = 128
+        while stride >= 1 do
+            for tid in 0i64 ..< stride do
+                if tid + stride < valid then
+                    Array.write tid (combine scratch[tid] scratch[tid + stride]) (ref mut scratch)
+            stride = stride / 2
+        Array.write g scratch[0] (ref mut out)
+    out
+
+private def reduce_tree_cpu :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref ['a] -> 'a
+fn reduce_tree_cpu identity combine values =
+    assert (values.length <= 2147483647)
+    if values.length == 0 then identity
+    else
+        let mut cur = reduce_pass_256 combine values
+        while cur.length > 1 do
+            cur = reduce_pass_256 combine (ref cur)
+        combine identity cur[0]
+
+/// Reduces `buffer` on `device` in deterministic 256-lane binary trees and combines `identity` with
+/// the reduced value (`identity` alone when `buffer` is empty).
+///
+/// ```tsuzuri run=10
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let buf = Gpu.from_array device [1, 2, 3, 4]
+/// Gpu.reduce device 0 (\a b -> a + b) (ref buf)
+/// ```
+def reduce :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> 'a
+fn reduce _device identity combine buffer =
+    reduce_tree_cpu identity combine (ref buffer.values)
+
+/// Reduces `buffer` as `reduce` does, allowing relaxed `f32`/`f16` precision on a GPU device.
+///
+/// ```tsuzuri run=6
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let buf = Gpu.from_array device [1.0f32, 2.0f32, 3.0f32]
+/// Gpu.reduce_relaxed device 0.0f32 (\a b -> a + b) (ref buf)
+/// ```
+def reduce_relaxed :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> 'a
+fn reduce_relaxed device identity combine buffer =
+    reduce device identity combine buffer
+
+private def check_matmul_dims :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn check_matmul_dims m k n l_len r_len =
+    assert (m >= 0 && k >= 0 && n >= 0)
+    assert (k == 0 || m <= 2147483647 / k)
+    assert (n == 0 || k <= 2147483647 / n)
+    assert (n == 0 || m <= 2147483647 / n)
+    assert (m * k == l_len && k * n == r_len)
+    m * n
+
+private def matmul_cpu :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> ['a]
+fn matmul_cpu m k n left right =
+    let out_len = check_matmul_dims m k n left.length right.length
+    if out_len == 0 then []
+    else
+        let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+        let tile = 32i64
+        let mut ii = 0i64
+        while ii < m do
+            let i_end = if ii + tile < m then ii + tile else m
+            let mut pp = 0i64
+            while pp < k do
+                let p_end = if pp + tile < k then pp + tile else k
+                let mut i = ii
+                while i < i_end do
+                    let a_row = i * k
+                    let c_row = i * n
+                    let mut p = pp
+                    while p < p_end do
+                        let a_ip = left[a_row + p]
+                        let b_row = p * n
+                        let mut j = 0i64
+                        while j < n do
+                            let cur = out[c_row + j]
+                            Array.write (c_row + j) (cur + a_ip * right[b_row + j]) (ref mut out)
+                            j = j + 1i64
+                        p = p + 1i64
+                    i = i + 1i64
+                pp = pp + tile
+            ii = ii + tile
+        out
+
+/// Row-major 2D matrix product (`[m, k] x [k, n] -> [m, n]`) on `device`, summing `p = 0 ..< k`
+/// left-to-right per output cell with no contraction.
+///
+/// ```tsuzuri run=[19,%2022,%2043,%2050]
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let a = Gpu.from_array device [1, 2, 3, 4]
+/// let b = Gpu.from_array device [5, 6, 7, 8]
+/// Gpu.to_array (Gpu.matmul device 2 2 2 (ref a) (ref b))
+/// ```
+def matmul :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> Buffer<'a>
+fn matmul _device m k n left right =
+    Buffer { values: matmul_cpu m k n (ref left.values) (ref right.values) }
+
+/// Row-major 2D matrix product as `matmul` does, allowing relaxed `f32`/`f16` precision on a GPU device.
+///
+/// ```tsuzuri run=[19,%2022,%2043,%2050]
+/// let device = Result.get (Gpu.request Gpu.CpuReference)
+/// let a = Gpu.from_array device [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+/// let b = Gpu.from_array device [5.0f32, 6.0f32, 7.0f32, 8.0f32]
+/// Gpu.to_array (Gpu.matmul_relaxed device 2 2 2 (ref a) (ref b))
+/// ```
+def matmul_relaxed :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> Buffer<'a>
+fn matmul_relaxed device m k n left right =
+    matmul device m k n left right
+
 // The device-aware forms (F09 Phases 2 and 3), private to this module. A program that builds a non-CPU
 // backend calls them instead of request, init, map, init_relaxed, and map_relaxed; the compiler adds the
 // number of the call's kernel (-1: the call has no kernel for a device) as the last argument. A device of
@@ -121,6 +281,43 @@ fn map_on device transform buffer kernel =
     match backend with
     | 0 -> Buffer { values: Array.map_owned transform (ref values) }
     | _ -> Buffer { values: Gpu.__run backend kernel 0 (ref values) values.length }
+
+private def map2_on :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> own i64 -> Buffer<'c>
+fn map2_on device combine left right kernel =
+    let l_len = left.values.length
+    let r_len = right.values.length
+    let out_len =
+        if l_len == 0 && r_len == 0 then 0
+        elif l_len == r_len then l_len
+        elif l_len == 1 && r_len > 0 then r_len
+        else
+            assert (r_len == 1 && l_len > 0)
+            l_len
+    assert (out_len <= 2147483647)
+    let backend = Gpu.__select_op (backend_code device.backend) kernel 2 out_len (l_len + r_len + out_len)
+    match backend with
+    | 0 -> Buffer { values: map2_cpu combine (ref left.values) (ref right.values) }
+    | _ -> Buffer { values: Gpu.__run_map2 backend kernel (ref left.values) (ref right.values) out_len }
+
+private def reduce_on :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> own i64 -> 'a
+fn reduce_on device identity combine buffer kernel =
+    let n = buffer.values.length
+    assert (n <= 2147483647)
+    let backend = Gpu.__select_op (backend_code device.backend) kernel 3 n n
+    match backend with
+    | 0 -> reduce_tree_cpu identity combine (ref buffer.values)
+    | _ ->
+        let reduced = Gpu.__run_reduce backend kernel (ref buffer.values)
+        if n == 0 then identity else combine identity reduced
+
+private def matmul_on :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> own i64 -> Buffer<'a>
+fn matmul_on device m k n left right kernel =
+    let out_len = check_matmul_dims m k n left.values.length right.values.length
+    let work_ops = if out_len == 0 || k == 0 then 0 elif out_len <= 9223372036854775807 / k then out_len * k else 9223372036854775807
+    let backend = Gpu.__select_op (backend_code device.backend) kernel 4 work_ops (left.values.length + right.values.length + out_len)
+    match backend with
+    | 0 -> Buffer { values: matmul_cpu m k n (ref left.values) (ref right.values) }
+    | _ -> Buffer { values: Gpu.__run_matmul backend kernel m k n (ref left.values) (ref right.values) }
 
 /// The backend that served the most recent `Gpu.init` or `Gpu.map` call (relaxed or not) of a program
 /// that names a non-CPU backend: `CpuReference` before any such call, and the backend that actually ran

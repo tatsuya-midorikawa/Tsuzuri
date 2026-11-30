@@ -124,7 +124,8 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         RcNew | RcShare | RcGet | RcStrongCount | RcWeakCount | RcTryUnwrap | RcDowngrade
         | RcUpgrade | RcPtrEq | ArcNew | ArcShare | ArcGet | ArcStrongCount | ArcWeakCount
         | ArcTryUnwrap | ArcDowngrade | ArcUpgrade | ArcPtrEq => Some("rc"),
-        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuLast => Some("gpu"),
+        GpuOpen | GpuFeatures | GpuRun | GpuSelect | GpuSelectOp | GpuRunMap2 | GpuRunReduce
+        | GpuRunMatmul | GpuLast => Some("gpu"),
         Sqrt
         | Floor
         | Ceil

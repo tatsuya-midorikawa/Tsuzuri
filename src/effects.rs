@@ -1013,11 +1013,13 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B35
         DebugPrintString => facts(Some(Effect::Debug), true, false, false, false, false, None),
         // B36
-        GpuOpen | GpuFeatures | GpuSelect | GpuLast => {
+        GpuOpen | GpuFeatures | GpuSelect | GpuSelectOp | GpuLast => {
             facts(Some(Effect::Gpu), false, false, false, false, false, None)
         }
         // B37
-        GpuRun => facts(Some(Effect::Gpu), true, false, false, false, false, None),
+        GpuRun | GpuRunMap2 | GpuRunReduce | GpuRunMatmul => {
+            facts(Some(Effect::Gpu), true, false, false, false, false, None)
+        }
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         DomainMessage => facts(None, true, false, false, false, false, None),

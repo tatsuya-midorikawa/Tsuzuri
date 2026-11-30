@@ -783,7 +783,9 @@ struct tz_vk_caps {
     int32_t device_type;
     uint32_t max_workgroup_invocations;
     uint32_t max_workgroup_size_x;
+    uint32_t max_workgroup_size_y;
     uint32_t max_group_count_x;
+    uint32_t max_group_count_y;
     uint32_t max_storage_range;
     uint64_t max_allocation;
     int int64;
@@ -798,7 +800,7 @@ struct tz_vk_caps {
     int direct_transfer;
 };
 
-#define TZ_VK_MODES 3 /* the entry points of a module: map, init, and the conformance probe */
+#define TZ_VK_MODES 6 /* map, init, conformance probe, map2, reduce, matmul */
 
 struct tz_vk_program {
     uint32_t *words;
@@ -847,6 +849,11 @@ struct tz_vk_state {
     VkPipelineLayout pipeline_layout;
     VkDescriptorPool descriptors;
     VkDescriptorSet set;
+    VkDescriptorSetLayout set_layout3;
+    VkPipelineLayout pipeline_layout_map2;
+    VkPipelineLayout pipeline_layout_matmul;
+    VkDescriptorPool descriptors3;
+    VkDescriptorSet set3;
     VkPhysicalDeviceMemoryProperties memory;
     struct tz_vk_caps caps;
     struct tz_vk_program programs[TZ_VK_PROGRAMS];
@@ -1083,7 +1090,9 @@ static int32_t tz_vk_describe_candidate(VkPhysicalDevice device, struct tz_vk_ca
     caps->device_type = properties.properties.deviceType;
     caps->max_workgroup_invocations = properties.properties.limits.maxComputeWorkGroupInvocations;
     caps->max_workgroup_size_x = properties.properties.limits.maxComputeWorkGroupSize[0];
+    caps->max_workgroup_size_y = properties.properties.limits.maxComputeWorkGroupSize[1];
     caps->max_group_count_x = properties.properties.limits.maxComputeWorkGroupCount[0];
+    caps->max_group_count_y = properties.properties.limits.maxComputeWorkGroupCount[1];
     caps->max_storage_range = properties.properties.limits.maxStorageBufferRange;
     caps->max_allocation = api >= VK_MAKE_API_VERSION(0, 1, 1, 0) && maintenance.maxMemoryAllocationSize != 0
         ? maintenance.maxMemoryAllocationSize
@@ -1288,6 +1297,14 @@ static void tz_vk_teardown(void) {
     if (state->device != NULL && state->fn.vkDestroyDevice != NULL) {
         if (state->fn.vkDeviceWaitIdle != NULL) state->fn.vkDeviceWaitIdle(state->device);
         tz_vk_release_programs();
+        if (state->descriptors3 != 0) state->fn.vkDestroyDescriptorPool(state->device, state->descriptors3, NULL);
+        if (state->pipeline_layout_matmul != 0) {
+            state->fn.vkDestroyPipelineLayout(state->device, state->pipeline_layout_matmul, NULL);
+        }
+        if (state->pipeline_layout_map2 != 0) {
+            state->fn.vkDestroyPipelineLayout(state->device, state->pipeline_layout_map2, NULL);
+        }
+        if (state->set_layout3 != 0) state->fn.vkDestroyDescriptorSetLayout(state->device, state->set_layout3, NULL);
         if (state->descriptors != 0) state->fn.vkDestroyDescriptorPool(state->device, state->descriptors, NULL);
         if (state->pipeline_layout != 0) state->fn.vkDestroyPipelineLayout(state->device, state->pipeline_layout, NULL);
         if (state->set_layout != 0) state->fn.vkDestroyDescriptorSetLayout(state->device, state->set_layout, NULL);
@@ -1306,6 +1323,11 @@ static void tz_vk_teardown(void) {
     state->pipeline_layout = 0;
     state->descriptors = 0;
     state->set = 0;
+    state->set_layout3 = 0;
+    state->pipeline_layout_map2 = 0;
+    state->pipeline_layout_matmul = 0;
+    state->descriptors3 = 0;
+    state->set3 = 0;
     state->physical = NULL;
     state->enumerated = 0;
     state->candidate_count = 0;
@@ -1732,18 +1754,115 @@ static int32_t tz_vk_build_module(struct tz_vk_program *program, const uint32_t 
     return TZ_VK_OK;
 }
 
+/* Lazily creates the 3-storage-buffer descriptor layout, descriptor set, and pipeline layouts used by map2 (16-byte push
+   constants) and matmul (20-byte push constants); the state lock is held and the device is ready. */
+static int32_t tz_vk_ensure_layout3(void) {
+    struct tz_vk_state *state = &tz_vk;
+    if (state->set3 != 0) return TZ_VK_OK;
+    VkDescriptorSetLayoutBinding bindings[3];
+    memset(bindings, 0, sizeof bindings);
+    for (uint32_t index = 0; index < 3; index++) {
+        bindings[index].binding = index;
+        bindings[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[index].descriptorCount = 1;
+        bindings[index].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo layout_info;
+    memset(&layout_info, 0, sizeof layout_info);
+    layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    layout_info.bindingCount = 3;
+    layout_info.pBindings = bindings;
+    VkResult result = state->fn.vkCreateDescriptorSetLayout(state->device, &layout_info, NULL, &state->set_layout3);
+    if (result != VK_SUCCESS) {
+        state->set_layout3 = 0;
+        return tz_vk_report(TZ_VK_FAILED, "vkCreateDescriptorSetLayout failed (VkResult %d)", (int)result);
+    }
+    VkPushConstantRange push;
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.offset = 0;
+    push.size = 16;
+    VkPipelineLayoutCreateInfo pipeline_layout_info;
+    memset(&pipeline_layout_info, 0, sizeof pipeline_layout_info);
+    pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pipeline_layout_info.setLayoutCount = 1;
+    pipeline_layout_info.pSetLayouts = &state->set_layout3;
+    pipeline_layout_info.pushConstantRangeCount = 1;
+    pipeline_layout_info.pPushConstantRanges = &push;
+    result = state->fn.vkCreatePipelineLayout(state->device, &pipeline_layout_info, NULL, &state->pipeline_layout_map2);
+    if (result != VK_SUCCESS) {
+        state->pipeline_layout_map2 = 0;
+        goto cleanup;
+    }
+    push.size = 20;
+    result = state->fn.vkCreatePipelineLayout(state->device, &pipeline_layout_info, NULL, &state->pipeline_layout_matmul);
+    if (result != VK_SUCCESS) {
+        state->pipeline_layout_matmul = 0;
+        goto cleanup;
+    }
+    VkDescriptorPoolSize pool_size;
+    pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    pool_size.descriptorCount = 3;
+    VkDescriptorPoolCreateInfo descriptor_pool_info;
+    memset(&descriptor_pool_info, 0, sizeof descriptor_pool_info);
+    descriptor_pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    descriptor_pool_info.maxSets = 1;
+    descriptor_pool_info.poolSizeCount = 1;
+    descriptor_pool_info.pPoolSizes = &pool_size;
+    result = state->fn.vkCreateDescriptorPool(state->device, &descriptor_pool_info, NULL, &state->descriptors3);
+    if (result != VK_SUCCESS) {
+        state->descriptors3 = 0;
+        goto cleanup;
+    }
+    VkDescriptorSetAllocateInfo set_info;
+    memset(&set_info, 0, sizeof set_info);
+    set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    set_info.descriptorPool = state->descriptors3;
+    set_info.descriptorSetCount = 1;
+    set_info.pSetLayouts = &state->set_layout3;
+    result = state->fn.vkAllocateDescriptorSets(state->device, &set_info, &state->set3);
+    if (result != VK_SUCCESS) {
+        state->set3 = 0;
+        goto cleanup;
+    }
+    return TZ_VK_OK;
+
+cleanup:
+    if (state->descriptors3 != 0) state->fn.vkDestroyDescriptorPool(state->device, state->descriptors3, NULL);
+    if (state->pipeline_layout_matmul != 0) {
+        state->fn.vkDestroyPipelineLayout(state->device, state->pipeline_layout_matmul, NULL);
+    }
+    if (state->pipeline_layout_map2 != 0) {
+        state->fn.vkDestroyPipelineLayout(state->device, state->pipeline_layout_map2, NULL);
+    }
+    if (state->set_layout3 != 0) state->fn.vkDestroyDescriptorSetLayout(state->device, state->set_layout3, NULL);
+    state->descriptors3 = 0;
+    state->pipeline_layout_matmul = 0;
+    state->pipeline_layout_map2 = 0;
+    state->set_layout3 = 0;
+    state->set3 = 0;
+    return tz_vk_report(TZ_VK_FAILED, "3-buffer Vulkan layout creation failed (VkResult %d)", (int)result);
+}
+
 /* Creates the pipeline of entry `mode` of a program that has its module; a failure leaves no pipeline. */
 static int32_t tz_vk_build_pipeline(struct tz_vk_program *program, int mode) {
     struct tz_vk_state *state = &tz_vk;
+    if (mode == 3 || mode == 5) {
+        int32_t layout_status = tz_vk_ensure_layout3();
+        if (layout_status != TZ_VK_OK) return layout_status;
+    }
     VkComputePipelineCreateInfo info;
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = program->module;
-    static const char *const entries[TZ_VK_MODES] = {"map_main", "init_main", "probe_main"};
+    static const char *const entries[TZ_VK_MODES] = {
+        "map_main", "init_main", "probe_main", "map2_main", "reduce_main", "matmul_main"
+    };
     info.stage.pName = entries[mode];
-    info.layout = state->pipeline_layout;
+    info.layout = mode == 3 ? state->pipeline_layout_map2
+        : mode == 5 ? state->pipeline_layout_matmul
+        : state->pipeline_layout;
     VkResult result = state->fn.vkCreateComputePipelines(state->device, 0, 1, &info, NULL, &program->pipelines[mode]);
     if (result != VK_SUCCESS) {
         program->pipelines[mode] = 0;
@@ -2429,6 +2548,872 @@ static int tz_vulkan_auto(int32_t mode, int32_t lanes, int32_t features, const v
     }
     TZ_VK_FREE(aligned);
     return chosen;
+}
+
+/* ---- NC13 Phase 4: map2, reduce, matmul, and Gpu.Auto op selection ---- */
+
+static int tz_vk_buffer_fits(const struct tz_vk_caps *caps, VkDeviceSize bytes) {
+    return bytes <= caps->max_storage_range && bytes <= caps->max_allocation;
+}
+
+static int tz_vk_auto_fits_op(const struct tz_vk_caps *caps, int32_t features, int32_t op_mode, VkDeviceSize max_bytes,
+    int explain) {
+    if (!tz_vk_auto_device_measured(caps)) {
+        if (explain) tz_vk_debug("Gpu.Auto does not use %s: the cost rule is measured for integrated GPUs with unified memory", caps->name);
+        return 0;
+    }
+    if (!tz_vk_runnable(caps) || (op_mode == 4 && caps->max_workgroup_size_y < 16)) {
+        if (explain) tz_vk_debug("Gpu.Auto does not use %s: its workgroups are smaller than the kernel requires", caps->name);
+        return 0;
+    }
+    if ((features & TZ_VK_FEATURE_INT64) != 0 && !caps->int64) {
+        if (explain) tz_vk_debug("Gpu.Auto does not use %s: the kernel needs 64-bit integers (shaderInt64)", caps->name);
+        return 0;
+    }
+    if ((features & TZ_VK_FEATURE_STRICT_F32) != 0 && !caps->strict_f32) {
+        if (explain) tz_vk_debug("Gpu.Auto does not use %s: the kernel needs the strict float32 controls and the device lacks them or failed the probe", caps->name);
+        return 0;
+    }
+    if (!tz_vk_buffer_fits(caps, max_bytes)) {
+        if (explain) tz_vk_debug("Gpu.Auto: %llu bytes do not fit the buffer limits of %s", (unsigned long long)max_bytes, caps->name);
+        return 0;
+    }
+    return 1;
+}
+
+static int tz_vk_pick_auto_op(int32_t features, int32_t op_mode, VkDeviceSize max_bytes, int explain) {
+    int usable = 0;
+    for (uint32_t index = 0; index < tz_vk.candidate_count; index++) {
+        const struct tz_vk_candidate *candidate = &tz_vk.candidates[index];
+        if (!tz_vk_usable_candidate(candidate)) continue;
+        usable++;
+        if (tz_vk_auto_fits_op(&candidate->caps, features, op_mode, max_bytes, explain)) return (int)index;
+    }
+    if (explain && usable == 0) tz_vk_debug("Gpu.Auto: no Vulkan device with a compute queue and Vulkan 1.1");
+    return -1;
+}
+
+static int tz_vk_auto_decide_op(int32_t op_mode, int32_t pipeline_mode, int32_t features, const uint32_t *words,
+    uint32_t length_words, VkDeviceSize max_bytes, long long minimum, double saving) {
+    if (tz_vk.state == 2 || atomic_load(&tz_vk.poisoned)) return 0;
+    const int ready = tz_vk.state == 1;
+    if (ready) {
+        if (!tz_vk_auto_fits_op(&tz_vk.caps, features, op_mode, max_bytes, 1)) return 0;
+    } else if (tz_vk.enumerated && tz_vk_pick_auto_op(features, op_mode, max_bytes, 1) < 0) {
+        return 0;
+    }
+    double compile_cost = 0.0;
+    if (minimum < 0) {
+        compile_cost = ready && tz_vk_cached(words, length_words, pipeline_mode) ? 0.0 : TZ_VK_AUTO_COMPILE_NS;
+        double first_use = (ready ? 0.0 : TZ_VK_AUTO_OPEN_NS) + compile_cost;
+        if (first_use > 0.0) {
+            tz_vk_auto_credit += saving;
+            if (tz_vk_auto_credit < first_use) return 0;
+            tz_vk_auto_credit -= first_use;
+        }
+    }
+    if (!ready) {
+        if (!tz_vk.enumerated && tz_vk_enumerate() != TZ_VK_OK) return 0;
+        int index = tz_vk_pick_auto_op(features, op_mode, max_bytes, 1);
+        if (index < 0) return 0;
+        if (tz_vk_create_device((uint32_t)index) != TZ_VK_OK) return 0;
+    }
+    int32_t status = tz_vk_ensure(features & TZ_VK_FEATURE_MASK);
+    if (status == TZ_VK_OK) status = tz_vk_check_module(words, length_words);
+    if (status == TZ_VK_BUSY) {
+        tz_vk_auto_credit += compile_cost;
+        return 0;
+    }
+    if (status != TZ_VK_OK) return 0;
+    VkPipeline pipeline = 0;
+    if (tz_vk_pipeline(words, length_words, pipeline_mode, &pipeline, NULL) != TZ_VK_OK) return 0;
+    return 1;
+}
+
+/* op_mode: 2 = map2, 3 = reduce, 4 = matmul. */
+static inline int tz_vulkan_auto_op(int32_t op_mode, int32_t lanes, int32_t features, const void *spirv, int32_t spirv_length,
+    int32_t weight, int64_t work_items, int64_t elements) {
+    if (spirv == NULL || spirv_length < 20 || (spirv_length & 3) != 0 || work_items <= 0 || elements <= 0) return 0;
+    int s0 = tz_vk_lane_size(lanes & 0xFF);
+    int s1 = tz_vk_lane_size((lanes >> 8) & 0xFF);
+    int s2 = op_mode == 3 ? s1 : tz_vk_lane_size((lanes >> 16) & 0xFF);
+    if (s0 == 0 || s1 == 0 || s2 == 0) return 0;
+    int pipeline_mode = op_mode == 2 ? 3 : op_mode == 3 ? 4 : op_mode == 4 ? 5 : -1;
+    if (pipeline_mode < 0) return 0;
+    int max_lane = s0 > s1 ? s0 : s1;
+    if (s2 > max_lane) max_lane = s2;
+    VkDeviceSize total_bytes = (VkDeviceSize)elements * (VkDeviceSize)max_lane;
+    double ops = (double)work_items * (double)(weight > 0 ? weight : 1);
+    long long minimum = tz_vk_auto_minimum();
+    double saving = 0.0;
+    if (minimum >= 0) {
+        if (ops < (double)minimum) return 0;
+    } else {
+        double cpu = ops * TZ_VK_AUTO_CPU_NS_PER_OP;
+        double warm = TZ_VK_AUTO_CALL_NS + (double)total_bytes * TZ_VK_AUTO_BYTE_NS + ops * TZ_VK_AUTO_GPU_NS_PER_OP;
+        saving = cpu - warm * TZ_VK_AUTO_MARGIN;
+        if (saving <= 0.0) return 0;
+    }
+    uint32_t *aligned = NULL;
+    const uint32_t *words = (const uint32_t *)spirv;
+    uint32_t length_words = (uint32_t)spirv_length / 4;
+    if (((uintptr_t)spirv & 3U) != 0) {
+        aligned = (uint32_t *)TZ_VK_ALLOC((size_t)spirv_length);
+        if (aligned == NULL) return 0;
+        memcpy(aligned, spirv, (size_t)spirv_length);
+        words = aligned;
+    }
+    int chosen = 0;
+    if (TZ_VK_TRY_LOCK()) {
+        tz_vk_quiet = 1;
+        chosen = tz_vk_auto_decide_op(op_mode, pipeline_mode, features, words, length_words, total_bytes, minimum, saving);
+        tz_vk_quiet = 0;
+        TZ_VK_UNLOCK();
+    } else {
+        tz_vk_debug("Gpu.Auto: the backend is busy; the call runs on the CPU reference");
+    }
+    TZ_VK_FREE(aligned);
+    return chosen;
+}
+
+static int32_t tz_vk_execute_map2(struct tz_vk_plan *plan, int32_t lanes, const void *left, int64_t left_len,
+    const void *right, int64_t right_len, int64_t count, void *output) {
+    struct tz_vk_state *state = &tz_vk;
+    const struct tz_vk_caps *caps = &plan->caps;
+    int left_size = tz_vk_lane_size(lanes & 0xFF);
+    int right_size = tz_vk_lane_size((lanes >> 8) & 0xFF);
+    int output_size = tz_vk_lane_size((lanes >> 16) & 0xFF);
+    VkDeviceSize left_bytes = (VkDeviceSize)left_len * (VkDeviceSize)left_size;
+    VkDeviceSize right_bytes = (VkDeviceSize)right_len * (VkDeviceSize)right_size;
+    VkDeviceSize output_bytes = (VkDeviceSize)count * (VkDeviceSize)output_size;
+    struct tz_vk_buffer dev_l, dev_r, dev_out, host_l, host_r, host_out;
+    memset(&dev_l, 0, sizeof dev_l);
+    memset(&dev_r, 0, sizeof dev_r);
+    memset(&dev_out, 0, sizeof dev_out);
+    memset(&host_l, 0, sizeof host_l);
+    memset(&host_r, 0, sizeof host_r);
+    memset(&host_out, 0, sizeof host_out);
+    int recording = 0, submitted = 0, no_memory_type = 0;
+    int32_t status = TZ_VK_OK;
+    VkResult result = VK_SUCCESS;
+    const char *what = "";
+
+    if (state->state != 1) {
+        TZ_VK_FREE(plan->transient.words);
+        return tz_vk_report(TZ_VK_UNAVAILABLE, "the device was released");
+    }
+    if (atomic_load(&state->poisoned)) {
+        tz_vk_release_program(&plan->transient);
+        return tz_vk_report(TZ_VK_FAILED, "the device was lost earlier");
+    }
+    {
+        const VkFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (caps->direct_transfer) {
+            const VkFlags unified = host_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            what = "creating the left buffer";
+            result = tz_vk_create_buffer(&dev_l, left_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(dev_l.mapped, left, (size_t)left_bytes);
+            what = "creating the right buffer";
+            result = tz_vk_create_buffer(&dev_r, right_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(dev_r.mapped, right, (size_t)right_bytes);
+            what = "creating the output buffer";
+            result = tz_vk_create_buffer(&dev_out, output_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+        } else {
+            what = "creating the left buffers";
+            result = tz_vk_create_buffer(&dev_l, left_bytes, storage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_l, left_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(host_l.mapped, left, (size_t)left_bytes);
+            what = "creating the right buffers";
+            result = tz_vk_create_buffer(&dev_r, right_bytes, storage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_r, right_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(host_r.mapped, right, (size_t)right_bytes);
+            what = "creating the output buffers";
+            result = tz_vk_create_buffer(&dev_out, output_bytes, storage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_out, output_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+        }
+    }
+    {
+        VkDescriptorBufferInfo infos[3] = {
+            {dev_l.buffer, 0, left_bytes},
+            {dev_r.buffer, 0, right_bytes},
+            {dev_out.buffer, 0, output_bytes},
+        };
+        VkWriteDescriptorSet writes[3];
+        memset(writes, 0, sizeof writes);
+        for (uint32_t index = 0; index < 3; index++) {
+            writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[index].dstSet = state->set3;
+            writes[index].dstBinding = index;
+            writes[index].descriptorCount = 1;
+            writes[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[index].pBufferInfo = &infos[index];
+        }
+        state->fn.vkUpdateDescriptorSets(state->device, 3, writes, 0, NULL);
+    }
+    {
+        VkCommandBuffer commands = state->commands;
+        VkCommandBufferBeginInfo begin;
+        memset(&begin, 0, sizeof begin);
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        what = "vkBeginCommandBuffer";
+        recording = 1;
+        result = state->fn.vkBeginCommandBuffer(commands, &begin);
+        if (result != VK_SUCCESS) goto failed;
+        if (!caps->direct_transfer) {
+            VkBufferCopy rl = {0, 0, left_bytes};
+            VkBufferCopy rr = {0, 0, right_bytes};
+            state->fn.vkCmdCopyBuffer(commands, host_l.buffer, dev_l.buffer, 1, &rl);
+            state->fn.vkCmdCopyBuffer(commands, host_r.buffer, dev_r.buffer, 1, &rr);
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        }
+        state->fn.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, plan->pipeline);
+        state->fn.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, state->pipeline_layout_map2, 0, 1, &state->set3, 0, NULL);
+        uint32_t left_stride = (left_len == 1 && count > 1) ? 0U : 1U;
+        uint32_t right_stride = (right_len == 1 && count > 1) ? 0U : 1U;
+        uint64_t groups_total = ((uint64_t)count + TZ_VK_GROUP_SIZE - 1) / TZ_VK_GROUP_SIZE;
+        uint64_t groups_per_dispatch = caps->max_group_count_x != 0 ? caps->max_group_count_x : 65535;
+        for (uint64_t first = 0; first < groups_total; first += groups_per_dispatch) {
+            uint64_t groups = groups_total - first < groups_per_dispatch ? groups_total - first : groups_per_dispatch;
+            uint32_t constants[4] = {(uint32_t)count, left_stride, right_stride, (uint32_t)(first * TZ_VK_GROUP_SIZE)};
+            state->fn.vkCmdPushConstants(commands, state->pipeline_layout_map2, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, constants);
+            state->fn.vkCmdDispatch(commands, (uint32_t)groups, 1, 1);
+        }
+        if (caps->direct_transfer) {
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        } else {
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy ro = {0, 0, output_bytes};
+            state->fn.vkCmdCopyBuffer(commands, dev_out.buffer, host_out.buffer, 1, &ro);
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        }
+        what = "vkEndCommandBuffer";
+        result = state->fn.vkEndCommandBuffer(commands);
+        if (result != VK_SUCCESS) goto failed;
+        recording = 0;
+        what = "vkResetFences";
+        result = state->fn.vkResetFences(state->device, 1, &state->fence);
+        if (result != VK_SUCCESS) goto failed;
+        VkSubmitInfo submit;
+        memset(&submit, 0, sizeof submit);
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commands;
+        what = "vkQueueSubmit";
+        result = state->fn.vkQueueSubmit(state->queue, 1, &submit, state->fence);
+        if (result != VK_SUCCESS) goto failed;
+        submitted = 1;
+        what = "vkWaitForFences";
+        result = state->fn.vkWaitForFences(state->device, 1, &state->fence, 1, UINT64_MAX);
+        if (result != VK_SUCCESS) goto failed;
+        submitted = 0;
+    }
+    memcpy(output, caps->direct_transfer ? dev_out.mapped : host_out.mapped, (size_t)output_bytes);
+    status = TZ_VK_OK;
+    goto done;
+
+failed:
+    if (result == VK_ERROR_DEVICE_LOST) atomic_store(&state->poisoned, 1);
+    status = no_memory_type ? tz_vk_report(TZ_VK_FAILED, "%s failed: the device has no suitable memory type", what)
+                            : tz_vk_report(TZ_VK_FAILED, "%s failed (VkResult %d)", what, (int)result);
+    if (recording) state->fn.vkResetCommandBuffer(state->commands, 0);
+done:
+    if (submitted) state->fn.vkDeviceWaitIdle(state->device);
+    tz_vk_destroy_buffer(&host_out);
+    tz_vk_destroy_buffer(&host_r);
+    tz_vk_destroy_buffer(&host_l);
+    tz_vk_destroy_buffer(&dev_out);
+    tz_vk_destroy_buffer(&dev_r);
+    tz_vk_destroy_buffer(&dev_l);
+    tz_vk_release_program(&plan->transient);
+    return status;
+}
+
+static inline int32_t tz_vulkan_run_map2(int32_t flags, int32_t lanes, const void *spirv, int32_t spirv_length,
+    const void *left, int64_t left_len, const void *right, int64_t right_len, int64_t count, void *output) {
+    (void)flags;
+    if (spirv == NULL || spirv_length < 20 || (spirv_length & 3) != 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the kernel has no SPIR-V module for Vulkan");
+    }
+    int left_size = tz_vk_lane_size(lanes & 0xFF);
+    int right_size = tz_vk_lane_size((lanes >> 8) & 0xFF);
+    int output_size = tz_vk_lane_size((lanes >> 16) & 0xFF);
+    if (left_size == 0 || right_size == 0 || output_size == 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the lane type of the kernel is not available on Vulkan");
+    }
+    if (count < 0 || count > TZ_VK_MAX_LANES || left_len < 0 || left_len > TZ_VK_MAX_LANES
+        || right_len < 0 || right_len > TZ_VK_MAX_LANES) {
+        return tz_vk_report(TZ_VK_LIMIT, "%lld lanes exceed 2147483647", (long long)count);
+    }
+    const uint32_t *words = (const uint32_t *)spirv;
+    uint32_t *aligned = NULL;
+    if (((uintptr_t)spirv & 3U) != 0) {
+        aligned = (uint32_t *)TZ_VK_ALLOC((size_t)spirv_length);
+        if (aligned == NULL) return tz_vk_report(TZ_VK_FAILED, "out of host memory");
+        memcpy(aligned, spirv, (size_t)spirv_length);
+        words = aligned;
+    }
+    TZ_VK_LOCK();
+    struct tz_vk_plan plan;
+    memset(&plan, 0, sizeof plan);
+    int32_t status = tz_vk_ensure(0);
+    if (status == TZ_VK_OK) {
+        status = tz_vk_check_module(words, (uint32_t)spirv_length / 4);
+        if (status == TZ_VK_OK) {
+            VkDeviceSize lb = (VkDeviceSize)left_len * (VkDeviceSize)left_size;
+            VkDeviceSize rb = (VkDeviceSize)right_len * (VkDeviceSize)right_size;
+            VkDeviceSize ob = (VkDeviceSize)count * (VkDeviceSize)output_size;
+            if (!tz_vk_buffer_fits(&tz_vk.caps, lb) || !tz_vk_buffer_fits(&tz_vk.caps, rb)
+                || !tz_vk_buffer_fits(&tz_vk.caps, ob)) {
+                status = tz_vk_report(TZ_VK_LIMIT, "%lld lanes exceed the device storage buffer limit", (long long)count);
+            } else {
+                status = tz_vk_pipeline(words, (uint32_t)spirv_length / 4, 3, &plan.pipeline, &plan.transient);
+                if (status == TZ_VK_OK) plan.caps = tz_vk.caps;
+            }
+        }
+    } else if (status == TZ_VK_FAILED && atomic_load(&tz_vk.poisoned)) {
+        status = tz_vk_report(status, "the device was lost earlier");
+    }
+    if (status == TZ_VK_OK && count == 0) {
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        TZ_VK_FREE(aligned);
+        return TZ_VK_OK;
+    }
+    TZ_VK_UNLOCK();
+    TZ_VK_FREE(aligned);
+    if (status != TZ_VK_OK) return status;
+    if (left == NULL || right == NULL || output == NULL || left_len <= 0 || right_len <= 0) {
+        TZ_VK_LOCK();
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        return tz_vk_report(TZ_VK_FAILED, "a buffer is missing");
+    }
+    TZ_VK_EXEC_LOCK();
+    status = tz_vk_execute_map2(&plan, lanes, left, left_len, right, right_len, count, output);
+    TZ_VK_EXEC_UNLOCK();
+    return status;
+}
+
+static int32_t tz_vk_execute_reduce(struct tz_vk_plan *plan, int lane_size, const void *input, int64_t count, void *output) {
+    struct tz_vk_state *state = &tz_vk;
+    const struct tz_vk_caps *caps = &plan->caps;
+    uint64_t groups0 = ((uint64_t)count + TZ_VK_GROUP_SIZE - 1) / TZ_VK_GROUP_SIZE;
+    uint64_t groups1 = (groups0 + TZ_VK_GROUP_SIZE - 1) / TZ_VK_GROUP_SIZE;
+    VkDeviceSize input_bytes = (VkDeviceSize)count * (VkDeviceSize)lane_size;
+    VkDeviceSize a_bytes = (VkDeviceSize)groups0 * (VkDeviceSize)lane_size;
+    VkDeviceSize b_bytes = (VkDeviceSize)groups1 * (VkDeviceSize)lane_size;
+    struct tz_vk_buffer dev_in, dev_a, dev_b, host_in, host_out;
+    memset(&dev_in, 0, sizeof dev_in);
+    memset(&dev_a, 0, sizeof dev_a);
+    memset(&dev_b, 0, sizeof dev_b);
+    memset(&host_in, 0, sizeof host_in);
+    memset(&host_out, 0, sizeof host_out);
+    int recording = 0, submitted = 0, no_memory_type = 0;
+    int32_t status = TZ_VK_OK;
+    VkResult result = VK_SUCCESS;
+    const char *what = "";
+
+    if (state->state != 1) {
+        TZ_VK_FREE(plan->transient.words);
+        return tz_vk_report(TZ_VK_UNAVAILABLE, "the device was released");
+    }
+    if (atomic_load(&state->poisoned)) {
+        tz_vk_release_program(&plan->transient);
+        return tz_vk_report(TZ_VK_FAILED, "the device was lost earlier");
+    }
+    {
+        const VkFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (caps->direct_transfer) {
+            const VkFlags unified = host_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            what = "creating the reduce input buffer";
+            result = tz_vk_create_buffer(&dev_in, input_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(dev_in.mapped, input, (size_t)input_bytes);
+            what = "creating the reduce scratch buffer";
+            result = tz_vk_create_buffer(&dev_a, a_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            if (groups0 > 1) {
+                result = tz_vk_create_buffer(&dev_b, b_bytes, storage, unified, 0, 1, &no_memory_type);
+                if (result != VK_SUCCESS) goto failed;
+            }
+        } else {
+            what = "creating the reduce input buffers";
+            result = tz_vk_create_buffer(&dev_in, input_bytes, storage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_in, input_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(host_in.mapped, input, (size_t)input_bytes);
+            what = "creating the reduce scratch buffers";
+            result = tz_vk_create_buffer(&dev_a, a_bytes, storage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            if (groups0 > 1) {
+                result = tz_vk_create_buffer(&dev_b, b_bytes, storage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+                if (result != VK_SUCCESS) goto failed;
+            }
+            result = tz_vk_create_buffer(&host_out, (VkDeviceSize)lane_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+        }
+    }
+
+    {
+        uint64_t cur_len = (uint64_t)count;
+        int pass = 0;
+        struct tz_vk_buffer *final_buf = &dev_a;
+        uint64_t groups_per_dispatch = caps->max_group_count_x != 0 ? caps->max_group_count_x : 65535;
+        for (;;) {
+            uint64_t next_len = (cur_len + TZ_VK_GROUP_SIZE - 1) / TZ_VK_GROUP_SIZE;
+            struct tz_vk_buffer *src = pass == 0 ? &dev_in : ((pass & 1) ? &dev_a : &dev_b);
+            struct tz_vk_buffer *dst = pass == 0 ? &dev_a : ((pass & 1) ? &dev_b : &dev_a);
+            VkDeviceSize src_bytes = (VkDeviceSize)cur_len * (VkDeviceSize)lane_size;
+            VkDeviceSize dst_bytes = (VkDeviceSize)next_len * (VkDeviceSize)lane_size;
+            VkDescriptorBufferInfo infos[2] = {
+                {src->buffer, 0, src_bytes},
+                {dst->buffer, 0, dst_bytes},
+            };
+            VkWriteDescriptorSet writes[2];
+            memset(writes, 0, sizeof writes);
+            for (uint32_t index = 0; index < 2; index++) {
+                writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[index].dstSet = state->set;
+                writes[index].dstBinding = index;
+                writes[index].descriptorCount = 1;
+                writes[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                writes[index].pBufferInfo = &infos[index];
+            }
+            state->fn.vkUpdateDescriptorSets(state->device, 2, writes, 0, NULL);
+
+            VkCommandBuffer commands = state->commands;
+            VkCommandBufferBeginInfo begin;
+            memset(&begin, 0, sizeof begin);
+            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            what = "vkBeginCommandBuffer";
+            recording = 1;
+            result = state->fn.vkBeginCommandBuffer(commands, &begin);
+            if (result != VK_SUCCESS) goto failed;
+            if (pass == 0 && !caps->direct_transfer) {
+                VkBufferCopy region = {0, 0, input_bytes};
+                state->fn.vkCmdCopyBuffer(commands, host_in.buffer, dev_in.buffer, 1, &region);
+                tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            }
+            state->fn.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, plan->pipeline);
+            state->fn.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, state->pipeline_layout, 0, 1, &state->set, 0, NULL);
+            for (uint64_t first = 0; first < next_len; first += groups_per_dispatch) {
+                uint64_t groups = next_len - first < groups_per_dispatch ? next_len - first : groups_per_dispatch;
+                uint32_t constants[2] = {(uint32_t)cur_len, (uint32_t)first};
+                state->fn.vkCmdPushConstants(commands, state->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, constants);
+                state->fn.vkCmdDispatch(commands, (uint32_t)groups, 1, 1);
+            }
+            if (next_len == 1) {
+                final_buf = dst;
+                if (caps->direct_transfer) {
+                    tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+                } else {
+                    tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                    VkBufferCopy ro = {0, 0, (VkDeviceSize)lane_size};
+                    state->fn.vkCmdCopyBuffer(commands, dst->buffer, host_out.buffer, 1, &ro);
+                    tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+                }
+            } else {
+                tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            }
+            what = "vkEndCommandBuffer";
+            result = state->fn.vkEndCommandBuffer(commands);
+            if (result != VK_SUCCESS) goto failed;
+            recording = 0;
+            what = "vkResetFences";
+            result = state->fn.vkResetFences(state->device, 1, &state->fence);
+            if (result != VK_SUCCESS) goto failed;
+            VkSubmitInfo submit;
+            memset(&submit, 0, sizeof submit);
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &commands;
+            what = "vkQueueSubmit";
+            result = state->fn.vkQueueSubmit(state->queue, 1, &submit, state->fence);
+            if (result != VK_SUCCESS) goto failed;
+            submitted = 1;
+            what = "vkWaitForFences";
+            result = state->fn.vkWaitForFences(state->device, 1, &state->fence, 1, UINT64_MAX);
+            if (result != VK_SUCCESS) goto failed;
+            submitted = 0;
+            if (next_len == 1) break;
+            cur_len = next_len;
+            pass++;
+        }
+        memcpy(output, caps->direct_transfer ? final_buf->mapped : host_out.mapped, (size_t)lane_size);
+    }
+    status = TZ_VK_OK;
+    goto done;
+
+failed:
+    if (result == VK_ERROR_DEVICE_LOST) atomic_store(&state->poisoned, 1);
+    status = no_memory_type ? tz_vk_report(TZ_VK_FAILED, "%s failed: the device has no suitable memory type", what)
+                            : tz_vk_report(TZ_VK_FAILED, "%s failed (VkResult %d)", what, (int)result);
+    if (recording) state->fn.vkResetCommandBuffer(state->commands, 0);
+done:
+    if (submitted) state->fn.vkDeviceWaitIdle(state->device);
+    tz_vk_destroy_buffer(&host_out);
+    tz_vk_destroy_buffer(&host_in);
+    tz_vk_destroy_buffer(&dev_b);
+    tz_vk_destroy_buffer(&dev_a);
+    tz_vk_destroy_buffer(&dev_in);
+    tz_vk_release_program(&plan->transient);
+    return status;
+}
+
+static inline int32_t tz_vulkan_run_reduce(int32_t flags, int32_t lanes, const void *spirv, int32_t spirv_length,
+    const void *input, int64_t count, void *output) {
+    (void)flags;
+    if (spirv == NULL || spirv_length < 20 || (spirv_length & 3) != 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the kernel has no SPIR-V module for Vulkan");
+    }
+    int lane_size = tz_vk_lane_size(lanes & 0xFF);
+    if (lane_size == 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the lane type of the kernel is not available on Vulkan");
+    }
+    if (count < 0 || count > TZ_VK_MAX_LANES) {
+        return tz_vk_report(TZ_VK_LIMIT, "%lld lanes exceed 2147483647", (long long)count);
+    }
+    const uint32_t *words = (const uint32_t *)spirv;
+    uint32_t *aligned = NULL;
+    if (((uintptr_t)spirv & 3U) != 0) {
+        aligned = (uint32_t *)TZ_VK_ALLOC((size_t)spirv_length);
+        if (aligned == NULL) return tz_vk_report(TZ_VK_FAILED, "out of host memory");
+        memcpy(aligned, spirv, (size_t)spirv_length);
+        words = aligned;
+    }
+    TZ_VK_LOCK();
+    struct tz_vk_plan plan;
+    memset(&plan, 0, sizeof plan);
+    int32_t status = tz_vk_ensure(0);
+    if (status == TZ_VK_OK) {
+        status = tz_vk_check_module(words, (uint32_t)spirv_length / 4);
+        if (status == TZ_VK_OK) {
+            VkDeviceSize ib = (VkDeviceSize)count * (VkDeviceSize)lane_size;
+            if (!tz_vk_buffer_fits(&tz_vk.caps, ib)) {
+                status = tz_vk_report(TZ_VK_LIMIT, "%lld lanes exceed the device storage buffer limit", (long long)count);
+            } else {
+                status = tz_vk_pipeline(words, (uint32_t)spirv_length / 4, 4, &plan.pipeline, &plan.transient);
+                if (status == TZ_VK_OK) plan.caps = tz_vk.caps;
+            }
+        }
+    } else if (status == TZ_VK_FAILED && atomic_load(&tz_vk.poisoned)) {
+        status = tz_vk_report(status, "the device was lost earlier");
+    }
+    if (status == TZ_VK_OK && count == 0) {
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        TZ_VK_FREE(aligned);
+        return TZ_VK_OK;
+    }
+    TZ_VK_UNLOCK();
+    TZ_VK_FREE(aligned);
+    if (status != TZ_VK_OK) return status;
+    if (input == NULL || output == NULL) {
+        TZ_VK_LOCK();
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        return tz_vk_report(TZ_VK_FAILED, "a buffer is missing");
+    }
+    TZ_VK_EXEC_LOCK();
+    status = tz_vk_execute_reduce(&plan, lane_size, input, count, output);
+    TZ_VK_EXEC_UNLOCK();
+    return status;
+}
+
+static int32_t tz_vk_execute_matmul(struct tz_vk_plan *plan, int lane_size, int64_t m, int64_t k, int64_t n,
+    const void *left, const void *right, void *output) {
+    struct tz_vk_state *state = &tz_vk;
+    const struct tz_vk_caps *caps = &plan->caps;
+    VkDeviceSize left_bytes = (VkDeviceSize)(m * k) * (VkDeviceSize)lane_size;
+    VkDeviceSize right_bytes = (VkDeviceSize)(k * n) * (VkDeviceSize)lane_size;
+    VkDeviceSize output_bytes = (VkDeviceSize)(m * n) * (VkDeviceSize)lane_size;
+    struct tz_vk_buffer dev_l, dev_r, dev_out, host_l, host_r, host_out;
+    memset(&dev_l, 0, sizeof dev_l);
+    memset(&dev_r, 0, sizeof dev_r);
+    memset(&dev_out, 0, sizeof dev_out);
+    memset(&host_l, 0, sizeof host_l);
+    memset(&host_r, 0, sizeof host_r);
+    memset(&host_out, 0, sizeof host_out);
+    int recording = 0, submitted = 0, no_memory_type = 0;
+    int32_t status = TZ_VK_OK;
+    VkResult result = VK_SUCCESS;
+    const char *what = "";
+
+    if (state->state != 1) {
+        TZ_VK_FREE(plan->transient.words);
+        return tz_vk_report(TZ_VK_UNAVAILABLE, "the device was released");
+    }
+    if (atomic_load(&state->poisoned)) {
+        tz_vk_release_program(&plan->transient);
+        return tz_vk_report(TZ_VK_FAILED, "the device was lost earlier");
+    }
+    {
+        const VkFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (caps->direct_transfer) {
+            const VkFlags unified = host_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            what = "creating the left matrix buffer";
+            result = tz_vk_create_buffer(&dev_l, left_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(dev_l.mapped, left, (size_t)left_bytes);
+            what = "creating the right matrix buffer";
+            result = tz_vk_create_buffer(&dev_r, right_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(dev_r.mapped, right, (size_t)right_bytes);
+            what = "creating the output matrix buffer";
+            result = tz_vk_create_buffer(&dev_out, output_bytes, storage, unified, 0, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+        } else {
+            what = "creating the left matrix buffers";
+            result = tz_vk_create_buffer(&dev_l, left_bytes, storage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_l, left_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(host_l.mapped, left, (size_t)left_bytes);
+            what = "creating the right matrix buffers";
+            result = tz_vk_create_buffer(&dev_r, right_bytes, storage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_r, right_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            memcpy(host_r.mapped, right, (size_t)right_bytes);
+            what = "creating the output matrix buffers";
+            result = tz_vk_create_buffer(&dev_out, output_bytes, storage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+            result = tz_vk_create_buffer(&host_out, output_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host_flags,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &no_memory_type);
+            if (result != VK_SUCCESS) goto failed;
+        }
+    }
+    {
+        VkDescriptorBufferInfo infos[3] = {
+            {dev_l.buffer, 0, left_bytes},
+            {dev_r.buffer, 0, right_bytes},
+            {dev_out.buffer, 0, output_bytes},
+        };
+        VkWriteDescriptorSet writes[3];
+        memset(writes, 0, sizeof writes);
+        for (uint32_t index = 0; index < 3; index++) {
+            writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[index].dstSet = state->set3;
+            writes[index].dstBinding = index;
+            writes[index].descriptorCount = 1;
+            writes[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[index].pBufferInfo = &infos[index];
+        }
+        state->fn.vkUpdateDescriptorSets(state->device, 3, writes, 0, NULL);
+    }
+    {
+        VkCommandBuffer commands = state->commands;
+        VkCommandBufferBeginInfo begin;
+        memset(&begin, 0, sizeof begin);
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        what = "vkBeginCommandBuffer";
+        recording = 1;
+        result = state->fn.vkBeginCommandBuffer(commands, &begin);
+        if (result != VK_SUCCESS) goto failed;
+        if (!caps->direct_transfer) {
+            VkBufferCopy rl = {0, 0, left_bytes};
+            VkBufferCopy rr = {0, 0, right_bytes};
+            state->fn.vkCmdCopyBuffer(commands, host_l.buffer, dev_l.buffer, 1, &rl);
+            state->fn.vkCmdCopyBuffer(commands, host_r.buffer, dev_r.buffer, 1, &rr);
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        }
+        state->fn.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, plan->pipeline);
+        state->fn.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, state->pipeline_layout_matmul, 0, 1, &state->set3, 0, NULL);
+        uint64_t groups_x = ((uint64_t)n + 15U) / 16U;
+        uint64_t groups_y = ((uint64_t)m + 15U) / 16U;
+        uint64_t max_gx = caps->max_group_count_x != 0 ? caps->max_group_count_x : 65535U;
+        uint64_t max_gy = caps->max_group_count_y != 0 ? caps->max_group_count_y : 65535U;
+        for (uint64_t gy0 = 0; gy0 < groups_y; gy0 += max_gy) {
+            uint64_t gy = groups_y - gy0 < max_gy ? groups_y - gy0 : max_gy;
+            for (uint64_t gx0 = 0; gx0 < groups_x; gx0 += max_gx) {
+                uint64_t gx = groups_x - gx0 < max_gx ? groups_x - gx0 : max_gx;
+                uint32_t constants[5] = {(uint32_t)m, (uint32_t)k, (uint32_t)n, (uint32_t)gx0, (uint32_t)gy0};
+                state->fn.vkCmdPushConstants(commands, state->pipeline_layout_matmul, VK_SHADER_STAGE_COMPUTE_BIT, 0, 20, constants);
+                state->fn.vkCmdDispatch(commands, (uint32_t)gx, (uint32_t)gy, 1);
+            }
+        }
+        if (caps->direct_transfer) {
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        } else {
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy ro = {0, 0, output_bytes};
+            state->fn.vkCmdCopyBuffer(commands, dev_out.buffer, host_out.buffer, 1, &ro);
+            tz_vk_barrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+        }
+        what = "vkEndCommandBuffer";
+        result = state->fn.vkEndCommandBuffer(commands);
+        if (result != VK_SUCCESS) goto failed;
+        recording = 0;
+        what = "vkResetFences";
+        result = state->fn.vkResetFences(state->device, 1, &state->fence);
+        if (result != VK_SUCCESS) goto failed;
+        VkSubmitInfo submit;
+        memset(&submit, 0, sizeof submit);
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commands;
+        what = "vkQueueSubmit";
+        result = state->fn.vkQueueSubmit(state->queue, 1, &submit, state->fence);
+        if (result != VK_SUCCESS) goto failed;
+        submitted = 1;
+        what = "vkWaitForFences";
+        result = state->fn.vkWaitForFences(state->device, 1, &state->fence, 1, UINT64_MAX);
+        if (result != VK_SUCCESS) goto failed;
+        submitted = 0;
+    }
+    memcpy(output, caps->direct_transfer ? dev_out.mapped : host_out.mapped, (size_t)output_bytes);
+    status = TZ_VK_OK;
+    goto done;
+
+failed:
+    if (result == VK_ERROR_DEVICE_LOST) atomic_store(&state->poisoned, 1);
+    status = no_memory_type ? tz_vk_report(TZ_VK_FAILED, "%s failed: the device has no suitable memory type", what)
+                            : tz_vk_report(TZ_VK_FAILED, "%s failed (VkResult %d)", what, (int)result);
+    if (recording) state->fn.vkResetCommandBuffer(state->commands, 0);
+done:
+    if (submitted) state->fn.vkDeviceWaitIdle(state->device);
+    tz_vk_destroy_buffer(&host_out);
+    tz_vk_destroy_buffer(&host_r);
+    tz_vk_destroy_buffer(&host_l);
+    tz_vk_destroy_buffer(&dev_out);
+    tz_vk_destroy_buffer(&dev_r);
+    tz_vk_destroy_buffer(&dev_l);
+    tz_vk_release_program(&plan->transient);
+    return status;
+}
+
+static int tz_vk_mul_fits(int64_t a, int64_t b, int64_t *product) {
+    if (a < 0 || b < 0) return 0;
+    if (a == 0 || b == 0) {
+        *product = 0;
+        return 1;
+    }
+    if (a > TZ_VK_MAX_LANES / b) return 0;
+    *product = a * b;
+    return 1;
+}
+
+static inline int32_t tz_vulkan_run_matmul(int32_t flags, int32_t lanes, const void *spirv, int32_t spirv_length,
+    int64_t m, int64_t k, int64_t n, const void *left, const void *right, void *output) {
+    (void)flags;
+    if (spirv == NULL || spirv_length < 20 || (spirv_length & 3) != 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the kernel has no SPIR-V module for Vulkan");
+    }
+    int lane_size = tz_vk_lane_size(lanes & 0xFF);
+    if (lane_size == 0) {
+        return tz_vk_report(TZ_VK_UNSUPPORTED, "the lane type of the kernel is not available on Vulkan");
+    }
+    int64_t mk = 0, kn = 0, mn = 0;
+    if (!tz_vk_mul_fits(m, k, &mk) || !tz_vk_mul_fits(k, n, &kn) || !tz_vk_mul_fits(m, n, &mn)
+        || m > TZ_VK_MAX_LANES || k > TZ_VK_MAX_LANES || n > TZ_VK_MAX_LANES) {
+        return tz_vk_report(TZ_VK_LIMIT, "matrix dimensions (%lld, %lld, %lld) exceed 2147483647 elements",
+            (long long)m, (long long)k, (long long)n);
+    }
+    const uint32_t *words = (const uint32_t *)spirv;
+    uint32_t *aligned = NULL;
+    if (((uintptr_t)spirv & 3U) != 0) {
+        aligned = (uint32_t *)TZ_VK_ALLOC((size_t)spirv_length);
+        if (aligned == NULL) return tz_vk_report(TZ_VK_FAILED, "out of host memory");
+        memcpy(aligned, spirv, (size_t)spirv_length);
+        words = aligned;
+    }
+    TZ_VK_LOCK();
+    struct tz_vk_plan plan;
+    memset(&plan, 0, sizeof plan);
+    int32_t status = tz_vk_ensure(0);
+    if (status == TZ_VK_OK) {
+        if (tz_vk.caps.max_workgroup_size_y < 16) {
+            status = tz_vk_report(TZ_VK_UNSUPPORTED, "the device maxComputeWorkGroupSize[1] is below 16");
+        } else {
+            status = tz_vk_check_module(words, (uint32_t)spirv_length / 4);
+        }
+        if (status == TZ_VK_OK) {
+            VkDeviceSize lb = (VkDeviceSize)mk * (VkDeviceSize)lane_size;
+            VkDeviceSize rb = (VkDeviceSize)kn * (VkDeviceSize)lane_size;
+            VkDeviceSize ob = (VkDeviceSize)mn * (VkDeviceSize)lane_size;
+            if (!tz_vk_buffer_fits(&tz_vk.caps, lb) || !tz_vk_buffer_fits(&tz_vk.caps, rb)
+                || !tz_vk_buffer_fits(&tz_vk.caps, ob)) {
+                status = tz_vk_report(TZ_VK_LIMIT, "matrix buffers exceed the device storage buffer limit");
+            } else {
+                status = tz_vk_pipeline(words, (uint32_t)spirv_length / 4, 5, &plan.pipeline, &plan.transient);
+                if (status == TZ_VK_OK) plan.caps = tz_vk.caps;
+            }
+        }
+    } else if (status == TZ_VK_FAILED && atomic_load(&tz_vk.poisoned)) {
+        status = tz_vk_report(status, "the device was lost earlier");
+    }
+    if (status == TZ_VK_OK && (m == 0 || n == 0)) {
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        TZ_VK_FREE(aligned);
+        return TZ_VK_OK;
+    }
+    if (status == TZ_VK_OK && k == 0) {
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        TZ_VK_FREE(aligned);
+        if (output == NULL) return tz_vk_report(TZ_VK_FAILED, "a buffer is missing");
+        memset(output, 0, (size_t)mn * (size_t)lane_size);
+        return TZ_VK_OK;
+    }
+    TZ_VK_UNLOCK();
+    TZ_VK_FREE(aligned);
+    if (status != TZ_VK_OK) return status;
+    if (left == NULL || right == NULL || output == NULL) {
+        TZ_VK_LOCK();
+        tz_vk_release_program(&plan.transient);
+        TZ_VK_UNLOCK();
+        return tz_vk_report(TZ_VK_FAILED, "a buffer is missing");
+    }
+    TZ_VK_EXEC_LOCK();
+    status = tz_vk_execute_matmul(&plan, lane_size, m, k, n, left, right, output);
+    TZ_VK_EXEC_UNLOCK();
+    return status;
 }
 
 /* The capability line of the selected device, for diagnostics and tests; empty when the backend is not open. */
