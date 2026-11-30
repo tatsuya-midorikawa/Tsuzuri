@@ -5,6 +5,9 @@ import { dirname, join } from "node:path";
 
 export function readobj() {
   const candidates = [];
+  if (process.env.TSUZURI_READOBJ) {
+    candidates.push(process.env.TSUZURI_READOBJ);
+  }
   if (process.env.LLVM_PREFIX) {
     candidates.push(join(process.env.LLVM_PREFIX, "bin", "llvm-readobj.exe"));
     candidates.push(join(process.env.LLVM_PREFIX, "bin", "llvm-readobj"));
@@ -56,6 +59,38 @@ export function peHeaders(file) {
     }
   }
   return { machine, subsystem, dllCharacteristics };
+}
+
+export function peExtendedCharacteristics(file) {
+  const text = runReadobj(["--coff-debug-directory", file]);
+  const names = [];
+  for (const match of text.matchAll(/Extended(?:DLL)?Characteristics\s*\[\s*\(0x[0-9a-fA-F]+\)([\s\S]*?)\n\s*\]/g)) {
+    for (const line of match[1].split(/\r?\n/)) {
+      const flag = line.trim().match(/^(IMAGE_DLL_CHARACTERISTICS_EX_\S+)/);
+      if (flag) names.push(flag[1]);
+    }
+  }
+  return names;
+}
+
+export function peLoadConfig(file) {
+  const text = runReadobj(["--coff-load-config", file]);
+  const start = text.indexOf("LoadConfig [");
+  if (start < 0) return null;
+  const block = text.slice(start);
+  const countMatch = block.match(/^\s*GuardCFFunctionCount:\s+(\d+)/m);
+  const guardCFFunctionCount = countMatch ? Number.parseInt(countMatch[1], 10) : 0;
+  let guardFlagsRaw = 0;
+  const guardFlags = [];
+  const flagsMatch = block.match(/GuardFlags\s*\[\s*\(0x([0-9a-fA-F]+)\)([\s\S]*?)\n\s*\]/);
+  if (flagsMatch) {
+    guardFlagsRaw = Number.parseInt(flagsMatch[1], 16);
+    for (const line of flagsMatch[2].split(/\r?\n/)) {
+      const flag = line.trim().match(/^([A-Z0-9_]+)/);
+      if (flag) guardFlags.push(flag[1]);
+    }
+  }
+  return { guardCFFunctionCount, guardFlagsRaw, guardFlags };
 }
 
 export function peSections(file) {

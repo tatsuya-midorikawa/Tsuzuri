@@ -156,6 +156,7 @@ pub(crate) fn type_id_text(
         | Type::Binary(_)
         | Type::Decimal(_)
         | Type::FixedPoint(..)
+        | Type::Rational(_)
         | Type::Simd(_)
         | Type::Bool
         | Type::Unit

@@ -722,8 +722,9 @@ fn lower_expression(
             };
             expression.kind = Function(FunctionRef::User(id));
         }
-        // M01, M02: `ObjC.sel` and `ObjC.literal` read their compile-time string where they are
-        // called, so the call keeps its callee instead of going through a shared wrapper.
+        // M01, M02, W25: `ObjC.sel`, `ObjC.literal` and COM built-ins lower inline at their call
+        // sites (reading compile-time strings/IIDs), so the call keeps its callee instead of going
+        // through a shared wrapper.
         Call(callee, arguments)
             if matches!(
                 &callee.kind,
@@ -731,7 +732,7 @@ fn lower_expression(
                     if matches!(
                         instance.builtin,
                         Builtin::ObjcSel | Builtin::ObjcLiteral | Builtin::ObjcCallBlock
-                    )
+                    ) || instance.builtin.is_com()
             ) =>
         {
             for argument in arguments {

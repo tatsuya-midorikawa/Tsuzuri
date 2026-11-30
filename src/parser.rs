@@ -82,6 +82,7 @@ mod noncanonical;
 /// What follows `extern` at the top level.
 enum ExternDeclaration {
     Type(ExternTypeDecl),
+    Interface(Box<ExternInterfaceDecl>),
     Function(SignatureDecl),
     Class(Box<ExternClassDecl>),
     Category(Box<ExternCategoryDecl>),
@@ -693,6 +694,7 @@ impl Parser<'_> {
             constants: Vec::new(),
             externs: Vec::new(),
             extern_types: Vec::new(),
+            extern_interfaces: Vec::new(),
             extern_classes: Vec::new(),
             extern_categories: Vec::new(),
             extern_protocols: Vec::new(),
@@ -983,6 +985,59 @@ impl Parser<'_> {
                         )?;
                         declaration.trusted = trusted.map(|mark| mark.span);
                         program.extern_protocols.push(*declaration)
+                    }
+                    ExternDeclaration::Interface(mut declaration) => {
+                        if let Some((_, span)) = returns {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MisplacedReturnsRetainedAttribute,
+                                "'@returns_retained' and '@returns_not_retained' apply to an extern function or a member of an extern class whose result is an Objective-C object",
+                                span,
+                            ));
+                        }
+                        if let Some(mark) = &link {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MisplacedLinkAttribute,
+                                "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(weak_span) = weak {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MisplacedWeakAttribute,
+                                "'@weak' applies to an extern function with a link name, an extern class, or a data symbol",
+                                weak_span,
+                            ));
+                        }
+                        if let Some(last_error_span) = last_error {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MisplacedLastErrorAttribute,
+                                "'@last_error' applies to an extern function declaration; remove it or declare the function with 'extern'",
+                                last_error_span,
+                            ));
+                        }
+                        if let Some(count) = counts.first() {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MisplacedCountAttribute,
+                                "'@count' applies to an 'extern' function declaration or a method inside an 'extern interface', not the 'extern interface' header itself",
+                                count.span,
+                            ));
+                        }
+                        if let Some(mark) = trusted {
+                            if let Some(first) = mark.first {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::TrustedInterfaceProperty,
+                                    "'@trusted' on an 'extern interface' takes no properties; write '@trusted' alone",
+                                    first,
+                                ));
+                            }
+                            declaration.trusted = Some(mark.span);
+                            program.trusted.push(TrustedAttribute {
+                                target: declaration.name.clone(),
+                                properties: 0,
+                                span: mark.span,
+                            });
+                        }
+                        program.extern_interfaces.push(*declaration)
                     }
                     ExternDeclaration::Type(declaration) => {
                         if let Some((_, span)) = returns {
@@ -5846,6 +5901,11 @@ impl Parser<'_> {
                 .extern_protocol(doc, visibility, link)
                 .map(|declaration| ExternDeclaration::Protocol(Box::new(declaration)));
         }
+        if matches!(&self.current().kind, TokenKind::Ident(word) if word == "interface") {
+            return self
+                .extern_interface(doc, visibility, link)
+                .map(|declaration| ExternDeclaration::Interface(Box::new(declaration)));
+        }
         if self.eat(&TokenKind::Type) {
             if let Some(link) = &link {
                 let first = link.module.as_ref().map_or(link.span, |(_, span)| *span);
@@ -6331,6 +6391,239 @@ impl Parser<'_> {
             body,
             members,
             trusted: None,
+        })
+    }
+
+    /// `interface Name : Base "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" { methods }` after `extern` (W25).
+    fn extern_interface(
+        &mut self,
+        doc: Option<Documentation>,
+        visibility: Visibility,
+        link: Option<Box<LinkName>>,
+    ) -> Result<ExternInterfaceDecl, Diagnostic> {
+        let syntax = |message: &str, span: Span| {
+            Diagnostic::of(DiagnosticKind::ExternInterfaceSyntax, message, span)
+        };
+        if let Some(link) = link {
+            let first = link.module.as_ref().map_or(link.span, |(_, span)| *span);
+            return Err(Diagnostic::of(
+                DiagnosticKind::ExternInterfaceWithLinkName,
+                "extern interface declarations take no link name; write 'extern interface Name : Base \"IID\" { ... }'",
+                first,
+            ));
+        }
+        self.take();
+        let first = self.ident()?;
+        if matches!(
+            first.text.as_str(),
+            "copy" | "local" | "sync" | "main" | "export"
+        ) && !self.newline_before_current()
+            && matches!(self.current().kind, TokenKind::Ident(_))
+        {
+            return Err(syntax(
+                "an extern interface takes no modifier before its name; write 'extern interface Name : Base \"IID\" { ... }'",
+                first.span,
+            ));
+        }
+        let name = first;
+        if self.at(&TokenKind::Less) || self.at(&TokenKind::Equal) {
+            return Err(syntax(
+                "an extern interface has no type parameters or '=' definition; write 'extern interface Name : Base \"IID\" { ... }'",
+                self.current().span,
+            ));
+        }
+        if !self.eat(&TokenKind::Colon) {
+            return Err(syntax(
+                "an extern interface must declare its base interface after ':', such as ': Com.IUnknown'",
+                if self.at(&TokenKind::End) {
+                    name.span
+                } else {
+                    self.current().span
+                },
+            ));
+        }
+        if !matches!(self.current().kind, TokenKind::Ident(_)) || self.newline_before_current() {
+            return Err(syntax(
+                "expected the base interface after ':', such as 'Com.IUnknown' or another extern interface",
+                self.current().span,
+            ));
+        }
+        let base = self.qualified_ident()?;
+        let base = TypeExpr {
+            kind: TypeExprKind::Named(base.text),
+            span: base.span,
+        };
+        if self.at(&TokenKind::Less) || self.at(&TokenKind::Equal) {
+            return Err(syntax(
+                "the base of an extern interface is an interface name without type arguments or '='",
+                self.current().span,
+            ));
+        }
+        let iid = match &self.current().kind {
+            TokenKind::String(literal) => {
+                let text = match literal {
+                    StringLiteral::Utf8(text) => Some(text.clone()),
+                    StringLiteral::Utf16(units) => String::from_utf16(units).ok(),
+                };
+                let span = self.take().span;
+                let Some(bytes) = text.as_deref().and_then(crate::com::parse_uuid) else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidInterfaceIid,
+                        "expected a 32-digit hexadecimal IID 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' without braces",
+                        span,
+                    ));
+                };
+                (bytes, span)
+            }
+            _ => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidInterfaceIid,
+                    "expected the interface IID string 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' before '{'",
+                    self.current().span,
+                ));
+            }
+        };
+        if !self.at(&TokenKind::LeftBrace) {
+            return Err(syntax(
+                "expected '{' to begin the methods of the extern interface",
+                self.current().span,
+            ));
+        }
+        self.take();
+        let mut methods = Vec::new();
+        loop {
+            while self.eat(&TokenKind::Semicolon) {}
+            if self.eat(&TokenKind::RightBrace) {
+                break;
+            }
+            if methods.len() == crate::com::MAX_INTERFACE_METHODS {
+                return Err(self.error_of(
+                    DiagnosticKind::InterfaceLimit,
+                    format!(
+                        "an extern interface supports at most {} methods",
+                        crate::com::MAX_INTERFACE_METHODS
+                    ),
+                ));
+            }
+            methods.push(self.interface_method()?);
+        }
+        Ok(ExternInterfaceDecl {
+            doc,
+            visibility,
+            name,
+            base,
+            iid,
+            methods,
+            trusted: None,
+        })
+    }
+
+    /// `[doc] {@count(pos, len)} name :: Type` inside an `extern interface` (W25).
+    fn interface_method(&mut self) -> Result<InterfaceMethod, Diagnostic> {
+        let syntax = |message: &str, span: Span| {
+            Diagnostic::of(DiagnosticKind::ExternInterfaceSyntax, message, span)
+        };
+        let doc = self.take_doc();
+        let mut counts = Vec::new();
+        while self.at(&TokenKind::At) {
+            if let Some(mark) = self.count_attribute()? {
+                counts.push((mark.position, mark.length, mark.span));
+                continue;
+            }
+            let attributes = self.attributes()?;
+            if let Some(mark) = attributes.trusted {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TrustedWrongTarget,
+                    "'@trusted' applies to an extern declaration; write it before 'extern interface'",
+                    mark.span,
+                ));
+            }
+            if let Some(mark) = attributes.link {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedLinkAttribute,
+                    "'@link' applies to an extern function declaration with a link name",
+                    mark.span,
+                ));
+            }
+            if let Some(span) = attributes.weak {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedWeakAttribute,
+                    "'@weak' applies to an extern function with a link name, an extern class, or a data symbol",
+                    span,
+                ));
+            }
+            if let Some(span) = attributes.last_error {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedLastErrorAttribute,
+                    "'@last_error' applies to an extern function declaration",
+                    span,
+                ));
+            }
+            if let Some((_, span)) = attributes.returns {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedReturnsRetainedAttribute,
+                    "'@returns_retained' and '@returns_not_retained' apply to an extern function or a member of an extern class whose result is an Objective-C object",
+                    span,
+                ));
+            }
+            if let Some(mark) = attributes.c_layout {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedCLayoutAttribute,
+                    "'@c_layout' applies to a record declaration",
+                    mark.span,
+                ));
+            }
+            return Err(syntax(
+                "a method of an extern interface takes only '@count(position, length)'",
+                self.current().span,
+            ));
+        }
+        if !matches!(self.current().kind, TokenKind::Ident(_)) {
+            return Err(syntax(
+                "expected a method declaration, as in 'show :: Maybe<Hwnd> -> i32'",
+                self.current().span,
+            ));
+        }
+        let name = self.ident()?;
+        if self.at(&TokenKind::Less) {
+            return Err(syntax(
+                "a method of an extern interface has no type parameters",
+                self.current().span,
+            ));
+        }
+        if !self.eat(&TokenKind::DoubleColon) {
+            return Err(syntax(
+                "expected '::' and the method's function type, as in 'count :: unit -> i64'",
+                self.current().span,
+            ));
+        }
+        let outer = std::mem::replace(&mut self.extern_signature, true);
+        let ty = self.type_expr();
+        self.extern_signature = outer;
+        let ty = ty?;
+        let TypeExprKind::Function(mut parameters, result) = ty.kind else {
+            return Err(syntax(
+                "a method of an extern interface has a function type; a method without arguments is 'unit -> R'",
+                ty.span,
+            ));
+        };
+        let mut result = *result;
+        while let TypeExprKind::Function(more, tail) = result.kind {
+            parameters.extend(more);
+            result = *tail;
+        }
+        if self.at(&TokenKind::Equal) {
+            return Err(syntax(
+                "an extern interface declares host vtable methods without '=' implementations",
+                self.current().span,
+            ));
+        }
+        Ok(InterfaceMethod {
+            doc,
+            counts,
+            name,
+            parameters,
+            result,
         })
     }
 

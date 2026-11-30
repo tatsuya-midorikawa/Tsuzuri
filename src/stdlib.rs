@@ -52,6 +52,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Process.tz", include_str!("../std/Process.tz")),
     ("std/Path.tz", include_str!("../std/Path.tz")),
     ("std/Random.tz", include_str!("../std/Random.tz")),
+    ("std/Rational.tz", include_str!("../std/Rational.tz")),
     ("std/Regex.tz", include_str!("../std/Regex.tz")),
     ("std/Result.tc", include_str!("../std/Result.tc")),
     ("std/Seq.tz", include_str!("../std/Seq.tz")),
@@ -102,6 +103,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Blas.tz", include_str!("../std/Blas.tz")),
     ("std/Lapack.tz", include_str!("../std/Lapack.tz")),
     ("std/ObjC.tz", include_str!("../std/ObjC.tz")),
+    ("std/Com.tz", include_str!("../std/Com.tz")),
 ];
 
 /// Module names reserved for the standard library, whether or not a source
@@ -144,6 +146,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Exception",
     "BigInt",
     "Fixed",
+    "Rational",
     "FixedArray",
     "Dyn",
     "Arena",
@@ -219,6 +222,9 @@ pub const RESERVED_MODULES: &[&str] = &[
     // NC12: the explicit backends that call the BLAS and LAPACK library that the program links.
     "Blas",
     "Lapack",
+    // W25: COM interfaces, reference counting and IID constants, a built-in module with the opt-in
+    // std file `std/Com.tz` for its parameterized `Com.Iid<'i>` record.
+    "Com",
 ];
 
 /// The namespace of every std module, as `std::Maybe`. User code cannot
@@ -296,6 +302,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "Fft.Plan"
             | "ObjC.Weak"
             | "ObjC.Block"
+            | "Com.Iid"
     )
 }
 
@@ -525,6 +532,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "Rational",
+        names: &["Rational", "r64", "r128"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "RegexText",
         names: &["RegexText"],
         aliases: &[],
@@ -631,6 +644,13 @@ pub(crate) const OPT_IN: &[OptIn] = &[
     OptIn {
         module: "ObjC",
         names: &["ObjC"],
+        aliases: &[],
+        uses: &[],
+    },
+    // W25 Phase 2: `Com.Iid<'i>` carries a type argument for `REFIID` parameters.
+    OptIn {
+        module: "Com",
+        names: &["Com"],
         aliases: &[],
         uses: &[],
     },
@@ -775,7 +795,8 @@ pub fn sources_for<'a>(
             // Every identifier token is a maximal run of these bytes, or the part of a
             // run after leading digits; scanning both over-approximates the tokens.
             if bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' {
-                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
+                {
                     index += 1;
                 }
                 let start = index;
@@ -784,11 +805,20 @@ pub fn sources_for<'a>(
                 {
                     index += 1;
                 }
-                // Module names are capitalized; the lowercase words that matter are builder aliases.
-                if start < index
-                    && (bytes[start].is_ascii_uppercase() || aliases.contains(&&text[start..index]))
-                {
-                    words.insert(&text[start..index]);
+                // Module names are capitalized; the lowercase words that matter are builder aliases
+                // and exact numeric type names/suffixes (`fix64`, `r64`, `1_000r64`, `1E1_0r64`).
+                if start < index {
+                    let word = &text[start..index];
+                    if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
+                        words.insert(word);
+                    }
+                    if let Some(rest) = word.strip_prefix(['e', 'E']) {
+                        let tail =
+                            rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+                        if aliases.contains(&tail) {
+                            words.insert(tail);
+                        }
+                    }
                 }
             } else {
                 index += 1;
@@ -908,6 +938,11 @@ mod tests {
                 names.push(("type", protocol.name.text.clone()));
             }
         }
+        for iface in &program.extern_interfaces {
+            if iface.visibility == Visibility::Public {
+                names.push(("type", iface.name.text.clone()));
+            }
+        }
         for class in &program.classes {
             names.push(("class", class.name.text.clone()));
         }
@@ -998,6 +1033,7 @@ mod tests {
                             .strip_prefix(&format!("{}.", module.module))
                             .unwrap_or(head);
                         (module.module == "Fixed" && matches!(head, "fix64" | "fix128"))
+                            || (module.module == "Rational" && matches!(head, "r64" | "r128"))
                             || program
                                 .records
                                 .iter()
@@ -1151,7 +1187,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 93);
+        assert_eq!(RESERVED_MODULES.len(), 95);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

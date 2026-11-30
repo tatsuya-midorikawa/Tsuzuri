@@ -150,10 +150,12 @@ pub(super) fn stack_size(ty: &Type, module: &CheckedModule) -> usize {
             }
         }
         Type::Simd(vector) => vector.bytes().max(16),
+        Type::Rational(128) => 32,
         Type::Integer(128, _)
         | Type::Binary(128)
         | Type::Decimal(128)
         | Type::FixedPoint(128, _)
+        | Type::Rational(64)
         | Type::String
         | Type::Utf8String
         | Type::Array(_)
@@ -390,6 +392,7 @@ impl FunctionEmitter<'_, '_> {
                 Type::Integer(128, _)
                     | Type::Decimal(128)
                     | Type::FixedPoint(128, _)
+                    | Type::Rational(_)
                     | Type::Binary(128)
                     | Type::Simd(_)
             )

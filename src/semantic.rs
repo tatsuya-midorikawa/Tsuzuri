@@ -501,6 +501,60 @@ fn define_declarations(
                 .handles
                 .insert(format!("{name}.{}", protocol.name.text), definition);
         }
+        for iface in &program.extern_interfaces {
+            let definition = index.define(plain(
+                &iface.name,
+                SymbolKind::Record,
+                name,
+                iface.header_with(&typed(&iface.name.text)),
+                iface.visibility,
+            ));
+            links
+                .handles
+                .insert(format!("{name}.{}", iface.name.text), definition);
+            let qualified = format!("{name}.{}", iface.name.text);
+            let container = Some(definition);
+            for method in &iface.methods {
+                let send = format!(
+                    "{name}.$com${}${}",
+                    qualified.replace('.', "$"),
+                    method.name.text
+                );
+                let Some(function) = checked.get(&send) else {
+                    continue;
+                };
+                let mut parameters = vec![format!("this: ref {}", iface.name.text)];
+                let takes_nothing = matches!(
+                    method.parameters.as_slice(),
+                    [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "unit"
+                );
+                if !takes_nothing {
+                    parameters.extend(method.parameters.iter().enumerate().map(
+                        |(position, parameter)| {
+                            format!(
+                                "arg{}: {}",
+                                position + 1,
+                                crate::docgen::type_text(parameter)
+                            )
+                        },
+                    ));
+                }
+                let method_def = index.define(Definition {
+                    container,
+                    parameters,
+                    result: crate::docgen::type_text(&method.result),
+                    plain_signature: function.plain_signature(),
+                    ..plain(
+                        &method.name,
+                        SymbolKind::Method,
+                        name,
+                        format!("{}.{}: {}", shown, iface.name.text, method.header()),
+                        iface.visibility,
+                    )
+                });
+                objc_members.insert((qualified.clone(), method.name.text.clone()), method_def);
+            }
+        }
         // M02, M03: a member is a method of its class, category or protocol. Its parameters are
         // those of the send, as the call writes them: the receiver first, then the declared ones,
         // in the words of the declaration (`Self` is the class or protocol that the call names).
@@ -750,6 +804,15 @@ fn define_declarations(
                 .callables
                 .insert(function.qualified_name(), definition);
         }
+        if let TypedExprKind::HostCall(import, _) = &function.body.kind
+            && let Some(com) = &import.com
+            && let Some(member) = com.display.rsplit('.').next()
+            && let Some(&definition) = objc_members.get(&(com.declaring.clone(), member.to_owned()))
+        {
+            links
+                .callables
+                .insert(function.qualified_name(), definition);
+        }
     }
     links
 }
@@ -878,6 +941,30 @@ pub(super) fn collect(
         for category in &program.extern_categories {
             for member in &category.members {
                 index.document(&member.name, member.doc.as_ref());
+            }
+        }
+        for iface in &program.extern_interfaces {
+            index.document(&iface.name, iface.doc.as_ref());
+            index.symbol(
+                &iface.name,
+                23,
+                iface.name.span,
+                iface.header_with(&typed(&iface.name.text)),
+            );
+            type_entry(
+                &mut index,
+                &iface.base,
+                module.name,
+                names,
+                &types,
+                links,
+                true,
+            );
+            for method in &iface.methods {
+                index.document(&method.name, method.doc.as_ref());
+                for ty in method.parameters.iter().chain([&method.result]) {
+                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                }
             }
         }
         for protocol in &program.extern_protocols {

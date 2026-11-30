@@ -99,6 +99,41 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn hash_primitive(&mut self, ty: &Type) -> String {
+        if let Type::Rational(bits) = ty {
+            let tag = if *bits == 64 { 0x3a } else { 0x3b };
+            let state = self.hash_word(OFFSET, &tag.to_string());
+            let pair = self.value(format!("load {{ i{bits}, i{bits} }}, ptr %arg0"));
+            let na = self.value(format!("extractvalue {{ i{bits}, i{bits} }} {pair}, 0"));
+            let da = self.value(format!("extractvalue {{ i{bits}, i{bits} }} {pair}, 1"));
+            let (cn, cd) = if *bits == 64 {
+                let cn_slot = self.slot(&Type::I64);
+                let cd_slot = self.slot(&Type::I64);
+                self.instruction(format!(
+                    "call void @tz_rat64_canonical(ptr {cn_slot}, ptr {cd_slot}, i64 {na}, i64 {da})"
+                ));
+                (
+                    self.value(format!("load i64, ptr {cn_slot}")),
+                    self.value(format!("load i64, ptr {cd_slot}")),
+                )
+            } else {
+                let (nlo, nhi) = self.split_fixed_words(128, &na);
+                let (dlo, dhi) = self.split_fixed_words(128, &da);
+                let cn_lo = self.slot(&Type::Integer(64, false));
+                let cn_hi = self.slot(&Type::Integer(64, false));
+                let cd_lo = self.slot(&Type::Integer(64, false));
+                let cd_hi = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                ));
+                (
+                    self.join_fixed_words(128, &cn_lo, &cn_hi),
+                    self.join_fixed_words(128, &cd_lo, &cd_hi),
+                )
+            };
+            let bytes = (*bits / 8) as usize;
+            let state = self.hash_bits(&state, &cn, *bits, bytes);
+            return self.hash_bits(&state, &cd, *bits, bytes);
+        }
         if let Type::FixedPoint(bits, scale_ty) = ty {
             let Type::Length(scale) = **scale_ty else {
                 unreachable!("specialization substitutes fixed-point scale");

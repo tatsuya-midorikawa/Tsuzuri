@@ -19,6 +19,7 @@ pub mod cache;
 pub mod canonical;
 pub mod capabilities;
 pub mod check;
+pub mod com;
 pub mod copies;
 pub mod coverage;
 pub mod diagnostic;

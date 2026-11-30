@@ -111,7 +111,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | GC・サイクルコレクター | 所有権による決定的な解放という設計目標と矛盾する。循環は C10 の Arena／Handle と Weak で扱う |
 | 例外と巻き戻し、`?` 演算子 | D-10 の方針。ホスト境界の失敗は E14 の opt-in 境界で返し、言語内の失敗は Maybe／Result で表す。2026-11-26 の [D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) で、Objective-C の例外を `Result<R, ObjC.Exception>` と宣言した呼び出しの地点だけで値に変えることを、D-10 の狭い解釈として認めた（[M05](_completed/M05-objc-exception-boundary.md)、2026-11-29 に出荷。境界は呼び出しの形ごとの `noinline` の補助関数で、巻き戻しの表はそこにしかない）。Tsuzuri のフレームの巻き戻しは入れない |
 | 暗黙の fast-math・再結合、GPU・SIMD での黙った精度変更 | 数値の意味を変える。緩い演算は名前で区別した別 API にする（F09、C11） |
-| `unsafe` ブロック・生ポインター型 | 安全性の目標と矛盾する。低水準の処理はホストに置き、E12 の不透明ハンドルと、2026-11-22 の [D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30) に基づく型付きの `extern view`（[W24](_completed/W24-extern-view.md)、完了）・`extern interface`（W25）に限って許可する。2026-11-26 の [D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) で、同じ原則の下で Objective-C のための型付きの `extern class` などを足すことを決めた（`extern class`・`extern category`・`ObjC` と型付きのメッセージ送信は M01・M02 で実装済み（2026-11-27）。autorelease pool・例外境界・物体の出力引数・弱い参照は M05・M10・M23 で実装済み（2026-11-29）。`extern class export`・`extern protocol` と `ObjC.Block` は M03・M04 で実装済み（2026-11-30））。生ポインター型と `unsafe` は引き続き入れない |
+| `unsafe` ブロック・生ポインター型 | 安全性の目標と矛盾する。低水準の処理はホストに置き、E12 の不透明ハンドルと、2026-11-22 の [D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30) に基づく型付きの `extern view`（[W24](_completed/W24-extern-view.md)、完了）・`extern interface`（[W25](_completed/W25-extern-interface-com.md)、完了）に限って許可する。2026-11-26 の [D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) で、同じ原則の下で Objective-C のための型付きの `extern class` などを足すことを決めた（`extern class`・`extern category`・`ObjC` と型付きのメッセージ送信は M01・M02 で実装済み（2026-11-27）。autorelease pool・例外境界・物体の出力引数・弱い参照は M05・M10・M23 で実装済み（2026-11-29）。`extern class export`・`extern protocol` と `ObjC.Block` は M03・M04 で実装済み（2026-11-30））。生ポインター型と `unsafe` は引き続き入れない |
 | 利用者が境界検査を無効にするオプション・unchecked API | 安全性を下げる。検査のコストは F12 の証明と計測で減らす |
 | .NET／JVM ランタイム互換、クラス継承、型プロバイダー | 言語の対象外（[対応状況（旧版）](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/feature-status.md)）。.NET からの利用は E13 のバインディングで行う。[D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の `extern class`（[M01](_completed/M01-objc-class-types.md)、実装済み）は、ホストの Objective-C のクラスの階層を型の検査に写すだけで、Tsuzuri の型に継承は入れない（基底への暗黙の変換はなく、`ObjC.upcast` を書く） |
 | GUI・Web フレームワークの同梱 | ホストの責務。E13 の生成 glue で既存のフレームワークと接続する |
@@ -214,7 +214,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D13 | [補間の穴の一時値（`{s.length}` の `E1013` の解消）](_completed/D13-interpolation-hole-temporaries.md) | P1 | S | – | done（2026-10-23。全 Phase・検証済み） |
 | D14 | [`Text` クラス（`String`／`Utf8String` の API の統一）](_completed/D14-text-class.md) | P2 | L | – | done（全 Phase。`Text` 21 メソッド、opt-in の `RegexText` と `Regex.*_text` 7 関数） |
 | D15 | [10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）](_completed/D15-fixed-point-decimal-primitives.md) | P1 | XL | A16, A23, D01, NC19, NC20, (D16) | done（2026-11-30。Phase 1・2 完遂。`fix64<S>`／`fix128<S>`・`std/Fixed.tz`・27 組み込み関数・整数スカラー OEI・`const def`・`Json`・`Monoids`・`TensorElement`・SIMD 自動ベクトル化と 9 サンプル計測を確認） |
-| D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | todo |
+| D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](_completed/D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | done（2026-11-30。Phase 1・2 完遂。`r64`／`r128`・遅延約分インライン高速経路＋Stein 法 Binary GCD・`std/Rational.tz`・19 公開組み込み関数・整数スカラー OEI・D15 相互 `as` キャスト・`const def`・`Json`・`Monoids`・9 サンプル計測を確認） |
 | D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](_completed/D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | done（2026-11-30。Phase 1〜3 完遂。`@tz_bid32_*`・`@tz_bid64_*` 値渡し高速経路と同 quantum インライン展開、`tz_soft_*` と 500 万件超で 100% ビット一致、100 万要素同 quantum 総和 120.3x 高速化） |
 
 ### E. モジュール・ホスト連携
@@ -366,12 +366,12 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W22 | [静的な関数ポインターの値 `FnPtr<F>`](_completed/W22-fnptr-values.md) | P1 | M | W12 | done |
 | W23 | [コールバックから届くアプリの状態 `Anchor`](_completed/W23-anchor-state.md) | P1 | L | W12 | done |
 | W24 | [`extern view`（ホストが渡したアドレスと C レイアウトの record の型付きの複写）](_completed/W24-extern-view.md) | P1 | M | W15（Phase 2: W21） | done（Phase 1–2: `extern view def` の構文・型検査・インライン NULL/アライメント検証付きロード/ストア・`@c_layout` レコード対応・パディング非破壊・効果解析・`tsuzuri audit` 表示） |
-| W25 | [`extern interface`（COM の vtable のスロット呼び出し）](W25-extern-interface-com.md) | P2 | XL | W19, W21, W24 | todo |
+| W25 | [`extern interface`（COM の vtable のスロット呼び出し）](_completed/W25-extern-interface-com.md) | P2 | XL | W19, W21, W24 | done（2026-11-30。Phase 1〜3 完遂。`@trusted extern interface`・`Com.IUnknown`／`clone`／`cast`／`create`／`iid`・`Com.Iid<I>`・`Result<ZString, i32>`（`CoTaskMemFree`）・MSVC C++ メンバー構造体戻り値・`@count`・Windows SDK COM 実機テストを確認） |
 | W26 | [COM オブジェクトを Tsuzuri で実装する（UI Automation・TSF・ドラッグ＆ドロップのため）](W26-com-objects-in-tsuzuri.md) | P2 | XL | W22, W23, W25 | todo |
 | W27 | [win32metadata（`.winmd`）からの生成器と公式の `win32` パッケージ](W27-win32-package-from-winmd.md) | P2 | XL | W01, W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25 | todo |
 | W28 | [UI を固定した tzroutine（ファイバー）の上で動かすときのスタックと検証](_completed/W28-ui-on-fibers.md) | P2 | M | W06 | done（`tests/windows_ui_fiber.c` の 7 場面 `p`・`a`〜`f` を `main` と `Routine.with_locked_thread` で検証し最大 `84.0 KiB`（予約 1 MiB の 8.2%）、固定ファイバーに `SetThreadStackGuarantee(64 KiB)` を設定） |
 | W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](_completed/W29-callback-latency.md) | P2 | M | W12 | done（`benchmarks/run-callbacks.mjs` による計測と優先 P 再取得 `tzr_acquirep_for(m, 1)`・`npwait_urgent`・`tzr_sysmon_nudge` 導入、`locked-busy` p99 `9.06 ms → 0.038 ms`・`modal` p99 `3.77 ms → 0.137 ms`） |
-| W30 | [Windows の実行ファイルのセキュリティの硬化（ASLR・NX・CET・CFG）](W30-windows-hardening.md) | P2 | M | W07（Phase 2: W25） | todo |
+| W30 | [Windows の実行ファイルのセキュリティの硬化（ASLR・NX・CET・CFG）](_completed/W30-windows-hardening.md) | P2 | M | W07（Phase 2: W25） | done（2026-11-30。Phase 1・2 完遂。`--cet-compat` 既定 `on`・`--cf-guard` 既定 `tables`／opt-in `checks`・`setjmp`/`longjmp` `GuardLongJumpTargetTable` 対応・ハードウェア CET シャドウスタックおよび CFG 実機検証を確認） |
 | W31 | [トップレベルのコードで、最初の `let!`・`do!` より前にループがあると `E1018` になる](_completed/W31-top-level-loop-before-do.md) | P2 | S | – | done |
 | W32 | [書き込みの失敗を黙って捨てる経路を塞ぐ（トップレベルの式の表示、`--overflow-report`）](_completed/W32-silent-write-failures.md) | P2 | S | W08 | done（トップレベル表示を `@write(1, ...)` 直書きにして失敗時は終了コード `1`、Windows の `--overflow-report` を `@tz.trap.write`／`OutputDebugStringW` へ転送） |
 | W33 | [Windows のコマンドラインの分割を CRT（`CommandLineToArgvW`）の規則にそろえる](_completed/W33-windows-command-line-splitting.md) | P2 | M | – | done（`arguments-split.h` を UCRT の `wmain` 規則に統一し、`def main :: Array<string> -> i32` と `Env.args` を実 UCRT と完全一致） |
@@ -1435,12 +1435,12 @@ C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの
 
 ## 追加チケット（2026-11-29。高速・厳密な小数数値基盤：D15〜D17）
 
-「`f32`／`f64` の誤差と `d32`／`d64` の速度低下に対し、高速かつ誤差が生じない小数数値型を実現する 3 つのアプローチ」の検討（HEAD `fc5d77ac`）と、利用者の指示「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを `_features` に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」に基づき、[D15](_completed/D15-fixed-point-decimal-primitives.md)・[D16](D16-rational-primitives.md)・[D17](_completed/D17-decimal-bid-fast-path.md) を起票した。共通の記録は [GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17) にある。
+「`f32`／`f64` の誤差と `d32`／`d64` の速度低下に対し、高速かつ誤差が生じない小数数値型を実現する 3 つのアプローチ」の検討（HEAD `fc5d77ac`）と、利用者の指示「現実的に「高速＆誤差なし」を実現する3つのアプローチの実装を進めるためのチケットを `_features` に作成してください。なお、1. と 2. は新しいプリミティブ型として実装してください。」に基づき、[D15](_completed/D15-fixed-point-decimal-primitives.md)・[D16](_completed/D16-rational-primitives.md)・[D17](_completed/D17-decimal-bid-fast-path.md) を起票した。共通の記録は [GUIDE D-69](GUIDE.md#d-69-高速厳密な小数数値基盤10進固定小数点プリミティブ有理数プリミティブd32d64-bid-高速化d15d17) にある。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
 | 言語 | [D15](_completed/D15-fixed-point-decimal-primitives.md) | コンパイル時固定スケール $10^{-S}$ を持つ 10進固定小数点プリミティブ型 `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）と opt-in `std/Fixed.tz`（`div_exact`／`mul_exact`／`rescale_exact` 等・整数スカラー OEI）を導入し、10進表現・加減算誤差ゼロと整数 1 命令・SIMD 速度を両立する | 実装完了（D-69） |
-| 言語 | [D16](D16-rational-primitives.md) | 分子・分母ペアを値型で持つ固定幅有理数プリミティブ型 `r64`・`r128` と opt-in `std/Rational.tz`（連分数近似 `approximate` 等）を導入し、表現非依存の遅延約分インライン経路＋Binary GCD により `1/3` 等の循環小数も含む四則演算の丸め誤差ゼロと高速実行を両立する | プリミティブ型化は承認済み（D-69）。D1〜D5 は既定案 |
+| 言語 | [D16](_completed/D16-rational-primitives.md) | 分子・分母ペアを値型で持つ固定幅有理数プリミティブ型 `r64`・`r128` と opt-in `std/Rational.tz`（連分数近似 `approximate` 等）を導入し、表現非依存の遅延約分インライン経路＋Binary GCD により `1/3` 等の循環小数も含む四則演算の丸め誤差ゼロと高速実行を両立する | 実装完了（D-69） |
 | 性能 | [D17](_completed/D17-decimal-bid-fast-path.md) | 既存の `d32`／`d64` の演算・比較・`Math`・`Hash`・変換・表示解析を、`alloca` ポインタ渡しと 5.6 KB 多倍長配列 `tzrt_big` 経由から SSA 値渡し（`i32`／`i64`）＋`u64`／`u128` レジスタ完結の `@tz_bid32_*`／`@tz_bid64_*` へ置き換え、全ビット一致を維持したまま高速化する | 実装完了 |
 
 ### 進め方

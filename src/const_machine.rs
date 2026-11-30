@@ -303,7 +303,7 @@ impl<'a> Run<'a, '_> {
             return self.constant(id, span);
         }
         match &expression.kind {
-            K::Int(_) | K::Float(_) | K::String(_) | K::Bool(_) | K::Unit => {
+            K::Int(_) | K::Float(_) | K::Rational(_) | K::String(_) | K::Bool(_) | K::Unit => {
                 self.stack
                     .push(Value::leaf(expression.kind.clone(), expression));
             }
@@ -320,9 +320,22 @@ impl<'a> Run<'a, '_> {
                 self.stack.push(Value::leaf(kind, expression));
             }
             K::GenericFloat(value) => {
-                let value = crate::numeric::float_literal(value, &expression.ty, span)?;
-                self.stack
-                    .push(Value::leaf(TypedExprKind::Float(value), expression));
+                let kind = if let Some((bits, scale)) = expression.ty.fixed_point_scale() {
+                    TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                        value, bits, scale, false, span,
+                    )?)
+                } else if let Type::Rational(bits) = expression.ty {
+                    TypedExprKind::Rational(Box::new(crate::numeric::rational_literal(
+                        value, bits, false, span,
+                    )?))
+                } else {
+                    TypedExprKind::Float(crate::numeric::float_literal(
+                        value,
+                        &expression.ty,
+                        span,
+                    )?)
+                };
+                self.stack.push(Value::leaf(kind, expression));
             }
             K::Local(id) => {
                 let size = self

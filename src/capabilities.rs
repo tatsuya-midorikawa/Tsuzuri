@@ -478,7 +478,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 51] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 52] = [
     "Net.__classify",
     // NC11: releasing a mapping, copying element storage and lending mapped memory touch only memory.
     "Os.__unmap",
@@ -487,6 +487,8 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 51] = [
     "TensorIO.__mmap_slice",
     // D15: fixed-point integer scalar division helper touches only registers/stack.
     "Fixed.__scalar_div",
+    // D16: rational integer scalar operator helper touches only registers/stack.
+    "Rational.__scalar_op",
     "Unicode.__table_length",
     "Unicode.__table_entry",
     "Array.__set",
@@ -652,6 +654,33 @@ pub fn analyze_with_limits(
             _ => None,
         }
     };
+    let com_interface = |ty: &crate::check::Type| -> Option<String> {
+        use crate::check::Type;
+        let types = module.types();
+        let mut ty = ty;
+        while let Type::Reference(inner, _) = ty {
+            ty = inner;
+        }
+        if let Some((_, Some(iface))) = crate::abi::com_out_result(ty, &types) {
+            ty = iface;
+        }
+        if let Some(target) = ty.com_iid_target(&types) {
+            ty = target;
+        }
+        let ty = crate::abi::std_maybe_payload(ty, &types).unwrap_or(ty);
+        let ty = match ty {
+            Type::Reference(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        match ty {
+            Type::Handle(name, kind)
+                if kind.interface() && module.com.interfaces.contains_key(name.as_ref()) =>
+            {
+                Some(name.to_string())
+            }
+            _ => None,
+        }
+    };
     let mut nodes = 0usize;
     for (id, function) in functions.iter().enumerate() {
         let mut stack = vec![&function.body];
@@ -719,6 +748,29 @@ pub fn analyze_with_limits(
                         if !named && calls.is_some() {
                             objc_uses[id].push((
                                 crate::syntax::OBJC_OBJECT.to_owned(),
+                                expression.span,
+                                calls,
+                            ));
+                        }
+                    }
+                    if instance.builtin.is_com() {
+                        let calls = matches!(
+                            instance.builtin,
+                            crate::check::Builtin::ComClone
+                                | crate::check::Builtin::ComCast
+                                | crate::check::Builtin::ComCreate
+                        )
+                        .then_some(instance.builtin.name());
+                        let mut named = false;
+                        for ty in &instance.types {
+                            if let Some(iface) = com_interface(ty) {
+                                objc_uses[id].push((iface, expression.span, calls));
+                                named = true;
+                            }
+                        }
+                        if !named && calls.is_some() {
+                            objc_uses[id].push((
+                                crate::syntax::COM_IUNKNOWN.to_owned(),
                                 expression.span,
                                 calls,
                             ));
@@ -877,7 +929,9 @@ pub fn analyze_with_limits(
             sites.entry(key).or_insert(site);
         };
         for (class, span, calls) in &objc_uses[id] {
-            if module.objc.classes.contains_key(class) || module.objc.protocols.contains_key(class)
+            if module.objc.classes.contains_key(class)
+                || module.objc.protocols.contains_key(class)
+                || module.com.interfaces.contains_key(class)
             {
                 class_uses.entry(class.clone()).or_default().insert((
                     span.source.unwrap_or(usize::MAX),
@@ -885,7 +939,7 @@ pub fn analyze_with_limits(
                     span.end,
                 ));
             }
-            // Retaining and the checked cast call the Objective-C runtime (M01 spec 6).
+            // Retaining, the checked cast, and COM built-ins call external code (M01, W25).
             if let Some(callee) = calls {
                 add(Site {
                     capability: Capability::Ffi,
@@ -899,7 +953,8 @@ pub fn analyze_with_limits(
                         .classes
                         .get(class)
                         .map(|info| info.span)
-                        .or_else(|| module.objc.protocols.get(class).map(|info| info.span)),
+                        .or_else(|| module.objc.protocols.get(class).map(|info| info.span))
+                        .or_else(|| module.com.interfaces.get(class).map(|info| info.span)),
                     primitive: None,
                 });
             }
@@ -932,15 +987,38 @@ pub fn analyze_with_limits(
                 });
                 continue;
             }
+            if let TypedExprKind::HostCall(import, _) = &functions[target].body.kind
+                && let Some(com) = &import.com
+            {
+                for used in [&com.owner, &com.declaring] {
+                    class_uses.entry(used.clone()).or_default().insert((
+                        span.source.unwrap_or(usize::MAX),
+                        span.start,
+                        span.end,
+                    ));
+                }
+                add(Site {
+                    capability: Capability::Ffi,
+                    span,
+                    callee: com.display.clone(),
+                    function: function.clone(),
+                    scope,
+                    via: Vec::new(),
+                    source_span: Some(functions[target].span),
+                    primitive: None,
+                });
+                continue;
+            }
             if is_extern(target) {
-                // M01: a call of an extern function that takes or returns a class uses it.
+                // M01, W25: a call of an extern function that takes or returns a class or COM
+                // interface uses it.
                 let signature = &functions[target].signature;
                 for ty in signature
                     .parameters
                     .iter()
                     .chain(std::iter::once(&signature.result))
                 {
-                    if let Some(class) = objc_class(ty) {
+                    if let Some(class) = objc_class(ty).or_else(|| com_interface(ty)) {
                         class_uses.entry(class).or_default().insert((
                             span.source.unwrap_or(usize::MAX),
                             span.start,
@@ -1150,7 +1228,7 @@ pub fn analyze_with_limits(
         let TypedExprKind::HostCall(import, _) = &function.body.kind else {
             continue;
         };
-        if import.objc.is_some() {
+        if import.objc.is_some() || import.com.is_some() {
             continue;
         }
         // NC12: an extern function that std declares is no declaration of a package. A program
@@ -1289,6 +1367,39 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("category"),
+        });
+    }
+    // W25: one row for each `extern interface`, with `{<IID>}` as its symbol and the uses of its
+    // methods, `Com.*` built-ins, and `extern` functions whose signatures name it.
+    for (qualified, info) in &module.com.interfaces {
+        let uses = class_uses
+            .remove(qualified)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(source, start, end)| Span {
+                start,
+                end,
+                source: (source != usize::MAX).then_some(source),
+            })
+            .collect();
+        extern_uses.push(ExternUse {
+            function: usize::MAX,
+            name: qualified.rsplit('.').next().unwrap_or(qualified).to_owned(),
+            symbol: format!("{{{}}}", crate::com::format_uuid(&info.iid)),
+            view: None,
+            data: None,
+            package: info
+                .span
+                .source
+                .and_then(|source| sources.get(source))
+                .and_then(|source| source.package.clone()),
+            span: info.span,
+            trusted: info.trusted.then_some(0),
+            link: None,
+            framework: None,
+            weak: false,
+            uses,
+            objc: Some("interface"),
         });
     }
     extern_uses.sort_by(|left, right| {

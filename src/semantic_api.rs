@@ -21,6 +21,7 @@ pub struct ResolvedApi {
     pub(crate) public_names: BTreeMap<String, String>,
     pub(crate) classes: BTreeMap<Key, String>,
     pub(crate) contracts: BTreeMap<Key, String>,
+    pub(crate) interface_bases: BTreeMap<String, Option<String>>,
 }
 
 fn expression(ty: &Type, types: &TypeContext<'_>) -> TypeExpr {
@@ -340,6 +341,47 @@ pub(in crate::check) fn collect(
             result
                 .signatures
                 .insert(key(declaration.name.span), signature(&resolved, types));
+        }
+        for declaration in &program.extern_interfaces {
+            let base_ty = resolve_type(&declaration.base, name, names)?;
+            result
+                .annotations
+                .insert(key(declaration.base.span), expression(&base_ty, types));
+            let shown_module = names.module_display(name);
+            let resolved_parent = match &base_ty {
+                Type::Handle(base_qname, HandleKind::Interface)
+                    if &**base_qname != "Com.IUnknown" =>
+                {
+                    base_qname
+                        .rsplit_once('.')
+                        .map(|(bmod, biface)| format!("{}.{biface}", names.module_display(bmod)))
+                }
+                _ => None,
+            };
+            result.interface_bases.insert(
+                format!("{shown_module}.{}", declaration.name.text),
+                resolved_parent,
+            );
+            for method in &declaration.methods {
+                let parameters = method
+                    .parameters
+                    .iter()
+                    .map(|ty| {
+                        let ty = match &ty.kind {
+                            TypeExprKind::Own(inner) => inner.as_ref(),
+                            _ => ty,
+                        };
+                        resolve_type(ty, name, names)
+                    })
+                    .collect::<Result<_, _>>()?;
+                let resolved = Signature {
+                    parameters,
+                    result: resolve_type(&method.result, name, names)?,
+                };
+                result
+                    .signatures
+                    .insert(key(method.name.span), signature(&resolved, types));
+            }
         }
         for declaration in &program.records {
             let Some(record) = records.get(format!("{name}.{}", declaration.name.text).as_str())

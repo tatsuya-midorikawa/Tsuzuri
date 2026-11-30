@@ -149,6 +149,9 @@ pub enum Type {
     /// `fix64<S>` or `fix128<S>` (D15): exact decimal fixed-point scaled by `10^-S`, stored as a
     /// single signed `i64` or `i128`. `scale` is `Length(S)`, `Variable("#S")`, or `Infer(id)`.
     FixedPoint(u16, Box<Type>),
+    /// `r64` or `r128` (D16): exact fixed-width rational `(num, den)` with symmetric range
+    /// `|p| <= 2^(bits-1)-1, 1 <= d <= 2^(bits-1)-1`, stored as `{ i64, i64 }` or `{ i128, i128 }`.
+    Rational(u16),
     Simd(crate::simd::SimdType),
     Bool,
     Unit,
@@ -553,6 +556,7 @@ impl Type {
             Self::FixedPoint(bits, scale) => {
                 format!("fix{bits}<{}>", scale.display_with(names))
             }
+            Self::Rational(bits) => format!("r{bits}"),
             Self::FixedArray(element, length) => {
                 format!(
                     "[{}; {}]",
@@ -676,8 +680,16 @@ impl Type {
     pub fn is_numeric(&self) -> bool {
         matches!(
             self,
-            Self::Integer(..) | Self::Binary(_) | Self::Decimal(_) | Self::FixedPoint(..)
+            Self::Integer(..)
+                | Self::Binary(_)
+                | Self::Decimal(_)
+                | Self::FixedPoint(..)
+                | Self::Rational(_)
         )
+    }
+
+    pub fn is_rational(&self) -> bool {
+        matches!(self, Self::Rational(_))
     }
 
     pub fn is_fixed_point(&self) -> bool {
@@ -722,7 +734,8 @@ impl Type {
                 | HandleKind::Main
                 | HandleKind::ObjcLocal
                 | HandleKind::ObjcSync
-                | HandleKind::ObjcMain,
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             )
             // Sharing is explicit (`Rc.share`), never an implicit copy (C10).
             | Self::Shared(..)
@@ -770,8 +783,9 @@ impl Type {
             // A fixed-length array owns nothing but its elements (A16).
             Self::FixedArray(element, _) => element.needs_drop(types),
             Self::Tuple(elements) => elements.iter().any(|ty| ty.needs_drop(types)),
-            // An Objective-C object value owns one strong reference, which its drop releases (M01).
-            Self::Handle(_, kind) => kind.objc(),
+            // An Objective-C object value or COM interface value owns one strong reference,
+            // which its drop releases (M01, W25).
+            Self::Handle(_, kind) => kind.objc() || kind.interface(),
             _ => false,
         }
     }
@@ -779,6 +793,24 @@ impl Type {
     /// Whether this is an Objective-C object type: an `extern class` or `ObjC.Object` (M01).
     pub fn is_objc_object(&self) -> bool {
         matches!(self, Self::Handle(_, kind) if kind.objc())
+    }
+
+    /// Whether this is a COM interface type: an `extern interface` or `Com.IUnknown` (W25).
+    pub fn is_com_interface(&self) -> bool {
+        matches!(self, Self::Handle(_, kind) if kind.interface())
+    }
+
+    /// W25 Phase 2: `I` when this is the std `Com.Iid<I>`.
+    pub fn com_iid_target<'a>(&'a self, types: &TypeContext<'_>) -> Option<&'a Type> {
+        match self {
+            Self::Record(id, arguments)
+                if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "Com.Iid" =>
+            {
+                arguments.first()
+            }
+            _ => None,
+        }
     }
 
     /// Whether this is `ObjC.Class` or `ObjC.Sel`, the copy handles of the Objective-C runtime
@@ -1238,7 +1270,8 @@ impl Type {
                 | HandleKind::Main
                 | HandleKind::ObjcLocal
                 | HandleKind::ObjcSync
-                | HandleKind::ObjcMain,
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             ) => false,
             // Function values are Send whatever they capture, so they hold only values that may
             // move to another tzroutine: an `Arc` whose value tzroutines may share, never an `Rc` (C10).
@@ -1302,7 +1335,11 @@ impl Type {
             | Self::Reference(..)
             | Self::Handle(
                 _,
-                HandleKind::Local | HandleKind::Main | HandleKind::ObjcLocal | HandleKind::ObjcMain,
+                HandleKind::Local
+                | HandleKind::Main
+                | HandleKind::ObjcLocal
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             ) => false,
             Self::Dyn(dyn_type) => dyn_type.send && !dyn_type.borrowed,
             // Rc counts are not atomic. As in Rust, an `Arc<T>` is Send when `T` is Send and
@@ -1331,6 +1368,7 @@ impl Type {
             | Self::Binary(_)
             | Self::Decimal(_)
             | Self::FixedPoint(..)
+            | Self::Rational(_)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1454,7 +1492,8 @@ impl Type {
                 | HandleKind::Local
                 | HandleKind::Main
                 | HandleKind::ObjcLocal
-                | HandleKind::ObjcMain,
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
             ) => false,
             Self::Handle(_, HandleKind::Copy | HandleKind::ObjcSync) => true,
             Self::Reference(value, false) => value.can_sync(types),
@@ -1468,6 +1507,7 @@ impl Type {
             | Self::Binary(_)
             | Self::Decimal(_)
             | Self::FixedPoint(..)
+            | Self::Rational(_)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1939,6 +1979,29 @@ pub enum Builtin {
     FixedRound,
     FixedRoundEven,
     FixedScalarDiv,
+    /// D16: `Rational` module builtins (`make` / `checked_make`, `num` / `den` / `to_pair`,
+    /// `reciprocal` / `checked_reciprocal`, `abs`, `powi`, rounding, `checked_*`, `approximate`,
+    /// and private `Rational.__scalar_op`).
+    RationalMake,
+    RationalCheckedMake,
+    RationalNum,
+    RationalDen,
+    RationalToPair,
+    RationalReciprocal,
+    RationalCheckedReciprocal,
+    RationalAbs,
+    RationalPowi,
+    RationalFloor,
+    RationalCeil,
+    RationalTrunc,
+    RationalRound,
+    RationalRoundEven,
+    RationalCheckedAdd,
+    RationalCheckedSub,
+    RationalCheckedMul,
+    RationalCheckedDiv,
+    RationalApproximate,
+    RationalScalarOp,
     /// `Dyn.of :: 'a -> 'b`, where the expected type `'b` is a `dyn` type whose classes `'a`
     /// implements (A14). Only a direct application with one argument type-checks.
     DynOf,
@@ -2009,6 +2072,14 @@ pub enum Builtin {
     /// `ObjC.call_block :: ref ObjC.Block<F> -> F` (M04 Phase 2): invokes a Block directly with
     /// all its arguments.
     ObjcCallBlock,
+    /// `Com.clone :: ref I -> I` (W25): calls vtable slot 1 (`AddRef`) and returns a new owned reference.
+    ComClone,
+    /// `Com.cast :: ref I -> Result<J, i32>` (W25): calls vtable slot 0 (`QueryInterface`) with `J`'s IID.
+    ComCast,
+    /// `Com.create :: string -> i32u -> Result<I, i32>` (W25): calls `CoCreateInstance` on Windows.
+    ComCreate,
+    /// `Com.iid :: Com.Iid<I>` (W25 Phase 2): type-checked `REFIID` constant for interface `I`.
+    ComIid,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2517,6 +2588,8 @@ pub enum BuiltinType {
     FixedArrayOf(Box<BuiltinType>),
     /// D15: the underlying signed integer (`i64` or `i128`) of `fix64<S>` / `fix128<S>`.
     FixedRawOf(Box<BuiltinType>),
+    /// D16: the component signed integer (`i64` or `i128`) of `r64` / `r128`.
+    RationalIntOf(Box<BuiltinType>),
 }
 
 #[derive(Clone, Debug)]
@@ -2690,6 +2763,26 @@ impl Builtin {
         Self::FixedRound,
         Self::FixedRoundEven,
         Self::FixedScalarDiv,
+        Self::RationalMake,
+        Self::RationalCheckedMake,
+        Self::RationalNum,
+        Self::RationalDen,
+        Self::RationalToPair,
+        Self::RationalReciprocal,
+        Self::RationalCheckedReciprocal,
+        Self::RationalAbs,
+        Self::RationalPowi,
+        Self::RationalFloor,
+        Self::RationalCeil,
+        Self::RationalTrunc,
+        Self::RationalRound,
+        Self::RationalRoundEven,
+        Self::RationalCheckedAdd,
+        Self::RationalCheckedSub,
+        Self::RationalCheckedMul,
+        Self::RationalCheckedDiv,
+        Self::RationalApproximate,
+        Self::RationalScalarOp,
         Self::DynOf,
         Self::FnPtrOf,
         Self::AnchorCreate,
@@ -2718,6 +2811,10 @@ impl Builtin {
         Self::ObjcBlock,
         Self::ObjcCopyBlock,
         Self::ObjcCallBlock,
+        Self::ComClone,
+        Self::ComCast,
+        Self::ComCreate,
+        Self::ComIid,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -3136,6 +3233,26 @@ impl Builtin {
             Self::FixedRound => "Fixed.round",
             Self::FixedRoundEven => "Fixed.round_even",
             Self::FixedScalarDiv => "Fixed.__scalar_div",
+            Self::RationalMake => "Rational.make",
+            Self::RationalCheckedMake => "Rational.checked_make",
+            Self::RationalNum => "Rational.num",
+            Self::RationalDen => "Rational.den",
+            Self::RationalToPair => "Rational.to_pair",
+            Self::RationalReciprocal => "Rational.reciprocal",
+            Self::RationalCheckedReciprocal => "Rational.checked_reciprocal",
+            Self::RationalAbs => "Rational.abs",
+            Self::RationalPowi => "Rational.powi",
+            Self::RationalFloor => "Rational.floor",
+            Self::RationalCeil => "Rational.ceil",
+            Self::RationalTrunc => "Rational.trunc",
+            Self::RationalRound => "Rational.round",
+            Self::RationalRoundEven => "Rational.round_even",
+            Self::RationalCheckedAdd => "Rational.checked_add",
+            Self::RationalCheckedSub => "Rational.checked_sub",
+            Self::RationalCheckedMul => "Rational.checked_mul",
+            Self::RationalCheckedDiv => "Rational.checked_div",
+            Self::RationalApproximate => "Rational.approximate",
+            Self::RationalScalarOp => "Rational.__scalar_op",
             Self::DynOf => "Dyn.of",
             Self::FnPtrOf => "FnPtr.of",
             Self::AnchorCreate => "Anchor.create",
@@ -3164,6 +3281,10 @@ impl Builtin {
             Self::ObjcBlock => "ObjC.block",
             Self::ObjcCopyBlock => "ObjC.copy_block",
             Self::ObjcCallBlock => "ObjC.call_block",
+            Self::ComClone => "Com.clone",
+            Self::ComCast => "Com.cast",
+            Self::ComCreate => "Com.create",
+            Self::ComIid => "Com.iid",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -4061,6 +4182,82 @@ impl Builtin {
                 a(),
                 Vec::new(),
             ),
+            Self::RationalMake => (
+                vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ],
+                a(),
+                Vec::new(),
+            ),
+            Self::RationalCheckedMake => (
+                vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalNum | Self::RationalDen => (
+                vec![a()],
+                BuiltinType::RationalIntOf(Box::new(a())),
+                Vec::new(),
+            ),
+            Self::RationalToPair => (
+                vec![a()],
+                BuiltinType::Tuple(vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ]),
+                Vec::new(),
+            ),
+            Self::RationalReciprocal
+            | Self::RationalAbs
+            | Self::RationalFloor
+            | Self::RationalCeil
+            | Self::RationalTrunc
+            | Self::RationalRound
+            | Self::RationalRoundEven => (vec![a()], a(), Vec::new()),
+            Self::RationalCheckedReciprocal => (
+                vec![a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalPowi => (vec![Concrete(Type::I32), a()], a(), Vec::new()),
+            Self::RationalCheckedAdd
+            | Self::RationalCheckedSub
+            | Self::RationalCheckedMul
+            | Self::RationalCheckedDiv => (
+                vec![a(), a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalApproximate => (
+                vec![BuiltinType::RationalIntOf(Box::new(a())), a()],
+                a(),
+                Vec::new(),
+            ),
+            Self::RationalScalarOp => (
+                vec![
+                    a(),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    Concrete(Type::I32),
+                ],
+                a(),
+                Vec::new(),
+            ),
             // The classes of the expected `dyn` type become constraints in `Checker::dyn_of`.
             Self::DynOf => (vec![a()], Var("b"), Vec::new()),
             Self::FnPtrOf => (vec![a()], BuiltinType::FnPtr(Box::new(a())), Vec::new()),
@@ -4185,6 +4382,34 @@ impl Builtin {
                     false,
                 )],
                 Var("f"),
+                Vec::new(),
+            ),
+            Self::ComClone => (vec![Reference(Box::new(a()), false)], a(), Vec::new()),
+            Self::ComCast => (
+                vec![Reference(Box::new(a()), false)],
+                BuiltinType::Std {
+                    module: "Result",
+                    name: "Result",
+                    args: vec![Var("b"), Concrete(Type::I32)],
+                },
+                Vec::new(),
+            ),
+            Self::ComCreate => (
+                vec![Concrete(Type::String), Concrete(Type::Integer(32, false))],
+                BuiltinType::Std {
+                    module: "Result",
+                    name: "Result",
+                    args: vec![a(), Concrete(Type::I32)],
+                },
+                Vec::new(),
+            ),
+            Self::ComIid => (
+                vec![Concrete(Type::Unit)],
+                BuiltinType::Std {
+                    module: "Com",
+                    name: "Iid",
+                    args: vec![a()],
+                },
                 Vec::new(),
             ),
             Self::ZStringLiteral => (
@@ -4970,7 +5195,8 @@ impl BuiltinType {
             | Self::SimdLane(ty, _)
             | Self::SimdMask(ty)
             | Self::FixedArrayOf(ty)
-            | Self::FixedRawOf(ty) => ty.variables(found),
+            | Self::FixedRawOf(ty)
+            | Self::RationalIntOf(ty) => ty.variables(found),
             Self::Function(parameters, result) => {
                 parameters.iter().for_each(|ty| ty.variables(found));
                 result.variables(found);
@@ -5094,6 +5320,14 @@ impl Builtin {
                 self,
                 Self::ObjcWithAutoreleasePool | Self::ObjcExceptionName | Self::ObjcExceptionReason
             )
+    }
+
+    /// Whether this is a built-in of `Com`, lowered inline in `llvm_com.rs` (W25).
+    pub(crate) fn is_com(self) -> bool {
+        matches!(
+            self,
+            Self::ComClone | Self::ComCast | Self::ComCreate | Self::ComIid
+        )
     }
 
     pub(crate) fn is_anchor(self) -> bool {
@@ -5872,6 +6106,8 @@ pub struct CheckedModule {
     pub(crate) compound_assigns: CompoundOwnershipMeta,
     /// M01, M02: the `extern class` and `extern category` declarations. Empty without them.
     pub objc: crate::objc::ObjcClasses,
+    /// W25: the `extern interface` declarations. Empty without them.
+    pub com: crate::com::ComInterfaces,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -6327,6 +6563,11 @@ pub struct HostImport {
     /// exception boundary, which returns `Error` with the object that the callee threw. The C
     /// function returns `R` (`c_result`).
     pub objc_boundary: bool,
+    /// W25: a COM vtable slot call for one method of an `extern interface`.
+    pub com: Option<Box<crate::com::ComSlotCall>>,
+    /// W25: a COM `[out]` HRESULT return convention (`Result<J, i32>`, `Result<Maybe<J>, i32>`,
+    /// or `Result<ZString, i32>`).
+    pub com_out: Option<crate::com::ComOutKind>,
 }
 
 impl HostImport {
@@ -6356,7 +6597,7 @@ impl HostImport {
 
     /// Whether calls lower inline at each call site without a standalone function body or C prototype.
     pub fn lowers_inline(&self) -> bool {
-        self.view.is_some() || self.data.is_some() || self.objc.is_some()
+        self.view.is_some() || self.data.is_some() || self.objc.is_some() || self.com.is_some()
     }
 
     /// An extern view or a data symbol: code that the compiler itself writes to read or write
@@ -6383,6 +6624,7 @@ pub enum TypedExprKind {
     Error,
     Int(u128),
     Float(String),
+    Rational(Box<(i128, i128)>),
     String(StringLiteral),
     Bool(bool),
     Unit,
@@ -6601,6 +6843,7 @@ impl TypedExpr {
         match &self.kind {
             TypedExprKind::Int(_)
             | TypedExprKind::Float(_)
+            | TypedExprKind::Rational(_)
             | TypedExprKind::String(_)
             | TypedExprKind::Bool(_)
             | TypedExprKind::Unit
@@ -6611,6 +6854,7 @@ impl TypedExpr {
                 inner.kind,
                 TypedExprKind::Int(_)
                     | TypedExprKind::Float(_)
+                    | TypedExprKind::Rational(_)
                     | TypedExprKind::GenericInteger(_, _)
                     | TypedExprKind::GenericFloat(_)
             ),
@@ -7255,6 +7499,12 @@ struct Names {
     /// The qualified names of the `extern class export` declarations whose members bind a top-level
     /// function id via `= impl` (M03).
     objc_impl_classes: BTreeMap<usize, BTreeSet<String>>,
+    /// W25: resolved `extern interface` declarations. Empty in a program without them.
+    com: crate::com::ComInterfaces,
+    /// W25: whether some type expression named `Com.IUnknown` (thread-bound like `extern type local`).
+    com_iunknown_used: std::sync::atomic::AtomicBool,
+    /// W25: synthetic function id for `(owner_interface, method_name)`.
+    com_calls: BTreeMap<(String, String), usize>,
     /// Number of type parameters of each record declaration, by record id.
     record_arities: Vec<usize>,
     /// The qualified name of each record declaration, by record id: the canonical order of anonymous
@@ -8525,9 +8775,23 @@ impl Names {
         }
     }
 
+    /// W25: the qualified name of the `extern interface` that `path` names from `module`.
+    fn com_interface(&self, module: &str, path: &str, span: Span) -> Option<String> {
+        if self.com.is_empty() {
+            return None;
+        }
+        match self.quiet_named_type(module, path, span)? {
+            NamedType::Handle(info)
+                if self.com.interfaces.contains_key(&info.name) && info.visible_from(module) =>
+            {
+                Some(info.name.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn type_choice(&self, module: &str, name: &str) -> Choice<NamedType<'_>> {
-        // M01: `ObjC.Object`, `ObjC.Class` and `ObjC.Sel` belong to a built-in module without a
-        // source file, which no module search finds; so does `ObjC.Exception` (M05).
+        // M01, W25: `ObjC.*` and `Com.IUnknown` belong to built-in modules, resolved directly.
         let builtin = name.strip_prefix(KEY_PATH).unwrap_or(name);
         if matches!(
             builtin,
@@ -8535,6 +8799,7 @@ impl Names {
                 | crate::syntax::OBJC_CLASS
                 | crate::syntax::OBJC_SEL
                 | crate::syntax::OBJC_EXCEPTION
+                | crate::syntax::COM_IUNKNOWN
         ) && let Some(info) = self.handles.get(builtin)
         {
             return Choice::Found(NamedType::Handle(info), 0);
@@ -9768,6 +10033,8 @@ fn check_modules_collect(
                     returns_retained: false,
                     objc: None,
                     objc_boundary: false,
+                    com: None,
+                    com_out: None,
                 }
             } else if external.view {
                 HostImport {
@@ -9786,6 +10053,8 @@ fn check_modules_collect(
                     returns_retained: false,
                     objc: None,
                     objc_boundary: false,
+                    com: None,
+                    com_out: None,
                 }
             } else if let Some(link) = &external.link {
                 if let Some(error) = crate::abi::link_name_error(link) {
@@ -9810,6 +10079,8 @@ fn check_modules_collect(
                     returns_retained: false,
                     objc: None,
                     objc_boundary: false,
+                    com: None,
+                    com_out: None,
                 }
             } else {
                 let native_symbol = format!(
@@ -9836,6 +10107,8 @@ fn check_modules_collect(
                     returns_retained: false,
                     objc: None,
                     objc_boundary: false,
+                    com: None,
+                    com_out: None,
                 }
             };
             if !external.constraints.is_empty() || !external.regions.is_empty() {
@@ -10182,20 +10455,46 @@ fn check_modules_collect(
                 .or_default()
                 .push(qualified);
         }
+        for iface in &module.program.extern_interfaces {
+            if diagnostics.is_full() {
+                break;
+            }
+            let qualified = format!("{}.{}", module.name, iface.name.text);
+            let info = NameInfo {
+                id: names.handles.len(),
+                name: qualified.clone(),
+                module: module.name.to_owned(),
+                visibility: iface.visibility,
+            };
+            if reserved_type_name(&iface.name.text)
+                || names.records.contains_key(&qualified)
+                || names.handles.insert(qualified.clone(), info).is_some()
+            {
+                diagnostics.push(duplicate(&iface.name));
+                continue;
+            }
+            names.handle_kinds.push(HandleKind::Interface);
+            names
+                .handle_aliases
+                .entry(iface.name.text.clone())
+                .or_default()
+                .push(qualified);
+        }
     }
-    // M01: the types of the built-in module `ObjC`, which has no source file, after every declared
-    // handle. They are written with the module name and have no unqualified alias.
-    for (name, kind) in [
-        (crate::syntax::OBJC_OBJECT, HandleKind::ObjcLocal),
-        (crate::syntax::OBJC_CLASS, HandleKind::Copy),
-        (crate::syntax::OBJC_SEL, HandleKind::Copy),
+    // M01, W25: the types of the built-in modules `ObjC` and `Com`, after every declared handle.
+    // They are written with the module name and have no unqualified alias.
+    for (module_name, name, kind) in [
+        ("ObjC", crate::syntax::OBJC_OBJECT, HandleKind::ObjcLocal),
+        ("ObjC", crate::syntax::OBJC_CLASS, HandleKind::Copy),
+        ("ObjC", crate::syntax::OBJC_SEL, HandleKind::Copy),
         // M05 D4: the object that a boundary caught; any thread may read and release it.
-        (crate::syntax::OBJC_EXCEPTION, HandleKind::ObjcSync),
+        ("ObjC", crate::syntax::OBJC_EXCEPTION, HandleKind::ObjcSync),
+        ("Com", crate::syntax::COM_IUNKNOWN, HandleKind::Interface),
     ] {
         let info = NameInfo {
             id: names.handles.len(),
             name: name.to_owned(),
-            module: "ObjC".to_owned(),
+            module: module_name.to_owned(),
             visibility: Visibility::Public,
         };
         names.handles.insert(name.to_owned(), info);
@@ -10367,6 +10666,7 @@ fn check_modules_collect(
     }
     names.flush_renamed(diagnostics).check()?;
     resolve_objc_classes(modules, &mut names, diagnostics);
+    resolve_com_interfaces(modules, &mut names, diagnostics);
     names.flush_renamed(diagnostics).check()?;
     let mut c_layout_by_name: BTreeMap<String, crate::syntax::CLayout> = BTreeMap::new();
     for module in modules {
@@ -10611,6 +10911,12 @@ fn check_modules_collect(
         &mut external_functions,
         &mut trusted_by_id,
     );
+    let com_methods = declare_com_methods(
+        &mut names,
+        &mut function_declarations,
+        &mut external_functions,
+        &mut trusted_by_id,
+    );
     for head in classes.drop_heads() {
         match head {
             Type::Record(id, _) => records[*id].user_drop = true,
@@ -10795,7 +11101,7 @@ fn check_modules_collect(
             let Type::Function(public_parameters, public_result) = &public_type else {
                 unreachable!()
             };
-            // M01: an exported function hands no Objective-C type to its host.
+            // M01, W25: an exported function hands no Objective-C or COM interface type to its host.
             if function.exported
                 && (public_parameters
                     .iter()
@@ -10803,6 +11109,18 @@ fn check_modules_collect(
                     || crate::abi::reaches_objc(public_result, &types))
             {
                 return Err(objc_position(function.name.span));
+            }
+            if function.exported
+                && (public_parameters
+                    .iter()
+                    .any(|ty| crate::abi::reaches_com(ty, &types))
+                    || crate::abi::reaches_com(public_result, &types))
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ComInterfaceInExport,
+                    "COM interface types and 'Com.Iid' cannot appear in 'export def' signatures",
+                    function.name.span,
+                ));
             }
             if function.exported
                 && (public_parameters
@@ -10916,6 +11234,40 @@ fn check_modules_collect(
                             .expect("checked above");
                         validate_objc_member(function, &signature, check, send, &types)?;
                     }
+                } else if external_functions[&id].com.is_some() {
+                    let com_out =
+                        crate::abi::com_out_result(&signature.result, &types).map(|(kind, _)| kind);
+                    external_functions.get_mut(&id).unwrap().com_out = com_out;
+                    if let Some(check) = com_methods.get(&id) {
+                        let call = external_functions[&id]
+                            .com
+                            .as_deref()
+                            .expect("checked above")
+                            .clone();
+                        let validated_counts =
+                            validate_com_method(function, &signature, check, &call, &types)?;
+                        external_functions.get_mut(&id).unwrap().counts = validated_counts;
+                    } else if let Some(call) = external_functions[&id].com.clone() {
+                        let method_name = call
+                            .display
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(call.display.as_str());
+                        if let Some(slot) = names.com.slot(&call.owner, method_name) {
+                            let mut counts: Vec<(usize, CountLength)> = slot
+                                .declaration
+                                .counts
+                                .iter()
+                                .filter_map(|&(pos, len, _)| {
+                                    let idx = pos as usize;
+                                    (idx > 0 && idx < signature.parameters.len())
+                                        .then_some((idx, len))
+                                })
+                                .collect();
+                            counts.sort_by_key(|(idx, _)| *idx);
+                            external_functions.get_mut(&id).unwrap().counts = counts;
+                        }
+                    }
                 } else if let Some(data) = external_functions[&id].data.clone() {
                     if let Some((_, _, _, _, first_fn_span)) = explicit_symbols.get(&data.symbol) {
                         return Err(Diagnostic::of(
@@ -10945,6 +11297,9 @@ fn check_modules_collect(
                                 && crate::abi::objc_object_result(&signature.result, &types)))
                     {
                         return Err(objc_position(function.name.span));
+                    }
+                    if crate::abi::reaches_com(&signature.result, &types) {
+                        return Err(com_position(function.name.span));
                     }
                     let is_weak = external_functions[&id].weak;
                     match data.access {
@@ -11080,6 +11435,9 @@ fn check_modules_collect(
                     if crate::abi::reaches_objc(target_record, &types) {
                         return Err(objc_position(function.name.span));
                     }
+                    if crate::abi::reaches_com(target_record, &types) {
+                        return Err(com_position(function.name.span));
+                    }
                     if let Err(reason) =
                         crate::abi::view_record(target_record, &types, &function.name.text)
                     {
@@ -11135,6 +11493,15 @@ fn check_modules_collect(
                         }
                         None => {}
                     }
+                    let com_out = match crate::abi::com_extern_signature(
+                        &signature.parameters,
+                        c_result,
+                        &types,
+                    ) {
+                        Ok(kind) => kind,
+                        Err(err) => return Err(com_misuse_error(err, function.name.span)),
+                    };
+                    external_functions.get_mut(&id).unwrap().com_out = com_out;
                     if let Some(span) = ownership_by_id.get(&id)
                         && !crate::abi::objc_object_result(c_result, &types)
                         && !crate::abi::objc_block_result(c_result, &types)
@@ -11242,7 +11609,7 @@ fn check_modules_collect(
                         !crate::abi::extern_parameter(ty, &types)
                             && *ty != Type::Unit
                             && !matches!(ty, Type::Function(..))
-                    }) || !crate::abi::extern_result(c_result, &types)
+                    }) || (com_out.is_none() && !crate::abi::extern_result(c_result, &types))
                     {
                         return Err(Diagnostic::of(
                             DiagnosticKind::UnsupportedExternSignature,
@@ -12082,6 +12449,7 @@ fn check_modules_collect(
     )?;
     // M01: after the constants are folded, so that `ObjC.sel` sees a `const` string as a literal.
     validate_objc_builtins(&functions, &names.objc, &statics, &types)?;
+    validate_com_builtins(&functions, &statics, &types)?;
     if let Some(zstring_id) = zstring_record_id {
         lower_zstring_literals(&mut functions, zstring_id, &mut statics, &types)?;
     }
@@ -12147,9 +12515,13 @@ fn check_modules_collect(
                     .iter()
                     .any(|class| class.sync.is_none())
                 || !input.program.extern_protocols.is_empty()
+                || !input.program.extern_interfaces.is_empty()
         }) || names
             .objc_object_used
-            .load(std::sync::atomic::Ordering::Relaxed),
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || names
+                .com_iunknown_used
+                .load(std::sync::atomic::Ordering::Relaxed),
         main_bound: modules.iter().any(|input| {
             input
                 .program
@@ -12181,6 +12553,12 @@ fn check_modules_collect(
                 .objc_exception_used
                 .load(std::sync::atomic::Ordering::Relaxed),
             ..names.objc.clone()
+        },
+        com: crate::com::ComInterfaces {
+            iunknown_used: names
+                .com_iunknown_used
+                .load(std::sync::atomic::Ordering::Relaxed),
+            ..names.com.clone()
         },
     };
     validate_callbacks(&module)?;
@@ -12240,6 +12618,7 @@ fn check_modules_collect(
     );
     drop(specialize_time);
     let module = module?;
+    validate_com_builtins(&module.functions, &module.statics, &module.types())?;
     let closures_time = crate::timings::Phase::start("closures");
     let module = closures::lower(module);
     drop(closures_time);
@@ -13253,6 +13632,18 @@ fn validate_callbacks(module: &CheckedModule) -> Result<(), Diagnostic> {
                 span,
             );
         }
+        if let TypedExprKind::HostCall(import, _) = &module.functions[id].body.kind
+            && let Some(com) = &import.com
+        {
+            return Diagnostic::of(
+                DiagnosticKind::ComMethodNotCalled,
+                format!(
+                    "'{}' calls a COM vtable slot and must be called directly with all its arguments; it cannot be a function value or be applied in part",
+                    com.display
+                ),
+                span,
+            );
+        }
         Diagnostic::of(
             DiagnosticKind::ExternViewCallForm,
             if is_data {
@@ -13314,6 +13705,9 @@ fn validate_callbacks(module: &CheckedModule) -> Result<(), Diagnostic> {
                 // M01: a function pointer value carries no Objective-C type.
                 if crate::abi::reaches_objc(&expression.ty, &types) {
                     return Err(objc_position(expression.span));
+                }
+                if crate::abi::reaches_com(&expression.ty, &types) {
+                    return Err(com_position(expression.span));
                 }
                 if !crate::abi::fnptr(&expression.ty, &types) {
                     return Err(Diagnostic::of(
@@ -13568,6 +13962,7 @@ fn recovery_module(
         weak_symbols: BTreeSet::new(),
         compound_assigns: CompoundOwnershipMeta::default(),
         objc: Default::default(),
+        com: Default::default(),
     }
 }
 
@@ -14630,6 +15025,8 @@ fn declare_objc_sends(
                     main_thread,
                 })),
                 objc_boundary: false,
+                com: None,
+                com_out: None,
             },
         );
         if trusted {
@@ -15437,6 +15834,697 @@ fn objc_member_infos(
         .collect()
 }
 
+fn com_position(span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::ComInterfacePosition,
+        "COM interface types and 'Com.Iid' are valid only as 'ref I' or 'Maybe<ref I>' parameters, 'Com.Iid<I>' parameters, or 'Result<I, i32>' / 'Result<Maybe<I>, i32>' results of 'extern' functions and 'extern interface' methods",
+        span,
+    )
+}
+
+fn com_misuse_error(misuse: crate::abi::ComMisuse, span: Span) -> Diagnostic {
+    match misuse {
+        crate::abi::ComMisuse::OwnedArgument => Diagnostic::of(
+            DiagnosticKind::ComOwnedInterfaceArgument,
+            "COM functions and methods do not consume `[in]` interface pointers; write the parameter as 'ref I' or 'Maybe<ref I>'",
+            span,
+        ),
+        crate::abi::ComMisuse::DirectResult => Diagnostic::of(
+            DiagnosticKind::ComInterfaceResult,
+            "COM interface results pass through an `[out]` pointer with an HRESULT; declare the result as 'Result<I, i32>' or 'Result<Maybe<I>, i32>'",
+            span,
+        ),
+        crate::abi::ComMisuse::TargetNotInterface => Diagnostic::of(
+            DiagnosticKind::ComTargetNotInterface,
+            "'Com.Iid' requires a COM interface ('extern interface' or 'Com.IUnknown')",
+            span,
+        ),
+        crate::abi::ComMisuse::IidMismatch => Diagnostic::of(
+            DiagnosticKind::ComIidMismatch,
+            "a 'Com.Iid<I>' parameter must be passed by value to an 'extern' function or COM method whose result is 'Result<I, i32>' or 'Result<Maybe<I>, i32>' for the same interface 'I'",
+            span,
+        ),
+        crate::abi::ComMisuse::Position => com_position(span),
+    }
+}
+
+/// W25 Phase 2: returns the first non-interface `T` inside `Com.Iid<T>` anywhere in `root`.
+fn com_iid_misuse(
+    root: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<Option<Type>, Diagnostic> {
+    if !types
+        .records
+        .iter()
+        .rev()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "Com.Iid")
+    {
+        return Ok(None);
+    }
+    const MAX_TYPES: usize = 65_536;
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(ty) = pending.pop() {
+        if seen.contains(&ty) {
+            continue;
+        }
+        if seen.len() >= MAX_TYPES {
+            return Err(Diagnostic::of(
+                DiagnosticKind::RecursiveTypeExpansionLimit,
+                format!(
+                    "checking 'Com.Iid' type arguments reaches more than {MAX_TYPES} types; simplify the type"
+                ),
+                span,
+            ));
+        }
+        seen.insert(ty.clone());
+        if let Some(target) = ty.com_iid_target(types)
+            && !target.is_com_interface()
+            && !target.contains_unknown()
+        {
+            return Ok(Some(target.clone()));
+        }
+        match &ty {
+            Type::Record(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.record_fields(*id, arguments));
+            }
+            Type::Union(id, arguments) if !arguments.is_empty() => {
+                pending.extend(arguments.iter().cloned());
+                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
+            }
+            Type::Array(inner)
+            | Type::ArrayView(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::Shared(inner, _)
+            | Type::Once(inner)
+            | Type::FnPtr(inner)
+            | Type::Reference(inner, _) => pending.push((**inner).clone()),
+            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
+            Type::Function(parameters, result) => {
+                pending.extend(parameters.iter().cloned());
+                pending.push((**result).clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// W25: validates `Com.clone`, `Com.cast`, `Com.create` and `Com.iid` call sites and type arguments.
+fn validate_com_builtins(
+    functions: &[CheckedFunction],
+    statics: &BTreeMap<usize, StaticData>,
+    types: &TypeContext<'_>,
+) -> Result<(), Diagnostic> {
+    let com_builtin = |expr: &TypedExpr| match &expr.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin.is_com() => {
+            Some(instance.clone())
+        }
+        _ => None,
+    };
+    let iface_of = |ty: &Type, builtin: Builtin, span: Span| -> Result<(), Diagnostic> {
+        if ty.contains_unknown() || ty.is_com_interface() {
+            Ok(())
+        } else {
+            Err(Diagnostic::of(
+                DiagnosticKind::ComTargetNotInterface,
+                format!(
+                    "'{}' works on COM interfaces ('extern interface' or 'Com.IUnknown'); {} is not one",
+                    builtin.name(),
+                    ty.display(types)
+                ),
+                span,
+            ))
+        }
+    };
+    for function in functions {
+        let mut pending = vec![&function.body];
+        while let Some(expr) = pending.pop() {
+            if let TypedExprKind::Call(callee, arguments) = &expr.kind
+                && let Some(instance) = com_builtin(callee)
+            {
+                let builtin = instance.builtin;
+                let expected_arity = builtin.scheme().parameters.len();
+                if arguments.len() != expected_arity {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ComBuiltinNotCalled,
+                        format!(
+                            "'{}' must be called directly with all its arguments; it cannot be used as a function value or applied in part",
+                            builtin.name()
+                        ),
+                        expr.span,
+                    ));
+                }
+                match builtin {
+                    Builtin::ComClone => {
+                        iface_of(&instance.types[0], builtin, arguments[0].span)?;
+                        pending.push(&arguments[0]);
+                    }
+                    Builtin::ComCast => {
+                        iface_of(&instance.types[0], builtin, arguments[0].span)?;
+                        iface_of(&instance.types[1], builtin, expr.span)?;
+                        pending.push(&arguments[0]);
+                    }
+                    Builtin::ComCreate => {
+                        iface_of(&instance.types[0], builtin, expr.span)?;
+                        let Some(clsid) = constant_string(&arguments[0], statics) else {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ComClsidNotConstant,
+                                "'Com.create' requires a compile-time CLSID string literal without interpolation or a 'const' string",
+                                arguments[0].span,
+                            ));
+                        };
+                        if crate::com::parse_uuid(&clsid).is_none() {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ComInvalidClsid,
+                                format!(
+                                    "invalid CLSID '{clsid}' in 'Com.create'; expected 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' without braces"
+                                ),
+                                arguments[0].span,
+                            ));
+                        }
+                        pending.push(&arguments[1]);
+                    }
+                    Builtin::ComIid => {
+                        iface_of(&instance.types[0], builtin, expr.span)?;
+                    }
+                    _ => unreachable!("is_com lists the built-ins of Com"),
+                }
+                continue;
+            }
+            if let Some(instance) = com_builtin(expr) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ComBuiltinNotCalled,
+                    format!(
+                        "'{}' must be called directly with all its arguments; it cannot be used as a function value or applied in part",
+                        instance.builtin.name()
+                    ),
+                    expr.span,
+                ));
+            }
+            expr.try_for_each_child(&mut |child| {
+                pending.push(child);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// W25: resolves `extern interface` declarations, checking base chains, cycles, depth/method
+/// limits, duplicate method names across each chain, and flattened vtable slot indices (starting at 3).
+fn resolve_com_interfaces(
+    modules: &[ModuleInput<'_>],
+    names: &mut Names,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut raw: BTreeMap<String, (&str, &crate::syntax::ExternInterfaceDecl, Option<String>)> =
+        BTreeMap::new();
+    for module in modules {
+        for iface in &module.program.extern_interfaces {
+            if diagnostics.is_full() {
+                return;
+            }
+            let qualified = format!("{}.{}", module.name, iface.name.text);
+            if raw.contains_key(&qualified)
+                || !names
+                    .handles
+                    .get(&qualified)
+                    .is_some_and(|info| names.handle_kinds[info.id].interface())
+            {
+                continue;
+            }
+            if iface.visibility == Visibility::Public
+                && let Err(error) = validate_public_type(
+                    &iface.base,
+                    module.name,
+                    ("extern interface", &iface.name.text),
+                    names,
+                )
+            {
+                diagnostics.push(error);
+                continue;
+            }
+            let TypeExprKind::Named(base_name) = &iface.base.kind else {
+                unreachable!("parser reads extern interface base as a Named TypeExpr")
+            };
+            let bare_base = base_name.strip_prefix(KEY_PATH).unwrap_or(base_name);
+            let base = if bare_base == crate::syntax::COM_IUNKNOWN {
+                None
+            } else {
+                match names.named_type(module.name, base_name, iface.base.span) {
+                    Ok(NamedType::Handle(info))
+                        if names.handle_kinds[info.id].interface()
+                            && info.name != crate::syntax::COM_IUNKNOWN =>
+                    {
+                        if let Err(error) =
+                            info.require_visible("extern interface", module.name, iface.base.span)
+                        {
+                            diagnostics.push(error);
+                            continue;
+                        }
+                        Some(info.name.clone())
+                    }
+                    Ok(NamedType::Handle(info)) if info.name == crate::syntax::COM_IUNKNOWN => None,
+                    Ok(other) => {
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::InterfaceBaseNotInterface,
+                            format!(
+                                "the base of an 'extern interface' must be 'Com.IUnknown' or another extern interface; '{base_name}' is {}",
+                                match other.kind() {
+                                    "extern type" => "an extern type".to_owned(),
+                                    kind => format!("a {kind}"),
+                                }
+                            ),
+                            iface.base.span,
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        diagnostics.push(error);
+                        continue;
+                    }
+                }
+            };
+            raw.insert(qualified, (module.name, iface, base));
+        }
+    }
+    if raw.is_empty() {
+        return;
+    }
+
+    let keys: Vec<String> = raw.keys().cloned().collect();
+    for qualified in keys {
+        if diagnostics.is_full() {
+            return;
+        }
+        let &(_mod_name, iface, ref direct_base) = &raw[&qualified];
+        let mut chain: Vec<String> = vec![qualified.clone()];
+        let mut visited: BTreeSet<String> = BTreeSet::from([qualified.clone()]);
+        let mut current = direct_base.clone();
+        let mut bad = false;
+        while let Some(parent) = current {
+            if !visited.insert(parent.clone()) {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ComInterfaceBaseCycle,
+                    format!(
+                        "extern interface '{}' inherits from itself in a base cycle",
+                        iface.name.text
+                    ),
+                    iface.base.span,
+                ));
+                bad = true;
+                break;
+            }
+            let Some((_, _, next_base)) = raw.get(&parent) else {
+                bad = true;
+                break;
+            };
+            chain.push(parent);
+            if chain.len() > crate::com::MAX_INTERFACE_DEPTH {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::InterfaceLimit,
+                    format!(
+                        "extern interface '{}' exceeds the maximum inheritance depth of {}",
+                        iface.name.text,
+                        crate::com::MAX_INTERFACE_DEPTH
+                    ),
+                    iface.base.span,
+                ));
+                bad = true;
+                break;
+            }
+            current = next_base.clone();
+        }
+        if bad {
+            continue;
+        }
+        chain.reverse();
+        let mut seen_methods: BTreeMap<String, Span> = BTreeMap::new();
+        let mut slots = Vec::new();
+        let mut own_methods = Vec::new();
+        let mut next_slot = 3u32;
+        for ancestor in &chain {
+            let &(anc_mod, anc_decl, _) = &raw[ancestor];
+            let is_self = ancestor == &qualified;
+            for method in &anc_decl.methods {
+                if let Some(&first_span) = seen_methods.get(&method.name.text) {
+                    if is_self {
+                        diagnostics.push(
+                            Diagnostic::of(
+                                DiagnosticKind::DuplicateInterfaceMethod,
+                                format!(
+                                    "duplicate method '{}' in extern interface '{}'",
+                                    method.name.text, iface.name.text
+                                ),
+                                method.name.span,
+                            )
+                            .related(
+                                RelatedRole::FirstDefinedHere,
+                                "first declared here",
+                                first_span,
+                            ),
+                        );
+                    }
+                    bad = true;
+                    continue;
+                }
+                seen_methods.insert(method.name.text.clone(), method.name.span);
+                let slot = crate::com::InterfaceSlot {
+                    name: method.name.text.clone(),
+                    index: next_slot,
+                    declared_in: ancestor.clone(),
+                    module: anc_mod.to_owned(),
+                    span: method.name.span,
+                    declaration: method.clone(),
+                };
+                next_slot += 1;
+                if is_self {
+                    own_methods.push(slot.clone());
+                }
+                slots.push(slot);
+            }
+        }
+        if bad {
+            continue;
+        }
+        if slots.len() > crate::com::MAX_INTERFACE_METHODS {
+            diagnostics.push(Diagnostic::of(
+                DiagnosticKind::InterfaceLimit,
+                format!(
+                    "extern interface '{}' has {} methods across its inheritance chain, exceeding the limit of {}",
+                    iface.name.text,
+                    slots.len(),
+                    crate::com::MAX_INTERFACE_METHODS
+                ),
+                iface.name.span,
+            ));
+            continue;
+        }
+        names.com.interfaces.insert(
+            qualified.clone(),
+            crate::com::InterfaceInfo {
+                name: qualified,
+                base: direct_base.clone(),
+                iid: iface.iid.0,
+                trusted: iface.trusted.is_some(),
+                public: iface.visibility == Visibility::Public,
+                depth: chain.len(),
+                span: iface.name.span,
+                own_methods,
+                slots,
+            },
+        );
+    }
+}
+
+struct ComMethodCheck {
+    counts: Vec<(u32, CountLength, Span)>,
+    takes_nothing: bool,
+}
+
+/// W25: synthesizes one inline `HostImport` function `$com$<owner>$<method>` for every own method
+/// of a declared `extern interface` and for every inherited method named in the program.
+fn declare_com_methods(
+    names: &mut Names,
+    function_declarations: &mut Vec<(String, FunctionDecl)>,
+    external_functions: &mut BTreeMap<usize, HostImport>,
+    trusted_by_id: &mut BTreeMap<usize, u8>,
+) -> BTreeMap<usize, ComMethodCheck> {
+    let mut checks = BTreeMap::new();
+    if names.com.is_empty() {
+        return checks;
+    }
+    let mut method_names = BTreeSet::new();
+    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    for (qualified, info) in &names.com.interfaces {
+        for slot in &info.slots {
+            method_names.insert(slot.name.clone());
+        }
+        for slot in &info.own_methods {
+            pairs.insert((qualified.clone(), slot.name.clone()));
+        }
+    }
+    for (module, function) in function_declarations.iter() {
+        let mut visit = |expression: &Expr| {
+            let ExprKind::Field(_, field) = &expression.kind else {
+                return;
+            };
+            if !method_names.contains(field.text.as_str()) {
+                return;
+            };
+            let Some((path, _)) = expression_path(expression) else {
+                return;
+            };
+            let Some((owner, member)) = path.rsplit_once('.') else {
+                return;
+            };
+            if let Some(owner_name) = names.com_interface(module, owner, expression.span)
+                && names.com.slot(&owner_name, member).is_some()
+            {
+                pairs.insert((owner_name, member.to_owned()));
+            }
+        };
+        function.body.visit(&mut visit);
+        for contract in &function.contracts {
+            contract.condition.visit(&mut visit);
+        }
+    }
+    for (owner, method_name) in pairs {
+        let Some(slot) = names.com.slot(&owner, &method_name).cloned() else {
+            continue;
+        };
+        let span = slot.span;
+        let receiver_ty = TypeExpr {
+            span,
+            kind: TypeExprKind::Reference(
+                Box::new(TypeExpr {
+                    span,
+                    kind: TypeExprKind::Named(key_path(&owner)),
+                }),
+                false,
+            ),
+        };
+        let takes_nothing = matches!(
+            slot.declaration.parameters.as_slice(),
+            [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "unit"
+        );
+        let mut parameters = vec![receiver_ty];
+        if !takes_nothing {
+            parameters.extend(slot.declaration.parameters.iter().cloned());
+        }
+        let id = function_declarations.len();
+        let short = owner.rsplit('.').next().unwrap_or(&owner);
+        let display = format!("{short}.{}", slot.name);
+        let native_symbol = format!("$com_slot_{}", slot.index);
+        let own = slot.declared_in == owner;
+        let trusted = names
+            .com
+            .interfaces
+            .get(&owner)
+            .is_some_and(|info| info.trusted)
+            && names
+                .com
+                .interfaces
+                .get(&slot.declared_in)
+                .is_some_and(|info| info.trusted);
+        if trusted {
+            trusted_by_id.insert(id, 0);
+        }
+        external_functions.insert(
+            id,
+            HostImport {
+                native_symbol: native_symbol.clone(),
+                wasm_module: "tsuzuri".to_owned(),
+                wasm_name: native_symbol,
+                explicit: false,
+                callbacks: false,
+                counts: Vec::new(),
+                view: None,
+                data: None,
+                library: None,
+                framework: None,
+                weak: false,
+                last_error: false,
+                returns_retained: false,
+                objc: None,
+                objc_boundary: false,
+                com: Some(Box::new(crate::com::ComSlotCall {
+                    slot: slot.index,
+                    display,
+                    owner: owner.clone(),
+                    declaring: slot.declared_in.clone(),
+                })),
+                com_out: None,
+            },
+        );
+        if own {
+            checks.insert(
+                id,
+                ComMethodCheck {
+                    counts: slot.declaration.counts.clone(),
+                    takes_nothing,
+                },
+            );
+        }
+        let fn_name = format!("$com${}${}", owner.replace('.', "$"), slot.name);
+        names.com_calls.insert((owner, slot.name), id);
+        function_declarations.push((
+            slot.module,
+            FunctionDecl {
+                doc: None,
+                name: Ident {
+                    text: fn_name,
+                    span,
+                    provenance: Provenance::Generated,
+                },
+                regions: Vec::new(),
+                recursion: None,
+                visibility: Visibility::Public,
+                exported: false,
+                constant: false,
+                pure: false,
+                parameters: parameters
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, ty)| Parameter {
+                        name: Ident {
+                            text: format!("$host_arg{index}"),
+                            span: ty.span,
+                            provenance: Provenance::Generated,
+                        },
+                        mutable: false,
+                        ty,
+                        json: None,
+                    })
+                    .collect(),
+                result: slot.declaration.result,
+                constraints: Vec::new(),
+                body: Expr {
+                    kind: ExprKind::Unit,
+                    span,
+                    depth: 1,
+                },
+                contracts: Vec::new(),
+            },
+        ));
+    }
+    checks
+}
+
+/// W25: validates the declared types and `@count` attributes of one `extern interface` method.
+fn validate_com_method(
+    function: &FunctionDecl,
+    signature: &Signature,
+    check: &ComMethodCheck,
+    call: &crate::com::ComSlotCall,
+    types: &TypeContext<'_>,
+) -> Result<Vec<(usize, CountLength)>, Diagnostic> {
+    let span = function.name.span;
+    let declared_params: &[Type] = if check.takes_nothing {
+        &[Type::Unit]
+    } else {
+        &signature.parameters[1..]
+    };
+    match crate::abi::com_method_types(declared_params, &signature.result, types) {
+        Ok(_) => {}
+        Err(crate::abi::ComMethodError::Com(misuse)) => return Err(com_misuse_error(misuse, span)),
+        Err(crate::abi::ComMethodError::Objc(crate::abi::ObjcMisuse::OwnedArgument)) => {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ObjcOwnedObjectArgument,
+                "a COM method borrows Objective-C arguments; write 'ref C' or 'Maybe<ref C>'",
+                span,
+            ));
+        }
+        Err(crate::abi::ComMethodError::Objc(crate::abi::ObjcMisuse::InoutObject)) => {
+            return Err(objc_inout_object(span));
+        }
+        Err(crate::abi::ComMethodError::Objc(crate::abi::ObjcMisuse::Position)) => {
+            return Err(objc_position(span));
+        }
+        Err(crate::abi::ComMethodError::RecordOrBufferResult) => {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ComRecordResult,
+                format!(
+                    "COM method '{}' cannot return '{}'; COM methods return scalars, 'unit', 'Result<I, i32>', 'Result<Maybe<I>, i32>', 'Result<ZString, i32>', or a '@c_layout' record without input-only fields",
+                    call.display,
+                    signature.result.display(types)
+                ),
+                span,
+            ));
+        }
+        Err(crate::abi::ComMethodError::Unsupported) => {
+            return Err(Diagnostic::of(
+                DiagnosticKind::UnsupportedExternSignature,
+                format!(
+                    "COM method '{}' uses an unsupported parameter or result type",
+                    call.display
+                ),
+                span,
+            ));
+        }
+    }
+    for ty in declared_params
+        .iter()
+        .chain(std::iter::once(&signature.result))
+    {
+        if let Some((outer, fname, inner)) = crate::abi::plain_record_contains_c_layout(ty, types) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CLayoutInPlainRecord,
+                format!(
+                    "record '{outer}' has the '@c_layout' record '{inner}' as field '{fname}'; add '@c_layout' to '{outer}' to pass it to the host"
+                ),
+                span,
+            ));
+        }
+    }
+    let mut validated = Vec::new();
+    for &(pos, len, attr_span) in &check.counts {
+        let p = pos as usize;
+        if p == 0 || p > declared_params.len() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CountPositionOutOfRange,
+                format!(
+                    "'@count' position {pos} is out of range for COM method '{}' with {} parameter(s); positions are 1-based",
+                    call.display,
+                    declared_params.len()
+                ),
+                attr_span,
+            ));
+        }
+        let param_ty = &declared_params[p - 1];
+        if crate::abi::extern_buffer_parameter(param_ty, types).is_none() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CountNotBuffer,
+                format!(
+                    "'@count' parameter {pos} of COM method '{}' has type '{}', which is not an ABI buffer; '@count' applies only to shared or mutable slice/string buffers",
+                    call.display,
+                    param_ty.display(types)
+                ),
+                attr_span,
+            ));
+        }
+        // `signature.parameters[0]` is `ref Self`, so 1-based method parameter `p` is index `p`.
+        if validated.iter().any(|&(seen, _)| seen == p) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CountRepeated,
+                format!(
+                    "'@count' is specified more than once for parameter {pos} of COM method '{}'",
+                    call.display
+                ),
+                attr_span,
+            ));
+        }
+        validated.push((p, len));
+    }
+    validated.sort_by_key(|&(idx, _)| idx);
+    Ok(validated)
+}
+
 fn duplicate(name: &Ident) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::DuplicateName,
@@ -15884,6 +16972,11 @@ fn resolve_type_with_kinds(
                         if info.name == crate::syntax::OBJC_EXCEPTION {
                             names
                                 .objc_exception_used
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if info.name == crate::syntax::COM_IUNKNOWN {
+                            names
+                                .com_iunknown_used
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                         Type::Handle(info.name.as_str().into(), names.handle_kinds[info.id])
@@ -16816,10 +17909,12 @@ impl<'a> Layouts<'a> {
                 }
                 size
             }
+            Type::Rational(128) => 32,
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
             | Type::FixedPoint(128, _)
+            | Type::Rational(64)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -16844,6 +17939,17 @@ fn validate_size(ty: &Type, types: &TypeContext<'_>, span: Span) -> Result<usize
     // M04: a Block carries a supported function signature `F`, wherever the type writes one.
     if let Some(diag) = objc_block_misuse(ty, types, span)? {
         return Err(diag);
+    }
+    // W25 Phase 2: `Com.Iid<I>` requires `I` to be a COM interface.
+    if let Some(target) = com_iid_misuse(ty, types, span)? {
+        return Err(Diagnostic::of(
+            DiagnosticKind::ComTargetNotInterface,
+            format!(
+                "'Com.Iid' requires a COM interface ('extern interface' or 'Com.IUnknown'), not {}",
+                target.display(types)
+            ),
+            span,
+        ));
     }
     Validation {
         layouts: Layouts::new(*types),
@@ -16927,6 +18033,16 @@ fn validate_c_layout_records(
                 // M01: a C struct holds no Objective-C type: nothing would retain or release it.
                 _ if crate::abi::reaches_objc(field_ty, types) => {
                     diagnostics.push(objc_position(field_span));
+                }
+                // W25: a '@c_layout' struct holds no COM interface or 'Com.Iid'.
+                _ if crate::abi::reaches_com(field_ty, types) => {
+                    diagnostics.push(Diagnostic::of(
+                        DiagnosticKind::ComInterfaceField,
+                        format!(
+                            "field '{field_name}' of '@c_layout' record '{short}' cannot hold a COM interface or 'Com.Iid'; COM interfaces own reference-counted pointers"
+                        ),
+                        field_span,
+                    ));
                 }
                 Type::Bool => {
                     diagnostics.push(Diagnostic::of(
@@ -17286,6 +18402,9 @@ impl Validation<'_> {
                     if cb_params.iter().any(is_block_form) || is_block_form(cb_result) {
                         return Err(objc_position(span));
                     }
+                    if crate::abi::reaches_com(inner, types) {
+                        return Err(com_position(span));
+                    }
                 }
                 if !crate::abi::callback(inner, &self.layouts.types) {
                     return Err(Diagnostic::of(
@@ -17313,10 +18432,12 @@ impl Validation<'_> {
             }
             // The same sizes as `Layouts::size`, which fixed-length arrays multiply (A16).
             Type::Simd(vector) => vector.bytes().max(8),
+            Type::Rational(128) => 32,
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
             | Type::FixedPoint(128, _)
+            | Type::Rational(64)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -18945,24 +20066,32 @@ impl<'a> Checker<'a> {
             .collect();
         self.temporary_borrows(&callee, &mut args, &resolved.output_ty, span)?;
         let out_ty = self.inference.resolve(&resolved.output_ty);
-        let is_fixed_scalar_oei = if let Type::FixedPoint(bits, _) = out_ty
-            && args.len() == 2
+        let is_fixed_or_rat_scalar_oei = if args.len() == 2
             && let (Type::Reference(a0, false), Type::Reference(a1, false)) =
                 (&args[0].ty, &args[1].ty)
         {
             let t0 = self.inference.resolve(a0);
             let t1 = self.inference.resolve(a1);
-            matches!(
-                (&t0, &t1),
-                (Type::FixedPoint(b, _), Type::Integer(ib, true))
-                    | (Type::Integer(ib, true), Type::FixedPoint(b, _))
-                    if *b == bits && *ib == bits
-            )
+            match &out_ty {
+                Type::FixedPoint(bits, _) => matches!(
+                    (&t0, &t1),
+                    (Type::FixedPoint(b, _), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::FixedPoint(b, _))
+                        if *b == *bits && *ib == *bits
+                ),
+                Type::Rational(bits) => matches!(
+                    (&t0, &t1),
+                    (Type::Rational(b), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::Rational(b))
+                        if *b == *bits && *ib == *bits
+                ),
+                _ => false,
+            }
         } else {
             false
         };
         let call_kind = TypedExprKind::Call(Box::new(callee), args);
-        if self.checked_arithmetic && is_fixed_scalar_oei {
+        if self.checked_arithmetic && is_fixed_or_rat_scalar_oei {
             Ok(Self::checked_kind(call_kind, &out_ty, span))
         } else {
             Ok((call_kind, out_ty))
@@ -19303,7 +20432,9 @@ impl<'a> Checker<'a> {
             && (matches!(
                 operator,
                 BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
-            ) || (operator == BinaryOp::Divide && result.is_fixed_point()))
+            ) || (operator == BinaryOp::Divide
+                && (result.is_fixed_point() || result.is_rational()))
+                || (operator == BinaryOp::Remainder && result.is_rational()))
         {
             Self::checked_kind(kind, &result, span)
         } else {
@@ -19326,6 +20457,7 @@ impl<'a> Checker<'a> {
                     && !exp.is_float()
                     && !exp.is_integer()
                     && !exp.is_fixed_point()
+                    && !exp.is_rational()
                     && !self.is_bigint(exp) =>
             {
                 None
@@ -19373,7 +20505,24 @@ impl<'a> Checker<'a> {
                 expression.span,
             )?,
             ExprKind::Float(value, suffix) => {
-                if suffix.is_none()
+                if let Some(Type::Rational(bits)) = suffix
+                    .as_deref()
+                    .and_then(crate::numeric::primitive)
+                    .or_else(|| {
+                        if suffix.is_none() {
+                            literal_expected.filter(|ty| ty.is_rational()).cloned()
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    let pair =
+                        crate::numeric::rational_literal(value, bits, false, expression.span)?;
+                    (
+                        TypedExprKind::Rational(Box::new(pair)),
+                        Type::Rational(bits),
+                    )
+                } else if suffix.is_none()
                     && let Some(ty @ Type::FixedPoint(bits, scale)) = literal_expected
                 {
                     let kind = match **scale {
@@ -20560,7 +21709,7 @@ impl<'a> Checker<'a> {
                 self.rollback_watermark(mark_a40);
             }
 
-            if is_e1003_or_e1005 && place_ty.is_fixed_point() {
+            if is_e1003_or_e1005 && (place_ty.is_fixed_point() || place_ty.is_rational()) {
                 let mark_oei = self.begin_watermark();
                 let oei_try = (|| -> Result<Option<TypedExpr>, Diagnostic> {
                     let Some(cid) = Self::is_oei_binary_op(op)
@@ -25012,6 +26161,36 @@ impl<'a> Checker<'a> {
         if let Some(cid) = neg_oei {
             self.soft_hint_class = Some(cid);
         }
+        if operator == UnaryOp::Negate {
+            let rat_bits = match &operand.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    expected.and_then(|t| match self.inference.resolve(t) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(text, _) => text.clone(),
+                    _ => unreachable!(),
+                };
+                let pair = crate::numeric::rational_literal(&raw_text, bits, true, span)?;
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    expected,
+                    outer_soft,
+                    span,
+                );
+            }
+        }
         if operator == UnaryOp::Negate
             && let Some(Type::FixedPoint(bits, scale)) = expected.map(|t| self.inference.resolve(t))
         {
@@ -26002,6 +27181,36 @@ impl<'a> Checker<'a> {
         };
 
         if op == UnaryOp::Negate {
+            let rat_bits = match &operand_ast.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    child_hint.and_then(|ty| match self.inference.resolve(ty) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand_ast.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(raw, _) => raw.clone(),
+                    _ => unreachable!(),
+                };
+                let pair =
+                    crate::numeric::rational_literal(&raw_text, bits, true, expression.span)?;
+                let finished = self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    adjusted_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )?;
+                return Ok((finished, parent_sibling_stripped));
+            }
             let fixed_target = child_hint.and_then(|ty| match self.inference.resolve(ty) {
                 Type::FixedPoint(bits, scale_ty) => {
                     let fixed = Type::FixedPoint(bits, scale_ty);
@@ -26316,7 +27525,11 @@ impl<'a> Checker<'a> {
             }
             let reason = if spec.plus && !ty.is_numeric() {
                 Some("'+' needs a number")
-            } else if spec.precision.is_some() && !ty.is_float() && !ty.is_fixed_point() {
+            } else if spec.precision.is_some()
+                && !ty.is_float()
+                && !ty.is_fixed_point()
+                && !ty.is_rational()
+            {
                 Some("precision needs a floating-point or decimal number")
             } else if matches!(
                 spec.kind,
@@ -27192,6 +28405,15 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
+        if suffix.is_none()
             && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
         {
             let kind = match **scale {
@@ -27285,6 +28507,15 @@ impl<'a> Checker<'a> {
         span: Span,
         types: &TypeContext<'_>,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
         if suffix.is_none()
             && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
             && let Type::Length(s) = **scale
@@ -27679,6 +28910,11 @@ impl<'a> Checker<'a> {
                     return Ok(Some(self.function(id)));
                 }
             }
+            if let Some(owner) = self.names.com_interface(self.module, owner_part, span)
+                && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
+            {
+                return Ok(Some(self.function(id)));
+            }
         }
         self.names.check_path(self.module, &path, span)?;
         if let Some(canonical) = self.names.canonical(self.module, &path) {
@@ -27759,6 +28995,23 @@ impl<'a> Checker<'a> {
                 {
                     parameters.conventions =
                         vec![ParameterConvention::Own, ParameterConvention::Mut].into_boxed_slice();
+                }
+                if builtin == Builtin::ComIid
+                    && let Type::Function(parameters, result) = &ty
+                    && parameters.as_slice() == [Type::Unit]
+                {
+                    let result_ty = (**result).clone();
+                    let callee = TypedExpr {
+                        kind,
+                        ty,
+                        span: expression.span,
+                    };
+                    let unit = TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span: expression.span,
+                    };
+                    return Ok((TypedExprKind::Call(Box::new(callee), vec![unit]), result_ty));
                 }
                 Ok((kind, ty))
             })

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { peHeaders, peResources, unwindFunctions, writeTestRes } from "./windows-pe.mjs";
+import { peExtendedCharacteristics, peHeaders, peLoadConfig, peResources, peSections, unwindFunctions, writeTestRes } from "./windows-pe.mjs";
 
 const selfPath = fileURLToPath(import.meta.url);
 const repository = resolve(dirname(selfPath), "..");
@@ -640,9 +640,505 @@ function runGuiStage(compiler, clang, directory) {
   }
   console.log(`Windows (${toolchainLabel}): W16 @last_error (CloseHandle=6, SetLastError(0) clear, tzroutines, WASM E1008) passed`);
 
+  runComStage(compiler, clang, directory);
+
+  runHardeningStage(compiler, clang, directory);
+
   runUcrtArgumentsDifferential(compiler, clang, directory);
 
   console.log(`Windows GUI: launcher, message-only windows, callbacks, tzroutine wake and PE checks passed with ${toolchainLabel}`);
+}
+
+export function runComStage(compiler, clang, directory) {
+  const toolchainLabel = isBundledClang(clang) ? "bundled MinGW" : "LLVM MSVC";
+  const cFlags = isBundledClang(clang) ? [] : msvcNativeFlags();
+  const shimObj = join(directory, "w25_gui_shim.obj");
+  execute(clang, [...cFlags, "-c", "-O1", join(repository, "tests/windows_gui_shim.c"), "-o", shimObj]);
+  const rawProbeFolder = join(directory, "w25-shell-folder");
+  mkdirSync(rawProbeFolder, { recursive: true });
+  const probeFolder = realpathSync.native(rawProbeFolder);
+  const w25Dir = join(directory, "w25-com");
+  mkdirSync(w25Dir, { recursive: true });
+  writeFileSync(
+    join(w25Dir, "Main.tz"),
+    [
+      "extern type copy Hwnd",
+      "",
+      "@c_layout",
+      "record Guid { data1: i32u, data2: i16u, data3: i16u, data4: [ubyte; 8] }",
+      "@c_layout",
+      "record D2D1ColorF { r: f32, g: f32, b: f32, a: f32 }",
+      "@c_layout",
+      "record D2D1Point2F { x: f32, y: f32 }",
+      "@c_layout",
+      "record D2D1SizeF { width: f32, height: f32 }",
+      "@c_layout",
+      "record D2D1PixelFormat { format: i32u, alpha_mode: i32u }",
+      "@c_layout",
+      "record D2D1RenderTargetProps { rt_type: i32, pixel_format: D2D1PixelFormat, dpi_x: f32, dpi_y: f32, usage: i32u, min_level: i32u }",
+      "@c_layout",
+      "record DWriteTextMetrics { left: f32, top: f32, width: f32, width_ws: f32, height: f32, layout_w: f32, layout_h: f32, max_bidi: i32u, line_count: i32u }",
+      "",
+      "@trusted",
+      'extern "CoInitializeEx" def co_init :: i64 -> i32u -> i32',
+      "@trusted",
+      'extern "CoUninitialize" def co_uninit :: unit -> unit',
+      "@trusted @link(\"user32\")",
+      'extern "w25_gui_close_later" def close_later :: i32 -> unit',
+      "",
+      "@trusted",
+      'extern interface IModalWindow : Com.IUnknown "b4db1657-70d7-485e-8e3e-6fcb5a5c1802" {',
+      "    show :: Maybe<Hwnd> -> i32",
+      "}",
+      "@trusted",
+      'extern interface IShellItem : Com.IUnknown "43826d1e-e718-42ee-bc55-a1e261c37bfe" {',
+      "    bind_to_handler :: i64 -> ref Guid -> ref Guid -> Result<Com.IUnknown, i32>",
+      "    get_parent :: unit -> Result<IShellItem, i32>",
+      "    get_display_name :: i32u -> Result<ZString, i32>",
+      "}",
+      "@trusted",
+      'extern interface IFileDialog : IModalWindow "42f85136-db7e-439c-85f1-e4075d135fc8" {',
+      "    s04 :: i64 -> i32; s05 :: i64 -> i32; s06 :: i32u -> i32; s07 :: i64 -> i32; s08 :: i64 -> i32",
+      "    set_options :: i32u -> i32",
+      "    get_options :: ref mut i32u -> i32",
+      "    s11 :: i64 -> i32; s12 :: i64 -> i32; s13 :: i64 -> i32; s14 :: i64 -> i32; s15 :: i64 -> i32; s16 :: i64 -> i32",
+      "    set_title :: ref ZString -> i32",
+      "    s18 :: i64 -> i32; s19 :: i64 -> i32",
+      "    get_result :: unit -> Result<IShellItem, i32>",
+      "}",
+      "@trusted",
+      'extern interface IFileOpenDialog : IFileDialog "d57c7288-d4ad-4768-be02-9d969532d960" {',
+      "    s21 :: i64 -> i32; s22 :: i64 -> i32; s23 :: i64 -> i32; s24 :: i64 -> i32; s25 :: i64 -> i32; s26 :: i64 -> i32",
+      "    get_results :: unit -> Result<Com.IUnknown, i32>",
+      "    get_selected_items :: unit -> Result<Com.IUnknown, i32>",
+      "}",
+      "@trusted @link(\"shell32\")",
+      'extern "SHCreateItemFromParsingName" def sh_create_item :: ref ZString -> Maybe<ref Com.IUnknown> -> Com.Iid<IShellItem> -> Result<IShellItem, i32>',
+      "",
+      "@trusted",
+      'extern interface IWICBitmap : Com.IUnknown "00000121-a8f2-4877-ba0a-fd2b6645fb94" {}',
+      "@trusted",
+      'extern interface IWICImagingFactory : Com.IUnknown "ec5ec8a9-c395-4314-9c77-54d7a935ff70" {',
+      "    w03 :: i64 -> i32; w04 :: i64 -> i32; w05 :: i64 -> i32; w06 :: i64 -> i32; w07 :: i64 -> i32",
+      "    w08 :: i64 -> i32; w09 :: i64 -> i32; w10 :: i64 -> i32; w11 :: i64 -> i32; w12 :: i64 -> i32",
+      "    w13 :: i64 -> i32; w14 :: i64 -> i32; w15 :: i64 -> i32; w16 :: i64 -> i32",
+      "    create_bitmap :: i32u -> i32u -> ref Guid -> i32 -> Result<IWICBitmap, i32>",
+      "}",
+      "@trusted",
+      'extern interface ID2D1SolidColorBrush : Com.IUnknown "2cd906a9-12e2-11dc-9fed-001143a055f9" {}',
+      "@trusted",
+      'extern interface ID2D1RenderTarget : Com.IUnknown "2cd90694-12e2-11dc-9fed-001143a055f9" {',
+      "    r03 :: i64 -> i32; r04 :: i64 -> i32; r05 :: i64 -> i32; r06 :: i64 -> i32; r07 :: i64 -> i32",
+      "    create_solid_color_brush :: ref D2D1ColorF -> i64 -> Result<ID2D1SolidColorBrush, i32>",
+      "    r09 :: i64 -> i32; r10 :: i64 -> i32; r11 :: i64 -> i32; r12 :: i64 -> i32; r13 :: i64 -> i32; r14 :: i64 -> i32",
+      "    draw_line :: D2D1Point2F -> D2D1Point2F -> ref ID2D1SolidColorBrush -> f32 -> i64 -> unit",
+      "    r16 :: i64 -> i32; r17 :: i64 -> i32; r18 :: i64 -> i32; r19 :: i64 -> i32; r20 :: i64 -> i32",
+      "    r21 :: i64 -> i32; r22 :: i64 -> i32; r23 :: i64 -> i32; r24 :: i64 -> i32; r25 :: i64 -> i32",
+      "    r26 :: i64 -> i32; r27 :: i64 -> i32; r28 :: i64 -> i32; r29 :: i64 -> i32; r30 :: i64 -> i32",
+      "    r31 :: i64 -> i32; r32 :: i64 -> i32; r33 :: i64 -> i32; r34 :: i64 -> i32; r35 :: i64 -> i32",
+      "    r36 :: i64 -> i32; r37 :: i64 -> i32; r38 :: i64 -> i32; r39 :: i64 -> i32; r40 :: i64 -> i32",
+      "    r41 :: i64 -> i32; r42 :: i64 -> i32; r43 :: i64 -> i32; r44 :: i64 -> i32; r45 :: i64 -> i32; r46 :: i64 -> i32",
+      "    clear :: ref D2D1ColorF -> unit",
+      "    begin_draw :: unit -> unit",
+      "    end_draw :: i64 -> i64 -> i32",
+      "    r50 :: i64 -> i32; r51 :: i64 -> i32; r52 :: i64 -> i32",
+      "    get_size :: unit -> D2D1SizeF",
+      "}",
+      "@trusted",
+      'extern interface ID2D1Factory : Com.IUnknown "06152247-6f50-465a-9245-118bfd3b6007" {',
+      "    f03 :: i64 -> i32; f04 :: i64 -> i32; f05 :: i64 -> i32; f06 :: i64 -> i32; f07 :: i64 -> i32",
+      "    f08 :: i64 -> i32; f09 :: i64 -> i32; f10 :: i64 -> i32; f11 :: i64 -> i32; f12 :: i64 -> i32",
+      "    create_wic_bitmap_render_target :: ref IWICBitmap -> ref D2D1RenderTargetProps -> Result<ID2D1RenderTarget, i32>",
+      "}",
+      "@trusted @link(\"d2d1\")",
+      'extern "D2D1CreateFactory" def d2d1_create_factory :: i32 -> Com.Iid<ID2D1Factory> -> i64 -> Result<ID2D1Factory, i32>',
+      "",
+      "@trusted",
+      'extern interface IDWriteTextFormat : Com.IUnknown "9c906818-31d7-4fd3-a151-7c5e225db55a" {}',
+      "@trusted",
+      'extern interface IDWriteTextLayout : Com.IUnknown "53737037-6d14-410b-9bfe-0b182bb70961" {',
+      "    t03 :: i64 -> i32; t04 :: i64 -> i32; t05 :: i64 -> i32; t06 :: i64 -> i32; t07 :: i64 -> i32",
+      "    t08 :: i64 -> i32; t09 :: i64 -> i32; t10 :: i64 -> i32; t11 :: i64 -> i32; t12 :: i64 -> i32",
+      "    t13 :: i64 -> i32; t14 :: i64 -> i32; t15 :: i64 -> i32; t16 :: i64 -> i32; t17 :: i64 -> i32",
+      "    t18 :: i64 -> i32; t19 :: i64 -> i32; t20 :: i64 -> i32; t21 :: i64 -> i32; t22 :: i64 -> i32",
+      "    t23 :: i64 -> i32; t24 :: i64 -> i32; t25 :: i64 -> i32; t26 :: i64 -> i32; t27 :: i64 -> i32",
+      "    t28 :: i64 -> i32; t29 :: i64 -> i32; t30 :: i64 -> i32; t31 :: i64 -> i32; t32 :: i64 -> i32",
+      "    t33 :: i64 -> i32; t34 :: i64 -> i32; t35 :: i64 -> i32; t36 :: i64 -> i32; t37 :: i64 -> i32",
+      "    t38 :: i64 -> i32; t39 :: i64 -> i32; t40 :: i64 -> i32; t41 :: i64 -> i32; t42 :: i64 -> i32",
+      "    t43 :: i64 -> i32; t44 :: i64 -> i32; t45 :: i64 -> i32; t46 :: i64 -> i32; t47 :: i64 -> i32",
+      "    t48 :: i64 -> i32; t49 :: i64 -> i32; t50 :: i64 -> i32; t51 :: i64 -> i32; t52 :: i64 -> i32",
+      "    t53 :: i64 -> i32; t54 :: i64 -> i32; t55 :: i64 -> i32; t56 :: i64 -> i32; t57 :: i64 -> i32",
+      "    t58 :: i64 -> i32; t59 :: i64 -> i32",
+      "    get_metrics :: ref mut DWriteTextMetrics -> i32",
+      "}",
+      "@trusted",
+      'extern interface IDWriteFactory : Com.IUnknown "b859ee5a-d838-4b5b-a2e8-1adc7d93db48" {',
+      "    d03 :: i64 -> i32; d04 :: i64 -> i32; d05 :: i64 -> i32; d06 :: i64 -> i32; d07 :: i64 -> i32",
+      "    d08 :: i64 -> i32; d09 :: i64 -> i32; d10 :: i64 -> i32; d11 :: i64 -> i32; d12 :: i64 -> i32",
+      "    d13 :: i64 -> i32; d14 :: i64 -> i32",
+      "    create_text_format :: ref ZString -> i64 -> i32 -> i32 -> i32 -> f32 -> ref ZString -> Result<IDWriteTextFormat, i32>",
+      "    d16 :: i64 -> i32; d17 :: i64 -> i32",
+      "    @count(1, i32u)",
+      "    create_text_layout :: ref string -> ref IDWriteTextFormat -> f32 -> f32 -> Result<IDWriteTextLayout, i32>",
+      "}",
+      "@trusted @link(\"dwrite\")",
+      'extern "DWriteCreateFactory" def dwrite_create_factory :: i32 -> Com.Iid<IDWriteFactory> -> Result<IDWriteFactory, i32>',
+      "",
+      // Runs inside its own scope so every COM reference drops (`Release`) BEFORE `CoUninitialize`.
+      "def run_com_sta :: ref string -> i32 = \\folder_path ->",
+      '    let missing: Result<IFileOpenDialog, i32> = Com.create "00000000-1111-2222-3333-444444444444" 1i32u',
+      "    let missing_ok = match missing with | Error hr -> hr == -2147221164i32 | Ok _ -> false",
+      "    if !missing_ok then 10i32",
+      "    else",
+      '        let dlg_res: Result<IFileOpenDialog, i32> = Com.create "DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7" 1i32u',
+      "        let dlg_ok = match dlg_res with",
+      "            | Error _ -> false",
+      "            | Ok dlg ->",
+      '                let hr_title = IFileOpenDialog.set_title (ref dlg) (ZString.literal "Tsuzuri W25")',
+      "                let mut opts = 0i32u",
+      "                let hr_get = IFileOpenDialog.get_options (ref dlg) (ref mut opts)",
+      "                let hr_set = IFileOpenDialog.set_options (ref dlg) (opts | 32i32u)",
+      "                let before_show = IFileOpenDialog.get_result (ref dlg)",
+      "                close_later 20i32",
+      "                let show_hr = IFileOpenDialog.show (ref dlg) None",
+      "                let after_cancel = IFileOpenDialog.get_result (ref dlg)",
+      "                let as_fd: Result<IFileDialog, i32> = Com.cast (ref dlg)",
+      "                let as_mw: Result<IModalWindow, i32> = Com.cast (ref dlg)",
+      "                let as_unk: Result<Com.IUnknown, i32> = Com.cast (ref dlg)",
+      "                let as_bad: Result<IShellItem, i32> = Com.cast (ref dlg)",
+      "                let cast_ok = Result.is_ok (ref as_fd) && Result.is_ok (ref as_mw) && Result.is_ok (ref as_unk) && (match as_bad with | Error hr -> hr == -2147467262i32 | Ok _ -> false)",
+      "                hr_title >= 0i32 && hr_get >= 0i32 && hr_set >= 0i32 && show_hr == -2147023673i32 && !Result.is_ok (ref before_show) && !Result.is_ok (ref after_cancel) && cast_ok",
+      "        if !dlg_ok then 12i32",
+      "        else",
+      "            let shell_ok = match ZString.of folder_path with",
+      "                | Error _ -> false",
+      "                | Ok zpath ->",
+      "                    match sh_create_item (ref zpath) None Com.iid with",
+      "                    | Error _ -> false",
+      "                    | Ok item ->",
+      "                        match IShellItem.get_display_name (ref item) 0x80058000i32u with",
+      "                        | Error _ -> false",
+      "                        | Ok zout ->",
+      "                            let out = ZString.to_string (ref zout)",
+      "                            String.length (ref out) == String.length folder_path && String.starts_with (ref out) folder_path",
+      "            if !shell_ok then 14i32",
+      "            else",
+      '                let wic_res: Result<IWICImagingFactory, i32> = Com.create "317d06e8-5f24-433d-bdf7-79ce68d8abc2" 1i32u',
+      "                let pbgra = Guid { data1: 0x6fddc324i32u, data2: 0x4e03i16u, data3: 0x4bfei16u, data4: [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10] }",
+      "                let d2d_ok = match (wic_res, d2d1_create_factory 0i32 Com.iid 0) with",
+      "                    | (Ok wic, Ok d2d) ->",
+      "                        match IWICImagingFactory.create_bitmap (ref wic) 64i32u 32i32u (ref pbgra) 2i32 with",
+      "                        | Error _ -> false",
+      "                        | Ok bmp ->",
+      "                            let props = D2D1RenderTargetProps { rt_type: 0i32, pixel_format: D2D1PixelFormat { format: 87i32u, alpha_mode: 1i32u }, dpi_x: 96.0f32, dpi_y: 96.0f32, usage: 0i32u, min_level: 0i32u }",
+      "                            match ID2D1Factory.create_wic_bitmap_render_target (ref d2d) (ref bmp) (ref props) with",
+      "                            | Error _ -> false",
+      "                            | Ok rt ->",
+      "                                let sz = ID2D1RenderTarget.get_size (ref rt)",
+      "                                let bg = D2D1ColorF { r: 0.1f32, g: 0.2f32, b: 0.3f32, a: 1.0f32 }",
+      "                                let fg = D2D1ColorF { r: 1.0f32, g: 0.5f32, b: 0.0f32, a: 1.0f32 }",
+      "                                match ID2D1RenderTarget.create_solid_color_brush (ref rt) (ref fg) 0 with",
+      "                                | Error _ -> false",
+      "                                | Ok brush ->",
+      "                                    ID2D1RenderTarget.begin_draw (ref rt)",
+      "                                    ID2D1RenderTarget.clear (ref rt) (ref bg)",
+      "                                    ID2D1RenderTarget.draw_line (ref rt) (D2D1Point2F { x: 2.0f32, y: 3.0f32 }) (D2D1Point2F { x: 60.0f32, y: 28.0f32 }) (ref brush) 2.0f32 0",
+      "                                    let end_hr = ID2D1RenderTarget.end_draw (ref rt) 0 0",
+      "                                    end_hr == 0i32 && sz.width == 64.0f32 && sz.height == 32.0f32",
+      "                    | _ -> false",
+      "                if !d2d_ok then 15i32",
+      "                else",
+      "                    let dw_ok = match dwrite_create_factory 0i32 Com.iid with",
+      "                        | Error _ -> false",
+      "                        | Ok dw ->",
+      '                            match IDWriteFactory.create_text_format (ref dw) (ZString.literal "Segoe UI") 0 400i32 0i32 5i32 16.0f32 (ZString.literal "en-us") with',
+      "                            | Error _ -> false",
+      "                            | Ok tf ->",
+      '                                match IDWriteFactory.create_text_layout (ref dw) "Hello DirectWrite" (ref tf) 200.0f32 50.0f32 with',
+      "                                | Error _ -> false",
+      "                                | Ok tl ->",
+      "                                    let mut m = DWriteTextMetrics { left: 0.0f32, top: 0.0f32, width: 0.0f32, width_ws: 0.0f32, height: 0.0f32, layout_w: 0.0f32, layout_h: 0.0f32, max_bidi: 0i32u, line_count: 0i32u }",
+      "                                    let mhr = IDWriteTextLayout.get_metrics (ref tl) (ref mut m)",
+      "                                    mhr == 0i32 && m.width > 0.0f32 && m.height > 0.0f32 && m.line_count >= 1i32u",
+      "                    if !dw_ok then 16i32 else 42i32",
+      "",
+      "def main :: Array<string> -> i32 = \\args ->",
+      '    let uninit: Result<IFileOpenDialog, i32> = Com.create "DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7" 1i32u',
+      "    let uninit_ok = match uninit with | Error hr -> hr == -2147221008i32 | Ok _ -> false",
+      "    if !uninit_ok then 9i32",
+      "    else",
+      "        let hr = co_init 0 2i32u",
+      "        if hr < 0i32 then 8i32",
+      "        else",
+      "            let code = run_com_sta (ref args[0])",
+      "            co_uninit ()",
+      "            code",
+      "",
+    ].join("\n"),
+  );
+
+  // Notice: `-l ole32` is NOT passed on the CLI; driver adds `-lole32` automatically for `Com.create` / `Result<ZString, i32>`,
+  // and `@link("shell32")` / `@link("d2d1")` / `@link("dwrite")` / `@link("user32")` add the remaining system libraries.
+  for (const optimization of ["-O0", "-O3"]) {
+    const exe = join(directory, `w25-com${optimization}.exe`);
+    execute(compiler, ["build", w25Dir, "--no-cache", optimization, "--link", shimObj, "-o", exe]);
+    const res = execute(exe, [probeFolder], false);
+    assert.equal(res.status, 42, `W25 COM (${toolchainLabel} ${optimization}) failed with status ${res.status}:\n${res.stdout}\n${res.stderr}`);
+  }
+  if (!isBundledClang(clang)) {
+    // W30 Phase 2: `--cf-guard checks` guards every COM vtable indirect call with `__guard_*_icall_fptr`.
+    const exeChecks = join(directory, "w25-com-cfg-checks.exe");
+    execute(compiler, ["build", w25Dir, "--no-cache", "-O3", "--cf-guard", "checks", "--link", shimObj, "-o", exeChecks]);
+    const resChecks = execute(exeChecks, [probeFolder], false);
+    assert.equal(resChecks.status, 42, `W25 COM --cf-guard checks failed with status ${resChecks.status}:\n${resChecks.stdout}\n${resChecks.stderr}`);
+  }
+  console.log(`Windows (${toolchainLabel}): W25 extern interface Phases 1-3 (IFileOpenDialog, IShellItem ZString out, WIC + Direct2D + DirectWrite) passed at -O0 and -O3`);
+}
+
+export function runHardeningStage(compiler, clang, directory) {
+  const bundled = isBundledClang(clang);
+  const toolchainLabel = bundled ? "bundled MinGW" : "LLVM MSVC";
+  const isX64 = process.arch === "x64";
+  const diag = (result) => JSON.parse(result.stderr.trim().split("\n").filter((line) => line.startsWith("{")).pop());
+
+  const helloDir = join(directory, "w30-hello");
+  mkdirSync(helloDir, { recursive: true });
+  writeFileSync(join(helloDir, "Main.tz"), "def main :: unit -> i32 = \\() -> 42i32\n");
+
+  const requiredPeChars = [
+    "IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE",
+    "IMAGE_DLL_CHARACTERISTICS_HIGH_ENTROPY_VA",
+    "IMAGE_DLL_CHARACTERISTICS_NX_COMPAT",
+  ];
+
+  for (const optimization of ["-O0", "-O3"]) {
+    for (const [label, src, expectedCode] of [
+      ["hello", helloDir, 42],
+      ["tzroutines", join(repository, "examples/tzroutines"), 0],
+    ]) {
+      const exe = join(directory, `w30-${label}${optimization}.exe`);
+      execute(compiler, ["build", src, "--no-cache", optimization, "-o", exe]);
+      const run = execute(exe, [], false);
+      assert.equal(run.status, expectedCode, `W30 ${label} ${optimization} (${toolchainLabel}): ${run.stderr}`);
+      if (label === "tzroutines") assert.equal(run.stdout, "21325334000\n");
+
+      const headers = peHeaders(exe);
+      for (const req of requiredPeChars) {
+        assert.ok(
+          headers.dllCharacteristics.includes(req),
+          `W30 ${label} ${optimization} (${toolchainLabel}) missing ${req}: ${headers.dllCharacteristics.join(", ")}`,
+        );
+      }
+      const extChars = peExtendedCharacteristics(exe);
+      const loadCfg = peLoadConfig(exe);
+      if (bundled) {
+        assert.ok(!extChars.includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"));
+        assert.ok(!headers.dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"));
+      } else {
+        assert.equal(
+          extChars.includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"),
+          isX64,
+          `W30 CET compat mismatch on ${process.arch}: ${extChars.join(", ")}`,
+        );
+        assert.ok(
+          headers.dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"),
+          `W30 ${label} ${optimization} missing GUARD_CF: ${headers.dllCharacteristics.join(", ")}`,
+        );
+        assert.ok(loadCfg !== null && loadCfg.guardCFFunctionCount > 0, `W30 ${label} ${optimization} GuardCFFunctionCount=0`);
+      }
+    }
+  }
+
+  // Unavailable explicit flags fail with E2000 `windows_hardening_unavailable`.
+  const objCetErr = diag(
+    execute(compiler, ["build", helloDir, "--emit", "object", "--cet-compat", "on", "-o", join(directory, "w30-bad.obj"), "--json"], false),
+  );
+  assert.equal(objCetErr.code, "E2000");
+  assert.equal(objCetErr.kind, "windows_hardening_unavailable");
+
+  if (bundled) {
+    for (const badArgs of [
+      ["--cet-compat", "on"],
+      ["--cf-guard", "tables"],
+      ["--cf-guard", "checks"],
+    ]) {
+      const err = diag(
+        execute(compiler, ["build", helloDir, ...badArgs, "-o", join(directory, "w30-bundled-bad.exe"), "--json"], false),
+      );
+      assert.equal(err.code, "E2000");
+      assert.equal(err.kind, "windows_hardening_unavailable");
+    }
+    console.log(`Windows (${toolchainLabel}): W30 PE ASLR/DEP invariants and unavailable hardening diagnostics passed`);
+    return;
+  }
+
+  if (!isX64) {
+    const armCetErr = diag(
+      execute(compiler, ["build", helloDir, "--cet-compat", "on", "-o", join(directory, "w30-arm-cet.exe"), "--json"], false),
+    );
+    assert.equal(armCetErr.code, "E2000");
+    assert.equal(armCetErr.kind, "windows_hardening_unavailable");
+  }
+  const armTargetErr = diag(
+    execute(
+      compiler,
+      ["build", helloDir, "--target", "aarch64-pc-windows-msvc", "--cet-compat", "on", "-o", join(directory, "w30-cross-arm.exe"), "--json"],
+      false,
+    ),
+  );
+  assert.equal(armTargetErr.code, "E2000");
+  assert.equal(armTargetErr.kind, "windows_hardening_unavailable");
+
+  // `--cet-compat off` and `--cf-guard off` omit the respective PE markers.
+  const unhardenedExe = join(directory, "w30-off.exe");
+  execute(compiler, ["build", helloDir, "--no-cache", "-O3", "--cet-compat", "off", "--cf-guard", "off", "-o", unhardenedExe]);
+  assert.equal(execute(unhardenedExe, [], false).status, 42);
+  assert.ok(!peExtendedCharacteristics(unhardenedExe).includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"));
+  assert.ok(!peHeaders(unhardenedExe).dllCharacteristics.includes("IMAGE_DLL_CHARACTERISTICS_GUARD_CF"));
+
+  // W05 `--emit shared` DLL receives the same default hardening flags.
+  const dllDir = join(directory, "w30-dll");
+  mkdirSync(dllDir, { recursive: true });
+  writeFileSync(join(dllDir, "Main.tz"), "export def twice :: i64 -> i64\nfn twice x = x * 2\n");
+  const dllPath = join(directory, "w30_lib.dll");
+  execute(compiler, ["build", dllDir, "--no-cache", "-O3", "--emit", "shared", "-o", dllPath]);
+  const dllHeaders = peHeaders(dllPath);
+  for (const req of [...requiredPeChars, "IMAGE_DLL_CHARACTERISTICS_GUARD_CF"]) {
+    assert.ok(dllHeaders.dllCharacteristics.includes(req), `W30 DLL missing ${req}`);
+  }
+  assert.equal(peExtendedCharacteristics(dllPath).includes("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"), isX64);
+  assert.ok((peLoadConfig(dllPath)?.guardCFFunctionCount ?? 0) > 0);
+
+  // `--cf-guard checks`: IR carries `cfguard` 2, object references `__guard_*_icall_fptr`, and execution succeeds.
+  const checksDir = join(directory, "w30-checks-src");
+  mkdirSync(checksDir, { recursive: true });
+  writeFileSync(
+    join(checksDir, "Main.tz"),
+    [
+      "def inc2 :: i64 -> i64 = \\x -> x + 2",
+      "def inc3 :: i64 -> i64 = \\x -> x + 3",
+      "export def call_probe :: i64 -> i64 = \\idx ->",
+      "    let fs = [inc2, inc3]",
+      "    fs[idx] 40",
+      "def main :: unit -> i32 = \\() -> (call_probe 0) as i32",
+      "",
+    ].join("\n"),
+  );
+  const checksIr = join(directory, "w30-checks.ll");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "--emit", "llvm", "-o", checksIr]);
+  assert.match(readFileSync(checksIr, "utf8"), /!\{i32 2, !"cfguard", i32 2\}/);
+  const checksObj = join(directory, "w30-checks.obj");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "--emit", "object", "-o", checksObj]);
+  const llvmNmCandidate = join(dirname(clang), "llvm-nm.exe");
+  const nmTool = existsSync(llvmNmCandidate) ? llvmNmCandidate : "llvm-nm";
+  assert.match(execute(nmTool, [checksObj]).stdout, /__guard_(?:dispatch|check)_icall_fptr/);
+  const checksExe = join(directory, "w30-checks.exe");
+  execute(compiler, ["build", checksDir, "--no-cache", "-O3", "--cf-guard", "checks", "-o", checksExe]);
+  assert.equal(execute(checksExe, [], false).status, 42);
+
+  // POSIX & WASM `--emit llvm` are untouched (no `cfguard` module flag).
+  const linuxIr = join(directory, "w30-linux.ll");
+  execute(compiler, ["build", helloDir, "--no-cache", "--target", "x86_64-unknown-linux-gnu", "--emit", "llvm", "-o", linuxIr]);
+  assert.doesNotMatch(readFileSync(linuxIr, "utf8"), /cfguard/);
+  const wasmIr = join(directory, "w30-wasm.ll");
+  execute(compiler, ["build", helloDir, "--no-cache", "--target", "wasm32", "--emit", "llvm", "-o", wasmIr]);
+  assert.doesNotMatch(readFileSync(wasmIr, "utf8"), /cfguard/);
+
+  // Windows `--emit object` carries `.gfids$y` and runs cleanly when called via a CFG-checked indirect call in a `/guard:cf` C host.
+  const cbObjDir = join(directory, "w30-cb-obj");
+  mkdirSync(cbObjDir, { recursive: true });
+  writeFileSync(
+    join(cbObjDir, "Main.tz"),
+    [
+      "extern def register_cb :: (i64 -> i64) -> i64",
+      "def on_event :: i64 -> i64 = \\x -> x + 2",
+      "export def run_cb :: i64 = register_cb on_event",
+      "",
+    ].join("\n"),
+  );
+  const cbObj = join(directory, "w30-cb.obj");
+  execute(compiler, ["build", cbObjDir, "--no-cache", "-O3", "--emit", "object", "-o", cbObj]);
+  assert.ok(peSections(cbObj).includes(".gfids$y"), `W30 object missing .gfids$y: ${peSections(cbObj).join(", ")}`);
+  const cbHostC = join(directory, "w30_cb_host.c");
+  writeFileSync(
+    cbHostC,
+    [
+      "#undef NDEBUG",
+      "#include <stdint.h>",
+      "extern int64_t tz_run_cb(void);",
+      "int64_t tsuzuri_host_Main_register_cb(int64_t (*cb)(int64_t)) {",
+      "  int64_t (* volatile fp)(int64_t) = cb;",
+      "  return fp(40);",
+      "}",
+      "int main(void) { return tz_run_cb() == 42 ? 0 : 1; }",
+      "",
+    ].join("\n"),
+  );
+  const cbHostExe = join(directory, "w30-cb-host.exe");
+  execute(clang, [...msvcNativeFlags(), "-O2", "-Xclang", "-cfguard", "-Xlinker", "/guard:cf", cbHostC, cbObj, "-o", cbHostExe]);
+  execute(cbHostExe, []);
+
+  // Hardware CET User Shadow Stack + W35 `Domain.run` (`setjmp` / `longjmp` `.gljmp$y`) verification.
+  const cetProbeC = join(directory, "w30_cet_probe.c");
+  writeFileSync(
+    cetProbeC,
+    [
+      "#include <windows.h>",
+      "#include <stdint.h>",
+      "int32_t w30_cet_available(void) {",
+      "  typedef BOOL (WINAPI *pfn_cet)(DWORD);",
+      "  HMODULE k32 = GetModuleHandleW(L\"kernel32.dll\");",
+      "  pfn_cet fn = k32 ? (pfn_cet)(void *)GetProcAddress(k32, \"IsUserCetAvailableInEnvironment\") : NULL;",
+      "  return fn && fn(0) ? 1 : 0;",
+      "}",
+      "int32_t w30_shadow_stack_enabled(void) {",
+      "  PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY pol;",
+      "  ZeroMemory(&pol, sizeof pol);",
+      "  if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessUserShadowStackPolicy, &pol, sizeof pol)) return 0;",
+      "  return pol.EnableUserShadowStack ? 1 : 0;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const cetProbeObj = join(directory, "w30_cet_probe.obj");
+  execute(clang, [...msvcNativeFlags(), "-O2", "-Xclang", "-cfguard-no-checks", "-c", cetProbeC, "-o", cetProbeObj]);
+  const cetDomainDir = join(directory, "w30-cet-domain");
+  mkdirSync(cetDomainDir, { recursive: true });
+  writeFileSync(
+    join(cetDomainDir, "Main.tz"),
+    [
+      "@trusted",
+      'extern "w30_cet_available" def cet_available :: unit -> i32',
+      "@trusted",
+      'extern "w30_shadow_stack_enabled" def shadow_enabled :: unit -> i32',
+      "pure def div_trap :: i64 -> i64 = \\x -> 100 / x",
+      "def main :: unit -> i32 = \\() ->",
+      "    let caught = match Domain.run (\\() -> div_trap 0) with | Ok _ -> 0i32 | Error _ -> 10i32",
+      "    let ok_val = match Domain.run (\\() -> div_trap 5) with | Ok v -> v as i32 | Error _ -> 0i32",
+      "    caught + ok_val + cet_available () * 2i32 + shadow_enabled ()",
+      "",
+    ].join("\n"),
+  );
+  for (const [label, extraFlags, expectShadowWhenAvailable] of [
+    ["default", [], isX64],
+    ["cet-off", ["--cet-compat", "off"], false],
+    ["cfg-checks", ["--cf-guard", "checks"], isX64],
+  ]) {
+    const exe = join(directory, `w30-cet-domain-${label}.exe`);
+    execute(compiler, ["build", cetDomainDir, "--no-cache", "-O3", ...extraFlags, "--link", cetProbeObj, "-o", exe]);
+    const code = execute(exe, [], false).status;
+    // code = 30 + 2 * cet_avail + shadow_enabled
+    const cetAvail = code >= 32;
+    const shadowOn = (code - 30 - (cetAvail ? 2 : 0)) === 1;
+    assert.ok(code === 30 || code === 32 || code === 33, `unexpected w30-cet-domain-${label} status: ${code}`);
+    if (cetAvail) {
+      assert.equal(shadowOn, expectShadowWhenAvailable, `W30 shadow stack mismatch for ${label}: cetAvail=${cetAvail} shadowOn=${shadowOn}`);
+    }
+    if (label === "default") {
+      console.log(`Windows (${toolchainLabel}): W30 CET hardware available=${cetAvail}, EnableUserShadowStack=${shadowOn}`);
+    }
+  }
+  console.log(`Windows (${toolchainLabel}): W30 hardening Phases 1-2 (ASLR/DEP, CET, CFG tables & checks, DLL, .gfids$y, Domain.run) passed`);
 }
 
 function runUcrtArgumentsDifferential(compiler, clang, directory) {

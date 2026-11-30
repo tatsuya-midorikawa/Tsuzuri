@@ -249,6 +249,8 @@ struct Item {
     contract: Option<String>,
     /// Fields, cases or methods, in declaration order.
     members: Vec<Member>,
+    /// Whether another public `extern interface` in the package inherits from this one (W25).
+    has_public_descendant: bool,
     derives: BTreeSet<&'static str>,
     doc: Option<String>,
     deprecated: Option<String>,
@@ -259,6 +261,8 @@ struct Member {
     name: String,
     text: String,
     shown: String,
+    /// Flattened COM vtable slot index for `"interface method"` members (W25).
+    slot: Option<usize>,
     /// A class method that has a default.
     default: bool,
     pure: Option<usize>,
@@ -286,6 +290,7 @@ impl Item {
             contracts: BTreeSet::new(),
             contract: None,
             members: Vec::new(),
+            has_public_descendant: false,
             derives: BTreeSet::new(),
             doc: None,
             deprecated: None,
@@ -336,6 +341,7 @@ impl Member {
             name,
             shown: text.clone(),
             text,
+            slot: None,
             default: false,
             pure: None,
             contract: None,
@@ -1456,6 +1462,7 @@ fn add_items(
         constants,
         externs,
         extern_types,
+        extern_interfaces,
         extern_classes,
         extern_categories,
         extern_protocols,
@@ -1677,6 +1684,7 @@ fn add_items(
                     name: member.name.text.clone(),
                     shown: text.clone(),
                     text,
+                    slot: None,
                     default: false,
                     pure: None,
                     contract: None,
@@ -1730,7 +1738,83 @@ fn add_items(
                     name: member.name.text.clone(),
                     shown: text.clone(),
                     text,
+                    slot: None,
                     default: member.optional_span.is_some(),
+                    pure: None,
+                    contract: None,
+                }
+            })
+            .collect();
+        add(item);
+    }
+    for declaration in extern_interfaces {
+        if declaration.visibility == Visibility::Private {
+            continue;
+        }
+        let header = if canonical {
+            fresh().least(|renaming| {
+                let base = renaming.ty(&declaration.base);
+                format!(
+                    "extern interface {} : {} \"{}\"",
+                    declaration.name.text,
+                    type_text(&base),
+                    crate::com::format_uuid(&declaration.iid.0)
+                )
+            })
+        } else {
+            declaration.header()
+        };
+        let mut item = Item::new(
+            "extern interface",
+            qualified(&declaration.name.text),
+            header,
+        )
+        .documented(declaration.doc.as_ref());
+        item.members = declaration
+            .methods
+            .iter()
+            .map(|method| {
+                let text = if canonical {
+                    let sig = effective
+                        .and_then(|resolved| resolved.signatures.get(&api_key(method.name.span)));
+                    let params: Vec<_> = sig.map_or_else(
+                        || method.parameters.iter().collect(),
+                        |s| s.parameters.iter().collect(),
+                    );
+                    let res = sig.map_or(&method.result, |s| &s.result);
+                    fresh().least(|renaming| {
+                        let mut out = String::new();
+                        for &(pos, len, _) in &method.counts {
+                            use std::fmt::Write;
+                            if len != CountLength::I64 {
+                                let _ = write!(&mut out, "@count({pos}, {}) ", len.name());
+                            }
+                        }
+                        out.push_str(&method.name.text);
+                        out.push_str(" :: ");
+                        for (idx, param) in params.iter().enumerate() {
+                            let rendered = renaming.placed(
+                                || format!("{idx}/{}", params.len()),
+                                |this| this.ty(param),
+                            );
+                            out.push_str(&type_text(&rendered));
+                            out.push_str(" -> ");
+                        }
+                        let rendered_res =
+                            renaming.placed(|| format!("r/{}", params.len()), |this| this.ty(res));
+                        out.push_str(&type_text(&rendered_res));
+                        out
+                    })
+                } else {
+                    method.header()
+                };
+                Member {
+                    kind: "interface method",
+                    name: method.name.text.clone(),
+                    shown: text.clone(),
+                    text,
+                    slot: None,
+                    default: false,
                     pure: None,
                     contract: None,
                 }
@@ -2080,6 +2164,11 @@ fn api_with_resolution(
         .and_then(|manifest| crate::package::parse_manifest(&manifest.text, 0).ok());
     let mut items = Items::new();
     let mut shown = Items::new();
+    let mut known_modules: BTreeSet<String> = BTreeSet::new();
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut local_types: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut iface_defs: BTreeMap<String, (String, Vec<String>, String, usize, bool)> =
+        BTreeMap::new();
     let standard_root = resolved.is_some()
         && project
             .sources
@@ -2097,7 +2186,47 @@ fn api_with_resolution(
         } else {
             ""
         };
+        let declared = program.namespace.as_ref().map(|ns| &ns.path);
+        let (mod_key, _) =
+            crate::module_identity(&source.relative_path.to_string_lossy(), declared, namespace)
+                .map_err(|mut error| {
+                    error.span.source = Some(id);
+                    error
+                })?;
         let module = module_name(source, &program, namespace, id)?;
+        known_modules.insert(module.clone());
+        by_key.insert(mod_key, module.clone());
+        for name in program
+            .records
+            .iter()
+            .map(|d| &d.name.text)
+            .chain(program.unions.iter().map(|d| &d.name.text))
+            .chain(program.type_aliases.iter().map(|d| &d.name.text))
+            .chain(program.extern_types.iter().map(|d| &d.name.text))
+            .chain(program.extern_interfaces.iter().map(|d| &d.name.text))
+            .chain(program.extern_classes.iter().map(|d| &d.name.text))
+            .chain(program.extern_protocols.iter().map(|d| &d.name.text))
+            .chain(program.classes.iter().map(|d| &d.name.text))
+        {
+            local_types.insert((module.clone(), name.clone()));
+        }
+        let usings: Vec<String> = program
+            .usings
+            .iter()
+            .map(|u| u.path.text.replace('.', "::"))
+            .collect();
+        for decl in &program.extern_interfaces {
+            iface_defs.insert(
+                format!("{module}.{}", decl.name.text),
+                (
+                    module.clone(),
+                    usings.clone(),
+                    type_text(&decl.base),
+                    decl.methods.len(),
+                    decl.visibility != Visibility::Private,
+                ),
+            );
+        }
         add_items(
             &module,
             &program,
@@ -2114,6 +2243,107 @@ fn api_with_resolution(
             source.edition,
             resolved,
         );
+    }
+    let resolve_mod = |requester_mod: &str, usings: &[String], path: &str| -> Option<String> {
+        if path.contains('.') {
+            return None;
+        }
+        let bare = !path.contains("::");
+        let mut scope = requester_mod.rsplit_once("::").map_or("", |(ns, _)| ns);
+        let mut first_usings = bare.then_some(usings);
+        loop {
+            let cand = if scope.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{scope}::{path}")
+            };
+            if known_modules.contains(&cand) {
+                return Some(cand);
+            }
+            if let Some(ns_list) = first_usings.take() {
+                let mut imported = ns_list
+                    .iter()
+                    .map(|ns| format!("{ns}::{path}"))
+                    .filter(|m| known_modules.contains(m));
+                match (imported.next(), imported.next()) {
+                    (Some(found), None) => return Some(found),
+                    (Some(_), Some(_)) => return None,
+                    _ => {}
+                }
+            }
+            if scope.is_empty() {
+                break;
+            }
+            scope = scope.rsplit_once("::").map_or("", |(parent, _)| parent);
+        }
+        bare.then(|| by_key.get(path).cloned()).flatten()
+    };
+    let resolve_iface_parent = |qname: &str| -> Option<String> {
+        if let Some(resolved) = resolved
+            && let Some(parent) = resolved.interface_bases.get(qname)
+        {
+            return parent.clone();
+        }
+        let (mod_name, usings, base_raw, _, _) = iface_defs.get(qname)?;
+        if base_raw == "Com.IUnknown" {
+            return None;
+        }
+        if let Some((mod_part, type_part)) = base_raw.rsplit_once('.') {
+            if mod_part.contains('.') {
+                return None;
+            }
+            let target_mod = resolve_mod(mod_name, usings, mod_part)?;
+            let short_mod = target_mod
+                .rsplit_once("::")
+                .map_or(target_mod.as_str(), |(_, m)| m);
+            if short_mod == type_part {
+                return None;
+            }
+            let cand = format!("{target_mod}.{type_part}");
+            return iface_defs.contains_key(&cand).then_some(cand);
+        }
+        if !base_raw.contains("::") {
+            if local_types.contains(&(mod_name.clone(), base_raw.clone())) {
+                let cand = format!("{mod_name}.{base_raw}");
+                return iface_defs.contains_key(&cand).then_some(cand);
+            }
+            let target_mod = resolve_mod(mod_name, usings, base_raw)?;
+            let cand = format!("{target_mod}.{base_raw}");
+            return iface_defs.contains_key(&cand).then_some(cand);
+        }
+        let (_, last_seg) = base_raw.rsplit_once("::")?;
+        let target_mod = resolve_mod(mod_name, usings, base_raw)?;
+        let cand = format!("{target_mod}.{last_seg}");
+        iface_defs.contains_key(&cand).then_some(cand)
+    };
+    let mut has_public_descendant = BTreeSet::new();
+    let mut base_slots: BTreeMap<String, usize> = BTreeMap::new();
+    for (qname, (_, _, _, _, is_public)) in &iface_defs {
+        let mut inherited = 0usize;
+        let mut cur = resolve_iface_parent(qname);
+        let mut visited = BTreeSet::new();
+        visited.insert(qname.clone());
+        while let Some(parent) = cur {
+            if !visited.insert(parent.clone()) {
+                break;
+            }
+            if *is_public {
+                has_public_descendant.insert(parent.clone());
+            }
+            if let Some((_, _, _, len, _)) = iface_defs.get(&parent) {
+                inherited += *len;
+            }
+            cur = resolve_iface_parent(&parent);
+        }
+        base_slots.insert(qname.clone(), 3 + inherited);
+    }
+    for (qname, slot_start) in &base_slots {
+        if let Some(item) = items.get_mut(&(qname.clone(), "extern interface")) {
+            item.has_public_descendant = has_public_descendant.contains(qname);
+            for (idx, member) in item.members.iter_mut().enumerate() {
+                member.slot = Some(slot_start + idx);
+            }
+        }
     }
     // Both forms hold the same items and members in the same order.
     for (key, item) in &mut items {
@@ -2209,7 +2439,12 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             changes.push(member_change(old, member, Action::Removed, true, note));
         }
     }
-    for member in &new.members {
+    let prefix_preserved = old
+        .members
+        .iter()
+        .enumerate()
+        .all(|(i, m)| new.members.get(i).is_some_and(|nm| nm.name == m.name));
+    for (new_index, member) in new.members.iter().enumerate() {
         if before.contains_key(&member.name) {
             continue;
         }
@@ -2221,6 +2456,24 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
+            // W25: appending a method at the end of a leaf extern interface preserves existing
+            // vtable slot indices, whereas inserting before an existing method or appending to a
+            // base interface with public descendants shifts vtable slots.
+            "interface method" => {
+                if !prefix_preserved || new_index < old.members.len() {
+                    (
+                        true,
+                        "inserting before an existing method shifts vtable slots",
+                    )
+                } else if old.has_public_descendant || new.has_public_descendant {
+                    (
+                        true,
+                        "appending to a base interface shifts derived interface vtable slots",
+                    )
+                } else {
+                    (false, "")
+                }
+            }
             // M03: adding a required protocol member breaks conforming `extern class export`
             // declarations, whereas adding an `optional` member (`default == true`) is compatible.
             "protocol member" if !member.default => {
@@ -2240,8 +2493,14 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         let signature_changed = was.text != now.text
             || was.pure != now.pure
             || (was.contract != now.contract && !added_default);
+        let slot_changed = was.slot != now.slot;
         let (shown_was, shown_now) = if signature_changed {
             (was.shown.clone(), now.shown.clone())
+        } else if slot_changed {
+            (
+                format!("{} (slot {})", was.shown, was.slot.unwrap_or(0)),
+                format!("{} (slot {})", now.shown, now.slot.unwrap_or(0)),
+            )
         } else if was.default != now.default {
             (with_default(was), with_default(now))
         } else {
@@ -2251,13 +2510,15 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         // that comes is a convenience.
         let lost_default = was.default && !now.default;
         changes.push(Change {
-            breaking: signature_changed || lost_default,
+            breaking: signature_changed || slot_changed || lost_default,
             action: Action::Changed,
             kind: was.kind,
             name: format!("{}.{name}", new.name),
             old: Some(shown_was),
             new: Some(shown_now),
-            note: if lost_default && !signature_changed {
+            note: if slot_changed && !signature_changed {
+                "vtable slot index changed"
+            } else if lost_default && !signature_changed {
                 "instances that relied on the default must define the method"
             } else {
                 ""

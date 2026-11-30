@@ -25,6 +25,7 @@ export const TRAP_KINDS = {
     contract_requires: 'contract requires failed',
     contract_ensures: 'contract ensures failed',
     null_handle: 'null extern handle',
+    rational_overflow: 'rational overflow',
 };
 
 /** The compiler runs that `stdout`, `trap` and `tests-pass` may use. */

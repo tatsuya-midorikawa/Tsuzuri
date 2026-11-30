@@ -271,6 +271,7 @@ fn collect_locals<'a>(
         | StructuralHash(_)
         | StructuralDisplay(_)
         | Interpolated(_)
+        | Rational(_)
         | Static(_)
         | DynDispatch { .. } => {}
     }

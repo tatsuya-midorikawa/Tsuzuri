@@ -5,7 +5,7 @@
 | ID | W26 |
 | 優先度 | P2 |
 | 規模 | XL（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [W22](_completed/W22-fnptr-values.md), [W23](_completed/W23-anchor-state.md), [W25](W25-extern-interface-com.md)（Phase 2・3 の前提は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
+| 依存 | [W22](_completed/W22-fnptr-values.md), [W23](_completed/W23-anchor-state.md), [W25](_completed/W25-extern-interface-com.md)（Phase 2・3 の前提は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
 | 後続 | – |
 | 状態 | todo |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
@@ -67,7 +67,7 @@ def main :: unit -> i32 = \() ->
 
 ### 着手条件
 
-- [W22](_completed/W22-fnptr-values.md)・[W23](_completed/W23-anchor-state.md) が done、[W25](W25-extern-interface-com.md) の Phase 1 が done。確認: `grep -nE "^\| W(22\|23\|25) " _features/README.md`。
+- [W22](_completed/W22-fnptr-values.md)・[W23](_completed/W23-anchor-state.md) が done、[W25](_completed/W25-extern-interface-com.md) の Phase 1 が done。確認: `grep -nE "^\| W(22\|23\|25) " _features/README.md`。
 - Phase 2: [W21](_completed/W21-c-layout-records.md) の Phase 1 が done（`@c_layout` と `read_host_record`・`write_host_record`）。Phase 3: W25 の Phase 3、[W36](_completed/W36-c-layout-by-value.md) の Phase 1（`@c_layout` record の値渡しの分類と、呼ばれる側の下げ方）と [W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md)（`ref mut [T]`・`@count`）が done。どれも依存の欄（README の表）に無い Phase ごとの前提。
 - 決定事項の D1・D6 が承認済み（Phase 3 は D10 と W25 の D10 も）。
 - ベースライン: `tests/fixtures/*`・`examples/*` の `--emit llvm`（native・`--target wasm32`）と `check --json`、コールバックを使う fixture（`tests/fixtures/ffi_extensions`）の IR を `target/scratch/w26/before/` に保存する。
@@ -217,7 +217,7 @@ OS がスロット `s` を呼ぶと、コンパイラが生成した thunk が�
 
 ## 前提とする他チケットのインターフェース
 
-- [W25](W25-extern-interface-com.md): `InterfaceInfo`（平らなスロット・IID）、`llvm_com::iid_constant`、`Result<J, i32>` の下げ方、`ref J`・`Maybe<ref J>` の ABI の種類、`Com.IUnknown`、組み込みのモジュール `Com`、kind `com_target_not_interface`。Phase 3 の interface の本体の `@count`。
+- [W25](_completed/W25-extern-interface-com.md): `InterfaceInfo`（平らなスロット・IID）、`llvm_com::iid_constant`、`Result<J, i32>` の下げ方、`ref J`・`Maybe<ref J>` の ABI の種類、`Com.IUnknown`、組み込みのモジュール `Com`、kind `com_target_not_interface`。Phase 3 の interface の本体の `@count`。
 - [W36](_completed/W36-c-layout-by-value.md)（Phase 3）: `llvm_byvalue::{ByValue, classify}` と `FunctionEmitter::{by_value_slot, by_value_from_abi, by_value_to_abi}`（`POINTL` の値渡しの分類と、呼ばれる側の下げ方）。
 - [W22](_completed/W22-fnptr-values.md): `FnPtr<F>`・`FnPtr.of name`（`ptr @tz.callback.<name>` に下がる。Copy・Send・Sync）。W26 は `F` に使える型を仕様 4 だけ広げる。
 - [W23](_completed/W23-anchor-state.md): `Anchor.create`・`Anchor.token`・`Anchor.read`・`Anchor.update` と `Anchor.Error`（`Stale`・`WrongType`・`WrongThread`・`Busy`）。所有者のスレッドの検査と、`read`・`update` の最中の再入の `Busy`。W23 のランタイム（`tsuzuri_tz_anchor_*`）を持つので、Windows の `--emit object` は W23 と同じく既存の `E2002`。W23 の D8（`Anchor<T>` は Send でも Sync でもなく、`T` に Send を求めないので、W19 の `local` のハンドルを持てる）により、Phase 2 の例は提供者の interface の値を `Anchor<T>` の `T` に入れる。
@@ -230,7 +230,7 @@ OS がスロット `s` を呼ぶと、コンパイラが生成した thunk が�
 ## 他チケットへ提供するインターフェース
 
 - [W27](W27-win32-package-from-winmd.md): 生成器は `I.Methods` を生成しない（コンパイラが interface の宣言から作る）。シンクの interface（`IFileDialogEvents` など）も `extern interface` として生成すれば、そのまま `Com.object` に使える。
-- [W30](W30-windows-hardening.md): vtable の項目（thunk と `IUnknown` の入口）は定数に置かれる関数のアドレスなので、CFG の表（`cfguard` の module flag）を有効にすれば LLVM が有効な呼び先に載せる。
+- [W30](_completed/W30-windows-hardening.md): vtable の項目（thunk と `IUnknown` の入口）は定数に置かれる関数のアドレスなので、CFG の表（`cfguard` の module flag）を有効にすれば LLVM が有効な呼び先に載せる。
 
 ## 実装手順
 

@@ -1,0 +1,186 @@
+@c_layout
+record Point2F {
+    x: f32,
+    y: f32,
+}
+
+@c_layout
+record Size2F {
+    width: f32,
+    height: f32,
+}
+
+@trusted
+extern interface ICounter : Com.IUnknown "6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011" {
+    add :: i32 -> i32
+    count :: unit -> i64
+    twin :: unit -> Result<ICounter, i32>
+    sleep_add :: i32 -> i32
+    get_size :: unit -> Size2F
+    draw_line :: Point2F -> Point2F -> i32
+    @count(1, i32u)
+    measure_text :: ref string -> i32
+}
+
+@trusted
+extern interface IOther : Com.IUnknown "a1b2c3d4-e5f6-4789-89ab-cdef01234567" {
+    scaled :: i32 -> i64
+}
+
+@trusted
+extern interface IUnimplemented : Com.IUnknown "11111111-2222-3333-4444-555555555555" {
+    ping :: unit -> i32
+}
+
+record Holder {
+    item: ICounter
+}
+
+@trusted
+extern "tzcom_counter_create" def counter_create :: unit -> Result<ICounter, i32>
+
+@trusted
+extern "tzcom_create_by_iid" def create_counter_iid :: i64 -> Com.Iid<ICounter> -> Result<ICounter, i32>
+
+@trusted
+extern "tzcom_create_by_iid" def create_other_iid :: i64 -> Com.Iid<IOther> -> Result<IOther, i32>
+
+@trusted
+extern "tzcom_null_success" def null_required :: unit -> Result<ICounter, i32>
+
+@trusted
+extern "tzcom_null_success" def null_optional :: unit -> Result<Maybe<ICounter>, i32>
+
+@trusted
+extern "tzcom_failure_with_garbage" def failure_garbage :: unit -> Result<ICounter, i32>
+
+@trusted
+extern "tzcom_live_count" def live_count :: unit -> i64
+
+@trusted
+extern "tzcom_garbage_release_count" def garbage_release_count :: unit -> i64
+
+def run_counters :: unit -> i64 = \() ->
+    match counter_create () with
+    | Error hr -> hr as i64
+    | Ok counter ->
+        let other = Com.clone (ref counter)
+        ICounter.add (ref counter) 40i32 |> ignore
+        ICounter.add (ref other) 2i32 |> ignore
+        ICounter.count (ref counter)
+
+def run_twin :: unit -> i64 = \() ->
+    match counter_create () with
+    | Error hr -> hr as i64
+    | Ok counter ->
+        ICounter.add (ref counter) 15i32 |> ignore
+        match ICounter.twin (ref counter) with
+        | Error hr -> hr as i64
+        | Ok copy -> ICounter.count (ref copy)
+
+def run_cast :: unit -> bool = \() ->
+    match counter_create () with
+    | Error _ -> false
+    | Ok counter ->
+        ICounter.add (ref counter) 10i32 |> ignore
+        let other_res: Result<IOther, i32> = Com.cast (ref counter)
+        let unk_res: Result<Com.IUnknown, i32> = Com.cast (ref counter)
+        let bad_res: Result<IUnimplemented, i32> = Com.cast (ref counter)
+        let other_ok = match other_res with
+            | Ok o -> IOther.scaled (ref o) 3i32 == 37
+            | Error _ -> false
+        let unk_ok = Result.is_ok (ref unk_res)
+        let bad_ok = match bad_res with
+            | Error hr -> hr == -2147467262i32
+            | Ok _ -> false
+        other_ok && unk_ok && bad_ok
+
+def run_null_and_failure :: unit -> bool = \() ->
+    let req = match null_required () with
+        | Error hr -> hr == -2147467261i32
+        | Ok _ -> false
+    let opt = match null_optional () with
+        | Ok None -> true
+        | _ -> false
+    let fail = match failure_garbage () with
+        | Error hr -> hr == -2147467259i32
+        | Ok _ -> false
+    req && opt && fail && garbage_release_count () == 0
+
+def wrap_holder :: own ICounter -> Holder = \c -> Holder { item: c }
+
+def run_moves :: unit -> bool = \() ->
+    match counter_create () with
+    | Error _ -> false
+    | Ok first ->
+        ICounter.add (ref first) 5i32 |> ignore
+        let holder = wrap_holder first
+        let mut items: Vec<ICounter> = Vec.empty()
+        Vec.push_mut holder.item (ref mut items)
+        match create_counter_iid 9 Com.iid with
+        | Error _ -> false
+        | Ok second ->
+            Vec.push_mut second (ref mut items)
+            match create_other_iid 4 Com.iid with
+            | Error _ -> false
+            | Ok third ->
+                IOther.scaled (ref third) 5i32 == 27 && items.length == 2
+
+def run_phase3 :: unit -> bool = \() ->
+    match counter_create () with
+    | Error _ -> false
+    | Ok counter ->
+        let initial = ICounter.get_size (ref counter)
+        let p0 = Point2F { x: 2.5f32, y: 1.0f32 }
+        let p1 = Point2F { x: 10.5f32, y: 4.5f32 }
+        let hr = ICounter.draw_line (ref counter) p0 p1
+        let updated = ICounter.get_size (ref counter)
+        let measured = ICounter.measure_text (ref counter) "AB"
+        hr == 0i32
+            && initial.width == 12.5f32
+            && initial.height == 7.5f32
+            && updated.width == 8.0f32
+            && updated.height == 3.5f32
+            && measured == ((65i32 + 66i32) * 10i32 + 2i32)
+
+def run_blocking :: unit -> bool = \() ->
+    let flag = Arc.new (Atomic.create 0)
+    let flag_worker = Arc.share (ref flag)
+    let wg = WaitGroup.create ()
+    WaitGroup.add (ref wg) 1
+    let wg_worker = WaitGroup.share (ref wg)
+    tzroutine {
+        Atomic.store (Arc.get (ref flag_worker)) 1
+        WaitGroup.done (ref wg_worker)
+    }
+    let observed = Routine.with_locked_thread (\() ->
+        match counter_create () with
+        | Error _ -> false
+        | Ok counter ->
+            ICounter.sleep_add (ref counter) 9i32 |> ignore
+            Atomic.load (Arc.get (ref flag)) == 1)
+    WaitGroup.wait (ref wg)
+    observed
+
+def exercise_sync :: unit -> bool = \() ->
+    let c1 = run_counters () == 42
+    let c2 = run_twin () == 30
+    let c3 = run_cast ()
+    let c4 = run_null_and_failure ()
+    let c5 = run_moves ()
+    let c6 = run_phase3 ()
+    c1 && c2 && c3 && c4 && c5 && c6
+
+def exercise_all :: unit -> bool = \() ->
+    exercise_sync () && run_blocking ()
+
+def main :: unit -> i32 = \() ->
+    let ok = exercise_all ()
+    if ok && live_count () == 0 then 42i32 else 1i32
+
+test "zero leaked Tsuzuri heap and COM objects" =
+    let before = Alloc.snapshot ()
+    let ok = exercise_sync ()
+    let diff = Alloc.since before
+    let blocking_ok = run_blocking ()
+    assert (ok && blocking_ok && live_count () == 0 && diff.allocs == diff.frees)

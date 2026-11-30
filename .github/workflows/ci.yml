@@ -187,12 +187,14 @@ jobs:
           node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri context
           node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri job
           node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri parallel_scheduler
-      - name: Decimal BID fast path and fixed-point primitives (D15, D17)
+      - name: Decimal BID fast path, fixed-point, and rational primitives (D15, D16, D17)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node scripts/slot.mjs -- node tests/decimal_fast_path.mjs target/debug/tsuzuri
           node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri fixed_point
           node scripts/slot.mjs -- node tests/fixed_point.mjs target/debug/tsuzuri
+          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri rational
+          node scripts/slot.mjs -- node tests/rational.mjs target/debug/tsuzuri
       - name: Primitive types
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/primitives.mjs target/debug/tsuzuri
@@ -210,6 +212,7 @@ jobs:
           node tests/c_layout.mjs target/debug/tsuzuri
           node tests/c_layout_by_value.mjs target/debug/tsuzuri
           node tests/extern_view.mjs target/debug/tsuzuri
+          node tests/com_interfaces.mjs target/debug/tsuzuri
       - name: Computation expressions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/computations.mjs target/debug/tsuzuri

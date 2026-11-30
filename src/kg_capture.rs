@@ -378,6 +378,7 @@ fn declare_module(
         constants,
         externs,
         extern_types,
+        extern_interfaces,
         extern_classes,
         // M02: a category is a namespace of members, not a type; it has no node.
         extern_categories: _,
@@ -639,6 +640,21 @@ fn declare_module(
         );
         node.public = protocol.visibility == Visibility::Public;
         documented(&mut node, protocol.doc.as_ref());
+        builder.push(node);
+    }
+    for iface in extern_interfaces {
+        let mut node = builder.node(
+            item(&iface.name.text),
+            "handle",
+            module,
+            iface.name.text.clone(),
+            iface.header(),
+            iface.name.span,
+            iface.name.span,
+            root,
+        );
+        node.public = iface.visibility == Visibility::Public;
+        documented(&mut node, iface.doc.as_ref());
         builder.push(node);
     }
     for record in records {

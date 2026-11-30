@@ -208,12 +208,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "c_layout.mjs failed: $LASTEXITCODE" }
           node tests/extern_view.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "extern_view.mjs failed: $LASTEXITCODE" }
-      # W36: @c_layout records by value against a C host (x64 and Arm64), and every declare against Clang.
-      - name: C structs by value end to end (W36)
+      # W36 & W25: @c_layout records by value and COM extern interfaces against a C host (x64 and Arm64).
+      - name: C structs by value and COM interfaces end to end (W36, W25)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node tests/c_layout_by_value.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "c_layout_by_value.mjs failed: $LASTEXITCODE" }
+          node tests/com_interfaces.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "com_interfaces.mjs failed: $LASTEXITCODE" }
       # W05 & W35: Windows shared libraries (--emit shared), --trap-mode return, Domain.run, and C++, Python and C# host bindings.
       - name: Shared libraries, trap boundaries, failure domains, and host bindings (W05, W35)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -273,6 +275,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "features.mjs fixed_point failed: $LASTEXITCODE" }
           node tests/fixed_point.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "fixed_point.mjs failed: $LASTEXITCODE" }
+          node tests/features.mjs target/release/tsuzuri.exe rational
+          if ($LASTEXITCODE -ne 0) { throw "features.mjs rational failed: $LASTEXITCODE" }
+          node tests/rational.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "rational.mjs failed: $LASTEXITCODE" }
           node tests/features.mjs target/release/tsuzuri.exe job
           if ($LASTEXITCODE -ne 0) { throw "features.mjs job failed: $LASTEXITCODE" }
       - name: Memory and LLVM fact semantics

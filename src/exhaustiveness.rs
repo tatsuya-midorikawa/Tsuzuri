@@ -682,6 +682,10 @@ impl Checker<'_> {
                     Some(format!("{sign}{magnitude}"))
                 }
             }
+            TypedExprKind::Rational(pair) => {
+                let n = if negative { -pair.0 } else { pair.0 };
+                Some(format!("{n}/{}", pair.1))
+            }
             TypedExprKind::Float(bits) => float_key(&ty, bits, negative),
             TypedExprKind::GenericFloat(text) if ty.is_fixed_point() => ty
                 .fixed_point_scale()
@@ -690,6 +694,14 @@ impl Checker<'_> {
                         .ok()
                 })
                 .map(|raw| raw.to_string()),
+            TypedExprKind::GenericFloat(text) if ty.is_rational() => match ty {
+                Type::Rational(bits) => {
+                    crate::numeric::rational_literal(text, bits, negative, literal.span)
+                        .ok()
+                        .map(|(n, d)| format!("{n}/{d}"))
+                }
+                _ => None,
+            },
             TypedExprKind::GenericFloat(text) if ty.is_float() => {
                 crate::numeric::float_literal(text, &ty, literal.span)
                     .ok()

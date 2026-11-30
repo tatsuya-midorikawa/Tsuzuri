@@ -495,11 +495,12 @@ pub(crate) fn validate(
             continue;
         }
         let signature = &function.signature;
+        let check_result = import.com.is_none();
         let refused = signature
             .parameters
             .iter()
             .map(|ty| (ty, false))
-            .chain([(import.c_result(&signature.result), true)])
+            .chain(check_result.then(|| (import.c_result(&signature.result), true)))
             .filter(|(ty, _)| {
                 crate::abi::extern_record_passing(ty, &types)
                     == Some(crate::abi::RecordPassing::ByValue)
@@ -516,11 +517,13 @@ pub(crate) fn validate(
         if let Some((ty, result, reason)) = refused {
             let qualified = ty.display(&types);
             let record = qualified.rsplit('.').next().unwrap_or(&qualified);
-            // M02: a message send is named as source code names it, `Class.member`.
+            // M02, W25: a message send or COM method is named as source code names it.
             let name = import
                 .objc
                 .as_ref()
-                .map_or(function.name.as_str(), |send| send.display.as_str());
+                .map(|send| send.display.as_str())
+                .or_else(|| import.com.as_ref().map(|com| com.display.as_str()))
+                .unwrap_or(function.name.as_str());
             let verb = if result { "returns" } else { "passes" };
             let pointer = if result {
                 format!("return it through a 'ref mut {record}' parameter")

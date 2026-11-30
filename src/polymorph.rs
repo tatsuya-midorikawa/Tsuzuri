@@ -1188,7 +1188,25 @@ fn monoid_float(ty: &Type, types: &TypeContext<'_>, span: Span) -> Diagnostic {
     )
 }
 
-/// An instance as the knowledge graph reads it (G26): its class, head, where its class name is
+fn monoid_inexact_product(ty: &Type, types: &TypeContext<'_>, span: Span) -> Option<Diagnostic> {
+    let Type::Record(id, args) = ty else {
+        return None;
+    };
+    if types.records[*id].origin == ModuleOrigin::Std
+        && types.records[*id].name == "Monoids.Product"
+        && matches!(args.first(), Some(Type::FixedPoint(_, s)) if !matches!(**s, Type::Length(0)))
+    {
+        return Some(Diagnostic::of(
+            DiagnosticKind::MonoidFloatInstance,
+            format!(
+                "no Monoid instance for {}: scaled fixed-point multiplication rounds, so Product is not associative",
+                ty.display(types)
+            ),
+            span,
+        ));
+    }
+    None
+}
 /// written, and the function of each method with the method's name.
 pub(super) struct InstanceView<'a> {
     pub(super) class: usize,
@@ -3461,7 +3479,7 @@ impl Classes {
     }
 
     pub(super) fn can_dispatch_oei(ty: &Type, names: &Names) -> bool {
-        Self::is_named_non_builtin_type(ty, names) || ty.is_fixed_point()
+        Self::is_named_non_builtin_type(ty, names) || ty.is_fixed_point() || ty.is_rational()
     }
 
     fn insert_operator_template(&mut self, template: OperatorInstanceTemplate) {
@@ -3634,7 +3652,11 @@ impl Classes {
 
         // NC19 §2: head rule, same-type rule, and coverage rule (`operator_instance_form`, E1016).
         let allow_std_fixed = names.origin(module) == ModuleOrigin::Std
-            && (left.is_fixed_point() || right.as_ref().is_some_and(Type::is_fixed_point));
+            && (left.is_fixed_point()
+                || left.is_rational()
+                || right
+                    .as_ref()
+                    .is_some_and(|t| t.is_fixed_point() || t.is_rational()));
         if let Some(ref r) = right {
             if !allow_std_fixed
                 && !Self::is_named_non_builtin_type(&left, names)
@@ -5747,8 +5769,13 @@ impl Classes {
             // variables is rejected when a float is already in it (`Wrapped<'a> { value: f64, .. }`); one whose
             // floats can only come from its variables is checked again where a specialization resolves the
             // method (`Specializer::lower`).
-            if class.name == MONOID_CLASS && current.ty.holds_float(types) {
-                return Err(monoid_float(&current.ty, types, current.span));
+            if class.name == MONOID_CLASS {
+                if current.ty.holds_float(types) {
+                    return Err(monoid_float(&current.ty, types, current.span));
+                }
+                if let Some(diag) = monoid_inexact_product(&current.ty, types, current.span) {
+                    return Err(diag);
+                }
             }
             let substitutions = BTreeMap::from([(class.variable.clone(), current.ty.clone())]);
             for superclass in &class.superclasses {
@@ -6062,6 +6089,7 @@ impl Classes {
             Type::Integer(..) | Type::Binary(_) | Type::Decimal(_) | Type::FixedPoint(..) => {
                 return JsonKinds::Fixed(&[Number]);
             }
+            Type::Rational(_) => return JsonKinds::Fixed(&[Text, Number]),
             Type::String | Type::Utf8String => return JsonKinds::Fixed(&[Text]),
             Type::Array(_) | Type::List(_) | Type::Vec(_) => return JsonKinds::Fixed(&[Array]),
             Type::Tuple(elements) if (2..=4).contains(&elements.len()) => {
@@ -6498,6 +6526,7 @@ fn head_constructor(ty: &Type) -> Option<HeadKey> {
         Type::Once(_) => (15, 0),
         Type::FnPtr(_) => (16, 0),
         Type::FixedPoint(bits, _) => (17, usize::from(*bits)),
+        Type::Rational(bits) => (18, usize::from(*bits)),
         _ => return None,
     })
 }
@@ -7404,13 +7433,15 @@ enum FamilyKind {
     FixedArrayElement,
     /// D15: `input` is `fix64<S>` / `fix128<S>` and `output` is `i64` / `i128`.
     FixedRaw,
+    /// D16: `input` is `r64` / `r128` and `output` is `i64` / `i128`.
+    RationalInt,
 }
 
 impl Checker<'_> {
     pub(super) fn has_fixed_raw_family(&self, ty: &Type) -> bool {
         let resolved = self.inference.resolve(ty);
         self.families.iter().any(|fam| {
-            matches!(fam.kind, FamilyKind::FixedRaw)
+            matches!(fam.kind, FamilyKind::FixedRaw | FamilyKind::RationalInt)
                 && self.inference.resolve(&fam.input) == resolved
         })
     }
@@ -7629,6 +7660,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::RationalScalarOp
+            && !(self.module == "Rational" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "rational helper primitives are private to the standard Rational module; use '+', '-', '*', '/', or Rational.checked_* instead",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::TensorCodecToBytes | Builtin::TensorCodecOfBytes
@@ -7768,6 +7808,17 @@ impl Checker<'_> {
                 });
             }
         }
+        if builtin.name().starts_with("Rational.") {
+            for &var in &scheme.variables {
+                let int_ty = self.inference.fresh();
+                self.families.push(Family {
+                    kind: FamilyKind::RationalInt,
+                    input: bindings[var].clone(),
+                    output: int_ty,
+                    span,
+                });
+            }
+        }
         // The array type, and so its length, also tells `FixedArray.init` instances apart (A16).
         let mut types = types;
         if builtin == Builtin::FixedArrayInit {
@@ -7848,6 +7899,17 @@ impl Checker<'_> {
                 });
                 raw
             }
+            BuiltinType::RationalIntOf(rat) => {
+                let rat = self.builtin_type(rat, bindings, span)?;
+                let int_ty = self.inference.fresh();
+                self.families.push(Family {
+                    kind: FamilyKind::RationalInt,
+                    input: rat,
+                    output: int_ty.clone(),
+                    span,
+                });
+                int_ty
+            }
             BuiltinType::FixedArrayOf(element) => {
                 // The expected type decides the array and so its length.
                 let element = self.builtin_type(element, bindings, span)?;
@@ -7888,6 +7950,40 @@ impl Checker<'_> {
                             DiagnosticKind::TypeMismatch,
                             format!(
                                 "expected a fixed-point type such as 'fix64<2>' or 'fix128<8>', found {}",
+                                other.display(&self.types)
+                            ),
+                            family.span,
+                        ));
+                    }
+                }
+                continue;
+            }
+            if matches!(family.kind, FamilyKind::RationalInt) {
+                let input = self.inference.resolve(&family.input);
+                let output = self.inference.resolve(&family.output);
+                match input {
+                    Type::Rational(bits) => {
+                        self.same(&family.output, &Type::Integer(bits, true), family.span)?;
+                    }
+                    ty if ty.contains_error() => {}
+                    Type::Infer(_) => match output {
+                        Type::Integer(bits @ (64 | 128), true) => {
+                            self.same(&family.input, &Type::Rational(bits), family.span)?;
+                        }
+                        _ if !last => self.families.push(family),
+                        _ => {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ConcreteTypeRequired,
+                                "cannot determine the rational type; annotate a concrete type such as 'r64' or 'r128'",
+                                family.span,
+                            ));
+                        }
+                    },
+                    other => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::TypeMismatch,
+                            format!(
+                                "expected a rational type 'r64' or 'r128', found {}",
                                 other.display(&self.types)
                             ),
                             family.span,
@@ -9247,6 +9343,7 @@ pub(super) fn specialize(
         weak_symbols: module.weak_symbols,
         compound_assigns: module.compound_assigns,
         objc,
+        com: module.com,
     })
 }
 
@@ -9617,10 +9714,13 @@ impl Specializer<'_> {
             )?))),
             Method(class, method, ty) => {
                 // F15: a generic function's `Monoid` method gets its concrete receiver only here.
-                if self.classes.declarations[*class].name == MONOID_CLASS
-                    && ty.holds_float(&self.types)
-                {
-                    return Err(monoid_float(ty, &self.types, expression.span));
+                if self.classes.declarations[*class].name == MONOID_CLASS {
+                    if ty.holds_float(&self.types) {
+                        return Err(monoid_float(ty, &self.types, expression.span));
+                    }
+                    if let Some(diag) = monoid_inexact_product(ty, &self.types, expression.span) {
+                        return Err(diag);
+                    }
                 }
                 if let Some((function, arguments)) =
                     self.classes
@@ -9723,6 +9823,33 @@ impl Specializer<'_> {
                 )?
                 .0,
             ),
+            Unary(UnaryOp::Negate, operand)
+                if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_rational() =>
+            {
+                let GenericFloat(value) = &operand.kind else {
+                    unreachable!()
+                };
+                let Type::Rational(bits) = expression.ty else {
+                    unreachable!()
+                };
+                Some(Rational(Box::new(crate::numeric::rational_literal(
+                    value,
+                    bits,
+                    true,
+                    expression.span,
+                )?)))
+            }
+            GenericFloat(value) if expression.ty.is_rational() => {
+                let Type::Rational(bits) = expression.ty else {
+                    unreachable!()
+                };
+                Some(Rational(Box::new(crate::numeric::rational_literal(
+                    value,
+                    bits,
+                    false,
+                    expression.span,
+                )?)))
+            }
             Unary(UnaryOp::Negate, operand)
                 if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_fixed_point() =>
             {
@@ -10632,12 +10759,17 @@ pub(crate) fn builtin_instance_by_type(class: &str, ty: &Type) -> Option<bool> {
         "Add" => ty.is_numeric() || ty.is_string(),
         "Sub" | "Mul" | "Div" | "Numeric" => ty.is_numeric(),
         "Ord" => ty.is_numeric() || ty.is_string() || matches!(ty, Type::Char | Type::Utf8Char),
-        "Rem" => ty.is_integer() || ty.is_fixed_point(),
+        "Rem" => ty.is_integer() || ty.is_fixed_point() || ty.is_rational(),
         "Bits" | "Integer" => ty.is_integer(),
         "Pow" => ty.is_integer() || matches!(ty, Type::Binary(32 | 64)),
         "SignedInteger" => matches!(ty, Type::Integer(_, true)),
         "UnsignedInteger" => matches!(ty, Type::Integer(_, false)),
-        "Neg" => ty.is_float() || ty.is_fixed_point() || matches!(ty, Type::Integer(_, true)),
+        "Neg" => {
+            ty.is_float()
+                || ty.is_fixed_point()
+                || ty.is_rational()
+                || matches!(ty, Type::Integer(_, true))
+        }
         "Float" => ty.is_float(),
         "Elementary" => matches!(ty, Type::Binary(32 | 64)),
         "Eq" => ty.is_scalar() || ty.is_string() || *ty == Type::Unit,

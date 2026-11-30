@@ -26,10 +26,12 @@ pub enum TrapKind {
     ContractEnsures,
     /// NS01: a native `extern` returned NULL for `H`, or the host passed NULL for `H` / `ref H`.
     NullHandle,
+    /// D16: a fixed-width rational (`r64` or `r128`) operation overflowed its symmetric range outside `@checked`.
+    RationalOverflow,
 }
 
 impl TrapKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Assert,
         Self::IntegerDivisionByZero,
         Self::IntegerDivisionOverflow,
@@ -49,6 +51,7 @@ impl TrapKind {
         Self::ContractRequires,
         Self::ContractEnsures,
         Self::NullHandle,
+        Self::RationalOverflow,
     ];
 
     pub fn description(self) -> &'static str {
@@ -74,6 +77,7 @@ impl TrapKind {
             Self::ContractRequires => "contract requires failed",
             Self::ContractEnsures => "contract ensures failed",
             Self::NullHandle => "null extern handle",
+            Self::RationalOverflow => "rational overflow",
         }
     }
 

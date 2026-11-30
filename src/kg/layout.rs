@@ -49,6 +49,7 @@ fn collect_types(ty: &Type, found: &mut BTreeSet<Type>) {
             | Type::Integer(..)
             | Type::Binary(_)
             | Type::Decimal(_)
+            | Type::Rational(_)
             | Type::Simd(_)
             | Type::Bool
             | Type::Unit

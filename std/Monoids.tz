@@ -30,7 +30,7 @@ instance (Numeric<'a>, Add<'a>, Copy<'a>) => Monoid<Sum<'a>> {
     fn combine left right = Sum { value: left.value + right.value }
 }
 
-instance (Integer<'a>, Numeric<'a>, Mul<'a>, Copy<'a>) => Monoid<Product<'a>> {
+instance (Numeric<'a>, Mul<'a>, Copy<'a>) => Monoid<Product<'a>> {
     let empty = \() -> Product { value: 1i64 as 'a }
     fn combine left right = Product { value: left.value * right.value }
 }

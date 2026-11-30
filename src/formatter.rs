@@ -249,6 +249,27 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         }
         objc_members(&mut canonical, &mut protocol.members);
     }
+    for iface in &mut program.extern_interfaces {
+        Canonical::doc(&mut iface.doc);
+        if let Some(span) = &mut iface.trusted {
+            *span = Span::default();
+        }
+        iface.iid.1 = Span::default();
+        canonical.hints.objc_headers.insert(iface.name.span.end);
+        canonical.ident(&mut iface.name);
+        canonical.ty(&mut iface.base);
+        for method in &mut iface.methods {
+            Canonical::doc(&mut method.doc);
+            for (_, _, span) in &mut method.counts {
+                *span = Span::default();
+            }
+            canonical.ident(&mut method.name);
+            for parameter in &mut method.parameters {
+                canonical.ty(parameter);
+            }
+            canonical.ty(&mut method.result);
+        }
+    }
     for constant in &mut program.constants {
         Canonical::doc(&mut constant.doc);
         canonical.ident(&mut constant.name);
