@@ -17485,10 +17485,29 @@ impl<'a> Checker<'a> {
             })
             .collect();
         self.temporary_borrows(&callee, &mut args, &resolved.output_ty, span)?;
-        Ok((
-            TypedExprKind::Call(Box::new(callee), args),
-            resolved.output_ty,
-        ))
+        let out_ty = self.inference.resolve(&resolved.output_ty);
+        let is_fixed_scalar_oei = if let Type::FixedPoint(bits, _) = out_ty
+            && args.len() == 2
+            && let (Type::Reference(a0, false), Type::Reference(a1, false)) =
+                (&args[0].ty, &args[1].ty)
+        {
+            let t0 = self.inference.resolve(a0);
+            let t1 = self.inference.resolve(a1);
+            matches!(
+                (&t0, &t1),
+                (Type::FixedPoint(b, _), Type::Integer(ib, true))
+                    | (Type::Integer(ib, true), Type::FixedPoint(b, _))
+                    if *b == bits && *ib == bits
+            )
+        } else {
+            false
+        };
+        let call_kind = TypedExprKind::Call(Box::new(callee), args);
+        if self.checked_arithmetic && is_fixed_scalar_oei {
+            Ok(Self::checked_kind(call_kind, &out_ty, span))
+        } else {
+            Ok((call_kind, out_ty))
+        }
     }
 
     fn attach_oei_fallback_help(
@@ -19958,32 +19977,67 @@ impl<'a> Checker<'a> {
                 span: combined.span,
             },
         };
-        let TypedExprKind::Binary(bin_op, lhs_old, rhs_typed) = inner_combined.kind else {
-            unreachable!("compound_builtin_rhs produces Binary");
-        };
-        let rhs_span = rhs_typed.span;
-        let rhs_ty = self.inference.resolve(&rhs_typed.ty);
-        if matches!(elem_ty, Type::Infer(_)) {
-            self.undecided_compound_elements
-                .push((elem_ty.clone(), rhs_ty.clone(), op, op_span));
-        }
-        let rhs_local = self.index_generated_local("$compound.rhs.", rhs_ty.clone(), rhs_span);
-        let rhs_id = rhs_local.id;
-        bindings.push((rhs_local, *rhs_typed));
-
         let final_elem_ty = self.inference.resolve(&combined.ty);
-        let bin_expr = TypedExpr {
-            kind: TypedExprKind::Binary(
-                bin_op,
-                lhs_old,
-                Box::new(TypedExpr {
-                    kind: TypedExprKind::Local(rhs_id),
-                    ty: rhs_ty,
-                    span: rhs_span,
-                }),
-            ),
-            ty: final_elem_ty.clone(),
-            span: op_span,
+        let bin_expr = match inner_combined.kind {
+            TypedExprKind::Binary(bin_op, lhs_old, rhs_typed) => {
+                let rhs_span = rhs_typed.span;
+                let rhs_ty = self.inference.resolve(&rhs_typed.ty);
+                if matches!(elem_ty, Type::Infer(_)) {
+                    self.undecided_compound_elements.push((
+                        elem_ty.clone(),
+                        rhs_ty.clone(),
+                        op,
+                        op_span,
+                    ));
+                }
+                let rhs_local =
+                    self.index_generated_local("$compound.rhs.", rhs_ty.clone(), rhs_span);
+                let rhs_id = rhs_local.id;
+                bindings.push((rhs_local, *rhs_typed));
+                TypedExpr {
+                    kind: TypedExprKind::Binary(
+                        bin_op,
+                        lhs_old,
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(rhs_id),
+                            ty: rhs_ty,
+                            span: rhs_span,
+                        }),
+                    ),
+                    ty: final_elem_ty.clone(),
+                    span: op_span,
+                }
+            }
+            TypedExprKind::Call(callee, mut call_args) => {
+                if let Some(last) = call_args.last_mut()
+                    && let TypedExprKind::Borrow(rhs_inner, false) = &last.kind
+                {
+                    let rhs_span = rhs_inner.span;
+                    let rhs_ty = self.inference.resolve(&rhs_inner.ty);
+                    let rhs_local =
+                        self.index_generated_local("$compound.rhs.", rhs_ty.clone(), rhs_span);
+                    let rhs_id = rhs_local.id;
+                    bindings.push((rhs_local, (**rhs_inner).clone()));
+                    *last = TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(rhs_id),
+                                ty: rhs_ty.clone(),
+                                span: rhs_span,
+                            }),
+                            false,
+                        ),
+                        ty: Type::Reference(Box::new(rhs_ty), false),
+                        span: rhs_span,
+                    };
+                }
+                TypedExpr {
+                    kind: TypedExprKind::Call(callee, call_args),
+                    ty: final_elem_ty.clone(),
+                    span: op_span,
+                }
+            }
+            _ => unreachable!("compound_builtin_rhs produces Binary or OEI Call"),
         };
         let new_val_expr = if was_checked {
             TypedExpr {

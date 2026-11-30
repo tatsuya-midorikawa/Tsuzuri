@@ -96,6 +96,37 @@ impl FunctionEmitter<'_, '_> {
                     self.raise_overflow_if(&overflow);
                     result
                 }
+                TypedExprKind::Call(callee, arguments) if arguments.len() == 2 => {
+                    if let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind {
+                        let func = &self.module.functions[*id];
+                        let base = func.name.split(".$mono.").next().unwrap_or(&func.name);
+                        if func.module == "Fixed" && base.starts_with("$instance.") {
+                            let eval_scalar = |emitter: &mut Self, arg: &TypedExpr| match &arg.kind
+                            {
+                                TypedExprKind::BorrowOperand(inner)
+                                | TypedExprKind::Borrow(inner, false) => emitter.expression(inner),
+                                _ => {
+                                    let p = emitter.expression(arg);
+                                    emitter.value(format!("load i{bits}, ptr {p}"))
+                                }
+                            };
+                            let lhs = eval_scalar(self, &arguments[0]);
+                            let rhs = eval_scalar(self, &arguments[1]);
+                            if base.ends_with(".mul") {
+                                let (result, overflow) =
+                                    self.checked_integer_arithmetic(bits, true, "mul", &lhs, &rhs);
+                                self.raise_overflow_if(&overflow);
+                                return result;
+                            } else if base.ends_with(".div") {
+                                let (result, overflow) =
+                                    self.fixed_div_with_overflow(bits, 0, &lhs, &rhs);
+                                self.raise_overflow_if(&overflow);
+                                return result;
+                            }
+                        }
+                    }
+                    self.expression(value)
+                }
                 _ => self.expression(value),
             };
         }

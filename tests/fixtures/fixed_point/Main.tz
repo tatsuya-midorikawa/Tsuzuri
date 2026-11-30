@@ -174,7 +174,17 @@ fn checked_and_casts =
     let caught_neg = match (try @checked (-min_val) with | e is Exception.OverflowException -> e) with
         | Result.Ok v -> v
         | Result.Error _ -> f2 (-4.00)
+    let caught_smul_r = match (try @checked (max_val * 2i64) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-5.00)
+    let caught_smul_l = match (try @checked (2i64 * max_val) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-6.00)
+    let caught_sdiv = match (try @checked (min_val / (-1i64)) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> f2 (-7.00)
     assert (caught_add == -1.00 && caught_mul == -2.00 && caught_div == -3.00 && caught_neg == -4.00)
+    assert (caught_smul_r == -5.00 && caught_smul_l == -6.00 && caught_sdiv == -7.00)
 
     // Casts
     let c1 = f2 1.25 as fix64<4>
