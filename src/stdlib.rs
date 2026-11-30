@@ -289,6 +289,7 @@ pub(crate) fn opaque_record(name: &str) -> bool {
             | "TensorIO.MappedTensor"
             | "Fft.Plan"
             | "ObjC.Weak"
+            | "ObjC.Block"
     )
 }
 
@@ -874,6 +875,11 @@ mod tests {
         for class in &program.extern_classes {
             if class.visibility == Visibility::Public {
                 names.push(("type", class.name.text.clone()));
+            }
+        }
+        for protocol in &program.extern_protocols {
+            if protocol.visibility == Visibility::Public {
+                names.push(("type", protocol.name.text.clone()));
             }
         }
         for class in &program.classes {

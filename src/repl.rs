@@ -490,6 +490,12 @@ fn classify(path: &str, text: String, program: &Program) -> Result<Input, Diagno
             .iter()
             .map(|category| (category.name.span, EXTERNS)),
     );
+    rejected.extend(
+        program
+            .extern_protocols
+            .iter()
+            .map(|protocol| (protocol.name.span, EXTERNS)),
+    );
     rejected.extend(program.tests.iter().map(|test| (test.name_span, TESTS)));
     rejected.extend(
         program

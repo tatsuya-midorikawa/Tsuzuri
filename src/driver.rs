@@ -4593,6 +4593,12 @@ fn build_complete_keyed(
             "--trap-mode return cannot be combined with ObjC.weak or ObjC.copy_weak: a trap would free the box of a weak reference that libobjc still knows; keep weak references in the host, or build without --trap-mode return",
         ));
     }
+    if options.trap_return && llvm::uses_objc_blocks(module) {
+        return Err(driver_error_of(
+            DiagnosticKind::OptionConflict,
+            "--trap-mode return cannot be combined with ObjC.Block: a trap would skip _Block_release or unwind across a Block boundary; build without --trap-mode return",
+        ));
+    }
     // A trap in a tzroutine happens on a scheduler thread, far from the call that spawned it (TZ02).
     if options.trap_return && llvm::spawns(module) {
         return Err(driver_error_of(
@@ -4801,7 +4807,9 @@ fn build_complete_keyed(
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
                 )
             })?;
-            if output.ir.contains("@tz.callback.") {
+            if output.ir.contains("@tz.callback.")
+                || output.ir.contains("@tz.objc.register_classes")
+            {
                 return Err(driver_error_of(
                     DiagnosticKind::OptionConflict,
                     "--trap-mode return cannot be combined with extern callbacks or FnPtr values: a trap would unwind through the host's frames",

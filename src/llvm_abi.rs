@@ -170,6 +170,11 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
         if let Type::Record(id, arguments) = ty
             && !crate::abi::any_zstring(ty, &module.types())
             && !crate::abi::extern_addr(ty, &module.types())
+            && !(module.records[*id].origin == ModuleOrigin::Std
+                && matches!(
+                    module.records[*id].name.as_str(),
+                    "ObjC.Weak" | "ObjC.Block"
+                ))
         {
             // The convention variants of a record are one type (A29).
             let ty = &codegen_identity(ty);
@@ -664,6 +669,12 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
             parameters.push(format!("const char *arg{index}"));
             continue;
         }
+        if let Type::Reference(inner, false) = ty
+            && inner.is_objc_block(&types)
+        {
+            parameters.push(format!("void *arg{index}"));
+            continue;
+        }
         let inner = if let Type::Reference(inner, false) = ty {
             inner.as_ref()
         } else {
@@ -893,11 +904,25 @@ pub(super) fn native_allocator() -> String {
 
 /// What a C-ABI wrapper is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum WrapperKind {
+pub(super) enum WrapperKind<'a> {
     /// The public `tz_<name>` of an `export def`.
     Export,
     /// An internal `tz.callback.<name>` whose address goes to the host.
     Callback,
+    /// M03: an Objective-C method implementation `tz.callback.objc-imp.<class>.<member>`.
+    ObjcImp {
+        class_runtime: &'a str,
+        ivar_runtime: &'a str,
+        member_name: &'a str,
+        class_main: bool,
+        member_params: &'a [Type],
+        member_result: &'a Type,
+    },
+    /// M04: an Objective-C / Apple C Block invoke function `tz.callback.objc-block.<name>`.
+    ObjcBlock {
+        block_params: &'a [Type],
+        block_result: &'a Type,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -905,7 +930,7 @@ pub(super) fn wrapper(
     module: &CheckedModule,
     function: &CheckedFunction,
     id: usize,
-    kind: WrapperKind,
+    kind: WrapperKind<'_>,
     builtins: &mut Builtins,
     intrinsics: &mut BTreeSet<String>,
     globals: &mut Globals,
@@ -921,7 +946,11 @@ pub(super) fn wrapper(
         specializations,
     );
     emitter.current_span = function.span;
-    if kind == WrapperKind::Callback && emitter.globals.guard_callbacks_after_main {
+    if matches!(
+        kind,
+        WrapperKind::Callback | WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. }
+    ) && emitter.globals.guard_callbacks_after_main
+    {
         let done = emitter.value("load atomic i32, ptr @tz.main.done acquire, align 4");
         let after = emitter.value(format!("icmp ne i32 {done}, 0"));
         let trap_label = emitter.label();
@@ -934,9 +963,53 @@ pub(super) fn wrapper(
     }
     // M09: the host chooses the thread that calls an export or a callback; a body that uses
     // handles of the main thread runs only there.
-    if emitter.globals.main_thread.contains(&id) {
+    let requires_main = emitter.globals.main_thread.contains(&id)
+        || matches!(
+            kind,
+            WrapperKind::ObjcImp {
+                class_main: true,
+                ..
+            }
+        );
+    if requires_main {
         emitter.globals.main_thread_checked = true;
         emitter.instruction("call void @tz.main_thread.check()");
+    }
+    if let WrapperKind::ObjcImp {
+        class_runtime,
+        ivar_runtime,
+        member_name,
+        member_params,
+        member_result,
+        ..
+    } = kind
+    {
+        return objc_callable_body(
+            emitter,
+            module,
+            function,
+            ObjcCallableTarget::Imp {
+                class_runtime,
+                ivar_runtime,
+                member_name,
+            },
+            member_params,
+            member_result,
+        );
+    }
+    if let WrapperKind::ObjcBlock {
+        block_params,
+        block_result,
+    } = kind
+    {
+        return objc_callable_body(
+            emitter,
+            module,
+            function,
+            ObjcCallableTarget::Block,
+            block_params,
+            block_result,
+        );
     }
     let result = &function.signature.result;
     let mut parameters = Vec::new();
@@ -1072,12 +1145,285 @@ pub(super) fn wrapper(
     let name = match kind {
         WrapperKind::Export => format!("tz_{}", function.name),
         WrapperKind::Callback => format!("tz.callback.{}", function.qualified_name()),
+        WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. } => {
+            unreachable!("handled above")
+        }
     };
     let definition = emitter.auxiliary(&format!("{result} @{name}({})", parameters.join(", ")));
     match kind {
         WrapperKind::Export => definition.replacen("define internal ", "define ", 1),
         WrapperKind::Callback => definition,
+        WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. } => {
+            unreachable!("handled above")
+        }
     }
+}
+
+enum ObjcCallableTarget<'a> {
+    Imp {
+        class_runtime: &'a str,
+        ivar_runtime: &'a str,
+        member_name: &'a str,
+    },
+    Block,
+}
+
+/// M03 / M04: lowers the Objective-C / Apple Block ABI body inside `wrapper` after the shared
+/// W12 and M09 entry guards (S1: one shared wrapper implementation).
+fn objc_callable_body(
+    mut emitter: FunctionEmitter<'_, '_>,
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    target: ObjcCallableTarget<'_>,
+    explicit_params: &[Type],
+    callable_result: &Type,
+) -> String {
+    let types = module.types();
+    let platform = crate::target::current_platform();
+    let by_value_result = crate::abi::c_layout_record(callable_result, &types);
+    let result_layout = by_value_result.then(|| emitter.by_value_layout(callable_result));
+    let result_class = result_layout.as_ref().map(|layout| {
+        byvalue::classify(layout, platform, true)
+            .expect("byvalue::validate checked exported Objective-C member records")
+    });
+    let mut parameters = Vec::new();
+    if let (Some(layout), Some(byvalue::ByValue::Memory)) = (&result_layout, &result_class) {
+        parameters.push(format!("{} %out", byvalue::ByValue::sret_parameter(layout)));
+    }
+    let (mut values, prefix_len, name) = match target {
+        ObjcCallableTarget::Imp {
+            class_runtime,
+            ivar_runtime,
+            member_name,
+        } => {
+            parameters.push("ptr %self".into());
+            parameters.push("ptr %cmd".into());
+            let Type::Reference(self_handle, false) = &function.signature.parameters[0] else {
+                unreachable!("IMP first parameter is ref Class")
+            };
+            let self_slot = emitter.spill(self_handle, "%self");
+            let offset = emitter.value(format!(
+                "load i64, ptr @tz.objc.ivar.{ivar_runtime}, align 8"
+            ));
+            let ivar_ptr = emitter.value(format!(
+                "getelementptr inbounds i8, ptr %self, i64 {offset}"
+            ));
+            let token = emitter.value(format!(
+                "load atomic i64, ptr {ivar_ptr} monotonic, align 8"
+            ));
+            (
+                vec![format!("ptr {self_slot}"), format!("i64 {token}")],
+                2usize,
+                format!("tz.callback.objc-imp.{class_runtime}.{member_name}"),
+            )
+        }
+        ObjcCallableTarget::Block => {
+            parameters.push("ptr %block".into());
+            let slot = emitter.value("getelementptr inbounds i8, ptr %block, i64 32");
+            let token = emitter.value(format!("load i64, ptr {slot}, align 8"));
+            (
+                vec![format!("i64 {token}")],
+                1usize,
+                format!("tz.callback.objc-block.{}", function.qualified_name()),
+            )
+        }
+    };
+    let mut copy_backs: Vec<(String, String, &'static str, usize, bool)> = Vec::new();
+    let effective_params: &[Type] = if explicit_params.is_empty() {
+        &[]
+    } else if matches!(explicit_params, [Type::Unit]) {
+        // An explicit `unit` parameter (`def f :: i64 -> unit -> R`) adds no C Block/IMP argument,
+        // while still passing `i8 0` when the Tsuzuri target declares that trailing `unit` parameter.
+        if function.signature.parameters.len() > prefix_len {
+            if function.read_by_default.get(prefix_len).copied() == Some(true) {
+                let spilled = emitter.spill(&Type::Unit, "0");
+                values.push(format!("ptr {spilled}"));
+            } else {
+                values.push("i8 0".into());
+            }
+        }
+        &[]
+    } else {
+        explicit_params
+    };
+
+    for (index, ty) in effective_params.iter().enumerate() {
+        let param_read_borrowed =
+            function.read_by_default.get(prefix_len + index).copied() == Some(true);
+        if crate::abi::c_layout_record(ty, &types) {
+            let layout = emitter.by_value_layout(ty);
+            let class = byvalue::classify(&layout, platform, false)
+                .expect("byvalue::validate checked exported Objective-C member records");
+            let rec = if class == byvalue::ByValue::Memory {
+                let pname = format!("%arg{index}");
+                parameters.push(format!("ptr {pname}"));
+                emitter.read_host_record(ty, &pname)
+            } else {
+                let arg_tys = class.argument_types(&layout, platform);
+                let mut parts = Vec::new();
+                for (pidx, arg_ty) in arg_tys.iter().enumerate() {
+                    let pname = if arg_tys.len() == 1 {
+                        format!("%arg{index}")
+                    } else {
+                        format!("%arg{index}_{pidx}")
+                    };
+                    let plain = arg_ty.split(" alignstack").next().unwrap_or(arg_ty);
+                    parameters.push(format!("{arg_ty} {pname}"));
+                    parts.push((plain.to_owned(), pname));
+                }
+                let slot = emitter.by_value_slot(&layout, &class);
+                emitter.by_value_from_abi(&class, &parts, &slot);
+                emitter.read_host_record(ty, &slot)
+            };
+            if param_read_borrowed {
+                let spilled = emitter.spill(ty, &rec);
+                values.push(format!("ptr {spilled}"));
+            } else {
+                values.push(format!("{} {rec}", emitter.ty(ty)));
+            }
+            continue;
+        }
+        let pname = format!("%arg{index}");
+        if let Type::Reference(inner, true) = ty {
+            parameters.push(format!("ptr {pname}"));
+            let (c_ty, size, align, is_bool) = match inner.as_ref() {
+                Type::Bool => ("i8", 1usize, 1usize, true),
+                Type::Integer(8, _) => ("i8", 1, 1, false),
+                Type::Integer(16, _) => ("i16", 2, 2, false),
+                Type::Integer(32, _) => ("i32", 4, 4, false),
+                Type::Integer(64, _) => ("i64", 8, 8, false),
+                Type::Binary(32) => ("float", 4, 4, false),
+                Type::Binary(64) => ("double", 8, 8, false),
+                _ => unreachable!("validated mutable IMP scalar: {inner:?}"),
+            };
+            emitter.host_pointer(&pname, &size.to_string(), align, false);
+            let raw = emitter.value(format!("load {c_ty}, ptr {pname}, align {align}"));
+            let val = if is_bool {
+                emitter.value(format!("icmp ne i8 {raw}, 0"))
+            } else {
+                raw
+            };
+            let slot = emitter.spill(inner, &val);
+            values.push(format!("ptr {slot}"));
+            copy_backs.push((slot, pname, c_ty, align, is_bool));
+            continue;
+        }
+        if crate::abi::nullable(ty, &types).is_some() {
+            parameters.push(format!("ptr {pname}"));
+            let val = emitter.nullable_from_c(ty, &pname);
+            if param_read_borrowed {
+                let spilled = emitter.spill(ty, &val);
+                values.push(format!("ptr {spilled}"));
+            } else {
+                values.push(format!("{} {val}", emitter.ty(ty)));
+            }
+            continue;
+        }
+        if let Type::Reference(handle, false) = ty
+            && matches!(handle.as_ref(), Type::Handle(..))
+        {
+            parameters.push(format!("ptr {pname}"));
+            let valid = emitter.value(format!("icmp ne ptr {pname}, null"));
+            emitter.guard(&valid, TrapKind::NullHandle);
+            let slot = emitter.spill(handle, &pname);
+            values.push(format!("ptr {slot}"));
+            continue;
+        }
+        if let Type::Reference(block_ty, false) = ty
+            && block_ty.is_objc_block(&types)
+        {
+            parameters.push(format!("ptr {pname}"));
+            let valid = emitter.value(format!("icmp ne ptr {pname}, null"));
+            emitter.guard(&valid, TrapKind::NullHandle);
+            let word = emitter.value(format!("ptrtoint ptr {pname} to i64"));
+            let rec_llvm = emitter.ty(block_ty);
+            let rec = emitter.value(format!(
+                "insertvalue {rec_llvm} zeroinitializer, i64 {word}, 0"
+            ));
+            let slot = emitter.spill(block_ty, &rec);
+            values.push(format!("ptr {slot}"));
+            continue;
+        }
+        if let Some(ext) = objc::small_scalar_extension(ty) {
+            let llvm_ty = emitter.ty(ty);
+            parameters.push(format!("{llvm_ty} {ext} {pname}"));
+            values.push(format!("{llvm_ty} {pname}"));
+            continue;
+        }
+        let llvm_ty = abi_type(ty);
+        parameters.push(format!("{llvm_ty} {pname}"));
+        if matches!(ty, Type::Handle(..)) && !ty.is_objc_runtime_handle() {
+            let valid = emitter.value(format!("icmp ne ptr {pname}, null"));
+            emitter.guard(&valid, TrapKind::NullHandle);
+        }
+        values.push(format!("{} {pname}", emitter.ty(ty)));
+    }
+
+    let value = emitter.value(format!(
+        "call {} @tz.fn.{}({})",
+        emitter.ty(callable_result),
+        function.qualified_name(),
+        values.join(", ")
+    ));
+
+    for (slot, dest, c_ty, align, is_bool) in copy_backs {
+        if is_bool {
+            let updated = emitter.value(format!("load i1, ptr {slot}"));
+            let out_byte = emitter.value(format!("zext i1 {updated} to i8"));
+            emitter.instruction(format!("store i8 {out_byte}, ptr {dest}, align 1"));
+        } else {
+            let updated = emitter.value(format!("load {c_ty}, ptr {slot}"));
+            emitter.instruction(format!("store {c_ty} {updated}, ptr {dest}, align {align}"));
+        }
+    }
+
+    let ret_llvm = if *callable_result == Type::Unit {
+        emitter.instruction("ret void");
+        String::from("void")
+    } else if let (Some(layout), Some(class)) = (&result_layout, &result_class) {
+        if *class == byvalue::ByValue::Memory {
+            emitter.write_host_record(callable_result, &value, "%out");
+            emitter.instruction("ret void");
+            String::from("void")
+        } else {
+            let slot = emitter.by_value_slot(layout, class);
+            emitter.write_host_record(callable_result, &value, &slot);
+            let [(ret_ty, ret_val)] = emitter
+                .by_value_to_abi(class, true, &slot, layout)
+                .try_into()
+                .expect("non-Memory result produces one ABI return value");
+            emitter.instruction(format!("ret {ret_ty} {ret_val}"));
+            ret_ty
+        }
+    } else if crate::abi::objc_object_result(callable_result, &types) {
+        let raw = if crate::abi::nullable(callable_result, &types).is_some() {
+            emitter.nullable_to_c(callable_result, &value)
+        } else {
+            value
+        };
+        emitter
+            .globals
+            .objc
+            .use_runtime("objc_autoreleaseReturnValue");
+        let autoreleased =
+            emitter.value(format!("call ptr @objc_autoreleaseReturnValue(ptr {raw})"));
+        emitter.instruction(format!("ret ptr {autoreleased}"));
+        String::from("ptr")
+    } else if let Some(ext) = objc::small_scalar_extension(callable_result) {
+        let llvm_ty = emitter.ty(callable_result);
+        emitter.instruction(format!("ret {llvm_ty} {value}"));
+        format!("{ext} {llvm_ty}")
+    } else if crate::abi::nullable(callable_result, &types).is_some() {
+        let c_ptr = emitter.nullable_to_c(callable_result, &value);
+        emitter.instruction(format!("ret ptr {c_ptr}"));
+        String::from("ptr")
+    } else {
+        let llvm_ty = abi_type(callable_result);
+        emitter.instruction(format!("ret {llvm_ty} {value}"));
+        llvm_ty
+    };
+
+    emitter.auxiliary(&format!("{ret_llvm} @{name}({})", parameters.join(", ")))
 }
 
 pub(crate) fn record_layout(ty: &Type, module: &CheckedModule) -> (usize, usize) {
@@ -1206,8 +1552,25 @@ impl FunctionEmitter<'_, '_> {
                     "phi ptr [ null, %{from_none} ], [ {data}, %{from_some} ]"
                 ))
             }
-            crate::abi::Nullable::OwnedZUtf8String(_) => {
-                unreachable!("Maybe<ZUtf8String> is only an extern result")
+            crate::abi::Nullable::OwnedZUtf8String(_) | crate::abi::Nullable::OwnedBlock(_) => {
+                unreachable!("Maybe<ZUtf8String> and Maybe<ObjC.Block> are only extern results")
+            }
+            crate::abi::Nullable::BorrowedBlock(block_ty) => {
+                let nonnull = self.value(format!("icmp ne ptr {value}, null"));
+                let from_none = self.block.clone();
+                let some_block = self.label();
+                let done_block = self.label();
+                self.branch(&nonnull, &some_block, &done_block);
+                self.begin(&some_block);
+                let rec = self.value(format!("load {}, ptr {value}", self.ty(block_ty)));
+                let word = self.value(format!("extractvalue {} {rec}, 0", self.ty(block_ty)));
+                let ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+                let from_some = self.block.clone();
+                self.jump(&done_block);
+                self.begin(&done_block);
+                self.value(format!(
+                    "phi ptr [ null, %{from_none} ], [ {ptr}, %{from_some} ]"
+                ))
             }
             crate::abi::Nullable::BorrowedRecord(record) => {
                 let slot = self.host_result_slot(record);
@@ -1264,6 +1627,49 @@ impl FunctionEmitter<'_, '_> {
                 let slot = self.spill(handle, pointer);
                 let is_null = self.value(format!("icmp eq ptr {pointer}, null"));
                 self.value(format!("select i1 {is_null}, ptr null, ptr {slot}"))
+            }
+            crate::abi::Nullable::BorrowedBlock(block_ty) => {
+                let word = self.value(format!("ptrtoint ptr {pointer} to i64"));
+                let rec_llvm = self.ty(block_ty);
+                let rec = self.value(format!(
+                    "insertvalue {rec_llvm} zeroinitializer, i64 {word}, 0"
+                ));
+                let slot = self.spill(block_ty, &rec);
+                let is_null = self.value(format!("icmp eq ptr {pointer}, null"));
+                self.value(format!("select i1 {is_null}, ptr null, ptr {slot}"))
+            }
+            crate::abi::Nullable::OwnedBlock(block_ty) => {
+                let Type::Union(id, _) = ty else {
+                    unreachable!()
+                };
+                let some_case = self.module.unions[*id]
+                    .cases
+                    .iter()
+                    .position(|(name, payload)| name == "Some" && payload.is_some())
+                    .expect("std::Maybe has Some");
+                let is_nonnull = self.value(format!("icmp ne ptr {pointer}, null"));
+                let none_block = self.label();
+                let some_block = self.label();
+                let done_block = self.label();
+                self.branch(&is_nonnull, &some_block, &none_block);
+
+                self.begin(&none_block);
+                let none_val = self.nullary_value(ty, "None");
+                let from_none = self.block.clone();
+                self.jump(&done_block);
+
+                self.begin(&some_block);
+                let rec_val = self.objc_block_value(block_ty, pointer);
+                let rec_llvm = self.ty(block_ty);
+                let some_val = self.construct_value(ty, some_case, Some((rec_val, rec_llvm)));
+                let from_some = self.block.clone();
+                self.jump(&done_block);
+
+                self.begin(&done_block);
+                let llvm = self.ty(ty);
+                self.value(format!(
+                    "phi {llvm} [ {none_val}, %{from_none} ], [ {some_val}, %{from_some} ]"
+                ))
             }
             crate::abi::Nullable::OwnedZUtf8String(zutf8_ty) => {
                 let Type::Union(id, _) = ty else {

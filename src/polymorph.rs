@@ -6309,6 +6309,16 @@ impl Classes {
                     constraint.span,
                 ));
             }
+            if class == "Capture" && constraint.ty.holds_objc_block(types) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::CaptureExclusiveInReusableFunction,
+                    format!(
+                        "cannot capture {} in a reusable function; an ObjC.Block owns a heap Block reference released on drop, and a copy of the function value would release it twice; pass it as an argument, copy it with ObjC.copy_block, or move it into an Owned.function or tzroutine body",
+                        constraint.ty.display(types)
+                    ),
+                    constraint.span,
+                ));
+            }
             if class == "Sync" {
                 return Err(Diagnostic::of(
                     DiagnosticKind::TaskRequiresSync,
@@ -9041,6 +9051,15 @@ pub(super) fn specialize(
     recursion::check_specialized(&specializer.functions, &requires_rec)?;
     let (vtables, dyn_layouts) = dyn_layouts(classes, specializer.vtables, &specializer.upcasts);
     let functions = specializer.functions;
+    let keys = specializer.keys;
+    let mut objc = module.objc;
+    for class in objc.classes.values_mut().filter(|class| class.export) {
+        for member in &mut class.members {
+            if let Some(imp_id) = member.implementation {
+                member.implementation = keys.get(&(imp_id, Vec::new())).copied();
+            }
+        }
+    }
     Ok(CheckedModule {
         records: module.records,
         unions: module.unions,
@@ -9067,7 +9086,7 @@ pub(super) fn specialize(
         link_frameworks: module.link_frameworks,
         weak_symbols: module.weak_symbols,
         compound_assigns: module.compound_assigns,
-        objc: module.objc,
+        objc,
     })
 }
 

@@ -572,6 +572,7 @@ impl Wire for Program {
             extern_types,
             extern_classes,
             extern_categories,
+            extern_protocols,
             records,
             unions,
             functions,
@@ -605,6 +606,7 @@ impl Wire for Program {
         extern_types.put(out)?;
         extern_classes.put(out)?;
         extern_categories.put(out)?;
+        extern_protocols.put(out)?;
         records.put(out)?;
         unions.put(out)?;
         functions.put(out)?;
@@ -649,6 +651,7 @@ impl Wire for Program {
             extern_types: Vec::get(input)?,
             extern_classes: Vec::get(input)?,
             extern_categories: Vec::get(input)?,
+            extern_protocols: Vec::get(input)?,
             records: Vec::get(input)?,
             unions: Vec::get(input)?,
             functions: Vec::get(input)?,
@@ -1335,10 +1338,12 @@ impl Wire for ExternClassDecl {
             doc,
             visibility,
             runtime_name,
+            export,
             sync,
             main,
             name,
             base,
+            protocols,
             body,
             members,
             trusted,
@@ -1347,10 +1352,12 @@ impl Wire for ExternClassDecl {
         put_doc(doc, out)?;
         visibility.put(out)?;
         runtime_name.put(out)?;
+        export.put(out)?;
         sync.put(out)?;
         main.put(out)?;
         name.put(out)?;
         base.put(out)?;
+        protocols.put(out)?;
         body.put(out)?;
         members.put(out)?;
         trusted.put(out)?;
@@ -1362,14 +1369,52 @@ impl Wire for ExternClassDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
             runtime_name: Option::get(input)?,
+            export: Option::get(input)?,
             sync: Option::get(input)?,
             main: Option::get(input)?,
             name: Ident::get(input)?,
             base: TypeExpr::get(input)?,
+            protocols: Vec::get(input)?,
             body: bool::get(input)?,
             members: Vec::get(input)?,
             trusted: Option::get(input)?,
             weak: Option::get(input)?,
+        })
+    }
+}
+
+impl Wire for ExternProtocolDecl {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let ExternProtocolDecl {
+            doc,
+            visibility,
+            runtime_name,
+            name,
+            bases,
+            body,
+            members,
+            trusted,
+        } = self;
+        put_doc(doc, out)?;
+        visibility.put(out)?;
+        runtime_name.put(out)?;
+        name.put(out)?;
+        bases.put(out)?;
+        body.put(out)?;
+        members.put(out)?;
+        trusted.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(ExternProtocolDecl {
+            doc: Option::get(input)?,
+            visibility: Visibility::get(input)?,
+            runtime_name: Option::get(input)?,
+            name: Ident::get(input)?,
+            bases: Vec::get(input)?,
+            body: bool::get(input)?,
+            members: Vec::get(input)?,
+            trusted: Option::get(input)?,
         })
     }
 }
@@ -1409,30 +1454,39 @@ impl Wire for ObjcMember {
         let ObjcMember {
             doc,
             returns,
+            override_span,
+            optional_span,
             class_method,
             selector,
             name,
             parameters,
             result,
+            implementation,
         } = self;
         put_doc(doc, out)?;
         returns.put(out)?;
+        override_span.put(out)?;
+        optional_span.put(out)?;
         class_method.put(out)?;
         selector.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
-        result.put(out)
+        result.put(out)?;
+        implementation.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(ObjcMember {
             doc: Option::get(input)?,
             returns: Option::get(input)?,
+            override_span: Option::get(input)?,
+            optional_span: Option::get(input)?,
             class_method: Option::get(input)?,
             selector: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             result: TypeExpr::get(input)?,
+            implementation: Option::get(input)?,
         })
     }
 }
@@ -3565,7 +3619,7 @@ add_one 41
     }
 
     const GOLDEN: &str = concat!(
-        "0000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
+        "000000000000000000000101084120706f696e742e000c010001501415010000000101781819010000",
         "036936341b1e01000000000100016626270100000000000000010178393a010000036936342b2e01",
         "00000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",

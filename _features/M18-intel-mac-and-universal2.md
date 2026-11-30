@@ -196,7 +196,7 @@ double alpha_of(NSWindow *w) { return [w alphaValue]; }
 ### 2. Phase 1: ObjC の x86_64 の差（[M02](_completed/M02-objc-typed-message-send.md) が入っているとき。D4）
 
 - メンバーの `bool` は x86_64 で `i8 signext`（arm64 は `i1 zeroext`）。結果は `!= 0` で `bool` に正規化する（`signed char` の BOOL は 0・1 以外を持ちうる）。引数は 0 か 1 を渡す。`ref mut bool` は 1 バイトの `BOOL *` で、arm64 と同じ規則（非ゼロを true）。
-- 構造体の結果: [W36](_completed/W36-c-layout-by-value.md) の Phase 2 の System V の分類がメモリー（`sret`）にするときだけ `objc_msgSend_stret`（[M03](M03-objc-classes-defined-in-tsuzuri.md) の super は `objc_msgSendSuper2_stret`）を呼び、`sret` の領域を最初の引数にする。レジスターで返る構造体（NSPoint の `{ double, double }`、NSRange の `{ i64, i64 }`）は `objc_msgSend` を分類の型で呼ぶ。W36 の Phase 2 がなければ、x86_64 の構造体の値渡しと値返しは `E1008`（`abi_record_by_value_target`）のまま。
+- 構造体の結果: [W36](_completed/W36-c-layout-by-value.md) の Phase 2 の System V の分類がメモリー（`sret`）にするときだけ `objc_msgSend_stret`（[M03](_completed/M03-objc-classes-defined-in-tsuzuri.md) の super は `objc_msgSendSuper2_stret`）を呼び、`sret` の領域を最初の引数にする。レジスターで返る構造体（NSPoint の `{ double, double }`、NSRange の `{ i64, i64 }`）は `objc_msgSend` を分類の型で呼ぶ。W36 の Phase 2 がなければ、x86_64 の構造体の値渡しと値返しは `E1008`（`abi_record_by_value_target`）のまま。
 - 受け手は型で非 nil なので、clang が nil の受け手に置く結果の 0 埋め（「現状」）は要らない（M02 の arm64 と同じ）。`@weak` のクラス（M17）は classref の NULL を検査してトラップする。
 - `objc_msgSend_fpret`・`fp2ret` は使わない（x86-64 では `long double` の結果だけで、Tsuzuri に `long double` はない）。
 - selref・classref・superref・CFSTR・Block の literal・モジュールのフラグは arm64 と同じ形で出す（フラグの 6 つが同じことを確かめた）。

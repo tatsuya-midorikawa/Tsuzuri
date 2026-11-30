@@ -498,11 +498,11 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
         let Type::Record(id, arguments) = ty else {
             return Err(format!("extern view '{view_name}' must copy a record type"));
         };
-        // M23: an `ObjC.Weak` owns the box of a weak reference, which its drop frees; a copy from
-        // memory would make an owner of an address that no `ObjC.weak` made.
-        if ty.objc_weak_target(types).is_some() {
+        // M23/M04: an `ObjC.Weak` or `ObjC.Block` owns runtime-allocated state freed on drop;
+        // copying one from raw memory would fabricate ownership.
+        if ty.objc_weak_target(types).is_some() || ty.is_objc_block(types) {
             return Err(format!(
-                "extern view '{view_name}' cannot copy '{record_name}': it holds an ObjC.Weak, which owns the box of a weak reference"
+                "extern view '{view_name}' cannot copy '{record_name}': it holds an Objective-C weak reference or Block"
             ));
         }
         let rec = &types.records[*id];
@@ -682,10 +682,13 @@ pub fn extern_addr(ty: &Type, types: &TypeContext<'_>) -> bool {
     )
 }
 
-/// M01: whether `ty` holds an Objective-C type anywhere: an object (an `extern class` or
-/// `ObjC.Object`), `ObjC.Class` or `ObjC.Sel`, also inside a function or `FnPtr` type.
+/// M01/M04: whether `ty` holds an Objective-C type anywhere: an object (an `extern class`,
+/// `extern protocol`, or `ObjC.Object`), `ObjC.Class`, `ObjC.Sel`, or `ObjC.Block<F>`, also inside
+/// a function or `FnPtr` type.
 pub fn reaches_objc(ty: &Type, types: &TypeContext<'_>) -> bool {
-    let objc = |part: &Type| part.is_objc_object() || part.is_objc_runtime_handle();
+    let objc = |part: &Type| {
+        part.is_objc_object() || part.is_objc_runtime_handle() || part.is_objc_block(types)
+    };
     match ty {
         Type::Function(parameters, result) => {
             parameters.iter().any(|ty| reaches_objc(ty, types)) || reaches_objc(result, types)
@@ -736,8 +739,7 @@ pub fn objc_extern_misuse(
     result: &Type,
     types: &TypeContext<'_>,
 ) -> Option<ObjcMisuse> {
-    let borrowed_object =
-        |ty: &Type| matches!(ty, Type::Reference(inner, false) if inner.is_objc_object());
+    let borrowed_object = |ty: &Type| matches!(ty, Type::Reference(inner, false) if inner.is_objc_object() || inner.is_objc_block(types));
     for parameter in parameters {
         if !reaches_objc(parameter, types) {
             continue;
@@ -759,7 +761,8 @@ pub fn objc_extern_misuse(
                 return Some(ObjcMisuse::Position);
             }
             if objc_out_parameter(parameter, types)
-                || std_maybe_payload(inner, types).is_some_and(borrowed_object)
+                || std_maybe_payload(inner, types)
+                    .is_some_and(|p| matches!(p, Type::Reference(i, false) if i.is_objc_object()))
             {
                 continue;
             }
@@ -771,16 +774,20 @@ pub fn objc_extern_misuse(
         if borrowed_object(payload) || objc_runtime_value(parameter, types) {
             continue;
         }
-        return Some(if payload.is_objc_object() {
-            ObjcMisuse::OwnedArgument
-        } else {
-            ObjcMisuse::Position
-        });
+        return Some(
+            if payload.is_objc_object() || payload.is_objc_block(types) {
+                ObjcMisuse::OwnedArgument
+            } else {
+                ObjcMisuse::Position
+            },
+        );
     }
     if reaches_objc(result, types) {
         let payload = std_maybe_payload(result, types).unwrap_or(result);
         // M05: only a boundary makes an `ObjC.Exception`; a host's return value is no exception.
-        if (!payload.is_objc_object() && !payload.is_objc_runtime_handle())
+        if (!payload.is_objc_object()
+            && !payload.is_objc_runtime_handle()
+            && !payload.is_objc_block(types))
             || objc_exception(payload)
         {
             return Some(ObjcMisuse::Position);
@@ -798,6 +805,65 @@ pub fn objc_exception(ty: &Type) -> bool {
 /// `@returns_retained` applies to and that a data symbol reads with a retain.
 pub fn objc_object_result(ty: &Type, types: &TypeContext<'_>) -> bool {
     std_maybe_payload(ty, types).unwrap_or(ty).is_objc_object()
+}
+
+/// M04 Phase 2: whether `ty` is `ObjC.Block<F>` or `Maybe<ObjC.Block<F>>`: an extern/member
+/// result retained with `objc_retainBlock` unless `@returns_retained` is present.
+pub fn objc_block_result(ty: &Type, types: &TypeContext<'_>) -> bool {
+    std_maybe_payload(ty, types)
+        .unwrap_or(ty)
+        .is_objc_block(types)
+}
+
+/// M04 spec 5: whether `ty` is allowed as a parameter of `F` inside `ObjC.Block<F>`.
+pub fn objc_block_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Some(payload) = std_maybe_payload(ty, types) {
+        return match payload {
+            Type::Handle(_, kind) => !kind.objc(),
+            Type::Reference(inner, false) => {
+                (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc()))
+                    || (inner.is_objc_object() && !objc_exception(inner))
+                    || inner.is_objc_block(types)
+            }
+            _ => false,
+        };
+    }
+    match ty {
+        Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => true,
+        _ if ty.is_objc_runtime_handle() => true,
+        Type::Handle(_, kind) => !kind.objc(),
+        Type::Reference(inner, false) => {
+            (matches!(inner.as_ref(), Type::Handle(_, kind) if !kind.objc()))
+                || (inner.is_objc_object() && !objc_exception(inner))
+                || inner.is_objc_block(types)
+        }
+        Type::Reference(inner, true) => matches!(
+            inner.as_ref(),
+            Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64)
+        ),
+        _ => false,
+    }
+}
+
+/// M04 spec 5: whether `(parameters, result)` is a valid function signature `F` for `ObjC.Block<F>`.
+pub fn objc_block_signature(
+    parameters: &crate::check::FunctionParameters,
+    result: &Type,
+    types: &TypeContext<'_>,
+) -> bool {
+    if parameters.pure {
+        return false;
+    }
+    let valid_params = matches!(parameters.as_slice(), [Type::Unit])
+        || (!parameters.is_empty()
+            && parameters
+                .iter()
+                .all(|param| objc_block_parameter(param, types)));
+    let valid_result = matches!(
+        result,
+        Type::Unit | Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64)
+    );
+    valid_params && valid_result
 }
 
 /// M02 spec 5: what is wrong with the type of a member of an `extern class`.
@@ -847,11 +913,53 @@ pub fn objc_member_types(
     let scalar = result.exportable()
         || *result == Type::Unit
         || is_handle(result)
-        || matches!(nullable(result, types), Some(Nullable::Handle(_)));
+        || result.is_objc_block(types)
+        || matches!(
+            nullable(result, types),
+            Some(Nullable::Handle(_) | Nullable::OwnedBlock(_))
+        );
     if !scalar && !c_layout_record(result, types) {
         return Err(ObjcMemberError::Type);
     }
     Ok(())
+}
+
+/// M03 specs 2 and Phase 2 / M04 Phase 2: whether `ty` may appear as an explicit parameter
+/// (after `self` and the `tz_state` token) of a method on an `extern class export`.
+pub fn objc_imp_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Some(Type::Reference(inner, false)) = std_maybe_payload(ty, types) {
+        return (inner.is_objc_object() && !objc_exception(inner)) || inner.is_objc_block(types);
+    }
+    match ty {
+        Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => true,
+        _ if ty.is_objc_runtime_handle() => true,
+        Type::Reference(inner, false) => {
+            (inner.is_objc_object() && !objc_exception(inner)) || inner.is_objc_block(types)
+        }
+        Type::Reference(inner, true) => matches!(
+            inner.as_ref(),
+            Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64)
+        ),
+        Type::Record(..) => c_layout_record(ty, types) && !c_layout_input_only(ty, types),
+        _ => false,
+    }
+}
+
+/// M03 specs 2 and Phase 2: whether `ty` may appear as the result of a method on an
+/// `extern class export`.
+pub fn objc_imp_result(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Some(payload) = std_maybe_payload(ty, types) {
+        return payload.is_objc_object() && !objc_exception(payload);
+    }
+    match ty {
+        Type::Unit | Type::Bool | Type::Integer(8 | 16 | 32 | 64, _) | Type::Binary(32 | 64) => {
+            true
+        }
+        _ if ty.is_objc_runtime_handle() => true,
+        _ if ty.is_objc_object() => !objc_exception(ty),
+        Type::Record(..) => c_layout_record(ty, types) && !c_layout_has_zstring_field(ty, types),
+        _ => false,
+    }
 }
 
 /// M02 spec 2: the C arguments that the parameters after the receiver lower to: none for `unit`,
@@ -897,6 +1005,8 @@ pub enum Nullable<'a> {
     BorrowedZString(&'a Type),
     BorrowedZUtf8String(&'a Type),
     OwnedZUtf8String(&'a Type),
+    BorrowedBlock(&'a Type),
+    OwnedBlock(&'a Type),
 }
 
 pub fn nullable<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<Nullable<'a>> {
@@ -910,18 +1020,27 @@ pub fn nullable<'a>(ty: &'a Type, types: &TypeContext<'_>) -> Option<Nullable<'a
         Type::Reference(inner, false) if zutf8string(inner, types) => {
             Some(Nullable::BorrowedZUtf8String(inner))
         }
+        Type::Reference(inner, false) if inner.is_objc_block(types) => {
+            Some(Nullable::BorrowedBlock(inner))
+        }
         Type::Reference(inner, false) if host_record(inner, types) => {
             Some(Nullable::BorrowedRecord(inner))
         }
         _ if zutf8string(payload, types) => Some(Nullable::OwnedZUtf8String(payload)),
+        _ if payload.is_objc_block(types) => Some(Nullable::OwnedBlock(payload)),
         _ => None,
     }
 }
 
 /// The type as the C side sees it: `Maybe<H>` -> `H`, `Maybe<ref H>` -> `ref H`,
 /// `Maybe<ref R>` -> `ref R`, `Maybe<ref ZString>` -> `ref ZString`,
-/// `Maybe<ref ZUtf8String>` / `Maybe<ZUtf8String>` -> `ref ZUtf8String`, and any other type unchanged.
+/// `Maybe<ref ZUtf8String>` / `Maybe<ZUtf8String>` -> `ref ZUtf8String`,
+/// `ObjC.Block<F>` / `Maybe<ref ObjC.Block<F>>` / `Maybe<ObjC.Block<F>>` -> `ref ObjC.Block<F>`,
+/// and any other type unchanged.
 pub fn c_view<'a>(ty: &'a Type, types: &TypeContext<'_>) -> std::borrow::Cow<'a, Type> {
+    if ty.is_objc_block(types) {
+        return std::borrow::Cow::Owned(Type::Reference(Box::new(ty.clone()), false));
+    }
     match nullable(ty, types) {
         Some(Nullable::Handle(handle)) => std::borrow::Cow::Borrowed(handle),
         Some(Nullable::BorrowedHandle(handle)) => {
@@ -931,7 +1050,9 @@ pub fn c_view<'a>(ty: &'a Type, types: &TypeContext<'_>) -> std::borrow::Cow<'a,
             Nullable::BorrowedRecord(record)
             | Nullable::BorrowedZString(record)
             | Nullable::BorrowedZUtf8String(record)
-            | Nullable::OwnedZUtf8String(record),
+            | Nullable::OwnedZUtf8String(record)
+            | Nullable::BorrowedBlock(record)
+            | Nullable::OwnedBlock(record),
         ) => std::borrow::Cow::Owned(Type::Reference(Box::new(record.clone()), false)),
         None => std::borrow::Cow::Borrowed(ty),
     }
@@ -1000,9 +1121,13 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
                 Nullable::BorrowedRecord(_)
                     | Nullable::BorrowedZString(_)
                     | Nullable::BorrowedZUtf8String(_)
+                    | Nullable::BorrowedBlock(_)
             )
         )
-        || matches!(ty, Type::Reference(inner, false) if any_zstring(inner, types))
+        || matches!(
+            ty,
+            Type::Reference(inner, false) if any_zstring(inner, types) || inner.is_objc_block(types)
+        )
         || extern_buffer_parameter(ty, types).is_some()
         || matches!(
             ty,
@@ -1024,9 +1149,10 @@ pub fn uses_native_only_export_buffer(parameters: &[Type]) -> bool {
 
 pub fn extern_result(ty: &Type, types: &TypeContext<'_>) -> bool {
     result(ty, types)
+        || ty.is_objc_block(types)
         || matches!(
             nullable(ty, types),
-            Some(Nullable::Handle(_) | Nullable::OwnedZUtf8String(_))
+            Some(Nullable::Handle(_) | Nullable::OwnedZUtf8String(_) | Nullable::OwnedBlock(_))
         )
 }
 
@@ -1113,7 +1239,11 @@ pub enum RecordPassing {
 /// stay pointers. A callback takes no record at all ([`callback`]).
 pub fn extern_record_passing(ty: &Type, types: &TypeContext<'_>) -> Option<RecordPassing> {
     match ty {
-        Type::Record(..) if any_zstring(ty, types) || extern_addr(ty, types) => None,
+        Type::Record(..)
+            if any_zstring(ty, types) || extern_addr(ty, types) || ty.is_objc_block(types) =>
+        {
+            None
+        }
         Type::Record(..) if c_layout_record(ty, types) => Some(RecordPassing::ByValue),
         Type::Record(..) => Some(RecordPassing::Pointer),
         Type::Reference(inner, _) if matches!(inner.as_ref(), Type::Record(..)) => {

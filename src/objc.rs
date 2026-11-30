@@ -4,7 +4,7 @@
 //! what the type alone does not say: the class table, the shape of selectors and runtime names,
 //! and the Cocoa method families that decide who owns a result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::Span;
 
@@ -15,15 +15,19 @@ pub const MAX_SELECTOR_BYTES: usize = 1024;
 /// The longest Objective-C runtime class name in bytes.
 pub const MAX_CLASS_NAME_BYTES: usize = 255;
 
-/// An `extern class` as the checker resolved it (M01), with its members (M02).
+/// An `extern class` as the checker resolved it (M01), with its members (M02) and export metadata (M03).
 #[derive(Clone, Debug)]
 pub struct ObjcClassInfo {
     /// `Module.Name`, the name of the handle type.
     pub name: String,
     /// The class's name in the Objective-C runtime.
     pub runtime_name: String,
+    /// Declared `extern class export`: defined in Tsuzuri and registered at load time (M03).
+    pub export: bool,
     /// The qualified name of the declared base class; `None` when the base is `ObjC.Object`.
     pub base: Option<String>,
+    /// Qualified names of the protocols listed after `with` (M03).
+    pub protocols: Vec<String>,
     pub sync: bool,
     /// Declared `main`: only the process main thread may use the objects (M09).
     pub main: bool,
@@ -35,6 +39,22 @@ pub struct ObjcClassInfo {
     pub public: bool,
     pub span: Span,
     /// The members that the class itself declares, in source order (M02).
+    pub members: Vec<ObjcMemberInfo>,
+}
+
+/// An `extern protocol` as the checker resolved it (M03).
+#[derive(Clone, Debug)]
+pub struct ObjcProtocolInfo {
+    /// `Module.Name`, the name of the handle type.
+    pub name: String,
+    /// The protocol's name in the Objective-C runtime.
+    pub runtime_name: String,
+    /// Qualified names of declared base protocols.
+    pub bases: Vec<String>,
+    pub trusted: bool,
+    pub depth: usize,
+    pub public: bool,
+    pub span: Span,
     pub members: Vec<ObjcMemberInfo>,
 }
 
@@ -51,15 +71,19 @@ pub struct ObjcCategoryInfo {
     pub members: Vec<ObjcMemberInfo>,
 }
 
-/// A member of an `extern class` or `extern category` (M02), as its declaration writes it. The
-/// types are resolved where a call of the member is checked, with `Self` replaced by the class
-/// that the call names.
+/// A member of an `extern class`, `extern category` or `extern protocol` (M02, M03), as its
+/// declaration writes it. The types are resolved where a call of the member is checked, with
+/// `Self` replaced by the class or protocol that the call names.
 #[derive(Clone, Debug)]
 pub struct ObjcMemberInfo {
     pub name: String,
     /// The written selector, or the name of a member without arguments.
     pub selector: String,
     pub class_method: bool,
+    pub optional: bool,
+    pub override_member: bool,
+    /// The function id of `= impl` on an `extern class export` member (M03).
+    pub implementation: Option<usize>,
     /// The module of the declaration, where the member's types are resolved.
     pub module: String,
     /// The span of the name.
@@ -67,25 +91,27 @@ pub struct ObjcMemberInfo {
     pub declaration: crate::syntax::ObjcMember,
 }
 
-/// How a message send is lowered (M02): what `HostImport::objc` holds for the function that
-/// stands for one member called on one class.
+/// How a message send is lowered (M02, M03): what `HostImport::objc` holds for the function that
+/// stands for one member called on one class, protocol or `Super`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjcSend {
     pub selector: String,
     /// The runtime name of the class that receives a class method; `None` for an instance
     /// method, whose receiver is the first argument.
     pub class: Option<String>,
+    /// The runtime name of the exporting class `Name` for `Name.Super.member` (`objc_msgSendSuper2`, M03).
+    pub super_class: Option<String>,
     /// The object result is a +1 reference (the alloc, copy, mutableCopy, new and init families,
     /// or `@returns_retained`); otherwise it is retained right after the send.
     pub retained: bool,
     /// The member as source code names it, `Class.member`, for diagnostics and the audit.
     pub display: String,
-    /// The qualified name of the class or category that the call names, whose audit row counts
-    /// the use.
+    /// The qualified name of the class, category or protocol that the call names, whose audit row
+    /// counts the use.
     pub owner: String,
-    /// The qualified name of the class or category that declares the member: `owner`, or a base
-    /// of `owner` for an inherited member. Its audit row counts the use too, because the trust
-    /// of the send is the trust of this declaration.
+    /// The qualified name of the class, category or protocol that declares the member: `owner`, or
+    /// an ancestor of `owner` for an inherited member. Its audit row counts the use too, because
+    /// the trust of the send is the trust of this declaration.
     pub declaring: String,
     /// The class that receives the message is declared `main` (M09): the send has the effect
     /// `main_thread`, a class method too, and the main thread holds no P that the call could keep
@@ -153,11 +179,12 @@ pub fn valid_class_name(name: &str) -> bool {
     name.len() <= MAX_CLASS_NAME_BYTES && c_identifier(name)
 }
 
-/// The classes of a program by the qualified name of their handle type, and its categories.
+/// The classes, protocols and categories of a program by their qualified handle/namespace name.
 #[derive(Clone, Debug, Default)]
 pub struct ObjcClasses {
     pub classes: BTreeMap<String, ObjcClassInfo>,
     pub categories: BTreeMap<String, ObjcCategoryInfo>,
+    pub protocols: BTreeMap<String, ObjcProtocolInfo>,
     /// Some type of the program names `ObjC.Object`, so object values exist without a class.
     pub object_used: bool,
     /// Some type of the program names `ObjC.Exception` (M05), whose values own an object too.
@@ -166,20 +193,70 @@ pub struct ObjcClasses {
 
 impl ObjcClasses {
     pub fn is_empty(&self) -> bool {
-        self.classes.is_empty() && self.categories.is_empty()
+        self.classes.is_empty() && self.categories.is_empty() && self.protocols.is_empty()
     }
 
     /// Whether the program can hold an Objective-C object value at all: it declares a class or
-    /// names `ObjC.Object`. The analyses of object values skip a program without either.
+    /// protocol or names `ObjC.Object`. The analyses of object values skip a program without one.
     pub fn has_objects(&self) -> bool {
-        !self.classes.is_empty() || self.object_used || self.exception_used
+        !self.classes.is_empty()
+            || !self.protocols.is_empty()
+            || self.object_used
+            || self.exception_used
+    }
+
+    /// Whether any module of the program declares an `extern class export` (M03).
+    pub fn has_exported_classes(&self) -> bool {
+        self.classes.values().any(|info| info.export)
+    }
+
+    /// Whether `runtime_name` is an `extern class export` registered at load time rather than an
+    /// external `OBJC_CLASS_$_` symbol (M03).
+    pub fn is_exported_runtime_name(&self, runtime_name: &str) -> bool {
+        self.classes
+            .values()
+            .any(|info| info.export && info.runtime_name == runtime_name)
+    }
+
+    /// All exported classes in deterministic topological registration order: bases before derived
+    /// classes, and by runtime-name byte order within each depth (M03 spec 6).
+    pub fn exported_in_registration_order(&self) -> Vec<&ObjcClassInfo> {
+        let mut exported: Vec<&ObjcClassInfo> =
+            self.classes.values().filter(|info| info.export).collect();
+        exported.sort_by(|left, right| {
+            (left.depth, left.runtime_name.as_str())
+                .cmp(&(right.depth, right.runtime_name.as_str()))
+        });
+        exported
+    }
+
+    /// The root-most `extern class export` in the chain of `qualified`: the class that adds the
+    /// `tz_state` ivar, or `None` when neither `qualified` nor any of its bases is exported (M03).
+    pub fn ivar_root(&self, qualified: &str) -> Option<&ObjcClassInfo> {
+        self.chain(qualified).into_iter().rfind(|info| info.export)
+    }
+
+    /// The function ids of all `= impl` method implementations across exported classes (M03).
+    pub fn exported_implementations(&self) -> BTreeSet<usize> {
+        self.classes
+            .values()
+            .filter(|info| info.export)
+            .flat_map(|info| {
+                info.members
+                    .iter()
+                    .filter_map(|member| member.implementation)
+            })
+            .collect()
     }
 
     /// Whether `ancestor` is `class` itself or a class of its declared chain. `ObjC.Object` is
-    /// an ancestor of every class.
+    /// an ancestor of every class and protocol.
     pub fn is_ancestor(&self, ancestor: &str, class: &str) -> bool {
         if ancestor == crate::syntax::OBJC_OBJECT {
             return true;
+        }
+        if self.protocols.contains_key(class) {
+            return false;
         }
         let mut current = Some(class);
         // The chain is finite: the checker rejected cycles and chains above the depth limit.
@@ -195,8 +272,48 @@ impl ObjcClasses {
         false
     }
 
-    /// The runtime name of the class type `qualified`; `None` for `ObjC.Object`, which is no
-    /// class of the runtime.
+    /// The protocol `qualified` and all its declared base protocols in deterministic breadth-first
+    /// order, deduplicated (M03).
+    pub fn protocol_ancestors(&self, qualified: &str) -> Vec<&ObjcProtocolInfo> {
+        let mut visited = BTreeSet::new();
+        let mut order = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        if self.protocols.contains_key(qualified) {
+            visited.insert(qualified);
+            queue.push_back(qualified);
+        }
+        while let Some(current) = queue.pop_front() {
+            let Some(info) = self.protocols.get(current) else {
+                continue;
+            };
+            order.push(info);
+            for base in &info.bases {
+                if visited.insert(base.as_str()) {
+                    queue.push_back(base.as_str());
+                }
+            }
+        }
+        order
+    }
+
+    /// Whether class or protocol `from` statically conforms to `target_protocol` (M03 spec 8).
+    pub fn conforms_to_protocol(&self, from: &str, target_protocol: &str) -> bool {
+        if self.protocols.contains_key(from) {
+            return self
+                .protocol_ancestors(from)
+                .iter()
+                .any(|info| info.name == target_protocol);
+        }
+        self.chain(from).into_iter().any(|class| {
+            class.protocols.iter().any(|proto| {
+                self.protocol_ancestors(proto)
+                    .iter()
+                    .any(|anc| anc.name == target_protocol)
+            })
+        })
+    }
+
+    /// The runtime name of the class type `qualified`; `None` for `ObjC.Object` and protocols.
     pub fn runtime_name(&self, qualified: &str) -> Option<&str> {
         self.classes
             .get(qualified)
@@ -222,6 +339,56 @@ impl ObjcClasses {
         self.chain(qualified)
             .into_iter()
             .find_map(|info| info.members.iter().find(|member| member.name == name))
+    }
+
+    /// The member `name` that protocol `qualified` or one of its base protocols declares (M03).
+    pub fn protocol_member<'a>(
+        &'a self,
+        qualified: &str,
+        name: &str,
+    ) -> Option<(&'a ObjcProtocolInfo, &'a ObjcMemberInfo)> {
+        self.protocol_ancestors(qualified)
+            .into_iter()
+            .find_map(|info| {
+                info.members
+                    .iter()
+                    .find(|member| member.name == name)
+                    .map(|member| (info, member))
+            })
+    }
+
+    /// The nearest instance member named `name` on an ancestor of `export_class` (`Name.Super.m`, M03).
+    pub fn base_instance_member_by_name<'a>(
+        &'a self,
+        export_class: &str,
+        name: &str,
+    ) -> Option<(&'a ObjcClassInfo, &'a ObjcMemberInfo)> {
+        self.chain(export_class)
+            .into_iter()
+            .skip(1)
+            .find_map(|info| {
+                info.members
+                    .iter()
+                    .find(|member| !member.class_method && member.name == name)
+                    .map(|member| (info, member))
+            })
+    }
+
+    /// The nearest instance member with `selector` on an ancestor of `export_class` (`override`, M03).
+    pub fn base_instance_member_by_selector<'a>(
+        &'a self,
+        export_class: &str,
+        selector: &str,
+    ) -> Option<(&'a ObjcClassInfo, &'a ObjcMemberInfo)> {
+        self.chain(export_class)
+            .into_iter()
+            .skip(1)
+            .find_map(|info| {
+                info.members
+                    .iter()
+                    .find(|member| !member.class_method && member.selector == selector)
+                    .map(|member| (info, member))
+            })
     }
 }
 

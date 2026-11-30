@@ -12,12 +12,16 @@ use super::*;
 
 /// The libobjc functions that the compiler calls, with their `declare` lines. The IR declares
 /// each one once, and only when the program's own `extern` does not declare the symbol already.
-const RUNTIME: [(&str, &str); 17] = [
+const RUNTIME: [(&str, &str); 28] = [
     ("objc_retain", "declare ptr @objc_retain(ptr)"),
     ("objc_release", "declare void @objc_release(ptr)"),
     (
         "objc_retainAutoreleasedReturnValue",
         "declare ptr @objc_retainAutoreleasedReturnValue(ptr)",
+    ),
+    (
+        "objc_autoreleaseReturnValue",
+        "declare ptr @objc_autoreleaseReturnValue(ptr)",
     ),
     (
         "objc_opt_isKindOfClass",
@@ -60,6 +64,36 @@ const RUNTIME: [(&str, &str); 17] = [
     ),
     ("objc_copyWeak", "declare void @objc_copyWeak(ptr, ptr)"),
     ("objc_destroyWeak", "declare void @objc_destroyWeak(ptr)"),
+    // M03: load-time class registration in `@tz.objc.register_classes`.
+    (
+        "objc_allocateClassPair",
+        "declare ptr @objc_allocateClassPair(ptr, ptr, i64)",
+    ),
+    (
+        "objc_registerClassPair",
+        "declare void @objc_registerClassPair(ptr)",
+    ),
+    (
+        "class_addIvar",
+        "declare zeroext i1 @class_addIvar(ptr, ptr, i64, i8, ptr)",
+    ),
+    (
+        "class_addMethod",
+        "declare zeroext i1 @class_addMethod(ptr, ptr, ptr, ptr)",
+    ),
+    (
+        "class_addProtocol",
+        "declare zeroext i1 @class_addProtocol(ptr, ptr)",
+    ),
+    ("objc_getProtocol", "declare ptr @objc_getProtocol(ptr)"),
+    (
+        "class_getInstanceVariable",
+        "declare ptr @class_getInstanceVariable(ptr, ptr)",
+    ),
+    ("ivar_getOffset", "declare i64 @ivar_getOffset(ptr)"),
+    ("sel_registerName", "declare ptr @sel_registerName(ptr)"),
+    // M04 Phase 2: retaining/copying a +0 Block returned from an extern function or member.
+    ("objc_retainBlock", "declare ptr @objc_retainBlock(ptr)"),
 ];
 
 /// M05: the type information that a landing pad names to catch every Objective-C object, as
@@ -97,6 +131,8 @@ pub(super) struct ObjcGlobals {
     weak_classes: BTreeSet<String>,
     /// Some emitted code sends a message (M02).
     msg_send: bool,
+    /// Some emitted code sends a message to `Super` (M03).
+    msg_send_super: bool,
     /// The constant NSStrings of `ObjC.literal`, numbered in the order of their first use, by
     /// their UTF-16 code units (M02).
     cfstrings: BTreeMap<Vec<u16>, usize>,
@@ -105,6 +141,14 @@ pub(super) struct ObjcGlobals {
     boundaries: BTreeMap<(String, String), usize>,
     /// Some code reads the name or the reason of a caught exception (M05).
     exception_text: bool,
+    /// M04: Block `@encode` signatures in order of first use (`signature -> descriptor index`).
+    pub(super) block_signatures: BTreeMap<String, usize>,
+    /// M04: whether `_NSConcreteStackBlock` is referenced (`ObjC.block`).
+    pub(super) block_stack_isa: bool,
+    /// M04: whether `_Block_copy` is referenced (`ObjC.block` or `ObjC.copy_block`).
+    pub(super) block_copy: bool,
+    /// M04: whether `_Block_release` is referenced (`Drop` of `ObjC.Block<F>`).
+    pub(super) block_release: bool,
 }
 
 impl ObjcGlobals {
@@ -137,10 +181,23 @@ impl ObjcGlobals {
         self.used = true;
         self.msg_send = true;
     }
+
+    /// Marks a call of `objc_msgSendSuper2` (M03).
+    pub(super) fn msg_send_super(&mut self) {
+        self.used = true;
+        self.msg_send_super = true;
+    }
+
+    /// Marks a call of a `RUNTIME` libobjc symbol.
+    pub(super) fn use_runtime(&mut self, symbol: &'static str) {
+        self.runtime(symbol);
+    }
 }
 
 /// The one declaration of `objc_msgSend`, as clang writes it (M02 D11).
 const MSG_SEND_DECLARE: &str = "declare ptr @objc_msgSend(ptr, ptr, ...)";
+/// The one declaration of `objc_msgSendSuper2`, as clang writes it (M03 spec 7).
+const MSG_SEND_SUPER_DECLARE: &str = "declare ptr @objc_msgSendSuper2(ptr, ptr, ...)";
 
 /// M05: the type that a parameter of a boundary's helper takes for the C argument type `ty` of
 /// the call: `ty` without its parameter attributes (`i1 zeroext`, `ptr sret([24 x i8])`), which
@@ -173,6 +230,7 @@ pub(super) struct BoundaryCall<'a> {
     pub(super) types: &'a [String],
     pub(super) bundle: &'a str,
     pub(super) retain_plain: bool,
+    pub(super) retain_block: bool,
     pub(super) blocking: bool,
     /// The caller brackets the helper's call as one blocking call with what follows it on the
     /// returned path (M23: the writeback of an object out-parameter): the bracket opens before
@@ -223,7 +281,7 @@ impl FunctionEmitter<'_, '_> {
         full_result: &Type,
     ) -> BoundaryPaths {
         let void = call.output == "void";
-        let returned = if call.retain_plain {
+        let returned = if call.retain_plain || call.retain_block {
             "ptr"
         } else {
             bare_result(call.output)
@@ -272,6 +330,15 @@ impl FunctionEmitter<'_, '_> {
             // M10 D11: the plain retain of a +0 result is inside the blocking call.
             body.push_str("  %pointer = inttoptr i64 %r to ptr\n  %retained = call ptr @objc_retainAutoreleasedReturnValue(ptr %pointer)\n");
             "%retained"
+        } else if call.retain_block {
+            // M04: a +0 Block result is retained inside the helper's blocking interval (or before
+            // the caller's out-parameter writeback when `caller_bracket` is set).
+            if bare_result(call.output) == "i64" {
+                body.push_str("  %pointer = inttoptr i64 %r to ptr\n  %retained = call ptr @objc_retainBlock(ptr %pointer)\n");
+            } else {
+                body.push_str("  %retained = call ptr @objc_retainBlock(ptr %r)\n");
+            }
+            "%retained"
         } else {
             "%r"
         };
@@ -304,6 +371,9 @@ impl FunctionEmitter<'_, '_> {
         }
         if call.retain_plain {
             objc.runtime("objc_retainAutoreleasedReturnValue");
+        }
+        if call.retain_block {
+            objc.runtime("objc_retainBlock");
         }
         let next = objc.boundaries.len();
         let number = *objc.boundaries.entry(shape).or_insert(next);
@@ -532,6 +602,11 @@ impl FunctionEmitter<'_, '_> {
     /// `@weak` that this system does not have reports its symbol and traps (M17).
     pub(super) fn objc_classref(&mut self, runtime_name: &str) -> String {
         self.globals.objc.used = true;
+        if self.module.objc.is_exported_runtime_name(runtime_name) {
+            return self.value(format!(
+                "load ptr, ptr @tz.objc.class.{runtime_name}, align 8"
+            ));
+        }
         self.globals.objc.classrefs.insert(runtime_name.to_owned());
         let class = self.value(format!(
             "load ptr, ptr @tz.objc.classref.{runtime_name}, align 8"
@@ -620,6 +695,29 @@ impl FunctionEmitter<'_, '_> {
         let word = self.value(format!("ptrtoint ptr {location} to i64"));
         let value = self.value(format!("insertvalue {llvm} zeroinitializer, i64 {word}, 0"));
         self.mark_live(ty, value)
+    }
+
+    /// An `ObjC.Block<F>` of type `ty` that owns the heap Block at `pointer` (M04), live for its `Drop`.
+    pub(super) fn objc_block_value(&mut self, ty: &Type, pointer: &str) -> String {
+        let llvm = self.ty(ty);
+        let word = self.value(format!("ptrtoint ptr {pointer} to i64"));
+        let value = self.value(format!("insertvalue {llvm} zeroinitializer, i64 {word}, 0"));
+        self.mark_live(ty, value)
+    }
+
+    /// The drop of an `ObjC.Block` whose heap Block address is `word` (M04): releases one reference
+    /// via `_Block_release`. Moved-out storage holds zero and skips the call.
+    pub(super) fn objc_release_block(&mut self, word: &str) {
+        let present = self.value(format!("icmp ne i64 {word}, 0"));
+        let release_block = self.label();
+        let done_block = self.label();
+        self.branch(&present, &release_block, &done_block);
+        self.begin(&release_block);
+        let ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+        self.globals.objc.block_release = true;
+        self.instruction(format!("call void @_Block_release(ptr {ptr})"));
+        self.jump(&done_block);
+        self.begin(&done_block);
     }
 
     /// The drop of an `ObjC.Weak` whose box is at the address `word` (M23): libobjc forgets the
@@ -726,6 +824,28 @@ impl FunctionEmitter<'_, '_> {
                 ));
                 self.objc_weak_value(result, &copy)
             }
+            Builtin::ObjcCopyBlock => {
+                let mut operands = Vec::new();
+                let borrowed = if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                    self.operand_borrow(argument, operand, &mut operands)
+                } else {
+                    self.expression(argument)
+                };
+                let Type::Reference(block_ty, false) = &argument.ty else {
+                    unreachable!("ObjC.copy_block borrows ObjC.Block")
+                };
+                let rec_llvm = self.ty(block_ty);
+                let rec = self.value(format!("load {rec_llvm}, ptr {borrowed}"));
+                let word = self.value(format!("extractvalue {rec_llvm} {rec}, 0"));
+                let orig = self.value(format!("inttoptr i64 {word} to ptr"));
+                self.globals.objc.block_copy = true;
+                let copy = self.value(format!("call ptr @_Block_copy(ptr {orig})"));
+                let valid = self.value(format!("icmp ne ptr {copy}, null"));
+                self.guard(&valid, TrapKind::AllocationFailure);
+                let out = self.objc_block_value(result, &copy);
+                self.release_operands(operands);
+                out
+            }
             Builtin::ObjcDowncast => {
                 let borrowed = self.expression(argument);
                 let object = self.value(format!("load ptr, ptr {borrowed}"));
@@ -772,9 +892,556 @@ impl FunctionEmitter<'_, '_> {
                 let number = *self.globals.objc.cfstrings.entry(units).or_insert(next);
                 format!("@tz.objc.cfstring.{number}")
             }
-            _ => unreachable!("not a function of the module ObjC"),
+            _ => unreachable!("not a 1-argument function of the module ObjC"),
         }
     }
+
+    /// M03 spec 4: `ObjC.set_state key (ref obj)` writes `key` into the `tz_state` ivar of `obj`.
+    pub(super) fn objc_set_state(
+        &mut self,
+        instance: &BuiltinInstance,
+        key_expr: &TypedExpr,
+        obj_expr: &TypedExpr,
+    ) -> String {
+        let key = self.expression(key_expr);
+        let mut operands = Vec::new();
+        let borrowed = if let TypedExprKind::BorrowOperand(operand) = &obj_expr.kind {
+            self.operand_borrow(obj_expr, operand, &mut operands)
+        } else {
+            self.expression(obj_expr)
+        };
+        let object = self.value(format!("load ptr, ptr {borrowed}"));
+        let Type::Handle(target, _) = &instance.types[0] else {
+            unreachable!("the checker validated ObjC.set_state target")
+        };
+        let root_runtime = self
+            .module
+            .objc
+            .ivar_root(target)
+            .expect("the checker validated ObjC.set_state target")
+            .runtime_name
+            .clone();
+        self.globals.objc.used = true;
+        let offset = self.value(format!(
+            "load i64, ptr @tz.objc.ivar.{root_runtime}, align 8"
+        ));
+        let slot = self.value(format!(
+            "getelementptr inbounds i8, ptr {object}, i64 {offset}"
+        ));
+        self.instruction(format!(
+            "store atomic i64 {key}, ptr {slot} monotonic, align 8"
+        ));
+        self.release_operands(operands);
+        "0".into()
+    }
+
+    /// M04 spec 2: `ObjC.block f key` constructs a 40-byte stack Block literal capturing `key` and
+    /// moves it to the heap with `_Block_copy`.
+    pub(super) fn objc_make_block(
+        &mut self,
+        instance: &BuiltinInstance,
+        fn_arg: &TypedExpr,
+        key_arg: &TypedExpr,
+        result: &Type,
+    ) -> String {
+        let mut target = fn_arg;
+        while let TypedExprKind::Cast(inner) = &target.kind {
+            target = inner;
+        }
+        let TypedExprKind::Function(FunctionRef::User(id)) = target.kind else {
+            unreachable!("validate_callbacks checked ObjC.block function argument")
+        };
+        let key = self.expression(key_arg);
+        self.globals.objc_blocks.insert(id);
+
+        let Type::Function(f_params, f_ret) = &instance.types[1] else {
+            unreachable!("validated ObjC.Block signature")
+        };
+        let types = self.module.types();
+        let encoded = crate::objc_encoding::signature(
+            crate::objc_encoding::Receiver::Block,
+            f_params,
+            f_ret,
+            &types,
+        )
+        .expect("validated ObjC.Block signature is encodable");
+        let next_idx = self.globals.objc.block_signatures.len();
+        let desc_idx = *self
+            .globals
+            .objc
+            .block_signatures
+            .entry(encoded)
+            .or_insert(next_idx);
+
+        self.globals.objc.block_stack_isa = true;
+        self.globals.objc.block_copy = true;
+
+        let lit = self.fresh();
+        self.allocas.push(format!(
+            "{lit} = alloca <{{ ptr, i32, i32, ptr, ptr, i64 }}>, align 8"
+        ));
+        self.instruction(format!(
+            "store ptr @_NSConcreteStackBlock, ptr {lit}, align 8"
+        ));
+        let flags_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 1"
+        ));
+        // BLOCK_HAS_SIGNATURE (1 << 30) | BLOCK_HAS_EXTENDED_LAYOUT (1 << 31) = 0xC0000000 = -1073741824.
+        self.instruction(format!("store i32 -1073741824, ptr {flags_ptr}, align 8"));
+        let res_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 2"
+        ));
+        self.instruction(format!("store i32 0, ptr {res_ptr}, align 4"));
+        let inv_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 3"
+        ));
+        let qname = self.module.functions[id].qualified_name();
+        self.instruction(format!(
+            "store ptr @tz.callback.objc-block.{qname}, ptr {inv_ptr}, align 8"
+        ));
+        let desc_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 4"
+        ));
+        self.instruction(format!(
+            "store ptr @tz.objc.block.descriptor.{desc_idx}, ptr {desc_ptr}, align 8"
+        ));
+        let cap_ptr = self.value(format!(
+            "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 5"
+        ));
+        self.instruction(format!("store i64 {key}, ptr {cap_ptr}, align 8"));
+
+        let heap = self.value(format!("call ptr @_Block_copy(ptr {lit})"));
+        let valid = self.value(format!("icmp ne ptr {heap}, null"));
+        self.guard(&valid, TrapKind::AllocationFailure);
+        self.objc_block_value(result, &heap)
+    }
+
+    /// M04 Phase 2: `ObjC.call_block (ref b) a1 ... an` loads `b->invoke` at byte offset 16 and
+    /// calls it with `ptr %b` followed by the lowered arguments.
+    pub(super) fn objc_call_block(
+        &mut self,
+        instance: &BuiltinInstance,
+        arguments: &[TypedExpr],
+        result: &Type,
+    ) -> String {
+        let mut operands = Vec::new();
+        let blk_expr = &arguments[0];
+        let borrowed_blk = if let TypedExprKind::BorrowOperand(operand) = &blk_expr.kind {
+            self.operand_borrow(blk_expr, operand, &mut operands)
+        } else {
+            self.expression(blk_expr)
+        };
+        let Type::Reference(block_ty, false) = &blk_expr.ty else {
+            unreachable!("ObjC.call_block first argument is ref ObjC.Block")
+        };
+        let rec_llvm = self.ty(block_ty);
+        let rec = self.value(format!("load {rec_llvm}, ptr {borrowed_blk}"));
+        let word = self.value(format!("extractvalue {rec_llvm} {rec}, 0"));
+        let blk_ptr = self.value(format!("inttoptr i64 {word} to ptr"));
+
+        let Type::Function(f_params, _) = &instance.types[0] else {
+            unreachable!("validated ObjC.Block signature")
+        };
+        let mut call_args = vec![format!("ptr {blk_ptr}")];
+        let mut copy_outs: Vec<(String, String, &'static str, usize, bool)> = Vec::new();
+        let types_ctx = self.module.types();
+
+        for (arg, param_ty) in arguments[1..].iter().zip(f_params.iter()) {
+            let val = if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                self.operand_borrow(arg, operand, &mut operands)
+            } else {
+                self.expression(arg)
+            };
+            if *param_ty == Type::Unit {
+                continue;
+            }
+            if let Type::Reference(inner, true) = param_ty {
+                let (c_ty, align, is_bool) = match inner.as_ref() {
+                    Type::Bool => ("i8", 1usize, true),
+                    Type::Integer(8, _) => ("i8", 1, false),
+                    Type::Integer(16, _) => ("i16", 2, false),
+                    Type::Integer(32, _) => ("i32", 4, false),
+                    Type::Integer(64, _) => ("i64", 8, false),
+                    Type::Binary(32) => ("float", 4, false),
+                    Type::Binary(64) => ("double", 8, false),
+                    _ => unreachable!("validated mutable Block scalar: {inner:?}"),
+                };
+                let slot = self.fresh();
+                self.allocas
+                    .push(format!("{slot} = alloca {c_ty}, align {align}"));
+                if is_bool {
+                    let cur = self.value(format!("load i1, ptr {val}"));
+                    let byte = self.value(format!("zext i1 {cur} to i8"));
+                    self.instruction(format!("store i8 {byte}, ptr {slot}, align 1"));
+                } else {
+                    let cur = self.value(format!("load {c_ty}, ptr {val}"));
+                    self.instruction(format!("store {c_ty} {cur}, ptr {slot}, align {align}"));
+                }
+                call_args.push(format!("ptr {slot}"));
+                copy_outs.push((slot, val, c_ty, align, is_bool));
+                continue;
+            }
+            if crate::abi::nullable(param_ty, &types_ctx).is_some() {
+                let c_ptr = self.nullable_to_c(param_ty, &val);
+                call_args.push(format!("ptr {c_ptr}"));
+                continue;
+            }
+            if let Type::Reference(inner, false) = param_ty
+                && inner.is_objc_block(&types_ctx)
+            {
+                let inner_llvm = self.ty(inner);
+                let inner_rec = self.value(format!("load {inner_llvm}, ptr {val}"));
+                let inner_word = self.value(format!("extractvalue {inner_llvm} {inner_rec}, 0"));
+                let inner_ptr = self.value(format!("inttoptr i64 {inner_word} to ptr"));
+                call_args.push(format!("ptr {inner_ptr}"));
+                continue;
+            }
+            if let Type::Reference(inner, false) = param_ty
+                && matches!(inner.as_ref(), Type::Handle(..))
+            {
+                let h_ptr = self.value(format!("load ptr, ptr {val}"));
+                call_args.push(format!("ptr {h_ptr}"));
+                continue;
+            }
+            if let Some(ext) = small_scalar_extension(param_ty) {
+                let llvm_ty = self.ty(param_ty);
+                call_args.push(format!("{llvm_ty} {ext} {val}"));
+                continue;
+            }
+            let llvm_ty = abi_type(param_ty);
+            call_args.push(format!("{llvm_ty} {val}"));
+        }
+
+        let inv_slot = self.value(format!("getelementptr inbounds i8, ptr {blk_ptr}, i64 16"));
+        let invoke = self.value(format!("load ptr, ptr {inv_slot}, align 8"));
+        let ret_spec = if *result == Type::Unit {
+            String::from("void")
+        } else if let Some(ext) = small_scalar_extension(result) {
+            format!("{ext} {}", self.ty(result))
+        } else {
+            abi_type(result)
+        };
+        let call_line = format!("call {ret_spec} {invoke}({})", call_args.join(", "));
+        let out_val = self.objc_bracketed(call_line);
+
+        for (slot, place, c_ty, align, is_bool) in copy_outs {
+            let raw = self.value(format!("load {c_ty}, ptr {slot}, align {align}"));
+            if is_bool {
+                let b = self.value(format!("icmp ne i8 {raw}, 0"));
+                self.instruction(format!("store i1 {b}, ptr {place}"));
+            } else {
+                self.instruction(format!("store {c_ty} {raw}, ptr {place}"));
+            }
+        }
+        self.release_operands(operands);
+        if *result == Type::Unit {
+            "0".into()
+        } else {
+            out_val
+        }
+    }
+}
+
+/// Emits the IMP wrappers, globals, and `@tz.objc.register_classes` constructor for all
+/// `extern class export` declarations in `module` (M03 specs 5 and 6).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_exported_classes(
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let registration_order = module.objc.exported_in_registration_order();
+    if registration_order.is_empty() {
+        return String::new();
+    }
+    globals.objc.used = true;
+    for sym in [
+        "objc_allocateClassPair",
+        "objc_registerClassPair",
+        "sel_registerName",
+    ] {
+        globals.objc.runtime(sym);
+    }
+    let types = module.types();
+    let mut output = String::new();
+
+    // Globals per exported class in runtime-name byte order.
+    let mut by_runtime: Vec<&crate::objc::ObjcClassInfo> = registration_order.clone();
+    by_runtime.sort_by(|a, b| a.runtime_name.cmp(&b.runtime_name));
+    let mut has_ivar_root = false;
+    for info in &by_runtime {
+        let rt = &info.runtime_name;
+        if module
+            .objc
+            .ivar_root(&info.name)
+            .is_some_and(|r| r.name == info.name)
+        {
+            has_ivar_root = true;
+        }
+        let _ = writeln!(
+            output,
+            "@tz.objc.class.{rt} = internal global ptr null, align 8"
+        );
+        let _ = writeln!(
+            output,
+            "@tz.objc.ivar.{rt} = internal global i64 0, align 8"
+        );
+        let _ = writeln!(
+            output,
+            "@tz.objc.name.{rt} = private unnamed_addr constant [{} x i8] c\"{rt}\\00\", align 1",
+            rt.len() + 1
+        );
+        let dup_msg = format!(
+            "Tsuzuri runtime: the Objective-C class '{rt}' is already registered; give the extern class export a unique runtime name\n"
+        );
+        let dup_hex: String = dup_msg.bytes().map(|b| format!("\\{b:02X}")).collect();
+        let _ = writeln!(
+            output,
+            "@tz.objc.dup.{rt} = private unnamed_addr constant [{} x i8] c\"{dup_hex}\", align 1",
+            dup_msg.len()
+        );
+        let fail_msg =
+            format!("Tsuzuri runtime: could not register the Objective-C class '{rt}'\n");
+        let fail_hex: String = fail_msg.bytes().map(|b| format!("\\{b:02X}")).collect();
+        let _ = writeln!(
+            output,
+            "@tz.objc.fail.{rt} = private unnamed_addr constant [{} x i8] c\"{fail_hex}\", align 1",
+            fail_msg.len()
+        );
+    }
+    if has_ivar_root {
+        globals.objc.runtime("class_addIvar");
+        globals.objc.runtime("class_getInstanceVariable");
+        globals.objc.runtime("ivar_getOffset");
+        output.push_str(
+            "@tz.objc.ivar_name = private unnamed_addr constant [9 x i8] c\"tz_state\\00\", align 1\n\
+@tz.objc.ivar_type = private unnamed_addr constant [2 x i8] c\"q\\00\", align 1\n",
+        );
+    }
+
+    let mut sel_strings: BTreeMap<String, usize> = BTreeMap::new();
+    let mut type_strings: BTreeMap<String, usize> = BTreeMap::new();
+    let mut proto_strings: BTreeMap<String, usize> = BTreeMap::new();
+    let mut ctor =
+        String::from("define internal void @tz.objc.register_classes() nounwind {\nentry:\n");
+
+    for (ci, info) in registration_order.iter().enumerate() {
+        let rt = &info.runtime_name;
+        let ivar_root = module
+            .objc
+            .ivar_root(&info.name)
+            .expect("exported class has an ivar root");
+        let is_ivar_root = ivar_root.name == info.name;
+
+        let base_val = match &info.base {
+            None => String::from("null"),
+            Some(base_q) => {
+                let base_info = &module.objc.classes[base_q];
+                let base_rt = &base_info.runtime_name;
+                if base_info.export {
+                    let v = format!("%base.{ci}");
+                    let _ = writeln!(
+                        ctor,
+                        "  {v} = load ptr, ptr @tz.objc.class.{base_rt}, align 8"
+                    );
+                    v
+                } else {
+                    globals.objc.classrefs.insert(base_rt.clone());
+                    let v = format!("%base.{ci}");
+                    let _ = writeln!(
+                        ctor,
+                        "  {v} = load ptr, ptr @tz.objc.classref.{base_rt}, align 8"
+                    );
+                    if base_info.weak {
+                        globals.objc.weak_classes.insert(base_rt.clone());
+                        let sym = class_symbol(base_rt);
+                        globals.weak_checked_symbols.insert(sym.clone());
+                        let ok = format!("base_ok.{ci}");
+                        let miss = format!("base_miss.{ci}");
+                        let _ = writeln!(
+                            ctor,
+                            "  %base_present.{ci} = icmp ne ptr {v}, null\n  br i1 %base_present.{ci}, label %{ok}, label %{miss}\n{miss}:\n  call void @tz.weak.missing(ptr @tz.weak.name.{sym}, i64 {})\n  call void @llvm.trap()\n  unreachable\n{ok}:",
+                            sym.len()
+                        );
+                    }
+                    v
+                }
+            }
+        };
+
+        let dup_len = format!(
+            "Tsuzuri runtime: the Objective-C class '{rt}' is already registered; give the extern class export a unique runtime name\n"
+        )
+        .len();
+        let fail_len =
+            format!("Tsuzuri runtime: could not register the Objective-C class '{rt}'\n").len();
+
+        let _ = writeln!(
+            ctor,
+            "  %cls.{ci} = call ptr @objc_allocateClassPair(ptr {base_val}, ptr @tz.objc.name.{rt}, i64 0)\n  %cls_ok.{ci} = icmp ne ptr %cls.{ci}, null\n  br i1 %cls_ok.{ci}, label %alloc_ok.{ci}, label %dup.{ci}\ndup.{ci}:\n  call void @tz.trap.write(ptr @tz.objc.dup.{rt}, i64 {dup_len})\n  call void @llvm.trap()\n  unreachable\nalloc_ok.{ci}:"
+        );
+
+        if is_ivar_root {
+            let _ = writeln!(
+                ctor,
+                "  %iv_ok.{ci} = call zeroext i1 @class_addIvar(ptr %cls.{ci}, ptr @tz.objc.ivar_name, i64 8, i8 3, ptr @tz.objc.ivar_type)\n  br i1 %iv_ok.{ci}, label %ivar_ok.{ci}, label %reg_fail.{ci}\nivar_ok.{ci}:"
+            );
+        }
+
+        if !info.members.is_empty() {
+            globals.objc.runtime("class_addMethod");
+        }
+        for (mi, member) in info.members.iter().enumerate() {
+            let imp_id = member
+                .implementation
+                .expect("validated extern class export member has implementation");
+            let imp_fn = &module.functions[imp_id];
+            // `imp_fn` takes `(ref Name, i64, m_params...) -> m_result`; recover written `@c_layout`
+            // records when `imp_fn` is a `pure def` with default read borrows.
+            let m_params: Vec<Type> = imp_fn.signature.parameters[2..]
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| {
+                    if imp_fn.origin.pure
+                        && imp_fn.read_by_default.get(2 + idx).copied() == Some(true)
+                        && let Type::Reference(inner, false) = p
+                        && crate::abi::c_layout_record(inner, &types)
+                    {
+                        (**inner).clone()
+                    } else {
+                        p.clone()
+                    }
+                })
+                .collect();
+            let m_result = &imp_fn.signature.result;
+
+            let wrapper = host_abi::wrapper(
+                module,
+                imp_fn,
+                imp_id,
+                host_abi::WrapperKind::ObjcImp {
+                    class_runtime: rt,
+                    ivar_runtime: &ivar_root.runtime_name,
+                    member_name: &member.name,
+                    class_main: info.main,
+                    member_params: &m_params,
+                    member_result: m_result,
+                },
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            );
+            let imp_sym = format!("@tz.callback.objc-imp.{rt}.{}", member.name);
+            output.push_str(&debug::wrapper(wrapper, module, imp_fn, &imp_sym, globals));
+
+            let enc_params = if m_params.is_empty() {
+                vec![Type::Unit]
+            } else {
+                m_params
+            };
+            let encoded = crate::objc_encoding::signature(
+                crate::objc_encoding::Receiver::Method,
+                &enc_params,
+                m_result,
+                &types,
+            )
+            .expect("validated extern class export member signature is encodable");
+
+            let next_sel = sel_strings.len();
+            let sn = *sel_strings
+                .entry(member.selector.clone())
+                .or_insert(next_sel);
+            let next_ty = type_strings.len();
+            let tn = *type_strings.entry(encoded).or_insert(next_ty);
+
+            let _ = writeln!(
+                ctor,
+                "  %sel.{ci}.{mi} = call ptr @sel_registerName(ptr @tz.objc.selname.{sn})\n  %m_ok.{ci}.{mi} = call zeroext i1 @class_addMethod(ptr %cls.{ci}, ptr %sel.{ci}.{mi}, ptr {imp_sym}, ptr @tz.objc.methtype.{tn})\n  br i1 %m_ok.{ci}.{mi}, label %meth_ok.{ci}.{mi}, label %reg_fail.{ci}\nmeth_ok.{ci}.{mi}:"
+            );
+        }
+
+        if !info.protocols.is_empty() {
+            globals.objc.runtime("objc_getProtocol");
+            globals.objc.runtime("class_addProtocol");
+        }
+        for (pi, proto_q) in info.protocols.iter().enumerate() {
+            let proto_rt = &module.objc.protocols[proto_q].runtime_name;
+            let next_p = proto_strings.len();
+            let pn = *proto_strings.entry(proto_rt.clone()).or_insert(next_p);
+            let _ = writeln!(
+                ctor,
+                "  %proto.{ci}.{pi} = call ptr @objc_getProtocol(ptr @tz.objc.protoname.{pn})\n  %has_proto.{ci}.{pi} = icmp ne ptr %proto.{ci}.{pi}, null\n  br i1 %has_proto.{ci}.{pi}, label %add_proto.{ci}.{pi}, label %after_proto.{ci}.{pi}\nadd_proto.{ci}.{pi}:\n  %p_ok.{ci}.{pi} = call zeroext i1 @class_addProtocol(ptr %cls.{ci}, ptr %proto.{ci}.{pi})\n  br label %after_proto.{ci}.{pi}\nafter_proto.{ci}.{pi}:"
+            );
+        }
+
+        let _ = writeln!(
+            ctor,
+            "  call void @objc_registerClassPair(ptr %cls.{ci})\n  store ptr %cls.{ci}, ptr @tz.objc.class.{rt}, align 8"
+        );
+        if is_ivar_root {
+            let _ = writeln!(
+                ctor,
+                "  %ivar.{ci} = call ptr @class_getInstanceVariable(ptr %cls.{ci}, ptr @tz.objc.ivar_name)\n  %off.{ci} = call i64 @ivar_getOffset(ptr %ivar.{ci})\n  store i64 %off.{ci}, ptr @tz.objc.ivar.{rt}, align 8"
+            );
+        } else {
+            let root_rt = &ivar_root.runtime_name;
+            let _ = writeln!(
+                ctor,
+                "  %off.{ci} = load i64, ptr @tz.objc.ivar.{root_rt}, align 8\n  store i64 %off.{ci}, ptr @tz.objc.ivar.{rt}, align 8"
+            );
+        }
+
+        if is_ivar_root || !info.members.is_empty() {
+            let next_lbl = format!("registered.{ci}");
+            let _ = writeln!(
+                ctor,
+                "  br label %{next_lbl}\nreg_fail.{ci}:\n  call void @tz.trap.write(ptr @tz.objc.fail.{rt}, i64 {fail_len})\n  call void @llvm.trap()\n  unreachable\n{next_lbl}:"
+            );
+        }
+    }
+    ctor.push_str("  ret void\n}\n");
+
+    let mut ordered_sels: Vec<(&String, usize)> =
+        sel_strings.iter().map(|(s, n)| (s, *n)).collect();
+    ordered_sels.sort_by_key(|(_, n)| *n);
+    for (sel, n) in ordered_sels {
+        let _ = writeln!(
+            output,
+            "@tz.objc.selname.{n} = private unnamed_addr constant [{} x i8] c\"{sel}\\00\", align 1",
+            sel.len() + 1
+        );
+    }
+
+    let mut ordered_types: Vec<(&String, usize)> =
+        type_strings.iter().map(|(s, n)| (s, *n)).collect();
+    ordered_types.sort_by_key(|(_, n)| *n);
+    for (enc, n) in ordered_types {
+        let _ = writeln!(
+            output,
+            "@tz.objc.methtype.{n} = private unnamed_addr constant [{} x i8] c\"{enc}\\00\", align 1",
+            enc.len() + 1
+        );
+    }
+
+    let mut ordered_protos: Vec<(&String, usize)> =
+        proto_strings.iter().map(|(s, n)| (s, *n)).collect();
+    ordered_protos.sort_by_key(|(_, n)| *n);
+    for (proto, n) in ordered_protos {
+        let _ = writeln!(
+            output,
+            "@tz.objc.protoname.{n} = private unnamed_addr constant [{} x i8] c\"{proto}\\00\", align 1",
+            proto.len() + 1
+        );
+    }
+
+    output.push_str(
+        "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @tz.objc.register_classes, ptr null }]\n",
+    );
+    output.push_str(&ctor);
+    output
 }
 
 /// Whether `line` declares the function `symbol`.
@@ -793,6 +1460,42 @@ fn declares(line: &str, symbol: &str) -> bool {
 /// function is emitted. Nothing for a program that uses no Objective-C.
 pub(super) fn finish(globals: &mut Globals, output: &mut String) {
     let objc = std::mem::take(&mut globals.objc);
+    if !objc.block_signatures.is_empty() {
+        let _ = writeln!(
+            output,
+            "@tz.objc.block.layout = private unnamed_addr constant [1 x i8] zeroinitializer, align 1"
+        );
+        let mut ordered_sigs: Vec<(&String, usize)> = objc
+            .block_signatures
+            .iter()
+            .map(|(sig, idx)| (sig, *idx))
+            .collect();
+        ordered_sigs.sort_by_key(|(_, idx)| *idx);
+        for (sig, idx) in ordered_sigs {
+            let _ = writeln!(
+                output,
+                "@tz.objc.block.signature.{idx} = private unnamed_addr constant [{} x i8] c\"{sig}\\00\", align 1",
+                sig.len() + 1
+            );
+            let _ = writeln!(
+                output,
+                "@tz.objc.block.descriptor.{idx} = private unnamed_addr constant {{ i64, i64, ptr, ptr }} {{ i64 0, i64 40, ptr @tz.objc.block.signature.{idx}, ptr @tz.objc.block.layout }}, align 8"
+            );
+        }
+    }
+    if objc.block_stack_isa
+        && !output
+            .lines()
+            .any(|line| line.starts_with("@_NSConcreteStackBlock = "))
+    {
+        let _ = writeln!(output, "@_NSConcreteStackBlock = external global ptr");
+    }
+    if objc.block_copy && !output.lines().any(|line| declares(line, "_Block_copy")) {
+        let _ = writeln!(output, "declare ptr @_Block_copy(ptr)");
+    }
+    if objc.block_release && !output.lines().any(|line| declares(line, "_Block_release")) {
+        let _ = writeln!(output, "declare void @_Block_release(ptr)");
+    }
     if !objc.used {
         return;
     }
@@ -916,6 +1619,13 @@ pub(super) fn finish(globals: &mut Globals, output: &mut String) {
         .collect();
     if objc.msg_send && !output.lines().any(|line| declares(line, "objc_msgSend")) {
         declarations.push(MSG_SEND_DECLARE);
+    }
+    if objc.msg_send_super
+        && !output
+            .lines()
+            .any(|line| declares(line, "objc_msgSendSuper2"))
+    {
+        declarations.push(MSG_SEND_SUPER_DECLARE);
     }
     if objc.attached_call {
         declarations.push(ATTACHED_CALL_DECLARE);

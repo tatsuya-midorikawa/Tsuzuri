@@ -170,6 +170,25 @@ test('a select arm keeps the tokens of its value', async () => {
 		assert.ok(scopesAt('extern type copy', 'copy').includes('entity.name.type.tsuzuri'));
 		assert.ok(!scopesAt('extern type copy', 'copy').includes('keyword.declaration.tsuzuri'));
 		assert.ok(!scopesAt('let copy = 1', 'copy').includes('keyword.declaration.tsuzuri'));
+		for (const [line, mod, ty] of [
+			['extern class export TzBox', 'export', 'TzBox'],
+			['extern class sync TzShared', 'sync', 'TzShared'],
+			['extern protocol TzNamed', 'protocol', 'TzNamed'],
+		] as const) {
+			assert.ok(scopesAt(line, 'extern').includes('keyword.declaration.tsuzuri'), line);
+			assert.ok(scopesAt(line, mod).includes('keyword.declaration.tsuzuri'), `${line}: ${mod}`);
+			assert.ok(scopesAt(line, ty).includes('entity.name.type.tsuzuri'), `${line}: ${ty}`);
+		}
+		assert.ok(scopesAt('    override "count" count :: unit -> i64 = on_count', 'override').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('    override count :: unit -> i64 = on_count', 'override').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('    optional "step:" step :: i64 -> i64', 'optional').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('    optional class "shared" shared :: unit -> Self', 'optional').includes('keyword.declaration.tsuzuri'));
+		for (const word of ['protocol', 'sync', 'override', 'optional']) {
+			assert.ok(!scopesAt(`let ${word} = 1`, word).includes('keyword.declaration.tsuzuri'), word);
+		}
+		for (const [line, word] of [['    override x', 'override'], ['    optional "arg"', 'optional']] as const) {
+			assert.ok(!scopesAt(line, word).includes('keyword.declaration.tsuzuri'), line);
+		}
 	} finally { registry.dispose(); }
 });
 

@@ -85,6 +85,15 @@ enum ExternDeclaration {
     Function(SignatureDecl),
     Class(Box<ExternClassDecl>),
     Category(Box<ExternCategoryDecl>),
+    Protocol(Box<ExternProtocolDecl>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjcContainer {
+    Class,
+    ExportClass,
+    Category,
+    Protocol,
 }
 
 /// The most members that one `extern class` or `extern category` declares (M02).
@@ -686,6 +695,7 @@ impl Parser<'_> {
             extern_types: Vec::new(),
             extern_classes: Vec::new(),
             extern_categories: Vec::new(),
+            extern_protocols: Vec::new(),
             records: Vec::new(),
             unions: Vec::new(),
             functions: Vec::new(),
@@ -928,9 +938,17 @@ impl Parser<'_> {
                 })? {
                     ExternDeclaration::Class(mut declaration) => {
                         Self::objc_declaration_attributes(
-                            "an 'extern class'",
+                            if declaration.export.is_some() {
+                                "an 'extern class export'"
+                            } else {
+                                "an 'extern class'"
+                            },
                             link.as_ref().map(|mark| mark.span),
-                            None,
+                            if declaration.export.is_some() {
+                                weak
+                            } else {
+                                None
+                            },
                             last_error,
                             counts.first().map(|count| count.span),
                             returns.map(|(_, span)| span),
@@ -952,6 +970,19 @@ impl Parser<'_> {
                         )?;
                         declaration.trusted = trusted.map(|mark| mark.span);
                         program.extern_categories.push(*declaration)
+                    }
+                    ExternDeclaration::Protocol(mut declaration) => {
+                        Self::objc_declaration_attributes(
+                            "an 'extern protocol'",
+                            link.as_ref().map(|mark| mark.span),
+                            weak,
+                            last_error,
+                            counts.first().map(|count| count.span),
+                            returns.map(|(_, span)| span),
+                            trusted.as_ref().and_then(|mark| mark.first),
+                        )?;
+                        declaration.trusted = trusted.map(|mark| mark.span);
+                        program.extern_protocols.push(*declaration)
                     }
                     ExternDeclaration::Type(declaration) => {
                         if let Some((_, span)) = returns {
@@ -5810,6 +5841,11 @@ impl Parser<'_> {
                 .extern_category(doc, visibility, link)
                 .map(|declaration| ExternDeclaration::Category(Box::new(declaration)));
         }
+        if matches!(&self.current().kind, TokenKind::Ident(word) if word == "protocol") {
+            return self
+                .extern_protocol(doc, visibility, link)
+                .map(|declaration| ExternDeclaration::Protocol(Box::new(declaration)));
+        }
         if self.eat(&TokenKind::Type) {
             if let Some(link) = &link {
                 let first = link.module.as_ref().map_or(link.span, |(_, span)| *span);
@@ -6005,7 +6041,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `class [sync] Name : Base [{ members }]` after `extern ["RuntimeName"]` (M01, M02).
+    /// `class [export] [sync|main] Name : Base [with P, ...] [{ members }]` after `extern ["RuntimeName"]` (M01, M02, M03).
     fn extern_class(
         &mut self,
         doc: Option<Documentation>,
@@ -6028,6 +6064,7 @@ impl Parser<'_> {
             }
             None => None,
         };
+        let export = self.at(&TokenKind::Export).then(|| self.take().span);
         let first = self.ident()?;
         let modifier_follows =
             !self.newline_before_current() && matches!(self.current().kind, TokenKind::Ident(_));
@@ -6093,8 +6130,40 @@ impl Parser<'_> {
                 self.current().span,
             ));
         }
+        let mut protocols = Vec::new();
+        if self.eat(&TokenKind::With) {
+            loop {
+                if !matches!(self.current().kind, TokenKind::Ident(_))
+                    || self.newline_before_current()
+                {
+                    return Err(syntax(
+                        "expected a protocol name after 'with', as in 'extern class NSView : NSResponder with NSTextInputClient'",
+                        self.current().span,
+                    ));
+                }
+                let protocol = self.qualified_ident()?;
+                if self.at(&TokenKind::Less) || self.at(&TokenKind::Equal) {
+                    return Err(syntax(
+                        "a protocol after 'with' is a protocol name without type arguments or a definition",
+                        self.current().span,
+                    ));
+                }
+                protocols.push(TypeExpr {
+                    kind: TypeExprKind::Named(protocol.text),
+                    span: protocol.span,
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        let container = if export.is_some() {
+            ObjcContainer::ExportClass
+        } else {
+            ObjcContainer::Class
+        };
         let (body, members) = if self.at(&TokenKind::LeftBrace) {
-            (true, self.objc_members()?)
+            (true, self.objc_members(container)?)
         } else {
             (false, Vec::new())
         };
@@ -6102,10 +6171,12 @@ impl Parser<'_> {
             doc,
             visibility,
             runtime_name,
+            export,
             sync,
             main,
             name,
             base,
+            protocols,
             body,
             members,
             trusted: None,
@@ -6162,7 +6233,7 @@ impl Parser<'_> {
                 self.current().span,
             ));
         }
-        let members = self.objc_members()?;
+        let members = self.objc_members(ObjcContainer::Category)?;
         Ok(ExternCategoryDecl {
             doc,
             visibility,
@@ -6173,9 +6244,99 @@ impl Parser<'_> {
         })
     }
 
-    /// `{ member ... }`: the members of an `extern class` or `extern category`, separated by
-    /// line breaks or `;` (M02).
-    fn objc_members(&mut self) -> Result<Vec<ObjcMember>, Diagnostic> {
+    /// `protocol Name [: Base, ...] [{ members }]` after `extern ["RuntimeName"]` (M03).
+    fn extern_protocol(
+        &mut self,
+        doc: Option<Documentation>,
+        visibility: Visibility,
+        link: Option<Box<LinkName>>,
+    ) -> Result<ExternProtocolDecl, Diagnostic> {
+        let syntax = |message: &str, span: Span| {
+            Diagnostic::of(DiagnosticKind::ExternProtocolSyntax, message, span)
+        };
+        self.take();
+        let runtime_name = match link {
+            Some(link) => {
+                if let Some((_, span)) = link.module {
+                    return Err(syntax(
+                        "an extern protocol takes one string, its Objective-C runtime name; remove the other",
+                        span,
+                    ));
+                }
+                Some((link.symbol, link.span))
+            }
+            None => None,
+        };
+        if self.at(&TokenKind::Export) {
+            return Err(syntax(
+                "an extern protocol cannot be exported; declare protocol conformance on an 'extern class export' with 'with'",
+                self.current().span,
+            ));
+        }
+        let first = self.ident()?;
+        if matches!(first.text.as_str(), "sync" | "main" | "local" | "copy")
+            && !self.newline_before_current()
+            && matches!(self.current().kind, TokenKind::Ident(_))
+        {
+            return Err(syntax(
+                "an extern protocol takes no thread modifier; protocol values are bound to their thread",
+                first.span,
+            ));
+        }
+        let name = first;
+        if self.at(&TokenKind::Less) || self.at(&TokenKind::Equal) {
+            return Err(syntax(
+                "an extern protocol has no type parameters or definition; write 'extern protocol Name { ... }'",
+                self.current().span,
+            ));
+        }
+        let mut bases = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                if !matches!(self.current().kind, TokenKind::Ident(_))
+                    || self.newline_before_current()
+                {
+                    return Err(syntax(
+                        "expected a base protocol after ':', as in 'extern protocol Sub : Base { ... }'",
+                        self.current().span,
+                    ));
+                }
+                let base = self.qualified_ident()?;
+                if self.at(&TokenKind::Less) || self.at(&TokenKind::Equal) {
+                    return Err(syntax(
+                        "a base of an extern protocol is a protocol name without type arguments or a definition",
+                        self.current().span,
+                    ));
+                }
+                bases.push(TypeExpr {
+                    kind: TypeExprKind::Named(base.text),
+                    span: base.span,
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        let (body, members) = if self.at(&TokenKind::LeftBrace) {
+            (true, self.objc_members(ObjcContainer::Protocol)?)
+        } else {
+            (false, Vec::new())
+        };
+        Ok(ExternProtocolDecl {
+            doc,
+            visibility,
+            runtime_name,
+            name,
+            bases,
+            body,
+            members,
+            trusted: None,
+        })
+    }
+
+    /// `{ member ... }`: the members of an `extern class`, `extern category` or `extern protocol`,
+    /// separated by line breaks or `;` (M02, M03).
+    fn objc_members(&mut self, container: ObjcContainer) -> Result<Vec<ObjcMember>, Diagnostic> {
         self.expect(&TokenKind::LeftBrace, "'{' before the members")?;
         let mut members = Vec::new();
         loop {
@@ -6187,16 +6348,16 @@ impl Parser<'_> {
                 return Err(self.error_of(
                     DiagnosticKind::ObjcClassLimit,
                     format!(
-                        "an extern class or category declares at most {MAX_OBJC_MEMBERS} members; move the others to an extern category"
+                        "an extern class, category or protocol declares at most {MAX_OBJC_MEMBERS} members; move the others to an extern category"
                     ),
                 ));
             }
-            members.push(self.objc_member()?);
+            members.push(self.objc_member(container)?);
         }
     }
 
-    /// `[doc] {@returns_*} [class] ["selector:"] name :: Type` (M02).
-    fn objc_member(&mut self) -> Result<ObjcMember, Diagnostic> {
+    /// `[doc] {@returns_*} [override | optional] [class] ["selector:"] name :: Type [= impl]` (M02, M03).
+    fn objc_member(&mut self, container: ObjcContainer) -> Result<ObjcMember, Diagnostic> {
         let syntax = |message: &str, span: Span| {
             Diagnostic::of(DiagnosticKind::ExternClassMemberSyntax, message, span)
         };
@@ -6246,6 +6407,13 @@ impl Parser<'_> {
                     self.current().span,
                 ));
             };
+            if container == ObjcContainer::ExportClass {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MisplacedReturnsRetainedAttribute,
+                    "'@returns_retained' and '@returns_not_retained' do not apply to a member of an 'extern class export'; exported methods return autoreleased (+0) objects",
+                    mark.1,
+                ));
+            }
             if returns.is_some() {
                 return Err(Diagnostic::of(
                     DiagnosticKind::ReturnsRetainedConflict,
@@ -6255,7 +6423,53 @@ impl Parser<'_> {
             }
             returns = Some(mark);
         }
+        let mut override_span = None;
+        let mut optional_span = None;
+        if let TokenKind::Ident(word) = &self.current().kind
+            && matches!(word.as_str(), "override" | "optional")
+        {
+            let is_override = word == "override";
+            let saved = self.position;
+            let span = self.take().span;
+            if !self.newline_before_current()
+                && matches!(
+                    self.current().kind,
+                    TokenKind::String(_) | TokenKind::Ident(_) | TokenKind::Class
+                )
+            {
+                if is_override {
+                    if container != ObjcContainer::ExportClass {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::MisplacedOverride,
+                            "'override' applies only to a member of an 'extern class export'",
+                            span,
+                        ));
+                    }
+                    override_span = Some(span);
+                } else {
+                    if container != ObjcContainer::Protocol {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::MisplacedOptional,
+                            "'optional' applies only to a member of an 'extern protocol'",
+                            span,
+                        ));
+                    }
+                    optional_span = Some(span);
+                }
+            } else {
+                self.position = saved;
+            }
+        }
         let class_method = self.at(&TokenKind::Class).then(|| self.take().span);
+        if let Some(span) = class_method
+            && container == ObjcContainer::ExportClass
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ObjcExportClassMethodUnsupported,
+                "an 'extern class export' defines instance methods only; class methods cannot be exported",
+                span,
+            ));
+        }
         let selector = if let TokenKind::String(literal) = &self.current().kind {
             let text = match literal {
                 StringLiteral::Utf8(text) => Some(text.clone()),
@@ -6308,12 +6522,67 @@ impl Parser<'_> {
             parameters.extend(more);
             result = *tail;
         }
-        if self.at(&TokenKind::Equal) {
-            return Err(syntax(
-                "a member of an extern class has no body: the Objective-C class implements it; remove the '=' and what follows",
-                self.current().span,
-            ));
-        }
+        let implementation = if container == ObjcContainer::ExportClass {
+            if !self.at(&TokenKind::Equal) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ObjcExportMemberWithoutImpl,
+                    format!(
+                        "member '{}' of an 'extern class export' needs '= <function>' to bind its Tsuzuri implementation",
+                        name.text
+                    ),
+                    result.span,
+                ));
+            }
+            let equal_span = self.take().span;
+            if self.newline_before_current()
+                || matches!(
+                    self.current().kind,
+                    TokenKind::Semicolon | TokenKind::RightBrace | TokenKind::End
+                )
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ObjcExportMemberWithoutImpl,
+                    format!(
+                        "expected the name of a top-level function after '=' for member '{}'",
+                        name.text
+                    ),
+                    equal_span,
+                ));
+            }
+            if !matches!(self.current().kind, TokenKind::Ident(_)) {
+                let expr = self.expression_inner(0, false, true)?;
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FnptrArgument,
+                    "an Objective-C method implementation requires a concrete top-level user function without captures; move the logic into a 'def' and write '= name'",
+                    expr.span,
+                ));
+            }
+            let imp = self.qualified_ident()?;
+            if self.space_argument()
+                || (!self.newline_before_current()
+                    && matches!(
+                        self.current().kind,
+                        TokenKind::LeftParen | TokenKind::LeftBracket
+                    )
+                    && self.tokens[self.position - 1].span.end == self.current().span.start)
+            {
+                let rest = self.expression_inner(0, false, true)?;
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FnptrArgument,
+                    "an Objective-C method implementation requires a concrete top-level user function without arguments; move the logic into a 'def' and write '= name'",
+                    imp.span.through(rest.span),
+                ));
+            }
+            Some(imp)
+        } else {
+            if self.at(&TokenKind::Equal) {
+                return Err(syntax(
+                    "a member of an extern class has no body: the Objective-C class implements it; remove the '=' and what follows, or write 'extern class export' to define the class in Tsuzuri",
+                    self.current().span,
+                ));
+            }
+            None
+        };
         for parameter in &parameters {
             objc_self_free(parameter)?;
         }
@@ -6349,11 +6618,14 @@ impl Parser<'_> {
         Ok(ObjcMember {
             doc,
             returns,
+            override_span,
+            optional_span,
             class_method,
             selector,
             name,
             parameters,
             result,
+            implementation,
         })
     }
 
