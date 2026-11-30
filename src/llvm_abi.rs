@@ -170,6 +170,7 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
         if let Type::Record(id, arguments) = ty
             && !crate::abi::any_zstring(ty, &module.types())
             && !crate::abi::extern_addr(ty, &module.types())
+            && !crate::abi::any_tensor(ty, &module.types())
             && !(module.records[*id].origin == ModuleOrigin::Std
                 && matches!(
                     module.records[*id].name.as_str(),
@@ -567,8 +568,127 @@ pub(super) fn header_types(module: &CheckedModule) -> String {
     if !output.is_empty() {
         output.push('\n');
     }
+    output.push_str(&tensor_declarations(module));
     output.push_str("void *tsuzuri_alloc(int64_t size);\nvoid tsuzuri_free(void *ptr);\n\n");
     output
+}
+
+/// NC14: tensor element types returned as owned `Tensor<T>` by exported functions of `module`.
+pub(super) fn exported_tensor_results(
+    module: &CheckedModule,
+) -> BTreeSet<crate::abi::TensorElement> {
+    let types = module.types();
+    module
+        .functions
+        .iter()
+        .filter(|function| function.exported)
+        .filter_map(|function| crate::abi::tensor_owned(&function.signature.result, &types))
+        .collect()
+}
+
+/// NC14: guarded C declarations for `tsuzuri_tensor_view_<t>`, `tsuzuri_tensor_buffer_<t>`, and
+/// `tsuzuri_free_tensor_<t>`, emitted only for element types actually exported by `module` so that
+/// headers of modules without tensor exports do not change by a single byte.
+fn tensor_declarations(module: &CheckedModule) -> String {
+    let types = module.types();
+    let mut views = BTreeSet::new();
+    let mut buffers = BTreeSet::new();
+    for function in module.functions.iter().filter(|f| f.exported) {
+        for param in &function.signature.parameters {
+            if let Some(elem) = crate::abi::tensor_view(param, &types) {
+                views.insert(elem);
+            }
+        }
+        if let Some(elem) = crate::abi::tensor_owned(&function.signature.result, &types) {
+            buffers.insert(elem);
+        }
+    }
+    if views.is_empty() && buffers.is_empty() {
+        return String::new();
+    }
+    let mut output = String::new();
+    if views.contains(&crate::abi::TensorElement::Complex32)
+        || buffers.contains(&crate::abi::TensorElement::Complex32)
+    {
+        output.push_str(
+            "#ifndef TSUZURI_COMPLEX_F32_DEFINED\n\
+             #define TSUZURI_COMPLEX_F32_DEFINED\n\
+             typedef struct tsuzuri_complex_f32 { float re; float im; } tsuzuri_complex_f32;\n\
+             #endif\n",
+        );
+    }
+    if views.contains(&crate::abi::TensorElement::Complex64)
+        || buffers.contains(&crate::abi::TensorElement::Complex64)
+    {
+        output.push_str(
+            "#ifndef TSUZURI_COMPLEX_F64_DEFINED\n\
+             #define TSUZURI_COMPLEX_F64_DEFINED\n\
+             typedef struct tsuzuri_complex_f64 { double re; double im; } tsuzuri_complex_f64;\n\
+             #endif\n",
+        );
+    }
+    for elem in views {
+        let name = elem.name();
+        let upper = name.to_ascii_uppercase();
+        let c_elem = elem.c_element();
+        let _ = write!(
+            output,
+            "#ifndef TSUZURI_TENSOR_VIEW_{upper}_DEFINED\n\
+             #define TSUZURI_TENSOR_VIEW_{upper}_DEFINED\n\
+             typedef struct tsuzuri_tensor_view_{name} {{\n\
+                 const {c_elem} *data;\n\
+                 int64_t data_len;\n\
+                 int64_t offset;\n\
+                 int64_t rank;\n\
+                 const int64_t *shape;\n\
+                 const int64_t *strides;\n\
+             }} tsuzuri_tensor_view_{name};\n\
+             #endif\n"
+        );
+    }
+    for elem in buffers {
+        let name = elem.name();
+        let upper = name.to_ascii_uppercase();
+        let c_elem = elem.c_element();
+        let _ = write!(
+            output,
+            "#ifndef TSUZURI_TENSOR_BUFFER_{upper}_DEFINED\n\
+             #define TSUZURI_TENSOR_BUFFER_{upper}_DEFINED\n\
+             typedef struct tsuzuri_tensor_buffer_{name} {{\n\
+                 {c_elem} *data;\n\
+                 int64_t data_len;\n\
+                 int64_t rank;\n\
+                 int64_t *shape;\n\
+             }} tsuzuri_tensor_buffer_{name};\n\
+             void tsuzuri_free_tensor_{name}(tsuzuri_tensor_buffer_{name} *buffer);\n\
+             #endif\n"
+        );
+    }
+    output.push('\n');
+    output
+}
+
+/// NC14: LLVM IR definition of `tsuzuri_free_tensor_<t>`, which releases `data` and `shape` once
+/// via `@tsuzuri_free`.
+pub(super) fn tensor_free_ir(elem: crate::abi::TensorElement) -> String {
+    let name = elem.name();
+    format!(
+        "\ndefine weak void @tsuzuri_free_tensor_{name}(ptr %buffer) nounwind {{\n\
+         entry:\n  \
+         %null = icmp eq ptr %buffer, null\n  \
+         br i1 %null, label %done, label %release\n\
+         release:\n  \
+         %data = load ptr, ptr %buffer, align 8\n  \
+         %shape_slot = getelementptr inbounds {{ ptr, i64, i64, ptr }}, ptr %buffer, i32 0, i32 3\n  \
+         %shape = load ptr, ptr %shape_slot, align 8\n  \
+         store {{ ptr, i64, i64, ptr }} zeroinitializer, ptr %buffer, align 8\n  \
+         call void @tsuzuri_free(ptr %data)\n  \
+         call void @tsuzuri_free(ptr %shape)\n  \
+         br label %done\n\
+         done:\n  \
+         ret void\n\
+         }}\n"
+    )
 }
 
 pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -> String {
@@ -588,6 +708,8 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
     let result = function_c_result(function);
     if let Some(buffer) = Buffer::of(result) {
         parameters.push(format!("tsuzuri_{}_buffer *out", buffer.name()));
+    } else if let Some(elem) = crate::abi::tensor_owned(result, &types) {
+        parameters.push(format!("tsuzuri_tensor_buffer_{} *out", elem.name()));
     } else if matches!(result, Type::Record(..)) && !by_value(result) {
         parameters.push(format!("{} *out", record_name(result, module)));
     }
@@ -657,6 +779,13 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
         }
         let viewed = crate::abi::c_view(ty, &types);
         let ty = viewed.as_ref();
+        if let Some(elem) = crate::abi::tensor_view(ty, &types) {
+            parameters.push(format!(
+                "const tsuzuri_tensor_view_{} *arg{index}",
+                elem.name()
+            ));
+            continue;
+        }
         if let Type::Reference(inner, false) = ty
             && crate::abi::zstring(inner, &types)
         {
@@ -1015,7 +1144,9 @@ pub(super) fn wrapper(
     let mut parameters = Vec::new();
     if out_result(result) {
         parameters.push("ptr %out".into());
-        let (size, align) = if matches!(result, Type::Record(..)) {
+        let (size, align) = if crate::abi::tensor_owned(result, &module.types()).is_some() {
+            (32, 8)
+        } else if matches!(result, Type::Record(..)) {
             record_layout(result, module)
         } else {
             (16, 8)
@@ -1027,6 +1158,16 @@ pub(super) fn wrapper(
         // A callback over `unit` has no C parameter.
         if *ty == Type::Unit {
             values.push(format!("{} 0", emitter.ty(ty)));
+            continue;
+        }
+        if let Some(elem) = crate::abi::tensor_view(ty, &module.types()) {
+            let Type::Reference(inner, false) = ty else {
+                unreachable!();
+            };
+            let arg = format!("%arg{index}");
+            parameters.push(format!("ptr {arg}"));
+            let slot = emitter.read_host_tensor_view(inner, elem, &arg);
+            values.push(format!("ptr {slot}"));
             continue;
         }
         let inner = if let Type::Reference(inner, false) = ty {
@@ -1123,6 +1264,32 @@ pub(super) fn wrapper(
         let pointer =
             emitter.value("getelementptr inbounds %tz.abi.buffer, ptr %out, i32 0, i32 1");
         emitter.instruction(format!("store i64 {length}, ptr {pointer}"));
+        emitter.instruction("ret void");
+    } else if crate::abi::tensor_owned(result, &module.types()).is_some() {
+        let shape_slot = emitter.field_slot(result, 0);
+        let data_slot = emitter.field_slot(result, 1);
+        let shape_arr = emitter.value(format!(
+            "extractvalue {} {value}, {shape_slot}",
+            emitter.ty(result)
+        ));
+        let data_arr = emitter.value(format!(
+            "extractvalue {} {value}, {data_slot}",
+            emitter.ty(result)
+        ));
+        let data_ptr = emitter.value(format!("extractvalue %tz.array {data_arr}, 0"));
+        let data_len = emitter.value(format!("extractvalue %tz.array {data_arr}, 1"));
+        let shape_ptr = emitter.value(format!("extractvalue %tz.array {shape_arr}, 0"));
+        let rank = emitter.value(format!("extractvalue %tz.array {shape_arr}, 1"));
+        emitter.instruction(format!("store ptr {data_ptr}, ptr %out, align 8"));
+        let len_out =
+            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 1");
+        emitter.instruction(format!("store i64 {data_len}, ptr {len_out}, align 8"));
+        let rank_out =
+            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 2");
+        emitter.instruction(format!("store i64 {rank}, ptr {rank_out}, align 8"));
+        let shape_out =
+            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 3");
+        emitter.instruction(format!("store ptr {shape_ptr}, ptr {shape_out}, align 8"));
         emitter.instruction("ret void");
     } else if matches!(result, Type::Record(..)) {
         emitter.write_host_record(result, &value, "%out");
@@ -1493,6 +1660,237 @@ impl FunctionEmitter<'_, '_> {
             "call i1 @tz.string.validate_utf8(ptr {pointer}, i64 {length})"
         ));
         self.guard(&valid, TrapKind::Encoding);
+    }
+
+    /// NC14: validates a C `tsuzuri_tensor_view_<t>` descriptor with the exact overflow-safe bounds
+    /// check of `Tensor.strided` (NC02) and materializes a borrowed `Tensor.View<T>` stack slot
+    /// without copying elements or shape/stride metadata.
+    pub(super) fn read_host_tensor_view(
+        &mut self,
+        view_ty: &Type,
+        elem: crate::abi::TensorElement,
+        desc_ptr: &str,
+    ) -> String {
+        const DESC: &str = "{ ptr, i64, i64, i64, ptr, ptr }";
+        self.host_pointer(desc_ptr, "48", 8, false);
+        let data = self.value(format!("load ptr, ptr {desc_ptr}, align 8"));
+        let data_len_ptr = self.value(format!(
+            "getelementptr inbounds {DESC}, ptr {desc_ptr}, i32 0, i32 1"
+        ));
+        let data_len = self.value(format!("load i64, ptr {data_len_ptr}, align 8"));
+        let offset_ptr = self.value(format!(
+            "getelementptr inbounds {DESC}, ptr {desc_ptr}, i32 0, i32 2"
+        ));
+        let offset = self.value(format!("load i64, ptr {offset_ptr}, align 8"));
+        let rank_ptr = self.value(format!(
+            "getelementptr inbounds {DESC}, ptr {desc_ptr}, i32 0, i32 3"
+        ));
+        let rank = self.value(format!("load i64, ptr {rank_ptr}, align 8"));
+        let shape_field = self.value(format!(
+            "getelementptr inbounds {DESC}, ptr {desc_ptr}, i32 0, i32 4"
+        ));
+        let shape_ptr = self.value(format!("load ptr, ptr {shape_field}, align 8"));
+        let strides_field = self.value(format!(
+            "getelementptr inbounds {DESC}, ptr {desc_ptr}, i32 0, i32 5"
+        ));
+        let strides_ptr = self.value(format!("load ptr, ptr {strides_field}, align 8"));
+
+        let rank_ok = self.value(format!("icmp ule i64 {rank}, 64"));
+        self.guard(&rank_ok, TrapKind::BoundsCheck);
+        let max_elems = i64::MAX as u64 / elem.width() as u64;
+        let len_ok = self.value(format!("icmp ule i64 {data_len}, {max_elems}"));
+        self.guard(&len_ok, TrapKind::BoundsCheck);
+
+        let rank_bytes = self.value(format!("mul i64 {rank}, 8"));
+        self.host_pointer(&shape_ptr, &rank_bytes, 8, true);
+        self.host_pointer(&strides_ptr, &rank_bytes, 8, true);
+
+        self.intrinsics
+            .insert("declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)".into());
+        self.intrinsics
+            .insert("declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)".into());
+
+        let i64_ty = Type::Integer(64, true);
+        let empty_slot = self.slot(&Type::Bool);
+        let count_slot = self.slot(&i64_ty);
+        let idx_slot = self.slot(&i64_ty);
+        let min_slot = self.slot(&i64_ty);
+        let max_slot = self.slot(&i64_ty);
+        self.instruction(format!("store i1 0, ptr {empty_slot}"));
+        self.instruction(format!("store i64 1, ptr {count_slot}"));
+        self.instruction(format!("store i64 0, ptr {idx_slot}"));
+
+        let vol_cond = self.label();
+        let vol_body = self.label();
+        let vol_zero = self.label();
+        let vol_nonzero = self.label();
+        let vol_next = self.label();
+        let vol_done = self.label();
+        self.jump(&vol_cond);
+        self.begin(&vol_cond);
+        let d = self.value(format!("load i64, ptr {idx_slot}"));
+        let more = self.value(format!("icmp slt i64 {d}, {rank}"));
+        self.branch(&more, &vol_body, &vol_done);
+        self.begin(&vol_body);
+        let ext_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {shape_ptr}, i64 {d}"
+        ));
+        let ext = self.value(format!("load i64, ptr {ext_ptr}, align 8"));
+        let ext_nonneg = self.value(format!("icmp sge i64 {ext}, 0"));
+        self.guard(&ext_nonneg, TrapKind::BoundsCheck);
+        let ext_is_zero = self.value(format!("icmp eq i64 {ext}, 0"));
+        self.branch(&ext_is_zero, &vol_zero, &vol_nonzero);
+        self.begin(&vol_zero);
+        self.instruction(format!("store i1 1, ptr {empty_slot}"));
+        self.jump(&vol_next);
+        self.begin(&vol_nonzero);
+        let cur_count = self.value(format!("load i64, ptr {count_slot}"));
+        let prod_pair = self.value(format!(
+            "call {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64 {cur_count}, i64 {ext})"
+        ));
+        let next_count = self.value(format!("extractvalue {{ i64, i1 }} {prod_pair}, 0"));
+        let prod_ovf = self.value(format!("extractvalue {{ i64, i1 }} {prod_pair}, 1"));
+        let prod_ok = self.value(format!("xor i1 {prod_ovf}, 1"));
+        self.guard(&prod_ok, TrapKind::BoundsCheck);
+        self.instruction(format!("store i64 {next_count}, ptr {count_slot}"));
+        self.jump(&vol_next);
+        self.begin(&vol_next);
+        let d_inc = self.value(format!("add i64 {d}, 1"));
+        self.instruction(format!("store i64 {d_inc}, ptr {idx_slot}"));
+        self.jump(&vol_cond);
+
+        self.begin(&vol_done);
+        let is_empty = self.value(format!("load i1, ptr {empty_slot}"));
+        let empty_lbl = self.label();
+        let nonempty_lbl = self.label();
+        let ready_lbl = self.label();
+        self.branch(&is_empty, &empty_lbl, &nonempty_lbl);
+
+        self.begin(&empty_lbl);
+        let empty_off_ok = self.value(format!("icmp sge i64 {offset}, 0"));
+        self.guard(&empty_off_ok, TrapKind::BoundsCheck);
+        let empty_bytes = self.value(format!("mul i64 {data_len}, {}", elem.width()));
+        self.host_pointer(&data, &empty_bytes, elem.align(), true);
+        self.jump(&ready_lbl);
+
+        self.begin(&nonempty_lbl);
+        let nonempty_bytes = self.value(format!("mul i64 {data_len}, {}", elem.width()));
+        let has_elems = self.value(format!("icmp sgt i64 {data_len}, 0"));
+        self.guard(&has_elems, TrapKind::BoundsCheck);
+        self.host_pointer(&data, &nonempty_bytes, elem.align(), false);
+        let off_in_range = self.value(format!("icmp ult i64 {offset}, {data_len}"));
+        self.guard(&off_in_range, TrapKind::BoundsCheck);
+        self.instruction(format!("store i64 {offset}, ptr {min_slot}"));
+        self.instruction(format!("store i64 {offset}, ptr {max_slot}"));
+        self.instruction(format!("store i64 0, ptr {idx_slot}"));
+
+        let bnd_cond = self.label();
+        let bnd_body = self.label();
+        let bnd_done = self.label();
+        self.jump(&bnd_cond);
+        self.begin(&bnd_cond);
+        let axis = self.value(format!("load i64, ptr {idx_slot}"));
+        let bnd_more = self.value(format!("icmp slt i64 {axis}, {rank}"));
+        self.branch(&bnd_more, &bnd_body, &bnd_done);
+        self.begin(&bnd_body);
+        let s_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {shape_ptr}, i64 {axis}"
+        ));
+        let s_val = self.value(format!("load i64, ptr {s_ptr}, align 8"));
+        let st_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {strides_ptr}, i64 {axis}"
+        ));
+        let st_val = self.value(format!("load i64, ptr {st_ptr}, align 8"));
+        let span = self.value(format!("sub i64 {s_val}, 1"));
+        let delta_pair = self.value(format!(
+            "call {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64 {span}, i64 {st_val})"
+        ));
+        let delta = self.value(format!("extractvalue {{ i64, i1 }} {delta_pair}, 0"));
+        let delta_ovf = self.value(format!("extractvalue {{ i64, i1 }} {delta_pair}, 1"));
+        let delta_ok = self.value(format!("xor i1 {delta_ovf}, 1"));
+        self.guard(&delta_ok, TrapKind::BoundsCheck);
+        let cur_min = self.value(format!("load i64, ptr {min_slot}"));
+        let cur_max = self.value(format!("load i64, ptr {max_slot}"));
+        let is_neg = self.value(format!("icmp slt i64 {delta}, 0"));
+        let base_bound = self.value(format!("select i1 {is_neg}, i64 {cur_min}, i64 {cur_max}"));
+        let sum_pair = self.value(format!(
+            "call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {base_bound}, i64 {delta})"
+        ));
+        let sum_val = self.value(format!("extractvalue {{ i64, i1 }} {sum_pair}, 0"));
+        let sum_ovf = self.value(format!("extractvalue {{ i64, i1 }} {sum_pair}, 1"));
+        let sum_ok = self.value(format!("xor i1 {sum_ovf}, 1"));
+        self.guard(&sum_ok, TrapKind::BoundsCheck);
+        let next_min = self.value(format!("select i1 {is_neg}, i64 {sum_val}, i64 {cur_min}"));
+        let next_max = self.value(format!("select i1 {is_neg}, i64 {cur_max}, i64 {sum_val}"));
+        self.instruction(format!("store i64 {next_min}, ptr {min_slot}"));
+        self.instruction(format!("store i64 {next_max}, ptr {max_slot}"));
+        let axis_next = self.value(format!("add i64 {axis}, 1"));
+        self.instruction(format!("store i64 {axis_next}, ptr {idx_slot}"));
+        self.jump(&bnd_cond);
+
+        self.begin(&bnd_done);
+        let final_min = self.value(format!("load i64, ptr {min_slot}"));
+        let final_max = self.value(format!("load i64, ptr {max_slot}"));
+        let min_ok = self.value(format!("icmp sge i64 {final_min}, 0"));
+        let max_ok = self.value(format!("icmp slt i64 {final_max}, {data_len}"));
+        let bounds_ok = self.value(format!("and i1 {min_ok}, {max_ok}"));
+        self.guard(&bounds_ok, TrapKind::BoundsCheck);
+
+        if elem == crate::abi::TensorElement::Bool {
+            self.instruction(format!("store i64 0, ptr {idx_slot}"));
+            let bool_cond = self.label();
+            let bool_body = self.label();
+            let bool_done = self.label();
+            self.jump(&bool_cond);
+            self.begin(&bool_cond);
+            let bi = self.value(format!("load i64, ptr {idx_slot}"));
+            let b_more = self.value(format!("icmp slt i64 {bi}, {data_len}"));
+            self.branch(&b_more, &bool_body, &bool_done);
+            self.begin(&bool_body);
+            let bp = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 {bi}"));
+            let bv = self.value(format!("load i8, ptr {bp}, align 1"));
+            let b_valid = self.value(format!("icmp ule i8 {bv}, 1"));
+            self.guard(&b_valid, TrapKind::BoundsCheck);
+            let bi_next = self.value(format!("add i64 {bi}, 1"));
+            self.instruction(format!("store i64 {bi_next}, ptr {idx_slot}"));
+            self.jump(&bool_cond);
+            self.begin(&bool_done);
+        }
+        self.jump(&ready_lbl);
+
+        self.begin(&ready_lbl);
+        let data_arr0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+        ));
+        let data_arr = self.value(format!(
+            "insertvalue %tz.array {data_arr0}, i64 {data_len}, 1"
+        ));
+        let shape_arr0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {shape_ptr}, 0"
+        ));
+        let shape_arr = self.value(format!("insertvalue %tz.array {shape_arr0}, i64 {rank}, 1"));
+        let strides_arr0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {strides_ptr}, 0"
+        ));
+        let strides_arr = self.value(format!(
+            "insertvalue %tz.array {strides_arr0}, i64 {rank}, 1"
+        ));
+        let vty = self.ty(view_ty);
+        let s0 = self.field_slot(view_ty, 0);
+        let s1 = self.field_slot(view_ty, 1);
+        let s2 = self.field_slot(view_ty, 2);
+        let s3 = self.field_slot(view_ty, 3);
+        let v0 = self.value(format!(
+            "insertvalue {vty} zeroinitializer, %tz.array {data_arr}, {s0}"
+        ));
+        let v1 = self.value(format!("insertvalue {vty} {v0}, i64 {offset}, {s1}"));
+        let v2 = self.value(format!(
+            "insertvalue {vty} {v1}, %tz.array {shape_arr}, {s2}"
+        ));
+        let v3 = self.value(format!(
+            "insertvalue {vty} {v2}, %tz.array {strides_arr}, {s3}"
+        ));
+        self.spill(view_ty, &v3)
     }
 
     /// W15: lowers a `Maybe<H>` / `Maybe<ref H>` / `Maybe<ref R>` SSA value to a C `ptr` (`None` -> `null`).

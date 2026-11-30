@@ -288,6 +288,168 @@ impl Buffer {
     }
 }
 
+/// NC14: element types supported by `export def` strided tensor views (`ref Tensor.View<T>`) and
+/// owned tensor results (`Tensor<T>`) at the native C ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TensorElement {
+    I8,
+    I16,
+    I32,
+    I64,
+    UByte,
+    I16U,
+    I32U,
+    I64U,
+    F32,
+    F64,
+    Bool,
+    Complex32,
+    Complex64,
+}
+
+impl TensorElement {
+    pub const ALL: [Self; 13] = [
+        Self::I8,
+        Self::I16,
+        Self::I32,
+        Self::I64,
+        Self::UByte,
+        Self::I16U,
+        Self::I32U,
+        Self::I64U,
+        Self::F32,
+        Self::F64,
+        Self::Bool,
+        Self::Complex32,
+        Self::Complex64,
+    ];
+
+    pub fn of(ty: &Type, types: &TypeContext<'_>) -> Option<Self> {
+        Some(match ty {
+            Type::Integer(8, true) => Self::I8,
+            Type::Integer(16, true) => Self::I16,
+            Type::Integer(32, true) => Self::I32,
+            Type::Integer(64, true) => Self::I64,
+            Type::Integer(8, false) => Self::UByte,
+            Type::Integer(16, false) => Self::I16U,
+            Type::Integer(32, false) => Self::I32U,
+            Type::Integer(64, false) => Self::I64U,
+            Type::Binary(32) => Self::F32,
+            Type::Binary(64) => Self::F64,
+            Type::Bool => Self::Bool,
+            _ => match complex_float(ty, types)? {
+                32 => Self::Complex32,
+                _ => Self::Complex64,
+            },
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::UByte => "ubyte",
+            Self::I16U => "i16u",
+            Self::I32U => "i32u",
+            Self::I64U => "i64u",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+            Self::Bool => "bool",
+            Self::Complex32 => "complex_f32",
+            Self::Complex64 => "complex_f64",
+        }
+    }
+
+    pub fn c_element(self) -> &'static str {
+        match self {
+            Self::I8 => "int8_t",
+            Self::I16 => "int16_t",
+            Self::I32 => "int32_t",
+            Self::I64 => "int64_t",
+            Self::UByte | Self::Bool => "uint8_t",
+            Self::I16U => "uint16_t",
+            Self::I32U => "uint32_t",
+            Self::I64U => "uint64_t",
+            Self::F32 => "float",
+            Self::F64 => "double",
+            Self::Complex32 => "tsuzuri_complex_f32",
+            Self::Complex64 => "tsuzuri_complex_f64",
+        }
+    }
+
+    pub fn width(self) -> usize {
+        match self {
+            Self::Complex64 => 16,
+            Self::I64 | Self::I64U | Self::F64 | Self::Complex32 => 8,
+            Self::I32 | Self::I32U | Self::F32 => 4,
+            Self::I16 | Self::I16U => 2,
+            Self::I8 | Self::UByte | Self::Bool => 1,
+        }
+    }
+
+    pub fn align(self) -> usize {
+        match self {
+            Self::Complex64 | Self::I64 | Self::I64U | Self::F64 => 8,
+            Self::Complex32 | Self::I32 | Self::I32U | Self::F32 => 4,
+            Self::I16 | Self::I16U => 2,
+            Self::I8 | Self::UByte | Self::Bool => 1,
+        }
+    }
+}
+
+/// NC14: whether `ty` is `std::Tensor.Tensor`, `std::Tensor.View`, or `std::Tensor.Mut`.
+pub fn any_tensor(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let Type::Record(id, _) = ty else {
+        return false;
+    };
+    types.records[*id].origin == crate::check::ModuleOrigin::Std
+        && matches!(
+            types.records[*id].name.as_str(),
+            "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut"
+        )
+}
+
+/// NC14: returns the element kind when `ty` is an owned `Tensor<T>` supported at the C ABI.
+pub fn tensor_owned(ty: &Type, types: &TypeContext<'_>) -> Option<TensorElement> {
+    let Type::Record(id, arguments) = ty else {
+        return None;
+    };
+    let record = &types.records[*id];
+    if record.origin != crate::check::ModuleOrigin::Std || record.name != "Tensor.Tensor" {
+        return None;
+    }
+    match arguments.as_ref() {
+        [element] => TensorElement::of(element, types),
+        _ => None,
+    }
+}
+
+/// NC14: returns the element kind when `ty` is a borrowed `ref Tensor.View<T>` supported at the C ABI.
+pub fn tensor_view(ty: &Type, types: &TypeContext<'_>) -> Option<TensorElement> {
+    let Type::Reference(inner, false) = ty else {
+        return None;
+    };
+    let Type::Record(id, arguments) = inner.as_ref() else {
+        return None;
+    };
+    let record = &types.records[*id];
+    if record.origin != crate::check::ModuleOrigin::Std || record.name != "Tensor.View" {
+        return None;
+    }
+    match arguments.as_ref() {
+        [element] => TensorElement::of(element, types),
+        _ => None,
+    }
+}
+
+/// NC14: whether an `export def` signature uses `ref Tensor.View<T>` or `Tensor<T>`.
+pub fn uses_tensor_abi(parameters: &[Type], result: &Type, types: &TypeContext<'_>) -> bool {
+    parameters.iter().any(|ty| tensor_view(ty, types).is_some())
+        || tensor_owned(result, types).is_some()
+}
+
 pub fn scalar_record(ty: &Type, types: &TypeContext<'_>) -> bool {
     fn valid(ty: &Type, types: &TypeContext<'_>, depth: usize) -> bool {
         if ty.exportable() {
@@ -310,6 +472,7 @@ pub fn scalar_record(ty: &Type, types: &TypeContext<'_>) -> bool {
         if types.records[*id].user_drop
             || types.records[*id].c_layout.is_some()
             || extern_addr(ty, types)
+            || any_tensor(ty, types)
         {
             return false;
         }
@@ -593,6 +756,11 @@ pub fn parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
         )
 }
 
+/// NC14: parameter types supported on `export def` (everything in `parameter` plus `ref Tensor.View<T>`).
+pub fn export_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    parameter(ty, types) || tensor_view(ty, types).is_some()
+}
+
 pub fn result(ty: &Type, types: &TypeContext<'_>) -> bool {
     ty.exportable()
         || is_handle(ty)
@@ -600,6 +768,11 @@ pub fn result(ty: &Type, types: &TypeContext<'_>) -> bool {
         || Buffer::of(ty).is_some()
         || host_record_bidirectional(ty, types)
         || matches!(nullable(ty, types), Some(Nullable::Handle(_)))
+}
+
+/// NC14: result types supported on `export def` (everything in `result` plus owned `Tensor<T>`).
+pub fn export_result(ty: &Type, types: &TypeContext<'_>) -> bool {
+    result(ty, types) || tensor_owned(ty, types).is_some()
 }
 
 /// Whether `ty` is an `extern type` handle.

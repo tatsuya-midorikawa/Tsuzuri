@@ -10861,12 +10861,12 @@ fn check_modules_collect(
             if function.exported
                 && (public_parameters
                     .iter()
-                    .any(|ty| !crate::abi::parameter(ty, &types))
-                    || !crate::abi::result(public_result, &types))
+                    .any(|ty| !crate::abi::export_parameter(ty, &types))
+                    || !crate::abi::export_result(public_result, &types))
             {
                 return Err(Diagnostic::of(
                     DiagnosticKind::UnsupportedExportSignature,
-                    "exports support scalar values, borrowed arrays of i64, f64 or ubyte (on native targets also of i8, i16, i32, i16u, i32u, i64u and f32) and string/utf8string inputs, owned buffer results, and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
+                    "exports support scalar values, borrowed arrays of i64, f64 or ubyte (on native targets also of i8, i16, i32, i16u, i32u, i64u and f32), string/utf8string inputs, owned buffer results, strided Tensor.View<T> inputs and owned Tensor<T> results (on native targets for numeric, bool and Complex<f32>/Complex<f64> elements), and scalar-only records (scalars, scalar fixed-length arrays, and such records as fields) with distinct C field names; mutable borrows, owned buffer inputs, wide numbers, and other aggregates are not supported",
                     function.name.span,
                 ));
             }

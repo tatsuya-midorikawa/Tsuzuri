@@ -7,9 +7,9 @@
 | 規模 | L（生成器 1 つ、`--emit` の種類 1 つ、Rust の検査、swiftc の E2E、文書） |
 | 依存 | ([NS02](_completed/NS02-export-and-bindings-nullable.md)) |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 5（SwiftUI など Swift 専用の API には届かない）」に当たる。Swift の ABI を直接呼ぶことは D-67 の「改めないもの」なので、Swift だけの API へはホストの構成（Swift のアプリが Tsuzuri のライブラリを呼ぶ）で届く。このチケットは、その構成のバインディングの生成を足す。HEAD `804b7970` で確認） |
-| 承認 | 要承認: D-55（`--emit bindings-swift`）。決定事項 D1 が要承認、D2〜D9 は既定案。D-67 の分岐 1 のどの案（X′・Y′・Z′）でも実装するチケットである（分岐 1 は X′ で承認済み（2026-11-26）。[GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22)） |
+| 承認 | 承認済み（D-67 の委任で決定、2026-11-30。D-55 の `--emit bindings-swift` 登録と D1 を承認、D2〜D9 は既定案） |
 | 改善する劣位 | Rust（UniFFI・swift-bridge）比: Rust のライブラリは Swift の包みを生成できる。Tsuzuri は C#・Python・C++ の包みを生成する（E13 の Phase 2）が、Swift の包みはない。Swift のホストは C ヘッダーを読み、UTF-16 の配列への複写、所有の結果の `tsuzuri_free`、`--trap-mode return` の状態の検査を手で書く |
 | 手本にする既存実装 | `src/bindings_native.rs` の `cpp`・`cpp_export`（C ヘッダーの上の包み、`tsuzuri_try_<name>` と例外、所有の結果の解放）、`Shape`・`Scalar`・`shape`・`identifier`・`trap_kinds`・`signature_text`、`csharp` のクラス名の作り方（PascalCase）、`python`（所有の結果を複製してすぐ解放する形）。検査は `tests/bindings.rs` の `native_bindings_are_deterministic_and_follow_the_c_abi`（行の照合）と `tests/host_bindings.mjs`（ツールがなければ飛ばす E2E）。[E13](_completed/E13-host-bindings.md) の Phase 2 |
 | 主な影響ファイル | `src/main.rs`, `src/driver.rs`, `src/profile.rs`, `src/bindings.rs`, `src/bindings_native.rs`, `src/bindings_swift.rs`（新規）, `tests/bindings.rs`, `tests/bindings.mjs`, `tests/host_bindings.mjs`, `tests/host_bindings_test.swift`（新規）, `docs/language.md`, `docs/architecture.md`, `README.md`, `_tsuzuri/language-reference/compiler/native-interop.md`, `_tsuzuri/language-reference/compiler/option.md`, `_tsuzuri/language-reference/compiler/usage.md` |
@@ -476,3 +476,15 @@ nonisolated public enum Quote {
 | D7 | 生成するコードは Swift の標準ライブラリだけを使い（Foundation を import しない）、Swift 6.1 以降のコンパイラの言語モード 5・6 と `-default-isolation MainActor` の下で、警告なしにコンパイルできる形にする | Foundation がない環境（Linux の最小の Swift、組み込み）でも同じファイルが使える。6.1 は型に付ける `nonisolated`（SE-0449、D3）の要求である。`-default-isolation`（SE-0466）は Swift 6.2 からなので、それを使うコンパイラでは必ず満たされる。確かめたのは Swift 6.4.2 だけなので、6.1〜6.3 は文書で保証しない | 既定案（実装者はこの案に従う） |
 | D8 | `Maybe` の Optional への写し（仕様 3）は、NS02 とこのチケットのうち後に出荷するほうが足す | NS02 は C ヘッダーの形を決めるチケットで、その前に Swift の写しを決めると二重の決定になる。依存を弱い依存にしたのは、Optional なしでも包みの大半（スカラー・バッファ・record・ハンドル・トラップ）が使えるから | 既定案（実装者はこの案に従う） |
 | D9 | Swift の E2E は macOS で swiftc があるときだけ走らせ、なければ飛ばす。生成の決定性と行の照合は、どのホストでも走る | C++・C#・Python の E2E と同じく、ツールのない環境でも検査の残りが通る。Linux の swiftc の `-import-objc-header` は起票時に確かめていない | 既定案（実装者はこの案に従う） |
+
+## 方針の最新化（2026-11-30）
+
+着手時点（HEAD `f308921f`）の最新仕様と照合し、以下の差分を反映したうえで実装する。
+
+1. **[NS02](_completed/NS02-export-and-bindings-nullable.md) 完了への追従**: `NS02` が完了済みであるため、仕様 3 の `Maybe<H>`・`Maybe<ref H>`・`Maybe<ref R>` の Swift `Optional` 写像（引数の `<Handle>?`・`<tz_record_...>?` と結果の `<Handle>?`）を本チケットで同時実装する。
+2. **[NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) 完了への追従**: `NC12` により native `export def` の借用数値配列引数が 3 種（`[i64]`・`[f64]`・`[ubyte]`）から C 数値型 10 種すべて（`i8`〜`i64`・`i8u`〜`i64u`・`f32`・`f64`）へ拡張済みであるため、Swift ラッパーも `[Int8]`〜`[Int64]`・`[UInt8]`〜`[UInt64]`・`[Float]`・`[Double]` の全 10 種の借用配列引数を `withUnsafeBufferPointer` で変換する。
+3. **[W36](_completed/W36-c-layout-by-value.md) との整合**: `W36` は `extern def` のみを値渡しに変更し、`export def` のレコードは `@c_layout` を含めすべてポインター受け渡しを維持しているため、Swift ラッパーの `withUnsafePointer(to:)` および `var out = tz_record_...()` はそのまま成立する。
+4. **複数 C ヘッダーの共通宣言ガード**: 起票時の「落とし穴」に記載された `tsuzuri_string_slice` 等の再定義は、現行 `src/llvm_abi.rs` の `TSUZURI_COMMON_DECLARATIONS_1` ガードにより解消済みである。
+5. **[NC14](NC14-python-buffer-protocol-and-dlpack-bindings.md) との境界**: `NC14` が追加する `ref Tensor.View<T>`・`Tensor<T>` エクスポートは C ヘッダーおよび Python バインディング専用であり、`--emit bindings-swift`（および `bindings-cs`・`bindings-cpp`）では `E1008` `unsupported_export_signature` で明示拒否する。
+6. **リファレンス配置**: 起票時の `_tsuzuri/language-reference/...` は別リポジトリ `Tsuzuri-Reference` の `docs/compiler/...` へ読み替える。
+

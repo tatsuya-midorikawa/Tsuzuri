@@ -691,6 +691,8 @@ pub enum Emit {
     BindingsPy,
     /// `--emit bindings-cpp` (E13 Phase 2): a header-only C++20 wrapper over the C header.
     BindingsCpp,
+    /// `--emit bindings-swift` (M11): Swift wrappers over the C header of the same sources.
+    BindingsSwift,
     /// `--emit app` (M15): a macOS application bundle `Name.app` around the native executable, signed
     /// ad hoc. [`crate::app_bundle::build_app`] builds the executable with `Emit::Executable` options,
     /// so `build_complete` never sees this kind.
@@ -718,7 +720,11 @@ impl Emit {
     pub fn is_bindings(self) -> bool {
         matches!(
             self,
-            Self::BindingsJs | Self::BindingsCs | Self::BindingsPy | Self::BindingsCpp
+            Self::BindingsJs
+                | Self::BindingsCs
+                | Self::BindingsPy
+                | Self::BindingsCpp
+                | Self::BindingsSwift
         )
     }
 
@@ -729,6 +735,7 @@ impl Emit {
             Self::BindingsCs => Some(("bindings-cs", "cs")),
             Self::BindingsPy => Some(("bindings-py", "py")),
             Self::BindingsCpp => Some(("bindings-cpp", "hpp")),
+            Self::BindingsSwift => Some(("bindings-swift", "swift")),
             _ => None,
         }
     }
@@ -919,7 +926,8 @@ impl BuildOptions {
             | Emit::Shared
             | Emit::BindingsCs
             | Emit::BindingsPy
-            | Emit::BindingsCpp => self.target != Target::Native,
+            | Emit::BindingsCpp
+            | Emit::BindingsSwift => self.target != Target::Native,
             Emit::Wasm => !self.target.is_wasm(),
             Emit::BindingsJs => self.target != Target::Wasm32,
             _ => false,
@@ -1118,6 +1126,7 @@ impl BuildOptions {
                         | Emit::BindingsCs
                         | Emit::BindingsPy
                         | Emit::BindingsCpp
+                        | Emit::BindingsSwift
                 ))
         {
             return Err(driver_error_of(
@@ -1623,6 +1632,7 @@ impl BuildOptions {
             Emit::BindingsCs => "cs",
             Emit::BindingsPy => "py",
             Emit::BindingsCpp => "hpp",
+            Emit::BindingsSwift => "swift",
             Emit::App => "app",
         })
     }
@@ -6732,6 +6742,12 @@ pub(crate) fn shared_exports(ir: &str, module: &CheckedModule, trap_return: bool
             symbols.push(symbol.to_owned());
         }
     }
+    for elem in crate::abi::TensorElement::ALL {
+        let symbol = format!("tsuzuri_free_tensor_{}", elem.name());
+        if defined(&symbol) {
+            symbols.push(symbol);
+        }
+    }
     symbols.sort();
     symbols
 }
@@ -6935,10 +6951,31 @@ fn build_bindings(
         .file_stem()
         .and_then(OsStr::to_str)
         .expect("bindings_output_error checked the file name");
+    if matches!(
+        options.emit,
+        Emit::BindingsCs | Emit::BindingsCpp | Emit::BindingsSwift
+    ) {
+        let types = module.types();
+        if let Some(function) = module.functions.iter().find(|function| {
+            function.exported
+                && crate::abi::uses_tensor_abi(
+                    &function.signature.parameters,
+                    &function.signature.result,
+                    &types,
+                )
+        }) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::UnsupportedExportSignature,
+                "Tensor and Tensor.View exports are supported by '--emit header' and '--emit bindings-py'; other host binding generators do not wrap strided tensors",
+                function.span,
+            ));
+        }
+    }
     let text = match options.emit {
         Emit::BindingsCs => crate::bindings::csharp(module, stem, options.trap_return),
         Emit::BindingsPy => crate::bindings::python(module, stem, options.trap_return),
         Emit::BindingsCpp => crate::bindings::cpp(module, stem, options.trap_return),
+        Emit::BindingsSwift => crate::bindings::swift(module, stem, options.trap_return),
         // A module that reaches no socket has no `tsuzuri_net` import and exports no allocator for one, so it gets the glue
         // of `--wasm-feature jspi` alone, which needs no Node.js modules.
         _ if options.wasm_net && crate::llvm::reaches_net(module) => {
@@ -9426,6 +9463,7 @@ mod tests {
             (Emit::BindingsCs, "bindings-cs", "cs"),
             (Emit::BindingsPy, "bindings-py", "py"),
             (Emit::BindingsCpp, "bindings-cpp", "hpp"),
+            (Emit::BindingsSwift, "bindings-swift", "swift"),
         ] {
             let bindings = BuildOptions {
                 emit,
@@ -10417,6 +10455,7 @@ mod tests {
             Emit::BindingsCs,
             Emit::BindingsPy,
             Emit::BindingsCpp,
+            Emit::BindingsSwift,
         ] {
             let error = BuildOptions { emit, ..fast }.validate().unwrap_err();
             assert_eq!(error.code, "E2000", "{emit:?}");

@@ -241,7 +241,7 @@ Build options:
                             Tsuzuri.toml [wasm] max-memory/stack-size set project defaults
     --emit KIND            exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv,
                          spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py,
-                         bindings-cpp, or app
+                         bindings-cpp, bindings-swift, or app
                          Default: exe for native, wasm for wasm32 and wasm64
                          wgsl writes the strict WebGPU compute shader of the one exported kernel
                          (i32 or i32u lanes); wgsl-relaxed also allows f32 lanes and values,
@@ -257,8 +257,8 @@ Build options:
                          runtime, or --target wasm32, which links with wasm-ld)
                          bindings-js (with --target wasm32) writes a JavaScript module
                          NAME.mjs and its TypeScript declarations NAME.d.mts
-                         bindings-cs, bindings-py, and bindings-cpp write C#, Python
-                         ctypes, and C++20 bindings of the shared library NAME
+                         bindings-cs, bindings-py, bindings-cpp, and bindings-swift write C#, Python
+                         ctypes, C++20, and Swift bindings of the shared library NAME
                          app (on macOS) writes the application bundle NAME.app around the
                          executable NAME: Info.plist from Tsuzuri.toml [macos] (bundle_id is
                          required), its icon, resources and embedded libraries, signed ad hoc
@@ -1244,11 +1244,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                             Some("bindings-cs") => Emit::BindingsCs,
                             Some("bindings-py") => Emit::BindingsPy,
                             Some("bindings-cpp") => Emit::BindingsCpp,
+                            Some("bindings-swift") => Emit::BindingsSwift,
                             Some("app") => Emit::App,
                             _ => {
                                 return Err(command_line_error(
                                     DiagnosticKind::OptionInvalidValue,
-                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, or app",
+                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, or app",
                                 ));
                             }
                         },
@@ -5738,6 +5739,10 @@ mod tests {
             (fast(&["--emit", "bindings-cs"]), output("bindings-cs")),
             (fast(&["--emit", "bindings-py"]), output("bindings-py")),
             (fast(&["--emit", "bindings-cpp"]), output("bindings-cpp")),
+            (
+                fast(&["--emit", "bindings-swift"]),
+                output("bindings-swift"),
+            ),
             (fast(&["--cpu", "native"]), option("--cpu native")),
             // An `--emit` that its `--target` cannot give is an error for every backend, on every
             // host, and it is reported as the LLVM backend does: `--backend llvm` is no way out.
@@ -6688,6 +6693,7 @@ mod tests {
             ("bindings-cs", Emit::BindingsCs),
             ("bindings-py", Emit::BindingsPy),
             ("bindings-cpp", Emit::BindingsCpp),
+            ("bindings-swift", Emit::BindingsSwift),
         ] {
             if cfg!(windows) && emit == Emit::Shared {
                 continue;
@@ -6725,7 +6731,7 @@ mod tests {
         for (values, message) in [
             (
                 vec!["build", "A.tz", "--emit", "bindings-ts"],
-                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, or app",
+                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, or app",
             ),
             (
                 vec!["build", "A.tz", "--emit", "bindings-js"],

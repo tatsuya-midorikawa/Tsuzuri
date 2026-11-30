@@ -7,9 +7,9 @@
 | 規模 | XL（4 Phase に分割: Phase 1 x86-64 FMA & `f16` SIMD、Phase 2 テンソル SIMD & 軸並列カーネル、Phase 3 キャッシュタイリング GEMM、Phase 4 GPU 2D/リダクション/複数バッファ/行列積） |
 | 依存 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md), [NC06](_completed/NC06-tensor-ufuncs-and-elementwise.md), [NC07](_completed/NC07-tensor-reductions-stats-and-sorting.md), [NC08](_completed/NC08-linalg-core-and-einsum.md), ([NC15](_completed/NC15-parallel-borrowed-chunk-input.md)) |
 | 後続 | –（弱い後続: [M12](M12-gpu-presentation-to-window.md)。M12 の Phase 2（CAMetalLayer への提示）は、このチケットの D2（Metal）が決まってから着手する） |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-24（[GUIDE D-65](GUIDE.md#d-65-数値計算基盤と-numpy-互換機能案-c-ハイブリッドnc01nc14)。HEAD `27069465` で確認） |
-| 承認 | 要承認（Phase 4 の GPU API 拡張・新規 GPU バックエンド検討。決定事項 D1・D2 が要承認、Phase 1〜3 の意味保存最適化は既定案） |
+| 承認 | 承認済み（D-65 の委任で決定、2026-11-30。D1・D2 を承認し Phase 1〜4 を一括実装） |
 | 手本にする既存実装 | `src/llvm_math.rs`（AArch64 `llvm.fma` 判定）、`src/llvm_simd.rs`、`src/simd.rs`、`std/Matrix.tz`（`mul_parallel`）、`std/Gpu.tz`・`src/gpu.rs`・`src/llvm_gpu.rs`、`benchmarks/` |
 | 主な影響ファイル | `src/llvm_math.rs`、`src/llvm_cpu.rs`、`src/target.rs`、`src/runtime/cpu.c`、`src/simd.rs`、`src/llvm_simd.rs`、`src/check.rs`、`src/gpu.rs`、`src/llvm_gpu.rs`、`std/Tensor.tz`、`std/Matrix.tz`、`std/Linalg.tz`、`std/Gpu.tz`、`std/Parallel.tz`、`benchmarks/`、`docs/benchmarks.md`、`docs/architecture.md`、`_tsuzuri/language-reference/built-in-types-and-modules/simd.md`、`_tsuzuri/language-reference/built-in-types-and-modules/gpu.md`、`_tsuzuri/language-reference/built-in-types-and-modules/matrix.md`、`_tsuzuri/language-reference/built-in-types-and-modules/tensor.md` |
 
@@ -147,6 +147,19 @@
 
 ## 決定事項
 
-- **D1（要承認）**: Phase 4 の `Gpu` モジュールに `map2`・`reduce`・`matmul` / `matmul_relaxed` を追加する。
-- **D2（要承認）**: Phase 4 での Metal ネイティブバックエンド追加は Vulkan/WebGPU 拡張と独立に評価し、端から端までの実測優位性と保守コストを確認したうえで着手を判断する。
+- **D1（承認済み）**: Phase 4 の `Gpu` モジュールに `map2`・`map2_relaxed`・`reduce`・`reduce_relaxed`・`matmul`・`matmul_relaxed` を追加する（D-59 に従い `Buffer` 引数は末尾に配置）。
+- **D2（承認済み）**: macOS 上では Vulkan（MoltenVK）および WebGPU（`wgpu-native`）の双方が既に Metal ドライバ経由で実機稼働しており、独立した第 3 シェーダー生成器（MSL）を新設する保守コストに対して追加利得が乏しいため、Phase 4 では `WebGpu`・`Vulkan`・`Auto` のカーネル拡張と実測ベースの `Auto` 閾値調整を採用し、`Gpu.Metal` 単独指定は明示的 `Error Unavailable` を維持する。
 - **D3（既定案）**: Phase 3 のタイリング GEMM は、各出力要素 $(i, j)$ に対する `k = 0 .. K-1` の加算順序を厳密に保存する設計とし、`Matrix.mul` のビット一致契約を維持したまま高速化する。
+
+## 方針の最新化（2026-11-30）
+
+着手時点（HEAD `f308921f`）の最新仕様と照合し、以下の設計細目を確定して Phase 1〜4 を完遂する。
+
+1. **Phase 1（x86-64 FMA3 & `f16x8` / `f16x16` SIMD）**:
+   - `Math.fma` は `@tz.builtin.Math.fma$f32` / `$f64` 関数として生成されるため、`--cpu native` かつホスト x86-64 が FMA3 対応の場合（`CpuFeatures.fma` 検出＋Clang `-mfma`）は `llvm_math.rs` で直接 `@llvm.fma` を出力し、`--cpu generic` の `@cpu(["avx2" | "avx512"])` クローンでは `cpu.c` のレベル 2/3 判定に CPUID FMA3 ビットを加え、`llvm_cpu.rs` で `,+fma` 属性付与および `@tz.builtin.Math.fma$f32`/`$f64` → `@llvm.fma.f32`/`$f64` 置換を行う（ベースライン x86-64 は `@tz_soft_fma` を維持）。
+   - `f16x8`（`<8 x i16>`）・`f16x16`（`<16 x i16>`）を追加し、マスクは既存の `mask16x8`・`mask16x16` を共有する。`F16Path::Hardware` は `<N x half>` 命令＋NaN 正規化、`F16Path::Conversions` は `fpext`/`fptrunc`＋`<N x float>`、`F16Path::Soft`（WASM・`--backend fast`・ベースライン x86-64）は純粋 SIMD 整数ビット変換による IEEE-754 binary16 ⇔ binary32 単一丸め演算で全 $2^{16}$ ビット一致・libcall ゼロを保証する。
+2. **Phase 2（`Tensor` 並列 API）**: Edition 2028 構文および D-59（`Tensor` / `View` / `Mut` 末尾引数）に従い、`Tensor.map_parallel`・`exp_parallel`・`add_parallel`・`add_into_parallel`・`sum_axis_parallel` を `Parallel.map` および `Parallel.for_each_chunk_with` で実装し、形状決定チャンク境界により逐次版とビット完全一致させる。
+3. **Phase 3（キャッシュタイリング GEMM）**: `Matrix.mul` / `Matrix.mul_parallel` / `Linalg.matmul` で $B$ パネル連続パッキング＋$k$ 昇順保存タイリングを導入し、9 サンプル以上の実測で有効な閾値以上で適用する。
+4. **Phase 4（GPU 数値カーネル）**: `Gpu.map2`・`map2_relaxed`・`reduce`・`reduce_relaxed`・`matmul`・`matmul_relaxed` を `CpuReference`・`WebGpu`（WGSL）・`Vulkan`（SPIR-V）・`Auto` にわたって実装する。
+5. **リファレンス配置**: `_tsuzuri/language-reference/...` は別リポジトリ `Tsuzuri-Reference` の `docs/...` へ読み替える。
+

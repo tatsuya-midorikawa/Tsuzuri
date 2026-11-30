@@ -152,7 +152,36 @@ impl Scalar {
             Self::Bool => "bool",
         }
     }
+
+    fn swift(self) -> &'static str {
+        match self {
+            Self::I8 => "Int8",
+            Self::I16 => "Int16",
+            Self::I32 => "Int32",
+            Self::I64 => "Int64",
+            Self::U8 => "UInt8",
+            Self::U16 => "UInt16",
+            Self::U32 => "UInt32",
+            Self::U64 => "UInt64",
+            Self::F32 => "Float",
+            Self::F64 => "Double",
+            Self::Bool => "Bool",
+        }
+    }
+
+    /// The Swift type of the C ABI value imported from the C header.
+    fn swift_abi(self) -> &'static str {
+        match self {
+            Self::I8 | Self::I16 | Self::I32 | Self::Bool => "Int32",
+            Self::U8 | Self::U16 | Self::U32 => "UInt32",
+            other => other.swift(),
+        }
+    }
 }
+
+#[path = "bindings_swift.rs"]
+mod swift;
+pub use swift::swift;
 
 /// How an ABI type crosses the C boundary of a shared library.
 enum Shape {
@@ -170,13 +199,24 @@ enum Shape {
     Record(String),
     /// `Maybe<ref R>`: a nullable pointer to the normalized C struct (`None` <-> null).
     NullableRecord(String),
+    /// NC14: borrowed `ref Tensor.View<T>` input descriptor (`const tsuzuri_tensor_view_<t> *`).
+    TensorView(crate::abi::TensorElement),
+    /// NC14: owned `Tensor<T>` result descriptor (`tsuzuri_tensor_buffer_<t> *out`).
+    TensorOwned(crate::abi::TensorElement),
 }
 
 fn shape(ty: &Type, module: &CheckedModule) -> Shape {
     if let Some(scalar) = Scalar::of(ty) {
         return Shape::Scalar(scalar);
     }
-    if let Some(nullable) = crate::abi::nullable(ty, &module.types()) {
+    let types = module.types();
+    if let Some(elem) = crate::abi::tensor_view(ty, &types) {
+        return Shape::TensorView(elem);
+    }
+    if let Some(elem) = crate::abi::tensor_owned(ty, &types) {
+        return Shape::TensorOwned(elem);
+    }
+    if let Some(nullable) = crate::abi::nullable(ty, &types) {
         return match nullable {
             crate::abi::Nullable::Handle(Type::Handle(name, _))
             | crate::abi::Nullable::BorrowedHandle(Type::Handle(name, _)) => {
@@ -812,7 +852,9 @@ fn csharp_export(
                 ));
                 arguments.push(format!("{argument}.HasValue ? &record{index} : null"));
             }
-            Shape::Unit | Shape::Owned(_) => unreachable!("export parameters are checked"),
+            Shape::Unit | Shape::Owned(_) | Shape::TensorView(_) | Shape::TensorOwned(_) => {
+                unreachable!("export parameters are checked")
+            }
         }
     }
     let (public_result, native_result) = match &result {
@@ -822,7 +864,10 @@ fn csharp_export(
         Shape::Unit => ("void".to_owned(), "void".to_owned()),
         Shape::Owned(buffer) => (csharp_owned(*buffer).to_owned(), "void".to_owned()),
         Shape::Record(record) => (record.clone(), "void".to_owned()),
-        Shape::Slice(_) | Shape::NullableRecord(_) => unreachable!("export results are checked"),
+        Shape::Slice(_)
+        | Shape::NullableRecord(_)
+        | Shape::TensorView(_)
+        | Shape::TensorOwned(_) => unreachable!("export results are checked"),
     };
     // The C call: the out slot leads, and `--trap-mode return` puts the trap and result slots first.
     let mut call_arguments = Vec::new();
@@ -907,7 +952,10 @@ fn csharp_export(
         Shape::NullableHandle(handle) => {
             format!("return value == 0 ? null : new {handle}(value);")
         }
-        Shape::Slice(_) | Shape::NullableRecord(_) => unreachable!("export results are checked"),
+        Shape::Slice(_)
+        | Shape::NullableRecord(_)
+        | Shape::TensorView(_)
+        | Shape::TensorOwned(_) => unreachable!("export results are checked"),
     };
     for line in &body {
         let _ = writeln!(output, "        {line}");
@@ -1120,9 +1168,527 @@ fn python_ctype(shape: &Shape) -> String {
             format!("_ctypes.POINTER(_{record})")
         }
         Shape::Unit => "None".to_owned(),
-        Shape::Slice(_) | Shape::Owned(_) => unreachable!("buffers have two C values"),
+        Shape::Slice(_) | Shape::Owned(_) | Shape::TensorView(_) | Shape::TensorOwned(_) => {
+            unreachable!("buffers and tensors use out/descriptor pointers")
+        }
     }
 }
+
+const PYTHON_TENSOR_SUPPORT: &str = r#"
+
+class _TensorView(_ctypes.Structure):
+    _fields_ = [
+        ("data", _ctypes.c_void_p),
+        ("data_len", _ctypes.c_int64),
+        ("offset", _ctypes.c_int64),
+        ("rank", _ctypes.c_int64),
+        ("shape", _ctypes.POINTER(_ctypes.c_int64)),
+        ("strides", _ctypes.POINTER(_ctypes.c_int64)),
+    ]
+
+
+class _TensorBuffer(_ctypes.Structure):
+    _fields_ = [
+        ("data", _ctypes.c_void_p),
+        ("data_len", _ctypes.c_int64),
+        ("rank", _ctypes.c_int64),
+        ("shape", _ctypes.POINTER(_ctypes.c_int64)),
+    ]
+
+
+class _PyBuffer(_ctypes.Structure):
+    _fields_ = [
+        ("buf", _ctypes.c_void_p),
+        ("obj", _ctypes.c_void_p),
+        ("len", _ctypes.c_ssize_t),
+        ("itemsize", _ctypes.c_ssize_t),
+        ("readonly", _ctypes.c_int),
+        ("ndim", _ctypes.c_int),
+        ("format", _ctypes.c_char_p),
+        ("shape", _ctypes.POINTER(_ctypes.c_ssize_t)),
+        ("strides", _ctypes.POINTER(_ctypes.c_ssize_t)),
+        ("suboffsets", _ctypes.c_void_p),
+        ("internal", _ctypes.c_void_p),
+    ]
+
+
+class _DLDevice(_ctypes.Structure):
+    _fields_ = [("device_type", _ctypes.c_int32), ("device_id", _ctypes.c_int32)]
+
+
+class _DLDataType(_ctypes.Structure):
+    _fields_ = [("code", _ctypes.c_uint8), ("bits", _ctypes.c_uint8), ("lanes", _ctypes.c_uint16)]
+
+
+class _DLTensor(_ctypes.Structure):
+    _fields_ = [
+        ("data", _ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", _ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", _ctypes.POINTER(_ctypes.c_int64)),
+        ("strides", _ctypes.POINTER(_ctypes.c_int64)),
+        ("byte_offset", _ctypes.c_uint64),
+    ]
+
+
+_DL_DELETER_FN = _ctypes.CFUNCTYPE(None, _ctypes.c_void_p)
+_CAPSULE_DESTRUCTOR = _ctypes.CFUNCTYPE(None, _ctypes.c_void_p)
+
+
+class _DLManagedTensor(_ctypes.Structure):
+    _fields_ = [
+        ("dl_tensor", _DLTensor),
+        ("manager_ctx", _ctypes.c_void_p),
+        ("deleter", _DL_DELETER_FN),
+    ]
+
+
+class _DLPackVersion(_ctypes.Structure):
+    _fields_ = [("major", _ctypes.c_uint32), ("minor", _ctypes.c_uint32)]
+
+
+class _DLManagedTensorVersioned(_ctypes.Structure):
+    _fields_ = [
+        ("version", _DLPackVersion),
+        ("manager_ctx", _ctypes.c_void_p),
+        ("deleter", _DL_DELETER_FN),
+        ("flags", _ctypes.c_uint64),
+        ("dl_tensor", _DLTensor),
+    ]
+
+
+_DLPACK_NAME = _ctypes.create_string_buffer(b"dltensor")
+_USED_DLPACK_NAME = _ctypes.create_string_buffer(b"used_dltensor")
+_USED_DLPACK_VER_NAME = _ctypes.create_string_buffer(b"used_dltensor_versioned")
+
+_PYAPI = _ctypes.pythonapi
+_PYAPI.PyObject_GetBuffer.argtypes = (_ctypes.py_object, _ctypes.POINTER(_PyBuffer), _ctypes.c_int)
+_PYAPI.PyObject_GetBuffer.restype = _ctypes.c_int
+_PYAPI.PyBuffer_Release.argtypes = (_ctypes.POINTER(_PyBuffer),)
+_PYAPI.PyBuffer_Release.restype = None
+_PYAPI.PyErr_Clear.argtypes = ()
+_PYAPI.PyErr_Clear.restype = None
+_PYAPI.PyCapsule_New.argtypes = (_ctypes.c_void_p, _ctypes.c_void_p, _CAPSULE_DESTRUCTOR)
+_PYAPI.PyCapsule_New.restype = _ctypes.py_object
+_PYAPI.PyCapsule_IsValid.argtypes = (_ctypes.c_void_p, _ctypes.c_char_p)
+_PYAPI.PyCapsule_IsValid.restype = _ctypes.c_int
+_PYAPI.PyCapsule_GetPointer.argtypes = (_ctypes.c_void_p, _ctypes.c_char_p)
+_PYAPI.PyCapsule_GetPointer.restype = _ctypes.c_void_p
+_PYAPI.PyCapsule_SetName.argtypes = (_ctypes.py_object, _ctypes.c_void_p)
+_PYAPI.PyCapsule_SetName.restype = _ctypes.c_int
+
+_DLPACK_LIVE = {}
+
+
+@_DL_DELETER_FN
+def _dlpack_deleter(ptr):
+    _DLPACK_LIVE.pop(ptr, None)
+
+
+@_CAPSULE_DESTRUCTOR
+def _dlpack_capsule_destructor(cap_ptr):
+    if _PYAPI.PyCapsule_IsValid(cap_ptr, b"dltensor"):
+        ptr = _PYAPI.PyCapsule_GetPointer(cap_ptr, b"dltensor")
+        _DLPACK_LIVE.pop(ptr, None)
+
+
+_INT_FMTS_4 = tuple(c for c in ("i", "l") if _ctypes.sizeof(getattr(_ctypes, f"c_{'int' if c == 'i' else 'long'}")) == 4)
+_UINT_FMTS_4 = tuple(c.upper() for c in _INT_FMTS_4)
+_INT_FMTS_8 = tuple(c for c in ("q", "l") if _ctypes.sizeof(getattr(_ctypes, f"c_{'longlong' if c == 'q' else 'long'}")) == 8)
+_UINT_FMTS_8 = tuple(c.upper() for c in _INT_FMTS_8)
+
+# kind -> (itemsize, align, typestr, accepted_typestrs, accepted_buf_formats, dl_code, dl_bits, mv_cast_fmt)
+_TENSOR_SPECS = {
+    "i8": (1, 1, "|i1", ("|i1", "<i1", "=i1", "i1"), ("b",), 0, 8, "b"),
+    "ubyte": (1, 1, "|u1", ("|u1", "<u1", "=u1", "u1"), ("B",), 1, 8, "B"),
+    "bool": (1, 1, "|b1", ("|b1", "<b1", "=b1", "b1"), ("?",), 6, 8, "?"),
+    "i16": (2, 2, "<i2", ("<i2", "=i2"), ("h",), 0, 16, "h"),
+    "i16u": (2, 2, "<u2", ("<u2", "=u2"), ("H",), 1, 16, "H"),
+    "i32": (4, 4, "<i4", ("<i4", "=i4"), _INT_FMTS_4, 0, 32, "i"),
+    "i32u": (4, 4, "<u4", ("<u4", "=u4"), _UINT_FMTS_4, 1, 32, "I"),
+    "i64": (8, 8, "<i8", ("<i8", "=i8"), _INT_FMTS_8, 0, 64, "q"),
+    "i64u": (8, 8, "<u8", ("<u8", "=u8"), _UINT_FMTS_8, 1, 64, "Q"),
+    "f32": (4, 4, "<f4", ("<f4", "=f4"), ("f",), 2, 32, "f"),
+    "f64": (8, 8, "<f8", ("<f8", "=f8"), ("d",), 2, 64, "d"),
+    "complex_f32": (8, 4, "<c8", ("<c8", "=c8"), ("Zf",), 5, 64, "B"),
+    "complex_f64": (16, 8, "<c16", ("<c16", "=c16"), ("Zd",), 5, 128, "B"),
+}
+
+
+def _dense_elem_strides(shape):
+    rank = len(shape)
+    strides = [1] * rank
+    running = 1
+    for d in range(rank - 1, -1, -1):
+        strides[d] = running
+        running *= shape[d]
+    return strides
+
+
+def _normalize_tensor_view(data_ptr, shape, elem_strides, itemsize, align, keepalive, cleanup, where):
+    rank = len(shape)
+    if rank > 64:
+        if cleanup is not None:
+            cleanup()
+        raise ValueError(f"{where} has rank {rank}, exceeding maximum rank 64")
+    for ext in shape:
+        if ext < 0:
+            if cleanup is not None:
+                cleanup()
+            raise ValueError(f"{where} has negative axis extent {ext}")
+    empty = any(ext == 0 for ext in shape)
+    if empty:
+        base_ptr = 0
+        offset = 0
+        data_len = 0
+    else:
+        if data_ptr == 0:
+            if cleanup is not None:
+                cleanup()
+            raise ValueError(f"{where} has a null data pointer for a non-empty tensor")
+        if data_ptr % align != 0:
+            if cleanup is not None:
+                cleanup()
+            raise ValueError(f"{where} data pointer {data_ptr:#x} is not {align}-byte aligned")
+        min_rel = 0
+        max_rel = 0
+        for ext, st in zip(shape, elem_strides):
+            delta = (ext - 1) * st
+            if delta < 0:
+                min_rel += delta
+            else:
+                max_rel += delta
+        base_ptr = data_ptr + min_rel * itemsize
+        if base_ptr <= 0:
+            if cleanup is not None:
+                cleanup()
+            raise ValueError(f"{where} negative strides step before address 0")
+        offset = -min_rel
+        data_len = max_rel - min_rel + 1
+    c_shape = (_ctypes.c_int64 * rank)(*shape) if rank > 0 else None
+    c_strides = (_ctypes.c_int64 * rank)(*elem_strides) if rank > 0 else None
+    view = _TensorView(base_ptr, data_len, offset, rank, c_shape, c_strides)
+    return view, (keepalive, c_shape, c_strides), cleanup
+
+
+def _call_dlpack(dlpack_fn):
+    try:
+        return dlpack_fn(max_version=(1, 0))
+    except TypeError:
+        return dlpack_fn()
+
+
+def _tensor_view(value, kind, where):
+    itemsize, align, _, accepted_typestrs, accepted_fmts, dl_code, dl_bits, _ = _TENSOR_SPECS[kind]
+    iface = getattr(value, "__array_interface__", None)
+    if isinstance(iface, dict):
+        if iface.get("mask") is not None:
+            raise TypeError(f"{where} does not accept masked arrays")
+        typestr = iface.get("typestr")
+        if typestr not in accepted_typestrs:
+            raise TypeError(f"{where} expected dtype {accepted_typestrs[0]!r}, got {typestr!r}")
+        shape = tuple(int(x) for x in iface["shape"])
+        raw_data = iface.get("data")
+        if not isinstance(raw_data, tuple) or len(raw_data) < 2 or not isinstance(raw_data[0], int):
+            raise TypeError(f"{where} __array_interface__['data'] must be a (pointer, readonly) tuple")
+        data_ptr = raw_data[0]
+        raw_strides = iface.get("strides")
+        if raw_strides is None:
+            elem_strides = _dense_elem_strides(shape)
+        else:
+            if len(raw_strides) != len(shape):
+                raise ValueError(f"{where} strides length {len(raw_strides)} does not match rank {len(shape)}")
+            elem_strides = []
+            for bstride in raw_strides:
+                if bstride % itemsize != 0:
+                    raise ValueError(f"{where} byte stride {bstride} is not a multiple of element size {itemsize}")
+                elem_strides.append(bstride // itemsize)
+        return _normalize_tensor_view(data_ptr, shape, elem_strides, itemsize, align, value, None, where)
+
+    dlpack_fn = getattr(value, "__dlpack__", None)
+    is_raw_capsule = not callable(dlpack_fn) and (
+        _PYAPI.PyCapsule_IsValid(id(value), b"dltensor")
+        or _PYAPI.PyCapsule_IsValid(id(value), b"dltensor_versioned")
+    )
+    if callable(dlpack_fn) or is_raw_capsule:
+        if callable(dlpack_fn):
+            dev_fn = getattr(value, "__dlpack_device__", None)
+            if callable(dev_fn):
+                dev = dev_fn()
+                if not isinstance(dev, tuple) or len(dev) < 1 or dev[0] != 1:
+                    raise ValueError(f"{where} DLPack tensor must reside on CPU (kDLCPU=1), got {dev!r}")
+            cap = _call_dlpack(dlpack_fn)
+        else:
+            cap = value
+        cap_ptr = id(cap)
+        if _PYAPI.PyCapsule_IsValid(cap_ptr, b"dltensor"):
+            raw_mt = _PYAPI.PyCapsule_GetPointer(cap_ptr, b"dltensor")
+            mt = _DLManagedTensor.from_address(raw_mt)
+            dlt = mt.dl_tensor
+            deleter = mt.deleter
+            used_name = _USED_DLPACK_NAME
+        elif _PYAPI.PyCapsule_IsValid(cap_ptr, b"dltensor_versioned"):
+            raw_mt = _PYAPI.PyCapsule_GetPointer(cap_ptr, b"dltensor_versioned")
+            mt = _DLManagedTensorVersioned.from_address(raw_mt)
+            dlt = mt.dl_tensor
+            deleter = mt.deleter
+            used_name = _USED_DLPACK_VER_NAME
+        else:
+            raise TypeError(f"{where} __dlpack__() did not return a valid 'dltensor' capsule")
+
+        def _cleanup_dl():
+            if bool(deleter):
+                deleter(raw_mt)
+
+        _PYAPI.PyCapsule_SetName(cap, _ctypes.addressof(used_name))
+        if dlt.device.device_type != 1:
+            _cleanup_dl()
+            raise ValueError(f"{where} DLPack tensor must reside on CPU (kDLCPU=1), got device_type={dlt.device.device_type}")
+        if dlt.dtype.lanes != 1 or dlt.dtype.code != dl_code or dlt.dtype.bits != dl_bits:
+            _cleanup_dl()
+            raise TypeError(
+                f"{where} expected DLPack dtype (code={dl_code}, bits={dl_bits}, lanes=1), "
+                f"got (code={dlt.dtype.code}, bits={dlt.dtype.bits}, lanes={dlt.dtype.lanes})"
+            )
+        if dlt.byte_offset % itemsize != 0:
+            _cleanup_dl()
+            raise ValueError(f"{where} DLPack byte_offset {dlt.byte_offset} is not a multiple of {itemsize}")
+        ndim = int(dlt.ndim)
+        shape = tuple(int(dlt.shape[d]) for d in range(ndim)) if ndim > 0 else ()
+        if bool(dlt.strides):
+            elem_strides = [int(dlt.strides[d]) for d in range(ndim)]
+        else:
+            elem_strides = _dense_elem_strides(shape)
+        base_addr = (dlt.data or 0) + int(dlt.byte_offset)
+        return _normalize_tensor_view(base_addr, shape, elem_strides, itemsize, align, (value, cap), _cleanup_dl, where)
+
+    pb = _PyBuffer()
+    if _PYAPI.PyObject_GetBuffer(value, _ctypes.byref(pb), 0x001C) != 0:
+        _PYAPI.PyErr_Clear()
+        raise TypeError(f"{where} must expose __array_interface__, __dlpack__, or the Python buffer protocol")
+
+    def _cleanup_buf():
+        _PYAPI.PyBuffer_Release(_ctypes.byref(pb))
+
+    if pb.suboffsets:
+        _cleanup_buf()
+        raise ValueError(f"{where} does not accept indirect (suboffset) buffers")
+    raw_fmt = (pb.format or b"B").decode("ascii", "replace")
+    stripped_fmt = raw_fmt.lstrip("@=<|!")
+    if raw_fmt.startswith((">", "!")) or pb.itemsize != itemsize or stripped_fmt not in accepted_fmts:
+        _cleanup_buf()
+        raise TypeError(f"{where} expected little-endian buffer of {accepted_fmts[0]!r} ({itemsize} bytes), got format {raw_fmt!r} ({pb.itemsize} bytes)")
+    ndim = int(pb.ndim)
+    shape = tuple(int(pb.shape[d]) for d in range(ndim)) if ndim > 0 else ()
+    if bool(pb.strides):
+        elem_strides = []
+        for d in range(ndim):
+            bstride = int(pb.strides[d])
+            if bstride % itemsize != 0:
+                _cleanup_buf()
+                raise ValueError(f"{where} byte stride {bstride} is not a multiple of element size {itemsize}")
+            elem_strides.append(bstride // itemsize)
+    else:
+        elem_strides = _dense_elem_strides(shape)
+    return _normalize_tensor_view(pb.buf or 0, shape, elem_strides, itemsize, align, (value, pb), _cleanup_buf, where)
+
+
+_DLPACK_DTYPE_SPECS = {
+    (spec[5], spec[6]): (spec[0], spec[2]) for spec in _TENSOR_SPECS.values()
+}
+
+
+class DLPackTensor:
+    """Zero-copy CPU view imported from a DLPack producer or capsule (`from_dlpack`)."""
+
+    def __init__(self, producer):
+        self._closed = True
+        dlpack_fn = getattr(producer, "__dlpack__", None)
+        if callable(dlpack_fn):
+            dev_fn = getattr(producer, "__dlpack_device__", None)
+            if callable(dev_fn):
+                dev = dev_fn()
+                if not isinstance(dev, tuple) or len(dev) < 1 or dev[0] != 1:
+                    raise ValueError(f"from_dlpack requires CPU tensor (kDLCPU=1), got {dev!r}")
+            cap = _call_dlpack(dlpack_fn)
+        else:
+            cap = producer
+        cap_ptr = id(cap)
+        if _PYAPI.PyCapsule_IsValid(cap_ptr, b"dltensor"):
+            raw_mt = _PYAPI.PyCapsule_GetPointer(cap_ptr, b"dltensor")
+            mt = _DLManagedTensor.from_address(raw_mt)
+            dlt = mt.dl_tensor
+            deleter = mt.deleter
+            used_name = _USED_DLPACK_NAME
+        elif _PYAPI.PyCapsule_IsValid(cap_ptr, b"dltensor_versioned"):
+            raw_mt = _PYAPI.PyCapsule_GetPointer(cap_ptr, b"dltensor_versioned")
+            mt = _DLManagedTensorVersioned.from_address(raw_mt)
+            dlt = mt.dl_tensor
+            deleter = mt.deleter
+            used_name = _USED_DLPACK_VER_NAME
+        else:
+            raise TypeError("from_dlpack expected an object with __dlpack__ or a valid 'dltensor' capsule")
+        _PYAPI.PyCapsule_SetName(cap, _ctypes.addressof(used_name))
+        self._raw_mt = raw_mt
+        self._deleter = deleter
+        self._keepalive = (producer, cap)
+        self._closed = False
+        if dlt.device.device_type != 1:
+            self.close()
+            raise ValueError(f"from_dlpack requires CPU tensor (kDLCPU=1), got device_type={dlt.device.device_type}")
+        key = (int(dlt.dtype.code), int(dlt.dtype.bits))
+        if int(dlt.dtype.lanes) != 1 or key not in _DLPACK_DTYPE_SPECS:
+            self.close()
+            raise TypeError(
+                f"from_dlpack unsupported DLPack dtype (code={dlt.dtype.code}, bits={dlt.dtype.bits}, lanes={dlt.dtype.lanes})"
+            )
+        itemsize, typestr = _DLPACK_DTYPE_SPECS[key]
+        if int(dlt.byte_offset) % itemsize != 0:
+            self.close()
+            raise ValueError(f"from_dlpack byte_offset {dlt.byte_offset} is not a multiple of {itemsize}")
+        ndim = int(dlt.ndim)
+        self.itemsize = itemsize
+        self._typestr = typestr
+        self.shape = tuple(int(dlt.shape[d]) for d in range(ndim)) if ndim > 0 else ()
+        elem_strides = (
+            [int(dlt.strides[d]) for d in range(ndim)]
+            if bool(dlt.strides)
+            else _dense_elem_strides(self.shape)
+        )
+        self.strides = tuple(st * itemsize for st in elem_strides)
+        self.data_ptr = int((dlt.data or 0) + int(dlt.byte_offset))
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            if bool(self._deleter):
+                self._deleter(self._raw_mt)
+
+    def __del__(self):
+        self.close()
+
+    @property
+    def __array_interface__(self):
+        if self._closed:
+            raise ValueError("DLPackTensor has been closed")
+        return {
+            "version": 3,
+            "shape": self.shape,
+            "strides": self.strides,
+            "typestr": self._typestr,
+            "data": (self.data_ptr, True),
+        }
+
+
+def from_dlpack(producer):
+    """Imports a CPU DLPack producer or `'dltensor'` capsule without copying."""
+    return DLPackTensor(producer)
+
+
+class TensorBuffer:
+    """Zero-copy owner of a `Tensor<T>` returned by Tsuzuri (`__array_interface__` and DLPack)."""
+
+    def __init__(self, free_fn, out, kind):
+        itemsize, _, typestr, _, _, dl_code, dl_bits, mv_fmt = _TENSOR_SPECS[kind]
+        self._free = free_fn
+        self._buf = out
+        self._freed = False
+        self._kind = kind
+        self.itemsize = itemsize
+        self._typestr = typestr
+        self._dl_code = dl_code
+        self._dl_bits = dl_bits
+        self._mv_fmt = mv_fmt
+        rank = int(out.rank)
+        self.shape = tuple(int(out.shape[d]) for d in range(rank)) if rank > 0 else ()
+        elem_strides = _dense_elem_strides(self.shape)
+        self.strides = tuple(st * itemsize for st in elem_strides)
+        self._elem_strides = tuple(elem_strides)
+
+    @property
+    def data_ptr(self):
+        return int(self._buf.data or 0)
+
+    def close(self):
+        if not self._freed:
+            self._freed = True
+            self._free(_ctypes.byref(self._buf))
+
+    def __del__(self):
+        self.close()
+
+    @property
+    def __array_interface__(self):
+        if self._freed:
+            raise ValueError("TensorBuffer has been closed")
+        return {
+            "version": 3,
+            "shape": self.shape,
+            "strides": self.strides,
+            "typestr": self._typestr,
+            "data": (self._buf.data or 0, False),
+        }
+
+    def __dlpack_device__(self):
+        return (1, 0)
+
+    def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
+        if self._freed:
+            raise BufferError("TensorBuffer has been closed")
+        if dl_device is not None and dl_device != (1, 0):
+            raise BufferError(f"Tsuzuri Tensor resides on CPU (1, 0), cannot export to {dl_device!r}")
+        if copy is True:
+            try:
+                import numpy as _np
+            except ImportError:
+                raise BufferError("copy=True requires NumPy") from None
+            return _np.array(self, copy=True).__dlpack__(
+                stream=stream, max_version=max_version, dl_device=dl_device, copy=False
+            )
+        rank = len(self.shape)
+        c_shape = (_ctypes.c_int64 * rank)(*self.shape) if rank > 0 else None
+        c_strides = (_ctypes.c_int64 * rank)(*self._elem_strides) if rank > 0 else None
+        mt = _DLManagedTensor()
+        mt.dl_tensor.data = self._buf.data or 0
+        mt.dl_tensor.device = _DLDevice(1, 0)
+        mt.dl_tensor.ndim = rank
+        mt.dl_tensor.dtype = _DLDataType(self._dl_code, self._dl_bits, 1)
+        mt.dl_tensor.shape = c_shape
+        mt.dl_tensor.strides = c_strides
+        mt.dl_tensor.byte_offset = 0
+        mt.manager_ctx = None
+        mt.deleter = _dlpack_deleter
+        addr = _ctypes.addressof(mt)
+        _DLPACK_LIVE[addr] = (mt, c_shape, c_strides, self)
+        return _PYAPI.PyCapsule_New(addr, _ctypes.addressof(_DLPACK_NAME), _dlpack_capsule_destructor)
+
+    def memoryview(self):
+        """Returns a standard Python `memoryview` over the owned tensor without NumPy."""
+        if self._freed:
+            raise ValueError("TensorBuffer has been closed")
+        nbytes = int(self._buf.data_len) * self.itemsize
+        raw = (_ctypes.c_uint8 * nbytes).from_address(self._buf.data) if nbytes > 0 else (_ctypes.c_uint8 * 0)()
+        raw._owner = self
+        mv = memoryview(raw).cast("B")
+        if self._kind in ("complex_f32", "complex_f64"):
+            comp = "f" if self._kind == "complex_f32" else "d"
+            return mv.cast(comp, shape=self.shape + (2,)) if nbytes > 0 else mv.cast(comp)
+        if nbytes == 0:
+            return mv.cast(self._mv_fmt)
+        return mv.cast(self._mv_fmt, shape=self.shape) if self.shape else mv.cast(self._mv_fmt, shape=())
+
+
+def _wrap_tensor(free_fn, out, kind):
+    owner = TensorBuffer(free_fn, out, kind)
+    try:
+        import numpy as _np
+    except ImportError:
+        return owner
+    if _np is None:
+        return owner
+    return _np.asarray(owner)
+"#;
 
 fn is_borrowed_zstring(ty: &Type, types: &crate::check::TypeContext<'_>) -> bool {
     matches!(
@@ -1243,11 +1809,22 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
             ""
         }
     );
+    let uses_tensor = exports(module).iter().any(|function| {
+        let types = module.types();
+        crate::abi::uses_tensor_abi(
+            &function.signature.parameters,
+            &function.signature.result,
+            &types,
+        )
+    });
     let mut public = vec![
         "Library".to_owned(),
         "load".to_owned(),
         "LIBRARY_NAME".to_owned(),
     ];
+    if uses_tensor {
+        public.push("TensorBuffer".to_owned());
+    }
     if trap_return {
         public.push("TsuzuriTrap".to_owned());
     }
@@ -1263,6 +1840,9 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
             .join(", ")
     );
     output.push_str(PYTHON_SUPPORT);
+    if uses_tensor {
+        output.push_str(PYTHON_TENSOR_SUPPORT);
+    }
     if trap_return {
         let kinds: Vec<_> = trap_kinds()
             .iter()
@@ -1419,6 +1999,20 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
     {
         setup.push_str("        library.tsuzuri_free.argtypes = (_ctypes.c_void_p,)\n        library.tsuzuri_free.restype = None\n");
     }
+    let tensor_free_kinds: BTreeSet<_> = exports(module)
+        .iter()
+        .filter_map(|function| match shape(&function.signature.result, module) {
+            Shape::TensorOwned(elem) => Some(elem),
+            _ => None,
+        })
+        .collect();
+    for elem in tensor_free_kinds {
+        let fname = format!("tsuzuri_free_tensor_{}", elem.name());
+        let _ = writeln!(
+            setup,
+            "        library.{fname}.argtypes = (_ctypes.POINTER(_TensorBuffer),)\n        library.{fname}.restype = None"
+        );
+    }
     let _ = write!(
         output,
         "\n\nclass Library:\n    \"\"\"One loaded copy of the shared library; its methods are the library's exports.\"\"\"\n\n    def __init__(self, path=None):\n        library = _ctypes.CDLL(_find(path))\n{setup}        self._tz_library = library\n{methods}\n\ndef load(path=None):\n    \"\"\"Loads the shared library: `path`, or lib{name} next to this module.\"\"\"\n    return Library(path)\n"
@@ -1445,12 +2039,16 @@ fn python_export(
     let mut argtypes = Vec::new();
     let mut parameters = Vec::new();
     let mut prepare = Vec::new();
+    let mut cleanups = Vec::new();
     let mut arguments = Vec::new();
     if trap_return {
         argtypes.push("_ctypes.POINTER(_Trap)".to_owned());
         arguments.push("_ctypes.byref(trap)".to_owned());
         prepare.push("trap = _Trap()".to_owned());
-        if !matches!(result, Shape::Unit | Shape::Owned(_) | Shape::Record(_)) {
+        if !matches!(
+            result,
+            Shape::Unit | Shape::Owned(_) | Shape::Record(_) | Shape::TensorOwned(_)
+        ) {
             argtypes.push(format!("_ctypes.POINTER({})", python_ctype(&result)));
             arguments.push("_ctypes.byref(result)".to_owned());
             prepare.push(format!("result = {}()", python_ctype(&result)));
@@ -1461,6 +2059,11 @@ fn python_export(
             argtypes.push("_ctypes.POINTER(_Buffer)".to_owned());
             arguments.push("_ctypes.byref(out)".to_owned());
             prepare.push("out = _Buffer()".to_owned());
+        }
+        Shape::TensorOwned(_) => {
+            argtypes.push("_ctypes.POINTER(_TensorBuffer)".to_owned());
+            arguments.push("_ctypes.byref(out)".to_owned());
+            prepare.push("out = _TensorBuffer()".to_owned());
         }
         Shape::Record(record) => {
             argtypes.push(format!("_ctypes.POINTER(_{record})"));
@@ -1526,7 +2129,18 @@ fn python_export(
                     "(None if record{index} is None else _ctypes.byref(record{index}))"
                 ));
             }
-            Shape::Unit | Shape::Owned(_) => unreachable!("export parameters are checked"),
+            Shape::TensorView(elem) => {
+                argtypes.push("_ctypes.POINTER(_TensorView)".to_owned());
+                prepare.push(format!(
+                    "tview{index}, _keep{index}, _clean{index} = _tensor_view({argument}, {:?}, {at})",
+                    elem.name()
+                ));
+                cleanups.push(format!("_clean{index}"));
+                arguments.push(format!("_ctypes.byref(tview{index})"));
+            }
+            Shape::Unit | Shape::Owned(_) | Shape::TensorOwned(_) => {
+                unreachable!("export parameters are checked")
+            }
         }
     }
     let restype = if trap_return {
@@ -1558,6 +2172,10 @@ fn python_export(
             };
             format!("return _take(library, out, \"{kind}\")")
         }
+        Shape::TensorOwned(elem) => {
+            let ename = elem.name();
+            format!("return _wrap_tensor(library.tsuzuri_free_tensor_{ename}, out, {ename:?})")
+        }
         Shape::Record(record) => format!("return _from_{record}(out)"),
         Shape::Scalar(Scalar::Bool) => format!("return {raw} != 0"),
         Shape::Scalar(_) => format!("return {raw}"),
@@ -1567,7 +2185,7 @@ fn python_export(
         Shape::NullableHandle(handle) => {
             format!("return None if {raw} is None or {raw} == 0 else {handle}({raw})")
         }
-        Shape::Slice(_) | Shape::NullableRecord(_) => {
+        Shape::Slice(_) | Shape::NullableRecord(_) | Shape::TensorView(_) => {
             unreachable!("export results are checked")
         }
     };
@@ -1591,10 +2209,29 @@ fn python_export(
             .join(", "),
         signature_text(function, module)
     );
-    for line in prepare {
-        let _ = writeln!(methods, "        {line}");
+    if cleanups.is_empty() {
+        for line in prepare {
+            let _ = writeln!(methods, "        {line}");
+        }
+        let _ = writeln!(methods, "        {invoke}\n        {finish}");
+    } else {
+        for cname in &cleanups {
+            let _ = writeln!(methods, "        {cname} = None");
+        }
+        let _ = writeln!(methods, "        try:");
+        for line in prepare {
+            let _ = writeln!(methods, "            {line}");
+        }
+        let _ = writeln!(methods, "            {invoke}");
+        let _ = writeln!(methods, "        finally:");
+        for cname in cleanups.iter().rev() {
+            let _ = writeln!(
+                methods,
+                "            if {cname} is not None:\n                {cname}()"
+            );
+        }
+        let _ = writeln!(methods, "        {finish}");
     }
-    let _ = writeln!(methods, "        {invoke}\n        {finish}");
 }
 
 const CPP_KEYWORDS: &[&str] = &[
@@ -2083,7 +2720,9 @@ fn cpp_export(
                 parameters.push(format!("const std::optional<{record}> &{argument}"));
                 arguments.push(format!("{argument}.has_value() ? &*{argument} : nullptr"));
             }
-            Shape::Unit | Shape::Owned(_) => unreachable!("export parameters are checked"),
+            Shape::Unit | Shape::Owned(_) | Shape::TensorView(_) | Shape::TensorOwned(_) => {
+                unreachable!("export parameters are checked")
+            }
         }
     }
     let (returned, c_result, slot) = match &result {
@@ -2107,7 +2746,10 @@ fn cpp_export(
             )
         }
         Shape::Record(record) => (record.clone(), "void".to_owned(), Some(record.clone())),
-        Shape::Slice(_) | Shape::NullableRecord(_) => {
+        Shape::Slice(_)
+        | Shape::NullableRecord(_)
+        | Shape::TensorView(_)
+        | Shape::TensorOwned(_) => {
             unreachable!("export results are checked")
         }
     };
@@ -2173,7 +2815,10 @@ fn cpp_export(
         Shape::NullableHandle(handle) => Some(format!(
             "{value} == nullptr ? std::optional<{handle}>{{}} : std::optional<{handle}>{{{value}}}"
         )),
-        Shape::Slice(_) | Shape::NullableRecord(_) => {
+        Shape::Slice(_)
+        | Shape::NullableRecord(_)
+        | Shape::TensorView(_)
+        | Shape::TensorOwned(_) => {
             unreachable!("export results are checked")
         }
     };
