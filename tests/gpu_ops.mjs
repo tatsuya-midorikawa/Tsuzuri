@@ -249,6 +249,64 @@ fn main _unit =
         21
 `;
 
+const STRICT_F32_PROGRAM = `
+def check_strict_f32_matmul :: ref Gpu.Device -> unit
+fn check_strict_f32_matmul dev =
+    let cpu = Result.get (Gpu.request Gpu.CpuReference)
+    // 1. NoContraction discriminator: -(1 + 2^-11) * 1 + (1 + 2^-12)^2
+    //    Exact FMA gives +2^-24 (~5.96e-8); strict round-then-add gives +0.0f32!
+    let a0 = -2049.0f32 / 2048.0f32
+    let a1 = 4097.0f32 / 4096.0f32
+    let lhs = Gpu.from_array dev (ref [a0, a1])
+    let rhs = Gpu.from_array dev (ref [1.0f32, a1])
+    let nc = Gpu.to_array (Gpu.matmul dev 1 2 1 (ref lhs) (ref rhs))
+    assert (nc[0] == 0.0f32 && !(Math.signbit nc[0]))
+
+    // 2. Inf, NaN, and signed-zero preservation across strict map2 / reduce / matmul
+    let pos_inf = 1.0f32 / 0.0f32
+    let neg_inf = -1.0f32 / 0.0f32
+    let qnan = 0.0f32 / 0.0f32
+    let neg_zero = -0.0f32
+    let sp_l = Gpu.from_array dev (ref [pos_inf, 1.0f32, neg_inf, 0.0f32, qnan, 1.0f32])
+    let sp_r = Gpu.from_array dev (ref [2.0f32, 3.0f32])
+    let sp_out = Gpu.to_array (Gpu.matmul dev 3 2 1 (ref sp_l) (ref sp_r))
+    assert (Math.is_infinite sp_out[0] && sp_out[0] > 0.0f32)
+    assert (Math.is_infinite sp_out[1] && sp_out[1] < 0.0f32)
+    assert (Math.is_nan sp_out[2])
+
+    let nz_buf = Gpu.from_array dev (ref [neg_zero, neg_zero])
+    let nz_map = Gpu.to_array (Gpu.map2 dev (\\x y -> x + y) (ref nz_buf) (ref nz_buf))
+    assert (nz_map[0] == 0.0f32 && Math.signbit nz_map[0])
+    let nz_red = Gpu.reduce dev neg_zero (\\x y -> x + y) (ref nz_buf)
+    assert (nz_red == 0.0f32 && Math.signbit nz_red)
+
+    // 3. Non-associative 19x35x21 strict f32 matmul matches CpuReference bit-for-bit
+    let ma = Array.init (19 * 35) (\\i ->
+        if i % 5 == 0 then 1000000.0f32
+        elif i % 5 == 1 then -1000000.0f32
+        else (((i * 7 + 3) % 19 - 9) as f32) * 0.125f32)
+    let mb = Array.init (35 * 21) (\\i -> (((i * 11 + 5) % 17 - 8) as f32) * 0.25f32 + 1.0f32)
+    let gma = Gpu.from_array dev (ref ma)
+    let gmb = Gpu.from_array dev (ref mb)
+    let cma = Gpu.from_array (ref cpu) (ref ma)
+    let cmb = Gpu.from_array (ref cpu) (ref mb)
+    let gprod = Gpu.to_array (Gpu.matmul dev 19 35 21 (ref gma) (ref gmb))
+    let cprod = Gpu.to_array (Gpu.matmul (ref cpu) 19 35 21 (ref cma) (ref cmb))
+    assert (gprod.length == cprod.length)
+    for idx in 0i64 ..< gprod.length do
+        assert (gprod[idx] == cprod[idx] && Math.signbit gprod[idx] == Math.signbit cprod[idx])
+
+def main :: unit -> i32
+fn main _unit =
+    let cpu = Result.get (Gpu.request Gpu.CpuReference)
+    check_strict_f32_matmul (ref cpu)
+    match Gpu.request Gpu.Vulkan with
+    | Result.Error _ -> 10
+    | Result.Ok vk ->
+        check_strict_f32_matmul (ref vk)
+        20
+`;
+
 const WASM_WEBGPU_PROGRAM = `
 export def run_all :: i32 -> i32
 fn run_all x =
@@ -314,6 +372,19 @@ try {
     const res = run(bin, [], { expectOk: false });
     assert.ok(res.status === 20 || res.status === 10, `unexpected vk64 status ${res.status}: ${res.stderr}`);
     if (res.status === 20) notes.push("Vulkan i64 map2/reduce/matmul verified");
+    checks++;
+  }
+
+  // 4b. Strict f32 numerical guarantees (`NoContraction`, `Inf`/`NaN`, `-0.0`, bit-exact vs CpuReference) at -O0 and -O3
+  for (const opt of ["-O0", "-O3"]) {
+    const dir = join(scratch, `vkstrictf32${opt}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "Main.tz"), STRICT_F32_PROGRAM);
+    const bin = join(dir, `vkstrictf32${exeSuffix}`);
+    run(compiler, ["build", dir, opt, "-o", bin]);
+    const res = run(bin, [], { expectOk: false });
+    assert.ok(res.status === 20 || res.status === 10, `unexpected vkstrictf32 status ${res.status}: ${res.stderr}`);
+    if (res.status === 20 && opt === "-O3") notes.push("Vulkan strict f32 NoContraction/Inf/NaN/-0.0 verified");
     checks++;
   }
 

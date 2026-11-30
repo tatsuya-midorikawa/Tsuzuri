@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { captureRun, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const exeSuffix = process.platform === "win32" ? ".exe" : "";
 const usage = "Usage: node benchmarks/run-gpu-ops.mjs [compiler] [--runs N] [--metrics directory]";
 const args = process.argv.slice(2);
 const valued = flag => {
@@ -26,7 +27,7 @@ const valued = flag => {
 const metrics = valued("--metrics");
 const requested = valued("--runs");
 assert.ok(args.length <= 1 && args.every(arg => !arg.startsWith("-")), usage);
-const compiler = resolve(args[0] ?? join(root, "target/debug/tsuzuri"));
+const compiler = resolve(args[0] ?? join(root, `target/debug/tsuzuri${exeSuffix}`));
 const runs = requested === null ? 9 : Number(requested);
 assert.ok(Number.isSafeInteger(runs) && runs >= (metrics ? 9 : 1), metrics ? "--metrics needs at least 9 runs" : usage);
 const context = metrics ? captureRun(metrics, { compiler, mode: "benchmark" }) : null;
@@ -45,23 +46,6 @@ function execute(program, programArgs, env = process.env) {
   return result.stdout;
 }
 
-const cHelper = `#include <stdint.h>
-#include <stdio.h>
-#include <time.h>
-
-int64_t bench_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-}
-
-void bench_emit(int64_t case_id, int64_t round, int64_t elapsed_ns) {
-    if (round >= 0) {
-        printf("%lld\\t%lld\\t%lld\\n", (long long)case_id, (long long)round, (long long)elapsed_ns);
-    }
-}
-`;
-
 const CASES = [
   ["gpu-matmul-f32-512", 512 * 512 * 512, "cpu-reference"],
   ["gpu-matmul-f32-512", 512 * 512 * 512, "linalg-matmul-parallel"],
@@ -77,8 +61,15 @@ const CASES = [
   ["gpu-reduce-f32-1m", 1048576, "vulkan"],
 ];
 
-const tzMain = `extern "bench_now_ns" def now_ns :: unit -> i64
-extern "bench_emit" def emit_sample :: i64 -> i64 -> i64 -> unit
+const tzMain = `def now_ns :: unit -> i64
+fn now_ns _ =
+    let! t = Time.monotonic_ns ()
+    Result.get t
+
+def emit_sample :: i64 -> i64 -> i64 -> unit
+fn emit_sample case_id round elapsed_ns =
+    if round >= 0 then
+        do! IO.writeln (to_string case_id + "\\t" + to_string round + "\\t" + to_string elapsed_ns)
 
 def main :: unit -> i32
 fn main _unit =
@@ -217,15 +208,10 @@ fn main _unit =
 const work = mkdtempSync(join(tmpdir(), "tsuzuri-gpu-ops-bench-"));
 try {
   mkdirSync(work, { recursive: true });
-  const cPath = join(work, "bench_helper.c");
-  const oPath = join(work, "bench_helper.o");
   const tzPath = join(work, "Main.tz");
-  const exePath = join(work, process.platform === "win32" ? "bench.exe" : "bench");
-  writeFileSync(cPath, cHelper);
+  const exePath = join(work, `bench${exeSuffix}`);
   writeFileSync(tzPath, tzMain);
-  const cc = process.env.TSUZURI_CLANG ?? process.env.CC ?? "clang";
-  execute(cc, ["-O3", "-c", cPath, "-o", oPath]);
-  execute(compiler, ["build", work, "-O3", "--link", oPath, "-o", exePath]);
+  execute(compiler, ["build", work, "-O3", "-o", exePath]);
 
   const stdout = execute(exePath, []);
   const byCase = new Map();

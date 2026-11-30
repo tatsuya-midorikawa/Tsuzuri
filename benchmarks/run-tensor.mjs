@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { captureRun, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const exeSuffix = process.platform === "win32" ? ".exe" : "";
 const usage = "Usage: node benchmarks/run-tensor.mjs [compiler] [--runs N] [--numpy] [--metrics directory]";
 const args = process.argv.slice(2);
 const valued = (flag) => {
@@ -27,7 +28,7 @@ const requested = valued("--runs");
 const withNumpy = args.includes("--numpy");
 const positional = args.filter((arg) => arg !== "--numpy");
 assert.ok(positional.length <= 1 && positional.every((arg) => !arg.startsWith("-")), usage);
-const compiler = resolve(positional[0] ?? join(root, "target/release/tsuzuri"));
+const compiler = resolve(positional[0] ?? join(root, `target/release/tsuzuri${exeSuffix}`));
 const runs = requested === null ? 9 : Number(requested);
 assert.ok(Number.isSafeInteger(runs) && runs >= (metrics ? 9 : 1), metrics ? "--metrics needs at least 9 runs" : usage);
 const context = metrics ? captureRun(metrics, { compiler, mode: "benchmark" }) : null;
@@ -40,8 +41,14 @@ function execute(program, programArgs, env = process.env) {
   return result.stdout;
 }
 
-const tzMain = `extern "bench_now_ns" def now_ns :: unit -> i64
-extern "bench_emit" def emit_sample :: i64 -> i64 -> i64 -> unit
+const tzMain = `def now_ns :: unit -> i64
+fn now_ns _ =
+    let! t = Time.monotonic_ns ()
+    Result.get t
+
+def emit_sample :: i64 -> i64 -> i64 -> unit
+fn emit_sample id round ns =
+    do! IO.writeln (to_string id + " " + to_string round + " " + to_string ns)
 
 def main :: unit -> i32
 fn main _ =
@@ -134,19 +141,6 @@ fn main _ =
     if Math.is_nan sink then 1 else 0
 `;
 
-const cHelper = `#include <stdint.h>
-#include <stdio.h>
-#include <time.h>
-int64_t bench_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
-}
-void bench_emit(int64_t id, int64_t round, int64_t ns) {
-    printf("%lld %lld %lld\\n", (long long)id, (long long)round, (long long)ns);
-}
-`;
-
 const spec = [
   ["matrix-mul-512", 512 * 512, "serial"],
   ["matrix-mul-512", 512 * 512, "parallel"],
@@ -165,12 +159,8 @@ const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tensor-bench-"));
 try {
   writeFileSync(join(temporary, "Tsuzuri.toml"), '[package]\nname = "tensor-bench"\nversion = "0.1.0"\nedition = "2028"\n');
   writeFileSync(join(temporary, "Main.tz"), tzMain);
-  const cFile = join(temporary, "helper.c");
-  const cObj = join(temporary, "helper.o");
-  writeFileSync(cFile, cHelper);
-  execute(process.env.TSUZURI_CLANG ?? "clang", ["-O3", "-c", cFile, "-o", cObj]);
-  const exe = join(temporary, "tensor-bench");
-  execute(compiler, ["build", temporary, "-O3", "--link", cObj, "-o", exe]);
+  const exe = join(temporary, `tensor-bench${exeSuffix}`);
+  execute(compiler, ["build", temporary, "-O3", "-o", exe]);
   const buckets = Array.from({ length: spec.length }, () => []);
   for (const line of execute(exe, []).trim().split("\n")) {
     const [id, , ns] = line.trim().split(/\s+/).map(Number);
