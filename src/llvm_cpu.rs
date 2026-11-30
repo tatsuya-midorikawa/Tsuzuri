@@ -426,12 +426,27 @@ fn version(
         match call_of(&line).and_then(|call| {
             let replacement = rename(call.name, &line[..=call.close])?;
             let at = call.name.as_ptr() as usize - line.as_ptr() as usize;
-            Some((at, call.name.len(), replacement))
+            Some((at, call.name.len(), call.open, call.close, replacement))
         }) {
-            Some((at, length, replacement)) => {
+            Some((at, length, open, close, replacement)) => {
                 output.push_str(&line[..at]);
                 output.push_str(&replacement);
-                output.push_str(&line[at + length..]);
+                if replacement.starts_with("@llvm.fma.") {
+                    // Trap instrumentation (`--trap-info`, `--trap-mode return`, `tsuzuri test`)
+                    // appends a 4th `, i32 ...` context argument to `@tz.builtin.Math.fma.*` calls
+                    // before `multiversion`; LLVM's `@llvm.fma.*` intrinsic takes 3 arguments.
+                    let args = &line[open + 1..close];
+                    let trimmed = if args.matches(',').count() >= 3 {
+                        args.rsplit_once(", i32 ").map_or(args, |(three, _)| three)
+                    } else {
+                        args
+                    };
+                    output.push('(');
+                    output.push_str(trimmed);
+                    output.push_str(&line[close..]);
+                } else {
+                    output.push_str(&line[at + length..]);
+                }
             }
             None => output.push_str(&line),
         }

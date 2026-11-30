@@ -318,6 +318,21 @@ fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
     let stub_asm = slice_fn("tz_madd");
     assert!(!stub_asm.contains("vfmadd"), "tz_madd:\n{stub_asm}");
 
+    // Trap-instrumented builds (`--trap-info`, `tsuzuri test --doc`) append a 4th `, i32 %tz.context`
+    // argument to `@tz.builtin.Math.fma.*`; rewriting to `@llvm.fma.*` must strip it cleanly.
+    let trap_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(source, None, true, X86)
+    };
+    assert!(
+        !trap_ir
+            .lines()
+            .any(|line| line.contains("@llvm.fma.") && line.contains("i32 ")),
+        "intrinsic call must not retain trap-context argument:\n{trap_ir}"
+    );
+    let trap_asm = assembly(&trap_ir, "x86_64-unknown-linux-gnu");
+    assert!(trap_asm.contains("vfmadd213sd") && trap_asm.contains("vfmadd213ss"));
+
     let plain_source =
         "export def fma64 :: f64 -> f64 -> f64 -> f64\nfn fma64 a b c = Math.fma a b c\n";
     let native_fma_ir = {
