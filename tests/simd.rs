@@ -342,14 +342,28 @@ for i in 0 ..< 16 do
     .unwrap();
     assert!(conv_ir.contains("fpext <8 x half>") && conv_ir.contains("fptrunc <8 x float>"));
 
-    // Execute Soft and (on macOS/AArch64 or F16C-capable hosts) Hardware/Conversions at -O0 and -O3.
-    let mut runnable = vec![("soft", &soft_ir)];
-    if cfg!(target_arch = "aarch64") {
-        runnable.push(("hardware", &hw_ir));
-        runnable.push(("conversions", &conv_ir));
+    // Execute Soft and (on macOS/AArch64 or F16C / AVX-512 FP16 x86-64 hosts) Hardware/Conversions at -O0 and -O3.
+    let mut runnable: Vec<(&str, &String, &[&str])> = vec![("soft", &soft_ir, &[])];
+    #[cfg(target_arch = "aarch64")]
+    {
+        if cfg!(target_os = "macos") || std::arch::is_aarch64_feature_detected!("fp16") {
+            runnable.push(("hardware", &hw_ir, &["-march=armv8.2-a+fp16"]));
+        }
+        runnable.push(("conversions", &conv_ir, &[]));
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("f16c") {
+            runnable.push(("conversions", &conv_ir, &["-mf16c"]));
+        }
+        if std::arch::is_x86_feature_detected!("avx512fp16")
+            && std::arch::is_x86_feature_detected!("avx512vl")
+        {
+            runnable.push(("hardware", &hw_ir, &["-mavx512fp16", "-mavx512vl"]));
+        }
     }
     let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
-    for (label, ir) in runnable {
+    for (label, ir, extra_flags) in runnable {
         for opt in ["-O0", "-O3"] {
             let dir = std::env::temp_dir().join(format!(
                 "tsuzuri-f16-simd-{label}-{opt}-{}",
@@ -361,7 +375,9 @@ for i in 0 ..< 16 do
             let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
             std::fs::write(&ll, ir).unwrap();
             let mut cmd = Command::new(&clang);
-            cmd.args(["-Wno-override-module", opt]).arg(&ll);
+            cmd.args(["-Wno-override-module", opt])
+                .args(extra_flags)
+                .arg(&ll);
             if cfg!(windows) {
                 cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/wasm.ll"));
             } else {

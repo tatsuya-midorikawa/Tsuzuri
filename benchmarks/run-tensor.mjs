@@ -70,46 +70,66 @@ fn main _ =
     let vg = Tensor.view (ref g1k)
     let mut sink = 0.0
     for round in -1i64 ..< ${runs} do
-        let t0 = now_ns ()
+        let s0 = now_ns ()
         let c0 = Matrix.mul (ref ma) (ref mb)
-        let t1 = now_ns ()
+        let e0 = now_ns ()
+
+        let s1 = now_ns ()
         let c1 = Matrix.mul_parallel (ref ma) (ref mb)
-        let t2 = now_ns ()
+        let e1 = now_ns ()
         assert ((Matrix.to_array c0)[17] == (Matrix.to_array c1)[17])
+
+        let s2 = now_ns ()
         let r_mm = match Linalg.matmul (ref va) (ref vbt) with | Ok t -> t | Error _ -> Tensor.zeros [0]
-        let t3 = now_ns ()
+        let e2 = now_ns ()
+
+        let s3 = now_ns ()
         let r_mmp = match Linalg.matmul_parallel (ref va) (ref vbt) with | Ok t -> t | Error _ -> Tensor.zeros [0]
-        let t4 = now_ns ()
+        let e3 = now_ns ()
         assert ((Tensor.as_array (ref r_mm))[17] == (Tensor.as_array (ref r_mmp))[17])
+
+        let s4 = now_ns ()
         let r_ch = match Linalg.cholesky (ref vspd) with | Ok t -> t | Error _ -> Tensor.zeros [0]
-        let t5 = now_ns ()
+        let e4 = now_ns ()
+
+        let s5 = now_ns ()
         let r_ex = Tensor.exp (ref vx)
-        let t6 = now_ns ()
+        let e5 = now_ns ()
+
+        let s6 = now_ns ()
         let r_exp = Tensor.exp_parallel (ref vx)
-        let t7 = now_ns ()
+        let e6 = now_ns ()
         assert ((Tensor.as_array (ref r_ex))[31] == (Tensor.as_array (ref r_exp))[31])
+
+        let s7 = now_ns ()
         let _ = Tensor.add_into (ref vx) (ref vy) (ref mut dst1m)
-        let t8 = now_ns ()
+        let e7 = now_ns ()
+
+        let s8 = now_ns ()
         let _ = Tensor.add_into_parallel (ref vx) (ref vy) (ref mut dst1m)
-        let t9 = now_ns ()
+        let e8 = now_ns ()
+
+        let s9 = now_ns ()
         let r_s0 = Tensor.sum_axis 0 (ref vg)
-        let t10 = now_ns ()
+        let e9 = now_ns ()
+
+        let s10 = now_ns ()
         let r_s0p = Tensor.sum_axis_parallel 0 (ref vg)
-        let t11 = now_ns ()
+        let e10 = now_ns ()
         assert ((Tensor.as_array (ref r_s0))[9] == (Tensor.as_array (ref r_s0p))[9])
         sink = sink + (Tensor.as_array (ref r_ch))[0]
         if round >= 0 then
-            emit_sample 0 round (t1 - t0)
-            emit_sample 1 round (t2 - t1)
-            emit_sample 2 round (t3 - t2)
-            emit_sample 3 round (t4 - t3)
-            emit_sample 4 round (t5 - t4)
-            emit_sample 5 round (t6 - t5)
-            emit_sample 6 round (t7 - t6)
-            emit_sample 7 round (t8 - t7)
-            emit_sample 8 round (t9 - t8)
-            emit_sample 9 round (t10 - t9)
-            emit_sample 10 round (t11 - t10)
+            emit_sample 0 round (e0 - s0)
+            emit_sample 1 round (e1 - s1)
+            emit_sample 2 round (e2 - s2)
+            emit_sample 3 round (e3 - s3)
+            emit_sample 4 round (e4 - s4)
+            emit_sample 5 round (e5 - s5)
+            emit_sample 6 round (e6 - s6)
+            emit_sample 7 round (e7 - s7)
+            emit_sample 8 round (e8 - s8)
+            emit_sample 9 round (e9 - s9)
+            emit_sample 10 round (e10 - s10)
     sink = sink + out1m[0]
     if Math.is_nan sink then 1 else 0
 `;
