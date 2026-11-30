@@ -91,7 +91,7 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | 項目 | 初版の実装状況 |
 | --- | --- |
 | 状態管理 | 変数は既定で不変（`let`）。ローカル変数の再代入・置換は `let mut` と排他借用 `ref mut T` で行います。標準入出力と OS API は `IO`、外部連携は `extern` で分離します。tzroutine の間で状態を共有して書き換えるときは、共有借用から更新できる `Atomic` と `Mutex` に入れます。 |
-| 型システム | 基本数値型（`bool`, `unit`, `i8`〜`i128`, `i8u`〜`i128u`, `f16`〜`f128`, `d32`〜`d128`, `byte`/`ubyte`/`sbyte`）、任意精度整数 `bigint`、ECMA-262 準拠の UTF-16 `string`、UTF-8 バイト列 `utf8string`、文字型 `char`/`utf8char`、タプル、不変レコード、共用体（`union`）、宣言なしの匿名共用体（`(i64 \| string)`。期待される型での注入と型テストのパターン `:? T as x`）、配列、連結リスト、環境を捕捉する関数値に対応。 |
+| 型システム | 基本数値型（`bool`, `unit`, `i8`〜`i128`, `i8u`〜`i128u`, `f16`〜`f128`, `d32`〜`d128`, `fix64<S>`/`fix128<S>`, `r64`/`r128`, `byte`/`ubyte`/`sbyte`）、任意精度整数 `bigint`、ECMA-262 準拠の UTF-16 `string`、UTF-8 バイト列 `utf8string`、文字型 `char`/`utf8char`、タプル、不変レコード、共用体（`union`）、宣言なしの匿名共用体（`(i64 \| string)`。期待される型での注入と型テストのパターン `:? T as x`）、配列、連結リスト、環境を捕捉する関数値に対応。 |
 | 構文と表現 | `def ... = ラムダ式`、カリー化と部分適用、`\引数 -> 式`、`if…then…else`、`match` とガード式、`for…in`、`for…to`／`downto`、`while…do`、`break`／`continue`、レコード更新、インデント構文、パイプライン `\|>`、関数合成 `>>`／`<<`、組み込み関数 `not`／`ignore`、累乗演算子 `**`、ビット演算（`&&&`／`\|\|\|`／`^^^`／`~~~`／`<<<`／`>>>`）、数値接尾辞、高階関数、明示的再帰（`rec`／`and`）、関数の中の `let rec`。 |
 | 多相性 | `'a` によるパラメトリック多相、ジェネリックなレコード・union、透過的な型エイリアス（`type`）、型クラスおよび具体型インスタンスによるアドホック多相。制約推論と静的単相化。ランク1高階型（HKT）。`dyn C` と `Dyn.of` による vtable を使った動的ディスパッチ。 |
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
@@ -153,6 +153,7 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 
 - **整数型**: `i8`〜`i128`、符号なしの `i8u`〜`i128u`。別名として `byte`／`ubyte`（`i8u`）、`sbyte`（`i8`）が利用可能です。
 - **浮動小数点型**: `f16`、`f32`、`f64`、`f128`。十進浮動小数点型として `d32`、`d64`、`d128` もサポートしています。`f16` の演算と変換は、AArch64 では LLVM の `half` 命令、x86-64 の `--cpu native` では F16C と AVX512-FP16 の命令、それ以外（WASM を含む）では同梱のソフトウェア実装で計算し、結果のビット（NaN を含む）はどれも同じです。詳細は [`f16` の計算の経路](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/primitive-types.md) を参照してください。
+- **固定小数点型・有理数型**: `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）はコンパイル時スケール $10^{-S}$ を持つ 10 進固定小数点プリミティブ型（`Fixed` モジュール）、`r64`・`r128` は分子・分母ペアとして循環小数も丸め誤差ゼロで保持するヒープ確保ゼロの厳密有理数プリミティブ型（`Rational` モジュール、`1r64`・`0.1r128` 接尾辞対応）です。
 - **任意精度整数 (`bigint`)**: `123I` のように `I` 接尾辞で記述し、加減乗除（`+`, `-`, `*`, `/`, `%`）、累乗（`**`）、比較演算、文字列変換に対応します。詳細は [BigInt](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/bigint.md) を参照してください。
 - **リテラルの接尾辞**: `1i32` や `0.1d128` などの標準的な接尾辞に加え、F# 互換の短い接尾辞（`1y`, `1uy`, `1s`, `1us`, `1u`, `1l`, `1ul`, `1L`, `1UL`, `1.5hf`, `1.5f`, `1.5F`, `0.1hm`, `0.1m`, `0.1M`）が利用できます。バイトリテラルは `'a'B`（`byte`）、`"text"B`（`[byte]`）です。接尾辞のない整数は文脈から推論され、未確定時は `i32`、小数は `f64` に決定されます。
 
@@ -1254,6 +1255,7 @@ node tests/pgo.mjs target/release/tsuzuri   # PGO（PR07）: 計装した実行�
 TSUZURI_OBJDUMP=llvm-objdump node tests/stack.mjs target/release/tsuzuri   # 保証された末尾呼び出し（PM09）: 深さ 10,000,000 の相互再帰を native の -O0／-O3（--trap-info・-g も）、--backend fast（その feature の build。TSUZURI_STACK_FAST=1 で無いと失敗）、wasm32 の --wasm-feature tail-call（V8）で実行し、既定の WASM の出力に musttail・return_call・tail-call の機能がないこと、cache の鍵、拒否を確かめる。llvm-objdump が要る
 node tests/codegen_units.mjs target/release/tsuzuri   # codegen unit（PB07）。小さいプログラムも分けて、単一のモジュールとの差分・決定性・cache からの組み立て・編集で変わる unit・公開 symbol・DWARF・wasm32・object、PM09 の保証された末尾呼び出しの unit をまたぐ深さ 10,000,000 の相互再帰、ホストの object の symbol との衝突、相対パスの TSUZURI_CLANG（LLVM の道具が無い検査は LLVM_PREFIX があると失敗になる。Windows は終了）
 node tests/display_parse.mjs target/release/tsuzuri   # Python の独立参照と native／WASM O0/O3 の表示・解析を照合
+node tests/rational.mjs target/release/tsuzuri        # r64／r128 有理数プリミティブ（D16）のゼロアロケーション・compact string・トラップ・1,280 件の BigInt 独立参照オラクル照合（native／wasm32 × -O0／-O3）
 node tests/strings.mjs target/release/tsuzuri
 node tests/utf_simd.mjs --quick   # scalar／SIMD の参照・境界・guard page・命令生成、Latin-1 の kernel（PM03）と生成物の再生成の一致。--asan／--exhaustive は拡張検証
 node tests/compact_strings.mjs target/release/tsuzuri --quick   # コンパクト文字列（PM03）。fixture を TSUZURI_STRINGS=utf16／compact × native／wasm32（simd128 も）× O0／O3 で作り、すべての出力が同じで、呼び出しごとに確保が残らないことを確かめる。host の import へ渡す UTF-16 の複製が、あとの引数の例外のあとにも残らないことも確かめる

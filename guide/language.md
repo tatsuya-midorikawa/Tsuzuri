@@ -134,9 +134,9 @@ def main :: unit -> i32 = \() ->
 
 ## Strings, characters, numbers
 - `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `clone_string s`.
-- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (holes borrow; `{{` is a brace). `to_string v` uses `Display`.
-- Integer literals default to `i32` unless context or a suffix decides: `5i64`, `5i8u`, `1.5f32`; `1.5` is `f64`, `5I` `bigint`. `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are exact `10^-S` fixed-point (`Fixed`).
-- `as` converts numbers only: narrowing wraps, float to integer truncates and saturates (NaN gives 0). For `char` use `Char.to_u16`.
+- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `to_string v` uses `Display`.
+- Literals default to `i32` / `f64` (`5i64`, `5i8u`, `1.5f32`, `5I` `bigint`, `1r64` / `0.1r128` `Rational`). `fix64<S>` (`0..=18`) and `fix128<S>` (`0..=38`) are `10^-S` fixed-point (`Fixed`).
+- `as` converts numbers: narrowing wraps, float to int truncates/saturates (NaN -> 0). For `char` use `Char.to_u16`.
 
 ## Std map
 Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsuzuri guide std Array`.

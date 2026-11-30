@@ -3573,6 +3573,21 @@ const suites = {
       assert.match(ir, /@tz\.fix64\.mul\.s2\(/);
     },
   },
+  // D16: exact fixed-width rational primitives (`r64` / `r128`) on native and default WASM.
+  rational: {
+    cases: [
+      ["repeating_exact", [], 1001n],
+      ["lazy_determinism_suite", [], 42n],
+      ["knuth_and_bounds_suite", [], 42n],
+      ["r128_and_checked_suite", [], 128n],
+      ["casts_and_std_suite", [], 42n],
+    ],
+    traps: [["trap_rat_div_zero", []], ["trap_rat_overflow", []]],
+    inspect(ir) {
+      assert.match(ir, /@tz\.rat\.op0\.b64\(/);
+      assert.match(ir, /@tz_rat64_canonical\(/);
+    },
+  },
   // TZ17: single-result concurrent job handle (`Job<'a>`), at one and at four Ps (native only).
   job: {
     nativeOnly: true,

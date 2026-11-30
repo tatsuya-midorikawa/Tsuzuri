@@ -789,7 +789,7 @@ impl Lexer<'_> {
                 )
             })?
         };
-        let float_suffix = name.starts_with(['f', 'd']);
+        let float_suffix = name.starts_with(['f', 'd', 'r']);
         if radix != 10 && float_suffix {
             return Err(Diagnostic::of(
                 DiagnosticKind::FloatSuffixOnHexOrBinaryLiteral,

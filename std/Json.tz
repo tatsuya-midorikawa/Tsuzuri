@@ -569,6 +569,21 @@ fn rec decode_float value =
 	| Number numeral -> float_of numeral
 	| _ -> Result.Error (expected "number")
 
+private def rec encode_rational :: Display<'a> => ref 'a -> Result<Value, Error>
+fn rec encode_rational value = Result.Ok (Text (Display.display value))
+
+private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error>
+fn rec decode_rational value =
+	match value with
+	| Number numeral -> float_of numeral
+	| Text text ->
+		if text.length > 4096 then Result.Error (failure NumberRange (-1))
+		else
+			match Parse.parse text with
+			| Maybe.Some parsed -> Result.Ok parsed
+			| Maybe.None -> Result.Error (failure NumberRange (-1))
+	| _ -> Result.Error (expected "rational")
+
 instance Encode<bool> {
 	fn rec encode value = Result.Ok (Bool (deref value))
 }
@@ -599,6 +614,8 @@ instance Encode<d64> { fn rec encode value = encode_number value }
 instance Encode<d128> { fn rec encode value = encode_number value }
 instance Encode<fix64<S>> { fn rec encode value = encode_number value }
 instance Encode<fix128<S>> { fn rec encode value = encode_number value }
+instance Encode<r64> { fn rec encode value = encode_rational value }
+instance Encode<r128> { fn rec encode value = encode_rational value }
 
 instance Decode<i8> { fn rec decode value = decode_integer value }
 instance Decode<i16> { fn rec decode value = decode_integer value }
@@ -619,6 +636,8 @@ instance Decode<d64> { fn rec decode value = decode_float value }
 instance Decode<d128> { fn rec decode value = decode_float value }
 instance Decode<fix64<S>> { fn rec decode value = decode_float value }
 instance Decode<fix128<S>> { fn rec decode value = decode_float value }
+instance Decode<r64> { fn rec decode value = decode_rational value }
+instance Decode<r128> { fn rec decode value = decode_rational value }
 
 instance Encode<string> {
 	fn rec encode value = Result.Ok (Text (clone_string value))

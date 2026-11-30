@@ -218,6 +218,26 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::FixedRound
         | Builtin::FixedRoundEven
         | Builtin::FixedScalarDiv
+        | Builtin::RationalMake
+        | Builtin::RationalCheckedMake
+        | Builtin::RationalNum
+        | Builtin::RationalDen
+        | Builtin::RationalToPair
+        | Builtin::RationalReciprocal
+        | Builtin::RationalCheckedReciprocal
+        | Builtin::RationalAbs
+        | Builtin::RationalPowi
+        | Builtin::RationalFloor
+        | Builtin::RationalCeil
+        | Builtin::RationalTrunc
+        | Builtin::RationalRound
+        | Builtin::RationalRoundEven
+        | Builtin::RationalCheckedAdd
+        | Builtin::RationalCheckedSub
+        | Builtin::RationalCheckedMul
+        | Builtin::RationalCheckedDiv
+        | Builtin::RationalApproximate
+        | Builtin::RationalScalarOp
         | Builtin::DynOf
         | Builtin::AnchorCreate
         | Builtin::AnchorRelease

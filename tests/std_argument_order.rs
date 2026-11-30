@@ -147,6 +147,8 @@ const MODULES: &[(&str, Kind)] = &[
         "RandomTensor",
         subject(&["Random.Pcg64", "Tensor.Mut", "Tensor.View"]),
     ),
+    // Only operator extension instances; all `Rational.*` functions are compiler builtins.
+    ("Rational", SingleArgument),
     ("ReceiveOnly", Exempt(BUILTIN_HANDLE)),
     // `'s` is the text of the `*_text` functions, a `string` or a `utf8string` chosen by `RegexText`.
     ("Regex", text(&["string", "utf8string", "'s"], &["text"])),

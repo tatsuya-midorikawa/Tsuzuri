@@ -7,7 +7,7 @@
 | 規模 | XL（Phase 1〜3） |
 | 依存 | [W19](_completed/W19-thread-bound-handles.md), [W21](_completed/W21-c-layout-records.md), [W24](_completed/W24-extern-view.md)（Phase ごとに使うほかのチケットの型は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
 | 後続 | [W26](W26-com-objects-in-tsuzuri.md), [W27](W27-win32-package-from-winmd.md), [W30](W30-windows-hardening.md) |
-| 状態 | doing |
+| 状態 | done（2026-11-30。Phase 1〜3 完遂） |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
 | 承認 | 承認済み（D-63、および 2026-11-30 の委任による決定で Phase 1〜3 と D1・D3・D4・D7・D9・D10 を承認） |
 | 改善する劣位 | C/C++ 比: COM の API（ファイルダイアログ、Direct2D、DirectWrite、タスクバー、UI Automation のクライアント）を C の shim なしに呼べない（E12 の「対象外」の C++ ABI、[E12](_completed/E12-ffi-extensions.md) D13） |
@@ -356,3 +356,10 @@ Iid        = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"  16 進 32 桁（大文字�
 4. **Phase 2 の out 文字列契約確認**: Windows SDK 10.0.26100.0 の `ShObjIdl_core.h:8879`（`IShellItem::GetDisplayName`、`_Outptr_result_nullonfailure_ LPWSTR *ppszName`）および `ShlObj_core.h:1049`（`SHGetKnownFolderPath`、`// free *ppszPath with CoTaskMemFree`）を確認した。`Result<ZString, i32>` は `CoTaskMemFree` で解放する契約の COM／Shell API 専用とし、`SysFreeString`（`BSTR`）や `LocalFree` を求める API には使わないことを文書に明記する。また `driver` と `test_runner` の両方で、コンパイラ自身が生成した `@tz.com.clsid.` または `@tz.com.read_zstring` が IR にあるときだけ Windows で `-lole32` を付与し、他 OS のネイティブビルド（`--emit llvm` を除く）では `E2002`（`platform_unsupported_api`）とする（利用者が独自に `extern "CoCreateInstance"` を宣言した Linux テストを妨げない）。
 5. **Phase 3 の C++ メンバー関数構造体戻り値と `@count`**: Clang 22.1.8 で `x86_64-pc-windows-msvc` および `aarch64-pc-windows-msvc` の仮想メンバー関数 `STDMETHOD_(D2D1_SIZE_F, GetSize)()` の生成コードを確認し、両アーキテクチャとも第 1 引数 `this`（`rcx`／`x0`）の直後の第 2 引数（`rdx`／`x1`）に隠れた戻り値バッファポインタを取り `ptr` を返す呼び出し形と機械語が一致することを検証した。メソッド宣言の `@count(pos, len)` は宣言上の引数番号（1 始まり、`this` を含めない）で指定し、合成関数では `this` の分だけ +1 オフセットして `HostImport::counts` に格納する。
 6. **ドキュメント配置**: 利用者向け言語リファレンスは別リポジトリ `Tsuzuri-Reference` に分離済みのため、本リポジトリ内の `docs/language.md`・`docs/architecture.md`・`docs/stability.md`・`README.md`・`_features/README.md`・`scripts/gen-docs.mjs`・`scripts/check-cli-docs.mjs` を更新する。
+
+## 実装と検証（2026-11-30、コミット `39579a23`）
+
+- **Phase 1〜3 全項目完遂**:
+  - `@trusted extern interface Name : Base "IID" { ... }` 構文・フォーマッター・LSP・知識グラフ・フロントエンドキャッシュ（`FRONTEND_FORMAT = 40`）、`Type::Handle(_, HandleKind::Interface)`（`Niche::NullPointer`・`Release` drop・`local` スレッド拘束）、`Com.IUnknown`・`Com.clone`・`Com.cast`・`Com.create`・`Com.iid`・`std/Com.tz`（`Com.Iid<'i>`）、`Result<J, i32>`／`Result<Maybe<J>, i32>` out ポインタ、`Result<ZString, i32>`（`CoTaskMemFree`）、MSVC C++ メンバー関数構造体戻り値（第 2 引数隠れバッファポインタ）、およびメソッド `@count(pos, len)` を実装した。
+  - Windows 実機（`tests/windows.mjs` `runComStage`、`-O0`／`-O3`）で `IFileOpenDialog`（`Show` モーダル自動クローズ `ERROR_CANCELLED` を含む）・`IShellItem::GetDisplayName`・WIC `IWICImagingFactory`・Direct2D `ID2D1RenderTarget`（`GetSize`・`DrawLine`）・DirectWrite `IDWriteFactory::CreateTextLayout`（`@count(1, i32u)`）の動作と、クロスプラットフォーム C 擬似ホスト `tests/com_interfaces.mjs` での生存オブジェクト数ゼロを確認した。
+

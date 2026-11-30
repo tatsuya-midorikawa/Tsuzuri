@@ -235,6 +235,10 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
             let bytes = usize::from(*bits).div_ceil(8);
             (bytes, if lower { bytes.min(8) } else { bytes })
         }
+        Type::Rational(bits) => {
+            let comp = usize::from(*bits).div_ceil(8);
+            (comp * 2, if lower { comp.min(8) } else { comp })
+        }
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),
         Type::Utf8Char => (4, 4),

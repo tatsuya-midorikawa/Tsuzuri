@@ -149,6 +149,9 @@ pub enum Type {
     /// `fix64<S>` or `fix128<S>` (D15): exact decimal fixed-point scaled by `10^-S`, stored as a
     /// single signed `i64` or `i128`. `scale` is `Length(S)`, `Variable("#S")`, or `Infer(id)`.
     FixedPoint(u16, Box<Type>),
+    /// `r64` or `r128` (D16): exact fixed-width rational `(num, den)` with symmetric range
+    /// `|p| <= 2^(bits-1)-1, 1 <= d <= 2^(bits-1)-1`, stored as `{ i64, i64 }` or `{ i128, i128 }`.
+    Rational(u16),
     Simd(crate::simd::SimdType),
     Bool,
     Unit,
@@ -553,6 +556,7 @@ impl Type {
             Self::FixedPoint(bits, scale) => {
                 format!("fix{bits}<{}>", scale.display_with(names))
             }
+            Self::Rational(bits) => format!("r{bits}"),
             Self::FixedArray(element, length) => {
                 format!(
                     "[{}; {}]",
@@ -676,8 +680,16 @@ impl Type {
     pub fn is_numeric(&self) -> bool {
         matches!(
             self,
-            Self::Integer(..) | Self::Binary(_) | Self::Decimal(_) | Self::FixedPoint(..)
+            Self::Integer(..)
+                | Self::Binary(_)
+                | Self::Decimal(_)
+                | Self::FixedPoint(..)
+                | Self::Rational(_)
         )
+    }
+
+    pub fn is_rational(&self) -> bool {
+        matches!(self, Self::Rational(_))
     }
 
     pub fn is_fixed_point(&self) -> bool {
@@ -1356,6 +1368,7 @@ impl Type {
             | Self::Binary(_)
             | Self::Decimal(_)
             | Self::FixedPoint(..)
+            | Self::Rational(_)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1494,6 +1507,7 @@ impl Type {
             | Self::Binary(_)
             | Self::Decimal(_)
             | Self::FixedPoint(..)
+            | Self::Rational(_)
             | Self::Simd(_)
             | Self::Bool
             | Self::Unit
@@ -1965,6 +1979,29 @@ pub enum Builtin {
     FixedRound,
     FixedRoundEven,
     FixedScalarDiv,
+    /// D16: `Rational` module builtins (`make` / `checked_make`, `num` / `den` / `to_pair`,
+    /// `reciprocal` / `checked_reciprocal`, `abs`, `powi`, rounding, `checked_*`, `approximate`,
+    /// and private `Rational.__scalar_op`).
+    RationalMake,
+    RationalCheckedMake,
+    RationalNum,
+    RationalDen,
+    RationalToPair,
+    RationalReciprocal,
+    RationalCheckedReciprocal,
+    RationalAbs,
+    RationalPowi,
+    RationalFloor,
+    RationalCeil,
+    RationalTrunc,
+    RationalRound,
+    RationalRoundEven,
+    RationalCheckedAdd,
+    RationalCheckedSub,
+    RationalCheckedMul,
+    RationalCheckedDiv,
+    RationalApproximate,
+    RationalScalarOp,
     /// `Dyn.of :: 'a -> 'b`, where the expected type `'b` is a `dyn` type whose classes `'a`
     /// implements (A14). Only a direct application with one argument type-checks.
     DynOf,
@@ -2551,6 +2588,8 @@ pub enum BuiltinType {
     FixedArrayOf(Box<BuiltinType>),
     /// D15: the underlying signed integer (`i64` or `i128`) of `fix64<S>` / `fix128<S>`.
     FixedRawOf(Box<BuiltinType>),
+    /// D16: the component signed integer (`i64` or `i128`) of `r64` / `r128`.
+    RationalIntOf(Box<BuiltinType>),
 }
 
 #[derive(Clone, Debug)]
@@ -2724,6 +2763,26 @@ impl Builtin {
         Self::FixedRound,
         Self::FixedRoundEven,
         Self::FixedScalarDiv,
+        Self::RationalMake,
+        Self::RationalCheckedMake,
+        Self::RationalNum,
+        Self::RationalDen,
+        Self::RationalToPair,
+        Self::RationalReciprocal,
+        Self::RationalCheckedReciprocal,
+        Self::RationalAbs,
+        Self::RationalPowi,
+        Self::RationalFloor,
+        Self::RationalCeil,
+        Self::RationalTrunc,
+        Self::RationalRound,
+        Self::RationalRoundEven,
+        Self::RationalCheckedAdd,
+        Self::RationalCheckedSub,
+        Self::RationalCheckedMul,
+        Self::RationalCheckedDiv,
+        Self::RationalApproximate,
+        Self::RationalScalarOp,
         Self::DynOf,
         Self::FnPtrOf,
         Self::AnchorCreate,
@@ -3174,6 +3233,26 @@ impl Builtin {
             Self::FixedRound => "Fixed.round",
             Self::FixedRoundEven => "Fixed.round_even",
             Self::FixedScalarDiv => "Fixed.__scalar_div",
+            Self::RationalMake => "Rational.make",
+            Self::RationalCheckedMake => "Rational.checked_make",
+            Self::RationalNum => "Rational.num",
+            Self::RationalDen => "Rational.den",
+            Self::RationalToPair => "Rational.to_pair",
+            Self::RationalReciprocal => "Rational.reciprocal",
+            Self::RationalCheckedReciprocal => "Rational.checked_reciprocal",
+            Self::RationalAbs => "Rational.abs",
+            Self::RationalPowi => "Rational.powi",
+            Self::RationalFloor => "Rational.floor",
+            Self::RationalCeil => "Rational.ceil",
+            Self::RationalTrunc => "Rational.trunc",
+            Self::RationalRound => "Rational.round",
+            Self::RationalRoundEven => "Rational.round_even",
+            Self::RationalCheckedAdd => "Rational.checked_add",
+            Self::RationalCheckedSub => "Rational.checked_sub",
+            Self::RationalCheckedMul => "Rational.checked_mul",
+            Self::RationalCheckedDiv => "Rational.checked_div",
+            Self::RationalApproximate => "Rational.approximate",
+            Self::RationalScalarOp => "Rational.__scalar_op",
             Self::DynOf => "Dyn.of",
             Self::FnPtrOf => "FnPtr.of",
             Self::AnchorCreate => "Anchor.create",
@@ -4100,6 +4179,82 @@ impl Builtin {
             | Self::FixedRoundEven => (vec![a()], a(), Vec::new()),
             Self::FixedScalarDiv => (
                 vec![a(), BuiltinType::FixedRawOf(Box::new(a()))],
+                a(),
+                Vec::new(),
+            ),
+            Self::RationalMake => (
+                vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ],
+                a(),
+                Vec::new(),
+            ),
+            Self::RationalCheckedMake => (
+                vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalNum | Self::RationalDen => (
+                vec![a()],
+                BuiltinType::RationalIntOf(Box::new(a())),
+                Vec::new(),
+            ),
+            Self::RationalToPair => (
+                vec![a()],
+                BuiltinType::Tuple(vec![
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                ]),
+                Vec::new(),
+            ),
+            Self::RationalReciprocal
+            | Self::RationalAbs
+            | Self::RationalFloor
+            | Self::RationalCeil
+            | Self::RationalTrunc
+            | Self::RationalRound
+            | Self::RationalRoundEven => (vec![a()], a(), Vec::new()),
+            Self::RationalCheckedReciprocal => (
+                vec![a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalPowi => (vec![Concrete(Type::I32), a()], a(), Vec::new()),
+            Self::RationalCheckedAdd
+            | Self::RationalCheckedSub
+            | Self::RationalCheckedMul
+            | Self::RationalCheckedDiv => (
+                vec![a(), a()],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                },
+                Vec::new(),
+            ),
+            Self::RationalApproximate => (
+                vec![BuiltinType::RationalIntOf(Box::new(a())), a()],
+                a(),
+                Vec::new(),
+            ),
+            Self::RationalScalarOp => (
+                vec![
+                    a(),
+                    BuiltinType::RationalIntOf(Box::new(a())),
+                    Concrete(Type::I32),
+                ],
                 a(),
                 Vec::new(),
             ),
@@ -5040,7 +5195,8 @@ impl BuiltinType {
             | Self::SimdLane(ty, _)
             | Self::SimdMask(ty)
             | Self::FixedArrayOf(ty)
-            | Self::FixedRawOf(ty) => ty.variables(found),
+            | Self::FixedRawOf(ty)
+            | Self::RationalIntOf(ty) => ty.variables(found),
             Self::Function(parameters, result) => {
                 parameters.iter().for_each(|ty| ty.variables(found));
                 result.variables(found);
@@ -6468,6 +6624,7 @@ pub enum TypedExprKind {
     Error,
     Int(u128),
     Float(String),
+    Rational(Box<(i128, i128)>),
     String(StringLiteral),
     Bool(bool),
     Unit,
@@ -6686,6 +6843,7 @@ impl TypedExpr {
         match &self.kind {
             TypedExprKind::Int(_)
             | TypedExprKind::Float(_)
+            | TypedExprKind::Rational(_)
             | TypedExprKind::String(_)
             | TypedExprKind::Bool(_)
             | TypedExprKind::Unit
@@ -6696,6 +6854,7 @@ impl TypedExpr {
                 inner.kind,
                 TypedExprKind::Int(_)
                     | TypedExprKind::Float(_)
+                    | TypedExprKind::Rational(_)
                     | TypedExprKind::GenericInteger(_, _)
                     | TypedExprKind::GenericFloat(_)
             ),
@@ -17750,10 +17909,12 @@ impl<'a> Layouts<'a> {
                 }
                 size
             }
+            Type::Rational(128) => 32,
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
             | Type::FixedPoint(128, _)
+            | Type::Rational(64)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -18271,10 +18432,12 @@ impl Validation<'_> {
             }
             // The same sizes as `Layouts::size`, which fixed-length arrays multiply (A16).
             Type::Simd(vector) => vector.bytes().max(8),
+            Type::Rational(128) => 32,
             Type::Integer(128, _)
             | Type::Binary(128)
             | Type::Decimal(128)
             | Type::FixedPoint(128, _)
+            | Type::Rational(64)
             | Type::String
             | Type::Utf8String
             | Type::Dyn(_) => 16,
@@ -19903,24 +20066,32 @@ impl<'a> Checker<'a> {
             .collect();
         self.temporary_borrows(&callee, &mut args, &resolved.output_ty, span)?;
         let out_ty = self.inference.resolve(&resolved.output_ty);
-        let is_fixed_scalar_oei = if let Type::FixedPoint(bits, _) = out_ty
-            && args.len() == 2
+        let is_fixed_or_rat_scalar_oei = if args.len() == 2
             && let (Type::Reference(a0, false), Type::Reference(a1, false)) =
                 (&args[0].ty, &args[1].ty)
         {
             let t0 = self.inference.resolve(a0);
             let t1 = self.inference.resolve(a1);
-            matches!(
-                (&t0, &t1),
-                (Type::FixedPoint(b, _), Type::Integer(ib, true))
-                    | (Type::Integer(ib, true), Type::FixedPoint(b, _))
-                    if *b == bits && *ib == bits
-            )
+            match &out_ty {
+                Type::FixedPoint(bits, _) => matches!(
+                    (&t0, &t1),
+                    (Type::FixedPoint(b, _), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::FixedPoint(b, _))
+                        if *b == *bits && *ib == *bits
+                ),
+                Type::Rational(bits) => matches!(
+                    (&t0, &t1),
+                    (Type::Rational(b), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::Rational(b))
+                        if *b == *bits && *ib == *bits
+                ),
+                _ => false,
+            }
         } else {
             false
         };
         let call_kind = TypedExprKind::Call(Box::new(callee), args);
-        if self.checked_arithmetic && is_fixed_scalar_oei {
+        if self.checked_arithmetic && is_fixed_or_rat_scalar_oei {
             Ok(Self::checked_kind(call_kind, &out_ty, span))
         } else {
             Ok((call_kind, out_ty))
@@ -20261,7 +20432,9 @@ impl<'a> Checker<'a> {
             && (matches!(
                 operator,
                 BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
-            ) || (operator == BinaryOp::Divide && result.is_fixed_point()))
+            ) || (operator == BinaryOp::Divide
+                && (result.is_fixed_point() || result.is_rational()))
+                || (operator == BinaryOp::Remainder && result.is_rational()))
         {
             Self::checked_kind(kind, &result, span)
         } else {
@@ -20284,6 +20457,7 @@ impl<'a> Checker<'a> {
                     && !exp.is_float()
                     && !exp.is_integer()
                     && !exp.is_fixed_point()
+                    && !exp.is_rational()
                     && !self.is_bigint(exp) =>
             {
                 None
@@ -20331,7 +20505,24 @@ impl<'a> Checker<'a> {
                 expression.span,
             )?,
             ExprKind::Float(value, suffix) => {
-                if suffix.is_none()
+                if let Some(Type::Rational(bits)) = suffix
+                    .as_deref()
+                    .and_then(crate::numeric::primitive)
+                    .or_else(|| {
+                        if suffix.is_none() {
+                            literal_expected.filter(|ty| ty.is_rational()).cloned()
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    let pair =
+                        crate::numeric::rational_literal(value, bits, false, expression.span)?;
+                    (
+                        TypedExprKind::Rational(Box::new(pair)),
+                        Type::Rational(bits),
+                    )
+                } else if suffix.is_none()
                     && let Some(ty @ Type::FixedPoint(bits, scale)) = literal_expected
                 {
                     let kind = match **scale {
@@ -21518,7 +21709,7 @@ impl<'a> Checker<'a> {
                 self.rollback_watermark(mark_a40);
             }
 
-            if is_e1003_or_e1005 && place_ty.is_fixed_point() {
+            if is_e1003_or_e1005 && (place_ty.is_fixed_point() || place_ty.is_rational()) {
                 let mark_oei = self.begin_watermark();
                 let oei_try = (|| -> Result<Option<TypedExpr>, Diagnostic> {
                     let Some(cid) = Self::is_oei_binary_op(op)
@@ -25970,6 +26161,36 @@ impl<'a> Checker<'a> {
         if let Some(cid) = neg_oei {
             self.soft_hint_class = Some(cid);
         }
+        if operator == UnaryOp::Negate {
+            let rat_bits = match &operand.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    expected.and_then(|t| match self.inference.resolve(t) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(text, _) => text.clone(),
+                    _ => unreachable!(),
+                };
+                let pair = crate::numeric::rational_literal(&raw_text, bits, true, span)?;
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    expected,
+                    outer_soft,
+                    span,
+                );
+            }
+        }
         if operator == UnaryOp::Negate
             && let Some(Type::FixedPoint(bits, scale)) = expected.map(|t| self.inference.resolve(t))
         {
@@ -26960,6 +27181,36 @@ impl<'a> Checker<'a> {
         };
 
         if op == UnaryOp::Negate {
+            let rat_bits = match &operand_ast.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    child_hint.and_then(|ty| match self.inference.resolve(ty) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand_ast.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(raw, _) => raw.clone(),
+                    _ => unreachable!(),
+                };
+                let pair =
+                    crate::numeric::rational_literal(&raw_text, bits, true, expression.span)?;
+                let finished = self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    adjusted_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )?;
+                return Ok((finished, parent_sibling_stripped));
+            }
             let fixed_target = child_hint.and_then(|ty| match self.inference.resolve(ty) {
                 Type::FixedPoint(bits, scale_ty) => {
                     let fixed = Type::FixedPoint(bits, scale_ty);
@@ -27274,7 +27525,11 @@ impl<'a> Checker<'a> {
             }
             let reason = if spec.plus && !ty.is_numeric() {
                 Some("'+' needs a number")
-            } else if spec.precision.is_some() && !ty.is_float() && !ty.is_fixed_point() {
+            } else if spec.precision.is_some()
+                && !ty.is_float()
+                && !ty.is_fixed_point()
+                && !ty.is_rational()
+            {
                 Some("precision needs a floating-point or decimal number")
             } else if matches!(
                 spec.kind,
@@ -28150,6 +28405,15 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
+        if suffix.is_none()
             && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
         {
             let kind = match **scale {
@@ -28243,6 +28507,15 @@ impl<'a> Checker<'a> {
         span: Span,
         types: &TypeContext<'_>,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
         if suffix.is_none()
             && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
             && let Type::Length(s) = **scale

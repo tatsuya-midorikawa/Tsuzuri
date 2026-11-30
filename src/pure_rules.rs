@@ -60,6 +60,7 @@ fn plain_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Binary(_)
         | Type::Decimal(_)
         | Type::FixedPoint(..)
+        | Type::Rational(_)
         | Type::Simd(_)
         | Type::Bool
         | Type::Unit
@@ -426,6 +427,26 @@ fn builtin_effect(builtin: Builtin) -> Option<Category> {
         | FixedRound
         | FixedRoundEven
         | FixedScalarDiv
+        | RationalMake
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalReciprocal
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalPowi
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv
+        | RationalApproximate
+        | RationalScalarOp
         | ListCons
         | ListTail
         | ArrayConcat
@@ -1117,6 +1138,7 @@ impl<'a> Scanner<'a> {
                     K::Function(_) | K::Closure(..) => None,
                     K::Int(_)
                     | K::Float(_)
+                    | K::Rational(_)
                     | K::GenericInteger(..)
                     | K::GenericFloat(_)
                     | K::String(_)

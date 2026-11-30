@@ -5646,7 +5646,7 @@ fn build_complete_keyed(
                 (
                     "numeric",
                     include_str!("runtime/numeric.ll"),
-                    &["tz_soft_", "tz_bid", "tz_fix"][..],
+                    &["tz_soft_", "tz_bid", "tz_fix", "tz_rat"][..],
                 ),
                 (
                     "math",

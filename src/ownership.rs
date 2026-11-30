@@ -623,6 +623,7 @@ fn ownership_free(body: &TypedExpr) -> bool {
                 | Type::Binary(_)
                 | Type::Decimal(_)
                 | Type::FixedPoint(..)
+                | Type::Rational(_)
                 | Type::Simd(_)
                 | Type::Bool
                 | Type::Unit
@@ -3742,6 +3743,7 @@ fn partial_results(module: &CheckedModule) -> BTreeSet<Type> {
                 E::Error
                 | E::Int(_)
                 | E::Float(_)
+                | E::Rational(_)
                 | E::String(_)
                 | E::Bool(_)
                 | E::Unit
@@ -4493,7 +4495,8 @@ fn scheme_runs_code(ty: &crate::check::BuiltinType, types: &crate::check::TypeCo
         | B::WidenOf(_)
         | B::SimdLane(..)
         | B::SimdMask(_)
-        | B::FixedRawOf(_) => false,
+        | B::FixedRawOf(_)
+        | B::RationalIntOf(_) => false,
     }
 }
 
@@ -13240,6 +13243,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         match &expression.kind {
             E::Int(_)
             | E::Float(_)
+            | E::Rational(_)
             | E::String(_)
             | E::Bool(_)
             | E::Unit
@@ -16005,6 +16009,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         | Type::Binary(_)
                         | Type::Decimal(_)
                         | Type::FixedPoint(..)
+                        | Type::Rational(_)
                         | Type::Simd(_)
                         | Type::String
                         | Type::Utf8String
@@ -16276,6 +16281,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         | Type::Binary(_)
                         | Type::Decimal(_)
                         | Type::FixedPoint(..)
+                        | Type::Rational(_)
                         | Type::Simd(_)
                 ) =>
             {
@@ -16289,6 +16295,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::Int(_)
             | E::Float(_)
+            | E::Rational(_)
             | E::String(_)
             | E::Bool(_)
             | E::Unit

@@ -478,7 +478,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 51] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 52] = [
     "Net.__classify",
     // NC11: releasing a mapping, copying element storage and lending mapped memory touch only memory.
     "Os.__unmap",
@@ -487,6 +487,8 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 51] = [
     "TensorIO.__mmap_slice",
     // D15: fixed-point integer scalar division helper touches only registers/stack.
     "Fixed.__scalar_div",
+    // D16: rational integer scalar operator helper touches only registers/stack.
+    "Rational.__scalar_op",
     "Unicode.__table_length",
     "Unicode.__table_entry",
     "Array.__set",

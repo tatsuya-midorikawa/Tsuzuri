@@ -225,6 +225,7 @@ pub fn extract_kernel(
             match &expression.kind {
                 TypedExprKind::Int(_)
                 | TypedExprKind::Float(_)
+                | TypedExprKind::Rational(_)
                 | TypedExprKind::Bool(_)
                 | TypedExprKind::Unit
                 | TypedExprKind::Local(_) => {}

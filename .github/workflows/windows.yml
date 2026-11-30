@@ -275,6 +275,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "features.mjs fixed_point failed: $LASTEXITCODE" }
           node tests/fixed_point.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "fixed_point.mjs failed: $LASTEXITCODE" }
+          node tests/features.mjs target/release/tsuzuri.exe rational
+          if ($LASTEXITCODE -ne 0) { throw "features.mjs rational failed: $LASTEXITCODE" }
+          node tests/rational.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "rational.mjs failed: $LASTEXITCODE" }
           node tests/features.mjs target/release/tsuzuri.exe job
           if ($LASTEXITCODE -ne 0) { throw "features.mjs job failed: $LASTEXITCODE" }
       - name: Memory and LLVM fact semantics

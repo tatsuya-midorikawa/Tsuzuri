@@ -582,7 +582,22 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | FixedCeil
         | FixedTrunc
         | FixedRound
-        | FixedRoundEven => facts(None, false, false, false, false, false, None),
+        | FixedRoundEven
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv => facts(None, false, false, false, false, false, None),
         #[cfg(test)]
         TestAdd | TestUnsigned | TestWiden => facts(None, false, false, false, false, false, None),
         // B2: the index is checked before the bounds guard, which never fails.
@@ -619,7 +634,12 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntRemFloor
         | FixedDivTrunc
         | FixedClamp
-        | FixedScalarDiv => facts(None, false, true, false, false, false, None),
+        | FixedScalarDiv
+        | RationalMake
+        | RationalReciprocal
+        | RationalPowi
+        | RationalApproximate
+        | RationalScalarOp => facts(None, false, true, false, false, false, None),
         // B5
         ArrayUpdate => facts(None, false, true, false, true, false, None),
         // B6. `String.to_code_units` and `String.from_code_units` widen or narrow the units into a
@@ -2023,6 +2043,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             }
             K::Int(_)
             | K::Float(_)
+            | K::Rational(_)
             | K::Bool(_)
             | K::Unit
             | K::Break
@@ -2057,6 +2078,15 @@ impl<'s, 'a> Scan<'s, 'a> {
             K::Binary(operator, left, right) => {
                 let integer = matches!(expression.ty, Type::Integer(..));
                 match operator {
+                    BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::Divide
+                    | BinaryOp::Remainder
+                        if expression.ty.is_rational() =>
+                    {
+                        self.source(Effect::Trap, span, "rational-arithmetic");
+                    }
                     BinaryOp::Add if left.ty.is_string() => {
                         self.source(Effect::Alloc, span, "string-concat");
                     }
@@ -4435,7 +4465,8 @@ mod tests {
         // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
         // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak; M03 added ObjC.set_state.
         // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div).
-        assert_eq!(Builtin::ALL.len(), 441);
+        // D16 added 20 pure Rational builtins (19 public + Rational.__scalar_op).
+        assert_eq!(Builtin::ALL.len(), 461);
         // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
         // M09 added 3 MainThread builtins, all of the effect `task`.
         // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
@@ -4447,7 +4478,7 @@ mod tests {
         // M04 added `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block`, of the effect `extern`.
         // W25 added `Com.clone`, `Com.cast` and `Com.create` (`extern`) and pure `Com.iid`.
         assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 196);
-        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 245);
+        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 265);
     }
 
     #[test]
@@ -4478,7 +4509,8 @@ mod tests {
         // M04: `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block` may trap.
         // D15: `Fixed.div_trunc`, `Fixed.clamp`, and `Fixed.__scalar_div` may trap on `/ 0` or `low > high`.
         // W25: `Com.cast` and `Com.create` guard 8-byte alignment on returned COM interface pointers.
-        assert_eq!(count(|facts| facts.trap), 72);
+        // D16: `Rational.make`, `Rational.reciprocal`, `Rational.powi`, `Rational.approximate`, and `Rational.__scalar_op` may trap.
+        assert_eq!(count(|facts| facts.trap), 77);
         assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
     }
 

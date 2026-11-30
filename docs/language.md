@@ -1965,6 +1965,7 @@ seed は時刻に依存しない固定値 `11400714819323198485` で、`tsuzuri 
 | `f16` / `f32` / `f64` / `f128` | IEEE 754 準拠の binary16 / binary32 / binary64 / binary128 浮動小数点型 |
 | `d32` / `d64` / `d128` | IEEE 754 準拠の decimal32 / decimal64 / decimal128 浮動小数点型（BID エンコーディング） |
 | `fix64<S>` / `fix128<S>` | コンパイル時スケール $10^{-S}$ を持つ厳密 10 進固定小数点プリミティブ型（`fix64<S>` は $0 \le S \le 18$ で符号付き 64-bit 整数、`fix128<S>` は $0 \le S \le 38$ で符号付き 128-bit 整数として表現） |
+| `r64` / `r128` | 固定幅分子・分母ペア $\{ n, d \}$（$d \ge 1$）として表現するヒープ確保ゼロの厳密有理数プリミティブ型（`r64` は `{ i64, i64 }`、`r128` は `{ i128, i128 }`、最小値は非対称表現を排除した `-(2^(W-1)-1)`） |
 | `byte` / `ubyte` / `sbyte` | `byte` および `ubyte` は `i8u`、`sbyte` は `i8` の便利な型別名 |
 | `bigint` | 任意精度の多倍長整数型。標準ライブラリの不透明レコード `BigInt`（[bigint](#bigint) 参照） |
 | `string` | ECMA-262 の String 値モデルに準拠する、所有権を持つ不変の UTF-16 コード単位列（孤立サロゲートも完全保持） |
@@ -5065,6 +5066,26 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
   - 公開 C／WASM ABI（`export def`／`extern def`）やスケールメタデータを持たない外部バイナリ形式（`TensorCodec` の `.npy`／Safetensors）では、異なるスケール間の暗黙混同を防止するため直接公開・暗黙変換せず（ABI は `E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
 - **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。
 
+### 固定幅有理数プリミティブ型（`r64`・`r128`）と `Rational` モジュール
+
+<!-- rule: NUM-034 --> <!-- rule: NUM-035 --> <!-- rule: NUM-036 -->
+
+`r64`（内部表現 `{ i64, i64 }`、16 バイト）および `r128`（内部表現 `{ i128, i128 }`、32 バイト）は、ヒープ確保を一切伴わない `Copy` 値型の厳密有理数プリミティブ型です。10 進固定小数点型や浮動小数点型では循環小数となる $1/3$ や $1/7$ も丸め誤差ゼロで表現します。
+
+- **内部表現と対称有効範囲（遅延約分モデル）**:
+  - 内部表現は常に $d \ge 1$ かつ $|n| \le M_W, 1 \le d \le M_W$（$M_W = 2^{W-1} - 1$）を満たします。2 の補数の最小値 $-2^{W-1}$ を分子・分母双方から除外することで、単項負号 `-x`・絶対値 `abs`・逆数 `1 / x` がオーバーフローしない数学的対称性を保証します。`Default` 値は正準ゼロ `{ 0, 1 }` です。
+  - 連続する加減算・乗除算における毎回の GCD 計算コストを回避するため、未約分状態（$\gcd(|n|, d) > 1$）を内部表現として許容する**遅延約分（Lazy Reduction）**を採用しています。未約分状態は外部から観測不能であり、`==`／`<`（倍幅交差乗算 $n_a d_b \lesseqgtr n_b d_a$）・`Hash.hash`・`Display`（整数値は `"k"`、非整数値は既約分数 `"p/q"`）・`Rational.num`／`den`／`to_pair`・`Json` 出力のすべてが既約正準形（$n = 0 \implies d = 1$、$n \ne 0 \implies \gcd(|n|, d) = 1$）と完全に一致します。
+- **リテラルと接尾辞**:
+  - 明示接尾辞 `r64`／`r128`（例: `1r64`・`0.125r64`・`1.5e-3r128`）および型推論による無接尾辞リテラル（例: `let q: r64 = 0.1`）を、2 進浮動小数点数を経由せず直接既約分数へ厳密変換します。既約化後に分子または分母が $M_W$ を超過する場合は暗黙丸めを行わず `E1003`（`rational_literal_out_of_range`）で拒否します。
+- **算術演算・オーバーフロー・スカラー OEI**:
+  - `+`・`-`・`*`・`/` は、同分母加減算および半幅範囲内（$< 2^{W/2 - 1}$）の演算をインラインレジスタ命令で直接実行し、半幅上限超過または異分母オーバーフロー時のみランタイムで Binary GCD（Stein 法）と事前約分付き倍幅整数演算（`r64` は 128-bit、`r128` は固定 4 語 256-bit）を実行します。
+  - 既約化後も $|n| > M_W$ または $d > M_W$ となる場合は、折り返し（モジュロ演算）が有理数としての意味を持たないため、既定で `RationalOverflow` トラップを送出します。`@checked` スコープ内では `Exception.OverflowException` へ変換され `try` で捕捉可能です。ゼロ除算は `IntegerDivisionByZero` でトラップします。`%` は商の整数切り捨て $\text{trunc}(a / b)$ に対する厳密剰余 $a - \text{trunc}(a / b) \cdot b$ を返します。
+  - `std/Rational.tz` により、`r64` と `i64`、および `r128` と `i128` の四則演算 OEI（`+`・`-`・`*`・`/`、左右双方向、複合代入 `+=`・`-=`・`*=`・`/=`、`@checked` 対応を含む）を提供します。
+- **型変換・文字列・エコシステム統合**:
+  - `as` キャスト: `r64 -> r128` および `i8..i32u -> r64`・`i8..i64u -> r128` は完全無損失、`i64`/`i64u`/`i128`/`i128u -> rW` は上限超過時に最寄りの表現可能整数 $\pm M_W / 1$ へ飽和、`r128 -> r64` は連分数展開（Stern–Brocot 木）による分母上限 $M_{64}$ 以下の最良有理近似、`f16..d128 -> rW` は実数値を連分数展開で最良有理近似（`NaN` は `0`、`±inf` は `±M_W / 1`）、`rW -> f16..d128` は単一ステップの最近接偶数丸め、`rW -> 整数型` はゼロ方向切り捨て＋飽和、`fixW<S> <-> rW` は相互変換（縮小・非 10 進分母は最近接偶数丸め＋飽和）として動作します。
+  - `Display`・補間書式指定（既定分数表記、および `.Nf`／`.Ne` による最近接偶数丸め 10 進小数／指数表記）・`Parse`（`"p/q"`・整数・小数・指数表記を受理し既約化）・`Hash`・`const`／`const def` コンパイル時評価・`Json`（整数は JSON 数値、非整数は文字列 `"p/q"` で無損失往復し、入力時は JSON 数値トークンも厳密受理）・`Monoids.Sum`／`Monoids.Product`／`MaxOf`／`MinOf` に対応します。公開 C／WASM ABI では内部の不変条件（$d \ge 1$・対称範囲）を保護するため直接公開せず（`E1008`）、境界ではタプルまたは整数へ明示変換します。
+- **`Rational` 組み込みモジュール**: `make`・`checked_make`・`num`・`den`・`to_pair`・`reciprocal`・`checked_reciprocal`・`checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`powi`・`abs`・`floor`・`ceil`・`trunc`・`round`・`round_even`・`approximate`（Stern–Brocot 木による指定最大分母以下の最良有理近似）を提供します。
+
 ### f16 の計算経路
 
 `f16` の `+`、`-`、`*`、`/`、比較、`Math.sqrt`、および `f32`／`f64` との `as` は、ビルドごとにコンパイル時に一度だけ決まる次のいずれかの経路で処理されます。経路が違っても結果のビットは同一です。丸め、非正規化数、符号付きゼロ、オーバーフロー（無限大）に加え、NaN の符号と quiet 化、ペイロードの破棄も同じです。
@@ -5814,7 +5835,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E0004` | `bare_range_in_for_rejected`, `legacy_lambda_rejected`, `short_literal_suffix_rejected`, `symbolic_borrow_rejected`, `symbolic_deref_rejected`, `symbolic_reference_type_rejected` |
 | `E1001` | `duplicate_and_binding`, `duplicate_derived_class`, `duplicate_export_name`, `duplicate_extern_declaration`, `duplicate_function_definition`, `duplicate_function_signature`, `duplicate_interface_method`, `duplicate_name`, `duplicate_objc_member`, `duplicate_objc_runtime_name`, `duplicate_objc_selector`, `objc_member_reserved` |
 | `E1002` | `class_has_no_method`, `objc_super_unknown_member`, `unknown_function`, `unknown_length_constant`, `unknown_module_member`, `unknown_union_case`, `unknown_value` |
-| `E1003` | `active_recognizer_result`, `anonymous_union_not_member`, `anonymous_union_not_subset`, `fixed_array_literal_length`, `fixed_point_literal_inexact`, `fixed_point_literal_out_of_range`, `fixed_point_scale_out_of_range`, `format_spec_type_mismatch`, `format_spec_type_unknown`, `index_component_type`, `index_not_integer`, `index_ref_on_value`, `interface_base_not_interface`, `objc_block_function_type`, `objc_class_base_not_class`, `objc_impl_type`, `objc_literal_type`, `objc_not_conforming`, `objc_not_superclass`, `objc_override_mismatch`, `objc_protocol_member_mismatch`, `objc_protocol_not_protocol`, `type_mismatch` |
+| `E1003` | `active_recognizer_result`, `anonymous_union_not_member`, `anonymous_union_not_subset`, `fixed_array_literal_length`, `fixed_point_literal_inexact`, `fixed_point_literal_out_of_range`, `fixed_point_scale_out_of_range`, `format_spec_type_mismatch`, `format_spec_type_unknown`, `index_component_type`, `index_not_integer`, `index_ref_on_value`, `interface_base_not_interface`, `objc_block_function_type`, `objc_class_base_not_class`, `objc_impl_type`, `objc_literal_type`, `objc_not_conforming`, `objc_not_superclass`, `objc_override_mismatch`, `objc_protocol_member_mismatch`, `objc_protocol_not_protocol`, `rational_literal_out_of_range`, `type_mismatch` |
 | `E1004` | `ambiguous_builder_alias`, `ambiguous_name`, `ambiguous_pattern_name`, `dyn_needs_type_class`, `empty_list_needs_annotation`, `expected_length`, `fixed_point_scale_arity`, `length_used_as_type`, `not_a_record_type`, `repeated_module_name`, `std_item_missing`, `type_argument_count`, `type_used_as_length`, `unknown_type_name` |
 | `E1005` | `array_slice_with_step`, `atomic_element_type`, `builtin_index_one_component`, `call_non_function`, `capture_exclusive_in_reusable_function`, `capture_rc_in_function_value`, `capture_sync_primitive_in_function_value`, `capture_unsendable_in_function_value`, `collection_element_exclusive_borrow`, `com_target_not_interface`, `compound_assign_unsupported_target`, `cpu_function_wide_vector_boundary`, `deref_non_reference`, `exclusive_slice_whole_array_parameter`, `fixed_array_init_annotation`, `fixed_slice_source`, `for_over_fixed_array`, `for_source_not_iterable`, `from_end_needs_length`, `function_constraint_unresolvable`, `function_constraint_unsatisfied`, `index_non_indexable`, `invalid_length_constant`, `misplaced_mut_convention`, `misplaced_own_convention`, `mut_parameter_needs_edition_2027`, `new_on_fixed_array`, `no_instance`, `no_instance_for_operator`, `no_wider_integer`, `objc_block_not_function`, `objc_literal_argument`, `objc_state_target_not_export_class`, `objc_target_not_class`, `range_as_value`, `rec_function_captures_generic`, `record_update_non_record`, `shared_container_exclusive_borrow`, `simd_lane_count_mismatch`, `simd_operation_vector_type`, `slice_non_array`, `slice_of_fixed_array`, `std_representation_mismatch`, `unsized_slice_type_position`, `use_requires_drop`, `zstring_literal_argument`, `zstring_literal_interior_nul`, `zutf8string_literal_argument`, `zutf8string_literal_interior_nul` |
 | `E1006` | `active_pattern_argument_count`, `active_recognizer_parameters`, `definition_parameter_count_mismatch`, `instance_method_parameter_count`, `owned_function_parameter_count`, `too_many_arguments_applied` |

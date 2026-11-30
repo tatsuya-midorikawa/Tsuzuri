@@ -7,7 +7,7 @@
 | 規模 | M（Phase 1: 状態の記録と固定のテスト、CET の既定。Phase 2: CFG の表の既定と検査の opt-in） |
 | 依存 | W07（Phase 2: W25） |
 | 後続 | – |
-| 状態 | doing |
+| 状態 | done（2026-11-30。Phase 1・2 完遂） |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認。2026-11-30 に HEAD `39579a23`（W05・W25・W35 実装済み）へ最新化し、Phase 1〜2 を一括実装） |
 | 承認 | 承認済み（利用者指示により D1〜D3 および Phase 1〜2 全フェーズ承認） |
 | 改善する劣位 | 硬化の状態が記録も検査もされていない。ツールチェーンの更新で既定が外れても気づかない。CET のシャドウスタックと CFG は、Tsuzuri が作る実行ファイルでは一度も有効になっていない |
@@ -163,3 +163,11 @@ GUI のアプリは、シェルの拡張・COM のサーバー・IME など、�
 | D4 | CFG の検査（旗 2）は opt-in | 間接呼び出しごとに検査の呼び出しが入る。Tsuzuri の関数値はメモリ安全な値から作られ、書き換えの経路が無いので、利益は W25 の外部の vtable に偏る | 既定案（実装者はこの案に従う） |
 | D5 | ASLR・`HIGH_ENTROPY_VA`・DEP の旗は渡さず、テストで固定する | 両方のツールチェーンの既定で有効。旗を渡すとリンクの命令とキャッシュが変わるだけで、既定が外れればテストが落ちる | 既定案（実装者はこの案に従う） |
 | D6 | 同梱の MinGW は CET・CFG を付けない（文書に書く） | zig 0.16 が旗を拒否し、CRT に load config が無い。ツールチェーンの外で PE を書き換えるのは検証の範囲が広すぎる | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-11-30、コミット `dbaea601`）
+
+- **Phase 1・2 全項目完遂**:
+  - `--cet-compat <on|off>`（Windows x64 MSVC 実行ファイル・DLL で既定 `on`、`/CETCOMPAT`）および `--cf-guard <off|tables|checks>`（Windows MSVC 実行ファイル・DLL・object・LLVM 出力で既定 `tables`、`cfguard` module flag `1`/`2` と `/guard:cf`、非対応ターゲットでの明示指定は `E2000` `windows_hardening_unavailable`）を実装した。
+  - 実装中の実機検証で、W35 の `src/runtime/trap.c`（`Domain.run`・`--trap-mode return`）が `setjmp`/`longjmp` を使用しており、C ランタイム側を `-Xclang -cfguard-no-checks`（`checks` 時は `-Xclang -cfguard`）なしでコンパイルすると `.gljmp$y`（`GuardLongJumpTargetTable`）が欠落して `/guard:cf` 下で `0xC0000409` 終了する不具合を発見し、`windows_c_cfguard_args` を `driver.rs`・`test_runner.rs` に渡すことで解決した。
+  - AMD Ryzen AI 7 PRO 350（Windows 11 x64、`IsUserCetAvailableInEnvironment == 1`）実機において、ハードウェア CET シャドウスタック有効化（`EnableUserShadowStack=1`）および `/guard:cf`（`tables`・`checks`）下で PE ヘッダー（`HIGH_ENTROPY_VA`・`DYNAMIC_BASE`・`NX_COMPAT`・`CET_COMPAT`・`GUARD_CF`・`CF_INSTRUMENTED`・`CF_FUNCTION_TABLE_PRESENT`・`CF_LONGJUMP_TABLE_PRESENT`）、GUI `WndProc`、コールバック、W25 COM 間接呼び出し、Fiber `tzroutine`、`Domain.run`、`--trap-mode return`、および `--emit shared` DLL の全検証が通過した（`--cf-guard` 9 サンプル間接呼び出し計測: `off` `166.965 us`、`tables` `147.790 us`、`checks` `193.769 us`）。
+

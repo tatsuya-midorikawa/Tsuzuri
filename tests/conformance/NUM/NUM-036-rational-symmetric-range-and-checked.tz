@@ -1,0 +1,9 @@
+test "symmetric bounds invert without overflow and @checked catches overflow" =
+    let top = Rational.make 9223372036854775807i64 1i64
+    let tiny = Rational.reciprocal (-top)
+    Test.equal (ref (-top)) (ref (1r64 / tiny))
+    let caught = try @checked (top + 1r64) with | e is Exception.OverflowException -> e
+    Test.is_true (Result.is_error (ref caught))
+
+// rule: NUM-036
+// expect: tests-pass 1

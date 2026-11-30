@@ -176,7 +176,7 @@ impl Hash for Fingerprint<'_> {
             Type::Variable(name) => name.hash(state),
             Type::Infer(id) => id.hash(state),
             Type::Integer(bits, signed) => (bits, signed).hash(state),
-            Type::Binary(bits) | Type::Decimal(bits) => bits.hash(state),
+            Type::Binary(bits) | Type::Decimal(bits) | Type::Rational(bits) => bits.hash(state),
             Type::FixedPoint(bits, scale) => {
                 bits.hash(state);
                 Fingerprint(scale).hash(state);

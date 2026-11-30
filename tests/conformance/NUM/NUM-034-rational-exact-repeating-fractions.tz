@@ -1,0 +1,12 @@
+test "0.1 + 0.2 == 0.3 on r64 and r128" =
+    Test.equal (ref 0.3r64) (ref (0.1r64 + 0.2r64))
+    Test.equal (ref 0.3r128) (ref (0.1r128 + 0.2r128))
+
+test "repeating fractions invert without rounding error" =
+    let q64 = (1r64 / 3r64 + 1r64 / 7r64) * 21r64
+    let q128 = (1r128 / 97r128) * 97r128
+    Test.equal (ref 10r64) (ref q64)
+    Test.equal (ref 1r128) (ref q128)
+
+// rule: NUM-034
+// expect: tests-pass 2

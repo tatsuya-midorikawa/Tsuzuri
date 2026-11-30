@@ -268,6 +268,7 @@ diagnostic_kinds! {
         (ObjcOverrideMismatch, "objc_override_mismatch", "E1003"),
         (ObjcProtocolMemberMismatch, "objc_protocol_member_mismatch", "E1003"),
         (ObjcProtocolNotProtocol, "objc_protocol_not_protocol", "E1003"),
+        (RationalLiteralOutOfRange, "rational_literal_out_of_range", "E1003"),
         (TypeMismatch, "type_mismatch", "E1003"),
         // E1004
         (AmbiguousBuilderAlias, "ambiguous_builder_alias", "E1004"),

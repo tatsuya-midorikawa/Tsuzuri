@@ -76,6 +76,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("Process", 1),
     ("Random", 28),
     ("RandomTensor", 21),
+    // Operator extension instances only; `Rational.*` functions are compiler builtins.
+    ("Rational", 0),
     ("ReceiveOnly", 0),
     ("Regex", 25),
     ("RegexText", 0),

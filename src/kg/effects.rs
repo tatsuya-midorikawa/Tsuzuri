@@ -242,6 +242,26 @@ pub(crate) fn builtin_effect(builtin: Builtin) -> Option<&'static str> {
         | FixedRound
         | FixedRoundEven
         | FixedScalarDiv
+        | RationalMake
+        | RationalCheckedMake
+        | RationalNum
+        | RationalDen
+        | RationalToPair
+        | RationalReciprocal
+        | RationalCheckedReciprocal
+        | RationalAbs
+        | RationalPowi
+        | RationalFloor
+        | RationalCeil
+        | RationalTrunc
+        | RationalRound
+        | RationalRoundEven
+        | RationalCheckedAdd
+        | RationalCheckedSub
+        | RationalCheckedMul
+        | RationalCheckedDiv
+        | RationalApproximate
+        | RationalScalarOp
         | DynOf
         | ListCons
         | ListTail

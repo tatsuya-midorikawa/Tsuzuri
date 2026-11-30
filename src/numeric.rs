@@ -4,9 +4,9 @@ use rustc_apfloat::{Float, Round, Status};
 use crate::check::Type;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 
-pub const NUMERIC_NAMES: [&str; 20] = [
+pub const NUMERIC_NAMES: [&str; 22] = [
     "i8", "i16", "i32", "i64", "i128", "i8u", "i16u", "i32u", "i64u", "i128u", "f16", "f32", "f64",
-    "f128", "d32", "d64", "d128", "ubyte", "sbyte", "byte",
+    "f128", "d32", "d64", "d128", "r64", "r128", "ubyte", "sbyte", "byte",
 ];
 
 /// The short literal suffixes and the type each one names (`86uy` is `86i8u`).
@@ -199,13 +199,16 @@ pub fn primitive(name: &str) -> Option<Type> {
         _ if name.starts_with('d') && is_numeric_name(name) => {
             Type::Decimal(name[1..].parse().unwrap())
         }
+        _ if name.starts_with('r') && is_numeric_name(name) => {
+            Type::Rational(name[1..].parse().unwrap())
+        }
         _ => return crate::simd::SimdType::named(name).map(Type::Simd),
     })
 }
 
 pub fn literal_parts(text: &str) -> (&str, Option<&str>) {
     for name in NUMERIC_NAMES {
-        if text.starts_with("0x") && name.starts_with(['f', 'd']) {
+        if text.starts_with("0x") && name.starts_with(['f', 'd', 'r']) {
             continue;
         }
         if let Some(number) = text.strip_suffix(name) {
@@ -213,6 +216,498 @@ pub fn literal_parts(text: &str) -> (&str, Option<&str>) {
         }
     }
     (text, None)
+}
+
+/// D16: symmetric magnitude bound `2^(bits - 1) - 1` (`i64::MAX` for `r64`, `i128::MAX` for `r128`).
+pub const fn rational_max_mag(bits: u16) -> u128 {
+    match bits {
+        64 => i64::MAX as u128,
+        128 => i128::MAX as u128,
+        _ => unreachable!(),
+    }
+}
+
+/// D16: Stein's Binary GCD on `u128`.
+pub fn binary_gcd128(mut u: u128, mut v: u128) -> u128 {
+    if u == 0 {
+        return v;
+    }
+    if v == 0 {
+        return u;
+    }
+    let shift = (u | v).trailing_zeros();
+    u >>= u.trailing_zeros();
+    loop {
+        v >>= v.trailing_zeros();
+        if u > v {
+            std::mem::swap(&mut u, &mut v);
+        }
+        v -= u;
+        if v == 0 {
+            return u << shift;
+        }
+    }
+}
+
+/// D16: canonicalizes `(num, den)` and validates `|p| <= 2^(bits-1)-1 && 1 <= d <= 2^(bits-1)-1`.
+/// Returns `Err(true)` on division by zero (`den == 0`), `Err(false)` on range overflow.
+pub fn rational_canonical_checked(bits: u16, num: i128, den: i128) -> Result<(i128, i128), bool> {
+    if den == 0 {
+        return Err(true);
+    }
+    if num == 0 {
+        return Ok((0, 1));
+    }
+    let neg = (num < 0) ^ (den < 0);
+    let mut mn = num.unsigned_abs();
+    let mut md = den.unsigned_abs();
+    let g = binary_gcd128(mn, md);
+    if g > 1 {
+        mn /= g;
+        md /= g;
+    }
+    let max_mag = rational_max_mag(bits);
+    if mn > max_mag || md > max_mag {
+        return Err(false);
+    }
+    let sn = if neg { -(mn as i128) } else { mn as i128 };
+    Ok((sn, md as i128))
+}
+
+fn big_mul_small(limbs: &mut Vec<u64>, m: u64) {
+    let mut carry = 0u128;
+    for w in limbs.iter_mut() {
+        let p = u128::from(*w) * u128::from(m) + carry;
+        *w = p as u64;
+        carry = p >> 64;
+    }
+    if carry != 0 {
+        limbs.push(carry as u64);
+    }
+}
+
+fn big_add_small(limbs: &mut Vec<u64>, add: u64) {
+    let mut carry = u128::from(add);
+    for w in limbs.iter_mut() {
+        if carry == 0 {
+            return;
+        }
+        let s = u128::from(*w) + carry;
+        *w = s as u64;
+        carry = s >> 64;
+    }
+    if carry != 0 {
+        limbs.push(carry as u64);
+    }
+}
+
+fn big_rem_small(limbs: &[u64], d: u64) -> u64 {
+    let mut rem = 0u128;
+    for &w in limbs.iter().rev() {
+        rem = ((rem << 64) | u128::from(w)) % u128::from(d);
+    }
+    rem as u64
+}
+
+fn big_div_small(limbs: &mut Vec<u64>, d: u64) {
+    let mut rem = 0u128;
+    for w in limbs.iter_mut().rev() {
+        let cur = (rem << 64) | u128::from(*w);
+        *w = (cur / u128::from(d)) as u64;
+        rem = cur % u128::from(d);
+    }
+    while limbs.last() == Some(&0) {
+        limbs.pop();
+    }
+}
+
+fn big_to_u128(limbs: &[u64]) -> Option<u128> {
+    match limbs.len() {
+        0 => Some(0),
+        1 => Some(u128::from(limbs[0])),
+        2 => Some((u128::from(limbs[1]) << 64) | u128::from(limbs[0])),
+        _ => None,
+    }
+}
+
+/// D16: parses an integer or decimal/scientific literal directly into an exact canonical rational
+/// `(num, den)` without any binary floating-point intermediate, rejecting values whose reduced
+/// fraction falls outside `[-M_W, M_W]` / `[1, M_W]` (`rational_literal_out_of_range`).
+pub fn rational_literal(
+    text: &str,
+    bits: u16,
+    negative: bool,
+    span: Span,
+) -> Result<(i128, i128), Diagnostic> {
+    let type_label = format!("r{bits}");
+    let out_of_range = || {
+        Diagnostic::of(
+            DiagnosticKind::RationalLiteralOutOfRange,
+            format!("rational literal is outside the range of {type_label}"),
+            span,
+        )
+    };
+    let max_mag = rational_max_mag(bits);
+    let clean = text.replace('_', "");
+    if clean.starts_with("0x")
+        || clean.starts_with("0X")
+        || clean.starts_with("0b")
+        || clean.starts_with("0B")
+    {
+        let radix = if clean.starts_with("0x") || clean.starts_with("0X") {
+            16
+        } else {
+            2
+        };
+        let mag = u128::from_str_radix(&clean[2..], radix).map_err(|_| out_of_range())?;
+        if mag == 0 {
+            return Ok((0, 1));
+        }
+        if mag > max_mag {
+            return Err(out_of_range());
+        }
+        let sn = if negative {
+            -(mag as i128)
+        } else {
+            mag as i128
+        };
+        return Ok((sn, 1));
+    }
+    let (mantissa, exp_part) = match clean.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().map_err(|_| out_of_range())?),
+        None => (clean.as_str(), 0i64),
+    };
+    let fractional = mantissa.split_once('.').map_or(0usize, |(_, f)| f.len());
+    let digits_all = mantissa.replace('.', "");
+    if digits_all.is_empty() || !digits_all.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Diagnostic::of(
+            DiagnosticKind::InvalidFloatLiteral,
+            "invalid rational literal",
+            span,
+        ));
+    }
+    let trimmed_lead = digits_all.trim_start_matches('0');
+    if trimmed_lead.is_empty() {
+        return Ok((0, 1));
+    }
+    let trimmed = trimmed_lead.trim_end_matches('0');
+    let trailing_zeros = (trimmed_lead.len() - trimmed.len()) as i64;
+    let effective_exp = exp_part
+        .checked_sub(fractional as i64)
+        .and_then(|e| e.checked_add(trailing_zeros))
+        .ok_or_else(out_of_range)?;
+
+    let mut num = Vec::<u64>::new();
+    for b in trimmed.bytes() {
+        big_mul_small(&mut num, 10);
+        big_add_small(&mut num, u64::from(b - b'0'));
+    }
+    if effective_exp >= 0 {
+        if effective_exp > 40 {
+            return Err(out_of_range());
+        }
+        for _ in 0..effective_exp {
+            big_mul_small(&mut num, 10);
+            if num.len() > 2 {
+                return Err(out_of_range());
+            }
+        }
+        let mn = big_to_u128(&num).ok_or_else(out_of_range)?;
+        if mn > max_mag {
+            return Err(out_of_range());
+        }
+        let sn = if negative { -(mn as i128) } else { mn as i128 };
+        return Ok((sn, 1));
+    }
+
+    let k = (-effective_exp) as u64;
+    // Strip up to `k` factors of 2 and 5 from `num`; remaining powers form the reduced denominator.
+    let mut rem2 = k;
+    while rem2 > 0 && num.first().is_some_and(|w| w & 1 == 0) {
+        big_div_small(&mut num, 2);
+        rem2 -= 1;
+    }
+    let mut rem5 = k;
+    while rem5 > 0 && big_rem_small(&num, 5) == 0 {
+        big_div_small(&mut num, 5);
+        rem5 -= 1;
+    }
+    if rem2 >= u64::from(bits) || rem5 > 55 {
+        return Err(out_of_range());
+    }
+    let mn = big_to_u128(&num).ok_or_else(out_of_range)?;
+    if mn > max_mag {
+        return Err(out_of_range());
+    }
+    let p2 = 1u128 << rem2;
+    let p5 = 5u128.checked_pow(rem5 as u32).ok_or_else(out_of_range)?;
+    let md = p2.checked_mul(p5).ok_or_else(out_of_range)?;
+    if md > max_mag {
+        return Err(out_of_range());
+    }
+    let sn = if negative { -(mn as i128) } else { mn as i128 };
+    Ok((sn, md as i128))
+}
+
+/// D16: exact compile-time rational arithmetic (`0=add, 1=sub, 2=mul, 3=div, 4=rem`) for `const` / `const def`.
+/// Returns `Err(true)` on division by zero, `Err(false)` on symmetric-range overflow.
+pub fn rational_op_const(
+    bits: u16,
+    a: (i128, i128),
+    b: (i128, i128),
+    op: u8,
+) -> Result<(i128, i128), bool> {
+    let (na, da) = rational_canonical_checked(bits, a.0, a.1)?;
+    let (nb, db) = rational_canonical_checked(bits, b.0, b.1)?;
+    if matches!(op, 3 | 4) && nb == 0 {
+        return Err(true);
+    }
+    let max_mag = rational_max_mag(bits);
+    let mut neg_a = na < 0;
+    let mut neg_b = nb < 0;
+    let ma = na.unsigned_abs();
+    let mut mb = nb.unsigned_abs();
+    let cda = da.unsigned_abs();
+    let mut cdb = db.unsigned_abs();
+
+    let mul256 = |x: u128, y: u128| -> [u64; 4] {
+        let (x0, x1) = (x as u64, (x >> 64) as u64);
+        let (y0, y1) = (y as u64, (y >> 64) as u64);
+        let p00 = u128::from(x0) * u128::from(y0);
+        let p01 = u128::from(x0) * u128::from(y1);
+        let p10 = u128::from(x1) * u128::from(y0);
+        let p11 = u128::from(x1) * u128::from(y1);
+        let mid = (p00 >> 64) + u128::from(p01 as u64) + u128::from(p10 as u64);
+        let hi = (mid >> 64) + (p01 >> 64) + (p10 >> 64) + u128::from(p11 as u64);
+        [
+            p00 as u64,
+            mid as u64,
+            hi as u64,
+            ((hi >> 64) + (p11 >> 64)) as u64,
+        ]
+    };
+    let cmp256 = |x: &[u64; 4], y: &[u64; 4]| -> std::cmp::Ordering {
+        for i in (0..4).rev() {
+            if x[i] != y[i] {
+                return x[i].cmp(&y[i]);
+            }
+        }
+        std::cmp::Ordering::Equal
+    };
+    let add256 = |x: [u64; 4], y: [u64; 4]| -> [u64; 4] {
+        let mut out = [0u64; 4];
+        let mut c = 0u128;
+        for i in 0..4 {
+            let s = u128::from(x[i]) + u128::from(y[i]) + c;
+            out[i] = s as u64;
+            c = s >> 64;
+        }
+        out
+    };
+    let sub256 = |x: [u64; 4], y: [u64; 4]| -> [u64; 4] {
+        let mut out = [0u64; 4];
+        let mut b = 0u64;
+        for i in 0..4 {
+            let (d1, o1) = x[i].overflowing_sub(y[i]);
+            let (d2, o2) = d1.overflowing_sub(b);
+            out[i] = d2;
+            b = u64::from(o1 || o2);
+        }
+        out
+    };
+    let bits256 = |x: &[u64; 4]| -> u32 {
+        for i in (0..4).rev() {
+            if x[i] != 0 {
+                return (i as u32) * 64 + (64 - x[i].leading_zeros());
+            }
+        }
+        0
+    };
+    let shl256 = |x: [u64; 4], s: u32| -> [u64; 4] {
+        if s == 0 {
+            return x;
+        }
+        let words = (s / 64) as usize;
+        let b = s % 64;
+        let mut out = [0u64; 4];
+        for i in (0..4).rev() {
+            let mut v = if i >= words { x[i - words] } else { 0 };
+            if b != 0 && i > words {
+                v = (v << b) | (x[i - words - 1] >> (64 - b));
+            } else if b != 0 {
+                v <<= b;
+            }
+            out[i] = v;
+        }
+        out
+    };
+    let shr1_256 = |x: [u64; 4]| -> [u64; 4] {
+        [
+            (x[0] >> 1) | (x[1] << 63),
+            (x[1] >> 1) | (x[2] << 63),
+            (x[2] >> 1) | (x[3] << 63),
+            x[3] >> 1,
+        ]
+    };
+    let divmod256 = |mut rem: [u64; 4], den: [u64; 4]| -> ([u64; 4], [u64; 4]) {
+        let mut q = [0u64; 4];
+        let rb = bits256(&rem);
+        let db = bits256(&den);
+        if rb < db {
+            return (q, rem);
+        }
+        let dist = rb - db;
+        let mut d = shl256(den, dist);
+        for i in (0..=dist).rev() {
+            if cmp256(&rem, &d).is_ge() {
+                rem = sub256(rem, d);
+                q[(i / 64) as usize] |= 1u64 << (i % 64);
+            }
+            d = shr1_256(d);
+        }
+        (q, rem)
+    };
+    let from128 = |v: u128| -> [u64; 4] { [v as u64, (v >> 64) as u64, 0, 0] };
+    let to128 = |x: [u64; 4]| -> Option<u128> {
+        if x[2] != 0 || x[3] != 0 {
+            None
+        } else {
+            Some((u128::from(x[1]) << 64) | u128::from(x[0]))
+        }
+    };
+
+    if op == 2 || op == 3 {
+        if op == 3 {
+            std::mem::swap(&mut mb, &mut cdb);
+        }
+        if ma == 0 || mb == 0 {
+            return Ok((0, 1));
+        }
+        let g1 = binary_gcd128(ma, cdb);
+        let g2 = binary_gcd128(mb, cda);
+        let pn = to128(mul256(ma / g1, mb / g2)).ok_or(false)?;
+        let pd = to128(mul256(cda / g2, cdb / g1)).ok_or(false)?;
+        if pn > max_mag || pd > max_mag {
+            return Err(false);
+        }
+        let neg = neg_a ^ neg_b;
+        return Ok((if neg { -(pn as i128) } else { pn as i128 }, pd as i128));
+    }
+
+    if op == 4 {
+        if ma == 0 {
+            return Ok((0, 1));
+        }
+        let mut g = binary_gcd128(cda, cdb);
+        let mut ua = cda / g;
+        let mut ub = cdb / g;
+        let (_, mut rem) = divmod256(mul256(ma, ub), mul256(mb, ua));
+        if rem == [0, 0, 0, 0] {
+            return Ok((0, 1));
+        }
+        for factor in [&mut ua, &mut ub, &mut g] {
+            if *factor > 1 {
+                let (_, r) = divmod256(rem, from128(*factor));
+                let gf = binary_gcd128(to128(r).unwrap(), *factor);
+                if gf > 1 {
+                    rem = divmod256(rem, from128(gf)).0;
+                    *factor /= gf;
+                }
+            }
+        }
+        let rn = to128(rem).ok_or(false)?;
+        let pd_mid = to128(mul256(ua, ub)).ok_or(false)?;
+        let pd = to128(mul256(pd_mid, g)).ok_or(false)?;
+        if rn > max_mag || pd > max_mag {
+            return Err(false);
+        }
+        return Ok((if neg_a { -(rn as i128) } else { rn as i128 }, pd as i128));
+    }
+
+    if op == 1 {
+        neg_b = !neg_b;
+    }
+    let _ = &mut neg_a;
+    if ma == 0 {
+        return Ok((if neg_b { -(mb as i128) } else { mb as i128 }, cdb as i128));
+    }
+    if mb == 0 {
+        return Ok((if neg_a { -(ma as i128) } else { ma as i128 }, cda as i128));
+    }
+    let g = binary_gcd128(cda, cdb);
+    let ua = cda / g;
+    let ub = cdb / g;
+    let t1 = mul256(ma, ub);
+    let t2 = mul256(mb, ua);
+    let (mut mag_n, neg) = if neg_a == neg_b {
+        (add256(t1, t2), neg_a)
+    } else if cmp256(&t1, &t2).is_ge() {
+        (sub256(t1, t2), neg_a)
+    } else {
+        (sub256(t2, t1), neg_b)
+    };
+    if mag_n == [0, 0, 0, 0] {
+        return Ok((0, 1));
+    }
+    if g > 1 {
+        let (_, r) = divmod256(mag_n, from128(g));
+        let g2 = binary_gcd128(to128(r).unwrap(), g);
+        if g2 > 1 {
+            mag_n = divmod256(mag_n, from128(g2)).0;
+            cdb /= g2;
+        }
+    }
+    let rn = to128(mag_n).ok_or(false)?;
+    let pd = to128(mul256(ua, cdb)).ok_or(false)?;
+    if rn > max_mag || pd > max_mag {
+        return Err(false);
+    }
+    Ok((if neg { -(rn as i128) } else { rn as i128 }, pd as i128))
+}
+
+/// D16: exact 256-bit comparison of two rationals `a` and `b`.
+pub fn rational_cmp_const(a: (i128, i128), b: (i128, i128)) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    if a.0 == 0 && b.0 == 0 {
+        return Equal;
+    }
+    if a.0 == 0 {
+        return if b.0 < 0 { Greater } else { Less };
+    }
+    if b.0 == 0 {
+        return if a.0 < 0 { Less } else { Greater };
+    }
+    let neg_a = a.0 < 0;
+    let neg_b = b.0 < 0;
+    if neg_a != neg_b {
+        return if neg_a { Less } else { Greater };
+    }
+    let mul = |x: u128, y: u128| -> [u64; 4] {
+        let (x0, x1) = (x as u64, (x >> 64) as u64);
+        let (y0, y1) = (y as u64, (y >> 64) as u64);
+        let p00 = u128::from(x0) * u128::from(y0);
+        let p01 = u128::from(x0) * u128::from(y1);
+        let p10 = u128::from(x1) * u128::from(y0);
+        let p11 = u128::from(x1) * u128::from(y1);
+        let mid = (p00 >> 64) + u128::from(p01 as u64) + u128::from(p10 as u64);
+        let hi = (mid >> 64) + (p01 >> 64) + (p10 >> 64) + u128::from(p11 as u64);
+        [
+            p00 as u64,
+            mid as u64,
+            hi as u64,
+            ((hi >> 64) + (p11 >> 64)) as u64,
+        ]
+    };
+    let lhs = mul(a.0.unsigned_abs(), b.1.unsigned_abs());
+    let rhs = mul(b.0.unsigned_abs(), a.1.unsigned_abs());
+    let mut ord = Equal;
+    for i in (0..4).rev() {
+        if lhs[i] != rhs[i] {
+            ord = lhs[i].cmp(&rhs[i]);
+            break;
+        }
+    }
+    if neg_a { ord.reverse() } else { ord }
 }
 
 fn binary_bits<F: Float>(text: &str, span: Span) -> Result<u128, Diagnostic> {

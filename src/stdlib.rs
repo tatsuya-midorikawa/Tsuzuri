@@ -52,6 +52,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("std/Process.tz", include_str!("../std/Process.tz")),
     ("std/Path.tz", include_str!("../std/Path.tz")),
     ("std/Random.tz", include_str!("../std/Random.tz")),
+    ("std/Rational.tz", include_str!("../std/Rational.tz")),
     ("std/Regex.tz", include_str!("../std/Regex.tz")),
     ("std/Result.tc", include_str!("../std/Result.tc")),
     ("std/Seq.tz", include_str!("../std/Seq.tz")),
@@ -145,6 +146,7 @@ pub const RESERVED_MODULES: &[&str] = &[
     "Exception",
     "BigInt",
     "Fixed",
+    "Rational",
     "FixedArray",
     "Dyn",
     "Arena",
@@ -530,6 +532,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "Rational",
+        names: &["Rational", "r64", "r128"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "RegexText",
         names: &["RegexText"],
         aliases: &[],
@@ -796,11 +804,18 @@ pub fn sources_for<'a>(
                 {
                     index += 1;
                 }
-                // Module names are capitalized; the lowercase words that matter are builder aliases.
-                if start < index
-                    && (bytes[start].is_ascii_uppercase() || aliases.contains(&&text[start..index]))
-                {
-                    words.insert(&text[start..index]);
+                // Module names are capitalized; the lowercase words that matter are builder aliases
+                // and exact numeric type names/suffixes (`fix64`, `r64`, `1e2r64`).
+                if start < index {
+                    let word = &text[start..index];
+                    if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
+                        words.insert(word);
+                    } else if let Some(rest) = word.strip_prefix(['e', 'E']) {
+                        let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+                        if aliases.contains(&tail) {
+                            words.insert(tail);
+                        }
+                    }
                 }
             } else {
                 index += 1;
@@ -1015,6 +1030,7 @@ mod tests {
                             .strip_prefix(&format!("{}.", module.module))
                             .unwrap_or(head);
                         (module.module == "Fixed" && matches!(head, "fix64" | "fix128"))
+                            || (module.module == "Rational" && matches!(head, "r64" | "r128"))
                             || program
                                 .records
                                 .iter()
@@ -1168,7 +1184,7 @@ mod tests {
 
     #[test]
     fn reserves_the_d07_table() {
-        assert_eq!(RESERVED_MODULES.len(), 94);
+        assert_eq!(RESERVED_MODULES.len(), 95);
         assert!(RESERVED_MODULES.iter().all(|name| is_reserved_module(name)));
         assert!(is_reserved_module("Matrix"));
         assert!(is_reserved_module("MatrixView"));

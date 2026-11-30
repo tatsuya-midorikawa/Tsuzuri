@@ -1013,6 +1013,10 @@ fn fields(ty: &Type, module: &CheckedModule) -> Vec<(String, Type)> {
             .enumerate()
             .map(|(index, ty)| (index.to_string(), ty.clone()))
             .collect(),
+        Type::Rational(bits) => vec![
+            ("num".into(), Type::Integer(*bits, true)),
+            ("den".into(), Type::Integer(*bits, true)),
+        ],
         // A16 D11: a structure with members `0` to `N-1`, as a tuple.
         Type::FixedArray(element, _) => (0..fixed_length(ty))
             .map(|index| (index.to_string(), (**element).clone()))
@@ -1055,6 +1059,10 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
         | Type::Binary(bits)
         | Type::Decimal(bits)
         | Type::FixedPoint(bits, _) => (usize::from(*bits) / 8, usize::from(*bits) / 8),
+        Type::Rational(bits) => {
+            let comp = usize::from(*bits) / 8;
+            (comp * 2, comp)
+        }
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),
         Type::Utf8Char => (4, 4),

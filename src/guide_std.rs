@@ -465,6 +465,7 @@ fn builtin_type(ty: &BuiltinType) -> String {
         BuiltinType::SimdMask(vector) => format!("Mask<{}>", builtin_type(vector)),
         BuiltinType::FixedArrayOf(element) => format!("[{}; N]", builtin_type(element)),
         BuiltinType::FixedRawOf(fixed) => format!("Raw<{}>", builtin_type(fixed)),
+        BuiltinType::RationalIntOf(rat) => format!("Int<{}>", builtin_type(rat)),
     }
 }
 
