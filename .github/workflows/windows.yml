@@ -344,15 +344,25 @@ jobs:
       # tuned; its frames were near the 2 MiB of a test thread at opt-level 0, GUIDE D-45), so the whole run keeps 4 MiB per
       # test thread, as targets.yml does. --profile ci is .config/nextest.toml's: no fail-fast, and a test that hangs is killed
       # after 15 minutes.
+      # windows-11-arm runners mount GITHUB_WORKSPACE on either C:\a or D:\a while CARGO_HOME stays on C:\Users\...,
+      # so actions/cache tar relative paths (`../../../Users/...`) break across drives when caching `~/.cargo/bin`.
+      # Keep cargo-nextest inside workspace-relative `target/nextest-bin` (same pattern as `target/llvm-installer`).
       - uses: actions/cache@v6
         id: nextest
         if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
         with:
-          path: ~/.cargo/bin/cargo-nextest.exe
-          key: nextest-0.9.148-${{ runner.os }}-${{ runner.arch }}
+          path: target/nextest-bin
+          key: windows-nextest-0.9.148-${{ runner.os }}-${{ runner.arch }}
       - name: cargo-nextest
-        if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast && steps.nextest.outputs.cache-hit != 'true' }}
-        run: cargo install --locked cargo-nextest --version 0.9.148
+        if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
+        run: |
+          $binDir = Join-Path $PWD 'target\nextest-bin\bin'
+          $exe = Join-Path $binDir 'cargo-nextest.exe'
+          if (-not (Test-Path $exe)) {
+            cargo install --locked cargo-nextest --version 0.9.148 --root target/nextest-bin
+            if ($LASTEXITCODE -ne 0) { throw "cargo install cargo-nextest failed: $LASTEXITCODE" }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
       - name: W3 Rust tests
         if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
         env:
