@@ -442,8 +442,8 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				// is a workspace folder's, which the cache does not decide, and reading it again would ask the user to pick
 				// the folder again.
 				const active = vscode.window.activeTextEditor?.document.uri;
-				const project = active?.scheme === 'file' ? await documentRoot(active, (found, readable, problem) => {
-					if (!readable) { throw problem!; }
+				const project = active?.scheme === 'file' ? await documentRoot(active, (found, _readable, problem) => {
+					if (problem) { throw problem; }
 					return addProject(found.root);
 				}) : addProject(await projectFor());
 				return await run(new vscode.TestRunRequest([project]), cancellation.token, 0);

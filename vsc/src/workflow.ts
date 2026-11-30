@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, inRoot, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, supportsDebug } from './core';
+import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, supportsDebug } from './core';
 import { runCompiler, toolchain } from './toolchain';
 
 /**
@@ -76,7 +76,7 @@ export async function documentProjectError(uri: vscode.Uri, found: ResourceRoot,
 	}
 	document ??= vscode.workspace.textDocuments.find(item => item.uri.scheme === 'file' && item.uri.fsPath === uri.fsPath);
 	// A clean saved document whose file was already unlinked during recursive directory deletion has no project either.
-	if (document && document.isDirty === false && !document.isUntitled && !(await exists(uri.fsPath))) {
+	if (document && document.isDirty === false && !document.isUntitled && !(await filePresent(uri.fsPath))) {
 		return new Error(`The file does not exist: ${uri.fsPath}`);
 	}
 	return undefined;

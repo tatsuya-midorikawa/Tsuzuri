@@ -94,6 +94,14 @@ export async function directoryExists(directory: string): Promise<boolean> {
 }
 
 /**
+ * Whether `file` is still present on disk: as with `directoryExists`, only `ENOENT`/`ENOTDIR` (or a directory at that
+ * path) counts as missing, so permission errors (`EACCES`) are not misclassified as deletion.
+ */
+export async function filePresent(file: string): Promise<boolean> {
+	try { return !(await stat(file)).isDirectory(); } catch (error) { return !missing(error); }
+}
+
+/**
  * What a directory holds, as module discovery reads it from there: whether it contains a project marker or something
  * that makes the discovery fail, whether it is a knowledge graph's directory, and otherwise its counts.
  */
