@@ -520,12 +520,39 @@ impl Platform {
 
 thread_local! {
     static CURRENT: Cell<Platform> = const { Cell::new(Platform::HOST) };
+    static NATIVE_FMA: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The platform whose native IR the current thread is emitting: [`Platform::HOST`] unless a
 /// [`PlatformScope`] is alive.
 pub fn current_platform() -> Platform {
     CURRENT.with(Cell::get)
+}
+
+/// Whether `Math.fma` on `f32`/`f64` lowers to `@llvm.fma` on the current thread: always on
+/// AArch64, and on x86-64 `--cpu native` when [`NativeFmaScope`] enables host FMA3 (NC13 Phase 1).
+pub fn hardware_fma_enabled() -> bool {
+    current_platform().hardware_fma() || NATIVE_FMA.with(Cell::get)
+}
+
+/// Enables or disables host FMA3 lowering for `--cpu native` builds on this thread until dropped.
+#[must_use = "the FMA setting applies only while the scope is alive"]
+pub struct NativeFmaScope {
+    previous: bool,
+}
+
+impl NativeFmaScope {
+    pub fn enter(enabled: bool) -> Self {
+        Self {
+            previous: NATIVE_FMA.with(|flag| flag.replace(enabled)),
+        }
+    }
+}
+
+impl Drop for NativeFmaScope {
+    fn drop(&mut self) {
+        NATIVE_FMA.with(|flag| flag.set(self.previous));
+    }
 }
 
 /// Makes native IR emission on this thread follow `platform` until it is dropped, for the parts
@@ -814,6 +841,16 @@ mod tests {
         });
         assert!(panicked.is_err());
         assert_eq!(current_platform(), Platform::HOST);
+
+        {
+            let _x86 = PlatformScope::enter(linux);
+            assert!(!hardware_fma_enabled());
+            {
+                let _fma = NativeFmaScope::enter(true);
+                assert!(hardware_fma_enabled());
+            }
+            assert!(!hardware_fma_enabled());
+        }
     }
 
     #[test]

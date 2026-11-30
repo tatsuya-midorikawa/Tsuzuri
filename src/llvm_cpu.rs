@@ -2,6 +2,8 @@
 //! function once more for each CPU level it names, with that level's LLVM target features, and
 //! replaces it with a stub that runs the version `tsuzuri_cpu_pick` (`src/runtime/cpu.c`) picks.
 
+use std::cell::Cell;
+
 use super::*;
 use crate::syntax::CPU_TARGETS;
 
@@ -9,15 +11,21 @@ use crate::syntax::CPU_TARGETS;
 pub(super) const MARK: &str = "\"tz-cpu\"=";
 
 /// The LLVM target features of a level of `CPU_TARGETS`.
+/// Levels 2 (`avx2`) and 3 (`avx512`) also carry `+fma`, gated in `cpu.c` on CPUID FMA3 (NC13 Phase 1).
 fn features(level: u8) -> &'static str {
     match level {
         1 => "+sse4.2",
-        2 => "+avx2",
-        3 => "+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl",
+        2 => "+avx2,+fma",
+        3 => "+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+fma",
         4 => "+sve",
         _ => "+sve2",
     }
 }
+
+const SOFT_FMA_F32: &str = "@tz.builtin.Math.fma.f32";
+const SOFT_FMA_F64: &str = "@tz.builtin.Math.fma.f64";
+/// Bitmask of x86-64 `@cpu` levels that guarantee hardware FMA3 (`avx2` = 2, `avx512` = 3).
+const X86_FMA_LEVELS: u8 = (1 << 2) | (1 << 3);
 
 /// The features that `half` operations need in a version for `level`, after a comma. A
 /// `target-features` attribute replaces the features the build was given, so a version would lose
@@ -104,6 +112,42 @@ pub(super) fn multiversion(
         }
     }
     let wide = simd::wide_types(&ir);
+    // Functions in `bodies` that transitively reach the software `Math.fma` wrappers (`f32`/`f64`),
+    // so x86-64 `+fma` clones (`avx2`/`avx512`) lower them to `@llvm.fma.f32`/`@llvm.fma.f64` while
+    // baseline and `sse4.2` clones stay on `@tz_soft_fma` (NC13 Phase 1).
+    let mut reaches_fma = BTreeSet::new();
+    if bodies.contains_key(SOFT_FMA_F32) || bodies.contains_key(SOFT_FMA_F64) {
+        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (&caller, &text) in &bodies {
+            if caller == SOFT_FMA_F32 || caller == SOFT_FMA_F64 {
+                continue;
+            }
+            for line in text.lines().skip(1) {
+                if let Some(call) = call_of(line) {
+                    callers.entry(call.name).or_default().push(caller);
+                }
+            }
+        }
+        let mut queue = Vec::new();
+        for target in [SOFT_FMA_F32, SOFT_FMA_F64] {
+            if let Some(direct) = callers.get(target) {
+                for &caller in direct {
+                    if reaches_fma.insert(caller) {
+                        queue.push(caller);
+                    }
+                }
+            }
+        }
+        while let Some(callee) = queue.pop() {
+            if let Some(direct) = callers.get(callee) {
+                for &caller in direct {
+                    if reaches_fma.insert(caller) {
+                        queue.push(caller);
+                    }
+                }
+            }
+        }
+    }
     // Each marked function's levels and the functions that need versions with it.
     let mut roots = BTreeMap::new();
     let mut members: BTreeMap<&str, u8> = BTreeMap::new();
@@ -148,7 +192,29 @@ pub(super) fn multiversion(
                 }
             }
         }
+        let fma_chosen = chosen & X86_FMA_LEVELS;
+        if fma_chosen != 0 && !reaches_fma.is_empty() {
+            let mut fma_pending = vec![name];
+            let mut fma_seen = BTreeSet::from([name]);
+            while let Some(function) = fma_pending.pop() {
+                for line in bodies[function].lines().skip(1) {
+                    let Some(call) = call_of(line) else {
+                        continue;
+                    };
+                    if reaches_fma.contains(call.name)
+                        && bodies.contains_key(call.name)
+                        && fma_seen.insert(call.name)
+                    {
+                        fma_pending.push(call.name);
+                        if call.name != name {
+                            *members.entry(call.name).or_default() |= fma_chosen;
+                        }
+                    }
+                }
+            }
+        }
     }
+    members.retain(|callee, _| !roots.contains_key(callee));
     // The version of each function at each level, for renaming calls in other versions.
     let has_version = |name: &str, level: u8| {
         roots
@@ -156,6 +222,8 @@ pub(super) fn multiversion(
             .or_else(|| members.get(name))
             .is_some_and(|levels| levels & (1 << level) != 0)
     };
+    let mut used_fma32 = Cell::new(false);
+    let mut used_fma64 = Cell::new(false);
     let mut output = String::with_capacity(ir.len() * 2);
     let mut choices = String::new();
     let mut metadata = String::new();
@@ -237,7 +305,17 @@ pub(super) fn multiversion(
             (callee == name).then(|| baseline.clone())
         }));
         for level in (1..8).filter(|level| chosen & (1 << level) != 0) {
-            output.push_str(&version_at(&text, name, level, f16, &wide, &has_version));
+            output.push_str(&version_at(
+                &text,
+                name,
+                level,
+                f16,
+                &wide,
+                &reaches_fma,
+                &has_version,
+                &used_fma32,
+                &used_fma64,
+            ));
         }
     }
     // The runtime text at the end may lack a final newline; the driver finds `cpu.c`'s use by a
@@ -253,7 +331,10 @@ pub(super) fn multiversion(
                 level,
                 f16,
                 &wide,
+                &reaches_fma,
                 &has_version,
+                &used_fma32,
+                &used_fma64,
             ));
         }
     }
@@ -262,29 +343,52 @@ pub(super) fn multiversion(
     if !output.contains("declare i32 @tsuzuri_cpu_pick(i64)") && !choices.is_empty() {
         output.push_str("declare i32 @tsuzuri_cpu_pick(i64)\n");
     }
+    if *used_fma32.get_mut() && !output.contains("declare float @llvm.fma.f32(") {
+        output.push_str("declare float @llvm.fma.f32(float, float, float)\n");
+    }
+    if *used_fma64.get_mut() && !output.contains("declare double @llvm.fma.f64(") {
+        output.push_str("declare double @llvm.fma.f64(double, double, double)\n");
+    }
     Ok(output)
 }
 
-/// The version of `name` for `level`: its calls that pass wide vectors, and its calls to
-/// itself, go to the versions of the same level.
+/// The version of `name` for `level`: its calls that pass wide vectors, its calls to itself, and
+/// on x86-64 `+fma` levels (`avx2`/`avx512`) its calls reaching `Math.fma` go to the versions of
+/// the same level (or directly to `@llvm.fma.*`).
+#[expect(clippy::too_many_arguments)]
 fn version_at(
     text: &str,
     name: &str,
     level: u8,
     f16: F16Path,
     wide: &BTreeSet<&str>,
+    reaches_fma: &BTreeSet<&str>,
     has_version: &dyn Fn(&str, u8) -> bool,
+    used_fma32: &Cell<bool>,
+    used_fma64: &Cell<bool>,
 ) -> String {
     let suffix = format!(".{}", level_name(level));
     let f16 = if uses_half(text) { f16 } else { F16Path::Soft };
+    let hw_fma = (X86_FMA_LEVELS & (1 << level)) != 0;
     version(
         text,
         name,
         &versioned(name, &suffix),
         Some(&format!("{}{}", features(level), f16_features(level, f16))),
         &|callee, line| {
-            ((callee == name || simd::holds_wide_vector(line, wide)) && has_version(callee, level))
-                .then(|| versioned(callee, &suffix))
+            if hw_fma && callee == SOFT_FMA_F32 {
+                used_fma32.set(true);
+                return Some("@llvm.fma.f32".to_owned());
+            }
+            if hw_fma && callee == SOFT_FMA_F64 {
+                used_fma64.set(true);
+                return Some("@llvm.fma.f64".to_owned());
+            }
+            ((callee == name
+                || simd::holds_wide_vector(line, wide)
+                || (hw_fma && reaches_fma.contains(callee)))
+                && has_version(callee, level))
+            .then(|| versioned(callee, &suffix))
         },
     )
 }

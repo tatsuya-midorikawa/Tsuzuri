@@ -107,14 +107,14 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
         avx2.lines()
             .next()
             .unwrap()
-            .ends_with("nounwind \"target-features\"=\"+avx2\" {")
+            .ends_with("nounwind \"target-features\"=\"+avx2,+fma\" {")
     );
     // The builtins that pass `<4 x double>` run with the same instruction set.
     assert!(avx2.contains(".cpu.avx2\"(%tz.array"), "{avx2}");
     assert!(ir.lines().any(|line| {
         line.starts_with("define internal <4 x double> @\"tz.fn.$builtin.Simd.load.")
             && line.contains(".cpu.avx2\"(")
-            && line.ends_with("\"target-features\"=\"+avx2\" {")
+            && line.ends_with("\"target-features\"=\"+avx2,+fma\" {")
     }));
     assert!(!ir.contains("cpu.sve") && !ir.contains("tz-cpu"));
     assert_eq!(
@@ -263,6 +263,72 @@ fn cpu_versions_compile_for_their_instruction_sets() {
         assert!(ir.contains("call i32 @tsuzuri_cpu_pick("));
         assert!(assembly(&ir, target).contains(".debug_info"));
     }
+}
+
+#[test]
+fn x86_64_fma_uses_hardware_in_avx2_avx512_and_native_fma_while_baseline_stays_soft() {
+    use tsuzuri::target::{NativeFmaScope, Platform, PlatformScope, Triple};
+    let source = "\
+def step64 :: f64 -> f64 -> f64 -> f64
+fn step64 a b c = Math.fma a b c
+
+@cpu [\"sse4.2\", \"avx2\", \"avx512\"]
+export def madd :: f64 -> f64 -> f64 -> f32 -> f32 -> f32 -> f64
+fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
+";
+    let x86_platform = Platform::new(Some(Triple::X86_64LinuxGnu));
+    let generic_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(source, None, false, X86)
+    };
+    let baseline = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.baseline\"");
+    let sse42 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.sse4.2\"");
+    let avx2 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.avx2\"");
+    let avx512 = definition(&generic_ir, "@\"tz.fn.Main.madd.cpu.avx512\"");
+    assert!(!baseline.contains(".cpu.avx2") && !sse42.contains(".cpu.avx2"));
+    assert!(avx2.contains("step64.cpu.avx2"), "{avx2}");
+    assert!(avx512.contains("step64.cpu.avx512"), "{avx512}");
+    assert!(generic_ir.contains("call double @llvm.fma.f64("));
+    assert!(generic_ir.contains("call float @llvm.fma.f32("));
+    assert!(generic_ir.contains("call void @tz_soft_fma("));
+
+    let x86_asm = assembly(&generic_ir, "x86_64-unknown-linux-gnu");
+    let slice_fn = |name: &str| -> &str {
+        let begin = x86_asm
+            .find(&format!("\n{name}:"))
+            .map(|at| at + 1)
+            .unwrap_or_else(|| panic!("{name} has no label"));
+        let end = x86_asm[begin..]
+            .find("# -- End function")
+            .map_or(x86_asm.len(), |off| begin + off);
+        &x86_asm[begin..end]
+    };
+    for level in ["avx2", "avx512"] {
+        let fn_asm = slice_fn(&format!("tz.fn.Main.madd.cpu.{level}"));
+        assert!(
+            fn_asm.contains("vfmadd213sd") && fn_asm.contains("vfmadd213ss"),
+            "{level}:\n{fn_asm}"
+        );
+        assert!(!fn_asm.contains("tz_soft_fma"), "{level}:\n{fn_asm}");
+        assert!(!fn_asm.contains("callq\tfma"), "{level}:\n{fn_asm}");
+    }
+    let sse42_asm = slice_fn("tz.fn.Main.madd.cpu.sse4.2");
+    assert!(!sse42_asm.contains("vfmadd"), "sse4.2:\n{sse42_asm}");
+    assert!(sse42_asm.contains("tz_soft_fma"), "sse4.2:\n{sse42_asm}");
+    let stub_asm = slice_fn("tz_madd");
+    assert!(!stub_asm.contains("vfmadd"), "tz_madd:\n{stub_asm}");
+
+    let plain_source =
+        "export def fma64 :: f64 -> f64 -> f64 -> f64\nfn fma64 a b c = Math.fma a b c\n";
+    let native_fma_ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        let _fma = NativeFmaScope::enter(true);
+        build(plain_source, None, false, 0)
+    };
+    assert!(native_fma_ir.contains("call double @llvm.fma.f64("));
+    assert!(!native_fma_ir.contains("@tz_soft_fma"));
+    assert!(llvm::duplicate_declarations(&generic_ir).is_empty());
+    assert!(llvm::duplicate_declarations(&native_fma_ir).is_empty());
 }
 
 #[test]

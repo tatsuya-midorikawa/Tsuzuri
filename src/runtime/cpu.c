@@ -52,10 +52,12 @@ unsigned long getauxval(unsigned long type);
 #define TZ_CPU_HAS_SVE (UINT64_C(1) << 16)
 #define TZ_CPU_HAS_SVE2 (UINT64_C(1) << 17)
 
-/* AVX-512 is F, BW, CD, DQ, and VL (x86-64-v4) with the opmask and ZMM state enabled by the OS. */
+/* AVX-512 is F, BW, CD, DQ, and VL (x86-64-v4) with the opmask and ZMM state enabled by the OS.
+   Level 2 (AVX2) also requires FMA3 (CPUID.01H:ECX bit 12) so @cpu ["avx2" | "avx512"] clones can
+   lower Math.fma to hardware vfmadd* instructions (NC13 Phase 1). */
 static uint64_t tz_cpu_decode(unsigned features, unsigned extended, uint64_t xcr0) {
     uint64_t result = (features & (1u << 20)) ? TZ_CPU_HAS_SSE42 : 0;
-    if ((features & (1u << 27)) && (features & (1u << 28)) && (xcr0 & 6) == 6 && (extended & (1u << 5))) {
+    if ((features & (1u << 12)) && (features & (1u << 27)) && (features & (1u << 28)) && (xcr0 & 6) == 6 && (extended & (1u << 5))) {
         result |= TZ_CPU_HAS_AVX2;
         unsigned avx512 = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
         if ((extended & avx512) == avx512 && (xcr0 & 0xE6) == 0xE6) result |= TZ_CPU_HAS_AVX512;

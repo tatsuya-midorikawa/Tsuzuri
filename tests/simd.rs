@@ -3,6 +3,7 @@ use tsuzuri::{analyze, check::Type, llvm, numeric};
 #[test]
 fn simd_types_are_copy_values_but_not_public_abi() {
     for name in [
+        "f16x8",
         "f32x4",
         "f64x2",
         "i32x4",
@@ -17,6 +18,7 @@ fn simd_types_are_copy_values_but_not_public_abi() {
         "mask64x2",
         "mask16x8",
         "mask8x16",
+        "f16x16",
         "f32x8",
         "f64x4",
         "i32x8",
@@ -48,7 +50,7 @@ fn simd_types_are_copy_values_but_not_public_abi() {
         );
     }
     for name in [
-        "i8x8", "mask4x32", "f16x8", "f16x16", "f32x16", "f64x8", "i64x8", "i8x64", "mask8x8",
+        "i8x8", "mask4x32", "f16x4", "f16x32", "f32x16", "f64x8", "i64x8", "i8x64", "mask8x8",
         "i32x08",
     ] {
         assert!(numeric::primitive(name).is_none(), "{name}");
@@ -59,6 +61,8 @@ fn simd_types_are_copy_values_but_not_public_abi() {
 fn simd_operations_use_vectors_masks_and_guarded_access() {
     for (name, scalar, literal) in [
         ("i32x4", "i32", "1i32"),
+        ("f16x8", "f16", "1.0f16"),
+        ("f16x16", "f16", "1.0f16"),
         ("f32x4", "f32", "1.0f32"),
         ("i8ux16", "ubyte", "1ubyte"),
         ("f64x2", "f64", "1.0"),
@@ -184,4 +188,199 @@ fn utf16_vector_copies_preserve_code_unit_alignment() {
     let ir = llvm::emit_with_strings(&module, options, llvm::StringForm::Utf16).unwrap();
     assert!(ir.contains("load <16 x i16>, ptr %vp, align 2"));
     assert!(ir.contains("store <16 x i16> %converted, ptr %vq, align 2"));
+}
+
+#[test]
+fn f16_simd_lowers_cleanly_on_all_paths_and_matches_scalar_bits() {
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+
+    let source = r#"
+def same_f16 :: f16 -> f16 -> bool
+fn same_f16 x y =
+    if Math.is_nan x then
+        Math.is_nan y && Math.signbit x == Math.signbit y
+    else
+        x == y && Math.signbit x == Math.signbit y
+
+def run8 :: ref [f16] -> ref [f16] -> unit
+fn run8 xs ys =
+    let a: f16x8 = Simd.load xs 0
+    let b: f16x8 = Simd.load ys 0
+    let mut out_add = Array.init 8 (\_ -> 0.0f16)
+    let mut out_sub = Array.init 8 (\_ -> 0.0f16)
+    let mut out_mul = Array.init 8 (\_ -> 0.0f16)
+    let mut out_div = Array.init 8 (\_ -> 0.0f16)
+    let mut out_neg = Array.init 8 (\_ -> 0.0f16)
+    let mut out_sel = Array.init 8 (\_ -> 0.0f16)
+    Simd.store (ref mut out_add) 0 (a + b)
+    Simd.store (ref mut out_sub) 0 (a - b)
+    Simd.store (ref mut out_mul) 0 (a * b)
+    Simd.store (ref mut out_div) 0 (a / b)
+    Simd.store (ref mut out_neg) 0 (-a)
+    let m: mask16x8 = Simd.lt a b
+    Simd.store (ref mut out_sel) 0 (Simd.select m a b)
+    let mut acc = xs[0]
+    for i in 0 ..< 8 do
+        assert (same_f16 out_add[i] (xs[i] + ys[i]))
+        assert (same_f16 out_sub[i] (xs[i] - ys[i]))
+        assert (same_f16 out_mul[i] (xs[i] * ys[i]))
+        assert (same_f16 out_div[i] (xs[i] / ys[i]))
+        assert (same_f16 out_neg[i] (-xs[i]))
+        let expected_sel = if xs[i] < ys[i] then xs[i] else ys[i]
+        assert (same_f16 out_sel[i] expected_sel)
+        if i > 0 then acc = acc + xs[i]
+    assert (same_f16 (Simd.sum_lanes a) acc)
+    let eq_m = Simd.eq a b
+    let ne_m = Simd.ne a b
+    let le_m = Simd.le a b
+    let gt_m = Simd.gt a b
+    let ge_m = Simd.ge a b
+    let one8: f16x8 = Simd.splat 1.0f16
+    let z8: f16x8 = Simd.splat 0.0f16
+    let mut flags = Array.init 8 (\_ -> 0.0f16)
+    Simd.store (ref mut flags) 0 (Simd.select eq_m one8 z8)
+    for i in 0 ..< 8 do
+        assert ((flags[i] == 1.0f16) == (xs[i] == ys[i]))
+    Simd.store (ref mut flags) 0 (Simd.select ne_m one8 z8)
+    for i in 0 ..< 8 do
+        assert ((flags[i] == 1.0f16) == (xs[i] != ys[i]))
+    Simd.store (ref mut flags) 0 (Simd.select le_m one8 z8)
+    for i in 0 ..< 8 do
+        assert ((flags[i] == 1.0f16) == (xs[i] <= ys[i]))
+    Simd.store (ref mut flags) 0 (Simd.select gt_m one8 z8)
+    for i in 0 ..< 8 do
+        assert ((flags[i] == 1.0f16) == (xs[i] > ys[i]))
+    Simd.store (ref mut flags) 0 (Simd.select ge_m one8 z8)
+    for i in 0 ..< 8 do
+        assert ((flags[i] == 1.0f16) == (xs[i] >= ys[i]))
+
+let pos_inf = 1.0f16 / 0.0f16
+let neg_inf = -pos_inf
+let pos_nan = 0.0f16 / 0.0f16
+let neg_nan = -pos_nan
+let min_sub = 5.9604645e-8f16
+let min_norm = 6.103515625e-5f16
+let max_norm = 65504.0f16
+let fa: [f16] = [
+    0.0f16, -0.0f16, min_sub, min_sub * 1023.0f16,
+    min_norm, 1.0f16, max_norm, pos_inf,
+    neg_inf, pos_nan, neg_nan, 0.33325f16,
+    -0.33325f16, 65472.0f16, min_sub * 19.0f16, -2.5f16
+]
+let fb: [f16] = [
+    -0.0f16, 0.0f16, min_sub * 2.0f16, min_sub,
+    1.0f16, -2.0f16, 1.0f16, neg_inf,
+    0.0f16, 1.0f16, -0.0f16, max_norm,
+    0.4f16, 0.33325f16, 2.0f16, max_norm
+]
+run8 (ref fa[0 ..< 8]) (ref fb[0 ..< 8])
+run8 (ref fa[8 ..< 16]) (ref fb[8 ..< 16])
+let v16a: f16x16 = Simd.load (ref fa) 0
+let v16b: f16x16 = Simd.load (ref fb) 0
+let mut out16 = Array.init 16 (\_ -> 0.0f16)
+Simd.store (ref mut out16) 0 ((v16a * v16b) + (-v16a))
+for i in 0 ..< 16 do
+    assert (same_f16 out16[i] ((fa[i] * fb[i]) + (-fa[i])))
+0
+"#;
+    let module = analyze(source).unwrap_or_else(|err| panic!("{err:?}"));
+
+    let soft_ir = llvm::emit_with_options(
+        &module,
+        EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        },
+    )
+    .unwrap();
+    // F16Path::Soft and WASM must never mention LLVM `half` so --backend fast and WASM work.
+    assert!(
+        !soft_ir
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == "half")
+    );
+    let wasm_ir = llvm::emit_target(&module, Entry::Library, true).unwrap();
+    assert!(
+        !wasm_ir
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == "half")
+    );
+
+    let hw_ir = llvm::emit_with_options(
+        &module,
+        EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Hardware,
+        },
+    )
+    .unwrap();
+    assert!(hw_ir.contains("<8 x half>") && hw_ir.contains("<16 x half>"));
+
+    let conv_ir = llvm::emit_with_options(
+        &module,
+        EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Conversions,
+        },
+    )
+    .unwrap();
+    assert!(conv_ir.contains("fpext <8 x half>") && conv_ir.contains("fptrunc <8 x float>"));
+
+    // Execute Soft and (on macOS/AArch64 or F16C-capable hosts) Hardware/Conversions at -O0 and -O3.
+    let mut runnable = vec![("soft", &soft_ir)];
+    if cfg!(target_arch = "aarch64") {
+        runnable.push(("hardware", &hw_ir));
+        runnable.push(("conversions", &conv_ir));
+    }
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for (label, ir) in runnable {
+        for opt in ["-O0", "-O3"] {
+            let dir = std::env::temp_dir().join(format!(
+                "tsuzuri-f16-simd-{label}-{opt}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let ll = dir.join("prog.ll");
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            std::fs::write(&ll, ir).unwrap();
+            let mut cmd = Command::new(&clang);
+            cmd.args(["-Wno-override-module", opt]).arg(&ll);
+            if cfg!(windows) {
+                cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/wasm.ll"));
+            } else {
+                cmd.arg("-lm");
+            }
+            cmd.arg("-o").arg(&exe);
+            let build = cmd.output().unwrap();
+            assert!(
+                build.status.success(),
+                "{label} {opt} clang failed: {}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(
+                run.status.success(),
+                "{label} {opt} execution failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

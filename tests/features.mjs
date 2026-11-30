@@ -904,7 +904,7 @@ const suites = {
       ["float_semantics", [], 1], ["float_order", [], 1], ["simd_owned", [], 42n], ["mask_storage", [], 1],
       ...[0n, 1n, 4n].map((index) => ["simd_load", [index], 10n + index * 4n]),
       ["operator_method", [41n], 42n],
-      ["wide_float", [], 1], ["wide_storage", [], 120042n],
+      ["wide_float", [], 1], ["wide_storage", [], 120042n], ["half_simd", [], 1],
       ...[0n, 1n, 4n].map((index) => ["wide_load", [index], 10n + index * 4n]),
       ...[0n, 1n, 2n].map((index) => {
         const data = Array(12).fill(0n);

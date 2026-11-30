@@ -222,7 +222,7 @@ impl FunctionEmitter<'_, '_> {
             }, ty, Span::default()).unwrap();
         }
         if operation == MathFma {
-            if crate::target::current_platform().hardware_fma()
+            if crate::target::hardware_fma_enabled()
                 && !self.globals.wasm
                 && matches!(ty, Type::Binary(32 | 64))
             {
