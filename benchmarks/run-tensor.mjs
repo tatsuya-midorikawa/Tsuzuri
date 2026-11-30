@@ -124,6 +124,16 @@ fn main _ =
         let r_s0p = Tensor.sum_axis_parallel 0 (ref vg)
         let e10 = now_ns ()
         assert ((Tensor.as_array (ref r_s0))[9] == (Tensor.as_array (ref r_s0p))[9])
+
+        let s11 = now_ns ()
+        let r_mmc = match Linalg.matmul (ref va) (ref vb) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e11 = now_ns ()
+
+        let s12 = now_ns ()
+        let r_mmcp = match Linalg.matmul_parallel (ref va) (ref vb) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e12 = now_ns ()
+        assert ((Tensor.as_array (ref r_mmc))[17] == (Tensor.as_array (ref r_mmcp))[17])
+
         sink = sink + (Tensor.as_array (ref r_ch))[0]
         if round >= 0 then
             emit_sample 0 round (e0 - s0)
@@ -137,6 +147,8 @@ fn main _ =
             emit_sample 8 round (e8 - s8)
             emit_sample 9 round (e9 - s9)
             emit_sample 10 round (e10 - s10)
+            emit_sample 11 round (e11 - s11)
+            emit_sample 12 round (e12 - s12)
     sink = sink + out1m[0]
     if Math.is_nan sink then 1 else 0
 `;
@@ -153,6 +165,8 @@ const spec = [
   ["tensor-add-into-1m", 1048576, "parallel"],
   ["tensor-sum-axis0-1024x1024", 1048576, "serial"],
   ["tensor-sum-axis0-1024x1024", 1048576, "parallel"],
+  ["linalg-matmul-512", 512 * 512, "serial"],
+  ["linalg-matmul-512", 512 * 512, "parallel"],
 ];
 
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tensor-bench-"));
@@ -199,12 +213,14 @@ def bench(name, size, fn):
         fn()
         s.append((time.perf_counter_ns() - t0) / 1e6)
     print(name, size, " ".join(f"{v:.6f}" for v in s))
+bench("linalg-matmul-512", 262144, lambda: a @ b)
 bench("linalg-matmul-bt-512", 262144, lambda: a @ bt)
 bench("linalg-cholesky-384", 147456, lambda: np.linalg.cholesky(spd))
 bench("tensor-exp-1m", 1048576, lambda: np.exp(x1m))
 bench("tensor-add-into-1m", 1048576, lambda: np.add(x1m, y1m, out=out1m))
 bench("tensor-sum-axis0-1024x1024", 1048576, lambda: g1k.sum(axis=0))
 `;
+    const pythonCmd = process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
     const singleEnv = {
       ...process.env,
       OMP_NUM_THREADS: "1",
@@ -212,7 +228,7 @@ bench("tensor-sum-axis0-1024x1024", 1048576, lambda: g1k.sum(axis=0))
       MKL_NUM_THREADS: "1",
       VECLIB_MAXIMUM_THREADS: "1",
     };
-    for (const line of execute("python3", ["-c", pyScript], singleEnv).trim().split("\n")) {
+    for (const line of execute(pythonCmd, ["-c", pyScript], singleEnv).trim().split("\n")) {
       const parts = line.trim().split(/\s+/);
       const workload = parts[0], size = Number(parts[1]), samples = parts.slice(2).map(Number);
       console.log(`numpy 1-thread ${workload}: median ${median(samples).toFixed(3)} ms`);
