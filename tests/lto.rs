@@ -1,6 +1,6 @@
 //! `--emit bitcode` (PR08): the target attributes of the IR, the bitcode of a build, and the hosts that link it.
 
-mod common;
+use crate::common;
 
 use std::ffi::OsString;
 use std::fs;

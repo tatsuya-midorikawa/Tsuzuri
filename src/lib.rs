@@ -307,8 +307,31 @@ fn parse_input(
             (parsed, Some(lookup))
         }
         None => {
-            let parsed = parser::parse_with_source_all(input.text, id, input.edition)
-                .map(|program| (program, None));
+            let parsed = if resident::is_active()
+                && input.origin == ModuleOrigin::Std
+                && input.edition == syntax::Edition::LATEST
+                && let Some(index) = stdlib::embedded_index(input.path, input.text)
+                && let Some(program) = stdlib::cached_program(index, id)
+            {
+                Ok((program, None))
+            } else if resident::is_active() {
+                let mut hash = cache::Sha256::new();
+                hash.field("source", input.text.as_bytes());
+                let text_hash = hash.finalize();
+                if let Some(program) =
+                    resident::lookup_parsed_program(id, input.edition, &text_hash)
+                {
+                    Ok((program, None))
+                } else {
+                    parser::parse_with_source_all(input.text, id, input.edition).map(|program| {
+                        resident::store_parsed_program(id, input.edition, text_hash, &program);
+                        (program, None)
+                    })
+                }
+            } else {
+                parser::parse_with_source_all(input.text, id, input.edition)
+                    .map(|program| (program, None))
+            };
             (parsed, None)
         }
     };
@@ -559,6 +582,22 @@ fn analyze_inputs_unannotated(
             },
         )
         .collect();
+    let first_std = inputs
+        .iter()
+        .position(|input| input.origin == ModuleOrigin::Std);
+    let embedded_std_from = first_std.filter(|&start| {
+        contracts != check::contracts::ContractMode::Test
+            && inputs[..start]
+                .iter()
+                .all(|input| input.origin == ModuleOrigin::User)
+            && inputs[start..].iter().all(|input| {
+                input.origin == ModuleOrigin::Std
+                    && input.edition == syntax::Edition::LATEST
+                    && input.namespace.is_empty()
+                    && input.package.is_none()
+                    && stdlib::is_embedded_source(input.path, input.text)
+            })
+    });
     // A21: `off` emits no contract checks, but checks the woven lines once first, so that the
     // checks after specialization (ownership, purity, effects) do not depend on the mode.
     if contracts == check::contracts::ContractMode::Off
@@ -571,29 +610,34 @@ fn analyze_inputs_unannotated(
                     .any(|function| !function.contracts.is_empty())
         })
     {
-        check::check_modules_indexed_all(
+        check::check_modules_with_capture_std(
             &modules,
+            None,
             None,
             parallelism,
             check::contracts::ContractMode::Check,
+            None,
+            embedded_std_from,
         )?;
     }
     let checked = match capture {
-        Some(capture) => check::check_modules_with_capture(
+        Some(capture) => check::check_modules_with_capture_std(
             &modules,
             None,
             Some(capture),
             parallelism,
             contracts,
             editor,
+            embedded_std_from,
         ),
-        None => check::check_modules_with_capture(
+        None => check::check_modules_with_capture_std(
             &modules,
             semantic,
             None,
             parallelism,
             contracts,
             editor,
+            embedded_std_from,
         ),
     };
     checked.map(|mut module| {

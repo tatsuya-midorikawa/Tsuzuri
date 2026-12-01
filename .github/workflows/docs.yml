@@ -13,6 +13,7 @@ on:
       - src/**
       - benchmarks/**
       - scripts/gen-docs.mjs
+      - scripts/gen-tensor-operators.mjs
       - scripts/check-cli-docs.mjs
       - scripts/check-links.mjs
       - scripts/check-docs.mjs
@@ -44,13 +45,19 @@ jobs:
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: docs-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            !target/debug/deps/suite_*
+            !target/debug/deps/fast_backend*
+            !target/debug/deps/tsuzuri-*
+          key: docs-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: docs-${{ runner.os }}-
       - name: Build the compiler
         run: cargo build --locked
@@ -60,6 +67,7 @@ jobs:
         run: |
           node tests/gen_docs.mjs
           node scripts/gen-docs.mjs --check
+          node scripts/gen-tensor-operators.mjs --check
       - name: Benchmark renderer and links into docs/benchmarks.md
         if: ${{ !cancelled() }}
         run: |

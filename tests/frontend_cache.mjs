@@ -40,6 +40,7 @@ const outcome = result => ({ status: result.status, stdout: result.stdout, stder
 // The std modules that a program loads without naming an opt-in module (D-40).
 const optIn = new Set([...readFileSync(join(repository, "src/stdlib.rs"), "utf8").matchAll(/module: "(\w+)",/g)].map(match => match[1]));
 const defaultStd = readdirSync(join(repository, "std"))
+  .filter(name => /\.(tz|tt|tc)$/.test(name))
   .map(name => name.replace(/\.(tz|tt|tc)$/, ""))
   .filter(name => !optIn.has(name))
   .sort();

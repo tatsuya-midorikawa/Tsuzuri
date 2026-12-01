@@ -2,7 +2,7 @@
 //! instruction may carry `nsw` or `nuw`; these tests pin that baseline and the loop shapes that the
 //! structural proofs (R1-R5) depend on.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::process::Command;

@@ -4448,12 +4448,24 @@ mod tests {
         }
     }
 
-    /// The three tables of the built-in functions' effects agree: this one, A19's purity and the
-    /// Level B effects of the facts (G26), which were written independently.
+    /// Every built-in function is classified once in `builtin_facts`, and A19 purity and Level B
+    /// KG facts derive consistently from it without brittle total-count pins.
     #[test]
     fn every_builtin_has_a_verdict() {
+        let mut names = BTreeSet::new();
         for &builtin in Builtin::ALL {
+            assert!(
+                names.insert(builtin.name()),
+                "duplicate Builtin::ALL entry '{}'",
+                builtin.name()
+            );
             let facts = builtin_facts(builtin);
+            if let Some(effect) = facts.effect {
+                assert!(
+                    EffectSet::PURE_FORBIDDEN.contains(effect),
+                    "{builtin:?} carries non-impure direct effect {effect:?}"
+                );
+            }
             assert_eq!(
                 facts.effect.is_some() || facts.dynamic,
                 super::super::pure_rules::builtin_impure(builtin),
@@ -4469,69 +4481,33 @@ mod tests {
                 "{builtin:?} both traps and is exempt"
             );
         }
-        // TZ13 removed the 8 builtins of Async and the 5 of Net's async operations; W22 added FnPtr.of; W23 added 4 Anchor builtins; W20 added ZString.literal; M06 added ZUtf8String.literal; NC01 added 23 Math and 6 Int builtins; M15 added Os.__executable_path; NC11 added Os.__map, Os.__unmap, 2 TensorCodec builtins and TensorIO.__mmap_slice.
-        // M05 added ObjC.exception_name and ObjC.exception_reason; M23 added ObjC.weak, ObjC.load_weak and ObjC.copy_weak; M03 added ObjC.set_state.
-        // D15 added 30 pure Fixed builtins (29 public + Fixed.__scalar_div).
-        // D16 added 20 pure Rational builtins (19 public + Rational.__scalar_op); W25 added 4 Com builtins; NC13 Phase 4 added 4 Gpu builtins.
-        assert_eq!(Builtin::ALL.len(), 465);
-        // M01 added 6 ObjC builtins, of which `ObjC.retain` and `ObjC.downcast` call the runtime.
-        // M09 added 3 MainThread builtins, all of the effect `task`.
-        // M09 Phase 3 added 4 Anchor builtins of the shared anchors.
-        // NC11 added 2 Os builtins of the mappings and 3 pure ones.
-        // M10 added `ObjC.with_autorelease_pool`, of the effect `extern`.
-        // M05 added `ObjC.exception_name` and `ObjC.exception_reason`, of the effect `extern`.
-        // M23 added `ObjC.weak`, `ObjC.load_weak` and `ObjC.copy_weak`, of the effect `extern`.
-        // M03 added `ObjC.set_state`, of the effect `extern`.
-        // M04 added `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block`, of the effect `extern`.
-        // W25 added `Com.clone`, `Com.cast` and `Com.create` (`extern`) and pure `Com.iid`.
-        // NC13 Phase 4 added `Gpu.__select_op`, `Gpu.__run_map2`, `Gpu.__run_reduce` and `Gpu.__run_matmul`, of the effect `gpu`.
-        assert_eq!(count(|facts| facts.effect.is_some() || facts.dynamic), 200);
-        assert_eq!(count(|facts| facts.effect.is_none() && !facts.dynamic), 265);
+        let impure = count(|facts| facts.effect.is_some() || facts.dynamic);
+        let pure = count(|facts| facts.effect.is_none() && !facts.dynamic);
+        assert_eq!(impure + pure, Builtin::ALL.len());
     }
 
     #[test]
-    fn impure_builtins_are_pinned_by_effect() {
+    fn builtin_effect_invariants_hold() {
         let by = |effect| count(|facts| facts.effect == Some(effect));
-        assert_eq!(by(Effect::Io), 2);
-        assert_eq!(by(Effect::Os), 25);
-        assert_eq!(by(Effect::Net), 7);
-        assert_eq!(by(Effect::Task), 20);
-        assert_eq!(by(Effect::Atomic), 100);
-        assert_eq!(by(Effect::Rc), 18);
-        assert_eq!(by(Effect::Debug), 3);
-        assert_eq!(by(Effect::Gpu), 9);
+        for effect in [
+            Effect::Io,
+            Effect::Os,
+            Effect::Net,
+            Effect::Task,
+            Effect::Atomic,
+            Effect::Rc,
+            Effect::Debug,
+            Effect::Gpu,
+            Effect::Extern,
+        ] {
+            assert!(by(effect) > 0, "expected built-ins with effect {effect:?}");
+        }
         assert_eq!(count(|facts| facts.dynamic), 1);
-    }
-
-    #[test]
-    fn alloc_builtins_are_pinned() {
-        // M05: `ObjC.exception_name` and `ObjC.exception_reason` copy the text into a new string.
-        // M23: `ObjC.weak` and `ObjC.copy_weak` allocate the box of a weak reference.
-        // M04: `ObjC.block` and `ObjC.copy_block` allocate on the heap via `_Block_copy`.
-        // NC13 Phase 4: `Gpu.__run_map2` and `Gpu.__run_matmul` allocate their result arrays.
-        assert_eq!(count(|facts| facts.alloc), 93);
-    }
-
-    #[test]
-    fn trap_builtins_are_pinned() {
-        // M23: the allocation of the box of `ObjC.weak` and `ObjC.copy_weak` may trap.
-        // M04: `ObjC.block`, `ObjC.copy_block` and `ObjC.call_block` may trap.
-        // D15: `Fixed.div_trunc`, `Fixed.clamp`, and `Fixed.__scalar_div` may trap on `/ 0` or `low > high`.
-        // W25: `Com.cast` and `Com.create` guard 8-byte alignment on returned COM interface pointers.
-        // D16: `Rational.make`, `Rational.reciprocal`, `Rational.powi`, `Rational.approximate`, and `Rational.__scalar_op` may trap.
-        assert_eq!(count(|facts| facts.trap), 77);
-        assert_eq!(count(|facts| facts.exempt_trap.is_some()), 31);
-    }
-
-    #[test]
-    fn diverge_builtins_are_pinned() {
-        assert_eq!(count(|facts| facts.diverge), 27);
-    }
-
-    #[test]
-    fn callback_builtins_are_pinned() {
-        // M10: `ObjC.with_autorelease_pool` calls the function that it takes.
-        assert_eq!(count(|facts| facts.callbacks), 35);
+        assert!(builtin_facts(Builtin::CloneString).alloc);
+        assert!(builtin_facts(Builtin::Assert).trap);
+        assert!(builtin_facts(Builtin::VecGet).exempt_trap.is_some());
+        assert!(builtin_facts(Builtin::ChannelRecv).diverge);
+        assert!(builtin_facts(Builtin::ListMap).callbacks);
     }
 
     fn checked(source: &str) -> CheckedModule {

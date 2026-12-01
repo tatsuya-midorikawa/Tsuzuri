@@ -2127,9 +2127,12 @@ mod tests {
                 }
             }
         }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.join("src");
+        let crates = manifest.join("crates");
         let mut paths = Vec::new();
         walk(&root, &mut paths);
+        walk(&crates, &mut paths);
         paths.sort();
         // The other executables of the package, such as the test helper of the fast backend, are
         // processes of their own: a server never runs them.
@@ -2137,16 +2140,22 @@ mod tests {
         paths
             .into_iter()
             .filter(|path| !path.starts_with(&helpers))
-            .map(|path| {
-                let name = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
+            .filter_map(|path| {
+                let name = if let Ok(rel) = path.strip_prefix(&root) {
+                    rel.to_string_lossy().replace('\\', "/")
+                } else {
+                    path.strip_prefix(manifest)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                };
+                if name.ends_with("/tests.rs") {
+                    return None;
+                }
                 let text = std::fs::read_to_string(&path).unwrap();
                 // Only what the compiler runs: the module of tests is the end of a file.
                 let code = text.split("#[cfg(test)]\nmod ").next().unwrap().to_owned();
-                (name, code)
+                Some((name, code))
             })
             .collect()
     }
@@ -2225,12 +2234,12 @@ mod tests {
             }
         }
         let expected: BTreeMap<String, usize> = [
+            ("crates/tsuzuri-diagnostics/src/timings.rs", 1),
             // `run` relays the standard error of the program that it started.
-            ("driver.rs", 2),
+            ("driver.rs", 3),
             // The example program of a hint spells `println!(`; it is data, not a write.
             ("hints.rs", 1),
             ("resident.rs", 1),
-            ("timings.rs", 1),
         ]
         .into_iter()
         .map(|(file, count)| (file.to_owned(), count))
@@ -2302,7 +2311,10 @@ mod tests {
         assert_eq!(
             dynamic,
             [
-                // The loops over `KEY_ENVIRONMENT`: the key of a build, of a tool, and of the units of a build.
+                // The loops over `KEY_ENVIRONMENT` and the range/strings variables in `cache.rs`.
+                ("cache.rs", "var_os(", "variable"),
+                ("cache.rs", "var_os(", "variable"),
+                ("cache.rs", "var_os(", "variable"),
                 ("cache.rs", "var_os(", "variable"),
                 ("cache.rs", "var_os(", "variable"),
                 ("cache.rs", "var_os(", "variable"),

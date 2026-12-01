@@ -8,7 +8,7 @@
 | 規模 | M（オブジェクト永続配置時の debug map 直接デバッグ経路と、配布／明示時のみの `dsymutil` 実行の分離） |
 | 依存 | [G16](../_features/_completed/G16-debugger-experience.md), [PB07](_completed/PB07-incremental-codegen.md) |
 | 後続 | – |
-| 関連 | [M15](../_features/_completed/M15-macos-app-bundle.md), [PB09](PB09-fast-backend-unit-cache.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
+| 関連 | [M15](../_features/_completed/M15-macos-app-bundle.md), [PB09](_completed/PB09-fast-backend-unit-cache.md), [PB12](_completed/PB12-test-bench-runner-incremental-cache.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 要承認: D1（macOS の `-g` ビルドで `<output>.dwarf` サイドカーを常に毎回生成するか、ローカル開発向けオプション／`run -g`／`test -g` で debug map 方式を許すかの利用者向け仕様。D-55 への登録有無を含む） |

@@ -619,39 +619,46 @@ pub fn build_debug_runner(
     let has_os = sources.iter().any(|(name, _)| *name == "os.c");
     let has_net = sources.iter().any(|(name, _)| *name == "net.c");
     let has_gpu = sources.iter().any(|(name, _)| *name == "gpu.c");
+    let debug_clang_id = crate::cache::default_root()
+        .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
     for (name, source) in sources {
-        let path = temporary.path.join(name);
-        let runtime = path.with_extension("o");
-        fs::write(&path, source).map_err(|error| io_error("write runtime", &path, error))?;
-        let mut compile = Command::new(tool("TSUZURI_CLANG", "clang"));
-        compile
-            .args(["-x", "c", "-std=c11", "-c", &optimization])
-            .args(compile_args(platform, macos_choice))
-            .args(sdk_args(platform)?)
-            .args(windows_c_cfguard_args(effective_cf));
+        let stem = name.strip_suffix(".c").unwrap_or(name);
+        let mut c_args: Vec<OsString> = ["-x", "c", "-std=c11", &optimization]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        c_args.extend(compile_args(platform, macos_choice));
+        c_args.extend(sdk_args(platform)?);
+        c_args.extend(
+            windows_c_cfguard_args(effective_cf)
+                .iter()
+                .map(OsString::from),
+        );
         if name == "os.c" && os_version_runtime {
-            compile.arg("-DTZ_OS_VERSION");
+            c_args.push("-DTZ_OS_VERSION".into());
         }
         if name == "os.c" && executable_path_runtime {
-            compile.arg("-DTZ_OS_EXECUTABLE_PATH");
+            c_args.push("-DTZ_OS_EXECUTABLE_PATH".into());
         }
         if name == "os.c" && map_runtime {
-            compile.arg("-DTZ_OS_MAP");
+            c_args.push("-DTZ_OS_MAP".into());
         }
         if name == "tzroutine.c" && objc_pools {
-            compile.arg(crate::driver::OBJC_POOLS_DEFINE);
+            c_args.push(crate::driver::OBJC_POOLS_DEFINE.into());
         }
         if !platform.windows() {
-            compile.arg("-pthread");
+            c_args.push("-pthread".into());
         }
-        compile.arg(&path).arg("-o").arg(&runtime);
-        collect_message(
+        let runtime = crate::driver::compile_runtime_object(
+            &format!("debug-runner-{stem}"),
+            &source,
+            name,
+            &c_args,
+            &temporary.path,
+            debug_clang_id.as_ref(),
+            &cross_hint(platform, "tests require LLVM/Clang 17+ or TSUZURI_CLANG"),
             &mut messages,
-            run_tool(
-                &mut compile,
-                &cross_hint(platform, "tests require LLVM/Clang 17+ or TSUZURI_CLANG"),
-            )?,
-        );
+        )?;
         link.arg(runtime);
     }
     link.arg(&object).arg("-o").arg(&artifact);
@@ -955,8 +962,9 @@ fn build_runner(
         _ => None,
     };
     drop(overflow);
+    let stack_checks = crate::driver::wasm_stack_checks(options.target, false, max_memory);
     text = llvm::with_wasm_heap_limit(text, max_memory);
-    if crate::driver::wasm_stack_checks(options.target, false, max_memory) {
+    if stack_checks {
         text = llvm::with_stack_checks(text, llvm::StackBounds::Main);
     }
     text = llvm::with_wasm_gpu_host(text, false);
@@ -973,99 +981,193 @@ fn build_runner(
             crate::driver::NET_WASM_MESSAGE,
         ));
     }
+    let cg_mode = crate::driver::units::mode()?;
     let ir = directory.join("tests.ll");
     let object = directory.join("tests.o");
     let artifact = directory.join("tests.wasm");
-    fs::write(&ir, text).map_err(|error| io_error("write test IR", &ir, error))?;
-    let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
-    clang
-        .args(["-x", "ir", "-Wno-override-module"])
-        .arg(format!("-O{}", options.optimization))
-        .arg(&ir)
-        .arg(if memory64 {
-            "--target=wasm64-unknown-unknown"
-        } else {
-            "--target=wasm32-unknown-unknown"
-        })
-        .args(["-mbulk-memory", "-c"])
-        .arg("-o")
-        .arg(&object);
-    collect_message(
-        messages,
-        run_tool(&mut clang, "tests require LLVM/Clang 17+ or TSUZURI_CLANG")?,
+    let cache_root = crate::cache::default_root();
+    let clang_id = cache_root
+        .as_ref()
+        .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
+    let wld_id = cache_root
+        .as_ref()
+        .and_then(|_| crate::cache::tool_identity("TSUZURI_WASM_LD", "wasm-ld", Cpu::Generic).ok());
+    let wasm_summary = format!(
+        "wasm:{memory64}:opt={}:backend={:?}:max={max_memory}:stack={stack_size}:dbg={debug_output}:ovf={}",
+        options.optimization,
+        options.backend,
+        overflow_table.is_some()
     );
-    let mut linker = Command::new(tool("TSUZURI_WASM_LD", "wasm-ld"));
-    linker
-        .args([
-            "--no-entry",
-            "--strip-all",
-            "--stack-first",
-            "-z",
-            &format!("stack-size={stack_size}"),
-            &format!("--max-memory={max_memory}"),
-            "--export=tsuzuri_test_count",
-            "--export=tsuzuri_test_run",
-        ])
-        .args(
-            overflow_table
-                .is_some()
-                .then_some([
-                    "--export=tsuzuri_overflow_count",
-                    "--export=tsuzuri_overflow_hit",
-                ])
-                .into_iter()
-                .flatten(),
+    let wasm_cache = match (&cache_root, &clang_id, &wld_id) {
+        (Some(root), Some(cid), Some(wid)) => crate::cache::runner_build_key(
+            "test-runner-wasm",
+            &text,
+            &wasm_summary,
+            &LinkInputs::default(),
+            cid,
+            Some(wid),
         )
-        // The host's `tsuzuri_debug.write` reads the text from the exported memory. wasm-ld
-        // exports it by default; like `build --debug-output`, do not rely on that.
-        .args(debug_output.then_some("--export-memory"))
-        .args(memory64.then_some("-mwasm64"))
-        .arg(&object);
-    if tzroutine_single {
-        let source = directory.join("tzroutine-single.c");
-        let single = directory.join("tzroutine-single.o");
-        fs::write(&source, include_str!("runtime/tzroutine.c"))
-            .map_err(|error| io_error("write the one-thread tzroutine runtime", &source, error))?;
-        let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-        runtime
-            .arg(if memory64 {
-                "--target=wasm64-unknown-unknown"
+        .and_then(|key| crate::cache::BuildCache::open(root).ok().map(|c| (c, key))),
+        _ => None,
+    };
+    let mut wasm_hit = false;
+    if let Some((cache, key)) = &wasm_cache
+        && let Ok(Some(mut cached)) = cache.load(key)
+        && let Some(file) = cached.files.remove("artifact")
+    {
+        fs::write(&artifact, file.bytes)
+            .map_err(|error| io_error("restore cached WASM test runner", &artifact, error))?;
+        messages.extend(cached.messages);
+        wasm_hit = true;
+    }
+    if !wasm_hit {
+        let mut unit_objects = None;
+        if options.optimization == 0
+            && !memory64
+            && !Platform::HOST.windows()
+            && !stack_checks
+            && crate::driver::units::wanted(cg_mode, text.len())
+        {
+            let names: std::collections::BTreeSet<&str> = module
+                .functions
+                .iter()
+                .map(|f| f.module.as_str())
+                .filter(|n| !n.starts_with('$'))
+                .collect();
+            let names: Vec<&str> = names.into_iter().collect();
+            let backend = if options.backend == Backend::Fast && cfg!(feature = "fast-backend") {
+                crate::driver::units::CompileBackend::Fast {
+                    platform: Platform::HOST,
+                    wasm_multivalue: Some(false),
+                    cache_enabled: cache_root.is_some(),
+                }
             } else {
-                "--target=wasm32-unknown-unknown"
-            })
+                crate::driver::units::CompileBackend::Clang {
+                    clang: tool("TSUZURI_CLANG", "clang"),
+                    args: [
+                        "-x",
+                        "ir",
+                        "-Wno-override-module",
+                        "-O0",
+                        "--target=wasm32-unknown-unknown",
+                        "-mbulk-memory",
+                    ]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+                    hint: "tests require LLVM/Clang 17+ or TSUZURI_CLANG".into(),
+                    identity: clang_id.as_ref(),
+                }
+            };
+            if let Some(built) = crate::driver::units::build_with_backend(
+                &text, &names, directory, backend, messages,
+            )? {
+                unit_objects = Some(built.objects);
+            }
+        }
+        let module_input = if let Some(objs) = &unit_objects {
+            crate::driver::units::response_file(objs, directory)?
+        } else if options.backend == Backend::Fast && !memory64 {
+            crate::driver::translate_fast_wasm(&text, false, &object)?;
+            object.clone().into_os_string()
+        } else {
+            fs::write(&ir, &text).map_err(|error| io_error("write test IR", &ir, error))?;
+            let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+            clang
+                .args(["-x", "ir", "-Wno-override-module"])
+                .arg(format!("-O{}", options.optimization))
+                .arg(&ir)
+                .arg(if memory64 {
+                    "--target=wasm64-unknown-unknown"
+                } else {
+                    "--target=wasm32-unknown-unknown"
+                })
+                .args(["-mbulk-memory", "-c"])
+                .arg("-o")
+                .arg(&object);
+            collect_message(
+                messages,
+                run_tool(&mut clang, "tests require LLVM/Clang 17+ or TSUZURI_CLANG")?,
+            );
+            object.clone().into_os_string()
+        };
+        let mut linker = Command::new(tool("TSUZURI_WASM_LD", "wasm-ld"));
+        linker
             .args([
+                "--no-entry",
+                "--strip-all",
+                "--stack-first",
+                "-z",
+                &format!("stack-size={stack_size}"),
+                &format!("--max-memory={max_memory}"),
+                "--export=tsuzuri_test_count",
+                "--export=tsuzuri_test_run",
+            ])
+            .args(
+                overflow_table
+                    .is_some()
+                    .then_some([
+                        "--export=tsuzuri_overflow_count",
+                        "--export=tsuzuri_overflow_hit",
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
+            .args(debug_output.then_some("--export-memory"))
+            .args(memory64.then_some("-mwasm64"))
+            .arg(&module_input);
+        if tzroutine_single {
+            let single_args: Vec<OsString> = [
+                if memory64 {
+                    "--target=wasm64-unknown-unknown"
+                } else {
+                    "--target=wasm32-unknown-unknown"
+                },
+                "-x",
+                "c",
                 "-std=c11",
                 "-ffreestanding",
                 "-fno-stack-protector",
                 "-mbulk-memory",
                 "-DTZR_SINGLE",
-                "-c",
-            ])
-            .arg(format!("-O{}", options.optimization))
-            .arg(&source)
-            .arg("-o")
-            .arg(&single);
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .chain(std::iter::once(
+                format!("-O{}", options.optimization).into(),
+            ))
+            .collect();
+            let single = crate::driver::compile_runtime_object(
+                "wasm-runner-tzroutine-single",
+                include_str!("runtime/tzroutine.c"),
+                "tzroutine-single.c",
+                &single_args,
+                directory,
+                clang_id.as_ref(),
+                "tests require LLVM/Clang 17+ or TSUZURI_CLANG",
+                messages,
+            )?;
+            linker.arg(&single);
+        }
+        linker.arg("-o").arg(&artifact);
         collect_message(
             messages,
             run_tool(
-                &mut runtime,
-                "tests require LLVM/Clang 17+ or TSUZURI_CLANG",
+                &mut linker,
+                &wasm_link_hint(
+                    "WASM tests require wasm-ld or TSUZURI_WASM_LD",
+                    options.wasm_max_memory,
+                    options.wasm_stack_size,
+                ),
             )?,
         );
-        linker.arg(&single);
+        crate::driver::units::remove_files(&directory.join("units"));
+        if let Some((cache, key)) = &wasm_cache {
+            let paths =
+                std::collections::BTreeMap::from([("artifact".to_owned(), artifact.clone())]);
+            let _ = cache.store(key, &paths, messages);
+        }
     }
-    linker.arg("-o").arg(&artifact);
-    collect_message(
-        messages,
-        run_tool(
-            &mut linker,
-            &wasm_link_hint(
-                "WASM tests require wasm-ld or TSUZURI_WASM_LD",
-                options.wasm_max_memory,
-                options.wasm_stack_size,
-            ),
-        )?,
-    );
     let script = directory.join("run.mjs");
     fs::write(&script, include_str!("runtime/test-runner.mjs"))
         .map_err(|error| io_error("write Node test runner", &script, error))?;
@@ -1185,6 +1287,7 @@ fn compile_native_runner(
         ));
     }
     let kind = runner.kind;
+    let cg_mode = crate::driver::units::mode()?;
     let ir = directory.join(format!("{}.ll", runner.stem));
     let artifact = directory.join(if platform.windows() {
         format!("{}.exe", runner.stem)
@@ -1192,33 +1295,252 @@ fn compile_native_runner(
         runner.stem.to_owned()
     });
     let fast = runner.backend == Backend::Fast;
-    let object = directory.join(format!("{}.o", runner.stem));
-    if fast {
-        crate::driver::translate_fast(&text, platform, &object)?;
-    } else {
-        fs::write(&ir, &text).map_err(|error| io_error(&format!("write {kind} IR"), &ir, error))?;
-    }
-    let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
-    if fast {
-        // The object is the translated IR; the C entry and the runtimes compile and link with it.
-        clang.arg(format!("-O{}", runner.optimization)).arg(&object);
-    } else {
-        clang
-            .args(["-x", "ir", "-Wno-override-module"])
-            .arg(format!("-O{}", runner.optimization))
-            .arg(&ir);
-    }
     let os_version_runtime = text.contains("declare i64 @tsuzuri_os_version(");
     let executable_path_runtime = text.contains("declare i64 @tsuzuri_os_executable_path(");
     let map_runtime = text.contains("declare i64 @tsuzuri_os_map(")
         || text.contains("declare i64 @tsuzuri_os_unmap(");
     let macos_choice = crate::driver::effective_macos_version(platform, runner.macos_min_version)?;
-    let main = directory.join("main.c");
+    let objc_pools = tzroutine_runtime && crate::driver::objc_pools_runtime(&text, platform);
+
+    // PB12 Phase 2a: whole-build runner executable cache.
+    let cache_root = crate::cache::default_root();
+    let clang_id = cache_root
+        .as_ref()
+        .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
+    let native_summary = format!(
+        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}",
+        runner.kind,
+        platform,
+        runner.optimization,
+        runner.backend,
+        runner.defines,
+        runner.macos_min_version,
+        runner.cet_compat,
+        runner.cf_guard,
+    );
+    let runner_cache = match (&cache_root, &clang_id) {
+        (Some(root), Some(cid)) if links.is_cacheable() => crate::cache::runner_build_key(
+            &format!("{}-runner-native", runner.kind),
+            &text,
+            &native_summary,
+            links,
+            cid,
+            None,
+        )
+        .and_then(|key| crate::cache::BuildCache::open(root).ok().map(|c| (c, key))),
+        _ => None,
+    };
+    if let Some((cache, key)) = &runner_cache
+        && let Ok(Some(mut cached)) = cache.load(key)
+        && let Some(file) = cached.files.remove("artifact")
+    {
+        fs::write(&artifact, file.bytes).map_err(|error| {
+            io_error(&format!("restore cached {kind} runner"), &artifact, error)
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&artifact, fs::Permissions::from_mode(file.mode))
+                .map_err(|error| io_error("restore cached runner file mode", &artifact, error))?;
+        }
+        messages.extend(cached.messages);
+        return Ok(artifact);
+    }
+
+    // PB12 Phase 2b: `-O0` runner IR codegen unit splitting (Clang or `--backend fast`).
+    let mut unit_objects = None;
+    if runner.optimization == 0
+        && runner.defines.is_empty()
+        && !trap_runtime
+        && platform.unix()
+        && !platform.windows()
+        && !platform.cross()
+        && crate::driver::units::wanted(cg_mode, text.len())
+    {
+        let names: std::collections::BTreeSet<&str> = module
+            .functions
+            .iter()
+            .map(|f| f.module.as_str())
+            .filter(|n| !n.starts_with('$'))
+            .collect();
+        let names: Vec<&str> = names.into_iter().collect();
+        let backend = if fast && cfg!(feature = "fast-backend") {
+            crate::driver::units::CompileBackend::Fast {
+                platform,
+                wasm_multivalue: None,
+                cache_enabled: cache_root.is_some(),
+            }
+        } else {
+            let mut u_args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", "-O0"]
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            u_args.extend(compile_args(platform, macos_choice));
+            if !platform.mach_o() {
+                u_args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
+            }
+            u_args.extend(crate::driver::no_sdk_args(platform));
+            crate::driver::units::CompileBackend::Clang {
+                clang: tool("TSUZURI_CLANG", "clang"),
+                args: u_args,
+                hint: cross_hint(platform, runner.tools_hint),
+                identity: clang_id.as_ref(),
+            }
+        };
+        if let Some(built) =
+            crate::driver::units::build_with_backend(&text, &names, directory, backend, messages)?
+        {
+            unit_objects = Some(built.objects);
+        }
+    }
+
+    let object = directory.join(format!("{}.o", runner.stem));
+    if unit_objects.is_none() {
+        if fast {
+            crate::driver::translate_fast(&text, platform, &object)?;
+        } else {
+            fs::write(&ir, &text)
+                .map_err(|error| io_error(&format!("write {kind} IR"), &ir, error))?;
+        }
+    }
+
+    // PB12 Phase 1: precompile and cache C entry + C runtime objects in `<cache>/runtime/`.
+    let mut base_c_args: Vec<OsString> = ["-x", "c", "-std=c11"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    base_c_args.push(format!("-O{}", runner.optimization).into());
+    base_c_args.extend(compile_args(platform, macos_choice));
+    base_c_args.extend(sdk_args(platform)?);
+    base_c_args.extend(
+        windows_c_cfguard_args(effective_cf)
+            .iter()
+            .map(OsString::from),
+    );
+    if !platform.windows()
+        && (net_runtime || gpu_runtime || trap_runtime || tzroutine_runtime || main_thread_runtime)
+    {
+        base_c_args.push("-pthread".into());
+    }
+    let hint_text = cross_hint(platform, runner.tools_hint);
+    let mut entry_args = base_c_args.clone();
+    entry_args.extend(runner.defines.iter().map(OsString::from));
+    let entry_unit = if runner.defines.is_empty() {
+        format!("runner-entry-{}", runner.kind)
+    } else {
+        format!("runner-entry-{}-cov", runner.kind)
+    };
+    let entry_obj = crate::driver::compile_runtime_object(
+        &entry_unit,
+        runner.entry,
+        "main.c",
+        &entry_args,
+        directory,
+        clang_id.as_ref(),
+        &hint_text,
+        messages,
+    )?;
+
+    let mut runtime_objs = vec![entry_obj];
+    let os_source = if os_runtime {
+        crate::driver::os_runtime_source_for(platform)
+    } else {
+        String::new()
+    };
+    for (needed, unit_name, file_name, source) in [
+        (os_runtime, "runner-os", "os.c", os_source.as_str()),
+        (
+            net_runtime,
+            "runner-net",
+            "net.c",
+            include_str!("runtime/net.c"),
+        ),
+        (
+            io_runtime,
+            "runner-io",
+            "io.c",
+            include_str!("runtime/io.c"),
+        ),
+        (gpu_runtime, "runner-gpu", "gpu.c", gpu_source.as_str()),
+        (
+            trap_runtime,
+            "runner-trap",
+            "trap.c",
+            include_str!("runtime/trap.c"),
+        ),
+    ] {
+        if needed {
+            let mut r_args = base_c_args.clone();
+            if file_name == "os.c" {
+                if os_version_runtime {
+                    r_args.push("-DTZ_OS_VERSION".into());
+                }
+                if executable_path_runtime {
+                    r_args.push("-DTZ_OS_EXECUTABLE_PATH".into());
+                }
+                if map_runtime {
+                    r_args.push("-DTZ_OS_MAP".into());
+                }
+            }
+            runtime_objs.push(crate::driver::compile_runtime_object(
+                unit_name,
+                source,
+                file_name,
+                &r_args,
+                directory,
+                clang_id.as_ref(),
+                &hint_text,
+                messages,
+            )?);
+        }
+    }
+    if tzroutine_runtime {
+        let mut tz_args = base_c_args.clone();
+        if objc_pools {
+            tz_args.push(crate::driver::OBJC_POOLS_DEFINE.into());
+        }
+        runtime_objs.push(crate::driver::compile_runtime_object(
+            "runner-tzroutine",
+            &crate::driver::tzroutine_runtime_source_for(platform),
+            "tzroutine.c",
+            &tz_args,
+            directory,
+            clang_id.as_ref(),
+            &hint_text,
+            messages,
+        )?);
+    }
+    if main_thread_runtime {
+        runtime_objs.push(crate::driver::compile_runtime_object(
+            "runner-mainthread",
+            crate::driver::MAIN_THREAD_RUNTIME,
+            "mainthread.c",
+            &base_c_args,
+            directory,
+            clang_id.as_ref(),
+            &hint_text,
+            messages,
+        )?);
+    }
+
+    let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+    if let Some(objs) = &unit_objects {
+        let rsp = crate::driver::units::response_file(objs, directory)?;
+        clang.arg(format!("-O{}", runner.optimization)).arg(rsp);
+    } else if fast {
+        clang.arg(format!("-O{}", runner.optimization)).arg(&object);
+    } else {
+        clang
+            .args(["-x", "ir", "-Wno-override-module"])
+            .arg(format!("-O{}", runner.optimization))
+            .arg(&ir)
+            .arg("-x")
+            .arg("none");
+    }
     clang
         .args(compile_args(platform, macos_choice))
         .args(sdk_args(platform)?)
         .args(link_args(platform))
-        .args(windows_c_cfguard_args(effective_cf))
         .args(windows_hardening_link_args(
             platform,
             Target::Native,
@@ -1226,67 +1548,18 @@ fn compile_native_runner(
             runner.cet_compat,
             runner.cf_guard,
         ));
-    fs::write(&main, runner.entry)
-        .map_err(|error| io_error(&format!("write {kind} entry"), &main, error))?;
-    clang.args(["-x", "c", "-std=c11"]).args(runner.defines);
-    if os_version_runtime {
-        clang.arg("-DTZ_OS_VERSION");
+    for r_obj in &runtime_objs {
+        clang.arg(r_obj);
     }
-    if executable_path_runtime {
-        clang.arg("-DTZ_OS_EXECUTABLE_PATH");
-    }
-    if map_runtime {
-        clang.arg("-DTZ_OS_MAP");
-    }
-    // M10: the scheduler of an Objective-C image runs each tzroutine inside an autorelease pool
-    // (only tzroutine.c reads the macro).
-    if tzroutine_runtime && crate::driver::objc_pools_runtime(&text, platform) {
-        clang.arg(crate::driver::OBJC_POOLS_DEFINE);
-    }
-    clang.arg(&main).arg("-o").arg(&artifact);
+    clang.arg("-o").arg(&artifact);
     if !platform.windows() {
         clang.arg("-lm");
-    }
-    let os_source = if os_runtime {
-        crate::driver::os_runtime_source_for(platform)
-    } else {
-        String::new()
-    };
-    for (needed, name, source) in [
-        (os_runtime, "os.c", os_source.as_str()),
-        (net_runtime, "net.c", include_str!("runtime/net.c")),
-        (io_runtime, "io.c", include_str!("runtime/io.c")),
-        (gpu_runtime, "gpu.c", gpu_source.as_str()),
-        (trap_runtime, "trap.c", include_str!("runtime/trap.c")),
-    ] {
-        if needed {
-            let runtime = directory.join(name);
-            fs::write(&runtime, source)
-                .map_err(|error| io_error("write runtime", &runtime, error))?;
-            clang.arg(&runtime);
-        }
-    }
-    if tzroutine_runtime {
-        let runtime = directory.join("tzroutine.c");
-        fs::write(
-            &runtime,
-            crate::driver::tzroutine_runtime_source_for(platform),
-        )
-        .map_err(|error| io_error("write tzroutine runtime", &runtime, error))?;
-        clang.arg(&runtime);
-    }
-    if main_thread_runtime {
-        let runtime = directory.join("mainthread.c");
-        fs::write(&runtime, crate::driver::MAIN_THREAD_RUNTIME)
-            .map_err(|error| io_error("write main-thread runtime", &runtime, error))?;
-        clang.arg(&runtime);
     }
     if (net_runtime || gpu_runtime || trap_runtime || tzroutine_runtime || main_thread_runtime)
         && !platform.windows()
     {
         clang.arg("-pthread");
     }
-    // gpu.c loads a WebGPU library with dlopen, which older glibc keeps in libdl.
     if gpu_runtime && platform.linux() {
         clang.arg("-ldl");
     }
@@ -1297,10 +1570,12 @@ fn compile_native_runner(
         clang.arg("-lbcrypt");
     }
     links.add_to(&mut clang, link_extras)?;
-    collect_message(
-        messages,
-        run_tool(&mut clang, &cross_hint(platform, runner.tools_hint))?,
-    );
+    collect_message(messages, run_tool(&mut clang, &hint_text)?);
+    crate::driver::units::remove_files(&directory.join("units"));
+    if let Some((cache, key)) = &runner_cache {
+        let paths = std::collections::BTreeMap::from([("artifact".to_owned(), artifact.clone())]);
+        let _ = cache.store(key, &paths, messages);
+    }
     Ok(artifact)
 }
 

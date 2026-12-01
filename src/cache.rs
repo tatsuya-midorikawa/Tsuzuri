@@ -12,6 +12,12 @@ const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 const MARKER: &[u8] = b"tsuzuri whole-build cache v1\n";
 const RUNTIME_FORMAT: u64 = 2;
 const UNIT_FORMAT: u64 = 1;
+const TOOL_MEMO_FORMAT: u64 = 1;
+const TOOL_MEMO_MAX_ENTRIES: usize = 256;
+const TOOL_MEMO_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const INPUT_MEMO_FORMAT: u64 = 1;
+const INPUT_MEMO_MAX_ENTRIES: usize = 512;
+const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a unit object counts as used after a load (see `BuildCache::for_units`).
 const UNIT_TOUCH_MS: u64 = 10 * 60 * 1000;
 /// The shortest time between two cleanups of the unit cache.
@@ -137,6 +143,213 @@ impl ToolIdentity {
     }
 }
 
+/// Whether `path` starts with a compiled native binary magic header (ELF, Mach-O, or PE/COFF).
+/// Wrapper scripts (`#!`, `.cmd`, `.bat`, `.ps1`) return `false` and are never memoized, because
+/// their output may depend on external files or environment state invisible to `stat` (PB18 D2).
+fn is_native_binary_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < 4 {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    &magic == b"\x7fELF"
+        || &magic[..2] == b"MZ"
+        || matches!(
+            u32::from_be_bytes(magic),
+            0xfeed_face | 0xfeed_facf | 0xcefa_edfe | 0xcffa_edfe | 0xcafe_babe | 0xbeba_feca
+        )
+}
+
+fn metadata_newest_ns(metadata: &fs::Metadata) -> Option<u128> {
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ctime_ns = u128::try_from(metadata.ctime())
+            .ok()
+            .and_then(|secs| {
+                Some(
+                    secs.saturating_mul(1_000_000_000)
+                        .saturating_add(u128::try_from(metadata.ctime_nsec()).ok()?),
+                )
+            })
+            .unwrap_or(0);
+        Some(modified.max(ctime_ns))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(modified)
+    }
+}
+
+fn hash_file_metadata(
+    hash: &mut Sha256,
+    tag: &str,
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> Option<()> {
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    hash.field(tag, path.as_os_str().as_encoded_bytes());
+    hash.field("len", &metadata.len().to_le_bytes());
+    hash.field("modified", &modified.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hash.field("dev", &metadata.dev().to_le_bytes());
+        hash.field("ino", &metadata.ino().to_le_bytes());
+        hash.field("ctime", &metadata.ctime().to_le_bytes());
+        hash.field("ctime-ns", &metadata.ctime_nsec().to_le_bytes());
+    }
+    #[cfg(not(unix))]
+    {
+        let created = metadata
+            .created()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        hash.field("created", &created.to_le_bytes());
+    }
+    Some(())
+}
+
+/// Stat-based identity signature of `(invoked, real)` and whether either file is within `RACY_NS`.
+fn tool_memo_signature(
+    kind: &str,
+    invoked: &Path,
+    real: &Path,
+    cpu_native: bool,
+) -> Option<(String, bool)> {
+    let inv_meta = fs::symlink_metadata(invoked).ok()?;
+    let real_meta = fs::metadata(real).ok()?;
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let newest = metadata_newest_ns(&inv_meta)?.max(metadata_newest_ns(&real_meta)?);
+    let racy = now_ns < newest.saturating_add(crate::bundle_identity::RACY_NS);
+    let mut hash = Sha256::new();
+    hash.field("format", &TOOL_MEMO_FORMAT.to_le_bytes());
+    hash.field("kind", kind.as_bytes());
+    hash.field("cpu-native", &[u8::from(cpu_native)]);
+    hash_file_metadata(&mut hash, "invoked", invoked, &inv_meta)?;
+    hash_file_metadata(&mut hash, "real", real, &real_meta)?;
+    Some((hash.hex(), racy))
+}
+
+fn open_cache_subdir(sub: &str) -> Option<PathBuf> {
+    let root = default_root()?;
+    BuildCache::open(&root).ok()?;
+    let dir = root.join(sub);
+    fs::create_dir_all(&dir).ok()?;
+    if fs::symlink_metadata(&dir).ok()?.is_symlink() {
+        return None;
+    }
+    Some(dir)
+}
+
+fn evict_memo_dir(dir: &Path, max_entries: usize, max_bytes: u64) {
+    let marker = dir.join(EVICTED);
+    let due = fs::metadata(&marker)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_none_or(|age| age.as_millis() >= u128::from(UNIT_EVICT_INTERVAL_MS));
+    if !due {
+        return;
+    }
+    let _ = fs::write(&marker, b"");
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files = Vec::new();
+    let mut total_bytes = 0u64;
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        total_bytes = total_bytes.saturating_add(meta.len());
+        files.push((modified, path, meta.len()));
+    }
+    if files.len() <= max_entries && total_bytes <= max_bytes {
+        return;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut remaining = files.len();
+    for (_, path, len) in files {
+        if remaining <= max_entries && total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
+fn write_memo_atomic(dir: &Path, name: &str, bytes: &[u8]) {
+    let Ok(temp) = stage(dir) else {
+        return;
+    };
+    let staged = temp.path.join("memo.json");
+    if fs::write(&staged, bytes).is_ok() {
+        let _ = fs::rename(&staged, dir.join(name));
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let hi = (bytes[index] as char).to_digit(16)?;
+        let lo = (bytes[index + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+        index += 2;
+    }
+    Some(out)
+}
+
 pub(crate) fn tool_identity(
     variable: &str,
     fallback: &str,
@@ -149,30 +362,141 @@ pub(crate) fn tool_identity(
     // An override points the launcher at tools outside the distribution, which a remembered identity cannot see.
     let overridden = std::env::var_os("TSUZURI_LLVM_CLANG").is_some()
         || std::env::var_os("TSUZURI_ZIG").is_some();
+    let cpu_native = variable == "TSUZURI_CLANG" && cpu == crate::driver::Cpu::Native;
+    if !launcher
+        && is_native_binary_file(&invoked)
+        && is_native_binary_file(&path)
+        && let Some(tools_dir) = open_cache_subdir("tools")
+        && let Some((sig, racy)) = tool_memo_signature("tool", &invoked, &path, cpu_native)
+    {
+        let memo_name = format!("t-{sig}.json");
+        if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 4 * 1024 * 1024)
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
+            && parsed["format"].as_u64() == Some(TOOL_MEMO_FORMAT)
+            && let (Some(p_hex), Some(b_hex), Some(out_hex), Some(err_hex), Some(sum)) = (
+                parsed["tool_path"].as_str(),
+                parsed["tool_binary"].as_str(),
+                parsed["version_stdout"].as_str(),
+                parsed["version_stderr"].as_str(),
+                parsed["checksum"].as_str(),
+            )
+        {
+            let features_hex = parsed["cpu_features"].as_str().unwrap_or("");
+            let diag_hex = parsed["cpu_diagnostics"].as_str().unwrap_or("");
+            let mut verify = Sha256::new();
+            verify.field("p", p_hex.as_bytes());
+            verify.field("b", b_hex.as_bytes());
+            verify.field("o", out_hex.as_bytes());
+            verify.field("e", err_hex.as_bytes());
+            verify.field("cf", features_hex.as_bytes());
+            verify.field("cd", diag_hex.as_bytes());
+            if verify.hex() == sum
+                && let (Some(p), Some(b), Some(o), Some(e)) = (
+                    hex_decode(p_hex),
+                    hex_decode(b_hex),
+                    hex_decode(out_hex),
+                    hex_decode(err_hex),
+                )
+            {
+                let mut fields = vec![
+                    ("tool-path", p),
+                    ("tool-binary", b),
+                    ("tool-version-stdout", o),
+                    ("tool-version-stderr", e),
+                ];
+                let valid = if cpu_native {
+                    if let (Some(cf), Some(cd)) = (hex_decode(features_hex), hex_decode(diag_hex)) {
+                        fields.push(("native-cpu-features", cf));
+                        fields.push(("native-cpu-diagnostics", cd));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                if valid {
+                    return Ok(ToolIdentity::new(fields, None));
+                }
+            }
+        }
+        let mut identity = read_identity(&invoked, &path, false)?;
+        if cpu_native {
+            query_native_cpu(&invoked, &mut identity)?;
+        }
+        if !racy {
+            let get = |key: &str| {
+                identity
+                    .fields
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map_or_else(String::new, |(_, v)| hex_encode(v))
+            };
+            let (p_hex, b_hex, out_hex, err_hex, cf_hex, cd_hex) = (
+                get("tool-path"),
+                get("tool-binary"),
+                get("tool-version-stdout"),
+                get("tool-version-stderr"),
+                get("native-cpu-features"),
+                get("native-cpu-diagnostics"),
+            );
+            let mut sum = Sha256::new();
+            sum.field("p", p_hex.as_bytes());
+            sum.field("b", b_hex.as_bytes());
+            sum.field("o", out_hex.as_bytes());
+            sum.field("e", err_hex.as_bytes());
+            sum.field("cf", cf_hex.as_bytes());
+            sum.field("cd", cd_hex.as_bytes());
+            let record = json!({
+                "format": TOOL_MEMO_FORMAT,
+                "tool_path": p_hex,
+                "tool_binary": b_hex,
+                "version_stdout": out_hex,
+                "version_stderr": err_hex,
+                "cpu_features": cf_hex,
+                "cpu_diagnostics": cd_hex,
+                "checksum": sum.hex(),
+            });
+            if let Ok(bytes) = serde_json::to_vec(&record) {
+                write_memo_atomic(&tools_dir, &memo_name, &bytes);
+                evict_tools_dir(&tools_dir);
+            }
+        }
+        return Ok(identity);
+    }
     let mut identity = if launcher && !overridden {
         bundled_identity(&path)?
     } else {
         read_identity(&invoked, &path, launcher)?
     };
-    if variable == "TSUZURI_CLANG" && cpu == crate::driver::Cpu::Native {
-        let output = std::process::Command::new(&invoked)
-            .args(["-dM", "-E", "-x", "c", "-"])
-            .arg(if matches!(std::env::consts::ARCH, "arm" | "aarch64") {
-                "-mcpu=native"
-            } else {
-                "-march=native"
-            })
-            .stdin(std::process::Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(invalid("native CPU feature query failed"));
-        }
-        identity.fields.push(("native-cpu-features", output.stdout));
-        identity
-            .fields
-            .push(("native-cpu-diagnostics", output.stderr));
+    if cpu_native {
+        query_native_cpu(&invoked, &mut identity)?;
     }
     Ok(identity)
+}
+
+fn evict_tools_dir(dir: &Path) {
+    evict_memo_dir(dir, TOOL_MEMO_MAX_ENTRIES, TOOL_MEMO_MAX_BYTES);
+}
+
+fn query_native_cpu(invoked: &Path, identity: &mut ToolIdentity) -> io::Result<()> {
+    let output = std::process::Command::new(invoked)
+        .args(["-dM", "-E", "-x", "c", "-"])
+        .arg(if matches!(std::env::consts::ARCH, "arm" | "aarch64") {
+            "-mcpu=native"
+        } else {
+            "-march=native"
+        })
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(invalid("native CPU feature query failed"));
+    }
+    identity.fields.push(("native-cpu-features", output.stdout));
+    identity
+        .fields
+        .push(("native-cpu-diagnostics", output.stderr));
+    Ok(())
 }
 
 /// What `--version` of the tool printed: standard output, then standard error.
@@ -333,7 +657,90 @@ pub(crate) fn unit_key_prefix(
     Some(hash.finalize())
 }
 
-/// The key of the object of a unit whose text is `text`.
+/// Prefix for in-process `--backend fast` codegen unit objects (PB09): keyed by the compiler binary
+/// itself and target settings rather than Clang, in a key space disjoint from `unit_key_prefix`.
+pub(crate) fn fast_unit_key_prefix(
+    platform: crate::target::Platform,
+    wasm_multivalue: Option<bool>,
+) -> Option<[u8; 32]> {
+    let digest = compiler_digest().ok()?;
+    let mut hash = Sha256::new();
+    hash.field("format", &UNIT_FORMAT.to_le_bytes());
+    hash.field("kind", b"codegen-unit-fast");
+    hash.field("compiler-version", env!("CARGO_PKG_VERSION").as_bytes());
+    hash.field("compiler-binary", &digest);
+    hash.field("host-os", std::env::consts::OS.as_bytes());
+    hash.field("host-arch", std::env::consts::ARCH.as_bytes());
+    hash.field("platform", format!("{platform:?}").as_bytes());
+    match wasm_multivalue {
+        None => hash.field("mode", b"native"),
+        Some(mv) => hash.field("mode", if mv { b"wasm32-mv" } else { b"wasm32-ptr" }),
+    }
+    for variable in [
+        crate::llvm::RANGE_FLAGS_VARIABLE,
+        crate::llvm::STRINGS_VARIABLE,
+    ] {
+        let value = std::env::var_os(variable);
+        hash.field(
+            variable,
+            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+        );
+    }
+    Some(hash.finalize())
+}
+
+/// Whole-build cache key for `tsuzuri test` / `tsuzuri bench` runner executables and `.wasm` modules (PB12 Phase 2a).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn runner_build_key(
+    action: &str,
+    ir: &str,
+    options_summary: &str,
+    links: &crate::driver::LinkInputs,
+    clang: &ToolIdentity,
+    wasm_ld: Option<&ToolIdentity>,
+) -> Option<String> {
+    let digest = compiler_digest().ok()?;
+    let mut hash = Sha256::new();
+    hash.field("format", &FORMAT.to_le_bytes());
+    hash.field("kind", b"test-bench-runner");
+    hash.field("compiler-version", env!("CARGO_PKG_VERSION").as_bytes());
+    hash.field("compiler-binary", &digest);
+    hash.field("host-os", std::env::consts::OS.as_bytes());
+    hash.field("host-arch", std::env::consts::ARCH.as_bytes());
+    hash.field("action", action.as_bytes());
+    hash.field("options", options_summary.as_bytes());
+    hash.field("ir", ir.as_bytes());
+    for link_path in &links.paths {
+        hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
+        hash.field("link-digest", &file_digest(link_path).ok()?);
+    }
+    for &variable in KEY_ENVIRONMENT {
+        let value = std::env::var_os(variable);
+        hash.field(
+            variable,
+            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+        );
+    }
+    if let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
+        .filter(|value| !value.is_empty() && value != "default")
+    {
+        hash.field("linker", linker.as_encoded_bytes());
+    }
+    if let Some(units) = std::env::var_os(crate::driver::CODEGEN_UNITS_VARIABLE)
+        .filter(|value| !value.is_empty() && value != "single")
+    {
+        hash.field("codegen-units", units.as_encoded_bytes());
+    }
+    if !clang.hash_into(&mut hash) {
+        return None;
+    }
+    if let Some(wld) = wasm_ld
+        && !wld.hash_into(&mut hash)
+    {
+        return None;
+    }
+    Some(hash.hex())
+}
 pub(crate) fn unit_key(prefix: &[u8; 32], text: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(prefix);
@@ -489,9 +896,51 @@ fn hash_output_path(
 
 /// The SHA-256 of the compiler binary that is running; a process that stays keeps the digest of the
 /// file that it started from, which the path may no longer hold (see `resident::compiler_digest`).
-fn compiler_digest() -> io::Result<[u8; 32]> {
+pub(crate) fn compiler_digest() -> io::Result<[u8; 32]> {
     let executable = std::env::current_exe()?;
-    crate::resident::compiler_digest(|| file_digest(&executable))
+    crate::resident::compiler_digest(|| compiler_digest_memoized(&executable))
+}
+
+fn compiler_digest_memoized(executable: &Path) -> io::Result<[u8; 32]> {
+    if is_native_binary_file(executable)
+        && let Ok(real) = real_path(executable)
+        && let Some(tools_dir) = open_cache_subdir("tools")
+        && let Some((sig, racy)) = tool_memo_signature("compiler", executable, &real, false)
+    {
+        let memo_name = format!("c-{sig}.json");
+        if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 4096)
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
+            && parsed["format"].as_u64() == Some(TOOL_MEMO_FORMAT)
+            && let (Some(d_hex), Some(sum)) =
+                (parsed["digest"].as_str(), parsed["checksum"].as_str())
+        {
+            let mut verify = Sha256::new();
+            verify.field("digest", d_hex.as_bytes());
+            if verify.hex() == sum
+                && let Some(bytes) = hex_decode(d_hex)
+                && let Ok(array) = <[u8; 32]>::try_from(bytes.as_slice())
+            {
+                return Ok(array);
+            }
+        }
+        let digest = file_digest(&real)?;
+        if !racy {
+            let d_hex = hex_encode(&digest);
+            let mut sum = Sha256::new();
+            sum.field("digest", d_hex.as_bytes());
+            let record = json!({
+                "format": TOOL_MEMO_FORMAT,
+                "digest": d_hex,
+                "checksum": sum.hex(),
+            });
+            if let Ok(bytes) = serde_json::to_vec(&record) {
+                write_memo_atomic(&tools_dir, &memo_name, &bytes);
+                evict_tools_dir(&tools_dir);
+            }
+        }
+        return Ok(digest);
+    }
+    file_digest(executable)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -501,6 +950,7 @@ pub(crate) fn build_key(
     action: &str,
     ir: &str,
     output: &Path,
+    links: &crate::driver::LinkInputs,
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
     windows_resources: Option<&[u8]>,
@@ -523,6 +973,14 @@ pub(crate) fn build_key(
     }
     if let Some(bytes) = windows_resources {
         hash.field("windows-resources", bytes);
+    }
+    // PB17 Phase 2: explicit regular-file link inputs (`--link foo.o` / `foo.a`) are hashed by path
+    // and content digest; when `links` is empty nothing is added so existing keys stay identical.
+    if !links.is_empty() {
+        for link_path in &links.paths {
+            hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
+            hash.field("link-digest", &file_digest(link_path)?);
+        }
     }
     for source in project.sources.iter().chain(&project.manifests) {
         hash.field("path", source.path.as_os_str().as_encoded_bytes());
@@ -599,6 +1057,247 @@ pub(crate) fn build_key(
         }
     }
     Ok(hash.hex())
+}
+
+/// Frontend and CLI settings that affect compilation success or emitted warnings before IR generation (PB17).
+#[derive(Clone, Copy, Debug)]
+pub struct InputFrontendSettings {
+    pub contract_mode: crate::check::contracts::ContractMode,
+    pub edition: Option<crate::syntax::Edition>,
+    pub warn_implicit_copy: bool,
+    pub warn_canonical: bool,
+    pub warn_untrusted_extern: bool,
+    pub warn_unwrap: bool,
+    pub is_script: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct InputMemoRecord {
+    pub artifact_key: String,
+    pub warnings_text: String,
+    pub warnings_json: String,
+    pub has_warnings: bool,
+}
+
+fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32]> {
+    let hash_one = |source: &crate::driver::SourceFile| {
+        let mut h = Sha256::new();
+        h.update(source.text.as_bytes());
+        h.finalize()
+    };
+    let threads = crate::parallel::thread_setting(
+        std::env::var_os(crate::parallel::THREADS_VARIABLE).as_deref(),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+    .min(sources.len() / 8)
+    .max(1);
+    if threads <= 1 || sources.len() < 16 {
+        return sources.iter().map(hash_one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut out = vec![[0u8; 32]; sources.len()];
+    let results: Vec<Vec<(usize, [u8; 32])>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                let next = &next;
+                scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= sources.len() {
+                            break;
+                        }
+                        local.push((idx, hash_one(&sources[idx])));
+                    }
+                    local
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("digest worker"))
+            .collect()
+    });
+    for batch in results {
+        for (idx, digest) in batch {
+            out[idx] = digest;
+        }
+    }
+    out
+}
+
+/// First-stage whole-build cache key computed strictly from inputs before `analyze` and `emit` (PB17).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn input_build_key(
+    project: &crate::driver::Project,
+    options: crate::driver::BuildOptions,
+    frontend: InputFrontendSettings,
+    action: &str,
+    output: &Path,
+    links: &crate::driver::LinkInputs,
+    clang: Option<&ToolIdentity>,
+    windows_resources: Option<&[u8]>,
+) -> io::Result<String> {
+    use crate::driver::{Emit, Target};
+    let mut hash = Sha256::new();
+    hash.field("input-format", &INPUT_MEMO_FORMAT.to_le_bytes());
+    hash.field("compiler-version", env!("CARGO_PKG_VERSION").as_bytes());
+    hash.field("compiler-binary", &compiler_digest()?);
+    hash.field("host-os", std::env::consts::OS.as_bytes());
+    hash.field("host-arch", std::env::consts::ARCH.as_bytes());
+    hash.field("options", format!("{options:?}").as_bytes());
+    hash.field("frontend", format!("{frontend:?}").as_bytes());
+    hash.field(
+        "capabilities",
+        format!("{:?}", project.capabilities).as_bytes(),
+    );
+    hash.field("action", action.as_bytes());
+    hash_output_path(&mut hash, options, output)?;
+    if let Some(bytes) = windows_resources {
+        hash.field("windows-resources", bytes);
+    }
+    if !links.is_empty() {
+        for link_path in &links.paths {
+            hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
+            hash.field("link-digest", &file_digest(link_path)?);
+        }
+    }
+    let source_digests = source_digests_parallel(&project.sources);
+    let manifest_digests = source_digests_parallel(&project.manifests);
+    for (source, digest) in project
+        .sources
+        .iter()
+        .zip(&source_digests)
+        .chain(project.manifests.iter().zip(&manifest_digests))
+    {
+        hash.field("path", source.path.as_os_str().as_encoded_bytes());
+        hash.field(
+            "relative-path",
+            source.relative_path.as_os_str().as_encoded_bytes(),
+        );
+        hash.field("source-sha256", digest);
+        hash.field(
+            "origin",
+            format!(
+                "{:?}:{:?}:{}:{:?}",
+                source.origin, source.package, source.namespace, source.edition
+            )
+            .as_bytes(),
+        );
+    }
+    for &variable in KEY_ENVIRONMENT {
+        let value = std::env::var_os(variable);
+        hash.field(
+            variable,
+            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+        );
+    }
+    if options.target == Target::Native
+        && matches!(options.emit, Emit::Executable | Emit::Shared)
+        && let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
+            .filter(|value| !value.is_empty() && value != "default")
+    {
+        hash.field("linker", linker.as_encoded_bytes());
+    }
+    if matches!(
+        (options.target, options.emit),
+        (Target::Native, Emit::Executable | Emit::Object) | (Target::Wasm32, Emit::Wasm)
+    ) && let Some(units) = std::env::var_os(crate::driver::CODEGEN_UNITS_VARIABLE)
+        .filter(|value| !value.is_empty() && value != "single")
+    {
+        hash.field("codegen-units", units.as_encoded_bytes());
+    }
+    let mut tools = Vec::new();
+    if !(matches!(options.emit, Emit::Llvm | Emit::Header) || options.emit.is_kernel()) {
+        tools.push(("TSUZURI_CLANG", "clang"));
+        if options.emit == Emit::Wasm || options.wasm_threads || options.wasm_host.is_some() {
+            tools.push(("TSUZURI_WASM_LD", "wasm-ld"));
+        }
+        if options.wasm_opt && options.emit == Emit::Wasm {
+            tools.push((crate::driver::WASM_OPT_VARIABLE, "wasm-opt"));
+        }
+        if options.platform().mach_o()
+            && options.debug_info
+            && options.target == Target::Native
+            && matches!(options.emit, Emit::Executable | Emit::Shared)
+        {
+            tools.push(("TSUZURI_DSYMUTIL", "dsymutil"));
+        }
+    }
+    for (variable, fallback) in tools {
+        if variable == "TSUZURI_CLANG"
+            && let Some(identity) = clang
+        {
+            identity.hash_into(&mut hash);
+        } else {
+            tool_identity(variable, fallback, options.cpu)?.hash_into(&mut hash);
+        }
+    }
+    Ok(hash.hex())
+}
+
+pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
+    if !key_name(key) {
+        return None;
+    }
+    let dir = open_cache_subdir("inputs")?;
+    let raw = read_regular(&dir.join(format!("{key}.json")), 4 * 1024 * 1024).ok()?;
+    let parsed: Value = serde_json::from_slice(&raw).ok()?;
+    if parsed["format"].as_u64() != Some(INPUT_MEMO_FORMAT) {
+        return None;
+    }
+    let artifact_key = parsed["artifact_key"].as_str()?;
+    if !key_name(artifact_key) {
+        return None;
+    }
+    let warnings_text = parsed["warnings_text"].as_str()?;
+    let warnings_json = parsed["warnings_json"].as_str()?;
+    let has_warnings = parsed["has_warnings"].as_bool()?;
+    let checksum = parsed["checksum"].as_str()?;
+    let mut verify = Sha256::new();
+    verify.field("artifact", artifact_key.as_bytes());
+    verify.field("wt", warnings_text.as_bytes());
+    verify.field("wj", warnings_json.as_bytes());
+    verify.field("hw", &[u8::from(has_warnings)]);
+    if verify.hex() != checksum {
+        return None;
+    }
+    Some(InputMemoRecord {
+        artifact_key: artifact_key.to_owned(),
+        warnings_text: warnings_text.to_owned(),
+        warnings_json: warnings_json.to_owned(),
+        has_warnings,
+    })
+}
+
+pub(crate) fn store_input_memo(key: &str, record: &InputMemoRecord) {
+    if !key_name(key) || !key_name(&record.artifact_key) {
+        return;
+    }
+    let Some(dir) = open_cache_subdir("inputs") else {
+        return;
+    };
+    let mut sum = Sha256::new();
+    sum.field("artifact", record.artifact_key.as_bytes());
+    sum.field("wt", record.warnings_text.as_bytes());
+    sum.field("wj", record.warnings_json.as_bytes());
+    sum.field("hw", &[u8::from(record.has_warnings)]);
+    let value = json!({
+        "format": INPUT_MEMO_FORMAT,
+        "artifact_key": record.artifact_key,
+        "warnings_text": record.warnings_text,
+        "warnings_json": record.warnings_json,
+        "has_warnings": record.has_warnings,
+        "checksum": sum.hex(),
+    });
+    if let Ok(bytes) = serde_json::to_vec(&value)
+        && bytes.len() <= 2 * 1024 * 1024
+    {
+        write_memo_atomic(&dir, &format!("{key}.json"), &bytes);
+        evict_memo_dir(&dir, INPUT_MEMO_MAX_ENTRIES, INPUT_MEMO_MAX_BYTES);
+    }
 }
 
 /// `fs::canonicalize` without the Windows verbatim prefix (`\\?\`) when the plain path
@@ -1094,8 +1793,16 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         let mut words = [0u32; 64];
-        for (index, bytes) in block.chunks_exact(4).enumerate() {
-            words[index] = u32::from_be_bytes(bytes.try_into().unwrap());
+        let mut i = 0;
+        while i < 16 {
+            let base = i * 4;
+            words[i] = u32::from_be_bytes([
+                block[base],
+                block[base + 1],
+                block[base + 2],
+                block[base + 3],
+            ]);
+            i += 1;
         }
         for index in 16..64 {
             let low = words[index - 15].rotate_right(7)
@@ -1591,14 +2298,19 @@ mod tests {
             macos: Default::default(),
         };
         let options = BuildOptions::default();
+        let links = crate::driver::LinkInputs::default();
         let out = Path::new("app.exe");
-        let without = build_key(&project, options, "build", "; ir", out, None, None, None).unwrap();
+        let without = build_key(
+            &project, options, "build", "; ir", out, &links, None, None, None,
+        )
+        .unwrap();
         let res_a = build_key(
             &project,
             options,
             "build",
             "; ir",
             out,
+            &links,
             None,
             None,
             Some(&[1, 2, 3]),
@@ -1610,6 +2322,7 @@ mod tests {
             "build",
             "; ir",
             out,
+            &links,
             None,
             None,
             Some(&[1, 2, 4]),
@@ -1625,6 +2338,7 @@ mod tests {
                 "build",
                 "; ir",
                 out,
+                &links,
                 None,
                 None,
                 Some(&[1, 2, 3]),

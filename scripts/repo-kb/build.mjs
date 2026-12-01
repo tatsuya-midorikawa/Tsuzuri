@@ -106,11 +106,12 @@ export function collect(root, prepared) {
     }
     const modules = ['docs/architecture.md', '_features/GUIDE.md'].flatMap(path => texts.has(path) ? parseModuleTables(path, texts.get(path), ctx) : [])
         .sort((a, b) => cmp(a.source, b.source) || a.table - b.table || a.row - b.row);
-    const kinds = texts.has(KIND_REGISTRY) ? kindRegistry(texts.get(KIND_REGISTRY)) : [];
+    const kindRegistries = new Set([KIND_REGISTRY, 'crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs']);
+    const kinds = [...kindRegistries].flatMap(p => texts.has(p) ? kindRegistry(texts.get(p)) : []);
     const variants = new Map();
     for (const kind of kinds) if (!variants.has(kind.variant)) variants.set(kind.variant, kind);
     // The registry declares kinds; its literals are not places that report a diagnostic.
-    const sites = files.filter(p => /^src\/.*\.rs$/.test(p) && p !== KIND_REGISTRY && texts.has(p)).flatMap(path =>
+    const sites = files.filter(p => /^(?:src|crates\/[^/]+\/src)\/.*\.rs$/.test(p) && !kindRegistries.has(p) && texts.has(p)).flatMap(path =>
         diagSites(texts.get(path), variants).filter(s => !s.test).map(s => ({ code: s.code, path, function: s.function, line: s.line, kind: s.kind })));
     const tests = indexTests({ ...ctx, files: files.filter(p => !inputs.includes(p) || texts.has(p)) });
     const docs = indexDocs({ ...ctx, files: files.filter(p => texts.has(p)) });

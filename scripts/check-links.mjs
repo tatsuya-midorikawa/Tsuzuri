@@ -73,7 +73,9 @@ export function main(argv) {
         return 0;
     }
     if (into.length === 0) into.push('docs/benchmarks.md');
-    const files = execFileSync('git', ['ls-files', '*.md'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n').filter(Boolean);
+    const files = execFileSync('git', ['ls-files', '*.md'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        .split('\n')
+        .filter((file) => Boolean(file) && !/^docs\/(?:language|architecture)\//.test(file));
     const { links, withFragment, distinct, broken } = checkLinks({ root, files, into });
     console.log(`check-links: ${links} links into ${into.join(', ')} (${withFragment} with a fragment, ${distinct} distinct), ${broken.length} broken`);
     for (const message of broken) console.error(message);

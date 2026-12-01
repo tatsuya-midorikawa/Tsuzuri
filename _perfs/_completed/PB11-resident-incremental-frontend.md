@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（`serve`・`watch`・`lsp`・`mcp` におけるフロントエンド応答時間） |
 | 優先度 | P2 |
 | 規模 | XL（Phase 1 は不変な基本 `std` の宣言・署名・型表の常駐共有、Phase 2 は `changed_interfaces` が空の本体編集時のインメモリ差分再検査） |
-| 依存 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB06](_completed/PB06-build-server.md), [PB08](_completed/PB08-lsp-refresh-cost.md) |
+| 依存 | [G17](../../_features/_completed/G17-incremental-compilation.md), [PB06](PB06-build-server.md), [PB08](PB08-lsp-refresh-cost.md) |
 | 後続 | – |
-| 関連 | [PB04](_completed/PB04-parallel-frontend.md), [PB09](PB09-fast-backend-unit-cache.md), [PB10](PB10-parallel-llvm-emit-and-direct-units.md) |
-| 状態 | todo |
+| 関連 | [PB04](PB04-parallel-frontend.md), [PB09](PB09-fast-backend-unit-cache.md), [PB10](../PB10-parallel-llvm-emit-and-direct-units.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（常駐プロセス内のインメモリ再利用であり、CLI オプション・言語仕様・診断・警告・生成 IR を cold 実行と 1 byte 単位で一致させる。もし診断順や生成シンボル番号が変わる設計が必要になった場合は停止して承認を仰ぐ） |
 | 改善する劣位 | `tsuzuri serve`・`watch`・`lsp` はソース本文（`SourceMemo`）だけをメモリに保持しており、1 ファイルの関数本体を 1 文字変えただけでも、毎回基本 `std` 34 モジュール（約 391 KB）を含む全モジュールの署名収集・本体型検査・`infer_copy_all`・`specialize`・`closures::lower`・`ownership` を最初からやり直す。そのため 1,000 モジュールでは編集後の `check` に約 1.0〜1.2 秒かかり、PB06 が当初掲げた「100 ms 級」に届いていない |
@@ -23,7 +23,7 @@
 - なぜ G17 Phase 2（D10）では見送られ、ここでは有効なのか:
   - G17 Phase 2 は「単発プロセスで型付き IR をディスクにシリアライズ・デシリアライズする」案だったため、`check_body` の 18% しか省けないうえ復号コストが乗り、かつ `specialize` や終了時の `drop`（約 125 ms）が毎回残った。
   - 常駐プロセス（インメモリ）であればシリアライズ費用がゼロであり、さらに Tsuzuri には **「すべてのトップレベル関数・定数・extern に明示型シグネチャが必須で、関数本体から公開型が推論されない」** という強力な不変条件がある。したがって `changed_interfaces` が空なら、他モジュールの `CheckedFunction` 本体の型検査結果と局所診断は（後述の global な `Copy` 推論と効果・再帰伝播を除き）数学的に不変である。
-- 最初に読む: ① `src/frontend_cache.rs` の `FrontendDelta` と `Mode::Interface` ② `src/check.rs:9393` 以降の `check_modules_collect` の段構成 ③ `src/resident.rs` の `ResidentState` ④ [G17]( ../_features/_completed/G17-incremental-compilation.md) の D6・D10 と [PB06](_completed/PB06-build-server.md) の「着手時の再検討」。
+- 最初に読む: ① `src/frontend_cache.rs` の `FrontendDelta` と `Mode::Interface` ② `src/check.rs:9393` 以降の `check_modules_collect` の段構成 ③ `src/resident.rs` の `ResidentState` ④ [G17](../../_features/_completed/G17-incremental-compilation.md) の D6・D10 と [PB06](PB06-build-server.md) の「着手時の再検討」。
 - 触ってはいけない: cold（`--no-server`・単発 CLI）の診断・警告・終了コード・生成 IR との **1 byte 単位の一致**。少しでも条件から外れる編集（公開署名・record/union 定義・class/instance・`using`・edition・manifest・コンパイラオプションの変更）は即座に通常の全体解析へフォールバックする。
 
 ## 目的
@@ -46,7 +46,7 @@
 
 ## 現状と計測
 
-- [PB08 完了記録](_completed/PB08-lsp-refresh-cost.md) 後の計測（Apple M3、8 コア）でも、CLI `check` は hello **57 ms**、200 モジュール **272 ms**、1,000 モジュール **1,226 ms**、LSP `refresh` は hello **47 ms**、big **525 ms**、syn200 **360 ms** である。
+- [PB08 完了記録](PB08-lsp-refresh-cost.md) 後の計測（Apple M3、8 コア）でも、CLI `check` は hello **57 ms**、200 モジュール **272 ms**、1,000 モジュール **1,226 ms**、LSP `refresh` は hello **47 ms**、big **525 ms**、syn200 **360 ms** である。
 - hello の 47〜57 ms の大半は、ユーザーが 1 行しか書いていなくても毎回走る基本 `std` 34 モジュール（390,808 bytes、数百個の公開・非公開関数と型クラス instance）の構文解析と `check_modules_collect` である。
 - 1,000 モジュールの `serve` / `watch` における本体編集後の `check`（PB06 で M1 Max 約 1.17〜1.22 s、PB08 後でも約 0.8〜1.0 s）の内訳は、全 1,000 モジュールの `check_body` + `finish`、`unused_private` / `recursion`、`infer_copy_all`、`polymorph::specialize`、`closures::lower`、`ownership::check_all` が毎回全モジュール分走ることにある。
 
@@ -137,3 +137,18 @@
 
 - **D1（既定案）**: cold 実行との診断・警告・生成 IR の 1 byte 完全一致を維持する。条件判定が少しでも曖昧な編集（ジェネリック関数・instance・`const def`・契約・GPU カーネルを含むモジュールの変更）は全体再解析へフォールバックする。
 - **D2（既定案）**: 関数データは `CheckedModule` 内で共有参照（`Arc` 等）または不変スライスとして保持し、1 モジュール編集時に未変更の 999 モジュール分の AST / 型付き IR を複製も `drop` もしない構造にする。
+
+## 完了記録
+
+- **実装内容（Phase 1–2）**:
+  - Phase 1: 常駐プロセス（`resident::is_active()`: `serve`・`watch`・`lsp`・`mcp`）向けに、埋め込み `std` の構文木メモ化（`stdlib::cached_program`）と検査済み関数テンプレート（`src/check_std_template.rs`: `StdCheckedTemplate` / `StdRemap`）を実装した。単発 CLI 実行時は起動して即座に終了するため無効化し、単発 `check` の劣化ゼロを維持した。
+  - Phase 2: `ResidentState`（`src/resident.rs`）に構文解析メモ（`parsed_programs`）と解析スナップショット（`analysis_snapshots`）および `CheckOnlyScope` を実装し、`src/check_incremental.rs`（`ResidentSnapshot`・`update_in_place`・`SavedConstants`・`SavedSpecializer`・`SavedLowered`）により、モジュール境界の interface が不変で単相関数本体のみが編集された際に差分関数のみを再検査・再クロージャ変換・再所有権検査してインプレース更新する経路を構築した。さらに編集途中の構文エラーや一時的なシグネチャ変更時にも直前の正常スナップショットを保持するよう設計した。
+- **実測結果（Release バイナリ、9 サンプル中央値）**:
+  - LSP `refresh-auto`（`benchmarks/run-lsp.mjs`）: `hello` **63.5 → 7.1 ms**（0.112 倍）、`big` **735.5 → 105.5 ms**（0.143 倍）、`syn200` **554.2 → 125.8 ms**（0.227 倍）。
+  - LSP `publish-comment-auto`（200 ms デバウンス込み）: `hello` **274.8 → 216.3 ms**、`big` **886.9 → 262.0 ms**（0.295 倍）、`syn200` **705.1 → 285.9 ms**（0.405 倍）。
+  - LSP `codeaction-diagnostic-auto`（`big`）: **677.0 → 49.5 ms**（0.073 倍）。
+  - `serve check --no-kg`（1 モジュール本体編集）: 合成 200 モジュール **423.7 → 55.8 ms**（0.132 倍）、合成 1,000 モジュール **2,348.1 → 169.9 ms**（0.072 倍）。
+  - `serve check`（KG 有効、無変更再実行）: 合成 200 モジュール **433.6 → 49.0 ms**（0.113 倍）、合成 1,000 モジュール **2,493.1 → 184.0 ms**（0.074 倍）。KG 再出力を伴う本体編集も 1,000 モジュールで **6,786.9 → 4,342.4 ms**（0.640 倍）。
+  - 単発 CLI `check-auto`: `hello` 88.9 → 87.2 ms、`hello-allstd` 419.3 → 413.1 ms、`syn200` 473.4 → 454.9 ms（劣化なし）。
+- **検証**: `benchmarks/lsp/golden.mjs lsp` 20/20 トランスクリプト一致（`differ: 0`）、`golden.mjs cli` 510/510 ターゲット＋216 KG 一致（`differ: 0`）、35 ステップ連続差分単体テスト・`tests/server.mjs`・`tests/watch.mjs`・`tests/lsp_sessions.mjs` 全件通過。
+

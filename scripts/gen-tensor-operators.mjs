@@ -3,12 +3,13 @@
 //
 // Usage: node scripts/gen-tensor-operators.mjs [--check]
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const target = join(root, "std", "Tensor.tz");
+const partsDir = join(root, "std", "tensor");
 const checkOnly = process.argv.includes("--check");
 
 const START_MARKER = "// generated:tensor-operators";
@@ -49,28 +50,65 @@ function generateBody() {
   return lines.join("\n");
 }
 
-const text = readFileSync(target, "utf8");
-const nl = text.includes("\r\n") ? "\r\n" : "\n";
-const lines = text.split(/\r?\n/);
-const startIdx = lines.indexOf(START_MARKER);
-const endIdx = lines.indexOf(END_MARKER);
-if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
-  console.error(`gen-tensor-operators: markers not found in ${target}`);
-  process.exit(1);
+function applyGeneratedBlock(source, generatedLines) {
+  const nl = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  const startIdx = lines.indexOf(START_MARKER);
+  const endIdx = lines.indexOf(END_MARKER);
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return null;
+  return [...lines.slice(0, startIdx + 1), ...generatedLines, ...lines.slice(endIdx)].join(nl);
 }
 
 const generatedLines = generateBody().split("\n");
-const nextLines = [...lines.slice(0, startIdx + 1), ...generatedLines, ...lines.slice(endIdx)];
-const nextText = nextLines.join(nl);
+const partFiles = existsSync(partsDir)
+  ? readdirSync(partsDir).filter((name) => name.endsWith(".part")).sort()
+  : [];
 
-if (checkOnly) {
-  if (nextText !== text) {
-    console.error("gen-tensor-operators: std/Tensor.tz generated block is stale; run node scripts/gen-tensor-operators.mjs");
+if (partFiles.length > 0) {
+  let markerFound = false;
+  const renderedParts = partFiles.map((name) => {
+    const partPath = join(partsDir, name);
+    const raw = readFileSync(partPath, "utf8");
+    const updated = applyGeneratedBlock(raw, generatedLines);
+    if (updated !== null) {
+      markerFound = true;
+      if (!checkOnly && updated !== raw) writeFileSync(partPath, updated, "utf8");
+      return updated;
+    }
+    return raw;
+  });
+  if (!markerFound) {
+    console.error(`gen-tensor-operators: markers not found in ${partsDir}/*.part`);
     process.exit(1);
   }
-  console.log("gen-tensor-operators: 43 instances up to date");
+  const nextText = renderedParts.join("");
+  const text = readFileSync(target, "utf8");
+  if (checkOnly) {
+    if (nextText !== text) {
+      console.error("gen-tensor-operators: std/Tensor.tz differs from std/tensor/*.part or generated block is stale; run node scripts/gen-tensor-operators.mjs");
+      process.exit(1);
+    }
+    console.log("gen-tensor-operators: 43 instances and std/tensor/*.part assembly up to date");
+  } else if (nextText !== text) {
+    writeFileSync(target, nextText, "utf8");
+    console.log("gen-tensor-operators: assembled std/Tensor.tz from std/tensor/*.part");
+  } else {
+    console.log("gen-tensor-operators: 43 instances and std/tensor/*.part already up to date");
+  }
 } else {
-  if (nextText !== text) {
+  const text = readFileSync(target, "utf8");
+  const nextText = applyGeneratedBlock(text, generatedLines);
+  if (nextText === null) {
+    console.error(`gen-tensor-operators: markers not found in ${target}`);
+    process.exit(1);
+  }
+  if (checkOnly) {
+    if (nextText !== text) {
+      console.error("gen-tensor-operators: std/Tensor.tz generated block is stale; run node scripts/gen-tensor-operators.mjs");
+      process.exit(1);
+    }
+    console.log("gen-tensor-operators: 43 instances up to date");
+  } else if (nextText !== text) {
     writeFileSync(target, nextText, "utf8");
     console.log("gen-tensor-operators: updated 43 instances in std/Tensor.tz");
   } else {

@@ -88,6 +88,7 @@ pub(crate) struct Sym<'a> {
     pub name: &'a str,
     pub linkage: Linkage,
     pub hidden: bool,
+    pub tz_tail: bool,
     pub kind: SymKind,
 }
 
@@ -413,23 +414,26 @@ pub(crate) fn parse_header<'a>(lex: &mut Lexer<'a>, types: &mut Types<'a>) -> Re
 
 /// Skips the function attributes between the parameter list and the `{` or the line end, and
 /// refuses the ones that change what the code means. Returns the metadata id of the function's
-/// `!dbg` subprogram, or `NONE`.
-pub(crate) fn skip_function_attributes(lex: &mut Lexer<'_>) -> Res<u32> {
+/// `!dbg` subprogram (or `NONE`) and whether `"tz-tail"` (PB09 cross-unit PM09 mark) was present.
+pub(crate) fn skip_function_attributes(lex: &mut Lexer<'_>) -> Res<(u32, bool)> {
     let mut subprogram = NONE;
+    let mut tz_tail = false;
     loop {
         lex.skip_ws();
         match lex.peek() {
-            b'{' | b'\n' | b';' => return Ok(subprogram),
-            0 if lex.eof() => return Ok(subprogram),
+            b'{' | b'\n' | b';' => return Ok((subprogram, tz_tail)),
+            0 if lex.eof() => return Ok((subprogram, tz_tail)),
             b'#' => {
                 lex.bump();
                 lex.uint()?;
             }
             b'"' => {
-                lex.quoted()?;
+                let key = lex.quoted()?;
                 if lex.eat(b'=') {
                     lex.skip_ws();
                     lex.quoted()?;
+                } else if key == "tz-tail" {
+                    tz_tail = true;
                 }
             }
             b'!' => {
@@ -508,6 +512,7 @@ fn parse_global<'a>(
             name,
             linkage,
             hidden,
+            tz_tail: false,
             kind: SymKind::Unsupported(if kind == "alias" {
                 "an alias"
             } else {
@@ -550,6 +555,7 @@ fn parse_global<'a>(
                 name,
                 linkage,
                 hidden,
+                tz_tail: false,
                 kind: SymKind::Global {
                     ty,
                     constant: kind == "constant",
@@ -621,7 +627,7 @@ pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
         match lex.peek() {
             b'd' if rest.starts_with("define ") || rest.starts_with("declare ") => {
                 let header = parse_header(&mut lex, &mut types)?;
-                skip_function_attributes(&mut lex)?;
+                let (_, tz_tail) = skip_function_attributes(&mut lex)?;
                 if !header.name.starts_with("llvm.") {
                     let sig = Sig {
                         ret: header.ret,
@@ -644,6 +650,7 @@ pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
                             name: header.name,
                             linkage: header.linkage,
                             hidden: header.hidden,
+                            tz_tail,
                             kind: SymKind::Function {
                                 sig,
                                 header: pos,
@@ -675,6 +682,7 @@ pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
                     name,
                     linkage: Linkage::External,
                     hidden: false,
+                    tz_tail: false,
                     kind: SymKind::Function {
                         sig: Sig {
                             ret,
@@ -817,6 +825,14 @@ impl<'a> Module<'a> {
     /// platform. A function left out only loses its guarantee: the calls of it are ordinary calls.
     pub(crate) fn tail_functions(&self, needed: &[bool]) -> Vec<bool> {
         let mut tail = vec![false; self.syms.len()];
+        if self.syms.iter().any(|sym| sym.tz_tail) {
+            for (id, sym) in self.syms.iter().enumerate() {
+                if needed[id] && sym.tz_tail {
+                    tail[id] = true;
+                }
+            }
+            return tail;
+        }
         if !self.text.contains("musttail ") {
             return tail;
         }

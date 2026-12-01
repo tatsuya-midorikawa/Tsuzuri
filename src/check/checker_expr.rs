@@ -1,0 +1,10628 @@
+use super::*;
+
+impl<'a> Checker<'a> {
+    pub(in crate::check) fn new(
+        module: &'a str,
+        names: &'a Names,
+        types: TypeContext<'a>,
+        signatures: &'a [Scheme],
+        classes: &'a Classes,
+    ) -> Self {
+        Self {
+            module,
+            names,
+            types,
+            signatures,
+            classes,
+            inference: Inference::default(),
+            constraints: Vec::new(),
+            members: Vec::new(),
+            type_parameters: Vec::new(),
+            active_result: None,
+            scopes: vec![BTreeMap::new()],
+            old_locals: Vec::new(),
+            open_locals: Vec::new(),
+            kinds: BTreeMap::new(),
+            next_local: 0,
+            normal_loop_depth: 0,
+            computation_depth: 0,
+            undecided_borrows: Vec::new(),
+            undecided_compound_targets: Vec::new(),
+            undecided_compound_elements: Vec::new(),
+            compound_assigns: Vec::new(),
+            compound_calls: Vec::new(),
+            compound_blocks: Vec::new(),
+            compound_element_helps: Vec::new(),
+            chained_window_helps: Vec::new(),
+            symbolic_borrows: Vec::new(),
+            reference_borrows: Vec::new(),
+            format_specs: Vec::new(),
+            use_bindings: Vec::new(),
+            piped: None,
+            operand: Vec::new(),
+            integer_literals: Vec::new(),
+            families: Vec::new(),
+            coverage: Vec::new(),
+            shadowing_warnings: Vec::new(),
+            contract_warnings: Vec::new(),
+            range_warnings: Vec::new(),
+            borrowed: BTreeSet::new(),
+            mutable_locals: BTreeSet::new(),
+            default_reads: BTreeMap::new(),
+            read_value_parameters: BTreeSet::new(),
+            read_conventions: names.borrowing_modules.contains(module),
+            pure_values: false,
+            poisoned: false,
+            recovering: false,
+            recovered: Vec::new(),
+            indexing: false,
+            name_uses: Vec::new(),
+            checked_arithmetic: false,
+            dyn_callee: false,
+            function: None,
+            holes_searched: 0,
+            call_constraints: Vec::new(),
+            in_a40_tree: false,
+            in_a40_trial: false,
+            soft_hint_class: None,
+        }
+    }
+
+    /// Records the last segment of a possibly qualified name.
+    #[inline(never)]
+    pub(in crate::check) fn note_name(&mut self, name: &Ident, target: NameTarget) {
+        if self.indexing && name.provenance == Provenance::User {
+            let last = name.text.rsplit(['.', ':']).next().unwrap_or(&name.text);
+            let start = name.span.end.saturating_sub(last.len());
+            self.name_uses.push((Span { start, ..name.span }, target));
+        }
+    }
+
+    /// Records a case name and a `Union.Case` qualifier spelled in one dotted name.
+    #[inline(never)]
+    pub(in crate::check) fn note_case(&mut self, name: &Ident, union: usize, case: usize) {
+        if !self.indexing || name.provenance == Provenance::Generated {
+            return;
+        }
+        self.note_name(name, NameTarget::Case(union, case));
+        let mut segments = name.text.rsplit('.');
+        let last = segments.next().unwrap_or_default();
+        let short = self.types.unions[union].name.rsplit('.').next();
+        if let Some(qualifier) = segments
+            .next()
+            .and_then(|segment| segment.rsplit(':').next())
+            .filter(|segment| Some(*segment) == short)
+        {
+            let end = name.span.end.saturating_sub(last.len() + 1);
+            let start = end.saturating_sub(qualifier.len());
+            let span = Span {
+                start,
+                end,
+                ..name.span
+            };
+            self.name_uses.push((span, NameTarget::Union(union)));
+        }
+    }
+
+    /// Records `Case`, `Union.Case`, and `Module.Union.Case` written as field paths.
+    #[inline(never)]
+    pub(in crate::check) fn note_case_path(
+        &mut self,
+        expression: &Expr,
+        union: usize,
+        case: usize,
+    ) {
+        let ExprKind::Field(value, field) = &expression.kind else {
+            return;
+        };
+        self.note_name(field, NameTarget::Case(union, case));
+        let short = self.types.unions[union].name.rsplit('.').next();
+        let qualifier = match &value.kind {
+            ExprKind::Name(name) | ExprKind::Field(_, name) => name,
+            _ => return,
+        };
+        if qualifier.text.rsplit(':').next() == short {
+            self.note_name(qualifier, NameTarget::Union(union));
+        }
+    }
+
+    pub(in crate::check) fn use_active_result(
+        &mut self,
+        result: &Type,
+        active: &crate::syntax::ActivePattern,
+    ) {
+        if let Type::Union(union_id, arguments) = result {
+            self.active_result = Some(Box::new(ActiveResult {
+                union_id: *union_id,
+                arguments: arguments.clone(),
+                cases: active
+                    .cases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, case)| (case.text.clone(), index))
+                    .collect(),
+            }));
+        }
+    }
+
+    /// Binds the parameters of `function` with the types of `scheme`, as its body sees them. A
+    /// `mut` parameter, and a parameter that `reads` marks (the default reads of edition 2027, the
+    /// borrows of `pure def`, the reads of a class) whose type reaches a type variable or a
+    /// function, are read through their reference where the body uses the value
+    /// (`read_value_parameters`), unless an A32 annotation in the body asks for the reference.
+    /// Every parameter that `reads` marks gets the hint of `default_reads`. The body of every
+    /// function and the result inference of a multi-case active pattern (A36) share it.
+    pub(in crate::check) fn bind_function_parameters(
+        &mut self,
+        function: &FunctionDecl,
+        scheme: &Scheme,
+        reads: &[bool],
+    ) -> Vec<Local> {
+        let mut parameters = Vec::new();
+        // A32: `def … = \(counter: ref mut Counter) -> …` keeps the lambda's parameters, and
+        // their annotations, in the chain of matches that starts the body.
+        let annotations = closures::parameter_annotations(&function.body);
+        for (parameter, ty) in function.parameters.iter().zip(&scheme.signature.parameters) {
+            let local = self.bind(&parameter.name, ty.clone(), parameter.mutable);
+            let annotated = |checker: &mut Checker<'_>| {
+                let annotation = annotations.get(parameter.name.text.as_str()).copied();
+                checker.binds_annotated_reference(ty, annotation)
+            };
+            if scheme.parameter_conventions.get(parameters.len()) == Some(&ParameterConvention::Mut)
+                && !annotated(self)
+            {
+                self.read_value_parameters.insert(local.id);
+            }
+            if reads.get(parameters.len()) == Some(&true)
+                && let Type::Reference(inner, _) = ty
+            {
+                self.default_reads.insert(
+                    local.id,
+                    (
+                        local.name.clone(),
+                        inner.display(&self.types),
+                        function.pure,
+                    ),
+                );
+                if self.types.reaches(inner, |part| {
+                    matches!(part, Type::Variable(_) | Type::Function(..))
+                }) && !annotated(self)
+                {
+                    self.read_value_parameters.insert(local.id);
+                }
+            }
+            parameters.push(local);
+        }
+        parameters
+    }
+
+    pub(in crate::check) fn bind(&mut self, name: &Ident, ty: Type, mutable: bool) -> Local {
+        if self.names.warning_options.shadowing
+            && name.provenance == Provenance::User
+            && !name.text.starts_with('_')
+            && self
+                .scopes
+                .last()
+                .and_then(|scope| scope.get(&name.text))
+                .is_some_and(|previous| previous.provenance == Provenance::User)
+        {
+            self.shadowing_warnings.push(Diagnostic::of(
+                DiagnosticKind::ShadowedLocal,
+                format!(
+                    "local '{}' shadows an earlier binding in the same scope",
+                    name.text
+                ),
+                name.span,
+            ));
+        }
+        let local = Local {
+            id: self.next_local,
+            ty,
+            name: name.text.clone(),
+            mutable,
+            span: name.span,
+            provenance: name.provenance,
+        };
+        self.next_local += 1;
+        if mutable {
+            self.mutable_locals.insert(local.id);
+        }
+        if name.text != "_" {
+            if self.inference.is_open(&local.ty) {
+                self.open_locals.push((local.id, name.text.clone()));
+            }
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .insert(name.text.clone(), local.clone());
+        }
+        local
+    }
+
+    /// Adds `ExpectedBecause` to the `E1003` mismatches that checking one expression reported, in
+    /// `error` and in `self.recovered[from..]`, when they are at one of `tails`: the expression
+    /// itself or a position that its expected type is passed down to. The callers call it only
+    /// when the check reported an error, and keep the checked expression out of it, so that the
+    /// recursive checks keep their frames.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn expected_because(
+        &mut self,
+        error: Option<&mut Diagnostic>,
+        from: usize,
+        tails: &[Span],
+        declared: &Type,
+        message: &str,
+        because: Span,
+    ) {
+        // The declaration supplied the expected type only when the mismatch expects that type
+        // (or, for a reference, its target, which an argument is borrowed for): an operator in
+        // the tail position expects its own operand types, as `!` does in `let x: i64 = !1i64`.
+        let declared = self.inference.resolve(declared);
+        let mut types = vec![declared.display(&self.types)];
+        if let Type::Reference(target, _) | Type::Shared(target, _) = &declared {
+            types.push(self.inference.resolve(target).display(&self.types));
+        }
+        let note = |diagnostic: &mut Diagnostic| {
+            if diagnostic.code == "E1003"
+                && diagnostic
+                    .detail
+                    .expected
+                    .as_ref()
+                    .is_some_and(|expected| types.contains(expected))
+                && diagnostic.related.is_empty()
+                && because.end > because.start
+                && tails.contains(&diagnostic.span)
+            {
+                diagnostic.add_related(RelatedRole::ExpectedBecause, message, because);
+            }
+        };
+        for diagnostic in self.recovered.iter_mut().skip(from) {
+            note(diagnostic);
+        }
+        if let Some(diagnostic) = error {
+            note(diagnostic);
+        }
+    }
+
+    /// `expected_because` for the value of a `let` with a type annotation.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn annotation_because(
+        &mut self,
+        binding: &Binding,
+        annotation: Option<&Type>,
+        from: usize,
+        error: Option<&mut Diagnostic>,
+    ) {
+        // A generated binding's annotation is not written in the source.
+        if let (Some(written), Some(annotation)) = (&binding.annotation, annotation)
+            && binding.name.provenance == Provenance::User
+            && !binding.name.text.starts_with('$')
+        {
+            self.expected_because(
+                error,
+                from,
+                &tail_spans(&binding.value),
+                annotation,
+                "the type annotation declares this type",
+                written.span,
+            );
+        }
+    }
+
+    /// `expected_because` for an argument of a call: the declared type of the parameter of a
+    /// named function.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn argument_because(
+        &mut self,
+        callee: &TypedExpr,
+        index: usize,
+        argument: &Expr,
+        parameter: &Type,
+        from: usize,
+        mut error: Option<&mut Diagnostic>,
+    ) {
+        // A mismatch of a builtin's argument names the builtin, for the hints that must know
+        // which function it is.
+        if matches!(
+            callee.kind,
+            TypedExprKind::Function(FunctionRef::Builtin(_))
+        ) {
+            let tails = tail_spans(argument);
+            let spellings = self.data_channel_spellings(callee);
+            for diagnostic in self.recovered.iter_mut().skip(from) {
+                if tails.contains(&diagnostic.span) {
+                    Self::name_builtin(callee, spellings, diagnostic);
+                }
+            }
+            if let Some(diagnostic) = &mut error
+                && tails.contains(&diagnostic.span)
+            {
+                Self::name_builtin(callee, spellings, diagnostic);
+            }
+        }
+        if let Some((message, span)) = self.declared_parameter(callee, index) {
+            self.expected_because(
+                error,
+                from,
+                &tail_spans(argument),
+                parameter,
+                &format!("{message} is declared here"),
+                span,
+            );
+        }
+    }
+
+    /// Notes on an `E1003` of an argument which builtin `callee` is and where its name is, with
+    /// the `spellings` of `DataChannel` for a call of `Channel.send` or `Channel.recv`.
+    pub(in crate::check) fn name_builtin(
+        callee: &TypedExpr,
+        spellings: Option<(bool, bool)>,
+        diagnostic: &mut Diagnostic,
+    ) {
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && diagnostic.code == "E1003"
+        {
+            diagnostic.detail.builtin = Some((instance.builtin.name(), callee.span));
+            diagnostic.detail.data_channel = spellings;
+        }
+    }
+
+    /// Whether `name` written bare before `.member` in a value position would not name a module:
+    /// a local binding of the name, or a union of this module with the name, whose cases
+    /// `Names::case_path` finds first for a bare `name.member` (E18 D2, E19, E20).
+    pub(in crate::check) fn takes_bare_module(&self, name: &str) -> bool {
+        self.local(name).is_some()
+            || self
+                .names
+                .unions
+                .contains_key(&format!("{}.{name}", self.module))
+    }
+
+    /// E19: for a call of the builtin `Channel.send` or `Channel.recv`, whether `DataChannel`
+    /// written bare (no local binding or union of this module has the name here:
+    /// `takes_bare_module`) and written `std::DataChannel` name the
+    /// std module from this module. The hint that rewrites an old `Channel.send` given an end of a
+    /// `DataChannel` (`hints::renamed_channel_calls`) writes one of them, as `Names::removed_written`
+    /// does for the other renamed names (E18 D2).
+    pub(in crate::check) fn data_channel_spellings(
+        &self,
+        callee: &TypedExpr,
+    ) -> Option<(bool, bool)> {
+        let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+            return None;
+        };
+        if !matches!(instance.builtin.name(), "Channel.send" | "Channel.recv") {
+            return None;
+        }
+        let bare = !self.takes_bare_module("DataChannel")
+            && self
+                .names
+                .names_std_module(self.module, "DataChannel", "DataChannel");
+        let qualified = self
+            .names
+            .names_std_module(self.module, "std::DataChannel", "DataChannel");
+        Some((bare, qualified))
+    }
+
+    /// `parameter {n} of '{name}'` and the span of that parameter's declared type, when `callee`
+    /// is a named function.
+    pub(in crate::check) fn declared_parameter(
+        &self,
+        callee: &TypedExpr,
+        index: usize,
+    ) -> Option<(String, Span)> {
+        let (TypedExprKind::Function(FunctionRef::User(id))
+        | TypedExprKind::GenericFunction(id, _)) = &callee.kind
+        else {
+            return None;
+        };
+        let declared = self.names.declared.get(*id)?;
+        let span = *declared.parameters.get(index)?;
+        (!declared.name.starts_with('$')).then(|| {
+            (
+                format!("parameter {} of '{}'", index + 1, declared.name),
+                span,
+            )
+        })
+    }
+
+    /// An `E1003` for a call whose value is a function because it left out trailing arguments:
+    /// it passes fewer arguments than `callee` takes. A call that passes them all and returns a
+    /// function, or a function without parameters (`fn() -> T`), needs the result called instead.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn partial_application(
+        &self,
+        mut error: Diagnostic,
+        callee: &Type,
+        passed: usize,
+        result: &Type,
+        hint: &Type,
+    ) -> Diagnostic {
+        if error.code == "E1003"
+            && matches!(self.inference.resolve(callee), Type::Function(declared, _) if declared.len() > passed)
+            && let Type::Function(missing, _) = self.inference.resolve(result)
+            && !missing.is_empty()
+            && !matches!(
+                self.inference.resolve(hint),
+                Type::Function(..) | Type::Infer(_) | Type::Error
+            )
+        {
+            error.help = Some(format!(
+                "a call with too few arguments evaluates to a function; add the missing argument(s) ({} more needed)",
+                missing.len()
+            ));
+        }
+        error
+    }
+
+    /// The locals in scope, innermost first, at most `MAX_SCOPE`.
+    pub(in crate::check) fn scope_entries(&self) -> Vec<ScopeEntry> {
+        let mut seen = BTreeSet::new();
+        let mut entries = Vec::new();
+        for scope in self.scopes.iter().rev() {
+            for (name, local) in scope {
+                if entries.len() == crate::diagnostic::MAX_SCOPE {
+                    return entries;
+                }
+                if name == "_"
+                    || name.starts_with('$')
+                    || local.provenance != Provenance::User
+                    || !seen.insert(name.clone())
+                {
+                    continue;
+                }
+                entries.push(ScopeEntry {
+                    name: name.clone(),
+                    ty: self.inference.resolve(&local.ty).display(&self.types),
+                });
+            }
+        }
+        entries.truncate(crate::diagnostic::MAX_SCOPE);
+        entries
+    }
+
+    pub(in crate::check) fn same(
+        &mut self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.inference.unify(actual, expected, &self.types, span)
+    }
+
+    /// A21 Phase 6: `@old (e)` in an `@ensures` line reads the value bound on entry.
+    pub(in crate::check) fn old_value(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+    ) -> Option<Result<TypedExpr, Diagnostic>> {
+        if self.old_locals.is_empty() {
+            return None;
+        }
+        let ExprKind::Call(callee, _) = &expression.kind else {
+            return None;
+        };
+        if !matches!(&callee.kind, ExprKind::Name(name) if name.text == "$old") {
+            return None;
+        }
+        let (_, local) = self
+            .old_locals
+            .iter()
+            .find(|(span, _)| *span == expression.span)?;
+        let local = local.clone();
+        // A24: where an anonymous union is expected, the old value is injected as any other value
+        // is: `injected_expression` checks it without an expected type (this function again, with
+        // `None`), then `conform_union` wraps it as its member.
+        if let Some(expected) = expected
+            && !self.names.anonymous_unions.is_empty()
+            && self.injects(expression, expected)
+        {
+            return Some(self.injected_expression(expression, expected));
+        }
+        Some((|| {
+            if let Some(expected) = expected {
+                self.same(&local.ty, expected, expression.span)?;
+            }
+            Ok(TypedExpr {
+                kind: TypedExprKind::Local(local.id),
+                ty: local.ty,
+                span: expression.span,
+            })
+        })())
+    }
+
+    pub(in crate::check) fn expression(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if let Some(old) = self.old_value(expression, expected) {
+            return old;
+        }
+        if expected.is_some_and(Type::contains_error) {
+            self.poisoned = true;
+            // During recovery an erroneous context is unknown: still check the operand unless its type needs that context.
+            if !self.recovering
+                || Self::untyped_number(expression)
+                || matches!(expression.kind, ExprKind::Computation(..))
+            {
+                return Ok(TypedExpr::error(expression.span));
+            }
+        }
+        let soft = self.soft_hint_class.take();
+        let mark = RecoveryMark {
+            scopes: self.scopes.len(),
+            normal_loop_depth: self.normal_loop_depth,
+            computation_depth: self.computation_depth,
+        };
+        // Continuations must not retain the large value-checking frame at every recursive step.
+        let result = match expression.kind {
+            // A24: a value where an anonymous union is expected is injected into it.
+            _ if !self.names.anonymous_unions.is_empty()
+                && expected.is_some_and(|expected| self.injects(expression, expected)) =>
+            {
+                self.injected_expression(expression, expected.expect("checked"))
+            }
+            ExprKind::Computation(ref builder, ref body) => {
+                computation::check_implicit(self, builder, body, expected)
+            }
+            ExprKind::ComputationBoundary(ref body) => {
+                let outer = std::mem::take(&mut self.normal_loop_depth);
+                self.soft_hint_class = soft;
+                let result = self.expression(body, expected);
+                self.normal_loop_depth = outer;
+                result
+            }
+            ExprKind::While { .. }
+            | ExprKind::For { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::IfLet(..) => self.control_expression(expression, expected, soft),
+            ExprKind::Binary(..) => self.binary_expression_with_soft(expression, expected, soft),
+            ExprKind::Lambda(..)
+            | ExprKind::Routine(_)
+            | ExprKind::Select(_)
+            | ExprKind::Call(..)
+            | ExprKind::Block { .. } => {
+                self.composed_expression_with_soft(expression, expected, soft)
+            }
+            _ => self.value_expression_with_soft(expression, expected, soft),
+        };
+        let result = result.map_err(|mut error| {
+            if error.code == "E1003"
+                && let Some(expected) = expected
+                && let ExprKind::Name(root) = &expression.kind
+                && let Some(local) = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(&root.text))
+                && let Type::Reference(inner, false) = self.inference.resolve(&local.ty)
+                && *inner == self.inference.resolve(expected)
+                && let Some((name, ty, pure)) = self.default_reads.get(&local.id)
+            {
+                read_only_hint(&mut error, name, ty, *pure);
+            }
+            error
+        });
+        self.finish_recovery(result, mark, expression.span)
+    }
+
+    pub(in crate::check) fn finish_recovery(
+        &mut self,
+        result: Result<TypedExpr, Diagnostic>,
+        mark: RecoveryMark,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        match result {
+            Err(error) if self.recovering => {
+                self.scopes.truncate(mark.scopes);
+                self.normal_loop_depth = mark.normal_loop_depth;
+                self.computation_depth = mark.computation_depth;
+                self.recover_expression(error, span)
+            }
+            result => result,
+        }
+    }
+
+    // A broken sibling keeps a valid hint, otherwise it passes its Error on as an unknown context.
+    pub(in crate::check) fn sibling_hint<'t>(
+        &self,
+        ty: &'t Type,
+        hint: Option<&'t Type>,
+    ) -> Option<&'t Type> {
+        if self.recovering && ty.contains_error() {
+            hint.or(Some(ty))
+        } else {
+            Some(ty)
+        }
+    }
+
+    // A non-callable target still lets its operands report their own errors.
+    pub(in crate::check) fn recover_signature(
+        &mut self,
+        signature: Result<(Vec<Type>, Type), Diagnostic>,
+        count: usize,
+        span: Span,
+    ) -> Result<(Vec<Type>, Type), Diagnostic> {
+        match signature {
+            Err(error) if self.recovering => {
+                self.recover_expression(error, span)?;
+                Ok((vec![Type::Error; count], Type::Error))
+            }
+            signature => signature,
+        }
+    }
+
+    // Parameters that only the lost context would have typed stay unknown.
+    pub(in crate::check) fn unknown_parameters(&self, parameters: &mut [Type]) {
+        for parameter in parameters {
+            if polymorph::is_unknown(&self.inference.resolve(parameter)) {
+                *parameter = Type::Error;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn recover_expression(
+        &mut self,
+        error: Diagnostic,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if error.code == "E1017" || self.recovered.len() >= MAX_UNIQUE_DIAGNOSTICS {
+            return Err(error);
+        }
+        self.recovered.push(error);
+        self.poisoned = true;
+        Ok(TypedExpr::error(span))
+    }
+
+    pub(in crate::check) fn is_soft_operator_hint(
+        &self,
+        class_id: usize,
+        actual: &Type,
+        expected: &Type,
+    ) -> bool {
+        let resolved_exp = self.inference.resolve(expected);
+        let resolved_act = self.inference.resolve(actual);
+        self.classes.head_in_oei_lro(class_id, &resolved_exp)
+            || self.classes.head_in_oei_lr(class_id, &resolved_act)
+    }
+
+    pub(in crate::check) fn unifies_respecting_constraints(
+        &mut self,
+        actual: &Type,
+        expected: &Type,
+    ) -> bool {
+        let before: Vec<(usize, Type)> = self
+            .constraints
+            .iter()
+            .map(|c| (c.class, self.inference.resolve(&c.ty)))
+            .collect();
+        let classes = self.classes;
+        let types = &self.types;
+        self.inference.unifies(actual, expected, types, |trial| {
+            before.iter().all(|(class, prev)| {
+                let bound = trial.resolve(prev);
+                if prev == &bound || bound.contains_error() {
+                    return true;
+                }
+                if matches!(bound, Type::Infer(_) | Type::Variable(_)) {
+                    return true;
+                }
+                classes.has_direct_candidate(*class, &bound, types)
+            })
+        })
+    }
+
+    pub(in crate::check) fn finish_expression(
+        &mut self,
+        kind: TypedExprKind,
+        ty: Type,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        self.finish_expression_with_soft(kind, ty, expected, None, span)
+    }
+
+    pub(in crate::check) fn finish_expression_with_soft(
+        &mut self,
+        kind: TypedExprKind,
+        ty: Type,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let mut value = TypedExpr { kind, ty, span };
+        if matches!(value.kind, TypedExprKind::Local(id) if self.read_value_parameters.contains(&id))
+            && let Some(ty) = value.ty.dereferenced()
+        {
+            value = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(value)),
+                ty,
+                span,
+            };
+        }
+        if self.poisoned
+            && (self.inference.resolve(&value.ty).contains_error()
+                || value
+                    .children()
+                    .iter()
+                    .any(|child| child.ty.contains_error()))
+        {
+            if self.recovering && matches!(value.kind, TypedExprKind::Block { .. }) {
+                value.ty = Type::Error;
+                return Ok(value);
+            }
+            return Ok(TypedExpr::error(span));
+        }
+        if let Some(expected) = expected {
+            if let Some(cid) = soft
+                && self.is_soft_operator_hint(cid, &value.ty, expected)
+                && !self.unifies_respecting_constraints(&value.ty, expected)
+            {
+                value.ty = self.inference.resolve(&value.ty);
+                return Ok(value);
+            }
+            value = self.callable_effect(value, expected)?;
+            if self.read_conventions
+                && matches!(expected, Type::Function(..) | Type::Infer(_))
+                && let target @ Type::Function(..) = self.inference.resolve(expected)
+            {
+                value = self.callback_adapter(value, &target)?;
+            }
+            if value.ty.function_purity() == Some(true) && expected.function_purity() == Some(false)
+            {
+                let mut ty = value.ty.clone();
+                ty.set_function_purity(false);
+                value = TypedExpr {
+                    span,
+                    kind: TypedExprKind::Cast(Box::new(value)),
+                    ty,
+                };
+            }
+            self.same(&value.ty, expected, span)?;
+        }
+        value.ty = self.inference.resolve(&value.ty);
+        Ok(value)
+    }
+
+    pub(in crate::check) fn binding_annotation(
+        &mut self,
+        binding: &Binding,
+    ) -> Result<Option<Type>, Diagnostic> {
+        let annotation = (|| {
+            let annotation = binding
+                .annotation
+                .as_ref()
+                .map(|ty| self.annotation(ty))
+                .transpose()?;
+            if let Some(ty) = &annotation {
+                validate_size(ty, &self.types, binding.name.span)?;
+            }
+            Ok(annotation)
+        })();
+        match annotation {
+            Err(error) if self.recovering => {
+                self.recover_expression(error, binding.name.span)?;
+                Ok(Some(Type::Error))
+            }
+            annotation => annotation,
+        }
+    }
+
+    pub(in crate::check) fn composed_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let expected = expected.map(|ty| self.inference.resolve(ty));
+        let expected = expected.as_ref();
+        let (kind, ty) = match &expression.kind {
+            ExprKind::Lambda(parameters, body) => {
+                return self.lambda(
+                    parameters,
+                    body,
+                    expected,
+                    expression.span,
+                    LambdaKind::Function,
+                    &[],
+                );
+            }
+            ExprKind::Select(arms) => return self.select(arms, expected, expression.span),
+            ExprKind::Routine(body) => {
+                // The body is a run-once lambda (`Type::Once`): its captures are moved or copied, `Send`
+                // and no borrow (the rules of the `task { }` of before TZ12), and the `unit` result
+                // checks the body against `unit`, so that `let!` and `do!` run IO at once (TZ02).
+                let closure = self.lambda(
+                    &[],
+                    body,
+                    Some(&Type::Once(Box::new(Type::Unit))),
+                    expression.span,
+                    LambdaKind::Once,
+                    &[],
+                )?;
+                if let Some(expected) = expected {
+                    self.same(&Type::Unit, expected, expression.span)?;
+                }
+                return Ok(TypedExpr {
+                    ty: Type::Unit,
+                    kind: TypedExprKind::RoutineGo(Box::new(closure)),
+                    span: expression.span,
+                });
+            }
+            ExprKind::Call(..) => {
+                return self.call_expression_with_soft(expression, expected, false, soft);
+            }
+            ExprKind::Block { bindings, result } => {
+                self.scopes.push(BTreeMap::new());
+                let checked_block = self.check_block_tail(bindings, result, expected, soft);
+                self.scopes.pop();
+                checked_block?
+            }
+            _ => unreachable!("composed expression kinds are checked by expression"),
+        };
+        self.finish_expression_with_soft(kind, ty, expected, soft, expression.span)
+    }
+
+    pub(in crate::check) fn check_block_tail(
+        &mut self,
+        bindings: &[Binding],
+        result: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let Some(split) = bindings
+            .iter()
+            .position(|binding| binding.pattern.is_some())
+        else {
+            let checked = self.block_bindings(bindings)?;
+            self.soft_hint_class = soft;
+            let result = self.expression(result, expected)?;
+            let ty = result.ty.clone();
+            return Ok((
+                TypedExprKind::Block {
+                    bindings: checked,
+                    result: Box::new(result),
+                },
+                ty,
+            ));
+        };
+        let checked = self.block_bindings(&bindings[..split])?;
+        let binding = &bindings[split];
+        let (pattern, origin) = binding.pattern.as_ref().unwrap().as_ref();
+        let annotation = self.binding_annotation(binding)?;
+        let from = self.recovered.len();
+        let value = match self.expression(&binding.value, annotation.as_ref()) {
+            Ok(value) => value,
+            Err(mut error) => {
+                self.annotation_because(binding, annotation.as_ref(), from, Some(&mut error));
+                return Err(error);
+            }
+        };
+        if self.recovered.len() > from {
+            self.annotation_because(binding, annotation.as_ref(), from, None);
+        }
+        if *origin == MatchOrigin::LetDestructuring && self.names.warning_options.shadowing {
+            let mut bound = Vec::new();
+            pattern.bound_names(&mut bound);
+            for ident in bound {
+                if !ident.text.starts_with('_')
+                    && self
+                        .scopes
+                        .last()
+                        .and_then(|scope| scope.get(&ident.text))
+                        .is_some_and(|previous| previous.provenance == Provenance::User)
+                {
+                    self.shadowing_warnings.push(Diagnostic::of(
+                        DiagnosticKind::ShadowedLocal,
+                        format!(
+                            "local '{}' shadows an earlier binding in the same scope",
+                            ident.text
+                        ),
+                        ident.span,
+                    ));
+                }
+            }
+        }
+        let rest = if split + 1 == bindings.len() {
+            result.clone()
+        } else {
+            Expr {
+                kind: ExprKind::Block {
+                    bindings: bindings[split + 1..].to_vec(),
+                    result: Box::new(result.clone()),
+                },
+                span: bindings[split + 1].name.span.through(result.span),
+                depth: result.depth + 1,
+            }
+        };
+        let matched = self.match_value_with_soft(
+            value,
+            &[MatchArm {
+                pattern: pattern.clone(),
+                guard: None,
+                body: rest,
+                span: pattern.span,
+            }],
+            expected,
+            pattern.span,
+            Some(*origin),
+            soft,
+        )?;
+        let ty = matched.ty.clone();
+        Ok((
+            TypedExprKind::Block {
+                bindings: checked,
+                result: Box::new(matched),
+            },
+            ty,
+        ))
+    }
+
+    /// Checks the bindings of a block in order, a `let rec` group (B09) as one. It is a function
+    /// of its own so that its locals are not in the frame of `composed_expression`, which every
+    /// level of an expression pays for.
+    pub(in crate::check) fn block_bindings(
+        &mut self,
+        bindings: &[Binding],
+    ) -> Result<Vec<(Local, TypedExpr)>, Diagnostic> {
+        let mut checked = Vec::new();
+        let mut index = 0;
+        while index < bindings.len() {
+            let binding = &bindings[index];
+            if binding.recursion != Recursion::None {
+                let count = recursive_group_len(&bindings[index..]);
+                checked.extend(self.let_rec_group(&bindings[index..index + count])?);
+                index += count;
+                continue;
+            }
+            index += 1;
+            let annotation = self.binding_annotation(binding)?;
+            let from = self.recovered.len();
+            let value = match self.expression(&binding.value, annotation.as_ref()) {
+                Ok(value) => value,
+                Err(mut error) => {
+                    self.annotation_because(binding, annotation.as_ref(), from, Some(&mut error));
+                    return Err(error);
+                }
+            };
+            if self.recovered.len() > from {
+                self.annotation_because(binding, annotation.as_ref(), from, None);
+            }
+            let ty = if annotation.as_ref().is_some_and(Type::contains_error) {
+                Type::Error
+            } else {
+                value.ty.clone()
+            };
+            self.require_use(binding, &ty)?;
+            let local = self.bind(&binding.name, ty, binding.mutable);
+            checked.push((local, value));
+        }
+        Ok(checked)
+    }
+
+    /// A `let rec` group (B09). Every name is bound before any function is checked, so each body
+    /// can call itself and the other members, and the lambdas capture none of them: their uses
+    /// become direct calls when `closures::lower` lifts the group.
+    pub(in crate::check) fn let_rec_group(
+        &mut self,
+        group: &[Binding],
+    ) -> Result<Vec<(Local, TypedExpr)>, Diagnostic> {
+        let mut locals: Vec<Local> = Vec::with_capacity(group.len());
+        for binding in group {
+            if binding.name.text != "_"
+                && locals.iter().any(|local| local.name == binding.name.text)
+            {
+                return Err(duplicate(&binding.name));
+            }
+            let ty = match self.binding_annotation(binding)? {
+                Some(ty) => ty,
+                None => self.inference.fresh(),
+            };
+            locals.push(self.bind(&binding.name, ty, false));
+        }
+        let mut checked = Vec::with_capacity(group.len());
+        for (binding, local) in group.iter().zip(&locals) {
+            let ExprKind::Lambda(names, body) = &binding.value.kind else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InternalRecBindingNotLambda,
+                    "internal compiler error: a 'let rec' binding is not a lambda",
+                    binding.value.span,
+                ));
+            };
+            let value = self.lambda(
+                names,
+                body,
+                Some(&local.ty),
+                binding.value.span,
+                LambdaKind::Function,
+                &locals,
+            )?;
+            checked.push((local.clone(), value));
+        }
+        Ok(checked)
+    }
+
+    /// A `use` binding is a `let` whose value type must implement `Drop` (B07).
+    pub(in crate::check) fn require_use(
+        &mut self,
+        binding: &Binding,
+        ty: &Type,
+    ) -> Result<(), Diagnostic> {
+        if !binding.using {
+            return Ok(());
+        }
+        let span = binding.value.span;
+        self.use_bindings.push(span);
+        self.require("Drop", ty.clone(), span)
+            .map_err(|error| self.use_error(error, ty, span))
+    }
+
+    pub(in crate::check) fn use_error(
+        &self,
+        error: Diagnostic,
+        ty: &Type,
+        span: Span,
+    ) -> Diagnostic {
+        if error.code != "E1005" {
+            return error;
+        }
+        Diagnostic::of(
+            DiagnosticKind::UseRequiresDrop,
+            format!(
+                "'use' needs a value whose type implements Drop; {} does not, so bind it with 'let'",
+                self.inference.resolve(ty).display(&self.types)
+            ),
+            span,
+        )
+    }
+
+    pub(in crate::check) fn call_expression(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        argument: bool,
+    ) -> Result<TypedExpr, Diagnostic> {
+        self.call_expression_with_soft(expression, expected, argument, None)
+    }
+
+    pub(in crate::check) fn call_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        argument: bool,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Call(callee, arguments) = &expression.kind else {
+            unreachable!("call expressions only")
+        };
+        // An argument reaches here without `expression`.
+        if let Some(old) = self.old_value(expression, expected) {
+            return old;
+        }
+        if let ExprKind::Call(inner, first) = &callee.kind {
+            if !first.is_empty() && !arguments.is_empty() {
+                let mut combined = first.clone();
+                combined.extend(arguments.iter().cloned());
+                let combined = Expr {
+                    kind: ExprKind::Call(inner.clone(), combined),
+                    span: expression.span,
+                    depth: expression.depth,
+                };
+                return self.call_expression_with_soft(&combined, expected, argument, soft);
+            }
+        }
+        // `xs |> f a` passes `xs` last; its type fixes `f`'s next parameter before
+        // the arguments, such as a lambda, are checked.
+        let piped = self.piped.take();
+        self.dyn_callee = arguments.len() == 1 && piped.is_none() && self.names_dyn_of(callee);
+        let callee = self.expression(callee, None);
+        self.dyn_callee = false;
+        let callee = callee?;
+        let arguments = if let [
+            Expr {
+                kind: ExprKind::Tuple(values),
+                ..
+            },
+        ] = arguments.as_slice()
+        {
+            match &callee.ty {
+                Type::Function(parameters, _)
+                    if parameters.len() >= values.len()
+                        && !matches!(
+                            parameters[0],
+                            Type::Tuple(_) | Type::Variable(_) | Type::Infer(_)
+                        ) =>
+                {
+                    values
+                }
+                _ => arguments,
+            }
+        } else {
+            arguments
+        };
+        let signature = self
+            .call_signature(&callee.ty, arguments.len(), expression.span)
+            .map_err(|error| Self::operator_spacing_hint(error, arguments));
+        let (mut parameters, result) =
+            self.recover_signature(signature, arguments.len(), expression.span)?;
+        let parallel = matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if matches!(instance.builtin, Builtin::ParallelMap | Builtin::ParallelMapRef | Builtin::ParallelReduce | Builtin::ParallelForEachChunk | Builtin::ParallelForEachChunkWith) && arguments.len() == instance.builtin.scheme().parameters.len());
+        let mut pending = None;
+        if let Some(expected) = expected {
+            if argument && !parallel && self.defers_argument_hint(&result, expected) {
+                pending = Some(PendingHint {
+                    expected: expected.clone(),
+                    passed: arguments.len(),
+                    span: expression.span,
+                });
+            } else {
+                let hint = if argument {
+                    self.argument_hint(&result, expected)
+                } else {
+                    expected.clone()
+                };
+                let drop_soft = soft.is_some_and(|cid| {
+                    self.is_soft_operator_hint(cid, &result, &hint)
+                        && !self.unifies_respecting_constraints(&result, &hint)
+                });
+                if !drop_soft {
+                    self.same(&result, &hint, expression.span)
+                        .map_err(|error| {
+                            self.partial_application(
+                                error,
+                                &callee.ty,
+                                arguments.len(),
+                                &result,
+                                &hint,
+                            )
+                        })?;
+                }
+            }
+        }
+        if self.recovering && expected.is_some_and(|ty| matches!(ty, Type::Error)) {
+            self.unknown_parameters(&mut parameters);
+        }
+        if piped.is_some() {
+            self.apply_piped(piped, &result, expression.span)?;
+        }
+        let owned = matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::OwnedFunction);
+        let mut arguments: Vec<_> = if parallel {
+            self.parallel_arguments(arguments, &parameters)?
+        } else {
+            // A plain loop keeps iterator adapter frames off the recursion through nested calls.
+            // Lambdas are checked after the other arguments, whose types often fix the
+            // lambdas' parameters, as in `Array.map (\text -> text.length) (ref texts)`.
+            let mut checked = Vec::with_capacity(arguments.len());
+            let mut deferred = false;
+            let mut callbacks = Vec::new();
+            for (index, (argument, parameter)) in arguments.iter().zip(&parameters).enumerate() {
+                if !Self::deferred_lambda(arguments, index) {
+                    self.settle_argument_hint(
+                        &mut pending,
+                        &callee,
+                        &result,
+                        Some((parameter, argument)),
+                    )?;
+                }
+                checked.push(match &argument.kind {
+                    _ if Self::deferred_lambda(arguments, index) => {
+                        deferred = true;
+                        TypedExpr::error(argument.span)
+                    }
+                    ExprKind::Lambda(names, body) if owned && index == 0 => {
+                        self.owned_lambda(names, body, argument.span, parameter)?
+                    }
+                    _ if self.read_conventions
+                        && Self::callback_parameter(
+                            &self.inference.resolve(parameter),
+                            matches!(&callee.ty, Type::Function(parameters, _)
+                                if parameters.convention(index) != ParameterConvention::Own),
+                        ) =>
+                    {
+                        callbacks.push(index);
+                        TypedExpr::error(argument.span)
+                    }
+                    _ => {
+                        let from = self.recovered.len();
+                        let checked = match self.argument(argument, parameter) {
+                            Ok(checked) => checked,
+                            Err(mut error) => {
+                                self.argument_because(
+                                    &callee,
+                                    index,
+                                    argument,
+                                    parameter,
+                                    from,
+                                    Some(&mut error),
+                                );
+                                return Err(error);
+                            }
+                        };
+                        if self.recovered.len() > from {
+                            self.argument_because(&callee, index, argument, parameter, from, None);
+                        }
+                        checked
+                    }
+                });
+            }
+            for index in callbacks {
+                self.settle_argument_hint(
+                    &mut pending,
+                    &callee,
+                    &result,
+                    Some((&parameters[index], &arguments[index])),
+                )?;
+                checked[index] =
+                    self.noted_argument(&callee, index, &arguments[index], &parameters[index])?;
+            }
+            if deferred {
+                self.lambda_arguments(
+                    &callee,
+                    arguments,
+                    &parameters,
+                    &mut checked,
+                    (&mut pending, &result),
+                )?;
+            }
+            checked
+        };
+        self.settle_argument_hint(&mut pending, &callee, &result, None)?;
+        self.solve_families(false)?;
+        self.temporary_borrows(&callee, &mut arguments, &result, expression.span)?;
+        if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf)
+        {
+            self.dyn_of(&callee, expression.span)?;
+        }
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::ObjcBlock
+            && arguments.len() == 2
+        {
+            let fn_ty = Type::normalize_fnptr_inner(self.inference.resolve(&instance.types[0]));
+            let mut inner = &arguments[0];
+            while let TypedExprKind::Cast(sub) = &inner.kind {
+                inner = sub;
+            }
+            let is_plain_user_fn =
+                matches!(&inner.kind, TypedExprKind::Function(FunctionRef::User(_)));
+            match &fn_ty {
+                Type::Function(params, ret) if !params.is_empty() => {
+                    if is_plain_user_fn {
+                        if params[0] != Type::I64 && !params[0].contains_unknown() {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::ObjcBlockFunctionType,
+                                format!(
+                                    "'ObjC.block' requires a function whose first parameter is the 'i64' Anchor token; found {}",
+                                    fn_ty.display(&self.types)
+                                ),
+                                arguments[0].span,
+                            ));
+                        }
+                        self.same(&params[0], &Type::I64, arguments[0].span)?;
+                    } else if params[0].contains_unknown() {
+                        let _ = self.same(&params[0], &Type::I64, arguments[0].span);
+                    }
+                    let block_sig = if params.len() == 1 {
+                        Type::function(vec![Type::Unit], (**ret).clone())
+                    } else {
+                        Type::function(params[1..].to_vec(), (**ret).clone())
+                    };
+                    let block_sig = Type::normalize_fnptr_inner(block_sig);
+                    if is_plain_user_fn {
+                        self.same(&instance.types[1], &block_sig, expression.span)?;
+                    } else {
+                        let _ = self.same(&instance.types[1], &block_sig, expression.span);
+                    }
+                }
+                _ => {
+                    if is_plain_user_fn && !fn_ty.contains_unknown() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcBlockFunctionType,
+                            format!(
+                                "'ObjC.block' requires a function whose first parameter is the 'i64' Anchor token; found {}",
+                                fn_ty.display(&self.types)
+                            ),
+                            arguments[0].span,
+                        ));
+                    }
+                    let fallback = Type::function(vec![Type::Unit], Type::Unit);
+                    let _ = self.same(&instance.types[1], &fallback, expression.span);
+                }
+            }
+        }
+        let value = self.finish_expression_with_soft(
+            Self::call_kind(callee, arguments),
+            result,
+            if argument { None } else { expected },
+            if argument { None } else { soft },
+            expression.span,
+        )?;
+        if let (true, Some(expected)) = (argument, expected) {
+            self.coerce_argument(value, expected)
+        } else {
+            Ok(value)
+        }
+    }
+
+    pub(in crate::check) fn is_oei_binary_op(op: BinaryOp) -> bool {
+        matches!(
+            op,
+            BinaryOp::Add
+                | BinaryOp::Subtract
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Power
+        )
+    }
+
+    pub(in crate::check) fn binary_op_symbol(op: BinaryOp) -> &'static str {
+        match op {
+            BinaryOp::Add => "+",
+            BinaryOp::Subtract => "-",
+            BinaryOp::Multiply => "*",
+            BinaryOp::Divide => "/",
+            BinaryOp::Remainder => "%",
+            BinaryOp::Power => "**",
+            _ => "?",
+        }
+    }
+
+    pub(in crate::check) fn untyped_number_info(
+        expr: &Expr,
+    ) -> (bool, Option<(u128, bool)>, String) {
+        match &expr.kind {
+            ExprKind::Integer(val, None) => (false, Some((*val, false)), val.to_string()),
+            ExprKind::Float(text, None) => (true, None, text.clone()),
+            ExprKind::Unary(UnaryOp::Negate, inner) => {
+                let (is_flt, int_info, text) = Self::untyped_number_info(inner);
+                let flipped = int_info.map(|(v, neg)| (v, !neg));
+                (is_flt, flipped, format!("-{text}"))
+            }
+            ExprKind::Unary(UnaryOp::Plus, inner) => {
+                let (is_flt, int_info, text) = Self::untyped_number_info(inner);
+                (is_flt, int_info, format!("+{text}"))
+            }
+            ExprKind::Unary(_, inner) => {
+                let (_, _, text) = Self::untyped_number_info(inner);
+                (false, None, format!("~{text}"))
+            }
+            _ => (false, None, String::new()),
+        }
+    }
+
+    pub(in crate::check) fn check_oei_literal(
+        &mut self,
+        expr: &Expr,
+        hint: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let resolved_hint = self.inference.resolve(hint);
+        let (is_flt, int_info, _) = Self::untyped_number_info(expr);
+        if !is_flt
+            && let Some((val, neg)) = int_info
+            && matches!(resolved_hint, Type::Infer(_))
+            && let Some(float_class) = self.classes.class_id("Float")
+            && self
+                .constraints
+                .iter()
+                .any(|c| c.class == float_class && self.inference.resolve(&c.ty) == resolved_hint)
+        {
+            let float = TypedExpr {
+                kind: TypedExprKind::GenericFloat(val.to_string()),
+                ty: resolved_hint.clone(),
+                span: expr.span,
+            };
+            let kind = if neg {
+                TypedExprKind::Unary(UnaryOp::Negate, Box::new(float))
+            } else {
+                float.kind
+            };
+            return self.finish_expression(
+                kind,
+                resolved_hint.clone(),
+                Some(&resolved_hint),
+                expr.span,
+            );
+        }
+        self.expression(expr, Some(&resolved_hint))
+    }
+
+    pub(in crate::check) fn build_oei_call(
+        &mut self,
+        resolved: polymorph::ResolvedOperator,
+        operands: Vec<(TypedExpr, bool)>,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        self.constraints.extend(resolved.constraints);
+        let callee = TypedExpr {
+            kind: if resolved.type_args.is_empty() {
+                TypedExprKind::Function(FunctionRef::User(resolved.function))
+            } else {
+                TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
+            },
+            ty: resolved.call_signature,
+            span,
+        };
+        let mut args: Vec<TypedExpr> = operands
+            .into_iter()
+            .map(|(op_expr, stripped)| {
+                let op_span = op_expr.span;
+                if stripped {
+                    let inner_ty = self.reference_operand(&op_expr.ty).unwrap();
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Dereference(Box::new(op_expr)),
+                                ty: inner_ty.clone(),
+                                span: op_span,
+                            }),
+                            false,
+                        ),
+                        ty: Type::Reference(Box::new(inner_ty), false),
+                        span: op_span,
+                    }
+                } else {
+                    let op_ty = self.inference.resolve(&op_expr.ty);
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(op_expr), false),
+                        ty: Type::Reference(Box::new(op_ty), false),
+                        span: op_span,
+                    }
+                }
+            })
+            .collect();
+        self.temporary_borrows(&callee, &mut args, &resolved.output_ty, span)?;
+        let out_ty = self.inference.resolve(&resolved.output_ty);
+        let is_fixed_or_rat_scalar_oei = if args.len() == 2
+            && let (Type::Reference(a0, false), Type::Reference(a1, false)) =
+                (&args[0].ty, &args[1].ty)
+        {
+            let t0 = self.inference.resolve(a0);
+            let t1 = self.inference.resolve(a1);
+            match &out_ty {
+                Type::FixedPoint(bits, _) => matches!(
+                    (&t0, &t1),
+                    (Type::FixedPoint(b, _), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::FixedPoint(b, _))
+                        if *b == *bits && *ib == *bits
+                ),
+                Type::Rational(bits) => matches!(
+                    (&t0, &t1),
+                    (Type::Rational(b), Type::Integer(ib, true))
+                        | (Type::Integer(ib, true), Type::Rational(b))
+                        if *b == *bits && *ib == *bits
+                ),
+                _ => false,
+            }
+        } else {
+            false
+        };
+        let call_kind = TypedExprKind::Call(Box::new(callee), args);
+        if self.checked_arithmetic && is_fixed_or_rat_scalar_oei {
+            Ok(Self::checked_kind(call_kind, &out_ty, span))
+        } else {
+            Ok((call_kind, out_ty))
+        }
+    }
+
+    pub(in crate::check) fn attach_oei_fallback_help(
+        &self,
+        mut diag: Diagnostic,
+        class_id: usize,
+        left_ty: &Type,
+        right_ty: &Type,
+    ) -> Diagnostic {
+        if matches!(diag.code, "E1003" | "E1005") && diag.help.is_none() {
+            let class_name = self.classes.declared_name(class_id);
+            let headers = self
+                .classes
+                .matching_oei_headers_for_help(class_id, left_ty, right_ty, self.names);
+            if !headers.is_empty() {
+                diag = diag.with_help(format!(
+                    "available {class_name} operator instances include {}; operator instances do not implicitly convert element types",
+                    headers.join(", ")
+                ));
+            }
+        }
+        diag
+    }
+
+    pub(in crate::check) fn binary_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        outer_soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Binary(operator, _, _) = &expression.kind else {
+            unreachable!("binary expressions only")
+        };
+        if *operator != BinaryOp::Pipe && !self.in_a40_tree && !self.in_a40_trial {
+            return self.try_operator_with_a40_soft(expression, expected, true, outer_soft);
+        }
+        if *operator != BinaryOp::Pipe && self.in_a40_trial {
+            let (expr, _sibling_strip) =
+                self.a40_binary_inner(expression, expected, false, outer_soft)?;
+            return Ok(expr);
+        }
+        self.binary_expression_today_with_soft(expression, expected, outer_soft)
+    }
+
+    pub(in crate::check) fn binary_expression_today_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        outer_soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Binary(operator, left, right) = &expression.kind else {
+            unreachable!("binary expressions only")
+        };
+        let left_is_lit = Self::untyped_number(left);
+        let right_is_lit = Self::untyped_number(right);
+        let expected = expected.map(|ty| self.inference.resolve(ty));
+        let expected = expected.as_ref();
+        let oei_class = Self::is_oei_binary_op(*operator)
+            .then(|| {
+                self.classes
+                    .class_id(polymorph::binary_class(*operator))
+                    .unwrap()
+            })
+            .filter(|&cid| self.classes.has_oei(cid));
+
+        let (left, right) = if *operator == BinaryOp::Pipe {
+            // The piped value is checked first, as it runs first.
+            let open = self.inference.fresh();
+            let left = self.argument(left, &open)?;
+            if matches!(right.kind, ExprKind::Call(..)) {
+                self.piped = Some(left.ty.clone());
+            }
+            let right = self.expression(right, None);
+            self.piped = None;
+            let right = right?;
+            let signature = self.call_signature(&right.ty, 1, right.span);
+            let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
+            if let Some(expected) = expected {
+                self.same(&result, expected, expression.span)?;
+            }
+            let spellings = self.data_channel_spellings(&right);
+            let left = self
+                .coerce_argument(left, &parameters[0])
+                .map_err(|mut error| {
+                    Self::name_builtin(&right, spellings, &mut error);
+                    error
+                })?;
+            (left, right)
+        } else if let Some(cid) = oei_class {
+            let hint = expected;
+            let op_sym = Self::binary_op_symbol(*operator);
+            if Self::untyped_number(left) && !Self::untyped_number(right) {
+                self.soft_hint_class = Some(cid);
+                let right = self.expression(right, hint)?;
+                let right_ty = self.inference.resolve(&right.ty);
+                let (is_flt, int_info, lit_text) = Self::untyped_number_info(left);
+                let lit_hint = self.classes.operator_literal_hint(
+                    cid,
+                    op_sym,
+                    &right_ty,
+                    true,
+                    is_flt,
+                    int_info,
+                    &lit_text,
+                    &mut self.inference,
+                    &self.constraints,
+                    &self.types,
+                    self.names,
+                    expression.span,
+                )?;
+                let left = if let Some(lh) = lit_hint {
+                    self.check_oei_literal(left, &lh)?
+                } else {
+                    let fallback = self.sibling_hint(&right.ty, hint);
+                    let was_rec = std::mem::replace(&mut self.recovering, false);
+                    let res = self.expression(left, fallback);
+                    self.recovering = was_rec;
+                    match res {
+                        Ok(l) => l,
+                        Err(err) => {
+                            let err =
+                                self.attach_oei_fallback_help(err, cid, &Type::Error, &right_ty);
+                            if self.recovering {
+                                self.recover_expression(err, left.span)?
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                    }
+                };
+                (left, right)
+            } else if !Self::untyped_number(left) && Self::untyped_number(right) {
+                self.soft_hint_class = Some(cid);
+                let left = self.expression(left, hint)?;
+                let left_ty = self.inference.resolve(&left.ty);
+                let (is_flt, int_info, lit_text) = Self::untyped_number_info(right);
+                let lit_hint = self.classes.operator_literal_hint(
+                    cid,
+                    op_sym,
+                    &left_ty,
+                    false,
+                    is_flt,
+                    int_info,
+                    &lit_text,
+                    &mut self.inference,
+                    &self.constraints,
+                    &self.types,
+                    self.names,
+                    expression.span,
+                )?;
+                let right = if let Some(rh) = lit_hint {
+                    self.check_oei_literal(right, &rh)?
+                } else {
+                    let fallback = self.sibling_hint(&left.ty, hint);
+                    let marked = self.operand_results(right);
+                    let was_rec = std::mem::replace(&mut self.recovering, false);
+                    let res = self.expression(right, fallback);
+                    self.recovering = was_rec;
+                    self.operand.truncate(marked);
+                    match res {
+                        Ok(r) => r,
+                        Err(err) => {
+                            let err =
+                                self.attach_oei_fallback_help(err, cid, &left_ty, &Type::Error);
+                            if self.recovering {
+                                self.recover_expression(err, right.span)?
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                    }
+                };
+                (left, right)
+            } else {
+                self.soft_hint_class = Some(cid);
+                let left = self.expression(left, hint)?;
+                let sib = self.sibling_hint(&left.ty, hint);
+                let marked = self.operand_results(right);
+                self.soft_hint_class = Some(cid);
+                let right = self.expression(right, sib);
+                self.operand.truncate(marked);
+                (left, right?)
+            }
+        } else {
+            let hint = expected.filter(|_| {
+                !matches!(
+                    operator,
+                    BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                )
+            });
+            if Self::untyped_number(left) && !Self::untyped_number(right) {
+                // The number takes the right operand's type: it is injected, never widened.
+                let right = self.expression(right, hint)?;
+                let expected = self.sibling_hint(&right.ty, hint);
+                (self.expression(left, expected)?, right)
+            } else {
+                let left = self.expression(left, hint)?;
+                let expected = self.sibling_hint(&left.ty, hint);
+                // A25: the operand that takes its sibling's type is no place where a subset union
+                // is widened (it would move), nor is a branch, an arm or a block result that is
+                // its value.
+                let marked = self.operand_results(right);
+                let right = self.expression(right, expected);
+                self.operand.truncate(marked);
+                (left, right?)
+            }
+        };
+
+        if let Some(cid) = oei_class
+            && !left.ty.contains_error()
+            && !right.ty.contains_error()
+        {
+            let left_ty = self.inference.resolve(&left.ty);
+            let right_ty = self.inference.resolve(&right.ty);
+            // Step (b): same-type instance head matches -> existing path.
+            let classes = self.classes;
+            let types = self.types;
+            let same_type_matches = self
+                .inference
+                .unifies(&right_ty, &left_ty, &types, |trial| {
+                    let t = trial.resolve(&left_ty);
+                    classes.has_same_type_operator_head(cid, &t, &types)
+                });
+            if !same_type_matches {
+                // Step (c): query unified operator table when at least one side has a named non-builtin head
+                // and neither side is an unresolved non-literal inference variable.
+                let left_known = !matches!(left_ty, Type::Infer(_))
+                    || (left_is_lit && self.inference.is_numeric_literal(&left_ty));
+                let right_known = !matches!(right_ty, Type::Infer(_))
+                    || (right_is_lit && self.inference.is_numeric_literal(&right_ty));
+                if (polymorph::Classes::can_dispatch_oei(&left_ty, self.names)
+                    || polymorph::Classes::can_dispatch_oei(&right_ty, self.names))
+                    && left_known
+                    && right_known
+                    && let Some(resolved) = self.classes.resolve_operator(
+                        cid,
+                        Self::binary_op_symbol(*operator),
+                        &left_ty,
+                        Some(&right_ty),
+                        &mut self.inference,
+                        &self.constraints,
+                        &self.types,
+                        self.names,
+                        expression.span,
+                    )?
+                {
+                    let (call_kind, out_ty) = self.build_oei_call(
+                        resolved,
+                        vec![(left, false), (right, false)],
+                        expression.span,
+                    )?;
+                    return self.finish_expression_with_soft(
+                        call_kind,
+                        out_ty,
+                        expected,
+                        outer_soft,
+                        expression.span,
+                    );
+                }
+                // Step (d): fallback to same-type path + attach OEI candidate hints on E1003/E1005.
+                let result = self
+                    .binary_type(*operator, &left, &right, expression.span)
+                    .map_err(|err| self.attach_oei_fallback_help(err, cid, &left_ty, &right_ty))?;
+                return self.finish_binary_with_soft(
+                    *operator,
+                    left,
+                    right,
+                    result,
+                    expected,
+                    outer_soft,
+                    expression.span,
+                );
+            }
+        }
+
+        let result = if *operator == BinaryOp::Pipe {
+            let signature = self.call_signature(&right.ty, 1, right.span);
+            let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
+            let spellings = self.data_channel_spellings(&right);
+            self.same(&left.ty, &parameters[0], left.span)
+                .map_err(|mut error| {
+                    Self::name_builtin(&right, spellings, &mut error);
+                    error
+                })?;
+            self.solve_families(false)?;
+            result
+        } else {
+            self.binary_type(*operator, &left, &right, expression.span)?
+        };
+        self.finish_binary_with_soft(
+            *operator,
+            left,
+            right,
+            result,
+            expected,
+            outer_soft,
+            expression.span,
+        )
+    }
+
+    /// The typed node of a checked binary expression: a pipe may borrow its
+    /// temporary or become `!` for `x |> not`, and `@checked` marks arithmetic.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn finish_binary_with_soft(
+        &mut self,
+        operator: BinaryOp,
+        mut left: TypedExpr,
+        right: TypedExpr,
+        result: Type,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if operator == BinaryOp::Pipe {
+            self.temporary_borrows(&right, std::slice::from_mut(&mut left), &result, span)?;
+        }
+        let kind = match &right.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if operator == BinaryOp::Pipe && instance.builtin == Builtin::Not =>
+            {
+                TypedExprKind::Unary(UnaryOp::Not, Box::new(left))
+            }
+            _ => TypedExprKind::Binary(operator, Box::new(left), Box::new(right)),
+        };
+        let (kind, result) = if self.checked_arithmetic
+            && (matches!(
+                operator,
+                BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
+            ) || (operator == BinaryOp::Divide
+                && (result.is_fixed_point() || result.is_rational()))
+                || (operator == BinaryOp::Remainder && result.is_rational()))
+        {
+            Self::checked_kind(kind, &result, span)
+        } else {
+            (kind, result)
+        };
+        self.finish_expression_with_soft(kind, result, expected, soft, span)
+    }
+
+    pub(in crate::check) fn value_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let expected = expected.map(|ty| self.inference.resolve(ty));
+        let expected = expected.as_ref();
+        let literal_expected = match (soft, expected) {
+            (Some(cid), Some(exp))
+                if self.classes.head_in_oei_lro(cid, exp)
+                    && !exp.is_float()
+                    && !exp.is_integer()
+                    && !exp.is_fixed_point()
+                    && !exp.is_rational()
+                    && !self.is_bigint(exp) =>
+            {
+                None
+            }
+            _ => expected,
+        };
+        let case = match &expression.kind {
+            ExprKind::Field(..) => self.case_reference(expression)?,
+            _ => None,
+        };
+        // `Module.name` names a module function or a qualified builtin such
+        // as `Routine.go` before any class method.
+        let namespace = if case.is_none() && matches!(expression.kind, ExprKind::Field(..)) {
+            self.namespace_value(expression)?
+        } else {
+            None
+        };
+        let method = if namespace.is_some() || case.is_some() {
+            None
+        } else {
+            self.classes
+                .method(expression, self.module, self.names, |name| {
+                    self.local(name).is_some()
+                })?
+        };
+        let resolved = if namespace.is_some() {
+            namespace
+        } else {
+            method
+                .map(|(class, method)| self.method(class, method, expression.span))
+                .transpose()?
+        };
+        if let Some((kind, ty)) = resolved {
+            return self.finish_expression_with_soft(kind, ty, expected, soft, expression.span);
+        }
+        let (kind, ty) = match &expression.kind {
+            ExprKind::Hole(name) => {
+                return Err(self.typed_hole(name.as_ref(), expected, expression.span));
+            }
+            ExprKind::Integer(value, suffix) => self.integer(
+                *value,
+                suffix.as_deref(),
+                literal_expected,
+                false,
+                expression.span,
+            )?,
+            ExprKind::Float(value, suffix) => {
+                if let Some(Type::Rational(bits)) = suffix
+                    .as_deref()
+                    .and_then(crate::numeric::primitive)
+                    .or_else(|| {
+                        if suffix.is_none() {
+                            literal_expected.filter(|ty| ty.is_rational()).cloned()
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    let pair =
+                        crate::numeric::rational_literal(value, bits, false, expression.span)?;
+                    (
+                        TypedExprKind::Rational(Box::new(pair)),
+                        Type::Rational(bits),
+                    )
+                } else if suffix.is_none()
+                    && let Some(ty @ Type::FixedPoint(bits, scale)) = literal_expected
+                {
+                    let kind = match **scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            value,
+                            *bits,
+                            s,
+                            false,
+                            expression.span,
+                        )?),
+                        _ => TypedExprKind::GenericFloat(value.clone()),
+                    };
+                    (kind, ty.clone())
+                } else if suffix.is_none() && literal_expected.is_some_and(polymorph::is_unknown) {
+                    let ty = literal_expected.unwrap().clone();
+                    if !self.has_fixed_raw_family(&ty) {
+                        self.require("Float", ty.clone(), expression.span)?;
+                        self.inference.default_numeric(&ty, Type::F64);
+                    }
+                    (TypedExprKind::GenericFloat(value.clone()), ty)
+                } else {
+                    let ty = suffix
+                        .as_deref()
+                        .and_then(crate::numeric::primitive)
+                        .or_else(|| literal_expected.filter(|ty| ty.is_float()).cloned())
+                        .unwrap_or(Type::F64);
+                    if !ty.is_float() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::FloatLiteralType,
+                            "a floating-point literal needs a binary or decimal floating-point type",
+                            expression.span,
+                        ));
+                    }
+                    (
+                        TypedExprKind::Float(crate::numeric::float_literal(
+                            value,
+                            &ty,
+                            expression.span,
+                        )?),
+                        ty,
+                    )
+                }
+            }
+            ExprKind::String(text) => (
+                TypedExprKind::String(text.clone()),
+                match text {
+                    StringLiteral::Utf16(_) => Type::String,
+                    StringLiteral::Utf8(_) => Type::Utf8String,
+                },
+            ),
+            ExprKind::Bool(value) => (TypedExprKind::Bool(*value), Type::Bool),
+            ExprKind::Unit => (TypedExprKind::Unit, Type::Unit),
+            // The body of a generated `dyn` instance method has the method's result type (A14).
+            ExprKind::DynDispatch { slot, slots } => {
+                let ty = expected.cloned().ok_or_else(|| {
+                    Diagnostic::of(
+                        DiagnosticKind::DynDispatchResultType,
+                        "a dyn dispatch needs the method's result type",
+                        expression.span,
+                    )
+                })?;
+                (
+                    TypedExprKind::DynDispatch {
+                        slot: *slot,
+                        slots: *slots,
+                    },
+                    ty,
+                )
+            }
+            ExprKind::Interpolated(interpolation) => {
+                return self.interpolation(interpolation, expression.span, expected);
+            }
+            ExprKind::Tuple(values) => {
+                let types = match expected {
+                    Some(Type::Tuple(types)) if types.len() == values.len() => Some(types),
+                    _ => None,
+                };
+                let unknown = expected.filter(|ty| matches!(ty, Type::Error));
+                let values = values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| {
+                        self.expression(value, types.map(|types| &types[index]).or(unknown))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ty = Type::Tuple(values.iter().map(|value| value.ty.clone()).collect());
+                validate_size(&ty, &self.types, expression.span)?;
+                (TypedExprKind::Tuple(values), ty)
+            }
+            ExprKind::Range { .. } => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::RangeAsValue,
+                    "a range is an enumerable expression for 'for...in', not a stored value",
+                    expression.span,
+                ));
+            }
+            ExprKind::While { .. }
+            | ExprKind::For { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::IfLet(..) => unreachable!("control expressions use their own checker"),
+            ExprKind::Name(name) => self.name(name)?,
+            ExprKind::TypeFunction(variable, name) => self.type_function(variable, name)?,
+            ExprKind::QualifiedFunction(name) => self.qualified_function(name)?,
+            ExprKind::Computation(..) => unreachable!("computations expand before type checking"),
+            ExprKind::BigInt(_)
+            | ExprKind::Checked(_)
+            | ExprKind::Try(_)
+            | ExprKind::Unary(UnaryOp::Plus, _) => {
+                return self.spec_expression(expression, expected);
+            }
+            ExprKind::Unary(UnaryOp::Negate, operand)
+                if matches!(operand.kind, ExprKind::BigInt(_)) =>
+            {
+                return self.spec_expression(expression, expected);
+            }
+            ExprKind::Unary(UnaryOp::Negate, operand)
+                if matches!(operand.kind, ExprKind::Integer(..)) =>
+            {
+                let ExprKind::Integer(value, suffix) = &operand.kind else {
+                    unreachable!()
+                };
+                self.integer(
+                    *value,
+                    suffix.as_deref(),
+                    literal_expected,
+                    true,
+                    expression.span,
+                )?
+            }
+            ExprKind::Unary(operator, operand) => {
+                if !self.in_a40_tree && !self.in_a40_trial {
+                    return self.try_operator_with_a40_soft(expression, expected, false, soft);
+                }
+                if self.in_a40_trial {
+                    let (expr, _sibling_strip) =
+                        self.a40_unary_inner(expression, expected, false, soft)?;
+                    return Ok(expr);
+                }
+                return self.unary_expression_today_with_soft(
+                    *operator,
+                    operand,
+                    expected,
+                    soft,
+                    expression.span,
+                );
+            }
+            ExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let condition = self.expression(condition, Some(&Type::Bool))?;
+                self.soft_hint_class = soft;
+                let then_branch = self.expression(then_branch, expected)?;
+                let branch_expected = self.sibling_hint(&then_branch.ty, expected);
+                let else_branch = self.expression(else_branch, branch_expected)?;
+                let ty = then_branch.ty.clone();
+                (
+                    TypedExprKind::If {
+                        condition: Box::new(condition),
+                        then_branch: Box::new(then_branch),
+                        else_branch: Box::new(else_branch),
+                    },
+                    ty,
+                )
+            }
+            ExprKind::Record { name, fields } => {
+                self.record_literal(name, fields, expected, expression.span)?
+            }
+            ExprKind::RecordUpdate { base, fields } => {
+                self.record_update(base, fields, expression.span)?
+            }
+            ExprKind::Char(value) => (TypedExprKind::Int(u128::from(*value)), Type::Char),
+            ExprKind::Utf8Char(value) => (TypedExprKind::Int(u128::from(*value)), Type::Utf8Char),
+            ExprKind::Slice {
+                value,
+                range,
+                mutable,
+            } => {
+                let is_mut = mutable.unwrap_or(false);
+                let inner_exp = if soft.is_some() { None } else { expected };
+                let (checked, _absorbed) = self.slice_expr(
+                    value,
+                    range,
+                    is_mut,
+                    expression.span,
+                    IndexBorrowCover::Direct {
+                        mutable: is_mut,
+                        borrow_span: expression.span,
+                        operand_span: Span {
+                            start: value.span.start,
+                            end: expression.span.end,
+                            source: expression.span.source,
+                        },
+                        notation: Notation::Keyword,
+                    },
+                    inner_exp,
+                )?;
+                if soft.is_some() {
+                    return self.finish_expression_with_soft(
+                        checked.kind,
+                        checked.ty,
+                        expected,
+                        soft,
+                        expression.span,
+                    );
+                }
+                return Ok(checked);
+            }
+            ExprKind::MultiIndex {
+                value,
+                keys,
+                borrow,
+            } => {
+                let cover = match borrow {
+                    Some(mutable) => IndexBorrowCover::Direct {
+                        mutable: *mutable,
+                        borrow_span: expression.span,
+                        operand_span: Span {
+                            start: value.span.start,
+                            end: expression.span.end,
+                            source: expression.span.source,
+                        },
+                        notation: Notation::Keyword,
+                    },
+                    None => IndexBorrowCover::Uncovered,
+                };
+                let inner_exp = if soft.is_some() { None } else { expected };
+                let (expr, _absorbed) =
+                    self.multi_index(expression.span, value, keys, cover, inner_exp)?;
+                if soft.is_some() {
+                    return self.finish_expression_with_soft(
+                        expr.kind,
+                        expr.ty,
+                        expected,
+                        soft,
+                        expression.span,
+                    );
+                }
+                return Ok(expr);
+            }
+            ExprKind::FromEnd(_) => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FromEndOutsideIndex,
+                    "'^' counts from the end only at the start of an index or a slice bound, as in 'xs[^0]' or 'ref xs[1..^1]'",
+                    expression.span,
+                ));
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                let breaking = matches!(expression.kind, ExprKind::Break);
+                if self.normal_loop_depth == 0 {
+                    let keyword = if breaking { "break" } else { "continue" };
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::JumpOutsideLoop,
+                        format!(
+                            "{keyword} can only target an enclosing for or while loop in the same function, tzroutine, or computation; return a value across boundaries"
+                        ),
+                        expression.span,
+                    ));
+                }
+                (
+                    if breaking {
+                        TypedExprKind::Break
+                    } else {
+                        TypedExprKind::Continue
+                    },
+                    Type::Unit,
+                )
+            }
+            ExprKind::Array(values) | ExprKind::List(values) => {
+                let list = matches!(expression.kind, ExprKind::List(_));
+                // A16: a literal is a fixed-length array only where one is expected.
+                if !list
+                    && let Some(Type::FixedArray(element, length)) =
+                        expected.map(|ty| self.inference.resolve(ty))
+                {
+                    let (kind, ty) =
+                        self.fixed_array_literal(values, *element, *length, expression.span)?;
+                    return self.finish_expression(kind, ty, expected, expression.span);
+                }
+                let mut element_type = match (list, expected) {
+                    (false, Some(Type::Array(element))) | (true, Some(Type::List(element))) => {
+                        Some((**element).clone())
+                    }
+                    (_, Some(Type::Error)) => Some(Type::Error),
+                    _ => None,
+                };
+                let mut checked = Vec::new();
+                for value in values {
+                    let value = self.expression(value, element_type.as_ref())?;
+                    if !element_type.as_ref().is_some_and(Type::contains_error) {
+                        element_type = self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                    }
+                    checked.push(value);
+                }
+                let element = element_type.ok_or_else(|| {
+                    Diagnostic::of(
+                        DiagnosticKind::EmptyListNeedsAnnotation,
+                        if list {
+                            "an empty list needs a type annotation, for example '[|i64|]'"
+                        } else {
+                            "an empty array needs a type annotation, for example '[i64]'"
+                        },
+                        expression.span,
+                    )
+                })?;
+                let (kind, ty) = if list {
+                    (TypedExprKind::List(checked), Type::List(Box::new(element)))
+                } else {
+                    (
+                        TypedExprKind::Array(checked),
+                        Type::Array(Box::new(element)),
+                    )
+                };
+                validate_size(&ty, &self.types, expression.span)?;
+                (kind, ty)
+            }
+            ExprKind::NewArray(annotation, length, initializer)
+            | ExprKind::NewList(annotation, length, initializer) => {
+                let ty = self.annotation(annotation)?;
+                validate_size(&ty, &self.types, expression.span)?;
+                let (Type::Array(element) | Type::List(element)) = &ty else {
+                    unreachable!("the parser requires a collection type after 'new'")
+                };
+                let length = self.index_operand(length)?;
+                let initializer_type = Type::function(vec![Type::I64], (**element).clone());
+                let initializer = self.expression(initializer, Some(&initializer_type))?;
+                let kind = if matches!(ty, Type::List(_)) {
+                    TypedExprKind::NewList(Box::new(length), Box::new(initializer))
+                } else {
+                    TypedExprKind::NewArray(Box::new(length), Box::new(initializer))
+                };
+                (kind, ty)
+            }
+            ExprKind::NewLiteral(literal) => {
+                let literal = self.expression(literal, expected)?;
+                let ty = literal.ty.clone();
+                if matches!(self.inference.resolve(&ty), Type::FixedArray(..)) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::NewOnFixedArray,
+                        "'new' creates a heap array or list; remove 'new' to create a fixed-length array value",
+                        expression.span,
+                    ));
+                }
+                (TypedExprKind::NewLiteral(Box::new(literal)), ty)
+            }
+            ExprKind::Field(..) if case.is_some() => {
+                let (union_id, case_id) = case.unwrap();
+                self.note_case_path(expression, union_id, case_id);
+                self.case_value(union_id, case_id)
+            }
+            ExprKind::Field(value, field)
+                if self
+                    .value_path(value)
+                    .is_some_and(|name| self.is_namespace(&name)) =>
+            {
+                let module = self.value_path(value).unwrap();
+                let spelled = namespace_display(&module);
+                let mut member = false;
+                let message = if self.names.module_path(self.module, &spelled).is_none()
+                    && self.names.namespace_path(self.module, &spelled).is_some()
+                {
+                    format!(
+                        "'{spelled}' is a namespace; write '::' between a namespace and the names in it, as in '{spelled}::{}'",
+                        field.text
+                    )
+                } else {
+                    let whole = Span {
+                        start: value.span.start,
+                        end: field.span.end,
+                        source: field.span.source,
+                    };
+                    if let Some(renamed) = self.renamed_io_function(&spelled, field, whole) {
+                        // Recovery checks the new name with the module as written (`IO`,
+                        // `std::IO`), so that one analysis finds every old name. The new name is
+                        // the same function, so the function stays unpoisoned and `finish`
+                        // reports its other errors (E18 D1).
+                        if !self.recovering {
+                            return Err(renamed);
+                        }
+                        let replaced = Expr {
+                            kind: ExprKind::Field(
+                                value.clone(),
+                                Ident {
+                                    text: renamed.fixes[0].edits[0].text.clone(),
+                                    span: field.span,
+                                    provenance: field.provenance,
+                                },
+                            ),
+                            span: expression.span,
+                            depth: expression.depth,
+                        };
+                        self.recovered.push(renamed);
+                        return self.value_expression_with_soft(&replaced, expected, soft);
+                    }
+                    if let Some((removed, replacement)) = self.names.removed_written(
+                        self.module,
+                        &spelled,
+                        &field.text,
+                        whole,
+                        &|name| self.takes_bare_module(name),
+                    ) {
+                        // Recovery checks the name that replaced it, so that one analysis finds
+                        // every use of the old names and `tsuzuri fix` moves a program in a round.
+                        // The replacement is a whole expression of its own type, so the function
+                        // stays unpoisoned and `finish` reports its other errors (E18 D1).
+                        let Some((module, member)) = replacement
+                            .as_deref()
+                            .and_then(|text| text.rsplit_once('.'))
+                            .filter(|_| self.recovering)
+                        else {
+                            return Err(removed);
+                        };
+                        let replaced = Expr {
+                            kind: ExprKind::Field(
+                                Box::new(Expr {
+                                    kind: ExprKind::Name(Ident {
+                                        text: module.to_owned(),
+                                        span: value.span,
+                                        provenance: field.provenance,
+                                    }),
+                                    span: value.span,
+                                    depth: value.depth,
+                                }),
+                                Ident {
+                                    text: member.to_owned(),
+                                    span: field.span,
+                                    provenance: field.provenance,
+                                },
+                            ),
+                            span: expression.span,
+                            depth: expression.depth,
+                        };
+                        self.recovered.push(removed);
+                        return self.value_expression_with_soft(&replaced, expected, soft);
+                    }
+                    member = true;
+                    format!(
+                        "module '{spelled}' has no function or union case '{}'",
+                        field.text
+                    )
+                };
+                let unknown =
+                    Diagnostic::of(DiagnosticKind::UnknownModuleMember, message, field.span);
+                return Err(if member {
+                    find::with_suggestions(
+                        unknown,
+                        &field.text,
+                        field.span,
+                        &self.member_pool(&spelled),
+                    )
+                } else {
+                    unknown
+                });
+            }
+            ExprKind::Field(value, field) => self.field_access(value, field)?,
+            ExprKind::Index(value, index) => {
+                let inner_exp = if soft.is_some() { None } else { expected };
+                let (expr, _absorbed) = self.index_access(
+                    expression.span,
+                    value,
+                    index,
+                    IndexBorrowCover::Uncovered,
+                    inner_exp,
+                )?;
+                if soft.is_some() {
+                    return self.finish_expression_with_soft(
+                        expr.kind,
+                        expr.ty,
+                        expected,
+                        soft,
+                        expression.span,
+                    );
+                }
+                return Ok(expr);
+            }
+            ExprKind::Borrow(value, mutable, notation) => {
+                if matches!(
+                    value.kind,
+                    ExprKind::Index(..) | ExprKind::MultiIndex { borrow: None, .. }
+                ) {
+                    let inner_exp = if soft.is_some() { None } else { expected };
+                    let (checked, _absorbed) = self.borrow_index_expression(
+                        expression.span,
+                        value,
+                        *mutable,
+                        *notation,
+                        inner_exp,
+                        false,
+                    )?;
+                    if soft.is_some() {
+                        return self.finish_expression_with_soft(
+                            checked.kind,
+                            checked.ty,
+                            expected,
+                            soft,
+                            expression.span,
+                        );
+                    }
+                    return Ok(checked);
+                }
+                let value = match notation {
+                    Notation::Symbol => {
+                        let hint = match expected {
+                            Some(reference @ Type::Reference(_, expected_mutable))
+                                if mutable == expected_mutable =>
+                            {
+                                reference.dereferenced()
+                            }
+                            Some(Type::Error) => Some(Type::Error),
+                            _ => None,
+                        };
+                        let value = self.expression(value, hint.as_ref())?;
+                        // The text before the operand holds the `&`, also when parentheses around
+                        // the borrow widen the expression's span: `(&r)`.
+                        let operator = Span {
+                            start: expression.span.start,
+                            end: value.span.start.max(expression.span.start),
+                            source: expression.span.source,
+                        };
+                        self.symbolic_borrows.push((value.ty.clone(), operator));
+                        value
+                    }
+                    Notation::Keyword => {
+                        let value = self.expression(value, None)?;
+                        if matches!(value.ty, Type::Infer(_)) {
+                            self.undecided_borrows.push((value.ty.clone(), value.span));
+                        }
+                        Self::reborrow_operand(value)
+                    }
+                };
+                if *mutable {
+                    Self::require_mutable_reference(&value)?;
+                    Self::exclusive_borrow(value, expected)?
+                } else {
+                    let ty = Type::Reference(Box::new(value.ty.clone()), false);
+                    (TypedExprKind::Borrow(Box::new(value), false), ty)
+                }
+            }
+            ExprKind::Dereference(value, notation) => {
+                let value = self.expression(value, None)?;
+                if value.ty.contains_error() {
+                    return Ok(TypedExpr::error(expression.span));
+                }
+                let Some(ty) = value.ty.dereferenced() else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::DerefNonReference,
+                        match notation {
+                            Notation::Symbol => "dereference requires a reference",
+                            Notation::Keyword => "'deref' requires a reference",
+                        },
+                        value.span,
+                    ));
+                };
+                (TypedExprKind::Dereference(Box::new(value)), ty)
+            }
+            ExprKind::Assign(place, value) => {
+                // NC04 Phase 2: `target[key] = rhs` dispatches to `IndexMut` for non-builtin
+                // containers while leaving built-in array/list/Vec/FixedArray assignment unchanged.
+                if let ExprKind::Index(target, key_expr) = &place.kind {
+                    let raw_target = self.expression(target, None)?;
+                    if raw_target.ty.contains_error() {
+                        return Ok(TypedExpr::error(expression.span));
+                    }
+                    let inner_ty = self.inference.resolve(
+                        &raw_target
+                            .ty
+                            .dereferenced()
+                            .unwrap_or_else(|| raw_target.ty.clone()),
+                    );
+                    let built_in_index = matches!(
+                        inner_ty,
+                        Type::Array(_)
+                            | Type::List(_)
+                            | Type::Vec(_)
+                            | Type::FixedArray(..)
+                            | Type::String
+                            | Type::Utf8String
+                    );
+                    if !built_in_index {
+                        let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
+                        if !raw_is_mut_ref {
+                            Self::require_mutable_reference(&raw_target)?;
+                        }
+                        if let ExprKind::FromEnd(offset) = &key_expr.kind {
+                            if let Some(key) = self.one_component_from_end_key(
+                                &inner_ty,
+                                true,
+                                offset,
+                                key_expr.span,
+                            )? {
+                                return self.assign_index_mut_typed(
+                                    expression.span,
+                                    raw_target,
+                                    raw_is_mut_ref,
+                                    inner_ty,
+                                    key,
+                                    value,
+                                    expected,
+                                );
+                            }
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::FromEndNeedsLength,
+                                format!(
+                                    "'^' counts from the end of an array, a list, a Vec, a string, a utf8string or a fixed-length array, not of {}",
+                                    inner_ty.display_with(self.names)
+                                ),
+                                key_expr.span,
+                            ));
+                        }
+                        let hint = self.classes.index_key_hint(
+                            &inner_ty,
+                            true,
+                            &mut self.inference,
+                            &self.types,
+                        );
+                        let key = self.expression(key_expr, hint.as_ref())?;
+                        if key.ty.contains_error() {
+                            return Ok(TypedExpr::error(expression.span));
+                        }
+                        return self.assign_index_mut_typed(
+                            expression.span,
+                            raw_target,
+                            raw_is_mut_ref,
+                            inner_ty,
+                            key,
+                            value,
+                            expected,
+                        );
+                    }
+                } else if let ExprKind::MultiIndex {
+                    value: target,
+                    keys,
+                    borrow: None,
+                } = &place.kind
+                {
+                    let raw_target = self.expression(target, None)?;
+                    if raw_target.ty.contains_error() {
+                        return Ok(TypedExpr::error(expression.span));
+                    }
+                    let inner_ty = self.inference.resolve(
+                        &raw_target
+                            .ty
+                            .dereferenced()
+                            .unwrap_or_else(|| raw_target.ty.clone()),
+                    );
+                    if Self::is_builtin_six_indexable(&inner_ty) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::BuiltinIndexOneComponent,
+                            "arrays, lists, Vec, and strings take one index; write 'xs[i][j]' for an element of a nested array",
+                            place.span,
+                        ));
+                    }
+                    let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
+                    if !raw_is_mut_ref {
+                        Self::require_mutable_reference(&raw_target)?;
+                    }
+                    let Some(key) = self.multi_index_assign_key(place.span, &inner_ty, keys)?
+                    else {
+                        return Ok(TypedExpr::error(expression.span));
+                    };
+                    return self.assign_index_mut_typed(
+                        expression.span,
+                        raw_target,
+                        raw_is_mut_ref,
+                        inner_ty,
+                        key,
+                        value,
+                        expected,
+                    );
+                }
+                let place = self.expression(place, None)?;
+                if place.ty.contains_error() {
+                    return Ok(TypedExpr::error(expression.span));
+                }
+                Self::require_mutable_reference(&place)?;
+                if matches!(&place.kind, TypedExprKind::Dereference(reference) if reference.ty.is_view())
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ReplaceExclusiveSlice,
+                        "cannot replace an exclusive slice as a whole because its length is fixed; write elements with 'Array.write' or replace the array through its owner ('ref mut [T]')",
+                        expression.span,
+                    ));
+                }
+                let projection = matches!(place.kind, TypedExprKind::Field(..))
+                    || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
+                        base.ty,
+                        Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+                    ));
+                if !matches!(
+                    place.kind,
+                    TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
+                ) && !(self.read_conventions && projection)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::AssignToImmutablePlace,
+                        "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
+                        place.span,
+                    ));
+                }
+                let value = self.expression(value, Some(&place.ty))?;
+                (
+                    TypedExprKind::Assign(Box::new(place), Box::new(value)),
+                    Type::Unit,
+                )
+            }
+            ExprKind::CompoundAssign {
+                op,
+                op_span,
+                target,
+                value,
+            } => {
+                return self.compound_assign(
+                    expression.span,
+                    *op,
+                    *op_span,
+                    target,
+                    value,
+                    expected,
+                    soft,
+                );
+            }
+            ExprKind::Cast(value, ty) => {
+                let value = self.expression(value, None)?;
+                if value.ty.contains_error() {
+                    return Ok(TypedExpr::error(expression.span));
+                }
+                let ty = self.annotation(ty)?;
+                self.require("Numeric", value.ty.clone(), expression.span)?;
+                self.require("Numeric", ty.clone(), expression.span)?;
+                (TypedExprKind::Cast(Box::new(value)), ty)
+            }
+            ExprKind::Binary(..)
+            | ExprKind::Lambda(..)
+            | ExprKind::Routine(_)
+            | ExprKind::Select(_)
+            | ExprKind::Call(..)
+            | ExprKind::ComputationBoundary(_)
+            | ExprKind::Block { .. } => unreachable!("composed expressions use their own checker"),
+        };
+        self.finish_expression_with_soft(kind, ty, expected, soft, expression.span)
+    }
+
+    pub(in crate::check) fn take_compound_meta(&mut self) -> CompoundOwnershipMeta {
+        CompoundOwnershipMeta {
+            assigns: std::mem::take(&mut self.compound_assigns)
+                .into_iter()
+                .collect(),
+            calls: std::mem::take(&mut self.compound_calls)
+                .into_iter()
+                .collect(),
+            blocks: std::mem::take(&mut self.compound_blocks)
+                .into_iter()
+                .collect(),
+            element_helps: std::mem::take(&mut self.compound_element_helps)
+                .into_iter()
+                .collect(),
+            chained_window_helps: std::mem::take(&mut self.chained_window_helps)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    pub(in crate::check) fn render_range_key(range: &crate::syntax::RangeKey) -> String {
+        let start = range
+            .start
+            .as_deref()
+            .map(Self::render_chain_expr)
+            .unwrap_or_default();
+        let end = range
+            .end
+            .as_deref()
+            .map(Self::render_chain_expr)
+            .unwrap_or_default();
+        if let Some(step) = &range.step {
+            let op2 = if range.ends.end_closed { ".." } else { "..<" };
+            format!("{start}..{}{op2}{end}", Self::render_chain_expr(step))
+        } else {
+            let op = match (range.ends.start_open, range.ends.end_closed) {
+                (false, true) => "..",
+                (false, false) => "..<",
+                (true, true) => "<..",
+                (true, false) => "<..<",
+            };
+            format!("{start}{op}{end}")
+        }
+    }
+
+    pub(in crate::check) fn render_index_component(comp: &crate::syntax::IndexComponent) -> String {
+        match comp {
+            crate::syntax::IndexComponent::Expr(e) => Self::render_chain_expr(e),
+            crate::syntax::IndexComponent::Range(r) => Self::render_range_key(r),
+            crate::syntax::IndexComponent::Whole(_) => "..".to_owned(),
+        }
+    }
+
+    pub(in crate::check) fn render_chain_expr(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Name(id) => id.text.clone(),
+            ExprKind::Integer(v, None) => v.to_string(),
+            ExprKind::Integer(v, Some(suf)) => format!("{v}{suf:?}").to_lowercase(),
+            ExprKind::FromEnd(inner) => format!("^{}", Self::render_chain_expr(inner)),
+            ExprKind::Field(base, field) => {
+                format!("{}.{}", Self::render_chain_expr(base), field.text)
+            }
+            ExprKind::Dereference(inner, Notation::Keyword) => {
+                format!("deref {}", Self::render_chain_expr(inner))
+            }
+            ExprKind::Dereference(inner, Notation::Symbol) => {
+                format!("*{}", Self::render_chain_expr(inner))
+            }
+            ExprKind::Array(items) => {
+                let parts: Vec<String> = items.iter().map(Self::render_chain_expr).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            ExprKind::Index(base, idx) => {
+                format!(
+                    "{}[{}]",
+                    Self::render_chain_expr(base),
+                    Self::render_chain_expr(idx)
+                )
+            }
+            ExprKind::Slice { value, range, .. } => {
+                format!(
+                    "{}[{}]",
+                    Self::render_chain_expr(value),
+                    Self::render_range_key(range)
+                )
+            }
+            ExprKind::MultiIndex { value, keys, .. } => {
+                let parts: Vec<String> = keys.iter().map(Self::render_index_component).collect();
+                format!("{}[{}]", Self::render_chain_expr(value), parts.join(", "))
+            }
+            ExprKind::Call(callee, args) => {
+                let mut parts = vec![Self::render_chain_expr(callee)];
+                parts.extend(args.iter().map(Self::render_chain_expr));
+                parts.join(" ")
+            }
+            _ => "...".to_owned(),
+        }
+    }
+
+    pub(in crate::check) fn is_std_slice_axis_array(&mut self, ty: &Type) -> bool {
+        let resolved = self.inference.resolve(ty);
+        let Type::Array(elem) = resolved else {
+            return false;
+        };
+        let elem_res = self.inference.resolve(&elem);
+        self.std_slice_union("Axis")
+            .is_some_and(|id| matches!(elem_res, Type::Union(uid, _) if uid == id))
+    }
+
+    pub(in crate::check) fn is_std_tensor_family(&mut self, ty: &Type) -> bool {
+        matches!(
+            self.inference.resolve(ty),
+            Type::Record(rec_id, _)
+                if self.types.records[rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[rec_id].name.as_str(),
+                        "Tensor.Tensor" | "Tensor.View" | "Tensor.Mut"
+                    )
+        )
+    }
+
+    pub(in crate::check) fn is_tensor_or_fancy_selector_key(&mut self, key_ty: &Type) -> bool {
+        let resolved = self.inference.resolve(key_ty);
+        if self.is_std_tensor_family(&resolved) {
+            return true;
+        }
+        if let Type::Array(inner) = resolved {
+            let inner_res = self.inference.resolve(&inner);
+            if self.is_std_tensor_family(&inner_res) || matches!(inner_res, Type::Array(_)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::check) fn has_builtin_element_projection(place: &TypedExpr) -> bool {
+        let mut cur = place;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Index(base, _) => {
+                    if matches!(
+                        base.ty,
+                        Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+                    ) {
+                        return true;
+                    }
+                    cur = base;
+                }
+                TypedExprKind::Field(base, _) => cur = base,
+                _ => return false,
+            }
+        }
+    }
+
+    /// NC20: whether `ty` is any built-in type (including non-arithmetic built-ins like `bool`,
+    /// tuples, arrays, functions, etc.), which lowers through the built-in `p = p op e` path.
+    pub(crate) fn is_any_builtin_type(ty: &Type) -> bool {
+        !matches!(
+            ty,
+            Type::Record(..)
+                | Type::Union(..)
+                | Type::Handle(..)
+                | Type::Variable(_)
+                | Type::Reference(..)
+                | Type::Infer(_)
+                | Type::Error
+        )
+    }
+
+    /// NC20: whether `ty` has built-in arithmetic (`+`/`-`/`*`/`/`/`%` on at least one operator:
+    /// integers, floats/decimals, numeric SIMD vectors excluding bool masks, `string`, `utf8string`).
+    pub(crate) fn is_compound_builtin_arithmetic_type(ty: &Type) -> bool {
+        match ty {
+            Type::Integer(..)
+            | Type::Binary(..)
+            | Type::Decimal(..)
+            | Type::FixedPoint(..)
+            | Type::String
+            | Type::Utf8String => true,
+            Type::Simd(vector) => vector.kind != crate::simd::SimdKind::Mask,
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn compound_target_name(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Name(ident) => Some(ident.text.clone()),
+            ExprKind::Field(base, field) => Some(format!(
+                "{}.{}",
+                Self::compound_target_name(base)?,
+                field.text
+            )),
+            ExprKind::Index(base, _)
+            | ExprKind::Slice { value: base, .. }
+            | ExprKind::MultiIndex { value: base, .. } => Self::compound_target_name(base),
+            ExprKind::Dereference(inner, _) => Self::compound_target_name(inner),
+            _ => None,
+        }
+    }
+
+    pub(in crate::check) fn is_simple_compound_place_index(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(_) | TypedExprKind::Int(_) => true,
+            TypedExprKind::SaturatingIndex(inner)
+            | TypedExprKind::FromEnd { offset: inner, .. } => {
+                Self::is_simple_compound_place_index(inner)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_simple_compound_place(place: &TypedExpr) -> bool {
+        match &place.kind {
+            TypedExprKind::Local(_) => true,
+            TypedExprKind::Dereference(inner) => matches!(inner.kind, TypedExprKind::Local(_)),
+            TypedExprKind::Field(base, _) => Self::is_simple_compound_place(base),
+            TypedExprKind::Index(base, idx) => {
+                Self::is_simple_compound_place(base) && Self::is_simple_compound_place_index(idx)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn hoist_compound_place(
+        &mut self,
+        place: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        if Self::is_simple_compound_place(&place) {
+            return place;
+        }
+        let span = place.span;
+        let ty = self.inference.resolve(&place.ty);
+        match place.kind {
+            TypedExprKind::Dereference(inner) => {
+                let inner = *inner;
+                let inner_span = inner.span;
+                let inner_ty = self.inference.resolve(&inner.ty);
+                let ref_expr = if matches!(inner.kind, TypedExprKind::Local(_)) {
+                    inner
+                } else {
+                    let loc =
+                        self.index_generated_local("$compound.ref.", inner_ty.clone(), inner_span);
+                    let id = loc.id;
+                    bindings.push((loc, inner));
+                    TypedExpr {
+                        kind: TypedExprKind::Local(id),
+                        ty: inner_ty,
+                        span: inner_span,
+                    }
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(ref_expr)),
+                    ty,
+                    span,
+                }
+            }
+            TypedExprKind::Field(base, field) => {
+                let hoisted_base = self.hoist_compound_place(*base, bindings);
+                TypedExpr {
+                    kind: TypedExprKind::Field(Box::new(hoisted_base), field),
+                    ty,
+                    span,
+                }
+            }
+            TypedExprKind::Index(base, idx) => {
+                let hoisted_base = self.hoist_compound_place(*base, bindings);
+                let idx = *idx;
+                let hoisted_idx = if Self::is_simple_compound_place_index(&idx) {
+                    idx
+                } else {
+                    match idx.kind {
+                        TypedExprKind::SaturatingIndex(inner) => {
+                            let inner_span = inner.span;
+                            let inner_ty = self.inference.resolve(&inner.ty);
+                            let loc = self.index_generated_local(
+                                "$compound.idx.",
+                                inner_ty.clone(),
+                                inner_span,
+                            );
+                            let id = loc.id;
+                            bindings.push((loc, *inner));
+                            TypedExpr {
+                                kind: TypedExprKind::SaturatingIndex(Box::new(TypedExpr {
+                                    kind: TypedExprKind::Local(id),
+                                    ty: inner_ty,
+                                    span: inner_span,
+                                })),
+                                ty: idx.ty,
+                                span: idx.span,
+                            }
+                        }
+                        TypedExprKind::FromEnd { offset, after } => {
+                            let off_span = offset.span;
+                            let off_ty = self.inference.resolve(&offset.ty);
+                            let loc = self.index_generated_local(
+                                "$compound.idx.",
+                                off_ty.clone(),
+                                off_span,
+                            );
+                            let id = loc.id;
+                            bindings.push((loc, *offset));
+                            TypedExpr {
+                                kind: TypedExprKind::FromEnd {
+                                    offset: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Local(id),
+                                        ty: off_ty,
+                                        span: off_span,
+                                    }),
+                                    after,
+                                },
+                                ty: idx.ty,
+                                span: idx.span,
+                            }
+                        }
+                        _ => {
+                            let idx_span = idx.span;
+                            let idx_ty = self.inference.resolve(&idx.ty);
+                            let loc = self.index_generated_local(
+                                "$compound.idx.",
+                                idx_ty.clone(),
+                                idx_span,
+                            );
+                            let id = loc.id;
+                            bindings.push((loc, idx));
+                            TypedExpr {
+                                kind: TypedExprKind::Local(id),
+                                ty: idx_ty,
+                                span: idx_span,
+                            }
+                        }
+                    }
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Index(Box::new(hoisted_base), Box::new(hoisted_idx)),
+                    ty,
+                    span,
+                }
+            }
+            _ => place,
+        }
+    }
+
+    pub(in crate::check) fn place_root_local(expr: &TypedExpr) -> Option<usize> {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Local(id) => return Some(*id),
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::Index(inner, _)
+                | TypedExprKind::Dereference(inner) => cur = inner,
+                _ => return None,
+            }
+        }
+    }
+
+    pub(in crate::check) fn expr_mentions_local(expr: &TypedExpr, root: usize) -> bool {
+        let mut stack = vec![expr];
+        while let Some(cur) = stack.pop() {
+            if matches!(cur.kind, TypedExprKind::Local(id) if id == root) {
+                return true;
+            }
+            let _ = cur.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        false
+    }
+
+    pub(in crate::check) fn compound_builtin_rhs(
+        &mut self,
+        op: BinaryOp,
+        op_span: Span,
+        left: TypedExpr,
+        value_expr: &Expr,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let place_ty = self.inference.resolve(&left.ty);
+        let was_rec = std::mem::replace(&mut self.recovering, false);
+        let trial_result = (|| -> Option<TypedExpr> {
+            let mark = self.begin_watermark();
+            let direct = (|| -> Result<TypedExpr, Diagnostic> {
+                let sib = self.sibling_hint(&left.ty, None);
+                let marked = self.operand_results(value_expr);
+                let right_res = self.expression(value_expr, sib);
+                self.operand.truncate(marked);
+                let right = right_res?;
+                let result = self.binary_type(op, &left, &right, op_span)?;
+                self.finish_binary_with_soft(
+                    op,
+                    left.clone(),
+                    right,
+                    result,
+                    Some(&place_ty),
+                    None,
+                    op_span,
+                )
+            })();
+            let is_e1003_or_e1005 = match direct {
+                Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
+                    self.commit_watermark(mark);
+                    return Some(ok);
+                }
+                Err(ref e) => matches!(e.code, "E1003" | "E1005"),
+                Ok(_) => false,
+            };
+            self.rollback_watermark(mark);
+
+            if is_e1003_or_e1005 {
+                let mark_a40 = self.begin_watermark();
+                let a40_try = (|| -> Result<TypedExpr, Diagnostic> {
+                    let prev_trial = std::mem::replace(&mut self.in_a40_trial, true);
+                    let res = self.a40_check_operand(value_expr, Some(&left.ty), true, None);
+                    self.in_a40_trial = prev_trial;
+                    let (mut right, r_strip, _) = res?;
+                    if r_strip {
+                        let stripped = self.reference_operand(&right.ty).unwrap();
+                        let direct_deref = !matches!(
+                            (op, &stripped),
+                            (BinaryOp::Add, Type::String | Type::Utf8String)
+                        );
+                        right = Self::wrap_stripped_operand(right, stripped, direct_deref);
+                    }
+                    let result = self.binary_type(op, &left, &right, op_span)?;
+                    self.finish_binary_with_soft(
+                        op,
+                        left.clone(),
+                        right,
+                        result,
+                        Some(&place_ty),
+                        None,
+                        op_span,
+                    )
+                })();
+                if let Ok(ok) = a40_try
+                    && !self.has_dead_ref_constraint(mark_a40.constraints_len)
+                {
+                    self.commit_watermark(mark_a40);
+                    return Some(ok);
+                }
+                self.rollback_watermark(mark_a40);
+            }
+
+            if is_e1003_or_e1005 && (place_ty.is_fixed_point() || place_ty.is_rational()) {
+                let mark_oei = self.begin_watermark();
+                let oei_try = (|| -> Result<Option<TypedExpr>, Diagnostic> {
+                    let Some(cid) = Self::is_oei_binary_op(op)
+                        .then(|| self.classes.class_id(polymorph::binary_class(op)).unwrap())
+                        .filter(|&cid| self.classes.has_oei(cid))
+                    else {
+                        return Ok(None);
+                    };
+                    let right = self.expression(value_expr, None)?;
+                    let mut r_strip = false;
+                    let mut r_eff = self.inference.resolve(&right.ty);
+                    if let Some(sr) = self.reference_operand(&r_eff) {
+                        r_strip = true;
+                        r_eff = sr;
+                    }
+                    let Some(resolved) = self.classes.resolve_operator(
+                        cid,
+                        Self::binary_op_symbol(op),
+                        &place_ty,
+                        Some(&r_eff),
+                        &mut self.inference,
+                        &self.constraints,
+                        &self.types,
+                        self.names,
+                        op_span,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    let (call_kind, out_ty) = self.build_oei_call(
+                        resolved,
+                        vec![(left.clone(), false), (right, r_strip)],
+                        op_span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        call_kind,
+                        out_ty,
+                        Some(&place_ty),
+                        None,
+                        op_span,
+                    )?;
+                    Ok(Some(finished))
+                })();
+                if let Ok(Some(ok)) = oei_try {
+                    self.commit_watermark(mark_oei);
+                    return Some(ok);
+                }
+                self.rollback_watermark(mark_oei);
+            }
+            None
+        })();
+        self.recovering = was_rec;
+        if let Some(ok) = trial_result {
+            return Ok(ok);
+        }
+
+        let sib = self.sibling_hint(&left.ty, None);
+        let marked = self.operand_results(value_expr);
+        let right_res = self.expression(value_expr, sib);
+        self.operand.truncate(marked);
+        let right = right_res?;
+        let result = self.binary_type(op, &left, &right, op_span)?;
+        self.finish_binary_with_soft(op, left, right, result, Some(&place_ty), None, op_span)
+    }
+
+    pub(in crate::check) fn resolve_assign_op_with_rhs(
+        &mut self,
+        op: BinaryOp,
+        op_span: Span,
+        target_ty: &Type,
+        value_expr: &Expr,
+    ) -> Result<(polymorph::ResolvedAssignOp, TypedExpr, bool), Diagnostic> {
+        let class_name = polymorph::assign_op_class(op).expect("compound assign op");
+        let class_id = self.classes.class_id(class_name).expect("assign class");
+        let op_str = op.compound_symbol();
+        let rhs_is_lit = Self::untyped_number(value_expr);
+        let (lit_is_flt, lit_int, lit_text) = if rhs_is_lit {
+            Self::untyped_number_info(value_expr)
+        } else {
+            (false, None, String::new())
+        };
+        let hint = self.classes.assign_op_rhs_hint(
+            class_id,
+            op_str,
+            target_ty,
+            rhs_is_lit,
+            lit_is_flt,
+            lit_int,
+            &lit_text,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            op_span,
+        )?;
+
+        let rhs = if let Some(ref h) = hint {
+            let mark = self.begin_watermark();
+            let hinted_res = if rhs_is_lit {
+                self.check_oei_literal(value_expr, h)
+            } else {
+                self.expression(value_expr, Some(h))
+            };
+            match hinted_res {
+                Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
+                    self.commit_watermark(mark);
+                    ok
+                }
+                Err(ref e) if matches!(e.code, "E1003" | "E1005") && !rhs_is_lit => {
+                    self.rollback_watermark(mark);
+                    let unhinted_mark = self.begin_watermark();
+                    match self.expression(value_expr, None) {
+                        Ok(unhinted) if self.reference_operand(&unhinted.ty).is_some() => {
+                            self.commit_watermark(unhinted_mark);
+                            unhinted
+                        }
+                        _ => {
+                            self.rollback_watermark(unhinted_mark);
+                            self.expression(value_expr, Some(h))?
+                        }
+                    }
+                }
+                Ok(_) => {
+                    self.rollback_watermark(mark);
+                    self.expression(value_expr, None)?
+                }
+                Err(_) => {
+                    self.rollback_watermark(mark);
+                    if rhs_is_lit {
+                        self.check_oei_literal(value_expr, h)?
+                    } else {
+                        self.expression(value_expr, Some(h))?
+                    }
+                }
+            }
+        } else {
+            self.expression(value_expr, None)?
+        };
+        if rhs.ty.contains_error() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TypeMismatch,
+                "type error",
+                rhs.span,
+            ));
+        }
+
+        if let Some(resolved) = self.classes.resolve_assign_op(
+            class_id,
+            target_ty,
+            &rhs.ty,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            op_span,
+        )? {
+            return Ok((resolved, rhs, false));
+        }
+
+        if let Some(stripped_ty) = self.reference_operand(&rhs.ty)
+            && let Some(resolved) = self.classes.resolve_assign_op(
+                class_id,
+                target_ty,
+                &stripped_ty,
+                &mut self.inference,
+                &self.constraints,
+                &self.types,
+                self.names,
+                op_span,
+            )?
+        {
+            return Ok((resolved, rhs, true));
+        }
+
+        let shown_target = self.inference.resolve(target_ty).display_with(self.names);
+        let rhs_for_diag = self
+            .reference_operand(&rhs.ty)
+            .unwrap_or_else(|| self.inference.resolve(&rhs.ty));
+        let shown_rhs = rhs_for_diag.display_with(self.names);
+        let help = if self.classes.has_operator_for_assign_help(
+            op,
+            target_ty,
+            &rhs_for_diag,
+            &mut self.inference,
+            &self.types,
+        ) {
+            format!("write 'x = x {} y'", Self::binary_op_symbol(op))
+        } else {
+            format!("define an instance of {class_name}<{shown_target}, {shown_rhs}>")
+        };
+        Err(Diagnostic::of(
+            DiagnosticKind::NoInstance,
+            format!("no instance for {class_name}<{shown_target}, {shown_rhs}>"),
+            op_span,
+        )
+        .with_help(help))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn compound_assign_non_builtin(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        op_span: Span,
+        target_expr: &Expr,
+        place: TypedExpr,
+        target_name: Option<String>,
+        value_expr: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let op_str = op.compound_symbol();
+        let resolved_target = self.inference.resolve(&place.ty);
+        let (resolved, rhs, stripped) =
+            match self.resolve_assign_op_with_rhs(op, op_span, &resolved_target, value_expr) {
+                Ok(res) => res,
+                Err(_) if self.recovering && place.ty.contains_error() => {
+                    return Ok(TypedExpr::error(span));
+                }
+                Err(diag) => return Err(diag),
+            };
+        self.constraints.extend(resolved.constraints);
+
+        let has_elem_step = Self::has_builtin_element_projection(&place);
+        let mut bindings = Vec::new();
+        let target_arg = if let TypedExprKind::Dereference(inner) = &place.kind
+            && matches!(inner.ty, Type::Reference(_, true))
+        {
+            let inner = (**inner).clone();
+            if Self::is_local_ref_chain(&inner) {
+                inner
+            } else {
+                let ref_ty = self.inference.resolve(&inner.ty);
+                let ref_span = inner.span;
+                let ref_local =
+                    self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
+                let ref_id = ref_local.id;
+                bindings.push((ref_local, inner));
+                TypedExpr {
+                    kind: TypedExprKind::Local(ref_id),
+                    ty: ref_ty,
+                    span: ref_span,
+                }
+            }
+        } else {
+            let hoisted = if Self::is_mut_target_simple_or_d9(&place) {
+                place
+            } else {
+                self.hoist_index_mut_place(place, &mut bindings)
+            };
+            let h_span = hoisted.span;
+            let h_ty = self.inference.resolve(&hoisted.ty);
+            if has_elem_step {
+                let shown = h_ty.display_with(self.names);
+                self.compound_element_helps.push((
+                    (h_span.source, h_span.start, h_span.end),
+                    format!(
+                        "'{op_str}' on {shown} borrows its target exclusively, which an element cannot be; keep the value in a 'let mut' local or a record field"
+                    ),
+                ));
+            }
+            TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(hoisted), true),
+                ty: Type::Reference(Box::new(h_ty), true),
+                span: h_span,
+            }
+        };
+
+        let rhs_span = rhs.span;
+        let rhs_arg = if stripped {
+            let inner_ty = self.reference_operand(&rhs.ty).unwrap();
+            TypedExpr {
+                kind: TypedExprKind::Borrow(
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Dereference(Box::new(rhs)),
+                        ty: inner_ty.clone(),
+                        span: rhs_span,
+                    }),
+                    false,
+                ),
+                ty: Type::Reference(Box::new(inner_ty), false),
+                span: rhs_span,
+            }
+        } else {
+            let rhs_ty = self.inference.resolve(&rhs.ty);
+            TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(rhs), false),
+                ty: Type::Reference(Box::new(rhs_ty), false),
+                span: rhs_span,
+            }
+        };
+
+        let callee_kind = if resolved.type_args.is_empty() {
+            TypedExprKind::Function(FunctionRef::User(resolved.function))
+        } else {
+            TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
+        };
+        let callee = TypedExpr {
+            kind: callee_kind,
+            ty: resolved.call_signature,
+            span,
+        };
+        let mut args = vec![rhs_arg, target_arg];
+        self.temporary_borrows(&callee, &mut args, &Type::Unit, span)?;
+
+        let final_target_ty = self.inference.resolve(&resolved_target);
+        let overlap_help = if self.is_std_tensor_family(&final_target_ty) {
+            "copy the right side first with 'Tensor.clone', bound with 'let'".to_owned()
+        } else {
+            "compute a copy of the right side into a 'let' binding first".to_owned()
+        };
+        self.compound_calls.push((
+            (span.source, span.start, span.end),
+            (op, target_expr.span, target_name, overlap_help),
+        ));
+
+        let call = TypedExprKind::Call(Box::new(callee), args);
+        let kind = if bindings.is_empty() {
+            call
+        } else {
+            TypedExprKind::Block {
+                bindings,
+                result: Box::new(TypedExpr {
+                    kind: call,
+                    ty: Type::Unit,
+                    span,
+                }),
+            }
+        };
+        self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn compound_assign_indexed(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        op_span: Span,
+        target: &Expr,
+        base_expr: &Expr,
+        outer_brackets: &str,
+        value_base: TypedExpr,
+        chain_kind: ChainBaseKind,
+        key: TypedExpr,
+        value_expr: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let op_str = op.compound_symbol();
+        Self::require_mutable_reference(&value_base)?;
+        let self_ty = self.inference.resolve(&value_base.ty);
+        let base_name = Self::compound_target_name(base_expr);
+
+        // §7 Window-key path (`IndexBorrowMut<Self, Key, Win>` + `AddAssign<Win, Rhs>`).
+        if let Some(win_resolved) = self.classes.resolve_index_borrow_mut(
+            &self_ty,
+            &key.ty,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            target.span,
+            key.span,
+        )? {
+            self.constraints.extend(win_resolved.constraints);
+            let win_ty = self.inference.resolve(&win_resolved.output_ty);
+            let (assign_resolved, rhs, stripped) =
+                self.resolve_assign_op_with_rhs(op, op_span, &win_ty, value_expr)?;
+            self.constraints.extend(assign_resolved.constraints);
+
+            let mut bindings = Vec::new();
+            let base_mut_arg = if let TypedExprKind::Dereference(inner) = &value_base.kind
+                && matches!(inner.ty, Type::Reference(_, true))
+            {
+                let inner = (**inner).clone();
+                if Self::is_local_ref_chain(&inner) {
+                    inner
+                } else {
+                    let ref_ty = self.inference.resolve(&inner.ty);
+                    let ref_span = inner.span;
+                    let ref_local =
+                        self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
+                    let ref_id = ref_local.id;
+                    bindings.push((ref_local, inner));
+                    TypedExpr {
+                        kind: TypedExprKind::Local(ref_id),
+                        ty: ref_ty,
+                        span: ref_span,
+                    }
+                }
+            } else {
+                let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
+                    value_base
+                } else {
+                    self.hoist_index_mut_place(value_base, &mut bindings)
+                };
+                if chain_kind == ChainBaseKind::MutWindow {
+                    let inner_text = Self::render_chain_expr(base_expr);
+                    self.chained_window_helps.push((
+                        (hoisted.span.source, hoisted.span.start, hoisted.span.end),
+                        format!(
+                            "bind the inner window first: 'let mut w = ref mut {inner_text}', then 'w{outer_brackets} {op_str} ...'"
+                        ),
+                    ));
+                }
+                let h_span = hoisted.span;
+                let h_ty = self.inference.resolve(&hoisted.ty);
+                if Self::has_builtin_element_projection(&hoisted) {
+                    let shown = h_ty.display_with(self.names);
+                    self.compound_element_helps.push((
+                        (h_span.source, h_span.start, h_span.end),
+                        format!(
+                            "'{op_str}' on {shown} borrows its target exclusively, which an element cannot be; keep the value in a 'let mut' local or a record field"
+                        ),
+                    ));
+                }
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(hoisted), true),
+                    ty: Type::Reference(Box::new(h_ty), true),
+                    span: h_span,
+                }
+            };
+
+            let key_span = key.span;
+            let key_ty = self.inference.resolve(&key.ty);
+            let key_local = self.index_generated_local("$compound.key.", key_ty.clone(), key_span);
+            let key_id = key_local.id;
+            bindings.push((key_local, key));
+
+            let rhs_span = rhs.span;
+            let rhs_arg_for_call = if stripped {
+                let inner_ty = self.reference_operand(&rhs.ty).unwrap();
+                let ref_ty = Type::Reference(Box::new(inner_ty.clone()), false);
+                let rhs_local =
+                    self.index_generated_local("$compound.rhs.", ref_ty.clone(), rhs_span);
+                let rhs_id = rhs_local.id;
+                bindings.push((
+                    rhs_local,
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Dereference(Box::new(rhs)),
+                                ty: inner_ty,
+                                span: rhs_span,
+                            }),
+                            false,
+                        ),
+                        ty: ref_ty.clone(),
+                        span: rhs_span,
+                    },
+                ));
+                TypedExpr {
+                    kind: TypedExprKind::Local(rhs_id),
+                    ty: ref_ty,
+                    span: rhs_span,
+                }
+            } else if rhs.is_place() {
+                let rhs_val_ty = self.inference.resolve(&rhs.ty);
+                let ref_ty = Type::Reference(Box::new(rhs_val_ty), false);
+                let rhs_local =
+                    self.index_generated_local("$compound.rhs.", ref_ty.clone(), rhs_span);
+                let rhs_id = rhs_local.id;
+                bindings.push((
+                    rhs_local,
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(rhs), false),
+                        ty: ref_ty.clone(),
+                        span: rhs_span,
+                    },
+                ));
+                TypedExpr {
+                    kind: TypedExprKind::Local(rhs_id),
+                    ty: ref_ty,
+                    span: rhs_span,
+                }
+            } else {
+                let rhs_val_ty = self.inference.resolve(&rhs.ty);
+                let rhs_local =
+                    self.index_generated_local("$compound.rhs.", rhs_val_ty.clone(), rhs_span);
+                let rhs_id = rhs_local.id;
+                bindings.push((rhs_local, rhs));
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(rhs_id),
+                            ty: rhs_val_ty.clone(),
+                            span: rhs_span,
+                        }),
+                        false,
+                    ),
+                    ty: Type::Reference(Box::new(rhs_val_ty), false),
+                    span: rhs_span,
+                }
+            };
+
+            let win_callee_kind = if win_resolved.type_args.is_empty() {
+                TypedExprKind::Function(FunctionRef::User(win_resolved.function))
+            } else {
+                TypedExprKind::GenericFunction(win_resolved.function, win_resolved.type_args)
+            };
+            let win_call = TypedExpr {
+                kind: TypedExprKind::Call(
+                    Box::new(TypedExpr {
+                        kind: win_callee_kind,
+                        ty: win_resolved.call_signature,
+                        span: target.span,
+                    }),
+                    vec![
+                        TypedExpr {
+                            kind: TypedExprKind::BorrowOperand(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(key_id),
+                                ty: key_ty,
+                                span: key_span,
+                            })),
+                            ty: Type::Reference(
+                                Box::new(self.inference.resolve(&win_resolved.output_ty)),
+                                false,
+                            ),
+                            span: key_span,
+                        },
+                        base_mut_arg,
+                    ],
+                ),
+                ty: win_ty.clone(),
+                span: target.span,
+            };
+            // Fix key ref type on argument 0 of win_call.
+            let win_call = match win_call.kind {
+                TypedExprKind::Call(callee, mut wargs) => {
+                    let k_ty = match &wargs[0].kind {
+                        TypedExprKind::BorrowOperand(inner) => inner.ty.clone(),
+                        _ => unreachable!(),
+                    };
+                    wargs[0].ty = Type::Reference(Box::new(k_ty), false);
+                    TypedExpr {
+                        kind: TypedExprKind::Call(callee, wargs),
+                        ty: win_ty.clone(),
+                        span: target.span,
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let mut win_local =
+                self.index_generated_local("$compound.win.", win_ty.clone(), target.span);
+            win_local.mutable = true;
+            let win_id = win_local.id;
+            self.mutable_locals.insert(win_id);
+            bindings.push((win_local, win_call));
+
+            let assign_callee_kind = if assign_resolved.type_args.is_empty() {
+                TypedExprKind::Function(FunctionRef::User(assign_resolved.function))
+            } else {
+                TypedExprKind::GenericFunction(assign_resolved.function, assign_resolved.type_args)
+            };
+            let tail = TypedExpr {
+                kind: TypedExprKind::Call(
+                    Box::new(TypedExpr {
+                        kind: assign_callee_kind,
+                        ty: assign_resolved.call_signature,
+                        span,
+                    }),
+                    vec![
+                        rhs_arg_for_call,
+                        TypedExpr {
+                            kind: TypedExprKind::Borrow(
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::Local(win_id),
+                                    ty: win_ty.clone(),
+                                    span: target.span,
+                                }),
+                                true,
+                            ),
+                            ty: Type::Reference(Box::new(win_ty), true),
+                            span: target.span,
+                        },
+                    ],
+                ),
+                ty: Type::Unit,
+                span,
+            };
+
+            let base_label = base_name
+                .as_deref()
+                .map_or_else(|| "its target".to_owned(), |n| format!("'{n}'"));
+            let overlap_help = format!(
+                "the right side borrows {base_label}, which '{op_str}' writes; copy it first with 'Tensor.to_tensor' or 'Tensor.clone', bound with 'let'"
+            );
+            self.compound_blocks.push((
+                (span.source, span.start, span.end),
+                (op, base_expr.span, base_name, Some(overlap_help)),
+            ));
+
+            let kind = TypedExprKind::Block {
+                bindings,
+                result: Box::new(tail),
+            };
+            return self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span);
+        }
+
+        // Check if `Index` resolves to a shared base-borrowing view without `IndexBorrowMut`
+        // (e.g. `[Slice.Axis]` key, `View` base, `Matrix` base).
+        let read_opt = self.classes.resolve_index(
+            &self_ty,
+            &key.ty,
+            false,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            target.span,
+            key.span,
+        )?;
+        let write_opt = self.classes.resolve_index(
+            &self_ty,
+            &key.ty,
+            true,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            target.span,
+            key.span,
+        )?;
+
+        if let Some(ref r) = read_opt
+            && r.borrows_base
+            && write_opt.is_none()
+        {
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for IndexMut<{}, {}>; define an instance or use a supported key type",
+                    self_ty.display_with(self.names),
+                    self.inference.resolve(&key.ty).display_with(self.names)
+                ),
+                target.span,
+            );
+            if self.is_std_slice_axis_array(&key.ty) {
+                diag = diag.with_help(
+                    "use Slice.Sel keys for a writable window, for example 't[1..<3, ..] += ...' in edition 2028",
+                );
+            }
+            return Err(diag);
+        }
+
+        let Some(write_resolved) = write_opt else {
+            let key_ty = self.inference.resolve(&key.ty);
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for IndexMut<{}, {}>; define an instance or use a supported key type",
+                    self_ty.display_with(self.names),
+                    key_ty.display_with(self.names)
+                ),
+                target.span,
+            );
+            if self.is_tensor_or_fancy_selector_key(&key_ty) {
+                diag = diag.with_help(format!(
+                    "a mask or a list of positions selects copies; '{op_str}' needs positions, ranges or '..'"
+                ));
+            }
+            return Err(diag);
+        };
+        let Some(read_resolved) = read_opt else {
+            let key_ty = self.inference.resolve(&key.ty);
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for Index<{}, {}>; define an instance or use a supported key type",
+                    self_ty.display_with(self.names),
+                    key_ty.display_with(self.names)
+                ),
+                target.span,
+            );
+            if self.is_tensor_or_fancy_selector_key(&key_ty) {
+                diag = diag.with_help(format!(
+                    "a mask or a list of positions selects copies; '{op_str}' needs positions, ranges or '..'"
+                ));
+            }
+            return Err(diag);
+        };
+
+        // §7 Element-key path (`Index` + `IndexMut` with same element type).
+        self.same(
+            &read_resolved.output_ty,
+            &write_resolved.output_ty,
+            target.span,
+        )?;
+        self.constraints.extend(read_resolved.constraints);
+        self.constraints.extend(write_resolved.constraints);
+        let elem_ty = self.inference.resolve(&read_resolved.output_ty);
+
+        if let Type::Variable(var) = &elem_ty {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CompoundAssignUnsupportedTarget,
+                format!(
+                    "'{op_str}' needs a concrete target type; write 'x = x {} y' for a generic '{var}",
+                    Self::binary_op_symbol(op)
+                ),
+                target.span,
+            ));
+        }
+        if !matches!(elem_ty, Type::Infer(_))
+            && !Self::is_compound_builtin_arithmetic_type(&elem_ty)
+        {
+            let rhs_probe = self.expression(value_expr, None);
+            let rhs_ty = rhs_probe
+                .as_ref()
+                .map(|r| self.inference.resolve(&r.ty))
+                .unwrap_or_else(|_| elem_ty.clone());
+            let mut has_infer = false;
+            polymorph::map_type(&elem_ty, &mut |part| {
+                if matches!(part, Type::Infer(_)) {
+                    has_infer = true;
+                }
+                part.clone()
+            });
+            if has_infer {
+                self.undecided_compound_elements
+                    .push((elem_ty, rhs_ty, op, op_span));
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Unit,
+                    Type::Unit,
+                    expected,
+                    soft,
+                    span,
+                );
+            }
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::CompoundAssignUnsupportedTarget,
+                format!(
+                    "'{op_str}' on an element of type {} is not available",
+                    elem_ty.display_with(self.names)
+                ),
+                op_span,
+            );
+            if self.classes.has_operator_for_assign_help(
+                op,
+                &elem_ty,
+                &rhs_ty,
+                &mut self.inference,
+                &self.types,
+            ) {
+                diag = diag.with_help(format!(
+                    "write 't[k] = t[k] {} e'",
+                    Self::binary_op_symbol(op)
+                ));
+            }
+            return Err(diag);
+        }
+
+        let mut bindings = Vec::new();
+        let (shared_base_arg, mut_base_arg) = if let TypedExprKind::Dereference(inner) =
+            &value_base.kind
+            && matches!(inner.ty, Type::Reference(_, true))
+        {
+            let inner = (**inner).clone();
+            let ref_expr = if Self::is_local_ref_chain(&inner) {
+                inner
+            } else {
+                let ref_ty = self.inference.resolve(&inner.ty);
+                let ref_span = inner.span;
+                let ref_local =
+                    self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
+                let ref_id = ref_local.id;
+                bindings.push((ref_local, inner));
+                TypedExpr {
+                    kind: TypedExprKind::Local(ref_id),
+                    ty: ref_ty,
+                    span: ref_span,
+                }
+            };
+            let base_span = ref_expr.span;
+            let deref_shared = TypedExpr {
+                kind: TypedExprKind::BorrowOperand(Box::new(TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(ref_expr.clone())),
+                    ty: self_ty.clone(),
+                    span: base_span,
+                })),
+                ty: Type::Reference(Box::new(self_ty.clone()), false),
+                span: base_span,
+            };
+            (deref_shared, ref_expr)
+        } else {
+            let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
+                value_base
+            } else {
+                self.hoist_index_mut_place(value_base, &mut bindings)
+            };
+            if chain_kind == ChainBaseKind::MutWindow {
+                let inner_text = Self::render_chain_expr(base_expr);
+                self.chained_window_helps.push((
+                    (hoisted.span.source, hoisted.span.start, hoisted.span.end),
+                    format!(
+                        "bind the inner window first: 'let mut w = ref mut {inner_text}', then 'w{outer_brackets} {op_str} ...'"
+                    ),
+                ));
+            }
+            let h_span = hoisted.span;
+            let h_ty = self.inference.resolve(&hoisted.ty);
+            if Self::has_builtin_element_projection(&hoisted) {
+                let shown = h_ty.display_with(self.names);
+                self.compound_element_helps.push((
+                    (h_span.source, h_span.start, h_span.end),
+                    format!(
+                        "'{op_str}' on {shown} borrows its target exclusively, which an element cannot be; keep the value in a 'let mut' local or a record field"
+                    ),
+                ));
+            }
+            let shared_arg = TypedExpr {
+                kind: TypedExprKind::BorrowOperand(Box::new(hoisted.clone())),
+                ty: Type::Reference(Box::new(h_ty.clone()), false),
+                span: h_span,
+            };
+            let mut_arg = TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(hoisted), true),
+                ty: Type::Reference(Box::new(h_ty), true),
+                span: h_span,
+            };
+            (shared_arg, mut_arg)
+        };
+
+        let key_span = key.span;
+        let key_ty = self.inference.resolve(&key.ty);
+        let key_local = self.index_generated_local("$compound.key.", key_ty.clone(), key_span);
+        let key_id = key_local.id;
+        bindings.push((key_local, key));
+
+        let read_callee_kind = if read_resolved.type_args.is_empty() {
+            TypedExprKind::Function(FunctionRef::User(read_resolved.function))
+        } else {
+            TypedExprKind::GenericFunction(read_resolved.function, read_resolved.type_args)
+        };
+        let old_call = TypedExpr {
+            kind: TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: read_callee_kind,
+                    ty: read_resolved.call_signature,
+                    span: target.span,
+                }),
+                vec![
+                    TypedExpr {
+                        kind: TypedExprKind::BorrowOperand(Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(key_id),
+                            ty: key_ty.clone(),
+                            span: key_span,
+                        })),
+                        ty: Type::Reference(Box::new(key_ty.clone()), false),
+                        span: key_span,
+                    },
+                    shared_base_arg,
+                ],
+            ),
+            ty: elem_ty.clone(),
+            span: target.span,
+        };
+        let old_local = self.index_generated_local("$compound.old.", elem_ty.clone(), target.span);
+        let old_id = old_local.id;
+        bindings.push((old_local, old_call));
+
+        let old_ref = TypedExpr {
+            kind: TypedExprKind::Local(old_id),
+            ty: elem_ty.clone(),
+            span: target.span,
+        };
+        let combined = self.compound_builtin_rhs(op, op_span, old_ref, value_expr)?;
+        let was_checked = matches!(combined.kind, TypedExprKind::Checked(_));
+        let inner_combined = match combined.kind {
+            TypedExprKind::Checked(inner) => *inner,
+            other => TypedExpr {
+                kind: other,
+                ty: combined.ty.clone(),
+                span: combined.span,
+            },
+        };
+        let final_elem_ty = self.inference.resolve(&combined.ty);
+        let bin_expr = match inner_combined.kind {
+            TypedExprKind::Binary(bin_op, lhs_old, rhs_typed) => {
+                let rhs_span = rhs_typed.span;
+                let rhs_ty = self.inference.resolve(&rhs_typed.ty);
+                if matches!(elem_ty, Type::Infer(_)) {
+                    self.undecided_compound_elements.push((
+                        elem_ty.clone(),
+                        rhs_ty.clone(),
+                        op,
+                        op_span,
+                    ));
+                }
+                let rhs_local =
+                    self.index_generated_local("$compound.rhs.", rhs_ty.clone(), rhs_span);
+                let rhs_id = rhs_local.id;
+                bindings.push((rhs_local, *rhs_typed));
+                TypedExpr {
+                    kind: TypedExprKind::Binary(
+                        bin_op,
+                        lhs_old,
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(rhs_id),
+                            ty: rhs_ty,
+                            span: rhs_span,
+                        }),
+                    ),
+                    ty: final_elem_ty.clone(),
+                    span: op_span,
+                }
+            }
+            TypedExprKind::Call(callee, mut call_args) => {
+                if let Some(last) = call_args.last_mut()
+                    && let TypedExprKind::Borrow(rhs_inner, false) = &last.kind
+                {
+                    let rhs_span = rhs_inner.span;
+                    let rhs_ty = self.inference.resolve(&rhs_inner.ty);
+                    let rhs_local =
+                        self.index_generated_local("$compound.rhs.", rhs_ty.clone(), rhs_span);
+                    let rhs_id = rhs_local.id;
+                    bindings.push((rhs_local, (**rhs_inner).clone()));
+                    *last = TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(rhs_id),
+                                ty: rhs_ty.clone(),
+                                span: rhs_span,
+                            }),
+                            false,
+                        ),
+                        ty: Type::Reference(Box::new(rhs_ty), false),
+                        span: rhs_span,
+                    };
+                }
+                TypedExpr {
+                    kind: TypedExprKind::Call(callee, call_args),
+                    ty: final_elem_ty.clone(),
+                    span: op_span,
+                }
+            }
+            _ => unreachable!("compound_builtin_rhs produces Binary or OEI Call"),
+        };
+        let new_val_expr = if was_checked {
+            TypedExpr {
+                kind: TypedExprKind::Checked(Box::new(bin_expr)),
+                ty: final_elem_ty.clone(),
+                span: op_span,
+            }
+        } else {
+            bin_expr
+        };
+        let new_local =
+            self.index_generated_local("$compound.new.", final_elem_ty.clone(), op_span);
+        let new_id = new_local.id;
+        bindings.push((new_local, new_val_expr));
+
+        let write_callee_kind = if write_resolved.type_args.is_empty() {
+            TypedExprKind::Function(FunctionRef::User(write_resolved.function))
+        } else {
+            TypedExprKind::GenericFunction(write_resolved.function, write_resolved.type_args)
+        };
+        let final_self = self.inference.resolve(&self_ty);
+        let final_key = self.inference.resolve(&key_ty);
+        let write_sig = Type::function(
+            vec![
+                Type::Reference(Box::new(final_key.clone()), false),
+                final_elem_ty.clone(),
+                Type::Reference(Box::new(final_self), true),
+            ],
+            Type::Unit,
+        );
+        let tail = TypedExpr {
+            kind: TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: write_callee_kind,
+                    ty: write_sig,
+                    span,
+                }),
+                vec![
+                    TypedExpr {
+                        kind: TypedExprKind::BorrowOperand(Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(key_id),
+                            ty: final_key.clone(),
+                            span: key_span,
+                        })),
+                        ty: Type::Reference(Box::new(final_key), false),
+                        span: key_span,
+                    },
+                    TypedExpr {
+                        kind: TypedExprKind::Local(new_id),
+                        ty: final_elem_ty,
+                        span: op_span,
+                    },
+                    mut_base_arg,
+                ],
+            ),
+            ty: Type::Unit,
+            span,
+        };
+
+        self.compound_blocks.push((
+            (span.source, span.start, span.end),
+            (op, base_expr.span, base_name, None),
+        ));
+        let kind = TypedExprKind::Block {
+            bindings,
+            result: Box::new(tail),
+        };
+        self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn compound_assign(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        op_span: Span,
+        target: &Expr,
+        value: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let op_str = op.compound_symbol();
+        if matches!(
+            target.kind,
+            ExprKind::Borrow(..)
+                | ExprKind::Slice {
+                    mutable: Some(_),
+                    ..
+                }
+                | ExprKind::MultiIndex {
+                    borrow: Some(_),
+                    ..
+                }
+        ) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AssignToImmutablePlace,
+                "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
+                target.span,
+            )
+            .with_help(format!(
+                "write the target without 'ref': 't[...] {op_str} ...'"
+            )));
+        }
+
+        // Phase 3: check indexed targets (`t[k] += e`, `t[1..3] += u`, `t[1..3, ..] += u`, `t[1, 2] += 1.0`).
+        match &target.kind {
+            ExprKind::Slice {
+                value: base_expr,
+                range,
+                mutable: None,
+            } => {
+                let inner_cover = IndexBorrowCover::ChainInner {
+                    mutable: true,
+                    compound_op: Some(op),
+                };
+                let (mut raw_base, chain_kind) = self.eval_index_base(base_expr, inner_cover)?;
+                raw_base.ty = self.inference.resolve(&raw_base.ty);
+                let value_base = Self::autoderef(raw_base);
+                if value_base.ty.contains_error() {
+                    return Ok(TypedExpr::error(span));
+                }
+                let self_ty = self.inference.resolve(&value_base.ty);
+                if Self::is_builtin_six_indexable(&self_ty) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::SliceMustBeBorrowed,
+                        "array slices must be borrows; write 'ref xs[start..<end]' for a shared slice or 'ref mut xs[start..<end]' for an exclusive slice",
+                        target.span,
+                    ));
+                }
+                let has_index = self.classes.has_index_instances(
+                    &self_ty,
+                    false,
+                    &mut self.inference,
+                    &self.types,
+                );
+                if !self.module_edition().range_family() {
+                    let mut diag = Diagnostic::of(
+                        DiagnosticKind::SliceNonArray,
+                        "a slice requires an array; lists and strings do not support array slicing",
+                        target.span,
+                    );
+                    if has_index {
+                        diag = diag.with_help(
+                            "in edition 2028, 't[a..b] += ...' updates a window of a type with an IndexBorrowMut instance for [Slice.Sel]",
+                        );
+                    }
+                    return Err(diag);
+                }
+                let comp = crate::syntax::IndexComponent::Range(range.clone());
+                let (Some(pos_uid), Some(bound_uid), Some(sel_uid)) = (
+                    self.std_slice_union("Pos"),
+                    self.std_slice_union("Bound"),
+                    self.std_slice_union("Sel"),
+                ) else {
+                    self.validate_window_components_without_slice_module(std::slice::from_ref(
+                        &comp,
+                    ))?;
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::NoInstance,
+                        format!(
+                            "no instance for IndexBorrowMut<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                            self_ty.display_with(self.names)
+                        ),
+                        target.span,
+                    ));
+                };
+                let sel = self.component_to_sel(&comp, pos_uid, bound_uid, sel_uid, target.span)?;
+                let Some(key) = self.wrap_window_sels_opt(vec![sel], &self_ty, target.span) else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::NoInstance,
+                        format!(
+                            "no instance for IndexMut<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                            self_ty.display_with(self.names)
+                        ),
+                        target.span,
+                    ));
+                };
+                let outer_brackets = format!("[{}]", Self::render_range_key(range));
+                return self.compound_assign_indexed(
+                    span,
+                    op,
+                    op_span,
+                    target,
+                    base_expr,
+                    &outer_brackets,
+                    value_base,
+                    chain_kind,
+                    key,
+                    value,
+                    expected,
+                    soft,
+                );
+            }
+            ExprKind::MultiIndex {
+                value: base_expr,
+                keys,
+                borrow: None,
+            } => {
+                let inner_cover = IndexBorrowCover::ChainInner {
+                    mutable: true,
+                    compound_op: Some(op),
+                };
+                let (mut raw_base, chain_kind) = self.eval_index_base(base_expr, inner_cover)?;
+                raw_base.ty = self.inference.resolve(&raw_base.ty);
+                let value_base = Self::autoderef(raw_base);
+                if value_base.ty.contains_error() {
+                    return Ok(TypedExpr::error(span));
+                }
+                let self_ty = self.inference.resolve(&value_base.ty);
+                let has_syntax_window = keys.iter().any(|k| {
+                    matches!(
+                        k,
+                        crate::syntax::IndexComponent::Range(_)
+                            | crate::syntax::IndexComponent::Whole(_)
+                    )
+                });
+                if Self::is_builtin_six_indexable(&self_ty) {
+                    if has_syntax_window {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::SliceMustBeBorrowed,
+                            "index windows must be borrows; write 'ref t[...]' for a shared window",
+                            target.span,
+                        ));
+                    }
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::BuiltinIndexOneComponent,
+                        "arrays, lists, Vec, and strings take one index; write 'xs[i][j]' for an element of a nested array",
+                        target.span,
+                    ));
+                }
+                let outer_brackets = {
+                    let parts: Vec<String> =
+                        keys.iter().map(Self::render_index_component).collect();
+                    format!("[{}]", parts.join(", "))
+                };
+                let key = if has_syntax_window {
+                    let (Some(pos_uid), Some(bound_uid), Some(sel_uid)) = (
+                        self.std_slice_union("Pos"),
+                        self.std_slice_union("Bound"),
+                        self.std_slice_union("Sel"),
+                    ) else {
+                        self.validate_window_components_without_slice_module(keys)?;
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::NoInstance,
+                            format!(
+                                "no instance for IndexMut<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                                self_ty.display_with(self.names)
+                            ),
+                            target.span,
+                        ));
+                    };
+                    let mut sels = Vec::with_capacity(keys.len());
+                    for comp in keys {
+                        sels.push(self.component_to_sel(
+                            comp,
+                            pos_uid,
+                            bound_uid,
+                            sel_uid,
+                            target.span,
+                        )?);
+                    }
+                    self.wrap_window_sels_opt(sels, &self_ty, target.span)
+                        .ok_or_else(|| {
+                            Diagnostic::of(
+                                DiagnosticKind::NoInstance,
+                                format!(
+                                    "no instance for IndexMut<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                                    self_ty.display_with(self.names)
+                                ),
+                                target.span,
+                            )
+                        })?
+                } else {
+                    let has_from_end = keys.iter().any(|k| {
+                        matches!(
+                            k,
+                            crate::syntax::IndexComponent::Expr(Expr {
+                                kind: ExprKind::FromEnd(_),
+                                ..
+                            })
+                        )
+                    });
+                    let hints = if has_from_end {
+                        vec![None; keys.len()]
+                    } else {
+                        self.component_hints(&self_ty, true, keys.len())
+                    };
+                    enum PreChecked<'a> {
+                        FromEnd { offset: TypedExpr, span: Span },
+                        Expr { raw: &'a Expr, typed: TypedExpr },
+                    }
+                    let mut pre = Vec::with_capacity(keys.len());
+                    let mut any_sel = false;
+                    for (comp, hint) in keys.iter().zip(hints) {
+                        let crate::syntax::IndexComponent::Expr(expr) = comp else {
+                            unreachable!("syntax window handled above");
+                        };
+                        if let ExprKind::FromEnd(offset) = &expr.kind {
+                            self.negative_from_end_warning(offset);
+                            let off = self.window_i64_bound(offset)?;
+                            if off.ty.contains_error() {
+                                return Ok(TypedExpr::error(span));
+                            }
+                            pre.push(PreChecked::FromEnd {
+                                offset: off,
+                                span: expr.span,
+                            });
+                        } else {
+                            let typed = self.expression(expr, hint.as_ref())?;
+                            if typed.ty.contains_error() {
+                                return Ok(TypedExpr::error(span));
+                            }
+                            self.check_not_slice_axis(&typed.ty, expr.span)?;
+                            if self.is_std_slice_sel(&typed.ty) {
+                                any_sel = true;
+                            }
+                            pre.push(PreChecked::Expr { raw: expr, typed });
+                        }
+                    }
+                    if any_sel {
+                        let (Some(pos_uid), Some(sel_uid)) =
+                            (self.std_slice_union("Pos"), self.std_slice_union("Sel"))
+                        else {
+                            unreachable!("Slice.Sel value present implies Slice unions exist");
+                        };
+                        let pos_ty = Type::Union(pos_uid, Box::new([]));
+                        let sel_ty = Type::Union(sel_uid, Box::new([]));
+                        let mut sels = Vec::with_capacity(pre.len());
+                        for item in pre {
+                            match item {
+                                PreChecked::FromEnd {
+                                    offset,
+                                    span: comp_span,
+                                } => {
+                                    let pos = Self::construct_union_payload(
+                                        pos_uid,
+                                        1,
+                                        pos_ty.clone(),
+                                        offset,
+                                        comp_span,
+                                    );
+                                    sels.push(Self::construct_union_payload(
+                                        sel_uid,
+                                        0,
+                                        sel_ty.clone(),
+                                        pos,
+                                        comp_span,
+                                    ));
+                                }
+                                PreChecked::Expr { raw, typed } => {
+                                    sels.push(self.expr_to_sel_item(raw, typed, pos_uid, sel_uid)?);
+                                }
+                            }
+                        }
+                        self.wrap_window_sels_opt(sels, &self_ty, target.span)
+                            .ok_or_else(|| {
+                                Diagnostic::of(
+                                    DiagnosticKind::NoInstance,
+                                    format!(
+                                        "no instance for IndexMut<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                                        self_ty.display_with(self.names)
+                                    ),
+                                    target.span,
+                                )
+                            })?
+                    } else {
+                        let items: Vec<(TypedExpr, bool)> = pre
+                            .into_iter()
+                            .map(|item| match item {
+                                PreChecked::FromEnd {
+                                    mut offset,
+                                    span: comp_span,
+                                } => {
+                                    offset.span = comp_span;
+                                    (offset, true)
+                                }
+                                PreChecked::Expr { typed, .. } => (typed, false),
+                            })
+                            .collect();
+                        self.build_element_or_pos_key(target.span, &self_ty, true, true, items)?
+                    }
+                };
+                return self.compound_assign_indexed(
+                    span,
+                    op,
+                    op_span,
+                    target,
+                    base_expr,
+                    &outer_brackets,
+                    value_base,
+                    chain_kind,
+                    key,
+                    value,
+                    expected,
+                    soft,
+                );
+            }
+            ExprKind::Index(base_expr, key_expr) => {
+                let mark = self.begin_watermark();
+                let inner_cover = IndexBorrowCover::ChainInner {
+                    mutable: true,
+                    compound_op: Some(op),
+                };
+                let probed = self.eval_index_base(base_expr, inner_cover);
+                match probed {
+                    Ok((mut raw_base, chain_kind)) => {
+                        raw_base.ty = self.inference.resolve(&raw_base.ty);
+                        let value_base = Self::autoderef(raw_base);
+                        if value_base.ty.contains_error() {
+                            self.commit_watermark(mark);
+                            return Ok(TypedExpr::error(span));
+                        }
+                        let self_ty = self.inference.resolve(&value_base.ty);
+                        if Self::is_builtin_six_indexable(&self_ty) {
+                            self.rollback_watermark(mark);
+                        } else {
+                            self.commit_watermark(mark);
+                            let outer_brackets = format!("[{}]", Self::render_chain_expr(key_expr));
+                            let key = if let ExprKind::FromEnd(offset) = &key_expr.kind {
+                                if let Some(k) = self.one_component_from_end_key(
+                                    &self_ty,
+                                    true,
+                                    offset,
+                                    key_expr.span,
+                                )? {
+                                    k
+                                } else {
+                                    return Err(Diagnostic::of(
+                                        DiagnosticKind::FromEndNeedsLength,
+                                        format!(
+                                            "'^' counts from the end of an array, a list, a Vec, a string, a utf8string or a fixed-length array, not of {}",
+                                            self_ty.display_with(self.names)
+                                        ),
+                                        key_expr.span,
+                                    ));
+                                }
+                            } else {
+                                let hint = self.classes.index_key_hint(
+                                    &self_ty,
+                                    true,
+                                    &mut self.inference,
+                                    &self.types,
+                                );
+                                let k = self.expression(key_expr, hint.as_ref())?;
+                                if k.ty.contains_error() {
+                                    return Ok(TypedExpr::error(span));
+                                }
+                                if self.is_std_slice_sel(&k.ty) {
+                                    let direct = self.classes.resolve_index_borrow_mut(
+                                        &self_ty,
+                                        &k.ty,
+                                        &mut self.inference,
+                                        &self.constraints,
+                                        &self.types,
+                                        self.names,
+                                        target.span,
+                                        k.span,
+                                    )?;
+                                    if direct.is_none()
+                                        && let Some(wrapped) = self.wrap_window_sels_opt(
+                                            vec![k.clone()],
+                                            &self_ty,
+                                            k.span,
+                                        )
+                                    {
+                                        wrapped
+                                    } else {
+                                        k
+                                    }
+                                } else {
+                                    k
+                                }
+                            };
+                            return self.compound_assign_indexed(
+                                span,
+                                op,
+                                op_span,
+                                target,
+                                base_expr,
+                                &outer_brackets,
+                                value_base,
+                                chain_kind,
+                                key,
+                                value,
+                                expected,
+                                soft,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        self.commit_watermark(mark);
+                        return Err(err);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let place = self.expression(target, None)?;
+        if place.ty.contains_error() {
+            return Ok(TypedExpr::error(span));
+        }
+        let resolved_target = self.inference.resolve(&place.ty);
+        if matches!(resolved_target, Type::Reference(..)) {
+            let name = Self::compound_target_name(target);
+            let help = match name {
+                Some(n) => format!("write 'deref {n} {op_str} ...' to update what '{n}' refers to"),
+                None => {
+                    format!("write 'deref r {op_str} ...' to update what the reference refers to")
+                }
+            };
+            return Err(Diagnostic::of(
+                DiagnosticKind::CompoundAssignUnsupportedTarget,
+                format!("'{op_str}' updates a place, not a reference"),
+                target.span,
+            )
+            .with_help(help));
+        }
+        if let Type::Variable(var) = &resolved_target {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CompoundAssignUnsupportedTarget,
+                format!(
+                    "'{op_str}' needs a concrete target type; write 'x = x {} y' for a generic '{var}",
+                    Self::binary_op_symbol(op)
+                ),
+                target.span,
+            ));
+        }
+
+        Self::require_mutable_reference(&place)?;
+        if matches!(&place.kind, TypedExprKind::Dereference(reference) if reference.ty.is_view()) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ReplaceExclusiveSlice,
+                "cannot replace an exclusive slice as a whole because its length is fixed; write elements with 'Array.write' or replace the array through its owner ('ref mut [T]')",
+                span,
+            ));
+        }
+        let projection = matches!(place.kind, TypedExprKind::Field(..))
+            || matches!(&place.kind, TypedExprKind::Index(base, _) if matches!(
+                base.ty,
+                Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+            ));
+        if !matches!(
+            place.kind,
+            TypedExprKind::Local(_) | TypedExprKind::Dereference(_)
+        ) && !(self.read_conventions && projection)
+        {
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::AssignToImmutablePlace,
+                "assignment replaces a mutable binding; record fields, array elements, and list elements are immutable",
+                target.span,
+            );
+            if matches!(place.kind, TypedExprKind::Field(..)) {
+                diag = diag.with_help(format!(
+                    "record fields can be updated with '{op_str}' from edition 2027"
+                ));
+            }
+            return Err(diag);
+        }
+
+        let was_infer = matches!(resolved_target, Type::Infer(_));
+        let target_name = Self::compound_target_name(target);
+        if was_infer {
+            self.undecided_compound_targets.push((
+                place.ty.clone(),
+                op,
+                target.span,
+                target_name.clone(),
+            ));
+        } else if !Self::is_any_builtin_type(&resolved_target) {
+            return self.compound_assign_non_builtin(
+                span,
+                op,
+                op_span,
+                target,
+                place,
+                target_name,
+                value,
+                expected,
+                soft,
+            );
+        }
+
+        let mut bindings = Vec::new();
+        let hoisted_place = self.hoist_compound_place(place, &mut bindings);
+        let read_place = hoisted_place.clone();
+        let mut combined = match self.compound_builtin_rhs(op, op_span, read_place, value) {
+            Ok(ok) => ok,
+            Err(err) => {
+                if was_infer {
+                    let after = self.inference.resolve(&hoisted_place.ty);
+                    let non_builtin = if !matches!(after, Type::Infer(_)) {
+                        !after.contains_error() && !Self::is_any_builtin_type(&after)
+                    } else {
+                        self.expression(value, None).is_ok_and(|rhs_probe| {
+                            let r_ty = self.inference.resolve(&rhs_probe.ty);
+                            !r_ty.contains_error() && !Self::is_any_builtin_type(&r_ty)
+                        })
+                    };
+                    if non_builtin {
+                        let target_desc = match &target_name {
+                            Some(n) => format!("'{n}'"),
+                            None => "its target".to_owned(),
+                        };
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::CompoundAssignUnsupportedTarget,
+                            format!(
+                                "'{op_str}' must know the type of its target where it is checked; annotate {target_desc}"
+                            ),
+                            target.span,
+                        ));
+                    }
+                }
+                return Err(err);
+            }
+        };
+        if op == BinaryOp::Add
+            && matches!(hoisted_place.ty, Type::String | Type::Utf8String)
+            && let Some(root) = Self::place_root_local(&hoisted_place)
+            && let TypedExprKind::Binary(BinaryOp::Add, ref mut lhs, ref rhs) = combined.kind
+            && Self::expr_mentions_local(rhs, root)
+        {
+            let p_span = lhs.span;
+            let p_ty = lhs.ty.clone();
+            let borrowed = TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new((**lhs).clone()), false),
+                ty: Type::Reference(Box::new(p_ty.clone()), false),
+                span: p_span,
+            };
+            **lhs = TypedExpr {
+                kind: TypedExprKind::ReferenceOperand(Box::new(borrowed)),
+                ty: p_ty,
+                span: p_span,
+            };
+        }
+        self.compound_assigns.push((
+            (span.source, span.start, span.end),
+            (op, target.span, target_name),
+        ));
+        let assign_kind = TypedExprKind::Assign(Box::new(hoisted_place), Box::new(combined));
+        let kind = if bindings.is_empty() {
+            assign_kind
+        } else {
+            TypedExprKind::Block {
+                bindings,
+                result: Box::new(TypedExpr {
+                    kind: assign_kind,
+                    ty: Type::Unit,
+                    span,
+                }),
+            }
+        };
+        self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
+    }
+
+    /// The lambda written directly as the argument of `Owned.function` (B07).
+    pub(in crate::check) fn owned_lambda(
+        &mut self,
+        names: &[(Ident, bool)],
+        body: &Expr,
+        span: Span,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if expected.contains_error() {
+            self.poisoned = true;
+            if !self.recovering {
+                return Ok(TypedExpr::error(span));
+            }
+        }
+        let mark = RecoveryMark {
+            scopes: self.scopes.len(),
+            normal_loop_depth: self.normal_loop_depth,
+            computation_depth: self.computation_depth,
+        };
+        let result = self.lambda(names, body, Some(expected), span, LambdaKind::Owned, &[]);
+        self.finish_recovery(result, mark, span)
+    }
+
+    pub(in crate::check) fn argument(
+        &mut self,
+        expression: &Expr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let mark = RecoveryMark {
+            scopes: self.scopes.len(),
+            normal_loop_depth: self.normal_loop_depth,
+            computation_depth: self.computation_depth,
+        };
+        let result = match expression.kind {
+            // A24: first, so that a call is checked without the union as its expected type.
+            _ if !self.names.anonymous_unions.is_empty()
+                && self.anonymous_union_parameter(expected)
+                && !expected.contains_error() =>
+            {
+                self.union_argument(expression, expected)
+            }
+            ExprKind::Call(..) if !expected.contains_error() => {
+                self.call_expression(expression, Some(expected), true)
+            }
+            ExprKind::Name(_)
+            | ExprKind::QualifiedFunction(_)
+            | ExprKind::TypeFunction(..)
+            | ExprKind::Field(..)
+            | ExprKind::Index(..)
+            | ExprKind::Slice { .. }
+            | ExprKind::MultiIndex { .. }
+            | ExprKind::Dereference(..)
+                if !expected.contains_error() =>
+            {
+                self.place_argument(expression, expected)
+            }
+            // A temporary is borrowed like a call's result:
+            // `xs |> Array.map f |> Array.sum`, `String.length "text"` and `List.length [|1, 2|]`.
+            ExprKind::Binary(..)
+            | ExprKind::Unary(..)
+            | ExprKind::Cast(..)
+            | ExprKind::Checked(_)
+            | ExprKind::String(_)
+            | ExprKind::Interpolated(_)
+            | ExprKind::Array(_)
+            | ExprKind::List(_)
+            | ExprKind::Tuple(_)
+                if self.shared_reference(expected) =>
+            {
+                self.temporary_argument(expression, expected)
+            }
+            ExprKind::Lambda(..)
+                if self.shared_reference(expected) && expected.function_purity() == Some(true) =>
+            {
+                self.temporary_argument(expression, expected)
+            }
+            // A branch gives a value or a reference, so the argument is checked by itself first: a
+            // value is borrowed as a temporary, and a reference is reborrowed as a place's is.
+            ExprKind::If { .. }
+            | ExprKind::IfLet(..)
+            | ExprKind::Match { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Block { .. }
+                if self.shared_reference(expected) =>
+            {
+                self.place_argument(expression, expected)
+            }
+            ExprKind::Borrow(ref inner, false, notation)
+                if matches!(
+                    inner.kind,
+                    ExprKind::Index(..) | ExprKind::MultiIndex { borrow: None, .. }
+                ) && self.shared_reference(expected) =>
+            {
+                let (checked, absorbed) = self.borrow_index_expression(
+                    expression.span,
+                    inner,
+                    false,
+                    notation,
+                    Some(expected),
+                    true,
+                )?;
+                if absorbed {
+                    self.coerce_argument(checked, expected)
+                } else {
+                    Ok(checked)
+                }
+            }
+            ExprKind::Integer(..)
+            | ExprKind::Float(..)
+            | ExprKind::BigInt(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Char(_)
+            | ExprKind::Utf8Char(_)
+            | ExprKind::Lambda(..)
+            | ExprKind::Record { .. }
+            | ExprKind::RecordUpdate { .. }
+            | ExprKind::NewArray(..)
+            | ExprKind::NewList(..)
+            | ExprKind::NewLiteral(_)
+                if self.read_conventions && self.shared_reference(expected) =>
+            {
+                self.temporary_argument(expression, expected)
+            }
+            _ => self.expression(expression, Some(expected)),
+        };
+        self.finish_recovery(result, mark, expression.span)
+    }
+
+    pub(in crate::check) fn place_argument(
+        &mut self,
+        expression: &Expr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let value = self.expression(expression, None)?;
+        self.coerce_argument(value, expected)
+    }
+
+    /// Whether the lambda argument at `index` waits for a later non-lambda
+    /// argument, whose type often fixes its parameters, as in
+    /// `Array.map (\text -> text.length) (ref texts)`.
+    pub(in crate::check) fn deferred_lambda(arguments: &[Expr], index: usize) -> bool {
+        matches!(arguments[index].kind, ExprKind::Lambda(..))
+            && arguments[index + 1..]
+                .iter()
+                .any(|later| !matches!(later.kind, ExprKind::Lambda(..)))
+    }
+
+    /// The deferred lambda arguments of a call; `checked` holds placeholders at
+    /// their positions. An owned lambda comes first only in `Owned.function`,
+    /// which takes one argument, so it is never deferred.
+    #[inline(never)]
+    pub(in crate::check) fn lambda_arguments(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[Expr],
+        parameters: &[Type],
+        checked: &mut [TypedExpr],
+        (pending, result): (&mut Option<PendingHint>, &Type),
+    ) -> Result<(), Diagnostic> {
+        for (index, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
+            if Self::deferred_lambda(arguments, index) {
+                self.settle_argument_hint(pending, callee, result, Some((parameter, argument)))?;
+                checked[index] = self.noted_argument(callee, index, argument, parameter)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `argument` for an argument that is checked after the others, with the declared parameter
+    /// type in its mismatches (`argument_because`).
+    #[inline(never)]
+    pub(in crate::check) fn noted_argument(
+        &mut self,
+        callee: &TypedExpr,
+        index: usize,
+        argument: &Expr,
+        parameter: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let from = self.recovered.len();
+        let checked = match self.argument(argument, parameter) {
+            Ok(checked) => checked,
+            Err(mut error) => {
+                self.argument_because(callee, index, argument, parameter, from, Some(&mut error));
+                return Err(error);
+            }
+        };
+        if self.recovered.len() > from {
+            self.argument_because(callee, index, argument, parameter, from, None);
+        }
+        Ok(checked)
+    }
+
+    /// `xs |> f a` fixes the next parameter of `f a` to the type of `xs`.
+    #[inline(never)]
+    pub(in crate::check) fn apply_piped(
+        &mut self,
+        piped: Option<Type>,
+        result: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if let Some(piped) = piped
+            && let Type::Function(remaining, _) = self.inference.resolve(result)
+        {
+            // A24: a value piped into an anonymous union is injected by `coerce_argument`.
+            if !self.names.anonymous_unions.is_empty()
+                && self.anonymous_union_parameter(&remaining[0])
+                && let Some(result) = self.piped_into_union(&piped, &remaining[0], span)
+            {
+                return result;
+            }
+            // An array that passes on as an exclusive slice (`ref mut xs |> Array.write 0 1`) is sliced by
+            // `coerce_slice_argument` once the call is complete; here only its elements are known to agree.
+            if let Type::Reference(view, true) = self.inference.resolve(&remaining[0])
+                && let Type::ArrayView(wanted) = *view
+                && let Some(element) = match self.inference.resolve(&piped) {
+                    Type::Reference(inner, true) => match *inner {
+                        Type::Array(element) => Some(*element),
+                        _ => None,
+                    },
+                    Type::Array(element) => Some(*element),
+                    _ => None,
+                }
+            {
+                return self.same(&element, &wanted, span);
+            }
+            let hint = self.argument_hint(&piped, &remaining[0]);
+            self.same(&piped, &hint, span)?;
+        }
+        Ok(())
+    }
+
+    /// A temporary argument for a shared reference parameter, checked against
+    /// the referenced type and then borrowed.
+    #[inline(never)]
+    pub(in crate::check) fn temporary_argument(
+        &mut self,
+        expression: &Expr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Type::Reference(inner, false) = self.inference.resolve(expected) else {
+            unreachable!("shared reference checked")
+        };
+        let value = self.expression(expression, Some(&inner))?;
+        self.coerce_argument(value, expected)
+    }
+
+    pub(in crate::check) fn shared_reference(&self, expected: &Type) -> bool {
+        matches!(self.inference.resolve(expected), Type::Reference(_, false))
+    }
+
+    pub(in crate::check) fn argument_hint(&self, actual: &Type, expected: &Type) -> Type {
+        let actual = self.inference.resolve(actual);
+        let expected = self.inference.resolve(expected);
+        match (&actual, &expected) {
+            (_, Type::Infer(_) | Type::Error) => expected,
+            // A16: a fixed-length array keeps its type; `coerce_argument` slices it.
+            (Type::FixedArray(..), Type::Reference(inner, false))
+                if matches!(**inner, Type::Array(_)) =>
+            {
+                actual
+            }
+            (Type::Reference(target, _), Type::Reference(inner, false))
+                if matches!(**target, Type::FixedArray(..))
+                    && matches!(**inner, Type::Array(_)) =>
+            {
+                actual
+            }
+            (Type::Reference(_, mutable), Type::Reference(inner, _)) => {
+                if actual == **inner {
+                    actual
+                } else {
+                    Type::Reference(inner.clone(), *mutable)
+                }
+            }
+            (Type::Reference(inner, mutable), _) => {
+                Type::Reference(Box::new(self.argument_hint(inner, &expected)), *mutable)
+            }
+            // A27: the open type of a number literal never becomes a reference (no reference type
+            // has an `Integer` or `Float` instance), so it takes the referenced type and is lent.
+            (Type::Infer(_), Type::Reference(inner, _))
+                if self.inference.is_numeric_literal(&actual) =>
+            {
+                (**inner).clone()
+            }
+            (Type::Infer(_) | Type::Error, _) => expected,
+            (_, Type::Reference(inner, _)) => (**inner).clone(),
+            _ => expected,
+        }
+    }
+
+    /// A27: whether a call passed to a `ref T` parameter waits with its argument hint. Its result
+    /// must be open, not the type of a number literal (`argument_hint` decides that one), and not
+    /// shared with a local, whose uses in the arguments would see it.
+    pub(in crate::check) fn defers_argument_hint(
+        &mut self,
+        result: &Type,
+        expected: &Type,
+    ) -> bool {
+        if let (Type::Reference(..), Type::Infer(root)) = (
+            self.inference.resolve(expected),
+            self.inference.resolve(result),
+        ) {
+            !self.inference.is_numeric_literal(result) && !self.locals_mention(root)
+        } else {
+            false
+        }
+    }
+
+    /// Whether a local in scope, or an `@old` local, has a type that mentions the open `root`. It
+    /// looks only at `open_locals`, and drops from it the locals that are closed or out of scope.
+    pub(in crate::check) fn locals_mention(&mut self, root: usize) -> bool {
+        if self
+            .old_locals
+            .iter()
+            .any(|(_, local)| self.inference.mentions(&local.ty, root))
+        {
+            return true;
+        }
+        let mut index = 0;
+        while let Some((id, key)) = self.open_locals.get(index) {
+            let local = self
+                .scopes
+                .iter()
+                .find_map(|scope| scope.get(key).filter(|local| local.id == *id));
+            match local {
+                Some(local) if self.inference.mentions(&local.ty, root) => return true,
+                Some(local) if self.inference.is_open(&local.ty) => index += 1,
+                _ => {
+                    self.open_locals.swap_remove(index);
+                }
+            }
+        }
+        false
+    }
+
+    /// A27: applies a waiting argument hint before the argument `next` (`None`: after the last
+    /// argument) when that argument could see the result, as the hint has done before every
+    /// argument so far. A result that the arguments made a value is lent by `coerce_argument`
+    /// instead, as a value's is: unifying it with `ref T` would fail.
+    pub(in crate::check) fn settle_argument_hint(
+        &mut self,
+        pending: &mut Option<PendingHint>,
+        callee: &TypedExpr,
+        result: &Type,
+        next: Option<(&Type, &Expr)>,
+    ) -> Result<(), Diagnostic> {
+        if pending.is_none() {
+            return Ok(());
+        }
+        let actual = self.inference.resolve(result);
+        if let (Type::Infer(root), Some((parameter, argument))) = (&actual, next)
+            && !self.inference.is_numeric_literal(&actual)
+            && !self.argument_sees_result(*root, parameter, argument)
+        {
+            return Ok(());
+        }
+        let Some(hint) = pending.take() else {
+            return Ok(());
+        };
+        if matches!(
+            actual,
+            Type::Infer(_)
+                | Type::Reference(..)
+                | Type::Error
+                | Type::Application(..)
+                | Type::Partial(_)
+        ) {
+            let target = self.argument_hint(result, &hint.expected);
+            self.same(result, &target, hint.span).map_err(|error| {
+                self.partial_application(error, &callee.ty, hint.passed, result, &target)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A27: whether checking `argument` against `parameter` could see the open result `root`: the
+    /// parameter passes the result (the result, a reference to it, or a function type with it, D1),
+    /// the argument is not a place whose checking reads only the parameter's outer type (a call or a
+    /// literal pushes the parameter's type arguments into its own arguments: `Maybe.Some x` lends
+    /// `x` to `Maybe<ref T>`), or a local holds the result.
+    pub(in crate::check) fn argument_sees_result(
+        &mut self,
+        root: usize,
+        parameter: &Type,
+        argument: &Expr,
+    ) -> bool {
+        let parameter = self.inference.resolve(parameter);
+        let mut passed = &parameter;
+        while let Type::Reference(inner, _) = passed {
+            passed = inner;
+        }
+        matches!(passed, Type::Infer(id) if *id == root)
+            || (matches!(passed, Type::Function(..)) && self.inference.mentions(passed, root))
+            || (!Self::outer_type_argument(argument) && self.inference.mentions(&parameter, root))
+            || self.locals_mention(root)
+    }
+
+    /// A place, or a keyword `ref` of any operand, which `argument` checks without the parameter's
+    /// type and then coerces by its outer type only (`place_argument`).
+    pub(in crate::check) fn outer_type_argument(argument: &Expr) -> bool {
+        matches!(
+            argument.kind,
+            ExprKind::Name(_)
+                | ExprKind::QualifiedFunction(_)
+                | ExprKind::TypeFunction(..)
+                | ExprKind::Field(..)
+                | ExprKind::Index(..)
+                | ExprKind::Slice { .. }
+                | ExprKind::MultiIndex { .. }
+                | ExprKind::Dereference(..)
+                | ExprKind::Borrow(_, false, Notation::Keyword)
+        )
+    }
+
+    pub(in crate::check) fn coerce_argument(
+        &mut self,
+        mut value: TypedExpr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        // A24: a piped value meets an anonymous union parameter here.
+        if !self.names.anonymous_unions.is_empty() && self.anonymous_union_parameter(expected) {
+            value = self.conform_argument(value, expected)?;
+        }
+        let expected = self.inference.resolve(expected);
+        let mut value = match self.coerce_slice_argument(value, &expected)? {
+            Ok(converted) => return Ok(converted),
+            Err(value) => value,
+        };
+        value = self.callable_effect(value, &expected)?;
+        if self.read_conventions {
+            let target = match &expected {
+                Type::Reference(inner, false) if matches!(**inner, Type::Function(..)) => {
+                    inner.as_ref()
+                }
+                _ => &expected,
+            };
+            if matches!(target, Type::Function(..)) {
+                value = self.callback_adapter(value, target)?;
+            }
+        }
+        let literal = self.inference.is_numeric_literal(&value.ty);
+        if matches!(value.ty, Type::Infer(_)) && !literal {
+            self.same(&value.ty, &expected, value.span)?;
+            value.ty = self.inference.resolve(&value.ty);
+        }
+        if literal || !matches!(value.ty, Type::Infer(_) | Type::Error) {
+            match &expected {
+                Type::Reference(inner, mutable) => {
+                    if value.ty != **inner && !self.literal_match(&value.ty, inner) {
+                        value = Self::reborrow_operand(value);
+                    }
+                    if *mutable {
+                        Self::require_mutable_reference(&value)?;
+                    }
+                    let ty = Type::Reference(Box::new(value.ty.clone()), *mutable);
+                    value = TypedExpr {
+                        span: value.span,
+                        kind: TypedExprKind::Borrow(Box::new(value), *mutable),
+                        ty,
+                    };
+                }
+                Type::Infer(_) | Type::Error => {}
+                _ => value = Self::autoderef(value),
+            }
+        }
+        self.finish_expression(value.kind, value.ty, Some(&expected), value.span)
+    }
+
+    pub(in crate::check) fn callback_parameter(ty: &Type, borrowed: bool) -> bool {
+        match ty {
+            Type::Function(parameters, _) => parameters
+                .conventions
+                .iter()
+                .any(|convention| *convention != ParameterConvention::Own),
+            Type::Reference(inner, false) => {
+                (borrowed && matches!(**inner, Type::Function(..)))
+                    || Self::callback_parameter(inner, false)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn borrow_index_expression(
+        &mut self,
+        borrow_span: Span,
+        value: &Expr,
+        mutable: bool,
+        notation: Notation,
+        expected: Option<&Type>,
+        shared_arg: bool,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let built_in_hint = match notation {
+            Notation::Symbol => match expected {
+                Some(reference @ Type::Reference(_, expected_mutable))
+                    if mutable == *expected_mutable =>
+                {
+                    reference.dereferenced()
+                }
+                Some(Type::Error) => Some(Type::Error),
+                _ => None,
+            },
+            Notation::Keyword => None,
+        };
+        let cover = IndexBorrowCover::Direct {
+            mutable,
+            borrow_span,
+            operand_span: value.span,
+            notation,
+        };
+        let (indexed, absorbed) = match &value.kind {
+            ExprKind::Index(base_expr, key_expr) => self.index_access(
+                value.span,
+                base_expr,
+                key_expr,
+                cover,
+                built_in_hint.as_ref(),
+            )?,
+            ExprKind::MultiIndex {
+                value: base_expr,
+                keys,
+                borrow: None,
+            } => self.multi_index(value.span, base_expr, keys, cover, built_in_hint.as_ref())?,
+            _ => unreachable!("index operand checked"),
+        };
+        if absorbed {
+            let absorbed_expected = if shared_arg { None } else { expected };
+            let finished =
+                self.finish_expression(indexed.kind, indexed.ty, absorbed_expected, borrow_span)?;
+            return Ok((finished, true));
+        }
+        let value = match notation {
+            Notation::Symbol => {
+                let operator = Span {
+                    start: borrow_span.start,
+                    end: value.span.start.max(borrow_span.start),
+                    source: borrow_span.source,
+                };
+                self.symbolic_borrows.push((indexed.ty.clone(), operator));
+                indexed
+            }
+            Notation::Keyword => {
+                if matches!(indexed.ty, Type::Infer(_)) {
+                    self.undecided_borrows
+                        .push((indexed.ty.clone(), indexed.span));
+                }
+                Self::reborrow_operand(indexed)
+            }
+        };
+        let (kind, ty) = if mutable {
+            Self::require_mutable_reference(&value)?;
+            Self::exclusive_borrow(value, expected)?
+        } else {
+            let ty = Type::Reference(Box::new(value.ty.clone()), false);
+            (TypedExprKind::Borrow(Box::new(value), false), ty)
+        };
+        let finished = self.finish_expression(kind, ty, expected, borrow_span)?;
+        Ok((finished, false))
+    }
+
+    pub(in crate::check) fn eval_index_base(
+        &mut self,
+        base_expr: &Expr,
+        cover: IndexBorrowCover,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let inner_cover = match cover {
+            IndexBorrowCover::Uncovered => None,
+            IndexBorrowCover::Direct { mutable, .. } => Some(IndexBorrowCover::ChainInner {
+                mutable,
+                compound_op: None,
+            }),
+            IndexBorrowCover::ChainInner {
+                mutable,
+                compound_op,
+            } => Some(IndexBorrowCover::ChainInner {
+                mutable,
+                compound_op,
+            }),
+        };
+        if let Some(inner_cover) = inner_cover {
+            let inner_mut = matches!(
+                inner_cover,
+                IndexBorrowCover::ChainInner { mutable: true, .. }
+            );
+            match &base_expr.kind {
+                ExprKind::Index(inner_base, inner_key) => {
+                    let (expr, absorbed) = self.index_access_inner(
+                        base_expr.span,
+                        inner_base,
+                        inner_key,
+                        inner_cover,
+                        None,
+                    )?;
+                    return Ok((expr, absorbed));
+                }
+                ExprKind::MultiIndex {
+                    value: inner_base,
+                    keys: inner_keys,
+                    borrow: None,
+                } => {
+                    let (expr, absorbed) = self.multi_index_inner(
+                        base_expr.span,
+                        inner_base,
+                        inner_keys,
+                        inner_cover,
+                        None,
+                    )?;
+                    return Ok((expr, absorbed));
+                }
+                ExprKind::Slice {
+                    value: inner_base,
+                    range: inner_range,
+                    mutable: slot,
+                } if inner_mut || matches!(slot, Some(false) | None) => {
+                    let (expr, absorbed) = self.slice_expr_inner(
+                        inner_base,
+                        inner_range,
+                        inner_mut,
+                        base_expr.span,
+                        inner_cover,
+                        None,
+                    )?;
+                    return Ok((expr, absorbed));
+                }
+                _ => {}
+            }
+        }
+        Ok((self.expression(base_expr, None)?, ChainBaseKind::None))
+    }
+
+    pub(in crate::check) fn is_builtin_six_indexable(ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::Array(_)
+                | Type::List(_)
+                | Type::Vec(_)
+                | Type::FixedArray(..)
+                | Type::String
+                | Type::Utf8String
+        )
+    }
+
+    pub(in crate::check) fn std_slice_union(&self, short: &str) -> Option<usize> {
+        let target = format!("Slice.{short}");
+        self.types
+            .unions
+            .iter()
+            .position(|u| u.origin == ModuleOrigin::Std && u.name == target)
+    }
+
+    pub(in crate::check) fn std_slice_pos_type(&self) -> Option<(usize, Type)> {
+        let id = self.std_slice_union("Pos")?;
+        Some((id, Type::Union(id, Box::new([]))))
+    }
+
+    pub(in crate::check) fn is_std_slice_sel(&self, ty: &Type) -> bool {
+        let resolved = self.inference.resolve(ty);
+        self.std_slice_union("Sel")
+            .is_some_and(|id| matches!(resolved, Type::Union(uid, _) if uid == id))
+    }
+
+    pub(in crate::check) fn std_selector_unions(&self) -> Vec<usize> {
+        ["Axis", "Sel", "Pos"]
+            .into_iter()
+            .filter_map(|short| self.std_slice_union(short))
+            .collect()
+    }
+
+    pub(in crate::check) fn is_std_matrix_family(&self, ty: &Type) -> bool {
+        matches!(
+            self.inference.resolve(ty),
+            Type::Record(rec_id, _)
+                if self.types.records[rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[rec_id].name.as_str(),
+                        "Matrix.Matrix" | "MatrixView.MatrixView" | "MatrixView.Mut"
+                    )
+        )
+    }
+
+    pub(in crate::check) fn construct_union_unit(
+        union_id: usize,
+        case_id: usize,
+        ty: Type,
+        span: Span,
+    ) -> TypedExpr {
+        TypedExpr {
+            kind: TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload: None,
+            },
+            ty,
+            span,
+        }
+    }
+
+    pub(in crate::check) fn construct_union_payload(
+        union_id: usize,
+        case_id: usize,
+        ty: Type,
+        payload: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        TypedExpr {
+            kind: TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload: Some(Box::new(payload)),
+            },
+            ty,
+            span,
+        }
+    }
+
+    pub(in crate::check) fn window_i64_bound(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let was_recovering = std::mem::replace(&mut self.recovering, false);
+        let res = self.expression(expr, Some(&Type::I64));
+        self.recovering = was_recovering;
+        match res {
+            Ok(typed) => Ok(typed),
+            Err(diag) => {
+                if diag.code == "E1003" {
+                    Err(diag.with_help("Tensor and Matrix positions are i64; write 'a as i64'"))
+                } else {
+                    Err(diag)
+                }
+            }
+        }
+    }
+
+    pub(in crate::check) fn one_component_from_end_key(
+        &mut self,
+        self_ty: &Type,
+        mutable: bool,
+        offset: &Expr,
+        span: Span,
+    ) -> Result<Option<TypedExpr>, Diagnostic> {
+        let Some((pos_uid, pos_ty)) = self.std_slice_pos_type() else {
+            return Ok(None);
+        };
+        if self.classes.has_exact_index_key(
+            self_ty,
+            mutable,
+            &pos_ty,
+            &mut self.inference,
+            &self.types,
+        ) {
+            self.negative_from_end_warning(offset);
+            let off = self.window_i64_bound(offset)?;
+            if off.ty.contains_error() {
+                return Ok(Some(TypedExpr::error(span)));
+            }
+            return Ok(Some(Self::construct_union_payload(
+                pos_uid, 1, pos_ty, off, span,
+            )));
+        }
+        let arr_pos_ty = Type::Array(Box::new(pos_ty.clone()));
+        if self.classes.has_exact_index_key(
+            self_ty,
+            mutable,
+            &arr_pos_ty,
+            &mut self.inference,
+            &self.types,
+        ) {
+            self.negative_from_end_warning(offset);
+            let off = self.window_i64_bound(offset)?;
+            if off.ty.contains_error() {
+                return Ok(Some(TypedExpr::error(span)));
+            }
+            let elem = Self::construct_union_payload(pos_uid, 1, pos_ty, off, span);
+            return Ok(Some(TypedExpr {
+                kind: TypedExprKind::Array(vec![elem]),
+                ty: arr_pos_ty,
+                span,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Checks `base_expr[key_expr]` under `cover`. Returns `(typed_expr, absorbed_ref)` where
+    /// `absorbed_ref` is `true` when an enclosing `ref` / `ref mut` was absorbed by a
+    /// base-borrowing `Index` or `IndexBorrowMut`.
+    pub(in crate::check) fn index_access(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        key_expr: &Expr,
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let (expr, chain_kind) =
+            self.index_access_inner(span, base_expr, key_expr, cover, built_in_expected)?;
+        Ok((expr, chain_kind != ChainBaseKind::None))
+    }
+
+    pub(in crate::check) fn index_access_inner(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        key_expr: &Expr,
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let (raw_base, chain_kind) = self.eval_index_base(base_expr, cover)?;
+        let value = Self::autoderef(raw_base);
+        if value.ty.contains_error() {
+            return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+        }
+        let built_in_ty = match &value.ty {
+            Type::Array(element)
+            | Type::List(element)
+            | Type::Vec(element)
+            | Type::FixedArray(element, _) => Some((**element).clone()),
+            Type::String => Some(Type::Integer(16, false)),
+            Type::Utf8String => Some(Type::Integer(8, false)),
+            _ => None,
+        };
+        if let Some(ty) = built_in_ty {
+            let index = if let ExprKind::FromEnd(offset) = &key_expr.kind {
+                self.negative_from_end_warning(offset);
+                let offset = self.bound_operand(offset)?;
+                TypedExpr {
+                    kind: TypedExprKind::FromEnd {
+                        offset: Box::new(offset),
+                        after: false,
+                    },
+                    ty: Type::I64,
+                    span: key_expr.span,
+                }
+            } else {
+                self.negative_index_warning(key_expr);
+                self.index_operand(key_expr)?
+            };
+            let expected = match cover {
+                IndexBorrowCover::Uncovered | IndexBorrowCover::Direct { .. } => built_in_expected,
+                IndexBorrowCover::ChainInner { .. } => None,
+            };
+            let finished = self.finish_expression(
+                TypedExprKind::Index(Box::new(value), Box::new(index)),
+                ty,
+                expected,
+                span,
+            )?;
+            return Ok((finished, ChainBaseKind::None));
+        }
+        let self_ty = self.inference.resolve(&value.ty);
+        let expected_after = match cover {
+            IndexBorrowCover::Uncovered => built_in_expected,
+            IndexBorrowCover::Direct { .. } | IndexBorrowCover::ChainInner { .. } => None,
+        };
+        let outer_brackets = format!("[{}]", Self::render_chain_expr(key_expr));
+        if let ExprKind::FromEnd(offset) = &key_expr.kind {
+            if let Some(key) =
+                self.one_component_from_end_key(&self_ty, false, offset, key_expr.span)?
+            {
+                if key.ty.contains_error() {
+                    return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+                }
+                return self.index_access_typed(
+                    span,
+                    base_expr,
+                    &outer_brackets,
+                    value,
+                    key,
+                    cover,
+                    chain_kind,
+                    false,
+                    expected_after,
+                );
+            }
+            if self.is_std_matrix_family(&self_ty) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    format!(
+                        "no instance for Index<{}, Slice.Pos>; define an instance or use a supported key type",
+                        self_ty.display_with(self.names)
+                    ),
+                    span,
+                )
+                .with_help("write 'ref m[i, ..]' for a row"));
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::FromEndNeedsLength,
+                format!(
+                    "'^' counts from the end of an array, a list, a Vec, a string, a utf8string or a fixed-length array, not of {}",
+                    self_ty.display_with(self.names)
+                ),
+                key_expr.span,
+            ));
+        }
+        let hint = self
+            .classes
+            .index_key_hint(&self_ty, false, &mut self.inference, &self.types);
+        let key = if self.is_std_matrix_family(&self_ty)
+            && !matches!(key_expr.kind, ExprKind::Tuple(_))
+            && hint.is_some()
+        {
+            let was_recovering = std::mem::replace(&mut self.recovering, false);
+            let res = self.expression(key_expr, hint.as_ref());
+            self.recovering = was_recovering;
+            match res {
+                Ok(key) => key,
+                Err(diag) => return Err(diag.with_help("write 'ref m[i, ..]' for a row")),
+            }
+        } else {
+            self.expression(key_expr, hint.as_ref())?
+        };
+        if key.ty.contains_error() {
+            return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+        }
+        if self.is_std_slice_sel(&key.ty) {
+            let direct = self.classes.resolve_index(
+                &self_ty,
+                &key.ty,
+                false,
+                &mut self.inference,
+                &self.constraints,
+                &self.types,
+                self.names,
+                span,
+                key.span,
+            )?;
+            if direct.is_none()
+                && let Some(wrapped) =
+                    self.wrap_window_sels_opt(vec![key.clone()], &self_ty, key.span)
+            {
+                return self.index_access_typed(
+                    span,
+                    base_expr,
+                    &outer_brackets,
+                    value,
+                    wrapped,
+                    cover,
+                    chain_kind,
+                    false,
+                    expected_after,
+                );
+            }
+        }
+        self.index_access_typed(
+            span,
+            base_expr,
+            &outer_brackets,
+            value,
+            key,
+            cover,
+            chain_kind,
+            false,
+            expected_after,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn index_access_typed(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        outer_brackets: &str,
+        value: TypedExpr,
+        key: TypedExpr,
+        cover: IndexBorrowCover,
+        chain_kind: ChainBaseKind,
+        multi_all_expr: bool,
+        expected: Option<&Type>,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let self_ty = self.inference.resolve(&value.ty);
+        let wants_mut_window = matches!(
+            cover,
+            IndexBorrowCover::Direct { mutable: true, .. }
+                | IndexBorrowCover::ChainInner { mutable: true, .. }
+        );
+        if wants_mut_window
+            && let Some(resolved) = self.classes.resolve_index_borrow_mut(
+                &self_ty,
+                &key.ty,
+                &mut self.inference,
+                &self.constraints,
+                &self.types,
+                self.names,
+                span,
+                key.span,
+            )?
+        {
+            Self::require_mutable_reference(&value)?;
+            self.constraints.extend(resolved.constraints);
+            let callee_kind = if resolved.type_args.is_empty() {
+                TypedExprKind::Function(FunctionRef::User(resolved.function))
+            } else {
+                TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
+            };
+            let key_span = key.span;
+            let key_ty = self.inference.resolve(&key.ty);
+            let mut bindings = Vec::new();
+            let base_arg = if let TypedExprKind::Dereference(inner) = &value.kind
+                && matches!(inner.ty, Type::Reference(_, true))
+            {
+                let inner = (**inner).clone();
+                if !key.is_index_const() && !Self::is_local_ref_chain(&inner) {
+                    let ref_ty = self.inference.resolve(&inner.ty);
+                    let ref_span = inner.span;
+                    let ref_local =
+                        self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
+                    let ref_id = ref_local.id;
+                    bindings.push((ref_local, inner));
+                    TypedExpr {
+                        kind: TypedExprKind::Local(ref_id),
+                        ty: ref_ty,
+                        span: ref_span,
+                    }
+                } else {
+                    inner
+                }
+            } else {
+                let hoisted = if !key.is_index_const() && !Self::is_mut_target_simple_or_d9(&value)
+                {
+                    self.hoist_index_mut_place(value, &mut bindings)
+                } else {
+                    value
+                };
+                if chain_kind == ChainBaseKind::MutWindow {
+                    let inner_text = Self::render_chain_expr(base_expr);
+                    let help = if let IndexBorrowCover::ChainInner {
+                        compound_op: Some(op),
+                        ..
+                    } = cover
+                    {
+                        format!(
+                            "bind the inner window first: 'let mut w = ref mut {inner_text}', then 'w{outer_brackets} {} ...'",
+                            op.compound_symbol()
+                        )
+                    } else {
+                        format!(
+                            "bind the inner window first: 'let mut w = ref mut {inner_text}', then 'ref mut w{outer_brackets}'"
+                        )
+                    };
+                    self.chained_window_helps.push((
+                        (hoisted.span.source, hoisted.span.start, hoisted.span.end),
+                        help,
+                    ));
+                }
+                let h_span = hoisted.span;
+                let h_ty = self.inference.resolve(&hoisted.ty);
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(hoisted), true),
+                    ty: Type::Reference(Box::new(h_ty), true),
+                    span: h_span,
+                }
+            };
+            let call = TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: callee_kind,
+                    ty: resolved.call_signature,
+                    span,
+                }),
+                vec![
+                    TypedExpr {
+                        kind: TypedExprKind::BorrowOperand(Box::new(key)),
+                        ty: Type::Reference(Box::new(key_ty), false),
+                        span: key_span,
+                    },
+                    base_arg,
+                ],
+            );
+            let kind = if bindings.is_empty() {
+                call
+            } else {
+                TypedExprKind::Block {
+                    bindings,
+                    result: Box::new(TypedExpr {
+                        kind: call,
+                        ty: resolved.output_ty.clone(),
+                        span,
+                    }),
+                }
+            };
+            let finished = self.finish_expression(kind, resolved.output_ty, expected, span)?;
+            return Ok((finished, ChainBaseKind::MutWindow));
+        }
+
+        let Some(resolved) = self.classes.resolve_index(
+            &self_ty,
+            &key.ty,
+            false,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            span,
+            key.span,
+        )?
+        else {
+            let key_ty = self.inference.resolve(&key.ty);
+            if self
+                .classes
+                .has_index_instances(&self_ty, false, &mut self.inference, &self.types)
+            {
+                let mut diag = Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    format!(
+                        "no instance for Index<{}, {}>; define an instance or use a supported key type",
+                        self_ty.display_with(self.names),
+                        key_ty.display_with(self.names)
+                    ),
+                    span,
+                );
+                if !multi_all_expr
+                    && self.is_std_matrix_family(&self_ty)
+                    && !matches!(key_ty, Type::Tuple(_))
+                {
+                    diag = diag.with_help("write 'ref m[i, ..]' for a row");
+                }
+                return Err(diag);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::IndexNonIndexable,
+                "indexing requires an array, list, string, utf8string, or a type implementing Index",
+                value.span,
+            ));
+        };
+
+        let inner_was_view = chain_kind != ChainBaseKind::None;
+        if resolved.borrows_base {
+            match cover {
+                IndexBorrowCover::Uncovered => {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::IndexViewRequiresRef,
+                        format!(
+                            "this index gives {}, which borrows its base; write 'ref' before it",
+                            resolved.output_ty.display_with(self.names)
+                        ),
+                        span,
+                    )
+                    .with_help(
+                        "an index whose result borrows its base is written like an array slice, for example 'ref t[[...]]'",
+                    )
+                    .fix(
+                        "wrap the index expression in '(ref ...)'",
+                        crate::diagnostic::Applicability::Certain,
+                        vec![
+                            crate::diagnostic::Edit {
+                                span: Span {
+                                    start: span.start,
+                                    end: span.start,
+                                    source: span.source,
+                                },
+                                text: "(ref ".to_owned(),
+                            },
+                            crate::diagnostic::Edit {
+                                span: Span {
+                                    start: span.end,
+                                    end: span.end,
+                                    source: span.source,
+                                },
+                                text: ")".to_owned(),
+                            },
+                        ],
+                    ));
+                }
+                IndexBorrowCover::Direct {
+                    mutable: true,
+                    borrow_span,
+                    operand_span,
+                    notation,
+                } => {
+                    let prefix_span = Span {
+                        start: borrow_span.start,
+                        end: operand_span.start.max(borrow_span.start),
+                        source: borrow_span.source,
+                    };
+                    let mut edits = Vec::new();
+                    let new_prefix = match (notation, borrow_span.end > operand_span.end) {
+                        (Notation::Keyword, false) => "ref ",
+                        (Notation::Keyword, true) => "(ref ",
+                        (Notation::Symbol, false) => "&",
+                        (Notation::Symbol, true) => "(&",
+                    };
+                    edits.push(crate::diagnostic::Edit {
+                        span: prefix_span,
+                        text: new_prefix.to_owned(),
+                    });
+                    if borrow_span.end > operand_span.end {
+                        edits.push(crate::diagnostic::Edit {
+                            span: Span {
+                                start: operand_span.end,
+                                end: borrow_span.end,
+                                source: borrow_span.source,
+                            },
+                            text: ")".to_owned(),
+                        });
+                    }
+                    let mut diag = Diagnostic::of(
+                        DiagnosticKind::IndexViewNotWritable,
+                        format!(
+                            "'ref mut' cannot take a writable window from this index; it gives {}, a shared borrow of its base",
+                            resolved.output_ty.display_with(self.names)
+                        ),
+                        borrow_span,
+                    )
+                    .fix(
+                        "replace 'ref mut' with 'ref'",
+                        crate::diagnostic::Applicability::Likely,
+                        edits,
+                    );
+                    if self.is_std_slice_axis_array(&key.ty) {
+                        diag = diag.with_help(
+                            "use Slice.Sel keys for a writable window, for example 'ref mut t[1..<3, ..]' in edition 2028",
+                        );
+                    }
+                    return Err(diag);
+                }
+                IndexBorrowCover::ChainInner {
+                    mutable: true,
+                    compound_op,
+                } => {
+                    let message = match compound_op {
+                        Some(op) => format!(
+                            "'{}' cannot write through this index; it gives {}, a shared borrow of its base",
+                            op.compound_symbol(),
+                            resolved.output_ty.display_with(self.names)
+                        ),
+                        None => format!(
+                            "'ref mut' cannot take a writable window from this index; it gives {}, a shared borrow of its base",
+                            resolved.output_ty.display_with(self.names)
+                        ),
+                    };
+                    let mut diag =
+                        Diagnostic::of(DiagnosticKind::IndexViewNotWritable, message, span);
+                    if self.is_std_slice_axis_array(&key.ty) {
+                        diag = diag.with_help(
+                            "use Slice.Sel keys for a writable window, for example 'ref mut t[1..<3, ..]' in edition 2028",
+                        );
+                    }
+                    return Err(diag);
+                }
+                IndexBorrowCover::Direct { mutable: false, .. }
+                | IndexBorrowCover::ChainInner { mutable: false, .. } => {}
+            }
+        } else if let IndexBorrowCover::Direct {
+            mutable,
+            borrow_span,
+            operand_span,
+            ..
+        } = cover
+        {
+            let kw = if mutable { "ref mut" } else { "ref" };
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::IndexRefOnValue,
+                format!(
+                    "this index gives a value of type {}, not a borrow of its base; remove '{kw}'",
+                    resolved.output_ty.display_with(self.names)
+                ),
+                borrow_span,
+            );
+            if inner_was_view {
+                diag = diag.with_help("put 'ref' on the window only: '(ref t[[...]])[[...]]'");
+                if !mutable
+                    && borrow_span.end == operand_span.end
+                    && value.span.end <= operand_span.end
+                {
+                    diag = diag.fix(
+                        "put 'ref' on the inner window only",
+                        crate::diagnostic::Applicability::Likely,
+                        vec![
+                            crate::diagnostic::Edit {
+                                span: Span {
+                                    start: borrow_span.start,
+                                    end: borrow_span.start,
+                                    source: borrow_span.source,
+                                },
+                                text: "(".to_owned(),
+                            },
+                            crate::diagnostic::Edit {
+                                span: Span {
+                                    start: value.span.end,
+                                    end: value.span.end,
+                                    source: borrow_span.source,
+                                },
+                                text: ")".to_owned(),
+                            },
+                        ],
+                    );
+                }
+            } else {
+                let mut edits = vec![crate::diagnostic::Edit {
+                    span: Span {
+                        start: borrow_span.start,
+                        end: operand_span.start.max(borrow_span.start),
+                        source: borrow_span.source,
+                    },
+                    text: String::new(),
+                }];
+                if borrow_span.end > operand_span.end {
+                    edits.push(crate::diagnostic::Edit {
+                        span: Span {
+                            start: operand_span.end,
+                            end: borrow_span.end,
+                            source: borrow_span.source,
+                        },
+                        text: String::new(),
+                    });
+                }
+                if multi_all_expr && !mutable {
+                    diag =
+                        diag.with_help("add a range component such as 'ref t[i, ..]' for a window");
+                }
+                diag = diag.fix(
+                    format!("remove '{kw}'"),
+                    crate::diagnostic::Applicability::Likely,
+                    edits,
+                );
+            }
+            return Err(diag);
+        }
+
+        self.constraints.extend(resolved.constraints);
+        let callee_kind = if resolved.type_args.is_empty() {
+            TypedExprKind::Function(FunctionRef::User(resolved.function))
+        } else {
+            TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
+        };
+        let key_span = key.span;
+        let key_ty = self.inference.resolve(&key.ty);
+        let val_span = value.span;
+        let val_ty = self.inference.resolve(&value.ty);
+        let mut bindings = Vec::new();
+        let (value, temp_base) = if key.is_index_const() || self.is_simple_index_place(&value) {
+            (value, false)
+        } else if !value.is_place() {
+            let base_local =
+                self.index_generated_local(TEMP_INDEX_BASE_PREFIX, val_ty.clone(), val_span);
+            let base_id = base_local.id;
+            bindings.push((base_local, value));
+            (
+                TypedExpr {
+                    kind: TypedExprKind::Local(base_id),
+                    ty: val_ty.clone(),
+                    span: val_span,
+                },
+                true,
+            )
+        } else {
+            (self.hoist_index_read_place(value, &mut bindings), false)
+        };
+        let base_kind = if resolved.borrows_base && value.is_place() && !temp_base {
+            TypedExprKind::Borrow(Box::new(value), false)
+        } else {
+            TypedExprKind::BorrowOperand(Box::new(value))
+        };
+        let call = TypedExprKind::Call(
+            Box::new(TypedExpr {
+                kind: callee_kind,
+                ty: resolved.call_signature,
+                span,
+            }),
+            vec![
+                TypedExpr {
+                    kind: TypedExprKind::BorrowOperand(Box::new(key)),
+                    ty: Type::Reference(Box::new(key_ty), false),
+                    span: key_span,
+                },
+                TypedExpr {
+                    kind: base_kind,
+                    ty: Type::Reference(Box::new(val_ty), false),
+                    span: val_span,
+                },
+            ],
+        );
+        let kind = if bindings.is_empty() {
+            call
+        } else {
+            TypedExprKind::Block {
+                bindings,
+                result: Box::new(TypedExpr {
+                    kind: call,
+                    ty: resolved.output_ty.clone(),
+                    span,
+                }),
+            }
+        };
+        let finished = self.finish_expression(kind, resolved.output_ty, expected, span)?;
+        let ret_chain = if resolved.borrows_base {
+            ChainBaseKind::SharedView
+        } else {
+            ChainBaseKind::None
+        };
+        Ok((finished, ret_chain))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn assign_index_mut_typed(
+        &mut self,
+        span: Span,
+        raw_target: TypedExpr,
+        raw_is_mut_ref: bool,
+        inner_ty: Type,
+        key: TypedExpr,
+        value_expr: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Some(resolved) = self.classes.resolve_index(
+            &inner_ty,
+            &key.ty,
+            true,
+            &mut self.inference,
+            &self.constraints,
+            &self.types,
+            self.names,
+            span,
+            key.span,
+        )?
+        else {
+            let key_ty = self.inference.resolve(&key.ty);
+            return Err(Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for IndexMut<{}, {}>; define an instance or use a supported key type",
+                    inner_ty.display_with(self.names),
+                    key_ty.display_with(self.names)
+                ),
+                span,
+            ));
+        };
+        self.constraints.extend(resolved.constraints);
+        let rhs = self.expression(value_expr, Some(&resolved.output_ty))?;
+        let mut bindings = Vec::new();
+        let base_needs_hoist = !key.is_index_const()
+            && if raw_is_mut_ref {
+                !Self::is_local_ref_chain(&raw_target)
+            } else {
+                !Self::is_mut_target_simple_or_d9(&raw_target)
+            };
+        let rhs_needs_hoist = if base_needs_hoist {
+            !rhs.is_index_const()
+        } else {
+            !self.is_rhs_key_order_unobservable(&rhs, &key)
+        };
+        let rhs = if rhs_needs_hoist {
+            let rhs_ty = self.inference.resolve(&rhs.ty);
+            let rhs_span = rhs.span;
+            let rhs_local = self.index_generated_local("$index.rhs.", rhs_ty.clone(), rhs_span);
+            let rhs_id = rhs_local.id;
+            bindings.push((rhs_local, rhs));
+            TypedExpr {
+                kind: TypedExprKind::Local(rhs_id),
+                ty: rhs_ty,
+                span: rhs_span,
+            }
+        } else {
+            rhs
+        };
+        let target_arg = if raw_is_mut_ref {
+            if base_needs_hoist {
+                let ref_ty = self.inference.resolve(&raw_target.ty);
+                let ref_span = raw_target.span;
+                let ref_local = self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
+                let ref_id = ref_local.id;
+                bindings.push((ref_local, raw_target));
+                TypedExpr {
+                    kind: TypedExprKind::Local(ref_id),
+                    ty: ref_ty,
+                    span: ref_span,
+                }
+            } else {
+                raw_target
+            }
+        } else {
+            let hoisted_target = if base_needs_hoist {
+                self.hoist_index_mut_place(raw_target, &mut bindings)
+            } else {
+                raw_target
+            };
+            let target_span = hoisted_target.span;
+            let target_ty = self.inference.resolve(&hoisted_target.ty);
+            TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(hoisted_target), true),
+                ty: Type::Reference(Box::new(target_ty), true),
+                span: target_span,
+            }
+        };
+        let callee_kind = if resolved.type_args.is_empty() {
+            TypedExprKind::Function(FunctionRef::User(resolved.function))
+        } else {
+            TypedExprKind::GenericFunction(resolved.function, resolved.type_args)
+        };
+        let key_span = key.span;
+        let key_ty = self.inference.resolve(&key.ty);
+        let call = TypedExprKind::Call(
+            Box::new(TypedExpr {
+                kind: callee_kind,
+                ty: resolved.call_signature,
+                span,
+            }),
+            vec![
+                TypedExpr {
+                    kind: TypedExprKind::BorrowOperand(Box::new(key)),
+                    ty: Type::Reference(Box::new(key_ty), false),
+                    span: key_span,
+                },
+                rhs,
+                target_arg,
+            ],
+        );
+        let kind = if bindings.is_empty() {
+            call
+        } else {
+            TypedExprKind::Block {
+                bindings,
+                result: Box::new(TypedExpr {
+                    kind: call,
+                    ty: Type::Unit,
+                    span,
+                }),
+            }
+        };
+        self.finish_expression(kind, Type::Unit, expected, span)
+    }
+
+    pub(in crate::check) fn component_hints(
+        &mut self,
+        self_ty: &Type,
+        mutable: bool,
+        count: usize,
+    ) -> Vec<Option<Type>> {
+        let selectors = self.std_selector_unions();
+        let hint = self
+            .classes
+            .index_key_hint(self_ty, mutable, &mut self.inference, &self.types);
+        match hint {
+            Some(Type::Tuple(items))
+                if items.len() == count
+                    && !items
+                        .iter()
+                        .any(|t| matches!(t, Type::Union(uid, _) if selectors.contains(uid))) =>
+            {
+                items.into_iter().map(Some).collect()
+            }
+            Some(Type::Array(elem)) if !matches!(elem.as_ref(), Type::Union(uid, _) if selectors.contains(uid)) =>
+            {
+                vec![Some(*elem); count]
+            }
+            _ => vec![None; count],
+        }
+    }
+
+    pub(in crate::check) fn check_not_slice_axis(
+        &mut self,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let resolved = self.inference.resolve(ty);
+        if self
+            .std_slice_union("Axis")
+            .is_some_and(|id| matches!(resolved, Type::Union(uid, _) if uid == id))
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::IndexComponentType,
+                "a bracket key takes positions, ranges, or Slice.Sel values, not Slice.Axis; keep Slice.Axis in the long form 't[[...]]'",
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::check) fn build_element_or_pos_key(
+        &mut self,
+        span: Span,
+        self_ty: &Type,
+        mutable: bool,
+        require_both_rw: bool,
+        items: Vec<(TypedExpr, bool)>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let n = items.len();
+        let has_from_end = items.iter().any(|(_, is_back)| *is_back);
+        if has_from_end {
+            let class_name = if mutable { "IndexMut" } else { "Index" };
+            let Some((pos_uid, pos_ty)) = self.std_slice_pos_type() else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    format!(
+                        "no instance for {class_name}<{}, [Slice.Pos]>; define an instance with Slice.Pos keys to support '^' positions",
+                        self_ty.display_with(self.names)
+                    ),
+                    span,
+                ));
+            };
+            let mut pos_exprs = Vec::with_capacity(n);
+            for (mut expr, is_back) in items {
+                let expr_span = expr.span;
+                if !is_back {
+                    if self
+                        .inference
+                        .unify(&expr.ty, &Type::I64, &self.types, expr_span)
+                        .is_err()
+                    {
+                        let shown = self.inference.resolve(&expr.ty).display_with(self.names);
+                        let mut diag = Diagnostic::of(
+                            DiagnosticKind::TypeMismatch,
+                            format!("expected i64, found {shown}"),
+                            expr_span,
+                        );
+                        if self.inference.resolve(&expr.ty).is_integer() {
+                            diag = diag
+                                .with_help("Tensor and Matrix positions are i64; write 'a as i64'");
+                        }
+                        return Err(diag);
+                    }
+                    expr =
+                        self.finish_expression(expr.kind, expr.ty, Some(&Type::I64), expr_span)?;
+                }
+                let case_id = usize::from(is_back);
+                pos_exprs.push(Self::construct_union_payload(
+                    pos_uid,
+                    case_id,
+                    pos_ty.clone(),
+                    expr,
+                    expr_span,
+                ));
+            }
+            let tuple_probe = if n == 1 {
+                pos_ty.clone()
+            } else {
+                Type::Tuple(vec![pos_ty.clone(); n])
+            };
+            let has_tuple = self.classes.has_exact_index_key(
+                self_ty,
+                mutable,
+                &tuple_probe,
+                &mut self.inference,
+                &self.types,
+            ) && (!require_both_rw
+                || self.classes.has_exact_index_key(
+                    self_ty,
+                    !mutable,
+                    &tuple_probe,
+                    &mut self.inference,
+                    &self.types,
+                ));
+            if has_tuple {
+                return Ok(if n == 1 {
+                    pos_exprs.pop().expect("single pos")
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::Tuple(pos_exprs),
+                        ty: tuple_probe,
+                        span,
+                    }
+                });
+            }
+            let arr_probe = Type::Array(Box::new(pos_ty));
+            if self.classes.has_exact_index_key(
+                self_ty,
+                mutable,
+                &arr_probe,
+                &mut self.inference,
+                &self.types,
+            ) || (require_both_rw
+                && self.classes.has_exact_index_key(
+                    self_ty,
+                    !mutable,
+                    &arr_probe,
+                    &mut self.inference,
+                    &self.types,
+                ))
+            {
+                return Ok(TypedExpr {
+                    kind: TypedExprKind::Array(pos_exprs),
+                    ty: arr_probe,
+                    span,
+                });
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for {class_name}<{}, {}>; define an instance with Slice.Pos keys to support '^' positions",
+                    self_ty.display_with(self.names),
+                    tuple_probe.display_with(self.names)
+                ),
+                span,
+            )
+            .with_help("use Slice.Pos keys, or compute the position from the container's shape"));
+        }
+
+        let exprs: Vec<TypedExpr> = items.into_iter().map(|(e, _)| e).collect();
+        let selectors = self.std_selector_unions();
+        let has_tuple = self.classes.has_element_tuple_key(
+            self_ty,
+            mutable,
+            n,
+            &selectors,
+            &mut self.inference,
+            &self.types,
+        ) && (!require_both_rw
+            || self.classes.has_element_tuple_key(
+                self_ty,
+                !mutable,
+                n,
+                &selectors,
+                &mut self.inference,
+                &self.types,
+            ));
+        if has_tuple {
+            let tys = exprs.iter().map(|e| e.ty.clone()).collect();
+            return Ok(TypedExpr {
+                kind: TypedExprKind::Tuple(exprs),
+                ty: Type::Tuple(tys),
+                span,
+            });
+        }
+        if self.classes.has_element_array_key(
+            self_ty,
+            mutable,
+            &selectors,
+            &mut self.inference,
+            &self.types,
+        ) || (require_both_rw
+            && self.classes.has_element_array_key(
+                self_ty,
+                !mutable,
+                &selectors,
+                &mut self.inference,
+                &self.types,
+            ))
+        {
+            let elem_ty = self.inference.fresh();
+            for item in &exprs {
+                self.same(&item.ty, &elem_ty, item.span)?;
+            }
+            let resolved_elem = self.inference.resolve(&elem_ty);
+            return Ok(TypedExpr {
+                kind: TypedExprKind::Array(exprs),
+                ty: Type::Array(Box::new(resolved_elem)),
+                span,
+            });
+        }
+        let class_name = if mutable { "IndexMut" } else { "Index" };
+        let tuple_ty = Type::Tuple(
+            exprs
+                .iter()
+                .map(|e| self.inference.resolve(&e.ty))
+                .collect(),
+        );
+        if self
+            .classes
+            .has_index_instances(self_ty, mutable, &mut self.inference, &self.types)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::NoInstance,
+                format!(
+                    "no instance for {class_name}<{}, {}>; define an instance or use a supported key type",
+                    self_ty.display_with(self.names),
+                    tuple_ty.display_with(self.names)
+                ),
+                span,
+            ));
+        }
+        Err(Diagnostic::of(
+            DiagnosticKind::IndexNonIndexable,
+            "indexing requires an array, list, string, utf8string, or a type implementing Index",
+            span,
+        ))
+    }
+
+    pub(in crate::check) fn multi_index_assign_key(
+        &mut self,
+        span: Span,
+        inner_ty: &Type,
+        keys: &[crate::syntax::IndexComponent],
+    ) -> Result<Option<TypedExpr>, Diagnostic> {
+        let has_from_end = keys.iter().any(|k| {
+            matches!(
+                k,
+                crate::syntax::IndexComponent::Expr(Expr {
+                    kind: ExprKind::FromEnd(_),
+                    ..
+                })
+            )
+        });
+        let hints = if has_from_end {
+            vec![None; keys.len()]
+        } else {
+            self.component_hints(inner_ty, true, keys.len())
+        };
+        let mut items = Vec::with_capacity(keys.len());
+        for (comp, hint) in keys.iter().zip(hints) {
+            let crate::syntax::IndexComponent::Expr(expr) = comp else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::IndexComponentType,
+                    "cannot assign through a range component; index an element position",
+                    span,
+                ));
+            };
+            if let ExprKind::FromEnd(offset) = &expr.kind {
+                self.negative_from_end_warning(offset);
+                let mut off = self.window_i64_bound(offset)?;
+                if off.ty.contains_error() {
+                    return Ok(None);
+                }
+                off.span = expr.span;
+                items.push((off, true));
+            } else {
+                let typed = self.expression(expr, hint.as_ref())?;
+                if typed.ty.contains_error() {
+                    return Ok(None);
+                }
+                self.check_not_slice_axis(&typed.ty, expr.span)?;
+                items.push((typed, false));
+            }
+        }
+        self.build_element_or_pos_key(span, inner_ty, true, false, items)
+            .map(Some)
+    }
+
+    pub(in crate::check) fn expr_to_sel_item(
+        &mut self,
+        raw: &Expr,
+        mut typed: TypedExpr,
+        pos_uid: usize,
+        sel_uid: usize,
+    ) -> Result<TypedExpr, Diagnostic> {
+        self.check_not_slice_axis(&typed.ty, raw.span)?;
+        if self.is_std_slice_sel(&typed.ty) {
+            return Ok(typed);
+        }
+        self.negative_window_index_warning(raw);
+        if self
+            .inference
+            .unify(&typed.ty, &Type::I64, &self.types, raw.span)
+            .is_err()
+        {
+            let resolved = self.inference.resolve(&typed.ty);
+            let mut diag = Diagnostic::of(
+                DiagnosticKind::IndexComponentType,
+                format!(
+                    "expected an i64 position or a Slice.Sel, found {}",
+                    resolved.display_with(self.names)
+                ),
+                raw.span,
+            );
+            if resolved.is_integer() {
+                diag = diag.with_help("Tensor and Matrix positions are i64; write 'a as i64'");
+            }
+            return Err(diag);
+        }
+        let span = typed.span;
+        typed = self.finish_expression(typed.kind, typed.ty, Some(&Type::I64), span)?;
+        let pos_ty = Type::Union(pos_uid, Box::new([]));
+        let sel_ty = Type::Union(sel_uid, Box::new([]));
+        let pos = Self::construct_union_payload(pos_uid, 0, pos_ty, typed, span);
+        Ok(Self::construct_union_payload(sel_uid, 0, sel_ty, pos, span))
+    }
+
+    pub(in crate::check) fn range_bound_to_slice_bound(
+        &mut self,
+        bound: Option<&Expr>,
+        excluded: bool,
+        pos_uid: usize,
+        bound_uid: usize,
+        fallback_span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let bound_ty = Type::Union(bound_uid, Box::new([]));
+        let Some(expr) = bound else {
+            return Ok(Self::construct_union_unit(
+                bound_uid,
+                0,
+                bound_ty,
+                fallback_span,
+            ));
+        };
+        let pos_ty = Type::Union(pos_uid, Box::new([]));
+        let pos = if let ExprKind::FromEnd(offset) = &expr.kind {
+            let off = self.window_i64_bound(offset)?;
+            Self::construct_union_payload(pos_uid, 1, pos_ty, off, expr.span)
+        } else {
+            let val = self.window_i64_bound(expr)?;
+            Self::construct_union_payload(pos_uid, 0, pos_ty, val, expr.span)
+        };
+        let case_id = if excluded { 2 } else { 1 };
+        Ok(Self::construct_union_payload(
+            bound_uid, case_id, bound_ty, pos, expr.span,
+        ))
+    }
+
+    pub(in crate::check) fn component_to_sel(
+        &mut self,
+        component: &crate::syntax::IndexComponent,
+        pos_uid: usize,
+        bound_uid: usize,
+        sel_uid: usize,
+        fallback_span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let sel_ty = Type::Union(sel_uid, Box::new([]));
+        match component {
+            crate::syntax::IndexComponent::Whole(span) => {
+                Ok(Self::construct_union_unit(sel_uid, 2, sel_ty, *span))
+            }
+            crate::syntax::IndexComponent::Expr(expr) => {
+                if let ExprKind::FromEnd(offset) = &expr.kind {
+                    self.negative_from_end_warning(offset);
+                    let off = self.window_i64_bound(offset)?;
+                    if off.ty.contains_error() {
+                        return Ok(TypedExpr::error(expr.span));
+                    }
+                    let pos_ty = Type::Union(pos_uid, Box::new([]));
+                    let pos = Self::construct_union_payload(pos_uid, 1, pos_ty, off, expr.span);
+                    return Ok(Self::construct_union_payload(
+                        sel_uid, 0, sel_ty, pos, expr.span,
+                    ));
+                }
+                let is_int_lit = matches!(&expr.kind, ExprKind::Integer(_, None))
+                    || matches!(
+                        &expr.kind,
+                        ExprKind::Unary(UnaryOp::Negate, inner)
+                            if matches!(inner.kind, ExprKind::Integer(_, None))
+                    );
+                let hint = is_int_lit.then_some(Type::I64);
+                let typed = self.expression(expr, hint.as_ref())?;
+                if typed.ty.contains_error() {
+                    return Ok(TypedExpr::error(expr.span));
+                }
+                self.expr_to_sel_item(expr, typed, pos_uid, sel_uid)
+            }
+            crate::syntax::IndexComponent::Range(range) => {
+                self.negative_bound_warnings(range);
+                let span = range
+                    .start
+                    .as_ref()
+                    .map(|s| s.span)
+                    .or_else(|| range.step.as_ref().map(|s| s.span))
+                    .or_else(|| range.end.as_ref().map(|e| e.span))
+                    .unwrap_or(fallback_span);
+                let start_bound = self.range_bound_to_slice_bound(
+                    range.start.as_deref(),
+                    range.ends.start_open,
+                    pos_uid,
+                    bound_uid,
+                    span,
+                )?;
+                let step_expr = match range.step.as_deref() {
+                    Some(step) => Some(self.window_i64_bound(step)?),
+                    None => None,
+                };
+                let end_bound = self.range_bound_to_slice_bound(
+                    range.end.as_deref(),
+                    !range.ends.end_closed,
+                    pos_uid,
+                    bound_uid,
+                    span,
+                )?;
+                if start_bound.ty.contains_error()
+                    || end_bound.ty.contains_error()
+                    || step_expr.as_ref().is_some_and(|s| s.ty.contains_error())
+                {
+                    return Ok(TypedExpr::error(span));
+                }
+                let bound_ty = Type::Union(bound_uid, Box::new([]));
+                let payload_ty = Type::Tuple(vec![bound_ty.clone(), bound_ty.clone(), Type::I64]);
+                // NC18 §5: evaluate start, then step, then end when both `step` and `end` exist,
+                // while `Span` stores `(start_bound, end_bound, step)`.
+                if range.end.is_some()
+                    && let Some(step_val) = step_expr
+                {
+                    let mut bindings = Vec::new();
+                    let start_ref = if range.start.is_some() {
+                        let s_span = start_bound.span;
+                        let s_local =
+                            self.index_generated_local("$sel.start.", bound_ty.clone(), s_span);
+                        let s_id = s_local.id;
+                        bindings.push((s_local, start_bound));
+                        TypedExpr {
+                            kind: TypedExprKind::Local(s_id),
+                            ty: bound_ty.clone(),
+                            span: s_span,
+                        }
+                    } else {
+                        start_bound
+                    };
+                    let st_span = step_val.span;
+                    let st_local = self.index_generated_local("$sel.step.", Type::I64, st_span);
+                    let st_id = st_local.id;
+                    bindings.push((st_local, step_val));
+                    let e_span = end_bound.span;
+                    let e_local = self.index_generated_local("$sel.end.", bound_ty.clone(), e_span);
+                    let e_id = e_local.id;
+                    bindings.push((e_local, end_bound));
+                    let payload = TypedExpr {
+                        kind: TypedExprKind::Tuple(vec![
+                            start_ref,
+                            TypedExpr {
+                                kind: TypedExprKind::Local(e_id),
+                                ty: bound_ty,
+                                span: e_span,
+                            },
+                            TypedExpr {
+                                kind: TypedExprKind::Local(st_id),
+                                ty: Type::I64,
+                                span: st_span,
+                            },
+                        ]),
+                        ty: payload_ty,
+                        span,
+                    };
+                    let constructed =
+                        Self::construct_union_payload(sel_uid, 1, sel_ty.clone(), payload, span);
+                    return Ok(TypedExpr {
+                        kind: TypedExprKind::Block {
+                            bindings,
+                            result: Box::new(constructed),
+                        },
+                        ty: sel_ty,
+                        span,
+                    });
+                }
+                let step_val = step_expr.unwrap_or(TypedExpr {
+                    kind: TypedExprKind::Int(1),
+                    ty: Type::I64,
+                    span,
+                });
+                let payload = TypedExpr {
+                    kind: TypedExprKind::Tuple(vec![start_bound, end_bound, step_val]),
+                    ty: payload_ty,
+                    span,
+                };
+                Ok(Self::construct_union_payload(
+                    sel_uid, 1, sel_ty, payload, span,
+                ))
+            }
+        }
+    }
+
+    pub(in crate::check) fn wrap_window_sels_opt(
+        &mut self,
+        mut sels: Vec<TypedExpr>,
+        self_ty: &Type,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let sel_uid = self.std_slice_union("Sel")?;
+        let sel_ty = Type::Union(sel_uid, Box::new([]));
+        let arr_sel_ty = Type::Array(Box::new(sel_ty.clone()));
+        if self.classes.has_exact_index_key(
+            self_ty,
+            false,
+            &arr_sel_ty,
+            &mut self.inference,
+            &self.types,
+        ) {
+            return Some(TypedExpr {
+                kind: TypedExprKind::Array(sels),
+                ty: arr_sel_ty,
+                span,
+            });
+        }
+        let arity = self.classes.min_sel_tuple_arity(
+            self_ty,
+            sels.len(),
+            &sel_ty,
+            &mut self.inference,
+            &self.types,
+        )?;
+        while sels.len() < arity {
+            sels.push(Self::construct_union_unit(sel_uid, 2, sel_ty.clone(), span));
+        }
+        if arity == 1 {
+            sels.pop()
+        } else {
+            Some(TypedExpr {
+                kind: TypedExprKind::Tuple(sels),
+                ty: Type::Tuple(vec![sel_ty; arity]),
+                span,
+            })
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn finish_window_sels(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        outer_brackets: &str,
+        value: TypedExpr,
+        sels: Vec<TypedExpr>,
+        cover: IndexBorrowCover,
+        chain_kind: ChainBaseKind,
+        expected: Option<&Type>,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        if sels.iter().any(|s| s.ty.contains_error()) {
+            return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+        }
+        let self_ty = self.inference.resolve(&value.ty);
+        let Some(key) = self.wrap_window_sels_opt(sels, &self_ty, span) else {
+            if self
+                .classes
+                .has_index_instances(&self_ty, false, &mut self.inference, &self.types)
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    format!(
+                        "no instance for Index<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                        self_ty.display_with(self.names)
+                    ),
+                    span,
+                ));
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::IndexNonIndexable,
+                "indexing requires an array, list, string, utf8string, or a type implementing Index",
+                value.span,
+            ));
+        };
+        let expected_after = match cover {
+            IndexBorrowCover::Uncovered => expected,
+            IndexBorrowCover::Direct { .. } | IndexBorrowCover::ChainInner { .. } => None,
+        };
+        self.index_access_typed(
+            span,
+            base_expr,
+            outer_brackets,
+            value,
+            key,
+            cover,
+            chain_kind,
+            false,
+            expected_after,
+        )
+    }
+
+    pub(in crate::check) fn validate_window_components_without_slice_module(
+        &mut self,
+        keys: &[crate::syntax::IndexComponent],
+    ) -> Result<(), Diagnostic> {
+        for comp in keys {
+            match comp {
+                crate::syntax::IndexComponent::Whole(_) => {}
+                crate::syntax::IndexComponent::Expr(expr) => {
+                    if let ExprKind::FromEnd(offset) = &expr.kind {
+                        self.negative_from_end_warning(offset);
+                        self.window_i64_bound(offset)?;
+                    } else {
+                        self.negative_window_index_warning(expr);
+                        let typed = self.expression(expr, None)?;
+                        if !typed.ty.contains_error()
+                            && self
+                                .inference
+                                .unify(&typed.ty, &Type::I64, &self.types, expr.span)
+                                .is_err()
+                        {
+                            let resolved = self.inference.resolve(&typed.ty);
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::IndexComponentType,
+                                format!(
+                                    "expected an i64 position or a Slice.Sel, found {}",
+                                    resolved.display_with(self.names)
+                                ),
+                                expr.span,
+                            ));
+                        }
+                    }
+                }
+                crate::syntax::IndexComponent::Range(range) => {
+                    self.negative_bound_warnings(range);
+                    for bound in [
+                        range.start.as_deref(),
+                        range.step.as_deref(),
+                        range.end.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let ExprKind::FromEnd(offset) = &bound.kind {
+                            self.window_i64_bound(offset)?;
+                        } else {
+                            self.window_i64_bound(bound)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::check) fn multi_index(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        keys: &[crate::syntax::IndexComponent],
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let (expr, chain_kind) =
+            self.multi_index_inner(span, base_expr, keys, cover, built_in_expected)?;
+        Ok((expr, chain_kind != ChainBaseKind::None))
+    }
+
+    pub(in crate::check) fn multi_index_inner(
+        &mut self,
+        span: Span,
+        base_expr: &Expr,
+        keys: &[crate::syntax::IndexComponent],
+        cover: IndexBorrowCover,
+        built_in_expected: Option<&Type>,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let (raw_base, chain_kind) = self.eval_index_base(base_expr, cover)?;
+        let value = Self::autoderef(raw_base);
+        if value.ty.contains_error() {
+            return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+        }
+        let self_ty = self.inference.resolve(&value.ty);
+        if Self::is_builtin_six_indexable(&self_ty) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::BuiltinIndexOneComponent,
+                "arrays, lists, Vec, and strings take one index; write 'xs[i][j]' for an element of a nested array",
+                span,
+            ));
+        }
+        let outer_brackets = {
+            let parts: Vec<String> = keys.iter().map(Self::render_index_component).collect();
+            format!("[{}]", parts.join(", "))
+        };
+
+        let has_syntax_window = keys.iter().any(|k| {
+            matches!(
+                k,
+                crate::syntax::IndexComponent::Range(_) | crate::syntax::IndexComponent::Whole(_)
+            )
+        });
+        if has_syntax_window {
+            let (Some(pos_uid), Some(bound_uid), Some(sel_uid)) = (
+                self.std_slice_union("Pos"),
+                self.std_slice_union("Bound"),
+                self.std_slice_union("Sel"),
+            ) else {
+                self.validate_window_components_without_slice_module(keys)?;
+                if self.classes.has_index_instances(
+                    &self_ty,
+                    false,
+                    &mut self.inference,
+                    &self.types,
+                ) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::NoInstance,
+                        format!(
+                            "no instance for Index<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                            self_ty.display_with(self.names)
+                        ),
+                        span,
+                    ));
+                }
+                return Err(Diagnostic::of(
+                    DiagnosticKind::IndexNonIndexable,
+                    "indexing requires an array, list, string, utf8string, or a type implementing Index",
+                    value.span,
+                ));
+            };
+            let mut sels = Vec::with_capacity(keys.len());
+            for comp in keys {
+                sels.push(self.component_to_sel(comp, pos_uid, bound_uid, sel_uid, span)?);
+            }
+            return self.finish_window_sels(
+                span,
+                base_expr,
+                &outer_brackets,
+                value,
+                sels,
+                cover,
+                chain_kind,
+                built_in_expected,
+            );
+        }
+
+        let has_from_end = keys.iter().any(|k| {
+            matches!(
+                k,
+                crate::syntax::IndexComponent::Expr(Expr {
+                    kind: ExprKind::FromEnd(_),
+                    ..
+                })
+            )
+        });
+        let hints = if has_from_end {
+            vec![None; keys.len()]
+        } else {
+            self.component_hints(&self_ty, false, keys.len())
+        };
+        enum PreChecked<'a> {
+            FromEnd { offset: TypedExpr, span: Span },
+            Expr { raw: &'a Expr, typed: TypedExpr },
+        }
+        let mut pre = Vec::with_capacity(keys.len());
+        let mut any_sel = false;
+        for (comp, hint) in keys.iter().zip(hints) {
+            let crate::syntax::IndexComponent::Expr(expr) = comp else {
+                unreachable!("syntax window handled above");
+            };
+            if let ExprKind::FromEnd(offset) = &expr.kind {
+                self.negative_from_end_warning(offset);
+                let off = self.window_i64_bound(offset)?;
+                if off.ty.contains_error() {
+                    return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+                }
+                pre.push(PreChecked::FromEnd {
+                    offset: off,
+                    span: expr.span,
+                });
+            } else {
+                let typed = self.expression(expr, hint.as_ref())?;
+                if typed.ty.contains_error() {
+                    return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+                }
+                self.check_not_slice_axis(&typed.ty, expr.span)?;
+                if self.is_std_slice_sel(&typed.ty) {
+                    any_sel = true;
+                }
+                pre.push(PreChecked::Expr { raw: expr, typed });
+            }
+        }
+
+        if any_sel {
+            let (Some(pos_uid), Some(sel_uid)) =
+                (self.std_slice_union("Pos"), self.std_slice_union("Sel"))
+            else {
+                unreachable!("Slice.Sel value present implies Slice unions exist");
+            };
+            let pos_ty = Type::Union(pos_uid, Box::new([]));
+            let sel_ty = Type::Union(sel_uid, Box::new([]));
+            let mut sels = Vec::with_capacity(pre.len());
+            for item in pre {
+                match item {
+                    PreChecked::FromEnd {
+                        offset,
+                        span: comp_span,
+                    } => {
+                        let pos = Self::construct_union_payload(
+                            pos_uid,
+                            1,
+                            pos_ty.clone(),
+                            offset,
+                            comp_span,
+                        );
+                        sels.push(Self::construct_union_payload(
+                            sel_uid,
+                            0,
+                            sel_ty.clone(),
+                            pos,
+                            comp_span,
+                        ));
+                    }
+                    PreChecked::Expr { raw, typed } => {
+                        sels.push(self.expr_to_sel_item(raw, typed, pos_uid, sel_uid)?);
+                    }
+                }
+            }
+            return self.finish_window_sels(
+                span,
+                base_expr,
+                &outer_brackets,
+                value,
+                sels,
+                cover,
+                chain_kind,
+                built_in_expected,
+            );
+        }
+
+        let items: Vec<(TypedExpr, bool)> = pre
+            .into_iter()
+            .map(|item| match item {
+                PreChecked::FromEnd {
+                    mut offset,
+                    span: comp_span,
+                } => {
+                    offset.span = comp_span;
+                    (offset, true)
+                }
+                PreChecked::Expr { typed, .. } => (typed, false),
+            })
+            .collect();
+        let key = self.build_element_or_pos_key(span, &self_ty, false, false, items)?;
+        let expected_after = match cover {
+            IndexBorrowCover::Uncovered => built_in_expected,
+            IndexBorrowCover::Direct { .. } | IndexBorrowCover::ChainInner { .. } => None,
+        };
+        self.index_access_typed(
+            span,
+            base_expr,
+            &outer_brackets,
+            value,
+            key,
+            cover,
+            chain_kind,
+            true,
+            expected_after,
+        )
+    }
+
+    pub(in crate::check) fn callback_local(&mut self, ty: Type, span: Span) -> Local {
+        let id = self.next_local;
+        self.next_local += 1;
+        Local {
+            id,
+            ty,
+            name: format!("$convention.{id}"),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        }
+    }
+
+    pub(in crate::check) fn index_generated_local(
+        &mut self,
+        prefix: &str,
+        ty: Type,
+        span: Span,
+    ) -> Local {
+        let id = self.next_local;
+        self.next_local += 1;
+        Local {
+            id,
+            ty,
+            name: format!("{prefix}{id}"),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        }
+    }
+
+    pub(in crate::check) fn is_simple_index_place(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(_) => true,
+            TypedExprKind::Field(inner, _) => self.is_simple_index_place(inner),
+            TypedExprKind::Dereference(inner) => self.is_immutable_ref_chain(inner),
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_immutable_ref_chain(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(id) => !self.mutable_locals.contains(id),
+            TypedExprKind::Field(inner, _) | TypedExprKind::Dereference(inner) => {
+                self.is_immutable_ref_chain(inner)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_local_ref_chain(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(_) => true,
+            TypedExprKind::Field(inner, _) | TypedExprKind::Dereference(inner) => {
+                Self::is_local_ref_chain(inner)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_mut_target_simple_or_d9(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(_) => true,
+            TypedExprKind::Field(inner, _) => Self::is_mut_target_simple_or_d9(inner),
+            TypedExprKind::Dereference(inner) => Self::is_local_ref_chain(inner),
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn hoist_index_read_place(
+        &mut self,
+        place: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        if let TypedExprKind::Field(inner, field) = place.kind {
+            let hoisted = self.hoist_index_read_place(*inner, bindings);
+            return TypedExpr {
+                kind: TypedExprKind::Field(Box::new(hoisted), field),
+                ty: place.ty,
+                span: place.span,
+            };
+        }
+        if let TypedExprKind::Dereference(ref_expr) = place.kind {
+            if !ref_expr.is_place() {
+                let ref_ty = self.inference.resolve(&ref_expr.ty);
+                let ref_span = ref_expr.span;
+                let ref_local = self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
+                let ref_id = ref_local.id;
+                bindings.push((ref_local, *ref_expr));
+                return TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(ref_id),
+                        ty: ref_ty,
+                        span: ref_span,
+                    })),
+                    ty: place.ty,
+                    span: place.span,
+                };
+            }
+            let place = TypedExpr {
+                kind: TypedExprKind::Dereference(ref_expr),
+                ty: place.ty,
+                span: place.span,
+            };
+            return self.reborrow_index_place(place, bindings);
+        }
+        self.reborrow_index_place(place, bindings)
+    }
+
+    pub(in crate::check) fn reborrow_index_place(
+        &mut self,
+        place: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        let place_ty = self.inference.resolve(&place.ty);
+        let place_span = place.span;
+        let ptr_ty = Type::Reference(Box::new(place_ty.clone()), false);
+        let ptr_local = self.index_generated_local("$index.place.", ptr_ty.clone(), place_span);
+        let ptr_id = ptr_local.id;
+        bindings.push((
+            ptr_local,
+            TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(place), false),
+                ty: ptr_ty.clone(),
+                span: place_span,
+            },
+        ));
+        TypedExpr {
+            kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                kind: TypedExprKind::Local(ptr_id),
+                ty: ptr_ty,
+                span: place_span,
+            })),
+            ty: place_ty,
+            span: place_span,
+        }
+    }
+
+    pub(in crate::check) fn hoist_index_mut_place(
+        &mut self,
+        place: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        match place.kind {
+            TypedExprKind::Field(inner, field) => {
+                let hoisted = self.hoist_index_mut_place(*inner, bindings);
+                TypedExpr {
+                    kind: TypedExprKind::Field(Box::new(hoisted), field),
+                    ty: place.ty,
+                    span: place.span,
+                }
+            }
+            TypedExprKind::Dereference(ref_expr) => {
+                if Self::is_local_ref_chain(&ref_expr) {
+                    TypedExpr {
+                        kind: TypedExprKind::Dereference(ref_expr),
+                        ty: place.ty,
+                        span: place.span,
+                    }
+                } else if !ref_expr.is_place() {
+                    let ref_ty = self.inference.resolve(&ref_expr.ty);
+                    let ref_span = ref_expr.span;
+                    let ref_local =
+                        self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
+                    let ref_id = ref_local.id;
+                    bindings.push((ref_local, *ref_expr));
+                    TypedExpr {
+                        kind: TypedExprKind::Dereference(Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(ref_id),
+                            ty: ref_ty,
+                            span: ref_span,
+                        })),
+                        ty: place.ty,
+                        span: place.span,
+                    }
+                } else {
+                    let hoisted_ref = self.hoist_index_mut_place(*ref_expr, bindings);
+                    TypedExpr {
+                        kind: TypedExprKind::Dereference(Box::new(hoisted_ref)),
+                        ty: place.ty,
+                        span: place.span,
+                    }
+                }
+            }
+            other => TypedExpr {
+                kind: other,
+                ty: place.ty,
+                span: place.span,
+            },
+        }
+    }
+
+    pub(in crate::check) fn is_side_effect_free_index_expr(expr: &TypedExpr) -> bool {
+        fn is_local_field_path(expr: &TypedExpr) -> bool {
+            match &expr.kind {
+                TypedExprKind::Local(_) => true,
+                TypedExprKind::Field(inner, _) => is_local_field_path(inner),
+                _ => false,
+            }
+        }
+        if expr.is_index_const() || is_local_field_path(expr) {
+            return true;
+        }
+        match &expr.kind {
+            TypedExprKind::Tuple(items) | TypedExprKind::Array(items) => {
+                items.iter().all(Self::is_side_effect_free_index_expr)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_rhs_key_order_unobservable(
+        &self,
+        rhs: &TypedExpr,
+        key: &TypedExpr,
+    ) -> bool {
+        if key.is_index_const() || rhs.is_index_const() {
+            return true;
+        }
+        if !Self::is_side_effect_free_index_expr(rhs) || !Self::is_side_effect_free_index_expr(key)
+        {
+            return false;
+        }
+        fn root_local(expr: &TypedExpr) -> Option<usize> {
+            match &expr.kind {
+                TypedExprKind::Local(id) => Some(*id),
+                TypedExprKind::Field(inner, _) => root_local(inner),
+                _ => None,
+            }
+        }
+        fn collect_reads(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+            if let Some(id) = root_local(expr) {
+                out.insert(id);
+                return;
+            }
+            if let TypedExprKind::Tuple(items) | TypedExprKind::Array(items) = &expr.kind {
+                for item in items {
+                    collect_reads(item, out);
+                }
+            }
+        }
+        fn collect_moved_by_value(
+            checker: &Checker<'_>,
+            expr: &TypedExpr,
+            out: &mut BTreeSet<usize>,
+        ) {
+            if let Some(id) = root_local(expr) {
+                let ty = checker.inference.resolve(&expr.ty);
+                if !ty.is_copy(&checker.types) && !checker.inference.is_numeric_literal(&ty) {
+                    out.insert(id);
+                }
+                return;
+            }
+            if let TypedExprKind::Tuple(items) | TypedExprKind::Array(items) = &expr.kind {
+                for item in items {
+                    collect_moved_by_value(checker, item, out);
+                }
+            }
+        }
+        let mut rhs_reads = BTreeSet::new();
+        let mut key_reads = BTreeSet::new();
+        let mut rhs_moved = BTreeSet::new();
+        let mut key_moved = BTreeSet::new();
+        collect_reads(rhs, &mut rhs_reads);
+        collect_reads(key, &mut key_reads);
+        collect_moved_by_value(self, rhs, &mut rhs_moved);
+        if let TypedExprKind::Tuple(items) | TypedExprKind::Array(items) = &key.kind {
+            for item in items {
+                collect_moved_by_value(self, item, &mut key_moved);
+            }
+        }
+        rhs_moved.is_disjoint(&key_reads) && key_moved.is_disjoint(&rhs_reads)
+    }
+
+    pub(in crate::check) fn callable_effect(
+        &mut self,
+        mut value: TypedExpr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let actual = self.inference.resolve(&value.ty);
+        let expected = self.inference.resolve(expected);
+        let (Some(actual), Some(expected)) = (actual.function_purity(), expected.function_purity())
+        else {
+            return Ok(value);
+        };
+        if actual == expected || !expected {
+            return Ok(value);
+        }
+        if expected
+            && !matches!(
+                value.kind,
+                TypedExprKind::Function(_)
+                    | TypedExprKind::GenericFunction(..)
+                    | TypedExprKind::Lambda { .. }
+                    | TypedExprKind::Closure(..)
+                    | TypedExprKind::Method(..)
+                    | TypedExprKind::TypeFunction { .. }
+            )
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ImpureCallbackForPureContract,
+                "an unknown ordinary callback cannot satisfy a pure function contract; pass a pure callback or a closed function",
+                value.span,
+            ));
+        }
+        value.ty = self.inference.resolve(&value.ty);
+        value.ty.set_function_purity(expected);
+        self.pure_values = true;
+        Ok(value)
+    }
+
+    pub(in crate::check) fn callback_adapter(
+        &mut self,
+        value: TypedExpr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let actual = self.inference.resolve(&value.ty);
+        let Type::Function(actual_parameters, actual_result) = &actual else {
+            return Ok(value);
+        };
+        let Type::Function(expected_parameters, expected_result) = expected else {
+            return Ok(value);
+        };
+        let mut exact = self.inference.clone();
+        if exact
+            .unify(&actual, expected, &self.types, value.span)
+            .is_ok()
+        {
+            self.inference = exact;
+            return Ok(value);
+        }
+        if actual_parameters.len() != expected_parameters.len() {
+            return Ok(value);
+        }
+        let mut trial = self.inference.clone();
+        let mut adapted = false;
+        for (actual, expected) in actual_parameters.iter().zip(expected_parameters.iter()) {
+            let (actual, expected) = match (actual, expected) {
+                (Type::Reference(inner, false), expected)
+                    if !matches!(expected, Type::Reference(..)) =>
+                {
+                    adapted = true;
+                    (inner.as_ref(), expected)
+                }
+                (actual, Type::Reference(inner, false))
+                    if !matches!(actual, Type::Reference(..)) =>
+                {
+                    adapted = true;
+                    (actual, inner.as_ref())
+                }
+                _ => (actual, expected),
+            };
+            if trial
+                .unify(actual, expected, &self.types, value.span)
+                .is_err()
+            {
+                return Ok(value);
+            }
+        }
+        if !adapted
+            || trial
+                .unify(actual_result, expected_result, &self.types, value.span)
+                .is_err()
+        {
+            return Ok(value);
+        }
+        self.inference = trial;
+        let span = value.span;
+        let captured = self.callback_local(self.inference.resolve(&value.ty), span);
+        let mut parameters = Vec::new();
+        let mut arguments = Vec::new();
+        for (parameter, actual) in expected_parameters.iter().zip(actual_parameters.iter()) {
+            let parameter = self.callback_local(self.inference.resolve(parameter), span);
+            let value = TypedExpr {
+                kind: TypedExprKind::Local(parameter.id),
+                ty: parameter.ty.clone(),
+                span,
+            };
+            arguments.push(self.coerce_argument(value, actual)?);
+            parameters.push(parameter);
+        }
+        let result = self.inference.resolve(expected_result);
+        let callback = TypedExpr {
+            kind: TypedExprKind::Local(captured.id),
+            ty: captured.ty.clone(),
+            span,
+        };
+        let lambda = TypedExpr {
+            kind: TypedExprKind::Lambda {
+                parameters,
+                captures: vec![captured.clone()],
+                body: Box::new(TypedExpr {
+                    kind: TypedExprKind::Call(Box::new(callback), arguments),
+                    ty: result,
+                    span,
+                }),
+                owned: false,
+                recursive: Vec::new(),
+            },
+            ty: self.inference.resolve(expected),
+            span,
+        };
+        Ok(TypedExpr {
+            ty: lambda.ty.clone(),
+            kind: TypedExprKind::Block {
+                bindings: vec![(captured, value)],
+                result: Box::new(lambda),
+            },
+            span,
+        })
+    }
+
+    /// Whether `actual`, open only in number literal types (as `ref {integer}`
+    /// is), can still become `expected`; such a value is not a reference.
+    pub(in crate::check) fn literal_match(&self, actual: &Type, expected: &Type) -> bool {
+        fn closed(checker: &Checker<'_>, ty: &Type, open: &mut bool) -> bool {
+            match ty {
+                Type::Infer(_) => {
+                    *open = true;
+                    checker.inference.is_numeric_literal(ty)
+                }
+                Type::Partial(_) | Type::Application(..) => false,
+                Type::Array(ty)
+                | Type::ArrayView(ty)
+                | Type::FixedArray(ty, _)
+                | Type::List(ty)
+                | Type::Vec(ty)
+                | Type::Once(ty)
+                | Type::FnPtr(ty)
+                | Type::Shared(ty, _)
+                | Type::Reference(ty, _) => closed(checker, ty, open),
+                Type::Function(parameters, result) => {
+                    parameters.iter().all(|ty| closed(checker, ty, open))
+                        && closed(checker, result, open)
+                }
+                Type::Tuple(types) => types.iter().all(|ty| closed(checker, ty, open)),
+                Type::Record(_, types) | Type::Union(_, types) => {
+                    types.iter().all(|ty| closed(checker, ty, open))
+                }
+                _ => true,
+            }
+        }
+        let actual = self.inference.resolve(actual);
+        let mut open = false;
+        if !closed(self, &actual, &mut open) || !open {
+            return false;
+        }
+        let mut trial = self.inference.clone();
+        trial
+            .unify(&actual, expected, &self.types, Span::default())
+            .is_ok()
+    }
+
+    pub(in crate::check) fn require_mutable_reference(place: &TypedExpr) -> Result<(), Diagnostic> {
+        let mut cur = place;
+        while let TypedExprKind::Dereference(reference) = &cur.kind {
+            if matches!(reference.ty, Type::Reference(_, false)) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MutateThroughSharedReference,
+                    "cannot mutate or exclusively reborrow through a shared reference",
+                    place.span,
+                ));
+            }
+            cur = reference;
+        }
+        Ok(())
+    }
+
+    pub(in crate::check) fn autoderef(mut value: TypedExpr) -> TypedExpr {
+        while let Some(ty) = value.ty.dereferenced() {
+            let span = value.span;
+            value = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(value)),
+                ty,
+                span,
+            };
+        }
+        value
+    }
+
+    /// Types `$"a{x}b"`: every hole is borrowed, never consumed, and shown
+    /// by `Display.display`; the pieces are joined into one string at run time.
+    #[inline(never)]
+    pub(in crate::check) fn unary_expression_today_with_soft(
+        &mut self,
+        operator: UnaryOp,
+        operand: &Expr,
+        expected: Option<&Type>,
+        outer_soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let neg_oei = (operator == UnaryOp::Negate)
+            .then(|| self.classes.class_id("Neg").unwrap())
+            .filter(|&cid| self.classes.has_oei(cid));
+        if let Some(cid) = neg_oei {
+            self.soft_hint_class = Some(cid);
+        }
+        if operator == UnaryOp::Negate {
+            let rat_bits = match &operand.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    expected.and_then(|t| match self.inference.resolve(t) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(text, _) => text.clone(),
+                    _ => unreachable!(),
+                };
+                let pair = crate::numeric::rational_literal(&raw_text, bits, true, span)?;
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    expected,
+                    outer_soft,
+                    span,
+                );
+            }
+        }
+        if operator == UnaryOp::Negate
+            && let Some(Type::FixedPoint(bits, scale)) = expected.map(|t| self.inference.resolve(t))
+        {
+            let ty = Type::FixedPoint(bits, scale.clone());
+            match &operand.kind {
+                ExprKind::Integer(val, None) => {
+                    let kind = match *scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            &val.to_string(),
+                            bits,
+                            s,
+                            true,
+                            span,
+                        )?),
+                        _ => TypedExprKind::GenericInteger(*val, true),
+                    };
+                    return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
+                }
+                ExprKind::Float(text, None) => {
+                    let kind = match *scale {
+                        Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            text, bits, s, true, span,
+                        )?),
+                        _ => TypedExprKind::Unary(
+                            UnaryOp::Negate,
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::GenericFloat(text.clone()),
+                                ty: ty.clone(),
+                                span: operand.span,
+                            }),
+                        ),
+                    };
+                    return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
+                }
+                _ => {}
+            }
+        }
+        let operand = self.expression(operand, expected)?;
+        if operator == UnaryOp::Not {
+            self.same(&operand.ty, &Type::Bool, span)?;
+        } else if let Some(cid) = neg_oei
+            && !operand.ty.contains_error()
+        {
+            let op_ty = self.inference.resolve(&operand.ty);
+            if !self
+                .classes
+                .has_same_type_operator_head(cid, &op_ty, &self.types)
+                && polymorph::Classes::is_named_non_builtin_type(&op_ty, self.names)
+                && let Some(resolved) = self.classes.resolve_operator(
+                    cid,
+                    "-",
+                    &op_ty,
+                    None,
+                    &mut self.inference,
+                    &self.constraints,
+                    &self.types,
+                    self.names,
+                    span,
+                )?
+            {
+                let (call_kind, out_ty) =
+                    self.build_oei_call(resolved, vec![(operand, false)], span)?;
+                return self
+                    .finish_expression_with_soft(call_kind, out_ty, expected, outer_soft, span);
+            }
+            self.require("Neg", operand.ty.clone(), span)?;
+        } else {
+            self.require(
+                if operator == UnaryOp::Negate {
+                    "Neg"
+                } else {
+                    "Bits"
+                },
+                operand.ty.clone(),
+                span,
+            )?;
+        }
+        let ty = operand.ty.clone();
+        let kind = TypedExprKind::Unary(operator, Box::new(operand));
+        let (kind, ty) = if operator == UnaryOp::Negate && self.checked_arithmetic {
+            Self::checked_kind(kind, &ty, span)
+        } else {
+            (kind, ty)
+        };
+        self.finish_expression_with_soft(kind, ty, expected, outer_soft, span)
+    }
+
+    /// A40: `Some(T)` when `ty` resolves to `ref T` or `ref mut T` and the head of `T` is known
+    /// (neither a type variable nor an unresolved inference variable / open application). Strips
+    /// at most one reference level.
+    pub(crate) fn reference_operand(&self, ty: &Type) -> Option<Type> {
+        let resolved = self.inference.resolve(ty);
+        let Type::Reference(inner, _) = resolved else {
+            return None;
+        };
+        let inner = self.inference.resolve(&inner);
+        if matches!(
+            inner,
+            Type::Variable(_) | Type::Infer(_) | Type::Application(..) | Type::Partial(_)
+        ) {
+            return None;
+        }
+        Some(inner)
+    }
+
+    pub(in crate::check) fn begin_watermark(&mut self) -> CheckerWatermark {
+        CheckerWatermark {
+            inference: self.inference.begin_watermark(),
+            constraints_len: self.constraints.len(),
+            members_len: self.members.len(),
+            scopes_len: self.scopes.len(),
+            old_locals_len: self.old_locals.len(),
+            open_locals_len: self.open_locals.len(),
+            next_local: self.next_local,
+            normal_loop_depth: self.normal_loop_depth,
+            computation_depth: self.computation_depth,
+            undecided_borrows_len: self.undecided_borrows.len(),
+            undecided_compound_targets_len: self.undecided_compound_targets.len(),
+            undecided_compound_elements_len: self.undecided_compound_elements.len(),
+            compound_assigns_len: self.compound_assigns.len(),
+            compound_calls_len: self.compound_calls.len(),
+            compound_blocks_len: self.compound_blocks.len(),
+            compound_element_helps_len: self.compound_element_helps.len(),
+            chained_window_helps_len: self.chained_window_helps.len(),
+            symbolic_borrows_len: self.symbolic_borrows.len(),
+            reference_borrows_len: self.reference_borrows.len(),
+            format_specs_len: self.format_specs.len(),
+            use_bindings_len: self.use_bindings.len(),
+            piped: self.piped.clone(),
+            operand_len: self.operand.len(),
+            integer_literals_len: self.integer_literals.len(),
+            families_len: self.families.len(),
+            coverage_len: self.coverage.len(),
+            shadowing_warnings_len: self.shadowing_warnings.len(),
+            contract_warnings_len: self.contract_warnings.len(),
+            range_warnings_len: self.range_warnings.len(),
+            poisoned: self.poisoned,
+            recovering: self.recovering,
+            recovered_len: self.recovered.len(),
+            indexing: self.indexing,
+            name_uses_len: self.name_uses.len(),
+            checked_arithmetic: self.checked_arithmetic,
+            dyn_callee: self.dyn_callee,
+            holes_searched: self.holes_searched,
+            call_constraints_len: self.call_constraints.len(),
+            soft_hint_class: self.soft_hint_class,
+        }
+    }
+
+    pub(in crate::check) fn commit_watermark(&mut self, mark: CheckerWatermark) {
+        self.inference.commit_watermark(mark.inference);
+    }
+
+    pub(in crate::check) fn rollback_watermark(&mut self, mark: CheckerWatermark) {
+        self.inference.rollback_watermark(mark.inference);
+        self.constraints.truncate(mark.constraints_len);
+        self.members.truncate(mark.members_len);
+        self.scopes.truncate(mark.scopes_len);
+        self.old_locals.truncate(mark.old_locals_len);
+        self.open_locals.truncate(mark.open_locals_len);
+        if self.next_local > mark.next_local {
+            let limit = mark.next_local;
+            for scope in &mut self.scopes {
+                scope.retain(|_, local| local.id < limit);
+            }
+            self.borrowed.retain(|&id| id < limit);
+            self.mutable_locals.retain(|&id| id < limit);
+            self.default_reads.retain(|&id, _| id < limit);
+            self.read_value_parameters.retain(|&id| id < limit);
+            self.next_local = limit;
+        }
+        self.normal_loop_depth = mark.normal_loop_depth;
+        self.computation_depth = mark.computation_depth;
+        self.undecided_borrows.truncate(mark.undecided_borrows_len);
+        self.undecided_compound_targets
+            .truncate(mark.undecided_compound_targets_len);
+        self.undecided_compound_elements
+            .truncate(mark.undecided_compound_elements_len);
+        self.compound_assigns.truncate(mark.compound_assigns_len);
+        self.compound_calls.truncate(mark.compound_calls_len);
+        self.compound_blocks.truncate(mark.compound_blocks_len);
+        self.compound_element_helps
+            .truncate(mark.compound_element_helps_len);
+        self.chained_window_helps
+            .truncate(mark.chained_window_helps_len);
+        self.symbolic_borrows.truncate(mark.symbolic_borrows_len);
+        self.reference_borrows.truncate(mark.reference_borrows_len);
+        self.format_specs.truncate(mark.format_specs_len);
+        self.use_bindings.truncate(mark.use_bindings_len);
+        self.piped = mark.piped;
+        self.operand.truncate(mark.operand_len);
+        self.integer_literals.truncate(mark.integer_literals_len);
+        self.families.truncate(mark.families_len);
+        self.coverage.truncate(mark.coverage_len);
+        self.shadowing_warnings
+            .truncate(mark.shadowing_warnings_len);
+        self.contract_warnings.truncate(mark.contract_warnings_len);
+        self.range_warnings.truncate(mark.range_warnings_len);
+        self.poisoned = mark.poisoned;
+        self.recovering = mark.recovering;
+        self.recovered.truncate(mark.recovered_len);
+        self.indexing = mark.indexing;
+        self.name_uses.truncate(mark.name_uses_len);
+        self.checked_arithmetic = mark.checked_arithmetic;
+        self.dyn_callee = mark.dyn_callee;
+        self.holes_searched = mark.holes_searched;
+        self.call_constraints.truncate(mark.call_constraints_len);
+        self.soft_hint_class = mark.soft_hint_class;
+    }
+
+    pub(in crate::check) fn has_dead_ref_constraint(&self, from: usize) -> bool {
+        self.constraints[from..].iter().any(|c| {
+            let resolved = self.inference.resolve(&c.ty);
+            self.reference_operand(&resolved).is_some()
+                && !self
+                    .classes
+                    .has_direct_candidate(c.class, &resolved, &self.types)
+        })
+    }
+
+    pub(in crate::check) fn has_unsatisfied_trial_constraint(&self, from: usize) -> bool {
+        self.constraints[from..].iter().any(|c| {
+            let resolved = self.inference.resolve(&c.ty);
+            let resolved = self
+                .inference
+                .numeric_default(&resolved)
+                .unwrap_or(resolved);
+            if matches!(resolved, Type::Infer(_) | Type::Variable(_) | Type::Error) {
+                return false;
+            }
+            !self
+                .classes
+                .has_direct_candidate(c.class, &resolved, &self.types)
+        })
+    }
+
+    pub(in crate::check) fn try_operator_with_a40_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        is_binary: bool,
+        outer_soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let mark = self.begin_watermark();
+        self.in_a40_tree = true;
+        let today_res = if is_binary {
+            self.binary_expression_today_with_soft(expression, expected, outer_soft)
+        } else {
+            let ExprKind::Unary(op, operand) = &expression.kind else {
+                unreachable!()
+            };
+            self.unary_expression_today_with_soft(
+                *op,
+                operand,
+                expected,
+                outer_soft,
+                expression.span,
+            )
+        };
+        self.in_a40_tree = false;
+
+        let failed_e1003_e1005 = match &today_res {
+            Err(e) => matches!(e.code, "E1003" | "E1005"),
+            Ok(_) => {
+                self.recovered.len() > mark.recovered_len
+                    && self.recovered[mark.recovered_len..]
+                        .iter()
+                        .any(|e| matches!(e.code, "E1003" | "E1005"))
+            }
+        };
+        let dead_ref = today_res.is_ok()
+            && self.recovered.len() == mark.recovered_len
+            && self.has_dead_ref_constraint(mark.constraints_len);
+        if !failed_e1003_e1005 && !dead_ref {
+            self.commit_watermark(mark);
+            return today_res;
+        }
+
+        self.rollback_watermark(mark);
+        let trial_mark = self.begin_watermark();
+        self.in_a40_trial = true;
+        self.recovering = false;
+        self.inference.set_quiet(true);
+        let a40_res = if is_binary {
+            self.a40_binary_inner(expression, expected, false, outer_soft)
+                .map(|(e, _)| e)
+        } else {
+            self.a40_unary_inner(expression, expected, false, outer_soft)
+                .map(|(e, _)| e)
+        };
+        self.in_a40_trial = false;
+
+        if let Ok(a40_expr) = a40_res
+            && self.recovered.len() == trial_mark.recovered_len
+            && !self.has_unsatisfied_trial_constraint(trial_mark.constraints_len)
+        {
+            self.commit_watermark(trial_mark);
+            return Ok(a40_expr);
+        }
+
+        self.rollback_watermark(trial_mark);
+        self.in_a40_tree = true;
+        let replay = if is_binary {
+            self.binary_expression_today_with_soft(expression, expected, outer_soft)
+        } else {
+            let ExprKind::Unary(op, operand) = &expression.kind else {
+                unreachable!()
+            };
+            self.unary_expression_today_with_soft(
+                *op,
+                operand,
+                expected,
+                outer_soft,
+                expression.span,
+            )
+        };
+        self.in_a40_tree = false;
+        replay
+    }
+
+    pub(in crate::check) fn constraints_mention(&self, root: usize) -> bool {
+        self.constraints
+            .iter()
+            .any(|c| self.inference.mentions(&c.ty, root))
+            || self
+                .members
+                .iter()
+                .any(|m| self.inference.mentions(&m.receiver, root))
+    }
+
+    pub(in crate::check) fn is_isolated_open_expected(&mut self, expected: Option<&Type>) -> bool {
+        let Some(exp) = expected else {
+            return false;
+        };
+        let resolved = self.inference.resolve(exp);
+        let Type::Infer(root) = resolved else {
+            return false;
+        };
+        !self.inference.is_numeric_literal(&resolved)
+            && !self.locals_mention(root)
+            && !self.constraints_mention(root)
+    }
+
+    pub(in crate::check) fn is_a40_nested_operator(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Binary(op, _, _) => *op != BinaryOp::Pipe,
+            ExprKind::Unary(UnaryOp::Negate, inner) => {
+                !matches!(inner.kind, ExprKind::Integer(..) | ExprKind::BigInt(_))
+            }
+            ExprKind::Unary(UnaryOp::Not | UnaryOp::BitNot, _) => true,
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn is_a40_literal(expr: &Expr) -> bool {
+        if Self::untyped_number(expr) {
+            return true;
+        }
+        match &expr.kind {
+            ExprKind::Integer(..)
+            | ExprKind::Float(..)
+            | ExprKind::BigInt(_)
+            | ExprKind::String(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Utf8Char(_) => true,
+            ExprKind::Unary(UnaryOp::Negate, inner) => {
+                matches!(inner.kind, ExprKind::Integer(..) | ExprKind::BigInt(_))
+            }
+            _ => false,
+        }
+    }
+
+    /// Checks one operand in the A40 trial. Returns `(typed_operand, self_stripped, sibling_stripped)`.
+    pub(in crate::check) fn a40_check_operand(
+        &mut self,
+        expr: &Expr,
+        hint: Option<&Type>,
+        hint_is_sibling: bool,
+        soft_class: Option<usize>,
+    ) -> Result<(TypedExpr, bool, bool), Diagnostic> {
+        if Self::is_a40_nested_operator(expr) {
+            let (typed, sib_stripped) = match &expr.kind {
+                ExprKind::Binary(..) => {
+                    self.a40_binary_inner(expr, hint, hint_is_sibling, soft_class)?
+                }
+                ExprKind::Unary(..) => {
+                    self.a40_unary_inner(expr, hint, hint_is_sibling, soft_class)?
+                }
+                _ => unreachable!(),
+            };
+            return Ok((typed, false, sib_stripped));
+        }
+
+        if Self::is_a40_literal(expr) {
+            if let Some(h) = hint {
+                let h_res = self.inference.resolve(h);
+                if (hint_is_sibling || Self::untyped_number(expr))
+                    && let Some(stripped_h) = self.reference_operand(&h_res)
+                    && hint_is_sibling
+                {
+                    self.soft_hint_class = soft_class;
+                    let typed = self.expression(expr, Some(&stripped_h))?;
+                    return Ok((typed, false, true));
+                }
+            }
+            self.soft_hint_class = soft_class;
+            let typed = self.expression(expr, hint)?;
+            return Ok((typed, false, false));
+        }
+
+        if matches!(
+            expr.kind,
+            ExprKind::If { .. }
+                | ExprKind::IfLet(..)
+                | ExprKind::Match { .. }
+                | ExprKind::Try(_)
+                | ExprKind::Block { .. }
+                | ExprKind::Lambda(..)
+        ) {
+            self.soft_hint_class = soft_class;
+            let typed = self.expression(expr, hint)?;
+            return Ok((typed, false, false));
+        }
+
+        // Value / place / call expression: check without hint first (or for calls, try with hint
+        // first if not an isolated open var / ref sibling, falling back to `None` on mismatch).
+        let typed = if matches!(expr.kind, ExprKind::Call(..))
+            && let Some(h) = hint
+            && !(hint_is_sibling && self.reference_operand(h).is_some())
+        {
+            let sub = self.begin_watermark();
+            self.soft_hint_class = soft_class;
+            match self.expression(expr, Some(h)) {
+                Ok(ok) if !self.has_dead_ref_constraint(sub.constraints_len) => {
+                    self.commit_watermark(sub);
+                    return Ok((ok, false, false));
+                }
+                _ => {
+                    self.rollback_watermark(sub);
+                    self.expression(expr, None)?
+                }
+            }
+        } else {
+            self.expression(expr, None)?
+        };
+
+        let Some(h) = hint else {
+            return Ok((typed, false, false));
+        };
+        let actual = self.inference.resolve(&typed.ty);
+        let h_res = self.inference.resolve(h);
+
+        // Defer isolated open expected type on reference operands (`Some (a + b)`).
+        if !hint_is_sibling
+            && self.reference_operand(&actual).is_some()
+            && self.is_isolated_open_expected(Some(&h_res))
+        {
+            return Ok((typed, false, false));
+        }
+
+        if let Some(cid) = soft_class {
+            let eff_act = self
+                .reference_operand(&actual)
+                .unwrap_or_else(|| actual.clone());
+            let eff_exp = self
+                .reference_operand(&h_res)
+                .unwrap_or_else(|| h_res.clone());
+            if self.is_soft_operator_hint(cid, &eff_act, &eff_exp)
+                && !self.unifies_respecting_constraints(&actual, &h_res)
+                && self
+                    .reference_operand(&actual)
+                    .is_none_or(|sa| !self.unifies_respecting_constraints(&sa, &h_res))
+                && !(hint_is_sibling
+                    && self.reference_operand(&h_res).is_some_and(|sh| {
+                        self.unifies_respecting_constraints(&actual, &sh)
+                            || self
+                                .reference_operand(&actual)
+                                .is_some_and(|sa| self.unifies_respecting_constraints(&sa, &sh))
+                    }))
+            {
+                return Ok((typed, false, false));
+            }
+        }
+
+        if self.unifies_respecting_constraints(&actual, &h_res) {
+            self.same(&actual, &h_res, typed.span)?;
+            return Ok((typed, false, false));
+        }
+
+        // (1-a): strip `actual` (`ref T` -> `T`) against `h_res`.
+        if let Some(sa) = self.reference_operand(&actual)
+            && self.unifies_respecting_constraints(&sa, &h_res)
+        {
+            self.same(&sa, &h_res, typed.span)?;
+            return Ok((typed, true, false));
+        }
+
+        // (1-b): strip sibling `h_res` (`ref S` -> `S`) against `actual` or stripped `actual`.
+        if hint_is_sibling && let Some(sh) = self.reference_operand(&h_res) {
+            if self.unifies_respecting_constraints(&actual, &sh) {
+                self.same(&actual, &sh, typed.span)?;
+                return Ok((typed, false, true));
+            }
+            if let Some(sa) = self.reference_operand(&actual)
+                && self.unifies_respecting_constraints(&sa, &sh)
+            {
+                self.same(&sa, &sh, typed.span)?;
+                return Ok((typed, true, true));
+            }
+        }
+
+        self.same(&actual, &h_res, typed.span)?;
+        Ok((typed, false, false))
+    }
+
+    pub(in crate::check) fn wrap_stripped_operand(
+        operand: TypedExpr,
+        target_ty: Type,
+        direct_deref: bool,
+    ) -> TypedExpr {
+        let span = operand.span;
+        TypedExpr {
+            kind: if direct_deref {
+                TypedExprKind::Dereference(Box::new(operand))
+            } else {
+                TypedExprKind::ReferenceOperand(Box::new(operand))
+            },
+            ty: target_ty,
+            span,
+        }
+    }
+
+    pub(in crate::check) fn a40_binary_inner(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        expected_is_sibling: bool,
+        outer_soft: Option<usize>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let ExprKind::Binary(operator, left_ast, right_ast) = &expression.kind else {
+            unreachable!()
+        };
+        let op = *operator;
+        let oei_class = Self::is_oei_binary_op(op)
+            .then(|| self.classes.class_id(polymorph::binary_class(op)).unwrap())
+            .filter(|&cid| self.classes.has_oei(cid));
+        let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
+        let mut parent_sibling_stripped = false;
+        let adjusted_expected = if expected_is_sibling
+            && let Some(ref exp) = resolved_expected
+            && let Some(stripped_exp) = self.reference_operand(exp)
+        {
+            let keep_ref = matches!(
+                op,
+                BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+                    | BinaryOp::ShiftRightUnsigned
+            ) && self.classes.has_direct_candidate(
+                self.classes.class_id("Bits").unwrap(),
+                exp,
+                &self.types,
+            );
+            if !keep_ref {
+                parent_sibling_stripped = true;
+                Some(stripped_exp)
+            } else {
+                Some(exp.clone())
+            }
+        } else {
+            resolved_expected.clone()
+        };
+
+        let pass_down = !matches!(
+            op,
+            BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+                | BinaryOp::And
+                | BinaryOp::Or
+        );
+        let isolated_open = pass_down && self.is_isolated_open_expected(adjusted_expected.as_ref());
+        let child_hint = if pass_down && !isolated_open {
+            adjusted_expected.as_ref()
+        } else {
+            None
+        };
+
+        let (mut left, mut left_stripped, mut right, mut right_stripped) =
+            if Self::untyped_number(left_ast) && !Self::untyped_number(right_ast) {
+                let (right, mut r_strip, from_parent) =
+                    self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
+                parent_sibling_stripped |= from_parent;
+                let mut r_eff = if r_strip {
+                    self.reference_operand(&right.ty).unwrap()
+                } else {
+                    self.inference.resolve(&right.ty)
+                };
+                if let Some(cid) = oei_class {
+                    if !r_strip
+                        && let Some(sr) = self.reference_operand(&r_eff)
+                        && !self
+                            .classes
+                            .has_same_type_operator_head(cid, &r_eff, &self.types)
+                    {
+                        r_strip = true;
+                        r_eff = sr;
+                    }
+                    let (is_flt, int_info, lit_text) = Self::untyped_number_info(left_ast);
+                    if let Some(lh) = self.classes.operator_literal_hint(
+                        cid,
+                        Self::binary_op_symbol(op),
+                        &r_eff,
+                        true,
+                        is_flt,
+                        int_info,
+                        &lit_text,
+                        &mut self.inference,
+                        &self.constraints,
+                        &self.types,
+                        self.names,
+                        expression.span,
+                    )? {
+                        let left = self.check_oei_literal(left_ast, &lh)?;
+                        (left, false, right, r_strip)
+                    } else {
+                        let (left, l_strip, strip_r) =
+                            self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+                        r_strip |= strip_r;
+                        (left, l_strip, right, r_strip)
+                    }
+                } else {
+                    let (left, l_strip, strip_r) =
+                        self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+                    r_strip |= strip_r;
+                    (left, l_strip, right, r_strip)
+                }
+            } else if !Self::untyped_number(left_ast)
+                && Self::untyped_number(right_ast)
+                && let Some(cid) = oei_class
+            {
+                let (left, mut l_strip, from_parent) =
+                    self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
+                parent_sibling_stripped |= from_parent;
+                let mut l_eff = if l_strip {
+                    self.reference_operand(&left.ty).unwrap()
+                } else {
+                    self.inference.resolve(&left.ty)
+                };
+                if !l_strip
+                    && let Some(sl) = self.reference_operand(&l_eff)
+                    && !self
+                        .classes
+                        .has_same_type_operator_head(cid, &l_eff, &self.types)
+                {
+                    l_strip = true;
+                    l_eff = sl;
+                }
+                let (is_flt, int_info, lit_text) = Self::untyped_number_info(right_ast);
+                if let Some(rh) = self.classes.operator_literal_hint(
+                    cid,
+                    Self::binary_op_symbol(op),
+                    &l_eff,
+                    false,
+                    is_flt,
+                    int_info,
+                    &lit_text,
+                    &mut self.inference,
+                    &self.constraints,
+                    &self.types,
+                    self.names,
+                    expression.span,
+                )? {
+                    let right = self.check_oei_literal(right_ast, &rh)?;
+                    (left, l_strip, right, false)
+                } else {
+                    let marked = self.operand_results(right_ast);
+                    let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
+                    self.operand.truncate(marked);
+                    let (right, r_strip, strip_l) = res?;
+                    l_strip |= strip_l;
+                    (left, l_strip, right, r_strip)
+                }
+            } else {
+                let (left, mut l_strip, from_parent) =
+                    self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
+                parent_sibling_stripped |= from_parent;
+                let l_eff = if l_strip {
+                    self.reference_operand(&left.ty).unwrap()
+                } else {
+                    self.inference.resolve(&left.ty)
+                };
+                let marked = self.operand_results(right_ast);
+                let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
+                self.operand.truncate(marked);
+                let (right, r_strip, strip_l) = res?;
+                l_strip |= strip_l;
+                (left, l_strip, right, r_strip)
+            };
+
+        let mut left_eff = if left_stripped {
+            self.reference_operand(&left.ty).unwrap()
+        } else {
+            self.inference.resolve(&left.ty)
+        };
+        let mut right_eff = if right_stripped {
+            self.reference_operand(&right.ty).unwrap()
+        } else {
+            self.inference.resolve(&right.ty)
+        };
+
+        if let Some(cid) = oei_class {
+            let classes = self.classes;
+            let types = self.types;
+            let same_head = |l: &Type, trial: &polymorph::Inference| {
+                let t = trial.resolve(l);
+                classes.has_same_type_operator_head(cid, &t, &types)
+            };
+            let same_pair = if self
+                .inference
+                .unifies(&right_eff, &left_eff, &types, |tr| same_head(&left_eff, tr))
+            {
+                true
+            } else if !left_stripped
+                && let Some(sl) = self.reference_operand(&left_eff)
+                && self
+                    .inference
+                    .unifies(&right_eff, &sl, &types, |tr| same_head(&sl, tr))
+            {
+                left_stripped = true;
+                left_eff = sl;
+                true
+            } else if !right_stripped
+                && let Some(sr) = self.reference_operand(&right_eff)
+                && self
+                    .inference
+                    .unifies(&sr, &left_eff, &types, |tr| same_head(&left_eff, tr))
+            {
+                right_stripped = true;
+                right_eff = sr;
+                true
+            } else if !left_stripped
+                && !right_stripped
+                && let (Some(sl), Some(sr)) = (
+                    self.reference_operand(&left_eff),
+                    self.reference_operand(&right_eff),
+                )
+                && self
+                    .inference
+                    .unifies(&sr, &sl, &types, |tr| same_head(&sl, tr))
+            {
+                left_stripped = true;
+                right_stripped = true;
+                left_eff = sl;
+                right_eff = sr;
+                true
+            } else {
+                false
+            };
+
+            if !same_pair {
+                if !left_stripped
+                    && let Some(sl) = self.reference_operand(&left_eff)
+                    && !self
+                        .classes
+                        .has_same_type_operator_head(cid, &left_eff, &self.types)
+                {
+                    left_stripped = true;
+                    left_eff = sl;
+                }
+                if !right_stripped
+                    && let Some(sr) = self.reference_operand(&right_eff)
+                    && !self
+                        .classes
+                        .has_same_type_operator_head(cid, &right_eff, &self.types)
+                {
+                    right_stripped = true;
+                    right_eff = sr;
+                }
+                let left_known = !matches!(left_eff, Type::Infer(_))
+                    || (Self::untyped_number(left_ast)
+                        && self.inference.is_numeric_literal(&left_eff));
+                let right_known = !matches!(right_eff, Type::Infer(_))
+                    || (Self::untyped_number(right_ast)
+                        && self.inference.is_numeric_literal(&right_eff));
+                if (polymorph::Classes::can_dispatch_oei(&left_eff, self.names)
+                    || polymorph::Classes::can_dispatch_oei(&right_eff, self.names))
+                    && left_known
+                    && right_known
+                    && let Some(resolved) = self.classes.resolve_operator(
+                        cid,
+                        Self::binary_op_symbol(op),
+                        &left_eff,
+                        Some(&right_eff),
+                        &mut self.inference,
+                        &self.constraints,
+                        &self.types,
+                        self.names,
+                        expression.span,
+                    )?
+                {
+                    let (call_kind, out_ty) = self.build_oei_call(
+                        resolved,
+                        vec![(left, left_stripped), (right, right_stripped)],
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        call_kind,
+                        out_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
+            }
+        }
+
+        // Stage 2: unify right and left.
+        if self
+            .inference
+            .unifies(&right_eff, &left_eff, &self.types, |_| true)
+        {
+            self.same(&right_eff, &left_eff, right.span)?;
+        } else if !left_stripped
+            && let Some(sl) = self.reference_operand(&left_eff)
+            && self
+                .inference
+                .unifies(&right_eff, &sl, &self.types, |_| true)
+        {
+            left_stripped = true;
+            left_eff = sl;
+            self.same(&right_eff, &left_eff, right.span)?;
+        } else if !right_stripped
+            && let Some(sr) = self.reference_operand(&right_eff)
+            && self
+                .inference
+                .unifies(&sr, &left_eff, &self.types, |_| true)
+        {
+            right_stripped = true;
+            right_eff = sr;
+            self.same(&right_eff, &left_eff, right.span)?;
+        } else if !left_stripped
+            && !right_stripped
+            && let (Some(sl), Some(sr)) = (
+                self.reference_operand(&left_eff),
+                self.reference_operand(&right_eff),
+            )
+            && self.inference.unifies(&sr, &sl, &self.types, |_| true)
+        {
+            left_stripped = true;
+            right_stripped = true;
+            left_eff = sl;
+            right_eff = sr;
+            self.same(&right_eff, &left_eff, right.span)?;
+        } else {
+            self.same(&right_eff, &left_eff, right.span)?;
+        }
+
+        left_eff = self.inference.resolve(&left_eff);
+        right_eff = self.inference.resolve(&right_eff);
+
+        // Stage 2 (And/Or) & Stage 3 (Class check).
+        let result_ty = if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            if !self
+                .inference
+                .unifies(&left_eff, &Type::Bool, &self.types, |_| true)
+                && !left_stripped
+                && let Some(sl) = self.reference_operand(&left_eff)
+                && self
+                    .inference
+                    .unifies(&sl, &Type::Bool, &self.types, |_| true)
+            {
+                left_stripped = true;
+                left_eff = sl;
+            }
+            if !self
+                .inference
+                .unifies(&right_eff, &Type::Bool, &self.types, |_| true)
+                && !right_stripped
+                && let Some(sr) = self.reference_operand(&right_eff)
+                && self
+                    .inference
+                    .unifies(&sr, &Type::Bool, &self.types, |_| true)
+            {
+                right_stripped = true;
+                right_eff = sr;
+            }
+            self.same(&left_eff, &Type::Bool, expression.span)?;
+            self.same(&right_eff, &Type::Bool, expression.span)?;
+            Type::Bool
+        } else {
+            let class_name = polymorph::binary_class(op);
+            let class_id = self.classes.class_id(class_name).unwrap();
+            if self.reference_operand(&left_eff).is_some()
+                && !self
+                    .classes
+                    .has_direct_candidate(class_id, &left_eff, &self.types)
+                && !left_stripped
+                && !right_stripped
+                && let (Some(sl), Some(sr)) = (
+                    self.reference_operand(&left_eff),
+                    self.reference_operand(&right_eff),
+                )
+            {
+                self.same(&sr, &sl, right.span)?;
+                left_stripped = true;
+                right_stripped = true;
+                left_eff = self.inference.resolve(&sl);
+                right_eff = self.inference.resolve(&sr);
+            }
+            self.require(class_name, left_eff.clone(), expression.span)?;
+            match op {
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual => Type::Bool,
+                _ => left_eff.clone(),
+            }
+        };
+
+        let is_logic = matches!(op, BinaryOp::And | BinaryOp::Or);
+        if left_stripped {
+            left = Self::wrap_stripped_operand(left, self.inference.resolve(&left_eff), is_logic);
+        }
+        if right_stripped {
+            right =
+                Self::wrap_stripped_operand(right, self.inference.resolve(&right_eff), is_logic);
+        }
+
+        let finished = self.finish_binary_with_soft(
+            op,
+            left,
+            right,
+            result_ty,
+            adjusted_expected.as_ref(),
+            outer_soft,
+            expression.span,
+        )?;
+        Ok((finished, parent_sibling_stripped))
+    }
+
+    pub(in crate::check) fn a40_unary_inner(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        expected_is_sibling: bool,
+        outer_soft: Option<usize>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let ExprKind::Unary(operator, operand_ast) = &expression.kind else {
+            unreachable!()
+        };
+        let op = *operator;
+        let neg_oei = (op == UnaryOp::Negate)
+            .then(|| self.classes.class_id("Neg").unwrap())
+            .filter(|&cid| self.classes.has_oei(cid));
+        let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
+        let mut parent_sibling_stripped = false;
+        let adjusted_expected = if expected_is_sibling
+            && let Some(ref exp) = resolved_expected
+            && let Some(stripped_exp) = self.reference_operand(exp)
+        {
+            let keep_ref = op == UnaryOp::BitNot
+                && self.classes.has_direct_candidate(
+                    self.classes.class_id("Bits").unwrap(),
+                    exp,
+                    &self.types,
+                );
+            if !keep_ref {
+                parent_sibling_stripped = true;
+                Some(stripped_exp)
+            } else {
+                Some(exp.clone())
+            }
+        } else {
+            resolved_expected.clone()
+        };
+
+        let isolated_open = self.is_isolated_open_expected(adjusted_expected.as_ref());
+        let child_hint = if !isolated_open {
+            adjusted_expected.as_ref()
+        } else {
+            None
+        };
+
+        if op == UnaryOp::Negate {
+            let rat_bits = match &operand_ast.kind {
+                ExprKind::Float(_, Some(suffix)) => match crate::numeric::primitive(suffix) {
+                    Some(Type::Rational(bits)) => Some(bits),
+                    _ => None,
+                },
+                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                    child_hint.and_then(|ty| match self.inference.resolve(ty) {
+                        Type::Rational(bits) => Some(bits),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(bits) = rat_bits {
+                let raw_text = match &operand_ast.kind {
+                    ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::Float(raw, _) => raw.clone(),
+                    _ => unreachable!(),
+                };
+                let pair =
+                    crate::numeric::rational_literal(&raw_text, bits, true, expression.span)?;
+                let finished = self.finish_expression_with_soft(
+                    TypedExprKind::Rational(Box::new(pair)),
+                    Type::Rational(bits),
+                    adjusted_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )?;
+                return Ok((finished, parent_sibling_stripped));
+            }
+            let fixed_target = child_hint.and_then(|ty| match self.inference.resolve(ty) {
+                Type::FixedPoint(bits, scale_ty) => {
+                    let fixed = Type::FixedPoint(bits, scale_ty);
+                    fixed
+                        .fixed_point_scale()
+                        .map(|(_, scale)| (bits, scale, fixed))
+                }
+                _ => None,
+            });
+            match (&operand_ast.kind, fixed_target) {
+                (ExprKind::Integer(val, None), Some((bits, scale, fixed_ty))) => {
+                    let scaled = crate::numeric::fixed_point_literal(
+                        &val.to_string(),
+                        bits,
+                        scale,
+                        true,
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        TypedExprKind::Int(scaled),
+                        fixed_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
+                (ExprKind::Float(raw, None), Some((bits, scale, fixed_ty))) => {
+                    let scaled = crate::numeric::fixed_point_literal(
+                        raw,
+                        bits,
+                        scale,
+                        true,
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        TypedExprKind::Int(scaled),
+                        fixed_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
+                _ => {}
+            }
+        }
+
+        let (mut operand, mut op_stripped, from_parent) =
+            self.a40_check_operand(operand_ast, child_hint, expected_is_sibling, neg_oei)?;
+        parent_sibling_stripped |= from_parent;
+        let mut op_eff = if op_stripped {
+            self.reference_operand(&operand.ty).unwrap()
+        } else {
+            self.inference.resolve(&operand.ty)
+        };
+
+        if op == UnaryOp::Not {
+            if !self
+                .inference
+                .unifies(&op_eff, &Type::Bool, &self.types, |_| true)
+                && !op_stripped
+                && let Some(so) = self.reference_operand(&op_eff)
+                && self
+                    .inference
+                    .unifies(&so, &Type::Bool, &self.types, |_| true)
+            {
+                op_stripped = true;
+                op_eff = so;
+            }
+            self.same(&op_eff, &Type::Bool, expression.span)?;
+        } else {
+            let class_name = if op == UnaryOp::Negate { "Neg" } else { "Bits" };
+            let class_id = self.classes.class_id(class_name).unwrap();
+            if self.reference_operand(&op_eff).is_some()
+                && !self
+                    .classes
+                    .has_direct_candidate(class_id, &op_eff, &self.types)
+                && !op_stripped
+                && let Some(so) = self.reference_operand(&op_eff)
+            {
+                op_stripped = true;
+                op_eff = so;
+            }
+            if let Some(cid) = neg_oei
+                && !self
+                    .classes
+                    .has_same_type_operator_head(cid, &op_eff, &self.types)
+                && polymorph::Classes::is_named_non_builtin_type(&op_eff, self.names)
+                && let Some(resolved) = self.classes.resolve_operator(
+                    cid,
+                    "-",
+                    &op_eff,
+                    None,
+                    &mut self.inference,
+                    &self.constraints,
+                    &self.types,
+                    self.names,
+                    expression.span,
+                )?
+            {
+                let (call_kind, out_ty) =
+                    self.build_oei_call(resolved, vec![(operand, op_stripped)], expression.span)?;
+                let finished = self.finish_expression_with_soft(
+                    call_kind,
+                    out_ty,
+                    adjusted_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )?;
+                return Ok((finished, parent_sibling_stripped));
+            }
+            self.require(class_name, op_eff.clone(), expression.span)?;
+        }
+
+        op_eff = self.inference.resolve(&op_eff);
+        if op_stripped {
+            operand = Self::wrap_stripped_operand(operand, op_eff.clone(), op == UnaryOp::Not);
+        }
+        let kind = TypedExprKind::Unary(op, Box::new(operand));
+        let (kind, ty) = if op == UnaryOp::Negate && self.checked_arithmetic {
+            Self::checked_kind(kind, &op_eff, expression.span)
+        } else {
+            (kind, op_eff)
+        };
+        let finished = self.finish_expression_with_soft(
+            kind,
+            ty,
+            adjusted_expected.as_ref(),
+            outer_soft,
+            expression.span,
+        )?;
+        Ok((finished, parent_sibling_stripped))
+    }
+
+    pub(in crate::check) fn interpolation(
+        &mut self,
+        interpolation: &Interpolation,
+        span: Span,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let utf8 = matches!(interpolation.texts[0], StringLiteral::Utf8(_));
+        let result = if utf8 { Type::Utf8String } else { Type::String };
+        let mut holes = Vec::with_capacity(interpolation.holes.len());
+        for hole in &interpolation.holes {
+            holes.push(self.interpolation_hole(hole, utf8)?);
+        }
+        let kind = TypedExprKind::Interpolated(Box::new(TypedInterpolation {
+            texts: interpolation.texts.clone(),
+            holes,
+        }));
+        self.finish_expression(kind, result, expected, span)
+    }
+
+    #[inline(never)]
+    pub(in crate::check) fn interpolation_hole(
+        &mut self,
+        hole: &InterpolationHole,
+        utf8: bool,
+    ) -> Result<TypedHole, Diagnostic> {
+        let expression = &hole.value;
+        let value = self.expression(expression, None)?;
+        let operand = self.hole_operand(expression, value)?;
+        let Type::Reference(inner, _) = &operand.ty else {
+            // Error recovery left a hole of unknown type; nothing is shown.
+            return Ok(TypedHole {
+                operand,
+                method: None,
+                spec: hole.spec,
+                custom: false,
+            });
+        };
+        let inner = (**inner).clone();
+        let own_text = if utf8 { Type::Utf8String } else { Type::String };
+        let formatted = hole
+            .spec
+            .is_some_and(|spec| spec.plus || spec.precision.is_some() || spec.kind.is_some());
+        // A spec on a record or union belongs to the type's `Format` instance.
+        // Without an instance, a sign, precision, or type is an error and a
+        // width and alignment pad the `Display` text.
+        let resolved = self.inference.resolve(&inner);
+        let custom = hole.spec.is_some()
+            && matches!(resolved, Type::Record(..) | Type::Union(..))
+            && (formatted || self.has_format_instance(&resolved));
+        let direct = !formatted && resolved == own_text;
+        let method = if custom {
+            let (kind, ty) = self.format_method(expression.span)?;
+            let shown = Type::function(
+                vec![
+                    Type::Reference(Box::new(inner.clone()), false),
+                    Type::Reference(Box::new(Type::String), false),
+                ],
+                Type::String,
+            );
+            self.same(&ty, &shown, expression.span)?;
+            Some(TypedExpr {
+                kind,
+                ty: self.inference.resolve(&ty),
+                span: expression.span,
+            })
+        } else if direct || formatted {
+            None
+        } else {
+            let (kind, ty) = self.display_method(expression.span)?;
+            let shown = Type::function(
+                vec![Type::Reference(Box::new(inner.clone()), false)],
+                Type::String,
+            );
+            self.same(&ty, &shown, expression.span)?;
+            Some(TypedExpr {
+                kind,
+                ty: self.inference.resolve(&ty),
+                span: expression.span,
+            })
+        };
+        if let Some(spec) = hole.spec.filter(|_| !custom) {
+            self.format_specs.push((inner, spec));
+        }
+        Ok(TypedHole {
+            operand,
+            method,
+            spec: hole.spec,
+            custom,
+        })
+    }
+
+    /// The borrow a hole shows: a place is borrowed as an argument of a
+    /// `ref` parameter is, a reference is used as it is, and any other value
+    /// is a temporary that the hole drops after copying its text.
+    pub(in crate::check) fn hole_operand(
+        &mut self,
+        expression: &Expr,
+        value: TypedExpr,
+    ) -> Result<TypedExpr, Diagnostic> {
+        // A bare name is a place unless it builds a value: a union case such as
+        // `Light`, or a call of a function without parameters. Projections use
+        // their typed value: `s.length`, `s[0]`, and `(f x).name` are not places.
+        let place = match &expression.kind {
+            ExprKind::Name(_) => !matches!(
+                value.kind,
+                TypedExprKind::Construct { .. } | TypedExprKind::Call(..)
+            ),
+            ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::Dereference(..) => {
+                self.hole_place(&value)
+            }
+            _ => false,
+        };
+        if place {
+            let expected = Type::Reference(Box::new(self.inference.fresh()), false);
+            return self.coerce_argument(value, &expected);
+        }
+        let span = value.span;
+        Ok(match self.inference.resolve(&value.ty) {
+            Type::Reference(inner, false) => TypedExpr {
+                ty: Type::Reference(inner, false),
+                ..value
+            },
+            Type::Reference(_, true) => {
+                let operand = Self::reborrow_operand(value);
+                TypedExpr {
+                    ty: Type::Reference(Box::new(operand.ty.clone()), false),
+                    kind: TypedExprKind::Borrow(Box::new(operand), false),
+                    span,
+                }
+            }
+            ty => TypedExpr {
+                kind: TypedExprKind::BorrowOperand(Box::new(value)),
+                ty: Type::Reference(Box::new(ty), false),
+                span,
+            },
+        })
+    }
+
+    /// Keep parts of plain constants borrowed: folding turns them into static places.
+    #[inline(never)]
+    pub(in crate::check) fn hole_place(&self, value: &TypedExpr) -> bool {
+        value.is_place() || self.constant_part(value)
+    }
+
+    #[inline(never)]
+    pub(in crate::check) fn constant_part(&self, value: &TypedExpr) -> bool {
+        match &value.kind {
+            TypedExprKind::Field(base, _) => self.plain_constant(base) || self.constant_part(base),
+            TypedExprKind::Index(base, _) => {
+                matches!(
+                    base.ty,
+                    Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+                ) && (self.plain_constant(base) || self.constant_part(base))
+            }
+            _ => false,
+        }
+    }
+
+    /// Checks the format specs of this body's holes against the final types.
+    pub(in crate::check) fn check_format_specs(&mut self) -> Result<(), Diagnostic> {
+        for (ty, spec) in std::mem::take(&mut self.format_specs) {
+            let ty = self.inference.resolve(&ty);
+            if ty.contains_error() {
+                continue;
+            }
+            let spelled = spec_text(&spec);
+            let needs_number = spec.plus || spec.precision.is_some() || spec.kind.is_some();
+            if needs_number && matches!(ty, Type::Infer(_) | Type::Variable(_)) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FormatSpecTypeUnknown,
+                    format!(
+                        "format spec '{spelled}' needs a concrete numeric type, found {}; annotate the value's type",
+                        ty.display(&self.types)
+                    ),
+                    spec.span,
+                ));
+            }
+            let reason = if spec.plus && !ty.is_numeric() {
+                Some("'+' needs a number")
+            } else if spec.precision.is_some()
+                && !ty.is_float()
+                && !ty.is_fixed_point()
+                && !ty.is_rational()
+            {
+                Some("precision needs a floating-point or decimal number")
+            } else if matches!(
+                spec.kind,
+                Some(
+                    FormatKind::LowerHex
+                        | FormatKind::UpperHex
+                        | FormatKind::Octal
+                        | FormatKind::Binary
+                )
+            ) && !ty.is_integer()
+            {
+                Some("'x', 'X', 'o' and 'b' need an integer")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FormatSpecTypeMismatch,
+                    format!(
+                        "format spec '{spelled}' does not apply to {}; {reason}",
+                        ty.display(&self.types)
+                    ),
+                    spec.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Record literals are checked outside `value_expression` so their
+    /// locals do not enlarge the frame retained by every nested expression.
+    pub(in crate::check) fn record_literal(
+        &mut self,
+        name: &Ident,
+        fields: &[(Ident, Expr)],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let id = self.names.record(self.module, &name.text, name.span)?;
+        self.record_storage(id, name.span)?;
+        self.note_name(name, NameTarget::Record(id));
+        let types = self.types;
+        let record = &types.records[id];
+        // Type arguments come from the expected type when it names this
+        // record; otherwise the field values determine them.
+        let args = match expected.map(|ty| self.inference.resolve(ty)) {
+            Some(Type::Record(expected_id, args)) if expected_id == id => args,
+            Some(Type::Error) => record.parameters.iter().map(|_| Type::Error).collect(),
+            _ => record
+                .parameters
+                .iter()
+                .map(|_| self.inference.fresh())
+                .collect(),
+        };
+        let field_types = types.record_fields(id, &args);
+        let mut seen = BTreeSet::new();
+        let mut values = Vec::new();
+        for (field, value) in fields {
+            if !seen.insert(&field.text) {
+                return Err(duplicate(field));
+            }
+            let index = record
+                .fields
+                .iter()
+                .position(|(name, _)| name == &field.text)
+                .ok_or_else(|| {
+                    let unknown = Diagnostic::of(
+                        DiagnosticKind::RecordHasNoField,
+                        format!("record '{}' has no field '{}'", record.name, field.text),
+                        field.span,
+                    )
+                    .with_help(field_names_help(&record.name, &record.fields));
+                    find::with_suggestions(unknown, &field.text, field.span, &self.field_pool(id))
+                })?;
+            self.note_name(field, NameTarget::Field(id, index));
+            values.push((index, self.expression(value, Some(&field_types[index]))?));
+        }
+        let missing: Vec<_> = record
+            .fields
+            .iter()
+            .filter(|(name, _)| !seen.contains(name))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::MissingRecordFields,
+                format!("missing fields: {}", missing.join(", ")),
+                span,
+            ));
+        }
+        let ty = self.inference.resolve(&Type::Record(id, args));
+        validate_size(&ty, &self.types, span)?;
+        Ok((TypedExprKind::Record(values), ty))
+    }
+
+    /// An index, a slice bound or an array length (`new [T](length, f)`) in any integer type, as
+    /// the `i64` that addresses the collection. An `i64` stays as it is, and an unsuffixed literal
+    /// or an undecided type becomes one. A narrower type widens; `i64u` keeps its bits, so a value
+    /// above `i64.max` reads as negative; a 128-bit type or a type parameter saturates to `i64`
+    /// (`SaturatingIndex`). A value that `i64` cannot hold therefore becomes one that no collection
+    /// reaches, and it traps where an `i64` index would. Up to 64 bits the conversion is `as i64`,
+    /// so `xs[i]` and `xs[i as i64]` compile to the same code.
+    pub(in crate::check) fn index_operand(
+        &mut self,
+        index: &Expr,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let index = self.expression(index, None)?;
+        let span = index.span;
+        let cast = |value: TypedExpr, ty: Type| TypedExpr {
+            kind: TypedExprKind::Cast(Box::new(value)),
+            ty,
+            span,
+        };
+        match self.inference.resolve(&index.ty) {
+            ty if ty.contains_error() => Ok(TypedExpr::error(span)),
+            Type::I64 => Ok(index),
+            Type::Integer(bits, _) if bits <= 64 => Ok(cast(index, Type::I64)),
+            ty @ Type::Infer(_) => {
+                self.same(&ty, &Type::I64, span)?;
+                Ok(index)
+            }
+            ty @ (Type::Integer(..) | Type::Variable(_)) => {
+                self.require("Integer", ty, span)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::SaturatingIndex(Box::new(index)),
+                    ty: Type::I64,
+                    span,
+                })
+            }
+            ty => Err(Diagnostic::of(
+                DiagnosticKind::IndexNotInteger,
+                format!(
+                    "an index must have an integer type (i8 to i128 or i8u to i128u), found {}",
+                    ty.display(&self.types)
+                ),
+                span,
+            )),
+        }
+    }
+
+    /// Converts a derived range bound (an inclusive end `b + 1`, an open start `a + 1`, or a
+    /// from-end offset `k` in `^k`) to `i64`, saturating `i64u` values above `i64::MAX` via
+    /// `SaturatingIndex` so `2^64 - 1` cannot wrap to `-1` and become `0` after `+ 1` (NC17).
+    pub(in crate::check) fn bound_operand(
+        &mut self,
+        bound: &Expr,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let bound = self.expression(bound, None)?;
+        let span = bound.span;
+        let cast = |value: TypedExpr, ty: Type| TypedExpr {
+            kind: TypedExprKind::Cast(Box::new(value)),
+            ty,
+            span,
+        };
+        match self.inference.resolve(&bound.ty) {
+            ty if ty.contains_error() => Ok(TypedExpr::error(span)),
+            Type::I64 => Ok(bound),
+            Type::Integer(bits, signed) if bits < 64 || (bits == 64 && signed) => {
+                Ok(cast(bound, Type::I64))
+            }
+            ty @ Type::Infer(_) => {
+                self.same(&ty, &Type::I64, span)?;
+                Ok(bound)
+            }
+            ty @ (Type::Integer(..) | Type::Variable(_)) => {
+                self.require("Integer", ty, span)?;
+                Ok(TypedExpr {
+                    kind: TypedExprKind::SaturatingIndex(Box::new(bound)),
+                    ty: Type::I64,
+                    span,
+                })
+            }
+            ty => Err(Diagnostic::of(
+                DiagnosticKind::IndexNotInteger,
+                format!(
+                    "an index must have an integer type (i8 to i128 or i8u to i128u), found {}",
+                    ty.display(&self.types)
+                ),
+                span,
+            )),
+        }
+    }
+
+    pub(in crate::check) fn module_edition(&self) -> crate::syntax::Edition {
+        self.names
+            .module_editions
+            .get(self.module)
+            .copied()
+            .unwrap_or(crate::syntax::Edition::E2026)
+    }
+
+    pub(in crate::check) fn negative_literal(expr: &Expr) -> Option<(u128, String, Span)> {
+        if let ExprKind::Unary(UnaryOp::Negate, inner) = &expr.kind
+            && let ExprKind::Integer(value, suffix) = &inner.kind
+            && *value != 0
+        {
+            let text = match suffix {
+                Some(suffix) => format!("-{value}{suffix}"),
+                None => format!("-{value}"),
+            };
+            Some((*value, text, expr.span))
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::check) fn range_bound_help(&self) -> &'static str {
+        if self.module_edition().range_family() {
+            "count from the end with '^': '^0' is the last element, so 'ref xs[..^1]' drops it (NumPy 'a[:-1]')"
+        } else {
+            "edition 2028 counts from the end with '^'; here compute the position from 'xs.length'"
+        }
+    }
+
+    pub(in crate::check) fn negative_slice_bound_warning(&mut self, bound: &Expr) {
+        if let Some((_, text, span)) = Self::negative_literal(bound) {
+            let help = self.range_bound_help();
+            self.range_warnings.push(
+                Diagnostic::of(
+                    DiagnosticKind::NegativeLiteralRangeBound,
+                    format!(
+                        "'{text}' is a negative position; slice bounds never count from the end"
+                    ),
+                    span,
+                )
+                .with_help(help),
+            );
+        }
+    }
+
+    pub(in crate::check) fn negative_from_end_warning(&mut self, offset: &Expr) {
+        if let Some((_, text, span)) = Self::negative_literal(offset) {
+            let help = self.range_bound_help();
+            self.range_warnings.push(
+                Diagnostic::of(
+                    DiagnosticKind::NegativeLiteralRangeBound,
+                    format!("'^{text}' counts past the end; '^0' is the last element"),
+                    span,
+                )
+                .with_help(help),
+            );
+        }
+    }
+
+    pub(crate) fn negative_bound_warnings(&mut self, range: &crate::syntax::RangeKey) {
+        for bound in [range.start.as_deref(), range.end.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let ExprKind::FromEnd(offset) = &bound.kind {
+                self.negative_from_end_warning(offset);
+            } else {
+                self.negative_slice_bound_warning(bound);
+            }
+        }
+    }
+
+    pub(crate) fn negative_index_warning(&mut self, index: &Expr) {
+        if let Some((k, text, span)) = Self::negative_literal(index) {
+            let k_minus_1 = k - 1;
+            let help = if self.module_edition().range_family() {
+                format!("'^0' is the last element: write 'xs[^{k_minus_1}]' for NumPy 'a[-{k}]'")
+            } else {
+                format!("write 'xs[xs.length - {k}]'; edition 2028 writes 'xs[^{k_minus_1}]'")
+            };
+            self.range_warnings.push(
+                Diagnostic::of(
+                    DiagnosticKind::NegativeLiteralIndex,
+                    format!("'{text}' is a negative position; an index never counts from the end"),
+                    span,
+                )
+                .with_help(help),
+            );
+        }
+    }
+
+    pub(in crate::check) fn negative_window_index_warning(&mut self, index: &Expr) {
+        if let Some((k, text, span)) = Self::negative_literal(index) {
+            let k_minus_1 = k - 1;
+            let help = if self.module_edition().range_family() {
+                format!(
+                    "'^0' is the last element: write '^{k_minus_1}' (for example 'ref t[^{k_minus_1}, ..]')"
+                )
+            } else {
+                format!(
+                    "write 'Slice.Sel.Item (Slice.Pos.Back {k_minus_1})'; edition 2028 writes '^{k_minus_1}'"
+                )
+            };
+            self.range_warnings.push(
+                Diagnostic::of(
+                    DiagnosticKind::NegativeLiteralIndex,
+                    format!("'{text}' is a negative position; an index never counts from the end"),
+                    span,
+                )
+                .with_help(help),
+            );
+        }
+    }
+
+    pub(in crate::check) fn wrapping_add_one(bound: TypedExpr, span: Span) -> TypedExpr {
+        TypedExpr {
+            kind: TypedExprKind::Binary(
+                BinaryOp::Add,
+                Box::new(bound),
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Int(1),
+                    ty: Type::I64,
+                    span,
+                }),
+            ),
+            ty: Type::I64,
+            span,
+        }
+    }
+
+    pub(in crate::check) fn slice_expr(
+        &mut self,
+        source_expr: &Expr,
+        range: &crate::syntax::RangeKey,
+        mutable: bool,
+        span: Span,
+        cover: IndexBorrowCover,
+        expected: Option<&Type>,
+    ) -> Result<(TypedExpr, bool), Diagnostic> {
+        let (expr, chain_kind) =
+            self.slice_expr_inner(source_expr, range, mutable, span, cover, expected)?;
+        Ok((expr, chain_kind != ChainBaseKind::None))
+    }
+
+    pub(in crate::check) fn slice_expr_inner(
+        &mut self,
+        source_expr: &Expr,
+        range: &crate::syntax::RangeKey,
+        mutable: bool,
+        span: Span,
+        cover: IndexBorrowCover,
+        expected: Option<&Type>,
+    ) -> Result<(TypedExpr, ChainBaseKind), Diagnostic> {
+        let (mut raw_source, chain_kind) = self.eval_index_base(source_expr, cover)?;
+        raw_source.ty = self.inference.resolve(&raw_source.ty);
+        let source = Self::autoderef(raw_source);
+        if source.ty == Type::Error {
+            return Ok((TypedExpr::error(span), ChainBaseKind::SharedView));
+        }
+        let element = match &source.ty {
+            Type::Array(element) => element.clone(),
+            // A16: the shared slice of a fixed-length array borrows its storage in place.
+            Type::FixedArray(element, _) if !mutable => {
+                self.fixed_slice_source(&source)?;
+                element.clone()
+            }
+            Type::FixedArray(..) => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::SliceOfFixedArray,
+                    "a fixed-length array has no exclusive slices; replace the whole value through 'let mut', or use '[T]'",
+                    span,
+                ));
+            }
+            Type::List(_) | Type::Vec(_) | Type::String | Type::Utf8String => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::SliceNonArray,
+                    "a slice requires an array; lists and strings do not support array slicing",
+                    span,
+                ));
+            }
+            _ => {
+                let self_ty = self.inference.resolve(&source.ty);
+                let has_index = self.classes.has_index_instances(
+                    &self_ty,
+                    false,
+                    &mut self.inference,
+                    &self.types,
+                );
+                if has_index && self.module_edition().range_family() {
+                    let comp = crate::syntax::IndexComponent::Range(Box::new(range.clone()));
+                    let (Some(pos_uid), Some(bound_uid), Some(sel_uid)) = (
+                        self.std_slice_union("Pos"),
+                        self.std_slice_union("Bound"),
+                        self.std_slice_union("Sel"),
+                    ) else {
+                        self.validate_window_components_without_slice_module(
+                            std::slice::from_ref(&comp),
+                        )?;
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::NoInstance,
+                            format!(
+                                "no instance for Index<{}, [Slice.Sel]>; define an instance or use a supported key type",
+                                self_ty.display_with(self.names)
+                            ),
+                            span,
+                        ));
+                    };
+                    let sel = self.component_to_sel(&comp, pos_uid, bound_uid, sel_uid, span)?;
+                    let outer_brackets = format!("[{}]", Self::render_range_key(range));
+                    return self.finish_window_sels(
+                        span,
+                        source_expr,
+                        &outer_brackets,
+                        source,
+                        vec![sel],
+                        cover,
+                        chain_kind,
+                        expected,
+                    );
+                }
+                let mut diag = Diagnostic::of(
+                    DiagnosticKind::SliceNonArray,
+                    "a slice requires an array; lists and strings do not support array slicing",
+                    span,
+                );
+                if has_index {
+                    diag = diag.with_help(
+                        "in edition 2028, 'ref t[a..b]' takes a window of a type with an Index instance for [Slice.Sel]",
+                    );
+                }
+                return Err(diag);
+            }
+        };
+        if let Some(step) = &range.step {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ArraySliceWithStep,
+                "array slices are contiguous; a range with a step cannot slice an array",
+                step.span,
+            )
+            .with_help("copy the selected elements with a loop over 'first .. step .. last'"));
+        }
+        if mutable {
+            Self::require_mutable_reference(&source)?;
+            Self::named_slice_source(&source, span)?;
+        }
+        self.negative_bound_warnings(range);
+        let start = match range.start.as_deref() {
+            None => None,
+            Some(Expr {
+                kind: ExprKind::FromEnd(offset),
+                span: bound_span,
+                ..
+            }) => {
+                let offset = self.bound_operand(offset)?;
+                Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::FromEnd {
+                        offset: Box::new(offset),
+                        after: range.ends.start_open,
+                    },
+                    ty: Type::I64,
+                    span: *bound_span,
+                }))
+            }
+            Some(value) if range.ends.start_open => {
+                let bound = self.bound_operand(value)?;
+                let bound_span = bound.span;
+                Some(Box::new(Self::wrapping_add_one(bound, bound_span)))
+            }
+            Some(value) => Some(Box::new(self.index_operand(value)?)),
+        };
+        // A22 / NC17: an inclusive end `b` becomes `b + 1` (a wrapping addition on a saturated
+        // `bound_operand`) so the slice's unsigned bounds checks reject `b = MAX` and negative
+        // ends identically to any other out-of-bounds end.
+        let end = match range.end.as_deref() {
+            None => None,
+            Some(Expr {
+                kind: ExprKind::FromEnd(offset),
+                span: bound_span,
+                ..
+            }) => {
+                let offset = self.bound_operand(offset)?;
+                Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::FromEnd {
+                        offset: Box::new(offset),
+                        after: range.ends.end_closed,
+                    },
+                    ty: Type::I64,
+                    span: *bound_span,
+                }))
+            }
+            Some(value) if range.ends.end_closed => {
+                let bound = self.bound_operand(value)?;
+                let bound_span = bound.span;
+                Some(Box::new(Self::wrapping_add_one(bound, bound_span)))
+            }
+            Some(value) => Some(Box::new(self.index_operand(value)?)),
+        };
+        let ty = if mutable {
+            Type::Reference(Box::new(Type::ArrayView(element)), true)
+        } else {
+            Type::Reference(Box::new(Type::Array(element)), false)
+        };
+        let kind = TypedExprKind::Slice {
+            value: Box::new(source),
+            start,
+            end,
+        };
+        let finished = self.finish_expression(kind, ty, expected, span)?;
+        Ok((finished, ChainBaseKind::None))
+    }
+
+    /// An exclusive slice borrows a named array: a local, a field path, or a dereference.
+    pub(in crate::check) fn named_slice_source(
+        source: &TypedExpr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if source.is_place() {
+            Ok(())
+        } else {
+            Err(Diagnostic::of(
+                DiagnosticKind::ExclusiveSliceSource,
+                "an exclusive slice must borrow a named array; bind the value with 'let mut' first",
+                span,
+            ))
+        }
+    }
+
+    /// A slice of a fixed-length array borrows a named value, so the borrow cannot outlive the
+    /// slot of a temporary (A16 D7). A constant of plain data is named static data (D11 Phase 2).
+    pub(in crate::check) fn fixed_slice_source(
+        &self,
+        source: &TypedExpr,
+    ) -> Result<(), Diagnostic> {
+        if source.is_place() || self.plain_constant(source) {
+            Ok(())
+        } else {
+            Err(Diagnostic::of(
+                DiagnosticKind::FixedSliceSource,
+                "slicing a fixed-length array requires a named value; bind it with 'let' first",
+                source.span,
+            ))
+        }
+    }
+
+    /// A literal where a fixed-length array is expected (A16): exactly its length of elements, in
+    /// order, as a tuple-like aggregate.
+    #[inline(never)]
+    pub(in crate::check) fn fixed_array_literal(
+        &mut self,
+        values: &[Expr],
+        element: Type,
+        length: Type,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let found = values.len() as u64;
+        let length = match length {
+            // An open length, as of a generic `[T; N]` parameter, is the literal's.
+            Type::Infer(_) => {
+                self.same(&Type::Length(found), &length, span)?;
+                Type::Length(found)
+            }
+            length => length,
+        };
+        let ty = Type::FixedArray(Box::new(element.clone()), Box::new(length.clone()));
+        if length != Type::Length(found) && !length.contains_error() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::FixedArrayLiteralLength,
+                format!(
+                    "expected {} elements for '{}', found {found}",
+                    length.display(&self.types),
+                    self.inference.resolve(&ty).display(&self.types)
+                ),
+                span,
+            ));
+        }
+        let mut checked = Vec::with_capacity(values.len());
+        for value in values {
+            let value = self.expression(value, Some(&element))?;
+            self.same(&value.ty, &element, value.span)?;
+            checked.push(value);
+        }
+        validate_size(&self.inference.resolve(&ty), &self.types, span)?;
+        Ok((TypedExprKind::Tuple(checked), ty))
+    }
+
+    /// The exclusive slice of the whole array `source`, a place of type `[T]` (C08).
+    pub(in crate::check) fn whole_view(source: TypedExpr) -> (TypedExprKind, Type) {
+        let element = match &source.ty {
+            Type::Array(element) => element.clone(),
+            _ => unreachable!("a whole view slices an array place"),
+        };
+        (
+            TypedExprKind::Slice {
+                value: Box::new(source),
+                start: None,
+                end: None,
+            },
+            Type::Reference(Box::new(Type::ArrayView(element)), true),
+        )
+    }
+
+    /// `ref mut value` after the operand is checked: a reborrow of an exclusive slice stays an
+    /// exclusive slice, and the whole array becomes one where an exclusive slice is expected.
+    #[inline(never)]
+    pub(in crate::check) fn exclusive_borrow(
+        value: TypedExpr,
+        expected: Option<&Type>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let through_view =
+            matches!(&value.kind, TypedExprKind::Dereference(inner) if inner.ty.is_view());
+        if through_view {
+            if let Some(Type::Reference(inner, true)) = expected
+                && !matches!(**inner, Type::ArrayView(_) | Type::Infer(_) | Type::Error)
+            {
+                return Err(Self::whole_array_error(value.span));
+            }
+            return Ok(Self::whole_view(value));
+        }
+        if expected.is_some_and(Type::is_view) && matches!(value.ty, Type::Array(_)) {
+            Self::named_slice_source(&value, value.span)?;
+            return Ok(Self::whole_view(value));
+        }
+        let ty = Type::Reference(Box::new(value.ty.clone()), true);
+        Ok((TypedExprKind::Borrow(Box::new(value), true), ty))
+    }
+
+    pub(in crate::check) fn whole_array_error(span: Span) -> Diagnostic {
+        Diagnostic::of(
+            DiagnosticKind::ExclusiveSliceWholeArrayParameter,
+            "an exclusive slice cannot be passed as 'ref mut [T]' because that parameter may replace the whole array; declare the parameter as 'ref mut [T..]'",
+            span,
+        )
+    }
+
+    /// The call argument conversions of exclusive slices (C08 type rule 6); `Err` hands the value
+    /// back when no conversion applies.
+    #[inline(never)]
+    pub(in crate::check) fn coerce_slice_argument(
+        &mut self,
+        value: TypedExpr,
+        expected: &Type,
+    ) -> Result<Result<TypedExpr, TypedExpr>, Diagnostic> {
+        if let Type::Reference(target, false) = expected
+            && let Type::Array(element) = &**target
+        {
+            return self.fixed_array_view(value, element, expected);
+        }
+        let Type::Reference(target, true) = expected else {
+            return Ok(Err(value));
+        };
+        let actual = self.inference.resolve(&value.ty);
+        let mut value = value;
+        value.ty = actual.clone();
+        let span = value.span;
+        let converted = if matches!(**target, Type::ArrayView(_)) {
+            match &actual {
+                ty if ty.is_view() => Self::whole_view(Self::reborrow_operand(value)),
+                Type::Reference(inner, true) if matches!(**inner, Type::Array(_)) => {
+                    Self::whole_view(Self::reborrow_operand(value))
+                }
+                Type::Reference(inner, false) if matches!(**inner, Type::Array(_)) => {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MutateThroughSharedReference,
+                        "cannot mutate or exclusively reborrow through a shared reference",
+                        span,
+                    ));
+                }
+                Type::Array(_) => {
+                    Self::require_mutable_reference(&value)?;
+                    Self::named_slice_source(&value, span)?;
+                    Self::whole_view(value)
+                }
+                _ => return Ok(Err(value)),
+            }
+        } else if actual.is_view() && !matches!(**target, Type::Error) {
+            return Err(Self::whole_array_error(span));
+        } else {
+            return Ok(Err(value));
+        };
+        let (kind, ty) = converted;
+        self.finish_expression(kind, ty, Some(expected), span)
+            .map(Ok)
+    }
+
+    /// A16 D7: a fixed-length array place, or `ref [T; N]`, passes to `ref [T]` as the shared
+    /// slice of all its elements; `Err` hands any other value back.
+    pub(in crate::check) fn fixed_array_view(
+        &mut self,
+        value: TypedExpr,
+        element: &Type,
+        expected: &Type,
+    ) -> Result<Result<TypedExpr, TypedExpr>, Diagnostic> {
+        let actual = self.inference.resolve(&value.ty);
+        let fixed = match &actual {
+            Type::FixedArray(..) => true,
+            Type::Reference(inner, _) => matches!(**inner, Type::FixedArray(..)),
+            _ => false,
+        };
+        if !fixed {
+            return Ok(Err(value));
+        }
+        let mut value = value;
+        value.ty = actual;
+        let source = Self::autoderef(value);
+        self.fixed_slice_source(&source)?;
+        let Type::FixedArray(actual_element, _) = &source.ty else {
+            unreachable!("autoderef reaches the fixed-length array")
+        };
+        let span = source.span;
+        self.same(&actual_element.clone(), element, span)?;
+        let kind = TypedExprKind::Slice {
+            value: Box::new(source),
+            start: None,
+            end: None,
+        };
+        let ty = Type::Reference(Box::new(Type::Array(Box::new(element.clone()))), false);
+        self.finish_expression(kind, ty, Some(expected), span)
+            .map(Ok)
+    }
+
+    pub(in crate::check) fn record_update(
+        &mut self,
+        base: &Expr,
+        fields: &[(Ident, Expr)],
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let mut base = self.expression(base, None)?;
+        base.ty = self.inference.resolve(&base.ty);
+        let base = Self::autoderef(base);
+        if base.ty == Type::Error {
+            return Ok((TypedExprKind::Error, Type::Error));
+        }
+        let Type::Record(id, args) = &base.ty else {
+            return Err(Diagnostic::of(
+                DiagnosticKind::RecordUpdateNonRecord,
+                "record update requires a record value",
+                span,
+            ));
+        };
+        self.record_storage(*id, span)?;
+        let id = *id;
+        let types = self.types;
+        let record = &types.records[id];
+        let field_types = types.record_fields(id, args);
+        let ty = base.ty.clone();
+        let mut values = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (field, value) in fields {
+            if !seen.insert(&field.text) {
+                return Err(duplicate(field));
+            }
+            let index = record
+                .fields
+                .iter()
+                .position(|(name, _)| name == &field.text)
+                .ok_or_else(|| {
+                    let unknown = Diagnostic::of(
+                        DiagnosticKind::RecordHasNoField,
+                        format!("record '{}' has no field '{}'", record.name, field.text),
+                        field.span,
+                    )
+                    .with_help(field_names_help(&record.name, &record.fields));
+                    find::with_suggestions(unknown, &field.text, field.span, &self.field_pool(id))
+                })?;
+            self.note_name(field, NameTarget::Field(id, index));
+            values.push((index, self.expression(value, Some(&field_types[index]))?));
+        }
+        Ok((
+            TypedExprKind::RecordUpdate {
+                base: Box::new(base),
+                fields: values,
+            },
+            ty,
+        ))
+    }
+
+    pub(in crate::check) fn field_access(
+        &mut self,
+        value: &Expr,
+        field: &Ident,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        let mut value = self.expression(value, None)?;
+        value.ty = self.inference.resolve(&value.ty);
+        let value = Self::autoderef(value);
+        match &value.ty {
+            Type::Error => Ok((TypedExprKind::Error, Type::Error)),
+            Type::Record(id, args) => {
+                self.record_storage(*id, field.span)?;
+                let index = self.types.records[*id]
+                    .fields
+                    .iter()
+                    .position(|(name, _)| name == &field.text)
+                    .ok_or_else(|| {
+                        let unknown = Diagnostic::of(
+                            DiagnosticKind::UnknownField,
+                            format!("unknown field '{}'", field.text),
+                            field.span,
+                        )
+                        .with_help(field_names_help(
+                            &self.types.records[*id].name,
+                            &self.types.records[*id].fields,
+                        ));
+                        let pool = self.field_pool(*id);
+                        find::with_suggestions(unknown, &field.text, field.span, &pool)
+                    })?;
+                let ty = self.types.record_field(*id, args, index);
+                let id = *id;
+                self.note_name(field, NameTarget::Field(id, index));
+                Ok((TypedExprKind::Field(Box::new(value), index), ty))
+            }
+            Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+                if field.text == "length" =>
+            {
+                Ok((TypedExprKind::Length(Box::new(value)), Type::I64))
+            }
+            Type::String | Type::Utf8String if field.text == "length" => {
+                Ok((TypedExprKind::StringLength(Box::new(value)), Type::I64))
+            }
+            _ => Err(Diagnostic::of(
+                DiagnosticKind::FieldAccessNonRecord,
+                "field access requires a record, or '.length' on an array, list, string, or utf8string",
+                field.span,
+            )),
+        }
+    }
+
+    pub(in crate::check) fn record_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {
+        let record = &self.types.records[id];
+        if record.opaque()
+            && record
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(module, _)| module != self.module)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OpaqueTypeRepresentation,
+                format!(
+                    "the representation of '{}' is opaque; use its module API",
+                    type_display(&record.name)
+                ),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Keyword `ref r` on a reference `r` builds the same tree as the symbol reborrow `&*r`.
+    pub(in crate::check) fn reborrow_operand(value: TypedExpr) -> TypedExpr {
+        let Some(ty) = value.ty.dereferenced() else {
+            return value;
+        };
+        let span = value.span;
+        TypedExpr {
+            kind: TypedExprKind::Dereference(Box::new(value)),
+            ty,
+            span,
+        }
+    }
+
+    /// `a *b` and `a &b` pass prefix arguments; point to the spaced binary form when the call fails.
+    pub(in crate::check) fn operator_spacing_hint(
+        mut error: Diagnostic,
+        arguments: &[Expr],
+    ) -> Diagnostic {
+        if !matches!(error.code, "E1005" | "E1006") {
+            return error;
+        }
+        let symbol = arguments.iter().find_map(|argument| match &argument.kind {
+            ExprKind::Dereference(value, Notation::Symbol)
+                if value.span.start == argument.span.start + 1 =>
+            {
+                Some('*')
+            }
+            ExprKind::Borrow(value, false, Notation::Symbol)
+                if value.span.start == argument.span.start + 1 =>
+            {
+                Some('&')
+            }
+            _ => None,
+        });
+        if let Some(symbol) = symbol {
+            error.message.push_str(&format!(
+                "; '{symbol}' written directly before an operand starts a prefix argument, so write 'a {symbol} b' with spaces on both sides for the binary operator"
+            ));
+        }
+        error
+    }
+
+    pub(in crate::check) fn untyped_number(expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::Integer(_, None) | ExprKind::Float(_, None) => true,
+            ExprKind::Unary(_, value) => Self::untyped_number(value),
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn integer(
+        &mut self,
+        value: u128,
+        suffix: Option<&str>,
+        expected: Option<&Type>,
+        negative: bool,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
+        if suffix.is_none()
+            && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
+        {
+            let kind = match **scale {
+                Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                    &value.to_string(),
+                    *bits,
+                    s,
+                    negative,
+                    span,
+                )?),
+                _ => TypedExprKind::GenericInteger(value, negative),
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if suffix.is_none()
+            && let Some(ty) = expected.filter(|ty| ty.is_float())
+        {
+            // A float context reads an unsuffixed integer as that float: `let r: f64 = 2`.
+            let float = TypedExpr {
+                kind: TypedExprKind::Float(crate::numeric::float_literal(
+                    &value.to_string(),
+                    ty,
+                    span,
+                )?),
+                ty: ty.clone(),
+                span,
+            };
+            let kind = if negative {
+                TypedExprKind::Unary(UnaryOp::Negate, Box::new(float))
+            } else {
+                float.kind
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if suffix.is_none() && expected.is_some_and(|ty| self.is_bigint(ty)) {
+            let value = self.bigint_literal(&value.to_string(), negative, expected, span)?;
+            return Ok((value.kind, value.ty));
+        }
+        if suffix.is_none()
+            && let Some(ty) = expected
+            && matches!(ty, Type::Infer(_))
+            && self.inference.is_numeric_literal(ty)
+            && let Some(float_class) = self.classes.class_id("Float")
+            && self
+                .constraints
+                .iter()
+                .any(|c| c.class == float_class && self.inference.resolve(&c.ty) == *ty)
+            && !self.constraints.iter().any(|c| {
+                self.inference.resolve(&c.ty) == *ty
+                    && matches!(
+                        self.classes.declared_name(c.class),
+                        "Integer" | "SignedInteger" | "UnsignedInteger"
+                    )
+            })
+        {
+            let float = TypedExpr {
+                kind: TypedExprKind::GenericFloat(value.to_string()),
+                ty: ty.clone(),
+                span,
+            };
+            let kind = if negative {
+                TypedExprKind::Unary(UnaryOp::Negate, Box::new(float))
+            } else {
+                float.kind
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if suffix.is_none() && expected.is_none_or(polymorph::is_unknown) {
+            // Like Rust, an unsuffixed integer takes the type that its uses
+            // require, and `i32` when nothing does.
+            let ty = expected.cloned().unwrap_or_else(|| self.inference.fresh());
+            if !self.has_fixed_raw_family(&ty) {
+                self.require(
+                    if negative { "SignedInteger" } else { "Integer" },
+                    ty.clone(),
+                    span,
+                )?;
+                self.inference.default_numeric(&ty, Type::I32);
+                self.integer_literals.push(span);
+            }
+            return Ok((TypedExprKind::GenericInteger(value, negative), ty));
+        }
+        Self::integer_literal(value, suffix, expected, negative, span, &self.types)
+    }
+
+    pub(in crate::check) fn integer_literal(
+        value: u128,
+        suffix: Option<&str>,
+        expected: Option<&Type>,
+        negative: bool,
+        span: Span,
+        types: &TypeContext<'_>,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if suffix.is_none()
+            && let Some(Type::Rational(bits)) = expected
+        {
+            let pair = crate::numeric::rational_literal(&value.to_string(), *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
+        if suffix.is_none()
+            && let Some(ty @ Type::FixedPoint(bits, scale)) = expected
+            && let Type::Length(s) = **scale
+        {
+            let raw =
+                crate::numeric::fixed_point_literal(&value.to_string(), *bits, s, negative, span)?;
+            return Ok((TypedExprKind::Int(raw), ty.clone()));
+        }
+        let ty = suffix
+            .and_then(crate::numeric::primitive)
+            .or_else(|| expected.filter(|ty| ty.is_integer()).cloned())
+            .unwrap_or(Type::I32);
+        let Type::Integer(bits, signed) = ty else {
+            return Err(Diagnostic::of(
+                DiagnosticKind::IntegerLiteralType,
+                "an integer literal needs an integer type",
+                span,
+            ));
+        };
+        let maximum = if signed {
+            (1u128 << (bits - 1)) - u128::from(!negative)
+        } else if bits == 128 {
+            u128::MAX
+        } else {
+            (1u128 << bits) - 1
+        };
+        if value > maximum || (negative && !signed) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::IntegerLiteralOutOfRange,
+                format!(
+                    "integer literal is outside the range of {}",
+                    ty.display(types)
+                ),
+                span,
+            ));
+        }
+        let value = if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        };
+        let value = if bits == 128 {
+            value
+        } else {
+            value & ((1u128 << bits) - 1)
+        };
+        Ok((TypedExprKind::Int(value), ty))
+    }
+
+    pub(in crate::check) fn local(&self, name: &str) -> Option<&Local> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    /// The `E1040` of `spelled.field` (E17) when `spelled` names the std module `IO` (`IO`,
+    /// `std::IO`) and `field` is one of its renamed functions: `whole` covers the qualified name,
+    /// and the certain fix rewrites the function's name alone, which keeps the module, the spaces
+    /// and the comments as written. A module `IO` of the program's own namespace keeps its
+    /// `E1002`.
+    pub(in crate::check) fn renamed_io_function(
+        &self,
+        spelled: &str,
+        field: &Ident,
+        whole: Span,
+    ) -> Option<Diagnostic> {
+        let name = renamed_io_function(&field.text)?;
+        if self.names.module_path(self.module, spelled) != Some("IO") {
+            return None;
+        }
+        Some(
+            Diagnostic::of(
+                DiagnosticKind::RenamedIoFunction,
+                format!("'{spelled}.{}' is now '{spelled}.{name}'", field.text),
+                whole,
+            )
+            .with_help(RENAMED_IO_HELP)
+            .fix(
+                format!("write '{spelled}.{name}'"),
+                crate::diagnostic::Applicability::Certain,
+                vec![crate::diagnostic::Edit {
+                    span: field.span,
+                    text: name.to_owned(),
+                }],
+            ),
+        )
+    }
+
+    /// Whether `name.x` can only mean a function or case of the namespace
+    /// `name`: a visible module, a std module, or a builtin prefix such as `Routine`.
+    pub(in crate::check) fn is_namespace(&self, name: &str) -> bool {
+        let prefix = format!("{name}.");
+        self.names
+            .module_path(self.module, name)
+            .is_some_and(|key| self.names.searchable(self.module, key))
+            || self.names.namespace_path(self.module, name).is_some()
+            || self
+                .names
+                .modules
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(module, _)| {
+                    module.starts_with(&prefix) && self.names.searchable(self.module, module)
+                })
+            || crate::stdlib::is_reserved_module(name)
+            // TZ12, TZ13: `Task.run`, `Async.run` and the other removed functions report `E1040`
+            // (`removed_feature`), also with `std::` before them (E18).
+            || name == "Task"
+            || name == "Async"
+            || name == "std::Task"
+            || name == "std::Async"
+            || Builtin::ALL.iter().any(|builtin| {
+                builtin
+                    .name()
+                    .split_once('.')
+                    .is_some_and(|(prefix, _)| prefix == name)
+            })
+    }
+
+    pub(in crate::check) fn qualified_function(
+        &mut self,
+        name: &Ident,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        // Compiler-generated calls (such as `IO.run` for a directly run `let!`) may name
+        // private std functions that user source cannot.
+        if name.provenance == Provenance::Generated
+            && let Some(info) = self.names.functions.get(&name.text)
+        {
+            return Ok(self.function(info.id));
+        }
+        self.names.check_path(self.module, &name.text, name.span)?;
+        if let Some(path) = self.names.canonical(self.module, &name.text)
+            && let Some(id) = self.names.function(self.module, &path, name.span)?
+        {
+            return Ok(self.function(id));
+        }
+        if let Some(builtin) = qualified_builtin(&name.text) {
+            return self.builtin(builtin, name.span);
+        }
+        let hint = self
+            .names
+            .namespace_spelling(self.module, &name.text)
+            .map_or_else(String::new, |spelling| {
+                format!("; join namespaces and modules with '::', as in '{spelling}'")
+            });
+        let unknown = Diagnostic::of(
+            DiagnosticKind::UnknownFunction,
+            format!("unknown function '{}'{hint}", name.text),
+            name.span,
+        );
+        Err(find::with_suggestions(
+            unknown,
+            &name.text,
+            name.span,
+            &self.function_pool(),
+        ))
+    }
+
+    pub(in crate::check) fn name(
+        &mut self,
+        name: &Ident,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if let Some(local) = self.local(&name.text) {
+            return Ok((TypedExprKind::Local(local.id), local.ty.clone()));
+        }
+        if let Some(active) = &self.active_result {
+            if let Some(&case_id) = active.cases.get(&name.text) {
+                return Ok(self.case_value(active.union_id, case_id));
+            }
+        }
+        if let Some(id) = self.names.local_function(self.module, &name.text) {
+            return Ok(self.function(id));
+        }
+        if let Some(builtin) = Builtin::ALL
+            .iter()
+            .find(|builtin| builtin.name() == name.text)
+        {
+            return self.builtin(*builtin, name.span);
+        }
+        if let Some(case) = self.names.case(self.module, &name.text, name.span)? {
+            let (union_id, case_id) = (case.info.id, case.case);
+            self.note_name(name, NameTarget::Case(union_id, case_id));
+            return Ok(self.case_value(union_id, case_id));
+        }
+        Err(self.unknown_value(name))
+    }
+
+    /// The `E1002` of an unknown value, with the locals in scope.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::check) fn unknown_value(&self, name: &Ident) -> Diagnostic {
+        let scope = self.scope_entries();
+        let names: Vec<&str> = scope
+            .iter()
+            .take(8)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let help = if names.is_empty() {
+            "check the spelling, or define the name with 'let' or 'def'".to_owned()
+        } else {
+            format!(
+                "check the spelling, or define the name with 'let' or 'def'; names in scope: {}",
+                names.join(", ")
+            )
+        };
+        let unknown = Diagnostic::of(
+            DiagnosticKind::UnknownValue,
+            format!("unknown value '{}'", name.text),
+            name.span,
+        )
+        .with_help(help)
+        .with_scope(scope);
+        find::with_suggestions(unknown, &name.text, name.span, &self.value_pool(&name.text))
+    }
+
+    /// A case used as a value: a nullary case is a union value, and a case
+    /// with a payload is a one-argument constructor function.
+    pub(in crate::check) fn case_value(
+        &mut self,
+        union_id: usize,
+        case_id: usize,
+    ) -> (TypedExprKind, Type) {
+        let arity = self.types.unions[union_id].parameters.len();
+        let args: Box<[Type]> = match &self.active_result {
+            Some(active) if active.union_id == union_id => active.arguments.clone(),
+            _ => (0..arity).map(|_| self.inference.fresh()).collect(),
+        };
+        let union = Type::Union(union_id, args.clone());
+        match self.types.union_payload(union_id, &args, case_id) {
+            None => (
+                TypedExprKind::Construct {
+                    union_id,
+                    case_id,
+                    payload: None,
+                },
+                union,
+            ),
+            Some(payload) => (
+                TypedExprKind::CaseConstructor {
+                    union_id,
+                    case_id,
+                    args,
+                },
+                Type::function(vec![payload], union),
+            ),
+        }
+    }
+
+    /// The dotted path of names that `expression` spells, when its root is
+    /// not a local binding.
+    pub(in crate::check) fn value_path(&self, expression: &Expr) -> Option<String> {
+        let (path, root) = expression_path(expression)?;
+        self.local(&root.text).is_none().then_some(path)
+    }
+
+    /// Whether `callee` names `Dyn.of` (A14).
+    pub(in crate::check) fn names_dyn_of(&self, callee: &Expr) -> bool {
+        matches!(callee.kind, ExprKind::Field(..))
+            && self
+                .value_path(callee)
+                .is_some_and(|path| qualified_builtin(&path) == Some(Builtin::DynOf))
+    }
+
+    /// The class constraints of `Dyn.of value` (A14 D9): the expected type is a `dyn` type, and
+    /// the value's type implements its classes and markers. A stored dyn value of a type that
+    /// dispatches the same classes is the value itself, so it satisfies them through the
+    /// generated instances.
+    #[inline(never)]
+    pub(in crate::check) fn dyn_of(
+        &mut self,
+        callee: &TypedExpr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+            unreachable!("Dyn.of is a builtin")
+        };
+        let value = instance.types[0].clone();
+        let dyn_type = match self.inference.resolve(&instance.types[1]) {
+            Type::Dyn(dyn_type) => dyn_type,
+            Type::Error => return Ok(()),
+            _ => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DynOfNeedsExpectedType,
+                    "Dyn.of needs an expected dyn type here; annotate the binding, parameter, or field, for example let shape: dyn Shapes.Shape = Dyn.of value",
+                    span,
+                ));
+            }
+        };
+        for class in &dyn_type.classes {
+            self.require(class, value.clone(), span)?;
+        }
+        if dyn_type.copy {
+            self.require("Copy", value.clone(), span)?;
+        }
+        if dyn_type.send {
+            self.require("Send", value, span)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::check) fn namespace_value(
+        &mut self,
+        expression: &Expr,
+    ) -> Result<Option<(TypedExprKind, Type)>, Diagnostic> {
+        let Some(path) = self.value_path(expression) else {
+            return Ok(None);
+        };
+        let span = match &expression.kind {
+            ExprKind::Field(_, field) => field.span,
+            _ => expression.span,
+        };
+        // M02, M03: `Class.member`, `Category.member`, `Protocol.member` and `Class.Super.member`
+        // name the function that sends the message.
+        if let Some((owner_part, member)) = path.rsplit_once('.') {
+            if let Some((class_part, "Super")) = owner_part.rsplit_once('.')
+                && let Some(export_class) = self.names.objc_class(self.module, class_part, span)
+            {
+                let short = export_class
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(export_class.as_str());
+                let in_impl = self
+                    .names
+                    .objc
+                    .classes
+                    .get(&export_class)
+                    .is_some_and(|c| c.export)
+                    && self
+                        .function
+                        .and_then(|fn_id| self.names.objc_impl_classes.get(&fn_id))
+                        .is_some_and(|set| set.contains(&export_class));
+                if !in_impl {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::ObjcSuperOutsideExportClass,
+                        format!(
+                            "'{short}.Super' can only be used inside a function bound with '= impl' to a member of 'extern class export {short}'"
+                        ),
+                        expression.span,
+                    ));
+                }
+                if let Some(&id) = self
+                    .names
+                    .objc_super_sends
+                    .get(&(export_class.clone(), member.to_owned()))
+                {
+                    return Ok(Some(self.function(id)));
+                }
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ObjcSuperUnknownMember,
+                    format!(
+                        "base classes of '{}' declare no instance member '{member}'",
+                        type_display(&export_class)
+                    ),
+                    span,
+                ));
+            }
+            if let Some(owner) = self.names.objc_class(self.module, owner_part, span) {
+                if member == "Super" {
+                    let short = owner.rsplit('.').next().unwrap_or(owner.as_str());
+                    let in_impl = self
+                        .names
+                        .objc
+                        .classes
+                        .get(&owner)
+                        .is_some_and(|c| c.export)
+                        && self
+                            .function
+                            .and_then(|fn_id| self.names.objc_impl_classes.get(&fn_id))
+                            .is_some_and(|set| set.contains(&owner));
+                    return Err(if !in_impl {
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcSuperOutsideExportClass,
+                            format!(
+                                "'{short}.Super' can only be used inside a function bound with '= impl' to a member of 'extern class export {short}'"
+                            ),
+                            expression.span,
+                        )
+                    } else {
+                        Diagnostic::of(
+                            DiagnosticKind::ObjcMethodNotCalled,
+                            format!(
+                                "'{short}.Super' names base-class methods and must be followed by a member call, as in '{short}.Super.method (ref self)'"
+                            ),
+                            expression.span,
+                        )
+                    });
+                }
+                if self.names.objc.protocols.contains_key(&owner)
+                    && let Some((_, proto_member)) = self.names.objc.protocol_member(&owner, member)
+                {
+                    if proto_member.optional {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcOptionalMemberCalled,
+                            format!(
+                                "member '{member}' of protocol '{}' is optional and cannot be sent directly",
+                                type_display(&owner)
+                            ),
+                            span,
+                        ));
+                    }
+                    if proto_member.class_method {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::ObjcMethodNotCalled,
+                            format!(
+                                "class member '{member}' of protocol '{}' cannot be sent on the protocol type; send it on a conforming class",
+                                type_display(&owner)
+                            ),
+                            span,
+                        ));
+                    }
+                }
+                if let Some(&id) = self.names.objc_sends.get(&(owner, member.to_owned())) {
+                    return Ok(Some(self.function(id)));
+                }
+            }
+            if let Some(owner) = self.names.com_interface(self.module, owner_part, span)
+                && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
+            {
+                return Ok(Some(self.function(id)));
+            }
+        }
+        self.names.check_path(self.module, &path, span)?;
+        if let Some(canonical) = self.names.canonical(self.module, &path) {
+            let standard = canonical.split_once('.').is_some_and(|(module, _)| {
+                self.names.modules.get(module) == Some(&ModuleOrigin::Std)
+            });
+            let owning = standard
+                .then(|| {
+                    BORROWING_APIS
+                        .iter()
+                        .find(|(_, _, owned)| *owned == canonical)
+                })
+                .flatten();
+            let function_name = owning.map_or(canonical.as_ref(), |(value, _, _)| *value);
+            if let Some(id) = self.names.function(self.module, function_name, span)? {
+                if self.indexing
+                    && standard
+                    && BORROWING_APIS
+                        .iter()
+                        .any(|(value, _, owned)| *value == canonical || *owned == canonical)
+                {
+                    self.name_uses.push((span, NameTarget::Function(id)));
+                }
+                let read_name = (self.read_conventions && standard && owning.is_none())
+                    .then(|| {
+                        BORROWING_APIS
+                            .iter()
+                            .find(|(value, _, _)| *value == canonical)
+                            .map(|(_, read, _)| *read)
+                    })
+                    .flatten();
+                if let Some(read_name) = read_name {
+                    let read =
+                        if let Some(read_id) = self.names.function(self.module, read_name, span)? {
+                            Some(self.function(read_id))
+                        } else {
+                            qualified_builtin(read_name)
+                                .map(|builtin| self.builtin(builtin, expression.span))
+                                .transpose()?
+                        };
+                    if let Some((kind, mut ty)) = read {
+                        Self::read_callback_type(&mut ty);
+                        return Ok(Some((kind, ty)));
+                    }
+                }
+                return Ok(Some(self.function(id)));
+            }
+        }
+        qualified_builtin(&path)
+            .map(|builtin| {
+                if self.indexing {
+                    self.name_uses
+                        .push((expression.span, NameTarget::Builtin(builtin)));
+                }
+                let spelling = path
+                    .strip_prefix(crate::stdlib::NAMESPACE)
+                    .and_then(|rest| rest.strip_prefix("::"))
+                    .unwrap_or(&path);
+                let owning = BORROWING_APIS
+                    .iter()
+                    .any(|(_, _, owned)| *owned == spelling);
+                let read = (self.read_conventions && !owning)
+                    .then(|| {
+                        BORROWING_APIS
+                            .iter()
+                            .find(|(value, _, _)| *value == builtin.name())
+                            .and_then(|(_, read, _)| qualified_builtin(read))
+                    })
+                    .flatten();
+                let builtin = read.unwrap_or(builtin);
+                let borrowed = read.is_some() && builtin != Builtin::VecPushMut;
+                let (kind, mut ty) = self.builtin(builtin, expression.span)?;
+                if borrowed {
+                    Self::read_callback_type(&mut ty);
+                }
+                if builtin == Builtin::VecPushMut
+                    && let Type::Function(parameters, _) = &mut ty
+                {
+                    parameters.conventions =
+                        vec![ParameterConvention::Own, ParameterConvention::Mut].into_boxed_slice();
+                }
+                if builtin == Builtin::ComIid
+                    && let Type::Function(parameters, result) = &ty
+                    && parameters.as_slice() == [Type::Unit]
+                {
+                    let result_ty = (**result).clone();
+                    let callee = TypedExpr {
+                        kind,
+                        ty,
+                        span: expression.span,
+                    };
+                    let unit = TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span: expression.span,
+                    };
+                    return Ok((TypedExprKind::Call(Box::new(callee), vec![unit]), result_ty));
+                }
+                Ok((kind, ty))
+            })
+            .transpose()
+    }
+
+    pub(in crate::check) fn read_callback_type(ty: &mut Type) {
+        if let Type::Function(parameters, _) = ty
+            && let Some(Type::Function(callback, _)) = parameters.types.first_mut()
+        {
+            callback.conventions = callback
+                .iter()
+                .map(|ty| {
+                    if matches!(ty, Type::Reference(_, false)) {
+                        ParameterConvention::Read
+                    } else {
+                        ParameterConvention::Own
+                    }
+                })
+                .collect();
+        }
+    }
+
+    /// Resolves `Module.Case`, the current module's `Union.Case`, and
+    /// `Module.Union.Case`. `None` leaves a path to module functions, class
+    /// methods, and field access; a module function precedes a module case
+    /// and a case of the current module's union that shares the module's name.
+    pub(in crate::check) fn case_reference(
+        &self,
+        expression: &Expr,
+    ) -> Result<Option<(usize, usize)>, Diagnostic> {
+        let Some(path) = self.value_path(expression) else {
+            return Ok(None);
+        };
+        let span = expression.span;
+        if path.contains('.') {
+            self.names.check_path(self.module, &path, span)?;
+            let function = self
+                .names
+                .canonical(self.module, &path)
+                .is_some_and(|canonical| {
+                    self.names.searchable_path(self.module, &canonical)
+                        && self
+                            .names
+                            .functions
+                            .get(canonical.as_ref())
+                            .is_some_and(|info| info.visible_from(self.module))
+                });
+            if function {
+                return Ok(None);
+            }
+        }
+        Ok(self
+            .names
+            .case_path(self.module, &path, span)?
+            .map(|case| (case.info.id, case.case)))
+    }
+
+    /// A fully applied case constructor builds its union value directly,
+    /// without a call.
+    pub(in crate::check) fn parallel_arguments(
+        &mut self,
+        arguments: &[Expr],
+        parameters: &[Type],
+    ) -> Result<Vec<TypedExpr>, Diagnostic> {
+        let last = arguments.len() - 1;
+        let input = self.argument(&arguments[last], &parameters[last])?;
+        let mut checked = arguments[..last]
+            .iter()
+            .zip(&parameters[..last])
+            .map(|(argument, parameter)| self.argument(argument, parameter))
+            .collect::<Result<Vec<_>, _>>()?;
+        checked.push(input);
+        Ok(checked)
+    }
+
+    pub(in crate::check) fn call_kind(
+        callee: TypedExpr,
+        mut arguments: Vec<TypedExpr>,
+    ) -> TypedExprKind {
+        match callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if instance.builtin.is_parallel()
+                    && arguments.len() == instance.builtin.scheme().parameters.len() =>
+            {
+                TypedExprKind::Parallel(instance.builtin, arguments)
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if instance.builtin == Builtin::Not && arguments.len() == 1 =>
+            {
+                TypedExprKind::Unary(UnaryOp::Not, Box::new(arguments.remove(0)))
+            }
+            TypedExprKind::CaseConstructor {
+                union_id, case_id, ..
+            } if arguments.len() == 1 => TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload: arguments.pop().map(Box::new),
+            },
+            kind => TypedExprKind::Call(Box::new(TypedExpr { kind, ..callee }), arguments),
+        }
+    }
+
+    pub(in crate::check) fn binary_type(
+        &mut self,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        use BinaryOp::*;
+        if left.ty.contains_error() || right.ty.contains_error() {
+            return Ok(Type::Error);
+        }
+        self.same(&right.ty, &left.ty, right.span)?;
+        if matches!(operator, And | Or) {
+            self.same(&left.ty, &Type::Bool, span)?;
+        } else {
+            self.require(
+                polymorph::binary_class(operator),
+                self.inference.resolve(&left.ty),
+                span,
+            )?;
+        }
+        Ok(match operator {
+            Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual | And | Or => Type::Bool,
+            _ => left.ty.clone(),
+        })
+    }
+}

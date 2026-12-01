@@ -334,6 +334,10 @@ fn every_kind_has_an_emission_site() {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
         &mut found,
     );
+    emitted_variants(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/crates")),
+        &mut found,
+    );
     let unemitted: Vec<&str> = DiagnosticKind::ALL
         .iter()
         .filter(|kind| !found.contains(&format!("{kind:?}")))

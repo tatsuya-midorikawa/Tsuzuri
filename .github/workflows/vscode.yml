@@ -33,17 +33,17 @@ on:
 permissions:
   contents: read
 
-# An event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full` takes up to an
-# hour); its jobs are skipped below. A pull request event without the label is skipped too, in the group of its own.
+# An event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full` or `ci:vscode`
+# takes up to an hour); its jobs are skipped below. A pull request event without either label is skipped too, in the group of its own.
 concurrency:
-  group: vscode-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'other-label' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+  group: vscode-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:vscode') && 'other-label' || (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:vscode')) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   package:
     # The installer and checksum of the Windows entries stay out of the name.
     name: package (${{ matrix.os }}, ${{ matrix.target }})
-    if: ${{ github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'ci:full') && (github.event.action != 'labeled' || github.event.label.name == 'ci:full')) }}
+    if: ${{ github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:vscode')) && (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:vscode')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +87,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/vsc-downloads
-          key: vscode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'scripts/toolchain/bundle.mjs', 'vsc/scripts/toolchain.mjs') }}
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+            !target/release/deps/tsuzuri*
+          key: vscode-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'scripts/toolchain/bundle.mjs', 'vsc/scripts/toolchain.mjs') }}
           restore-keys: vscode-${{ runner.os }}-${{ runner.arch }}-
       # The LLVM installer, with the path and key of windows.yml, so that the two workflows share it.
       - uses: actions/cache@v6

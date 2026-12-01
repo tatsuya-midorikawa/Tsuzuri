@@ -29,7 +29,28 @@ try {
     assert.equal(peak, 2, 'two jobs should run at once');
     assert.ok(Date.now() - started >= 1000, 'four jobs of 0.5 s on two slots take at least 1 s');
     assert.equal(await run('process.exit(7)'), 7, 'the exit code of the command is passed through');
-    console.log('slot: at most 2 of 4 jobs ran at once, a dead owner was replaced, exit codes pass through');
+
+    // FIFO arrival order on 1 slot: jobs arriving 80ms apart must execute in exact arrival order 1, 2, 3.
+    const fifoOrder = join(root, 'fifo');
+    appendFileSync(fifoOrder, '');
+    const fifoEnv = { ...process.env, TSUZURI_SLOTS: '1', TSUZURI_SLOT_DIR: join(root, 'fifo-slots') };
+    mkdirSync(join(fifoEnv.TSUZURI_SLOT_DIR, 'queue'), { recursive: true });
+    mkdirSync(join(fifoEnv.TSUZURI_SLOT_DIR, 'queue', '000000000000001-2147483647-0'), { recursive: true });
+    writeFileSync(join(fifoEnv.TSUZURI_SLOT_DIR, 'queue', '000000000000001-2147483647-0', 'pid'), '2147483647');
+    const runFifo = (id, ms) => new Promise(resolve => spawn(
+        process.execPath,
+        [script, '--', process.execPath, '-e', `require('node:fs').appendFileSync(${JSON.stringify(fifoOrder)}, '${id}'); setTimeout(() => {}, ${ms})`],
+        { env: fifoEnv, stdio: 'inherit' }
+    ).on('exit', resolve));
+    const p1 = runFifo('1', 350);
+    await new Promise(r => setTimeout(r, 80));
+    const p2 = runFifo('2', 150);
+    await new Promise(r => setTimeout(r, 80));
+    const p3 = runFifo('3', 50);
+    assert.deepEqual(await Promise.all([p1, p2, p3]), [0, 0, 0]);
+    assert.equal(readFileSync(fifoOrder, 'utf8'), '123', 'waiting jobs acquire the slot in FIFO arrival order');
+
+    console.log('slot: at most 2 of 4 jobs ran at once, FIFO order held, dead owners and tickets were replaced, exit codes pass through');
 } finally {
     rmSync(root, { recursive: true, force: true });
 }

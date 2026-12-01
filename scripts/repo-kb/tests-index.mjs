@@ -18,14 +18,27 @@ export function parseSuites(text) {
 }
 export function indexTests(ctx) {
     const read = path => ctx.texts?.get(path) ?? readText(join(ctx.root, path));
-    const rs = ctx.files.filter(p => /^tests\/[^/]+\.rs$/.test(p));
+    const allRs = ctx.files.filter(p => /^tests\/[^/]+\.rs$/.test(p));
+    const suiteWrappers = allRs.filter(p => /^tests\/suite_[^/]+\.rs$/.test(p));
+    const suiteOf = new Map();
+    for (const wrapper of suiteWrappers) {
+        const suiteName = posix.basename(wrapper, '.rs');
+        for (const match of read(wrapper).matchAll(/^\s*#\[path\s*=\s*"([^"]+)\.rs"\]/gm)) {
+            suiteOf.set(match[1], suiteName);
+        }
+    }
+    const rs = allRs.filter(p => !suiteWrappers.includes(p));
     const mjs = ctx.files.filter(p => /^tests\/[^/]+\.mjs$/.test(p));
     const contents = new Map(mjs.map(path => [path, read(path)]));
     const result = rs.map(path => {
         const code = scanRust(read(path)).code;
         const tests = [...code.matchAll(/^[ \t]*#\[test\][\s\S]*?\bfn\s+([A-Za-z_][A-Za-z0-9_]*)/gm)];
         const name = posix.basename(path, '.rs');
-        return { kind: 'rust_test', path, name, count: tests.length, names: tests.map(m => m[1]).slice(0, 300), command: `cargo test --locked --test ${name}` };
+        const owner = suiteOf.get(name);
+        const command = owner
+            ? `cargo test --locked --test ${owner} ${name}::`
+            : `cargo test --locked --test ${name}`;
+        return { kind: 'rust_test', path, name, count: tests.length, names: tests.map(m => m[1]).slice(0, 300), command };
     });
     for (const path of mjs) {
         const name = posix.basename(path, '.mjs');

@@ -19,9 +19,9 @@ mod ops;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::diagnostic::Diagnostic;
-use crate::parallel::{Parallelism, ordered_for_each};
-use crate::timings::Phase;
+use tsuzuri_diagnostics::diagnostic::Diagnostic;
+use tsuzuri_diagnostics::parallel::{Parallelism, ordered_for_each};
+use tsuzuri_diagnostics::timings::Phase;
 
 use self::abi::Abi;
 use self::object::{

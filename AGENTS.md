@@ -88,9 +88,9 @@ report the work done; T3 is CI. Do not run the whole suite before you start: the
 
 | Tier | Run | Takes |
 | --- | --- | --- |
-| T0, every edit | `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, the tests of the area (README, 変更の種類別) | seconds |
-| T1, every step | `cargo nextest run --locked` (`cargo install --locked cargo-nextest`; without it `cargo test --locked`) | 2 to 6 min |
-| T2, before done | T1, the node suites of the area on the dev binary (`cargo build`, then `node tests/<suite>.mjs target/debug/tsuzuri`), `node scripts/gen-docs.mjs --check`, `node scripts/check-cli-docs.mjs`, and `sh scripts/check-runtime-includes.sh` after a change in `src/runtime/` | 10 to 20 min |
+| T0, every edit | `cargo fmt --all -- --check`, `cargo clippy --lib --bins -- -D warnings`, and the single targeted test of the modified area (README, 変更の種類別) | seconds |
+| T1, every step | Targeted integration test binary (`cargo nextest run --locked --test <suite>`) and targeted Node suite (`node tests/<suite>.mjs target/debug/tsuzuri`) | 10 to 60 s |
+| T2, before PR / done | `cargo clippy --all-targets -- -D warnings`, full `cargo nextest run --locked` (`cargo install --locked cargo-nextest`; without it `cargo test --locked`), the Node suites of the area on the dev binary (`cargo build`, then `node tests/<suite>.mjs target/debug/tsuzuri`), `node scripts/gen-docs.mjs --check`, `node scripts/check-cli-docs.mjs`, and `sh scripts/check-runtime-includes.sh` after a change in `src/runtime/` | 3 to 10 min |
 | T3, CI | the release build, every suite, every platform, fuzzers, sanitizers, benchmarks | CI |
 
 The dev profile is `opt-level = 1` (`Cargo.toml`), so the Rust tests and the dev binary are fast enough: build
@@ -99,12 +99,14 @@ it runs 0 tests: check `running N tests`.
 
 ## CI
 
-- A pull request gets `ci.yml` (15 to 25 minutes in five parallel jobs: `lint` with fmt, clippy and a type check of the
-  other platforms, three slices of the Rust tests, and `suites` with the core end-to-end suites) and `docs.yml` when it changes
-  `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` (35 to 55
-  minutes, each host split into parallel jobs) run after every merge to `main` that changes what they build or read and
-  on a pull request with the label `ci:full`; add it when the change can behave differently per OS or toolchain
-  (`src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, `vsc/`).
+- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing a `cargo nextest` archive, parallel `rust` test slices, and `suites` with the core end-to-end suites) and `docs.yml` when it changes
+  `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
+  on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts).
+- Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
+  1. Complete implementation, local T2 verification, and a self-review pass before opening a pull request; keep one ticket or fix per pull request.
+  2. Push initial PR commits and review-fix commits with `[skip ci]` while resolving `copilot-pull-request-reviewer` feedback so GitHub Actions workflows do not run repeatedly during review rounds.
+  3. Once all review comments are resolved, push one trigger commit without `[skip ci]` (and apply only the needed `ci:*` label) to execute GitHub Actions workflows.
+  4. Never push trivial or cosmetic commits while a CI run is in progress: let active workflows finish so all platform failures surface in one batch, then push a single combined fix.
 - Read CI yourself: `gh run list --branch <branch>`, `gh run watch <id> --exit-status`, `gh run view <id> --log-failed`.
   Do not ask a person to paste logs. A red job is blocking. Read `.github/instructions/ci.instructions.md` (the Windows,
   toolchain-bundle and VS Code lessons; it also applies when you edit workflows, `scripts/toolchain/`, `vsc/`,

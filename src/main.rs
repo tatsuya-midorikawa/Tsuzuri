@@ -2035,6 +2035,51 @@ impl Arguments {
             | Action::Test => ContractMode::Check,
         })
     }
+
+    /// Exhaustive destructuring of `Arguments` (PB17 D2 — no `..` wildcard allowed) so adding any
+    /// new CLI flag forces an explicit decision on whether `input_build_key` depends on it.
+    fn input_frontend_settings(&self, is_script: bool) -> tsuzuri::cache::InputFrontendSettings {
+        let Arguments {
+            action: _,
+            input: _,
+            output: _,
+            options: _,
+            links: _,
+            profile: _,
+            json: _,
+            deny_warnings: _,
+            warn_implicit_copy,
+            warn_canonical,
+            warn_untrusted_extern,
+            warn_unwrap,
+            report_parallel: _,
+            format_check: _,
+            test_filter: _,
+            test_list: _,
+            test_indices: _,
+            coverage: _,
+            bench_samples: _,
+            bench_allocs: _,
+            test_seed: _,
+            contracts: _,
+            edition,
+            prove: _,
+            no_server: _,
+            kg: _,
+            affected: _,
+            allow_overflow: _,
+            test_doc: _,
+        } = self;
+        tsuzuri::cache::InputFrontendSettings {
+            contract_mode: self.contract_mode(),
+            edition: *edition,
+            warn_implicit_copy: *warn_implicit_copy,
+            warn_canonical: *warn_canonical,
+            warn_untrusted_extern: *warn_untrusted_extern,
+            warn_unwrap: *warn_unwrap,
+            is_script,
+        }
+    }
 }
 
 /// The value of `--profile-generate` or `--profile-use`: a path that is not empty.
@@ -4527,7 +4572,145 @@ fn cli(
         .as_deref()
         .filter(|_| arguments.action == Action::Test)
         .and_then(base_graph);
+    // The manifest's [native] inputs come first and apply only where the command line's would;
+    // macOS framework/rpath keys in Tsuzuri.toml are dropped on non-Mach-O targets (M20 D7).
+    let links = if links_apply(arguments.action, &arguments.options) {
+        let manifest_native = if arguments.options.platform().mach_o() {
+            project.native.clone()
+        } else {
+            project.native.clone().without_macos_inputs()
+        };
+        manifest_native.followed_by(&arguments.links)
+    } else {
+        driver::LinkInputs::default()
+    };
+    // PB17: first-stage input-key cache short-circuit before `analyze` and `emit` for unchanged
+    // `build`, `run` and `script` invocations.
+    let frontend_settings = arguments.input_frontend_settings(program_arguments.is_some());
+    let mut pending_input_key: Option<String> = None;
+    let mut deferred_failed_run: Option<Box<driver::FailedCachedRun>> = None;
+    let can_use_input_cache = matches!(arguments.action, Action::Build | Action::Run)
+        && arguments.options.cache
+        && matches!(arguments.profile, driver::Profile::None)
+        && arguments.contract_mode() != ContractMode::Prove
+        && !arguments.report_parallel
+        && kg_notice.is_none()
+        && !(arguments.action == Action::Run
+            && (arguments.options.overflow_report
+                || arguments.options.target != Target::Native
+                || arguments.options.emit != Emit::Executable
+                || (arguments.options.platform().mach_o() && arguments.options.debug_info)));
+    if can_use_input_cache {
+        let (lookup_action, lookup_options, resolved_out) = if arguments.action == Action::Build {
+            let out_path = arguments
+                .output
+                .clone()
+                .unwrap_or_else(|| arguments.options.output_path(project.input()));
+            ("build", arguments.options, out_path)
+        } else {
+            (
+                "run",
+                BuildOptions {
+                    trap_info: true,
+                    ..arguments.options
+                },
+                PathBuf::from(if arguments.options.platform().windows() {
+                    "program.exe"
+                } else {
+                    "program"
+                }),
+            )
+        };
+        match driver::lookup_pre_analysis_cache(
+            &project,
+            &resolved_out,
+            lookup_options,
+            frontend_settings,
+            lookup_action,
+            &links,
+        ) {
+            driver::PreAnalysisLookup::Hit(hit)
+                if matches!(
+                    plan,
+                    tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
+                ) =>
+            {
+                let rendered_warnings = if arguments.json {
+                    &hit.warnings_json
+                } else {
+                    &hit.warnings_text
+                };
+                if !rendered_warnings.is_empty() {
+                    let _ = err.write_all(rendered_warnings.as_bytes());
+                }
+                if arguments.deny_warnings && hit.has_warnings {
+                    return EXIT_FAILURE;
+                }
+                if arguments.action == Action::Build {
+                    return match driver::finish_pre_analysis_build(
+                        *hit,
+                        &project,
+                        &resolved_out,
+                        arguments.options,
+                        &links,
+                    ) {
+                        Ok(messages) => {
+                            write_messages(err, &messages, arguments.json);
+                            EXIT_SUCCESS
+                        }
+                        Err(error) => {
+                            let source = project.source_for(&error);
+                            write_diagnostic(
+                                err,
+                                &error,
+                                &source.path,
+                                &source.text,
+                                arguments.json,
+                            );
+                            EXIT_FAILURE
+                        }
+                    };
+                }
+                match driver::execute_pre_analysis_run(
+                    *hit,
+                    arguments.options,
+                    arguments.json,
+                    program_arguments.unwrap_or_default(),
+                ) {
+                    Ok(driver::CachedRunResult::Succeeded(messages)) => {
+                        write_messages(err, &messages, arguments.json);
+                        return EXIT_SUCCESS;
+                    }
+                    Ok(driver::CachedRunResult::FailedExecution(failed)) => {
+                        deferred_failed_run = Some(failed);
+                    }
+                    Err(error) => {
+                        let source = project.source_for(&error);
+                        write_diagnostic(err, &error, &source.path, &source.text, arguments.json);
+                        return EXIT_FAILURE;
+                    }
+                }
+            }
+            driver::PreAnalysisLookup::Hit(_) => {}
+            driver::PreAnalysisLookup::Miss { input_key } => {
+                pending_input_key = input_key;
+            }
+        }
+    }
     // check, test and doc do not take --no-cache; TSUZURI_CACHE_DIR= disables every cache.
+    let check_only = arguments.action == Action::Check
+        && arguments.contract_mode() != ContractMode::Prove
+        && !arguments.warn_implicit_copy
+        && !arguments.warn_canonical
+        && !arguments.warn_untrusted_extern
+        && !arguments.warn_unwrap
+        && !arguments.report_parallel
+        && !project.has_enforced_capabilities()
+        && matches!(
+            plan,
+            tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
+        );
+    let _check_only = tsuzuri::resident::CheckOnlyScope::enter(check_only);
     let (analysis, pending) = tsuzuri::kg::build::analyze(
         &mut project,
         arguments.options.cache,
@@ -4535,6 +4718,7 @@ fn cli(
         plan,
         arguments.contract_mode(),
     );
+    drop(_check_only);
     let module = match analysis {
         Ok(module) => module,
         Err(errors) => {
@@ -4546,6 +4730,18 @@ fn cli(
             return EXIT_FAILURE;
         }
     };
+    if let Some(failed) = deferred_failed_run {
+        let error = driver::diagnose_failed_cached_run(
+            &module,
+            &project,
+            arguments.options,
+            arguments.json,
+            *failed,
+        );
+        let source = project.source_for(&error);
+        write_diagnostic(err, &error, &source.path, &source.text, arguments.json);
+        return EXIT_FAILURE;
+    }
     // E15: an enforced `[capabilities]` policy stops the command before code generation.
     if arguments.action != Action::Doc {
         let denied = match project.check_capabilities(&module) {
@@ -4575,18 +4771,6 @@ fn cli(
     {
         return EXIT_FAILURE;
     }
-    // The manifest's [native] inputs come first and apply only where the command line's would;
-    // macOS framework/rpath keys in Tsuzuri.toml are dropped on non-Mach-O targets (M20 D7).
-    let links = if links_apply(arguments.action, &arguments.options) {
-        let manifest_native = if arguments.options.platform().mach_o() {
-            project.native.clone()
-        } else {
-            project.native.clone().without_macos_inputs()
-        };
-        manifest_native.followed_by(&arguments.links)
-    } else {
-        driver::LinkInputs::default()
-    };
     let copies = if arguments.warn_implicit_copy {
         tsuzuri::copies::warnings(&module)
     } else {
@@ -4680,6 +4864,21 @@ fn cli(
     );
     match result {
         Ok(messages) => {
+            if let (Some(input_key), Some(artifact_key)) =
+                (&pending_input_key, driver::take_last_artifact_key())
+            {
+                let mut text_buf = Vec::new();
+                write_diagnostics(&mut text_buf, &warnings, &project, false);
+                let mut json_buf = Vec::new();
+                write_diagnostics(&mut json_buf, &warnings, &project, true);
+                driver::record_pre_analysis_cache(
+                    input_key,
+                    &artifact_key,
+                    String::from_utf8_lossy(&text_buf).into_owned(),
+                    String::from_utf8_lossy(&json_buf).into_owned(),
+                    !warnings.is_empty(),
+                );
+            }
             write_messages(err, &messages, arguments.json);
             EXIT_SUCCESS
         }

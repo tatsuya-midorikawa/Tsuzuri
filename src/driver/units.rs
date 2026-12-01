@@ -22,11 +22,11 @@ use super::{
 };
 use crate::cache::{self, BuildCache, ToolIdentity};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::llvm::split::{SplitInput, Unit, split};
+use crate::llvm::split::{SplitInput, Unit, split, split_for_fast};
 
 /// `TSUZURI_CODEGEN_UNITS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     /// The compiler decides: an eligible build of [`AUTO_MIN_BYTES`] of IR or more is split.
     Auto,
     /// Never: one module, as before PB07. This is the default.
@@ -43,7 +43,7 @@ pub(super) enum Mode {
 /// edit of one module took 31% less, so that the units pay back within two rebuilds; below that size they take more.
 pub(super) const AUTO_MIN_BYTES: usize = 16_000_000;
 
-pub(super) fn mode() -> Result<Mode, Diagnostic> {
+pub(crate) fn mode() -> Result<Mode, Diagnostic> {
     mode_of(env::var_os(CODEGEN_UNITS_VARIABLE).as_deref())
 }
 
@@ -99,7 +99,8 @@ pub(super) fn eligible(
         _ => false,
     };
     kind && options.optimization == OptLevel::O0
-        && options.backend == Backend::Llvm
+        && (options.backend == Backend::Llvm
+            || (options.backend == Backend::Fast && cfg!(feature = "fast-backend")))
         && (!options.trap_info || facts.stable_trap_sites)
         && !options.trap_return
         && !options.freestanding
@@ -108,12 +109,30 @@ pub(super) fn eligible(
 }
 
 /// Whether `mode` cuts an eligible build whose IR text has `bytes` bytes.
-pub(super) fn wanted(mode: Mode, bytes: usize) -> bool {
+pub(crate) fn wanted(mode: Mode, bytes: usize) -> bool {
     match mode {
         Mode::Single => false,
         Mode::Split => true,
         Mode::Auto => bytes >= AUTO_MIN_BYTES,
     }
+}
+
+/// Which backend compiles missed codegen units into relocatable `.o` files (PB07 / PB09 / PB12).
+pub(crate) enum CompileBackend<'a> {
+    Clang {
+        clang: OsString,
+        /// `-x ir -Wno-override-module -O0 ...`: everything but `-c` and the inputs.
+        args: Vec<OsString>,
+        hint: String,
+        /// The identity of the Clang when the unit cache is enabled.
+        identity: Option<&'a ToolIdentity>,
+    },
+    #[cfg_attr(not(feature = "fast-backend"), allow(dead_code))]
+    Fast {
+        platform: Platform,
+        wasm_multivalue: Option<bool>,
+        cache_enabled: bool,
+    },
 }
 
 /// What compiling the units takes: the Clang, its arguments up to the inputs, and where the objects go.
@@ -190,7 +209,7 @@ struct Lookup {
 
 /// Deletes the files that a build left in `directory` on several threads: thousands of small files take seconds to
 /// delete one after another on macOS. The directory itself goes with the temporary directory that holds it.
-pub(super) fn remove_files(directory: &Path) {
+pub(crate) fn remove_files(directory: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
@@ -204,7 +223,7 @@ pub(super) fn remove_files(directory: &Path) {
 
 /// The response file that names the objects to link, one quoted path per line (a link of thousands of objects does not
 /// fit on a command line everywhere), as the argument `@<file>`.
-pub(super) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsString, Diagnostic> {
+pub(crate) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsString, Diagnostic> {
     let mut text = String::new();
     for object in objects {
         text.push('"');
@@ -250,7 +269,7 @@ fn bundles(units: &[Unit], misses: &[usize], count: usize) -> Vec<Vec<usize>> {
 }
 
 /// The objects of the units, in the order of the units, and the symbols that a relocatable object made of them makes local.
-pub(super) struct Built {
+pub(crate) struct Built {
     pub objects: Vec<PathBuf>,
     pub localize: Vec<String>,
 }
@@ -258,7 +277,7 @@ pub(super) struct Built {
 /// `program` as a child that starts in another directory finds it. A name with a directory part (`./clang`,
 /// `toolchain/bin/clang`) is relative to the directory of this process, and a command that has a `current_dir` looks
 /// for it there; a bare name is searched in `PATH`, which the directory of the child does not change.
-pub(super) fn anchored(program: &OsStr) -> OsString {
+pub(crate) fn anchored(program: &OsStr) -> OsString {
     let path = Path::new(program);
     if path.is_absolute() || path.components().count() < 2 {
         return program.to_owned();
@@ -277,14 +296,41 @@ pub(super) fn build(
     config: &Config<'_>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
+    build_with_backend(
+        text,
+        modules,
+        config.directory,
+        CompileBackend::Clang {
+            clang: config.clang.clone(),
+            args: config.args.clone(),
+            hint: config.hint.clone(),
+            identity: config.identity,
+        },
+        messages,
+    )
+}
+
+pub(crate) fn build_with_backend(
+    text: &str,
+    modules: &[&str],
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
+    let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let split_time = crate::timings::Phase::start("split");
-    let units = match split(&SplitInput { ir: text, modules }) {
+    let split_input = SplitInput { ir: text, modules };
+    let units = match if is_fast {
+        split_for_fast(&split_input)
+    } else {
+        split(&split_input)
+    } {
         Ok(units) => units,
         Err(_) => return Ok(None),
     };
     drop(split_time);
 
-    let directory = config.directory.join("units");
+    let directory = parent_directory.join("units");
     fs::create_dir_all(&directory)
         .map_err(|error| io_error("create the unit directory", &directory, error))?;
     let objects: Vec<PathBuf> = (0..units.len())
@@ -292,9 +338,20 @@ pub(super) fn build(
         .collect();
 
     let units_time = crate::timings::Phase::start("units");
-    let cache = config.identity.and_then(|identity| {
+    let prefix_opt = match &backend {
+        CompileBackend::Clang { args, identity, .. } => {
+            identity.and_then(|id| cache::unit_key_prefix(args, id))
+        }
+        CompileBackend::Fast {
+            platform,
+            wasm_multivalue,
+            cache_enabled,
+        } => (*cache_enabled)
+            .then(|| cache::fast_unit_key_prefix(*platform, *wasm_multivalue))
+            .flatten(),
+    };
+    let cache = prefix_opt.and_then(|prefix| {
         let root = cache::default_root()?;
-        let prefix = cache::unit_key_prefix(&config.args, identity)?;
         match BuildCache::open(&root).and_then(|_| BuildCache::open(&root.join("units"))) {
             Ok(unit_cache) => Some((unit_cache.for_units(), prefix)),
             Err(error) => {
@@ -363,105 +420,191 @@ pub(super) fn build(
         .filter(|index| !lookups[*index].hit)
         .collect();
 
-    // The files that Clang reads.
-    let written = parallel(&misses, |&index| {
-        let path = directory.join(source_name(index));
-        fs::write(&path, &units[index].text).map_err(|error| (path, error))
-    });
-    if let Some(Err((path, error))) = written.into_iter().find(Result::is_err) {
-        return Err(io_error("write a unit of LLVM IR", &path, error));
+    if !is_fast {
+        // The files that Clang reads (the fast backend translates in memory without writing `.ll` files).
+        let written = parallel(&misses, |&index| {
+            let path = directory.join(source_name(index));
+            fs::write(&path, &units[index].text).map_err(|error| (path, error))
+        });
+        if let Some(Err((path, error))) = written.into_iter().find(Result::is_err) {
+            return Err(io_error("write a unit of LLVM IR", &path, error));
+        }
     }
     drop(units_time);
 
     let mut compiled: Vec<(Vec<usize>, String)> = Vec::new();
     if !misses.is_empty() {
-        let bundles = bundles(&units, &misses, jobs());
-        let working = cache::real_path(&directory)
-            .map_err(|error| io_error("resolve the unit directory", &directory, error))?;
-        // The Clang runs in the unit directory, from where a relative path to it would not lead to it.
-        let clang = anchored(&config.clang);
-        let started = crate::timings::start();
-        let outcomes: Vec<Result<String, Diagnostic>> = thread::scope(|scope| {
-            let workers: Vec<_> = bundles
-                .iter()
-                .map(|bundle| {
-                    let (config, working, clang) = (config, &working, &clang);
-                    scope.spawn(move || {
-                        let mut command = Command::new(clang);
-                        command.current_dir(working).args(&config.args).arg("-c");
-                        for index in bundle {
-                            command.arg(source_name(*index));
+        match &backend {
+            CompileBackend::Clang {
+                clang, args, hint, ..
+            } => {
+                let bundles = bundles(&units, &misses, jobs());
+                let working = cache::real_path(&directory)
+                    .map_err(|error| io_error("resolve the unit directory", &directory, error))?;
+                // The Clang runs in the unit directory, from where a relative path to it would not lead to it.
+                let clang_cmd = anchored(clang);
+                let started = crate::timings::start();
+                let outcomes: Vec<Result<String, Diagnostic>> = thread::scope(|scope| {
+                    let workers: Vec<_> = bundles
+                        .iter()
+                        .map(|bundle| {
+                            let (args, hint, working, clang_cmd) =
+                                (args, hint, &working, &clang_cmd);
+                            scope.spawn(move || {
+                                let mut command = Command::new(clang_cmd);
+                                command.current_dir(working).args(args).arg("-c");
+                                for index in bundle {
+                                    command.arg(source_name(*index));
+                                }
+                                run_tool_untimed(&mut command, hint)
+                            })
+                        })
+                        .collect();
+                    workers
+                        .into_iter()
+                        .map(|worker| worker.join().expect("a Clang worker does not panic"))
+                        .collect()
+                });
+                if started.is_some() {
+                    let stem = Path::new(clang)
+                        .file_stem()
+                        .unwrap_or(clang.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
+                    crate::timings::finish(&format!("tool.{stem}"), started);
+                }
+                for (bundle, outcome) in bundles.into_iter().zip(outcomes) {
+                    compiled.push((bundle, outcome?));
+                }
+                for (bundle, _) in &compiled {
+                    for index in bundle {
+                        if !objects[*index].is_file() {
+                            return Err(driver_error_of(
+                                DiagnosticKind::ExternalToolFailed,
+                                format!(
+                                    "Clang wrote no object for a unit of LLVM IR ({})",
+                                    units[*index].name
+                                ),
+                            ));
                         }
-                        run_tool_untimed(&mut command, &config.hint)
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|worker| worker.join().expect("a Clang worker does not panic"))
-                .collect()
-        });
-        if started.is_some() {
-            let stem = Path::new(&config.clang)
-                .file_stem()
-                .unwrap_or(config.clang.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            crate::timings::finish(&format!("tool.{stem}"), started);
-        }
-        for (bundle, outcome) in bundles.into_iter().zip(outcomes) {
-            compiled.push((bundle, outcome?));
-        }
-        for (bundle, _) in &compiled {
-            for index in bundle {
-                if !objects[*index].is_file() {
-                    return Err(driver_error_of(
-                        DiagnosticKind::ExternalToolFailed,
-                        format!(
-                            "Clang wrote no object for a unit of LLVM IR ({})",
-                            units[*index].name
-                        ),
-                    ));
+                    }
+                }
+            }
+            CompileBackend::Fast {
+                platform,
+                wasm_multivalue,
+                ..
+            } => {
+                #[cfg(not(feature = "fast-backend"))]
+                {
+                    let _ = (platform, wasm_multivalue);
+                    return Ok(None);
+                }
+                #[cfg(feature = "fast-backend")]
+                {
+                    let started = crate::timings::start();
+                    let translated: Vec<Result<Vec<u8>, Diagnostic>> =
+                        parallel(&misses, |&index| {
+                            let ir_text = &units[index].text;
+                            match wasm_multivalue {
+                                Some(mv) => crate::backend::compile_wasm(ir_text, 1, *mv),
+                                None => crate::backend::compile(
+                                    ir_text,
+                                    &crate::backend::Options {
+                                        platform: *platform,
+                                        threads: 1,
+                                        verify: cfg!(debug_assertions),
+                                    },
+                                ),
+                            }
+                        });
+                    crate::timings::finish("backend.fast", started);
+                    let mut pairs = Vec::with_capacity(misses.len());
+                    for (&index, res) in misses.iter().zip(translated) {
+                        let Ok(bytes) = res else {
+                            // Fall back to single-module translation, which preserves exact E2002 diagnostics
+                            // or handles constructs that only cross-unit splitting rejected.
+                            remove_files(&directory);
+                            return Ok(None);
+                        };
+                        pairs.push((index, bytes));
+                    }
+                    let units_write = crate::timings::Phase::start("units");
+                    let written = parallel(&pairs, |(index, bytes)| {
+                        fs::write(&objects[*index], bytes).map_err(|err| (&objects[*index], err))
+                    });
+                    if let Some(Err((path, err))) = written.into_iter().find(Result::is_err) {
+                        return Err(io_error("write fast codegen unit object", path, err));
+                    }
+                    if let Some((unit_cache, _)) = &cache {
+                        let stored = parallel(&pairs, |(index, bytes)| {
+                            let Some(key) = &lookups[*index].key else {
+                                return Ok(false);
+                            };
+                            let files = BTreeMap::from([(
+                                "artifact".to_owned(),
+                                cache::CachedFile {
+                                    bytes: bytes.clone(),
+                                    mode: 0o644,
+                                },
+                            )]);
+                            unit_cache.store_files(key, &files, &[])
+                        });
+                        let stored_any = stored.iter().any(|r| matches!(r, Ok(true)));
+                        if let Some(Err(error)) = stored.into_iter().find(Result::is_err) {
+                            messages.push(format!("unit cache write failed: {error}"));
+                        }
+                        if stored_any
+                            && let Err(error) =
+                                unit_cache.evict_if_due(cache::UNIT_EVICT_INTERVAL_MS)
+                        {
+                            messages.push(format!("unit cache cleanup failed: {error}"));
+                        }
+                    }
+                    drop(units_write);
                 }
             }
         }
-        // A compile that printed something (a warning) is not stored: the next build would not say it again.
-        let units_time = crate::timings::Phase::start("units");
-        let mut stores: Vec<usize> = Vec::new();
-        for (bundle, message) in &compiled {
-            if message.trim().is_empty() {
-                stores.extend(bundle.iter().copied());
-            }
-        }
-        stores.sort_unstable();
-        if let Some((unit_cache, _)) = &cache {
-            // As with the reads of the cache, every object is read before the first entry is written.
-            let read = parallel(&stores, |&index| {
-                cache::read_files(&BTreeMap::from([(
-                    "artifact".to_owned(),
-                    objects[index].clone(),
-                )]))
-            });
-            let prepared: Vec<_> = stores.iter().copied().zip(read).collect();
-            let results = parallel(&prepared, |(index, files)| {
-                let Some(key) = &lookups[*index].key else {
-                    return Ok(false);
-                };
-                match files {
-                    Ok(files) => unit_cache.store_files(key, files, &[]),
-                    Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+        // Store Clang-compiled objects in cache (Fast already stored its in-memory bytes above without re-reading).
+        if !compiled.is_empty() {
+            let units_time = crate::timings::Phase::start("units");
+            let mut stores: Vec<usize> = Vec::new();
+            for (bundle, message) in &compiled {
+                if message.trim().is_empty() {
+                    stores.extend(bundle.iter().copied());
                 }
-            });
-            let stored_any = results.iter().any(|result| matches!(result, Ok(true)));
-            if let Some(Err(error)) = results.into_iter().find(Result::is_err) {
-                messages.push(format!("unit cache write failed: {error}"));
             }
-            if stored_any && let Err(error) = unit_cache.evict_if_due(cache::UNIT_EVICT_INTERVAL_MS)
-            {
-                messages.push(format!("unit cache cleanup failed: {error}"));
+            stores.sort_unstable();
+            if let Some((unit_cache, _)) = &cache {
+                // As with the reads of the cache, every object is read before the first entry is written.
+                let read = parallel(&stores, |&index| {
+                    cache::read_files(&BTreeMap::from([(
+                        "artifact".to_owned(),
+                        objects[index].clone(),
+                    )]))
+                });
+                let prepared: Vec<_> = stores.iter().copied().zip(read).collect();
+                let results = parallel(&prepared, |(index, files)| {
+                    let Some(key) = &lookups[*index].key else {
+                        return Ok(false);
+                    };
+                    match files {
+                        Ok(files) => unit_cache.store_files(key, files, &[]),
+                        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+                    }
+                });
+                let stored_any = results.iter().any(|result| matches!(result, Ok(true)));
+                if let Some(Err(error)) = results.into_iter().find(Result::is_err) {
+                    messages.push(format!("unit cache write failed: {error}"));
+                }
+                if stored_any
+                    && let Err(error) = unit_cache.evict_if_due(cache::UNIT_EVICT_INTERVAL_MS)
+                {
+                    messages.push(format!("unit cache cleanup failed: {error}"));
+                }
             }
+            drop(units_time);
         }
-        drop(units_time);
     }
     // The time of use of the entries that were read, written once all the reads are done. A failure only leaves the
     // entry looking older than it is.
@@ -638,6 +781,17 @@ mod tests {
         ] {
             assert!(ok(options, host, &Profile::None), "{options:?}");
         }
+        assert_eq!(
+            ok(
+                BuildOptions {
+                    backend: Backend::Fast,
+                    ..base
+                },
+                host,
+                &Profile::None,
+            ),
+            cfg!(feature = "fast-backend"),
+        );
         // Each row of the table, made false by itself.
         let ineligible = [
             (
@@ -700,13 +854,6 @@ mod tests {
                 "--emit header",
                 BuildOptions {
                     emit: Emit::Header,
-                    ..base
-                },
-            ),
-            (
-                "--backend fast",
-                BuildOptions {
-                    backend: Backend::Fast,
                     ..base
                 },
             ),
@@ -857,16 +1004,20 @@ mod tests {
                     ..wasm
                 },
             ),
-            (
-                "wasm32 fast backend",
+        ] {
+            assert!(!ok(options, host, &Profile::None), "{name}");
+        }
+        assert_eq!(
+            ok(
                 BuildOptions {
                     backend: Backend::Fast,
                     ..wasm
                 },
+                host,
+                &Profile::None,
             ),
-        ] {
-            assert!(!ok(options, host, &Profile::None), "{name}");
-        }
+            cfg!(feature = "fast-backend"),
+        );
         assert!(!ok(wasm, host, &Profile::Generate("profiles".into())));
         assert!(!ok(base, host, &Profile::Generate("profiles".into())));
         assert!(!ok(base, host, &Profile::Use("merged.profdata".into())));

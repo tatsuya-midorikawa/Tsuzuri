@@ -388,10 +388,28 @@ struct Generated {
     recursive: letrec::State,
 }
 
-pub(super) fn lower(mut module: CheckedModule) -> Result<CheckedModule, Diagnostic> {
+pub(super) struct SavedClosures {
+    pub(super) builtins: BTreeMap<(BuiltinInstance, Type), usize>,
+    pub(super) cases: BTreeMap<(usize, usize, Box<[Type]>), usize>,
+    /// Per specialized function `0..original_count`, the global IDs of `$lambda` / `$once`
+    /// functions lifted from it, in traversal order.
+    pub(super) lambda_ids: Vec<Vec<usize>>,
+    pub(super) has_export_bridges: bool,
+}
+
+pub(super) fn lower_saving(
+    mut module: CheckedModule,
+    save: Option<&mut Option<SavedClosures>>,
+) -> Result<CheckedModule, Diagnostic> {
     let mut generated = Generated::default();
     let original_count = module.functions.len();
+    let mut lambda_ids = if save.is_some() {
+        Vec::with_capacity(original_count)
+    } else {
+        Vec::new()
+    };
     for id in 0..original_count {
+        let before = module.functions.len();
         let span = module.functions[id].body.span;
         let mut body = std::mem::replace(&mut module.functions[id].body, TypedExpr::error(span));
         let origin = module.functions[id].origin.generated(id);
@@ -408,6 +426,12 @@ pub(super) fn lower(mut module: CheckedModule) -> Result<CheckedModule, Diagnost
             origin,
         )?;
         module.functions[id].body = body;
+        if save.is_some() {
+            let lifted: Vec<usize> = (before..module.functions.len())
+                .filter(|&fid| matches!(module.functions[fid].module.as_str(), "$lambda" | "$once"))
+                .collect();
+            lambda_ids.push(lifted);
+        }
     }
     let mut bridges = Vec::new();
     for (id, function) in module.functions.iter_mut().enumerate() {
@@ -465,8 +489,181 @@ pub(super) fn lower(mut module: CheckedModule) -> Result<CheckedModule, Diagnost
             function.exported = false;
         }
     }
+    let has_export_bridges = !bridges.is_empty();
     module.functions.extend(bridges);
+    if let Some(slot) = save {
+        *slot = Some(SavedClosures {
+            builtins: generated.builtins,
+            cases: generated.cases,
+            lambda_ids,
+            has_export_bridges,
+        });
+    }
     Ok(module)
+}
+
+/// Incrementally re-lowers one specialized function `spec_id` against `saved`, reusing existing
+/// `$builtin` / `$case` wrapper IDs and assigning its lifted `$lambda` / `$once` functions the
+/// exact IDs `saved.lambda_ids[spec_id]`. Returns `None` if `let rec`, an export bridge, a new
+/// wrapper, or a changed lambda count would alter global numbering.
+pub(super) fn relower_function_in_place(
+    saved: &SavedClosures,
+    spec_id: usize,
+    function: &mut CheckedFunction,
+    types: &TypeContext<'_>,
+) -> Option<Vec<(usize, CheckedFunction)>> {
+    if saved.has_export_bridges
+        || (function.exported && matches!(function.signature.result, Type::Function(..)))
+    {
+        return None;
+    }
+    let expected_ids = saved.lambda_ids.get(spec_id)?;
+    let mut cursor = 0usize;
+    let mut lifted = Vec::with_capacity(expected_ids.len());
+    let origin = function.origin.generated(spec_id);
+    fn walk_relower(
+        expression: &mut TypedExpr,
+        saved: &SavedClosures,
+        expected_ids: &[usize],
+        cursor: &mut usize,
+        lifted: &mut Vec<(usize, CheckedFunction)>,
+        types: &TypeContext<'_>,
+        origin: FunctionOrigin,
+    ) -> Option<()> {
+        use TypedExprKind::*;
+        if letrec::involves(expression) {
+            return None;
+        }
+        match &mut expression.kind {
+            Lambda {
+                parameters,
+                captures,
+                body,
+                owned,
+                ..
+            } => {
+                walk_relower(body, saved, expected_ids, cursor, lifted, types, origin)?;
+                if *owned {
+                    for capture in captures.iter() {
+                        if !capture.ty.is_copy(types)
+                            && body.consuming_use(capture.id, types).is_some()
+                        {
+                            return None;
+                        }
+                    }
+                }
+                let &id = expected_ids.get(*cursor)?;
+                *cursor += 1;
+                let mut all_parameters = captures.clone();
+                all_parameters.extend(parameters.iter().cloned());
+                lifted.push((
+                    id,
+                    CheckedFunction {
+                        read_by_default: Vec::new(),
+                        region_sources: None,
+                        callback_contracts: Vec::new(),
+                        region_slots: None,
+                        module: if matches!(expression.ty, Type::Once(_)) {
+                            "$once"
+                        } else {
+                            "$lambda"
+                        }
+                        .into(),
+                        origin,
+                        name: id.to_string(),
+                        visibility: Visibility::Public,
+                        exported: false,
+                        signature: Signature {
+                            parameters: all_parameters.iter().map(|l| l.ty.clone()).collect(),
+                            result: body.ty.clone(),
+                        },
+                        parameters: all_parameters,
+                        body: (**body).clone(),
+                        span: expression.span,
+                        type_parameters: Vec::new(),
+                        constraints: Vec::new(),
+                        members: Vec::new(),
+                        capture_count: captures.len(),
+                        is_once: matches!(expression.ty, Type::Once(_)),
+                        owned_captures: *owned,
+                        contracts: Default::default(),
+                    },
+                ));
+                expression.kind = Closure(id, captures.iter().map(local_value).collect());
+            }
+            Function(FunctionRef::Builtin(instance)) => {
+                let &id = saved
+                    .builtins
+                    .get(&(instance.clone(), expression.ty.clone()))?;
+                expression.kind = Function(FunctionRef::User(id));
+            }
+            CaseConstructor {
+                union_id,
+                case_id,
+                args,
+            } => {
+                let &id = saved.cases.get(&(*union_id, *case_id, args.clone()))?;
+                expression.kind = Function(FunctionRef::User(id));
+            }
+            Call(callee, arguments)
+                if matches!(
+                    &callee.kind,
+                    Function(FunctionRef::Builtin(instance))
+                        if matches!(
+                            instance.builtin,
+                            Builtin::ObjcSel | Builtin::ObjcLiteral | Builtin::ObjcCallBlock
+                        ) || instance.builtin.is_com()
+                ) =>
+            {
+                for argument in arguments {
+                    walk_relower(argument, saved, expected_ids, cursor, lifted, types, origin)?;
+                }
+            }
+            Call(callee, arguments)
+                if matches!(
+                    &callee.kind,
+                    Function(FunctionRef::Builtin(instance))
+                        if matches!(instance.builtin, Builtin::FnPtrOf | Builtin::ObjcBlock)
+                ) =>
+            {
+                for argument in arguments {
+                    let mut inner: &TypedExpr = argument;
+                    while let Cast(sub) = &inner.kind {
+                        inner = sub;
+                    }
+                    if !matches!(inner.kind, Function(FunctionRef::User(_))) {
+                        walk_relower(argument, saved, expected_ids, cursor, lifted, types, origin)?;
+                    }
+                }
+            }
+            _ => {
+                let mut ok = true;
+                let _ = expression.try_for_each_child_mut(&mut |child| {
+                    if ok
+                        && walk_relower(child, saved, expected_ids, cursor, lifted, types, origin)
+                            .is_none()
+                    {
+                        ok = false;
+                    }
+                    Ok(())
+                });
+                if !ok {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+    walk_relower(
+        &mut function.body,
+        saved,
+        expected_ids,
+        &mut cursor,
+        &mut lifted,
+        types,
+        origin,
+    )?;
+    (cursor == expected_ids.len()).then_some(lifted)
 }
 
 fn local_value(local: &Local) -> TypedExpr {

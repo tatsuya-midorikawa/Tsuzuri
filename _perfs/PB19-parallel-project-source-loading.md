@@ -8,7 +8,7 @@
 | 規模 | S（ディレクトリ走査で確定したパス列に対する `ordered_for_each` 並列 `read_source_text` 化） |
 | 依存 | [PB04](_completed/PB04-parallel-frontend.md), [PB06](_completed/PB06-build-server.md) |
 | 後続 | – |
-| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md) |
+| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（読み込まれる `SourceFile` の集合・順序・エラー報告順序とメッセージを現行の直列読み込みと 1 byte 単位で一致させる内部並列化） |

@@ -1,0 +1,996 @@
+//! Resident incremental frontend snapshot (`PB11` Phase 2).
+//!
+//! Inside a persistent process (`serve`, `watch`, `lsp`, `mcp`), remembers the most recent clean
+//! analysis of a project in `ResidentState`. When an edit leaves every module's `Mode::Interface`
+//! hash and non-body declarations unchanged and modifies only monomorphic function or `test`
+//! bodies, re-checks, specializes, closure-lowers, and ownership-checks only the edited modules'
+//! functions in place while keeping cold-identical diagnostics, warnings, `SemanticIndex`, and IR.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::cache::Sha256;
+use crate::syntax_codec::{self, Mode};
+
+#[cfg(test)]
+thread_local! {
+    static LAST_FAST_HIT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("none") };
+}
+
+#[cfg(test)]
+fn note_hit(tag: &'static str) {
+    LAST_FAST_HIT.with(|c| c.set(tag));
+}
+
+#[cfg(not(test))]
+fn note_hit(_tag: &'static str) {}
+
+pub(super) struct FastOutcome {
+    pub(super) module: CheckedModule,
+    pub(super) semantic: Option<semantic::SemanticIndex>,
+    pub(super) copy_facts: Option<crate::ownership::CopyFacts>,
+}
+
+pub(super) struct ResidentSnapshot {
+    pub(super) module_hashes: Vec<([u8; 32], [u8; 32])>,
+    pub(super) user_programs: Vec<Program>,
+    pub(super) user_count: usize,
+    pub(super) decl_owner_source: Vec<usize>,
+    pub(super) names: Names,
+    pub(super) classes: Classes,
+    pub(super) function_declarations: Vec<(String, FunctionDecl)>,
+    pub(super) signatures: Vec<Scheme>,
+    pub(super) default_reads: BTreeMap<usize, Vec<bool>>,
+    pub(super) external_functions: BTreeMap<usize, HostImport>,
+    pub(super) test_functions: BTreeMap<usize, usize>,
+    pub(super) bench_functions: BTreeMap<usize, usize>,
+    pub(super) cpu_levels: BTreeMap<usize, u8>,
+    pub(super) asserts_by_decl: BTreeMap<usize, Asserts>,
+    pub(super) trusted_by_id: BTreeMap<usize, u8>,
+    pub(super) abstract_fns: Vec<CheckedFunction>,
+    pub(super) name_uses: Vec<Vec<(Span, NameTarget)>>,
+    pub(super) fn_warnings: Vec<Vec<Diagnostic>>,
+    pub(super) fn_borrows: Vec<Vec<Span>>,
+    pub(super) fn_compounds: Vec<CompoundOwnershipMeta>,
+    pub(super) call_targets: Vec<Vec<usize>>,
+    pub(super) unused_private_by_source: BTreeMap<usize, Vec<Diagnostic>>,
+    pub(super) copy_constraints: Vec<BTreeSet<String>>,
+    pub(super) infer_facts: crate::ownership::CopyFacts,
+    pub(super) saved_constants: constants::SavedConstants,
+    pub(super) saved_spec: polymorph::SavedSpecializer,
+    pub(super) saved_closures: closures::SavedClosures,
+    pub(super) final_module: CheckedModule,
+    pub(super) final_semantic: Option<semantic::SemanticIndex>,
+    pub(super) ownership_facts: crate::ownership::CopyFacts,
+}
+
+impl ResidentSnapshot {
+    pub(super) fn approx_bytes(&self) -> u64 {
+        // Conservative upper-bound estimate per function (~3 KiB AST + metadata) for 1 GiB cap.
+        (self.abstract_fns.len() as u64 + self.final_module.functions.len() as u64) * 3072
+            + (self.user_programs.len() as u64) * 8192
+    }
+
+    pub(super) fn check_only_shell(&self) -> CheckedModule {
+        CheckedModule {
+            records: Vec::new(),
+            unions: Vec::new(),
+            functions: Vec::new(),
+            entry: self.final_module.entry,
+            tests: Vec::new(),
+            benches: Vec::new(),
+            warnings: self.final_module.warnings.clone(),
+            user_drops: BTreeMap::new(),
+            bench_drops: BTreeSet::new(),
+            vtables: BTreeMap::new(),
+            dyn_layouts: BTreeMap::new(),
+            uses_dyn: self.final_module.uses_dyn,
+            thread_bound: self.final_module.thread_bound,
+            main_bound: self.final_module.main_bound,
+            gpu: Default::default(),
+            statics: BTreeMap::new(),
+            effects: None,
+            noncanonical: self.final_module.noncanonical.clone(),
+            unchecked_unwraps: Vec::new(),
+            generic_declarations: Vec::new(),
+            extern_abis: BTreeMap::new(),
+            link_libraries: BTreeMap::new(),
+            link_frameworks: BTreeMap::new(),
+            weak_symbols: BTreeSet::new(),
+            compound_assigns: CompoundOwnershipMeta::default(),
+            objc: Default::default(),
+            com: Default::default(),
+        }
+    }
+}
+
+pub(super) fn options_key(
+    modules: &[ModuleInput<'_>],
+    warning_options: warnings::WarningOptions,
+    opt_in_candidates: bool,
+    contract_mode: contracts::ContractMode,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.field("pb11-v2", &[2]);
+    hash.field(
+        "warnings",
+        &[
+            u8::from(warning_options.shadowing),
+            u8::from(opt_in_candidates),
+            contract_mode as u8,
+        ],
+    );
+    hash.field("module-count", &(modules.len() as u64).to_le_bytes());
+    for m in modules {
+        hash.field("name", m.name.as_bytes());
+        hash.field(
+            "origin",
+            &[match m.origin {
+                ModuleOrigin::User => 0,
+                ModuleOrigin::Std => 1,
+            }],
+        );
+        hash.field("namespace", m.namespace.as_bytes());
+        hash.field("entry", &[u8::from(m.entry)]);
+        hash.field("edition", &m.edition.0.to_le_bytes());
+        if let Some(pkg) = m.package {
+            hash.field("pkg-name", pkg.name.as_bytes());
+            hash.field("pkg-root", pkg.root.as_os_str().as_encoded_bytes());
+        } else {
+            hash.field("pkg-none", &[]);
+        }
+    }
+    hash.finalize()
+}
+
+pub(super) fn compute_module_hashes(
+    modules: &[ModuleInput<'_>],
+    user_count: usize,
+    parallelism: Parallelism,
+) -> Option<Vec<([u8; 32], [u8; 32])>> {
+    let mut out = Vec::with_capacity(modules.len());
+    let mut failed = false;
+    let workers = parallelism.workers(user_count.max(1), 32);
+    crate::parallel::ordered_for_each(
+        user_count,
+        workers,
+        8,
+        None,
+        |idx| {
+            let prog = modules[idx].program;
+            let full = syntax_codec::encode(prog, idx, Mode::Full).ok()?;
+            let iface = syntax_codec::encode(prog, idx, Mode::Interface).ok()?;
+            let mut fh = Sha256::new();
+            fh.field("full", &full);
+            let mut ih = Sha256::new();
+            ih.field("iface", &iface);
+            Some((fh.finalize(), ih.finalize()))
+        },
+        |_, outcome| {
+            match outcome.get() {
+                Some(pair) => out.push(pair),
+                None => {
+                    failed = true;
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    if failed {
+        return None;
+    }
+    for (idx, module) in modules.iter().enumerate().skip(user_count) {
+        let mut h = Sha256::new();
+        h.field("std-idx", &(idx as u64).to_le_bytes());
+        h.field("std-name", module.name.as_bytes());
+        let d = h.finalize();
+        out.push((d, d));
+    }
+    Some(out)
+}
+
+fn encoded_eq<T: syntax_codec::Wire>(a: &T, b: &T, source: usize, mode: Mode) -> bool {
+    match (
+        syntax_codec::encode_value(a, source, mode),
+        syntax_codec::encode_value(b, source, mode),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn module_body_only_eligible(new_prog: &Program, old_prog: &Program, source: usize) -> bool {
+    new_prog.source_kind == old_prog.source_kind
+        && new_prog.classes.is_empty()
+        && old_prog.classes.is_empty()
+        && new_prog.instances.is_empty()
+        && old_prog.instances.is_empty()
+        && new_prog.extern_classes.is_empty()
+        && old_prog.extern_classes.is_empty()
+        && new_prog.extern_protocols.is_empty()
+        && old_prog.extern_protocols.is_empty()
+        && new_prog.extern_interfaces.is_empty()
+        && old_prog.extern_interfaces.is_empty()
+        && new_prog.active_patterns.is_empty()
+        && old_prog.active_patterns.is_empty()
+        && new_prog.effect_attributes.is_empty()
+        && old_prog.effect_attributes.is_empty()
+        && new_prog.entry.is_none()
+        && old_prog.entry.is_none()
+        && encoded_eq(&new_prog.constants, &old_prog.constants, source, Mode::Full)
+        && new_prog.functions.len() == old_prog.functions.len()
+        && new_prog.tests.len() == old_prog.tests.len()
+        && new_prog
+            .tests
+            .iter()
+            .zip(&old_prog.tests)
+            .all(|(a, b)| a.name == b.name)
+        && new_prog
+            .functions
+            .iter()
+            .zip(&old_prog.functions)
+            .all(|(nf, of)| {
+                nf.constant == of.constant
+                    && (!nf.constant || encoded_eq(nf, of, source, Mode::Full))
+                    && nf.contracts.is_empty()
+                    && of.contracts.is_empty()
+                    && nf.name.text == of.name.text
+                    && nf.recursion.is_some() == of.recursion.is_some()
+            })
+        && encoded_eq(&new_prog.records, &old_prog.records, source, Mode::Full)
+        && encoded_eq(&new_prog.unions, &old_prog.unions, source, Mode::Full)
+        && encoded_eq(
+            &new_prog.type_aliases,
+            &old_prog.type_aliases,
+            source,
+            Mode::Full,
+        )
+        && encoded_eq(
+            &new_prog.extern_types,
+            &old_prog.extern_types,
+            source,
+            Mode::Full,
+        )
+        && encoded_eq(&new_prog.externs, &old_prog.externs, source, Mode::Full)
+        && encoded_eq(&new_prog.benches, &old_prog.benches, source, Mode::Full)
+        && encoded_eq(
+            &new_prog.cpu_attributes,
+            &old_prog.cpu_attributes,
+            source,
+            Mode::Full,
+        )
+        && new_prog.extern_categories.is_empty()
+        && old_prog.extern_categories.is_empty()
+        && new_prog.dyn_types.is_empty()
+        && old_prog.dyn_types.is_empty()
+        && new_prog.uses_anonymous_unions == old_prog.uses_anonymous_unions
+}
+
+const MAX_CHANGED_MODULES: usize = 8;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_reuse_or_update(
+    modules: &[ModuleInput<'_>],
+    warning_options: warnings::WarningOptions,
+    wants_semantic: bool,
+    capture: Option<&mut kg_capture::Capture>,
+    opt_in_candidates: bool,
+    wants_copy_facts: bool,
+    contract_mode: contracts::ContractMode,
+    embedded_std_from: Option<usize>,
+    parallelism: Parallelism,
+) -> Option<FastOutcome> {
+    if contract_mode != contracts::ContractMode::Check {
+        return None;
+    }
+    let user_count = embedded_std_from.unwrap_or_else(|| {
+        modules
+            .iter()
+            .position(|m| m.origin == ModuleOrigin::Std)
+            .unwrap_or(modules.len())
+    });
+    if !modules[..user_count]
+        .iter()
+        .all(|m| m.origin == ModuleOrigin::User)
+        || !modules[user_count..]
+            .iter()
+            .all(|m| m.origin == ModuleOrigin::Std)
+    {
+        return None;
+    }
+    let key = options_key(modules, warning_options, opt_in_candidates, contract_mode);
+    let mut snap: Box<ResidentSnapshot> = crate::resident::take_analysis_snapshot(&key)?;
+    let restore = |snap: Box<ResidentSnapshot>| {
+        let bytes = snap.approx_bytes();
+        crate::resident::put_analysis_snapshot(key, bytes, snap);
+    };
+    let Some(hashes) = compute_module_hashes(modules, user_count, parallelism) else {
+        restore(snap);
+        return None;
+    };
+    if hashes.len() != snap.module_hashes.len() || user_count != snap.user_count {
+        restore(snap);
+        return None;
+    }
+    let mut changed_sources = Vec::new();
+    let mut iface_changed = false;
+    for (idx, &(full, iface)) in hashes.iter().enumerate() {
+        let (old_full, old_iface) = snap.module_hashes[idx];
+        if iface != old_iface {
+            iface_changed = true;
+            break;
+        }
+        if full != old_full {
+            changed_sources.push(idx);
+        }
+    }
+    if iface_changed {
+        restore(snap);
+        return None;
+    }
+    let wants_capture = capture.is_some();
+    // Zero-edit exact match!
+    if changed_sources.is_empty() {
+        if wants_semantic && snap.final_semantic.is_none() {
+            let types = TypeContext {
+                records: &snap.final_module.records,
+                unions: &snap.final_module.unions,
+            };
+            snap.final_semantic = Some(semantic::collect(
+                modules,
+                &snap.abstract_fns,
+                &snap.name_uses,
+                &snap.names,
+                types,
+            ));
+        }
+        if let Some(cap) = capture {
+            fill_capture_from_snapshot(&mut snap, modules, cap);
+        }
+        note_hit("warm-zero-edit");
+        let out = build_fast_outcome(&snap, wants_semantic, wants_copy_facts);
+        restore(snap);
+        return Some(out);
+    }
+    if changed_sources.len() > MAX_CHANGED_MODULES
+        || changed_sources.iter().any(|&idx| idx >= user_count)
+    {
+        note_hit("miss-too-many-modules");
+        restore(snap);
+        return None;
+    }
+    for &src in &changed_sources {
+        if !module_body_only_eligible(modules[src].program, &snap.user_programs[src], src) {
+            note_hit("miss-module-not-body-only");
+            restore(snap);
+            return None;
+        }
+    }
+    // Attempt in-place monomorphic body update; if any check declines, `snap` is dropped and
+    // caller runs the full cold path (which will record a fresh snapshot).
+    update_in_place(
+        &mut snap,
+        modules,
+        &hashes,
+        &changed_sources,
+        wants_semantic || wants_capture,
+    )?;
+    note_hit("incremental-body-edit");
+    if let Some(cap) = capture {
+        fill_capture_from_snapshot(&mut snap, modules, cap);
+    }
+    let out = build_fast_outcome(&snap, wants_semantic, wants_copy_facts);
+    let bytes = snap.approx_bytes();
+    crate::resident::put_analysis_snapshot(key, bytes, snap);
+    Some(out)
+}
+
+fn fill_capture_from_snapshot(
+    snap: &mut ResidentSnapshot,
+    modules: &[ModuleInput<'_>],
+    capture: &mut kg_capture::Capture,
+) {
+    let types = TypeContext {
+        records: &snap.final_module.records,
+        unions: &snap.final_module.unions,
+    };
+    let sem = snap.final_semantic.clone().unwrap_or_else(|| {
+        semantic::collect(
+            modules,
+            &snap.abstract_fns,
+            &snap.name_uses,
+            &snap.names,
+            types,
+        )
+    });
+    capture.semantic = Some(sem);
+    let mut temp_mod = CheckedModule {
+        records: std::mem::take(&mut snap.final_module.records),
+        unions: std::mem::take(&mut snap.final_module.unions),
+        functions: std::mem::take(&mut snap.abstract_fns),
+        ..snap.check_only_shell()
+    };
+    kg_capture::collect_abstract(
+        capture,
+        &kg_capture::Abstract {
+            modules,
+            module: &temp_mod,
+            names: &snap.names,
+            classes: &snap.classes,
+            references: &snap.call_targets,
+        },
+    );
+    snap.final_module.records = std::mem::take(&mut temp_mod.records);
+    snap.final_module.unions = std::mem::take(&mut temp_mod.unions);
+    snap.abstract_fns = std::mem::take(&mut temp_mod.functions);
+}
+
+fn build_fast_outcome(
+    snap: &ResidentSnapshot,
+    indexing: bool,
+    wants_copy_facts: bool,
+) -> FastOutcome {
+    let module = if crate::resident::is_check_only() {
+        snap.check_only_shell()
+    } else {
+        snap.final_module.clone()
+    };
+    FastOutcome {
+        module,
+        semantic: indexing.then(|| snap.final_semantic.clone()).flatten(),
+        copy_facts: wants_copy_facts.then(|| snap.ownership_facts.clone()),
+    }
+}
+
+fn update_in_place(
+    snap: &mut ResidentSnapshot,
+    modules: &[ModuleInput<'_>],
+    new_hashes: &[([u8; 32], [u8; 32])],
+    changed_sources: &[usize],
+    indexing: bool,
+) -> Option<()> {
+    // Collect declaration IDs owned by each changed source, updating `function_declarations` and
+    // span-bearing metadata (`names.declared`, `names.functions`, `tests`).
+    let mut changed_decls = Vec::new();
+    let mut mono_updates_decls = Vec::new();
+    for &src in changed_sources {
+        let new_prog = modules[src].program;
+        let old_prog = &snap.user_programs[src];
+        let mut fn_cursor = 0usize;
+        let mut test_cursor = 0usize;
+        for (decl_id, &owner_src) in snap.decl_owner_source.iter().enumerate() {
+            if owner_src != src {
+                continue;
+            }
+            if let Some(&test_idx) = snap.test_functions.get(&decl_id) {
+                let test = new_prog.tests.get(test_cursor)?;
+                test_cursor += 1;
+                snap.final_module.tests[test_idx].span = test.name_span;
+                snap.function_declarations[decl_id].1 = FunctionDecl {
+                    doc: None,
+                    name: Ident {
+                        text: format!("$test.{test_idx}"),
+                        span: test.name_span,
+                        provenance: Provenance::Generated,
+                    },
+                    regions: Vec::new(),
+                    recursion: None,
+                    visibility: Visibility::Private,
+                    exported: false,
+                    constant: false,
+                    pure: false,
+                    parameters: Vec::new(),
+                    result: TypeExpr {
+                        kind: TypeExprKind::Named("unit".into()),
+                        span: test.body.span,
+                    },
+                    constraints: Vec::new(),
+                    body: test.body.clone(),
+                    contracts: Vec::new(),
+                };
+                changed_decls.push(decl_id);
+                mono_updates_decls.push(decl_id);
+            } else if !snap.bench_functions.contains_key(&decl_id)
+                && !snap.external_functions.contains_key(&decl_id)
+                && !snap.names.constants.contains(&decl_id)
+            {
+                let new_fn = new_prog.functions.get(fn_cursor)?;
+                let old_fn = old_prog.functions.get(fn_cursor)?;
+                fn_cursor += 1;
+                let is_generic = !snap.signatures[decl_id].variables.is_empty()
+                    || !snap.signatures[decl_id].constraints.is_empty()
+                    || !snap.signatures[decl_id].members.is_empty();
+                // Generic functions cannot change their bodies on the fast path; if a generic
+                // function sits above the edit (e.g. `twice`), `Mode::Full` is identical and we
+                // skip touching it completely! If its spans shifted or body changed, fall back.
+                if is_generic {
+                    if !encoded_eq(new_fn, old_fn, src, Mode::Full) {
+                        return None;
+                    }
+                    continue;
+                }
+                // If an ordinary monomorphic function is completely identical in `Mode::Full`
+                // (e.g. functions above the edited one in the same file!), skip re-checking it too!
+                if encoded_eq(new_fn, old_fn, src, Mode::Full) {
+                    continue;
+                }
+                snap.names.declared[decl_id].parameters =
+                    new_fn.parameters.iter().map(|p| p.ty.span).collect();
+                snap.function_declarations[decl_id].1 = new_fn.clone();
+                changed_decls.push(decl_id);
+                mono_updates_decls.push(decl_id);
+            }
+        }
+    }
+
+    // Re-check and `finish` ONLY `changed_decls`!
+    let types = TypeContext {
+        records: &snap.final_module.records,
+        unions: &snap.final_module.unions,
+    };
+    let function_names = warnings::function_names(&snap.names);
+    let active_empty = BTreeMap::new();
+    let ctx = BodyCheckContext {
+        signatures: &snap.signatures,
+        names: &snap.names,
+        types,
+        classes: &snap.classes,
+        indexing: true,
+        active_results: &active_empty,
+        default_reads: &snap.default_reads,
+        external_functions: &snap.external_functions,
+        test_functions: &snap.test_functions,
+        bench_functions: &snap.bench_functions,
+        cpu_levels: &snap.cpu_levels,
+        asserts_by_decl: &snap.asserts_by_decl,
+        trusted_by_id: &snap.trusted_by_id,
+    };
+    let zstring_present = snap.names.records.contains_key("ZString.ZString");
+    let zutf8_present = snap.names.records.contains_key("ZUtf8String.ZUtf8String");
+    for &decl_id in &changed_decls {
+        let (recovered, checked, checker) =
+            ctx.check_one(decl_id, &mut snap.function_declarations[decl_id])?;
+        if !recovered.is_empty() || checker.poisoned || !checker.members.is_empty() {
+            return None;
+        }
+        let Ok(func) = checked else {
+            return None;
+        };
+        let (mut finished_fn, name_use, warns, finish_err, borrows, comps) =
+            ctx.finish_one(func, checker, &function_names);
+        if finish_err.is_some() {
+            return None;
+        }
+        if (zstring_present
+            && validate_zstring_literals(std::slice::from_ref(&finished_fn)).is_err())
+            || validate_objc_literals(std::slice::from_ref(&finished_fn)).is_err()
+            || (zutf8_present
+                && validate_zutf8string_literals(std::slice::from_ref(&finished_fn)).is_err())
+        {
+            return None;
+        }
+        constants::fold_single_in_place(
+            &mut finished_fn,
+            &snap.saved_constants,
+            &snap.final_module.statics,
+        )?;
+        // Reject if a new `ZString`/`ZUtf8String` literal lowering into `statics` would be needed.
+        if (zstring_present || zutf8_present) && mentions_zstring_literal(&finished_fn.body) {
+            return None;
+        }
+        let call_edges = recursion::single_references(
+            &finished_fn.body,
+            &snap.classes,
+            &snap.names,
+            &types,
+            decl_id,
+        )
+        .ok()?;
+        snap.abstract_fns[decl_id] = finished_fn;
+        snap.name_uses[decl_id] = name_use;
+        snap.fn_warnings[decl_id] = warns;
+        snap.fn_borrows[decl_id] = borrows;
+        snap.fn_compounds[decl_id] = comps;
+        snap.call_targets[decl_id] = call_edges;
+    }
+
+    if !changed_decls.is_empty() {
+        recursion::check_graph_only(
+            &snap.abstract_fns,
+            &snap.function_declarations,
+            &snap.call_targets,
+        )
+        .ok()?;
+    }
+
+    // Recompute module-local `unused_private` for `changed_sources`.
+    for &src in changed_sources {
+        let mod_fns = snap
+            .decl_owner_source
+            .iter()
+            .enumerate()
+            .filter(|&(_, &owner)| owner == src)
+            .map(|(id, _)| (id, &snap.abstract_fns[id]));
+        let unused = warnings::unused_private_subset(
+            mod_fns,
+            &snap.function_declarations,
+            std::slice::from_ref(&modules[src]),
+            &snap.names,
+            types,
+            &snap.call_targets,
+            snap.abstract_fns
+                .iter()
+                .position(|f| f.module == modules[src].name && f.name == "main")
+                .filter(|_| modules[src].entry),
+        );
+        snap.unused_private_by_source.insert(src, unused);
+    }
+
+    // Rebuild compound_assigns, noncanonical, unchecked_unwraps on abstract module view.
+    let mut compound_assigns = CompoundOwnershipMeta::default();
+    for comps in &snap.fn_compounds {
+        compound_assigns.extend(comps.clone());
+    }
+    let all_borrows: Vec<Span> = snap.fn_borrows.iter().flatten().copied().collect();
+    let root_source_editions: BTreeMap<usize, Edition> = modules
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| input.origin == ModuleOrigin::User && input.package.is_none())
+        .map(|(source, input)| (source, input.edition))
+        .collect();
+    let root_sources: BTreeSet<usize> = root_source_editions.keys().copied().collect();
+    let noncanonical = root_noncanonical(modules, &all_borrows);
+    let abstract_entry = modules
+        .iter()
+        .find(|m| {
+            m.origin == ModuleOrigin::User
+                && m.entry
+                && matches!(m.program.source_kind, None | Some(SourceKind::Code))
+        })
+        .and_then(|m| snap.names.local_function(m.name, "main"));
+    let unchecked_unwraps = warnings::collect_unchecked_unwraps(
+        &snap.abstract_fns,
+        &root_sources,
+        &snap.names.constants,
+        abstract_entry,
+    );
+
+    if !changed_decls.is_empty() {
+        // Check template-level rules and abstract ownership (`infer = true`) on `changed_decls`.
+        let mut full_abstract = CheckedModule {
+            records: std::mem::take(&mut snap.final_module.records),
+            unions: std::mem::take(&mut snap.final_module.unions),
+            functions: std::mem::take(&mut snap.abstract_fns),
+            compound_assigns: compound_assigns.clone(),
+            ..snap.check_only_shell()
+        };
+        let template_ok = validate_callbacks(&full_abstract).is_ok()
+            && (!changed_decls.iter().any(|&id| {
+                full_abstract.functions[id].origin.pure
+                    || full_abstract.functions[id].origin.pure_values
+            }) || pure_rules::validate_templates(&full_abstract).is_empty())
+            && (!changed_decls
+                .iter()
+                .any(|&id| !full_abstract.functions[id].contracts.is_empty())
+                || contracts::validate_templates(&full_abstract).is_empty())
+            && regions::validate_contract_calls(&full_abstract).is_ok();
+        let inferred = if template_ok {
+            Some(crate::ownership::check_subset_with_facts(
+                &full_abstract,
+                &changed_decls,
+                true,
+                &snap.infer_facts,
+            ))
+        } else {
+            None
+        };
+        snap.final_module.records = std::mem::take(&mut full_abstract.records);
+        snap.final_module.unions = std::mem::take(&mut full_abstract.unions);
+        snap.abstract_fns = std::mem::take(&mut full_abstract.functions);
+        let inferred = inferred?.ok()?;
+        for (id, set) in inferred {
+            if set != snap.copy_constraints[id] {
+                return None;
+            }
+        }
+    }
+
+    // Incremental `specialize` + `closures::lower` for `mono_updates_decls`.
+    if !mono_updates_decls.is_empty() {
+        let spec_count = snap.saved_spec.requests.len();
+        let mut updates = Vec::with_capacity(mono_updates_decls.len());
+        for &decl_id in &mono_updates_decls {
+            let &spec_id = snap.saved_spec.keys.get(&(decl_id, Vec::new()))?;
+            let old_generic = polymorph::generic_callees_in_order(
+                &snap.final_module.functions[spec_id].body,
+                snap.saved_spec.base_count,
+                spec_count,
+            );
+            updates.push((decl_id, snap.abstract_fns[decl_id].clone(), old_generic));
+        }
+        let specialized = polymorph::reinstantiate_monomorphic(
+            &mut snap.saved_spec,
+            &snap.classes,
+            &snap.names,
+            &snap.final_module.records,
+            &snap.final_module.unions,
+            &snap.final_module.user_drops,
+            &updates,
+        )?;
+        let types = TypeContext {
+            records: &snap.final_module.records,
+            unions: &snap.final_module.unions,
+        };
+        let mut post_updates: Vec<(usize, CheckedFunction)> = Vec::new();
+        for (spec_id, mut spec_fn) in specialized {
+            snap.saved_spec.call_graph[spec_id] =
+                recursion::specialized_edges(&spec_fn, spec_count);
+            let lifted = closures::relower_function_in_place(
+                &snap.saved_closures,
+                spec_id,
+                &mut spec_fn,
+                &types,
+            )?;
+            post_updates.push((spec_id, spec_fn));
+            post_updates.extend(lifted);
+        }
+        // Verify fact-neutrality BEFORE committing, then install and run concrete ownership check!
+        for &(fid, ref new_fn) in &post_updates {
+            let old_fn = &snap.final_module.functions[fid];
+            if !crate::ownership::is_fact_neutral_pair(
+                &snap.final_module,
+                fid,
+                old_fn,
+                new_fn,
+                &snap.ownership_facts,
+            ) {
+                return None;
+            }
+        }
+        let mut changed_post_ids = Vec::with_capacity(post_updates.len());
+        for (fid, new_fn) in post_updates {
+            snap.final_module.functions[fid] = new_fn;
+            changed_post_ids.push(fid);
+        }
+        // Check specialized recursion if any updated spec function requires `rec`.
+        if changed_post_ids
+            .iter()
+            .any(|&fid| fid < spec_count && snap.saved_spec.requires_rec[fid])
+            && recursion::check_specialized_graph(
+                &snap.final_module.functions[..spec_count],
+                &snap.saved_spec.call_graph,
+                &snap.saved_spec.requires_rec,
+            )
+            .is_err()
+        {
+            return None;
+        }
+        snap.final_module.compound_assigns = compound_assigns;
+        crate::ownership::check_subset_with_facts(
+            &snap.final_module,
+            &changed_post_ids,
+            false,
+            &snap.ownership_facts,
+        )
+        .ok()?;
+        if crate::gpu::validate_calls(&snap.final_module).is_err()
+            || !pure_rules::validate(&snap.final_module).is_empty()
+            || validate_cpu_functions(&snap.final_module).is_err()
+            || !domain_rules::validate(&snap.final_module).is_empty()
+            || !pinned_rules::validate(&snap.final_module).is_empty()
+        {
+            return None;
+        }
+    } else {
+        snap.final_module.compound_assigns = compound_assigns;
+    }
+
+    // Update SemanticIndex if requested (`lsp`).
+    if indexing {
+        let types = TypeContext {
+            records: &snap.final_module.records,
+            unions: &snap.final_module.unions,
+        };
+        snap.final_semantic = Some(semantic::collect(
+            modules,
+            &snap.abstract_fns,
+            &snap.name_uses,
+            &snap.names,
+            types,
+        ));
+    }
+
+    // Reassemble sorted warnings!
+    let mut warnings: Vec<Diagnostic> = snap
+        .fn_warnings
+        .iter()
+        .flatten()
+        .cloned()
+        .chain(snap.unused_private_by_source.values().flatten().cloned())
+        .chain(crate::canonical::default_warnings(
+            &noncanonical,
+            |source| {
+                source
+                    .and_then(|s| root_source_editions.get(&s).copied())
+                    .unwrap_or(Edition::E2026)
+            },
+        ))
+        .collect();
+    warnings.sort_by_key(|w| (w.span.source, w.span.start));
+    snap.final_module.warnings = warnings;
+    snap.final_module.noncanonical = noncanonical;
+    snap.final_module.unchecked_unwraps = unchecked_unwraps;
+    snap.module_hashes = new_hashes.to_vec();
+    for &src in changed_sources {
+        snap.user_programs[src] = modules[src].program.clone();
+    }
+    Some(())
+}
+
+fn mentions_zstring_literal(expr: &TypedExpr) -> bool {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if let TypedExprKind::Function(FunctionRef::Builtin(inst)) = &e.kind
+            && matches!(
+                inst.builtin,
+                Builtin::ZStringLiteral | Builtin::ZUtf8StringLiteral
+            )
+        {
+            return true;
+        }
+        let _ = e.try_for_each_child(&mut |c| {
+            pending.push(c);
+            Ok(())
+        });
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_mod(salt: u64) -> String {
+        format!(
+            "private record Pair {{ left: i64u, right: i64u }}\n\
+             private union Shape =\n    | Dot of i64u\n    | Span of i64u * i64u\n    | Empty\n\
+             private def twice :: Add<'a> -> 'a = \\value -> value + value\n\
+             private def rec count :: i64u -> i64u -> i64u = \\n acc -> if n == 0 then acc else count (n - 1) (acc + n)\n\
+             private def f0 :: i64u -> i64u = \\x ->\n    let mut total = x\n    let mut index = 0i64u\n    while index < 8 do\n        total = total * 6364136223846793005 + index + {salt}\n        index = index + 1\n    total\n\
+             private def f1 :: i64u -> i64u = \\x -> twice x + count (x % 16) x\n\
+             def run :: i64u -> i64u = \\seed ->\n    let s0 = f0 seed\n    f1 s0\n"
+        )
+    }
+
+    #[test]
+    fn incremental_body_edit_hits_fast_path_and_matches_cold_ir_and_diagnostics() {
+        let mut resident = crate::resident::ResidentState::new();
+        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (Alpha.run 7 + Beta.run 9)\n    0\n";
+        let alpha_0 = synthetic_mod(63);
+        let beta_0 = synthetic_mod(100);
+
+        let check_resident = |resident: &mut crate::resident::ResidentState, a: &str, b: &str| {
+            LAST_FAST_HIT.with(|c| c.set("miss"));
+            let _scope = crate::resident::Scope::enter(resident);
+            let res = crate::analyze_modules_with_edition(
+                &[("Alpha", a), ("Beta", b), ("Main", main_src)],
+                Edition::LATEST,
+            );
+            (res, LAST_FAST_HIT.with(|c| c.get()))
+        };
+        let check_cold = |a: &str, b: &str| {
+            crate::analyze_modules_with_edition(
+                &[("Alpha", a), ("Beta", b), ("Main", main_src)],
+                Edition::LATEST,
+            )
+        };
+
+        let emit = |m: &CheckedModule| crate::llvm::emit(m, crate::llvm::Entry::Console).unwrap();
+        let (m0, hit0) = check_resident(&mut resident, &alpha_0, &beta_0);
+        assert_eq!(hit0, "miss");
+        let ir0_res = emit(&m0.unwrap());
+        let ir0_cold = emit(&check_cold(&alpha_0, &beta_0).unwrap());
+        assert_eq!(ir0_res, ir0_cold);
+
+        let (m_warm, hit_warm) = check_resident(&mut resident, &alpha_0, &beta_0);
+        assert_eq!(hit_warm, "warm-zero-edit");
+        assert_eq!(emit(&m_warm.unwrap()), ir0_cold);
+
+        // Step 1: Monomorphic body edit in Alpha.f0!
+        let alpha_1 = synthetic_mod(64);
+        let (m1, hit1) = check_resident(&mut resident, &alpha_1, &beta_0);
+        assert_eq!(
+            hit1, "incremental-body-edit",
+            "expected incremental body hit, got {hit1}"
+        );
+        let ir1_res = emit(&m1.unwrap());
+        let ir1_cold = emit(&check_cold(&alpha_1, &beta_0).unwrap());
+        assert_eq!(
+            ir1_res, ir1_cold,
+            "incremental IR must match cold IR byte-for-byte"
+        );
+
+        // Step 2: Error injection -> fallback -> exact cold error match -> recovery!
+        let alpha_err = alpha_1.replace("total = total *", "total = \"bad\" *");
+        let (err_res, _) = check_resident(&mut resident, &alpha_err, &beta_0);
+        let err_cold = check_cold(&alpha_err, &beta_0);
+        assert_eq!(err_res.unwrap_err(), err_cold.unwrap_err());
+
+        // Recovery + subsequent edit hits incremental path again!
+        let alpha_2 = synthetic_mod(999);
+        let _ = check_resident(&mut resident, &alpha_1, &beta_0);
+        let (m2, hit2) = check_resident(&mut resident, &alpha_2, &beta_0);
+        assert_eq!(hit2, "incremental-body-edit");
+        assert_eq!(
+            emit(&m2.unwrap()),
+            emit(&check_cold(&alpha_2, &beta_0).unwrap())
+        );
+
+        // Step 2b: Unused private function warning toggled by monomorphic body edit!
+        let alpha_unused = alpha_2.replace("    let s0 = f0 seed\n    f1 s0\n", "    f1 seed\n");
+        let (m_unused, hit_unused) = check_resident(&mut resident, &alpha_unused, &beta_0);
+        assert_eq!(hit_unused, "incremental-body-edit");
+        let m_unused_res = m_unused.unwrap();
+        let m_unused_cold = check_cold(&alpha_unused, &beta_0).unwrap();
+        assert_eq!(m_unused_res.warnings, m_unused_cold.warnings);
+        assert!(
+            m_unused_res
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("f0")),
+            "expected unused private warning on f0"
+        );
+
+        // Step 3: Generic function body edit (`twice`) triggers clean fallback and matches cold IR!
+        let alpha_gen = alpha_2.replace("value + value", "value + value + value");
+        let (m_gen, hit_gen) = check_resident(&mut resident, &alpha_gen, &beta_0);
+        assert_ne!(hit_gen, "incremental-body-edit");
+        assert_eq!(
+            emit(&m_gen.unwrap()),
+            emit(&check_cold(&alpha_gen, &beta_0).unwrap())
+        );
+
+        // Step 4: Public signature edit triggers clean fallback and matches cold diagnostics/IR!
+        let alpha_sig = alpha_2.replace(
+            "def run :: i64u -> i64u = \\seed ->",
+            "def run :: i64u -> i64u -> i64u = \\seed extra ->\n    let _ = extra",
+        );
+        let main_sig = "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (Alpha.run 7 1 + Beta.run 9)\n    0\n";
+        {
+            let _scope = crate::resident::Scope::enter(&mut resident);
+            let res = crate::analyze_modules_with_edition(
+                &[("Alpha", &alpha_sig), ("Beta", &beta_0), ("Main", main_sig)],
+                Edition::LATEST,
+            )
+            .unwrap();
+            let cold = crate::analyze_modules_with_edition(
+                &[("Alpha", &alpha_sig), ("Beta", &beta_0), ("Main", main_sig)],
+                Edition::LATEST,
+            )
+            .unwrap();
+            assert_eq!(emit(&res), emit(&cold));
+        }
+
+        // Step 5: File addition & removal + 30 consecutive body edits keep memory flat (no leak)!
+        let _ = check_resident(&mut resident, &alpha_0, &beta_0);
+        let baseline_bytes = resident.bytes();
+        for step in 1..=30 {
+            let edited = synthetic_mod(1000 + step);
+            let (m_step, hit_step) = check_resident(&mut resident, &edited, &beta_0);
+            assert_eq!(hit_step, "incremental-body-edit");
+            if step == 30 {
+                assert_eq!(
+                    emit(&m_step.unwrap()),
+                    emit(&check_cold(&edited, &beta_0).unwrap())
+                );
+            }
+        }
+        assert!(
+            resident.bytes() <= baseline_bytes + 65_536,
+            "resident bytes grew across 30 edits: {} -> {}",
+            baseline_bytes,
+            resident.bytes()
+        );
+    }
+}

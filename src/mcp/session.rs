@@ -106,8 +106,15 @@ pub(crate) fn run(
         .name("tsuzuri-mcp-worker".into())
         .stack_size(crate::parallel::WORKER_STACK_BYTES)
         .spawn(move || {
+            let mut resident = crate::resident::ResidentState::new();
             for job in queued {
-                let outcome = run_job(worker_backend.as_ref(), &worker_registry, &job);
+                resident.trim();
+                let outcome = if resident.compiler_changed() {
+                    run_job(worker_backend.as_ref(), &worker_registry, &job)
+                } else {
+                    let _scope = crate::resident::Scope::enter(&mut resident);
+                    run_job(worker_backend.as_ref(), &worker_registry, &job)
+                };
                 if worker_events
                     .send(Event::Done {
                         id: job.id,

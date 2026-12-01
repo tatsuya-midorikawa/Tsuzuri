@@ -76,36 +76,7 @@ pub(crate) fn annotate(set: &mut DiagnosticSet, inputs: &[SourceInput<'_>]) {
 /// function (`send` or `recv`) and the span of the callee. `Diagnostics::finish` counts these among
 /// all the collected diagnostics, the ones past the display limit included, so that the counts
 /// of the codes can follow the rewrite (E19).
-pub(crate) fn renames_to_data_channel(diagnostic: &Diagnostic) -> Option<(&'static str, Span)> {
-    if diagnostic.kind != Some("type_mismatch") {
-        return None;
-    }
-    let (Some(expected), Some(found)) = (&diagnostic.detail.expected, &diagnostic.detail.found)
-    else {
-        return None;
-    };
-    let unref = |ty: &str| ty.strip_prefix("ref ").unwrap_or(ty).to_owned();
-    let (expected, found) = (unref(expected), unref(found));
-    let function = if found.starts_with("DataChannel.Sender<") {
-        "send"
-    } else if found.starts_with("DataChannel.Receiver<") {
-        "recv"
-    } else {
-        return None;
-    };
-    let builtin = if function == "send" {
-        "Channel.send"
-    } else {
-        "Channel.recv"
-    };
-    let (_, callee) = diagnostic
-        .detail
-        .builtin
-        .filter(|(name, _)| *name == builtin)?;
-    expected
-        .starts_with("Channel<")
-        .then_some((function, callee))
-}
+pub(crate) use tsuzuri_diagnostics::diagnostic::renames_to_data_channel;
 
 /// The tokens of the old name `[path::]Channel.<function>` that the callee at `callee` is written
 /// as, whatever their spacing and the parentheses around it (its span holds those): the path

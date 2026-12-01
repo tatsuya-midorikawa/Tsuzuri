@@ -436,6 +436,53 @@ def main :: unit -> i32 = \\() ->
       assert.ok(build("fast", "fast-2").equals(fast), "a second fast build hits the cache");
       assert.equal(entries().length, before + 2);
       assert.equal(execute(join(work, "cache-fast-2"), []).stdout, "4950\n");
+
+      if (process.platform !== "win32") {
+        // PB09: `--backend fast` splits into cached units, rebuilds only edited modules, and preserves cross-unit tail calls.
+        const splitProject = join(work, "split-fast");
+        const splitCache = join(work, "split-fast-cache");
+        mkdirSync(splitProject, { recursive: true });
+        writeFileSync(join(splitProject, "Alpha.tz"), [
+          "def rec even_n :: i64 -> i64",
+          "fn rec even_n n = if n == 0 then 1 else Beta.odd_n (n - 1)",
+          "",
+        ].join("\n"));
+        writeFileSync(join(splitProject, "Beta.tz"), [
+          "def rec odd_n :: i64 -> i64",
+          "fn rec odd_n n = if n == 0 then 0 else Alpha.even_n (n - 1)",
+          "",
+        ].join("\n"));
+        writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 41\n");
+        writeFileSync(join(splitProject, "Main.tz"), [
+          "def main :: unit -> i32 = \\() ->",
+          "    do! IO.writeln (Alpha.even_n 2000000 + Gamma.offset ())",
+          "    0",
+          "",
+        ].join("\n"));
+        const splitUnits = () => {
+          const dir = join(splitCache, "units");
+          return existsSync(dir) ? readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
+        };
+        const out1 = join(work, "split-fast-1");
+        cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out1], {
+          env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
+        });
+        assert.equal(execute(out1, []).stdout, "42\n");
+        const coldCount = splitUnits().length;
+        assert.ok(coldCount >= 4, `expected split fast units in cache, got ${coldCount}`);
+        writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 99\n");
+        const out2 = join(work, "split-fast-2");
+        cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out2], {
+          env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
+        });
+        assert.equal(execute(out2, []).stdout, "100\n");
+        assert.equal(splitUnits().length, coldCount + 1, "editing Gamma.tz should add only one fast unit");
+        const outLlvm = join(work, "split-llvm-2");
+        cli(["build", splitProject, "-O0", "--backend", "llvm", "-o", outLlvm], {
+          env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
+        });
+        assert.equal(execute(outLlvm, []).stdout, "100\n");
+      }
     });
 
     step("wasm32 modules and objects: the same behavior, imports and exports, whatever the threads", () => {

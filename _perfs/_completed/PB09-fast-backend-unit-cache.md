@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（デバッグ再ビルドと初回 `-O0` ビルド） |
 | 優先度 | P1 |
 | 規模 | M（Phase 1 は `units` への `Backend::Fast` 経路の接続、Phase 2 は既定値の再計測と `auto` 閾値の見直し） |
-| 依存 | [PB05](_completed/PB05-fast-debug-backend.md), [PB07](_completed/PB07-incremental-codegen.md) |
+| 依存 | [PB05](PB05-fast-debug-backend.md), [PB07](PB07-incremental-codegen.md) |
 | 後続 | (PB12) |
-| 関連 | [PB06](_completed/PB06-build-server.md), [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PM09](_completed/PM09-stack-and-tail-calls.md) |
-| 状態 | todo |
+| 関連 | [PB06](PB06-build-server.md), [PB10](../PB10-parallel-llvm-emit-and-direct-units.md), [PM09](PM09-stack-and-tail-calls.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | Phase 1 は不要（`--backend fast` と `TSUZURI_CODEGEN_UNITS=auto|split` を組み合わせたときの内部経路の統合であり、既定の出力・意味論は変えない）。Phase 2 の D4（`--backend fast` 時に `TSUZURI_CODEGEN_UNITS` 未設定の既定を `auto` または `split` に切り替えるか）は実測で初回ビルドが悪化しないことを確認した場合のみ判断する（要承認） |
 | 改善する劣位 | `--backend fast` は Clang 起動を省けるが unit キャッシュを持たないため、1 モジュールの関数本体を変えただけでも毎回全関数（1,000 モジュールで約 20,000 関数、約 450〜500 ms）を再翻訳する。一方 PB07 の unit 分割は `Backend::Llvm` 専用のため、初回ビルドで数千 unit 分の `clang -cc1` ジョブ起動コスト（単一モジュールの約 2.3〜3 倍の CPU 時間）がかかり、既定で有効化できていない |
@@ -49,8 +49,8 @@ PB05（`--backend fast`）は Clang の起動・最適化コストを取り除�
 
 - `src/driver.rs:5622-5629` では `if fast && options.target == Target::Wasm32 { translate_fast_wasm(...) } else if fast { translate_fast(...) } else { ... units::build(...) }` となっており、`--backend fast` は常に単一モジュール全体を翻訳する。
 - `src/driver/units.rs:97` の `units::eligible` は `options.backend == Backend::Llvm` を必須条件としている。
-- [benchmarks.md](../docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の実測（Apple M1 Max、合成 1,000 モジュール）では、`--backend fast` の `build-edit-body` において `backend` 翻訳段が native で **448 ms**（wasm32 で **284 ms**）、リンクが **79 ms**（wasm32 で **68 ms**）かかっている。20,000 関数のうち変更されたのは 20 関数（0.1%）にもかかわらず、残り 99.9% を毎回再翻訳している。
-- 一方、[benchmarks.md](../docs/benchmarks.md#pb07-codegen-unit-による増分ビルド) の実測では、`Backend::Llvm` での unit 分割はキャッシュあり初回ビルドが 200 モジュールで +70%、1,000 モジュールで +52〜+58% 遅くなり、既定を `single` に留めた。遅れの主因は Clang の unit ごとの CPU 固定費（1,000 モジュールで CPU 時間が 9.2 s → 21.3 s）と並列ファイル書き込み競合だった。
+- [benchmarks.md](../../docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の実測（Apple M1 Max、合成 1,000 モジュール）では、`--backend fast` の `build-edit-body` において `backend` 翻訳段が native で **448 ms**（wasm32 で **284 ms**）、リンクが **79 ms**（wasm32 で **68 ms**）かかっている。20,000 関数のうち変更されたのは 20 関数（0.1%）にもかかわらず、残り 99.9% を毎回再翻訳している。
+- 一方、[benchmarks.md](../../docs/benchmarks.md#pb07-codegen-unit-による増分ビルド) の実測では、`Backend::Llvm` での unit 分割はキャッシュあり初回ビルドが 200 モジュールで +70%、1,000 モジュールで +52〜+58% 遅くなり、既定を `single` に留めた。遅れの主因は Clang の unit ごとの CPU 固定費（1,000 モジュールで CPU 時間が 9.2 s → 21.3 s）と並列ファイル書き込み競合だった。
 
 ## 変えてはいけない意味
 
@@ -139,3 +139,14 @@ PB05（`--backend fast`）は Clang の起動・最適化コストを取り除�
 - **D2（既定案）**: `Fast` 経路ではミスした unit の `.ll` ファイルをディスクに書き出さず、メモリ上の `Unit.text` から直接オブジェクトバイト列を生成する。
 - **D3（既定案）**: モジュールを跨ぐ PM09 `tail_groups` の保証は維持する（`CallConv::Tail` を unit 間宣言にも適用するか、跨ぐ SCC を同一 unit に配置する）。
 - **D4（要承認・Phase 2）**: `--backend fast` 指定時かつ `TSUZURI_CODEGEN_UNITS` 未設定時の既定モードを `Single` のままにするか、`Auto`（実測に基づく閾値以上）に切り替えるかは Phase 1 の実測を見て決定する。
+
+## 完了記録
+
+- **実装内容（Phase 1–2）**:
+  - `src/driver/units.rs`（`build_with_backend`）・`src/driver.rs`・`src/cache.rs`（`fast_unit_key_prefix`、`fast-units-v1`）を実装し、`--backend fast`（native `exe`／`object`、wasm32 `wasm`、`-g`、`--trap-info`）で `TSUZURI_CODEGEN_UNITS=auto|split` 指定時に `llvm::split` の各 `Unit` をインプロセスの `tsuzuri-fast-backend`（Cranelift／直接 WASM 翻訳器）で並列翻訳し、`<cache>/units/` へ保存・再利用する経路を接続した。
+  - `llvm::split_for_fast` により `tail_groups` の対象関数へ `"tz-tail"` 属性を付与して unit を跨ぐ `external hidden declare` でも `CallConv::Tail`（`return_call`）を維持し、`define hidden fastcc` 化された内部 `sret`／`byval` 呼び出しも Cranelift 翻訳器が受理するように拡張した。
+- **実測結果（Release バイナリ、9 サンプル中央値、1 モジュール本体編集 `-O0`）**:
+  - 合成 200 モジュール: `backend.fast` 翻訳段 **88.0 ms → 4.8 ms**（0.055 倍、−94.5%）、全体（`--no-kg`）1,302.5 ms → 1,242.4 ms。
+  - 合成 1,000 モジュール: `backend.fast` 翻訳段 **436.9 ms → 5.0 ms**（0.011 倍、−98.9%）。ただし 1,000 unit の分割文字列走査（`split` 段）とキャッシュ検証（`units` 段）に約 550 ms を要するため（`PB10` の直接 unit 出力が解決対象）、Phase 2（D4）の判定として未設定時の既定値は `single` を維持した。
+- **検証**: `fast_backend`・`fast_backend_ops` 単体テスト、`tests/codegen_units.mjs`、`tests/fast_backend.mjs`（深さ 2,000,000 のモジュール跨ぎ相互再帰および 1 unit 再翻訳検査を含む）が全件通過。
+

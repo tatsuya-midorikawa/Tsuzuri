@@ -1,0 +1,1123 @@
+// ---- Slice reducers ----
+
+private def slice_sum :: Numeric<'a> => ref ['a] -> 'a
+fn slice_sum values =
+    let mut total = 0i64 as 'a
+    for x in values do total = total + x
+    total
+
+private def slice_sum_kahan :: Float<'a> => ref ['a] -> 'a
+fn slice_sum_kahan values = Array.sum_kahan values
+
+private def slice_prod :: Numeric<'a> => ref ['a] -> 'a
+fn slice_prod values =
+    let mut total = 1i64 as 'a
+    for x in values do total = total * x
+    total
+
+private def slice_mean :: Float<'a> => ref ['a] -> 'a
+fn slice_mean values =
+    let zero: 'a = 0i64 as 'a
+    if values.length == 0 then zero / zero
+    else slice_sum values / (values.length as 'a)
+
+private def slice_var :: Float<'a> => own i64 -> ref ['a] -> 'a
+fn slice_var ddof values =
+    let zero: 'a = 0i64 as 'a
+    let n = values.length
+    if n == 0 || n - ddof <= 0 then zero / zero
+    else
+        let mu = slice_sum values / (n as 'a)
+        let mut acc = zero
+        for x in values do
+            let d = x - mu
+            acc = acc + d * d
+        acc / ((n - ddof) as 'a)
+
+private def slice_min :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref ['a] -> 'a
+fn slice_min values =
+    assert (values.length > 0)
+    let mut best = values[0]
+    for i in 1i64 ..< values.length do
+        best = min_elem best values[i]
+    best
+
+private def slice_max :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => ref ['a] -> 'a
+fn slice_max values =
+    assert (values.length > 0)
+    let mut best = values[0]
+    for i in 1i64 ..< values.length do
+        best = max_elem best values[i]
+    best
+
+private def slice_argmin :: (Ord<'a>, Copy<'a>) => ref ['a] -> i64
+fn slice_argmin values =
+    assert (values.length > 0)
+    let mut best_idx = 0
+    let mut best_val = values[0]
+    if !(best_val == best_val) then 0
+    else
+        let mut nan_idx = -1
+        for i in 1i64 ..< values.length do
+            if nan_idx < 0 then
+                let x = values[i]
+                if !(x == x) then nan_idx = i
+                elif x < best_val then
+                    best_val = x
+                    best_idx = i
+        if nan_idx >= 0 then nan_idx else best_idx
+
+private def slice_argmax :: (Ord<'a>, Copy<'a>) => ref ['a] -> i64
+fn slice_argmax values =
+    assert (values.length > 0)
+    let mut best_idx = 0
+    let mut best_val = values[0]
+    if !(best_val == best_val) then 0
+    else
+        let mut nan_idx = -1
+        for i in 1i64 ..< values.length do
+            if nan_idx < 0 then
+                let x = values[i]
+                if !(x == x) then nan_idx = i
+                elif best_val < x then
+                    best_val = x
+                    best_idx = i
+        if nan_idx >= 0 then nan_idx else best_idx
+
+private def slice_all :: ref [bool] -> bool
+fn slice_all values =
+    let mut ok = true
+    for x in values do
+        if !x then ok = false
+    ok
+
+private def slice_any :: ref [bool] -> bool
+fn slice_any values =
+    let mut found = false
+    for x in values do
+        if x then found = true
+    found
+
+private def slice_count_nonzero :: Numeric<'a> => ref ['a] -> i64
+fn slice_count_nonzero values =
+    let zero: 'a = 0i64 as 'a
+    let mut cnt = 0
+    for x in values do
+        if !(x == zero) then cnt = cnt + 1
+    cnt
+
+private def slice_nansum :: Float<'a> => ref ['a] -> 'a
+fn slice_nansum values =
+    let mut total = 0i64 as 'a
+    for x in values do
+        if !(Math.is_nan x) then total = total + x
+    total
+
+private def slice_nanprod :: Float<'a> => ref ['a] -> 'a
+fn slice_nanprod values =
+    let mut total = 1i64 as 'a
+    for x in values do
+        if !(Math.is_nan x) then total = total * x
+    total
+
+private def slice_nanmean :: Float<'a> => ref ['a] -> 'a
+fn slice_nanmean values =
+    let zero: 'a = 0i64 as 'a
+    let mut total = zero
+    let mut cnt = 0
+    for x in values do
+        if !(Math.is_nan x) then
+            total = total + x
+            cnt = cnt + 1
+    if cnt == 0 then zero / zero else total / (cnt as 'a)
+
+private def slice_nanvar :: Float<'a> => own i64 -> ref ['a] -> 'a
+fn slice_nanvar ddof values =
+    let zero: 'a = 0i64 as 'a
+    let mut total = zero
+    let mut cnt = 0
+    for x in values do
+        if !(Math.is_nan x) then
+            total = total + x
+            cnt = cnt + 1
+    if cnt == 0 || cnt - ddof <= 0 then zero / zero
+    else
+        let mu = total / (cnt as 'a)
+        let mut acc = zero
+        for x in values do
+            if !(Math.is_nan x) then
+                let d = x - mu
+                acc = acc + d * d
+        acc / ((cnt - ddof) as 'a)
+
+private def slice_nanmin :: Float<'a> => ref ['a] -> 'a
+fn slice_nanmin values =
+    assert (values.length > 0)
+    let zero: 'a = 0i64 as 'a
+    let mut has_val = false
+    let mut best = zero / zero
+    for x in values do
+        if !(Math.is_nan x) then
+            if !has_val then
+                best = x
+                has_val = true
+            else
+                best = Math.min best x
+    best
+
+private def slice_nanmax :: Float<'a> => ref ['a] -> 'a
+fn slice_nanmax values =
+    assert (values.length > 0)
+    let zero: 'a = 0i64 as 'a
+    let mut has_val = false
+    let mut best = zero / zero
+    for x in values do
+        if !(Math.is_nan x) then
+            if !has_val then
+                best = x
+                has_val = true
+            else
+                best = Math.max best x
+    best
+
+private def slice_nanargmin :: Float<'a> => ref ['a] -> i64
+fn slice_nanargmin values =
+    assert (values.length > 0)
+    let mut best_idx = -1
+    let mut best_val = values[0]
+    for i in 0i64 ..< values.length do
+        let x = values[i]
+        if !(Math.is_nan x) then
+            if best_idx < 0 || x < best_val then
+                best_idx = i
+                best_val = x
+    assert (best_idx >= 0)
+    best_idx
+
+private def slice_nanargmax :: Float<'a> => ref ['a] -> i64
+fn slice_nanargmax values =
+    assert (values.length > 0)
+    let mut best_idx = -1
+    let mut best_val = values[0]
+    for i in 0i64 ..< values.length do
+        let x = values[i]
+        if !(Math.is_nan x) then
+            if best_idx < 0 || best_val < x then
+                best_idx = i
+                best_val = x
+    assert (best_idx >= 0)
+    best_idx
+
+// ---- §1 Public Reductions & NaN-ignoring Reductions ----
+
+@cpu ["avx2", "avx512"]
+private def sum_contiguous_axis :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit
+fn sum_contiguous_axis data base_off red_len inner col_start col_len dst =
+    if inner == 1 then
+        for r in 0i64 ..< dst.length do
+            let start = base_off + (col_start + r) * red_len
+            let row = ref data[start ..< start + red_len]
+            let mut acc = 0i64 as 'a
+            for k in 0i64 ..< red_len do
+                acc = acc + row[k]
+            Array.write r acc dst
+    else
+        // Each `dst` chunk covers either a range of outer rows (when col_len == inner) or a column
+        // sub-strip `[col_start ..< col_start + col_len]` of a single outer slab (when outer == 1).
+        let outer_count = dst.length / col_len
+        for o in 0i64 ..< outer_count do
+            let out_row = ref mut dst[o * col_len ..< (o + 1) * col_len]
+            for k in 0i64 ..< red_len do
+                let src_base = base_off + (o * red_len + k) * inner + col_start
+                let src_row = ref data[src_base ..< src_base + col_len]
+                for j in 0i64 ..< col_len do
+                    Array.write j (out_row[j] + src_row[j]) out_row
+
+private def sum_axis_fast :: Numeric<'a> => own i64 -> own bool -> ref View<'a> -> Tensor<'a>
+fn sum_axis_fast axis keepdims view =
+    if !(is_contiguous view) then
+        reduce_axis_core true slice_sum axis keepdims view
+    else
+        let rank = view.shape.length
+        let norm = normalize_axis axis rank
+        let out_shape =
+            if keepdims then
+                new [i64](rank, \d -> if d == norm then 1 else view.shape[d])
+            else
+                new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        if out_len == 0 then Tensor { shape: out_shape, data: [] }
+        else
+            let red_len = view.shape[norm]
+            let mut inner = 1
+            for d in (norm + 1) ..< rank do
+                inner = inner * view.shape[d]
+            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            if red_len > 0 then
+                sum_contiguous_axis view.data view.offset red_len inner 0 inner (ref mut out)
+            Tensor { shape: out_shape, data: out }
+
+/// Sums all elements of `view` (`0` when empty).
+///
+/// ```tsuzuri run=21
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// Tensor.sum (Tensor.view t)
+/// ```
+def sum :: Numeric<'a> => ref View<'a> -> 'a
+fn sum view =
+    if is_contiguous view then
+        let total = volume (ref view.shape)
+        if total == 0 then 0i64 as 'a
+        else
+            let mut out = [0i64 as 'a]
+            sum_contiguous_axis view.data view.offset total 1 0 1 (ref mut out)
+            out[0]
+    else
+        reduce_full_slice true slice_sum view
+
+/// Sums elements of `view` along `axis` (`keepdims = false`).
+///
+/// ```tsuzuri run=[5,%207,%209]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// Tensor.to_array (Tensor.sum_axis 0 (Tensor.view t))
+/// ```
+def sum_axis :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn sum_axis axis view = sum_axis_fast axis false view
+
+/// Multi-threaded sum along `axis` (`keepdims = false`) with zero temporary fiber allocations, zero
+/// input copies, and shape-determined chunks (100% bit-identical to `Tensor.sum_axis`).
+///
+/// ```tsuzuri run=[5,%207,%209]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// Tensor.to_array (Tensor.sum_axis_parallel 0 (Tensor.view t))
+/// ```
+def sum_axis_parallel :: (Numeric<'a>, Send<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
+fn sum_axis_parallel axis view =
+    let rank = view.shape.length
+    let norm = normalize_axis axis rank
+    let total_in = volume (ref view.shape)
+    if total_in < 65536 then
+        sum_axis_fast axis false view
+    elif is_contiguous view then
+        let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        let red_len = view.shape[norm]
+        let mut inner = 1
+        for d in (norm + 1) ..< rank do
+            inner = inner * view.shape[d]
+        let outer = out_len / inner
+        let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+        if red_len == 0 then
+            Tensor { shape: out_shape, data: out }
+        elif inner == 1 then
+            let rows_chunk = if 65536 / red_len < 1 then 1 else 65536 / red_len
+            let shared = (view.data, view.offset, red_len)
+            Parallel.for_each_chunk_with rows_chunk (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl) -> sum_contiguous_axis d off rl 1 start 1 chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+        elif outer == 1 then
+            let col_chunk = if 65536 / red_len < 64 then 64 else ((65536 / red_len + 63) / 64) * 64
+            let shared = (view.data, view.offset, red_len, inner)
+            Parallel.for_each_chunk_with col_chunk (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl, inn) -> sum_contiguous_axis d off rl inn start chunk.length chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+        else
+            let outer_chunk = if 65536 / (red_len * inner) < 1 then 1 else 65536 / (red_len * inner)
+            let shared = (view.data, view.offset, red_len, inner)
+            Parallel.for_each_chunk_with (outer_chunk * inner) (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (d, off, rl, inn) ->
+                    let o0 = start / inn
+                    sum_contiguous_axis d (off + o0 * rl * inn) rl inn 0 inn chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+    else
+        let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
+        let out_len = volume (ref out_shape)
+        if out_len == 0 then Tensor { shape: out_shape, data: [] }
+        else
+            let rem_strides = dense_strides (ref out_shape)
+            let rem_axes = new [i64](rank - 1, \i -> if i < norm then i else i + 1)
+            let red_len = view.shape[norm]
+            let red_stride = view.strides[norm]
+            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            let chunk_elems = if 65536 / (if red_len < 1 then 1 else red_len) < 1 then 1 else 65536 / (if red_len < 1 then 1 else red_len)
+            let shared = (view, ref out_shape, ref rem_strides, ref rem_axes, red_len, red_stride)
+            Parallel.for_each_chunk_with chunk_elems (ref shared) (\ctx start chunk ->
+                match ctx with
+                | (v, osh, ost, rax, rl, rst) ->
+                    for i in 0i64 ..< chunk.length do
+                        let out_idx = start + i
+                        let mut base_off = v.offset
+                        for d in 0i64 ..< osh.length do
+                            let coord = (out_idx / ost[d]) % osh[d]
+                            base_off = base_off + coord * v.strides[rax[d]]
+                        let mut acc = 0i64 as 'a
+                        for k in 0i64 ..< rl do
+                            acc = acc + v.data[base_off + k * rst]
+                        Array.write i acc chunk) (ref mut out)
+            Tensor { shape: out_shape, data: out }
+
+/// Sums elements of `view` along `opts.axis`, optionally retaining reduced axis extent `1`.
+///
+/// ```tsuzuri run=[1,%203]%20[5,%207,%209]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// let out = Tensor.sum_with (Tensor.AxisOptions { axis: 0, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def sum_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn sum_with opts view = sum_axis_fast opts.axis opts.keepdims view
+
+/// Sums elements of `view` over multiple axes (`opts.axes`).
+///
+/// ```tsuzuri run=[10,%2026]
+/// let t = Tensor.of_array [2, 2, 2] [1, 2, 3, 4, 5, 6, 7, 8]
+/// Tensor.to_array (Tensor.sum_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def sum_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a>
+fn sum_axes opts view = reduce_axes_core true slice_sum (ref opts.axes) opts.keepdims view
+
+/// Sums all elements using Kahan-Babuška-Neumaier compensated summation.
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [4] [1.0, 1e100, 1.0, -1e100]
+/// Tensor.sum_kahan (Tensor.view t)
+/// ```
+def sum_kahan :: Float<'a> => ref View<'a> -> 'a
+fn sum_kahan view = reduce_full_slice true slice_sum_kahan view
+
+/// Kahan-Babuška-Neumaier compensated sum along `axis`.
+///
+/// ```tsuzuri run=[2]
+/// let t = Tensor.of_array [1, 4] [1.0, 1e100, 1.0, -1e100]
+/// Tensor.to_array (Tensor.sum_kahan_axis 1 (Tensor.view t))
+/// ```
+def sum_kahan_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn sum_kahan_axis axis view = reduce_axis_core true slice_sum_kahan axis false view
+
+/// Kahan-Babuška-Neumaier compensated sum with `AxisOptions`.
+///
+/// ```tsuzuri run=[1,%201]
+/// let t = Tensor.of_array [1, 4] [1.0, 1e100, 1.0, -1e100]
+/// let out = Tensor.sum_kahan_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// Array.copy (Tensor.shape ov)
+/// ```
+def sum_kahan_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn sum_kahan_with opts view = reduce_axis_core true slice_sum_kahan opts.axis opts.keepdims view
+
+/// Multiplies all elements of `view` (`1` when empty).
+///
+/// ```tsuzuri run=24
+/// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// Tensor.prod (Tensor.view t)
+/// ```
+def prod :: Numeric<'a> => ref View<'a> -> 'a
+fn prod view = reduce_full_slice true slice_prod view
+
+/// Product of elements along `axis`.
+///
+/// ```tsuzuri run=[2,%2012]
+/// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// Tensor.to_array (Tensor.prod_axis 1 (Tensor.view t))
+/// ```
+def prod_axis :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn prod_axis axis view = reduce_axis_core true slice_prod axis false view
+
+/// Product of elements along `opts.axis` with optional `keepdims`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%2012]
+/// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// let out = Tensor.prod_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def prod_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn prod_with opts view = reduce_axis_core true slice_prod opts.axis opts.keepdims view
+
+/// Product of elements over `opts.axes`.
+///
+/// ```tsuzuri run=[24]
+/// let t = Tensor.of_array [1, 2, 2] [1, 2, 3, 4]
+/// Tensor.to_array (Tensor.prod_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def prod_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a>
+fn prod_axes opts view = reduce_axes_core true slice_prod (ref opts.axes) opts.keepdims view
+
+/// Arithmetic mean of all elements (`NaN` when empty).
+///
+/// ```tsuzuri run=3.5
+/// let t = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// Tensor.mean (Tensor.view t)
+/// ```
+def mean :: Float<'a> => ref View<'a> -> 'a
+fn mean view = reduce_full_slice true slice_mean view
+
+/// Arithmetic mean along `axis`.
+///
+/// ```tsuzuri run=[2,%205]
+/// let t = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// Tensor.to_array (Tensor.mean_axis 1 (Tensor.view t))
+/// ```
+def mean_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn mean_axis axis view = reduce_axis_core true slice_mean axis false view
+
+/// Arithmetic mean with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%205]
+/// let t = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// let out = Tensor.mean_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def mean_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn mean_with opts view = reduce_axis_core true slice_mean opts.axis opts.keepdims view
+
+/// Arithmetic mean over `opts.axes`.
+///
+/// ```tsuzuri run=[2.5,%206.5]
+/// let t = Tensor.of_array [2, 2, 2] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+/// Tensor.to_array (Tensor.mean_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def mean_axes :: Float<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a>
+fn mean_axes opts view = reduce_axes_core true slice_mean (ref opts.axes) opts.keepdims view
+
+/// Weighted arithmetic mean of `view` with broadcastable `weights`; traps on incompatible shapes or zero total weight.
+///
+/// ```tsuzuri run=2.6
+/// let w = Tensor.of_array [3] [1.0, 2.0, 2.0]
+/// let x = Tensor.of_array [3] [1.0, 2.0, 4.0]
+/// Tensor.average (Tensor.view w) (Tensor.view x)
+/// ```
+def average :: Float<'a> => ref View<'a> -> ref View<'a> -> 'a
+fn average weights view =
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    let ones = full one (Array.copy (ref view.shape))
+    let w_bcast = mul_or_trap weights (ref (Tensor.view ones))
+    assert (w_bcast.shape == view.shape)
+    let w_sum = sum (ref (Tensor.view w_bcast))
+    assert (w_sum != zero)
+    let prod_t = mul_or_trap (ref (Tensor.view w_bcast)) view
+    sum (ref (Tensor.view prod_t)) / w_sum
+
+/// Weighted arithmetic mean along `axis` with 1-D axis weights or broadcastable `weights`.
+///
+/// ```tsuzuri run=[2.5,%205.5]
+/// let w = Tensor.of_array [3] [1.0, 1.0, 2.0]
+/// let x = Tensor.of_array [2, 3] [1.0, 2.0, 3.5, 4.0, 5.0, 6.5]
+/// Tensor.to_array (Tensor.average_axis 1 (Tensor.view w) (Tensor.view x))
+/// ```
+def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn average_axis axis weights view =
+    let rank = view.shape.length
+    let norm = normalize_axis axis rank
+    let zero: 'a = 0i64 as 'a
+    if weights.shape.length == 1 && rank != 1 then
+        assert (weights.shape[0] == view.shape[norm])
+        let w_packed = to_tensor weights
+        let w_sum = slice_sum (ref w_packed.data)
+        assert (w_sum != zero)
+        let w_arr = ref w_packed.data
+        reduce_axis_core false (\line ->
+            let mut num = zero
+            for i in 0i64 ..< line.length do
+                num = num + line[i] * w_arr[i]
+            num / w_sum) norm false view
+    else
+        let one: 'a = 1i64 as 'a
+        let ones = full one (Array.copy (ref view.shape))
+        let w_bcast = mul_or_trap weights (ref (Tensor.view ones))
+        assert (w_bcast.shape == view.shape)
+        let w_sum_t = sum_axis norm (ref (Tensor.view w_bcast))
+        for i in 0i64 ..< w_sum_t.data.length do
+            assert (w_sum_t.data[i] != zero)
+        let weighted = mul_or_trap (ref (Tensor.view w_bcast)) view
+        let num_t = sum_axis norm (ref (Tensor.view weighted))
+        div_or_trap (ref (Tensor.view num_t)) (ref (Tensor.view w_sum_t))
+
+/// Population variance (`ddof = 0`) of all elements (`NaN` when empty).
+///
+/// ```tsuzuri run=1.25
+/// let t = Tensor.of_array [4] [1.0, 2.0, 3.0, 4.0]
+/// Tensor.var (Tensor.view t)
+/// ```
+def var :: Float<'a> => ref View<'a> -> 'a
+fn var view = reduce_full_slice true (\s -> slice_var 0 s) view
+
+/// Population variance (`ddof = 0`) along `axis`.
+///
+/// ```tsuzuri run=[0.25,%200.25]
+/// let t = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
+/// Tensor.to_array (Tensor.var_axis 1 (Tensor.view t))
+/// ```
+def var_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn var_axis axis view = reduce_axis_core true (\s -> slice_var 0 s) axis false view
+
+/// Variance with explicit `VarianceOptions { axis, keepdims, ddof }` (`NaN` when `n - ddof <= 0`).
+///
+/// ```tsuzuri run=[0.5,%200.5]
+/// let t = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
+/// let opts = Tensor.VarianceOptions { axis: Maybe.Some 1, keepdims: false, ddof: 1 }
+/// Tensor.to_array (Tensor.var_with opts (Tensor.view t))
+/// ```
+def var_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a>
+fn var_with opts view =
+    let d = opts.ddof
+    match opts.axis with
+    | Maybe.Some ax -> reduce_axis_core true (\s -> slice_var d s) ax opts.keepdims view
+    | Maybe.None ->
+        let val = reduce_full_slice true (\s -> slice_var d s) view
+        if opts.keepdims then Tensor { shape: new [i64](view.shape.length, \_ -> 1), data: [val] }
+        else Tensor { shape: [], data: [val] }
+
+/// Population standard deviation (`ddof = 0`) of all elements.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [2] [1.0, 3.0]
+/// Tensor.std (Tensor.view t)
+/// ```
+def std :: Float<'a> => ref View<'a> -> 'a
+fn std view = Math.sqrt (var view)
+
+/// Population standard deviation (`ddof = 0`) along `axis`.
+///
+/// ```tsuzuri run=[1,%202]
+/// let t = Tensor.of_array [2, 2] [1.0, 3.0, 2.0, 6.0]
+/// Tensor.to_array (Tensor.std_axis 1 (Tensor.view t))
+/// ```
+def std_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn std_axis axis view =
+    let vt = var_axis axis view
+    map Math.sqrt (ref (Tensor.view vt))
+
+/// Standard deviation with `VarianceOptions`.
+///
+/// ```tsuzuri run=[1]
+/// let t = Tensor.of_array [2] [0.0, 2.0]
+/// let opts = Tensor.VarianceOptions { axis: Maybe.Some 0, keepdims: true, ddof: 0 }
+/// Tensor.to_array (Tensor.std_with opts (Tensor.view t))
+/// ```
+def std_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a>
+fn std_with opts view =
+    let vt = var_with opts view
+    map Math.sqrt (ref (Tensor.view vt))
+
+/// Minimum element across `view`; traps when empty and propagates `NaN`.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// Tensor.min (Tensor.view t)
+/// ```
+def min :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> 'a
+fn min view = reduce_full_slice false slice_min view
+
+/// Minimum along `axis`; traps when the reduced axis is empty and propagates `NaN`.
+///
+/// ```tsuzuri run=[1,%202]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// Tensor.to_array (Tensor.min_axis 1 (Tensor.view t))
+/// ```
+def min_axis :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
+fn min_axis axis view = reduce_axis_core false slice_min axis false view
+
+/// Minimum along `opts.axis` with optional `keepdims`.
+///
+/// ```tsuzuri run=[2,%201]%20[1,%202]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// let out = Tensor.min_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def min_with :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn min_with opts view = reduce_axis_core false slice_min opts.axis opts.keepdims view
+
+/// Minimum over `opts.axes`.
+///
+/// ```tsuzuri run=[1]
+/// let t = Tensor.of_array [1, 2, 2] [4, 1, 3, 2]
+/// Tensor.to_array (Tensor.min_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def min_axes :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a>
+fn min_axes opts view = reduce_axes_core false slice_min (ref opts.axes) opts.keepdims view
+
+/// Maximum element across `view`; traps when empty and propagates `NaN`.
+///
+/// ```tsuzuri run=4
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// Tensor.max (Tensor.view t)
+/// ```
+def max :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> 'a
+fn max view = reduce_full_slice false slice_max view
+
+/// Maximum along `axis`; traps when the reduced axis is empty and propagates `NaN`.
+///
+/// ```tsuzuri run=[4,%203]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// Tensor.to_array (Tensor.max_axis 1 (Tensor.view t))
+/// ```
+def max_axis :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
+fn max_axis axis view = reduce_axis_core false slice_max axis false view
+
+/// Maximum along `opts.axis` with optional `keepdims`.
+///
+/// ```tsuzuri run=[2,%201]%20[4,%203]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// let out = Tensor.max_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def max_with :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn max_with opts view = reduce_axis_core false slice_max opts.axis opts.keepdims view
+
+/// Maximum over `opts.axes`.
+///
+/// ```tsuzuri run=[4]
+/// let t = Tensor.of_array [1, 2, 2] [4, 1, 3, 2]
+/// Tensor.to_array (Tensor.max_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def max_axes :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a>
+fn max_axes opts view = reduce_axes_core false slice_max (ref opts.axes) opts.keepdims view
+
+/// Row-major flat index of the minimum element (first occurrence on ties, or first `NaN` if present); traps when empty.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [2, 2] [4, 1, 1, 2]
+/// Tensor.argmin (Tensor.view t)
+/// ```
+def argmin :: (Ord<'a>, Copy<'a>) => ref View<'a> -> i64
+fn argmin view = reduce_full_slice false slice_argmin view
+
+/// Index of the minimum element along `axis`.
+///
+/// ```tsuzuri run=[1,%201]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// Tensor.to_array (Tensor.argmin_axis 1 (Tensor.view t))
+/// ```
+def argmin_axis :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<i64>
+fn argmin_axis axis view = reduce_axis_core false slice_argmin axis false view
+
+/// Index of the minimum element along `opts.axis` with optional `keepdims`.
+///
+/// ```tsuzuri run=[2,%201]%20[1,%201]
+/// let t = Tensor.of_array [2, 2] [4, 1, 3, 2]
+/// let out = Tensor.argmin_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def argmin_with :: (Ord<'a>, Copy<'a>) => own AxisOptions -> ref View<'a> -> Tensor<i64>
+fn argmin_with opts view = reduce_axis_core false slice_argmin opts.axis opts.keepdims view
+
+/// Row-major flat index of the maximum element (first occurrence on ties, or first `NaN` if present); traps when empty.
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [2, 2] [1, 3, 5, 5]
+/// Tensor.argmax (Tensor.view t)
+/// ```
+def argmax :: (Ord<'a>, Copy<'a>) => ref View<'a> -> i64
+fn argmax view = reduce_full_slice false slice_argmax view
+
+/// Index of the maximum element along `axis`.
+///
+/// ```tsuzuri run=[1,%200]
+/// let t = Tensor.of_array [2, 2] [1, 4, 5, 2]
+/// Tensor.to_array (Tensor.argmax_axis 1 (Tensor.view t))
+/// ```
+def argmax_axis :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<i64>
+fn argmax_axis axis view = reduce_axis_core false slice_argmax axis false view
+
+/// Index of the maximum element along `opts.axis` with optional `keepdims`.
+///
+/// ```tsuzuri run=[2,%201]%20[1,%200]
+/// let t = Tensor.of_array [2, 2] [1, 4, 5, 2]
+/// let out = Tensor.argmax_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def argmax_with :: (Ord<'a>, Copy<'a>) => own AxisOptions -> ref View<'a> -> Tensor<i64>
+fn argmax_with opts view = reduce_axis_core false slice_argmax opts.axis opts.keepdims view
+
+/// Peak-to-peak range (`max - min`) across `view`; traps when empty.
+///
+/// ```tsuzuri run=8
+/// let t = Tensor.of_array [4] [2, 10, 4, 7]
+/// Tensor.ptp (Tensor.view t)
+/// ```
+def ptp :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> 'a
+fn ptp view = reduce_full_slice false (\s -> slice_max s - slice_min s) view
+
+/// Peak-to-peak range (`max - min`) along `axis`.
+///
+/// ```tsuzuri run=[3,%204]
+/// let t = Tensor.of_array [2, 2] [1, 4, 8, 4]
+/// Tensor.to_array (Tensor.ptp_axis 1 (Tensor.view t))
+/// ```
+def ptp_axis :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a>
+fn ptp_axis axis view = reduce_axis_core false (\s -> slice_max s - slice_min s) axis false view
+
+/// Peak-to-peak range (`max - min`) with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[3,%204]
+/// let t = Tensor.of_array [2, 2] [1, 4, 8, 4]
+/// let out = Tensor.ptp_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def ptp_with :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn ptp_with opts view = reduce_axis_core false (\s -> slice_max s - slice_min s) opts.axis opts.keepdims view
+
+/// Returns `true` when every element of `view` is `true` (`true` when empty).
+///
+/// ```tsuzuri run=true
+/// let t = Tensor.of_array [3] [true, true, true]
+/// Tensor.all (Tensor.view t)
+/// ```
+def all :: ref View<bool> -> bool
+fn all view = reduce_full_slice true slice_all view
+
+/// Logical `AND` reduction along `axis`.
+///
+/// ```tsuzuri run=[true,%20false]
+/// let t = Tensor.of_array [2, 2] [true, true, true, false]
+/// Tensor.to_array (Tensor.all_axis 1 (Tensor.view t))
+/// ```
+def all_axis :: own i64 -> ref View<bool> -> Tensor<bool>
+fn all_axis axis view = reduce_axis_core true slice_all axis false view
+
+/// Logical `AND` reduction with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[true,%20false]
+/// let t = Tensor.of_array [2, 2] [true, true, true, false]
+/// let out = Tensor.all_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def all_with :: own AxisOptions -> ref View<bool> -> Tensor<bool>
+fn all_with opts view = reduce_axis_core true slice_all opts.axis opts.keepdims view
+
+/// Logical `AND` reduction over `opts.axes`.
+///
+/// ```tsuzuri run=[false]
+/// let t = Tensor.of_array [1, 2, 2] [true, true, true, false]
+/// Tensor.to_array (Tensor.all_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def all_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool>
+fn all_axes opts view = reduce_axes_core true slice_all (ref opts.axes) opts.keepdims view
+
+/// Returns `true` when at least one element of `view` is `true` (`false` when empty).
+///
+/// ```tsuzuri run=true
+/// let t = Tensor.of_array [3] [false, true, false]
+/// Tensor.any (Tensor.view t)
+/// ```
+def any :: ref View<bool> -> bool
+fn any view = reduce_full_slice true slice_any view
+
+/// Logical `OR` reduction along `axis`.
+///
+/// ```tsuzuri run=[false,%20true]
+/// let t = Tensor.of_array [2, 2] [false, false, false, true]
+/// Tensor.to_array (Tensor.any_axis 1 (Tensor.view t))
+/// ```
+def any_axis :: own i64 -> ref View<bool> -> Tensor<bool>
+fn any_axis axis view = reduce_axis_core true slice_any axis false view
+
+/// Logical `OR` reduction with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[false,%20true]
+/// let t = Tensor.of_array [2, 2] [false, false, false, true]
+/// let out = Tensor.any_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def any_with :: own AxisOptions -> ref View<bool> -> Tensor<bool>
+fn any_with opts view = reduce_axis_core true slice_any opts.axis opts.keepdims view
+
+/// Logical `OR` reduction over `opts.axes`.
+///
+/// ```tsuzuri run=[true]
+/// let t = Tensor.of_array [1, 2, 2] [false, false, false, true]
+/// Tensor.to_array (Tensor.any_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
+/// ```
+def any_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool>
+fn any_axes opts view = reduce_axes_core true slice_any (ref opts.axes) opts.keepdims view
+
+/// Counts non-zero elements in `view` (`NaN` counts as non-zero; `-0.0` counts as zero).
+///
+/// ```tsuzuri run=3
+/// let t = Tensor.of_array [5] [0, 2, 0, -5, 1]
+/// Tensor.count_nonzero (Tensor.view t)
+/// ```
+def count_nonzero :: Numeric<'a> => ref View<'a> -> i64
+fn count_nonzero view = reduce_full_slice true slice_count_nonzero view
+
+/// Counts non-zero elements along `axis`.
+///
+/// ```tsuzuri run=[1,%202]
+/// let t = Tensor.of_array [2, 3] [0, 2, 0, -5, 0, 1]
+/// Tensor.to_array (Tensor.count_nonzero_axis 1 (Tensor.view t))
+/// ```
+def count_nonzero_axis :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<i64>
+fn count_nonzero_axis axis view = reduce_axis_core true slice_count_nonzero axis false view
+
+/// Counts non-zero elements with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[1,%202]
+/// let t = Tensor.of_array [2, 3] [0, 2, 0, -5, 0, 1]
+/// let out = Tensor.count_nonzero_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def count_nonzero_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<i64>
+fn count_nonzero_with opts view = reduce_axis_core true slice_count_nonzero opts.axis opts.keepdims view
+
+/// Sums all elements treating `NaN` as `0.0`.
+///
+/// ```tsuzuri run=5
+/// let t = Tensor.of_array [3] [2.0, 0.0 / 0.0, 3.0]
+/// Tensor.nansum (Tensor.view t)
+/// ```
+def nansum :: Float<'a> => ref View<'a> -> 'a
+fn nansum view = reduce_full_slice true slice_nansum view
+
+/// Sums along `axis` treating `NaN` as `0.0`.
+///
+/// ```tsuzuri run=[2,%207]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// Tensor.to_array (Tensor.nansum_axis 1 (Tensor.view t))
+/// ```
+def nansum_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nansum_axis axis view = reduce_axis_core true slice_nansum axis false view
+
+/// Sums with `AxisOptions` treating `NaN` as `0.0`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%207]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// let out = Tensor.nansum_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nansum_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nansum_with opts view = reduce_axis_core true slice_nansum opts.axis opts.keepdims view
+
+/// Product of all elements treating `NaN` as `1.0`.
+///
+/// ```tsuzuri run=6
+/// let t = Tensor.of_array [3] [2.0, 0.0 / 0.0, 3.0]
+/// Tensor.nanprod (Tensor.view t)
+/// ```
+def nanprod :: Float<'a> => ref View<'a> -> 'a
+fn nanprod view = reduce_full_slice true slice_nanprod view
+
+/// Product along `axis` treating `NaN` as `1.0`.
+///
+/// ```tsuzuri run=[2,%2012]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// Tensor.to_array (Tensor.nanprod_axis 1 (Tensor.view t))
+/// ```
+def nanprod_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanprod_axis axis view = reduce_axis_core true slice_nanprod axis false view
+
+/// Product with `AxisOptions` treating `NaN` as `1.0`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%2012]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// let out = Tensor.nanprod_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nanprod_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nanprod_with opts view = reduce_axis_core true slice_nanprod opts.axis opts.keepdims view
+
+/// Arithmetic mean ignoring `NaN` (`NaN` when empty or all `NaN`).
+///
+/// ```tsuzuri run=2.5
+/// let t = Tensor.of_array [3] [2.0, 0.0 / 0.0, 3.0]
+/// Tensor.nanmean (Tensor.view t)
+/// ```
+def nanmean :: Float<'a> => ref View<'a> -> 'a
+fn nanmean view = reduce_full_slice true slice_nanmean view
+
+/// Arithmetic mean along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%203.5]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// Tensor.to_array (Tensor.nanmean_axis 1 (Tensor.view t))
+/// ```
+def nanmean_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanmean_axis axis view = reduce_axis_core true slice_nanmean axis false view
+
+/// Arithmetic mean with `AxisOptions` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%203.5]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 3.0, 4.0]
+/// let out = Tensor.nanmean_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nanmean_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nanmean_with opts view = reduce_axis_core true slice_nanmean opts.axis opts.keepdims view
+
+/// Population variance (`ddof = 0`) ignoring `NaN`.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [3] [1.0, 0.0 / 0.0, 3.0]
+/// Tensor.nanvar (Tensor.view t)
+/// ```
+def nanvar :: Float<'a> => ref View<'a> -> 'a
+fn nanvar view = reduce_full_slice true (\s -> slice_nanvar 0 s) view
+
+/// Population variance (`ddof = 0`) along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[0,%201]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 1.0, 3.0]
+/// Tensor.to_array (Tensor.nanvar_axis 1 (Tensor.view t))
+/// ```
+def nanvar_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanvar_axis axis view = reduce_axis_core true (\s -> slice_nanvar 0 s) axis false view
+
+/// Variance ignoring `NaN` with `VarianceOptions`.
+///
+/// ```tsuzuri run=[2]
+/// let t = Tensor.of_array [3] [1.0, 0.0 / 0.0, 3.0]
+/// let opts = Tensor.VarianceOptions { axis: Maybe.Some 0, keepdims: true, ddof: 1 }
+/// Tensor.to_array (Tensor.nanvar_with opts (Tensor.view t))
+/// ```
+def nanvar_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a>
+fn nanvar_with opts view =
+    let d = opts.ddof
+    match opts.axis with
+    | Maybe.Some ax -> reduce_axis_core true (\s -> slice_nanvar d s) ax opts.keepdims view
+    | Maybe.None ->
+        let val = reduce_full_slice true (\s -> slice_nanvar d s) view
+        if opts.keepdims then Tensor { shape: new [i64](view.shape.length, \_ -> 1), data: [val] }
+        else Tensor { shape: [], data: [val] }
+
+/// Population standard deviation (`ddof = 0`) ignoring `NaN`.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [3] [1.0, 0.0 / 0.0, 3.0]
+/// Tensor.nanstd (Tensor.view t)
+/// ```
+def nanstd :: Float<'a> => ref View<'a> -> 'a
+fn nanstd view = Math.sqrt (nanvar view)
+
+/// Population standard deviation (`ddof = 0`) along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[0,%201]
+/// let t = Tensor.of_array [2, 2] [2.0, 0.0 / 0.0, 1.0, 3.0]
+/// Tensor.to_array (Tensor.nanstd_axis 1 (Tensor.view t))
+/// ```
+def nanstd_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanstd_axis axis view =
+    let vt = nanvar_axis axis view
+    map Math.sqrt (ref (Tensor.view vt))
+
+/// Standard deviation ignoring `NaN` with `VarianceOptions`.
+///
+/// ```tsuzuri run=[1]
+/// let t = Tensor.of_array [3] [0.0, 0.0 / 0.0, 2.0]
+/// let opts = Tensor.VarianceOptions { axis: Maybe.Some 0, keepdims: true, ddof: 0 }
+/// Tensor.to_array (Tensor.nanstd_with opts (Tensor.view t))
+/// ```
+def nanstd_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a>
+fn nanstd_with opts view =
+    let vt = nanvar_with opts view
+    map Math.sqrt (ref (Tensor.view vt))
+
+/// Minimum element ignoring `NaN` (`NaN` if all elements are `NaN`; traps when empty).
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [3] [0.0 / 0.0, 5.0, 2.0]
+/// Tensor.nanmin (Tensor.view t)
+/// ```
+def nanmin :: Float<'a> => ref View<'a> -> 'a
+fn nanmin view = reduce_full_slice false slice_nanmin view
+
+/// Minimum along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[5,%202]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// Tensor.to_array (Tensor.nanmin_axis 1 (Tensor.view t))
+/// ```
+def nanmin_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanmin_axis axis view = reduce_axis_core false slice_nanmin axis false view
+
+/// Minimum with `AxisOptions` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%201]%20[5,%202]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// let out = Tensor.nanmin_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nanmin_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nanmin_with opts view = reduce_axis_core false slice_nanmin opts.axis opts.keepdims view
+
+/// Maximum element ignoring `NaN` (`NaN` if all elements are `NaN`; traps when empty).
+///
+/// ```tsuzuri run=5
+/// let t = Tensor.of_array [3] [0.0 / 0.0, 5.0, 2.0]
+/// Tensor.nanmax (Tensor.view t)
+/// ```
+def nanmax :: Float<'a> => ref View<'a> -> 'a
+fn nanmax view = reduce_full_slice false slice_nanmax view
+
+/// Maximum along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[5,%203]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// Tensor.to_array (Tensor.nanmax_axis 1 (Tensor.view t))
+/// ```
+def nanmax_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanmax_axis axis view = reduce_axis_core false slice_nanmax axis false view
+
+/// Maximum with `AxisOptions` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%201]%20[5,%203]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// let out = Tensor.nanmax_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nanmax_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nanmax_with opts view = reduce_axis_core false slice_nanmax opts.axis opts.keepdims view
+
+/// Flat index of the minimum non-`NaN` element; traps when empty or all `NaN`.
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [3] [0.0 / 0.0, 5.0, 2.0]
+/// Tensor.nanargmin (Tensor.view t)
+/// ```
+def nanargmin :: Float<'a> => ref View<'a> -> i64
+fn nanargmin view = reduce_full_slice false slice_nanargmin view
+
+/// Index of the minimum non-`NaN` element along `axis`; traps on empty or all-`NaN` slices.
+///
+/// ```tsuzuri run=[1,%201]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// Tensor.to_array (Tensor.nanargmin_axis 1 (Tensor.view t))
+/// ```
+def nanargmin_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<i64>
+fn nanargmin_axis axis view = reduce_axis_core false slice_nanargmin axis false view
+
+/// Flat index of the maximum non-`NaN` element; traps when empty or all `NaN`.
+///
+/// ```tsuzuri run=1
+/// let t = Tensor.of_array [3] [0.0 / 0.0, 5.0, 2.0]
+/// Tensor.nanargmax (Tensor.view t)
+/// ```
+def nanargmax :: Float<'a> => ref View<'a> -> i64
+fn nanargmax view = reduce_full_slice false slice_nanargmax view
+
+/// Index of the maximum non-`NaN` element along `axis`; traps on empty or all-`NaN` slices.
+///
+/// ```tsuzuri run=[1,%200]
+/// let t = Tensor.of_array [2, 2] [0.0 / 0.0, 5.0, 3.0, 2.0]
+/// Tensor.to_array (Tensor.nanargmax_axis 1 (Tensor.view t))
+/// ```
+def nanargmax_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<i64>
+fn nanargmax_axis axis view = reduce_axis_core false slice_nanargmax axis false view
+

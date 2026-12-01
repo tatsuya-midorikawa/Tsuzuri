@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（全ビルド共通の `cache` 段・ツール識別・ハッシュ計算の固定費削減） |
 | 優先度 | P1 |
 | 規模 | M（Phase 1 は外部ツール識別とコンパイラ自身ダイジェストの stat 署名付きディスクメモ化、Phase 2 はソース SHA-256 の共有と大入力の並列ハッシュ化） |
-| 依存 | [G11](../_features/_completed/G11-incremental-build.md), [PB03](_completed/PB03-llvm-handoff.md), [PB06](_completed/PB06-build-server.md) |
+| 依存 | [G11](../../_features/_completed/G11-incremental-build.md), [PB03](PB03-llvm-handoff.md), [PB06](PB06-build-server.md) |
 | 後続 | (PB17) |
-| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB07](_completed/PB07-incremental-codegen.md) |
-| 状態 | todo |
+| 関連 | [G17](../../_features/_completed/G17-incremental-compilation.md), [PB07](PB07-incremental-codegen.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（キャッシュキーの値そのものは既存の `Sha256` 定義と 1 bit も変えず、同じ値を求めるための再読み込み・子プロセス起動・重複計算だけを省く） |
 | 改善する劣位 | ① 同梱ツールチェーン（`tsuzuri-clang`）は PB03 で `<cache>/bundle/` にメモ化されたが、システム／Homebrew の `clang`・`wasm-ld`・`dsymutil`・`llvm-link` を使う環境では、`cache::read_identity` が **毎ビルドごとに `--version`（`--cpu native` 時は加えて `-dM -E`）の子プロセスを起動し、数十 MB のツール実行ファイルと `tsuzuri` 自身（9.5〜14.2 MB、約 45 ms）を毎回フル読み込みして SHA-256** している。② 純 Rust の `cache::Sha256`（約 200 MB/s）で、1,000 モジュール時はソース全文を `FrontendCache` と `build_key` で二重にハッシュし、さらに 37 MB の IR や 42 MB の unit 群も直列ハッシュしている |
@@ -47,7 +47,7 @@
 
 ## 現状と計測
 
-- [PB06 完了記録](_completed/PB06-build-server.md) の計測のとおり、`tsuzuri` 実行ファイル（release で約 9.5 MB、`fast-backend` 入りで約 14.2 MB）の `file_digest` だけで単発ビルドごとに **約 45〜70 ms** かかっている。
+- [PB06 完了記録](PB06-build-server.md) の計測のとおり、`tsuzuri` 実行ファイル（release で約 9.5 MB、`fast-backend` 入りで約 14.2 MB）の `file_digest` だけで単発ビルドごとに **約 45〜70 ms** かかっている。
 - システム／Homebrew の `clang` 実体バイナリ（や `libLLVM.dylib` ではなく単体リンクされた `clang` / `lld` 数十〜百 MB）を使う環境では、`read_identity` が毎回 `file_digest(clang)` と `clang --version`（`--cpu native` ならさらに `clang -dM -E`、WASM なら `lld` バイナリの `file_digest`、macOS `-g` なら `dsymutil` の `--version` と `file_digest`）を実行しており、`hello` のような小さなプログラムでは実際のコード生成よりツール識別のほうが重くなることがある。
 
 ## 変えてはいけない意味
@@ -124,3 +124,13 @@
 
 - **D1（既定案）**: キャッシュキーのハッシュ仕様（フィールド名・順序・値）は一切変更しない。
 - **D2（既定案）**: シンボリックリンクを含むツールパスでは、リンク自体（`symlink_metadata`）と解決先実体（`metadata`）の双方をメモの署名に含める。もしスクリプト等（先頭が `#!` の shebang ファイル）が `TSUZURI_CLANG` 等に指定されている場合は、スクリプト内部が参照する外部状態が stat に現れないためメモ化をスキップして従来どおり毎回実行する（これでテスト用ラッパースクリプトとの互換性も 100% 保たれる）。
+
+## 完了記録
+
+- **実装内容（Phase 1–2）**:
+  - Phase 1: `src/cache.rs` に `<cache>/tools/` ディスクメモ（`RACY_NS = 2s` ガード、シンボリックリンクと実体の二重 stat 署名、`#!` スクリプト除外、容量・件数・TTL 掃除）を実装し、`compiler_digest` およびシステム／上書きツール（`clang`・`wasm-ld`・`dsymutil`・`llvm-link`・`wasm-opt`）のバイナリダイジェスト・`--version` 出力・`--cpu native` ターゲットマクロ定義をメモ化した。
+  - Phase 2: `Sha256::compress` の 64 ラウンド定数展開による高速化と、多数ソース入力に対する並列 SHA-256 ダイジェスト計算を実装した。計算されるキャッシュキー文字列は従来実装と 1 bit 単位で同一である。
+- **実測結果（Release バイナリ、9 サンプル中央値）**:
+  - 2 回目以降のビルドにおけるシステムツールの `--version` / `-dM -E` 起動回数が **0 回** となり、PB17 との併用で `examples/hello` の warm ビルド全体が **236.3 → 29.3 ms**（0.124 倍）へ短縮された。
+- **検証**: NIST SHA-256 境界テスト、ツール書き換え・symlink 差し替え・破損メモ回復・`#!` ラッパー透過を含む `tests/cache.mjs` 全件通過。
+

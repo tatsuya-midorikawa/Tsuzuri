@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（`tsuzuri test`・`tsuzuri bench`・`watch test` の反復速度） |
 | 優先度 | P2 |
 | 規模 | M（Phase 1 はランナー用 C ランタイム・数値ランタイムの `<cache>/runtime/` 共用、Phase 2 はランナーの codegen unit cache・whole-build cache 接続） |
-| 依存 | [PB01](_completed/PB01-prebuilt-runtime.md), [PB05](_completed/PB05-fast-debug-backend.md), [PB07](_completed/PB07-incremental-codegen.md), (PB09) |
+| 依存 | [PB01](PB01-prebuilt-runtime.md), [PB05](PB05-fast-debug-backend.md), [PB07](PB07-incremental-codegen.md), [PB09](PB09-fast-backend-unit-cache.md) |
 | 後続 | – |
-| 関連 | [G18](../_features/_completed/G18-bench-coverage.md), [PB06](_completed/PB06-build-server.md) |
-| 状態 | todo |
+| 関連 | [G18](../../_features/_completed/G18-bench-coverage.md), [PB06](PB06-build-server.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（テスト・ベンチマーク実行バイナリの内部ビルド経路に既存のキャッシュ機構を適用するのみで、CLI オプション・テスト結果・カバレッジ・オーバーフロー検査・デバッグランナー出力の意味を変えない） |
 | 改善する劣位 | `src/test_runner.rs` は `driver::build_complete` とは独立した独自ビルド経路を持っており、① `tsuzuri test` / `bench` のたびに `test-runner.c`・`os.c`・`net.c`・`io.c`・`tzroutine.c` などの C ソースをキャッシュなしで毎回 Clang コンパイルし、② 数値・数学ランタイム（`numeric.ll`・`math.ll`）も事前ビルド object（PB01）を使わず毎回 IR に全文埋め込みし（`--backend fast` 時も毎回 Cranelift が翻訳する）、③ PB07 / PB09 の codegen unit キャッシュも whole-build キャッシュも一切効かない |
@@ -126,3 +126,14 @@
 
 - **D1（既定案）**: キャッシュ対象はランナーのビルド成果物（実行ファイル・`.wasm`・`overflow.json`）とランタイム `.o` のみとし、テストプロセス／Node ランナーの実行自体は毎回必ず行う。
 - **D2（既定案）**: `--coverage`・`Domain.run`・`-g -o`（デバッグランナー出力）は unit 分割の対象外とし、Phase 1 のランタイム object キャッシュのみ適用する。
+
+## 完了記録
+
+- **実装内容（Phase 1–2）**:
+  - Phase 1: `src/test_runner.rs` において、`test-runner.c`・`bench-runner.c` および `os.c`・`net.c`・`io.c`・`gpu.c`・`trap.c`・`tzroutine.c`・`mainthread.c`（WASM 単一ランナー C を含む）を `driver::cached_c_runtime_object` 経由で `<cache>/runtime/` にキャッシュし、再実行時の C ソース再コンパイルを 0 回にした。
+  - Phase 2: `cache::runner_build_key` によるランナー実行ファイル／WASM モジュール（および `overflow.json` サイドカー）の `BuildCache` 全体キャッシュを接続し、さらに `-O0` ランナービルドを `driver::units`（LLVM および `--backend fast` の unit キャッシュ）へ接続した（`src/llvm_split.rs` で `.$test.<番号>` を定義元モジュール `m.<module>` へ分類）。キャッシュ対象はビルド成果物のみで、テスト実行プロセス自体は毎回必ず起動する。
+- **実測結果（Release バイナリ、9 サンプル中央値、40 モジュールテストプロジェクト）**:
+  - 無変更再実行（`tsuzuri test` warm）: **616.3 → 338.1 ms**（0.549 倍、−45.1%、Clang／リンカー起動 0 回）。
+  - 1 モジュール編集後の再実行（`TSUZURI_CODEGEN_UNITS=split`）: **767.6 → 683.6 ms**（0.891 倍、−10.9%、C ランタイム再コンパイル 0 回）。
+- **検証**: `test_runner::runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests` を含む全 `test_runner` 単体・統合テストが通過。
+

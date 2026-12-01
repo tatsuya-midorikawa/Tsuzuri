@@ -33,11 +33,11 @@
 - 回す範囲は README の「検証と性能測定」の T0〜T3（編集のたび／手順の 1 段ごと／完了の報告の前／CI）に従う。「変更の種類 → テスト」の表も README にある。小さい範囲から実行し、最後に全体を実行する:
 
 ```sh
-cargo test --locked --test <tests/ のファイル名から .rs を除いたもの>   # 1 ファイル
+cargo test --locked --test suite_frontend <tests/ のファイル名から .rs を除いたもの>::   # ドメイン統合スイート内の 1 モジュール
 cargo test --locked <テスト関数名の一部>                                # 注意: 0 件でも成功する。出力の `running N tests` の N を必ず確かめる
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo nextest run --locked                                                # 全 Rust テスト（T1）。無ければ cargo test --locked
+cargo clippy --lib --bins -- -D warnings                                  # T0: ライブラリ・CLI 本体の高速 lint
+cargo nextest run --locked                                                # 全 Rust テスト（T2）。無ければ cargo test --locked
 cargo build && node tests/features.mjs target/debug/tsuzuri <suite 名>    # E2E は直前にそのバイナリをビルドする。dev（opt-level 1）で足りる。release は性能や大きさを見る検査だけ
 node scripts/gen-docs.mjs --check && node scripts/check-cli-docs.mjs      # 生成ブロックと CLI・コード・版の整合確認
 sh scripts/check-runtime-includes.sh                                      # src/runtime/ のファイルを足したとき

@@ -932,6 +932,12 @@ fn classify<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
                     Some((owner, index)) if all_digits(index) => owner,
                     _ => rest,
                 }
+            } else if prefix == "tz.fn."
+                && let Some((owner, index)) = rest.rsplit_once(".$test.")
+                && all_digits(index)
+            {
+                whole = true;
+                owner
             } else {
                 rest
             });
@@ -1389,6 +1395,7 @@ struct Homes {
 struct Builder<'p, 'a> {
     parsed: &'p Parsed<'a>,
     renamed: &'p [Option<String>],
+    tail_marks: Option<&'p [bool]>,
     hashing: Option<Hashing<'p>>,
     homes: Option<&'p Homes>,
     this: usize,
@@ -1440,6 +1447,7 @@ impl<'p, 'a> Builder<'p, 'a> {
         Self {
             parsed,
             renamed,
+            tail_marks: None,
             hashing,
             homes: homes.map(|(homes, _)| homes),
             this: homes.map_or(0, |(_, unit)| unit),
@@ -1570,12 +1578,20 @@ impl<'p, 'a> Builder<'p, 'a> {
         let parsed = self.parsed;
         let function = &parsed.functions[id];
         let text = function.text;
+        let mark_tail = hidden && self.tail_marks.is_some_and(|marks| marks[id]);
         match &function.linkage.word {
             Some(word) if hidden => {
-                let mut head = String::with_capacity(function.head_end);
+                let mut head = String::with_capacity(function.head_end + 16);
                 head.push_str(&text[..word.start]);
                 head.push_str("hidden");
-                head.push_str(&text[word.end..function.head_end]);
+                let tail_part = &text[word.end..function.head_end];
+                if mark_tail && let Some(brace) = tail_part.rfind('{') {
+                    head.push_str(&tail_part[..brace]);
+                    head.push_str("\"tz-tail\" ");
+                    head.push_str(&tail_part[brace..]);
+                } else {
+                    head.push_str(tail_part);
+                }
                 self.rewrite(&head, out);
                 self.rewrite(&text[function.head_end..], out);
             }
@@ -1708,6 +1724,9 @@ impl<'p, 'a> Builder<'p, 'a> {
             let mut text = declaration.before.clone();
             push_name(&mut text, '@', name);
             text.push_str(&declaration.after);
+            if self.tail_marks.is_some_and(|marks| marks[id]) {
+                text.push_str(" \"tz-tail\"");
+            }
             self.note_types(&text);
             text.push('\n');
             declarations.insert(name.to_owned(), text);
@@ -1874,12 +1893,106 @@ fn declaration_of(function: &Function<'_>) -> Declaration {
     }
 }
 
+/// Global PM09 `musttail` eligibility across the unsplit IR: internal functions without `sret`,
+/// `byval` or variadic parameters that participate in a `musttail call` and never have their
+/// address taken outside a direct call callee (`@name(`).
+fn compute_tail_marks(parsed: &Parsed<'_>) -> Vec<bool> {
+    let count = parsed.functions.len();
+    let mut marks = vec![false; count];
+    if !parsed
+        .functions
+        .iter()
+        .any(|f| f.text.contains("musttail call "))
+    {
+        return marks;
+    }
+    let eligible: Vec<bool> = parsed
+        .functions
+        .iter()
+        .map(|f| {
+            if !f.linkage.local {
+                return false;
+            }
+            let decl = f.declaration.get_or_init(|| declaration_of(f));
+            !decl.after.contains("sret(")
+                && !decl.after.contains("byval(")
+                && !decl.after.contains("...")
+        })
+        .collect();
+    for (id, func) in parsed.functions.iter().enumerate() {
+        if !eligible[id] {
+            continue;
+        }
+        let body = &func.text[func.head_end..];
+        for line in body.lines() {
+            if let Some(pos) = line.find("musttail call ") {
+                let after = &line[pos + "musttail call ".len()..];
+                if let Some(sym) = first_symbol(after)
+                    && let Some(&Symbol::Function(callee)) = parsed.symbols.get(sym.name)
+                    && eligible[callee]
+                {
+                    marks[id] = true;
+                    marks[callee] = true;
+                }
+            }
+        }
+    }
+    if !marks.iter().any(|&m| m) {
+        return marks;
+    }
+    let mut drop_address_taken = |text: &str| {
+        let bytes = text.as_bytes();
+        let mut cursor = 0;
+        while cursor < bytes.len() {
+            match bytes[cursor] {
+                b';' => cursor = next_line(text, cursor),
+                b'"' => cursor = string_end(bytes, cursor),
+                b'@' => {
+                    let (name, end) = if bytes.get(cursor + 1) == Some(&b'"') {
+                        let close = string_end(bytes, cursor + 1);
+                        (&text[cursor + 2..close.saturating_sub(1)], close)
+                    } else {
+                        let end = identifier_end(bytes, cursor + 1);
+                        (&text[cursor + 1..end], end)
+                    };
+                    if let Some(&Symbol::Function(target)) = parsed.symbols.get(name)
+                        && marks[target]
+                        && !text[end..].trim_start_matches([' ', '\t']).starts_with('(')
+                    {
+                        marks[target] = false;
+                    }
+                    cursor = end.max(cursor + 1);
+                }
+                _ => cursor += 1,
+            }
+        }
+    };
+    for global in &parsed.globals {
+        drop_address_taken(&global.text[global.body..]);
+    }
+    for func in &parsed.functions {
+        drop_address_taken(&func.text[func.head_end..]);
+    }
+    marks
+}
+
 /// Cuts `input.ir` into units, in a fixed order: the buckets `g.0` to `g.f`, then the modules by name. A unit that
 /// would hold nothing is not made.
 pub fn split(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
+    split_inner(input, false)
+}
+
+/// Cuts `input.ir` into units for the in-process fast backend (PB09), preserving global PM09 tail-call
+/// convention marks (`"tz-tail"`) across unit boundaries.
+pub fn split_for_fast(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
+    split_inner(input, true)
+}
+
+fn split_inner(input: &SplitInput<'_>, mark_tail: bool) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse(input.ir)?;
     let modules: FastSet<&str> = input.modules.iter().copied().collect();
     let plan = plan(&parsed, &modules)?;
+    let tail_marks = mark_tail.then(|| compute_tail_marks(&parsed));
 
     let mut members: BTreeMap<Home<'_>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
     for (id, _) in parsed.functions.iter().enumerate() {
@@ -1915,7 +2028,8 @@ pub fn split(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
     }
     let mut units = Vec::with_capacity(members.len());
     for (unit, (home, (functions, globals))) in members.iter().enumerate() {
-        let builder = Builder::new(&parsed, &plan.renamed, None, Some((&homes, unit)));
+        let mut builder = Builder::new(&parsed, &plan.renamed, None, Some((&homes, unit)));
+        builder.tail_marks = tail_marks.as_deref();
         let text = builder.unit(functions, globals);
         let name = match home {
             Home::Bucket(bucket) => format!("g.{bucket:x}"),

@@ -1,0 +1,513 @@
+use super::*;
+
+#[cfg(test)]
+mod tests {
+    use super::{SpecializationLimits, TEST_LIMITS, specialization_limits};
+
+    /// Limits small enough to reach in a debug test; `tests/e2e.mjs` reaches the real ones.
+    const SMALL: SpecializationLimits = SpecializationLimits {
+        total: 64,
+        depth: 3,
+    };
+
+    fn analyze_within(sources: &[(&str, &str)]) -> Result<(), (&'static str, String)> {
+        TEST_LIMITS.set(Some(SMALL));
+        let result = crate::analyze_modules(sources);
+        TEST_LIMITS.set(None);
+        result.map(|_| ()).map_err(|error| {
+            let data = error.into_data();
+            (data.code, data.message)
+        })
+    }
+
+    /// A program with exactly the limit of specializations, then one more. The std modules,
+    /// `HashMap` and `HashSet` among them, are loaded but specialize nothing on their own.
+    fn reaches_the_specialization_limit() {
+        use std::fmt::Write;
+        let mut source = String::from("def id :: 'a -> 'a\nfn id x = x\n");
+        for index in 0..SMALL.total {
+            writeln!(
+                source,
+                "record R{index} {{ value: i8 }}\nfn f{index}(x: R{index}) -> R{index} {{ id x }}"
+            )
+            .unwrap();
+        }
+        assert_eq!(analyze_within(&[("Main", &source)]), Ok(()));
+        source.push_str("fn extra(x: [i8]) -> [i8] { id x }");
+        let (code, message) = analyze_within(&[("Main", &source)]).unwrap_err();
+        assert_eq!(code, "E1017");
+        assert_eq!(
+            message,
+            "more than 64 specializations of generic functions; call them at fewer distinct types, or use 'dyn' for values of many types"
+        );
+    }
+
+    /// PB08 O3: `matching_instance` tries the instances of a class in order and drops the error
+    /// of each one that does not unify; a successful analysis writes no mismatch message.
+    #[test]
+    fn instance_trials_write_no_mismatch_message() {
+        let texts = || super::MISMATCH_TEXTS.with(std::cell::Cell::get);
+        let before = texts();
+        crate::analyze(
+            "record Box<'a> { value: 'a }\nclass Size<'a> { def size :: ref 'a -> i64 }\n\
+            instance Size<'a> => Size<Box<'a>> { fn size value = Size.size (ref value.value) }\n\
+            instance Size<string> { fn size value = value.length }\ninstance Size<[i32]> { fn size value = Array.length value }\n\
+            record Point { x: i64, label: string } deriving (Eq, Ord, Display)\n\
+            let boxed = Box { value: Box { value: \"abc\" } }\nlet items = [1, 2, 3]\n\
+            let p = Point { x: 1, label: \"p\" }\nlet q = Point { x: 2, label: \"q\" }\n\
+            let order = if p < q then 1 else 0\nlet shown = Display.display (ref p)\n\
+            Size.size (ref boxed) + Size.size (ref items) + order + shown.length",
+        )
+        .unwrap();
+        assert_eq!(
+            texts(),
+            before,
+            "a successful analysis wrote mismatch messages"
+        );
+        // A reported mismatch still has its message.
+        let error = crate::analyze("let x: i64 = \"text\"\nx").unwrap_err();
+        assert_eq!(error.code, "E1003", "{error:?}");
+        assert!(texts() > before);
+    }
+
+    /// PB08 O3: a quiet inference decides every unification as one that writes its messages: the
+    /// same result, the same code, kind and span of an error, the same solutions. Only the message
+    /// of an `E1003` is left empty.
+    #[test]
+    fn quiet_inference_unifies_like_the_loud_one() {
+        use super::Inference;
+        use crate::check::Type;
+        use crate::diagnostic::Span;
+        let module = crate::analyze(
+            "record Pair<'a> { first: 'a }\nunion Choice<'a> = Picked of 'a | Neither\n\
+            let p = Pair { first: 1 }\nlet c: Choice<i64> = Neither\np.first",
+        )
+        .unwrap();
+        let types = module.types();
+        let pair = module
+            .records
+            .iter()
+            .position(|record| record.name == "Main.Pair")
+            .unwrap();
+        let choice = module
+            .unions
+            .iter()
+            .position(|union| union.name == "Main.Choice")
+            .unwrap();
+        let infer = Type::Infer;
+        let array = |ty| Type::Array(Box::new(ty));
+        let record = |arguments: Vec<Type>| Type::Record(pair, arguments.into());
+        let union = |arguments: Vec<Type>| Type::Union(choice, arguments.into());
+        let fixed = |ty, length| Type::FixedArray(Box::new(ty), Box::new(Type::Length(length)));
+        let tuple = Type::Tuple;
+        let cases = [
+            (Type::I64, Type::I64),
+            (Type::I64, Type::Bool),
+            (infer(0), array(Type::I64)),
+            (array(infer(0)), array(Type::String)),
+            (array(Type::I64), Type::List(Box::new(Type::I64))),
+            (
+                tuple(vec![Type::I64, infer(1)]),
+                tuple(vec![Type::I64, Type::Bool]),
+            ),
+            (
+                tuple(vec![Type::I64, Type::I64]),
+                tuple(vec![Type::I64, Type::Bool]),
+            ),
+            (record(vec![Type::I64]), record(vec![Type::Bool])),
+            (record(vec![infer(0)]), record(vec![Type::Bool])),
+            (
+                record(vec![tuple(vec![infer(0), Type::I64])]),
+                record(vec![tuple(vec![Type::Bool, Type::Bool])]),
+            ),
+            (
+                union(vec![array(Type::I64)]),
+                union(vec![array(Type::Bool)]),
+            ),
+            (union(vec![infer(1)]), record(vec![infer(1)])),
+            (fixed(Type::I64, 3), fixed(Type::I64, 4)),
+            (fixed(infer(0), 2), fixed(Type::Bool, 2)),
+            (fixed(Type::I64, 2), fixed(Type::Bool, 2)),
+            (infer(0), array(infer(0))),
+            (
+                Type::function(vec![Type::I64], Type::Bool),
+                Type::function(vec![Type::I64], Type::I64),
+            ),
+            (
+                Type::function(vec![infer(0)], infer(1)),
+                Type::function(vec![Type::String], Type::Unit),
+            ),
+            (
+                Type::Reference(Box::new(Type::I64), false),
+                Type::Reference(Box::new(Type::I64), true),
+            ),
+        ];
+        let (mut unified, mut failed) = (0, 0);
+        for (actual, expected) in &cases {
+            let run = |mut inference: Inference| {
+                let variables = [inference.fresh(), inference.fresh()];
+                let result = inference.unify(actual, expected, &types, Span::default());
+                (
+                    result,
+                    variables.map(|variable| inference.resolve(&variable)),
+                )
+            };
+            let (loud, loud_solutions) = run(Inference::default());
+            let (quiet, quiet_solutions) = run(Inference::quiet());
+            let case = format!("{actual:?} and {expected:?}");
+            assert_eq!(quiet_solutions, loud_solutions, "{case}");
+            match (loud, quiet) {
+                (Ok(()), Ok(())) => unified += 1,
+                (Err(loud), Err(quiet)) => {
+                    failed += 1;
+                    assert_eq!(
+                        (quiet.code, quiet.kind, quiet.span),
+                        (loud.code, loud.kind, loud.span),
+                        "{case}"
+                    );
+                    if loud.code == "E1003" {
+                        assert!(!loud.message.is_empty(), "{case}");
+                        assert!(quiet.message.is_empty(), "{case}: {}", quiet.message);
+                    } else {
+                        assert_eq!(quiet.message, loud.message, "{case}");
+                    }
+                }
+                (loud, quiet) => panic!("{case}: {loud:?} but quietly {quiet:?}"),
+            }
+        }
+        assert!(unified >= 5 && failed >= 10, "{unified} {failed}");
+    }
+
+    /// Analyzes each of `programs` on `threads` threads (`Parallelism::eager`: every stage with two
+    /// items or more runs on workers) while `matching_instance` compares its trials, and returns how
+    /// many trials it compared and how many of them the index narrowed. Every program must check.
+    fn compared_instance_trials(programs: &[&[(&str, &str)]], threads: usize) -> (usize, usize) {
+        use crate::check::ModuleOrigin;
+        use crate::parallel::COMPARE_INSTANCE_TRIALS;
+        use std::sync::atomic::Ordering::Relaxed;
+        /// The tests that compare take turns, so that the counts are theirs alone.
+        static COMPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        /// Turns the switch off again, also when an analysis panics.
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                COMPARE_INSTANCE_TRIALS.set(false);
+            }
+        }
+        let _turn = COMPARING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = super::COMPARED_INSTANCE_TRIALS.load(Relaxed);
+        let indexed_before = super::INDEXED_INSTANCE_TRIALS.load(Relaxed);
+        COMPARE_INSTANCE_TRIALS.set(true);
+        let off = Off;
+        let results: Vec<_> = programs
+            .iter()
+            .map(|sources| {
+                let std = crate::stdlib::sources_for(sources.iter().map(|(_, text)| *text));
+                let inputs: Vec<_> = sources
+                    .iter()
+                    .map(|(path, text)| (*path, *text, ModuleOrigin::User))
+                    .chain(
+                        std.iter()
+                            .map(|(path, text)| (*path, *text, ModuleOrigin::Std)),
+                    )
+                    .map(|(path, text, origin)| crate::SourceInput {
+                        path,
+                        text,
+                        origin,
+                        namespace: "",
+                        edition: crate::syntax::Edition::LATEST,
+                        package: None,
+                    })
+                    .collect();
+                crate::analyze_inputs_with(
+                    &inputs,
+                    None,
+                    None,
+                    crate::parallel::Parallelism::eager(threads),
+                )
+            })
+            .collect();
+        drop(off);
+        for (sources, result) in programs.iter().zip(results) {
+            if let Err(errors) = result {
+                panic!("{}: {errors:?}", sources[0].1.lines().next().unwrap_or(""));
+            }
+        }
+        (
+            super::COMPARED_INSTANCE_TRIALS.load(Relaxed) - before,
+            super::INDEXED_INSTANCE_TRIALS.load(Relaxed) - indexed_before,
+        )
+    }
+
+    /// PB08 O3 and O3(b): the indexed quiet trials of `matching_instance` choose the same instance
+    /// and the same types as trying every instance in order, quietly and with messages, in programs
+    /// with many instances and in std (a program that names every opt-in module loads all of it).
+    /// The comparison reaches the workers of the parallel stages: it compares as many trials on 8
+    /// threads as on 1.
+    #[test]
+    fn quiet_instance_trials_choose_like_loud_ones() {
+        let every_std = format!(
+            "// {}\n0\n",
+            crate::stdlib::OPT_IN
+                .iter()
+                .map(|module| module.module)
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let programs: [&[(&str, &str)]; 15] = [
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/in_place_writes/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/user_drop/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/string_interpolation/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/generic_records/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/text_user_instance/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/monoid/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/display_parse/Main.tz"),
+            )],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/hash_map/Main.tz"),
+            )],
+            &[("Main.tz", include_str!("../../tests/fixtures/json/Main.tz"))],
+            &[
+                (
+                    "Main.tz",
+                    include_str!("../../tests/fixtures/typeclasses/Main.tz"),
+                ),
+                (
+                    "Traits.tt",
+                    include_str!("../../tests/fixtures/typeclasses/Traits.tt"),
+                ),
+            ],
+            &[
+                (
+                    "Main.tz",
+                    include_str!("../../tests/fixtures/dyn_dispatch/Main.tz"),
+                ),
+                (
+                    "Shapes.tt",
+                    include_str!("../../tests/fixtures/dyn_dispatch/Shapes.tt"),
+                ),
+            ],
+            &[
+                (
+                    "Main.tz",
+                    include_str!("../../tests/fixtures/polymorphism/Main.tz"),
+                ),
+                (
+                    "Classes.tt",
+                    include_str!("../../tests/fixtures/polymorphism/Classes.tt"),
+                ),
+                (
+                    "Geometry.tz",
+                    include_str!("../../tests/fixtures/polymorphism/Geometry.tz"),
+                ),
+            ],
+            &[("Main.tz", every_std.as_str())],
+            // Applications of type constructors and anonymous unions, which try every instance.
+            &[
+                (
+                    "Main.tz",
+                    include_str!("../../tests/fixtures/higher_kinds/Main.tz"),
+                ),
+                (
+                    "Instances.tz",
+                    include_str!("../../tests/fixtures/higher_kinds/Instances.tz"),
+                ),
+                (
+                    "Traits.tt",
+                    include_str!("../../tests/fixtures/higher_kinds/Traits.tt"),
+                ),
+            ],
+            &[(
+                "Main.tz",
+                include_str!("../../tests/fixtures/anonymous_unions/Main.tz"),
+            )],
+        ];
+        let (compared, indexed) = compared_instance_trials(&programs, 1);
+        eprintln!("compared {compared} instance trials, {indexed} of them indexed");
+        assert!(compared > 1000, "{compared}");
+        // Nearly every trial is indexed, and the rest try every instance.
+        assert!(
+            compared / 10 * 9 < indexed && indexed < compared,
+            "{indexed} of {compared}"
+        );
+        assert_eq!(
+            compared_instance_trials(&programs, 8),
+            (compared, indexed),
+            "on 8 threads"
+        );
+    }
+
+    /// PB08 O3(b): heads of every kind of outermost constructor, a function head, a variable head
+    /// that unifies with every type, and a generic body whose type is a variable: the indexed trials
+    /// choose what trying every instance in order chooses.
+    #[test]
+    fn instance_index_tries_every_head_that_may_unify() {
+        let classes = r#"class Tag<'a> { def tag :: ref 'a -> i64 }
+class Any<'a> { def any :: ref 'a -> i64 }
+"#;
+        let main = r#"record Point { x: i64 }
+instance Classes.Tag<i64> { fn tag _ = 1 }
+instance Classes.Tag<(i64 * i64)> { fn tag _ = 2 }
+instance Classes.Tag<(i64 * i64 * i64)> { fn tag _ = 3 }
+instance Classes.Tag<'a> => Classes.Tag<['a]> { fn tag _ = 4 }
+instance Classes.Tag<string> { fn tag _ = 5 }
+instance Classes.Tag<(i64 -> i64)> { fn tag _ = 6 }
+instance Classes.Tag<'a> => Classes.Tag<Maybe<'a>> { fn tag _ = 7 }
+instance Classes.Tag<Point> { fn tag _ = 8 }
+instance Classes.Tag<bool> { fn tag _ = 9 }
+
+instance Classes.Any<'a> { fn any _ = 10 }
+
+def generic :: Classes.Tag<'b> => own 'b -> i64
+fn generic value = Classes.Tag.tag (ref value) + Classes.Any.any (ref value)
+
+let f: i64 -> i64 = \x -> x + 1
+let five: i64 = 5
+let pair: (i64 * i64) = (1, 2)
+let triple: (i64 * i64 * i64) = (1, 2, 3)
+let items: [i64] = [1]
+let maybe: Maybe<i64> = Some 1
+let total = Classes.Tag.tag (ref five) + Classes.Tag.tag (ref pair) + Classes.Tag.tag (ref triple) + Classes.Tag.tag (ref items) + Classes.Tag.tag (ref "s") + Classes.Tag.tag (ref f) + Classes.Tag.tag (ref maybe) + Classes.Tag.tag (ref (Point { x: 1 })) + Classes.Tag.tag (ref true) + Classes.Any.any (ref five) + Classes.Any.any (ref "x") + generic five + generic [true]
+total
+"#;
+        let program: &[(&str, &str)] = &[("Main.tz", main), ("Classes.tt", classes)];
+        let (compared, _) = compared_instance_trials(&[program], 1);
+        assert!(compared > 20, "{compared}");
+        assert_eq!(
+            compared_instance_trials(&[program], 8).0,
+            compared,
+            "on 8 threads"
+        );
+    }
+
+    #[test]
+    fn honors_the_exact_specialization_limit() {
+        assert_eq!(
+            specialization_limits(),
+            SpecializationLimits {
+                total: 65_536,
+                depth: 32,
+            }
+        );
+        reaches_the_specialization_limit();
+    }
+
+    #[test]
+    fn hash_containers_leave_the_specialization_budget_to_users() {
+        reaches_the_specialization_limit();
+    }
+
+    /// D14: `Text.length "abc"` specializes the instance method of `string` and the `String.length` that it calls,
+    /// one more than the direct call; the `Text` class that every program loads costs nothing unused.
+    #[test]
+    fn a_text_method_costs_one_more_specialization_than_the_direct_call() {
+        use std::fmt::Write;
+        let program = |records: usize, call: &str| {
+            let mut source = String::from("def id :: 'a -> 'a\nfn id x = x\n");
+            for index in 0..records {
+                writeln!(
+                    source,
+                    "record R{index} {{ value: i8 }}\nfn f{index}(x: R{index}) -> R{index} {{ id x }}"
+                )
+                .unwrap();
+            }
+            writeln!(source, "let a = {call}\na").unwrap();
+            source
+        };
+        let total = SMALL.total;
+        let direct = program(total - 1, "String.length \"abc\"");
+        assert_eq!(analyze_within(&[("Main", &direct)]), Ok(()));
+        let one_too_many_direct = program(total, "String.length \"abc\"");
+        assert_eq!(
+            analyze_within(&[("Main", &one_too_many_direct)])
+                .unwrap_err()
+                .0,
+            "E1017"
+        );
+        let through_text = program(total - 2, "Text.length \"abc\"");
+        assert_eq!(analyze_within(&[("Main", &through_text)]), Ok(()));
+        let one_too_many = program(total - 1, "Text.length \"abc\"");
+        let (code, _) = analyze_within(&[("Main", &one_too_many)]).unwrap_err();
+        assert_eq!(code, "E1017");
+    }
+
+    #[test]
+    fn stops_type_growing_recursion_before_the_global_limit() {
+        let growth = |source: &str| {
+            let (code, message) = analyze_within(&[("Main", source)]).unwrap_err();
+            assert_eq!(code, "E1017", "{source}");
+            message
+        };
+        // A function that calls itself at types wrapping its type parameter, linearly or not,
+        // is rejected when it is first specialized.
+        for recursion in ["f [x]", "{ f (ref x, 1); f (ref x, true) }"] {
+            let message = growth(&format!(
+                "def rec f :: 'a -> unit\nfn rec f x = {recursion}\nf 1"
+            ));
+            assert_eq!(
+                message,
+                "polymorphic recursion grows the types of 'Main.f' without bound; make the recursive call use the same types"
+            );
+        }
+        // Growth through another function meets the growth depth along the chain.
+        let message =
+            growth("def rec f :: 'a -> unit = \\x -> g [x]\nand g :: 'a -> unit = \\x -> f x\nf 1");
+        assert!(
+            message.starts_with("polymorphic recursion grows the types of 'Main."),
+            "{message}"
+        );
+        // Branching growth through another function meets the global limit first, which names
+        // the growing function.
+        let message = growth(
+            "def rec f :: 'a -> unit = \\x ->\n    g (ref x, 1)\n    g (ref x, true)\n    g (ref x, 1.5)\n    g (ref x, \"s\")\nand g :: 'a -> unit = \\x -> f x\nf 1",
+        );
+        assert!(
+            message.starts_with("more than 64 specializations of generic functions; 'Main."),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(
+                "' keeps being specialized at larger types through its own calls, so make the recursive call use the same types"
+            ),
+            "{message}"
+        );
+        // A call that reaches a fixed point is not growth.
+        assert_eq!(
+            analyze_within(&[(
+                "Main",
+                "def rec f :: 'a -> 'b -> unit\nfn rec f x y = f x [x]\nf 1 true"
+            )]),
+            Ok(())
+        );
+        // Growth that the instances end needs only finitely many specializations.
+        let steps = "class Step<'a> {\n    def step :: 'a -> i64\n}\n";
+        let main = "instance Steps.Step<i64> {\n    fn rec step value = f [value]\n}\n\ninstance Steps.Step<[i64]> {\n    fn step values = values.length\n}\n\ndef rec f :: Steps.Step<'a> -> i64 = \\value -> Steps.Step.step value\n\nf 5i64\n";
+        assert_eq!(
+            analyze_within(&[("Main.tz", main), ("Steps.tt", steps)]),
+            Ok(())
+        );
+    }
+}

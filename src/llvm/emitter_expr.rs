@@ -1,0 +1,4690 @@
+use super::*;
+
+impl<'a, 'b> FunctionEmitter<'a, 'b> {
+    pub(in crate::llvm) fn new(
+        module: &'a CheckedModule,
+        function: &'a CheckedFunction,
+        function_id: usize,
+        builtins: &'b mut Builtins,
+        intrinsics: &'b mut BTreeSet<String>,
+        globals: &'b mut Globals,
+        specializations: &'b mut Specializations,
+    ) -> Self {
+        let counted = globals.coverage.is_some() && crate::coverage::counted(function);
+        let overflow_counted = globals
+            .overflow
+            .as_ref()
+            .is_some_and(|report| report.covers(function));
+        let native_windows = !globals.wasm && crate::target::current_platform().windows();
+        Self {
+            module,
+            function,
+            function_id,
+            native_windows,
+            symbol: format!("@tz.fn.{}", function.qualified_name()),
+            specializations,
+            known_closures: BTreeMap::new(),
+            // An owned function's environment outlives each call (B07).
+            borrowed_locals: if function.owned_captures {
+                function.parameters[..function.capture_count]
+                    .iter()
+                    .map(|parameter| parameter.id)
+                    .collect()
+            } else {
+                BTreeSet::new()
+            },
+            single_use: BTreeSet::new(),
+            last_uses: last_use::LastUses::default(),
+            moving_bindings: BTreeSet::new(),
+            staying: BTreeSet::new(),
+            buffer_bytes: 0,
+            frame_bytes_used: 0,
+            unmarked_frames: 0,
+            heap_initializer: false,
+            ranges: crate::ranges::RangeFacts::default(),
+            proven_reads: 0,
+            borrowed_worker: false,
+            builtins,
+            intrinsics,
+            globals,
+            current_span: function.body.span,
+            debug_span: None,
+            trap_kind: None,
+            drop_pending: None,
+            clone_pending: None,
+            lines: Vec::new(),
+            allocas: Vec::new(),
+            return_exits: return_slot::Exits::default(),
+            debug_declarations: Vec::new(),
+            debug_scope: None,
+            debug_switch: false,
+            locals: BTreeMap::new(),
+            next_value: 0,
+            next_block: 0,
+            block: "entry".into(),
+            back_edges: Vec::new(),
+            scopes: vec![Vec::new()],
+            loop_targets: Vec::new(),
+            try_targets: Vec::new(),
+            caught: Vec::new(),
+            temporaries: Vec::new(),
+            frame_slots: BTreeMap::new(),
+            frame_locals: BTreeMap::new(),
+            counted,
+            overflow_counted,
+            #[cfg(debug_assertions)]
+            note_copies: false,
+        }
+    }
+
+    pub(in crate::llvm) fn specialized(mut self, id: usize, key: &Specialization) -> Self {
+        self.symbol = format!("@tz.specialized.{id}");
+        self.borrowed_worker = key.borrowed != 0;
+        // The caller retains these immutable payloads; owning temporaries still use normal drops.
+        for parameter in &self.function.parameters[..key.borrowed] {
+            self.borrowed_locals.insert(parameter.id);
+        }
+        for (index, target) in &key.callbacks {
+            let local = self.function.parameters[*index].id;
+            self.borrowed_locals.insert(local);
+            self.known_closures.insert(local, *target);
+        }
+        self
+    }
+
+    pub(in crate::llvm) fn auxiliary(self, signature: &str) -> String {
+        self.auxiliary_with(signature, "nounwind")
+    }
+
+    pub(in crate::llvm) fn auxiliary_with(self, signature: &str, attributes: &str) -> String {
+        let mut output = format!("define internal {signature} {attributes} {{\nentry:\n");
+        for line in self.allocas {
+            let _ = writeln!(output, "  {line}");
+        }
+        for line in self.lines {
+            let _ = writeln!(output, "{line}");
+        }
+        output.push_str("}\n\n");
+        output
+    }
+
+    pub(in crate::llvm) fn emit(mut self) -> String {
+        // Workers clone their borrowed parameters, which `copies::sites` does not list.
+        #[cfg(debug_assertions)]
+        {
+            self.note_copies = !self.symbol.starts_with("@tz.specialized.");
+        }
+        self.debug_scope =
+            self.globals
+                .debug_subprogram(self.module, self.function, &self.symbol, false);
+        self.single_use = call_specialization::single_use_locals(&self.function.body);
+        self.last_uses = last_use::LastUses::analyze(self.function, self.module);
+        self.staying = if self.native_windows {
+            BTreeSet::new()
+        } else {
+            escape::staying_locals(&self.function.body)
+        };
+        // The overflow report asks the intervals too, of the bodies that it covers (A23).
+        self.ranges = crate::ranges::analyze(
+            self.module,
+            self.function,
+            self.globals.range_flags != RangeFlags::Off || self.overflow_counted,
+        );
+        self.block = "loop".into();
+        if let TypedExprKind::DynDispatch { slot, slots } = self.function.body.kind {
+            // A14: the parameters pass on to the slot, which owns them; nothing drops here.
+            self.dyn_dispatch(slot, slots);
+        } else {
+            for (index, parameter) in self.function.parameters.iter().enumerate() {
+                self.bind_local(parameter, &format!("%p{index}"));
+            }
+            self.cover(crate::coverage::RegionKind::Body, self.function.body.span);
+            self.emit_body();
+        }
+        let facts = facts::apply(
+            self.module,
+            self.function,
+            &self.allocas,
+            &mut self.lines,
+            self.back_edges.is_empty(),
+            self.globals,
+            self.intrinsics,
+        );
+        self.apply_return_slot();
+        let parameters = self
+            .function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                format!(
+                    "{}{} %arg{index}",
+                    self.ty(&parameter.ty),
+                    facts.parameters[index]
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let debug = self
+            .debug_scope
+            .map_or_else(String::new, |scope| format!(" !dbg !{scope}"));
+        // `cpu::multiversion` replaces the marked function with versions and a stub (F08 Phase 3).
+        let cpu = if self.globals.multiversion && self.function.origin.cpu != 0 {
+            format!(
+                " {}\"{}:{}\"",
+                cpu::MARK,
+                self.function.origin.cpu,
+                self.function_id
+            )
+        } else {
+            String::new()
+        };
+        // Unicode table reads inline into every caller, so that LLVM resolves the table switch where
+        // the table number is constant and keeps only the tables that a program reads (D09).
+        // The worker of a lambda is called by its adapter, which inlines into the call of a known
+        // closure (`inline_closures`); the adapter that stays for the descriptor would otherwise keep
+        // the worker from being the last call of a local function. A debugger still steps into the
+        // worker of an unoptimized build.
+        let inline = if self.function.module == "$builtin"
+            && self.function.name.starts_with("Unicode.__table_")
+            || self.function.module == "$lambda"
+                && self.symbol.starts_with("@tz.fn.")
+                && inline_closures(self.globals)
+                && !self.globals.debug_unoptimized()
+        {
+            " alwaysinline"
+        } else {
+            ""
+        };
+        let mut output = format!(
+            "define internal {}{} {}({parameters}) nounwind{}{inline}{cpu}{debug} {{\nentry:\n",
+            facts.result,
+            self.ty(&self.function.signature.result),
+            self.symbol,
+            facts.memory,
+        );
+        for alloca in self.allocas {
+            let _ = writeln!(output, "  {alloca}");
+        }
+        for declaration in self.debug_declarations {
+            let _ = writeln!(output, "  {declaration}");
+        }
+        output.push_str("  br label %loop\nloop:\n");
+        for (index, parameter) in self.function.parameters.iter().enumerate() {
+            let mut incoming = format!("[ %arg{index}, %entry ]");
+            for (block, values) in &self.back_edges {
+                let _ = write!(incoming, ", [ {}, %{block} ]", values[index]);
+            }
+            let _ = writeln!(
+                output,
+                "  %p{index} = phi {} {incoming}",
+                llvm_type(&parameter.ty, self.module)
+            );
+        }
+        for line in self.lines {
+            output.push_str(&line);
+            output.push('\n');
+        }
+        output.push_str("}\n\n");
+        output
+    }
+
+    /// The body of an ordinary function, whose parameters are bound. A native build with CPU
+    /// dispatch replaces the body of a std kernel function with a call to its kernel (F08).
+    pub(in crate::llvm) fn emit_body(&mut self) {
+        if let Some(symbol) = self
+            .globals
+            .cpu_dispatch
+            .then(|| cpu_kernel(self.function))
+            .flatten()
+        {
+            let result = self.ty(&self.function.signature.result);
+            let data = self.value("extractvalue %tz.array %p0, 0");
+            let length = self.value("extractvalue %tz.array %p0, 1");
+            let value = self.value(format!("call {result} @{symbol}(ptr {data}, i64 {length})"));
+            self.instruction(format!("ret {result} {value}"));
+        } else if !self.compact_body() {
+            self.tail(&self.function.body);
+        }
+    }
+
+    /// The body of a method of a generated `dyn` instance (A14 D4): reads slot `slot` of the
+    /// receiver's vtable and calls it with the receiver's data and the other parameters. The
+    /// slot's adapter converts the data to the method's receiver, so the call has the same
+    /// type for every stored type, as WASM's indirect calls require.
+    pub(in crate::llvm) fn dyn_dispatch(&mut self, slot: u32, slots: u32) {
+        let pair = match &self.function.signature.parameters[0] {
+            Type::Reference(..) => self.value("load %tz.dyn, ptr %p0"),
+            _ => "%p0".to_owned(),
+        };
+        let data = self.value(format!("extractvalue %tz.dyn {pair}, 0"));
+        let vtable = self.value(format!("extractvalue %tz.dyn {pair}, 1"));
+        let pointer = self.value(format!(
+            "getelementptr inbounds {}, ptr {vtable}, i32 0, i32 {DYN_SLOTS}, i64 {slot}",
+            dyn_vtable_prefix(slots as usize)
+        ));
+        let method = self.value(format!("load ptr, ptr {pointer}"));
+        let mut arguments = vec![format!("ptr {data}")];
+        for (index, ty) in self
+            .function
+            .signature
+            .parameters
+            .iter()
+            .enumerate()
+            .skip(1)
+        {
+            arguments.push(format!("{} %p{index}", self.ty(ty)));
+        }
+        let result = self.ty(&self.function.signature.result);
+        let value = self.value(format!("call {result} {method}({})", arguments.join(", ")));
+        self.instruction(format!("ret {result} {value}"));
+    }
+
+    pub(in crate::llvm) fn ty(&self, ty: &Type) -> String {
+        llvm_type(ty, self.module)
+    }
+
+    pub(in crate::llvm) fn fresh(&mut self) -> String {
+        let value = format!("%v{}", self.next_value);
+        self.next_value += 1;
+        value
+    }
+
+    pub(in crate::llvm) fn instruction(&mut self, text: impl Into<String>) {
+        let mut text = text.into();
+        if text.trim_start().starts_with("switch ") && text.trim_end().ends_with('[') {
+            self.debug_switch = true;
+        } else if text.trim() == "]" {
+            self.debug_switch = false;
+        }
+        if let Some(scope) = self.debug_scope
+            && !self.debug_switch
+            && let Some(location) = self
+                .globals
+                .debug_location(scope, self.debug_span.unwrap_or(self.current_span))
+        {
+            let _ = write!(text, ", !dbg !{location}");
+        }
+        if text.contains("call ") {
+            if let Some(marks) = &mut self.globals.traps {
+                let id = self.globals.next_metadata;
+                self.globals.next_metadata += 1;
+                marks
+                    .instructions
+                    .insert(id, (self.current_span, self.trap_kind));
+                self.globals.definitions.push(format!("!{id} = !{{i32 0}}"));
+                let _ = write!(text, ", !tz.site !{id}");
+            }
+        }
+        self.lines.push(format!("  {text}"));
+    }
+
+    pub(in crate::llvm) fn value(&mut self, instruction: impl Into<String>) -> String {
+        let value = self.fresh();
+        self.instruction(format!("{value} = {}", instruction.into()));
+        value
+    }
+
+    pub(in crate::llvm) fn label(&mut self) -> String {
+        let block = format!("b{}", self.next_block);
+        self.next_block += 1;
+        block
+    }
+
+    pub(in crate::llvm) fn begin(&mut self, block: &str) {
+        self.lines.push(format!("{block}:"));
+        self.block = block.to_owned();
+    }
+
+    /// Counts one entry into the coverage region of `kind` at `span`, if the plan has it.
+    pub(in crate::llvm) fn cover(&mut self, kind: crate::coverage::RegionKind, span: Span) {
+        if self.counted {
+            self.count_region(kind, span);
+        }
+    }
+
+    /// Counts one entry into the body of user function `id` where this body replaced a call of it
+    /// by the call's effect (an identity call, an inline `x + y` helper), whether or not this
+    /// body is counted: the callee ran, as far as the program can tell.
+    pub(in crate::llvm) fn cover_call(&mut self, id: usize) {
+        let function = &self.module.functions[id];
+        if self.globals.coverage.is_some() && crate::coverage::counted(function) {
+            self.count_region(crate::coverage::RegionKind::Body, function.body.span);
+        }
+    }
+
+    pub(in crate::llvm) fn count_region(&mut self, kind: crate::coverage::RegionKind, span: Span) {
+        let Some(plan) = &self.globals.coverage else {
+            return;
+        };
+        let Some(region) = plan.region(kind, span) else {
+            return;
+        };
+        let count = plan.len();
+        self.value(format!(
+            "atomicrmw add ptr getelementptr inbounds ([{count} x i64], ptr @tsuzuri_coverage_counters, i64 0, i64 {region}), i64 1 monotonic"
+        ));
+    }
+
+    /// `call_specialization::transparent`, counting each identity function that it looks through
+    /// because the generated code uses the argument instead of calling the function.
+    pub(in crate::llvm) fn skip_identity_calls<'e>(
+        &mut self,
+        expression: &'e TypedExpr,
+    ) -> &'e TypedExpr {
+        if self.globals.coverage.is_none() {
+            return call_specialization::transparent(expression, self.module);
+        }
+        let mut skipped = Vec::new();
+        let expression =
+            call_specialization::transparent_calls(expression, self.module, |id| skipped.push(id));
+        for id in skipped {
+            self.cover_call(id);
+        }
+        expression
+    }
+
+    pub(in crate::llvm) fn jump(&mut self, block: &str) {
+        self.instruction(format!("br label %{block}"));
+    }
+
+    pub(in crate::llvm) fn branch(&mut self, condition: &str, yes: &str, no: &str) {
+        self.instruction(format!("br i1 {condition}, label %{yes}, label %{no}"));
+    }
+
+    pub(in crate::llvm) fn hint_loop(&mut self, body: &TypedExpr, reads: usize) {
+        fn uses(expression: &TypedExpr, id: usize) -> bool {
+            matches!(expression.kind, TypedExprKind::Local(local) if local == id)
+                || expression
+                    .children()
+                    .into_iter()
+                    .any(|child| uses(child, id))
+        }
+        fn reduction(expression: &TypedExpr, module: &CheckedModule) -> bool {
+            if let TypedExprKind::Assign(place, value) = &expression.kind {
+                if let (TypedExprKind::Local(id), Some((operator, left, right, _))) = (
+                    &place.kind,
+                    call_specialization::binary_operation(value, module),
+                ) {
+                    if matches!(
+                        operator,
+                        BinaryOp::Add
+                            | BinaryOp::Multiply
+                            | BinaryOp::BitAnd
+                            | BinaryOp::BitOr
+                            | BinaryOp::BitXor
+                    ) && value.ty.is_integer()
+                        && ((matches!(left.kind, TypedExprKind::Local(local) if local == *id)
+                            && !uses(right, *id))
+                            || (matches!(right.kind, TypedExprKind::Local(local) if local == *id)
+                                && !uses(left, *id)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            expression
+                .children()
+                .into_iter()
+                .any(|child| reduction(child, module))
+        }
+        fn assignments(expression: &TypedExpr) -> usize {
+            usize::from(matches!(expression.kind, TypedExprKind::Assign(..)))
+                + expression
+                    .children()
+                    .into_iter()
+                    .map(assignments)
+                    .sum::<usize>()
+        }
+        fn small(expression: &TypedExpr, remaining: &mut usize) -> bool {
+            if *remaining == 0 {
+                return false;
+            }
+            *remaining -= 1;
+            expression
+                .children()
+                .into_iter()
+                .all(|child| small(child, remaining))
+        }
+        // A loop that waits on a `Channel` (TZ03) or a `DataChannel` runs until a receive or a send says
+        // so: it has no trip count to unroll by.
+        fn waits(expression: &TypedExpr, module: &CheckedModule) -> bool {
+            let channel = match &expression.kind {
+                TypedExprKind::SelectWait(_) => true,
+                TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                    instance.builtin.is_channel()
+                }
+                // Every use of a builtin calls its `$builtin` wrapper.
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    let function = &module.functions[*id];
+                    function.module == "$builtin"
+                        && ["Channel.", "DataChannel.", "SendOnly.", "ReceiveOnly."]
+                            .iter()
+                            .any(|module| function.name.starts_with(module))
+                }
+                _ => false,
+            };
+            channel
+                || expression
+                    .children()
+                    .into_iter()
+                    .any(|child| waits(child, module))
+        }
+        // Without a bounds check, the hint makes LLVM unroll before it vectorizes; let the vectorizer go first.
+        if self.proven_reads != reads
+            || !small(body, &mut 64)
+            || assignments(body) != 1
+            || !reduction(body, self.module)
+            || waits(body, self.module)
+        {
+            return;
+        }
+        let id = self.globals.next_metadata;
+        self.globals.next_metadata += 2;
+        self.globals.definitions.push(format!(
+            "!{id} = distinct !{{!{id}, !{}}}\n!{} = !{{!\"llvm.loop.unroll.enable\"}}",
+            id + 1,
+            id + 1
+        ));
+        let branch = self.lines.last_mut().expect("loop back edge");
+        debug_assert!(branch.trim_start().starts_with("br "));
+        let _ = write!(branch, ", !llvm.loop !{id}");
+    }
+
+    pub(in crate::llvm) fn guard(&mut self, valid: &str, kind: TrapKind) {
+        let success = self.label();
+        let failure = self.label();
+        self.branch(valid, &success, &failure);
+        self.begin(&failure);
+        self.emit_trap(kind);
+        self.instruction("unreachable");
+        self.begin(&success);
+    }
+
+    pub(in crate::llvm) fn emit_trap(&mut self, kind: TrapKind) {
+        let previous = self.trap_kind.replace(kind);
+        self.instruction("call void @llvm.trap()");
+        self.trap_kind = previous;
+    }
+
+    pub(in crate::llvm) fn slot(&mut self, ty: &Type) -> String {
+        let slot = self.fresh();
+        self.allocas
+            .push(format!("{slot} = alloca {}, align 16", self.ty(ty)));
+        slot
+    }
+
+    pub(in crate::llvm) fn bind_local(&mut self, local: &Local, value: &str) {
+        self.forget_temporary(value);
+        let slot = self.slot(&local.ty);
+        if let Some(scope) = self.debug_scope
+            && local.provenance == crate::syntax::Provenance::User
+            && local.name != "_"
+        {
+            let parameter = self
+                .function
+                .parameters
+                .iter()
+                .position(|parameter| parameter.id == local.id)
+                .map(|index| index + 1);
+            if let Some((variable, location)) =
+                self.globals
+                    .debug_variable(self.module, scope, local, parameter)
+            {
+                self.intrinsics
+                    .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+                self.debug_declarations.push(format!("call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"));
+            }
+        }
+        let store = format!("store {} {value}, ptr {slot}", self.ty(&local.ty));
+        if self.debug_scope.is_some()
+            && self
+                .function
+                .parameters
+                .iter()
+                .any(|parameter| parameter.id == local.id)
+        {
+            // As in Clang, the parameters' stores have no location: they belong to the prologue,
+            // so a breakpoint on the function stops where the parameters have their values (G16 D7).
+            self.lines.push(format!("  {store}"));
+        } else if local.span == Span::default() {
+            self.instruction(store);
+        } else {
+            // A binding's store is located at its declaration, so stepping does not go back to
+            // the start of the enclosing block (G16 D7).
+            let previous = std::mem::replace(&mut self.current_span, local.span);
+            self.instruction(store);
+            self.current_span = previous;
+        }
+        self.locals.insert(local.id, slot.clone());
+        if local.ty.needs_drop(&self.module.types()) && !self.borrowed_locals.contains(&local.id) {
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .push((slot, local.ty.clone()));
+        }
+    }
+
+    pub(in crate::llvm) fn bind(&mut self, bindings: &[(Local, TypedExpr)]) {
+        for (local, expression) in bindings {
+            let target = (!local.mutable)
+                .then(|| call_specialization::target(expression, &self.known_closures, self.module))
+                .flatten();
+            let previous = std::mem::replace(
+                &mut self.heap_initializer,
+                !self.staying.contains(&local.id),
+            );
+            // An assignment ends the lifetime of the frame before the binding is done with it.
+            self.unmarked_frames += usize::from(local.mutable);
+            let (value, frames) = self.frame_value(expression);
+            self.unmarked_frames -= usize::from(local.mutable);
+            self.heap_initializer = previous;
+            self.bind_local(local, &value);
+            self.ranges.bind(self.module, local, expression);
+            self.bind_frames(local, frames);
+            if let Some(target) = target {
+                self.known_closures.insert(local.id, target);
+            }
+        }
+    }
+
+    /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
+    /// parameter that carries a borrow rules that out, because the borrow may point into the frame
+    /// that the jump reuses; a `let rec` function (B09) passes on the borrowed captures that it was
+    /// given, which point outside of it.
+    pub(in crate::llvm) fn is_self(&self, callee: &TypedExpr, arguments: &[TypedExpr]) -> bool {
+        matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == self.function_id)
+            && !self.borrowed_worker
+            && self
+                .function
+                .signature
+                .parameters
+                .iter()
+                .enumerate()
+                .all(|(index, ty)| {
+                    !ty.carries_loans(&self.module.types())
+                        || (index < self.function.capture_count
+                            && matches!(arguments.get(index), Some(argument)
+                                if matches!(argument.kind, TypedExprKind::Local(id)
+                                    if id == self.function.parameters[index].id)))
+                })
+    }
+
+    /// The callee of a call at the end of this function that the language guarantees to be a tail
+    /// call (PM09 D1), or `None`. It is a full call of a function of the same direct-call group
+    /// (the cycle of a mutual recursion), by name; neither function has captures or is a tzroutine body or
+    /// takes a value that may hold a borrow, since the callee must not reach this frame; both take the
+    /// same parameters; and the result is, by its language type, a flag, a character, `unit` or a
+    /// number of at most 64 bits (`escape::guaranteed_result`), which stays in a register on every
+    /// target. Every call that this does not cover is an ordinary call that returns here, and a call
+    /// that it covers is always a `musttail` call, never an ordinary one.
+    pub(in crate::llvm) fn guaranteed_tail(
+        &self,
+        callee: &TypedExpr,
+        count: usize,
+    ) -> Option<usize> {
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        // A call of the function itself is a jump to its loop, or an ordinary call if it holds a borrow.
+        if !self.globals.tail_calls
+            || self.borrowed_worker
+            || id == self.function_id
+            || self.symbol.starts_with("@tz.specialized.")
+        {
+            return None;
+        }
+        let target = &self.module.functions[id];
+        let types = self.module.types();
+        let (own, other) = (&self.function.signature, &target.signature);
+        let result = self.ty(&own.result);
+        let same_parameters = own.parameters.len() == other.parameters.len()
+            && own
+                .parameters
+                .iter()
+                .zip(&other.parameters)
+                .all(|(own, other)| self.ty(own) == self.ty(other));
+        // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
+        let dispatched =
+            self.globals.multiversion && (self.function.origin.cpu != 0 || target.origin.cpu != 0);
+        let ok = self.globals.tail_groups[id] == self.globals.tail_groups[self.function_id]
+            && count == target.parameters.len()
+            && same_parameters
+            && self.function.capture_count == 0
+            && target.capture_count == 0
+            && !self.function.is_once
+            && !target.is_once
+            && !dispatched
+            && !own
+                .parameters
+                .iter()
+                .chain(&other.parameters)
+                .any(|ty| ty.carries_loans(&types))
+            && !other.result.carries_loans(&types)
+            && result == self.ty(&other.result)
+            && escape::guaranteed_result(&own.result)
+            && escape::guaranteed_result(&other.result);
+        if ok {
+            debug_assert!(
+                matches!(
+                    result.as_str(),
+                    "i1" | "i8" | "i16" | "i32" | "i64" | "float" | "double"
+                ),
+                "a guaranteed result is a scalar: {result}"
+            );
+        }
+        ok.then_some(id)
+    }
+
+    /// Calls function `id`, which `guaranteed_tail` accepted, as the last thing that this function
+    /// does: the arguments are evaluated from left to right, what the function still owns is dropped,
+    /// and the `musttail` call and the `ret` follow without a line between them, so that the callee
+    /// takes the place of this frame. The drops come before the call, as they do before the jump of a
+    /// tail call to the function itself.
+    pub(in crate::llvm) fn guaranteed_call(&mut self, id: usize, arguments: &[TypedExpr]) {
+        let values: Vec<_> = arguments
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        self.drop_all();
+        let target = &self.module.functions[id];
+        let result = self.ty(&target.signature.result);
+        let passed: Vec<_> = values
+            .iter()
+            .zip(&target.signature.parameters)
+            .map(|(value, ty)| format!("{} {value}", self.ty(ty)))
+            .collect();
+        let call = self.value(format!(
+            "musttail call {result} @tz.fn.{}({})",
+            target.qualified_name(),
+            passed.join(", ")
+        ));
+        self.instruction(format!("ret {result} {call}"));
+    }
+
+    pub(in crate::llvm) fn tail_arguments(&mut self, arguments: &[TypedExpr]) -> Vec<String> {
+        if self.globals.wasm {
+            return arguments
+                .iter()
+                .map(|argument| self.expression(argument))
+                .collect();
+        }
+        enum Argument {
+            Value(String),
+            Arithmetic(String),
+        }
+        let mut pending = Vec::with_capacity(arguments.len());
+        // A23: under the overflow report a helper of the program (`def plus a b = a + b`) stays a
+        // call, so its arithmetic is reported by the helper's own body and policy; the compiler's
+        // `Add.add` is the operator itself, as in `binary`.
+        let reporting = self.globals.overflow.is_some();
+        for argument in arguments {
+            let operation = call_specialization::binary_operation(argument, self.module).filter(
+                |(operator, _, _, helper)| {
+                    argument.ty.is_integer()
+                        && matches!(operator, BinaryOp::Add | BinaryOp::Subtract)
+                        && !(reporting
+                            && helper.is_some_and(|helper| {
+                                self.module.functions[helper].module != "$intrinsic"
+                            }))
+                },
+            );
+            if let Some((operator, left, right, helper)) = operation {
+                // Snapshot operands now; only the nontrapping wrapping operation moves to the latch.
+                let lhs = self.expression(left);
+                let rhs = self.expression(right);
+                if let Some(helper) = helper {
+                    self.cover_call(helper);
+                }
+                let opcode = if operator == BinaryOp::Add {
+                    "add"
+                } else {
+                    "sub"
+                };
+                // The report's site is the argument, not the whole call (pitfall 2).
+                let proven = self.ranges_proven(operator, left, right);
+                let operation = if operator == BinaryOp::Add {
+                    overflow::Operation::Add
+                } else {
+                    overflow::Operation::Subtract
+                };
+                let symbol = if operator == BinaryOp::Add { "+" } else { "-" };
+                let anchor =
+                    self.overflow_anchor(argument.span, left.span.end, right.span.start, symbol);
+                if !proven {
+                    self.overflow_check(operation, &argument.ty, argument.span, anchor, &lhs, &rhs);
+                }
+                let words = self.arithmetic_flags(operator, left, right, &lhs, &rhs);
+                pending.push(Argument::Arithmetic(format!(
+                    "{opcode} {words}{} {lhs}, {rhs}",
+                    self.ty(&argument.ty)
+                )));
+            } else {
+                pending.push(Argument::Value(self.expression(argument)));
+            }
+        }
+        pending
+            .into_iter()
+            .map(|argument| match argument {
+                Argument::Value(value) => value,
+                Argument::Arithmetic(instruction) => self.value(instruction),
+            })
+            .collect()
+    }
+
+    pub(in crate::llvm) fn tail(&mut self, expression: &TypedExpr) {
+        let previous = std::mem::replace(&mut self.current_span, expression.span);
+        self.emit_tail(expression);
+        self.current_span = previous;
+    }
+
+    pub(in crate::llvm) fn emit_tail(&mut self, expression: &TypedExpr) {
+        match &expression.kind {
+            TypedExprKind::Match { local, value, arms } => {
+                self.match_expression(local, value, arms, &expression.ty, true, None);
+            }
+            TypedExprKind::Block { bindings, result } => {
+                self.scopes.push(Vec::new());
+                self.bind(bindings);
+                self.tail(result);
+                self.scopes.pop();
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let test = self.expression(condition);
+                let yes = self.label();
+                let no = self.label();
+                self.branch(&test, &yes, &no);
+                self.begin(&yes);
+                self.cover(crate::coverage::RegionKind::Then, then_branch.span);
+                let facts = self.ranges.enter_condition(self.module, condition);
+                self.tail(then_branch);
+                self.ranges.leave_condition(facts);
+                self.begin(&no);
+                self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                self.tail(else_branch);
+            }
+            TypedExprKind::Call(callee, arguments)
+                if self.is_self(callee, arguments)
+                    && arguments.len() == self.function.parameters.len() =>
+            {
+                let values = self.tail_arguments(arguments);
+                self.drop_all();
+                self.back_edges.push((self.block.clone(), values));
+                self.jump("loop");
+                self.hint_loop(&self.function.body, 0);
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
+                if self.is_self(callee, std::slice::from_ref(argument.as_ref()))
+                    && self.function.parameters.len() == 1 =>
+            {
+                let values = self.tail_arguments(std::slice::from_ref(argument.as_ref()));
+                self.drop_all();
+                self.back_edges.push((self.block.clone(), values));
+                self.jump("loop");
+                self.hint_loop(&self.function.body, 0);
+            }
+            TypedExprKind::Call(callee, arguments)
+                if self.guaranteed_tail(callee, arguments.len()).is_some() =>
+            {
+                let id = self.guaranteed_tail(callee, arguments.len()).unwrap();
+                self.guaranteed_call(id, arguments);
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
+                if self.guaranteed_tail(callee, 1).is_some() =>
+            {
+                let id = self.guaranteed_tail(callee, 1).unwrap();
+                self.guaranteed_call(id, std::slice::from_ref(argument.as_ref()));
+            }
+            _ => {
+                let value = self.expression(expression);
+                self.drop_all();
+                self.instruction(format!("ret {} {value}", self.ty(&expression.ty)));
+                self.note_union_return(expression);
+            }
+        }
+    }
+
+    pub(in crate::llvm) fn expression(&mut self, expression: &TypedExpr) -> String {
+        self.expression_mode(expression, true)
+    }
+
+    /// Reads a place. A taken value is cloned (Copy) or moved; a moved value leaves this frame's
+    /// storage unless `relocate` is false and the caller destroys it immediately.
+    pub(in crate::llvm) fn read_place(
+        &mut self,
+        expression: &TypedExpr,
+        take: bool,
+        relocate: bool,
+    ) -> String {
+        let slot = self.place(expression);
+        let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
+        if take && expression.ty.needs_drop(&self.module.types()) {
+            if self.clones_on_take(expression) {
+                #[cfg(debug_assertions)]
+                self.note_copy(expression);
+                return self.clone_value(&expression.ty, &value);
+            }
+            self.instruction(format!(
+                "store {} zeroinitializer, ptr {slot}",
+                self.ty(&expression.ty)
+            ));
+            if relocate {
+                let frames = self.frame_of_place(expression);
+                return self.relocate(&expression.ty, &value, &frames);
+            }
+        }
+        value
+    }
+
+    /// Taking a Copy place copies it, except at the only use of an owned local.
+    pub(in crate::llvm) fn clones_on_take(&self, expression: &TypedExpr) -> bool {
+        let types = self.module.types();
+        if matches!(expression.kind, TypedExprKind::Local(id) if self.moving_bindings.contains(&id))
+        {
+            return false;
+        }
+        let last_use = call_specialization::field_root(expression).is_some_and(|(id, root)| {
+            (self.single_use.contains(&id) || self.last_uses.moves_read(expression))
+                && !self.borrowed_locals.contains(&id)
+                && (matches!(expression.kind, TypedExprKind::Local(_)) || root.is_copy(&types))
+        });
+        expression.ty.is_copy(&types) && !last_use
+    }
+
+    #[cfg(debug_assertions)]
+    pub(in crate::llvm) fn note_copy(&mut self, expression: &TypedExpr) {
+        if self.note_copies {
+            let span = expression.span;
+            self.globals.emitted_copies.insert((
+                self.function_id,
+                span.source,
+                span.start,
+                span.end,
+            ));
+        }
+    }
+
+    pub(in crate::llvm) fn record_update(
+        &mut self,
+        expression: &TypedExpr,
+        base: &TypedExpr,
+        fields: &[(usize, TypedExpr)],
+    ) -> String {
+        let mut record = self.expression(base);
+        let values: Vec<_> = fields
+            .iter()
+            .map(|(index, field)| (*index, field, self.expression(field)))
+            .collect();
+        for (index, field, value) in values {
+            let slot = self.field_slot(&expression.ty, index);
+            if field.ty.needs_drop(&self.module.types()) {
+                let previous = self.value(format!(
+                    "extractvalue {} {record}, {slot}",
+                    self.ty(&expression.ty),
+                ));
+                self.drop_value(&field.ty, &previous);
+            }
+            record = self.value(format!(
+                "insertvalue {} {record}, {} {value}, {slot}",
+                self.ty(&expression.ty),
+                self.ty(&field.ty),
+            ));
+        }
+        record
+    }
+
+    pub(in crate::llvm) fn string_constant(&mut self, text: &StringLiteral) -> String {
+        let name = format!("@tz.literal.{}", self.globals.definitions.len());
+        let constant = match text {
+            StringLiteral::Utf16(units) => {
+                let values = units
+                    .iter()
+                    .map(|unit| format!("i16 {unit}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("[{} x i16] [{values}]", units.len())
+            }
+            StringLiteral::Utf8(text) => {
+                let escaped = text
+                    .bytes()
+                    .map(|byte| format!("\\{byte:02X}"))
+                    .collect::<String>();
+                format!("[{} x i8] c\"{escaped}\"", text.len())
+            }
+        };
+        self.globals
+            .definitions
+            .push(format!("{name} = private unnamed_addr constant {constant}"));
+        name
+    }
+
+    /// The operand for the static data of a constant, which it defines at its first use (D11
+    /// Phase 2). A heap array's operand is its header, `{ ptr data, length }`, a constant that the
+    /// code reads in place; any other value's is the address of its global.
+    pub(in crate::llvm) fn static_operand(&mut self, id: usize) -> String {
+        let value = &self.module.statics[&id].value;
+        if self.globals.statics.insert(id)
+            && let Some(definition) = static_definition(id, value, self.module)
+        {
+            self.globals.definitions.push(definition);
+        }
+        match (&value.ty, &value.kind) {
+            (Type::Array(_), TypedExprKind::Array(elements)) if elements.is_empty() => {
+                "zeroinitializer".into()
+            }
+            (Type::Array(_), TypedExprKind::Array(elements)) => {
+                format!("{{ ptr @tz.static.{id}.data, i64 {} }}", elements.len())
+            }
+            _ => format!("@tz.static.{id}"),
+        }
+    }
+
+    /// True where a jump can leave an expression before it ends: in a loop (`break`, `continue`)
+    /// or a `try` (a raise). What such an expression holds then has to be registered to be dropped.
+    pub(in crate::llvm) fn can_jump_out(&self) -> bool {
+        !self.loop_targets.is_empty() || !self.try_targets.is_empty()
+    }
+
+    pub(in crate::llvm) fn remember_temporary(&mut self, ty: &Type, value: &str, frames: &[Frame]) {
+        if self.can_jump_out() && ty.needs_drop(&self.module.types()) {
+            self.temporaries
+                .push((ty.clone(), value.to_owned(), frames.to_vec()));
+        }
+    }
+
+    pub(in crate::llvm) fn forget_temporary(&mut self, value: &str) {
+        self.temporaries.retain(|(_, held, _)| held != value);
+    }
+
+    pub(in crate::llvm) fn expression_mode(
+        &mut self,
+        expression: &TypedExpr,
+        take: bool,
+    ) -> String {
+        let previous = std::mem::replace(&mut self.current_span, expression.span);
+        let base = self.temporaries.len();
+        let value = self.emit_expression_mode(expression, take);
+        self.temporaries.truncate(base);
+        if take {
+            self.remember_temporary(&expression.ty, &value, &[]);
+        }
+        self.current_span = previous;
+        value
+    }
+
+    pub(in crate::llvm) fn shared_array_deref(expression: &TypedExpr) -> Option<&TypedExpr> {
+        match &expression.kind {
+            TypedExprKind::Dereference(reference) if reference.ty.slice_element().is_some() => {
+                Some(reference)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::llvm) fn emit_expression_mode(
+        &mut self,
+        expression: &TypedExpr,
+        take: bool,
+    ) -> String {
+        if let Some(reference) = Self::shared_array_deref(expression) {
+            let view = self.expression_mode(reference, false);
+            return if take {
+                #[cfg(debug_assertions)]
+                self.note_copy(expression);
+                self.clone_value(&expression.ty, &view)
+            } else {
+                view
+            };
+        }
+        if Self::is_place(expression) {
+            return self.read_place(expression, take, true);
+        }
+        match &expression.kind {
+            TypedExprKind::Parallel(operation, arguments) => {
+                self.parallel_expression(*operation, arguments, &expression.ty)
+            }
+            TypedExprKind::Int(value) => value.to_string(),
+            TypedExprKind::GenericFunction(..)
+            | TypedExprKind::Method(..)
+            | TypedExprKind::TypeFunction { .. }
+            | TypedExprKind::GenericInteger(..)
+            | TypedExprKind::GenericFloat(_)
+            | TypedExprKind::Error
+            | TypedExprKind::BorrowOperand(_)
+            | TypedExprKind::Lambda { .. }
+            | TypedExprKind::CaseConstructor { .. } => {
+                unreachable!("polymorphism is resolved before LLVM")
+            }
+            // `emit` writes a dispatch body itself; it is never a subexpression (A14).
+            TypedExprKind::DynDispatch { .. } => {
+                unreachable!("a dyn dispatch is a whole function body")
+            }
+            TypedExprKind::Construct {
+                case_id, payload, ..
+            } => self.construct(&expression.ty, *case_id, payload.as_deref()),
+            TypedExprKind::UnionTag(value) => self.union_tag(value),
+            TypedExprKind::UnionPayload { value, .. } => {
+                let union = self.expression(value);
+                let payload = self.payload_value(&value.ty, &union, &expression.ty);
+                if value.ty.has_user_drop(&self.module.types()) {
+                    // The whole value meets its user drop; ownership allows only Copy payloads here.
+                    let payload = if expression.ty.needs_drop(&self.module.types()) {
+                        #[cfg(debug_assertions)]
+                        self.note_copy(expression);
+                        self.clone_value(&expression.ty, &payload)
+                    } else {
+                        payload
+                    };
+                    self.drop_value(&value.ty, &union);
+                    return payload;
+                }
+                if self.module.types().recursive(&value.ty) {
+                    self.forget_temporary(&union);
+                    self.instruction(format!("call void @tz.free(ptr {union})"));
+                }
+                payload
+            }
+            TypedExprKind::Float(value) => value.clone(),
+            TypedExprKind::Rational(pair) => {
+                let Type::Rational(bits) = expression.ty else {
+                    unreachable!("a rational literal has a rational type");
+                };
+                format!("{{ i{bits} {}, i{bits} {} }}", pair.0, pair.1)
+            }
+            TypedExprKind::HostCall(import, arguments) => {
+                self.host_call(import, arguments, &expression.ty)
+            }
+            TypedExprKind::Bool(value) => if *value { "1" } else { "0" }.into(),
+            TypedExprKind::Unit => "0".into(),
+            TypedExprKind::Break | TypedExprKind::Continue => {
+                self.emit_loop_jump(matches!(expression.kind, TypedExprKind::Break));
+                "0".into()
+            }
+            TypedExprKind::While { condition, body } => {
+                self.while_loop(condition, body);
+                "0".into()
+            }
+            TypedExprKind::ForRange {
+                local,
+                start,
+                step,
+                finish,
+                body,
+                descending,
+                exclusive,
+                start_open,
+            } => {
+                self.range_loop(
+                    local,
+                    start,
+                    step,
+                    finish,
+                    body,
+                    *descending,
+                    *exclusive,
+                    *start_open,
+                );
+                "0".into()
+            }
+            TypedExprKind::ForEach {
+                local,
+                source,
+                body,
+                ..
+            } => {
+                self.for_each(local, source, body);
+                "0".into()
+            }
+            TypedExprKind::Match { local, value, arms } => {
+                self.match_expression(local, value, arms, &expression.ty, false, None)
+            }
+            TypedExprKind::String(text) => {
+                let (name, word) = self.string_literal(text);
+                let ty = self.ty(&expression.ty);
+                self.value(format!(
+                    "call {ty} @{}.new(ptr {name}, i64 {word})",
+                    &ty[1..]
+                ))
+            }
+            TypedExprKind::Local(_)
+            | TypedExprKind::Dereference(_)
+            | TypedExprKind::ReferenceOperand(_)
+            | TypedExprKind::ListTail(..) => {
+                unreachable!("places handled above")
+            }
+            TypedExprKind::Static(id) => {
+                // Only a borrow names static data, so a heap array's header is lent, never taken;
+                // any other plain value is loaded from its global.
+                let operand = self.static_operand(*id);
+                if matches!(expression.ty, Type::Array(_)) {
+                    if take {
+                        self.clone_value(&expression.ty, &operand)
+                    } else {
+                        operand
+                    }
+                } else {
+                    self.value(format!("load {}, ptr {operand}", self.ty(&expression.ty)))
+                }
+            }
+            TypedExprKind::Borrow(value, mutable) => {
+                if !mutable && matches!(value.ty, Type::Array(_)) {
+                    return self.expression_mode(value, false);
+                }
+                let slot = self.place(value);
+                let frames = self.frame_of_place(value);
+                if *mutable && !frames.is_empty() {
+                    // The borrower may replace and drop the value, so it must own heap storage.
+                    let ty = self.ty(&value.ty);
+                    let current = self.value(format!("load {ty}, ptr {slot}"));
+                    let moved = self.relocate(&value.ty, &current, &frames);
+                    self.instruction(format!("store {ty} {moved}, ptr {slot}"));
+                }
+                slot
+            }
+            TypedExprKind::Assign(place, value) => {
+                let value = self.expression(value);
+                let slot = self.place(place);
+                if matches!(
+                    place.kind,
+                    TypedExprKind::Field(..) | TypedExprKind::Index(..)
+                ) {
+                    let frames = self.frame_of_store_place(place);
+                    if !frames.is_empty() {
+                        self.frame_slots.insert(slot.clone(), frames);
+                    }
+                }
+                self.drop_slot(&slot, &place.ty);
+                self.instruction(format!("store {} {value}, ptr {slot}", self.ty(&place.ty)));
+                "0".into()
+            }
+            TypedExprKind::Cast(value) => self.cast(value, &expression.ty),
+            TypedExprKind::SaturatingIndex(value) => self.saturating_index(value),
+            TypedExprKind::FromEnd { .. } => {
+                unreachable!("FromEnd is lowered through bound_value")
+            }
+            TypedExprKind::Function(reference) => match reference {
+                FunctionRef::User(id) => self.make_closure(*id, &[]),
+                FunctionRef::Builtin(_) => unreachable!("builtin values are lifted before LLVM"),
+            },
+            TypedExprKind::Closure(id, captures) => {
+                let values = self.owned_capture_values(captures, expression.span);
+                self.make_closure(*id, &values)
+            }
+            TypedExprKind::Unary(operator, operand) => {
+                let value = self.expression(operand);
+                if let Type::Simd(vector) = operand.ty {
+                    return self.simd_unary(*operator, vector, &value);
+                }
+                if let Type::Rational(bits) = operand.ty
+                    && *operator == UnaryOp::Negate
+                {
+                    let na = self.value(format!("extractvalue {{ i{bits}, i{bits} }} {value}, 0"));
+                    let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                    return self.value(format!(
+                        "insertvalue {{ i{bits}, i{bits} }} {value}, i{bits} {neg_na}, 0"
+                    ));
+                }
+                let ty = self.ty(&operand.ty);
+                if *operator == UnaryOp::Negate
+                    && matches!(operand.ty, Type::Integer(_, true) | Type::FixedPoint(..))
+                {
+                    let proven = self.overflow_counted
+                        && self.ranges.negation_flags(self.module, operand).nsw;
+                    let span = self.current_span;
+                    let anchor = self.overflow_anchor(span, span.start, operand.span.start, "-");
+                    if !proven {
+                        self.overflow_check(
+                            overflow::Operation::Negate,
+                            &operand.ty,
+                            span,
+                            anchor,
+                            &value,
+                            "",
+                        );
+                    }
+                }
+                self.value(match operator {
+                    UnaryOp::Negate if matches!(operand.ty, Type::Binary(32 | 64)) => {
+                        format!("fneg {ty} {value}")
+                    }
+                    UnaryOp::Negate if operand.ty.is_float() => {
+                        let bits = match operand.ty {
+                            Type::Binary(bits) | Type::Decimal(bits) => bits,
+                            _ => unreachable!(),
+                        };
+                        format!("xor {ty} {value}, {}", 1u128 << (bits - 1))
+                    }
+                    UnaryOp::Negate => format!("sub {ty} 0, {value}"),
+                    UnaryOp::Not => format!("xor i1 {value}, 1"),
+                    UnaryOp::BitNot => format!("xor {ty} {value}, -1"),
+                    UnaryOp::Plus => unreachable!("unary plus is checked to its operand"),
+                })
+            }
+            TypedExprKind::Checked(value) => self.checked(value),
+            TypedExprKind::Try(handled) => self.try_expression(handled, &expression.ty),
+            TypedExprKind::RaisedException => {
+                let slot = self.caught.last().expect("handlers read their exception");
+                let slot = slot.clone();
+                self.value(format!("load i32, ptr {slot}"))
+            }
+            TypedExprKind::Reraise => {
+                let slot = self.caught.last().expect("re-raises are in handlers");
+                let slot = slot.clone();
+                let code = self.value(format!("load i32, ptr {slot}"));
+                self.raise(&code);
+                "poison".into()
+            }
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
+                let TypedExprKind::Binary(operator, _, _) = expression.kind else {
+                    unreachable!()
+                };
+                self.short_circuit(operator, left, right)
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                if matches!(callee.kind, TypedExprKind::Function(_)) {
+                    return self.call(callee, std::slice::from_ref(argument.as_ref()));
+                }
+                if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                    // `temp |> f` borrows the temporary until `f` returns.
+                    let mut cleanup = Vec::new();
+                    let value = self.operand_borrow(argument, operand, &mut cleanup);
+                    let borrowed = Self::is_place(callee);
+                    let function = self.expression_mode(callee, !borrowed);
+                    let result = self
+                        .apply_value(
+                            &function,
+                            &callee.ty,
+                            Some((&argument.ty, &value)),
+                            borrowed,
+                        )
+                        .0;
+                    self.release_operands(cleanup);
+                    return result;
+                }
+                let value = self.expression(argument);
+                if let Some(call) = self.prepare_known_call(callee, 1) {
+                    let result = self.emit_borrowed_call(&call, &[value]);
+                    self.finish_borrowed_call(&call);
+                    return result;
+                }
+                let borrowed = Self::is_place(callee);
+                let function = self.expression_mode(callee, !borrowed);
+                self.apply_value(
+                    &function,
+                    &callee.ty,
+                    Some((&argument.ty, &value)),
+                    borrowed,
+                )
+                .0
+            }
+            TypedExprKind::Binary(operator, left, right) => self.binary(*operator, left, right),
+            TypedExprKind::StructuralCompare(operator, arguments) => {
+                self.structural_compare(*operator, arguments)
+            }
+            TypedExprKind::StructuralHash(arguments) => self.structural_hash(arguments),
+            TypedExprKind::StructuralDisplay(arguments) => self.structural_display(arguments),
+            TypedExprKind::Interpolated(interpolation) => {
+                self.interpolation(interpolation, &expression.ty)
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                if self.overflow_counted
+                    && let Some(result) = self.fixed_scalar_oei_call(
+                        callee,
+                        arguments,
+                        &expression.ty,
+                        expression.span,
+                        false,
+                    )
+                {
+                    result
+                } else {
+                    self.call(callee, arguments)
+                }
+            }
+            TypedExprKind::RoutineGo(task) => self.routine_go(task),
+            TypedExprKind::SelectWait(wait) => self.select_wait(wait, &expression.ty),
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let test = self.expression(condition);
+                let temporary_base = self.temporaries.len();
+                let yes = self.label();
+                let no = self.label();
+                let merge = self.label();
+                self.branch(&test, &yes, &no);
+                self.begin(&yes);
+                self.cover(crate::coverage::RegionKind::Then, then_branch.span);
+                let facts = self.ranges.enter_condition(self.module, condition);
+                let then_value = self.expression(then_branch);
+                self.ranges.leave_condition(facts);
+                let then_end = self.block.clone();
+                self.jump(&merge);
+                self.temporaries.truncate(temporary_base);
+                self.begin(&no);
+                self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+                let else_value = self.expression(else_branch);
+                let else_end = self.block.clone();
+                self.jump(&merge);
+                self.temporaries.truncate(temporary_base);
+                self.begin(&merge);
+                self.value(format!(
+                    "phi {} [ {then_value}, %{then_end} ], [ {else_value}, %{else_end} ]",
+                    self.ty(&expression.ty),
+                ))
+            }
+            TypedExprKind::Block { bindings, result } => {
+                self.scopes.push(Vec::new());
+                self.bind(bindings);
+                let value = self.expression(result);
+                let scope = self.scopes.pop().unwrap();
+                self.drop_scope(&scope);
+                value
+            }
+            TypedExprKind::RecordUpdate { base, fields } => {
+                self.record_update(expression, base, fields)
+            }
+            TypedExprKind::Slice { value, start, end } => {
+                if expression.ty.is_view() {
+                    self.own_heap_storage(value);
+                }
+                self.array_slice(value, start.as_deref(), end.as_deref())
+            }
+            TypedExprKind::Record(fields) => {
+                let mut record = "zeroinitializer".into();
+                for (index, field) in fields {
+                    let value = self.expression(field);
+                    let slot = self.field_slot(&expression.ty, *index);
+                    record = self.value(format!(
+                        "insertvalue {} {record}, {} {value}, {slot}",
+                        self.ty(&expression.ty),
+                        self.ty(&field.ty)
+                    ));
+                }
+                self.mark_live(&expression.ty, record)
+            }
+            TypedExprKind::Tuple(elements) => {
+                let mut tuple = "zeroinitializer".into();
+                for (index, element) in elements.iter().enumerate() {
+                    let value = self.expression(element);
+                    tuple = self.value(format!(
+                        "insertvalue {} {tuple}, {} {value}, {index}",
+                        self.ty(&expression.ty),
+                        self.ty(&element.ty)
+                    ));
+                }
+                tuple
+            }
+            TypedExprKind::Array(elements) | TypedExprKind::List(elements)
+                if elements.is_empty() =>
+            {
+                // An empty literal owns no storage; dropping its null buffer is a no-op.
+                "zeroinitializer".into()
+            }
+            TypedExprKind::Array(_) | TypedExprKind::List(_) => self.heap_collection(expression),
+            TypedExprKind::NewLiteral(literal) => self.heap_collection(literal),
+            TypedExprKind::NewArray(length, initializer) => {
+                let length = self.expression(length);
+                let direct = self.prepare_known_call(initializer, 1);
+                let callee = direct.is_none().then(|| self.expression(initializer));
+                let Type::Array(element) = &expression.ty else {
+                    unreachable!()
+                };
+                let (array, data) = self.allocate_array(element, &length);
+                self.array_loop(&length, |emitter, index| {
+                    let value = if let Some(call) = &direct {
+                        emitter.emit_borrowed_call(call, &[index.to_owned()])
+                    } else {
+                        emitter
+                            .apply_value(
+                                callee.as_ref().unwrap(),
+                                &initializer.ty,
+                                Some((&Type::I64, index)),
+                                true,
+                            )
+                            .0
+                    };
+                    let pointer = emitter.element_pointer(element, &data, index);
+                    emitter.instruction(format!(
+                        "store {} {value}, ptr {pointer}",
+                        emitter.ty(element)
+                    ));
+                });
+                if let Some(call) = &direct {
+                    self.finish_borrowed_call(call);
+                } else {
+                    self.drop_value(&initializer.ty, callee.as_ref().unwrap());
+                }
+                array
+            }
+            TypedExprKind::NewList(length, initializer) => {
+                let length = self.expression(length);
+                let direct = self.prepare_known_call(initializer, 1);
+                let callee = direct.is_none().then(|| self.expression(initializer));
+                let Type::List(element) = &expression.ty else {
+                    unreachable!()
+                };
+                self.list_guard_length(element, &length);
+                let builder = self.list_builder(element, &length);
+                self.array_loop(&length, |emitter, index| {
+                    let value = if let Some(call) = &direct {
+                        emitter.emit_borrowed_call(call, &[index.to_owned()])
+                    } else {
+                        emitter
+                            .apply_value(
+                                callee.as_ref().unwrap(),
+                                &initializer.ty,
+                                Some((&Type::I64, index)),
+                                true,
+                            )
+                            .0
+                    };
+                    emitter.list_append(element, &builder, index, &value);
+                });
+                if let Some(call) = &direct {
+                    self.finish_borrowed_call(call);
+                } else {
+                    self.drop_value(&initializer.ty, callee.as_ref().unwrap());
+                }
+                self.list_finish(element, &builder, &length)
+            }
+            TypedExprKind::Field(record, index) => {
+                let value = self.expression(record);
+                let slot = self.field_slot(&record.ty, *index);
+                let field = self.value(format!(
+                    "extractvalue {} {value}, {slot}",
+                    self.ty(&record.ty)
+                ));
+                if record.ty.has_user_drop(&self.module.types()) {
+                    // The whole value meets its user drop; ownership allows only Copy fields here.
+                    let field = if expression.ty.needs_drop(&self.module.types()) {
+                        #[cfg(debug_assertions)]
+                        self.note_copy(expression);
+                        self.clone_value(&expression.ty, &field)
+                    } else {
+                        field
+                    };
+                    self.drop_value(&record.ty, &value);
+                    return field;
+                }
+                if record.ty.needs_drop(&self.module.types()) {
+                    let remainder = self.value(format!(
+                        "insertvalue {} {value}, {} zeroinitializer, {slot}",
+                        self.ty(&record.ty),
+                        self.ty(&expression.ty)
+                    ));
+                    self.drop_value(&record.ty, &remainder);
+                }
+                field
+            }
+            TypedExprKind::Index(string, index) if string.ty.is_string() => {
+                let (value, frames) = self.read_operand(string);
+                let (element, data, word, length, index) =
+                    if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                        let ty = self.ty(&string.ty);
+                        let element = self.ty(&expression.ty);
+                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
+                        let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        let length = self.string_count(&string.ty, &word);
+                        let index = self.bound_value(index, &length);
+                        (element, data, word, length, index)
+                    } else {
+                        let index = self.expression(index);
+                        let ty = self.ty(&string.ty);
+                        let element = self.ty(&expression.ty);
+                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
+                        let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        let length = self.string_count(&string.ty, &word);
+                        (element, data, word, length, index)
+                    };
+                let valid = self.value(format!("icmp ult i64 {index}, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let unit = if self.marks_length(&string.ty) {
+                    self.string_unit(&data, &word, &index)
+                } else {
+                    let pointer = self.value(format!(
+                        "getelementptr inbounds {element}, ptr {data}, i64 {index}"
+                    ));
+                    self.value(format!("load {element}, ptr {pointer}"))
+                };
+                self.release_operand(string, &value, &frames);
+                unit
+            }
+            TypedExprKind::Index(array, index) if matches!(array.ty, Type::FixedArray(..)) => {
+                // A16: the element is read in place, without loading the whole array.
+                let (base, operand) = self.fixed_base(array);
+                let position = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                    let length = fixed_length(&array.ty).to_string();
+                    self.bound_value(index, &length)
+                } else {
+                    self.expression(index)
+                };
+                let Type::FixedArray(element, _) = &array.ty else {
+                    unreachable!()
+                };
+                let pointer = self.fixed_element_pointer(&array.ty, &base, index, &position);
+                let extracted = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                #[cfg(debug_assertions)]
+                if element.is_copy(&self.module.types()) && element.needs_drop(&self.module.types())
+                {
+                    self.note_copy(expression);
+                }
+                let result = self.clone_value(element, &extracted);
+                if let Some((value, frames)) = operand {
+                    self.release_operand(array, &value, &frames);
+                }
+                result
+            }
+            TypedExprKind::Index(array, index) => {
+                let proven = self.ranges.index_in_bounds(array, index);
+                let (value, frames) = self.read_operand(array);
+                let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                    let length =
+                        self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
+                    self.bound_value(index, &length)
+                } else {
+                    self.expression(index)
+                };
+                let (Type::Array(element) | Type::List(element) | Type::Vec(element)) = &array.ty
+                else {
+                    unreachable!()
+                };
+                let pointer = self.indexed_pointer(proven, &array.ty, &value, &index);
+                let extracted = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                #[cfg(debug_assertions)]
+                if element.is_copy(&self.module.types()) && element.needs_drop(&self.module.types())
+                {
+                    self.note_copy(expression);
+                }
+                let result = self.clone_value(element, &extracted);
+                self.release_operand(array, &value, &frames);
+                result
+            }
+            TypedExprKind::Length(array) if matches!(array.ty, Type::FixedArray(..)) => {
+                // The length is the type's; the operand still runs for its effects and traps.
+                let (_, operand) = self.fixed_base(array);
+                if let Some((value, frames)) = operand {
+                    self.release_operand(array, &value, &frames);
+                }
+                fixed_length(&array.ty).to_string()
+            }
+            TypedExprKind::Length(array) => {
+                let (value, frames) = self.read_operand(array);
+                let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
+                self.release_operand(array, &value, &frames);
+                length
+            }
+            TypedExprKind::StringLength(string) => {
+                let mut source = string.as_ref();
+                while let Some(value) = frame::owned_string_identity(source, self.module) {
+                    source = value;
+                }
+                if let TypedExprKind::Binary(BinaryOp::Add, left, right) = &source.kind {
+                    let previous = std::mem::replace(&mut self.current_span, source.span);
+                    let length = self.concat_length(left, right);
+                    self.current_span = previous;
+                    return length;
+                }
+                let (value, frames) = self.read_operand(string);
+                let length = self.string_length(&string.ty, &value);
+                self.release_operand(string, &value, &frames);
+                length
+            }
+        }
+    }
+
+    /// Builds an array or list literal on the heap, as for `new [...]` and escaping temporaries.
+    pub(in crate::llvm) fn heap_collection(&mut self, expression: &TypedExpr) -> String {
+        match (&expression.kind, &expression.ty) {
+            (TypedExprKind::Array(elements), Type::Array(element)) => {
+                let (array, data) = self.allocate_array(element, &elements.len().to_string());
+                let temporary_base = self.temporaries.len();
+                let tracking = self.can_jump_out();
+                for (index, value) in elements.iter().enumerate() {
+                    if tracking {
+                        let prefix =
+                            self.value(format!("insertvalue %tz.array {array}, i64 {index}, 1"));
+                        self.temporaries.truncate(temporary_base);
+                        self.remember_temporary(&expression.ty, &prefix, &[]);
+                    }
+                    let value = self.expression(value);
+                    let pointer = self.element_pointer(element, &data, &index.to_string());
+                    self.instruction(format!("store {} {value}, ptr {pointer}", self.ty(element)));
+                    if tracking {
+                        self.temporaries.truncate(temporary_base + 1);
+                    }
+                }
+                array
+            }
+            (TypedExprKind::List(elements), Type::List(element)) => {
+                let length = elements.len().to_string();
+                let mut builder = self.list_builder(element, &length);
+                let temporary_base = self.temporaries.len();
+                let tracking = self.can_jump_out();
+                for (index, value) in elements.iter().enumerate() {
+                    if tracking {
+                        let prefix = self.list_prefix(element, &mut builder, index);
+                        self.temporaries.truncate(temporary_base);
+                        self.remember_temporary(&expression.ty, &prefix, &[]);
+                    }
+                    let value = self.expression(value);
+                    self.list_append(element, &builder, &index.to_string(), &value);
+                    if tracking {
+                        self.temporaries.truncate(temporary_base + 1);
+                    }
+                }
+                self.list_finish(element, &builder, &length)
+            }
+            _ => unreachable!("'new' literals are array or list literals"),
+        }
+    }
+
+    pub(in crate::llvm) fn is_place(expression: &TypedExpr) -> bool {
+        expression.is_place()
+    }
+
+    pub(in crate::llvm) fn place(&mut self, expression: &TypedExpr) -> String {
+        let previous = std::mem::replace(&mut self.current_span, expression.span);
+        let value = self.emit_place(expression);
+        self.current_span = previous;
+        value
+    }
+
+    pub(in crate::llvm) fn emit_place(&mut self, expression: &TypedExpr) -> String {
+        match &expression.kind {
+            TypedExprKind::Local(id) => self.locals[id].clone(),
+            TypedExprKind::Static(id) => {
+                let operand = self.static_operand(*id);
+                if matches!(expression.ty, Type::Array(_)) {
+                    self.spill(&expression.ty, &operand)
+                } else {
+                    operand
+                }
+            }
+            TypedExprKind::Dereference(value) | TypedExprKind::ReferenceOperand(value)
+                if value.ty.slice_element().is_some() =>
+            {
+                let view = self.expression_mode(value, false);
+                self.spill(&expression.ty, &view)
+            }
+            TypedExprKind::Dereference(value) | TypedExprKind::ReferenceOperand(value) => {
+                self.expression_mode(value, false)
+            }
+            TypedExprKind::Field(value, index) => {
+                let slot = self.place(value);
+                let position = self.field_slot(&value.ty, *index);
+                self.value(format!(
+                    "getelementptr inbounds {}, ptr {slot}, i32 0, i32 {position}",
+                    self.ty(&value.ty)
+                ))
+            }
+            TypedExprKind::UnionPayload { value, .. } => {
+                let slot = self.place(value);
+                self.payload_pointer(&value.ty, &slot)
+            }
+            TypedExprKind::ListTail(value, count) => {
+                let slot = self.place(value);
+                let list = self.value(format!("load %tz.list, ptr {slot}"));
+                let length = self.value(format!("extractvalue %tz.list {list}, 1"));
+                let valid = self.value(format!("icmp uge i64 {length}, {count}"));
+                self.guard(&valid, TrapKind::PatternMismatch);
+                let head = self.value(format!("extractvalue %tz.list {list}, 0"));
+                let Type::List(element) = &value.ty else {
+                    unreachable!("a list tail pattern matches a list")
+                };
+                let descriptor = self.list_skip(element, &head, &length, *count);
+                let slot = self.slot(&value.ty);
+                self.instruction(format!("store %tz.list {descriptor}, ptr {slot}"));
+                slot
+            }
+            TypedExprKind::Index(value, index) if matches!(value.ty, Type::FixedArray(..)) => {
+                let base = self.place(value);
+                let position = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                    let length = fixed_length(&value.ty).to_string();
+                    self.bound_value(index, &length)
+                } else {
+                    self.expression(index)
+                };
+                self.fixed_element_pointer(&value.ty, &base, index, &position)
+            }
+            TypedExprKind::Index(value, index) => {
+                let proven = self.ranges.index_in_bounds(value, index);
+                if let Some(reference) = Self::shared_array_deref(value) {
+                    let array = self.expression_mode(reference, false);
+                    let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                        let length =
+                            self.value(format!("extractvalue {} {array}, 1", self.ty(&value.ty)));
+                        self.bound_value(index, &length)
+                    } else {
+                        self.expression(index)
+                    };
+                    return self.indexed_pointer(proven, &value.ty, &array, &index);
+                }
+                let slot = self.place(value);
+                let array = self.value(format!("load {}, ptr {slot}", self.ty(&value.ty)));
+                let index = if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
+                    let length =
+                        self.value(format!("extractvalue {} {array}, 1", self.ty(&value.ty)));
+                    self.bound_value(index, &length)
+                } else {
+                    self.expression(index)
+                };
+                self.indexed_pointer(proven, &value.ty, &array, &index)
+            }
+            _ => unreachable!("borrow checker requires an addressable place"),
+        }
+    }
+
+    pub(in crate::llvm) fn drop_value(&mut self, ty: &Type, value: &str) {
+        self.forget_temporary(value);
+        let value = &self
+            .user_drop(ty, value)
+            .unwrap_or_else(|| value.to_owned());
+        match ty {
+            Type::Union(..) if self.module.types().recursive(ty) => {
+                self.globals.recursive_types.insert(codegen_identity(ty));
+                if let Some(pending) = &self.drop_pending {
+                    self.instruction(format!(
+                        "call void @tz.rec.enqueue(ptr {value}, ptr {pending})"
+                    ));
+                } else {
+                    self.instruction(format!("call void @tz.rec.drop(ptr {value})"));
+                }
+            }
+            Type::Function(..) | Type::Once(_) => {
+                self.instruction(format!("call void @tz.closure.drop(%tz.closure {value})"))
+            }
+            // A14: the vtable's drop slot drops the stored value and frees its data.
+            Type::Dyn(_) => self.instruction(format!("call void @tz.dyn.drop(%tz.dyn {value})")),
+            Type::Shared(shared, kind) => self.drop_shared(shared, *kind, value),
+            Type::String | Type::Utf8String => {
+                let pointer = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                self.instruction(format!("call void @tz.free(ptr {pointer})"));
+            }
+            // M23: the box of an `ObjC.Weak`; moved-out storage holds no box.
+            Type::Record(..) if ty.objc_weak_target(&self.module.types()).is_some() => {
+                let word = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                self.objc_destroy_weak(&word);
+            }
+            // M04: the heap Block of an `ObjC.Block`; moved-out storage holds zero.
+            Type::Record(..) if ty.is_objc_block(&self.module.types()) => {
+                let word = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                self.objc_release_block(&word);
+            }
+            Type::Record(id, arguments) => {
+                let fields = self.module.types().record_fields(*id, arguments);
+                for (index, field) in fields.iter().enumerate() {
+                    if field.needs_drop(&self.module.types()) {
+                        let slot = self.field_slot(ty, index);
+                        let extracted =
+                            self.value(format!("extractvalue {} {value}, {slot}", self.ty(ty)));
+                        self.drop_value(field, &extracted);
+                    }
+                }
+            }
+            Type::Tuple(elements) => {
+                for (index, field) in elements.iter().enumerate() {
+                    if field.needs_drop(&self.module.types()) {
+                        let extracted =
+                            self.value(format!("extractvalue {} {value}, {index}", self.ty(ty)));
+                        self.drop_value(field, &extracted);
+                    }
+                }
+            }
+            Type::Union(..) => {
+                let cases = self.owning_cases(ty);
+                if cases.is_empty() {
+                    return;
+                }
+                let spilled = matches!(self.union_layout(ty), UnionLayout::General { .. })
+                    .then(|| self.spill(ty, value));
+                let (labels, done) = self.case_switch(ty, value, &cases);
+                for ((_, payload), label) in cases.into_iter().zip(labels) {
+                    self.begin(&label);
+                    let extracted = match &spilled {
+                        Some(slot) => {
+                            let pointer = self.payload_pointer(ty, slot);
+                            self.value(format!("load {}, ptr {pointer}", self.ty(&payload)))
+                        }
+                        None => self.payload_value(ty, value, &payload),
+                    };
+                    self.drop_value(&payload, &extracted);
+                    self.jump(&done);
+                }
+                self.begin(&done);
+            }
+            Type::Array(element) | Type::Vec(element) => {
+                let data = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+                if element.needs_drop(&self.module.types()) {
+                    let length = self.value(format!("extractvalue {} {value}, 1", self.ty(ty)));
+                    self.array_loop(&length, |emitter, index| {
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        let extracted =
+                            emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                        emitter.drop_value(element, &extracted);
+                    });
+                }
+                self.instruction(format!("call void @tz.free(ptr {data})"));
+            }
+            // A16: the elements are inline, so only their own resources drop, in a loop.
+            Type::FixedArray(element, _) if element.needs_drop(&self.module.types()) => {
+                let slot = self.spill(ty, value);
+                self.array_loop(&fixed_length(ty).to_string(), |emitter, index| {
+                    let pointer = emitter.fixed_pointer(ty, &slot, index);
+                    let extracted =
+                        emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                    emitter.drop_value(element, &extracted);
+                });
+            }
+            Type::List(element) => self.list_drop(element, value),
+            // M01: an Objective-C object value owns one strong reference.
+            Type::Handle(_, kind) if kind.objc() => self.objc_release(value),
+            // W25: a COM interface value owns one strong reference, released via vtable slot 2.
+            Type::Handle(_, kind) if kind.interface() => self.com_release(value),
+            _ => {}
+        }
+    }
+
+    /// Sets the live flag of a new Drop record or union value.
+    pub(in crate::llvm) fn mark_live(&mut self, ty: &Type, value: String) -> String {
+        match drop_flag(ty, self.module) {
+            Some(flag) => self.value(format!("insertvalue {} {value}, i8 1, {flag}", self.ty(ty))),
+            None => value,
+        }
+    }
+
+    /// Calls the user drop of a live Drop record or union and returns the value whose fields
+    /// drop next. Moved-out storage is zero, so its cleared flag skips the call.
+    pub(in crate::llvm) fn user_drop(&mut self, ty: &Type, value: &str) -> Option<String> {
+        let flag = drop_flag(ty, self.module)?;
+        let llvm = self.ty(ty);
+        let stored = self.value(format!("extractvalue {llvm} {value}, {flag}"));
+        let live = self.value(format!("icmp ne i8 {stored}, 0"));
+        let entry = self.block.clone();
+        let call = self.label();
+        let join = self.label();
+        self.branch(&live, &call, &join);
+        self.begin(&call);
+        let dropped = self.call_user_drop(ty, value);
+        let end = self.block.clone();
+        self.jump(&join);
+        self.begin(&join);
+        Some(self.value(format!(
+            "phi {llvm} [ {value}, %{entry} ], [ {dropped}, %{end} ]"
+        )))
+    }
+
+    /// Runs `Drop.drop` on `value` in a slot and reads the value back, since `drop` takes
+    /// `ref mut` and its fields drop afterwards. The drop is found by `ty`'s codegen identity
+    /// (A29), since the helpers keyed by identity drop identities that `user_drops` may not hold;
+    /// a `ty` without parameter conventions is its own identity, and the lookup by `ty` first
+    /// saves the clone.
+    pub(in crate::llvm) fn call_user_drop(&mut self, ty: &Type, value: &str) -> String {
+        let module = self.module;
+        let drops = &self.globals.user_drops;
+        let id = match drops.get(ty) {
+            Some(id) => *id,
+            None => drops[&codegen_identity(ty)],
+        };
+        let function = &module.functions[id];
+        let slot = self.spill(ty, value);
+        self.instruction(format!(
+            "call {} @tz.fn.{}(ptr {slot})",
+            llvm_type(&function.signature.result, module),
+            function.qualified_name()
+        ));
+        self.value(format!("load {}, ptr {slot}", self.ty(ty)))
+    }
+
+    pub(in crate::llvm) fn clone_value(&mut self, ty: &Type, value: &str) -> String {
+        assert!(
+            !ty.has_user_drop(&self.module.types()) && !ty.is_owned_function(&self.module.types()),
+            "Drop types and owned functions are never cloned"
+        );
+        match ty {
+            Type::Union(..) if self.module.types().recursive(ty) => {
+                self.globals.recursive_types.insert(codegen_identity(ty));
+                if let Some(pending) = &self.clone_pending {
+                    self.value(format!(
+                        "call ptr @tz.rec.clone.enqueue(ptr {value}, ptr {pending})"
+                    ))
+                } else {
+                    self.value(format!("call ptr @tz.rec.clone(ptr {value})"))
+                }
+            }
+            Type::Vec(element) => self.clone_vector(element, value),
+            Type::Shared(shared, kind) => self.clone_shared(shared, *kind, value),
+            Type::Once(_) => unreachable!("run-once functions cannot be cloned"),
+            Type::Handle(_, HandleKind::Copy) => value.to_owned(),
+            Type::Handle(
+                _,
+                HandleKind::Owned
+                | HandleKind::Local
+                | HandleKind::Main
+                | HandleKind::ObjcLocal
+                | HandleKind::ObjcSync
+                | HandleKind::ObjcMain
+                | HandleKind::Interface,
+            ) => {
+                unreachable!("extern handles cannot be cloned")
+            }
+            // A14 Phase 2: only a `Copy` dyn value has a clone slot.
+            Type::Dyn(dyn_type) => {
+                assert!(dyn_type.copy, "dyn values without Copy cannot be cloned");
+                self.value(format!("call %tz.dyn @tz.dyn.clone(%tz.dyn {value})"))
+            }
+            Type::String | Type::Utf8String => {
+                let ty = self.ty(ty);
+                let pointer = self.value(format!("extractvalue {ty} {value}, 0"));
+                let length = self.value(format!("extractvalue {ty} {value}, 1"));
+                self.value(format!(
+                    "call {ty} @{}.new(ptr {pointer}, i64 {length})",
+                    &ty[1..]
+                ))
+            }
+            Type::Function(..) => self.value(format!(
+                "call %tz.closure @tz.closure.clone(%tz.closure {value})"
+            )),
+            Type::Record(id, arguments) => {
+                let mut result = value.to_owned();
+                let fields = self.module.types().record_fields(*id, arguments);
+                for (index, field) in fields.iter().enumerate() {
+                    if field.needs_drop(&self.module.types()) {
+                        let slot = self.field_slot(ty, index);
+                        let field_value =
+                            self.value(format!("extractvalue {} {value}, {slot}", self.ty(ty)));
+                        let copy = self.clone_value(field, &field_value);
+                        result = self.value(format!(
+                            "insertvalue {} {result}, {} {copy}, {slot}",
+                            self.ty(ty),
+                            self.ty(field)
+                        ));
+                    }
+                }
+                result
+            }
+            Type::Tuple(elements) => {
+                let mut result = value.to_owned();
+                for (index, field) in elements.iter().enumerate() {
+                    if field.needs_drop(&self.module.types()) {
+                        let extracted =
+                            self.value(format!("extractvalue {} {value}, {index}", self.ty(ty)));
+                        let copy = self.clone_value(field, &extracted);
+                        result = self.value(format!(
+                            "insertvalue {} {result}, {} {copy}, {index}",
+                            self.ty(ty),
+                            self.ty(field)
+                        ));
+                    }
+                }
+                result
+            }
+            Type::Union(..) => {
+                let cases = self.owning_cases(ty);
+                if cases.is_empty() {
+                    return value.to_owned();
+                }
+                // The copy starts as the original and receives a cloned payload in place.
+                let slot = self.spill(ty, value);
+                let (labels, done) = self.case_switch(ty, value, &cases);
+                for ((_, payload), label) in cases.into_iter().zip(labels) {
+                    self.begin(&label);
+                    let pointer = self.payload_pointer(ty, &slot);
+                    let llvm = self.ty(&payload);
+                    let original = self.value(format!("load {llvm}, ptr {pointer}"));
+                    let copy = self.clone_value(&payload, &original);
+                    self.instruction(format!("store {llvm} {copy}, ptr {pointer}"));
+                    self.jump(&done);
+                }
+                self.begin(&done);
+                self.value(format!("load {}, ptr {slot}", self.ty(ty)))
+            }
+            Type::Array(element) => {
+                let data = self.value(format!("extractvalue %tz.array {value}, 0"));
+                let length = self.value(format!("extractvalue %tz.array {value}, 1"));
+                let (result, target) = self.allocate_array(element, &length);
+                self.array_loop(&length, |emitter, index| {
+                    let source = emitter.element_pointer(element, &data, index);
+                    let element_value =
+                        emitter.value(format!("load {}, ptr {source}", emitter.ty(element)));
+                    let copy = emitter.clone_value(element, &element_value);
+                    let destination = emitter.element_pointer(element, &target, index);
+                    emitter.instruction(format!(
+                        "store {} {copy}, ptr {destination}",
+                        emitter.ty(element)
+                    ));
+                });
+                result
+            }
+            // A16: a Copy fixed-length array is an SSA value copy; owned elements clone in a loop.
+            Type::FixedArray(element, _) if element.needs_drop(&self.module.types()) => {
+                let source = self.spill(ty, value);
+                let target = self.slot(ty);
+                self.array_loop(&fixed_length(ty).to_string(), |emitter, index| {
+                    let from = emitter.fixed_pointer(ty, &source, index);
+                    let llvm = emitter.ty(element);
+                    let original = emitter.value(format!("load {llvm}, ptr {from}"));
+                    let copy = emitter.clone_value(element, &original);
+                    let to = emitter.fixed_pointer(ty, &target, index);
+                    emitter.instruction(format!("store {llvm} {copy}, ptr {to}"));
+                });
+                self.value(format!("load {}, ptr {target}", self.ty(ty)))
+            }
+            Type::List(element) => self.list_clone(element, value),
+            _ => value.to_owned(),
+        }
+    }
+
+    pub(in crate::llvm) fn allocate_array(
+        &mut self,
+        element: &Type,
+        length: &str,
+    ) -> (String, String) {
+        let bytes = self.allocation_size(&self.ty(element), length);
+        let empty = self.value(format!("icmp eq i64 {length}, 0"));
+        let bytes = self.value(format!("select i1 {empty}, i64 1, i64 {bytes}"));
+        let data = self.value(format!("call ptr @tz.alloc(i64 {bytes})"));
+        let array = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+        ));
+        let array = self.value(format!("insertvalue %tz.array {array}, i64 {length}, 1"));
+        (array, data)
+    }
+
+    pub(in crate::llvm) fn allocation_size(&mut self, ty: &str, length: &str) -> String {
+        let size = format!("ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)");
+        let zero = self.value(format!("icmp eq i64 {size}, 0"));
+        let stride = self.value(format!("select i1 {zero}, i64 1, i64 {size}"));
+        let limit = self.value(format!("udiv i64 {}, {stride}", i64::MAX));
+        // Unsigned comparison rejects negative lengths as well as byte-size overflow.
+        let valid = self.value(format!("icmp ule i64 {length}, {limit}"));
+        self.guard(&valid, TrapKind::AllocationSize);
+        self.value(format!("mul i64 {length}, {stride}"))
+    }
+
+    pub(in crate::llvm) fn element_pointer(
+        &mut self,
+        element: &Type,
+        data: &str,
+        index: &str,
+    ) -> String {
+        self.value(format!(
+            "getelementptr inbounds {}, ptr {data}, i64 {index}",
+            self.ty(element)
+        ))
+    }
+
+    pub(in crate::llvm) fn bound_value(&mut self, bound: &TypedExpr, length: &str) -> String {
+        match &bound.kind {
+            TypedExprKind::FromEnd { offset, after } => {
+                let offset = self.expression(offset);
+                let shifted = self.value(format!("sub i64 {length}, {offset}"));
+                if *after {
+                    shifted
+                } else {
+                    self.value(format!("sub i64 {shifted}, 1"))
+                }
+            }
+            _ => self.expression(bound),
+        }
+    }
+
+    pub(in crate::llvm) fn array_slice(
+        &mut self,
+        source: &TypedExpr,
+        start: Option<&TypedExpr>,
+        end: Option<&TypedExpr>,
+    ) -> String {
+        let view = if matches!(source.ty, Type::FixedArray(..)) {
+            // A16: a fixed-length array place is viewed in place as `{ ptr, N }`.
+            let base = self.place(source);
+            let view = self.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {base}, 0"
+            ));
+            self.value(format!(
+                "insertvalue %tz.array {view}, i64 {}, 1",
+                fixed_length(&source.ty)
+            ))
+        } else {
+            self.expression_mode(source, false)
+        };
+        let length = self.value(format!("extractvalue %tz.array {view}, 1"));
+        let start = start.map_or_else(|| "0".into(), |start| self.bound_value(start, &length));
+        let end = end.map_or_else(|| length.clone(), |end| self.bound_value(end, &length));
+        let ordered = self.value(format!("icmp ule i64 {start}, {end}"));
+        let bounded = self.value(format!("icmp ule i64 {end}, {length}"));
+        let valid = self.value(format!("and i1 {ordered}, {bounded}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let data = self.value(format!("extractvalue %tz.array {view}, 0"));
+        let (Type::Array(element) | Type::FixedArray(element, _)) = &source.ty else {
+            unreachable!("slice source type checked")
+        };
+        let pointer = self.element_pointer(element, &data, &start);
+        let length = self.value(format!("sub i64 {end}, {start}"));
+        let view = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {pointer}, 0"
+        ));
+        self.value(format!("insertvalue %tz.array {view}, i64 {length}, 1"))
+    }
+
+    /// `Dyn.of value` (A14 D3): moves the value into a new allocation and pairs it with the
+    /// vtable of its type. A dyn value whose type specialization chose to upcast keeps its data
+    /// and takes the target's vtable from its own vtable's upcast table (Phase 2).
+    pub(in crate::llvm) fn dyn_of(
+        &mut self,
+        instance: &BuiltinInstance,
+        argument: &TypedExpr,
+    ) -> String {
+        let [ty, Type::Dyn(target)] = instance.types.as_slice() else {
+            unreachable!("Dyn.of stores a value in a dyn type")
+        };
+        let key = target.vtable_key();
+        let value = self.expression(argument);
+        if self.module.vtables.contains_key(&(key.clone(), ty.clone())) {
+            let size = self.cell_size(ty);
+            let cell = self.value(format!("call ptr @tz.alloc(i64 {size})"));
+            self.instruction(format!("store {} {value}, ptr {cell}", self.ty(ty)));
+            let pair = self.value(format!(
+                "insertvalue %tz.dyn zeroinitializer, ptr {cell}, 0"
+            ));
+            let vtable = dyn_vtable_symbol(&key, ty, self.module);
+            return self.value(format!("insertvalue %tz.dyn {pair}, ptr {vtable}, 1"));
+        }
+        let Type::Dyn(source) = ty else {
+            unreachable!("only a dyn value is stored without a vtable of its type")
+        };
+        let source = source.vtable_key();
+        if source == key {
+            return value;
+        }
+        let layout = &self.module.dyn_layouts[&source];
+        let index = layout
+            .upcasts
+            .iter()
+            .position(|candidate| *candidate == key)
+            .expect("an upcast is in its source's table");
+        let table = dyn_vtable_type(layout);
+        let vtable = self.value(format!("extractvalue %tz.dyn {value}, 1"));
+        let pointer = self.value(format!(
+            "getelementptr inbounds {table}, ptr {vtable}, i32 0, i32 {}, i64 {index}",
+            DYN_SLOTS + 1
+        ));
+        let upcast = self.value(format!("load ptr, ptr {pointer}"));
+        self.value(format!("insertvalue %tz.dyn {value}, ptr {upcast}, 1"))
+    }
+
+    /// `FixedArray.init` (A16): stores `element(index)` for index 0, 1, ..., N - 1 into a slot of
+    /// the array type `ty` and reads the filled array back.
+    pub(in crate::llvm) fn fill_fixed_array(
+        &mut self,
+        ty: &Type,
+        mut element: impl FnMut(&mut Self, &str) -> String,
+    ) -> String {
+        let Type::FixedArray(element_type, _) = ty else {
+            unreachable!("FixedArray.init creates a fixed-length array")
+        };
+        let slot = self.slot(ty);
+        self.array_loop(&fixed_length(ty).to_string(), |emitter, index| {
+            let value = element(emitter, index);
+            let pointer = emitter.fixed_pointer(ty, &slot, index);
+            emitter.instruction(format!(
+                "store {} {value}, ptr {pointer}",
+                emitter.ty(element_type)
+            ));
+        });
+        self.value(format!("load {}, ptr {slot}", self.ty(ty)))
+    }
+
+    /// The address of a fixed-length array operand (A16): a place stays where it is, and any other
+    /// value is spilled, returned with its operand to release after use.
+    pub(in crate::llvm) fn fixed_base(
+        &mut self,
+        array: &TypedExpr,
+    ) -> (String, Option<(String, Vec<Frame>)>) {
+        if Self::is_place(array) {
+            return (self.place(array), None);
+        }
+        let (value, frames) = self.read_operand(array);
+        let slot = self.spill(&array.ty, &value);
+        (slot, Some((value, frames)))
+    }
+
+    /// The address of element `index` of the `[N x T]` at `base`, without a bounds check.
+    pub(in crate::llvm) fn fixed_pointer(&mut self, ty: &Type, base: &str, index: &str) -> String {
+        self.value(format!(
+            "getelementptr inbounds {}, ptr {base}, i64 0, i64 {index}",
+            self.ty(ty)
+        ))
+    }
+
+    /// The checked address of element `position` (the value of `index`) of the `[N x T]` at
+    /// `base`. An integer literal index below N needs no check (A16 D6); any other index, even a
+    /// literal past the end, traps at run time.
+    pub(in crate::llvm) fn fixed_element_pointer(
+        &mut self,
+        ty: &Type,
+        base: &str,
+        index: &TypedExpr,
+        position: &str,
+    ) -> String {
+        let length = fixed_length(ty);
+        let constant = matches!(index.kind, TypedExprKind::Int(value) if value < length as u128);
+        if !constant {
+            let valid = self.value(format!("icmp ult i64 {position}, {length}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        }
+        self.fixed_pointer(ty, base, position)
+    }
+
+    pub(in crate::llvm) fn checked_element_pointer(
+        &mut self,
+        ty: &Type,
+        collection: &str,
+        index: &str,
+    ) -> String {
+        let length = self.value(format!("extractvalue {} {collection}, 1", self.ty(ty)));
+        let valid = self.value(format!("icmp ult i64 {index}, {length}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let data = self.value(format!("extractvalue {} {collection}, 0", self.ty(ty)));
+        match ty {
+            Type::Array(element) | Type::Vec(element) => {
+                self.element_pointer(element, &data, index)
+            }
+            Type::List(element) => self.list_locate(element, &data, &length, index),
+            _ => unreachable!("indexing requires a collection"),
+        }
+    }
+
+    /// The element address of an index that `ranges` proved in bounds, else the checked one.
+    pub(in crate::llvm) fn indexed_pointer(
+        &mut self,
+        proven: bool,
+        ty: &Type,
+        collection: &str,
+        index: &str,
+    ) -> String {
+        if !proven {
+            return self.checked_element_pointer(ty, collection, index);
+        }
+        let Type::Array(element) = ty else {
+            unreachable!("range facts only prove arrays")
+        };
+        self.proven_reads += 1;
+        let data = self.value(format!("extractvalue {} {collection}, 0", self.ty(ty)));
+        self.element_pointer(element, &data, index)
+    }
+
+    pub(in crate::llvm) fn array_loop(&mut self, length: &str, body: impl FnOnce(&mut Self, &str)) {
+        self.array_loop_control(length, |emitter, index, _, _| body(emitter, index));
+    }
+
+    pub(in crate::llvm) fn array_loop_control(
+        &mut self,
+        length: &str,
+        body: impl FnOnce(&mut Self, &str, &str, &str),
+    ) {
+        let entry = self.block.clone();
+        let condition = self.label();
+        let element = self.label();
+        let advance = self.label();
+        let step = self.increment_block(&advance);
+        let exit = self.label();
+        let index = self.fresh();
+        let next = self.fresh();
+        self.jump(&condition);
+        self.begin(&condition);
+        self.instruction(format!(
+            "{index} = phi i64 [ 0, %{entry} ], [ {next}, %{step} ]"
+        ));
+        let more = self.value(format!("icmp ult i64 {index}, {length}"));
+        self.branch(&more, &element, &exit);
+        self.begin(&element);
+        body(self, &index, &exit, &advance);
+        self.jump(&advance);
+        self.begin(&advance);
+        // `index < length` as unsigned numbers: the step cannot wrap (R3).
+        self.audit_increment(&step, 64, &index, "1", Flags::UNSIGNED);
+        let words = self.flag_text(Flags::UNSIGNED);
+        self.instruction(format!("{next} = add {words}i64 {index}, 1"));
+        self.jump(&condition);
+        self.begin(&exit);
+    }
+
+    pub(in crate::llvm) fn closure_capture_value(
+        &mut self,
+        function: &CheckedFunction,
+        count: usize,
+        index: usize,
+        environment: &str,
+    ) -> String {
+        let ty = &function.signature.parameters[index];
+        if immediate_capture(function, count, self.globals) {
+            let integer = match ty {
+                Type::Binary(bits) => format!("i{bits}"),
+                _ => self.ty(ty),
+            };
+            let value = self.value(format!("ptrtoint ptr {environment} to {integer}"));
+            if matches!(ty, Type::Binary(_)) {
+                self.value(format!("bitcast {integer} {value} to {}", self.ty(ty)))
+            } else {
+                value
+            }
+        } else {
+            let environment_ty = environment_type(function, count, self.module);
+            let pointer = self.value(format!(
+                "getelementptr inbounds {environment_ty}, ptr {environment}, i32 0, i32 {index}"
+            ));
+            self.value(format!("load {}, ptr {pointer}", self.ty(ty)))
+        }
+    }
+
+    pub(in crate::llvm) fn owned_capture_values(
+        &mut self,
+        captures: &[TypedExpr],
+        span: Span,
+    ) -> Vec<String> {
+        let located = self.debug_span.replace(span);
+        let values = captures
+            .iter()
+            .map(|capture| self.expression(capture))
+            .collect();
+        self.debug_span = located;
+        values
+    }
+
+    pub(in crate::llvm) fn make_closure(&mut self, id: usize, values: &[String]) -> String {
+        let function = &self.module.functions[id];
+        let count = values.len();
+        let environment = if count == 0 {
+            "null".to_owned()
+        } else if immediate_capture(function, count, self.globals) {
+            let ty = &function.signature.parameters[0];
+            let (integer, value) = if let Type::Binary(bits) = ty {
+                let integer = format!("i{bits}");
+                let value = self.value(format!(
+                    "bitcast {} {} to {integer}",
+                    self.ty(ty),
+                    values[0]
+                ));
+                (integer, value)
+            } else {
+                (self.ty(ty), values[0].clone())
+            };
+            self.value(format!("inttoptr {integer} {value} to ptr"))
+        } else {
+            let ty = environment_type(function, count, self.module);
+            let environment = self.value(format!("call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64))"));
+            for (index, value) in values.iter().enumerate() {
+                let pointer = self.value(format!(
+                    "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                ));
+                self.instruction(format!(
+                    "store {} {value}, ptr {pointer}",
+                    self.ty(&function.signature.parameters[index])
+                ));
+            }
+            environment
+        };
+        self.closure_descriptor(id, count, &environment)
+    }
+
+    pub(in crate::llvm) fn closure_descriptor(
+        &mut self,
+        id: usize,
+        count: usize,
+        environment: &str,
+    ) -> String {
+        let name = self.module.functions[id].qualified_name();
+        let value = self.value(format!(
+            "insertvalue %tz.closure zeroinitializer, ptr @tz.desc.{name}.{count}, 0"
+        ));
+        self.value(format!(
+            "insertvalue %tz.closure {value}, ptr {environment}, 1"
+        ))
+    }
+
+    pub(in crate::llvm) fn stack_closure(
+        &mut self,
+        target: ClosureTarget,
+        values: &[String],
+    ) -> String {
+        if values.is_empty() {
+            return self.closure_descriptor(target.function, 0, "null");
+        }
+        let function = &self.module.functions[target.function];
+        if immediate_capture(function, target.bound, self.globals) {
+            return self.make_closure(target.function, values);
+        }
+        let environment_ty = environment_type(function, target.bound, self.module);
+        let environment = self.fresh();
+        self.allocas
+            .push(format!("{environment} = alloca {environment_ty}, align 16"));
+        for (index, value) in values.iter().enumerate() {
+            let pointer = self.value(format!(
+                "getelementptr inbounds {environment_ty}, ptr {environment}, i32 0, i32 {index}"
+            ));
+            self.instruction(format!(
+                "store {} {value}, ptr {pointer}",
+                self.ty(&function.signature.parameters[index])
+            ));
+        }
+        self.closure_descriptor(target.function, target.bound, &environment)
+    }
+
+    /// `tzroutine { body }` (TZ02): moves the captures into the closure of the lifted run-once
+    /// body and hands it to the runtime, which runs it once on a tzroutine and returns at once. The
+    /// body's adapter returns the `i8` of `unit` and frees the environment, and the runtime calls a
+    /// `void (ptr)`, so each site has a start function that forwards to its adapter.
+    pub(in crate::llvm) fn routine_go(&mut self, task: &TypedExpr) -> String {
+        let closure = self.expression(task);
+        let (code, environment) = self.closure_parts(&closure);
+        // The lowering turns every lambda into a `Closure` of its lifted function; anything else
+        // would still run through the adapter it points to.
+        let start = if let TypedExprKind::Closure(id, captures) = &task.kind {
+            let name = self.module.functions[*id].qualified_name();
+            let count = captures.len();
+            self.intrinsics.insert(format!(
+                "define internal void @tz.tzroutine.start.{name}.{count}(ptr %env) {{\nentry:\n  %unit = call i8 @tz.apply.{name}.{count}(ptr %env)\n  ret void\n}}\n"
+            ));
+            format!("@tz.tzroutine.start.{name}.{count}")
+        } else {
+            code
+        };
+        self.intrinsics
+            .insert("declare void @tsuzuri_tz_go(ptr, ptr)".into());
+        self.instruction(format!(
+            "call void @tsuzuri_tz_go(ptr {start}, ptr {environment})"
+        ));
+        "0".into()
+    }
+
+    /// The `Routine` builtins (TZ02). `Routine.go` boxes the owned function's closure for
+    /// `@tz.tzroutine.owned`, which calls it once with the environment borrowed (as `Owned.call`),
+    /// then drops the closure and frees the box.
+    pub(in crate::llvm) fn routine_builtin(&mut self, builtin: Builtin, ty: &Type) -> String {
+        let (declaration, call) = match builtin {
+            Builtin::RoutineWithLockedThread => {
+                let Type::Function(parameters, _) = ty else {
+                    unreachable!("builtin has function type")
+                };
+                // TZ08: a native G stays on its M from the lock to the unlock; WebAssembly runs one
+                // thread, so the function is just called there.
+                let native = !self.globals.wasm;
+                if native {
+                    self.intrinsics
+                        .insert("declare void @tsuzuri_tz_lock_thread()".into());
+                    self.intrinsics
+                        .insert("declare void @tsuzuri_tz_unlock_thread()".into());
+                    self.instruction("call void @tsuzuri_tz_lock_thread()");
+                }
+                let (value, _) =
+                    self.apply_value("%arg0", &parameters[0], Some((&Type::Unit, "0")), true);
+                if native {
+                    self.instruction("call void @tsuzuri_tz_unlock_thread()");
+                }
+                self.drop_value(&parameters[0], "%arg0");
+                return value;
+            }
+            Builtin::RoutineGo => {
+                let Type::Function(parameters, _) = ty else {
+                    unreachable!("builtin has function type")
+                };
+                let owned = self.ty(&parameters[0]);
+                let closure = self.value(format!("extractvalue {owned} %arg0, 0"));
+                let slot = self.value("call ptr @tz.alloc(i64 16)");
+                self.instruction(format!("store %tz.closure {closure}, ptr {slot}"));
+                self.intrinsics.insert(ROUTINE_OWNED_START.into());
+                self.intrinsics
+                    .insert("declare void @tsuzuri_tz_go(ptr, ptr)".into());
+                self.instruction(format!(
+                    "call void @tsuzuri_tz_go(ptr @tz.tzroutine.owned, ptr {slot})"
+                ));
+                return "0".into();
+            }
+            Builtin::RoutineYield => {
+                self.intrinsics
+                    .insert("declare void @tsuzuri_tz_yield()".into());
+                self.instruction("call void @tsuzuri_tz_yield()");
+                return "0".into();
+            }
+            Builtin::RoutineCount => ("declare i64 @tsuzuri_tz_count()", "@tsuzuri_tz_count"),
+            Builtin::RoutineMaxProcs => (
+                "declare i64 @tsuzuri_tz_max_procs()",
+                "@tsuzuri_tz_max_procs",
+            ),
+            Builtin::RoutineCpuCount => (
+                "declare i64 @tsuzuri_tz_cpu_count()",
+                "@tsuzuri_tz_cpu_count",
+            ),
+            _ => unreachable!("not a Routine builtin"),
+        };
+        self.intrinsics.insert(declaration.into());
+        self.value(format!("call i64 {call}()"))
+    }
+
+    /// The code pointer and the environment of the function value `closure`. The code is the first
+    /// entry of the static descriptor that the value points to.
+    pub(in crate::llvm) fn closure_parts(&mut self, closure: &str) -> (String, String) {
+        let descriptor = self.value(format!("extractvalue %tz.closure {closure}, 0"));
+        let code = self.value(format!("load ptr, ptr {descriptor}"));
+        let environment = self.value(format!("extractvalue %tz.closure {closure}, 1"));
+        (code, environment)
+    }
+
+    pub(in crate::llvm) fn apply_value(
+        &mut self,
+        callee: &str,
+        ty: &Type,
+        argument: Option<(&Type, &str)>,
+        borrowed: bool,
+    ) -> (String, Type) {
+        let (code, environment) = self.closure_parts(callee);
+        let result = ty.after_arguments(usize::from(argument.is_some()));
+        let argument = argument.map_or_else(String::new, |(ty, value)| {
+            format!("{} {value}, ", self.ty(ty))
+        });
+        let value = self.value(format!(
+            "call {} {code}({argument}ptr {environment}, i1 {borrowed})",
+            self.ty(&result)
+        ));
+        (value, result)
+    }
+
+    pub(in crate::llvm) fn comparison_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let direct = match callee.kind {
+            TypedExprKind::Function(FunctionRef::User(id)) => Some(id),
+            _ => None,
+        };
+        let borrowed = Self::is_place(callee);
+        let mut function = direct
+            .is_none()
+            .then(|| self.expression_mode(callee, !borrowed));
+        let mut cleanup = Vec::new();
+        let mut values = Vec::new();
+        for argument in arguments {
+            let value = if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                self.operand_borrow(argument, operand, &mut cleanup)
+            } else {
+                self.expression(argument)
+            };
+            values.push(value);
+        }
+        let result = if direct.is_some() {
+            self.comparison_values(callee, &values)
+        } else {
+            let mut ty = callee.ty.clone();
+            for (index, (argument, value)) in arguments.iter().zip(&values).enumerate() {
+                let (result, result_type) = self.apply_value(
+                    function.as_ref().unwrap(),
+                    &ty,
+                    Some((&argument.ty, value)),
+                    borrowed && index == 0,
+                );
+                function = Some(result);
+                ty = result_type;
+            }
+            function.unwrap()
+        };
+        self.release_operands(cleanup);
+        result
+    }
+
+    /// The borrow of a `BorrowOperand`: a place is borrowed where it is and
+    /// any other value is spilled to a slot that `release_operands` drops.
+    pub(in crate::llvm) fn operand_borrow(
+        &mut self,
+        argument: &TypedExpr,
+        operand: &TypedExpr,
+        cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
+    ) -> String {
+        if argument.ty.slice_element().is_some() {
+            if Self::is_place(operand) {
+                self.expression_mode(operand, false)
+            } else {
+                let (value, frames) = self.frame_value(operand);
+                let slot = self.spill(&operand.ty, &value);
+                cleanup.push((operand.ty.clone(), slot, value.clone(), frames));
+                value
+            }
+        } else if Self::is_place(operand) {
+            self.place(operand)
+        } else {
+            let (value, frames) = self.frame_value(operand);
+            let slot = self.spill(&operand.ty, &value);
+            cleanup.push((operand.ty.clone(), slot.clone(), value, frames));
+            slot
+        }
+    }
+
+    pub(in crate::llvm) fn release_operands(
+        &mut self,
+        cleanup: Vec<(Type, String, String, Vec<Frame>)>,
+    ) {
+        for (ty, slot, value, frames) in cleanup {
+            self.drop_framed(&ty, &value, &frames);
+            self.instruction(format!(
+                "store {} zeroinitializer, ptr {slot}",
+                self.ty(&ty)
+            ));
+        }
+    }
+
+    pub(in crate::llvm) fn call(&mut self, callee: &TypedExpr, arguments: &[TypedExpr]) -> String {
+        // E12 D9 / W01 / W24: callback externs and extern views have no function body and lower inline.
+        if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
+            && let TypedExprKind::HostCall(import, _) = &self.module.functions[id].body.kind
+        {
+            if let Some(data) = &import.data {
+                return self.data_symbol(
+                    data,
+                    arguments,
+                    &self.module.functions[id].signature.result,
+                    self.module.functions[id].span,
+                );
+            }
+            if let Some(direction) = import.view {
+                return self.extern_view(
+                    direction,
+                    arguments,
+                    &self.module.functions[id].signature.result,
+                );
+            }
+            // M02, W25: a message send or COM slot call lowers where it is called, like a callback extern.
+            if import.callbacks || import.objc.is_some() || import.com.is_some() {
+                return self.host_call(
+                    import,
+                    arguments,
+                    &self.module.functions[id].signature.result,
+                );
+            }
+        }
+        if arguments
+            .iter()
+            .any(|argument| matches!(argument.kind, TypedExprKind::BorrowOperand(_)))
+        {
+            return self.comparison_call(callee, arguments);
+        }
+        // A14: `Dyn.of value` stores the value with its vtable, or upcasts a dyn value.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::DynOf
+            && let [value] = arguments
+        {
+            return self.dyn_of(instance, value);
+        }
+        // M01, M03, M04: the functions of the built-in module `ObjC` lower inline; only a direct
+        // call names one.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin.is_objc()
+        {
+            if instance.builtin == Builtin::ObjcSetState
+                && let [key, object] = arguments
+            {
+                return self.objc_set_state(instance, key, object);
+            }
+            if instance.builtin == Builtin::ObjcBlock
+                && let [fn_arg, key_arg] = arguments
+            {
+                let result = callee.ty.after_arguments(2);
+                return self.objc_make_block(instance, fn_arg, key_arg, &result);
+            }
+            if instance.builtin == Builtin::ObjcCallBlock {
+                let result = callee.ty.after_arguments(arguments.len());
+                return self.objc_call_block(instance, arguments, &result);
+            }
+            if let [argument] = arguments {
+                let result = callee.ty.after_arguments(1);
+                return self.objc_builtin(instance, argument, &result);
+            }
+        }
+        // W25: the built-ins of `Com` lower inline at their call sites.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin.is_com()
+        {
+            let result = callee.ty.after_arguments(arguments.len());
+            return self.com_builtin(instance, arguments, &result);
+        }
+        // W22: `FnPtr.of target` produces the static C callback wrapper address of `target`.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::FnPtrOf
+            && let [target] = arguments
+        {
+            let mut target = target;
+            while let TypedExprKind::Cast(inner) = &target.kind {
+                target = inner;
+            }
+            let TypedExprKind::Function(FunctionRef::User(id)) = target.kind else {
+                unreachable!("validate_callbacks checked FnPtr.of argument");
+            };
+            self.globals.callbacks.insert(id);
+            return format!(
+                "@tz.callback.{}",
+                self.module.functions[id].qualified_name()
+            );
+        }
+        // A16: a direct `FixedArray.init f` fills the array in place, calling a known `f` directly.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::FixedArrayInit
+            && let [initializer] = arguments
+        {
+            let ty = callee.ty.after_arguments(1);
+            let direct = self.prepare_known_call(initializer, 1);
+            let function = direct.is_none().then(|| self.expression(initializer));
+            let array = self.fill_fixed_array(&ty, |emitter, index| match &direct {
+                Some(call) => emitter.emit_borrowed_call(call, &[index.to_owned()]),
+                None => {
+                    emitter
+                        .apply_value(
+                            function.as_ref().unwrap(),
+                            &initializer.ty,
+                            Some((&Type::I64, index)),
+                            true,
+                        )
+                        .0
+                }
+            });
+            match &direct {
+                Some(call) => self.finish_borrowed_call(call),
+                None => self.drop_value(&initializer.ty, function.as_ref().unwrap()),
+            }
+            return array;
+        }
+        // A23 D8: a full application of `Int.wrapping_add x y` (or `wrapping_sub`, `wrapping_mul`,
+        // `wrapping_neg`) is the operator's instruction without flags, as `Add.add` is (PR02 D10):
+        // here in the body of its `$builtin` wrapper, and below in a direct call of the wrapper.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && let Some(value) = self.wrapping_call(instance.builtin, arguments)
+        {
+            return value;
+        }
+        if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+            let function = &self.module.functions[id];
+            if arguments.len() == 1 && call_specialization::is_identity(function) {
+                let value = self.expression(&arguments[0]);
+                self.cover_call(id);
+                return value;
+            }
+            // PR02 D10: a direct `Add.add x y` (or `Sub.sub`, `Mul.mul`) on numbers is `x + y`.
+            if arguments.len() == 2
+                && let Some(operator) = call_specialization::intrinsic_operation(function)
+            {
+                let value = self.binary(operator, &arguments[0], &arguments[1]);
+                self.cover_call(id);
+                return value;
+            }
+            if arguments.len() == function.parameters.len()
+                && let Some(builtin) = call_specialization::wrapping_builtin(function)
+                && let Some(value) = self.wrapping_call(builtin, arguments)
+            {
+                return value;
+            }
+        }
+        if !matches!(callee.kind, TypedExprKind::Function(_)) {
+            if let Some(target) =
+                call_specialization::target(callee, &self.known_closures, self.module)
+            {
+                if target.bound + arguments.len()
+                    == self.module.functions[target.function].parameters.len()
+                    && !arguments
+                        .iter()
+                        .any(|argument| call_specialization::may_mutate(argument, self.module))
+                    && self.specializations.can_borrow(target, self.module)
+                {
+                    if let Some(value) = self.borrowed_call(callee, target, arguments) {
+                        return value;
+                    }
+                }
+            }
+        }
+        let known = match &callee.kind {
+            &TypedExprKind::Function(FunctionRef::User(id)) => {
+                let function = &self.module.functions[id];
+                if arguments.len() < function.parameters.len() {
+                    let values: Vec<_> = arguments
+                        .iter()
+                        .map(|argument| self.expression(argument))
+                        .collect();
+                    return self.make_closure(id, &values);
+                }
+                let mut callbacks = Vec::new();
+                if arguments.len() == function.parameters.len() {
+                    for index in self.specializations.eligible[id].clone() {
+                        if arguments[index + 1..]
+                            .iter()
+                            .any(|argument| call_specialization::may_mutate(argument, self.module))
+                        {
+                            continue;
+                        }
+                        if let Some(target) = call_specialization::target(
+                            &arguments[index],
+                            &self.known_closures,
+                            self.module,
+                        ) {
+                            if self.specializations.can_borrow(target, self.module) {
+                                callbacks.push((index, target));
+                            }
+                        }
+                    }
+                }
+                let symbol = if callbacks.is_empty() {
+                    format!("@tz.fn.{}", function.qualified_name())
+                } else if let Some(variant) = self.specializations.request(Specialization {
+                    function: id,
+                    callbacks: callbacks.clone(),
+                    borrowed: 0,
+                }) {
+                    format!("@tz.specialized.{variant}")
+                } else {
+                    callbacks.clear();
+                    format!("@tz.fn.{}", function.qualified_name())
+                };
+                Some((symbol, function.signature.clone(), callbacks))
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                let count = instance.builtin.scheme().parameters.len();
+                debug_assert!(
+                    count <= arguments.len(),
+                    "builtin wrappers apply every parameter"
+                );
+                let Type::Function(parameters, _) = &callee.ty else {
+                    unreachable!("a builtin is a function")
+                };
+                let signature = crate::check::Signature {
+                    parameters: parameters[..count].to_vec(),
+                    result: callee.ty.after_arguments(count),
+                };
+                // The convention variants of an instance are one definition (A29).
+                self.builtins
+                    .entry(BuiltinInstance {
+                        builtin: instance.builtin,
+                        types: instance.types.iter().map(codegen_identity).collect(),
+                    })
+                    .or_insert_with(|| codegen_identity(&callee.ty));
+                Some((builtin_symbol(instance, self.module), signature, Vec::new()))
+            }
+            _ => None,
+        };
+        let mut borrowed = false;
+        let (mut value, mut ty, consumed) = if let Some((symbol, signature, callbacks)) = known {
+            let temporary_base = self.temporaries.len();
+            let count = signature.parameters.len();
+            let mut values = Vec::new();
+            let mut cleanup = Vec::new();
+            for (index, argument) in arguments[..count].iter().enumerate() {
+                let value =
+                    if let Some((_, target)) = callbacks.iter().find(|(slot, _)| *slot == index) {
+                        let argument = self.skip_identity_calls(argument);
+                        if Self::is_place(argument) {
+                            self.expression_mode(argument, false)
+                        } else {
+                            let captures = self.capture_values(argument);
+                            self.capture_cleanup(*target, &captures, &mut cleanup);
+                            let captures: Vec<_> =
+                                captures.into_iter().map(|(value, _)| value).collect();
+                            self.stack_closure(*target, &captures)
+                        }
+                    } else {
+                        self.expression(argument)
+                    };
+                values.push(format!("{} {value}", self.ty(&argument.ty)));
+            }
+            let values = values.join(", ");
+            let value = self.value(format!(
+                "call {} {symbol}({values})",
+                self.ty(&signature.result)
+            ));
+            for (ty, value, frames) in cleanup.iter().rev() {
+                self.drop_framed(ty, value, frames);
+            }
+            self.temporaries.truncate(temporary_base);
+            self.remember_temporary(&signature.result, &value, &[]);
+            (value, signature.result, count)
+        } else {
+            borrowed = Self::is_place(callee)
+                && !arguments
+                    .iter()
+                    .any(|argument| call_specialization::may_mutate(argument, self.module));
+            let value = self.expression_mode(callee, !borrowed);
+            if arguments.is_empty() {
+                return self.apply_value(&value, &callee.ty, None, borrowed).0;
+            }
+            (value, callee.ty.clone(), 0)
+        };
+        for argument in &arguments[consumed..] {
+            let next = self.expression(argument);
+            let callee = value.clone();
+            (value, ty) = self.apply_value(&value, &ty, Some((&argument.ty, &next)), borrowed);
+            self.forget_temporary(&next);
+            if !borrowed {
+                self.forget_temporary(&callee);
+            }
+            self.remember_temporary(&ty, &value, &[]);
+            borrowed = false;
+        }
+        value
+    }
+
+    pub(in crate::llvm) fn capture_values(
+        &mut self,
+        expression: &TypedExpr,
+    ) -> Vec<(String, Vec<Frame>)> {
+        let expression = self.skip_identity_calls(expression);
+        match &expression.kind {
+            // Known temporary closures only lend their captures to a borrowing worker; the caller
+            // drops them after the call, so stack values need not move to the heap.
+            TypedExprKind::Closure(_, values) | TypedExprKind::Call(_, values) => values
+                .iter()
+                .map(|value| self.take_operand(value))
+                .collect(),
+            TypedExprKind::Function(_) => Vec::new(),
+            _ => unreachable!("known temporary closures have explicit captures"),
+        }
+    }
+
+    pub(in crate::llvm) fn capture_cleanup(
+        &self,
+        target: ClosureTarget,
+        captures: &[(String, Vec<Frame>)],
+        cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
+    ) {
+        for ((value, frames), ty) in captures
+            .iter()
+            .zip(&self.module.functions[target.function].signature.parameters[..target.bound])
+        {
+            if ty.needs_drop(&self.module.types()) {
+                cleanup.push((ty.clone(), value.clone(), frames.clone()));
+            }
+        }
+    }
+
+    pub(in crate::llvm) fn borrowed_call(
+        &mut self,
+        callee: &TypedExpr,
+        target: ClosureTarget,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        let call = self.prepare_borrowed_call(callee, target)?;
+        let arguments: Vec<_> = arguments
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        let result = self.emit_borrowed_call(&call, &arguments);
+        self.finish_borrowed_call(&call);
+        Some(result)
+    }
+
+    pub(in crate::llvm) fn prepare_known_call(
+        &mut self,
+        expression: &TypedExpr,
+        arity: usize,
+    ) -> Option<BorrowedCall> {
+        let target = call_specialization::target(expression, &self.known_closures, self.module)?;
+        if target.bound + arity != self.module.functions[target.function].parameters.len()
+            || !self.specializations.can_borrow(target, self.module)
+        {
+            return None;
+        }
+        self.prepare_borrowed_call(expression, target)
+    }
+
+    pub(in crate::llvm) fn prepare_borrowed_call(
+        &mut self,
+        callee: &TypedExpr,
+        target: ClosureTarget,
+    ) -> Option<BorrowedCall> {
+        let function = &self.module.functions[target.function];
+        let symbol = if target.bound == 0 {
+            format!("@tz.fn.{}", function.qualified_name())
+        } else {
+            let id = self.specializations.request(Specialization {
+                function: target.function,
+                callbacks: Vec::new(),
+                borrowed: target.bound,
+            })?;
+            format!("@tz.specialized.{id}")
+        };
+        // After the last early return: a caller without this call evaluates `callee` itself.
+        let callee = self.skip_identity_calls(callee);
+        let mut cleanup = Vec::new();
+        let captures = if Self::is_place(callee) {
+            let value = self.expression_mode(callee, false);
+            let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
+            let mut values = Vec::new();
+            for index in 0..target.bound {
+                values.push(self.closure_capture_value(
+                    function,
+                    target.bound,
+                    index,
+                    &environment,
+                ));
+            }
+            values
+        } else {
+            let values = self.capture_values(callee);
+            self.capture_cleanup(target, &values, &mut cleanup);
+            values.into_iter().map(|(value, _)| value).collect()
+        };
+        Some(BorrowedCall {
+            target,
+            symbol,
+            captures,
+            cleanup,
+        })
+    }
+
+    pub(in crate::llvm) fn emit_borrowed_call(
+        &mut self,
+        call: &BorrowedCall,
+        arguments: &[String],
+    ) -> String {
+        let function = &self.module.functions[call.target.function];
+        let values = call
+            .captures
+            .iter()
+            .chain(arguments)
+            .zip(&function.signature.parameters)
+            .map(|(value, ty)| format!("{} {value}", self.ty(ty)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.value(format!(
+            "call {} {}({values})",
+            self.ty(&function.signature.result),
+            call.symbol
+        ))
+    }
+
+    pub(in crate::llvm) fn finish_borrowed_call(&mut self, call: &BorrowedCall) {
+        for (ty, value, frames) in call.cleanup.iter().rev() {
+            self.drop_framed(ty, value, frames);
+        }
+    }
+
+    pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {
+        if ty.needs_drop(&self.module.types()) {
+            let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
+            let frames = self.frame_slots.get(slot).cloned().unwrap_or_default();
+            self.drop_framed(ty, &value, &frames);
+            self.instruction(format!("store {} zeroinitializer, ptr {slot}", self.ty(ty)));
+        }
+    }
+
+    pub(in crate::llvm) fn drop_scope(&mut self, scope: &[(String, Type)]) {
+        for (slot, ty) in scope.iter().rev() {
+            self.drop_slot(slot, ty);
+        }
+    }
+
+    pub(in crate::llvm) fn drop_all(&mut self) {
+        for scope in self.scopes.clone().iter().rev() {
+            self.drop_scope(scope);
+        }
+    }
+
+    pub(in crate::llvm) fn spill(&mut self, ty: &Type, value: &str) -> String {
+        let slot = self.slot(ty);
+        self.instruction(format!("store {} {value}, ptr {slot}", self.ty(ty)));
+        slot
+    }
+
+    /// `SaturatingIndex`: the integer `expression` as an `i64`, `i64::MIN` or `i64::MAX` when
+    /// `i64` cannot hold it, so that it fails the bounds check instead of wrapping onto an element.
+    pub(in crate::llvm) fn saturating_index(&mut self, expression: &TypedExpr) -> String {
+        let value = self.expression(expression);
+        let Type::Integer(bits, signed) = expression.ty else {
+            unreachable!("an index has an integer type")
+        };
+        let ty = self.ty(&expression.ty);
+        if bits < 64 {
+            let extension = if signed { "sext" } else { "zext" };
+            return self.value(format!("{extension} {ty} {value} to i64"));
+        }
+        if bits == 64 && signed {
+            return value;
+        }
+        let order = if signed { "s" } else { "u" };
+        let above = self.value(format!("icmp {order}gt {ty} {value}, {}", i64::MAX));
+        let mut clamped = self.value(format!(
+            "select i1 {above}, {ty} {}, {ty} {value}",
+            i64::MAX
+        ));
+        if signed {
+            let below = self.value(format!("icmp slt {ty} {clamped}, {}", i64::MIN));
+            clamped = self.value(format!(
+                "select i1 {below}, {ty} {}, {ty} {clamped}",
+                i64::MIN
+            ));
+        }
+        if bits == 64 {
+            clamped
+        } else {
+            self.value(format!("trunc {ty} {clamped} to i64"))
+        }
+    }
+
+    pub(in crate::llvm) fn cast(&mut self, expression: &TypedExpr, to: &Type) -> String {
+        let value = self.expression(expression);
+        if expression.ty == *to {
+            return value;
+        }
+        if expression.ty.function_purity().is_some() && to.function_purity().is_some() {
+            return value;
+        }
+        if let (Type::Integer(from, signed), Type::Integer(bits, _)) = (&expression.ty, to) {
+            if from == bits {
+                return value;
+            }
+            let instruction = if bits < from {
+                "trunc"
+            } else if *signed {
+                "sext"
+            } else {
+                "zext"
+            };
+            return self.value(format!(
+                "{instruction} {} {value} to {}",
+                self.ty(&expression.ty),
+                self.ty(to)
+            ));
+        }
+        let instruction = match (&expression.ty, to) {
+            (Type::Integer(8 | 16 | 32 | 64, true), Type::Binary(32 | 64)) => Some("sitofp"),
+            (Type::Integer(8 | 16 | 32 | 64, false), Type::Binary(32 | 64)) => Some("uitofp"),
+            (Type::Binary(32), Type::Binary(64)) => Some("fpext"),
+            (Type::Binary(64), Type::Binary(32)) => Some("fptrunc"),
+            _ => None,
+        };
+        if let Some(instruction) = instruction {
+            return self.value(format!(
+                "{instruction} {} {value} to {}",
+                self.ty(&expression.ty),
+                self.ty(to)
+            ));
+        }
+        if let (Type::Binary(from @ (32 | 64)), Type::Integer(bits @ (8 | 16 | 32 | 64), signed)) =
+            (&expression.ty, to)
+        {
+            let intrinsic = saturating_cast(*from, *bits, *signed, self.intrinsics);
+            return self.value(format!(
+                "call {} @{intrinsic}({} {value})",
+                self.ty(to),
+                self.ty(&expression.ty)
+            ));
+        }
+        if let Some(converted) = self.half_cast(&expression.ty, to, &value) {
+            return converted;
+        }
+        match (&expression.ty, to) {
+            (Type::Rational(from_bits), Type::Rational(to_bits)) => {
+                if from_bits == to_bits {
+                    return value;
+                }
+                if *from_bits == 64 && *to_bits == 128 {
+                    let na = self.value(format!("extractvalue {{ i64, i64 }} {value}, 0"));
+                    let da = self.value(format!("extractvalue {{ i64, i64 }} {value}, 1"));
+                    let wn = self.value(format!("sext i64 {na} to i128"));
+                    let wd = self.value(format!("sext i64 {da} to i128"));
+                    let p0 =
+                        self.value(format!("insertvalue {{ i128, i128 }} undef, i128 {wn}, 0"));
+                    return self.value(format!("insertvalue {{ i128, i128 }} {p0}, i128 {wd}, 1"));
+                }
+                let na = self.value(format!("extractvalue {{ i128, i128 }} {value}, 0"));
+                let da = self.value(format!("extractvalue {{ i128, i128 }} {value}, 1"));
+                let (nlo, nhi) = self.split_fixed_words(128, &na);
+                let (dlo, dhi) = self.split_fixed_words(128, &da);
+                let out_n = self.slot(&Type::I64);
+                let out_d = self.slot(&Type::I64);
+                self.instruction(format!(
+                    "call void @tz_rat128_to_rat64(ptr {out_n}, ptr {out_d}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                ));
+                let rn = self.value(format!("load i64, ptr {out_n}"));
+                let rd = self.value(format!("load i64, ptr {out_d}"));
+                let p0 = self.value(format!("insertvalue {{ i64, i64 }} undef, i64 {rn}, 0"));
+                return self.value(format!("insertvalue {{ i64, i64 }} {p0}, i64 {rd}, 1"));
+            }
+            (Type::FixedPoint(from_bits, from_scale), Type::Rational(to_bits)) => {
+                let Type::Length(fs) = **from_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
+                return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
+                    this.instruction(format!(
+                        "call void @tz_rat_from_fix(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits})"
+                    ));
+                });
+            }
+            (Type::Rational(from_bits), Type::FixedPoint(to_bits, to_scale)) => {
+                let Type::Length(ts) = **to_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let na = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 0"
+                ));
+                let da = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 1"
+                ));
+                let (nlo, nhi) = self.split_fixed_words(*from_bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(*from_bits, &da);
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_rat_to_fix(ptr {lo_slot}, ptr {hi_slot}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {to_bits}, i32 {ts})"
+                ));
+                return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
+            }
+            (from_ty, Type::Rational(to_bits)) => {
+                if let Type::Integer(fb, signed) = from_ty {
+                    let max_mag = (1u128 << (*to_bits - 1)) - 1;
+                    let wn = if *fb < *to_bits {
+                        let ext = if *signed { "sext" } else { "zext" };
+                        self.value(format!("{ext} i{fb} {value} to i{to_bits}"))
+                    } else if *fb == *to_bits {
+                        if *signed {
+                            let min_val = format!("-{}", 1u128 << (*to_bits - 1));
+                            let neg_max = format!("-{max_mag}");
+                            let is_min =
+                                self.value(format!("icmp eq i{to_bits} {value}, {min_val}"));
+                            self.value(format!(
+                                "select i1 {is_min}, i{to_bits} {neg_max}, i{to_bits} {value}"
+                            ))
+                        } else {
+                            let hi = self.value(format!("icmp ugt i{to_bits} {value}, {max_mag}"));
+                            self.value(format!(
+                                "select i1 {hi}, i{to_bits} {max_mag}, i{to_bits} {value}"
+                            ))
+                        }
+                    } else if *signed {
+                        let neg_max = format!("-{max_mag}");
+                        let hi = self.value(format!("icmp sgt i{fb} {value}, {max_mag}"));
+                        let c1 =
+                            self.value(format!("select i1 {hi}, i{fb} {max_mag}, i{fb} {value}"));
+                        let lo = self.value(format!("icmp slt i{fb} {c1}, {neg_max}"));
+                        let c2 = self.value(format!("select i1 {lo}, i{fb} {neg_max}, i{fb} {c1}"));
+                        self.value(format!("trunc i{fb} {c2} to i{to_bits}"))
+                    } else {
+                        let hi = self.value(format!("icmp ugt i{fb} {value}, {max_mag}"));
+                        let c1 =
+                            self.value(format!("select i1 {hi}, i{fb} {max_mag}, i{fb} {value}"));
+                        self.value(format!("trunc i{fb} {c1} to i{to_bits}"))
+                    };
+                    let p0 = self.value(format!(
+                        "insertvalue {{ i{to_bits}, i{to_bits} }} undef, i{to_bits} {wn}, 0"
+                    ));
+                    return self.value(format!(
+                        "insertvalue {{ i{to_bits}, i{to_bits} }} {p0}, i{to_bits} 1, 1"
+                    ));
+                }
+                let input = self.spill(from_ty, &value);
+                return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
+                    this.instruction(format!(
+                        "call void @tz_rat_from_numeric(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, ptr {input}, i32 {}, i32 {to_bits})",
+                        numeric_kind(from_ty)
+                    ));
+                });
+            }
+            (Type::Rational(from_bits), to_ty) => {
+                let na = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 0"
+                ));
+                let da = self.value(format!(
+                    "extractvalue {{ i{from_bits}, i{from_bits} }} {value}, 1"
+                ));
+                if *from_bits == 64
+                    && let Type::Integer(tb, signed) = to_ty
+                {
+                    let q = self.value(format!("sdiv i64 {na}, {da}"));
+                    if *signed {
+                        return match *tb {
+                            64 => q,
+                            128 => self.value(format!("sext i64 {q} to i128")),
+                            _ => {
+                                let hi_bound = (1i64 << (*tb - 1)) - 1;
+                                let lo_bound = -(1i64 << (*tb - 1));
+                                let hi = self.value(format!("icmp sgt i64 {q}, {hi_bound}"));
+                                let c1 =
+                                    self.value(format!("select i1 {hi}, i64 {hi_bound}, i64 {q}"));
+                                let lo = self.value(format!("icmp slt i64 {c1}, {lo_bound}"));
+                                let c2 =
+                                    self.value(format!("select i1 {lo}, i64 {lo_bound}, i64 {c1}"));
+                                self.value(format!("trunc i64 {c2} to i{tb}"))
+                            }
+                        };
+                    } else {
+                        let neg = self.value(format!("icmp slt i64 {q}, 0"));
+                        let qpos = self.value(format!("select i1 {neg}, i64 0, i64 {q}"));
+                        return match *tb {
+                            64 => qpos,
+                            128 => self.value(format!("zext i64 {qpos} to i128")),
+                            _ => {
+                                let hi_bound = (1i64 << *tb) - 1;
+                                let hi = self.value(format!("icmp sgt i64 {qpos}, {hi_bound}"));
+                                let c1 = self
+                                    .value(format!("select i1 {hi}, i64 {hi_bound}, i64 {qpos}"));
+                                self.value(format!("trunc i64 {c1} to i{tb}"))
+                            }
+                        };
+                    }
+                }
+                let (nlo, nhi) = self.split_fixed_words(*from_bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(*from_bits, &da);
+                let output = self.slot(to_ty);
+                self.instruction(format!(
+                    "call void @tz_rat_to_numeric(ptr {output}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {})",
+                    numeric_kind(to_ty)
+                ));
+                return self.value(format!("load {}, ptr {output}", self.ty(to_ty)));
+            }
+            (Type::FixedPoint(from_bits, from_scale), Type::FixedPoint(to_bits, to_scale)) => {
+                let (Type::Length(fs), Type::Length(ts)) = (&**from_scale, &**to_scale) else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                if from_bits == to_bits && fs == ts {
+                    return value;
+                }
+                let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call i32 @tz_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits}, i32 {ts}, i32 0, i32 1)"
+                ));
+                return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
+            }
+            (from_ty, Type::FixedPoint(to_bits, to_scale)) => {
+                let Type::Length(ts) = **to_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let input = self.spill(from_ty, &value);
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_fix_from_numeric(ptr {lo_slot}, ptr {hi_slot}, ptr {input}, i32 {}, i32 {to_bits}, i32 {ts})",
+                    numeric_kind(from_ty)
+                ));
+                return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
+            }
+            (Type::FixedPoint(from_bits, from_scale), to_ty) => {
+                let Type::Length(fs) = **from_scale else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
+                let output = self.slot(to_ty);
+                self.instruction(format!(
+                    "call void @tz_fix_to_numeric(ptr {output}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {})",
+                    numeric_kind(to_ty)
+                ));
+                return self.value(format!("load {}, ptr {output}", self.ty(to_ty)));
+            }
+            (Type::Decimal(32), Type::Decimal(64)) => {
+                return self.value(format!("call i64 @tz_bid32_to_bid64(i32 {value})"));
+            }
+            (Type::Decimal(64), Type::Decimal(32)) => {
+                return self.value(format!("call i32 @tz_bid64_to_bid32(i64 {value})"));
+            }
+            (Type::Integer(from_bits, signed), Type::Decimal(to_bits @ (32 | 64))) => {
+                let sgn = i32::from(*signed);
+                if *from_bits == 128 {
+                    let lo = self.value(format!("trunc i128 {value} to i64"));
+                    let shifted = self.value(format!("lshr i128 {value}, 64"));
+                    let hi = self.value(format!("trunc i128 {shifted} to i64"));
+                    return self.value(format!(
+                        "call i{to_bits} @tz_bid{to_bits}_from_i128(i64 {lo}, i64 {hi}, i32 {sgn})"
+                    ));
+                }
+                let wide = if *from_bits == 64 {
+                    value
+                } else {
+                    let ext = if *signed { "sext" } else { "zext" };
+                    self.value(format!("{ext} i{from_bits} {value} to i64"))
+                };
+                return self.value(format!(
+                    "call i{to_bits} @tz_bid{to_bits}_from_i64(i64 {wide}, i32 {sgn})"
+                ));
+            }
+            (Type::Decimal(from_bits @ (32 | 64)), Type::Integer(to_bits, signed)) => {
+                let sgn = i32::from(*signed);
+                if *to_bits == 128 {
+                    let lo_slot = self.slot(&Type::Integer(64, false));
+                    let hi_slot = self.slot(&Type::Integer(64, false));
+                    self.instruction(format!(
+                        "call void @tz_bid{from_bits}_to_i128(ptr {lo_slot}, ptr {hi_slot}, i{from_bits} {value}, i32 {sgn})"
+                    ));
+                    let lo64 = self.value(format!("load i64, ptr {lo_slot}"));
+                    let hi64 = self.value(format!("load i64, ptr {hi_slot}"));
+                    let lo = self.value(format!("zext i64 {lo64} to i128"));
+                    let hi_ext = self.value(format!("zext i64 {hi64} to i128"));
+                    let hi = self.value(format!("shl i128 {hi_ext}, 64"));
+                    return self.value(format!("or i128 {hi}, {lo}"));
+                }
+                let wide = self.value(format!(
+                    "call i64 @tz_bid{from_bits}_to_i64(i{from_bits} {value}, i32 {to_bits}, i32 {sgn})"
+                ));
+                return if *to_bits == 64 {
+                    wide
+                } else {
+                    self.value(format!("trunc i64 {wide} to i{to_bits}"))
+                };
+            }
+            (Type::Decimal(from_bits @ (32 | 64)), Type::Binary(to_bits @ (32 | 64))) => {
+                let raw = self.value(format!(
+                    "call i{to_bits} @tz_bid{from_bits}_to_f{to_bits}(i{from_bits} {value})"
+                ));
+                return self.value(format!("bitcast i{to_bits} {raw} to {}", self.ty(to)));
+            }
+            (Type::Binary(from_bits @ (32 | 64)), Type::Decimal(to_bits @ (32 | 64))) => {
+                let raw = self.value(format!(
+                    "bitcast {} {value} to i{from_bits}",
+                    self.ty(&expression.ty)
+                ));
+                return self.value(format!(
+                    "call i{to_bits} @tz_bid{to_bits}_from_f{from_bits}(i{from_bits} {raw})"
+                ));
+            }
+            _ => {}
+        }
+        let input = self.spill(&expression.ty, &value);
+        let output = self.slot(to);
+        self.instruction(format!(
+            "call void @tz_soft_cast(ptr {output}, ptr {input}, i32 {}, i32 {})",
+            numeric_kind(&expression.ty),
+            numeric_kind(to)
+        ));
+        self.value(format!("load {}, ptr {output}", self.ty(to)))
+    }
+
+    pub(in crate::llvm) fn short_circuit(
+        &mut self,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+    ) -> String {
+        let left = self.expression(left);
+        let left_end = self.block.clone();
+        let evaluate_right = self.label();
+        let merge = self.label();
+        let shortcut = if operator == BinaryOp::And {
+            self.branch(&left, &evaluate_right, &merge);
+            "0"
+        } else {
+            self.branch(&left, &merge, &evaluate_right);
+            "1"
+        };
+        self.begin(&evaluate_right);
+        self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
+        let right = self.expression(right);
+        let right_end = self.block.clone();
+        self.jump(&merge);
+        self.begin(&merge);
+        self.value(format!(
+            "phi i1 [ {shortcut}, %{left_end} ], [ {right}, %{right_end} ]"
+        ))
+    }
+
+    pub(in crate::llvm) fn fixed_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        signature: &Type,
+    ) -> String {
+        use Builtin::*;
+        let Type::FixedPoint(bits, ref scale_ty) = instance.types[0] else {
+            unreachable!("Fixed builtin expects FixedPoint type");
+        };
+        let Type::Length(scale) = **scale_ty else {
+            unreachable!("specialization substitutes fixed-point scale");
+        };
+        let ty = format!("i{bits}");
+        let call_mul_div = |this: &mut Self, is_mul: bool, mode: i32| -> (String, String) {
+            if bits == 64 {
+                let st_slot = this.slot(&Type::Integer(32, true));
+                let helper = if is_mul {
+                    "tz_fix64_mul_mode"
+                } else {
+                    "tz_fix64_div_mode"
+                };
+                let val = this.value(format!(
+                    "call i64 @{helper}(i64 %arg0, i64 %arg1, i32 {scale}, i32 {mode}, ptr {st_slot})"
+                ));
+                let status = this.value(format!("load i32, ptr {st_slot}"));
+                (val, status)
+            } else {
+                let (alo, ahi) = this.split_fixed_words(128, "%arg0");
+                let (blo, bhi) = this.split_fixed_words(128, "%arg1");
+                let lo_slot = this.slot(&Type::Integer(64, false));
+                let hi_slot = this.slot(&Type::Integer(64, false));
+                let helper = if is_mul {
+                    "tz_fix128_mul_mode"
+                } else {
+                    "tz_fix128_div_mode"
+                };
+                let status = this.value(format!(
+                    "call i32 @{helper}(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 {mode})"
+                ));
+                let val = this.join_fixed_words(128, &lo_slot, &hi_slot);
+                (val, status)
+            }
+        };
+        match instance.builtin {
+            FixedFromRaw | FixedToRaw => "%arg0".to_owned(),
+            FixedScale => scale.to_string(),
+            FixedMulExact | FixedDivExact | FixedCheckedMul | FixedCheckedDiv => {
+                let is_mul = matches!(instance.builtin, FixedMulExact | FixedCheckedMul);
+                let mode = if matches!(instance.builtin, FixedMulExact | FixedDivExact) {
+                    2
+                } else {
+                    0
+                };
+                let (val, status) = call_mul_div(self, is_mul, mode);
+                let bad = self.value(format!("icmp ne i32 {status}, 0"));
+                let result = signature.after_arguments(2);
+                self.integer_none_on(&result, &bad);
+                self.integer_some(&result, &instance.types[0], &val)
+            }
+            FixedMulTrunc => call_mul_div(self, true, 1).0,
+            FixedDivTrunc => {
+                let non_zero = self.value(format!("icmp ne {ty} %arg1, 0"));
+                self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                call_mul_div(self, false, 1).0
+            }
+            FixedSaturatingMul => call_mul_div(self, true, 3).0,
+            FixedCheckedAdd | FixedCheckedSub | FixedCheckedNeg => {
+                let (op, left, right, arity) = match instance.builtin {
+                    FixedCheckedAdd => ("add", "%arg0", "%arg1", 2),
+                    FixedCheckedSub => ("sub", "%arg0", "%arg1", 2),
+                    _ => ("sub", "0", "%arg0", 1),
+                };
+                let (val, ovf) = self.checked_integer_arithmetic(bits, true, op, left, right);
+                let result = signature.after_arguments(arity);
+                self.integer_none_on(&result, &ovf);
+                self.integer_some(&result, &instance.types[0], &val)
+            }
+            FixedSaturatingAdd | FixedSaturatingSub => {
+                let op = if instance.builtin == FixedSaturatingAdd {
+                    "add"
+                } else {
+                    "sub"
+                };
+                let name = format!("@llvm.s{op}.sat.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, {ty})"));
+                self.value(format!("call {ty} {name}({ty} %arg0, {ty} %arg1)"))
+            }
+            FixedWrappingAdd => self.value(format!("add {ty} %arg0, %arg1")),
+            FixedWrappingSub => self.value(format!("sub {ty} %arg0, %arg1")),
+            FixedAbs => {
+                let name = format!("@llvm.abs.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, i1 immarg)"));
+                self.value(format!("call {ty} {name}({ty} %arg0, i1 false)"))
+            }
+            FixedMin | FixedMax => {
+                let op = if instance.builtin == FixedMin {
+                    "smin"
+                } else {
+                    "smax"
+                };
+                let name = format!("@llvm.{op}.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, {ty})"));
+                self.value(format!("call {ty} {name}({ty} %arg0, {ty} %arg1)"))
+            }
+            FixedClamp => {
+                // `Fixed.clamp low high value`: `%arg0` = low, `%arg1` = high, `%arg2` = value.
+                let ordered = self.value(format!("icmp sle {ty} %arg0, %arg1"));
+                self.guard(&ordered, TrapKind::NumericRuntime);
+                let smin = format!("@llvm.smin.{ty}");
+                let smax = format!("@llvm.smax.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {smin}({ty}, {ty})"));
+                self.intrinsics
+                    .insert(format!("declare {ty} {smax}({ty}, {ty})"));
+                let raised = self.value(format!("call {ty} {smax}({ty} %arg2, {ty} %arg0)"));
+                self.value(format!("call {ty} {smin}({ty} {raised}, {ty} %arg1)"))
+            }
+            FixedFloor | FixedCeil | FixedTrunc | FixedRound | FixedRoundEven => {
+                if scale == 0 {
+                    return "%arg0".to_owned();
+                }
+                let mode = match instance.builtin {
+                    FixedFloor => 0,
+                    FixedCeil => 1,
+                    FixedTrunc => 2,
+                    FixedRound => 3,
+                    _ => 4,
+                };
+                let (in_lo, in_hi) = self.split_fixed_words(bits, "%arg0");
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_fix_round_unit(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {mode})"
+                ));
+                self.join_fixed_words(bits, &lo_slot, &hi_slot)
+            }
+            FixedRescaleExact | FixedRescaleRoundEven | FixedRescaleTrunc => {
+                let Type::FixedPoint(to_bits, ref to_scale_ty) = instance.types[1] else {
+                    unreachable!("FixedRescale target is FixedPoint");
+                };
+                let Type::Length(to_scale) = **to_scale_ty else {
+                    unreachable!("specialization substitutes fixed-point scale");
+                };
+                let mode = match instance.builtin {
+                    FixedRescaleRoundEven => 0,
+                    FixedRescaleTrunc => 1,
+                    _ => 2,
+                };
+                let (in_lo, in_hi) = self.split_fixed_words(bits, "%arg0");
+                let lo_slot = self.slot(&Type::Integer(64, false));
+                let hi_slot = self.slot(&Type::Integer(64, false));
+                let status = self.value(format!(
+                    "call i32 @tz_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {to_bits}, i32 {to_scale}, i32 {mode}, i32 0)"
+                ));
+                let val = self.join_fixed_words(to_bits, &lo_slot, &hi_slot);
+                let bad = self.value(format!("icmp ne i32 {status}, 0"));
+                let result = signature.after_arguments(1);
+                self.integer_none_on(&result, &bad);
+                self.integer_some(&result, &instance.types[1], &val)
+            }
+            FixedScalarDiv => {
+                let non_zero = self.value(format!("icmp ne {ty} %arg1, 0"));
+                self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                if bits == 64 {
+                    let st_slot = self.slot(&Type::Integer(32, true));
+                    self.value(format!(
+                        "call i64 @tz_fix64_div_mode(i64 %arg0, i64 %arg1, i32 0, i32 0, ptr {st_slot})"
+                    ))
+                } else {
+                    let (alo, ahi) = self.split_fixed_words(128, "%arg0");
+                    let (blo, bhi) = self.split_fixed_words(128, "%arg1");
+                    let lo_slot = self.slot(&Type::Integer(64, false));
+                    let hi_slot = self.slot(&Type::Integer(64, false));
+                    self.instruction(format!(
+                        "call i32 @tz_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 0, i32 0)"
+                    ));
+                    self.join_fixed_words(128, &lo_slot, &hi_slot)
+                }
+            }
+            _ => unreachable!("Fixed builtin handled"),
+        }
+    }
+
+    pub(in crate::llvm) fn call_rat_out<F>(&mut self, bits: u16, emit_call: F) -> String
+    where
+        F: FnOnce(&mut Self, &str, &str, &str, &str),
+    {
+        let nlo = self.slot(&Type::Integer(64, false));
+        let nhi = self.slot(&Type::Integer(64, false));
+        let dlo = self.slot(&Type::Integer(64, false));
+        let dhi = self.slot(&Type::Integer(64, false));
+        emit_call(self, &nlo, &nhi, &dlo, &dhi);
+        let rn = self.join_fixed_words(bits, &nlo, &nhi);
+        let rd = self.join_fixed_words(bits, &dlo, &dhi);
+        let p0 = self.value(format!(
+            "insertvalue {{ i{bits}, i{bits} }} undef, i{bits} {rn}, 0"
+        ));
+        self.value(format!(
+            "insertvalue {{ i{bits}, i{bits} }} {p0}, i{bits} {rd}, 1"
+        ))
+    }
+
+    pub(in crate::llvm) fn rational_op_with_overflow(
+        &mut self,
+        bits: u16,
+        op: u8,
+        lhs: &str,
+        rhs: &str,
+    ) -> (String, String) {
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        if matches!(op, 3 | 4) {
+            let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+            let nz = self.value(format!("icmp ne i{bits} {nb}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        }
+        if op <= 3 {
+            let sym = format!("@tz.rat.op{op}.b{bits}");
+            let res_pair = self.value(format!(
+                "call {{ {pair_ty}, i1 }} {sym}({pair_ty} {lhs}, {pair_ty} {rhs})"
+            ));
+            let val = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 0"));
+            let ovf = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 1"));
+            return (val, ovf);
+        }
+        let na = self.value(format!("extractvalue {pair_ty} {lhs}, 0"));
+        let da = self.value(format!("extractvalue {pair_ty} {lhs}, 1"));
+        let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+        let db = self.value(format!("extractvalue {pair_ty} {rhs}, 1"));
+        if bits == 64 {
+            let sn_slot = self.slot(&Type::I64);
+            let sd_slot = self.slot(&Type::I64);
+            let st = self.value(format!(
+                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {na}, i64 {da}, i64 {nb}, i64 {db}, i32 {op})"
+            ));
+            let rn = self.value(format!("load i64, ptr {sn_slot}"));
+            let rd = self.value(format!("load i64, ptr {sd_slot}"));
+            let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+            let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+            let ovf = self.value(format!("icmp ne i32 {st}, 0"));
+            (p1, ovf)
+        } else {
+            let (alo, ahi) = self.split_fixed_words(128, &na);
+            let (dalo, dahi) = self.split_fixed_words(128, &da);
+            let (blo, bhi) = self.split_fixed_words(128, &nb);
+            let (dblo, dbhi) = self.split_fixed_words(128, &db);
+            let mut st_val = String::new();
+            let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                st_val = this.value(format!(
+                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op})"
+                ));
+            });
+            let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
+            (val, ovf)
+        }
+    }
+
+    pub(in crate::llvm) fn rational_scalar_op_with_overflow(
+        &mut self,
+        bits: u16,
+        mode: i32,
+        rat_val: &str,
+        int_val: &str,
+    ) -> (String, String) {
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        if mode == 4 {
+            let nz = self.value(format!("icmp ne i{bits} {int_val}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        } else if mode == 5 {
+            let r_na = self.value(format!("extractvalue {pair_ty} {rat_val}, 0"));
+            let nz = self.value(format!("icmp ne i{bits} {r_na}, 0"));
+            self.guard(&nz, TrapKind::IntegerDivisionByZero);
+        }
+        let min_val = format!("-{}", 1u128 << (bits - 1));
+        let is_min = self.value(format!("icmp eq i{bits} {int_val}, {min_val}"));
+        let fast_lbl = self.label();
+        let slow_lbl = self.label();
+        let merge_lbl = self.label();
+        self.branch(&is_min, &slow_lbl, &fast_lbl);
+
+        // Non-MIN integer fits directly in `{ int_val, 1 }` and uses `@tz.rat.op*`.
+        self.begin(&fast_lbl);
+        let ip0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {int_val}, 0"));
+        let ip1 = self.value(format!("insertvalue {pair_ty} {ip0}, i{bits} 1, 1"));
+        let (op_code, left, right) = match mode {
+            0 => (0u8, rat_val, ip1.as_str()),
+            1 => (1u8, rat_val, ip1.as_str()),
+            2 => (1u8, ip1.as_str(), rat_val),
+            3 => (2u8, rat_val, ip1.as_str()),
+            4 => (3u8, rat_val, ip1.as_str()),
+            5 => (3u8, ip1.as_str(), rat_val),
+            _ => unreachable!(),
+        };
+        let (f_val, f_ovf) = self.rational_op_with_overflow(bits, op_code, left, right);
+        let fast_end = self.block.clone();
+        self.jump(&merge_lbl);
+
+        // `i64::MIN` / `i128::MIN` goes through `@tz_rat*_op` which handles full unsigned magnitude `2^(bits-1)`.
+        self.begin(&slow_lbl);
+        let r_na = self.value(format!("extractvalue {pair_ty} {rat_val}, 0"));
+        let r_da = self.value(format!("extractvalue {pair_ty} {rat_val}, 1"));
+        let one = "1";
+        let (sna, sda, snb, sdb) = match mode {
+            0 | 1 | 3 | 4 => (r_na.as_str(), r_da.as_str(), int_val, one),
+            2 | 5 => (int_val, one, r_na.as_str(), r_da.as_str()),
+            _ => unreachable!(),
+        };
+        let (s_val, s_ovf) = if bits == 64 {
+            let sn_slot = self.slot(&Type::I64);
+            let sd_slot = self.slot(&Type::I64);
+            let st = self.value(format!(
+                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_code})"
+            ));
+            let rn = self.value(format!("load i64, ptr {sn_slot}"));
+            let rd = self.value(format!("load i64, ptr {sd_slot}"));
+            let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+            let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+            let ovf = self.value(format!("icmp ne i32 {st}, 0"));
+            (p1, ovf)
+        } else {
+            let (alo, ahi) = self.split_fixed_words(128, sna);
+            let (dalo, dahi) = self.split_fixed_words(128, sda);
+            let (blo, bhi) = self.split_fixed_words(128, snb);
+            let (dblo, dbhi) = self.split_fixed_words(128, sdb);
+            let mut st_val = String::new();
+            let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                st_val = this.value(format!(
+                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_code})"
+                ));
+            });
+            let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
+            (val, ovf)
+        };
+        let slow_end = self.block.clone();
+        self.jump(&merge_lbl);
+
+        self.begin(&merge_lbl);
+        let val = self.value(format!(
+            "phi {pair_ty} [ {f_val}, %{fast_end} ], [ {s_val}, %{slow_end} ]"
+        ));
+        let ovf = self.value(format!(
+            "phi i1 [ {f_ovf}, %{fast_end} ], [ {s_ovf}, %{slow_end} ]"
+        ));
+        (val, ovf)
+    }
+
+    pub(in crate::llvm) fn rational_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        signature: &Type,
+    ) -> String {
+        use Builtin::*;
+        let Type::Rational(bits) = instance.types[0] else {
+            unreachable!("Rational builtin expects Rational type");
+        };
+        let pair_ty = format!("{{ i{bits}, i{bits} }}");
+        let canonical_arg = |this: &mut Self, arg: &str| -> (String, String) {
+            let na = this.value(format!("extractvalue {pair_ty} {arg}, 0"));
+            let da = this.value(format!("extractvalue {pair_ty} {arg}, 1"));
+            if bits == 64 {
+                let cn_s = this.slot(&Type::I64);
+                let cd_s = this.slot(&Type::I64);
+                this.instruction(format!(
+                    "call void @tz_rat64_canonical(ptr {cn_s}, ptr {cd_s}, i64 {na}, i64 {da})"
+                ));
+                (
+                    this.value(format!("load i64, ptr {cn_s}")),
+                    this.value(format!("load i64, ptr {cd_s}")),
+                )
+            } else {
+                let (nlo, nhi) = this.split_fixed_words(128, &na);
+                let (dlo, dhi) = this.split_fixed_words(128, &da);
+                let cn_lo = this.slot(&Type::Integer(64, false));
+                let cn_hi = this.slot(&Type::Integer(64, false));
+                let cd_lo = this.slot(&Type::Integer(64, false));
+                let cd_hi = this.slot(&Type::Integer(64, false));
+                this.instruction(format!(
+                    "call void @tz_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                ));
+                (
+                    this.join_fixed_words(128, &cn_lo, &cn_hi),
+                    this.join_fixed_words(128, &cd_lo, &cd_hi),
+                )
+            }
+        };
+        match instance.builtin {
+            RationalMake | RationalCheckedMake => {
+                let mut status = String::new();
+                let val = if bits == 64 {
+                    let out_n = self.slot(&Type::I64);
+                    let out_d = self.slot(&Type::I64);
+                    status = self.value(format!(
+                        "call i32 @tz_rat64_make(ptr {out_n}, ptr {out_d}, i64 %arg0, i64 %arg1)"
+                    ));
+                    let rn = self.value(format!("load i64, ptr {out_n}"));
+                    let rd = self.value(format!("load i64, ptr {out_d}"));
+                    let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+                    self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"))
+                } else {
+                    let (nlo, nhi) = self.split_fixed_words(128, "%arg0");
+                    let (dlo, dhi) = self.split_fixed_words(128, "%arg1");
+                    self.call_rat_out(128, |this, onlo, onhi, odlo, odhi| {
+                        status = this.value(format!(
+                            "call i32 @tz_rat128_make(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                        ));
+                    })
+                };
+                if instance.builtin == RationalMake {
+                    let non_zero = self.value(format!("icmp ne i32 {status}, 3"));
+                    self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                    let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                    self.guard(&ok, TrapKind::RationalOverflow);
+                    val
+                } else {
+                    let bad = self.value(format!("icmp ne i32 {status}, 0"));
+                    let result = signature.after_arguments(2);
+                    self.integer_none_on(&result, &bad);
+                    self.integer_some(&result, &instance.types[0], &val)
+                }
+            }
+            RationalNum => canonical_arg(self, "%arg0").0,
+            RationalDen => canonical_arg(self, "%arg0").1,
+            RationalToPair => {
+                let (cn, cd) = canonical_arg(self, "%arg0");
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {cn}, 0"));
+                self.value(format!("insertvalue {pair_ty} {p0}, i{bits} {cd}, 1"))
+            }
+            RationalReciprocal | RationalCheckedReciprocal => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                if instance.builtin == RationalReciprocal {
+                    let nz = self.value(format!("icmp ne i{bits} {na}, 0"));
+                    self.guard(&nz, TrapKind::IntegerDivisionByZero);
+                } else {
+                    let is_zero = self.value(format!("icmp eq i{bits} {na}, 0"));
+                    let result = signature.after_arguments(1);
+                    self.integer_none_on(&result, &is_zero);
+                }
+                let neg = self.value(format!("icmp slt i{bits} {na}, 0"));
+                let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                let abs_na = self.value(format!("select i1 {neg}, i{bits} {neg_na}, i{bits} {na}"));
+                let neg_da = self.value(format!("sub i{bits} 0, {da}"));
+                let rn = self.value(format!("select i1 {neg}, i{bits} {neg_da}, i{bits} {da}"));
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {rn}, 0"));
+                let val = self.value(format!("insertvalue {pair_ty} {p0}, i{bits} {abs_na}, 1"));
+                if instance.builtin == RationalReciprocal {
+                    val
+                } else {
+                    let result = signature.after_arguments(1);
+                    self.integer_some(&result, &instance.types[0], &val)
+                }
+            }
+            RationalAbs => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let neg = self.value(format!("icmp slt i{bits} {na}, 0"));
+                let neg_na = self.value(format!("sub i{bits} 0, {na}"));
+                let abs_na = self.value(format!("select i1 {neg}, i{bits} {neg_na}, i{bits} {na}"));
+                self.value(format!("insertvalue {pair_ty} %arg0, i{bits} {abs_na}, 0"))
+            }
+            RationalPowi => {
+                let na = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg1, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let mut status = String::new();
+                let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
+                    status = this.value(format!(
+                        "call i32 @tz_rat_powi(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 %arg0)"
+                    ));
+                });
+                let non_zero = self.value(format!("icmp ne i32 {status}, 3"));
+                self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                self.guard(&ok, TrapKind::RationalOverflow);
+                val
+            }
+            RationalFloor | RationalCeil | RationalTrunc | RationalRound | RationalRoundEven => {
+                let mode = match instance.builtin {
+                    RationalFloor => 0,
+                    RationalCeil => 1,
+                    RationalTrunc => 2,
+                    RationalRound => 3,
+                    RationalRoundEven => 4,
+                    _ => unreachable!(),
+                };
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let lo_s = self.slot(&Type::Integer(64, false));
+                let hi_s = self.slot(&Type::Integer(64, false));
+                self.instruction(format!(
+                    "call void @tz_rat_round_unit(ptr {lo_s}, ptr {hi_s}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {mode})"
+                ));
+                let q = self.join_fixed_words(bits, &lo_s, &hi_s);
+                let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {q}, 0"));
+                self.value(format!("insertvalue {pair_ty} {p0}, i{bits} 1, 1"))
+            }
+            RationalCheckedAdd | RationalCheckedSub | RationalCheckedMul | RationalCheckedDiv => {
+                if instance.builtin == RationalCheckedDiv {
+                    let nb = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                    let is_zero = self.value(format!("icmp eq i{bits} {nb}, 0"));
+                    let result = signature.after_arguments(2);
+                    self.integer_none_on(&result, &is_zero);
+                }
+                let op = match instance.builtin {
+                    RationalCheckedAdd => 0,
+                    RationalCheckedSub => 1,
+                    RationalCheckedMul => 2,
+                    RationalCheckedDiv => 3,
+                    _ => unreachable!(),
+                };
+                let sym = format!("@tz.rat.op{op}.b{bits}");
+                let res_pair = self.value(format!(
+                    "call {{ {pair_ty}, i1 }} {sym}({pair_ty} %arg0, {pair_ty} %arg1)"
+                ));
+                let val = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 0"));
+                let ovf = self.value(format!("extractvalue {{ {pair_ty}, i1 }} {res_pair}, 1"));
+                let result = signature.after_arguments(2);
+                self.integer_none_on(&result, &ovf);
+                self.integer_some(&result, &instance.types[0], &val)
+            }
+            RationalApproximate => {
+                let (mlo, mhi) = self.split_fixed_words(bits, "%arg0");
+                let na = self.value(format!("extractvalue {pair_ty} %arg1, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg1, 1"));
+                let (nlo, nhi) = self.split_fixed_words(bits, &na);
+                let (dlo, dhi) = self.split_fixed_words(bits, &da);
+                let mut status = String::new();
+                let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
+                    status = this.value(format!(
+                        "call i32 @tz_rat_approximate(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i64 {mlo}, i64 {mhi}, i32 {bits})"
+                    ));
+                });
+                let ok = self.value(format!("icmp eq i32 {status}, 0"));
+                self.guard(&ok, TrapKind::NumericRuntime);
+                val
+            }
+            RationalScalarOp => {
+                // Modes 0..=5 passed as constant i32 %arg2 from `std/Rational.tz`.
+                let na = self.value(format!("extractvalue {pair_ty} %arg0, 0"));
+                let da = self.value(format!("extractvalue {pair_ty} %arg0, 1"));
+                // Check division by zero for mode 4 (`r / i`) and mode 5 (`i / r`).
+                let is_m4 = self.value("icmp eq i32 %arg2, 4");
+                let i_zero = self.value(format!("icmp eq i{bits} %arg1, 0"));
+                let bad4 = self.value(format!("and i1 {is_m4}, {i_zero}"));
+                let is_m5 = self.value("icmp eq i32 %arg2, 5");
+                let r_zero = self.value(format!("icmp eq i{bits} {na}, 0"));
+                let bad5 = self.value(format!("and i1 {is_m5}, {r_zero}"));
+                let div_zero = self.value(format!("or i1 {bad4}, {bad5}"));
+                let nz = self.value(format!("xor i1 {div_zero}, true"));
+                self.guard(&nz, TrapKind::IntegerDivisionByZero);
+
+                // Map mode (0=add, 1=r-i, 2=i-r, 3=mul, 4=r/i, 5=i/r) to `op` and operand order.
+                let rev = self.value("icmp eq i32 %arg2, 2");
+                let rev5 = self.value("icmp eq i32 %arg2, 5");
+                let is_rev = self.value(format!("or i1 {rev}, {rev5}"));
+                let sna = self.value(format!("select i1 {is_rev}, i{bits} %arg1, i{bits} {na}"));
+                let sda = self.value(format!("select i1 {is_rev}, i{bits} 1, i{bits} {da}"));
+                let snb = self.value(format!("select i1 {is_rev}, i{bits} {na}, i{bits} %arg1"));
+                let sdb = self.value(format!("select i1 {is_rev}, i{bits} {da}, i{bits} 1"));
+                let is_add = self.value("icmp eq i32 %arg2, 0");
+                let is_mul = self.value("icmp eq i32 %arg2, 3");
+                let is_div = self.value("icmp sge i32 %arg2, 4");
+                let op1 = self.value(format!("select i1 {is_add}, i32 0, i32 1"));
+                let op2 = self.value(format!("select i1 {is_mul}, i32 2, i32 {op1}"));
+                let op_c = self.value(format!("select i1 {is_div}, i32 3, i32 {op2}"));
+
+                let min_val = format!("-{}", 1u128 << (bits - 1));
+                let is_min = self.value(format!("icmp eq i{bits} %arg1, {min_val}"));
+                let fast_add = self.label();
+                let fast_sub = self.label();
+                let fast_mul = self.label();
+                let fast_div = self.label();
+                let dispatch_lbl = self.label();
+                let slow_lbl = self.label();
+                let merge_lbl = self.label();
+                self.branch(&is_min, &slow_lbl, &dispatch_lbl);
+
+                self.begin(&dispatch_lbl);
+                let lp0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {sna}, 0"));
+                let lhs_p = self.value(format!("insertvalue {pair_ty} {lp0}, i{bits} {sda}, 1"));
+                let rp0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {snb}, 0"));
+                let rhs_p = self.value(format!("insertvalue {pair_ty} {rp0}, i{bits} {sdb}, 1"));
+                self.instruction(format!(
+                    "switch i32 {op_c}, label %{fast_div} [ i32 0, label %{fast_add} i32 1, label %{fast_sub} i32 2, label %{fast_mul} ]"
+                ));
+
+                let mut fast_arms = Vec::with_capacity(4);
+                for (op_idx, lbl) in [
+                    (0u8, &fast_add),
+                    (1u8, &fast_sub),
+                    (2u8, &fast_mul),
+                    (3u8, &fast_div),
+                ] {
+                    self.begin(lbl);
+                    let (fv, fovf) = self.rational_op_with_overflow(bits, op_idx, &lhs_p, &rhs_p);
+                    let end_lbl = self.block.clone();
+                    self.jump(&merge_lbl);
+                    fast_arms.push((fv, fovf, end_lbl));
+                }
+
+                self.begin(&slow_lbl);
+                let (s_val, st) = if bits == 64 {
+                    let sn_s = self.slot(&Type::I64);
+                    let sd_s = self.slot(&Type::I64);
+                    let st = self.value(format!(
+                        "call i32 @tz_rat64_op(ptr {sn_s}, ptr {sd_s}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_c})"
+                    ));
+                    let rn = self.value(format!("load i64, ptr {sn_s}"));
+                    let rd = self.value(format!("load i64, ptr {sd_s}"));
+                    let p0 = self.value(format!("insertvalue {pair_ty} undef, i64 {rn}, 0"));
+                    let p1 = self.value(format!("insertvalue {pair_ty} {p0}, i64 {rd}, 1"));
+                    (p1, st)
+                } else {
+                    let (alo, ahi) = self.split_fixed_words(128, &sna);
+                    let (dalo, dahi) = self.split_fixed_words(128, &sda);
+                    let (blo, bhi) = self.split_fixed_words(128, &snb);
+                    let (dblo, dbhi) = self.split_fixed_words(128, &sdb);
+                    let mut st_v = String::new();
+                    let v = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
+                        st_v = this.value(format!(
+                            "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_c})"
+                        ));
+                    });
+                    (v, st_v)
+                };
+                let s_ovf = self.value(format!("icmp ne i32 {st}, 0"));
+                let slow_end = self.block.clone();
+                self.jump(&merge_lbl);
+
+                self.begin(&merge_lbl);
+                let mut val_phi = format!("phi {pair_ty} ");
+                let mut ovf_phi = String::from("phi i1 ");
+                for (fv, fovf, lbl) in &fast_arms {
+                    let _ = write!(val_phi, "[ {fv}, %{lbl} ], ");
+                    let _ = write!(ovf_phi, "[ {fovf}, %{lbl} ], ");
+                }
+                let _ = write!(val_phi, "[ {s_val}, %{slow_end} ]");
+                let _ = write!(ovf_phi, "[ {s_ovf}, %{slow_end} ]");
+                let val = self.value(val_phi);
+                let ovf = self.value(ovf_phi);
+                let ok = self.value(format!("xor i1 {ovf}, true"));
+                self.guard(&ok, TrapKind::RationalOverflow);
+                val
+            }
+            _ => unreachable!("Rational builtin handled"),
+        }
+    }
+
+    pub(in crate::llvm) fn split_fixed_words(
+        &mut self,
+        bits: u16,
+        value: &str,
+    ) -> (String, String) {
+        if bits == 64 {
+            (value.to_owned(), "0".to_owned())
+        } else {
+            let lo = self.value(format!("trunc i128 {value} to i64"));
+            let shifted = self.value(format!("lshr i128 {value}, 64"));
+            let hi = self.value(format!("trunc i128 {shifted} to i64"));
+            (lo, hi)
+        }
+    }
+
+    pub(in crate::llvm) fn join_fixed_words(
+        &mut self,
+        bits: u16,
+        lo_slot: &str,
+        hi_slot: &str,
+    ) -> String {
+        let lo64 = self.value(format!("load i64, ptr {lo_slot}"));
+        if bits == 64 {
+            lo64
+        } else {
+            let hi64 = self.value(format!("load i64, ptr {hi_slot}"));
+            let lo = self.value(format!("zext i64 {lo64} to i128"));
+            let hi_ext = self.value(format!("zext i64 {hi64} to i128"));
+            let hi = self.value(format!("shl i128 {hi_ext}, 64"));
+            self.value(format!("or i128 {hi}, {lo}"))
+        }
+    }
+
+    pub(in crate::llvm) fn fixed_mul_with_overflow(
+        &mut self,
+        bits: u16,
+        scale: u8,
+        lhs: &str,
+        rhs: &str,
+    ) -> (String, String) {
+        if scale == 0 {
+            return self.checked_integer_arithmetic(bits, true, "mul", lhs, rhs);
+        }
+        if bits == 64 {
+            let pair = self.value(format!(
+                "call {{ i64, i1 }} @tz.fix64.mul.s{scale}(i64 {lhs}, i64 {rhs})"
+            ));
+            let res = self.value(format!("extractvalue {{ i64, i1 }} {pair}, 0"));
+            let ovf = self.value(format!("extractvalue {{ i64, i1 }} {pair}, 1"));
+            return (res, ovf);
+        }
+        let (alo, ahi) = self.split_fixed_words(128, lhs);
+        let (blo, bhi) = self.split_fixed_words(128, rhs);
+        let lo_slot = self.slot(&Type::Integer(64, false));
+        let hi_slot = self.slot(&Type::Integer(64, false));
+        let status = self.value(format!(
+            "call i32 @tz_fix128_mul_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
+        ));
+        let res = self.join_fixed_words(128, &lo_slot, &hi_slot);
+        let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+        (res, ovf)
+    }
+
+    pub(in crate::llvm) fn fixed_div_with_overflow(
+        &mut self,
+        bits: u16,
+        scale: u8,
+        lhs: &str,
+        rhs: &str,
+    ) -> (String, String) {
+        let non_zero = self.value(format!("icmp ne i{bits} {rhs}, 0"));
+        self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+        if bits == 64 {
+            let st_slot = self.slot(&Type::Integer(32, true));
+            let res = self.value(format!(
+                "call i64 @tz_fix64_div_mode(i64 {lhs}, i64 {rhs}, i32 {scale}, i32 0, ptr {st_slot})"
+            ));
+            let status = self.value(format!("load i32, ptr {st_slot}"));
+            let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+            return (res, ovf);
+        }
+        let (alo, ahi) = self.split_fixed_words(128, lhs);
+        let (blo, bhi) = self.split_fixed_words(128, rhs);
+        let lo_slot = self.slot(&Type::Integer(64, false));
+        let hi_slot = self.slot(&Type::Integer(64, false));
+        let status = self.value(format!(
+            "call i32 @tz_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
+        ));
+        let res = self.join_fixed_words(128, &lo_slot, &hi_slot);
+        let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+        (res, ovf)
+    }
+
+    pub(in crate::llvm) fn binary(
+        &mut self,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+    ) -> String {
+        use BinaryOp::*;
+        if left.ty.is_string() {
+            if operator == Add {
+                if let (Some(mut a), Some(b)) = (
+                    frame::literal_concat(left, self.module),
+                    frame::literal_concat(right, self.module),
+                ) {
+                    frame::append_literal(&mut a, b);
+                    return self.expression(&TypedExpr {
+                        kind: TypedExprKind::String(a),
+                        ty: left.ty.clone(),
+                        span: self.current_span,
+                    });
+                }
+            }
+            let left_borrowed = matches!(left.kind, TypedExprKind::ReferenceOperand(_));
+            let right_borrowed = matches!(right.kind, TypedExprKind::ReferenceOperand(_));
+            let take_left = operator == Add && !left_borrowed;
+            let take_right = operator == Add && !right_borrowed;
+            // Concatenation reads both operands and then destroys owned ones; borrowed reference
+            // operands (`ReferenceOperand`) are read in place and never appended into or freed (A40).
+            let (lhs, left_frames) = if take_left {
+                self.take_operand(left)
+            } else {
+                self.read_operand(left)
+            };
+            let (rhs, right_frames) = if take_right {
+                self.take_operand(right)
+            } else {
+                self.read_operand(right)
+            };
+            let ty = self.ty(&left.ty);
+            let runtime = &ty[1..];
+            let result = match operator {
+                Add => {
+                    let operation = if take_left && left_frames.is_empty() {
+                        "append"
+                    } else {
+                        "concat"
+                    };
+                    self.value(format!(
+                        "call {ty} @{runtime}.{operation}({ty} {lhs}, {ty} {rhs})"
+                    ))
+                }
+                Equal | NotEqual => {
+                    self.value(format!("call i1 @{runtime}.equal({ty} {lhs}, {ty} {rhs})"))
+                }
+                Less | LessEqual | Greater | GreaterEqual => {
+                    let order = self.value(format!(
+                        "call i32 @{runtime}.compare({ty} {lhs}, {ty} {rhs})"
+                    ));
+                    let predicate = match operator {
+                        Less => "slt",
+                        LessEqual => "sle",
+                        Greater => "sgt",
+                        GreaterEqual => "sge",
+                        _ => unreachable!(),
+                    };
+                    self.value(format!("icmp {predicate} i32 {order}, 0"))
+                }
+                _ => unreachable!("string operator checked"),
+            };
+            if take_left {
+                if left_frames.is_empty() {
+                    self.forget_temporary(&lhs);
+                } else {
+                    self.drop_framed(&left.ty, &lhs, &left_frames);
+                }
+            } else {
+                self.release_operand(left, &lhs, &left_frames);
+            }
+            if take_right {
+                self.drop_framed(&right.ty, &rhs, &right_frames);
+            } else {
+                self.release_operand(right, &rhs, &right_frames);
+            }
+            return if operator == NotEqual {
+                self.value(format!("xor i1 {result}, 1"))
+            } else {
+                result
+            };
+        }
+        let lhs = self.expression(left);
+        let mut rhs = self.expression(right);
+        if let Type::Simd(vector) = left.ty {
+            return self.simd_binary(operator, vector, &lhs, &rhs);
+        }
+        if operator == Power {
+            let span = self.current_span;
+            let anchor = self.overflow_anchor(span, left.span.end, right.span.start, "**");
+            return self.power(&left.ty, &lhs, &rhs, false, anchor);
+        }
+        let ty = self.ty(&left.ty);
+        if matches!(left.ty, Type::Binary(16)) && self.globals.f16.arithmetic() {
+            return self.half_binary(operator, &lhs, &rhs);
+        }
+        if let Type::Rational(bits) = left.ty {
+            match operator {
+                Add | Subtract | Multiply | Divide | Remainder => {
+                    let op = match operator {
+                        Add => 0,
+                        Subtract => 1,
+                        Multiply => 2,
+                        Divide => 3,
+                        Remainder => 4,
+                        _ => unreachable!(),
+                    };
+                    let (val, ovf) = self.rational_op_with_overflow(bits, op, &lhs, &rhs);
+                    let ok = self.value(format!("xor i1 {ovf}, true"));
+                    self.guard(&ok, TrapKind::RationalOverflow);
+                    return val;
+                }
+                Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
+                    let pred = match operator {
+                        Equal => "eq",
+                        NotEqual => "ne",
+                        Less => "slt",
+                        LessEqual => "sle",
+                        Greater => "sgt",
+                        _ => "sge",
+                    };
+                    let pair_ty = format!("{{ i{bits}, i{bits} }}");
+                    let na = self.value(format!("extractvalue {pair_ty} {lhs}, 0"));
+                    let da = self.value(format!("extractvalue {pair_ty} {lhs}, 1"));
+                    let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
+                    let db = self.value(format!("extractvalue {pair_ty} {rhs}, 1"));
+                    if bits == 64 {
+                        let na128 = self.value(format!("sext i64 {na} to i128"));
+                        let da128 = self.value(format!("sext i64 {da} to i128"));
+                        let nb128 = self.value(format!("sext i64 {nb} to i128"));
+                        let db128 = self.value(format!("sext i64 {db} to i128"));
+                        let p1 = self.value(format!("mul nsw i128 {na128}, {db128}"));
+                        let p2 = self.value(format!("mul nsw i128 {nb128}, {da128}"));
+                        return self.value(format!("icmp {pred} i128 {p1}, {p2}"));
+                    }
+                    let (alo, ahi) = self.split_fixed_words(128, &na);
+                    let (dalo, dahi) = self.split_fixed_words(128, &da);
+                    let (blo, bhi) = self.split_fixed_words(128, &nb);
+                    let (dblo, dbhi) = self.split_fixed_words(128, &db);
+                    let cmp = self.value(format!(
+                        "call i32 @tz_rat128_cmp(i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi})"
+                    ));
+                    return self.value(format!("icmp {pred} i32 {cmp}, 0"));
+                }
+                _ => unreachable!("rational operator checked"),
+            }
+        }
+        if let Type::FixedPoint(bits, ref scale_ty) = left.ty {
+            let Type::Length(scale) = **scale_ty else {
+                unreachable!("specialization substitutes fixed-point scale");
+            };
+            let scale = scale as u8;
+            let span = self.current_span;
+            match operator {
+                Add | Subtract => {
+                    let (op, sym, insn) = if operator == Add {
+                        (overflow::Operation::Add, "+", "add")
+                    } else {
+                        (overflow::Operation::Subtract, "-", "sub")
+                    };
+                    let anchor = self.overflow_anchor(span, left.span.end, right.span.start, sym);
+                    self.overflow_check(op, &left.ty, span, anchor, &lhs, &rhs);
+                    return self.value(format!("{insn} i{bits} {lhs}, {rhs}"));
+                }
+                Multiply => {
+                    let anchor = self.overflow_anchor(span, left.span.end, right.span.start, "*");
+                    let (res, ovf) = self.fixed_mul_with_overflow(bits, scale, &lhs, &rhs);
+                    self.overflow_flag(overflow::Operation::Multiply, &left.ty, span, anchor, &ovf);
+                    return res;
+                }
+                Divide => {
+                    let anchor = self.overflow_anchor(span, left.span.end, right.span.start, "/");
+                    let (res, ovf) = self.fixed_div_with_overflow(bits, scale, &lhs, &rhs);
+                    self.overflow_flag(overflow::Operation::Divide, &left.ty, span, anchor, &ovf);
+                    return res;
+                }
+                Remainder => {
+                    let mut valid = self.value(format!("icmp ne i{bits} {rhs}, 0"));
+                    let trap_info = self.globals.traps.is_some();
+                    if trap_info {
+                        self.guard(&valid, TrapKind::IntegerDivisionByZero);
+                    }
+                    let minimum =
+                        self.value(format!("icmp eq i{bits} {lhs}, {}", 1u128 << (bits - 1)));
+                    let negative_one = self.value(format!("icmp eq i{bits} {rhs}, -1"));
+                    let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
+                    let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
+                    if trap_info {
+                        self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+                    } else {
+                        valid = self.value(format!("and i1 {valid}, {no_overflow}"));
+                    }
+                    if !trap_info {
+                        self.guard(&valid, TrapKind::IntegerDivisionByZero);
+                    }
+                    return self.value(format!("srem i{bits} {lhs}, {rhs}"));
+                }
+                Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
+                    let pred = match operator {
+                        Equal => "eq",
+                        NotEqual => "ne",
+                        Less => "slt",
+                        LessEqual => "sle",
+                        Greater => "sgt",
+                        _ => "sge",
+                    };
+                    return self.value(format!("icmp {pred} i{bits} {lhs}, {rhs}"));
+                }
+                _ => unreachable!("fixed-point operator checked"),
+            }
+        }
+        if let Type::Decimal(bits @ (32 | 64)) = left.ty {
+            if matches!(operator, Add | Subtract | Multiply | Divide) {
+                if bits == 64 && matches!(operator, Add | Subtract) {
+                    let helper = if operator == Add {
+                        "@tz.bid64.add"
+                    } else {
+                        "@tz.bid64.sub"
+                    };
+                    return self.value(format!("call i64 {helper}(i64 {lhs}, i64 {rhs})"));
+                }
+                let name = match operator {
+                    Add => "add",
+                    Subtract => "sub",
+                    Multiply => "mul",
+                    _ => "div",
+                };
+                return self.value(format!(
+                    "call i{bits} @tz_bid{bits}_{name}(i{bits} {lhs}, i{bits} {rhs})"
+                ));
+            }
+            let order = if bits == 64 {
+                self.value(format!("call i32 @tz.bid64.cmp(i64 {lhs}, i64 {rhs})"))
+            } else {
+                self.value(format!("call i32 @tz_bid32_cmp(i32 {lhs}, i32 {rhs})"))
+            };
+            let (predicate, value) = match operator {
+                Equal => ("eq", 0),
+                NotEqual => ("ne", 0),
+                Less => ("slt", 0),
+                LessEqual => ("sle", 0),
+                Greater => ("eq", 1),
+                GreaterEqual => ("ule", 1),
+                _ => unreachable!("decimal operator checked"),
+            };
+            return self.value(format!("icmp {predicate} i32 {order}, {value}"));
+        }
+        if matches!(left.ty, Type::Decimal(_) | Type::Binary(16 | 128)) {
+            let a = self.spill(&left.ty, &lhs);
+            let b = self.spill(&right.ty, &rhs);
+            let kind = numeric_kind(&left.ty);
+            if matches!(operator, Add | Subtract | Multiply | Divide) {
+                let op = match operator {
+                    Add => 0,
+                    Subtract => 1,
+                    Multiply => 2,
+                    _ => 3,
+                };
+                let output = self.slot(&left.ty);
+                self.instruction(format!(
+                    "call void @tz_soft_op(ptr {output}, ptr {a}, ptr {b}, i32 {kind}, i32 {op})"
+                ));
+                return self.value(format!("load {ty}, ptr {output}"));
+            }
+            let order = self.value(format!(
+                "call i32 @tz_soft_cmp(ptr {a}, ptr {b}, i32 {kind})"
+            ));
+            let (predicate, value) = match operator {
+                Equal => ("eq", 0),
+                NotEqual => ("ne", 0),
+                Less => ("slt", 0),
+                LessEqual => ("sle", 0),
+                Greater => ("eq", 1),
+                GreaterEqual => ("ule", 1),
+                _ => unreachable!("software float operator checked"),
+            };
+            return self.value(format!("icmp {predicate} i32 {order}, {value}"));
+        }
+        if matches!(operator, Divide | Remainder) && left.ty.is_integer() {
+            let mut valid = self.value(format!("icmp ne {ty} {rhs}, 0"));
+            let trap_info = self.globals.traps.is_some();
+            if trap_info {
+                self.guard(&valid, TrapKind::IntegerDivisionByZero);
+            }
+            if let Type::Integer(bits, true) = left.ty {
+                let minimum = self.value(format!("icmp eq {ty} {lhs}, {}", 1u128 << (bits - 1)));
+                let negative_one = self.value(format!("icmp eq {ty} {rhs}, -1"));
+                let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
+                let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
+                if trap_info {
+                    self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+                } else {
+                    valid = self.value(format!("and i1 {valid}, {no_overflow}"));
+                }
+            }
+            if !trap_info {
+                self.guard(&valid, TrapKind::IntegerDivisionByZero);
+            }
+        }
+        if matches!(operator, ShiftLeft | ShiftRight | ShiftRightUnsigned) {
+            let Type::Integer(bits, _) = left.ty else {
+                unreachable!()
+            };
+            rhs = self.value(format!("and {ty} {rhs}, {}", bits - 1));
+        }
+        let unsigned = matches!(
+            left.ty,
+            Type::Integer(_, false) | Type::Char | Type::Utf8Char
+        );
+        let instruction = if left.ty.is_float() {
+            match operator {
+                Add => "fadd",
+                Subtract => "fsub",
+                Multiply => "fmul",
+                Divide => "fdiv",
+                Equal => "fcmp oeq",
+                NotEqual => "fcmp une",
+                Less => "fcmp olt",
+                LessEqual => "fcmp ole",
+                Greater => "fcmp ogt",
+                GreaterEqual => "fcmp oge",
+                _ => unreachable!("float operator checked"),
+            }
+        } else {
+            match operator {
+                Add => "add",
+                Subtract => "sub",
+                Multiply => "mul",
+                Divide => {
+                    if unsigned {
+                        "udiv"
+                    } else {
+                        "sdiv"
+                    }
+                }
+                Remainder => {
+                    if unsigned {
+                        "urem"
+                    } else {
+                        "srem"
+                    }
+                }
+                Equal => "icmp eq",
+                NotEqual => "icmp ne",
+                Less => {
+                    if unsigned {
+                        "icmp ult"
+                    } else {
+                        "icmp slt"
+                    }
+                }
+                LessEqual => {
+                    if unsigned {
+                        "icmp ule"
+                    } else {
+                        "icmp sle"
+                    }
+                }
+                Greater => {
+                    if unsigned {
+                        "icmp ugt"
+                    } else {
+                        "icmp sgt"
+                    }
+                }
+                GreaterEqual => {
+                    if unsigned {
+                        "icmp uge"
+                    } else {
+                        "icmp sge"
+                    }
+                }
+                BitAnd => "and",
+                BitOr => "or",
+                BitXor => "xor",
+                ShiftLeft => "shl",
+                ShiftRight => {
+                    if unsigned {
+                        "lshr"
+                    } else {
+                        "ashr"
+                    }
+                }
+                ShiftRightUnsigned => "lshr",
+                _ => unreachable!("operator checked or handled separately"),
+            }
+        };
+        if matches!(operator, Add | Subtract | Multiply) && left.ty.is_integer() {
+            let proven = self.ranges_proven(operator, left, right);
+            let (operation, symbol) = match operator {
+                Add => (overflow::Operation::Add, "+"),
+                Subtract => (overflow::Operation::Subtract, "-"),
+                _ => (overflow::Operation::Multiply, "*"),
+            };
+            let span = self.current_span;
+            let anchor = self.overflow_anchor(span, left.span.end, right.span.start, symbol);
+            if !proven {
+                self.overflow_check(operation, &left.ty, span, anchor, &lhs, &rhs);
+            }
+        }
+        let words = if matches!(operator, Add | Subtract | Multiply) && !left.ty.is_float() {
+            self.arithmetic_flags(operator, left, right, &lhs, &rhs)
+        } else {
+            ""
+        };
+        self.value(format!(
+            "{instruction} {words}{} {lhs}, {rhs}",
+            self.ty(&left.ty)
+        ))
+    }
+}
