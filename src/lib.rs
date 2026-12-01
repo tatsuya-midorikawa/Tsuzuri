@@ -260,13 +260,17 @@ type ParsedInput = (
 /// The work of one source: its module identity and its program, looked up in `cache` when there
 /// is one. Nothing shared changes, so the sources can be parsed in any order and on any thread.
 /// The lookup is for `FrontendCache::commit`; there is none when the source is not looked up.
+type ResidentParseUpdate = (usize, syntax::Edition, [u8; 32], std::sync::Arc<[u8]>);
+
 fn parse_input(
     id: usize,
     input: &SourceInput<'_>,
     cache: Option<&frontend_cache::FrontendCache>,
+    resident_map: Option<&resident::ParsedProgramMap>,
 ) -> (
     Result<ParsedInput, Vec<Diagnostic>>,
     Option<frontend_cache::Lookup>,
+    Option<ResidentParseUpdate>,
 ) {
     let (name, extension) = match input.origin {
         ModuleOrigin::User => input
@@ -286,7 +290,7 @@ fn parse_input(
                     ),
                     Span::default().in_source(id),
                 );
-                return (Err(vec![error]), None);
+                return (Err(vec![error]), None, None);
             };
             (
                 name,
@@ -299,17 +303,58 @@ fn parse_input(
     } else {
         Some(name.to_owned())
     };
-    let (parsed, lookup) = match cache {
+    let (parsed, lookup, resident_update) = match cache {
         Some(cache) => {
             let (parsed, lookup) = cache.lookup(input.text, id, input.edition);
             let parsed =
                 parsed.map(|parsed| (parsed.program, Some((parsed.key, parsed.interface))));
-            (parsed, Some(lookup))
+            (parsed, Some(lookup), None)
         }
         None => {
-            let parsed = parser::parse_with_source_all(input.text, id, input.edition)
-                .map(|program| (program, None));
-            (parsed, None)
+            if let Some(map) = resident_map {
+                if input.origin == ModuleOrigin::Std
+                    && input.edition == syntax::Edition::LATEST
+                    && let Some(index) = stdlib::embedded_index(input.path, input.text)
+                    && let Some(program) = stdlib::cached_program(index, id)
+                {
+                    (Ok((program, None)), None, None)
+                } else {
+                    let mut hash = cache::Sha256::new();
+                    hash.field("source", input.text.as_bytes());
+                    let text_hash = hash.finalize();
+                    if let Some((saved_hash, bytes)) = map.get(&(id, input.edition.0))
+                        && saved_hash == &text_hash
+                        && let Ok(program) = syntax_codec::decode(bytes, id)
+                    {
+                        (Ok((program, None)), None, None)
+                    } else {
+                        match parser::parse_with_source_all(input.text, id, input.edition) {
+                            Ok(program) => {
+                                let update =
+                                    syntax_codec::encode(&program, id, syntax_codec::Mode::Full)
+                                        .ok()
+                                        .map(|bytes| {
+                                            (
+                                                id,
+                                                input.edition,
+                                                text_hash,
+                                                std::sync::Arc::<[u8]>::from(bytes),
+                                            )
+                                        });
+                                (Ok((program, None)), None, update)
+                            }
+                            Err(errors) => (Err(errors), None, None),
+                        }
+                    }
+                }
+            } else {
+                (
+                    parser::parse_with_source_all(input.text, id, input.edition)
+                        .map(|program| (program, None)),
+                    None,
+                    None,
+                )
+            }
         }
     };
     let parsed = parsed.and_then(|(mut program, hashes)| {
@@ -330,7 +375,7 @@ fn parse_input(
         };
         Ok((identity, program, hashes))
     });
-    (parsed, lookup)
+    (parsed, lookup, resident_update)
 }
 
 /// The text that one worker takes before the parse stage uses another thread, and the least
@@ -484,19 +529,26 @@ fn analyze_inputs_unannotated(
     // is full is not read (a stage on one thread does not even parse it), and the cache records
     // the sources that were read, in their order, after the stage.
     let shared = cache.as_deref();
+    let resident_snapshot = if shared.is_none() {
+        resident::snapshot_parsed_programs()
+    } else {
+        None
+    };
+    let mut resident_updates = Vec::new();
     let (workers, claim) = parse_plan(inputs, parallelism);
     parallel::ordered_for_each(
         inputs.len(),
         workers,
         1,
         claim.as_deref(),
-        |id| parse_input(id, &inputs[id], shared),
+        |id| parse_input(id, &inputs[id], shared, resident_snapshot.as_ref()),
         |_, outcome| {
             if diagnostics.is_full() {
                 return ControlFlow::Break(());
             }
-            let (parsed, lookup) = outcome.get();
+            let (parsed, lookup, resident_update) = outcome.get();
             lookups.extend(lookup);
+            resident_updates.extend(resident_update);
             match parsed {
                 Ok(program) => programs.push(program),
                 Err(errors) => diagnostics.extend(errors),
@@ -508,6 +560,9 @@ fn analyze_inputs_unannotated(
         for lookup in lookups {
             cache.commit(lookup);
         }
+    }
+    for (id, edition, text_hash, encoded) in resident_updates {
+        resident::commit_parsed_program(id, edition, text_hash, encoded);
     }
     drop(parse_time);
     if !diagnostics.is_empty() {
@@ -559,6 +614,22 @@ fn analyze_inputs_unannotated(
             },
         )
         .collect();
+    let first_std = inputs
+        .iter()
+        .position(|input| input.origin == ModuleOrigin::Std);
+    let embedded_std_from = first_std.filter(|&start| {
+        contracts != check::contracts::ContractMode::Test
+            && inputs[..start]
+                .iter()
+                .all(|input| input.origin == ModuleOrigin::User)
+            && inputs[start..].iter().all(|input| {
+                input.origin == ModuleOrigin::Std
+                    && input.edition == syntax::Edition::LATEST
+                    && input.namespace.is_empty()
+                    && input.package.is_none()
+                    && stdlib::is_embedded_source(input.path, input.text)
+            })
+    });
     // A21: `off` emits no contract checks, but checks the woven lines once first, so that the
     // checks after specialization (ownership, purity, effects) do not depend on the mode.
     if contracts == check::contracts::ContractMode::Off
@@ -571,29 +642,34 @@ fn analyze_inputs_unannotated(
                     .any(|function| !function.contracts.is_empty())
         })
     {
-        check::check_modules_indexed_all(
+        check::check_modules_with_capture_std(
             &modules,
+            None,
             None,
             parallelism,
             check::contracts::ContractMode::Check,
+            None,
+            embedded_std_from,
         )?;
     }
     let checked = match capture {
-        Some(capture) => check::check_modules_with_capture(
+        Some(capture) => check::check_modules_with_capture_std(
             &modules,
             None,
             Some(capture),
             parallelism,
             contracts,
             editor,
+            embedded_std_from,
         ),
-        None => check::check_modules_with_capture(
+        None => check::check_modules_with_capture_std(
             &modules,
             semantic,
             None,
             parallelism,
             contracts,
             editor,
+            embedded_std_from,
         ),
     };
     checked.map(|mut module| {

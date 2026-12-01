@@ -11,9 +11,8 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   (`gh run list`) to separate inherited failures from new ones.
 - Which workflow runs when: `ci.yml` (fast gate) on every pull request that touches code, tests or what the tests embed or
   read (`benchmarks/`, `guide/`, `docs/`), `docs.yml` on documentation and drift checks (the user language reference lives in `Tsuzuri-Reference`); `targets.yml`, `windows.yml` and `vscode.yml` on every push to
-  `main` that changes what they build or read (their `paths`) and, on a pull request, only with the label `ci:full`.
-  Put the label on a change that can behave differently per OS or toolchain, and watch the first post-merge run of these
-  three.
+  `main` that changes what they build or read (their `paths`) and, on a pull request, with the workflow-specific label (`ci:targets`, `ci:windows`, `ci:vscode`) or the umbrella label `ci:full`.
+  Prefer the narrowest `ci:*` label matching the host/subsystem changed, use `[skip ci]` commits while iterating on PR review comments before triggering CI, and never push minor commits that cancel an active long-running gate before all jobs report. Watch the first post-merge run of the full gates on `main`.
 - Each host's checks are split into parallel jobs (`matrix.group` in `ci.yml`, `targets.yml` and `windows.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
   `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. The account runs 20 jobs at a time,

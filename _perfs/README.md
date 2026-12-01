@@ -188,16 +188,16 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB06 | [常駐ビルドサーバーと watch モード](_completed/PB06-build-server.md) | P2 | L | PB02, (G17) | done |
 | PB07 | [関数単位の増分コード生成と増分リンク](_completed/PB07-incremental-codegen.md) | P3 | XL | PB06, G17 | done |
 | PB08 | [言語サーバーの 1 回の再解析と `check` の、捨てる診断を作る計算と重複した解析を除く](_completed/PB08-lsp-refresh-cost.md) | P1 | M | – | done（Phase 1・2。M1 は Phase 2 の後 hello 0.097 倍・big 0.335 倍・syn200 0.157 倍） |
-| PB09 | [高速デバッグバックエンドと codegen unit キャッシュの統合（`--backend fast` × PB07）](PB09-fast-backend-unit-cache.md) | P1 | M | PB05, PB07 | todo |
+| PB09 | [高速デバッグバックエンドと codegen unit キャッシュの統合（`--backend fast` × PB07）](_completed/PB09-fast-backend-unit-cache.md) | P1 | M | PB05, PB07 | done（Phase 1–2: `--backend fast` × `<cache>/units/` 統合。1 モジュール編集時の `backend.fast` 翻訳段は 200 mod で 88.0 → 4.8 ms、1,000 mod で 436.9 → 5.0 ms。初回分割コストとの比較から既定は `single` を維持） |
 | PB10 | [LLVM IR 出力の関数単位並列化と直接 codegen unit 出力](PB10-parallel-llvm-emit-and-direct-units.md) | P1 | L | PB04, PB07 | todo |
-| PB11 | [常駐プロセスの std 検査結果凍結と本体編集時のインメモリ増分フロントエンド](PB11-resident-incremental-frontend.md) | P2 | XL | G17, PB06, PB08 | todo |
-| PB12 | [test・bench ランナーの runtime cache・whole-build cache・codegen unit cache 統合](PB12-test-bench-runner-incremental-cache.md) | P2 | M | PB01, PB05, PB07, (PB09) | todo |
+| PB11 | [常駐プロセスの std 検査結果凍結と本体編集時のインメモリ増分フロントエンド](_completed/PB11-resident-incremental-frontend.md) | P2 | XL | G17, PB06, PB08 | done（Phase 1–2: 常駐 `std` 検査テンプレートと `ResidentSnapshot` インメモリ増分再検査。LSP `refresh` は hello 63.5 → 7.1 ms・big 735.5 → 105.5 ms・syn200 554.2 → 125.8 ms、`serve check --no-kg` 本体編集は 200 mod 423.7 → 55.8 ms・1,000 mod 2,348.1 → 169.9 ms） |
+| PB12 | [test・bench ランナーの runtime cache・whole-build cache・codegen unit cache 統合](_completed/PB12-test-bench-runner-incremental-cache.md) | P2 | M | PB01, PB05, PB07, PB09 | done（Phase 1–2: ランナー C ランタイム `<cache>/runtime/` 共用・ランナー全体キャッシュ・`-O0` codegen unit 分割統合。40 mod 再実行 616.3 → 338.1 ms、1 mod 編集 767.6 → 683.6 ms） |
 | PB13 | [リリースビルドの codegen unit 分割と並列 ThinLTO・ThinLTO キャッシュ](PB13-parallel-thinlto-and-lto-cache.md) | P1 | XL | PB07, PR08, (PB10) | todo |
 | PB14 | [大規模 WASM `-O3` ビルドの非線形最適化爆発の解消と到達性剪定](PB14-large-wasm-o3-compile-time.md) | P1 | M | PX03, PB03, (PB13) | todo |
 | PB15 | [単一モジュール（`-O1`〜`-O3`）経路における同一本文の生成関数の統合](PB15-deduplicate-identical-generated-functions.md) | P2 | M | PM02, PB07, PM08 | todo |
 | PB16 | [非借用・不変 Copy 束縛の直接 SSA 出力による冗長な entry `alloca` の削減](PB16-direct-ssa-immutable-locals.md) | P2 | L | PB05, PM06, PM09 | todo |
-| PB17 | [Whole-build cache の入力キーによる前段ショートサーキット（無変更時の解析・IR 生成省略）](PB17-pre-analysis-build-cache-short-circuit.md) | P1 | M | G11, G17, PB03, (PB18) | todo |
-| PB18 | [システムツール識別・自身ダイジェストのディスクメモ化と SHA-256 の共有・並列化](PB18-tool-identity-memo-and-parallel-sha256.md) | P1 | M | G11, PB03, PB06 | todo |
+| PB17 | [Whole-build cache の入力キーによる前段ショートサーキット（無変更時の解析・IR 生成省略）](_completed/PB17-pre-analysis-build-cache-short-circuit.md) | P1 | M | G11, G17, PB03, PB18 | done（Phase 1–2: `<cache>/inputs/` 前段入力キー判定と警告再生・`--link` 通常ファイルダイジェスト包含。`build -O0` warm は hello 236.3 → 29.3 ms・200 mod 1,137.1 → 81.8 ms・1,000 mod 7,153.3 → 417.0 ms） |
+| PB18 | [システムツール識別・自身ダイジェストのディスクメモ化と SHA-256 の共有・並列化](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) | P1 | M | G11, PB03, PB06 | done（Phase 1–2: `<cache>/tools/` stat 署名メモ化、SHA-256 圧縮ループ展開、ソース群並列ハッシュ化） |
 | PB19 | [`Project::load` の並列ファイル読み込みと UTF-8 検査](PB19-parallel-project-source-loading.md) | P2 | S | PB04, PB06 | todo |
 | PB20 | [依存パッケージ（`Tsuzuri.toml` `[dependencies]`）の事前解析要約・オブジェクトキャッシュ](PB20-dependency-package-analysis-and-object-cache.md) | P2 | XL | E04, G17, PB07, (PB11) | todo |
 | PB21 | [単相化本体生成（`polymorph::specialize`）の並列化と単発 CLI 終了時の `CheckedModule` 個別解放省略](PB21-parallel-monomorphization-and-cli-fast-exit.md) | P2 | M | PB02, PB04, PB06 | todo |

@@ -3,8 +3,9 @@
 set -eu
 
 files=$(
-  grep -hE 'include_str!\("runtime/[^"]+"\)' src/llvm.rs src/llvm_gpu.rs src/llvm_strings.rs src/driver.rs src/bindings.rs src/profile.rs |
-    sed -E 's/.*include_str!\("runtime\/([^"]+)"\).*/src\/runtime\/\1/' |
+  find src crates -name '*.rs' -print0 |
+    xargs -0 grep -hE 'include_str!\("(\.\./)*runtime/[^"]+"\)' |
+    sed -E 's/.*include_str!\("(\.\.\/)*runtime\/([^"]+)"\).*/src\/runtime\/\2/' |
     sort -u
 )
 

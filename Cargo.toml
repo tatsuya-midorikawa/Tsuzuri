@@ -1,34 +1,37 @@
+[workspace]
+members = [
+    ".",
+    "crates/tsuzuri-stdlib",
+    "crates/tsuzuri-diagnostics",
+    "crates/tsuzuri-fast-backend",
+]
+resolver = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
 [package]
 name = "tsuzuri"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+autotests = false
 description = "A small, statically typed language with ownership and LLVM native and WebAssembly backends"
 license = "Apache-2.0"
 repository = "https://github.com/tatsuya-midorikawa/Tsuzuri"
 
 [dependencies]
+tsuzuri-stdlib = { path = "crates/tsuzuri-stdlib" }
+tsuzuri-diagnostics = { path = "crates/tsuzuri-diagnostics" }
+tsuzuri-fast-backend = { path = "crates/tsuzuri-fast-backend", optional = true }
 rustc_apfloat = "0.2"
 serde_json = "1.0"
-# PB05: the fast debug backend (`--backend fast`) translates the -O0 LLVM IR text with Cranelift. The four
-# Cranelift crates are one release (the newest whose rust-version is 1.85) and are pinned with `=`.
-cranelift-codegen = { version = "=0.121.2", default-features = false, features = ["std", "x86", "arm64"], optional = true }
-cranelift-frontend = { version = "=0.121.2", optional = true }
-cranelift-module = { version = "=0.121.2", optional = true }
-cranelift-object = { version = "=0.121.2", optional = true }
-target-lexicon = { version = "0.13", optional = true }
-# PB05 Phase 2: the DWARF line table of `-g` is written with gimli, in the version that Cranelift already uses.
-gimli = { version = "=0.31.1", default-features = false, features = ["std", "read", "write"], optional = true }
 
 [features]
-fast-backend = [
-    "dep:cranelift-codegen",
-    "dep:cranelift-frontend",
-    "dep:cranelift-module",
-    "dep:cranelift-object",
-    "dep:target-lexicon",
-    "dep:gimli",
-]
+fast-backend = ["dep:tsuzuri-fast-backend"]
 
 # The test helper of `tests/fast_backend.mjs`: translates one textual IR file to an object, so a wrapper can
 # stand in for `clang` on `.ll` inputs.
@@ -36,6 +39,51 @@ fast-backend = [
 name = "tz-fast-cc"
 path = "src/bin/tz-fast-cc.rs"
 required-features = ["fast-backend"]
+
+# Integration test binaries consolidated by domain (11 binaries instead of 231 individual executables).
+[[test]]
+name = "suite_frontend"
+path = "tests/suite_frontend.rs"
+
+[[test]]
+name = "suite_types"
+path = "tests/suite_types.rs"
+
+[[test]]
+name = "suite_ownership"
+path = "tests/suite_ownership.rs"
+
+[[test]]
+name = "suite_stdlib"
+path = "tests/suite_stdlib.rs"
+
+[[test]]
+name = "suite_numeric"
+path = "tests/suite_numeric.rs"
+
+[[test]]
+name = "suite_codegen"
+path = "tests/suite_codegen.rs"
+
+[[test]]
+name = "suite_ffi"
+path = "tests/suite_ffi.rs"
+
+[[test]]
+name = "suite_concurrency"
+path = "tests/suite_concurrency.rs"
+
+[[test]]
+name = "suite_tooling"
+path = "tests/suite_tooling.rs"
+
+[[test]]
+name = "fast_backend"
+path = "tests/fast_backend.rs"
+
+[[test]]
+name = "fast_backend_ops"
+path = "tests/fast_backend_ops.rs"
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1.0.6"
@@ -57,8 +105,5 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-all = "warn"
+[lints]
+workspace = true

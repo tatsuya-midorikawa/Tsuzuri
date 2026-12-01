@@ -3,7 +3,7 @@
 //! (an allocator call, directly or through helper functions) has `alloc` among its own direct
 //! sources. The rule may say `alloc` where the IR does not (safe false positives, only counted).
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

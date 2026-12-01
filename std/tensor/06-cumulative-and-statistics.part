@@ -1,0 +1,896 @@
+// ---- §2 Cumulative, Finite Differences, Numerical Integration, Convolve & Interp ----
+
+/// Cumulative sum along `axis`, preserving shape.
+///
+/// ```tsuzuri run=[1,%203,%206,%204,%209,%2015]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 4, 5, 6]
+/// Tensor.to_array (Tensor.cumsum 1 (Tensor.view t))
+/// ```
+def cumsum :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn cumsum axis view = accumulate (\acc x -> acc + x) axis view
+
+/// Cumulative sum of the flattened tensor as a 1-D tensor (`np.cumsum(a)`).
+///
+/// ```tsuzuri run=[1,%203,%206,%2010]
+/// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// Tensor.to_array (Tensor.cumsum_flat (Tensor.view t))
+/// ```
+def cumsum_flat :: Numeric<'a> => ref View<'a> -> Tensor<'a>
+fn cumsum_flat view =
+    let packed = to_tensor view
+    let n = packed.data.length
+    let flat = Tensor { shape: [n], data: packed.data }
+    accumulate (\acc x -> acc + x) 0 (ref (Tensor.view flat))
+
+/// Cumulative product along `axis`, preserving shape.
+///
+/// ```tsuzuri run=[1,%202,%206,%202,%206,%2024]
+/// let t = Tensor.of_array [2, 3] [1, 2, 3, 2, 3, 4]
+/// Tensor.to_array (Tensor.cumprod 1 (Tensor.view t))
+/// ```
+def cumprod :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn cumprod axis view = accumulate (\acc x -> acc * x) axis view
+
+/// Cumulative product of the flattened tensor as a 1-D tensor (`np.cumprod(a)`).
+///
+/// ```tsuzuri run=[1,%202,%206,%2024]
+/// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
+/// Tensor.to_array (Tensor.cumprod_flat (Tensor.view t))
+/// ```
+def cumprod_flat :: Numeric<'a> => ref View<'a> -> Tensor<'a>
+fn cumprod_flat view =
+    let packed = to_tensor view
+    let n = packed.data.length
+    let flat = Tensor { shape: [n], data: packed.data }
+    accumulate (\acc x -> acc * x) 0 (ref (Tensor.view flat))
+
+/// Cumulative sum along `axis` treating `NaN` as `0.0`.
+///
+/// ```tsuzuri run=[1,%201,%204]
+/// let t = Tensor.of_array [3] [1.0, 0.0 / 0.0, 3.0]
+/// Tensor.to_array (Tensor.nancumsum 0 (Tensor.view t))
+/// ```
+def nancumsum :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nancumsum axis view =
+    let zero: 'a = 0i64 as 'a
+    let cleaned = map (\x -> if Math.is_nan x then zero else x) view
+    accumulate (\acc x -> acc + x) axis (ref (Tensor.view cleaned))
+
+/// Cumulative product along `axis` treating `NaN` as `1.0`.
+///
+/// ```tsuzuri run=[2,%202,%206]
+/// let t = Tensor.of_array [3] [2.0, 0.0 / 0.0, 3.0]
+/// Tensor.to_array (Tensor.nancumprod 0 (Tensor.view t))
+/// ```
+def nancumprod :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nancumprod axis view =
+    let one: 'a = 1i64 as 'a
+    let cleaned = map (\x -> if Math.is_nan x then one else x) view
+    accumulate (\acc x -> acc * x) axis (ref (Tensor.view cleaned))
+
+/// First-order forward difference `x[i+1] - x[i]` along `axis` (`dim` becomes `max(0, dim - 1)`).
+///
+/// ```tsuzuri run=[1,%203,%202,%205]
+/// let t = Tensor.of_array [2, 3] [1, 2, 5, 10, 12, 17]
+/// Tensor.to_array (Tensor.diff 1 (Tensor.view t))
+/// ```
+def diff :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn diff axis view =
+    let norm = normalize_axis axis view.shape.length
+    let dim = view.shape[norm]
+    let new_dim = if dim > 1 then dim - 1 else 0
+    apply_along_axis_1d (\line -> new ['a](new_dim, \i -> line[i + 1] - line[i])) new_dim norm view
+
+/// `n`-th order forward difference along `axis`; traps when `n < 0`.
+///
+/// ```tsuzuri run=[2,%203]
+/// let t = Tensor.of_array [4] [1, 2, 5, 11]
+/// Tensor.to_array (Tensor.diff_n 2 0 (Tensor.view t))
+/// ```
+def diff_n :: Numeric<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a>
+fn diff_n n axis view =
+    assert (n >= 0)
+    let norm = normalize_axis axis view.shape.length
+    let mut cur = to_tensor view
+    for _ in 0i64 ..< n do
+        cur = diff norm (ref (Tensor.view cur))
+    cur
+
+/// Consecutive differences of the flattened tensor as a 1-D tensor (`np.ediff1d`).
+///
+/// ```tsuzuri run=[1,%202,%204]
+/// let t = Tensor.of_array [2, 2] [1, 2, 4, 8]
+/// Tensor.to_array (Tensor.ediff1d (Tensor.view t))
+/// ```
+def ediff1d :: Numeric<'a> => ref View<'a> -> Tensor<'a>
+fn ediff1d view =
+    let packed = to_tensor view
+    let n = packed.data.length
+    let out_n = if n > 1 then n - 1 else 0
+    let p_data = ref packed.data
+    Tensor { shape: [out_n], data: new ['a](out_n, \i -> p_data[i + 1] - p_data[i]) }
+
+/// Numerical gradient along `axis` with uniform sample spacing `spacing` (2nd-order central interior,
+/// 1st-order forward/backward boundaries; traps if axis extent `< 2` or `spacing == 0`).
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// let t = Tensor.of_array [3] [0.0, 1.0, 4.0]
+/// Tensor.to_array (Tensor.gradient 1.0 0 (Tensor.view t))
+/// ```
+def gradient :: Float<'a> => own 'a -> own i64 -> ref View<'a> -> Tensor<'a>
+fn gradient spacing axis view =
+    let zero: 'a = 0i64 as 'a
+    let two: 'a = 2i64 as 'a
+    assert (spacing != zero)
+    let norm = normalize_axis axis view.shape.length
+    let dim = view.shape[norm]
+    assert (dim >= 2)
+    let two_h = two * spacing
+    apply_along_axis_1d (\line ->
+        new ['a](dim, \i ->
+            if i == 0 then (line[1] - line[0]) / spacing
+            elif i == dim - 1 then (line[dim - 1] - line[dim - 2]) / spacing
+            else (line[i + 1] - line[i - 1]) / two_h)) dim norm view
+
+/// Numerical gradient along axis `0` with unit spacing `1.0`.
+///
+/// ```tsuzuri run=[1,%202.5,%204]
+/// let t = Tensor.of_array [3] [1.0, 2.0, 6.0]
+/// Tensor.to_array (Tensor.gradient_1d (Tensor.view t))
+/// ```
+def gradient_1d :: Float<'a> => ref View<'a> -> Tensor<'a>
+fn gradient_1d view = gradient (1i64 as 'a) 0 view
+
+/// Composite trapezoidal integration along `axis` with uniform step `dx` (`0.0` when axis extent `< 2`).
+///
+/// ```tsuzuri run=4
+/// let t = Tensor.of_array [3] [1.0, 2.0, 3.0]
+/// let out = Tensor.trapezoid 1.0 0 (Tensor.view t)
+/// let ov = Tensor.view out
+/// Tensor.sum ov
+/// ```
+def trapezoid :: Float<'a> => own 'a -> own i64 -> ref View<'a> -> Tensor<'a>
+fn trapezoid dx axis view =
+    let zero: 'a = 0i64 as 'a
+    let half: 'a = (1i64 as 'a) / (2i64 as 'a)
+    let norm = normalize_axis axis view.shape.length
+    reduce_axis_core true (\line ->
+        if line.length < 2 then zero
+        else
+            let mut acc = zero
+            for i in 0i64 ..< (line.length - 1) do
+                acc = acc + half * (line[i] + line[i + 1])
+            acc * dx) norm false view
+
+/// Composite trapezoidal integration along `axis` over 1-D non-uniform sample coordinates `x`.
+///
+/// ```tsuzuri run=[4.5]
+/// let x = Tensor.of_array [3] [0.0, 1.0, 3.0]
+/// let y = Tensor.of_array [1, 3] [1.0, 2.0, 1.0]
+/// Tensor.to_array (Tensor.trapezoid_x 1 (Tensor.view x) (Tensor.view y))
+/// ```
+def trapezoid_x :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn trapezoid_x axis x y =
+    assert (x.shape.length == 1)
+    let norm = normalize_axis axis y.shape.length
+    assert (x.shape[0] == y.shape[norm])
+    let zero: 'a = 0i64 as 'a
+    let half: 'a = (1i64 as 'a) / (2i64 as 'a)
+    let xp = to_tensor x
+    let xd = ref xp.data
+    reduce_axis_core true (\line ->
+        if line.length < 2 then zero
+        else
+            let mut acc = zero
+            for i in 0i64 ..< (line.length - 1) do
+                acc = acc + half * (xd[i + 1] - xd[i]) * (line[i] + line[i + 1])
+            acc) norm false y
+
+private def convolve_raw :: Numeric<'a> => own ConvolveMode -> ref ['a] -> ref ['a] -> Tensor<'a>
+fn convolve_raw mode a v =
+    let m = a.length
+    let n = v.length
+    assert (m > 0 && n > 0)
+    let full_len = m + n - 1
+    let zero: 'a = 0i64 as 'a
+    let full_arr = new ['a](full_len, \k ->
+        let i_lo = if k - (n - 1) > 0 then k - (n - 1) else 0
+        let i_hi = if m - 1 < k then m - 1 else k
+        let mut acc = zero
+        for i in i_lo ..= i_hi do
+            acc = acc + a[i] * v[k - i]
+        acc)
+    match mode with
+    | ConvolveMode.Full -> Tensor { shape: [full_len], data: full_arr }
+    | ConvolveMode.Same ->
+        let out_len = if m >= n then m else n
+        let min_mn = if m <= n then m else n
+        let start = (min_mn - 1) / 2
+        Tensor { shape: [out_len], data: Array.sub start out_len (ref full_arr) }
+    | ConvolveMode.Valid ->
+        let max_mn = if m >= n then m else n
+        let min_mn = if m <= n then m else n
+        let out_len = max_mn - min_mn + 1
+        let start = min_mn - 1
+        Tensor { shape: [out_len], data: Array.sub start out_len (ref full_arr) }
+
+/// Discrete linear 1-D convolution of non-empty 1-D tensors `left` and `right` (`Full`, `Same`, or `Valid`).
+///
+/// ```tsuzuri run=[1,%204,%207,%206]
+/// let a = Tensor.of_array [3] [1, 2, 3]
+/// let b = Tensor.of_array [2] [1, 2]
+/// Tensor.to_array (Tensor.convolve Tensor.ConvolveMode.Full (Tensor.view a) (Tensor.view b))
+/// ```
+def convolve :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn convolve mode left right =
+    assert (left.shape.length == 1 && right.shape.length == 1)
+    let lp = to_tensor left
+    let rp = to_tensor right
+    convolve_raw mode (ref lp.data) (ref rp.data)
+
+/// Discrete 1-D cross-correlation of non-empty 1-D tensors `left` and `right` (`np.correlate`).
+///
+/// ```tsuzuri run=[0.5,%202,%203.5,%203,%200]
+/// let a = Tensor.of_array [3] [1.0, 2.0, 3.0]
+/// let v = Tensor.of_array [3] [0.0, 1.0, 0.5]
+/// Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Full (Tensor.view a) (Tensor.view v))
+/// ```
+def correlate :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn correlate mode left right =
+    assert (left.shape.length == 1 && right.shape.length == 1)
+    let lp = to_tensor left
+    let rp = to_tensor right
+    let rn = rp.data.length
+    assert (rn > 0)
+    let rev = new ['a](rn, \i -> rp.data[rn - 1 - i])
+    convolve_raw mode (ref lp.data) (ref rev)
+
+/// Piecewise-linear 1-D interpolation of N-D query coordinates `x` over monotonically increasing
+/// 1-D breakpoints `xp` and values `fp`, clamping outside `[xp[0], xp[n-1]]` to `fp[0]` / `fp[n-1]`.
+///
+/// ```tsuzuri run=[0,%201.5,%203,%203]
+/// let xp = Tensor.of_array [3] [0.0, 1.0, 2.0]
+/// let fp = Tensor.of_array [3] [0.0, 1.0, 3.0]
+/// let q = Tensor.of_array [4] [-1.0, 1.25, 2.0, 5.0]
+/// Tensor.to_array (Tensor.interp (Tensor.view xp) (Tensor.view fp) (Tensor.view q))
+/// ```
+def interp :: Float<'a> => ref View<'a> -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn interp xp fp x =
+    assert (xp.shape.length == 1 && fp.shape.length == 1)
+    let n = xp.shape[0]
+    assert (n > 0 && fp.shape[0] == n)
+    let xpp = to_tensor xp
+    let fpp = to_tensor fp
+    interp_extrap fpp.data[0] fpp.data[n - 1] (ref (Tensor.view xpp)) (ref (Tensor.view fpp)) x
+
+/// Piecewise-linear 1-D interpolation with explicit `left_val` (`x < xp[0]`) and `right_val` (`x > xp[n-1]`).
+///
+/// ```tsuzuri run=[-99,%201.5,%2099]
+/// let xp = Tensor.of_array [3] [0.0, 1.0, 2.0]
+/// let fp = Tensor.of_array [3] [0.0, 1.0, 3.0]
+/// let q = Tensor.of_array [3] [-0.5, 1.25, 2.5]
+/// Tensor.to_array (Tensor.interp_extrap (-99.0) 99.0 (Tensor.view xp) (Tensor.view fp) (Tensor.view q))
+/// ```
+def interp_extrap :: Float<'a> => own 'a -> own 'a -> ref View<'a> -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn interp_extrap left_val right_val xp fp x =
+    assert (xp.shape.length == 1 && fp.shape.length == 1)
+    let n = xp.shape[0]
+    assert (n > 0 && fp.shape[0] == n)
+    let xpp = to_tensor xp
+    let fpp = to_tensor fp
+    let xd = ref xpp.data
+    let fd = ref fpp.data
+    for i in 1i64 ..< n do
+        assert (!(Math.is_nan xd[i - 1]) && !(Math.is_nan xd[i]) && xd[i - 1] <= xd[i])
+    let zero: 'a = 0i64 as 'a
+    map (\qx ->
+        if Math.is_nan qx then zero / zero
+        elif qx < xd[0] then left_val
+        elif qx > xd[n - 1] then right_val
+        elif n == 1 || qx == xd[n - 1] then fd[n - 1]
+        else
+            let mut lo = 0
+            let mut hi = n - 1
+            while lo + 1 < hi do
+                let mid = lo + (hi - lo) / 2
+                if xd[mid] <= qx then lo = mid else hi = mid
+            let dx = xd[hi] - xd[lo]
+            if dx == zero then fd[lo]
+            else
+                let t = (qx - xd[lo]) / dx
+                fd[lo] + t * (fd[hi] - fd[lo])) x
+
+// ---- §3 Order Statistics, Quantiles, Histograms & Covariance ----
+
+private def eval_sorted_quantile :: Float<'a> => own QuantileMethod -> own 'a -> ref ['a] -> 'a
+fn eval_sorted_quantile method q sorted =
+    let n = sorted.length
+    assert (n > 0)
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    let half: 'a = one / (2i64 as 'a)
+    assert (!(Math.is_nan q) && q >= zero && q <= one)
+    if Math.is_nan sorted[n - 1] then zero / zero
+    elif n == 1 then sorted[0]
+    else
+        let v = q * ((n - 1) as 'a)
+        let mut lo = 0
+        let mut hi = n - 1
+        while lo < hi do
+            let mid = lo + (hi - lo + 1) / 2
+            if (mid as 'a) <= v then lo = mid else hi = mid - 1
+        let frac = v - (lo as 'a)
+        let ceil_idx = if frac > zero && lo + 1 < n then lo + 1 else lo
+        match method with
+        | QuantileMethod.Linear ->
+            if ceil_idx == lo then sorted[lo]
+            else sorted[lo] + frac * (sorted[ceil_idx] - sorted[lo])
+        | QuantileMethod.Lower -> sorted[lo]
+        | QuantileMethod.Higher -> sorted[ceil_idx]
+        | QuantileMethod.Midpoint -> half * (sorted[lo] + sorted[ceil_idx])
+        | QuantileMethod.Nearest ->
+            if frac < half then sorted[lo]
+            elif frac > half then sorted[ceil_idx]
+            elif lo % 2 == 0 then sorted[lo]
+            else sorted[ceil_idx]
+
+private def slice_median :: Float<'a> => ref ['a] -> 'a
+fn slice_median values =
+    assert (values.length > 0)
+    let sorted = Array.sort_with total_cmp values
+    eval_sorted_quantile QuantileMethod.Linear ((1i64 as 'a) / (2i64 as 'a)) (ref sorted)
+
+private def filter_non_nan :: Float<'a> => ref ['a] -> ['a]
+fn filter_non_nan values =
+    let mut cnt = 0
+    for x in values do
+        if !(Math.is_nan x) then cnt = cnt + 1
+    if cnt == 0 then []
+    else
+        let zero: 'a = 0i64 as 'a
+        let mut out = new ['a](cnt, \_ -> zero)
+        let mut pos = 0
+        for x in values do
+            if !(Math.is_nan x) then
+                Array.write pos x (ref mut out)
+                pos = pos + 1
+        out
+
+private def slice_nanmedian :: Float<'a> => ref ['a] -> 'a
+fn slice_nanmedian values =
+    let clean = filter_non_nan values
+    let zero: 'a = 0i64 as 'a
+    if clean.length == 0 then zero / zero
+    else
+        let sorted = Array.sort_with total_cmp (ref clean)
+        eval_sorted_quantile QuantileMethod.Linear ((1i64 as 'a) / (2i64 as 'a)) (ref sorted)
+
+private def slice_quantile :: Float<'a> => own QuantileMethod -> own 'a -> ref ['a] -> 'a
+fn slice_quantile method q values =
+    assert (values.length > 0)
+    let sorted = Array.sort_with total_cmp values
+    eval_sorted_quantile method q (ref sorted)
+
+private def slice_nanquantile :: Float<'a> => own QuantileMethod -> own 'a -> ref ['a] -> 'a
+fn slice_nanquantile method q values =
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    assert (!(Math.is_nan q) && q >= zero && q <= one)
+    let clean = filter_non_nan values
+    if clean.length == 0 then zero / zero
+    else
+        let sorted = Array.sort_with total_cmp (ref clean)
+        eval_sorted_quantile method q (ref sorted)
+
+/// Median of all elements (`NaN` propagated; traps when empty).
+///
+/// ```tsuzuri run=2.5
+/// let t = Tensor.of_array [4] [4.0, 1.0, 3.0, 2.0]
+/// Tensor.median (Tensor.view t)
+/// ```
+def median :: Float<'a> => ref View<'a> -> 'a
+fn median view = reduce_full_slice false slice_median view
+
+/// Median along `axis` (`NaN` propagated; traps when the reduced axis is empty).
+///
+/// ```tsuzuri run=[2,%205]
+/// let t = Tensor.of_array [2, 3] [3.0, 1.0, 2.0, 6.0, 4.0, 5.0]
+/// Tensor.to_array (Tensor.median_axis 1 (Tensor.view t))
+/// ```
+def median_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn median_axis axis view = reduce_axis_core false slice_median axis false view
+
+/// Median with `AxisOptions`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%205]
+/// let t = Tensor.of_array [2, 3] [3.0, 1.0, 2.0, 6.0, 4.0, 5.0]
+/// let out = Tensor.median_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def median_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn median_with opts view = reduce_axis_core false slice_median opts.axis opts.keepdims view
+
+/// Median ignoring `NaN` (`NaN` when empty or all `NaN`).
+///
+/// ```tsuzuri run=3
+/// let t = Tensor.of_array [4] [1.0, 0.0 / 0.0, 5.0, 3.0]
+/// Tensor.nanmedian (Tensor.view t)
+/// ```
+def nanmedian :: Float<'a> => ref View<'a> -> 'a
+fn nanmedian view = reduce_full_slice true slice_nanmedian view
+
+/// Median along `axis` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%204]
+/// let t = Tensor.of_array [2, 3] [2.0, 0.0 / 0.0, 2.0, 3.0, 5.0, 0.0 / 0.0]
+/// Tensor.to_array (Tensor.nanmedian_axis 1 (Tensor.view t))
+/// ```
+def nanmedian_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a>
+fn nanmedian_axis axis view = reduce_axis_core true slice_nanmedian axis false view
+
+/// Median with `AxisOptions` ignoring `NaN`.
+///
+/// ```tsuzuri run=[2,%201]%20[2,%204]
+/// let t = Tensor.of_array [2, 3] [2.0, 0.0 / 0.0, 2.0, 3.0, 5.0, 0.0 / 0.0]
+/// let out = Tensor.nanmedian_with (Tensor.AxisOptions { axis: 1, keepdims: true }) (Tensor.view t)
+/// let ov = Tensor.view out
+/// $"{Tensor.shape ov} {Tensor.as_array out}"
+/// ```
+def nanmedian_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a>
+fn nanmedian_with opts view = reduce_axis_core true slice_nanmedian opts.axis opts.keepdims view
+
+/// `q`-quantile (`0.0 <= q <= 1.0`) of all elements using `QuantileMethod.Linear`.
+///
+/// ```tsuzuri run=1.75
+/// let t = Tensor.of_array [4] [1.0, 2.0, 3.0, 4.0]
+/// Tensor.quantile 0.25 (Tensor.view t)
+/// ```
+def quantile :: Float<'a> => own 'a -> ref View<'a> -> 'a
+fn quantile q view = reduce_full_slice false (\s -> slice_quantile QuantileMethod.Linear q s) view
+
+/// `q`-quantile (`0.0 <= q <= 1.0`) with `QuantileOptions { method, axis, keepdims }`.
+///
+/// ```tsuzuri run=[2,%205]
+/// let t = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// let opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Nearest, axis: Maybe.Some 1, keepdims: false }
+/// Tensor.to_array (Tensor.quantile_with opts 0.5 (Tensor.view t))
+/// ```
+def quantile_with :: Float<'a> => own QuantileOptions -> own 'a -> ref View<'a> -> Tensor<'a>
+fn quantile_with opts q view =
+    let m = opts.method
+    match opts.axis with
+    | Maybe.Some ax -> reduce_axis_core false (\s -> slice_quantile m q s) ax opts.keepdims view
+    | Maybe.None ->
+        let val = reduce_full_slice false (\s -> slice_quantile m q s) view
+        if opts.keepdims then Tensor { shape: new [i64](view.shape.length, \_ -> 1), data: [val] }
+        else Tensor { shape: [], data: [val] }
+
+/// Evaluates multiple quantiles for 1-D `qs` (`0.0 <= q <= 1.0`) over flattened `view`.
+///
+/// ```tsuzuri run=[1,%202.5,%204]
+/// let qs = Tensor.of_array [3] [0.0, 0.5, 1.0]
+/// let t = Tensor.of_array [4] [4.0, 1.0, 3.0, 2.0]
+/// Tensor.to_array (Tensor.quantiles Tensor.QuantileMethod.Linear (Tensor.view qs) (Tensor.view t))
+/// ```
+def quantiles :: Float<'a> => own QuantileMethod -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn quantiles method qs view =
+    assert (qs.shape.length == 1)
+    let packed = to_tensor view
+    assert (packed.data.length > 0)
+    let sorted = Array.sort_with total_cmp (ref packed.data)
+    let q_packed = to_tensor qs
+    let m = q_packed.data.length
+    Tensor { shape: [m], data: new ['a](m, \i -> eval_sorted_quantile method q_packed.data[i] (ref sorted)) }
+
+/// `p`-th percentile (`0.0 <= p <= 100.0`) of all elements using `QuantileMethod.Linear`.
+///
+/// ```tsuzuri run=2.5
+/// let t = Tensor.of_array [4] [1.0, 2.0, 3.0, 4.0]
+/// Tensor.percentile 50.0 (Tensor.view t)
+/// ```
+def percentile :: Float<'a> => own 'a -> ref View<'a> -> 'a
+fn percentile p view =
+    let zero: 'a = 0i64 as 'a
+    let hundred: 'a = 100i64 as 'a
+    assert (!(Math.is_nan p) && p >= zero && p <= hundred)
+    quantile (p / hundred) view
+
+/// `p`-th percentile (`0.0 <= p <= 100.0`) with `QuantileOptions`.
+///
+/// ```tsuzuri run=[2,%205]
+/// let t = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// let opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Linear, axis: Maybe.Some 1, keepdims: false }
+/// Tensor.to_array (Tensor.percentile_with opts 50.0 (Tensor.view t))
+/// ```
+def percentile_with :: Float<'a> => own QuantileOptions -> own 'a -> ref View<'a> -> Tensor<'a>
+fn percentile_with opts p view =
+    let zero: 'a = 0i64 as 'a
+    let hundred: 'a = 100i64 as 'a
+    assert (!(Math.is_nan p) && p >= zero && p <= hundred)
+    quantile_with opts (p / hundred) view
+
+/// `q`-quantile (`0.0 <= q <= 1.0`) ignoring `NaN` (`NaN` when empty or all `NaN`).
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [4] [1.0, 0.0 / 0.0, 2.0, 3.0]
+/// Tensor.nanquantile 0.5 (Tensor.view t)
+/// ```
+def nanquantile :: Float<'a> => own 'a -> ref View<'a> -> 'a
+fn nanquantile q view = reduce_full_slice true (\s -> slice_nanquantile QuantileMethod.Linear q s) view
+
+/// `q`-quantile ignoring `NaN` with `QuantileOptions`.
+///
+/// ```tsuzuri run=[2,%204]
+/// let t = Tensor.of_array [2, 3] [1.0, 0.0 / 0.0, 3.0, 4.0, 4.0, 0.0 / 0.0]
+/// let opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Linear, axis: Maybe.Some 1, keepdims: false }
+/// Tensor.to_array (Tensor.nanquantile_with opts 0.5 (Tensor.view t))
+/// ```
+def nanquantile_with :: Float<'a> => own QuantileOptions -> own 'a -> ref View<'a> -> Tensor<'a>
+fn nanquantile_with opts q view =
+    let m = opts.method
+    match opts.axis with
+    | Maybe.Some ax -> reduce_axis_core true (\s -> slice_nanquantile m q s) ax opts.keepdims view
+    | Maybe.None ->
+        let val = reduce_full_slice true (\s -> slice_nanquantile m q s) view
+        if opts.keepdims then Tensor { shape: new [i64](view.shape.length, \_ -> 1), data: [val] }
+        else Tensor { shape: [], data: [val] }
+
+/// `p`-th percentile (`0.0 <= p <= 100.0`) ignoring `NaN`.
+///
+/// ```tsuzuri run=2
+/// let t = Tensor.of_array [4] [1.0, 0.0 / 0.0, 2.0, 3.0]
+/// Tensor.nanpercentile 50.0 (Tensor.view t)
+/// ```
+def nanpercentile :: Float<'a> => own 'a -> ref View<'a> -> 'a
+fn nanpercentile p view =
+    let zero: 'a = 0i64 as 'a
+    let hundred: 'a = 100i64 as 'a
+    assert (!(Math.is_nan p) && p >= zero && p <= hundred)
+    nanquantile (p / hundred) view
+
+/// `p`-th percentile (`0.0 <= p <= 100.0`) ignoring `NaN` with `QuantileOptions`.
+///
+/// ```tsuzuri run=[2,%204]
+/// let t = Tensor.of_array [2, 3] [1.0, 0.0 / 0.0, 3.0, 4.0, 4.0, 0.0 / 0.0]
+/// let opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Linear, axis: Maybe.Some 1, keepdims: false }
+/// Tensor.to_array (Tensor.nanpercentile_with opts 50.0 (Tensor.view t))
+/// ```
+def nanpercentile_with :: Float<'a> => own QuantileOptions -> own 'a -> ref View<'a> -> Tensor<'a>
+fn nanpercentile_with opts p view =
+    let zero: 'a = 0i64 as 'a
+    let hundred: 'a = 100i64 as 'a
+    assert (!(Math.is_nan p) && p >= zero && p <= hundred)
+    nanquantile_with opts (p / hundred) view
+
+private def uniform_bin_edges :: Float<'a> => own i64 -> ref ['a] -> ['a]
+fn uniform_bin_edges bins values =
+    assert (bins >= 1)
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    let half: 'a = one / (2i64 as 'a)
+    let mut lo = zero
+    let mut hi = one
+    if values.length > 0 then
+        lo = values[0]
+        hi = values[0]
+        for x in values do
+            assert (!(Math.is_nan x) && !(Math.is_infinite x))
+            if x < lo then lo = x
+            if x > hi then hi = x
+        if lo == hi then
+            lo = lo - half
+            hi = hi + half
+    let span = hi - lo
+    new ['a](bins + 1, \i ->
+        if i == 0 then lo
+        elif i == bins then hi
+        else lo + span * (i as 'a) / (bins as 'a))
+
+private def locate_hist_bin :: Float<'a> => ref ['a] -> own 'a -> i64
+fn locate_hist_bin edges x =
+    let nb = edges.length - 1
+    if Math.is_nan x || x < edges[0] || x > edges[nb] then -1
+    elif x == edges[nb] then nb - 1
+    else
+        let mut lo = 0
+        let mut hi = nb
+        while lo + 1 < hi do
+            let mid = lo + (hi - lo) / 2
+            if edges[mid] <= x then lo = mid else hi = mid
+        lo
+
+private def check_monotonic_edges :: Float<'a> => ref ['a] -> unit
+fn check_monotonic_edges edges =
+    assert (edges.length >= 2)
+    for i in 0i64 ..< edges.length do
+        assert (! (Math.is_nan edges[i]))
+        if i > 0 then assert (edges[i - 1] <= edges[i])
+
+/// Computes a 1-D histogram with `bins` (`>= 1`) uniform bins over `[min, max]`, returning `(counts, edges)`.
+///
+/// ```tsuzuri run=[2,%201,%202]
+/// let t = Tensor.of_array [5] [0.0, 0.5, 1.5, 2.5, 3.0]
+/// let (counts, _) = Tensor.histogram 3 (Tensor.view t)
+/// Tensor.to_array counts
+/// ```
+def histogram :: Float<'a> => own i64 -> ref View<'a> -> (Tensor<i64> * Tensor<'a>)
+fn histogram bins view =
+    assert (bins >= 1)
+    let packed = to_tensor view
+    let edges_arr = uniform_bin_edges bins (ref packed.data)
+    let edges_t = Tensor { shape: [bins + 1], data: edges_arr }
+    let counts_t = histogram_edges (ref (Tensor.view edges_t)) (ref (Tensor.view packed))
+    (counts_t, edges_t)
+
+/// Computes 1-D histogram counts over explicit monotonically increasing `edges` (half-open `[e[i], e[i+1])`,
+/// closed `[e[n-2], e[n-1]]` on the final bin).
+///
+/// ```tsuzuri run=[2,%203]
+/// let edges = Tensor.of_array [3] [0.0, 2.0, 4.0]
+/// let t = Tensor.of_array [5] [0.0, 1.0, 2.0, 3.0, 4.0]
+/// Tensor.to_array (Tensor.histogram_edges (Tensor.view edges) (Tensor.view t))
+/// ```
+def histogram_edges :: Float<'a> => ref View<'a> -> ref View<'a> -> Tensor<i64>
+fn histogram_edges edges view =
+    assert (edges.shape.length == 1)
+    let ep = to_tensor edges
+    check_monotonic_edges (ref ep.data)
+    let nb = ep.data.length - 1
+    let vp = to_tensor view
+    let mut counts = new [i64](nb, \_ -> 0)
+    for x in ref vp.data do
+        let b = locate_hist_bin (ref ep.data) x
+        if b >= 0 then Array.write b (counts[b] + 1) (ref mut counts)
+    Tensor { shape: [nb], data: counts }
+
+/// Computes weighted 1-D histogram sums over monotonically increasing `edges`.
+///
+/// ```tsuzuri run=[1.5,%206]
+/// let edges = Tensor.of_array [3] [0.0, 2.0, 4.0]
+/// let w = Tensor.of_array [4] [0.5, 1.0, 2.0, 4.0]
+/// let t = Tensor.of_array [4] [0.0, 1.0, 2.0, 4.0]
+/// Tensor.to_array (Tensor.histogram_weighted (Tensor.view edges) (Tensor.view w) (Tensor.view t))
+/// ```
+def histogram_weighted :: Float<'a> => ref View<'a> -> ref View<'a> -> ref View<'a> -> Tensor<'a>
+fn histogram_weighted edges weights view =
+    assert (edges.shape.length == 1 && weights.shape == view.shape)
+    let ep = to_tensor edges
+    check_monotonic_edges (ref ep.data)
+    let nb = ep.data.length - 1
+    let wp = to_tensor weights
+    let vp = to_tensor view
+    let zero: 'a = 0i64 as 'a
+    let mut sums = new ['a](nb, \_ -> zero)
+    for i in 0i64 ..< vp.data.length do
+        let b = locate_hist_bin (ref ep.data) vp.data[i]
+        if b >= 0 then Array.write b (sums[b] + wp.data[i]) (ref mut sums)
+    Tensor { shape: [nb], data: sums }
+
+/// Computes a 2-D joint histogram of equal-length 1-D samples `x` and `y` (`bins_x`, `bins_y` `>= 1`),
+/// returning `(counts_2d, edges_x, edges_y)`.
+///
+/// ```tsuzuri run=[1,%201,%200,%202]
+/// let x = Tensor.of_array [4] [0.1, 0.2, 1.8, 1.9]
+/// let y = Tensor.of_array [4] [0.1, 1.9, 1.8, 1.9]
+/// let (h, _, _) = Tensor.histogram2d 2 2 (Tensor.view x) (Tensor.view y)
+/// Tensor.to_array h
+/// ```
+def histogram2d :: Float<'a> => own i64 -> own i64 -> ref View<'a> -> ref View<'a> -> (Tensor<i64> * Tensor<'a> * Tensor<'a>)
+fn histogram2d bins_x bins_y x y =
+    assert (bins_x >= 1 && bins_y >= 1 && x.shape.length == 1 && y.shape.length == 1 && x.shape[0] == y.shape[0])
+    let xp = to_tensor x
+    let yp = to_tensor y
+    let ex = uniform_bin_edges bins_x (ref xp.data)
+    let ey = uniform_bin_edges bins_y (ref yp.data)
+    let mut counts = new [i64](bins_x * bins_y, \_ -> 0)
+    for i in 0i64 ..< xp.data.length do
+        let bx = locate_hist_bin (ref ex) xp.data[i]
+        let by = locate_hist_bin (ref ey) yp.data[i]
+        if bx >= 0 && by >= 0 then
+            let idx = bx * bins_y + by
+            Array.write idx (counts[idx] + 1) (ref mut counts)
+    (Tensor { shape: [bins_x, bins_y], data: counts }, Tensor { shape: [bins_x + 1], data: ex }, Tensor { shape: [bins_y + 1], data: ey })
+
+/// Computes an N-D joint histogram of 2-D `sample` (`[n_samples, n_dims]`) with per-dimension `bins`,
+/// returning `(counts_nd, edges_per_dim)`.
+///
+/// ```tsuzuri run=[1,%200,%200,%201]
+/// let s = Tensor.of_array [2, 2] [0.0, 0.0, 1.0, 1.0]
+/// let (h, _) = Tensor.histogramdd [2, 2] (Tensor.view s)
+/// Tensor.to_array h
+/// ```
+def histogramdd :: Float<'a> => ref [i64] -> ref View<'a> -> (Tensor<i64> * [Tensor<'a>])
+fn histogramdd bins sample =
+    assert (sample.shape.length == 2)
+    let n_samples = sample.shape[0]
+    let n_dims = sample.shape[1]
+    assert (bins.length == n_dims && n_dims >= 1)
+    let out_shape = Array.copy bins
+    for d in 0i64 ..< n_dims do
+        assert (bins[d] >= 1)
+    let sp = to_tensor sample
+    let sp_data = ref sp.data
+    let edges_list = new [Tensor<'a>](n_dims, \d ->
+        let col = new ['a](n_samples, \r -> sp_data[r * n_dims + d])
+        let ed = uniform_bin_edges bins[d] (ref col)
+        Tensor { shape: [bins[d] + 1], data: ed })
+    let total_bins = volume (ref out_shape)
+    let strides = dense_strides (ref out_shape)
+    let mut counts = new [i64](total_bins, \_ -> 0)
+    for r in 0i64 ..< n_samples do
+        let mut flat = 0
+        let mut inside = true
+        for d in 0i64 ..< n_dims do
+            if inside then
+                let b = locate_hist_bin (ref edges_list[d].data) sp_data[r * n_dims + d]
+                if b < 0 then inside = false
+                else flat = flat + b * strides[d]
+        if inside then Array.write flat (counts[flat] + 1) (ref mut counts)
+    (Tensor { shape: out_shape, data: counts }, edges_list)
+
+/// Counts occurrences of non-negative integers in 1-D `view`, padding to at least `minlength` (`>= 0`).
+///
+/// ```tsuzuri run=[1,%202,%200,%201,%200]
+/// let t = Tensor.of_array [4] [0, 1, 1, 3]
+/// Tensor.to_array (Tensor.bincount 5 (Tensor.view t))
+/// ```
+def bincount :: own i64 -> ref View<i64> -> Tensor<i64>
+fn bincount minlength view =
+    assert (minlength >= 0 && view.shape.length == 1)
+    let vp = to_tensor view
+    let mut max_v = -1
+    for v in ref vp.data do
+        assert (v >= 0)
+        if v > max_v then max_v = v
+    let needed = if max_v >= 0 then max_v + 1 else 0
+    let out_len = if minlength >= needed then minlength else needed
+    let mut counts = new [i64](out_len, \_ -> 0)
+    for v in ref vp.data do
+        Array.write v (counts[v] + 1) (ref mut counts)
+    Tensor { shape: [out_len], data: counts }
+
+/// Weighted occurrence sums of non-negative integers in 1-D `view`, padded to at least `minlength`.
+///
+/// ```tsuzuri run=[0.5,%203,%200,%202]
+/// let w = Tensor.of_array [4] [0.5, 1.0, 2.0, 2.0]
+/// let t = Tensor.of_array [4] [0, 1, 1, 3]
+/// Tensor.to_array (Tensor.bincount_weighted 0 (Tensor.view w) (Tensor.view t))
+/// ```
+def bincount_weighted :: Float<'a> => own i64 -> ref View<'a> -> ref View<i64> -> Tensor<'a>
+fn bincount_weighted minlength weights view =
+    assert (minlength >= 0 && view.shape.length == 1 && weights.shape == view.shape)
+    let vp = to_tensor view
+    let wp = to_tensor weights
+    let mut max_v = -1
+    for v in ref vp.data do
+        assert (v >= 0)
+        if v > max_v then max_v = v
+    let needed = if max_v >= 0 then max_v + 1 else 0
+    let out_len = if minlength >= needed then minlength else needed
+    let zero: 'a = 0i64 as 'a
+    let mut sums = new ['a](out_len, \_ -> zero)
+    for i in 0i64 ..< vp.data.length do
+        let v = vp.data[i]
+        Array.write v (sums[v] + wp.data[i]) (ref mut sums)
+    Tensor { shape: [out_len], data: sums }
+
+/// Assigns each element of `view` to a bin index (`0 ..= bins.length`) over monotonic 1-D `bins` (`np.digitize`).
+///
+/// ```tsuzuri run=[0,%201,%202,%203]
+/// let bins = Tensor.of_array [3] [0.0, 1.0, 2.0]
+/// let x = Tensor.of_array [4] [-0.5, 0.0, 1.5, 2.0]
+/// Tensor.to_array (Tensor.digitize false (Tensor.view bins) (Tensor.view x))
+/// ```
+def digitize :: (Ord<'a>, Copy<'a>) => own bool -> ref View<'a> -> ref View<'a> -> Tensor<i64>
+fn digitize right bins view =
+    assert (bins.shape.length == 1 && bins.shape[0] >= 1)
+    let bp = to_tensor bins
+    let bd = ref bp.data
+    let m = bd.length
+    let mut inc = true
+    let mut dec = true
+    for i in 0i64 ..< m do
+        assert (bd[i] == bd[i])
+        if i > 0 then
+            if bd[i] < bd[i - 1] then inc = false
+            if bd[i] > bd[i - 1] then dec = false
+    assert (inc || dec)
+    if inc then
+        let side = if right then SearchSide.Left else SearchSide.Right
+        searchsorted side (ref (Tensor.view bp)) view
+    else
+        let rev = Tensor { shape: [m], data: new ['a](m, \i -> bd[m - 1 - i]) }
+        let side = if right then SearchSide.Right else SearchSide.Left
+        let raw = searchsorted side (ref (Tensor.view rev)) view
+        map (\idx -> m - idx) (ref (Tensor.view raw))
+
+/// Sample covariance matrix (`rowvar = true`, `ddof = 1`) of a 1-D or 2-D tensor, always returning a 2-D `[p, p]` matrix.
+///
+/// ```tsuzuri run=[1,%20-1,%20-1,%201]
+/// let m = Tensor.of_array [2, 3] [0.0, 1.0, 2.0, 2.0, 1.0, 0.0]
+/// Tensor.to_array (Tensor.cov (Tensor.view m))
+/// ```
+def cov :: Float<'a> => ref View<'a> -> Tensor<'a>
+fn cov view = cov_with true 1 view
+
+/// Covariance matrix of a 1-D or 2-D tensor with explicit `rowvar` and `ddof`.
+///
+/// ```tsuzuri run=[1,%202,%202,%204]
+/// let m = Tensor.of_array [3, 2] [0.0, 0.0, 1.0, 2.0, 2.0, 4.0]
+/// Tensor.to_array (Tensor.cov_with false 1 (Tensor.view m))
+/// ```
+def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a>
+fn cov_with rowvar ddof view =
+    let rank = view.shape.length
+    assert (rank == 1 || rank == 2)
+    let packed = to_tensor view
+    let n_vars = if rank == 1 then 1 elif rowvar then view.shape[0] else view.shape[1]
+    let n_obs = if rank == 1 then view.shape[0] elif rowvar then view.shape[1] else view.shape[0]
+    let zero: 'a = 0i64 as 'a
+    if n_vars == 0 then Tensor { shape: [0, 0], data: [] }
+    elif n_obs == 0 || n_obs - ddof <= 0 then
+        let nan_v = zero / zero
+        Tensor { shape: [n_vars, n_vars], data: new ['a](n_vars * n_vars, \_ -> nan_v) }
+    else
+        let p_data = ref packed.data
+        let means = new ['a](n_vars, \v ->
+            let mut s = zero
+            for k in 0i64 ..< n_obs do
+                let val = if rank == 1 then p_data[k] elif rowvar then p_data[v * n_obs + k] else p_data[k * n_vars + v]
+                s = s + val
+            s / (n_obs as 'a))
+        let denom = (n_obs - ddof) as 'a
+        let mut out = new ['a](n_vars * n_vars, \_ -> zero)
+        for i in 0i64 ..< n_vars do
+            for j in i ..< n_vars do
+                let mut acc = zero
+                for k in 0i64 ..< n_obs do
+                    let xi = if rank == 1 then p_data[k] elif rowvar then p_data[i * n_obs + k] else p_data[k * n_vars + i]
+                    let xj = if rank == 1 then p_data[k] elif rowvar then p_data[j * n_obs + k] else p_data[k * n_vars + j]
+                    acc = acc + (xi - means[i]) * (xj - means[j])
+                let c = acc / denom
+                Array.write (i * n_vars + j) c (ref mut out)
+                Array.write (j * n_vars + i) c (ref mut out)
+        Tensor { shape: [n_vars, n_vars], data: out }
+
+/// Pearson correlation coefficient matrix (`rowvar = true`) of a 1-D or 2-D tensor.
+///
+/// ```tsuzuri run=[1,%20-1,%20-1,%201]
+/// let m = Tensor.of_array [2, 3] [0.0, 1.0, 2.0, 4.0, 2.0, 0.0]
+/// Tensor.to_array (Tensor.corrcoef (Tensor.view m))
+/// ```
+def corrcoef :: Float<'a> => ref View<'a> -> Tensor<'a>
+fn corrcoef view = corrcoef_with true view
+
+/// Pearson correlation coefficient matrix with explicit `rowvar` (`true`: rows are variables; `false`: columns are variables).
+///
+/// ```tsuzuri run=[1,%201,%201,%201]
+/// let m = Tensor.of_array [3, 2] [0.0, 1.0, 1.0, 3.0, 2.0, 5.0]
+/// Tensor.to_array (Tensor.corrcoef_with false (Tensor.view m))
+/// ```
+def corrcoef_with :: Float<'a> => own bool -> ref View<'a> -> Tensor<'a>
+fn corrcoef_with rowvar view =
+    let c = cov_with rowvar 1 view
+    let p = c.shape[0]
+    if p == 0 then c
+    else
+        let zero: 'a = 0i64 as 'a
+        let one: 'a = 1i64 as 'a
+        let neg_one: 'a = zero - one
+        let cd = ref c.data
+        let stds = new ['a](p, \i -> Math.sqrt cd[i * p + i])
+        let out = new ['a](p * p, \idx ->
+            let i = idx / p
+            let j = idx % p
+            let denom = stds[i] * stds[j]
+            if Math.is_nan denom || denom == zero then zero / zero
+            elif i == j then one
+            else
+                let r = cd[idx] / denom
+                if Math.is_nan r then r
+                elif r > one then one
+                elif r < neg_one then neg_one
+                else r)
+        Tensor { shape: [p, p], data: out }
+

@@ -185,6 +185,9 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
     let mut found = BTreeMap::new();
     for entry in std::fs::read_dir("std").unwrap().flatten() {
         let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
         let text: String = std::fs::read_to_string(&path)
             .unwrap()
             .lines()

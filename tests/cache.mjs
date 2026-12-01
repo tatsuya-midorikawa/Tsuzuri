@@ -138,7 +138,133 @@ try {
     assert.deepEqual(readFileSync(`${debug}.dwarf`), previous);
     assert.equal(spawnSync(debug, [], { encoding: "utf8" }).stdout, "51\n");
   }
-  console.log("Cache: SHA-256, byte-identical hits, source/options/tools invalidation, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");
+
+  // Stage-1 pre-analysis cache hit, warning replay, `--link` regular object caching, and `<cache>/tools/` native binary memoization.
+  const warnProj = join(directory, "warn-proj");
+  mkdirSync(warnProj);
+  const warnMain = join(warnProj, "Main.tz");
+  writeFileSync(warnMain, "private def unused_helper :: i64\nfn unused_helper = 7\nexport def answer :: i64\nfn answer = 42\n42\n");
+  const warnOut = join(directory, "warn-out.o");
+  const coldHuman = cli(["build", warnMain, "--emit", "object", "--no-cache", "-o", warnOut]);
+  const coldJson = cli(["build", warnMain, "--emit", "object", "--no-cache", "--json", "-o", warnOut]);
+  assert.match(coldHuman.stderr, /warning/);
+  assert.match(coldJson.stderr, /"severity":"warning"/);
+  cli(["build", warnMain, "--emit", "object", "-o", warnOut]);
+  const hitHuman = cli(["build", warnMain, "--emit", "object", "-o", warnOut]);
+  assert.equal(hitHuman.stderr, coldHuman.stderr);
+  const hitJson = cli(["build", warnMain, "--emit", "object", "--json", "-o", warnOut]);
+  assert.equal(hitJson.stderr, coldJson.stderr);
+  const deniedHit = cli(["build", warnMain, "--emit", "object", "--deny-warnings", "-o", warnOut], false);
+  assert.notEqual(deniedHit.status, 0);
+  const timedHit = cli(["build", warnMain, "--emit", "object", "-o", warnOut], true, { TSUZURI_TIME_PASSES: "1" });
+  const reportLine = timedHit.stderr.trim().split("\n").at(-1);
+  const report = JSON.parse(reportLine);
+  const phaseNames = report.phases.map(p => p.name);
+  assert.ok(!phaseNames.includes("check") && !phaseNames.includes("emit"), `expected Stage-1 hit to skip check/emit, got: ${reportLine}`);
+  assert.equal(JSON.parse(cli(["build", warnMain, "--emit", "object", "-o", warnMain, "--json"], false).stderr.trim().split("\n").at(-1)).code, "E2003");
+
+  // Comment-only edit: misses Stage-1 (`check`/`emit` run), hits Stage-2 (0 Clang runs), and populates new Stage-1 entry.
+  if (process.platform !== "win32") {
+    const realClang = spawnSync("which", [process.env.TSUZURI_CLANG ?? "clang"], { encoding: "utf8" }).stdout.trim();
+    const cLog = join(directory, "comment-clang.log");
+    writeFileSync(cLog, "");
+    const cWrap = join(directory, "comment-clang.mjs");
+    writeFileSync(cWrap, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nimport { spawnSync } from "node:child_process";\nconst args = process.argv.slice(2);\nif (args.includes("--version")) { console.log("comment-wrap v1"); } else { appendFileSync(${JSON.stringify(cLog)}, "clang\\n"); const r = spawnSync(${JSON.stringify(realClang)}, args, { stdio: "inherit" }); process.exitCode = r.status ?? 1; }\n`);
+    chmodSync(cWrap, 0o755);
+    const cProj = join(directory, "comment-proj");
+    mkdirSync(cProj);
+    const cMain = join(cProj, "Main.tz");
+    const cObj = join(directory, "comment.o");
+    writeFileSync(cMain, "export def f :: i64\nfn f = 99\n");
+    cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: cWrap });
+    const logAfterCold = readFileSync(cLog, "utf8");
+    assert.ok(logAfterCold.length > 0);
+    writeFileSync(cMain, "// added comment\nexport def f :: i64\nfn f = 99\n");
+    const afterComment = cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: cWrap, TSUZURI_TIME_PASSES: "1" });
+    const afterCommentPhases = JSON.parse(afterComment.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
+    assert.ok(afterCommentPhases.includes("check"), "edited source invalidates Stage-1 and runs check once to populate new Stage-1 pointer");
+    const logAfterEdit = readFileSync(cLog, "utf8");
+    const thirdRun = cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: cWrap, TSUZURI_TIME_PASSES: "1" });
+    assert.equal(readFileSync(cLog, "utf8"), logAfterEdit, "subsequent build after edit hits Stage-1 with 0 Clang invocations");
+    const thirdPhases = JSON.parse(thirdRun.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
+    assert.ok(!thirdPhases.includes("check"), "subsequent build after comment edit must hit Stage-1");
+
+    // PB17 Phase 2: `--link <file.o>` caches and invalidates when `<file.o>` contents change.
+    const hostC = join(directory, "ext.c");
+    const hostO = join(directory, "ext.o");
+    writeFileSync(hostC, "#include <stdint.h>\nint64_t ext_val(void) { return 10; }\n");
+    assert.equal(spawnSync(realClang, ["-c", hostC, "-o", hostO]).status, 0);
+    const linkProj = join(directory, "link-proj");
+    mkdirSync(linkProj);
+    const linkMain = join(linkProj, "Main.tz");
+    writeFileSync(linkMain, 'extern "ext_val" def ext_val :: unit -> i64\next_val ()\n');
+    const linkExe = join(directory, "linked-exe");
+    cli(["build", linkMain, "--link", hostO, "-o", linkExe]);
+    assert.equal(spawnSync(linkExe, [], { encoding: "utf8" }).stdout, "10\n");
+    const warmLink = cli(["build", linkMain, "--link", hostO, "-o", linkExe], true, { TSUZURI_TIME_PASSES: "1" });
+    const warmLinkPhases = JSON.parse(warmLink.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
+    assert.ok(!warmLinkPhases.includes("check"), "--link regular object file must hit Stage-1 cache when unchanged");
+    writeFileSync(hostC, "#include <stdint.h>\nint64_t ext_val(void) { return 25; }\n");
+    assert.equal(spawnSync(realClang, ["-c", hostC, "-o", hostO]).status, 0);
+    cli(["build", linkMain, "--link", hostO, "-o", linkExe]);
+    assert.equal(spawnSync(linkExe, [], { encoding: "utf8" }).stdout, "25\n");
+
+    // PB18: native compiled mock `clang` binary memoizes `--version` in `<cache>/tools/` (0 calls on
+    // 2nd build even when source changes) and invalidates immediately when binary or symlink target changes.
+    const mockLog = join(directory, "native-mock.log");
+    const mockC1 = join(directory, "mock1.c");
+    const mockC2 = join(directory, "mock2.c");
+    const mockBin1 = join(directory, "mock-clang-1");
+    const mockBin2 = join(directory, "mock-clang-2");
+    const mockLink = join(directory, "mock-clang-link");
+    const mockSource = ver => `
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--version") == 0) {
+      FILE *f = fopen(${JSON.stringify(mockLog)}, "a");
+      if (f) { fprintf(f, "version:${ver}\\n"); fclose(f); }
+      printf("clang version 21.1.8 (${ver})\\n");
+      return 0;
+    }
+  }
+  argv[0] = ${JSON.stringify(realClang)};
+  execv(${JSON.stringify(realClang)}, argv);
+  return 127;
+}
+`;
+    writeFileSync(mockC1, mockSource("bin1"));
+    writeFileSync(mockC2, mockSource("bin2"));
+    assert.equal(spawnSync(realClang, [mockC1, "-o", mockBin1]).status, 0);
+    assert.equal(spawnSync(realClang, [mockC2, "-o", mockBin2]).status, 0);
+    symlinkSync(mockBin1, mockLink);
+    // Wait 2.1s so cMain is outside RACY_NS too? Not needed for tool memo; also ensure TSUZURI_BIN itself is >2s old!
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2100);
+    writeFileSync(mockLog, "");
+    cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: mockLink });
+    assert.equal(readFileSync(mockLog, "utf8").trim().split("\n").length, 1, "cold build queries --version once and writes <cache>/tools/ memo");
+    writeFileSync(cMain, "export def f :: i64\nfn f = 100\n");
+    cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: mockLink });
+    assert.equal(readFileSync(mockLog, "utf8").trim().split("\n").length, 1, "2nd build with changed source must read <cache>/tools/ memo with 0 --version calls");
+    // Corrupting tool memo recovers silently.
+    for (const f of readdirSync(join(cache, "tools"))) {
+      if (f.endsWith(".json")) writeFileSync(join(cache, "tools", f), "{corrupt");
+    }
+    cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: mockLink });
+    // Retargeting symlink invalidates memo immediately.
+    const countBeforeRetarget = readFileSync(mockLog, "utf8").trim().split("\n").length;
+    rmSync(mockLink);
+    symlinkSync(mockBin2, mockLink);
+    writeFileSync(cMain, "export def f :: i64\nfn f = 101\n");
+    cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: mockLink });
+    const linesAfterRetarget = readFileSync(mockLog, "utf8").trim().split("\n");
+    assert.ok(linesAfterRetarget.length > countBeforeRetarget && linesAfterRetarget.at(-1) === "version:bin2", "symlink retarget must invalidate <cache>/tools/ memo");
+  }
+
+  console.log("Cache: SHA-256, byte-identical hits, Stage-1 input short-circuit, tool memoization, link file caching, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

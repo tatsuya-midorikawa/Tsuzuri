@@ -11,7 +11,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use target_lexicon::Triple;
 
 use super::error::{Failure, Res, bail};
-use crate::target::Platform;
+use tsuzuri_diagnostics::target::Platform;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Arch {

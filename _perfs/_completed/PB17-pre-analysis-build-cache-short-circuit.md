@@ -6,13 +6,13 @@
 | 分類 | ビルド速度（無変更時の `build`・`run`・`script` キャッシュヒット速度） |
 | 優先度 | P1 |
 | 規模 | M（Phase 1 は `build` / `run` / `script` の入力キーによる前段キャッシュ照会と警告再生、Phase 2 は `--link` 等の外部入力ダイジェスト包含によるキャッシュ対象拡大） |
-| 依存 | [G11](../_features/_completed/G11-incremental-build.md), [G17](../_features/_completed/G17-incremental-compilation.md), [PB03](_completed/PB03-llvm-handoff.md), (PB18) |
+| 依存 | [G11](../../_features/_completed/G11-incremental-build.md), [G17](../../_features/_completed/G17-incremental-compilation.md), [PB03](PB03-llvm-handoff.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md) |
 | 後続 | – |
-| 関連 | [PB06](_completed/PB06-build-server.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
-| 状態 | todo |
+| 関連 | [PB06](PB06-build-server.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（キャッシュヒット時の出力成果物・サイドカー・警告・終了コードを現行と 1 byte 単位で一致させる純粋なキャッシュ照会位置の前倒しであり、言語仕様・CLI オプション・生成コードを変えない） |
-| 改善する劣位 | [benchmarks.md](../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の `PX03` において、ソースを **1 文字も変更していない `warm O0`（whole-build cache ヒット時）** が Rust workspace で **37 ms**・C/C++ `make` で **62 ms** なのに対し、Tsuzuri は 200 モジュールで **736 ms**、1,000 モジュールで **3,302 ms（3.3 秒）** かかっている。`src/driver.rs` が `Project::analyze_cached`（全モジュールの型検査・単相化・所有権検査）と `llvm::emit_*`（37 MB の LLVM IR 生成＋後処理）をすべて実行し終えた後に初めて `cache::build_key` を計算しているためである |
+| 改善する劣位 | [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の `PX03` において、ソースを **1 文字も変更していない `warm O0`（whole-build cache ヒット時）** が Rust workspace で **37 ms**・C/C++ `make` で **62 ms** なのに対し、Tsuzuri は 200 モジュールで **736 ms**、1,000 モジュールで **3,302 ms（3.3 秒）** かかっている。`src/driver.rs` が `Project::analyze_cached`（全モジュールの型検査・単相化・所有権検査）と `llvm::emit_*`（37 MB の LLVM IR 生成＋後処理）をすべて実行し終えた後に初めて `cache::build_key` を計算しているためである |
 | 手本にする既存実装 | 既存の成果物キャッシュ（マーカー・原子的配置・SHA-256 検証・GC・出力保護）: `src/cache.rs` の `BuildCache`・`build_key`、`src/driver.rs` の `build_complete_keyed`・`protect_sources`・`publish_outputs`。警告の表示と `--deny-warnings` 処理: `src/main.rs` の `cli`。E2E キャッシュ検証: `tests/cache.mjs` |
 | 主な影響ファイル | `src/cache.rs`, `src/driver.rs`, `src/main.rs`, `tests/cache.mjs`, `benchmarks/run-build.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | PX03（`benchmarks/run-build.mjs`）の `build-warm`（200・1,000 モジュール、および `examples/` 実プロジェクト）、`tsuzuri run` の 2 回目起動までの壁時計時間、CPU 時間、最大 RSS |
@@ -48,7 +48,7 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の実測値（M1 Max）:
+- [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の実測値（M1 Max）:
   - 200 モジュール: `check` 450.6 ms、`LLVM IR` 610.4 ms、**`warm O0` 736.5 ms**。
   - 1,000 モジュール: `check` 2,242.9 ms、`LLVM IR` 2,942.6 ms、**`warm O0` 3,302.1 ms**。
 - PB08 による `check` 高速化後も、1,000 モジュールの `warm O0` は `check`（約 1.2 s）＋ `emit`（約 1.1 s）＋ 37 MB IR と全ソースの SHA-256（約 0.3 s）で依然 **約 2.5〜3.0 秒** かかる。
@@ -128,3 +128,15 @@
 
 - **D1（既定案）**: 成果物を二重コピーせず、`input_build_key` → `(artifact_key, serialized_warnings)` の参照レコードを介して既存の `BuildCache` エントリを検証・復元する。
 - **D2（既定案）**: `Arguments` / `BuildOptions` の構造分解で `_` パターンを禁止し、将来新しい CLI フラグが追加された際に `input_build_key` への反映漏れがコンパイルエラーになるようにする。
+
+## 完了記録
+
+- **実装内容（Phase 1–2）**:
+  - `src/cache.rs`（`input_build_key`、`<cache>/inputs/` の `InputMemoRecord` 読み書きと掃除）・`src/driver.rs`（`lookup_pre_analysis_cache`・`finish_pre_analysis_build`・`execute_pre_analysis_run`・`record_pre_analysis_cache`）・`src/main.rs` を実装し、`build`・`run`・`script` の無変更実行時に `Project::analyze_cached` と `llvm::emit` を完全にスキップして検証済み成果物・サイドカー・警告（human／`--json` の両方）を復元する 1 段目ショートサーキットを完成させた。
+  - Phase 2 として、明示ファイルパスの `--link` 通常ファイル（`.o`・`.a` 等）の内容ダイジェストもキーに含め、外部オブジェクト更新時の確実な無効化を保証した。また `Arguments` / `BuildOptions` は全フィールド網羅の構造分解とし、新規オプション追加時の反映漏れをコンパイル時に検出可能にした。
+- **実測結果（Release バイナリ、9 サンプル中央値、`build -O0` warm、PB18 併用）**:
+  - `examples/hello`: **236.3 → 29.3 ms**（0.124 倍、−87.6%）。
+  - 合成 200 モジュール: **1,137.1 → 81.8 ms**（0.072 倍、−92.8%）。
+  - 合成 1,000 モジュール: **7,153.3 → 417.0 ms**（0.058 倍、−94.2%）。
+- **検証**: `tests/cache.mjs`（`TSUZURI_TIME_PASSES=1` での `check`／`emit` スキップ、human／`--json`／`--deny-warnings` 警告再生一致、コメント変更時の 1 段目ミス → 2 段目 IR ヒット、ソース上書き拒否、`--link` `.o` 更新検知）が全件通過。
+

@@ -1,105 +1,159 @@
 use super::*;
 
-pub(super) fn check(
+pub(super) fn single_references(
+    expression: &TypedExpr,
+    classes: &Classes,
+    names: &Names,
+    types: &TypeContext<'_>,
+    caller: usize,
+) -> Result<Vec<usize>, Diagnostic> {
+    let mut edges = BTreeSet::new();
+    collect_references(expression, classes, names, types, &mut edges, caller)?;
+    Ok(edges.into_iter().collect())
+}
+
+pub(super) fn has_open_targets(
+    expression: &TypedExpr,
+    classes: &Classes,
+    types: &TypeContext<'_>,
+) -> bool {
+    let mut stack = vec![expression];
+    while let Some(expr) = stack.pop() {
+        if matches!(
+            &expr.kind,
+            TypedExprKind::TypeFunction {
+                receiver: Type::Variable(_),
+                ..
+            }
+        ) || classes.has_open_recursion_target(expr, types)
+        {
+            return true;
+        }
+        stack.extend(expr.children());
+    }
+    false
+}
+
+pub(super) fn check_graph_only(
+    functions: &[CheckedFunction],
+    declarations: &[(String, FunctionDecl)],
+    graph: &[Vec<usize>],
+) -> Result<(), Diagnostic> {
+    check_graph(functions, graph, |id| {
+        declarations
+            .get(id)
+            .is_some_and(|(_, declaration)| declaration.recursion.is_none())
+    })
+}
+
+fn collect_references(
+    expression: &TypedExpr,
+    classes: &Classes,
+    names: &Names,
+    types: &TypeContext<'_>,
+    result: &mut BTreeSet<usize>,
+    caller: usize,
+) -> Result<(), Diagnostic> {
+    if let TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) =
+        expression.kind
+    {
+        result.insert(id);
+    }
+    if let TypedExprKind::TypeFunction {
+        receiver,
+        name,
+        module,
+    } = &expression.kind
+    {
+        if matches!(receiver, Type::Variable(_)) {
+            result.extend(
+                names
+                    .functions
+                    .values()
+                    .filter(|info| {
+                        info.name
+                            .rsplit_once('.')
+                            .is_some_and(|(owner, member)| owner == info.module && member == name)
+                            && info.visible_from(module)
+                            && names.searchable(module, &info.module)
+                            && (types.records.iter().any(|record| {
+                                record
+                                    .name
+                                    .rsplit_once('.')
+                                    .is_some_and(|(owner, _)| owner == info.module)
+                            }) || types
+                                .unions
+                                .iter()
+                                .any(|union| union.module() == info.module))
+                    })
+                    .map(|info| info.id),
+            );
+        } else {
+            result.insert(names.member_function(module, receiver, name, types, expression.span)?);
+        }
+    }
+    result.extend(classes.recursion_targets(expression, types, caller));
+    for child in expression.children() {
+        collect_references(child, classes, names, types, result, caller)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_with_precomputed(
     functions: &[CheckedFunction],
     declarations: &[(String, FunctionDecl)],
     classes: &Classes,
     names: &Names,
     types: &TypeContext<'_>,
+    precomputed: &[Option<Vec<usize>>],
 ) -> Result<Vec<Vec<usize>>, Diagnostic> {
-    fn references(
-        expression: &TypedExpr,
-        classes: &Classes,
-        names: &Names,
-        types: &TypeContext<'_>,
-        result: &mut BTreeSet<usize>,
-        caller: usize,
-    ) -> Result<(), Diagnostic> {
-        if let TypedExprKind::Function(FunctionRef::User(id))
-        | TypedExprKind::GenericFunction(id, _) = expression.kind
-        {
-            result.insert(id);
-        }
-        if let TypedExprKind::TypeFunction {
-            receiver,
-            name,
-            module,
-        } = &expression.kind
-        {
-            if matches!(receiver, Type::Variable(_)) {
-                result.extend(
-                    names
-                        .functions
-                        .values()
-                        .filter(|info| {
-                            info.name.rsplit_once('.').is_some_and(|(owner, member)| {
-                                owner == info.module && member == name
-                            }) && info.visible_from(module)
-                                && names.searchable(module, &info.module)
-                                && (types.records.iter().any(|record| {
-                                    record
-                                        .name
-                                        .rsplit_once('.')
-                                        .is_some_and(|(owner, _)| owner == info.module)
-                                }) || types
-                                    .unions
-                                    .iter()
-                                    .any(|union| union.module() == info.module))
-                        })
-                        .map(|info| info.id),
-                );
-            } else {
-                result.insert(names.member_function(
-                    module,
-                    receiver,
-                    name,
-                    types,
-                    expression.span,
-                )?);
-            }
-        }
-        result.extend(classes.recursion_targets(expression, types, caller));
-        for child in expression.children() {
-            references(child, classes, names, types, result, caller)?;
-        }
-        Ok(())
-    }
     let graph: Vec<_> = functions
         .iter()
         .enumerate()
         .map(|(caller, function)| {
-            let mut edges = BTreeSet::new();
-            references(&function.body, classes, names, types, &mut edges, caller)?;
-            Ok(edges.into_iter().collect::<Vec<_>>())
+            if let Some(Some(cached)) = precomputed.get(caller) {
+                return Ok(cached.clone());
+            }
+            single_references(&function.body, classes, names, types, caller)
         })
         .collect::<Result<_, Diagnostic>>()?;
-    check_graph(functions, &graph, |id| {
-        declarations
-            .get(id)
-            .is_some_and(|(_, declaration)| declaration.recursion.is_none())
-    })?;
+    check_graph_only(functions, declarations, &graph)?;
     Ok(graph)
+}
+
+pub(super) fn specialized_edges(function: &CheckedFunction, spec_count: usize) -> Vec<usize> {
+    let mut pending = vec![&function.body];
+    let mut targets = BTreeSet::new();
+    while let Some(expression) = pending.pop() {
+        if let TypedExprKind::Function(FunctionRef::User(callee)) = expression.kind
+            && callee < spec_count
+        {
+            targets.insert(callee);
+        }
+        pending.extend(expression.children());
+    }
+    targets.into_iter().collect()
+}
+
+pub(super) fn check_specialized_graph(
+    functions: &[CheckedFunction],
+    graph: &[Vec<usize>],
+    requires_rec: &[bool],
+) -> Result<(), Diagnostic> {
+    check_graph(functions, graph, |id| requires_rec[id])
 }
 
 pub(super) fn check_specialized(
     functions: &[CheckedFunction],
     requires_rec: &[bool],
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<Vec<usize>>, Diagnostic> {
+    let count = functions.len();
     let graph: Vec<_> = functions
         .iter()
-        .map(|function| {
-            let mut pending = vec![&function.body];
-            let mut targets = BTreeSet::new();
-            while let Some(expression) = pending.pop() {
-                if let TypedExprKind::Function(FunctionRef::User(function)) = expression.kind {
-                    targets.insert(function);
-                }
-                pending.extend(expression.children());
-            }
-            targets.into_iter().collect()
-        })
+        .map(|function| specialized_edges(function, count))
         .collect();
-    check_graph(functions, &graph, |id| requires_rec[id])
+    check_specialized_graph(functions, &graph, requires_rec)?;
+    Ok(graph)
 }
 
 fn check_graph(

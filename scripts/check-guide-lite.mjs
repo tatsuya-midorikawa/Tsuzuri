@@ -23,7 +23,7 @@ export function checkGuideLite(ctx, kb, file = '_features/GUIDE-LITE.md', planne
     const guide = parseMarkdown(guideText);
     const seenSlugs = new Map();
     const anchors = new Set(guide.headings.map(h => slug(h.title, seenSlugs)));
-    const rust = files.filter(p => /^(?:src\/.*|tests\/[^/]+)\.rs$/.test(p)).map(read).filter(text => text !== null).map(text => scanRust(text).code).join('\n');
+    const rust = files.filter(p => /^(?:src\/.*|crates\/[^/]+\/src\/.*|tests\/[^/]+)\.rs$/.test(p)).map(read).filter(text => text !== null).map(text => scanRust(text).code).join('\n');
     const js = files.filter(p => /^tests\/[^/]+\.mjs$/.test(p)).map(read).filter(text => text !== null).join('\n');
     const failures = [];
     const checked = new Set();

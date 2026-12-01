@@ -50,7 +50,7 @@ fn starts_value(word: &str) -> bool {
 pub(crate) fn parse_function<'a>(cx: &mut Cx<'a>, header_pos: usize) -> Res<Func<'a>> {
     let mut lex = Lexer::new(cx.module.text, header_pos);
     let header = parse_header(&mut lex, &mut cx.types)?;
-    let subprogram = skip_function_attributes(&mut lex)?;
+    let (subprogram, _) = skip_function_attributes(&mut lex)?;
     lex.expect(b'{')?;
     let mut parser = Parser {
         cx,

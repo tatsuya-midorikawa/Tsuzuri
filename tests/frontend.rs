@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use tsuzuri::{analyze, analyze_modules, llvm};
 

@@ -140,6 +140,51 @@ export const PLACEMENTS = [
     { name: 'complexity:String', file: 'docs/language.md' },
 ];
 
+export const CHAPTER_SETS = [
+    { target: 'docs/language.md', dir: 'docs/language', ext: '.md' },
+    { target: 'docs/architecture.md', dir: 'docs/architecture', ext: '.md' },
+];
+
+export function assembleChapters(base, { check = false } = {}) {
+    const stale = [];
+    for (const { target, dir, ext } of CHAPTER_SETS) {
+        const fullDir = resolve(base, dir);
+        if (!existsSync(fullDir)) continue;
+        const parts = readdirSync(fullDir).filter((name) => name.endsWith(ext)).sort();
+        if (parts.length === 0) continue;
+        const expected = parts.map((name) => readFileSync(join(fullDir, name), 'utf8')).join('');
+        const targetPath = resolve(base, target);
+        const actual = existsSync(targetPath) ? readFileSync(targetPath, 'utf8') : '';
+        if (actual !== expected) {
+            if (check) stale.push(`stale ${target} (differs from ${dir}/*${ext}; edit chapter files in ${dir}/ and run node scripts/gen-docs.mjs)`);
+            else writeFileSync(targetPath, expected, 'utf8');
+        }
+    }
+    return stale;
+}
+
+function syncBlocksToChapters(base, placements, updatedBlocks) {
+    for (const { target, dir, ext } of CHAPTER_SETS) {
+        const fullDir = resolve(base, dir);
+        if (!existsSync(fullDir)) continue;
+        const relevant = updatedBlocks.filter((item) => item.placement.file === target);
+        if (relevant.length === 0) continue;
+        for (const partName of readdirSync(fullDir).filter((name) => name.endsWith(ext)).sort()) {
+            const partPath = join(fullDir, partName);
+            let partText = readFileSync(partPath, 'utf8');
+            const partBlocks = scanBlocks(partText, `${dir}/${partName}`);
+            let partChanged = false;
+            for (const block of [...partBlocks].sort((a, b) => b.start - a.start)) {
+                const match = relevant.find((item) => item.placement.name === block.name);
+                if (!match) continue;
+                partText = replaceBlock(partText, block, match.expected);
+                partChanged = true;
+            }
+            if (partChanged) writeFileSync(partPath, partText, 'utf8');
+        }
+    }
+}
+
 const readJson = (base, file) => JSON.parse(readFileSync(resolve(base, file), 'utf8'));
 
 function generator(name) {
@@ -216,6 +261,7 @@ export function writeBlocks(context, options = {}) {
             updated += changed;
         }
     }
+    syncBlocksToChapters(context.root, options.placements ?? PLACEMENTS, plan);
     return { checked: plan.length, updated };
 }
 
@@ -283,16 +329,19 @@ export function main(argv) {
     const context = createContext({ root, compiler: options.bin });
     try {
         if (options.check) {
+            const chapterStale = options.only.length === 0 ? assembleChapters(root, { check: true }) : [];
             const { checked, stale, skipped } = checkBlocks(context, { only: options.only });
             for (const name of skipped) console.log(skipLine(name));
-            if (stale.length > 0) {
-                for (const report of stale) console.error(report);
+            const allStale = [...chapterStale, ...stale];
+            if (allStale.length > 0) {
+                for (const report of allStale) console.error(report);
                 console.error("run 'node scripts/gen-docs.mjs' to update");
                 return 1;
             }
             console.log(`gen-docs: ${checked} blocks checked, 0 stale`);
             return 0;
         }
+        if (options.only.length === 0) assembleChapters(root, { check: false });
         const { checked, updated } = writeBlocks(context, { only: options.only });
         for (const placement of PLACEMENTS) {
             if (placement.requires === 'explain' && selects(placement, options.only) && !context.hasExplain()) console.log(skipLine(placement.name));

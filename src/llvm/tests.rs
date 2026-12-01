@@ -1,0 +1,1688 @@
+use super::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze;
+
+    #[test]
+    fn common_header_declarations_change_only_with_their_version() {
+        // Headers of one version skip each other's copy of the block, so its text is a contract:
+        // a change to it raises `COMMON_DECLARATIONS_VERSION` and then updates this hash.
+        let mut hash = crate::cache::Sha256::new();
+        hash.update(host_abi::common_declarations().as_bytes());
+        assert_eq!(
+            (host_abi::COMMON_DECLARATIONS_VERSION, hash.hex()),
+            (
+                1,
+                String::from("f59c00550f4ae1620c1e4071a9e0f92c09e80c68e7149d4ba5dbdcbff56809c2")
+            ),
+            "the common declarations of the C header changed: raise COMMON_DECLARATIONS_VERSION"
+        );
+    }
+
+    #[test]
+    fn allocation_stats_declaration_changes_only_with_its_guard() {
+        // The headers of two `--allocator counting` libraries skip each other's copy of the struct
+        // by its guard alone, so its text is a contract too: a new shape renames the guard (the
+        // two shapes then clash instead of one library reading the other's layout) and updates this.
+        let text = host_abi::ALLOCATION_STATS_PROTOTYPE;
+        let start = text.find("#ifndef ").unwrap();
+        let end = start + text[start..].find("#endif\n").unwrap();
+        let mut hash = crate::cache::Sha256::new();
+        hash.update(&text.as_bytes()[start..end]);
+        assert_eq!(
+            hash.hex(),
+            "f387c925f041a7d096eeba0f45f8bb7877675a7bc1ef494c23b938ae934daf02",
+            "tsuzuri_allocation_stats changed: rename TSUZURI_ALLOCATION_STATS_DEFINED"
+        );
+    }
+
+    #[test]
+    fn net_imports_name_only_the_declared_primitives() {
+        let ir = "declare i64 @tsuzuri_net_open(ptr, i32, i64, i64, i64, i64)\n\
+                  declare void @tsuzuri_net_unwatch(i64)\n\
+                  declare i64 @other(i64)\n\
+                  define i64 @tsuzuri_net_open_like() {\n  call i64 @tsuzuri_net_open(ptr null, i32 0, i64 0, i64 0, i64 0, i64 0)\n}\n";
+        let lowered = with_net_imports(ir);
+        assert!(lowered.contains(
+            "declare i64 @tsuzuri_net_open(ptr, i32, i64, i64, i64, i64) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"open\"\n"
+        ));
+        assert!(lowered.contains(
+            "declare void @tsuzuri_net_unwatch(i64) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"unwatch\"\n"
+        ));
+        // Calls, definitions, and other declarations stay as they are.
+        assert!(lowered.contains("declare i64 @other(i64)\n"));
+        assert!(lowered.contains(
+            "define i64 @tsuzuri_net_open_like() {\n  call i64 @tsuzuri_net_open(ptr null"
+        ));
+        assert_eq!(lowered.matches("wasm-import-module").count(), 2);
+        assert_eq!(with_net_imports("no declarations\n"), "no declarations\n");
+    }
+
+    /// Workers 1 and 12 are called once, 2 twice, 3 only by itself and 4 by itself and by another
+    /// function; 1 and 12 differ only in their last digit.
+    const CLOSURE_FUNCTIONS: &str = "\
+define internal i64 @tz.fn.$lambda.1(i64 %arg0) nounwind memory(none) alwaysinline {\nentry:\n  ret i64 %arg0\n}\n\n\
+define internal i64 @tz.apply.$lambda.1.0(i64 %argument, ptr %env, i1 %borrow) nounwind alwaysinline {\nentry:\n  %v = call i64 @tz.fn.$lambda.1(i64 %argument)\n  ret i64 %v\n}\n\n\
+define internal i64 @tz.fn.$lambda.2(i64 %arg0) nounwind alwaysinline {\nentry:\n  ret i64 %arg0\n}\n\n\
+define internal i64 @tz.apply.$lambda.2.0(i64 %argument, ptr %env, i1 %borrow) nounwind alwaysinline {\nentry:\n  %v = call i64 @tz.fn.$lambda.2(i64 %argument)\n  ret i64 %v\n}\n\n\
+define internal i64 @tz.fn.$lambda.3(i64 %arg0) nounwind alwaysinline {\nentry:\n  %v = call i64 @tz.fn.$lambda.3(i64 %arg0)\n  ret i64 %v\n}\n\n\
+define internal i64 @tz.fn.$lambda.4(i64 %arg0) nounwind alwaysinline {\nentry:\n  %v = call i64 @tz.fn.$lambda.4(i64 %arg0)\n  ret i64 %v\n}\n\n\
+define internal i64 @tz.fn.$lambda.12(i64 %arg0) nounwind alwaysinline {\nentry:\n  ret i64 %arg0\n}\n\n\
+define internal i64 @tz.apply.$lambda.12.0(i64 %argument, ptr %env, i1 %borrow) nounwind alwaysinline {\nentry:\n  %v = call i64 @tz.fn.$lambda.12(i64 %argument)\n  ret i64 %v\n}\n\n\
+define internal i64 @tz.fn.Main.named(i64 %arg0) nounwind alwaysinline {\nentry:\n  ret i64 %arg0\n}\n\n\
+define i64 @tz_user(i64 %x) {\nentry:\n  %a = call i64 @tz.fn.$lambda.1(i64 %x)\n  %b = call i64 @tz.fn.$lambda.2(i64 %a)\n  %c = call i64 @tz.fn.$lambda.2(i64 %b)\n  %d = call i64 @tz.fn.$lambda.12(i64 %c)\n  %e = call i64 @tz.fn.$lambda.4(i64 %d)\n  ret i64 %e\n}\n";
+
+    #[test]
+    fn a_lambda_worker_named_by_several_calls_is_not_forced_inline() {
+        let limited = limit_worker_inlining(CLOSURE_FUNCTIONS.to_owned());
+        let inlined = |ir: &str| {
+            ir.lines()
+                .filter(|line| line.starts_with("define ") && line.contains(" alwaysinline"))
+                .map(|line| line.split('(').next().unwrap().rsplit(' ').next().unwrap())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            inlined(&limited),
+            [
+                "@tz.fn.$lambda.1",
+                "@tz.apply.$lambda.1.0",
+                "@tz.apply.$lambda.2.0",
+                "@tz.fn.$lambda.3",
+                "@tz.fn.$lambda.12",
+                "@tz.apply.$lambda.12.0",
+                "@tz.fn.Main.named",
+            ]
+        );
+        // Only the attribute of the two workers goes: the rest of the text is the same.
+        assert_eq!(
+            limited,
+            CLOSURE_FUNCTIONS
+                .replacen(
+                    "@tz.fn.$lambda.2(i64 %arg0) nounwind alwaysinline",
+                    "@tz.fn.$lambda.2(i64 %arg0) nounwind",
+                    1
+                )
+                .replacen(
+                    "@tz.fn.$lambda.4(i64 %arg0) nounwind alwaysinline",
+                    "@tz.fn.$lambda.4(i64 %arg0) nounwind",
+                    1
+                )
+        );
+        assert_eq!(limit_worker_inlining(limited.clone()), limited);
+        let plain =
+            "define internal i64 @tz.fn.Main.f(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\n";
+        assert_eq!(limit_worker_inlining(plain.to_owned()), plain);
+        // The adapter of lambda 10 is not an adapter of lambda 1.
+        let other = "define internal i64 @tz.fn.$lambda.1(i64 %x) nounwind alwaysinline {\nentry:\n  ret i64 %x\n}\n\n\
+define internal i64 @tz.apply.$lambda.10.0(i64 %a, ptr %env, i1 %borrow) nounwind {\nentry:\n  %v = call i64 @tz.fn.$lambda.1(i64 %a)\n  ret i64 %v\n}\n\n\
+define i64 @tz_user(i64 %x) {\nentry:\n  %v = call i64 @tz.fn.$lambda.1(i64 %x)\n  ret i64 %v\n}\n";
+        assert!(!limit_worker_inlining(other.to_owned()).contains(" alwaysinline"));
+    }
+
+    #[test]
+    fn closure_inlining_is_removed_from_adapters_and_lambda_workers_only() {
+        let stripped = without_closure_inlining(CLOSURE_FUNCTIONS.to_owned());
+        for line in stripped.lines().filter(|line| {
+            line.starts_with("define ")
+                && (line.contains("@tz.apply.") || line.contains("@tz.fn.$lambda."))
+        }) {
+            assert!(!line.contains(" alwaysinline"), "{line}");
+        }
+        assert_eq!(stripped.matches(" alwaysinline").count(), 1);
+        assert!(stripped.contains("@tz.fn.Main.named(i64 %arg0) nounwind alwaysinline {"));
+        assert_eq!(
+            stripped.len() + 8 * " alwaysinline".len(),
+            CLOSURE_FUNCTIONS.len()
+        );
+        assert_eq!(without_closure_inlining(stripped.clone()), stripped);
+    }
+
+    /// `without_always_inline` as it was first written: it looked at every line.
+    fn without_always_inline_line_by_line(
+        ir: &str,
+        mut strip: impl FnMut(&str) -> bool,
+    ) -> Option<String> {
+        let mut offsets = Vec::new();
+        let mut start = 0;
+        for line in ir.split_inclusive('\n') {
+            if line.starts_with("define ")
+                && let Some(position) = line.find(ALWAYS_INLINE)
+                && traps::callable(line, true).is_some_and(|call| strip(call.name))
+            {
+                offsets.push(start + position);
+            }
+            start += line.len();
+        }
+        if offsets.is_empty() {
+            return None;
+        }
+        let mut output = String::with_capacity(ir.len());
+        let mut copied = 0;
+        for offset in offsets {
+            output.push_str(&ir[copied..offset]);
+            copied = offset + ALWAYS_INLINE.len();
+        }
+        output.push_str(&ir[copied..]);
+        Some(output)
+    }
+
+    /// `limit_worker_inlining` as it was first written: it looked at every line and searched it for
+    /// the worker.
+    fn limit_worker_inlining_line_by_line(ir: String) -> String {
+        if !ir.contains(WORKER) {
+            return ir;
+        }
+        let mut references = BTreeMap::<&str, usize>::new();
+        let mut owner = "";
+        for line in ir.lines() {
+            if line.starts_with("define ") {
+                owner = traps::callable(line, true).map_or("", |call| call.name);
+                continue;
+            }
+            for (start, _) in line.match_indices(WORKER) {
+                let digits = line[start + WORKER.len()..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                let worker = &line[start..start + WORKER.len() + digits];
+                let own_adapter = owner
+                    .strip_prefix("@tz.apply.$lambda.")
+                    .and_then(|rest| rest.strip_prefix(&worker[WORKER.len()..]))
+                    .is_some_and(|rest| rest.starts_with('.'));
+                if !own_adapter {
+                    *references.entry(worker).or_default() += 1;
+                }
+            }
+        }
+        without_always_inline_line_by_line(&ir, |symbol| {
+            references.get(symbol).is_some_and(|&count| count > 1)
+        })
+        .unwrap_or(ir)
+    }
+
+    #[test]
+    fn the_search_of_the_text_for_workers_finds_what_a_pass_over_the_lines_finds() {
+        // The only `$` of the symbol is at the offset that the search subtracts.
+        assert_eq!(WORKER.matches('$').count(), 1);
+        assert_eq!(WORKER.find('$'), Some(WORKER_DOLLAR));
+        for text in [
+            CLOSURE_FUNCTIONS,
+            "",
+            "define i64 @tz.fn.$lambda.1() alwaysinline {\n}\n",
+            // Several references in a line, one at the start of a line, `$` too near the start, and
+            // text that is not ASCII in front of a `$`.
+            "define internal i64 @tz.fn.$lambda.7(i64 %a) alwaysinline {\n}\n\
+define i64 @tz_user(i64 %x) {\n  %p = select i1 %c, ptr @tz.fn.$lambda.7, ptr @tz.fn.$lambda.7\n\
+@tz.fn.$lambda.7\n$lambda.7\n.$lambda.7 @tz.fn$lambda.7\néé$lambda.7 ééé@tz.fn.$lambda.7(\n\
+  %q = call i64 @tz.fn.$lambda.(i64 %x) @tz.fn.$lambda.x @tz.fn.$lambda.7x\n}\n",
+            "define internal i64 @tz.fn.$lambda.1(i64 %a) alwaysinline {\r\n}\r\n\
+define i64 @f() {\r\n  call @tz.fn.$lambda.1()\r\n  call @tz.fn.$lambda.1()\r\n}\r\n",
+            // The first line is a `define` line, the last has no line end, and the adapter is the
+            // owner of the references that follow it up to the next `define`.
+            "define internal i64 @tz.apply.$lambda.1.0(i64 %a) alwaysinline {\n  call @tz.fn.$lambda.1()\n\
+}\n  call @tz.fn.$lambda.1()\ndefine i64 @f() {\n  call @tz.fn.$lambda.1()",
+            "define i64 @f() {\n  call @tz.fn.$lambda.1() ; @tz.fn.$lambda.1",
+        ] {
+            assert_eq!(
+                limit_worker_inlining(text.to_owned()),
+                limit_worker_inlining_line_by_line(text.to_owned()),
+                "{text}"
+            );
+        }
+        // Text that is made of the lines that the emitter writes around workers, in any order.
+        let lines = [
+            "define internal i64 @tz.fn.$lambda.{n}(i64 %arg0) nounwind alwaysinline {",
+            "define internal i64 @tz.apply.$lambda.{n}.{k}(i64 %a, ptr %env, i1 %b) nounwind alwaysinline {",
+            "define internal i64 @\"tz.apply.$lambda.{n}.{k}\"(i64 %a) nounwind alwaysinline {",
+            "define internal i64 @tz.fn.Main.f$mono.{n}(i64 %x) nounwind alwaysinline {",
+            "define i64 @tz_user(i64 %x) {",
+            "define i64 @tz_other(ptr %p) personality ptr @tz.fn.$lambda.{n} {",
+            "  %v = call i64 @tz.fn.$lambda.{n}(i64 %x)",
+            "  %p = select i1 %c, ptr @tz.fn.$lambda.{n}, ptr @tz.fn.$lambda.{k}",
+            "  store ptr @tz.fn.$lambda.{n}, ptr %slot",
+            "  %w = call i64 @tz.fn.Main.f$mono.{n}(i64 %x)",
+            "  %é = call i64 @tz.apply.$lambda.{n}.0(i64 %x) ; é$lambda.{k}",
+            "@tz.fn.$lambda.{n}",
+            "  ret i64 %v",
+            "}",
+            "",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 33).unwrap() % bound
+        };
+        let mut changed = 0;
+        for _ in 0..4000 {
+            let mut text = String::new();
+            for _ in 0..5 + next(36) {
+                let line = lines[next(lines.len())]
+                    .replace("{n}", &(1 + next(4)).to_string())
+                    .replace("{k}", &next(2).to_string());
+                text.push_str(&line);
+                text.push('\n');
+            }
+            if next(4) == 0 {
+                text.pop();
+            }
+            let limited = limit_worker_inlining(text.clone());
+            assert_eq!(
+                limited,
+                limit_worker_inlining_line_by_line(text.clone()),
+                "{text}"
+            );
+            changed += usize::from(limited != text);
+        }
+        assert!(changed > 100, "{changed} of the texts lose an attribute");
+    }
+
+    #[test]
+    fn the_search_of_the_text_for_the_attribute_finds_what_a_pass_over_the_lines_finds() {
+        type Selection = fn(&str) -> bool;
+        let selections: [(&str, Selection); 4] = [
+            ("closures", |symbol| {
+                symbol.starts_with("@tz.apply.") || symbol.starts_with("@tz.fn.$lambda.")
+            }),
+            ("ending in 1 or 3", |symbol| symbol.ends_with(['1', '3'])),
+            ("all", |_| true),
+            ("none", |_| false),
+        ];
+        // The stripped text and the symbols that were asked about, in order, are the same.
+        let check = |text: &str| {
+            for (name, strip) in selections {
+                let (mut asked, mut asked_in_lines) = (Vec::new(), Vec::new());
+                let stripped = without_always_inline(text, |symbol| {
+                    asked.push(symbol.to_owned());
+                    strip(symbol)
+                });
+                let in_lines = without_always_inline_line_by_line(text, |symbol| {
+                    asked_in_lines.push(symbol.to_owned());
+                    strip(symbol)
+                });
+                assert_eq!(stripped, in_lines, "{name}: {text}");
+                assert_eq!(asked, asked_in_lines, "{name}: {text}");
+            }
+        };
+        for text in [
+            CLOSURE_FUNCTIONS,
+            "",
+            " alwaysinline",
+            "\n alwaysinline\n",
+            "define i64 @f1() alwaysinline {\n}",
+            "define i64 @f1() alwaysinline alwaysinline {\n}\n",
+            // Lines that are not definitions, a quoted name with parentheses, text that is not ASCII
+            // and the line ends of Windows.
+            "attributes #0 = { alwaysinline }\ndeclare i64 @g1() alwaysinline\n  call i64 @f1() alwaysinline\n\
+define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) alwaysinline é {\r\n}\r\n",
+            "define i64 @f3(i64 %x) alwaysinline {\r\n  %é = add i64 %x, 1 ; alwaysinline\r\n}\r\n",
+        ] {
+            check(text);
+        }
+        let lines = [
+            "define internal i64 @tz.fn.Main.f{n}(i64 %x) nounwind alwaysinline {",
+            "define internal i64 @tz.fn.$lambda.{n}(i64 %x) nounwind alwaysinline {",
+            "define internal i64 @tz.apply.$lambda.{n}.0(i64 %a) nounwind alwaysinline alwaysinline {",
+            "define i64 @tz_user{n}(i64 %x) alwaysinline {",
+            "define i64 @\"q (r){n}\"(i64 %x) nounwind alwaysinline {",
+            "define i64 @tz_plain{n}(i64 %x) {",
+            "declare i64 @tz_declared{n}() alwaysinline",
+            "attributes #0 = { alwaysinline nounwind }",
+            "  call i64 @tz.fn.Main.f{n}(i64 %x) alwaysinline",
+            "  ret i64 %v ; é alwaysinline é",
+            " alwaysinline",
+            "}",
+            "",
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 33).unwrap() % bound
+        };
+        let mut changed = 0;
+        for _ in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..3 + next(30) {
+                text.push_str(&lines[next(lines.len())].replace("{n}", &(1 + next(4)).to_string()));
+                text.push('\n');
+            }
+            if next(4) == 0 {
+                text.pop();
+            }
+            check(&text);
+            changed += usize::from(without_always_inline(&text, |_| true).is_some());
+        }
+        assert!(changed > 1000, "{changed} of the texts lose an attribute");
+    }
+
+    #[test]
+    fn emits_explicit_tail_loop_and_checked_arithmetic() {
+        let module = analyze(
+            "fn rec sum(n: i64, acc: i64) -> i64 {
+                if n == 0 { acc / 2 } else { sum(n - 1, acc + n) }
+             }
+             export fn run() -> i64 { sum(100, 0) }
+             run()",
+        )
+        .unwrap();
+        let ir = emit(&module, Entry::Console).unwrap();
+        let body = ir
+            .split("define internal i64 @tz.fn.Main.sum(")
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(!body.contains("call i64 @tz.fn.Main.sum"));
+        assert!(ir.contains("phi i64"));
+        assert!(ir.contains("call void @llvm.trap()"));
+        assert!(ir.contains("define i64 @tz_run()"));
+        assert!(ir.contains("define i32 @main()"));
+        assert!(!body.contains(" nsw "));
+        assert!(!body.contains(" nuw "));
+        assert_eq!(ir, emit(&module, Entry::Console).unwrap());
+    }
+
+    #[test]
+    fn puts_array_storage_before_the_tail_loop() {
+        let module = analyze(
+            "fn rec f(n: i64, a: [i64]) -> i64 {
+                let first = a[n & 1];
+                if n == 0 { first } else { f(n - 1, [first, 2]) }
+             }",
+        )
+        .unwrap();
+        let ir = emit(&module, Entry::Library).unwrap();
+        assert!(ir.find("alloca").unwrap() < ir.find("br label %loop").unwrap());
+        let body = ir
+            .split("define internal i64 @tz.fn.Main.f(")
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(!body.contains("call i64 @tz.fn.Main.f"));
+    }
+
+    #[test]
+    fn finds_the_programs_whose_stack_can_overflow() {
+        let recursive =
+            |source: &str| has_recursion(&emit(&checked(source), Entry::Console).unwrap());
+        assert!(recursive(
+            "fn rec depth(n: i64) -> i64 { if n == 0 { 0 } else { depth(n - 1) * 3 + n } }
+             export fn run() -> i64 { depth(10) }
+             run()"
+        ));
+        assert!(recursive(
+            "fn rec even(n: i64) -> bool { if n == 0 { true } else { odd(n - 1) } }
+             fn rec odd(n: i64) -> bool { if n == 0 { false } else { even(n - 1) } }
+             export fn run() -> i64 { if even(10) { 1 } else { 0 } }
+             run()"
+        ));
+        // A tail call becomes a loop, and a program without calls to itself has nothing to exhaust.
+        assert!(!recursive(
+            "fn rec sum(n: i64, acc: i64) -> i64 { if n == 0 { acc } else { sum(n - 1, acc + n) } }
+             export fn run() -> i64 { sum(100, 0) }
+             run()"
+        ));
+        assert!(!recursive("export fn run() -> i64 { 6 * 7 }\nrun()"));
+        // Only the program's own functions count, whatever the text around them looks like.
+        assert!(!has_recursion(
+            "define internal i64 @tz_soft_format(i64 %x) {\nentry:\n  %v = call i64 @tz_soft_format(i64 %x)\n  ret i64 %v\n}\n"
+        ));
+        assert!(has_recursion(
+            "define internal i64 @tz.fn.A(i64 %x) {\nentry:\n  %v = call i64 @tz.apply.B(i64 %x)\n  ret i64 %v\n}\n\
+             define internal i64 @tz.apply.B(i64 %x) {\nentry:\n  %v = tail call i64 @tz.fn.A(i64 %x)\n  ret i64 %v\n}\n"
+        ));
+    }
+
+    #[test]
+    fn emits_portable_bool_abi_and_c_header() {
+        let module = analyze("export fn invert(x: bool) -> bool { !x }").unwrap();
+        let ir = emit(&module, Entry::Library).unwrap();
+        assert!(ir.contains("define i32 @tz_invert(i32 %arg0)"));
+        assert!(ir.contains("icmp ne i32 %arg0, 0"));
+        assert!(header(&module).contains("int32_t tz_invert(int32_t arg0);"));
+        assert!(emit(&module, Entry::Console).is_err());
+    }
+
+    fn checked(source: &str) -> CheckedModule {
+        analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message))
+    }
+
+    fn library(source: &str) -> String {
+        let module = checked(source);
+        let ir = emit(&module, Entry::Library).unwrap();
+        assert_eq!(ir, emit(&module, Entry::Library).unwrap(), "{source}");
+        ir
+    }
+
+    /// `library` in the UTF-16 form of `string`, for a test that pins the text of that form's IR
+    /// whatever `TSUZURI_STRINGS` says.
+    fn library_utf16(source: &str) -> String {
+        let module = checked(source);
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = emit_with_strings(&module, options, StringForm::Utf16).unwrap();
+        assert_eq!(
+            ir,
+            emit_with_strings(&module, options, StringForm::Utf16).unwrap(),
+            "{source}"
+        );
+        ir
+    }
+
+    #[test]
+    fn emits_distinct_string_literals_and_indexing() {
+        let ir = library(
+            "def wide :: i64 -> i16u\nfn wide index = { let text = \"A😀\"; text[index] }\n\
+             def narrow :: i64 -> i8u\nfn narrow index = { let text = u8\"A😀\"; text[index] }\n\
+             def moved :: utf8string\nfn moved = { let text = u8\"A😀\"; text }\n\
+             def ordered :: string -> string -> bool\nfn ordered left right = left < right\n\
+             def same :: utf8string -> utf8string -> bool\nfn same left right = left == right",
+        );
+        assert!(ir.contains("constant [3 x i16] [i16 65, i16 55357, i16 56832]"));
+        assert!(ir.contains("constant [5 x i8] c\"\\41\\F0\\9F\\98\\80\""));
+        for (function, element) in [("wide", "i16"), ("narrow", "i8")] {
+            let start = format!("define internal {element} @tz.fn.Main.{function}(");
+            let body = ir
+                .split(&start)
+                .nth(1)
+                .unwrap()
+                .split("\n}")
+                .next()
+                .unwrap();
+            assert!(body.contains("icmp ult i64"));
+            assert!(body.contains(&format!("getelementptr inbounds {element},")));
+            assert!(body.contains(&format!("load {element},")));
+        }
+        assert!(ir.contains("call %tz.utf8string @tz.utf8string.new("));
+        assert!(ir.contains("call i32 @tz.string.compare("));
+        assert!(ir.contains("call i1 @tz.utf8string.equal("));
+        assert_eq!(ir.matches("declare void @llvm.trap()").count(), 1);
+    }
+
+    #[test]
+    fn emits_utf16_display_and_ascii_parse() {
+        let ir = library_utf16(
+            "let bytes = u8\"42\"\n\
+             let text = Display.display ref bytes\n\
+             let consumed = to_string bytes\n\
+             let number = to_string 42\n\
+             let parsed: Maybe<f64> = Parse.parse ref number\n\
+             let truth = to_string true\n\
+             let parsed_bool: Maybe<bool> = Parse.parse ref truth\n0",
+        );
+        for (name, consumed) in [("display", false), ("to_string", true)] {
+            let start = format!("define internal %tz.string @tz.builtin.{name}.utf8string(");
+            let body = ir
+                .split(&start)
+                .nth(1)
+                .unwrap()
+                .split("\n}")
+                .next()
+                .unwrap();
+            assert!(body.contains("call %tz.string @tz.string.from_utf8("));
+            assert_eq!(body.contains("call void @tz.free(ptr %data)"), consumed);
+        }
+        // An integer is shown by the integer formatter, which writes into a stack buffer whose
+        // start the call computes; a float is parsed by the numeric runtime from an ASCII copy.
+        assert!(ir.contains("call i32 @tz.integer.format(ptr %end, i64 %wide, i1 true)"));
+        assert!(ir.contains("call %tz.string @tz.string.from_ascii(ptr %text, i64 %length)"));
+        assert!(ir.contains("constant [4 x i16] [i16 116, i16 114, i16 117, i16 101]"));
+        assert!(ir.contains("call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)"));
+        assert!(ir.contains("br i1 %ascii, label %parse, label %none"));
+        assert!(ir.contains("call i32 @tz_soft_parse(ptr %slot, ptr %buffer, i64 %length"));
+        assert_eq!(ir.matches("declare void @llvm.trap()").count(), 1);
+    }
+
+    #[test]
+    fn applies_multi_argument_constrained_builtins_like_functions() {
+        let add = "define internal i32 @tz.builtin.Int.test_add.i32(i32 %x, i32 %y) nounwind";
+        for source in [
+            "export def f :: i32 -> i32\nfn f x = Int.test_add x 1i32",
+            "export def f :: i32 -> i32\nfn f x = {\n    let add = Int.test_add x;\n    add 2i32\n}",
+            "export def f :: i32 -> i32\nfn f x = x |> Int.test_add 3i32",
+            "def twice :: (i32 -> i32 -> i32) -> i32 -> i32\nfn twice g x = g x x\n\
+             export def f :: i32 -> i32\nfn f x = twice Int.test_add x",
+        ] {
+            let ir = library(source);
+            assert_eq!(ir.matches(add).count(), 1, "{source}\n{ir}");
+            assert!(ir.contains("add i32 %x, %y"), "{source}");
+        }
+        // A generic higher-order function receives one instance per type.
+        let ir = library(
+            "def apply :: ('a -> 'a -> 'a) -> 'a -> 'a\nfn apply g x = g x x\n\
+             export def small :: i32 -> i32\nfn small x = apply Int.test_add x\n\
+             export def large :: i64 -> i64\nfn large x = apply Int.test_add x\n\
+             export def again :: i32 -> i32\nfn again x = Int.test_add x x",
+        );
+        assert_eq!(ir.matches(add).count(), 1, "{ir}");
+        assert_eq!(
+            ir.matches("define internal i64 @tz.builtin.Int.test_add.i64(i64 %x, i64 %y)")
+                .count(),
+            1,
+            "{ir}"
+        );
+        let error = analyze("def f :: f64 -> f64\nfn f x = Int.test_add x x").unwrap_err();
+        assert_eq!(error.code, "E1005", "{}", error.message);
+    }
+
+    #[test]
+    fn solves_unsigned_and_widened_builtin_results_at_call_sites() {
+        let ir = library(
+            "export def unsigned :: i32 -> i32u\nfn unsigned x = Int.test_unsigned x\n\
+             export def widen :: i32 -> i64\nfn widen x = Int.test_widen x\n\
+             def widen_unsigned :: i64u -> i128u\nfn widen_unsigned x = x |> Int.test_widen\n\
+             let defaulted: i64 = Int.test_widen 1\nlet long: i128 = Int.test_widen 1l\n0",
+        );
+        for definition in [
+            "define internal i32 @tz.builtin.Int.test_unsigned.i32(i32 %x) nounwind",
+            "define internal i64 @tz.builtin.Int.test_widen.i32(i32 %x) nounwind",
+            "define internal i128 @tz.builtin.Int.test_widen.i64u(i64 %x) nounwind",
+            "define internal i128 @tz.builtin.Int.test_widen.i64(i64 %x) nounwind",
+        ] {
+            assert_eq!(ir.matches(definition).count(), 1, "{definition}\n{ir}");
+        }
+        assert!(ir.contains("sext i32 %x to i64"));
+        assert!(ir.contains("zext i64 %x to i128"));
+        for (source, code, message) in [
+            (
+                "def f :: i32 -> i32\nfn f x = Int.test_unsigned x",
+                "E1003",
+                "",
+            ),
+            ("let x: i128 = Int.test_widen 1\n0", "E1003", ""),
+            (
+                "def f :: i128 -> i128\nfn f x = Int.test_widen x",
+                "E1005",
+                "128-bit integers have no wider integer type",
+            ),
+            (
+                "def f :: Integer<'a> => 'a -> 'a\nfn f x = {\n    let _ = Int.test_widen x;\n    x\n}",
+                "E1015",
+                "generic code cannot use it",
+            ),
+            (
+                "def f :: f64 -> f64\nfn f x = Int.test_unsigned x",
+                "E1005",
+                "Integer<f64>",
+            ),
+        ] {
+            let error = analyze(source).expect_err(source);
+            assert_eq!(error.code, code, "{source}\n{}", error.message);
+            assert!(
+                error.message.contains(message),
+                "{source}\n{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn emits_one_unreachable_instance_per_result_type() {
+        let ir = library(
+            "export def f :: bool -> i64\nfn f b = if b then 1 else unreachable ()\n\
+             export def g :: bool -> i64\nfn g b = if b then 2 else unreachable ()\n\
+             def h :: bool -> string\nfn h b = if b then \"x\" else unreachable ()\n\
+             def u :: bool -> utf8string\nfn u b = if b then u8\"x\" else unreachable ()",
+        );
+        for definition in [
+            "define internal i64 @tz.builtin.unreachable.i64(i8 %unit) noreturn nounwind",
+            "define internal %tz.string @tz.builtin.unreachable.string(i8 %unit) noreturn nounwind",
+            "define internal %tz.utf8string @tz.builtin.unreachable.utf8string(i8 %unit) noreturn nounwind",
+        ] {
+            assert_eq!(ir.matches(definition).count(), 1, "{definition}\n{ir}");
+        }
+        let library = library("export def answer :: i64\nfn answer = 42");
+        assert!(!library.contains("@tz.builtin."), "{library}");
+        assert!(!library.contains("@tz.fn.Math."), "{library}");
+        assert!(!library.contains("@tz.string."), "{library}");
+        assert!(!library.contains("@tz.utf8string."), "{library}");
+    }
+
+    const HEAP_LIMIT_LINES: [&str; 3] = [
+        "  %fits = icmp ule i64 %size, 16777184",
+        "  %within = icmp ule i32 %end, 16777216",
+        "  %fits = icmp ule i64 %new_size, 16777184",
+    ];
+
+    #[test]
+    fn passes_insert_before_a_personality() {
+        // M05: the stack probe goes before the personality of a boundary's helper (and before the
+        // debug location or the brace of any other header, as before).
+        let helper = "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind personality ptr @__objc_personality_v0 {\nentry:\n  ret { i1, ptr } zeroinitializer\n}\n";
+        assert!(with_stack_probes(helper.to_owned(), true).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind \"probe-stack\"=\"inline-asm\" personality ptr @__objc_personality_v0 {\n"
+        ));
+        for (header, at) in [
+            ("define void @f() nounwind personality ptr @p {", Some(25)),
+            ("define void @f() nounwind !dbg !7 {", Some(25)),
+            ("define void @f() nounwind {", Some(25)),
+        ] {
+            assert_eq!(header_insertion(header), at, "{header}");
+        }
+        // The helper brackets its invoke and declares the bracket's functions: the pass that
+        // brackets extern calls does not declare them a second time.
+        let ir = "declare void @tsuzuri_tz_blocking_enter()\ndeclare void @tsuzuri_tz_blocking_exit()\ndeclare void @ext()\ndefine internal void @h() {\nentry:\n  call void @tsuzuri_tz_blocking_enter()\n  call void @tsuzuri_tz_blocking_exit()\n  call void @ext()\n  ret void\n}\n";
+        let output = with_blocking_externs(
+            ir.to_owned(),
+            &BTreeSet::from(["ext".to_owned()]),
+            &BTreeSet::new(),
+        );
+        assert!(duplicate_declarations(&output).is_empty(), "{output}");
+        assert!(output.contains("  call void @tsuzuri_tz_blocking_enter()\n  call void @ext()\n  call void @tsuzuri_tz_blocking_exit()\n"));
+    }
+
+    #[test]
+    fn unique_declarations_keep_the_first_and_leave_clean_ir_unchanged() {
+        // IR without a repeated symbol is returned byte for byte, with or without a final newline.
+        for clean in [
+            "",
+            "declare i32 @f(i32)\ndeclare void @g()\n",
+            "declare i32 @f(i32)\ndeclare void @g()",
+            "; comment\n\n  declare i32 @indented(i32)\ndefine i32 @f(i32 %x) {\n  ret i32 %x\n}\r\n",
+            "declare i32 @\"quoted\"(i32)\ndeclare i32 @\"quoted\"(i32)\n",
+        ] {
+            assert!(duplicate_declarations(clean).is_empty(), "{clean:?}");
+            assert_eq!(unique_declarations(clean.to_owned()), clean);
+        }
+        // The first declaration stays whatever its attributes are; the other lines keep their order.
+        let repeated = "; head\ndeclare i32 @f(i32)\n\ndefine i32 @h(i32 %x) {\n  ret i32 %x\n}\n\
+                        declare void @g()\ndeclare i32 @f(i32) #3\n; tail\ndeclare void @g() #4\ndeclare i32 @k(i32) #3";
+        assert_eq!(duplicate_declarations(repeated), ["f", "g"]);
+        assert_eq!(
+            unique_declarations(repeated.to_owned()),
+            "; head\ndeclare i32 @f(i32)\n\ndefine i32 @h(i32 %x) {\n  ret i32 %x\n}\n\
+             declare void @g()\n; tail\ndeclare i32 @k(i32) #3"
+        );
+        // A repeat with a different attribute group, or Windows line endings, is still a repeat.
+        let windows = "declare i32 @f(i32) #1\r\ndeclare i32 @f(i32)\r\nret\r\n";
+        assert_eq!(duplicate_declarations(windows), ["f"]);
+        assert_eq!(
+            unique_declarations(windows.to_owned()),
+            "declare i32 @f(i32) #1\r\nret\r\n"
+        );
+        // A `declare` and a `define` of one name are not this function's business.
+        let mixed = "declare i32 @f(i32)\ndefine i32 @f(i32 %x) {\n  ret i32 %x\n}\n";
+        assert!(duplicate_declarations(mixed).is_empty());
+        assert_eq!(unique_declarations(mixed.to_owned()), mixed);
+    }
+
+    #[test]
+    fn number_formatting_keeps_the_generated_intrinsic_declarations() {
+        // A float is shown by the numeric runtime, which declares `llvm.smin.i32` too; an
+        // integer is not (it has a runtime of its own, without declarations).
+        let ir = library(
+            "def run :: i32 -> i32 -> f64 -> string\n\
+             fn run left right x = {\n    let low = Int.min left right;\n    to_string (x + (low as f64))\n}",
+        );
+        // The runtime of the number formatting is linked, and it declares `llvm.smin.i32` too.
+        assert!(ir.contains("define weak hidden i32 @tz_soft_format("));
+        assert!(duplicate_declarations(&ir).is_empty());
+        // The generated code's declaration wins; the runtime's carried an attribute group.
+        assert_eq!(
+            ir.matches("declare i32 @llvm.smin.i32(i32, i32)\n").count(),
+            1
+        );
+        assert!(!ir.contains("declare i32 @llvm.smin.i32(i32, i32) #"));
+    }
+
+    #[test]
+    fn integers_are_shown_without_the_numeric_runtime() {
+        let ir = library(
+            "def run :: i32 -> i8u -> i128 -> string\n\
+             fn run left right wide = to_string left + to_string right + to_string wide",
+        );
+        assert!(ir.contains("define internal i32 @tz.integer.format("));
+        assert!(ir.contains("define internal i32 @tz.integer.format128("));
+        assert!(ir.contains("call i32 @tz.integer.format(ptr %end, i64 %wide, i1 true)"));
+        assert!(ir.contains("call i32 @tz.integer.format(ptr %end, i64 %wide, i1 false)"));
+        assert!(ir.contains("call i32 @tz.integer.format128(ptr %end, i128 %x, i1 true)"));
+        // Nothing of the numeric runtime: no formatter and no intrinsic declaration.
+        assert!(!ir.contains("tz_soft_"), "{ir}");
+        assert!(!ir.contains("tz_bid"), "{ir}");
+        // A float or a decimal, parsed or shown, still links it.
+        for source in [
+            "def run :: f64 -> string\nfn run x = to_string x",
+            "def run :: string -> Maybe<f64>\nfn run text = Parse.parse ref text",
+            "def run :: string -> Maybe<d64>\nfn run text = Parse.parse ref text",
+        ] {
+            let emitted = library(source);
+            assert!(
+                emitted.contains("tz_soft_") || emitted.contains("tz_bid"),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_integer_runtime_avoids_the_words_that_tests_search_for() {
+        // The tests that forbid fast-math flags search IR text for these words, and the tests of
+        // the numeric runtime for its symbols; the integer runtime is part of that text.
+        let runtime = include_str!("../runtime/integer.ll");
+        for word in [
+            "fast", "contract", "reassoc", "fmuladd", "tz_soft_", "llvm.fma",
+        ] {
+            assert!(!runtime.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn runtime_pieces_end_with_a_newline() {
+        // The emitter joins the runtime pieces as they are (`RuntimeSymbols::append`, `push_str`),
+        // and the passes that read the IR line by line take a function for a line that starts with
+        // `define ` and its end for a line that is `}`. A piece that ended without a line break
+        // would put the next piece on the line of its last brace (`}define ...`), where those passes
+        // miss the function (TZ15).
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime");
+        let mut pieces: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "ll"))
+            .collect();
+        pieces.sort();
+        assert!(pieces.len() > 30, "{pieces:?}");
+        let unterminated: Vec<String> = pieces
+            .iter()
+            .filter(|path| !std::fs::read(path).unwrap().ends_with(b"\n"))
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            unterminated.is_empty(),
+            "runtime pieces without a final newline: {unterminated:?}"
+        );
+    }
+
+    #[test]
+    fn integers_are_parsed_and_formatted_by_spec_without_the_numeric_runtime() {
+        let ir = library_utf16(
+            "def narrow :: &string -> Maybe<i8>\nfn narrow text = Parse.parse text\n\
+             def unsigned :: &string -> Maybe<i32u>\nfn unsigned text = Parse.parse text\n\
+             def whole :: &string -> Maybe<i64>\nfn whole text = Parse.parse text\n\
+             def wide :: &string -> Maybe<i128u>\nfn wide text = Parse.parse text\n\
+             def specs :: i32 -> i8u -> i128u -> string\n\
+             fn specs a b c = $\"{a:+}{b:x}{c:b}\"",
+        );
+        // The parser reads the UTF-16 text itself and stores the result as an i64 (an i128 for a
+        // 128-bit integer), which the load narrows.
+        assert!(ir.contains(
+            "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 8, i1 true, ptr %slot)"
+        ));
+        assert!(ir.contains(
+            "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 32, i1 false, ptr %slot)"
+        ));
+        assert!(ir.contains(
+            "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 64, i1 true, ptr %slot)"
+        ));
+        assert!(
+            ir.contains(
+                "call i1 @tz.integer.parse128(ptr %data, i64 %length, i1 false, ptr %slot)"
+            )
+        );
+        assert!(ir.contains("%value = trunc i64 %wide to i8\n"));
+        assert!(ir.contains("%value = trunc i64 %wide to i32\n"));
+        assert!(ir.contains("%value = load i64, ptr %slot\n"));
+        assert!(ir.contains("%value = load i128, ptr %slot\n"));
+        // The format specs take the value extended to 64 bits, or the i128, and the flags of a hole.
+        assert!(ir.contains("call i32 @tz.integer.spec(ptr "), "{ir}");
+        assert!(ir.contains("call i32 @tz.integer.spec128(ptr "), "{ir}");
+        assert!(ir.contains("i1 true, i32 1)"), "plus: {ir}");
+        assert!(ir.contains("i1 false, i32 48)"), "hexadecimal: {ir}");
+        assert!(ir.contains("i1 false, i32 96)"), "binary: {ir}");
+        // No numeric runtime, no ASCII copy of the text, and no 4 KiB buffer for it.
+        assert!(!ir.contains("tz_soft_"), "{ir}");
+        assert!(!ir.contains("call i1 @tz.string.to_ascii"), "{ir}");
+        // A float's spec still uses it.
+        let ir = library("def run :: f64 -> string\nfn run x = $\"{x:.2}\"");
+        assert!(ir.contains("call i32 @tz_soft_format_spec("), "{ir}");
+        assert!(!ir.contains("tz.integer."), "{ir}");
+    }
+
+    #[test]
+    fn wasm_heap_limit_lines_are_unique() {
+        let heap = include_str!("../runtime/heap-wasm.ll");
+        let heap64 = include_str!("../runtime/heap-wasm64.ll");
+        let threads = include_str!("../runtime/heap-wasm-threads.ll");
+        for target in HEAP_LIMIT_LINES {
+            assert_eq!(heap.lines().filter(|line| *line == target).count(), 1);
+            assert_eq!(threads.lines().filter(|line| *line == target).count(), 0);
+            let target64 = target.replace("i32 %end", "i64 %end");
+            assert_eq!(heap64.lines().filter(|line| *line == target64).count(), 1);
+        }
+        assert!(!heap64.contains("i32 %end"));
+    }
+
+    #[test]
+    fn wasm_heap_limit_above_2_gib_compares_the_remaining_room() {
+        let heap = include_str!("../runtime/heap-wasm.ll");
+        let rewritten = with_wasm_heap_limit(heap.to_owned(), 4294901760);
+        assert!(rewritten.contains(
+            "  %end = add i32 %begin, %needed\n  %room = sub i32 4294901760, %begin\n  %within = icmp ule i32 %needed, %room\n"
+        ));
+        assert_eq!(rewritten.matches("4294901728\n").count(), 2);
+        assert_eq!(rewritten.lines().count(), heap.lines().count() + 1);
+        let at_2_gib = with_wasm_heap_limit(heap.to_owned(), 1 << 31);
+        assert!(at_2_gib.contains("  %within = icmp ule i32 %end, 2147483648\n"));
+        let heap64 = include_str!("../runtime/heap-wasm64.ll");
+        let rewritten = with_wasm_heap_limit(heap64.to_owned(), 1 << 34);
+        assert!(rewritten.contains("  %within = icmp ule i64 %end, 17179869184\n"));
+        assert_eq!(rewritten.matches("17179869152\n").count(), 2);
+        assert_eq!(rewritten.lines().count(), heap64.lines().count());
+    }
+
+    #[test]
+    fn heap_traps_are_only_in_the_allocation_entry_points() {
+        // `traps::runtime_kind` names these functions: a trap in a helper would be a numeric runtime trap.
+        for (name, heap) in [
+            ("heap-wasm.ll", include_str!("../runtime/heap-wasm.ll")),
+            ("heap-wasm64.ll", include_str!("../runtime/heap-wasm64.ll")),
+        ] {
+            for function in heap.split("\ndefine ").skip(1) {
+                let header = function.lines().next().unwrap();
+                let traps = function.matches("call void @llvm.trap()").count() > 0;
+                let allocation = header.contains("@tz.alloc(") || header.contains("@tz.realloc(");
+                assert_eq!(traps, allocation, "{name}: {header}");
+            }
+            for entry in ["@tz.alloc(", "@tz.free(", "@tz.realloc("] {
+                let defines = heap
+                    .lines()
+                    .filter(|line| line.starts_with("define ") && line.contains(entry))
+                    .count();
+                assert_eq!(defines, 1, "{name}: {entry}");
+            }
+        }
+    }
+
+    #[test]
+    fn threads_heap_traps_report_allocation_failures() {
+        let source = "export def make :: i64 -> i64\nfn make count = { let values = new [i64](count, n -> n); values[count - 1] }";
+        let module = checked(source);
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: true,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let output = emit_wasm_build(
+            &module,
+            options,
+            &sources,
+            None,
+            true,
+            true,
+            false,
+            false,
+            false,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap();
+        // The wrappers of the threads runtime and the unlocked heap define each entry point once.
+        for name in [
+            "tz.alloc",
+            "tz.free",
+            "tz.realloc",
+            "tz.heap.alloc.unlocked",
+            "tz.heap.free.unlocked",
+            "tz.heap.realloc.unlocked",
+        ] {
+            let defines = output
+                .ir
+                .lines()
+                .filter(|line| line.starts_with("define ") && line.contains(&format!("@{name}(")))
+                .count();
+            assert_eq!(defines, 1, "{name}");
+        }
+        // The trap of the unlocked functions is an allocation failure, not a numeric runtime trap.
+        for name in ["tz.heap.alloc.unlocked", "tz.heap.realloc.unlocked"] {
+            let body = output
+                .ir
+                .split(&format!("define internal ptr @{name}("))
+                .nth(1)
+                .unwrap()
+                .split("\n}")
+                .next()
+                .unwrap();
+            let reports = body
+                .lines()
+                .filter(|line| line.contains("@tz.trap.report("))
+                .count();
+            // The heap runs under the context of its caller: the site is the caller's plus the kind.
+            let kinds: Vec<u32> = body
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("%tz.trap.")?
+                        .split_once(" = add i32 %tz.context, ")?
+                        .1
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            assert_eq!(reports, 1, "{name}");
+            assert_eq!(kinds, [TrapKind::AllocationFailure as u32], "{name}");
+        }
+    }
+
+    #[test]
+    fn stack_checks_follow_static_allocas_in_every_definition() {
+        let ir = "@text = constant [8 x i8] c\"define {\"\ndeclare void @external()\ndefine internal i64 @a(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\ndefine void @b() {\n  ret void\n}\ndefine i32 @c() {\n0: ; entry\n  ret i32 0\n}\ndefine i32 @tsuzuri_overflow_count() nounwind {\nentry:\n  ret i32 1\n}\n";
+        let call = "  call void @tz.stack.check()\n";
+        for bounds in [
+            StackBounds::Main,
+            StackBounds::Workers,
+            StackBounds::Switched,
+        ] {
+            let workers = bounds != StackBounds::Main;
+            let checked = with_stack_checks(ir.to_owned(), bounds);
+            // Only the bounds that the host sets once are invariant (Copilot on #90).
+            assert_eq!(
+                checked.matches("!invariant.load").count(),
+                if bounds == StackBounds::Workers { 2 } else { 0 }
+            );
+            assert!(checked.contains(&format!("nounwind {{\nentry:\n{call}  ret i64 %x")));
+            assert!(checked.contains(&format!("@b() {{\n{call}  ret void")));
+            assert!(checked.contains(&format!("@c() {{\n0: ; entry\n{call}  ret i32 0")));
+            assert_eq!(checked.matches(call).count(), 3);
+            assert_eq!(
+                checked
+                    .matches("define internal void @tz.stack.check()")
+                    .count(),
+                1
+            );
+            assert!(checked.contains("add i32 %base, 4096"));
+            assert_eq!(
+                checked.contains("@tsuzuri_stack_top = addrspace(1) global i32 0"),
+                workers
+            );
+            assert!(checked.replace(call, "").starts_with(ir));
+            assert_eq!(
+                checked
+                    .matches("declare ptr @llvm.frameaddress.p0(i32 immarg)")
+                    .count(),
+                1
+            );
+        }
+        let allocas = "define void @d(i64 %n) {\nentry:\n  %slot = alloca i64, align 16\n  store i64 %n, ptr %slot\n  %buffer = alloca [128 x i8], align 16\n  %dynamic = alloca i8, i64 %n, align 16\n  br label %next\nnext:\n  %late = alloca i8, align 1\n  ret void\n}\n";
+        assert!(with_stack_checks(allocas.to_owned(), StackBounds::Main).starts_with(&format!(
+            "define void @d(i64 %n) {{\nentry:\n  %slot = alloca i64, align 16\n  %buffer = alloca [128 x i8], align 16\n{call}  store i64 %n, ptr %slot\n  %dynamic = alloca i8, i64 %n, align 16\n  br label %next\nnext:\n  %late = alloca i8, align 1\n  ret void\n}}\n"
+        )));
+    }
+
+    #[test]
+    fn wasm_heap_limit_default_is_identity() {
+        let heap = include_str!("../runtime/heap-wasm.ll");
+        for text in [heap.to_owned(), heap.replace('\n', "\r\n")] {
+            assert_eq!(with_wasm_heap_limit(text.clone(), 16777216), text);
+        }
+    }
+
+    #[test]
+    fn wasm_heap_limit_rewrites_whole_lines_only() {
+        let constant =
+            "@s = private constant [39 x i8] c\"  %within = icmp ule i32 %end, 16777216\"";
+        let heap = format!("{constant}\n{}", include_str!("../runtime/heap-wasm.ll"));
+        for (text, ending) in [(heap.clone(), "\n"), (heap.replace('\n', "\r\n"), "\r\n")] {
+            let rewritten = with_wasm_heap_limit(text.clone(), 67108864);
+            let (first, body) = rewritten.split_once(ending).unwrap();
+            assert_eq!(first, constant);
+            for line in [
+                "  %fits = icmp ule i64 %size, 67108832",
+                "  %within = icmp ule i32 %end, 67108864",
+                "  %fits = icmp ule i64 %new_size, 67108832",
+            ] {
+                assert_eq!(
+                    body.matches(&format!("{line}{ending}")).count(),
+                    1,
+                    "{line}"
+                );
+            }
+            assert!(!body.contains("16777184") && !body.contains("16777216"));
+            assert_eq!(
+                rewritten.matches(ending).count(),
+                text.matches(ending).count()
+            );
+            assert_eq!(rewritten.matches('\n').count(), text.matches('\n').count());
+            let restored = rewritten
+                .replace("67108832", "16777184")
+                .replace("67108864", "16777216");
+            assert_eq!(restored, text);
+        }
+    }
+
+    /// `canonical_type` and `mangled_type` are injective on codegen identities (A29): every type
+    /// below differs from another only in purity, the parameter conventions (stored as written, so
+    /// `[Read]` and `[Read, Own]` differ), reference mutability, the shared kind, the dyn markers
+    /// and region, a fixed length, or integer signedness, and each also appears as the argument of
+    /// a record, a `Vec`, and a function. Types whose identities differ are spelled differently,
+    /// and the convention variants of a type have its identity and spelling.
+    #[test]
+    fn canonical_types_are_injective_and_mangled_types_are_identifiers() {
+        use crate::check::{DynType, FunctionParameters, ParameterConvention};
+        use ParameterConvention::{Mut, Own, Read};
+        // The anonymous union synthesizes its declarations (A24).
+        let module =
+            analyze("record Box<'a> { value: 'a }\ndef f :: (i64 | string) -> i64 = \\v -> 0\n0")
+                .unwrap();
+        let record = module
+            .records
+            .iter()
+            .position(|record| record.name == "Main.Box")
+            .unwrap();
+        let anonymous = |members: Vec<Type>| {
+            let id = module
+                .unions
+                .iter()
+                .position(|union| union.name == format!("$anonymous.Union${}", members.len()))
+                .unwrap();
+            Type::Union(id, members.into())
+        };
+        let function = |types: Vec<Type>, conventions: &[ParameterConvention], pure, result| {
+            Type::Function(
+                Box::new(FunctionParameters {
+                    types,
+                    conventions: conventions.into(),
+                    pure,
+                }),
+                Box::new(result),
+            )
+        };
+        let mut leaves = vec![
+            Type::I64,
+            Type::Integer(64, false),
+            Type::I32,
+            Type::F64,
+            Type::Binary(32),
+            Type::Decimal(64),
+            Type::Bool,
+            Type::Unit,
+            Type::Char,
+            Type::Utf8Char,
+            Type::String,
+            Type::Utf8String,
+            Type::Handle("Main.File".into(), HandleKind::Owned),
+            Type::Tuple(Vec::new()),
+            Type::Tuple(vec![Type::I64]),
+            Type::Tuple(vec![Type::I64, Type::I64]),
+        ];
+        for members in [
+            vec![Type::I64, Type::String],
+            vec![Type::I64, Type::Bool],
+            vec![Type::Bool, Type::I64],
+            vec![Type::I64, Type::Bool, Type::String],
+            vec![Type::Bool, Type::Record(record, vec![Type::I64].into())],
+            vec![Type::Tuple(vec![Type::I64, Type::I64]), Type::Unit],
+        ] {
+            leaves.push(anonymous(members));
+        }
+        for length in [2, 3] {
+            leaves.push(Type::FixedArray(
+                Box::new(Type::I64),
+                Box::new(Type::Length(length)),
+            ));
+        }
+        for classes in [&["Main.Show"][..], &["Main.Show", "Main.Size"]] {
+            for markers in 0..8 {
+                leaves.push(Type::Dyn(Box::new(DynType {
+                    classes: classes.iter().map(|name| (*name).into()).collect(),
+                    copy: markers & 1 != 0,
+                    send: markers & 2 != 0,
+                    borrowed: markers & 4 != 0,
+                })));
+            }
+        }
+        for pure in [false, true] {
+            for conventions in [
+                &[][..],
+                &[Read],
+                &[Mut],
+                &[Own],
+                &[Own, Read],
+                &[Read, Own],
+                &[Read, Read],
+                &[Own, Mut],
+            ] {
+                leaves.push(function(
+                    vec![Type::I64, Type::String],
+                    conventions,
+                    pure,
+                    Type::I64,
+                ));
+            }
+            leaves.push(function(vec![Type::I64], &[], pure, Type::I64));
+            leaves.push(function(Vec::new(), &[], pure, Type::I64));
+            // A curried result stays nested only when one of the two is pure.
+            leaves.push(function(
+                vec![Type::I64],
+                &[],
+                pure,
+                function(vec![Type::I64], &[], !pure, Type::I64),
+            ));
+        }
+        let mut types = leaves.clone();
+        for leaf in &leaves {
+            types.push(Type::Reference(Box::new(leaf.clone()), false));
+            types.push(Type::Reference(Box::new(leaf.clone()), true));
+            for kind in SharedKind::ALL {
+                types.push(Type::Shared(Box::new(leaf.clone()), kind));
+            }
+            types.push(Type::Array(Box::new(leaf.clone())));
+            types.push(Type::ArrayView(Box::new(leaf.clone())));
+            types.push(Type::List(Box::new(leaf.clone())));
+            types.push(Type::Vec(Box::new(leaf.clone())));
+            types.push(Type::Once(Box::new(leaf.clone())));
+            types.push(Type::Record(record, vec![leaf.clone()].into()));
+            types.push(function(vec![leaf.clone()], &[], false, Type::Unit));
+            types.push(function(vec![leaf.clone()], &[Read], true, Type::Unit));
+            types.push(function(Vec::new(), &[], false, leaf.clone()));
+        }
+        for ty in &types {
+            let identity = codegen_identity(ty);
+            assert_eq!(codegen_identity(&identity), identity);
+            assert_eq!(
+                canonical_type(ty, &module),
+                canonical_type(&identity, &module)
+            );
+        }
+        let distinct: BTreeSet<Type> = types.iter().map(codegen_identity).collect();
+        let mut canonical = BTreeMap::new();
+        let mut mangled = BTreeMap::new();
+        for ty in &distinct {
+            let name = canonical_type(ty, &module);
+            if let Some(other) = canonical.insert(name.clone(), ty) {
+                panic!("{other:?} and {ty:?} are both spelled {name}");
+            }
+            let symbol = mangled_type(ty, &module);
+            assert!(
+                symbol
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '$' | '.' | '_')),
+                "{symbol} is not an LLVM identifier"
+            );
+            if let Some(other) = mangled.insert(symbol.clone(), ty) {
+                panic!("{other:?} and {ty:?} are both mangled {symbol}");
+            }
+        }
+        assert!(distinct.len() > 500, "{} types", distinct.len());
+        // `$` in the synthesized names is followed by a lowercase letter or a digit (A24).
+        assert_eq!(
+            mangled_type(&anonymous(vec![Type::I64, Type::String]), &module),
+            "$anonymous.Union$2$Li64$Cstring$R"
+        );
+        // Functions with the default purity keep their spelling.
+        assert_eq!(
+            canonical_type(&function(vec![Type::I64], &[], false, Type::I64), &module),
+            "fn[i64->i64]"
+        );
+        assert_eq!(
+            mangled_type(&function(vec![Type::I64], &[], true, Type::I64), &module),
+            "pure.fn$Li64$Ai64$R"
+        );
+        assert_eq!(
+            canonical_type(
+                &function(
+                    vec![Type::I64, Type::String],
+                    &[Own, Mut],
+                    false,
+                    Type::Unit
+                ),
+                &module
+            ),
+            "fn[i64,string->unit]"
+        );
+        // The convention variants are one identity, nested in a record too; purity stays apart.
+        let boxed = |ty: Type| Type::Record(record, vec![ty].into());
+        let read = boxed(function(vec![Type::String], &[Read], false, Type::I64));
+        let plain = boxed(function(vec![Type::String], &[], false, Type::I64));
+        let pure = boxed(function(vec![Type::String], &[Read], true, Type::I64));
+        assert_ne!(read, plain);
+        assert_eq!(codegen_identity(&read), plain);
+        assert_eq!(
+            codegen_identity(&pure),
+            boxed(function(vec![Type::String], &[], true, Type::I64))
+        );
+        assert_ne!(codegen_identity(&pure), plain);
+    }
+
+    #[test]
+    fn windows_trap_report_falls_back_to_the_debugger() {
+        let source = "def divide :: i64 -> i64\nfn divide x = 10 / x\ndivide 0\n";
+        let module = analyze(source).unwrap();
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let options = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        for numbering in [TrapNumbering::Dense, TrapNumbering::Stable] {
+            for debug_info in [false, true] {
+                for optimized in [false, true] {
+                    if !debug_info && optimized {
+                        continue;
+                    }
+                    let base = if debug_info {
+                        emit_with_debug_info_numbered(
+                            &module,
+                            options,
+                            &sources,
+                            optimized,
+                            true,
+                            &|_| numbering,
+                        )
+                        .unwrap()
+                        .ir
+                    } else {
+                        emit_with_trap_info_numbered(&module, options, &sources, &|_| numbering)
+                            .unwrap()
+                            .ir
+                    };
+                    assert!(!base.contains("@GetStdHandle"));
+                    assert!(!base.contains("@tz.debugger.write("));
+                    let win = windows_abi(base.clone(), &module, true);
+                    assert_eq!(win, windows_abi(base.clone(), &module, true));
+                    assert_eq!(win, windows_abi(base.replace('\n', "\r\n"), &module, true));
+                    let win_obj = windows_abi(base.clone(), &module, false);
+                    assert_eq!(win_obj, windows_abi(base, &module, false));
+                    assert!(win.contains("call void @tsuzuri_trap_install()"));
+                    assert!(win.contains("define internal i32 @tz.trap.veh(ptr %info)"));
+                    assert!(win.contains("call void @llvm.trap()"));
+                    assert!(!win_obj.contains("call void @llvm.trap()"));
+                    assert!(win_obj.contains("call void @tz.trap.fail(i32 0)"));
+                    for line in win.lines().filter(|line| line.starts_with("define ")) {
+                        assert!(line.contains(" uwtable"), "missing uwtable: {line}");
+                    }
+                    assert!(win.contains("call ptr @GetStdHandle(i32 -12)"));
+                    assert!(!win.contains("call i64 @write(i32 2,"));
+                    assert!(win.contains("call i64 @write(i32 1,"));
+                    assert!(win.contains("define internal i64 @write("));
+                    assert_eq!(
+                        win.matches("define internal void @tz.debugger.write(")
+                            .count(),
+                        1
+                    );
+                    for declaration in [
+                        "declare ptr @GetStdHandle(i32)",
+                        "declare i32 @WriteFile(ptr, ptr, i32, ptr, ptr)",
+                        "declare void @OutputDebugStringW(ptr)",
+                        "declare i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)",
+                        "declare void @RaiseFailFastException(ptr, ptr, i32)",
+                        "declare ptr @AddVectoredExceptionHandler(i32, ptr)",
+                        "declare i32 @SetThreadStackGuarantee(ptr)",
+                    ] {
+                        assert_eq!(win.matches(declaration).count(), 1, "{declaration}");
+                    }
+                }
+            }
+        }
+        let def_main_src = "def divide :: i64 -> i64\nfn divide x = 10 / x\ndef main :: unit -> i32 = \\() -> (divide 0) as i32\n";
+        let def_main_mod = analyze(def_main_src).unwrap();
+        let def_main_base = emit_with_trap_info_numbered(
+            &def_main_mod,
+            options,
+            &[TrapSource {
+                path: "Main.tz",
+                text: def_main_src,
+            }],
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap()
+        .ir;
+        let def_main_win = windows_abi(def_main_base, &def_main_mod, true);
+        assert!(!def_main_win.contains("call i64 @write("));
+        assert!(!def_main_win.contains("define internal i64 @write("));
+    }
+
+    #[test]
+    fn darwin_trap_report_asks_the_runtime() {
+        // M19: what the two writers share is the loop of TRAP_WRITE, byte for byte.
+        let tail = |text: &'static str| &text[text.find("loop:\n").unwrap()..];
+        assert_eq!(tail(traps::TRAP_WRITE), tail(traps::TRAP_WRITE_DARWIN));
+        let options = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let body_of = |writer: &'static str| &writer[writer.find('\n').unwrap() + 1..];
+        let check = |base: String| {
+            assert!(!base.contains("tsuzuri_report_"));
+            assert_eq!(base.matches(body_of(traps::TRAP_WRITE)).count(), 1);
+            let darwin = darwin_report(base.clone());
+            assert_eq!(darwin, darwin_report(base.clone()));
+            assert_eq!(darwin, darwin_report(darwin.clone()));
+            assert!(duplicate_declarations(&darwin).is_empty());
+            assert_eq!(darwin.matches(body_of(traps::TRAP_WRITE_DARWIN)).count(), 1);
+            assert!(!darwin.contains(body_of(traps::TRAP_WRITE)));
+            let start = darwin.find("define internal void @tz.trap.write(").unwrap();
+            let body = &darwin[start..start + darwin[start..].find("\n}\n").unwrap()];
+            assert!(body.contains("%choice = call i32 @tsuzuri_report_to_log()"));
+            assert!(body.contains("call void @tsuzuri_report_log(i32 0, ptr %data, i64 %length)"));
+            assert!(body.contains("call i64 @write(i32 2, ptr %pointer, i64 %remaining)"));
+            for declaration in traps::DARWIN_REPORT_DECLARATIONS {
+                assert_eq!(
+                    darwin.lines().filter(|line| *line == declaration).count(),
+                    1,
+                    "{declaration}"
+                );
+            }
+            assert_eq!(
+                darwin.matches("declare i64 @write(i32, ptr, i64)").count(),
+                1
+            );
+            // Nothing but the writer's body and the two declarations differs.
+            let mut restored = darwin.replacen(
+                body_of(traps::TRAP_WRITE_DARWIN),
+                body_of(traps::TRAP_WRITE),
+                1,
+            );
+            for declaration in traps::DARWIN_REPORT_DECLARATIONS {
+                restored = restored.replacen(&format!("{declaration}\n"), "", 1);
+            }
+            assert_eq!(restored, base);
+        };
+        let source = "def divide :: i64 -> i64\nfn divide x = 10 / x\ndivide 0\n";
+        let module = analyze(source).unwrap();
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        for numbering in [TrapNumbering::Dense, TrapNumbering::Stable] {
+            for debug_info in [false, true] {
+                for optimized in [false, true] {
+                    if !debug_info && optimized {
+                        continue;
+                    }
+                    let emit = || {
+                        if debug_info {
+                            emit_with_debug_info_numbered(
+                                &module,
+                                options,
+                                &sources,
+                                optimized,
+                                true,
+                                &|_| numbering,
+                            )
+                            .unwrap()
+                            .ir
+                        } else {
+                            emit_with_trap_info_numbered(&module, options, &sources, &|_| numbering)
+                                .unwrap()
+                                .ir
+                        }
+                    };
+                    let base = emit();
+                    assert_eq!(darwin_report(base.clone()), darwin_report(emit()));
+                    check(base);
+                    // What the driver emits for an executable: on Unix the writer's line has the frame
+                    // pointer attribute of the report that writes the chain of frames (B10).
+                    let native = emit_native_build_numbered(
+                        &module,
+                        options,
+                        &sources,
+                        debug_info.then_some(optimized),
+                        true,
+                        &|_| numbering,
+                    )
+                    .unwrap()
+                    .ir;
+                    check(native);
+                }
+            }
+        }
+        // W12: without --trap-info, the report of a callback that is called after `main` has the writer too.
+        let callback = "@trusted\nextern \"atexit\" def c_atexit :: (unit -> unit) -> i32\n\n\
+def bye :: unit -> unit = \\() -> ()\n\n\
+def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
+        let module = analyze(callback).unwrap();
+        let base = emit_with_options(&module, options).unwrap();
+        assert!(base.contains("define internal void @tz.callback.after_main()"));
+        check(base);
+        // IR without the writer comes back as it is: a library's, and an executable's that cannot report.
+        for (source, entry) in [
+            (
+                "export def answer :: i64 -> i64\nfn answer x = x + 1\n",
+                Entry::Library,
+            ),
+            ("let x = 40\nx + 2\n", Entry::Console),
+        ] {
+            let module = analyze(source).unwrap();
+            let plain = emit_with_options(&module, EmitOptions { entry, ..options }).unwrap();
+            assert!(!plain.contains("@tz.trap.write("));
+            assert_eq!(darwin_report(plain.clone()), plain);
+        }
+    }
+
+    #[test]
+    fn windows_write_shim_reports_a_failed_setmode() {
+        let source =
+            "export def answer :: i64\nfn answer = { let value = 42; Debug.print (&value); value }";
+        let module = analyze(source).unwrap();
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let win = emit_with_export_style(&module, options, ExportStyle::Dllexport).unwrap();
+        assert!(win.contains("define internal i64 @write("));
+        assert!(win.contains("%bad_mode = icmp eq i32 %mode, -1"));
+        assert!(win.contains("ret i64 -1"));
+        let posix = emit_with_options(&module, options).unwrap();
+        assert_eq!(
+            windows_abi(posix.replace('\n', "\r\n"), &module, false),
+            win
+        );
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let trap_posix =
+            emit_with_trap_info_numbered(&module, options, &sources, &|_| TrapNumbering::Dense)
+                .unwrap()
+                .ir;
+        let trap_win = windows_abi(trap_posix.clone(), &module, true);
+        assert!(trap_win.contains("call void @tz.debugger.write("));
+        assert_eq!(
+            windows_abi(trap_posix.replace('\n', "\r\n"), &module, true),
+            trap_win
+        );
+    }
+
+    #[test]
+    fn windows_shared_libraries_define_the_allocator_strongly() {
+        for raw in [
+            host_abi::allocator().to_owned(),
+            host_abi::native_allocator(),
+        ] {
+            assert!(raw.lines().any(|line| line.starts_with(WEAK_ALLOC_HEADER)));
+            assert!(raw.lines().any(|line| line.starts_with(WEAK_FREE_HEADER)));
+            let exported = with_exported_allocator(raw.clone());
+            assert!(exported.contains("define dllexport ptr @tsuzuri_alloc(i64 %size) nounwind {"));
+            assert!(
+                exported.contains("define dllexport void @tsuzuri_free(ptr %value) nounwind {")
+            );
+            assert!(!exported.contains("define weak ptr @tsuzuri_alloc("));
+            assert!(!exported.contains("define weak void @tsuzuri_free("));
+            if raw.contains("@tsuzuri_trap_hooks = weak ") {
+                assert!(exported.contains("@tsuzuri_trap_hooks = weak "));
+            }
+        }
+
+        let module = analyze(
+            "export def make_tag :: i64 -> [ubyte]\nfn make_tag n = Array.init n (\\i -> (65 + i) as ubyte)\n",
+        )
+        .unwrap();
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::Small,
+            f16: F16Path::Soft,
+        };
+        let base = emit_with_options(&module, options).unwrap();
+        let win_obj = windows_abi(base.clone(), &module, false);
+        assert!(win_obj.contains(
+            "define hidden ptr @tz.weak.tsuzuri_alloc(i64 %size) nounwind uwtable comdat {"
+        ));
+        assert!(
+            win_obj.contains("@tsuzuri_alloc = weak alias ptr (i64), ptr @tz.weak.tsuzuri_alloc")
+        );
+        assert!(win_obj.contains(
+            "define hidden void @tz.weak.tsuzuri_free(ptr %value) nounwind uwtable comdat {"
+        ));
+        assert!(
+            win_obj.contains("@tsuzuri_free = weak alias void (ptr), ptr @tz.weak.tsuzuri_free")
+        );
+        let win_dll = windows_abi(with_exported_allocator(base), &module, false);
+        assert!(
+            win_dll.contains("define dllexport ptr @tsuzuri_alloc(i64 %size) nounwind uwtable {")
+        );
+        assert!(
+            win_dll.contains("define dllexport void @tsuzuri_free(ptr %value) nounwind uwtable {")
+        );
+        assert!(!win_dll.contains("@tz.weak.tsuzuri_alloc"));
+        assert!(!win_dll.contains("@tz.weak.tsuzuri_free"));
+        assert!(win_dll.contains("define hidden void @tz.weak.tz_small_stats("));
+        assert!(win_dll.contains(
+            "@tz_small_stats = weak hidden alias void (ptr), ptr @tz.weak.tz_small_stats"
+        ));
+        assert!(win_dll.contains("@tz.weak.tz_small_shared = hidden global"));
+        assert!(
+            win_dll
+                .contains("@tz_small_shared = weak hidden alias ptr, ptr @tz.weak.tz_small_shared")
+        );
+        assert!(win_dll.contains("@__multi3 = weak hidden alias "));
+    }
+
+    #[test]
+    fn windows_overflow_report_falls_back_to_the_debugger() {
+        let source = "export def grow :: i32u -> i32u = \\x -> x * 3i32u\n\
+                      def main :: unit -> i32 = \\() -> if grow 4000000000i32u == 3410065408i32u then 0 else 1\n";
+        let module = analyze(source).unwrap();
+        let trap_sources = [TrapSource {
+            path: "./Main.tz",
+            text: source,
+        }];
+        for entry in [Entry::Console, Entry::Library] {
+            let options = EmitOptions {
+                entry,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            for trap_info in [false, true] {
+                for optimized in [false, true] {
+                    let _scope = crate::overflow::Scope::enter(vec![crate::overflow::Source {
+                        path: "./Main.tz".into(),
+                        text: source.into(),
+                        reported: true,
+                    }]);
+                    let posix = if trap_info {
+                        if optimized {
+                            emit_with_debug_info_numbered(
+                                &module,
+                                options,
+                                &trap_sources,
+                                true,
+                                true,
+                                &|_| TrapNumbering::Dense,
+                            )
+                            .unwrap()
+                            .ir
+                        } else {
+                            emit_with_trap_info_numbered(&module, options, &trap_sources, &|_| {
+                                TrapNumbering::Dense
+                            })
+                            .unwrap()
+                            .ir
+                        }
+                    } else {
+                        emit_with_options(&module, options).unwrap()
+                    };
+                    if !trap_info {
+                        assert!(posix.contains(overflow_emit::OVERFLOW_WRITE));
+                    }
+                    assert!(!posix.contains("@GetStdHandle"));
+                    assert!(duplicate_declarations(&posix).is_empty());
+
+                    let executable = entry == Entry::Console;
+                    let win = windows_abi(posix.clone(), &module, executable);
+                    assert_eq!(win, windows_abi(posix.clone(), &module, executable));
+                    assert_eq!(
+                        win,
+                        windows_abi(posix.replace('\n', "\r\n"), &module, executable)
+                    );
+                    assert!(duplicate_declarations(&win).is_empty());
+                    assert!(
+                        win.contains("call void @tz.trap.write(ptr %data, i64 %length)"),
+                        "{win}"
+                    );
+                    assert_eq!(
+                        win.matches("define internal void @tz.overflow.write(")
+                            .count(),
+                        1
+                    );
+                    assert_eq!(
+                        win.matches("define internal void @tz.trap.write(").count(),
+                        1
+                    );
+                    assert_eq!(
+                        win.matches("define internal void @tz.debugger.write(")
+                            .count(),
+                        1
+                    );
+                    for declaration in [
+                        "declare ptr @GetStdHandle(i32)",
+                        "declare i32 @WriteFile(ptr, ptr, i32, ptr, ptr)",
+                        "declare void @OutputDebugStringW(ptr)",
+                        "declare i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)",
+                    ] {
+                        assert_eq!(win.matches(declaration).count(), 1, "{declaration}");
+                    }
+                    assert!(!win.contains("call i64 @write("));
+                    assert!(!win.contains("define internal i64 @write("));
+                    assert!(!win.contains("declare i32 @_write("));
+                }
+            }
+        }
+    }
+}

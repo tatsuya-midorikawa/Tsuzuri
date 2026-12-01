@@ -2,7 +2,7 @@
 //! that every logical trap that the IR keeps has a `trap` site of the rule, as a source or as an
 //! exemption with its reason (appendix F.3).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::path::Path;

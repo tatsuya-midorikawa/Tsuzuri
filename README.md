@@ -1099,7 +1099,9 @@ F14 の確保数の契約は、古い付録より現在の API と D-59（対象
 検証は以下の dev バイナリと共有スロットを使い、性能の主張をしない変更に release ビルドは要求しません。
 
 ```sh
-cargo test --locked --test alloc --test allocator --test bench --test alloc_contracts
+cargo test --locked --test suite_ownership alloc:: -- --nocapture
+cargo test --locked --test suite_ownership allocator:: alloc_contracts::
+cargo test --locked --test suite_tooling bench::
 # alloc_contracts は 42 契約を native/wasm32 × O0/O3 で検証し、期待値を壊した変異体が失敗することも確かめます。
 ```
 
@@ -1134,12 +1136,12 @@ JSONL を外部から直接読む場合は構築完了後に読み、並行す�
 
 開発時の読み替え（D13）: 古いチケットの例より、現在の対象を最後に取る API（D-59）を優先します（`Array.write 0 9 a`）。検証も現在の T0〜T3 に従い、dev バイナリと共有スロットを使い、stack の上限は増やしません。作業用の出力は `target/scratch/` に置きます。
 
-| 段 | 回すもの | 目安 |
+| 段 | 実行対象 | 所要時間の目安 |
 | --- | --- | --- |
-| T0（編集のたび） | `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、下の表の「Rust テスト」のうち該当するもの | 数秒 |
-| T1（手順の 1 段ごと） | `cargo nextest run --locked`（導入は `cargo install --locked cargo-nextest`。無ければ `cargo test --locked`） | 2〜6 分 |
-| T2（完了の報告の前） | T1、下の表の「E2E」を dev バイナリ（`cargo build` が作る `target/debug/tsuzuri`）で、変更した `_tsuzuri/` のページの `node scripts/check-docs.mjs <ページ>`、`src/runtime/` を変えたときの `sh scripts/check-runtime-includes.sh` | 10〜20 分 |
-| T3（CI） | release ビルド、全 suite、全 platform、fuzz、sanitizer、ベンチマーク。PR は `ci.yml`（`_tsuzuri/` を変えたら `reference.yml` も）、main へのマージ後と `ci:full` ラベルの PR は `targets.yml`・`windows.yml`・`vscode.yml` | CI |
+| T0（編集の都度） | `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、下表の「Rust テスト」のうち該当する単一テスト | 数秒 |
+| T1（手順の 1 段階ごと） | 変更領域に対応する統合テストスイート（`cargo nextest run --locked --test <suite>`）および該当する Node E2E スイート | 10〜60 秒 |
+| T2（PR 作成・完了報告前） | `cargo clippy --workspace --all-targets -- -D warnings`、全量の `cargo nextest run --locked --workspace`（未導入時は `cargo test --locked --workspace`）、下表の該当 E2E スイート（`cargo build` で生成した `target/debug/tsuzuri` を使用）、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`src/runtime/` 変更時の `sh scripts/check-runtime-includes.sh` | 3〜10 分 |
+| T3（CI） | release ビルド、全スイート、全プラットフォーム、ファジング、サニタイザー、ベンチマーク。PR では `ci.yml`（ドキュメント変更時は `docs.yml` も）、`main` マージ後および `ci:targets`・`ci:windows`・`ci:vscode`・`ci:full` ラベル付与 PR では対応する `targets.yml`・`windows.yml`・`vscode.yml` | CI |
 
 - dev profile は `opt-level = 1`・行表だけのデバッグ情報です（[Cargo.toml](Cargo.toml)）。Rust のテストと dev バイナリは速く、Node の E2E も dev バイナリで足ります（時間は clang が決めるので release と同程度です。e2e・primitives・examples・control・tasks・computations・strings・json で確かめました）。release ビルドは、性能の主張、ベンチマーク、大きさや性能を見る検査に使います。lldb で Rust のコンパイラを追うときは `cargo build --profile debugging`（完全なデバッグ情報）を使います。
 - 実測（Apple M1 Max、ほかの作業と並行）: `cargo test --locked` は opt-level 0 の 22 分 19 秒から、opt-level 1 で 6 分 26 秒（再ビルド込み）、`cargo nextest run --locked` で 2〜3 分です。変異 fuzz の 2 本（`tests/frontend.rs`・`tests/computations.rs`）は、opt-level 1 と、入力を変えずに解析をスレッドへ分ける変更で、binary 全体が 377 秒と 138 秒から 18 秒と 9 秒になりました。
@@ -1151,10 +1153,10 @@ JSONL を外部から直接読む場合は構築完了後に読み、並行す�
 `cargo test --locked <pattern>` は、一致するテストが 0 件でも成功します（`cargo nextest run` は 0 件を失敗にします）。**出力の `running N tests` の N が 0 でなく、期待した数であることを毎回見ます。** どの変更でも、次の回帰テストは通ります（上限や stack の大きさを上げて通してはいけません）。T1 に含まれます。
 
 ```sh
-cargo test --locked --test polymorphism bounds_type_growing_polymorphic_recursion
+cargo test --locked --test suite_types polymorphism::bounds_type_growing_polymorphic_recursion
 cargo test --locked --lib bounds_recursive_and_flat_expression_depth
-cargo test --locked --test computations bounds_nested_builder_expansion_not_just_source_syntax
-cargo test --locked honors_the_exact_specialization_limit
+cargo test --locked --test suite_frontend computations::bounds_nested_builder_expansion_not_just_source_syntax
+cargo test --locked --lib honors_the_exact_specialization_limit
 ```
 
 | 変更の種類 | Rust テスト（手本のファイル） | E2E（`node tests/<名前>.mjs target/debug/tsuzuri`） |
@@ -1216,15 +1218,15 @@ cargo test --locked honors_the_exact_specialization_limit
 # 基本的なコードベース検証
 sh scripts/check-runtime-includes.sh
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo nextest run --locked   # 速い。無ければ cargo test --locked。CI は RUST_MIN_STACK=4194304（4 MiB のテストスレッド）を付けて toolchain に依存しないようにしている。opt-level 1 の dev profile では、macOS arm64 は付けなくても全件通る。深さの上限のテストが stack の溢れで binary ごと落ちる host では付ける（PowerShell は先に $env:RUST_MIN_STACK='4194304'）
-TSUZURI_THREADS=8 cargo nextest run --locked   # フロントエンドの並列（src/parallel.rs とその呼び出し）を変えたときだけ、全テストをこの経路で通す（診断と出力は同じでなければならない）。ライブラリの既定は 1 スレッド。ほかの変更では不要で、CI は tests/parallel_frontend.mjs で確かめる
-TSUZURI_STRINGS=compact cargo nextest run --locked   # IR を出すテスト全体をコンパクト文字列で。IR の形そのものを固定するテストは、形式を自分で選ぶ（PM03）
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --locked --workspace   # 速い。無ければ cargo test --locked --workspace。CI は RUST_MIN_STACK=4194304（4 MiB のテストスレッド）を付けて toolchain に依存しないようにしている。opt-level 1 の dev profile では、macOS arm64 は付けなくても全件通る。深さの上限のテストが stack の溢れで binary ごと落ちる host では付ける（PowerShell は先に $env:RUST_MIN_STACK='4194304'）
+TSUZURI_THREADS=8 cargo nextest run --locked --workspace   # フロントエンドの並列（src/parallel.rs とその呼び出し）を変えたときだけ、全テストをこの経路で通す（診断と出力は同じでなければならない）。ライブラリの既定は 1 スレッド。ほかの変更では不要で、CI は tests/parallel_frontend.mjs で確かめる
+TSUZURI_STRINGS=compact cargo nextest run --locked --workspace   # IR を出すテスト全体をコンパクト文字列で。IR の形そのものを固定するテストは、形式を自分で選ぶ（PM03）
 cargo build --release --locked   # CI と同じバイナリ。内側のループは cargo build（target/debug/tsuzuri）で足りる
 
 # 高速デバッグバックエンド（PB05。`--backend fast`）。feature なしのビルドと検証は上のとおりで、変わらない
-cargo clippy --all-targets --features fast-backend -- -D warnings
-RUST_MIN_STACK=4194304 cargo test --locked --features fast-backend --test fast_backend --test fast_backend_ops   # 翻訳器: layout を Clang と照合、E2002 の表、IR の翻訳と決定性、test の runner、約 780 の演算を Clang の object と native では bit 単位で、wasm32 では Node で（NaN の payload を除いて）比較
+cargo clippy --workspace --all-targets --features fast-backend -- -D warnings
+RUST_MIN_STACK=4194304 cargo test --locked -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops   # 翻訳器: layout を Clang と照合、E2002 の表、IR の翻訳と決定性、test の runner、約 780 の演算を Clang の object と native では bit 単位で、wasm32 では Node で（NaN の payload を除いて）比較
 cargo build --release --locked --features fast-backend
 node tests/fast_backend.mjs target/release/tsuzuri   # option の表（E2000）、hello・trap・--trap-info・run、thread 数の決定性、export する symbol、cache の鍵、test、-g の行表、旗なしの IR の不変
 node tests/fast_backend.mjs programs target/release/tsuzuri   # examples と fixtures を llvm と fast の両方で動かして出力と終了状態を比べる（library は export する symbol）。FAST_DEBUG=1 で -g も付ける

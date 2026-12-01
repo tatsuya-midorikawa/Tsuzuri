@@ -305,6 +305,26 @@ pub(super) fn unused_private(
     calls: &[Vec<usize>],
     entry: Option<usize>,
 ) -> Vec<Diagnostic> {
+    unused_private_subset(
+        functions.iter().enumerate(),
+        declarations,
+        modules,
+        names,
+        types,
+        calls,
+        entry,
+    )
+}
+
+pub(super) fn unused_private_subset<'a>(
+    functions: impl Iterator<Item = (usize, &'a CheckedFunction)>,
+    declarations: &[(String, FunctionDecl)],
+    modules: &[ModuleInput<'_>],
+    names: &Names,
+    types: TypeContext<'_>,
+    calls: &[Vec<usize>],
+    entry: Option<usize>,
+) -> Vec<Diagnostic> {
     #[cfg(test)]
     NAMES_PROBE.with_borrow_mut(|probe| {
         if let Some(probe) = probe {
@@ -314,7 +334,12 @@ pub(super) fn unused_private(
     let mut edges = BTreeMap::new();
     let mut roots = BTreeSet::new();
     let mut candidates = BTreeMap::new();
-    for (id, function) in functions.iter().enumerate() {
+    for (id, function) in functions {
+        // GUIDE D-07: std functions never reference user declarations and are never unused-private
+        // candidates or user roots, so scanning their bodies adds no edges to user nodes.
+        if function.origin.module == ModuleOrigin::Std {
+            continue;
+        }
         let node = Dependency::Function(id);
         let mut references: BTreeSet<_> = calls[id]
             .iter()
@@ -1602,6 +1627,8 @@ mod tests {
                 None,
                 crate::parallel::Parallelism::SEQUENTIAL,
                 crate::check::contracts::ContractMode::Check,
+                None,
+                None,
                 None,
             )
             .unwrap();

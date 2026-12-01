@@ -129,7 +129,7 @@ test('namespace rules use the lexer reserved words and reserved standard library
 	const lexer = await readFile(path.join(repository, 'src/lexer.rs'), 'utf8');
 	const identifier = lexer.slice(lexer.indexOf('fn identifier'), lexer.indexOf('name => TokenKind::Ident'));
 	assert.deepEqual([...identifier.matchAll(/"(\w+)" => TokenKind::/g)].map(match => match[1]).sort(), [...reservedWords].sort());
-	const stdlib = await readFile(path.join(repository, 'src/stdlib.rs'), 'utf8');
+	const stdlib = await readFile(path.join(repository, 'crates/tsuzuri-stdlib/src/lib.rs'), 'utf8');
 	const start = stdlib.indexOf('pub const RESERVED_MODULES');
 	const modules = stdlib.slice(start, stdlib.indexOf('];', start));
 	assert.deepEqual([...modules.matchAll(/"(\w+)"/g)].map(match => match[1]).sort(), [...libraryModules].sort());

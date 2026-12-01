@@ -8,7 +8,7 @@
 | 規模 | XL（Phase 1 は依存パッケージ単位のフロントエンド署名・型要約キャッシュ、Phase 2 は依存パッケージ内の非ジェネリック関数のオブジェクト事前ビルド共有） |
 | 依存 | [E04](../_features/_completed/E04-packages.md), [G17](../_features/_completed/G17-incremental-compilation.md), [PB07](_completed/PB07-incremental-codegen.md), (PB11) |
 | 後続 | – |
-| 関連 | [M07](../_features/M07-apple-sdk-bindgen-and-package.md), [M13](../_features/M13-desktop-os-services-package.md), [M14](../_features/M14-tls-http-packages.md), [W27](../_features/W27-win32-package-from-winmd.md), [PB09](PB09-fast-backend-unit-cache.md) |
+| 関連 | [M07](../_features/M07-apple-sdk-bindgen-and-package.md), [M13](../_features/M13-desktop-os-services-package.md), [M14](../_features/M14-tls-http-packages.md), [W27](../_features/W27-win32-package-from-winmd.md), [PB09](_completed/PB09-fast-backend-unit-cache.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 要承認: D1（`<cache>/packages/` のキャッシュ形式と、依存パッケージの非公開・内部検査の再実行省略規則。ルートパッケージから見える診断・警告 `W1005`・権限検査 `E1036`・生成コードの意味論は一切変えない） |

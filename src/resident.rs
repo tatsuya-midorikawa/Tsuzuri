@@ -119,12 +119,23 @@ impl<T> Remembered<T> {
     }
 }
 
+/// The most analysis snapshots kept per resident state (LRU).
+const MAX_ANALYSIS_SNAPSHOTS: usize = 2;
+pub(crate) type ParsedProgramMap = BTreeMap<(usize, u16), ([u8; 32], std::sync::Arc<[u8]>)>;
+
 /// The state of a process that stays.
 #[derive(Default)]
 pub struct ResidentState {
     sources: BTreeMap<PathBuf, Remembered<String>>,
     source_bytes: u64,
     digests: BTreeMap<PathBuf, Remembered<[u8; 32]>>,
+    /// Parsed `Program` memoization for resident callers without disk `FrontendCache` (`lsp`, `mcp`),
+    /// keyed by `(source_index, edition_year) -> (text_sha256, encoded_full_program_bytes)`.
+    parsed_programs: ParsedProgramMap,
+    parsed_program_bytes: u64,
+    /// In-memory incremental frontend snapshots (`PB11` Phase 2): `(options_key, approx_bytes, snapshot)`.
+    analysis_snapshots: Vec<([u8; 32], u64, Box<dyn std::any::Any>)>,
+    analysis_bytes: u64,
     /// The identity of the compiler file that started the process (see `frontend_cache`).
     compiler: Option<[u8; 32]>,
     /// The SHA-256 of that file, which the key of a build holds. It is taken the first time that
@@ -164,9 +175,12 @@ impl ResidentState {
         self
     }
 
-    /// What the state holds, in bytes (the texts and the digests).
+    /// What the state holds, in bytes (the texts, the digests, and the resident frontend snapshots).
     pub fn bytes(&self) -> u64 {
-        self.source_bytes + 32 * self.digests.len() as u64
+        self.source_bytes
+            + 32 * self.digests.len() as u64
+            + self.parsed_program_bytes
+            + self.analysis_bytes
     }
 
     /// Forgets what the process read (the texts, the digests, the counters), and keeps what the
@@ -189,6 +203,10 @@ impl ResidentState {
         self.sources.clear();
         self.source_bytes = 0;
         self.digests.clear();
+        self.parsed_programs.clear();
+        self.parsed_program_bytes = 0;
+        self.analysis_snapshots.clear();
+        self.analysis_bytes = 0;
         true
     }
 
@@ -259,6 +277,83 @@ fn with<T>(operation: impl FnOnce(&mut ResidentState) -> T) -> Option<T> {
 /// process never asks a build server to run a command.
 pub fn is_active() -> bool {
     ACTIVE.with(|active| active.borrow().is_some())
+}
+
+thread_local! {
+    static CHECK_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub struct CheckOnlyScope(bool);
+
+impl CheckOnlyScope {
+    pub fn enter(enabled: bool) -> Self {
+        let prev = CHECK_ONLY.with(|cell| cell.replace(enabled));
+        Self(prev)
+    }
+}
+
+impl Drop for CheckOnlyScope {
+    fn drop(&mut self) {
+        CHECK_ONLY.with(|cell| cell.set(self.0));
+    }
+}
+
+pub(crate) fn is_check_only() -> bool {
+    CHECK_ONLY.with(std::cell::Cell::get)
+}
+
+pub(crate) fn snapshot_parsed_programs() -> Option<ParsedProgramMap> {
+    with(|state| state.parsed_programs.clone())
+}
+
+pub(crate) fn commit_parsed_program(
+    source_id: usize,
+    edition: crate::syntax::Edition,
+    text_hash: [u8; 32],
+    encoded: std::sync::Arc<[u8]>,
+) {
+    let new_len = encoded.len() as u64;
+    with(|state| {
+        if let Some((_, prev)) = state
+            .parsed_programs
+            .insert((source_id, edition.0), (text_hash, encoded))
+        {
+            state.parsed_program_bytes =
+                state.parsed_program_bytes.saturating_sub(prev.len() as u64);
+        }
+        state.parsed_program_bytes += new_len;
+    });
+}
+
+pub(crate) fn take_analysis_snapshot<T: 'static>(key: &[u8; 32]) -> Option<Box<T>> {
+    with(|state| {
+        let pos = state
+            .analysis_snapshots
+            .iter()
+            .position(|(k, _, _)| k == key)?;
+        let (_, bytes, boxed) = state.analysis_snapshots.remove(pos);
+        state.analysis_bytes = state.analysis_bytes.saturating_sub(bytes);
+        boxed.downcast::<T>().ok()
+    })?
+}
+
+pub(crate) fn put_analysis_snapshot<T: 'static>(key: [u8; 32], approx_bytes: u64, value: Box<T>) {
+    with(|state| {
+        if let Some(pos) = state
+            .analysis_snapshots
+            .iter()
+            .position(|(k, _, _)| *k == key)
+        {
+            let (_, old_bytes, _) = state.analysis_snapshots.remove(pos);
+            state.analysis_bytes = state.analysis_bytes.saturating_sub(old_bytes);
+        }
+        while state.analysis_snapshots.len() >= MAX_ANALYSIS_SNAPSHOTS {
+            let (_, old_bytes, _) = state.analysis_snapshots.remove(0);
+            state.analysis_bytes = state.analysis_bytes.saturating_sub(old_bytes);
+        }
+        state.analysis_bytes += approx_bytes;
+        state.analysis_snapshots.push((key, approx_bytes, value));
+    });
 }
 
 thread_local! {

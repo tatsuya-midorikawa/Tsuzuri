@@ -8,7 +8,7 @@
 | 規模 | M（Phase 1 は単発 CLI 終了時のアリーナ／一括終了による `drop` 時間除去、Phase 2 は `polymorph::specialize` のインスタンス本体生成ループの並列化） |
 | 依存 | [PB02](_completed/PB02-frontend-allocation.md), [PB04](_completed/PB04-parallel-frontend.md), [PB06](_completed/PB06-build-server.md) |
 | 後続 | – |
-| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB11](PB11-resident-incremental-frontend.md) |
+| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB11](_completed/PB11-resident-incremental-frontend.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（診断・生成 IR・終了コード・常駐プロセスのメモリ管理を 1 byte も変えない純粋な内部高速化） |

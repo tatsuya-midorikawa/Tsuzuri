@@ -292,7 +292,7 @@ pub enum Provenance {
     Generated,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Program {
     pub source_kind: Option<SourceKind>,
     /// `namespace A::B`, the file's first declaration.
@@ -1342,7 +1342,7 @@ pub enum ConstraintName {
     Function(Ident, Option<Box<TypeExpr>>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub doc: Option<Documentation>,
     pub name: Ident,
@@ -1376,7 +1376,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct InstanceDecl {
     pub class: Ident,
     pub ty: TypeExpr,

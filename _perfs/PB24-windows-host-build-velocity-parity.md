@@ -8,7 +8,7 @@
 | 規模 | XL（Phase 1 は Windows での PB07 codegen unit 分割と `ResidentState` 有効化、Phase 2 は Named Pipe による `tsuzuri serve` 対応、Phase 3 は x86-64 Windows COFF の `--backend fast` 対応） |
 | 依存 | [PB05](_completed/PB05-fast-debug-backend.md), [PB06](_completed/PB06-build-server.md), [PB07](_completed/PB07-incremental-codegen.md), (PB09) |
 | 後続 | – |
-| 関連 | [W30](../_features/W30-windows-hardening.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md), [PB19](PB19-parallel-project-source-loading.md) |
+| 関連 | [W30](../_features/W30-windows-hardening.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md), [PB19](PB19-parallel-project-source-loading.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | Phase 1・2 は不要（既に Unix で承認・出荷済みの `TSUZURI_CODEGEN_UNITS` と `tsuzuri serve` を同じ仕様で Windows ホストへ広げる対応）。Phase 3（Windows での `--backend fast` 解禁）は COFF `.pdata` アンワインド表と `i128` ABI の実機／CI 検証通過を条件とする |

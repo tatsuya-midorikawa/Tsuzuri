@@ -19,9 +19,9 @@ mod ops;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::diagnostic::Diagnostic;
-use crate::parallel::{Parallelism, ordered_for_each};
-use crate::timings::Phase;
+use tsuzuri_diagnostics::diagnostic::Diagnostic;
+use tsuzuri_diagnostics::parallel::{Parallelism, ordered_for_each};
+use tsuzuri_diagnostics::timings::Phase;
 
 use self::abi::Abi;
 use self::object::{
@@ -220,7 +220,13 @@ fn run(ir: &str, parallelism: Parallelism, multivalue: bool) -> Res<Vec<u8>> {
                 body_end,
             } => {
                 let defined = body_end.is_some();
-                let external = sym.linkage != Linkage::Local || !defined;
+                // Non-weak `hidden` `tz.*` symbols in split codegen units were `internal` in the
+                // unsplit module and use the internal WebAssembly convention across unit boundaries
+                // (PB09); `weak hidden` compiler-rt helpers (`@__multi3`, etc.) keep `external` so
+                // they agree with Clang's prebuilt runtime objects.
+                let split_internal =
+                    sym.hidden && sym.linkage != Linkage::Weak && name.starts_with("tz.");
+                let external = !split_internal && (sym.linkage != Linkage::Local || !defined);
                 if external && sig.indirect {
                     return Err(
                         Failure::new("a byval or sret parameter of an external function")

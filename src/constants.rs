@@ -246,11 +246,17 @@ pub(super) fn const_def_uses(
 /// them with their values. The bodies of the `const def`s are checked first, so that one that no
 /// constant calls is judged too. A constant of plain data that a use reads in place or borrows is
 /// not expanded there; the use names its static data, which the result holds (D11 Phase 2).
-pub(super) fn fold(
+pub(super) struct SavedConstants {
+    values: BTreeMap<usize, Value>,
+    eligible: BTreeSet<usize>,
+}
+
+pub(super) fn fold_saving(
     functions: &mut [CheckedFunction],
     constants: &BTreeSet<usize>,
     const_functions: &BTreeSet<usize>,
     types: &TypeContext<'_>,
+    save: Option<&mut Option<SavedConstants>>,
 ) -> Result<BTreeMap<usize, StaticData>, Diagnostic> {
     for &id in const_functions {
         rules::validate_function(id, functions, constants, const_functions, types)?;
@@ -285,7 +291,28 @@ pub(super) fn fold(
             inline(&mut function.body, &values, &mut remaining, 0)?;
         }
     }
-    statics::collect(&used, &values, types).map_err(|id| statics::too_big(functions[id].span))
+    let out = statics::collect(&used, &values, types)
+        .map_err(|id| statics::too_big(functions[id].span))?;
+    if let Some(slot) = save {
+        *slot = Some(SavedConstants { values, eligible });
+    }
+    Ok(out)
+}
+
+/// Folds constant references inside one non-constant `function` using `saved`. Returns `None` if
+/// the edited body borrows a plain constant whose static data was not already in `existing_statics`.
+pub(super) fn fold_single_in_place(
+    function: &mut CheckedFunction,
+    saved: &SavedConstants,
+    existing_statics: &BTreeMap<usize, StaticData>,
+) -> Option<()> {
+    let mut used = BTreeSet::new();
+    statics::mark_uses(&mut function.body, &saved.eligible, &mut used);
+    if used.iter().any(|id| !existing_statics.contains_key(id)) {
+        return None;
+    }
+    let mut remaining = 1 << 20;
+    inline(&mut function.body, &saved.values, &mut remaining, 0).ok()
 }
 
 fn constant_id(expression: &TypedExpr) -> Option<usize> {

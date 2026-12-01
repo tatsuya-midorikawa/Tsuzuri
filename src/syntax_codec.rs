@@ -57,9 +57,21 @@ pub(crate) trait Wire: Sized {
 
 /// Encodes `program`, parsed as source `source`, in `mode`.
 pub(crate) fn encode(program: &Program, source: usize, mode: Mode) -> Result<Vec<u8>, Invalid> {
-    encode_within(program, source, mode, MAX_DEPTH)
+    encode_value(program, source, mode)
 }
 
+/// Encodes any syntax value in `mode` for `source`.
+pub(crate) fn encode_value<T: Wire>(
+    value: &T,
+    source: usize,
+    mode: Mode,
+) -> Result<Vec<u8>, Invalid> {
+    let mut out = Writer::new(mode, source, MAX_DEPTH);
+    value.put(&mut out)?;
+    Ok(out.bytes)
+}
+
+#[cfg(test)]
 fn encode_within(
     program: &Program,
     source: usize,

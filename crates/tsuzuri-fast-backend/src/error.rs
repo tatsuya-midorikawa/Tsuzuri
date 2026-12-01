@@ -2,7 +2,7 @@
 
 use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
+use tsuzuri_diagnostics::diagnostic::{Diagnostic, DiagnosticKind, Span};
 
 /// A construct the translator does not lower. It becomes E2002; the translator never turns it into
 /// code with another meaning.
@@ -48,7 +48,7 @@ impl Failure {
 
 macro_rules! bail {
     ($($argument:tt)*) => {
-        return Err($crate::backend::error::Failure::new(format!($($argument)*)))
+        return Err($crate::error::Failure::new(format!($($argument)*)))
     };
 }
 pub(crate) use bail;

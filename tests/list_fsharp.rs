@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use tsuzuri::check::CheckedModule;
 use tsuzuri::driver::{Target, TestOptions, run_tests};

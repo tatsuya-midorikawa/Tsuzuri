@@ -510,3 +510,179 @@ fn failed_tests_show_the_end_of_their_stderr() {
     assert_eq!(lines[1]["output"], "shown\n");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-runner-cache-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let project = root.join("project");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+    let real_clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".into());
+    let log_file = root.join("clang.log");
+    let wrapper = root.join("clang-wrap.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log_file.display(),
+            real_clang
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let marker = root.join("marker.txt");
+    fs::write(&marker, "run-1").unwrap();
+    fs::write(
+        project.join("Alpha.tz"),
+        "def value :: unit -> i64\nfn value _unit = 10\ntest \"alpha\" = assert (value () == 10)\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("Beta.tz"),
+        "def value :: unit -> i64\nfn value _unit = 20\ntest \"beta\" = assert (value () == 20)\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("Gamma.tz"),
+        format!(
+            "test \"reads marker\" =\n    let! res = File.read_text \"{}\"\n    match res with\n    | Ok _ -> assert true\n    | Error _ -> assert false\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+
+    let take_calls = || -> Vec<String> {
+        let content = fs::read_to_string(&log_file).unwrap_or_default();
+        let _ = fs::write(&log_file, "");
+        content.lines().map(str::to_owned).collect()
+    };
+    let run_cli = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("test")
+            .arg(&project)
+            .args(extra)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .env("TSUZURI_CLANG", &wrapper)
+            .env("TSUZURI_CODEGEN_UNITS", "split")
+            .output()
+            .unwrap()
+    };
+
+    // Cold run populates runtime/, units/, and builds/.
+    let first = run_cli(&[]);
+    assert!(first.status.success(), "{first:?}");
+    let cold_calls = take_calls();
+    let cold_c = cold_calls
+        .iter()
+        .filter(|line| line.contains("-x c "))
+        .count();
+    let cold_ll = cold_calls
+        .iter()
+        .filter(|line| line.contains("-x ir "))
+        .count();
+    assert!(
+        cold_c >= 2,
+        "expected runtime C compiles on cold run: {cold_calls:?}"
+    );
+    assert!(
+        cold_ll >= 3,
+        "expected split unit compiles on cold run: {cold_calls:?}"
+    );
+
+    // Warm run with modified runtime data file: 0 compile/link calls, yet test body executes freshly!
+    fs::remove_file(&marker).unwrap();
+    let second = run_cli(&[]);
+    assert!(
+        !second.status.success(),
+        "cached runner binary must still execute tests freshly and detect missing marker"
+    );
+    let second_calls: Vec<_> = take_calls()
+        .into_iter()
+        .filter(|line| line != "--version")
+        .collect();
+    assert!(
+        second_calls.is_empty(),
+        "unchanged test sources must hit whole-runner cache with zero compile/link calls: {second_calls:?}"
+    );
+
+    // Changing --json output format reuses the cached whole-runner binary with zero compile/link calls.
+    fs::write(&marker, "run-json").unwrap();
+    let json_run = run_cli(&["--json"]);
+    assert!(json_run.status.success(), "{json_run:?}");
+    let json_calls: Vec<_> = take_calls()
+        .into_iter()
+        .filter(|line| line != "--version")
+        .collect();
+    assert!(
+        json_calls.is_empty(),
+        "--json change must reuse cached whole-runner binary: {json_calls:?}"
+    );
+
+    // Filtered run prunes unreferenced tests/runtime (0 C compiles), and repeating it hits the runner cache.
+    let filtered = run_cli(&["--filter", "alpha"]);
+    assert!(filtered.status.success(), "{filtered:?}");
+    let filtered_first = take_calls();
+    assert_eq!(
+        filtered_first
+            .iter()
+            .filter(|line| line.contains("-x c "))
+            .count(),
+        0,
+        "filtered run must reuse cached runtime objects: {filtered_first:?}"
+    );
+    let filtered_again = run_cli(&["--filter", "alpha"]);
+    assert!(filtered_again.status.success(), "{filtered_again:?}");
+    let filtered_second: Vec<_> = take_calls()
+        .into_iter()
+        .filter(|line| line != "--version")
+        .collect();
+    assert!(
+        filtered_second.is_empty(),
+        "repeated filtered run must hit whole-runner cache: {filtered_second:?}"
+    );
+
+    // Editing one module recompiles 0 C runtime files and at most 2 split IR units.
+    fs::write(&marker, "run-2").unwrap();
+    fs::write(
+        project.join("Beta.tz"),
+        "def value :: unit -> i64\nfn value _unit = 21\ntest \"beta\" = assert (value () == 21)\n",
+    )
+    .unwrap();
+    let edited = run_cli(&[]);
+    assert!(edited.status.success(), "{edited:?}");
+    let edit_calls = take_calls();
+    let edit_c = edit_calls
+        .iter()
+        .filter(|line| line.contains("-x c "))
+        .count();
+    let edit_ll = edit_calls
+        .iter()
+        .filter(|line| line.contains("-x ir "))
+        .count();
+    assert_eq!(
+        edit_c, 0,
+        "runtime C objects must come from <cache>/runtime/: {edit_calls:?}"
+    );
+    assert!(
+        (1..=2).contains(&edit_ll),
+        "editing one module must recompile only its unit (1..=2), got {edit_ll}: {edit_calls:?}"
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
