@@ -336,7 +336,11 @@ pub struct FastExitScope {
 
 impl FastExitScope {
     pub fn enter() -> Self {
-        if !fast_exit_allowed() {
+        Self::enter_with(fast_exit_allowed())
+    }
+
+    fn enter_with(enabled: bool) -> Self {
+        if !enabled {
             return Self { active: false };
         }
         let installed = FAST_EXIT_SINK.with(|sink| {
@@ -981,5 +985,128 @@ mod tests {
         let _scope = Scope::enter(&mut replaced);
         assert_eq!(compiler_digest(hashing([8; 32])).unwrap(), [7; 32]);
         assert_eq!(calls.get(), 4);
+    }
+
+    struct CountedDrop<'a>(&'a std::sync::atomic::AtomicUsize);
+
+    impl Drop for CountedDrop<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn subprocess_fast_exit_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if std::env::var_os("TSUZURI_TEST_FAST_EXIT_PROBE").is_none_or(|v| v != "1") {
+            return;
+        }
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let scope = FastExitScope::enter();
+        {
+            let _deferred = DeferDrop::new(CountedDrop(&DROPS));
+            park_for_fast_exit(CountedDrop(&DROPS));
+        }
+        scope.finish_and_forget();
+        std::process::exit(DROPS.load(Ordering::SeqCst) as i32);
+    }
+
+    #[test]
+    fn fast_exit_destroys_or_skips_parked_values_across_lifecycle_and_modes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. `finish_and_forget` skips destruction and clears `FAST_EXIT_SINK`.
+        static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
+        FORGOTTEN.store(0, Ordering::SeqCst);
+        {
+            let scope = FastExitScope::enter_with(true);
+            {
+                let _deferred = DeferDrop::new(CountedDrop(&FORGOTTEN));
+                park_for_fast_exit(CountedDrop(&FORGOTTEN));
+            }
+            assert_eq!(FORGOTTEN.load(Ordering::SeqCst), 0);
+            scope.finish_and_forget();
+        }
+        assert_eq!(FORGOTTEN.load(Ordering::SeqCst), 0);
+        FAST_EXIT_SINK.with(|sink| assert!(sink.borrow().is_none()));
+
+        // 2. Ordinary scope drop without `finish_and_forget` destroys parked values and clears sink.
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        DROPPED.store(0, Ordering::SeqCst);
+        {
+            let _scope = FastExitScope::enter_with(true);
+            let _deferred = DeferDrop::new(CountedDrop(&DROPPED));
+            park_for_fast_exit(CountedDrop(&DROPPED));
+        }
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 2);
+        FAST_EXIT_SINK.with(|sink| assert!(sink.borrow().is_none()));
+
+        // 3. Panic unwinding destroys both already-parked values and in-flight `DeferDrop` values.
+        static UNWOUND: AtomicUsize = AtomicUsize::new(0);
+        UNWOUND.store(0, Ordering::SeqCst);
+        let panicked = std::panic::catch_unwind(|| {
+            let _scope = FastExitScope::enter_with(true);
+            park_for_fast_exit(CountedDrop(&UNWOUND));
+            let _deferred = DeferDrop::new(CountedDrop(&UNWOUND));
+            panic!("unwind fast exit scope");
+        });
+        assert!(panicked.is_err());
+        assert_eq!(UNWOUND.load(Ordering::SeqCst), 2);
+        FAST_EXIT_SINK.with(|sink| assert!(sink.borrow().is_none()));
+
+        // 4. Active resident `Scope` never parks values and never forgets even if a scope existed.
+        static RESIDENT: AtomicUsize = AtomicUsize::new(0);
+        RESIDENT.store(0, Ordering::SeqCst);
+        let mut state = ResidentState::new();
+        {
+            let outer_fast = FastExitScope::enter_with(true);
+            park_for_fast_exit(CountedDrop(&RESIDENT));
+            let _resident = Scope::enter(&mut state);
+            {
+                let _deferred = DeferDrop::new(CountedDrop(&RESIDENT));
+                park_for_fast_exit(CountedDrop(&RESIDENT));
+            }
+            // The two resident-mode items dropped immediately on scope exit.
+            assert_eq!(RESIDENT.load(Ordering::SeqCst), 2);
+            // `finish_and_forget` while `is_active()` is true drops the earlier item too.
+            outer_fast.finish_and_forget();
+            assert_eq!(RESIDENT.load(Ordering::SeqCst), 3);
+        }
+        FAST_EXIT_SINK.with(|sink| assert!(sink.borrow().is_none()));
+
+        // 5. Subprocess environment matrix: default debug, forced fast-exit, explicit opt-out, and
+        // sanitizer modes (`TSUZURI_ASAN=1`, `TSUZURI_TSAN=1`).
+        let exe = std::env::current_exe().unwrap();
+        for (extra_env, expected_drops) in [
+            (&[][..], 2),
+            (&[("TSUZURI_FAST_EXIT", "1")][..], 0),
+            (
+                &[("TSUZURI_FAST_EXIT", "1"), ("TSUZURI_DROP_AT_EXIT", "1")][..],
+                2,
+            ),
+            (&[("TSUZURI_FAST_EXIT", "1"), ("TSUZURI_ASAN", "1")][..], 2),
+            (&[("TSUZURI_FAST_EXIT", "1"), ("TSUZURI_TSAN", "1")][..], 2),
+        ] {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args([
+                "--exact",
+                "resident::tests::subprocess_fast_exit_probe",
+                "--nocapture",
+            ]);
+            cmd.env("TSUZURI_TEST_FAST_EXIT_PROBE", "1");
+            for key in [
+                "TSUZURI_FAST_EXIT",
+                "TSUZURI_DROP_AT_EXIT",
+                "TSUZURI_ASAN",
+                "TSUZURI_TSAN",
+            ] {
+                cmd.env_remove(key);
+            }
+            for &(k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            let status = cmd.status().unwrap();
+            assert_eq!(status.code(), Some(expected_drops), "env={extra_env:?}");
+        }
     }
 }

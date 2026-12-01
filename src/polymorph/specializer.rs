@@ -1,6 +1,6 @@
 use super::*;
 use std::ops::ControlFlow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 /// Minimum items per worker in a specialization frontier (`workers >= 2` requires at least 32
 /// pending instances unless `Parallelism::eager` is active in tests, avoiding thread overhead on
@@ -366,6 +366,7 @@ pub(in crate::check) fn specialize_saving(
         limits: specialization_limits(),
         lineage: Vec::new(),
         instantiating: None,
+        drop_cache: RwLock::new(BTreeMap::new()),
     };
     // Benches start only after everything else is specialized, so that they never renumber the
     // instances that normal and test builds emit (G18).
@@ -727,6 +728,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
         limits: specialization_limits(),
         lineage: Vec::new(),
         instantiating: None,
+        drop_cache: RwLock::new(BTreeMap::new()),
     };
     let drops = classes.drop_heads().next().is_some();
     let mut out = Vec::with_capacity(updates.len());
@@ -951,6 +953,8 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) lineage: Vec<(Option<usize>, usize)>,
     /// The request being instantiated.
     pub(in crate::check) instantiating: Option<usize>,
+    /// Memoized transitive `Drop` components per concrete container type across all functions.
+    pub(in crate::check) drop_cache: RwLock<BTreeMap<Type, Arc<[Type]>>>,
 }
 
 impl Specializer<'_> {
@@ -1792,6 +1796,7 @@ trait SpecializeSink {
     fn classes(&self) -> &Classes;
     fn names(&self) -> &Names;
     fn types(&self) -> &TypeContext<'_>;
+    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>>;
     fn set_current(&mut self, origin: FunctionOrigin);
     fn record_callee(&mut self, callee: usize);
     fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic>;
@@ -1836,6 +1841,10 @@ impl SpecializeSink for SeqSink<'_, '_> {
 
     fn types(&self) -> &TypeContext<'_> {
         &self.specializer.types
+    }
+
+    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>> {
+        &self.specializer.drop_cache
     }
 
     fn set_current(&mut self, origin: FunctionOrigin) {
@@ -2090,6 +2099,10 @@ impl SpecializeSink for ParallelSink<'_, '_> {
 
     fn types(&self) -> &TypeContext<'_> {
         &self.snapshot.types
+    }
+
+    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>> {
+        &self.snapshot.drop_cache
     }
 
     fn set_current(&mut self, origin: FunctionOrigin) {
@@ -2375,6 +2388,45 @@ fn resolve_member_target(
     Ok((id, types))
 }
 
+fn empty_drop_slice() -> &'static Arc<[Type]> {
+    static EMPTY: OnceLock<Arc<[Type]>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from([]))
+}
+
+fn collect_cached_drop_components(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    cache: &RwLock<BTreeMap<Type, Arc<[Type]>>>,
+    found: &mut BTreeSet<Type>,
+) {
+    if !may_hold_drop_component(ty) {
+        return;
+    }
+    if let Some(cached) = cache
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(ty)
+        .cloned()
+    {
+        found.extend(cached.iter().cloned());
+        return;
+    }
+    let mut local_seen = BTreeSet::new();
+    let mut local_found = BTreeSet::new();
+    drop_components(ty, types, &mut local_seen, &mut local_found);
+    let arc: Arc<[Type]> = if local_found.is_empty() {
+        empty_drop_slice().clone()
+    } else {
+        local_found.iter().cloned().collect::<Vec<_>>().into()
+    };
+    cache
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(ty.clone())
+        .or_insert(arc);
+    found.extend(local_found);
+}
+
 fn instantiate_body(
     mut function: CheckedFunction,
     types: &[Type],
@@ -2471,18 +2523,18 @@ fn instantiate_body(
     let mut found_drops = BTreeSet::new();
     if collect_drops {
         let types_ctx = *sink.types();
-        let mut seen_drops = BTreeSet::new();
+        let drop_cache = sink.drop_cache();
         for parameter in &function.parameters {
-            drop_components(&parameter.ty, &types_ctx, &mut seen_drops, &mut found_drops);
+            collect_cached_drop_components(&parameter.ty, &types_ctx, drop_cache, &mut found_drops);
         }
-        drop_components(
+        collect_cached_drop_components(
             &function.signature.as_type(),
             &types_ctx,
-            &mut seen_drops,
+            drop_cache,
             &mut found_drops,
         );
         expression_types(&mut function.body, &mut |ty, _| {
-            drop_components(ty, &types_ctx, &mut seen_drops, &mut found_drops);
+            collect_cached_drop_components(ty, &types_ctx, drop_cache, &mut found_drops);
             Ok(())
         })?;
     }

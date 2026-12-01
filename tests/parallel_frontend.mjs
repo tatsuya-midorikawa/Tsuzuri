@@ -309,21 +309,24 @@ try {
 
     const fastTmp = join(directory, "pb21-tmp");
     mkdirSync(fastTmp);
-    const fastExe = join(directory, process.platform === "win32" ? "pb21-hello.exe" : "pb21-hello");
+    const exeName = process.platform === "win32" ? "pb21-hello.exe" : "pb21-hello";
+    const fastExe = join(fastTmp, exeName);
     const okRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
       threads: "4",
       extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
     });
     assert.equal(okRun.status, 0, okRun.stderr);
-    assert.equal(readdirSync(fastTmp).length, 0, `temp files leaked on build success: ${readdirSync(fastTmp)}`);
+    const okEntries = readdirSync(fastTmp).filter(entry => entry !== exeName);
+    assert.deepEqual(okEntries, [], `staging files leaked in output directory on build success: ${okEntries}`);
     assert.equal(JSON.parse(okRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
+    rmSync(fastExe);
 
     const failRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
       threads: "4",
       extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TSUZURI_CLANG: join(directory, "missing-clang"), TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
     });
     assert.notEqual(failRun.status, 0);
-    assert.equal(readdirSync(fastTmp).length, 0, `temp files leaked on clang error: ${readdirSync(fastTmp)}`);
+    assert.deepEqual(readdirSync(fastTmp), [], `staging files leaked in output directory on clang error: ${readdirSync(fastTmp)}`);
     assert.equal(JSON.parse(failRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
   }
 
