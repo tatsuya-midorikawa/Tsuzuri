@@ -38,7 +38,7 @@ comparisons and their limitations are in `docs/benchmarks.md`.
 - One ticket or fix per branch and per pull request. Commit on your branch as you go; never commit to or push `main`.
   Push the branch when CI should see it, and no more often than that: a push cancels the running jobs of the PR.
 - Sessions in several worktrees share one machine. Wrap heavy commands in `node scripts/slot.mjs --` (for example
-  `node scripts/slot.mjs -- cargo nextest run --locked`): it waits for one of the shared slots. Run a linux/amd64
+  `node scripts/slot.mjs -- cargo nextest run --locked --workspace`): it waits for one of the shared slots. Run a linux/amd64
   container only to check a change that needs one; CI has native x86-64 Linux.
 - Keep scratch output under `target/scratch/<name>/` and delete it when the work is done.
 
@@ -88,9 +88,9 @@ report the work done; T3 is CI. Do not run the whole suite before you start: the
 
 | Tier | Run | Takes |
 | --- | --- | --- |
-| T0, every edit | `cargo fmt --all -- --check`, `cargo clippy --lib --bins -- -D warnings`, and the single targeted test of the modified area (README, 変更の種類別) | seconds |
+| T0, every edit | `cargo fmt --all -- --check`, `cargo clippy --workspace --lib --bins -- -D warnings`, and the single targeted test of the modified area (README, 変更の種類別) | seconds |
 | T1, every step | Targeted integration test binary (`cargo nextest run --locked --test <suite>`) and targeted Node suite (`node tests/<suite>.mjs target/debug/tsuzuri`) | 10 to 60 s |
-| T2, before PR / done | `cargo clippy --all-targets -- -D warnings`, full `cargo nextest run --locked` (`cargo install --locked cargo-nextest`; without it `cargo test --locked`), the Node suites of the area on the dev binary (`cargo build`, then `node tests/<suite>.mjs target/debug/tsuzuri`), `node scripts/gen-docs.mjs --check`, `node scripts/check-cli-docs.mjs`, and `sh scripts/check-runtime-includes.sh` after a change in `src/runtime/` | 3 to 10 min |
+| T2, before PR / done | `cargo clippy --workspace --all-targets -- -D warnings`, full `cargo nextest run --locked --workspace` (`cargo install --locked cargo-nextest`; without it `cargo test --locked --workspace`), the Node suites of the area on the dev binary (`cargo build`, then `node tests/<suite>.mjs target/debug/tsuzuri`), `node scripts/gen-docs.mjs --check`, `node scripts/check-cli-docs.mjs`, and `sh scripts/check-runtime-includes.sh` after a change in `src/runtime/` | 3 to 10 min |
 | T3, CI | the release build, every suite, every platform, fuzzers, sanitizers, benchmarks | CI |
 
 The dev profile is `opt-level = 1` (`Cargo.toml`), so the Rust tests and the dev binary are fast enough: build

@@ -36,8 +36,8 @@
 cargo test --locked --test suite_frontend <tests/ のファイル名から .rs を除いたもの>::   # ドメイン統合スイート内の 1 モジュール
 cargo test --locked <テスト関数名の一部>                                # 注意: 0 件でも成功する。出力の `running N tests` の N を必ず確かめる
 cargo fmt --all -- --check
-cargo clippy --lib --bins -- -D warnings                                  # T0: ライブラリ・CLI 本体の高速 lint
-cargo nextest run --locked                                                # 全 Rust テスト（T2）。無ければ cargo test --locked
+cargo clippy --workspace --lib --bins -- -D warnings                      # T0: ワークスペース全クレートのライブラリ・CLI 高速 lint
+cargo nextest run --locked --workspace                                    # 全 Rust テスト（T2）。無ければ cargo test --locked --workspace
 cargo build && node tests/features.mjs target/debug/tsuzuri <suite 名>    # E2E は直前にそのバイナリをビルドする。dev（opt-level 1）で足りる。release は性能や大きさを見る検査だけ
 node scripts/gen-docs.mjs --check && node scripts/check-cli-docs.mjs      # 生成ブロックと CLI・コード・版の整合確認
 sh scripts/check-runtime-includes.sh                                      # src/runtime/ のファイルを足したとき
@@ -48,7 +48,7 @@ sh scripts/check-runtime-includes.sh                                      # src/
 
 ## 4. 一段ずつ進める
 
-- チケットの手順は「変更 → 内容 → 確認」の順に**1 段ずつ**進める。複数段をまとめて書いてから一度にテストしない。段ごとに T1（`cargo nextest run --locked`。無ければ `cargo test --locked`）と、その段に書かれたテストを実行し、通った件数を控える（完了報告に使う）。
+- チケットの手順は「変更 → 内容 → 確認」の順に**1 段ずつ**進める。複数段をまとめて書いてから一度にテストしない。段ごとに T1（該当する `--test <suite>` および Node E2E）と、その段に書かれたテストを実行し、通った件数を控える（完了報告に使う）。
 - 既存の似た機能（`NewLiteral`・`Routine`・`ConstDef`・`W1006` など、チケットが「手本」に挙げたもの）を**必ず読み**、同じ形で書く。新しい抽象化を発明しない。
 - `match` の `_ =>` が新しい variant を黙って無視する箇所が多い。新しい variant や field を足したら、近い既存の名前で全体を `grep`（例: `grep -rn "ExprKind::RecordUpdate" src/`）し、出てきた match をすべて確かめる（GUIDE §6.9）。
 - 迷ったら、チケットの「決定事項」→ GUIDE の台帳 → 最も保守的な選択（拒否・何もしない）の順に従う。
