@@ -1,6 +1,6 @@
 use super::*;
 use std::ops::ControlFlow;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 /// Minimum items per worker in a specialization frontier (`workers >= 2` requires at least 32
 /// pending instances unless `Parallelism::eager` is active in tests, avoiding thread overhead on
@@ -398,6 +398,7 @@ pub(in crate::check) fn specialize_saving(
     let mut bench_drops = BTreeSet::new();
     let mut benches_started = false;
     let drops = classes.drop_heads().next().is_some();
+    let mut emitted_drop_nodes = BTreeSet::new();
     let mut emitted_drop_types = BTreeSet::new();
     let mut call_graph: Vec<Vec<usize>> = Vec::with_capacity(base_count);
     loop {
@@ -437,11 +438,11 @@ pub(in crate::check) fn specialize_saving(
                         instantiate_body(function, &types, next, drops, &mut sink)?;
                     let callees: Vec<usize> = sink.callees.into_iter().collect();
                     specializer.instantiating = None;
-                    for ty in fn_drops {
-                        if emitted_drop_types.insert(ty.clone()) {
-                            found.insert(ty);
-                        }
-                    }
+                    fn_drops.drain_into(
+                        &mut emitted_drop_nodes,
+                        &mut emitted_drop_types,
+                        &mut found,
+                    );
                     specializer.functions.push(function);
                     call_graph.push(callees);
                     next += 1;
@@ -550,11 +551,11 @@ pub(in crate::check) fn specialize_saving(
                         }
                         mapped.into_iter().collect()
                     };
-                    for ty in fn_drops {
-                        if emitted_drop_types.insert(ty.clone()) {
-                            found.insert(ty);
-                        }
-                    }
+                    fn_drops.drain_into(
+                        &mut emitted_drop_nodes,
+                        &mut emitted_drop_types,
+                        &mut found,
+                    );
                     specializer.functions.push(function);
                     call_graph.push(callees);
                 }
@@ -953,8 +954,8 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) lineage: Vec<(Option<usize>, usize)>,
     /// The request being instantiated.
     pub(in crate::check) instantiating: Option<usize>,
-    /// Memoized transitive `Drop` components per concrete container type across all functions.
-    pub(in crate::check) drop_cache: RwLock<BTreeMap<Type, Arc<[Type]>>>,
+    /// Memoized transitive `Drop` DAG nodes per concrete container type across all functions.
+    pub(in crate::check) drop_cache: DropCache,
 }
 
 impl Specializer<'_> {
@@ -1796,7 +1797,7 @@ trait SpecializeSink {
     fn classes(&self) -> &Classes;
     fn names(&self) -> &Names;
     fn types(&self) -> &TypeContext<'_>;
-    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>>;
+    fn drop_cache(&self) -> &DropCache;
     fn set_current(&mut self, origin: FunctionOrigin);
     fn record_callee(&mut self, callee: usize);
     fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic>;
@@ -1843,7 +1844,7 @@ impl SpecializeSink for SeqSink<'_, '_> {
         &self.specializer.types
     }
 
-    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>> {
+    fn drop_cache(&self) -> &DropCache {
         &self.specializer.drop_cache
     }
 
@@ -1943,7 +1944,7 @@ struct ParallelOutcome {
     origin: FunctionOrigin,
     events: Vec<PendingEvent>,
     callees: BTreeSet<usize>,
-    result: Result<(CheckedFunction, BTreeSet<Type>), Diagnostic>,
+    result: Result<(CheckedFunction, DropCollector), Diagnostic>,
 }
 
 #[derive(Default)]
@@ -2101,7 +2102,7 @@ impl SpecializeSink for ParallelSink<'_, '_> {
         &self.snapshot.types
     }
 
-    fn drop_cache(&self) -> &RwLock<BTreeMap<Type, Arc<[Type]>>> {
+    fn drop_cache(&self) -> &DropCache {
         &self.snapshot.drop_cache
     }
 
@@ -2388,9 +2389,50 @@ fn resolve_member_target(
     Ok((id, types))
 }
 
-fn empty_drop_slice() -> &'static Arc<[Type]> {
-    static EMPTY: OnceLock<Arc<[Type]>> = OnceLock::new();
-    EMPTY.get_or_init(|| Arc::from([]))
+#[derive(Debug)]
+pub(in crate::check) struct DropNode {
+    pub(in crate::check) own: Box<[Type]>,
+    pub(in crate::check) children: Box<[Arc<DropNode>]>,
+}
+
+pub(in crate::check) type DropCache = RwLock<BTreeMap<Type, Option<Arc<DropNode>>>>;
+
+#[derive(Default)]
+struct DropCollector {
+    seen_nodes: BTreeSet<usize>,
+    roots: Vec<Arc<DropNode>>,
+}
+
+impl DropCollector {
+    fn record(&mut self, ty: &Type, types: &TypeContext<'_>, cache: &DropCache) {
+        if let Some(node) = resolve_cached_drop_node(ty, types, cache)
+            && self.seen_nodes.insert(Arc::as_ptr(&node) as usize)
+        {
+            self.roots.push(node);
+        }
+    }
+
+    fn drain_into(
+        self,
+        emitted_nodes: &mut BTreeSet<usize>,
+        emitted_types: &mut BTreeSet<Type>,
+        found: &mut BTreeSet<Type>,
+    ) {
+        let mut stack = self.roots;
+        while let Some(node) = stack.pop() {
+            if !emitted_nodes.insert(Arc::as_ptr(&node) as usize) {
+                continue;
+            }
+            for ty in &node.own {
+                if emitted_types.insert(ty.clone()) {
+                    found.insert(ty.clone());
+                }
+            }
+            for child in &node.children {
+                stack.push(Arc::clone(child));
+            }
+        }
+    }
 }
 
 fn owned_drop_children(ty: &Type, types: &TypeContext<'_>) -> Vec<Type> {
@@ -2431,17 +2473,18 @@ fn owned_drop_children(ty: &Type, types: &TypeContext<'_>) -> Vec<Type> {
     out
 }
 
-/// Computes and memoizes the transitive `Drop` components of `ty` and every uncached owned
-/// descendant it reaches, using iterative Tarjan SCC so mutually recursive types in a cycle all
-/// receive their complete shared `Drop` set and shared payloads are never rescanned across wrappers.
-fn collect_cached_drop_components(
+/// Computes and memoizes the `DropNode` DAG for `ty` and every uncached owned descendant it
+/// reaches using iterative Tarjan SCC. Types with no transitive `Drop` components cache `None`,
+/// non-`Drop` wrappers with a single non-empty child reuse that child's `Arc<DropNode>` directly,
+/// and multi-child or `Drop`-implementing SCCs store only their own `Drop` types plus child `Arc`
+/// edges so cache memory stays `O(V + E)` rather than `O(N * M)`.
+pub(in crate::check) fn resolve_cached_drop_node(
     ty: &Type,
     types: &TypeContext<'_>,
-    cache: &RwLock<BTreeMap<Type, Arc<[Type]>>>,
-    found: &mut BTreeSet<Type>,
-) {
+    cache: &DropCache,
+) -> Option<Arc<DropNode>> {
     if !may_hold_drop_component(ty) {
-        return;
+        return None;
     }
     if let Some(cached) = cache
         .read()
@@ -2449,22 +2492,23 @@ fn collect_cached_drop_components(
         .get(ty)
         .cloned()
     {
-        found.extend(cached.iter().cloned());
-        return;
+        return cached;
     }
 
-    let mut local_resolved: BTreeMap<Type, Arc<[Type]>> = BTreeMap::new();
-    let lookup =
-        |candidate: &Type, resolved: &BTreeMap<Type, Arc<[Type]>>| -> Option<Arc<[Type]>> {
-            if let Some(arc) = resolved.get(candidate) {
-                return Some(arc.clone());
-            }
-            cache
+    struct PoppedScc {
+        members: Vec<Type>,
+        own_drops: Vec<Type>,
+        external_children: Vec<Type>,
+    }
+
+    let mut local_resolved: BTreeSet<Type> = BTreeSet::new();
+    let is_resolved = |candidate: &Type, resolved: &BTreeSet<Type>| -> bool {
+        resolved.contains(candidate)
+            || cache
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(candidate)
-                .cloned()
-        };
+                .contains_key(candidate)
+    };
 
     let mut nodes: Vec<Type> = Vec::new();
     let mut node_ids: BTreeMap<Type, usize> = BTreeMap::new();
@@ -2475,6 +2519,7 @@ fn collect_cached_drop_components(
     let mut children_of: Vec<Vec<Type>> = Vec::new();
     let mut scc_stack: Vec<usize> = Vec::new();
     let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut popped_sccs: Vec<PoppedScc> = Vec::new();
 
     #[allow(clippy::too_many_arguments)]
     let push_node = |node_ty: Type,
@@ -2519,7 +2564,7 @@ fn collect_cached_drop_components(
         if child_pos < children_of[u].len() {
             call_stack.push((u, child_pos + 1));
             let child_ty = children_of[u][child_pos].clone();
-            if lookup(&child_ty, &local_resolved).is_some() {
+            if is_resolved(&child_ty, &local_resolved) {
                 continue;
             }
             if let Some(&v) = node_ids.get(&child_ty) {
@@ -2551,25 +2596,28 @@ fn collect_cached_drop_components(
                         break;
                     }
                 }
-                let mut comp_drops = BTreeSet::new();
+                let member_set: BTreeSet<Type> =
+                    component.iter().map(|&w| nodes[w].clone()).collect();
+                let mut own_drops = BTreeSet::new();
+                let mut external_children = BTreeSet::new();
                 for &w in &component {
                     if nodes[w].has_user_drop(types) {
-                        comp_drops.insert(nodes[w].clone());
+                        own_drops.insert(nodes[w].clone());
                     }
                     for child_ty in &children_of[w] {
-                        if let Some(child_arc) = lookup(child_ty, &local_resolved) {
-                            comp_drops.extend(child_arc.iter().cloned());
+                        if !member_set.contains(child_ty) {
+                            external_children.insert(child_ty.clone());
                         }
                     }
                 }
-                let arc: Arc<[Type]> = if comp_drops.is_empty() {
-                    empty_drop_slice().clone()
-                } else {
-                    comp_drops.into_iter().collect::<Vec<_>>().into()
-                };
-                for w in component {
-                    local_resolved.insert(nodes[w].clone(), arc.clone());
+                for member_ty in &member_set {
+                    local_resolved.insert(member_ty.clone());
                 }
+                popped_sccs.push(PoppedScc {
+                    members: member_set.into_iter().collect(),
+                    own_drops: own_drops.into_iter().collect(),
+                    external_children: external_children.into_iter().collect(),
+                });
             }
             if let Some(p) = parent_of[u] {
                 lowlink[p] = lowlink[p].min(lowlink[u]);
@@ -2577,17 +2625,36 @@ fn collect_cached_drop_components(
         }
     }
 
-    let result_arc = local_resolved
-        .get(ty)
-        .cloned()
-        .unwrap_or_else(|| empty_drop_slice().clone());
-    {
-        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
-        for (visited_ty, arc) in local_resolved {
-            guard.entry(visited_ty).or_insert(arc);
+    let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+    for scc in popped_sccs {
+        if scc.members.iter().all(|member| guard.contains_key(member)) {
+            continue;
+        }
+        let mut child_nodes: Vec<Arc<DropNode>> = Vec::new();
+        for child_ty in &scc.external_children {
+            if let Some(Some(child_arc)) = guard.get(child_ty)
+                && !child_nodes
+                    .iter()
+                    .any(|existing| Arc::ptr_eq(existing, child_arc))
+            {
+                child_nodes.push(Arc::clone(child_arc));
+            }
+        }
+        let node = if scc.own_drops.is_empty() && child_nodes.is_empty() {
+            None
+        } else if scc.own_drops.is_empty() && child_nodes.len() == 1 {
+            Some(child_nodes.pop().unwrap())
+        } else {
+            Some(Arc::new(DropNode {
+                own: scc.own_drops.into_boxed_slice(),
+                children: child_nodes.into_boxed_slice(),
+            }))
+        };
+        for member_ty in scc.members {
+            guard.entry(member_ty).or_insert_with(|| node.clone());
         }
     }
-    found.extend(result_arc.iter().cloned());
+    guard.get(ty).cloned().flatten()
 }
 
 fn instantiate_body(
@@ -2596,7 +2663,7 @@ fn instantiate_body(
     instance: usize,
     collect_drops: bool,
     sink: &mut impl SpecializeSink,
-) -> Result<(CheckedFunction, BTreeSet<Type>), Diagnostic> {
+) -> Result<(CheckedFunction, DropCollector), Diagnostic> {
     let substitutions: BTreeMap<_, _> = function
         .type_parameters
         .iter()
@@ -2683,21 +2750,16 @@ fn instantiate_body(
     }
     sink.set_current(function.origin.generated(instance));
     lower_tree_with_sink(&mut function.body, sink)?;
-    let mut found_drops = BTreeSet::new();
+    let mut found_drops = DropCollector::default();
     if collect_drops {
         let types_ctx = *sink.types();
         let drop_cache = sink.drop_cache();
         for parameter in &function.parameters {
-            collect_cached_drop_components(&parameter.ty, &types_ctx, drop_cache, &mut found_drops);
+            found_drops.record(&parameter.ty, &types_ctx, drop_cache);
         }
-        collect_cached_drop_components(
-            &function.signature.as_type(),
-            &types_ctx,
-            drop_cache,
-            &mut found_drops,
-        );
+        found_drops.record(&function.signature.as_type(), &types_ctx, drop_cache);
         expression_types(&mut function.body, &mut |ty, _| {
-            collect_cached_drop_components(ty, &types_ctx, drop_cache, &mut found_drops);
+            found_drops.record(ty, &types_ctx, drop_cache);
             Ok(())
         })?;
     }

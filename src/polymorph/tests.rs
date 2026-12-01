@@ -724,15 +724,23 @@ def main :: unit -> i32 = \() ->
             );
         }
 
-        // 5. Mutually recursive types and shared payload wrappers: descendant Drop components are
-        // memoized across wrappers and cycles preserve all reachable destructors.
+        // 5. Mutually recursive types and shared nonempty-Drop payload wrappers: descendant Drop
+        // components are memoized without duplicating entries across wrappers, and cycles preserve
+        // all reachable destructors.
         let cyclic = r#"record LeafGuard { id: i64 }
 instance Drop<LeafGuard> { fn drop _g = () }
+record GuardA { id: i64 }
+instance Drop<GuardA> { fn drop _g = () }
+record GuardB { id: i64 }
+instance Drop<GuardB> { fn drop _g = () }
+record GuardC { id: i64 }
+instance Drop<GuardC> { fn drop _g = () }
 
 record SharedInner { a: i64, b: i64 }
-record SharedOuter { inner: SharedInner }
-record WrapOne { payload: SharedOuter }
-record WrapTwo { payload: SharedOuter }
+record SharedBundle { inner: SharedInner, ga: GuardA, gb: GuardB, gc: GuardC }
+record WrapOne { tag: i64, payload: SharedBundle }
+record WrapTwo { tag: i64, payload: SharedBundle }
+record WrapThree { left: SharedBundle, right: SharedBundle }
 
 union NodeA =
     | EndA
@@ -741,18 +749,37 @@ union NodeB =
     | EndB of LeafGuard
     | NextA of [NodeA]
 
-def touch_wrappers :: WrapOne -> WrapTwo -> i64 = \w1 w2 -> w1.payload.inner.a + w2.payload.inner.b
+def touch_wrappers :: WrapOne -> WrapTwo -> WrapThree -> i64 = \w1 w2 w3 ->
+    w1.payload.inner.a + w2.payload.inner.b + w3.left.inner.a + w3.right.inner.b
+def make_bundle :: i64 -> SharedBundle = \n ->
+    SharedBundle {
+        inner: SharedInner { a: n, b: n + 1 },
+        ga: GuardA { id: n },
+        gb: GuardB { id: n + 1 },
+        gc: GuardC { id: n + 2 },
+    }
 def make_cycle :: unit -> NodeA = \() -> EndA
 def main :: unit -> i32 = \() ->
     let _c = make_cycle ()
-    let s = SharedOuter { inner: SharedInner { a: 1, b: 2 } }
-    let s2 = SharedOuter { inner: SharedInner { a: 3, b: 4 } }
-    (touch_wrappers (WrapOne { payload: s }) (WrapTwo { payload: s2 }) - 5) as i32
+    let w1 = WrapOne { tag: 1, payload: make_bundle 1 }
+    let w2 = WrapTwo { tag: 2, payload: make_bundle 3 }
+    let w3 = WrapThree { left: make_bundle 5, right: make_bundle 7 }
+    (touch_wrappers w1 w2 w3 - 18) as i32
 "#;
+        let count_user_drop_defs = |ir: &str| {
+            ir.lines()
+                .filter(|line| {
+                    line.starts_with("define ")
+                        && line.contains("@tz.fn.Main.$instance.")
+                        && line.contains(".drop(")
+                })
+                .count()
+        };
         let seq_cyclic_ir = run_with_threads(&[("Main.tz", cyclic)], 1, false).unwrap();
-        assert!(
-            has_user_drop_fn(&seq_cyclic_ir),
-            "mutually recursive NodeA -> NodeB -> LeafGuard must specialize LeafGuard destructor:\n{seq_cyclic_ir}"
+        assert_eq!(
+            count_user_drop_defs(&seq_cyclic_ir),
+            4,
+            "LeafGuard + GuardA + GuardB + GuardC destructors must all be specialized:\n{seq_cyclic_ir}"
         );
         for threads in [2, 3, 8] {
             let par_cyclic_ir = run_with_threads(&[("Main.tz", cyclic)], threads, false).unwrap();
@@ -761,5 +788,86 @@ def main :: unit -> i32 = \() ->
                 "cyclic Drop IR diverged at {threads} threads"
             );
         }
+    }
+
+    #[test]
+    fn shared_wrappers_reuse_cached_drop_arc_without_duplicating_entries() {
+        use super::specializer::{DropCache, resolve_cached_drop_node};
+        use std::sync::Arc;
+
+        let source = r#"record GuardA { id: i64 }
+instance Drop<GuardA> { fn drop _g = () }
+record GuardB { id: i64 }
+instance Drop<GuardB> { fn drop _g = () }
+record GuardC { id: i64 }
+instance Drop<GuardC> { fn drop _g = () }
+record GuardD { id: i64 }
+instance Drop<GuardD> { fn drop _g = () }
+
+record PlainPayload { x: i64, y: i64 }
+record SharedBundle { ga: GuardA, gb: GuardB, gc: GuardC, plain: PlainPayload }
+record OtherBundle { gd: GuardD }
+record WrapOne { tag: i64, bundle: SharedBundle }
+record WrapTwo { tag: i64, bundle: SharedBundle }
+record WrapThree { left: SharedBundle, right: SharedBundle }
+record DualWrap { first: SharedBundle, second: OtherBundle }
+
+def main :: unit -> i32 = \() -> 0
+"#;
+        let module = crate::analyze_modules(&[("Main", source)]).unwrap();
+        let record_ty = |short_name: &str| -> super::Type {
+            let suffix = format!(".{short_name}");
+            let id = module
+                .records
+                .iter()
+                .position(|rec| rec.name == short_name || rec.name.ends_with(&suffix))
+                .unwrap_or_else(|| panic!("missing record {short_name}"));
+            super::Type::Record(id, Box::new([]))
+        };
+        let types = super::TypeContext {
+            records: &module.records,
+            unions: &module.unions,
+        };
+        let cache: DropCache = std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+        // Query WrapOne first when the cache is completely empty, then subsequent wrappers.
+        let wrap1_node = resolve_cached_drop_node(&record_ty("WrapOne"), &types, &cache)
+            .expect("WrapOne reaches GuardA/B/C");
+        let wrap2_node = resolve_cached_drop_node(&record_ty("WrapTwo"), &types, &cache)
+            .expect("WrapTwo reaches GuardA/B/C");
+        let wrap3_node = resolve_cached_drop_node(&record_ty("WrapThree"), &types, &cache)
+            .expect("WrapThree reaches GuardA/B/C");
+        let bundle_node = resolve_cached_drop_node(&record_ty("SharedBundle"), &types, &cache)
+            .expect("SharedBundle reaches GuardA/B/C");
+        assert!(
+            resolve_cached_drop_node(&record_ty("PlainPayload"), &types, &cache).is_none(),
+            "PlainPayload has no Drop components and must cache None"
+        );
+        assert!(
+            Arc::ptr_eq(&wrap1_node, &bundle_node),
+            "WrapOne must reuse SharedBundle's Arc<DropNode>"
+        );
+        assert!(
+            Arc::ptr_eq(&wrap2_node, &bundle_node),
+            "WrapTwo must reuse SharedBundle's Arc<DropNode>"
+        );
+        assert!(
+            Arc::ptr_eq(&wrap3_node, &bundle_node),
+            "WrapThree with duplicate SharedBundle fields must reuse SharedBundle's Arc<DropNode>"
+        );
+        assert!(bundle_node.own.is_empty());
+        assert_eq!(bundle_node.children.len(), 3);
+
+        let dual_node = resolve_cached_drop_node(&record_ty("DualWrap"), &types, &cache)
+            .expect("DualWrap reaches SharedBundle and OtherBundle");
+        assert!(dual_node.own.is_empty());
+        assert_eq!(dual_node.children.len(), 2);
+        assert!(
+            dual_node
+                .children
+                .iter()
+                .any(|child| Arc::ptr_eq(child, &bundle_node)),
+            "DualWrap must reference SharedBundle's existing Arc<DropNode> without copying Types"
+        );
     }
 }
