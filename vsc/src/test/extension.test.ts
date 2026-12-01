@@ -463,26 +463,52 @@ async function runSuite(
 	// error) across 5 consecutive rounds in `npm test` and 5 in `npm run test:installed` (= 10 consecutive passes on
 	// `windows-2022` in `vscode.yml`).
 	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? (process.platform === 'win32' && process.arch === 'x64' ? '5' : '2'));
-	for (let round = 1; round <= g42Rounds; round++) {
-		await replace(original.replace('    let result', `    let unused = ${round}\n    let result`));
-		const roundToken = new vscode.CancellationTokenSource();
+	const rootSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, 'Main.tz'), false, false, true);
+	const otherSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(other.uri.fsPath), path.basename(other.uri.fsPath)), false, false, true);
+	const awaitSaveDelivery = async (watcher: vscode.FileSystemWatcher, action: () => Promise<void>) => {
+		let notify!: () => void;
+		const seen = new Promise<void>(resolve => { notify = resolve; });
+		const sub1 = watcher.onDidCreate(() => notify());
+		const sub2 = watcher.onDidChange(() => notify());
 		try {
-			assert.deepEqual(await api.testing.run(new vscode.TestRunRequest([project]), roundToken.token, 0), { passed: 1, failed: 1, errored: 0, skipped: 0 });
-		} finally { roundToken.dispose(); }
-		assert.deepEqual(vscode.languages.getDiagnostics(uri).filter(item => item.source === 'Tsuzuri').map(item => item.code), ['E2006']);
-		const transient = path.join(packages, `g42-round-${round}`);
-		await mkdir(transient, { recursive: true });
-		await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
-		await replaceText(liveOther, `${otherText}\n`);
-		await replaceText(liveOther, otherText);
-		assert.ok(await liveOther.save());
-		assert.deepEqual(await runProject(app), passed);
-		assert.deepEqual(server(), []);
-		assert.equal(copies(calc, 'W1001').length, 1);
-		await rm(transient, { recursive: true });
-		await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
-		assert.deepEqual(await runProject(app), passed);
-		assert.equal(copies(calc, 'W1001').length, 1);
+			await action();
+			await Promise.race([seen, new Promise<void>(resolve => setTimeout(resolve, 600))]);
+			await new Promise<void>(resolve => setTimeout(resolve, 150));
+		} finally {
+			sub1.dispose();
+			sub2.dispose();
+		}
+	};
+	try {
+		for (let round = 1; round <= g42Rounds; round++) {
+			await replace(original.replace('    let result', `    let unused = ${round}\n    let result`));
+			await awaitSaveDelivery(rootSaves, async () => {
+				const roundToken = new vscode.CancellationTokenSource();
+				try {
+					assert.deepEqual(await api.testing.run(new vscode.TestRunRequest([project]), roundToken.token, 0), { passed: 1, failed: 1, errored: 0, skipped: 0 });
+				} finally { roundToken.dispose(); }
+			});
+			assert.deepEqual(vscode.languages.getDiagnostics(uri).filter(item => item.source === 'Tsuzuri').map(item => item.code), ['E2006']);
+			const transient = path.join(packages, `g42-round-${round}`);
+			await mkdir(transient, { recursive: true });
+			await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
+			await replaceText(liveOther, `${otherText}\n`);
+			await replaceText(liveOther, otherText);
+			await awaitSaveDelivery(otherSaves, async () => {
+				assert.ok(await liveOther.save());
+				assert.deepEqual(await runProject(app), passed);
+			});
+			assert.deepEqual(server(), []);
+			assert.equal(copies(calc, 'W1001').length, 1);
+			await rm(transient, { recursive: true });
+			await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
+			assert.deepEqual(await runProject(app), passed);
+			await new Promise<void>(resolve => setTimeout(resolve, 150));
+			assert.equal(copies(calc, 'W1001').length, 1);
+		}
+	} finally {
+		rootSaves.dispose();
+		otherSaves.dispose();
 	}
 	await replace(original);
 	assert.ok(await document.save());

@@ -590,6 +590,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			'./core': core,
 			'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
 		}, { setTimeout, clearTimeout });
+		let scanComplete = true;
 		const workflow = loaded.registerWorkflow(
 			{ subscriptions, extensionUri: { fsPath: workspace, scheme: 'file' }, asAbsolutePath: (p: string) => p },
 			{ appendLine: (line: string) => outputLines.push(line), append() {}, show() {} },
@@ -603,13 +604,21 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					return entry;
 				},
 				hasMarker: (dir: string) => packageDirs.has(dir.toLowerCase()),
-				listFiles: (base: string) => [...stats.entries()]
-					.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => packageDirs.has(dir.toLowerCase()), platform))
-					.map(([file]) => file),
+				listFiles: (base: string) => ({
+					files: scanComplete
+						? [...stats.entries()]
+							.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => packageDirs.has(dir.toLowerCase()), platform))
+							.map(([file]) => file)
+						: [],
+					complete: scanComplete,
+				}),
 				trace: true,
 			},
 		);
+		const peerApp = `${workspace}${sep}peer`;
+		packageDirs.add(peerApp.toLowerCase());
 		const sourceWatcher = watchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
+		const removalsWatcher = watchers.find(w => w.pattern === '**')!;
 		const emitSourceCreate = async (target: string) => {
 			sourceWatcher.created.forEach(fn => fn({ fsPath: target, scheme: 'file' }));
 			await settle();
@@ -684,6 +693,40 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			stats.set(explicitNestedCalc, { mtimeMs: 4150, ctimeMs: 4150 });
 			await emitRootWrite(explicitNestedCalc, 'changed');
 			assert.equal(diagnostics.get(appMain), undefined);
+
+			// 3b. Deleting `app/.deps/nested` clears BOTH `app`'s root-local diagnostics AND `peerApp`'s external diagnostics
+			//     regardless of whether `removals` or `app`'s root watcher fires first (even after `Tsuzuri.toml` is gone).
+			for (const rootFirst of [true, false]) {
+				now += 100;
+				packageDirs.add(explicitNestedDep.toLowerCase());
+				stats.set(explicitNestedCalc, { mtimeMs: now, ctimeMs: now });
+				const startBoth = workflow.begin([app, peerApp]);
+				await workflow.publishDiagnostics(app, rootDiag, startBoth);
+				await workflow.publishDiagnostics(peerApp, externalDiag, startBoth);
+				assert.equal(diagnostics.get(appMain)?.length, 1);
+				assert.equal(diagnostics.get(libCalc)?.length, 1);
+				packageDirs.delete(explicitNestedDep.toLowerCase());
+				stats.delete(explicitNestedCalc);
+				const rootWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
+				const first = rootFirst ? rootWatcher.deleted : removalsWatcher.deleted;
+				const second = rootFirst ? removalsWatcher.deleted : rootWatcher.deleted;
+				first.forEach(fn => fn({ fsPath: explicitNestedDep, scheme: 'file' }));
+				second.forEach(fn => fn({ fsPath: explicitNestedDep, scheme: 'file' }));
+				await settle();
+				assert.equal(diagnostics.get(appMain), undefined, `rootFirst=${rootFirst}`);
+				assert.equal(diagnostics.get(libCalc), undefined, `rootFirst=${rootFirst}`);
+			}
+
+			// 3c. When a membership scan is incomplete (`complete === false`), a delayed pre-run `onDidCreate` on an unvisited
+			//     existing source (`mtimeMs <= started`) is NOT misclassified as a newly created file.
+			now = 4600;
+			scanComplete = false;
+			stats.set(appMain, { mtimeMs: 4600, ctimeMs: 4600 });
+			const startIncomplete = workflow.begin([app]);
+			await emitSourceCreate(appMain);
+			await workflow.publishDiagnostics(app, rootDiag, startIncomplete);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			scanComplete = true;
 
 			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run and records `stat-error` + `drop`.
 			now = 5000;

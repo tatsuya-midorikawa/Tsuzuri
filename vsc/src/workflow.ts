@@ -7,7 +7,7 @@ import { Action, affectsPackage, affectsRoot, commandArguments, defaultNamespace
 import { runCompiler, toolchain } from './toolchain';
 
 const clockProbeByte = Buffer.of(0);
-const ignoredScanDirs = new Set(['.git', '.tsuzuri', '.vscode-test', 'node_modules']);
+const ignoredScanDirs = new Set(['.git', '.tsuzuri', '.vscode-test', '.vscode', '.github', '.claude', '.cache', 'node_modules']);
 
 /** Overrides for unit tests of `registerWorkflow`. */
 export interface WorkflowEnvironment {
@@ -15,7 +15,7 @@ export interface WorkflowEnvironment {
 	now?: () => number;
 	statFile?: (file: string) => Promise<{ mtimeMs: number; ctimeMs: number }>;
 	hasMarker?: (directory: string) => boolean;
-	listFiles?: (directory: string) => string[];
+	listFiles?: (directory: string) => string[] | { files: string[]; complete: boolean };
 	trace?: boolean;
 }
 
@@ -48,6 +48,7 @@ interface RootResult {
 	writtenOutside: number;
 	writtenOutsideBy?: string;
 	members: Set<string>;
+	membersComplete: boolean;
 	membersSynced: boolean;
 	watcher: vscode.FileSystemWatcher;
 }
@@ -147,26 +148,38 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const hasMarker = env.hasMarker ?? ((directory: string) =>
 		existsSync(paths.join(directory, 'Tsuzuri.toml')) || existsSync(paths.join(directory, 'Main.tz')));
 	const memberKey = (file: string) => platform === 'win32' ? paths.normalize(file).toLowerCase() : paths.normalize(file);
-	const scanProjectFiles = (base: string): string[] => {
-		if (env.listFiles) { return env.listFiles(base); }
+	const scanProjectFiles = (base: string): { files: string[]; complete: boolean } => {
+		if (env.listFiles) {
+			const result = env.listFiles(base);
+			return Array.isArray(result) ? { files: result, complete: true } : result;
+		}
 		const collected: string[] = [];
-		const queue: [string, number][] = [[base, 0]];
-		for (let index = 0; index < queue.length && index < 1024; index++) {
-			const [directory, depth] = queue[index];
-			if (depth >= 16) { continue; }
+		const normalQueue: [string, number][] = [[base, 0]];
+		const dotQueue: [string, number][] = [];
+		let visited = 0;
+		let complete = true;
+		while (normalQueue.length || dotQueue.length) {
+			if (visited >= 8192) { complete = false; break; }
+			const [directory, depth] = (normalQueue.shift() ?? dotQueue.shift())!;
+			if (depth >= 32) { complete = false; continue; }
+			visited++;
 			let entries;
-			try { entries = readdirSync(directory, { withFileTypes: true }); } catch { continue; }
+			try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) {
+				if (!isMissingError(error)) { complete = false; }
+				continue;
+			}
 			if (depth > 0 && entries.some(entry => entry.name.toLowerCase() === '.tsuzuri-kg')) { continue; }
 			for (const entry of entries) {
 				const child = paths.join(directory, entry.name);
 				if (entry.isDirectory()) {
-					if (!ignoredScanDirs.has(entry.name)) { queue.push([child, depth + 1]); }
+					if (ignoredScanDirs.has(entry.name)) { continue; }
+					(entry.name.startsWith('.') ? dotQueue : normalQueue).push([child, depth + 1]);
 				} else if (entry.isFile() && projectFile(child) && affectsPackage(base, child, hasMarker, platform)) {
 					collected.push(child);
 				}
 			}
 		}
-		return collected;
+		return { files: collected, complete };
 	};
 	const trace: string[] = [];
 	const tracing = () => env.trace ?? (process.env.TSUZURI_TRACE_WORKFLOW === '1'
@@ -215,21 +228,27 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const roots = new Map<string, RootResult>();
 	/** Known project files across workspace folders so `onDidCreate` distinguishes delayed saves from newly moved-in files. */
 	const workspaceMembers = new Set<string>();
+	let workspaceMembersComplete = false;
 	let workspaceMembersSynced = false;
-	const removeMembersUnder = (members: Set<string>, target: string): boolean => {
+	const hasMembersUnder = (members: ReadonlySet<string>, target: string): boolean => {
 		const normalizedTarget = memberKey(target);
-		let removedAny = members.delete(normalizedTarget);
-		for (const member of [...members]) {
-			if (inRoot(normalizedTarget, member, platform)) {
-				members.delete(member);
-				removedAny = true;
-			}
+		if (members.has(normalizedTarget)) { return true; }
+		for (const member of members) {
+			if (inRoot(normalizedTarget, member, platform)) { return true; }
 		}
-		return removedAny;
+		return false;
+	};
+	const removeMembersUnder = (members: Set<string>, target: string): void => {
+		const normalizedTarget = memberKey(target);
+		members.delete(normalizedTarget);
+		for (const member of [...members]) {
+			if (inRoot(normalizedTarget, member, platform)) { members.delete(member); }
+		}
 	};
 	const syncRootMembers = (root: string, state: RootResult) => {
-		const current = new Set(scanProjectFiles(root).map(memberKey));
-		if (state.membersSynced) {
+		const scanned = scanProjectFiles(root);
+		const current = new Set(scanned.files.map(memberKey));
+		if (state.membersSynced && state.membersComplete && scanned.complete) {
 			let diff: string | undefined;
 			for (const key of current) { if (!state.members.has(key)) { diff = `create:${key}`; break; } }
 			if (!diff) { for (const key of state.members) { if (!current.has(key)) { diff = `delete:${key}`; break; } } }
@@ -240,18 +259,23 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 		}
 		state.members = current;
+		state.membersComplete = scanned.complete;
 		state.membersSynced = true;
 		for (const key of current) { workspaceMembers.add(key); }
 	};
 	const syncWorkspaceMembers = () => {
 		const current = new Set<string>();
+		let complete = true;
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			for (const file of scanProjectFiles(folder.uri.fsPath)) { current.add(memberKey(file)); }
+			const scanned = scanProjectFiles(folder.uri.fsPath);
+			if (!scanned.complete) { complete = false; }
+			for (const file of scanned.files) { current.add(memberKey(file)); }
 		}
 		for (const state of roots.values()) {
+			if (!state.membersComplete) { complete = false; }
 			for (const key of state.members) { current.add(key); }
 		}
-		if (workspaceMembersSynced) {
+		if (workspaceMembersSynced && workspaceMembersComplete && complete) {
 			let diff: string | undefined;
 			for (const key of current) { if (!workspaceMembers.has(key)) { diff = `create:${key}`; break; } }
 			if (!diff) { for (const key of workspaceMembers) { if (!current.has(key)) { diff = `delete:${key}`; break; } } }
@@ -263,6 +287,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 		workspaceMembers.clear();
 		for (const key of current) { workspaceMembers.add(key); }
+		workspaceMembersComplete = complete;
 		workspaceMembersSynced = true;
 	};
 	/**
@@ -272,28 +297,51 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	let changes = 0;
 	/** The number of the last removal of each root's workspace folder, so a run that started before it shows nothing. */
 	const removed = new Map<string, number>();
+	/**
+	 * Classifies and invalidates every root affected by deleting `file` BEFORE mutating `state.members` or
+	 * `workspaceMembers`, so callback ordering between per-root watchers and the workspace `removals` watcher never
+	 * hides a deleted explicit dependency from another root.
+	 */
+	function deleted(uri: vscode.Uri) {
+		const file = uri.fsPath;
+		const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+		const hadWorkspace = hasMembersUnder(workspaceMembers, file);
+		let hadAnyRoot = false;
+		const hadByRoot = new Map<string, boolean>();
+		for (const [root, state] of roots) {
+			const had = hasMembersUnder(state.members, file);
+			hadByRoot.set(root, had);
+			if (had) { hadAnyRoot = true; }
+		}
+		for (const [root, state] of roots) {
+			if (inRoot(root, file, platform)) {
+				if (hadByRoot.get(root) || affectsPackage(root, file, hasMarker, platform)) {
+					state.changed = ++changes;
+					state.changedBy = `delete:${file}`;
+					clear(root, state, `delete-in-root file=${file} epoch=${state.changed}`);
+				}
+			} else if (hadWorkspace || hadAnyRoot || (!folder || affectsPackage(folder, file, hasMarker, platform))) {
+				changedOutside(root, state, `delete:${file}`);
+			}
+		}
+		removeMembersUnder(workspaceMembers, file);
+		for (const state of roots.values()) { removeMembersUnder(state.members, file); }
+	}
 	function rootState(root: string): RootResult {
 		let state = roots.get(root);
 		if (!state) {
-			const initialMembers = new Set(scanProjectFiles(root).map(memberKey));
+			const scanned = scanProjectFiles(root);
+			const initialMembers = new Set(scanned.files.map(memberKey));
 			for (const key of initialMembers) { workspaceMembers.add(key); }
 			const created: RootResult = {
 				uris: [], external: false, shown: -Infinity, changed: changes, outside: changes, written: -Infinity, writtenOutside: -Infinity,
-				members: initialMembers, membersSynced: true,
+				members: initialMembers, membersComplete: scanned.complete, membersSynced: true,
 				// Every deletion under the root (a folder that is deleted or moved arrives as one event of the folder), and the
 				// sources created or written under it, which the workspace's watcher misses for a root outside the workspace
 				// folders (`tsuzuri.projectPath`, an absolute `project` of a debug configuration).
 				watcher: vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**')),
 			};
-			created.watcher.onDidDelete(uri => {
-				const hadMember = removeMembersUnder(created.members, uri.fsPath);
-				removeMembersUnder(workspaceMembers, uri.fsPath);
-				if (hadMember || affectsPackage(root, uri.fsPath, hasMarker, platform)) {
-					created.changed = ++changes;
-					created.changedBy = `delete:${uri.fsPath}`;
-					clear(root, created, `delete-in-root file=${uri.fsPath} epoch=${created.changed}`);
-				}
-			});
+			created.watcher.onDidDelete(deleted);
 			const onWrite = (kind: 'create' | 'change') => (uri: vscode.Uri) => {
 				if (projectFile(uri.fsPath) && affectsPackage(root, uri.fsPath, hasMarker, platform)) { stamped(uri, kind); }
 			};
@@ -339,10 +387,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 */
 	function written(file: string, time: number, detail: string, kind: 'create' | 'change' = 'change') {
 		const key = memberKey(file);
-		const newOutside = kind === 'create' && !workspaceMembers.has(key);
+		const newOutside = kind === 'create' && workspaceMembersComplete && !workspaceMembers.has(key);
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
-				if (kind === 'create' && !state.members.has(key)) {
+				if (kind === 'create' && state.membersComplete && !state.members.has(key)) {
 					state.members.add(key);
 					state.changed = ++changes;
 					state.changedBy = `create:${file}`;
@@ -417,15 +465,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	// with exclusions evaluated relative to the nearest owning package.
 	const removals = vscode.workspace.createFileSystemWatcher('**', true, true, false);
 	context.subscriptions.push(sources, sources.onDidCreate(watchSource('create')), sources.onDidChange(watchSource('change')), removals,
-		removals.onDidDelete(uri => {
-			const hadMember = removeMembersUnder(workspaceMembers, uri.fsPath);
-			for (const state of roots.values()) { removeMembersUnder(state.members, uri.fsPath); }
-			const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
-			if (!hadMember && folder && !affectsPackage(folder, uri.fsPath, hasMarker, platform)) { return; }
-			for (const [root, state] of roots) {
-				if (!inRoot(root, uri.fsPath, platform)) { changedOutside(root, state, `delete:${uri.fsPath}`); }
-			}
-		}),
+		removals.onDidDelete(deleted),
 		vscode.workspace.onDidChangeTextDocument(event => {
 			const document = event.document.uri;
 			if (event.contentChanges.length && document.scheme === 'file') { edited(document.fsPath, projectFile(document.fsPath)); }
