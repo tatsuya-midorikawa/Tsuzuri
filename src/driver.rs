@@ -3852,7 +3852,8 @@ fn build_complete_keyed(
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
             output.ir
-        } else if options.wasm_threads
+        } else if options.emit == Emit::Wasm
+            || options.wasm_threads
             || options.target == Target::Wasm64
             || stack_checks
             || options.wasm_tail_call
@@ -3870,6 +3871,7 @@ fn build_complete_keyed(
                     options.target == Target::Wasm64,
                     stack_checks,
                     options.wasm_tail_call,
+                    options.emit == Emit::Wasm,
                     &numbering,
                 )
             })?;

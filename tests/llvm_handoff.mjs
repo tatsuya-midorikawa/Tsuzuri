@@ -136,9 +136,10 @@ try {
     }
   }
 
-  // 9. Native executable pruning drops an unreachable operating-system API (`dead_os`), whereas
-  // `dead_os_reached` retains `@tsuzuri_os_`. WebAssembly keeps public functions as reachability
-  // roots, so both fixtures are refused before any tool runs on `--target wasm32`.
+  // 9. Native executable and standalone `--emit wasm` pruning (PB03, PB14) drop an unreachable
+  // operating-system API (`dead_os`), whereas `dead_os_reached` retains `@tsuzuri_os_` and is
+  // refused on default wasm32. Relocatable `--emit object` keeps public functions as reachability
+  // roots, so `dead_os` is still refused there.
   const deadOsExe = executable("dead_os");
   const deadOsIr = build("dead_os", ["-O0"], deadOsExe, { capture: !windows });
   assert.equal(execute(deadOsExe, []).stdout.replaceAll("\r\n", "\n"), "ok\n");
@@ -146,11 +147,16 @@ try {
     assert.doesNotMatch(deadOsIr, /@tsuzuri_os_/);
     const reachedIr = build("dead_os_reached", ["-O0"], executable("dead_os_reached"), { capture: true });
     assert.match(reachedIr, /@tsuzuri_os_/);
+    const prunedWasmIr = build("prune", ["-O0", "--target", "wasm32"], join(root, "prune-captured.wasm"), { capture: true });
+    assert.ok(!defined(prunedWasmIr).includes("tz.fn.Lib.unused"));
   }
-  const wasm_no_os = (name) => execute(compiler, ["build", project(name), "--target", "wasm32", "-O0", "--no-cache", "-o", join(root, `${name}.wasm`)], { success: false });
+  const wasm_no_os = (name, extra = []) => execute(compiler, ["build", project(name), "--target", "wasm32", "-O0", ...extra, "--no-cache", "-o", join(root, `${name}${extra.length ? ".o" : ".wasm"}`)], { success: false });
   const refusal = /wasm output cannot use the File, Dir, Env, Time, Random, or Process operating-system APIs/;
   assert.match(wasm_no_os("dead_os_reached").stderr, refusal);
-  assert.match(wasm_no_os("dead_os").stderr, refusal);
+  assert.match(wasm_no_os("dead_os", ["--emit", "object"]).stderr, refusal);
+  const deadOsWasm = join(root, "dead_os_pruned.wasm");
+  build("dead_os", ["-O0", "--target", "wasm32"], deadOsWasm);
+  assert.ok(existsSync(deadOsWasm));
   console.log("llvm handoff: roots ok");
 } finally {
   rmSync(root, { recursive: true, force: true });

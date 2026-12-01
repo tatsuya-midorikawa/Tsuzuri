@@ -3,10 +3,11 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 // G17: the frontend cache under <cache root>/frontend/ must not change any output.
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
-const repository = resolve(new URL("..", import.meta.url).pathname);
+const repository = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const directory = mkdtempSync(join(tmpdir(), "tsuzuri-frontend-cache-e2e-"));
 const cache = join(directory, "cache");
 const frontend = join(cache, "frontend");

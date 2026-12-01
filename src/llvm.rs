@@ -1528,6 +1528,7 @@ pub(crate) fn emit_wasm_build(
     memory64: bool,
     stack_checks: bool,
     tail_call: bool,
+    executable_roots: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     let (ir, marks) = emit_program(
@@ -1553,7 +1554,7 @@ pub(crate) fn emit_wasm_build(
             seed: None,
             range_flags: None,
             strings: None,
-            executable_roots: false,
+            executable_roots,
         },
     )?;
     // Before trap instrumentation, so an overflow reports the site of the checked function. TZ09:
@@ -2327,7 +2328,11 @@ fn emit_program_in(
         output.push_str("%tz.dyn = type { ptr, ptr }\n");
     }
     output.push_str(&host_abi::type_definitions(module));
-    debug_assert!(!instrumentation.executable_roots || entry == Entry::Console);
+    debug_assert!(
+        !instrumentation.executable_roots
+            || entry == Entry::Console
+            || (wasm && entry == Entry::Library)
+    );
     let roots = tests
         .map(|selected| {
             selected
@@ -2452,6 +2457,17 @@ fn emit_program_in(
     let mut intrinsics = BTreeSet::new();
     // Native code always has guaranteed tail calls; WebAssembly only with its tail-call feature.
     let tail_calls = !wasm || instrumentation.wasm_tail_call;
+    let recursive_functions = escape::recursive_functions(module);
+    let tail_groups = if tail_calls {
+        escape::tail_groups(module)
+    } else {
+        Vec::new()
+    };
+    let wasm_noinline = if wasm {
+        wasm_mega_caller_noinline(module, &emitted, &recursive_functions, &tail_groups)
+    } else {
+        Vec::new()
+    };
     let mut globals = Globals {
         wasm,
         spawns: spawns(module),
@@ -2471,13 +2487,10 @@ fn emit_program_in(
         multiversion: instrumentation.multiversion && !wasm,
         coverage: instrumentation.coverage.cloned(),
         seed: instrumentation.seed,
-        recursive_functions: escape::recursive_functions(module),
+        recursive_functions,
         tail_calls,
-        tail_groups: if tail_calls {
-            escape::tail_groups(module)
-        } else {
-            Vec::new()
-        },
+        tail_groups,
+        wasm_noinline,
         range_flags,
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
@@ -3917,6 +3930,10 @@ struct Globals {
     /// The group of each function for guaranteed tail calls, `escape::tail_groups`; empty unless
     /// `tail_calls`.
     tail_groups: Vec<usize>,
+    /// PB14: large non-trivial functions called from a mega-caller on WebAssembly, marked `noinline`
+    /// so `LastCallToStaticBonus` does not merge hundreds of thousands of basic blocks into one
+    /// structured-CFG `MachineFunction` (`WebAssemblyFixIrreducibleControlFlow` is cubic in size).
+    wasm_noinline: Vec<bool>,
     /// What the emitter writes where a range proof shows that an integer `+ - *` cannot overflow (PR02).
     range_flags: RangeFlags,
     /// The form of the strings that the program makes (PM03).
@@ -3981,6 +3998,7 @@ impl Default for Globals {
             recursive_functions: Vec::new(),
             tail_calls: false,
             tail_groups: Vec::new(),
+            wasm_noinline: Vec::new(),
             range_flags: RangeFlags::DEFAULT,
             strings: StringForm::DEFAULT,
             overflow: None,
@@ -5116,8 +5134,8 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
     }
 }
 
-/// What a native executable exposes: its entry and its exports. Every other public function is
-/// `internal` in the executable, so no code outside the program can reach it (PB03 D1).
+/// What a native executable or standalone WebAssembly module exposes: its entry and its exports.
+/// Every other public function is `internal`, so no code outside the program can reach it (PB03 D1, PB14).
 fn executable_roots(module: &CheckedModule) -> Vec<usize> {
     module
         .functions
@@ -5126,6 +5144,93 @@ fn executable_roots(module: &CheckedModule) -> Vec<usize> {
         .filter(|(id, function)| function.exported || module.entry == Some(*id))
         .map(|(id, _)| id)
         .collect()
+}
+
+/// PB14: identifies large `internal` functions on WebAssembly whose callers aggregate enough
+/// post-inlining code that LLVM's single-call `LastCallToStaticBonus` (15,000) would collapse
+/// thousands of basic blocks into one `MachineFunction`, triggering super-linear blowup in
+/// `WebAssemblyFixIrreducibleControlFlow`. Small/medium helpers (< 64..256 `TypedExpr` nodes) and
+/// callers with < 1,024 cumulative callee nodes remain untouched so hot loops still inline fully.
+fn wasm_mega_caller_noinline(
+    module: &CheckedModule,
+    emitted: &[bool],
+    recursive_functions: &[bool],
+    tail_groups: &[usize],
+) -> Vec<bool> {
+    let count = module.functions.len();
+    let mut self_nodes = vec![0usize; count];
+    let mut callees: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (id, function) in module.functions.iter().enumerate() {
+        if !emitted[id] || matches!(&function.body.kind, TypedExprKind::HostCall(..)) {
+            continue;
+        }
+        let mut nodes = 0usize;
+        let mut stack = vec![&function.body];
+        while let Some(expr) = stack.pop() {
+            nodes = nodes.saturating_add(1);
+            if let TypedExprKind::Call(callee, _) = &expr.kind
+                && let TypedExprKind::Function(FunctionRef::User(target)) = callee.kind
+                && target < count
+                && emitted[target]
+            {
+                callees[id].push(target);
+            }
+            stack.extend(expr.children());
+        }
+        self_nodes[id] = nodes;
+    }
+    let mut post_nodes = self_nodes.clone();
+    for _ in 0..2 {
+        let mut next = self_nodes.clone();
+        for id in 0..count {
+            if !emitted[id] {
+                continue;
+            }
+            let mut total = self_nodes[id];
+            for &callee in &callees[id] {
+                if callee != id && !recursive_functions[callee] && post_nodes[callee] < 256 {
+                    total = total.saturating_add(post_nodes[callee]);
+                }
+            }
+            next[id] = total.min(1_000_000);
+        }
+        post_nodes = next;
+    }
+    let mut group_sizes = Vec::new();
+    if !tail_groups.is_empty() {
+        let max_group = tail_groups.iter().copied().max().unwrap_or(0);
+        group_sizes.resize(max_group + 1, 0usize);
+        for &group in tail_groups {
+            group_sizes[group] += 1;
+        }
+    }
+    let mut noinline = vec![false; count];
+    for caller in 0..count {
+        if !emitted[caller] || callees[caller].len() < 2 {
+            continue;
+        }
+        let caller_load: usize = callees[caller]
+            .iter()
+            .map(|&callee| post_nodes[callee])
+            .fold(0usize, usize::saturating_add);
+        if caller_load < 1024 {
+            continue;
+        }
+        let min_callee = if caller_load >= 4096 { 64 } else { 256 };
+        for &callee in &callees[caller] {
+            let function = &module.functions[callee];
+            if callee != caller
+                && post_nodes[callee] >= min_callee
+                && function.module != "$builtin"
+                && function.module != "$lambda"
+                && function.origin.cpu == 0
+                && (group_sizes.is_empty() || group_sizes[tail_groups[callee]] <= 1)
+            {
+                noinline[callee] = true;
+            }
+        }
+    }
+    noinline
 }
 
 /// The functions that the program needs: user functions, exports, and the

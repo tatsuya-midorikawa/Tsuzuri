@@ -470,7 +470,7 @@ try {
     assert.ok(state.status === 1 || /^Z/.test(state.stdout.trim()), `timed-out child ${pid} is still running: ${state.stdout}`);
   }); else console.log("skip measureProcess: macOS/Linux /usr/bin/time not found");
   test("tracked malloc/calloc/realloc/free and overflow", () => {
-    const source = join(metricTemporary, "host.c"), binary = join(metricTemporary, "host");
+    const source = join(metricTemporary, "host.c"), binary = join(metricTemporary, platform() === "win32" ? "host.exe" : "host");
     writeFileSync(source, `#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
@@ -497,7 +497,7 @@ int main(int argc,char **argv) {
   return 0;
 }\n`);
     execFileSync(process.env.TSUZURI_CLANG ?? "clang", ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-      source, new URL("../benchmarks/tracked_alloc.c", import.meta.url).pathname, "-o", binary]);
+      source, fileURLToPath(new URL("../benchmarks/tracked_alloc.c", import.meta.url)), "-o", binary]);
     execFileSync(binary);
     for (const argument of ["overflow", "malloc-overflow"]) {
       const failed = spawnSync(binary, [argument], { encoding: "utf8" });
@@ -571,9 +571,9 @@ int main(int argc,char **argv) {
   });
   test("large WASM guard includes runtime cache variants", () => {
     for (const [, target, opt] of VARIANTS.filter(([, target, opt]) => target === "wasm32" && opt === "O3")) {
-      for (const modules of [201, 1000]) assert.equal(skipLargeWasm(modules, target, opt, false), true);
-      for (const modules of [null, 10, 200]) assert.equal(skipLargeWasm(modules, target, opt, false), false);
-      assert.equal(skipLargeWasm(1000, target, opt, true), false);
+      for (const modules of [1001, 2000]) assert.equal(skipLargeWasm(modules, target, opt, false), true);
+      for (const modules of [null, 10, 200, 1000]) assert.equal(skipLargeWasm(modules, target, opt, false), false);
+      assert.equal(skipLargeWasm(2000, target, opt, true), false);
     }
     assert.equal(skipLargeWasm(1000, "native", "O3", false), false);
     assert.equal(skipLargeWasm(1000, "wasm32", "O0", false), false);

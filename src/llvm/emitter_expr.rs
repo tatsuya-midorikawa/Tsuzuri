@@ -193,6 +193,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && !self.globals.debug_unoptimized()
         {
             " alwaysinline"
+        } else if self
+            .globals
+            .wasm_noinline
+            .get(self.function_id)
+            .copied()
+            .unwrap_or(false)
+            && self.symbol.starts_with("@tz.fn.")
+        {
+            " noinline"
         } else {
             ""
         };

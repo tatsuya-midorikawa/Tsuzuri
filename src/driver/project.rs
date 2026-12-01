@@ -1881,7 +1881,7 @@ mod tests {
         for index in 0..10 {
             fs::write(
                 small.join(format!("Mod{index:02}.tz")),
-                format!("pub def value :: i64 = {index}\n"),
+                format!("def value :: i64 = {index}\n"),
             )
             .unwrap();
         }
@@ -1908,7 +1908,7 @@ mod tests {
         for index in 0..32 {
             fs::write(
                 large.join(format!("Mod{index:02}.tz")),
-                format!("pub def value :: i64 = {index}\n"),
+                format!("def value :: i64 = {index}\n"),
             )
             .unwrap();
         }
@@ -1967,7 +1967,7 @@ mod tests {
                         fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
                     }
                 } else {
-                    fs::write(&path, format!("pub def value :: i64 = {index}\n")).unwrap();
+                    fs::write(&path, format!("def value :: i64 = {index}\n")).unwrap();
                 }
             }
             let expected = Project::load_from_root_with(
@@ -2010,7 +2010,7 @@ mod tests {
         for index in 0..24 {
             fs::write(
                 root.join(format!("Mod{index:02}.tz")),
-                format!("pub def value :: i64 = {index}\n"),
+                format!("def value :: i64 = {index}\n"),
             )
             .unwrap();
         }
