@@ -1320,7 +1320,7 @@ fn plan<'a>(
         let workers = if count < 64 {
             1
         } else {
-            crate::parallel::Parallelism::command_line().workers(count, 16)
+            crate::parallel::active().workers(count, 16)
         };
         let mut collected = vec![Vec::new(); count];
         crate::parallel::ordered_for_each(
@@ -2146,7 +2146,7 @@ fn split_parsed(
     let workers = if member_vec.len() < 16 {
         1
     } else {
-        crate::parallel::Parallelism::command_line().workers(member_vec.len(), 4)
+        crate::parallel::active().workers(member_vec.len(), 4)
     };
     let mut units: Vec<Option<Unit>> = (0..member_vec.len()).map(|_| None).collect();
     crate::parallel::ordered_for_each(

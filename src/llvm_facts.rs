@@ -1103,7 +1103,7 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
     let workers = if fn_indices.len() < 64 {
         1
     } else {
-        crate::parallel::Parallelism::command_line().workers(fn_indices.len(), 16)
+        crate::parallel::active().workers(fn_indices.len(), 16)
     };
     let mut rewrites: Vec<Option<String>> = (0..spans.len()).map(|_| None).collect();
     let mut any_rewritten = false;
@@ -1176,7 +1176,7 @@ pub(super) fn reuse_pure_calls_sections(module: &CheckedModule, sections: &mut [
     let workers = if sections.len() < 64 {
         1
     } else {
-        crate::parallel::Parallelism::command_line().workers(sections.len(), 16)
+        crate::parallel::active().workers(sections.len(), 16)
     };
     let mut updated: Vec<Option<String>> = (0..sections.len()).map(|_| None).collect();
     crate::parallel::ordered_for_each(

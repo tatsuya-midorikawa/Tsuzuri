@@ -4487,6 +4487,7 @@ fn cli(
     {
         return code;
     }
+    let _cli_parallel = tsuzuri::parallel::CommandLineScope::enter();
     // G27: the knowledge graph of check, build, run and test (not of a script). The settings are
     // checked before any source is read.
     // `test --doc` analyzes the package to run its doc examples; it writes no knowledge graph.

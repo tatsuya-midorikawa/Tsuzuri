@@ -30,8 +30,7 @@ impl RuntimeSymbols {
     pub(crate) fn collect(source: &str) -> Self {
         const PARALLEL_THRESHOLD: usize = 262_144;
         if source.len() >= PARALLEL_THRESHOLD {
-            let workers =
-                crate::parallel::Parallelism::command_line().workers(source.len(), 65_536);
+            let workers = crate::parallel::active().workers(source.len(), 65_536);
             if workers >= 2 {
                 let bytes = source.as_bytes();
                 let mut bounds = Vec::with_capacity(workers + 1);
@@ -82,7 +81,7 @@ impl RuntimeSymbols {
     pub(crate) fn collect_sections(sections: &[String], tail: &str) -> Self {
         let total_len: usize = sections.iter().map(String::len).sum::<usize>() + tail.len();
         if total_len >= 262_144 && sections.len() >= 8 {
-            let workers = crate::parallel::Parallelism::command_line().workers(sections.len(), 64);
+            let workers = crate::parallel::active().workers(sections.len(), 64);
             if workers >= 2 {
                 let mut merged = Self::default();
                 merged.extend(tail);

@@ -525,7 +525,10 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("wasm-ld"));
     if Command::new(&clang_bin).arg("--version").output().is_err()
-        || Command::new(&lld_bin).arg("--version").output().is_err()
+        || !Command::new(&lld_bin)
+            .args(["-flavor", "gnu", "--version"])
+            .output()
+            .is_ok_and(|o| o.status.success())
     {
         return;
     }

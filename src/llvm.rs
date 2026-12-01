@@ -2848,7 +2848,7 @@ fn emit_program_in_sections(
         && globals.overflow.is_none()
         && emittable.len() >= MIN_PARALLEL_EMIT_FUNCTIONS
     {
-        crate::parallel::Parallelism::command_line().workers(emittable.len(), 8)
+        crate::parallel::active().workers(emittable.len(), 8)
     } else {
         1
     };
