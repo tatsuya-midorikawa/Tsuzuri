@@ -352,9 +352,10 @@ try {
   const allStale = [...chapterStale, ...stale];
   if (allStale.length > 0) {
     for (const report of allStale) console.error(report);
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log("gen-docs: " + checked + " blocks checked, 0 stale");
   }
-  console.log("gen-docs: " + checked + " blocks checked, 0 stale");
 } finally {
   rmSync(tempOut, { recursive: true, force: true });
 }
@@ -504,6 +505,9 @@ const pgid = child.pid;
 child.stderr.on("data", chunk => process.stderr.write(chunk));
 let timedOut = false;
 let finishing = false;
+let childClosed = false;
+let resolveChildClosed;
+const childClosedPromise = new Promise(resolve => { resolveChildClosed = resolve; });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -535,16 +539,17 @@ async function drainGroupAndExit(exitCode) {
   if (timedOut) {
     signalGroup(false);
     const graceDeadline = Date.now() + 200;
-    while (groupAlive() && Date.now() < graceDeadline) {
+    while ((groupAlive() || !childClosed) && Date.now() < graceDeadline) {
       await sleep(20);
     }
-    if (groupAlive()) {
+    if (groupAlive() || !childClosed) {
       signalGroup(true);
       const killDeadline = Date.now() + 2000;
-      while (groupAlive() && Date.now() < killDeadline) {
+      while ((groupAlive() || !childClosed) && Date.now() < killDeadline) {
         await sleep(20);
       }
     }
+    await Promise.race([childClosedPromise, sleep(200)]);
   }
   const elapsed = Date.now() - start;
   if (timedOut) {
@@ -556,19 +561,23 @@ async function drainGroupAndExit(exitCode) {
 
 const timer = setTimeout(() => {
   timedOut = true;
-  signalGroup(false);
+  void drainGroupAndExit(124);
 }, remaining);
 timer.unref();
 
-process.on("SIGTERM", () => { timedOut = true; signalGroup(false); });
-process.on("SIGINT", () => { timedOut = true; signalGroup(false); });
+process.on("SIGTERM", () => { timedOut = true; void drainGroupAndExit(124); });
+process.on("SIGINT", () => { timedOut = true; void drainGroupAndExit(124); });
 
 child.on("error", err => {
+  childClosed = true;
+  resolveChildClosed();
   process.stderr.write(String(err) + "\\n");
   void drainGroupAndExit(1);
 });
 
 child.on("close", (code, signal) => {
+  childClosed = true;
+  resolveChildClosed();
   void drainGroupAndExit(code ?? (signal ? 1 : 0));
 });
 `;

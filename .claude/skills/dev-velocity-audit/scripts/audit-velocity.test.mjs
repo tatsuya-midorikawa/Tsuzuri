@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -137,6 +137,24 @@ test('missing compiler reports incomplete check without hiding chapter drift, an
       const reportWithBin = auditRepository(root, { compilerBin: fakeCompiler });
       assert.equal(readFileSync(sentinel, 'utf8'), 'preserve-me\n', 'existing target/gen-docs/std-doc contents must remain untouched');
       assert.equal(reportWithBin.incompleteChecks.some(c => c.id === 'gen_docs_compiler_unavailable'), false);
+
+      // Stale generated blocks also clean up the isolated temp directory via finally (no tz-audit-gendocs-* leak).
+      const customTmp = mkdtempSync(path.join(tmpdir(), 'tz-gendocs-leakcheck-'));
+      const prevTmpDir = process.env.TMPDIR;
+      try {
+        process.env.TMPDIR = customTmp;
+        writeFileSync(
+          path.join(root, 'scripts', 'gen-docs.mjs'),
+          'export function assembleChapters() { return []; }\nexport function parseStdPage() { return []; }\nexport function checkBlocks(ctx) { ctx.std(); return { checked: 1, stale: ["stale docs/language.md"], skipped: [] }; }\n',
+        );
+        const staleReport = auditRepository(root, { compilerBin: fakeCompiler });
+        assert.ok(staleReport.violations.some(v => v.id === 'split_assembly_drift' && v.file === 'scripts/gen-docs.mjs'));
+        assert.deepEqual(readdirSync(customTmp).filter(n => n.startsWith('tz-audit-gendocs-')), []);
+      } finally {
+        if (prevTmpDir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = prevTmpDir;
+        rmSync(customTmp, { recursive: true, force: true });
+      }
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -188,7 +206,8 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
     assert.equal(failedReport.incompleteChecks.some(c => c.id === 't0_clippy_failed'), true);
 
     // Timeout kills the entire Cargo/descendant process tree BEFORE releasing the slot or returning,
-    // even when the direct child exits immediately on SIGTERM while a SIGTERM-ignoring grandchild keeps running.
+    // even when BOTH the direct child and its grandchild ignore SIGTERM and keep stderr open.
+    const childPidFile = path.join(root, 'child.pid');
     const grandchildPidFile = path.join(root, 'grandchild.pid');
     const fakeCargoScript = path.join(root, 'fake-cargo.mjs');
     writeFileSync(
@@ -196,8 +215,9 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
       [
         'import { spawn } from "node:child_process";',
         'import { writeFileSync } from "node:fs";',
-        'process.on("SIGTERM", () => process.exit(0));',
-        `const gc = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"], { stdio: "ignore" });`,
+        'process.on("SIGTERM", () => {});',
+        `writeFileSync(${JSON.stringify(childPidFile)}, String(process.pid));`,
+        `const gc = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"], { stdio: ["ignore", "ignore", "inherit"] });`,
         `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));`,
         'setTimeout(() => {}, 30000);',
       ].join('\n'),
@@ -215,8 +235,10 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
     });
     assert.equal(timedOutReport.t0.timedOut, true);
     assert.equal(timedOutReport.t0.ok, false);
+    const cPid = Number(readFileSync(childPidFile, 'utf8').trim());
     const gcPid = Number(readFileSync(grandchildPidFile, 'utf8').trim());
-    assert.ok(Number.isInteger(gcPid) && gcPid > 0);
+    assert.ok(Number.isInteger(cPid) && cPid > 0 && Number.isInteger(gcPid) && gcPid > 0);
+    assert.throws(() => process.kill(cPid, 0), /ESRCH/, 'SIGTERM-ignoring child process must be dead before measureT0Clippy returns');
     assert.throws(() => process.kill(gcPid, 0), /ESRCH/, 'grandchild process must be dead before measureT0Clippy returns');
   } finally {
     rmSync(root, { recursive: true, force: true });
