@@ -66,7 +66,7 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 2. **`unregistered_integration_test`**: `tests/*.rs` の全統合テストファイルがいずれかの `tests/suite_*.rs` に `mod` 登録されていること。
 3. **`hardcoded_collection_count_pin`**: `SOURCES.len()`・`Builtin::ALL.len()`・`DiagnosticKind::ALL.len()`・`Capability::ALL.len()` に対する整数リテラル固定 `assert_eq!` が混入していないこと（構造的不変条件で検証すること）。
 4. **`duplicate_builtin_fact_table`**: `src/kg/effects.rs`・`src/pure_rules.rs` が `crate::check::effects::builtin_facts` への委譲を維持し、独立した重複 `Builtin` 分類表を再定義していないこと。
-5. **`split_assembly_drift`**: `gen-tensor-operators.mjs --check`・`gen-docs.mjs --check`・`check-guide-lite.mjs`・`repo-kb.mjs verify` がすべてエラー 0 件で通過すること。
+5. **`split_assembly_drift` / `incompleteChecks`**: 章分割ファイルと結合生成物の一致、`gen-tensor-operators.mjs --check`、`gen-docs.mjs --check`（`TSUZURI_BIN`・`target/release/tsuzuri`・`target/debug/tsuzuri` の順で解決し、未ビルド時は `incompleteChecks` として明示報告）、`check-guide-lite.mjs`、および読み取り専用の `repo-kb.mjs verify`（既存 `target/repo-kb/manifest.json` の `warnings` 0 件確認を含む）がすべて通過すること。
 6. **PR・CI ラベル運用衛生**: レビュー反復時の `[skip ci]` 付与と、変更範囲に合致した最小ラベル（`ci:targets` / `ci:windows` / `ci:vscode`）の運用が維持されていること。
 
 ---

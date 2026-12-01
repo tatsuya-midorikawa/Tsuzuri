@@ -2,7 +2,7 @@
 // Inspects repository scale, quantitative thresholds, daily preventive rules, git hotspots,
 // ticket numbering, and optional local T0 / GitHub Actions / PR telemetry.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -174,14 +174,63 @@ function checkCargoAndTests(root) {
   return { autotestsDisabled, testTargetCount, violations };
 }
 
+function maskRustCommentsAndStrings(text) {
+  const masked = text.split('');
+  let i = 0;
+  const blank = end => {
+    for (; i < end; i++) {
+      if (text[i] !== '\n') masked[i] = ' ';
+    }
+  };
+  while (i < text.length) {
+    if (text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i);
+      blank(end < 0 ? text.length : end);
+    } else if (text.startsWith('/*', i)) {
+      let end = i + 2;
+      let depth = 1;
+      while (end < text.length && depth > 0) {
+        if (text.startsWith('/*', end)) { depth++; end += 2; }
+        else if (text.startsWith('*/', end)) { depth--; end += 2; }
+        else end++;
+      }
+      blank(end);
+    } else {
+      const boundary = i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]);
+      const raw = boundary && /^(?:br|r)(#{0,255})"/.exec(text.slice(i, i + 258));
+      const quoted = text[i] === '"' || (boundary && text.startsWith('b"', i));
+      if (raw) {
+        const start = i + raw[0].length;
+        const closer = `"${raw[1]}`;
+        const closing = text.indexOf(closer, start);
+        blank(closing < 0 ? text.length : closing + closer.length);
+      } else if (quoted) {
+        let end = i + (text[i] === 'b' ? 2 : 1);
+        while (end < text.length) {
+          if (text[end] === '\\') { end += 2; continue; }
+          if (text[end++] === '"') break;
+        }
+        blank(Math.min(end, text.length));
+      } else if (text[i] === "'") {
+        const ch = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^\\'\n])'/u.exec(text.slice(i, i + 32));
+        if (ch) blank(i + ch[0].length);
+        else i++;
+      } else {
+        i++;
+      }
+    }
+  }
+  return masked.join('');
+}
+
 function checkRustPreventiveRules(root, rsFiles) {
   const violations = [];
   const pinPattern = /assert_eq!\s*\(\s*(?:(?:crate::)?(?:stdlib::)?SOURCES\.len\(\)|(?:crate::check::)?Builtin::ALL\.len\(\)|DiagnosticKind::ALL\.len\(\)|Capability::ALL\.len\(\))\s*,\s*\d+\b|assert_eq!\s*\(\s*\d+\s*,\s*(?:(?:crate::)?(?:stdlib::)?SOURCES\.len\(\)|(?:crate::check::)?Builtin::ALL\.len\(\)|DiagnosticKind::ALL\.len\(\)|Capability::ALL\.len\(\))/;
 
   for (const absPath of rsFiles) {
     const relPath = rel(root, absPath);
-    const text = readFileSync(absPath, 'utf8');
-    if (pinPattern.test(text)) {
+    const masked = maskRustCommentsAndStrings(readFileSync(absPath, 'utf8'));
+    if (pinPattern.test(masked)) {
       violations.push({
         id: 'hardcoded_collection_count_pin',
         file: relPath,
@@ -193,12 +242,13 @@ function checkRustPreventiveRules(root, rsFiles) {
   for (const consumer of ['src/kg/effects.rs', 'src/pure_rules.rs']) {
     const full = path.join(root, consumer);
     if (!existsSync(full)) continue;
-    const text = readFileSync(full, 'utf8');
-    if (!text.includes('builtin_facts')) {
+    const masked = maskRustCommentsAndStrings(readFileSync(full, 'utf8'));
+    const prodCode = masked.split(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/)[0] ?? masked;
+    if (!/\bbuiltin_facts\s*\(/.test(prodCode)) {
       violations.push({
         id: 'duplicate_builtin_fact_table',
         file: consumer,
-        detail: `${consumer} no longer delegates to crate::check::effects::builtin_facts.`,
+        detail: `${consumer} no longer calls builtin_facts(...) in production code.`,
       });
     }
   }
@@ -206,35 +256,162 @@ function checkRustPreventiveRules(root, rsFiles) {
   return violations;
 }
 
-function checkSplitScripts(root) {
+function checkChapterParity(root) {
   const violations = [];
-  const checks = [
-    ['scripts/gen-tensor-operators.mjs', ['--check']],
-    ['scripts/check-guide-lite.mjs', []],
-    ['scripts/repo-kb.mjs', ['build']],
-  ];
-  const debugBin = path.join(root, 'target', 'debug', process.platform === 'win32' ? 'tsuzuri.exe' : 'tsuzuri');
-  if (existsSync(debugBin)) {
-    checks.unshift(['scripts/gen-docs.mjs', ['--check', '--bin', debugBin]]);
-  }
-  for (const [scriptRel, args] of checks) {
-    const scriptAbs = path.join(root, scriptRel);
-    if (!existsSync(scriptAbs)) continue;
-    const res = spawnSync(process.execPath, [scriptAbs, ...args], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 60_000,
-    });
-    const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
-    if (res.status !== 0 || (scriptRel === 'scripts/repo-kb.mjs' && !combined.includes('warnings=0'))) {
+  for (const [targetRel, sliceDirRel] of [
+    ['docs/language.md', 'docs/language'],
+    ['docs/architecture.md', 'docs/architecture'],
+  ]) {
+    const sliceDir = path.join(root, sliceDirRel);
+    if (!existsSync(sliceDir)) continue;
+    const slices = readdirSync(sliceDir).filter(name => name.endsWith('.md')).sort();
+    if (!slices.length) continue;
+    const expected = slices.map(name => readFileSync(path.join(sliceDir, name), 'utf8')).join('');
+    const targetAbs = path.join(root, targetRel);
+    const actual = existsSync(targetAbs) ? readFileSync(targetAbs, 'utf8') : '';
+    if (actual !== expected) {
       violations.push({
         id: 'split_assembly_drift',
-        file: scriptRel,
-        detail: `${scriptRel} ${args.join(' ')} failed: ${combined.trim().split('\n')[0]}`,
+        file: targetRel,
+        detail: `${targetRel} differs from concatenated ${sliceDirRel}/*.md slices.`,
       });
     }
   }
   return violations;
+}
+
+function resolveCompilerBinary(root, explicitBin) {
+  const exe = process.platform === 'win32' ? 'tsuzuri.exe' : 'tsuzuri';
+  const configured = explicitBin !== undefined ? explicitBin : process.env.TSUZURI_BIN;
+  if (configured !== undefined && configured !== '') {
+    const resolved = path.resolve(root, configured);
+    return existsSync(resolved)
+      ? { path: resolved, missingReason: null }
+      : { path: null, missingReason: `Configured TSUZURI_BIN not found at ${resolved}` };
+  }
+  for (const profile of ['release', 'debug']) {
+    const candidate = path.join(root, 'target', profile, exe);
+    if (existsSync(candidate)) return { path: candidate, missingReason: null };
+  }
+  return {
+    path: null,
+    missingReason: `No compiler binary found at TSUZURI_BIN, target/release/${exe}, or target/debug/${exe}`,
+  };
+}
+
+function checkSplitScripts(root, options = {}) {
+  const violations = [...checkChapterParity(root)];
+  const incompleteChecks = [];
+
+  // 1. Documentation generated-block check (`scripts/gen-docs.mjs --check`).
+  const genDocsAbs = path.join(root, 'scripts', 'gen-docs.mjs');
+  if (existsSync(genDocsAbs)) {
+    const compiler = resolveCompilerBinary(root, options.compilerBin);
+    if (!compiler.path) {
+      incompleteChecks.push({
+        id: 'gen_docs_compiler_unavailable',
+        file: 'scripts/gen-docs.mjs',
+        detail: `${compiler.missingReason}; chapter slice parity was checked, but compiler-generated doc blocks could not be verified.`,
+      });
+    } else {
+      const genDocsScratch = path.join(root, 'target', 'gen-docs');
+      const hadScratch = existsSync(genDocsScratch);
+      const res = spawnSync(process.execPath, [genDocsAbs, '--check', '--bin', compiler.path], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      if (!hadScratch && existsSync(genDocsScratch)) {
+        rmSync(genDocsScratch, { recursive: true, force: true });
+      }
+      const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+      if (res.status !== 0) {
+        violations.push({
+          id: 'split_assembly_drift',
+          file: 'scripts/gen-docs.mjs',
+          detail: `scripts/gen-docs.mjs --check failed: ${combined.trim().split('\n')[0]}`,
+        });
+      } else {
+        for (const line of (res.stdout ?? '').split(/\r?\n/)) {
+          if (line.startsWith('skip ')) {
+            incompleteChecks.push({
+              id: 'gen_docs_block_skipped',
+              file: 'scripts/gen-docs.mjs',
+              detail: line.trim(),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Tensor parts check and GUIDE-LITE check (read-only, compiler-free).
+  for (const [scriptRel, args] of [
+    ['scripts/gen-tensor-operators.mjs', ['--check']],
+    ['scripts/check-guide-lite.mjs', []],
+  ]) {
+    const scriptAbs = path.join(root, scriptRel);
+    if (!existsSync(scriptAbs)) {
+      incompleteChecks.push({
+        id: 'check_script_missing',
+        file: scriptRel,
+        detail: `${scriptRel} was not found.`,
+      });
+      continue;
+    }
+    const res = spawnSync(process.execPath, [scriptAbs, ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    if (res.status !== 0) {
+      const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
+      violations.push({
+        id: 'split_assembly_drift',
+        file: scriptRel,
+        detail: `${scriptRel} ${args.join(' ')} failed: ${combined.split('\n')[0]}`,
+      });
+    }
+  }
+
+  // 3. Read-only repo-kb verification: never rebuilds the index during an audit, and inspects
+  // existing manifest warnings directly.
+  const repoKbAbs = path.join(root, 'scripts', 'repo-kb.mjs');
+  if (existsSync(repoKbAbs)) {
+    const res = spawnSync(process.execPath, [repoKbAbs, 'verify'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    if (res.status !== 0) {
+      const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim();
+      violations.push({
+        id: 'split_assembly_drift',
+        file: 'scripts/repo-kb.mjs',
+        detail: `scripts/repo-kb.mjs verify failed: ${combined.split('\n')[0]}`,
+      });
+    } else {
+      const manifestPath = path.join(root, 'target', 'repo-kb', 'manifest.json');
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+        if (Array.isArray(manifest.warnings) && manifest.warnings.length > 0) {
+          violations.push({
+            id: 'split_assembly_drift',
+            file: 'target/repo-kb/manifest.json',
+            detail: `repo-kb manifest contains ${manifest.warnings.length} warning(s): ${manifest.warnings[0]}`,
+          });
+        }
+      } catch (error) {
+        incompleteChecks.push({
+          id: 'repo_kb_manifest_unreadable',
+          file: 'target/repo-kb/manifest.json',
+          detail: `Could not read repo-kb manifest warnings: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    }
+  }
+
+  return { violations, incompleteChecks };
 }
 
 function inspectTargetDebugDeps(root) {
@@ -246,17 +423,47 @@ function inspectTargetDebugDeps(root) {
   };
 }
 
-function measureT0Clippy(root) {
-  const started = Date.now();
-  const slotScript = path.join(root, 'scripts', 'slot.mjs');
-  const cmd = existsSync(slotScript) ? process.execPath : 'cargo';
-  const args = existsSync(slotScript)
-    ? [slotScript, '--', 'cargo', 'clippy', '--locked', '--workspace', '--lib', '--bins', '--', '-D', 'warnings']
-    : ['clippy', '--locked', '--workspace', '--lib', '--bins', '--', '-D', 'warnings'];
-  const res = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', timeout: 300_000 });
+export function measureT0Clippy(root, runnerOptions = {}) {
+  const cold = runnerOptions.coldOverride ?? !existsSync(path.join(root, 'target', 'debug', '.fingerprint'));
+  const cargoCmd = runnerOptions.cargoCmd ?? 'cargo';
+  const cargoArgs = runnerOptions.cargoArgs ?? [
+    'clippy', '--locked', '--workspace', '--lib', '--bins', '--', '-D', 'warnings',
+  ];
+  const timeoutMs = runnerOptions.timeoutMs ?? 300_000;
+  const slotScript = runnerOptions.slotScript ?? path.join(root, 'scripts', 'slot.mjs');
+  const innerProbe = [
+    'const { spawnSync } = require("node:child_process");',
+    'const [cmd, ...args] = process.argv.slice(1);',
+    'const start = Date.now();',
+    'const res = spawnSync(cmd, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });',
+    'const elapsed = Date.now() - start;',
+    'if (res.stderr) process.stderr.write(res.stderr);',
+    'process.stdout.write(`__TZ_T0_MS__=${elapsed}\\n`);',
+    'process.exit(res.status ?? 1);',
+  ].join(' ');
+
+  const outerStart = Date.now();
+  const useSlot = existsSync(slotScript);
+  const cmd = process.execPath;
+  const args = useSlot
+    ? [slotScript, '--', process.execPath, '-e', innerProbe, cargoCmd, ...cargoArgs]
+    : ['-e', innerProbe, cargoCmd, ...cargoArgs];
+  const res = spawnSync(cmd, args, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    env: runnerOptions.env ?? process.env,
+  });
+  const totalMs = Date.now() - outerStart;
+  const marker = /__TZ_T0_MS__=(\d+)/.exec(res.stdout ?? '');
+  const innerMs = marker ? Number(marker[1]) : null;
+  const timedOut = Boolean(res.error?.code === 'ETIMEDOUT' || res.signal);
   return {
-    ok: res.status === 0,
-    seconds: +((Date.now() - started) / 1000).toFixed(2),
+    ok: res.status === 0 && !timedOut && innerMs !== null,
+    cold,
+    timedOut,
+    seconds: innerMs !== null ? +(innerMs / 1000).toFixed(2) : null,
+    queueSeconds: innerMs !== null ? +Math.max(0, (totalMs - innerMs) / 1000).toFixed(2) : +(totalMs / 1000).toFixed(2),
   };
 }
 
@@ -393,8 +600,8 @@ export function auditRepository(root = defaultRoot, options = {}) {
     });
   }
 
-  const t0 = measureT0 ? measureT0Clippy(root) : null;
-  if (t0 && t0.seconds > THRESHOLDS.t0ClippySecondsTrigger) {
+  const t0 = measureT0 ? measureT0Clippy(root, options.t0RunnerOptions) : null;
+  if (t0 && t0.ok && !t0.cold && t0.seconds !== null && t0.seconds > THRESHOLDS.t0ClippySecondsTrigger) {
     triggers.push({
       id: 't0_clippy_seconds_exceeded',
       file: 'Cargo.toml',
@@ -417,8 +624,26 @@ export function auditRepository(root = defaultRoot, options = {}) {
 
   const cargoAudit = checkCargoAndTests(root);
   const rustViolations = checkRustPreventiveRules(root, [...rustCodeFiles, ...testRsFiles]);
-  const scriptViolations = skipScripts ? [] : checkSplitScripts(root);
-  const violations = [...cargoAudit.violations, ...rustViolations, ...scriptViolations];
+  const scriptChecks = skipScripts
+    ? { violations: checkChapterParity(root), incompleteChecks: [] }
+    : checkSplitScripts(root, options);
+  const incompleteChecks = [...scriptChecks.incompleteChecks];
+  if (t0 && !t0.ok) {
+    incompleteChecks.push({
+      id: 't0_clippy_failed',
+      file: 'Cargo.toml',
+      detail: t0.timedOut
+        ? 'T0 clippy timed out before completing; fix hang/slot contention before evaluating T0 threshold.'
+        : 'T0 clippy exited non-zero; fix compile/lint errors before evaluating T0 threshold.',
+    });
+  } else if (t0?.cold) {
+    incompleteChecks.push({
+      id: 't0_clippy_cold_target',
+      file: 'target/debug/.fingerprint',
+      detail: `T0 clippy ran against a cold target directory (${t0.seconds}s); re-run once warm to evaluate incremental T0 threshold.`,
+    });
+  }
+  const violations = [...cargoAudit.violations, ...rustViolations, ...scriptChecks.violations];
 
   return {
     thresholds: THRESHOLDS,
@@ -441,6 +666,7 @@ export function auditRepository(root = defaultRoot, options = {}) {
     triggers,
     watches,
     violations,
+    incompleteChecks,
   };
 }
 
@@ -456,7 +682,7 @@ export function renderMarkdownReport(report) {
     lines.push(`- target/debug/deps: ${report.scale.targetDebugDeps.files} entries`);
   }
   if (report.t0) {
-    lines.push(`- T0 clippy: ${report.t0.seconds}s (ok=${report.t0.ok})`);
+    lines.push(`- T0 clippy: ${report.t0.seconds ?? 'N/A'}s (queue=${report.t0.queueSeconds}s, ok=${report.t0.ok})`);
   }
   if (report.github?.available) {
     lines.push(`- ci.yml median duration: ${report.github.ciMedianMinutes ?? 'N/A'} min`);
@@ -469,6 +695,12 @@ export function renderMarkdownReport(report) {
   lines.push(`- Preventive rule violations: ${report.violations.length}`);
   for (const v of report.violations) {
     lines.push(`  - [VIOLATION] ${v.id}: ${v.file} — ${v.detail}`);
+  }
+  if (report.incompleteChecks?.length) {
+    lines.push(`- Incomplete checks: ${report.incompleteChecks.length}`);
+    for (const ic of report.incompleteChecks) {
+      lines.push(`  - [INCOMPLETE] ${ic.id}: ${ic.file} — ${ic.detail}`);
+    }
   }
   if (report.watches.length) {
     lines.push(`- Advisory watches: ${report.watches.length}`);

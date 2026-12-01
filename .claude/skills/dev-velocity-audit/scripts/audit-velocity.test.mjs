@@ -25,14 +25,22 @@ function makeHealthyFixture() {
     '[workspace]\nmembers = [".", "crates/sub"]\n[package]\nname = "demo"\nversion = "0.1.0"\nautotests = false\n\n[[test]]\nname = "suite_core"\npath = "tests/suite_core.rs"\n',
   );
   writeFileSync(path.join(root, 'src', 'lib.rs'), 'pub fn ok() {}\n');
-  writeFileSync(path.join(root, 'src', 'kg', 'effects.rs'), '// delegates to builtin_facts\n');
-  writeFileSync(path.join(root, 'src', 'pure_rules.rs'), '// delegates to builtin_facts\n');
+  writeFileSync(
+    path.join(root, 'src', 'kg', 'effects.rs'),
+    '/// Delegates to effects::builtin_facts.\npub fn lookup(b: u8) { crate::check::effects::builtin_facts(b); }\n',
+  );
+  writeFileSync(
+    path.join(root, 'src', 'pure_rules.rs'),
+    '/// Delegates to effects::builtin_facts.\npub fn impure(b: u8) { crate::check::effects::builtin_facts(b); }\n',
+  );
   writeFileSync(path.join(root, 'crates', 'sub', 'src', 'lib.rs'), 'pub fn sub() {}\n');
   writeFileSync(path.join(root, 'std', 'tensor', '01-base.part'), 'def id :: i64 -> i64 = \\x -> x\n');
   // Assembled Tensor.tz exceeds tzLinesTrigger, but should be ignored because std/tensor/*.part exists.
   writeFileSync(path.join(root, 'std', 'Tensor.tz'), 'def x :: i64 = 1\n'.repeat(THRESHOLDS.tzLinesTrigger + 100));
-  writeFileSync(path.join(root, 'docs', 'language', '01-intro.md'), '# Intro\n');
-  writeFileSync(path.join(root, 'docs', 'language.md'), 'x'.repeat(THRESHOLDS.docBytesTrigger + 1024));
+  const chapterText = '# Intro\n\nBody.\n';
+  writeFileSync(path.join(root, 'docs', 'language', '01-intro.md'), chapterText);
+  // Matching concatenated chapter output (parity holds) even though assembled file is present.
+  writeFileSync(path.join(root, 'docs', 'language.md'), chapterText);
   writeFileSync(path.join(root, 'tests', 'suite_core.rs'), 'mod sample;\n');
   writeFileSync(path.join(root, 'tests', 'sample.rs'), '#[test]\nfn works() {}\n');
   writeFileSync(path.join(root, '_perfs', 'PB10-open.md'), '# PB10: Open perf ticket\n');
@@ -66,7 +74,13 @@ test('threshold triggers and preventive violations are deterministically detecte
     writeFileSync(path.join(root, 'src', 'huge.rs'), '// line\n'.repeat(THRESHOLDS.rsLinesTrigger + 5));
     writeFileSync(path.join(root, 'std', 'Huge.tz'), '// line\n'.repeat(THRESHOLDS.tzLinesTrigger + 5));
     writeFileSync(path.join(root, 'tests', 'orphan.rs'), '#[test]\nfn pin() { assert_eq!(SOURCES.len(), 84); }\n');
-    writeFileSync(path.join(root, 'src', 'pure_rules.rs'), '// standalone table without delegation\n');
+    // Keep `builtin_facts` in doc comments and string literals, but remove the actual call!
+    writeFileSync(
+      path.join(root, 'src', 'pure_rules.rs'),
+      '/// Still mentions effects::builtin_facts in comments.\npub fn impure() -> &\'static str { "builtin_facts(x)" }\n',
+    );
+    // Introduce chapter parity drift in docs/language.md.
+    writeFileSync(path.join(root, 'docs', 'language.md'), '# Stale assembled doc\n');
 
     const report = auditRepository(root, { skipScripts: true });
     const triggerIds = report.triggers.map(t => t.id).sort();
@@ -77,8 +91,82 @@ test('threshold triggers and preventive violations are deterministically detecte
       'autotests_not_disabled',
       'duplicate_builtin_fact_table',
       'hardcoded_collection_count_pin',
+      'split_assembly_drift',
       'unregistered_integration_test',
     ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('missing compiler reports incomplete check without hiding chapter drift, and repo-kb verify stays read-only', () => {
+  const root = makeHealthyFixture();
+  try {
+    mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    writeFileSync(path.join(root, 'scripts', 'gen-docs.mjs'), '// stub\n');
+    writeFileSync(path.join(root, 'scripts', 'gen-tensor-operators.mjs'), 'process.exit(0);\n');
+    writeFileSync(path.join(root, 'scripts', 'check-guide-lite.mjs'), 'process.exit(0);\n');
+    writeFileSync(
+      path.join(root, 'scripts', 'repo-kb.mjs'),
+      'if (process.argv[2] !== "verify") process.exit(2); process.exit(0);\n',
+    );
+    mkdirSync(path.join(root, 'target', 'repo-kb'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'target', 'repo-kb', 'manifest.json'),
+      JSON.stringify({ warnings: ['ticket_id_mismatch _perfs/PB99.md'] }),
+    );
+
+    const report = auditRepository(root, { compilerBin: '' });
+    assert.ok(report.incompleteChecks.some(c => c.id === 'gen_docs_compiler_unavailable'));
+    assert.ok(report.violations.some(v => v.id === 'split_assembly_drift' && v.file === 'target/repo-kb/manifest.json'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('T0 timing excludes slot queue wait and does not fire crate-extraction trigger on failed runs', () => {
+  const root = makeHealthyFixture();
+  try {
+    const slotScript = path.join(root, 'fake-slot.mjs');
+    writeFileSync(
+      slotScript,
+      [
+        'import { spawnSync } from "node:child_process";',
+        'const sep = process.argv.indexOf("--");',
+        'const [cmd, ...args] = process.argv.slice(sep + 1);',
+        'await new Promise(r => setTimeout(r, 250));',
+        'const res = spawnSync(cmd, args, { stdio: "inherit" });',
+        'process.exit(res.status ?? 1);',
+      ].join('\n'),
+    );
+
+    const okReport = auditRepository(root, {
+      skipScripts: true,
+      measureT0: true,
+      t0RunnerOptions: {
+        coldOverride: false,
+        slotScript,
+        cargoCmd: process.execPath,
+        cargoArgs: ['-e', 'process.exit(0)'],
+      },
+    });
+    assert.equal(okReport.t0.ok, true);
+    assert.ok(okReport.t0.queueSeconds >= 0.2, `expected queueSeconds >= 0.2, got ${okReport.t0.queueSeconds}`);
+    assert.ok(okReport.t0.seconds < 0.2, `expected inner seconds < 0.2, got ${okReport.t0.seconds}`);
+
+    const failedReport = auditRepository(root, {
+      skipScripts: true,
+      measureT0: true,
+      t0RunnerOptions: {
+        coldOverride: false,
+        slotScript,
+        cargoCmd: process.execPath,
+        cargoArgs: ['-e', 'process.exit(1)'],
+      },
+    });
+    assert.equal(failedReport.t0.ok, false);
+    assert.equal(failedReport.triggers.some(t => t.id === 't0_clippy_seconds_exceeded'), false);
+    assert.equal(failedReport.incompleteChecks.some(c => c.id === 't0_clippy_failed'), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
