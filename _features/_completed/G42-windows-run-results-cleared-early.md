@@ -76,11 +76,11 @@ CI ジョブログ（run `44756268093` job `136408407811` を含む 3 件の観�
 
 - **判定トレース記録（`vsc/src/workflow.ts`, `vsc/scripts/test-extension.mjs`, `vsc/src/test/extension.test.ts`）**:
   環境変数 `TSUZURI_TRACE_WORKFLOW=1` または設定 `tsuzuri.traceWorkflow` 有効時に、`begin`・`publish`・`drop`・`clear`・`stat-missing`・`stat-error` の各判定（イベント種別、原因ファイルパス、`mtimeMs` / `ctimeMs`、比較対象の `started` / `shown` / `epoch`、理由）を出力チャネルとリングバッファ `workflow.trace` に記録する機構を追加した。統合テストでは常時有効化し、失敗時にジョブログへ全トレースを出力する。
-- **ファイルシステムクロック同期と時刻・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`）**:
-  - `stampedFileTime`: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を返す純粋関数を追加した。
-  - `clockNow`: `os.tmpdir()` 上のプローブファイルに対する同期書き込み＋`fstatSync` でファイルシステム自身の `mtimeMs` クロックを取得し、`begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
+- **ファイルシステムクロック同期と時刻・構成・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`）**:
+  - `stampedFileTime` / メンバーシップ管理: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を比較しつつ、`begin()` 時点の既存プロジェクトファイル集合（`members`）を保持することで、遅延到着した既存ファイルの `onDidCreate` を抑制したまま、`mtimeMs` が古いまま移動流入した新規ファイルの `onDidCreate` を構造変化として検知する。
+  - `clockNow`: `mkdtempSync` による専用ディレクトリ内に `O_CREAT | O_EXCL | O_RDWR` で排他作成したプローブファイルへの同期書き込み＋`fstatSync` でファイルシステム自身の `mtimeMs` クロックを取得し、シンボリックリンク追跡を防止しつつ `begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
   - `isMissingError`: `stat` が `ENOENT` / `ENOTDIR` で失敗した遅延イベントは無視し、権限エラー等の非欠損エラーのみ `clockNow() + 1` で安全側に無効化するよう修正した。
-  - `watchSource` / `written`: `affectsRoot` による除外判定を `sources` 監視にも統一適用した。
+  - `affectsPackage`: `sources`・`removals`・ルート監視の除外判定を最寄りの所有パッケージ（`Tsuzuri.toml` / `Main.tz`）基準に統一し、`../.deps/lib` や `.deps/lib` 等の明示的な依存パッケージに対する変更イベントを保持したまま `.tsuzuri/` や `target/tz/kg/` を除外した。
 - **単体テスト・統合テスト強化（`vsc/src/test/core.test.ts`, `vsc/src/test/reroot.test.ts`, `vsc/src/test/extension.test.ts`）**:
   Windows / POSIX 双方のイベント列を注入する単体回帰テストを追加し、さらに統合テスト内の G39 Phase 1 セクションに 3 種の競合パターン（実行前 `saveAll`、別ドキュメント `save` 直後の外部依存診断、一時ディレクトリ作成・削除を挟む外部依存診断）の連続反復検証（Windows x64 では `npm test` 5 回＋`npm run test:installed` 5 回の計 10 回連続実行）を組み込んだ。利用者向けの外部仕様は G39 仕様 3 と同一のため、`vsc/README.md`・`vsc/CHANGELOG.md` の変更は不要。
 

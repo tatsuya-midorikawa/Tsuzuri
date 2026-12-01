@@ -341,6 +341,28 @@ export function affectsRoot(root: string, file: string, platform: string = proce
 }
 
 /**
+ * Whether `file` below `bound` is kept when exclusions are evaluated relative to its nearest owning package up to `bound`
+ * (`hasMarker` checks `Tsuzuri.toml` / `Main.tz`), matching compiler source discovery (`src/driver/project.rs`): an
+ * explicit dependency at `ws/.deps/lib/Calc.tz` or `app/.deps/lib/Calc.tz` is evaluated relative to `.deps/lib`, while
+ * `ws/.tsuzuri/cache.toml` or `app/.deps/lib/.hidden/Scratch.tz` is still excluded.
+ */
+export function affectsPackage(
+	bound: string,
+	file: string,
+	hasMarker: (directory: string) => boolean,
+	platform: string = process.platform,
+): boolean {
+	const paths = platform === 'win32' ? path.win32 : path.posix;
+	if (!inRoot(bound, file, platform)) { return false; }
+	let owner = bound;
+	for (let current = paths.dirname(file); inRoot(bound, current, platform); current = paths.dirname(current)) {
+		if (hasMarker(current)) { owner = current; break; }
+		if (current === bound || paths.dirname(current) === current) { break; }
+	}
+	return affectsRoot(owner, file, platform);
+}
+
+/**
  * Whether the language server of `root` hears of a watched-file event of `file` (G39): every event of a source or manifest,
  * which the source watcher reports as it did before, and of the other paths, which only the delete watcher of `**` reports,
  * those that `affectsRoot` keeps (a deleted folder of sources under `target/tz/` outside the knowledge graph among them).

@@ -516,13 +516,24 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const libCalc = `${workspace}${sep}lib${sep}Calc.tz`;
 		const otherMain = `${workspace}${sep}other${sep}Main.tz`;
 		const appMain = `${app}${sep}Main.tz`;
+		const appMoved = `${app}${sep}Moved.tz`;
+		const explicitSiblingDep = `${workspace}${sep}.deps${sep}lib`;
+		const explicitSiblingCalc = `${explicitSiblingDep}${sep}Calc.tz`;
+		const explicitNestedDep = `${app}${sep}.deps${sep}nested`;
+		const explicitNestedCalc = `${explicitNestedDep}${sep}Calc.tz`;
 		const hiddenToml = `${workspace}${sep}.tsuzuri${sep}cache.toml`;
 		const subscriptions: { dispose: () => void }[] = [];
 		const watchers: WatcherStub[] = [];
 		const outputLines: string[] = [];
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
-		const stats = new Map<string, { mtimeMs: number; ctimeMs: number } | Error>();
+		const stats = new Map<string, { mtimeMs: number; ctimeMs: number } | Error>([
+			[appMain, { mtimeMs: 1015.8, ctimeMs: 1015.8 }],
+			[otherMain, { mtimeMs: 1015.2, ctimeMs: 1015.2 }],
+			[explicitSiblingCalc, { mtimeMs: 1000, ctimeMs: 1000 }],
+			[explicitNestedCalc, { mtimeMs: 1000, ctimeMs: 1000 }],
+		]);
+		const packageDirs = new Set([app, `${workspace}${sep}lib`, `${workspace}${sep}other`, explicitSiblingDep, explicitNestedDep].map(d => d.toLowerCase()));
 		const vscodeStub = {
 			Uri: { file: (fsPath: string): Uri => ({ fsPath, scheme: 'file' }), joinPath: (base: Uri, ...parts: string[]): Uri => ({ fsPath: [base.fsPath, ...parts].join(sep), scheme: 'file' }) },
 			RelativePattern: class { constructor(public base: string, public pattern: string) {} },
@@ -591,25 +602,52 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					if (!entry) { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }
 					return entry;
 				},
+				hasMarker: (dir: string) => packageDirs.has(dir.toLowerCase()),
+				listFiles: (base: string) => [...stats.entries()]
+					.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => packageDirs.has(dir.toLowerCase()), platform))
+					.map(([file]) => file),
 				trace: true,
 			},
 		);
 		const sourceWatcher = watchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
+		const emitSourceCreate = async (target: string) => {
+			sourceWatcher.created.forEach(fn => fn({ fsPath: target, scheme: 'file' }));
+			await settle();
+		};
 		const emitSourceChange = async (target: string) => {
 			sourceWatcher.changed.forEach(fn => fn({ fsPath: target, scheme: 'file' }));
+			await settle();
+		};
+		const emitRootWrite = async (target: string, kind: 'created' | 'changed' = 'changed') => {
+			const rootWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
+			rootWatcher[kind].forEach(fn => fn({ fsPath: target, scheme: 'file' }));
 			await settle();
 		};
 		const externalDiag = `${JSON.stringify({ severity: 'warning', code: 'W1001', message: 'unused', path: libCalc, span: { start: 0, end: 1 } })}\n`;
 		const rootDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: appMain, span: { start: 0, end: 1 } })}\n`;
 
 		try {
-			// 1. Pre-run save (mtimeMs == 1015 == started), plus NTFS ChangeTime advancing to 3500 ms without content edit:
-			//    on Windows (`win32`) the diagnostic stays; on POSIX (`linux`) `ctimeMs` counts as a move and drops/clears it.
+			// 1. Pre-run save (mtimeMs == 1015 == started, including delayed `onDidCreate` on macOS/Windows), plus NTFS
+			//    ChangeTime advancing to 3500 ms without content edit: on Windows (`win32`) the diagnostic stays; on POSIX
+			//    (`linux`) `ctimeMs` counts as a move and drops/clears it.
 			const start1 = workflow.begin([app]);
 			stats.set(appMain, { mtimeMs: 1015.8, ctimeMs: 1015.8 });
+			await emitSourceCreate(appMain);
 			await emitSourceChange(appMain);
 			await workflow.publishDiagnostics(app, rootDiag, start1);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
+
+			// 1b. Cross-root move into `app` with unchanged older `mtimeMs` (500 < started): clears a shown root-local
+			//     (`external === false`) diagnostic AND rejects an in-flight root-local run even on Windows (`win32`).
+			stats.set(appMoved, { mtimeMs: 500, ctimeMs: 1200 });
+			await emitSourceCreate(appMoved);
+			assert.equal(diagnostics.get(appMain), undefined);
+			stats.delete(appMoved);
+			const startMoveInFlight = workflow.begin([app]);
+			stats.set(appMoved, { mtimeMs: 500, ctimeMs: 1300 });
+			await emitSourceCreate(appMoved);
+			await workflow.publishDiagnostics(app, rootDiag, startMoveInFlight);
+			assert.equal(diagnostics.get(appMain), undefined);
 
 			const start2 = workflow.begin([app]);
 			stats.set(otherMain, { mtimeMs: 1015.2, ctimeMs: 3500.9 });
@@ -632,11 +670,20 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
 			assert.ok(workflow.trace.some((line: string) => line.includes('stat-missing') && line.includes('Gone.tz')));
 
-			// 3. Real content write (`mtimeMs` > `shown`) clears the external diagnostic and records the reason in `trace`.
-			stats.set(otherMain, { mtimeMs: 4050, ctimeMs: 4050 });
-			await emitSourceChange(otherMain);
+			// 3. Explicit dependencies under dot-prefixed folders (`ws/.deps/lib` and nested `app/.deps/nested`) are NOT
+			//    excluded: disk edits to either clear shown diagnostics properly.
+			stats.set(explicitSiblingCalc, { mtimeMs: 4050, ctimeMs: 4050 });
+			await emitSourceChange(explicitSiblingCalc);
 			assert.equal(diagnostics.get(libCalc), undefined);
-			assert.ok(workflow.trace.some((line: string) => line.includes('clear') && line.includes('write-outside') && line.includes('Main.tz')));
+			assert.ok(workflow.trace.some((line: string) => line.includes('clear') && line.includes('write-outside') && line.includes('Calc.tz')));
+
+			now = 4100;
+			const startNested = workflow.begin([app]);
+			await workflow.publishDiagnostics(app, rootDiag, startNested);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			stats.set(explicitNestedCalc, { mtimeMs: 4150, ctimeMs: 4150 });
+			await emitRootWrite(explicitNestedCalc, 'changed');
+			assert.equal(diagnostics.get(appMain), undefined);
 
 			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run and records `stat-error` + `drop`.
 			now = 5000;
