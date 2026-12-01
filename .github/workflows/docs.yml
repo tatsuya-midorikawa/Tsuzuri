@@ -11,6 +11,7 @@ on:
       - README.md
       - std/**
       - src/**
+      - crates/**
       - benchmarks/**
       - scripts/gen-docs.mjs
       - scripts/gen-tensor-operators.mjs

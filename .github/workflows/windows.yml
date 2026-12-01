@@ -39,6 +39,7 @@ on:
       - main
     paths:
       - src/**
+      - crates/**
       - std/**
       - tests/**
       - examples/**
@@ -185,7 +186,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: W2 cargo clippy
         if: ${{ !cancelled() && matrix.group == 'gate' }}
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # TZ01 Phase 2: the tzroutine runtime on fibers (tests/tzroutine_runtime.c with the MSVC ABI clang and lld). TZ10: the
       # preemption cases of Phase 1 (Windows has no signal stops: the cases of Phase 2 report that they are not built).
       - name: tzroutine runtime (TZ01)
@@ -396,5 +397,5 @@ jobs:
         run: |
           $partition = @()
           if ($env:SLICES -ne '1') { $partition = @('--partition', "slice:$($env:SLICE -replace '^tests-', '')/$env:SLICES") }
-          cargo nextest run --locked --profile ci @partition
+          cargo nextest run --locked --workspace --profile ci @partition
           if ($LASTEXITCODE -ne 0) { throw "cargo nextest failed: $LASTEXITCODE" }

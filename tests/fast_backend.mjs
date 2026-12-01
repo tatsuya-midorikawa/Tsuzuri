@@ -500,6 +500,41 @@ def main :: unit -> i32 = \\() ->
       const fast = output("fast", "fast");
       assert.equal(behavior(fast), behavior(llvm));
       assert.ok(behavior(fast).includes("write 1 5050"), behavior(fast));
+
+      // PB09 wasm32: multi-module program passing/returning aggregates (`string`) builds from split
+      // cached wasm units without falling back to whole-module compilation, and editing one module
+      // adds only one wasm unit to `<cache>/units/`.
+      if (process.platform !== "win32") {
+        const wSplit = join(work, "wasm-split-fast");
+        const wCache = join(work, "wasm-split-cache");
+        mkdirSync(wSplit, { recursive: true });
+        writeFileSync(join(wSplit, "Words.tz"), "def greet :: string -> string\nfn greet s = \"hi:\" + s\n");
+        writeFileSync(join(wSplit, "Suffix.tz"), "def tail :: unit -> string\nfn tail _u = \"!\"\n");
+        writeFileSync(join(wSplit, "Main.tz"), [
+          "def main :: unit -> i32 = \\() ->",
+          "    do! IO.writeln (Words.greet \"tz\" + Suffix.tail ())",
+          "    0",
+          "",
+        ].join("\n"));
+        const wUnits = () => {
+          const dir = join(wCache, "units");
+          return existsSync(dir) ? readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
+        };
+        const w1 = join(work, "wasm-split-1.wasm");
+        cli(["build", wSplit, "--target", "wasm32", "-O0", "--backend", "fast", "-o", w1], {
+          env: { TSUZURI_CACHE_DIR: wCache, TSUZURI_CODEGEN_UNITS: "split" },
+        });
+        assert.ok(behavior(w1).includes("hi:tz!"), behavior(w1));
+        const wCold = wUnits().length;
+        assert.ok(wCold >= 3, `expected wasm32 split fast units in <cache>/units/, got ${wCold}`);
+        writeFileSync(join(wSplit, "Suffix.tz"), "def tail :: unit -> string\nfn tail _u = \"?\"\n");
+        const w2 = join(work, "wasm-split-2.wasm");
+        cli(["build", wSplit, "--target", "wasm32", "-O0", "--backend", "fast", "-o", w2], {
+          env: { TSUZURI_CACHE_DIR: wCache, TSUZURI_CODEGEN_UNITS: "split" },
+        });
+        assert.ok(behavior(w2).includes("hi:tz?"), behavior(w2));
+        assert.equal(wUnits().length, wCold + 1, "editing Suffix.tz should add only one wasm32 fast unit");
+      }
       // The same module whatever the number of threads, with the runtime in the IR or as objects.
       for (const extra of [[], ["--no-cache"], ["--emit", "object"]]) {
         const one = output("fast", `one${extra.join("")}`, extra, { TSUZURI_THREADS: "1" });

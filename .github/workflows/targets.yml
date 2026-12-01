@@ -31,6 +31,7 @@ on:
       - main
     paths:
       - src/**
+      - crates/**
       - std/**
       - tests/**
       - benchmarks/**
@@ -713,7 +714,7 @@ jobs:
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
-          cargo nextest run --locked --profile ci
+          cargo nextest run --locked --workspace --profile ci
       # The same tests as threads of one process per binary, on one host.
       - name: Rust tests in one process per binary (cargo test)
         if: ${{ !cancelled() && matrix.group == 'tests-1' && matrix.host == 'linux-arm64' }}
@@ -722,7 +723,7 @@ jobs:
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
-          cargo test --locked --no-fail-fast
+          cargo test --locked --workspace --no-fail-fast
       # PM03: the whole Rust suite with every program compiled in the compact string form, on one host, so that the opt-in mode
       # stays as correct as the default. The tests that pin the UTF-16 IR text fix their form explicitly. Two slices of the whole
       # list (`--partition slice:N/2`), one per job.
@@ -735,7 +736,7 @@ jobs:
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
-          cargo nextest run --locked --profile ci --partition "slice:${SLICE#tests-}/2"
+          cargo nextest run --locked --workspace --profile ci --partition "slice:${SLICE#tests-}/2"
       # PB05: the unit tests of the library and the binaries and the two integration tests of the fast backend, built with the feature (the
       # runs above do not compile src/backend). All three hosts execute the code of their own architecture.
       - name: Rust tests of the fast backend (PB05)
@@ -745,4 +746,4 @@ jobs:
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
-          cargo nextest run --locked --profile ci --features fast-backend --lib --bins --test fast_backend --test fast_backend_ops
+          cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops

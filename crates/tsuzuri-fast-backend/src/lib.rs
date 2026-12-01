@@ -257,10 +257,13 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
             } => {
                 let defined = body_end.is_some();
                 // What the translator adds calls the C ABI of the platform with 128-bit integers.
-                // `hidden` symbols in split codegen units are internal to the program and use Cranelift's
-                // own calling convention on both sides of the unit boundary (PB09).
+                // Non-weak `hidden` `tz.*` symbols in split codegen units are internal to the Tsuzuri
+                // program and use Cranelift's internal calling convention across unit boundaries (PB09),
+                // whereas `weak hidden` runtime helpers (`@__multi3`, etc.) keep the platform C ABI.
+                let split_internal =
+                    sym.hidden && sym.linkage != Linkage::Weak && name.starts_with("tz.");
                 let external = *header != module::SYNTHETIC
-                    && !sym.hidden
+                    && !split_internal
                     && (sym.linkage != Linkage::Local || !defined);
                 if external && sig.indirect {
                     return Err(

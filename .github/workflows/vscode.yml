@@ -17,6 +17,7 @@ on:
     paths:
       - vsc/**
       - src/**
+      - crates/**
       - std/**
       - guide/**
       - tests/**
@@ -143,9 +144,9 @@ jobs:
       # Formatting and the default-feature lints of linux-x64 are ci.yml's, and those of the two Windows hosts are windows.yml's
       # (W1, W2). macOS and Linux Arm64 lint their own cfg code here only: ci.yml just type-checks those two targets.
       - if: matrix.target == 'darwin-arm64' || matrix.target == 'linux-arm64'
-        run: cargo clippy --manifest-path ../Cargo.toml --locked --all-targets -- -D warnings
+        run: cargo clippy --manifest-path ../Cargo.toml --locked --workspace --all-targets -- -D warnings
       # PB05: the fast backend is compiled only with its feature. Windows does not run it yet, so this is where its Windows code is checked.
-      - run: cargo clippy --manifest-path ../Cargo.toml --locked --all-targets --features fast-backend -- -D warnings
+      - run: cargo clippy --manifest-path ../Cargo.toml --locked --workspace --all-targets --features fast-backend -- -D warnings
       - run: npm run test:unit
       - run: npm run toolchain
       - name: Compiler LSP protocol

@@ -72,6 +72,10 @@ if (partFiles.length > 0) {
     const updated = applyGeneratedBlock(raw, generatedLines);
     if (updated !== null) {
       markerFound = true;
+      if (checkOnly && updated !== raw) {
+        console.error(`gen-tensor-operators: std/tensor/${name} generated block is stale; run node scripts/gen-tensor-operators.mjs`);
+        process.exit(1);
+      }
       if (!checkOnly && updated !== raw) writeFileSync(partPath, updated, "utf8");
       return updated;
     }
