@@ -7732,7 +7732,7 @@ fn check_modules_collect(
                 remap
                     .by_target_decl
                     .get(&id)
-                    .map(|&tpl_idx| remap.call_targets_for(tpl_idx))
+                    .and_then(|&tpl_idx| remap.call_targets_for(tpl_idx))
             })
             .collect()
     } else {
@@ -7888,6 +7888,10 @@ fn check_modules_collect(
                 first
             })?;
     if let Some(out) = std_template_out {
+        let tpl_types = TypeContext {
+            records: &module.records,
+            unions: &module.unions,
+        };
         let mut occ_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
         let mut tpl_functions = Vec::with_capacity(captured_per_fn.len());
         for (id, (function, name_uses, reference_borrows, compounds)) in
@@ -7898,13 +7902,19 @@ fn check_modules_collect(
                 .entry((mod_name.clone(), decl.name.text.clone()))
                 .and_modify(|c| *c += 1)
                 .or_insert(0);
+            let call_targets = if recursion::has_open_targets(&function.body, &classes, &tpl_types)
+            {
+                None
+            } else {
+                Some(references.get(id).cloned().unwrap_or_default())
+            };
             tpl_functions.push(std_template::StdFunctionEntry {
                 key: (mod_name.clone(), decl.name.text.clone(), occ),
                 function,
                 name_uses,
                 reference_borrows,
                 compounds,
-                call_targets: references.get(id).cloned().unwrap_or_default(),
+                call_targets,
                 copy_required: copy_constraints.get(id).cloned().unwrap_or_default(),
             });
         }

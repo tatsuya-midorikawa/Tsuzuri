@@ -12,6 +12,28 @@ pub(super) fn single_references(
     Ok(edges.into_iter().collect())
 }
 
+pub(super) fn has_open_targets(
+    expression: &TypedExpr,
+    classes: &Classes,
+    types: &TypeContext<'_>,
+) -> bool {
+    let mut stack = vec![expression];
+    while let Some(expr) = stack.pop() {
+        if matches!(
+            &expr.kind,
+            TypedExprKind::TypeFunction {
+                receiver: Type::Variable(_),
+                ..
+            }
+        ) || classes.has_open_recursion_target(expr, types)
+        {
+            return true;
+        }
+        stack.extend(expr.children());
+    }
+    false
+}
+
 pub(super) fn check_graph_only(
     functions: &[CheckedFunction],
     declarations: &[(String, FunctionDecl)],

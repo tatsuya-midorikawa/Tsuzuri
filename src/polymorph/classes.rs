@@ -4884,6 +4884,17 @@ impl Classes {
         targets.into_iter().collect()
     }
 
+    pub(in crate::check) fn has_open_recursion_target(
+        &self,
+        expression: &TypedExpr,
+        types: &TypeContext<'_>,
+    ) -> bool {
+        let Some((class, method, ty)) = self.call_method(expression) else {
+            return false;
+        };
+        self.resolved_method(class, method, ty, types).is_none() && !variables(ty).is_empty()
+    }
+
     /// Whether the instance of `class` for `ty` is the built-in one that the instances of the parts
     /// of `ty` make: the elements of an array, a list or a tuple, the members of an anonymous union
     /// (A26). `structural_elements` gives those parts.

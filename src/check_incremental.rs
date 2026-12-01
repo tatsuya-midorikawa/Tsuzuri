@@ -992,5 +992,34 @@ mod tests {
             baseline_bytes,
             resident.bytes()
         );
+
+        // Indirect cycle through a polymorphic `std` class call (`Array.containsr` -> `Eq.(==)`)
+        // must produce identical `E1019` diagnostics in resident mode as in a cold check.
+        let cycle_src = "\
+record Node { id: i64 }
+
+def check_node :: ref Node -> ref Node -> bool = \\a b ->
+    Array.containsr a [Node { id: b.id }]
+
+instance Eq<Node> {
+    fn eq left right = check_node left right
+    fn ne left right = !(Eq.eq left right)
+}
+
+def main :: unit -> i32 = \\() ->
+    if (Node { id: 1 }) == (Node { id: 1 }) then 0 else 1
+";
+        let cold_err = crate::analyze_modules_with_edition(&[("Main", cycle_src)], Edition::LATEST)
+            .expect_err("cold check must reject unannotated cycle through Array.containsr");
+        assert_eq!(
+            cold_err.code, "E1019",
+            "expected E1019 in cold check, got: {cold_err:?}"
+        );
+        let resident_err = {
+            let _scope = crate::resident::Scope::enter(&mut resident);
+            crate::analyze_modules_with_edition(&[("Main", cycle_src)], Edition::LATEST)
+                .expect_err("resident check must reject unannotated cycle through Array.containsr")
+        };
+        assert_eq!(resident_err, cold_err);
     }
 }

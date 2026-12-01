@@ -19,7 +19,9 @@ pub(super) struct StdFunctionEntry {
     pub(super) name_uses: Vec<(Span, NameTarget)>,
     pub(super) reference_borrows: Vec<Span>,
     pub(super) compounds: CompoundOwnershipMeta,
-    pub(super) call_targets: Vec<usize>,
+    /// `None` when the body contains a polymorphic class or type-function call whose recursion
+    /// targets depend on user instances or user types; recomputed against live `Classes`/`Names`.
+    pub(super) call_targets: Option<Vec<usize>>,
     pub(super) copy_required: BTreeSet<String>,
 }
 
@@ -225,12 +227,11 @@ impl StdRemap {
         (function, name_uses, reference_borrows, compounds)
     }
 
-    pub(super) fn call_targets_for(&self, tpl_idx: usize) -> Vec<usize> {
+    pub(super) fn call_targets_for(&self, tpl_idx: usize) -> Option<Vec<usize>> {
         self.template.functions[tpl_idx]
             .call_targets
-            .iter()
-            .map(|&id| self.functions[id])
-            .collect()
+            .as_ref()
+            .map(|targets| targets.iter().map(|&id| self.functions[id]).collect())
     }
 
     pub(super) fn copy_required_for(&self, tpl_idx: usize) -> BTreeSet<String> {
