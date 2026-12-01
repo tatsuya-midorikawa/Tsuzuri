@@ -177,9 +177,20 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 
 ### 4.3 作成後の検証（必須）
 
-チケットおよび一覧表を更新したら、必ず以下を実行してリンク切れ・構文警告・参照不整合が 0 件であることを検証してから完了報告を行う。
+新規チケットをステージング（`git add` しないと `git ls-files` ベースのチェッカーが未追跡ファイルを走査しない）したうえで、以下を実行してリンク切れ・構文警告・参照不整合が 0 件であることを検証してから完了報告を行う。
 
 ```sh
+git add <作成したチケットファイル> <_perfs/README.md または _features/README.md>
+node -e '
+const fs = require("node:fs"), path = require("node:path");
+for (const f of process.argv.slice(1)) {
+  const dir = path.dirname(f), text = fs.readFileSync(f, "utf8");
+  for (const [, target] of text.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+    if (/^https?:/.test(target)) continue;
+    if (!fs.existsSync(path.resolve(dir, target))) { console.error(`broken link in ${f}: ${target}`); process.exit(1); }
+  }
+}
+' <作成したチケットファイル> _perfs/README.md _features/README.md
 node scripts/repo-kb.mjs build
 node scripts/repo-kb.mjs verify
 node scripts/check-guide-lite.mjs
