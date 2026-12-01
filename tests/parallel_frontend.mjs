@@ -276,6 +276,26 @@ try {
     writeFileSync(join(polyDir, "Main.tz"), mainCalls.join("\n"));
     emit("pb21-poly", polyDir, { counts: ["1", "2", "3", "8", undefined] });
 
+    const refDropDir = join(directory, "pb21-ref-drop");
+    mkdirSync(refDropDir);
+    writeFileSync(join(refDropDir, "Inspect.tt"), "class Inspect<'a> {\n    def inspect :: ref 'a -> i64\n}\n");
+    writeFileSync(join(refDropDir, "Main.tz"), [
+      "record Handle<'a> { value: 'a }",
+      "instance Drop<Handle<'a>> { fn drop _h = () }",
+      "record Callback<'a> { run: ref 'a -> i64 }",
+      "instance Inspect.Inspect<Callback<'a>> { fn inspect _c = 1 }",
+      "def read_callback :: Callback<'a> -> i64 = \\_c -> 2",
+      "def ignore_ref_maybe :: Maybe<ref 'a> -> i64 = \\_m -> 0",
+      "export def metadata_only :: i64 -> i64 = \\n ->",
+      "    let c: Callback<Handle<i64>> = Callback { run: \\_h -> n }",
+      "    let m: Maybe<ref Handle<i64>> = None",
+      "    Inspect.Inspect.inspect (ref c) + read_callback c + ignore_ref_maybe m",
+      "def main :: unit -> i32 = \\() -> (metadata_only 0) as i32\n",
+    ].join("\n"));
+    const refDropIr = emit("pb21-ref-drop", refDropDir, { counts: ["1", "2", "3", "8", undefined] });
+    assert.ok(!refDropIr.text.toString("utf8").includes("Handle$drop") && !refDropIr.text.toString("utf8").includes("Drop.drop"),
+      "metadata-only generic Drop must not specialize its destructor");
+
     const limitDir = join(directory, "pb21-limit");
     mkdirSync(limitDir);
     const doubling = Array.from({ length: 15 }, (_, level) =>

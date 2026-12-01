@@ -643,5 +643,81 @@ def main :: unit -> i32 = \() ->
                 "dynamic specialization IR diverged at {threads} threads"
             );
         }
+
+        // 3. Metadata-only / reference-only generic Drop: `Callback<Handle<i64>>` and
+        // `Maybe<ref Handle<i64>>` put `Handle<i64>` in pre-lowering `GenericFunction` / `Method`
+        // metadata without owning `Handle<i64>` in any post-lowering expression; `Drop.drop` must
+        // not be specialized or consume specialization budget.
+        let ref_traits = "class Inspect<'a> {\n    def inspect :: ref 'a -> i64\n}\n";
+        let mut ref_only = String::from(
+            "record Handle<'a> { value: 'a }\n\
+             instance Drop<Handle<'a>> { fn drop _self = () }\n\
+             record Callback<'a> { run: ref 'a -> i64 }\n\
+             instance RefTraits.Inspect<Callback<'a>> { fn inspect _c = 1 }\n\
+             def read_callback :: Callback<'a> -> i64 = \\_c -> 2\n\
+             def ignore_ref_maybe :: Maybe<ref 'a> -> i64 = \\_m -> 0\n\
+             def metadata_only :: i64 -> i64 = \\n ->\n\
+                 let c: Callback<Handle<i64>> = Callback { run: \\_h -> n }\n\
+                 let m: Maybe<ref Handle<i64>> = None\n\
+                 RefTraits.Inspect.inspect (ref c) + read_callback c + ignore_ref_maybe m\n\
+             def id :: 'a -> 'a = \\x -> x\n",
+        );
+        // `read_callback<Handle<i64>>`, `Inspect.inspect<Handle<i64>>`, and `ignore_ref_maybe<Handle<i64>>`
+        // take 3 specializations, leaving `SMALL.total - 3` for `id<RefFill_i>`.
+        for index in 0..(SMALL.total - 3) {
+            writeln!(
+                ref_only,
+                "record RefFill{index} {{ v: i8 }}\ndef fill{index} :: RefFill{index} -> RefFill{index} = \\x -> id x"
+            )
+            .unwrap();
+        }
+        ref_only.push_str("def main :: unit -> i32 = \\() -> (metadata_only 0) as i32\n");
+        let ref_prog: &[(&str, &str)] = &[("Main.tz", &ref_only), ("RefTraits.tt", ref_traits)];
+        let seq_ref_ir = run_with_threads(ref_prog, 1, true).unwrap();
+        assert!(
+            !seq_ref_ir.contains("Handle$drop") && !seq_ref_ir.contains("Drop.drop"),
+            "metadata-only Handle<i64> specialized its destructor:\n{seq_ref_ir}"
+        );
+        for threads in [2, 3, 8] {
+            let par_ref_ir = run_with_threads(ref_prog, threads, true).unwrap();
+            assert_eq!(
+                par_ref_ir, seq_ref_ir,
+                "metadata-only Drop IR diverged at {threads} threads"
+            );
+        }
+
+        // 4. Wide frontier whose very first body overflows `SMALL.total`: consumer stops early and
+        // reports the exact first E1017 diagnostic across all thread counts.
+        let mut wide_overflow = String::from("def id :: 'a -> 'a = \\x -> x\n");
+        for index in 0..=SMALL.total {
+            writeln!(wide_overflow, "record W{index} {{ v: i8 }}").unwrap();
+        }
+        writeln!(
+            wide_overflow,
+            "def first_caller :: i8 -> i8 = \\v ->\n{}",
+            (0..=SMALL.total)
+                .map(|index| format!("    let _ = id (W{index} {{ v: v }})"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n    v"
+        )
+        .unwrap();
+        for extra in 0..80 {
+            writeln!(
+                wide_overflow,
+                "def trailing{extra} :: i8 -> i8 = \\v -> id v"
+            )
+            .unwrap();
+        }
+        let seq_wide_err = run_with_threads(&[("Main.tz", &wide_overflow)], 1, true).unwrap_err();
+        assert_eq!(seq_wide_err.diagnostics[0].code, "E1017");
+        for threads in [2, 3, 8] {
+            let par_wide_err =
+                run_with_threads(&[("Main.tz", &wide_overflow)], threads, true).unwrap_err();
+            assert_eq!(
+                par_wide_err, seq_wide_err,
+                "wide frontier E1017 diagnostic diverged at {threads} threads"
+            );
+        }
     }
 }

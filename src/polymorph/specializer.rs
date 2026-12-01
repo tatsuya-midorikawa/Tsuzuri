@@ -7,6 +7,9 @@ use std::sync::{Mutex, PoisonError};
 /// small programs such as `hello`: PB21 S3).
 const SPECIALIZE_PER_WORKER: usize = 16;
 const SPECIALIZE_CHUNK: usize = 8;
+/// Maximum instances lowered per parallel sub-batch before replaying onto `Specializer`, bounding
+/// peak retained bodies/events on wide frontiers and enforcing `MAX_SPECIALIZATIONS` promptly.
+const MAX_PARALLEL_FRONTIER_BATCH: usize = 512;
 /// High bit tagging local event placeholders emitted by parallel workers before main-thread replay.
 const LOCAL_PLACEHOLDER_BIT: usize = 1usize << (usize::BITS - 1);
 
@@ -399,10 +402,11 @@ pub(in crate::check) fn specialize_saving(
     loop {
         let mut found = BTreeSet::new();
         while next < specializer.requests.len() {
-            let frontier_len = specializer.requests.len() - next;
-            let workers = parallelism.workers(frontier_len, SPECIALIZE_PER_WORKER);
+            let remaining = specializer.requests.len() - next;
+            let batch_len = remaining.min(MAX_PARALLEL_FRONTIER_BATCH);
+            let workers = parallelism.workers(batch_len, SPECIALIZE_PER_WORKER);
             if workers < 2 {
-                let end = next + frontier_len;
+                let end = next + batch_len;
                 while next < end {
                     let (id, types) = specializer.requests[next].clone();
                     // Every specialization of such a function would request a larger one.
@@ -443,7 +447,7 @@ pub(in crate::check) fn specialize_saving(
                 }
             } else {
                 let start = next;
-                let taken_bodies: Vec<Mutex<Option<TypedExpr>>> = (0..frontier_len)
+                let taken_bodies: Vec<Mutex<Option<TypedExpr>>> = (0..batch_len)
                     .map(|offset| {
                         let (id, _) = &specializer.requests[start + offset];
                         let template = &mut specializer.templates[*id];
@@ -457,13 +461,14 @@ pub(in crate::check) fn specialize_saving(
                         }
                     })
                     .collect();
-                let mut outcomes = Vec::with_capacity(frontier_len);
+                let mut outcomes = Vec::with_capacity(batch_len);
                 {
                     let specializer_ref = &specializer;
                     let wrapping_ref = &wrapping_calls;
                     let bodies_ref = &taken_bodies;
+                    let mut tracker = BatchLimitTracker::default();
                     crate::parallel::ordered_for_each(
-                        frontier_len,
+                        batch_len,
                         workers,
                         SPECIALIZE_CHUNK,
                         None,
@@ -504,11 +509,16 @@ pub(in crate::check) fn specialize_saving(
                                 result,
                             }
                         },
-                        |_, item| {
+                        |offset, item| {
                             let outcome = item.get();
-                            let is_err = outcome.result.is_err();
+                            let stop = outcome.result.is_err()
+                                || tracker.exceeds_limits(
+                                    specializer_ref,
+                                    start + offset,
+                                    &outcome.events,
+                                );
                             outcomes.push(outcome);
-                            if is_err {
+                            if stop {
                                 ControlFlow::Break(())
                             } else {
                                 ControlFlow::Continue(())
@@ -516,6 +526,7 @@ pub(in crate::check) fn specialize_saving(
                         },
                     );
                 }
+                let processed = outcomes.len();
                 for (offset, outcome) in outcomes.into_iter().enumerate() {
                     let instance = start + offset;
                     specializer.instantiating = Some(instance);
@@ -546,7 +557,8 @@ pub(in crate::check) fn specialize_saving(
                     specializer.functions.push(function);
                     call_graph.push(callees);
                 }
-                next = start + frontier_len;
+                debug_assert_eq!(processed, batch_len);
+                next = start + processed;
             }
         }
         if !found.is_empty() {
@@ -1925,6 +1937,103 @@ struct ParallelOutcome {
     result: Result<(CheckedFunction, BTreeSet<Type>), Diagnostic>,
 }
 
+#[derive(Default)]
+struct BatchLimitTracker {
+    new_requests: BTreeSet<(usize, Vec<Type>)>,
+    new_adapters: BTreeSet<(usize, usize, Type)>,
+    new_intrinsics: BTreeSet<(usize, usize, Type)>,
+    new_quoted: BTreeSet<Type>,
+    new_to_strings: BTreeSet<Type>,
+    added_count: usize,
+    saw_dyn_of: bool,
+}
+
+impl BatchLimitTracker {
+    /// Returns `true` when replaying `events` at `instance` is guaranteed to fail with a
+    /// specialization-limit or lineage-growth diagnostic, allowing `ordered_for_each` to stop
+    /// scheduling later frontier chunks immediately.
+    fn exceeds_limits(
+        &mut self,
+        specializer: &Specializer<'_>,
+        instance: usize,
+        events: &[PendingEvent],
+    ) -> bool {
+        let ceiling = specializer.base_count + specializer.limits.total;
+        for event in events {
+            match event {
+                PendingEvent::Request { id, types, .. } => {
+                    let key = (*id, types.clone());
+                    if !specializer.keys.contains_key(&key) && self.new_requests.insert(key) {
+                        if !self.saw_dyn_of {
+                            let size = types
+                                .iter()
+                                .map(|ty| type_size(ty).unwrap_or(usize::MAX))
+                                .fold(0, usize::saturating_add);
+                            let mut growth = 0;
+                            let mut ancestor = Some(instance);
+                            for _ in 0..MAX_LINEAGE_WALK {
+                                let Some(index) = ancestor else {
+                                    break;
+                                };
+                                let (parent, ancestor_size) = specializer.lineage[index];
+                                growth += usize::from(
+                                    specializer.requests[index].0 == *id && ancestor_size < size,
+                                );
+                                ancestor = parent;
+                            }
+                            if growth > specializer.limits.depth {
+                                return true;
+                            }
+                        }
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::BorrowedArithmeticAdapter {
+                    class, method, ty, ..
+                } => {
+                    let key = (*class, *method, ty.clone());
+                    if !specializer.arithmetic_adapters.contains_key(&key)
+                        && self.new_adapters.insert(key)
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::IntrinsicFunction {
+                    class, method, ty, ..
+                } => {
+                    let key = (*class, *method, ty.clone());
+                    if !specializer.intrinsics.contains_key(&key) && self.new_intrinsics.insert(key)
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::QuotedDisplay { ty, .. } => {
+                    if !specializer.quoted_displays.contains_key(ty)
+                        && self.new_quoted.insert(ty.clone())
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::ToString { ty, .. } => {
+                    if !specializer.to_strings.contains_key(ty)
+                        && self.new_to_strings.insert(ty.clone())
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::DynUpcast { .. } => {}
+                PendingEvent::DynOf { .. } => {
+                    self.saw_dyn_of = true;
+                }
+            }
+            if specializer.requests.len() + self.added_count > ceiling {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 struct ParallelSink<'a, 'b> {
     snapshot: &'b Specializer<'a>,
     current: FunctionOrigin,
@@ -2318,20 +2427,10 @@ fn instantiate_body(
     }
     let types_ctx = *sink.types();
     validate_size(&function.signature.as_type(), &types_ctx, function.span)?;
-    let mut seen_drops = BTreeSet::new();
-    let mut found_drops = BTreeSet::new();
-    if collect_drops {
-        for parameter in &function.parameters {
-            drop_components(&parameter.ty, &types_ctx, &mut seen_drops, &mut found_drops);
-        }
-    }
     expression_types(&mut function.body, &mut |ty, span| {
         substitute_in_place(ty, &substitutions);
         require_concrete(ty, span)?;
         validate_size(ty, &types_ctx, span)?;
-        if collect_drops {
-            drop_components(ty, &types_ctx, &mut seen_drops, &mut found_drops);
-        }
         Ok(())
     })?;
     walk(&mut function.body, &mut |expression| {
@@ -2369,6 +2468,24 @@ fn instantiate_body(
     }
     sink.set_current(function.origin.generated(instance));
     lower_tree_with_sink(&mut function.body, sink)?;
+    let mut found_drops = BTreeSet::new();
+    if collect_drops {
+        let types_ctx = *sink.types();
+        let mut seen_drops = BTreeSet::new();
+        for parameter in &function.parameters {
+            drop_components(&parameter.ty, &types_ctx, &mut seen_drops, &mut found_drops);
+        }
+        drop_components(
+            &function.signature.as_type(),
+            &types_ctx,
+            &mut seen_drops,
+            &mut found_drops,
+        );
+        expression_types(&mut function.body, &mut |ty, _| {
+            drop_components(ty, &types_ctx, &mut seen_drops, &mut found_drops);
+            Ok(())
+        })?;
+    }
     function.type_parameters.clear();
     function.constraints.clear();
     function.members.clear();
