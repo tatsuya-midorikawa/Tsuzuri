@@ -501,3 +501,207 @@ test('a clean saved document whose file is unlinked before its folder is removed
 	} finally { await stubbed.dispose(); }
 });
 
+test('workflow run results survive Windows NTFS ChangeTime, missing-file late events, and ignored paths, while clearing on real changes', async () => {
+	interface WatcherStub {
+		pattern: unknown;
+		created: ((uri: Uri) => void)[];
+		changed: ((uri: Uri) => void)[];
+		deleted: ((uri: Uri) => void)[];
+		dispose: () => void;
+	}
+	const runScenario = async (platform: 'win32' | 'linux') => {
+		const sep = platform === 'win32' ? '\\' : '/';
+		const workspace = platform === 'win32' ? 'c:\\w\\packages' : '/w/packages';
+		const app = `${workspace}${sep}app`;
+		const libCalc = `${workspace}${sep}lib${sep}Calc.tz`;
+		const otherMain = `${workspace}${sep}other${sep}Main.tz`;
+		const appMain = `${app}${sep}Main.tz`;
+		const hiddenToml = `${workspace}${sep}.tsuzuri${sep}cache.toml`;
+		const subscriptions: { dispose: () => void }[] = [];
+		const watchers: WatcherStub[] = [];
+		const outputLines: string[] = [];
+		const diagnostics = new Map<string, unknown[]>();
+		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
+		const stats = new Map<string, { mtimeMs: number; ctimeMs: number } | Error>();
+		const vscodeStub = {
+			Uri: { file: (fsPath: string): Uri => ({ fsPath, scheme: 'file' }), joinPath: (base: Uri, ...parts: string[]): Uri => ({ fsPath: [base.fsPath, ...parts].join(sep), scheme: 'file' }) },
+			RelativePattern: class { constructor(public base: string, public pattern: string) {} },
+			Range: class {
+				start: { line: number; character: number };
+				end: { line: number; character: number };
+				constructor(sl: number, sc: number, el: number, ec: number) { this.start = { line: sl, character: sc }; this.end = { line: el, character: ec }; }
+			},
+			Diagnostic: class {
+				source?: string;
+				code?: string;
+				constructor(public range: unknown, public message: string, public severity: number) {}
+			},
+			DiagnosticSeverity: { Error: 0, Warning: 1 },
+			TaskScope: { Workspace: 1 },
+			TaskGroup: { Test: 1, Build: 2 },
+			TaskRevealKind: { Always: 1 },
+			TaskPanelKind: { Dedicated: 1 },
+			DebugConfigurationProviderTriggerKind: { Dynamic: 2 },
+			Disposable: class { constructor(private fn: () => void) {} dispose() { this.fn(); } },
+			languages: {
+				createDiagnosticCollection: () => ({
+					set: (target: Uri, entries: unknown[]) => { diagnostics.set(target.fsPath, entries); },
+					delete: (target: Uri) => { diagnostics.delete(target.fsPath); },
+					dispose: () => {},
+				}),
+				getDiagnostics: () => [],
+			},
+			workspace: {
+				workspaceFolders: [{ uri: { fsPath: workspace, scheme: 'file' }, name: 'packages', index: 0 }],
+				getWorkspaceFolder: (target: Uri) => core.inRoot(workspace, target.fsPath, platform) ? { uri: { fsPath: workspace, scheme: 'file' } } : undefined,
+				getConfiguration: () => ({ get: (_k: string, fallback: unknown) => fallback }),
+				createFileSystemWatcher: (pattern: unknown) => {
+					const watcher: WatcherStub = { pattern, created: [], changed: [], deleted: [], dispose() {} };
+					watchers.push(watcher);
+					return {
+						onDidCreate: (fn: (uri: Uri) => void) => { watcher.created.push(fn); return { dispose() {} }; },
+						onDidChange: (fn: (uri: Uri) => void) => { watcher.changed.push(fn); return { dispose() {} }; },
+						onDidDelete: (fn: (uri: Uri) => void) => { watcher.deleted.push(fn); return { dispose() {} }; },
+						dispose: () => {},
+					};
+				},
+				onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+				onDidChangeTextDocument: () => ({ dispose() {} }),
+			},
+			tasks: { registerTaskProvider: () => ({ dispose() {} }) },
+			commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => undefined },
+			debug: { registerDebugConfigurationProvider: () => ({ dispose() {} }) },
+			window: { showErrorMessage: async () => undefined },
+			extensions: { getExtension: () => undefined, onDidChange: () => ({ dispose() {} }) },
+		};
+		const loaded = load('workflow', {
+			vscode: vscodeStub,
+			'./core': core,
+			'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
+		}, { setTimeout, clearTimeout });
+		const workflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: workspace, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine: (line: string) => outputLines.push(line), append() {}, show() {} },
+			{
+				platform,
+				now: () => now,
+				statFile: async (target: string) => {
+					const entry = stats.get(target);
+					if (entry instanceof Error) { throw entry; }
+					if (!entry) { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }
+					return entry;
+				},
+				trace: true,
+			},
+		);
+		const sourceWatcher = watchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
+		const emitSourceChange = async (target: string) => {
+			sourceWatcher.changed.forEach(fn => fn({ fsPath: target, scheme: 'file' }));
+			await settle();
+		};
+		const externalDiag = `${JSON.stringify({ severity: 'warning', code: 'W1001', message: 'unused', path: libCalc, span: { start: 0, end: 1 } })}\n`;
+		const rootDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: appMain, span: { start: 0, end: 1 } })}\n`;
+
+		try {
+			// 1. Pre-run save (mtimeMs == 1015 == started), plus NTFS ChangeTime advancing to 3500 ms without content edit:
+			//    on Windows (`win32`) the diagnostic stays; on POSIX (`linux`) `ctimeMs` counts as a move and drops/clears it.
+			const start1 = workflow.begin([app]);
+			stats.set(appMain, { mtimeMs: 1015.8, ctimeMs: 1015.8 });
+			await emitSourceChange(appMain);
+			await workflow.publishDiagnostics(app, rootDiag, start1);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+
+			const start2 = workflow.begin([app]);
+			stats.set(otherMain, { mtimeMs: 1015.2, ctimeMs: 3500.9 });
+			await emitSourceChange(otherMain);
+			await workflow.publishDiagnostics(app, externalDiag, start2);
+			if (platform === 'win32') {
+				assert.equal(diagnostics.get(libCalc)?.length, 1);
+			} else {
+				assert.equal(diagnostics.get(libCalc), undefined);
+			}
+
+			// 2. Delayed watcher event for an already-deleted file (`ENOENT`) and for an ignored `.tsuzuri/` file:
+			//    neither fabricates `now` to drop or clear an external result.
+			now = 4000;
+			const start3 = workflow.begin([app]);
+			await emitSourceChange(`${workspace}${sep}deleted${sep}Gone.tz`);
+			stats.set(hiddenToml, { mtimeMs: 9999, ctimeMs: 9999 });
+			await emitSourceChange(hiddenToml);
+			await workflow.publishDiagnostics(app, externalDiag, start3);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			assert.ok(workflow.trace.some((line: string) => line.includes('stat-missing') && line.includes('Gone.tz')));
+
+			// 3. Real content write (`mtimeMs` > `shown`) clears the external diagnostic and records the reason in `trace`.
+			stats.set(otherMain, { mtimeMs: 4050, ctimeMs: 4050 });
+			await emitSourceChange(otherMain);
+			assert.equal(diagnostics.get(libCalc), undefined);
+			assert.ok(workflow.trace.some((line: string) => line.includes('clear') && line.includes('write-outside') && line.includes('Main.tz')));
+
+			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run and records `stat-error` + `drop`.
+			now = 5000;
+			const start4 = workflow.begin([app]);
+			stats.set(appMain, Object.assign(new Error('denied'), { code: 'EACCES' }));
+			await emitSourceChange(appMain);
+			await workflow.publishDiagnostics(app, rootDiag, start4);
+			assert.equal(diagnostics.get(appMain), undefined);
+			assert.ok(workflow.trace.some((line: string) => line.includes('stat-error') && line.includes('EACCES')));
+			assert.ok(workflow.trace.some((line: string) => line.includes('drop') && line.includes('written(')));
+			assert.equal(outputLines.length, workflow.trace.length);
+		} finally {
+			subscriptions.forEach(item => item.dispose());
+		}
+	};
+	await runScenario('win32');
+	await runScenario('linux');
+
+	// Verify the real OS file-system clock probe (`clockNow` without `env.now`) aligns with disk writes and cleans up its probe file.
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), 'tsuzuri-clock-test-'));
+	const subscriptions: { dispose: () => void }[] = [];
+	try {
+		const vscodeReal = {
+			Uri: { file: (fsPath: string): Uri => ({ fsPath, scheme: 'file' }), joinPath: (base: Uri, ...parts: string[]): Uri => ({ fsPath: path.join(base.fsPath, ...parts), scheme: 'file' }) },
+			RelativePattern: class { constructor(public base: string, public pattern: string) {} },
+			Range: class { constructor(public sl: number, public sc: number, public el: number, public ec: number) {} },
+			Diagnostic: class { constructor(public range: unknown, public message: string, public severity: number) {} },
+			DiagnosticSeverity: { Error: 0, Warning: 1 },
+			TaskScope: { Workspace: 1 }, TaskGroup: { Test: 1, Build: 2 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
+			DebugConfigurationProviderTriggerKind: { Dynamic: 2 },
+			Disposable: class { constructor(private fn: () => void) {} dispose() { this.fn(); } },
+			languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }), getDiagnostics: () => [] },
+			workspace: {
+				workspaceFolders: [],
+				getWorkspaceFolder: () => undefined,
+				getConfiguration: () => ({ get: (_k: string, fallback: unknown) => fallback }),
+				createFileSystemWatcher: () => ({ onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} }),
+				onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+				onDidChangeTextDocument: () => ({ dispose() {} }),
+			},
+			tasks: { registerTaskProvider: () => ({ dispose() {} }) },
+			commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => undefined },
+			debug: { registerDebugConfigurationProvider: () => ({ dispose() {} }) },
+			window: { showErrorMessage: async () => undefined },
+			extensions: { getExtension: () => undefined, onDidChange: () => ({ dispose() {} }) },
+		};
+		const loaded = load('workflow', {
+			vscode: vscodeReal,
+			'./core': core,
+			'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
+		}, { setTimeout, clearTimeout });
+		const workflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+		);
+		const probeTarget = path.join(tempDir, 'Main.tz');
+		const { writeFile: fsWrite, stat: fsStat } = await import('node:fs/promises');
+		await fsWrite(probeTarget, 'def x :: i64 = 1\n');
+		const fileStamped = core.stampedFileTime(await fsStat(probeTarget));
+		const runStart = workflow.begin([tempDir]);
+		assert.ok(runStart.started >= fileStamped, `expected started (${runStart.started}) >= fileStamped (${fileStamped})`);
+	} finally {
+		subscriptions.forEach(item => item.dispose());
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+

@@ -1,8 +1,21 @@
+import { closeSync, fstatSync, openSync, unlinkSync, writeSync } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, supportsDebug } from './core';
+import { Action, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isMissingError, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, stampedFileTime, supportsDebug } from './core';
 import { runCompiler, toolchain } from './toolchain';
+
+let clockProbeId = 0;
+const clockProbeByte = Buffer.of(0);
+
+/** Overrides for unit tests of `registerWorkflow`. */
+export interface WorkflowEnvironment {
+	platform?: string;
+	now?: () => number;
+	statFile?: (file: string) => Promise<{ mtimeMs: number; ctimeMs: number }>;
+	trace?: boolean;
+}
 
 /**
  * A run of the compiler in a project root (`begin`): the root's change numbers just before it started, which its result
@@ -25,9 +38,13 @@ interface RootResult {
 	external: boolean;
 	shown: number;
 	changed: number;
+	changedBy?: string;
 	outside: number;
+	outsideBy?: string;
 	written: number;
+	writtenBy?: string;
 	writtenOutside: number;
+	writtenOutsideBy?: string;
 	watcher: vscode.FileSystemWatcher;
 }
 
@@ -119,7 +136,39 @@ export function reportError(error: unknown, output: vscode.OutputChannel) {
 	void vscode.window.showErrorMessage(String(error));
 }
 
-export function registerWorkflow(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
+export function registerWorkflow(context: vscode.ExtensionContext, output: vscode.OutputChannel, env: WorkflowEnvironment = {}) {
+	const platform = env.platform ?? process.platform;
+	const paths = platform === 'win32' ? path.win32 : path.posix;
+	const statFile = env.statFile ?? stat;
+	const trace: string[] = [];
+	const tracing = () => env.trace ?? (process.env.TSUZURI_TRACE_WORKFLOW === '1'
+		|| vscode.workspace.getConfiguration('tsuzuri').get<boolean>('traceWorkflow', false));
+	const recordTrace = (message: string) => {
+		if (!tracing()) { return; }
+		const line = `[workflow ${new Date().toISOString()}] ${message}`;
+		if (trace.length >= 500) { trace.shift(); }
+		trace.push(line);
+		output.appendLine(line);
+	};
+	let clockFd: number | undefined;
+	let clockPath: string | undefined;
+	/**
+	 * Reads the file system's own modification-time clock so `begin` compares on the same clock as `stamped`: on Windows
+	 * Server VMs, NTFS `LastWriteTime` can differ from V8's `Date.now()` by up to one 15.6 ms system-timer tick (G42).
+	 */
+	const clockNow = (): number => {
+		if (env.now) { return env.now(); }
+		try {
+			if (clockFd === undefined) {
+				clockPath = path.join(os.tmpdir(), `tsuzuri-clock-${process.pid}-${++clockProbeId}`);
+				clockFd = openSync(clockPath, 'w+');
+			}
+			writeSync(clockFd, clockProbeByte, 0, 1, 0);
+			return stampedFileTime(fstatSync(clockFd), platform);
+		} catch {
+			return Date.now();
+		}
+	};
 	const diagnostics = vscode.languages.createDiagnosticCollection('tsuzuri-build');
 	// A workspace folder bounds the roots of its files (G40 D1). This listener comes before those of testing and of the
 	// language servers, which read the roots again.
@@ -143,23 +192,33 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				// folders (`tsuzuri.projectPath`, an absolute `project` of a debug configuration).
 				watcher: vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**')),
 			};
-			created.watcher.onDidDelete(uri => { if (affectsRoot(root, uri.fsPath)) { created.changed = ++changes; clear(created); } });
-			const write = (uri: vscode.Uri) => { if (projectFile(uri.fsPath) && affectsRoot(root, uri.fsPath)) { stamped(uri); } };
+			created.watcher.onDidDelete(uri => {
+				if (affectsRoot(root, uri.fsPath, platform)) {
+					created.changed = ++changes;
+					created.changedBy = `delete:${uri.fsPath}`;
+					clear(root, created, `delete-in-root file=${uri.fsPath} epoch=${created.changed}`);
+				}
+			});
+			const write = (uri: vscode.Uri) => { if (projectFile(uri.fsPath) && affectsRoot(root, uri.fsPath, platform)) { stamped(uri); } };
 			created.watcher.onDidCreate(write);
 			created.watcher.onDidChange(write);
 			roots.set(root, state = created);
 		}
 		return state;
 	}
-	function clear(state: RootResult) {
+	function clear(root: string, state: RootResult, reason?: string) {
+		if (reason && state.uris.length) {
+			recordTrace(`clear root=${root} uris=${state.uris.length} external=${state.external} shown=${state.shown} reason=${reason}`);
+		}
 		for (const uri of state.uris) { diagnostics.delete(uri); }
 		state.uris = [];
 		state.external = false;
 	}
 	/** A change outside the root, which every source outside the root can cause in a result there (G39 spec 3). */
-	function changedOutside(state: RootResult) {
+	function changedOutside(root: string, state: RootResult, by: string) {
 		state.outside = ++changes;
-		if (state.external) { clear(state); }
+		state.outsideBy = by;
+		if (state.external) { clear(root, state, `outside ${by} epoch=${state.outside}`); }
 	}
 	/**
 	 * An edit of `file` in the editor (G39 spec 3) changes the roots that contain it, and when it is a Tsuzuri source, also
@@ -167,10 +226,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 */
 	function edited(file: string, source: boolean) {
 		for (const [root, state] of roots) {
-			if (inRoot(root, file)) {
+			if (inRoot(root, file, platform)) {
 				state.changed = ++changes;
-				clear(state);
-			} else if (source) { changedOutside(state); }
+				state.changedBy = `edit:${file}`;
+				clear(root, state, `edit-in-root file=${file} epoch=${state.changed}`);
+			} else if (source) { changedOutside(root, state, `edit:${file}`); }
 		}
 	}
 	/**
@@ -178,14 +238,17 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * before it, whether shown or still running; it is not a change for a run that started after it, which read it. The
 	 * saveAll before a run can reach the watcher after the run has started, or after its result is shown.
 	 */
-	function written(file: string, time: number) {
+	function written(file: string, time: number, detail: string) {
 		for (const [root, state] of roots) {
-			if (inRoot(root, file)) {
-				state.written = Math.max(state.written, time);
-				if (time > state.shown) { clear(state); }
+			if (inRoot(root, file, platform)) {
+				if (!affectsRoot(root, file, platform)) { continue; }
+				if (time >= state.written) { state.written = time; state.writtenBy = `${file} (${detail})`; }
+				if (time > state.shown) { clear(root, state, `write-in-root file=${file} time=${time} (${detail}) shown=${state.shown}`); }
 			} else {
-				state.writtenOutside = Math.max(state.writtenOutside, time);
-				if (state.external && time > state.shown) { clear(state); }
+				if (time >= state.writtenOutside) { state.writtenOutside = time; state.writtenOutsideBy = `${file} (${detail})`; }
+				if (state.external && time > state.shown) {
+					clear(root, state, `write-outside file=${file} time=${time} (${detail}) shown=${state.shown}`);
+				}
 			}
 		}
 	}
@@ -194,9 +257,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * after it leaves the saved files that the compiler reads behind the editor. `publishDiagnostics` takes the result; a
 	 * root that the run finds later (`track`) shares the start.
 	 */
-	function begin(roots: readonly string[]): RunStart {
-		for (const root of roots) { rootState(root); }
-		return { epoch: changes, started: Date.now() };
+	function begin(startedRoots: readonly string[]): RunStart {
+		for (const root of startedRoots) { rootState(root); }
+		const started = clockNow();
+		recordTrace(`begin roots=[${startedRoots.join(', ')}] epoch=${changes} started=${started} wall=${Date.now()}`);
+		return { epoch: changes, started };
 	}
 	/**
 	 * Starts following the changes of `root`, a root of a run that found it after its start. The edits and deletions
@@ -205,21 +270,43 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 */
 	function track(root: string) { rootState(root); }
 	// VS Code 1.103 on macOS can report the saveAll before a run as a creation, so a creation counts by the file's times
-	// like a change. The status change time is new after a move, which keeps the modification time.
+	// like a change. On POSIX, the status change time is new after a move, which keeps the modification time; on Windows,
+	// NTFS ChangeTime advances on metadata updates without content changes (G42), so `stampedFileTime` uses `mtimeMs`.
+	// A delayed event for a file that was already deleted (`ENOENT`/`ENOTDIR`) is ignored: `onDidDelete` already counted
+	// the deletion when it happened, and fabricating `now` here would invalidate a later run (G42).
 	const stamped = (uri: vscode.Uri) => {
-		void stat(uri.fsPath).then(info => Math.trunc(Math.max(info.mtimeMs, info.ctimeMs)), () => Date.now())
-			.then(time => written(uri.fsPath, time));
+		void statFile(uri.fsPath).then(
+			info => {
+				const time = stampedFileTime(info, platform);
+				written(uri.fsPath, time, `mtimeMs=${info.mtimeMs} ctimeMs=${info.ctimeMs}`);
+			},
+			error => {
+				const code = (error as NodeJS.ErrnoException)?.code ?? String(error);
+				if (isMissingError(error)) {
+					recordTrace(`stat-missing file=${uri.fsPath} code=${code}`);
+					return;
+				}
+				const fallback = clockNow() + 1;
+				recordTrace(`stat-error file=${uri.fsPath} code=${code} fallback=${fallback}`);
+				written(uri.fsPath, fallback, `stat-error=${code}`);
+			},
+		);
+	};
+	const watchSource = (uri: vscode.Uri) => {
+		const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+		if (folder && !affectsRoot(folder, uri.fsPath, platform)) { return; }
+		stamped(uri);
 	};
 	const sources = vscode.workspace.createFileSystemWatcher(`**/${sourceFiles}`);
 	// Each root's own watcher sees the deletions under it; this one sees those outside it, where a path dependency's
 	// deleted folder also arrives as one event. Names that module discovery does not read are left out, as under a root.
 	const removals = vscode.workspace.createFileSystemWatcher('**', true, true, false);
-	context.subscriptions.push(sources, sources.onDidCreate(stamped), sources.onDidChange(stamped), removals,
+	context.subscriptions.push(sources, sources.onDidCreate(watchSource), sources.onDidChange(watchSource), removals,
 		removals.onDidDelete(uri => {
 			const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
-			if (folder && !affectsRoot(folder, uri.fsPath)) { return; }
+			if (folder && !affectsRoot(folder, uri.fsPath, platform)) { return; }
 			for (const [root, state] of roots) {
-				if (!inRoot(root, uri.fsPath)) { changedOutside(state); }
+				if (!inRoot(root, uri.fsPath, platform)) { changedOutside(root, state, `delete:${uri.fsPath}`); }
 			}
 		}),
 		vscode.workspace.onDidChangeTextDocument(event => {
@@ -228,15 +315,25 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(event => {
 			for (const [root, state] of roots) {
-				if (event.removed.some(folder => inRoot(folder.uri.fsPath, root))) {
+				if (event.removed.some(folder => inRoot(folder.uri.fsPath, root, platform))) {
 					removed.set(root, ++changes);
-					clear(state);
+					clear(root, state, `workspace-folder-removed epoch=${changes}`);
 					state.watcher.dispose();
 					roots.delete(root);
 				}
 			}
 		}),
-		new vscode.Disposable(() => { for (const state of roots.values()) { state.watcher.dispose(); } }),
+		new vscode.Disposable(() => {
+			for (const state of roots.values()) { state.watcher.dispose(); }
+			if (clockFd !== undefined) {
+				try { closeSync(clockFd); } catch { /* ignore */ }
+				clockFd = undefined;
+			}
+			if (clockPath !== undefined) {
+				try { unlinkSync(clockPath); } catch { /* ignore */ }
+				clockPath = undefined;
+			}
+		}),
 	);
 	let debuggerInstallation: PromiseLike<void> | undefined;
 	async function ensureDebugger() {
@@ -283,7 +380,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		const real = await realpath(root).catch(() => root);
 		for (const record of jsonLines(text)) {
 			if (typeof record.path !== 'string' || typeof record.message !== 'string') { continue; }
-			const file = rootSpelling(root, real, path.resolve(root, plainPath(record.path)));
+			const file = rootSpelling(root, real, paths.resolve(root, plainPath(record.path)), platform);
 			let range = new vscode.Range(0, 0, 0, 0);
 			try {
 				const source = await readFile(file);
@@ -303,10 +400,20 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		// A change since the run started makes its result stale (G39 spec 3). A result in a file outside the root depends
 		// on every source outside the root, since any of them can cause it.
 		const state = roots.get(root);
-		const external = [...grouped.keys()].some(file => !inRoot(root, file));
-		if (!state || state.changed > start.epoch || (removed.get(root) ?? 0) > start.epoch || state.written > start.started
-			|| external && (state.outside > start.epoch || state.writtenOutside > start.started)) { return; }
-		clear(state);
+		const external = [...grouped.keys()].some(file => !inRoot(root, file, platform));
+		const removedAt = removed.get(root) ?? 0;
+		const dropReason = !state ? 'missing-root'
+			: state.changed > start.epoch ? `changed(${state.changed}>${start.epoch} by ${state.changedBy ?? '?'})`
+				: removedAt > start.epoch ? `removed(${removedAt}>${start.epoch})`
+					: state.written > start.started ? `written(${state.written}>${start.started} by ${state.writtenBy ?? '?'})`
+						: external && state.outside > start.epoch ? `outside(${state.outside}>${start.epoch} by ${state.outsideBy ?? '?'})`
+							: external && state.writtenOutside > start.started ? `writtenOutside(${state.writtenOutside}>${start.started} by ${state.writtenOutsideBy ?? '?'})`
+								: undefined;
+		if (!state || dropReason) {
+			recordTrace(`drop root=${root} files=${grouped.size} external=${external} epoch=${start.epoch} started=${start.started} reason=${dropReason}`);
+			return;
+		}
+		clear(root, state);
 		state.shown = start.started;
 		const position = (item: vscode.Diagnostic) => ({
 			code: typeof item.code === 'object' ? String(item.code.value) : item.code === undefined ? undefined : String(item.code),
@@ -322,6 +429,15 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			state.uris.push(uri);
 		}
 		state.external = external;
+		recordTrace(`publish root=${root} uris=${state.uris.length} external=${external} epoch=${start.epoch} shown=${state.shown}`);
+		// Ensure the file-system clock has advanced past `shown` before returning so any file written after this run
+		// completes receives a timestamp strictly greater than `shown`, even when a fast failure took less than one OS tick.
+		if (!env.now && state.uris.length) {
+			const deadline = Date.now() + 30;
+			while (clockNow() <= state.shown && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 2));
+			}
+		}
 	}
 
 	async function task(action: Action, root: string, definition?: vscode.TaskDefinition): Promise<vscode.Task> {
@@ -452,5 +568,5 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			} catch (error) { reportError(error, output); }
 		}),
 	);
-	return { begin, track, publishDiagnostics, ensureDebugger };
+	return { begin, track, publishDiagnostics, ensureDebugger, trace };
 }

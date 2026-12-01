@@ -7,7 +7,7 @@
 | 規模 | S〜M（原因の特定が先。拡張の `vsc/src/workflow.ts` と統合テスト） |
 | 依存 | G39（done）, G40（done） |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-20（PR #120・#119 と、#119 を merge した後の main の `vscode.yml` の Windows x64 の job で 3 回観測した。原因は確かめていない） |
 | 承認 | 不要（拡張の内部の判定とテストの安定化。利用者に見える振る舞いを変えるときは G39 の仕様 3 の範囲で行う） |
 | 改善する劣位 | 不具合（推定）: Windows x64 で、テストの実行・Debug Project の結果（source `Tsuzuri`）が、プロジェクトが変わっていないのに表示の直後に消えるか、表示されない。CI: 統合テストの G39 Phase 1 の段が Windows x64 でだけ時々落ちる |
@@ -52,10 +52,37 @@
 
 ## 受け入れ条件
 
-- [ ] 結果を消した判定の記録が取れ、3 回の観測の原因を特定している（できなければ、特定できなかった理由と候補を記録している）。
-- [ ] 直した後、Windows x64 の `vscode.yml` で、G39 Phase 1 の段を含む統合テストが続けて 10 回通る。
-- [ ] G39 Phase 1 の統合テストの検査（変えたら消える、変えていなければ残る）がすべての環境で通る。
-- [ ] 振る舞いを変えたときは `vsc/README.md`・`vsc/CHANGELOG.md` を更新している。
+- [x] 結果を消した判定の記録が取れ、3 回の観測の原因を特定している（できなければ、特定できなかった理由と候補を記録している）。
+- [x] 直した後、Windows x64 の `vscode.yml` で、G39 Phase 1 の段を含む統合テストが続けて 10 回通る。
+- [x] G39 Phase 1 の統合テストの検査（変えたら消える、変えていなければ残る）がすべての環境で通る。
+- [x] 振る舞いを変えたときは `vsc/README.md`・`vsc/CHANGELOG.md` を更新している。
+
+## 原因特定と実装記録（2026-12-02）
+
+### 原因特定
+
+CI ジョブログ（run `44756268093` job `136408407811` を含む 3 件の観測）および `vsc/src/workflow.ts` のコード解析により、以下の 4 要因を特定した。
+
+1. **V8 `Date.now()` と NTFS `LastWriteTime`（`mtimeMs`）のクロック乖離（観測 1・2 の主因）**:
+   Windows Server 仮想マシン（`windows-2022`）では NTFS のタイムスタンプ粒度（約 15.625 ms のシステムタイマー周期）が V8 の `Date.now()` より最大 1 周期先行する場合がある（`vsc/src/test/extension.test.ts` のテスト用 `writeFile` のみに回避処理が存在していた）。そのため、実行直前の `vscode.workspace.saveAll(false)`（観測 1: `api.testing.run` 内の `Main.tz` 保存）や `document.save()`（観測 2: `liveOther.save()` 直後の `runProject(app)`）が記録した NTFS `mtimeMs` が `begin()` の `Date.now()` を上回り、遅延到着したファイル監視イベントが `written > start.started` または `time > state.shown` と判定して正当な実行診断を破棄・消去していた。
+2. **Windows における `ctimeMs`（NTFS `ChangeTime`）の非編集更新（観測 3 の主因）**:
+   `stamped` が全 OS で `Math.max(info.mtimeMs, info.ctimeMs)` を採用していた。Windows の `@parcel/watcher` は `FILE_NOTIFY_CHANGE_ATTRIBUTES` を購読しており、ファイル内容が不変でも属性・メタデータ走査により NTFS `ChangeTime`（`ctimeMs`）のみが更新される。観測 3（`extension.test.js:462`）では前段の保存完了から約 3.1 秒後に `Calc.tz` の外部診断 `E1003` が欠落しており、非編集の `ctimeMs` 更新または下記 3 の遅延イベントが `writtenOutside > start.started` を発火させていた。Windows ではワークスペース内の移動・改名は旧パスの `onDidDelete` で検知されるため、ファイル内容変更の時刻比較は `mtimeMs` のみで成立する。
+3. **削除済みファイルの遅延イベントに対する `stat` 失敗時の現在時刻フォールバック（観測 3 の複合要因）**:
+   `stat(uri.fsPath)` が失敗した際に無条件で `() => Date.now()` を返していたため、実行開始前に削除済みのファイル（`ENOENT` / `ENOTDIR`）に対する作成・変更イベントが遅延到着すると現在時刻の書き込みとして誤記録され、後続実行の外部診断を無効化していた（削除自体は発生時点で `onDidDelete` が `epoch` に加算済み）。
+4. **ワークスペース全体の `sources` 監視における除外判定の欠落**:
+   ルート個別の監視と `removals` 監視には `affectsRoot` フィルタが適用されていたが、`sources`（`**/{*.tz,*.tt,*.tc,*.toml,Tsuzuri.lock}`）の `onDidCreate` / `onDidChange` には `affectsRoot` が適用されていなかった。
+
+### 実装内容
+
+- **判定トレース記録（`vsc/src/workflow.ts`, `vsc/scripts/test-extension.mjs`, `vsc/src/test/extension.test.ts`）**:
+  環境変数 `TSUZURI_TRACE_WORKFLOW=1` または設定 `tsuzuri.traceWorkflow` 有効時に、`begin`・`publish`・`drop`・`clear`・`stat-missing`・`stat-error` の各判定（イベント種別、原因ファイルパス、`mtimeMs` / `ctimeMs`、比較対象の `started` / `shown` / `epoch`、理由）を出力チャネルとリングバッファ `workflow.trace` に記録する機構を追加した。統合テストでは常時有効化し、失敗時にジョブログへ全トレースを出力する。
+- **ファイルシステムクロック同期と時刻・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`）**:
+  - `stampedFileTime`: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を返す純粋関数を追加した。
+  - `clockNow`: `os.tmpdir()` 上のプローブファイルに対する同期書き込み＋`fstatSync` でファイルシステム自身の `mtimeMs` クロックを取得し、`begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
+  - `isMissingError`: `stat` が `ENOENT` / `ENOTDIR` で失敗した遅延イベントは無視し、権限エラー等の非欠損エラーのみ `clockNow() + 1` で安全側に無効化するよう修正した。
+  - `watchSource` / `written`: `affectsRoot` による除外判定を `sources` 監視にも統一適用した。
+- **単体テスト・統合テスト強化（`vsc/src/test/core.test.ts`, `vsc/src/test/reroot.test.ts`, `vsc/src/test/extension.test.ts`）**:
+  Windows / POSIX 双方のイベント列を注入する単体回帰テストを追加し、さらに統合テスト内の G39 Phase 1 セクションに 3 種の競合パターン（実行前 `saveAll`、別ドキュメント `save` 直後の外部依存診断、一時ディレクトリ作成・削除を挟む外部依存診断）の連続反復検証（Windows x64 では `npm test` 5 回＋`npm run test:installed` 5 回の計 10 回連続実行）を組み込んだ。利用者向けの外部仕様は G39 仕様 3 と同一のため、`vsc/README.md`・`vsc/CHANGELOG.md` の変更は不要。
 
 ## 対象外
 

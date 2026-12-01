@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -603,6 +603,16 @@ test('compiler byte offsets become the positions of the text that VS Code shows'
 	assert.deepEqual(at('a\u00e9b', 2), [0, 1]);
 	assert.deepEqual(at('ab\nc', 99), [1, 1]);
 	assert.deepEqual(at('ab', -5), [0, 0]);
+});
+
+test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX status-change times', () => {
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'win32'), 1000);
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'linux'), 2500);
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'darwin'), 2500);
+	assert.ok(isMissingError(Object.assign(new Error('gone'), { code: 'ENOENT' })));
+	assert.ok(isMissingError(Object.assign(new Error('not dir'), { code: 'ENOTDIR' })));
+	assert.ok(!isMissingError(Object.assign(new Error('denied'), { code: 'EACCES' })));
+	assert.ok(!isMissingError(new Error('plain')));
 });
 
 test('a run result duplicates a language server diagnostic of the same code that starts at the same position', () => {

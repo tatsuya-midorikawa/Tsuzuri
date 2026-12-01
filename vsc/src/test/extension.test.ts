@@ -1,20 +1,9 @@
 import * as assert from 'node:assert/strict';
-import { mkdir, readFile, rm, stat, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { activate } from '../extension';
 import { supportsDebug } from '../core';
-
-async function writeFile(target: string, content: string): Promise<void> {
-	await fsWriteFile(target, content);
-	// On Windows Server VMs, NTFS mtimeMs/ctimeMs can lead V8's Date.now() by up to one 15.6 ms clock tick;
-	// wait until Date.now() catches up so an immediately following run is not treated as predating this write.
-	const info = await stat(target);
-	const stamped = Math.trunc(Math.max(info.mtimeMs, info.ctimeMs));
-	while (Date.now() < stamped) {
-		await new Promise(resolve => setTimeout(resolve, 5));
-	}
-}
 
 async function waitFor<Value>(description: string, value: () => Value | undefined | Promise<Value | undefined>, timeout = 30000): Promise<Value> {
 	const deadline = Date.now() + timeout;
@@ -39,6 +28,23 @@ export async function run(): Promise<void> {
 		assert.ok(extension.extensionPath.includes(`${path.sep}extensions${path.sep}`), extension.extensionPath);
 	}
 	const api = await extension.activate();
+	try {
+		await runSuite(root, uri, document, extension.extensionPath, api);
+	} catch (error) {
+		if (api?.workflow.trace.length) {
+			console.error(`Workflow decision trace (${api.workflow.trace.length} entries):\n${api.workflow.trace.join('\n')}`);
+		}
+		throw error;
+	}
+}
+
+async function runSuite(
+	root: string,
+	uri: vscode.Uri,
+	document: vscode.TextDocument,
+	extensionPath: string,
+	api: NonNullable<Awaited<ReturnType<typeof activate>>>,
+): Promise<void> {
 	const original = document.getText();
 	const replace = async (text: string) => {
 		const edit = new vscode.WorkspaceEdit();
@@ -238,7 +244,7 @@ export async function run(): Promise<void> {
 	const completions = await vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', uri, new vscode.Position(1, 11), '.');
 	assert.ok(completions.items.some(item => item.label === 'writeln'));
 	await replace('');
-	const snippets = JSON.parse(await readFile(path.join(extension.extensionPath, 'snippets', 'tsuzuri.json'), 'utf8'));
+	const snippets = JSON.parse(await readFile(path.join(extensionPath, 'snippets', 'tsuzuri.json'), 'utf8'));
 	assert.ok(await vscode.window.activeTextEditor!.insertSnippet(new vscode.SnippetString(snippets.Function.body.join('\n'))));
 	assert.match(document.getText(), /= \\value ->/);
 	await vscode.commands.executeCommand('leaveSnippet');
@@ -452,6 +458,34 @@ export async function run(): Promise<void> {
 	assert.deepEqual(await runProject(app), passed);
 	assert.deepEqual(server(), []);
 	assert.equal(copies(calc, 'W1001').length, 1);
+	// G42: repeat the three Windows x64 race patterns (pre-run saveAll on the root, pre-run save on a sibling document
+	// before an external path-dependency warning, and background sibling directory creation/deletion before an external
+	// error) across 5 consecutive rounds in `npm test` and 5 in `npm run test:installed` (= 10 consecutive passes on
+	// `windows-2022` in `vscode.yml`).
+	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? (process.platform === 'win32' && process.arch === 'x64' ? '5' : '2'));
+	for (let round = 1; round <= g42Rounds; round++) {
+		await replace(original.replace('    let result', `    let unused = ${round}\n    let result`));
+		const roundToken = new vscode.CancellationTokenSource();
+		try {
+			assert.deepEqual(await api.testing.run(new vscode.TestRunRequest([project]), roundToken.token, 0), { passed: 1, failed: 1, errored: 0, skipped: 0 });
+		} finally { roundToken.dispose(); }
+		assert.deepEqual(vscode.languages.getDiagnostics(uri).filter(item => item.source === 'Tsuzuri').map(item => item.code), ['E2006']);
+		const transient = path.join(packages, `g42-round-${round}`);
+		await mkdir(transient, { recursive: true });
+		await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
+		await replaceText(liveOther, `${otherText}\n`);
+		await replaceText(liveOther, otherText);
+		assert.ok(await liveOther.save());
+		assert.deepEqual(await runProject(app), passed);
+		assert.deepEqual(server(), []);
+		assert.equal(copies(calc, 'W1001').length, 1);
+		await rm(transient, { recursive: true });
+		await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
+		assert.deepEqual(await runProject(app), passed);
+		assert.equal(copies(calc, 'W1001').length, 1);
+	}
+	await replace(original);
+	assert.ok(await document.save());
 	// An edit of any document under the root during the run drops its result: the root's own change number.
 	const notes = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(app, 'notes.txt')));
 	const notesText = notes.getText();

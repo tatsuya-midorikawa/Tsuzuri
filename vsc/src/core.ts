@@ -61,7 +61,8 @@ export interface RootFileSystem {
 	isRegularFile(file: string): Promise<boolean>;
 }
 
-const missing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+export const isMissingError = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+const missing = isMissingError;
 
 export const diskFileSystem: RootFileSystem = {
 	async list(directory) {
@@ -370,6 +371,16 @@ export function reportedByServer(diagnostic: { code?: string; line: number; char
 
 /** The sources, manifests, and lock file of a Tsuzuri project, as a glob of one path segment. */
 export const sourceFiles = '{*.tz,*.tt,*.tc,*.toml,Tsuzuri.lock}';
+
+/**
+ * The millisecond timestamp of a watched file's content change (`stamped` in `workflow.ts`). On POSIX, `ctimeMs` catches
+ * a file moved into a project, which keeps its `mtimeMs`. On Windows, workspace moves report `onDidDelete` on the old
+ * path, whereas NTFS `ChangeTime` (`ctimeMs`) advances on background metadata/attribute updates without content changes
+ * (G42), so Windows compares `mtimeMs` (`LastWriteTime`) alone.
+ */
+export function stampedFileTime(info: { mtimeMs: number; ctimeMs: number }, platform: string = process.platform): number {
+	return Math.trunc(platform === 'win32' ? info.mtimeMs : Math.max(info.mtimeMs, info.ctimeMs));
+}
 
 /** Whether `file` is a Tsuzuri source, manifest, or lock file (`sourceFiles`), which the extension's watchers report. */
 export function projectFile(file: string): boolean {
