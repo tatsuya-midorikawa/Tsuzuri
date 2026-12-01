@@ -73,6 +73,8 @@ test('threshold triggers and preventive violations are deterministically detecte
     );
     writeFileSync(path.join(root, 'src', 'huge.rs'), '// line\n'.repeat(THRESHOLDS.rsLinesTrigger + 5));
     writeFileSync(path.join(root, 'std', 'Huge.tz'), '// line\n'.repeat(THRESHOLDS.tzLinesTrigger + 5));
+    // Block-commented `mod orphan;` inside suite_core.rs must NOT count as registering `tests/orphan.rs`.
+    writeFileSync(path.join(root, 'tests', 'suite_core.rs'), 'mod sample;\n/*\nmod orphan;\n*/\n');
     writeFileSync(path.join(root, 'tests', 'orphan.rs'), '#[test]\nfn pin() { assert_eq!(SOURCES.len(), 84); }\n');
     // Keep `builtin_facts` in doc comments and string literals, but remove the actual call!
     writeFileSync(
@@ -119,6 +121,23 @@ test('missing compiler reports incomplete check without hiding chapter drift, an
     const report = auditRepository(root, { compilerBin: '' });
     assert.ok(report.incompleteChecks.some(c => c.id === 'gen_docs_compiler_unavailable'));
     assert.ok(report.violations.some(v => v.id === 'split_assembly_drift' && v.file === 'target/repo-kb/manifest.json'));
+
+    // Even when a compiler is supplied and `gen-docs.mjs` runs, an existing `target/gen-docs` directory is preserved untouched.
+    mkdirSync(path.join(root, 'target', 'gen-docs', 'std-doc'), { recursive: true });
+    const sentinel = path.join(root, 'target', 'gen-docs', 'std-doc', 'keep.md');
+    writeFileSync(sentinel, 'preserve-me\n');
+    writeFileSync(
+      path.join(root, 'scripts', 'gen-docs.mjs'),
+      'export function assembleChapters() { return []; }\nexport function parseStdPage() { return []; }\nexport function checkBlocks(ctx) { ctx.std(); return { checked: 1, stale: [], skipped: [] }; }\n',
+    );
+    const fakeCompiler = path.join(root, 'fake-tsuzuri.sh');
+    if (process.platform !== 'win32') {
+      writeFileSync(fakeCompiler, '#!/bin/sh\nmkdir -p "$3"\necho "# M" > "$3/Array.md"\nexit 0\n');
+      chmodSync(fakeCompiler, 0o755);
+      const reportWithBin = auditRepository(root, { compilerBin: fakeCompiler });
+      assert.equal(readFileSync(sentinel, 'utf8'), 'preserve-me\n', 'existing target/gen-docs/std-doc contents must remain untouched');
+      assert.equal(reportWithBin.incompleteChecks.some(c => c.id === 'gen_docs_compiler_unavailable'), false);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -168,7 +187,8 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
     assert.equal(failedReport.triggers.some(t => t.id === 't0_clippy_seconds_exceeded'), false);
     assert.equal(failedReport.incompleteChecks.some(c => c.id === 't0_clippy_failed'), true);
 
-    // Timeout kills the entire Cargo/descendant process tree BEFORE releasing the slot or returning.
+    // Timeout kills the entire Cargo/descendant process tree BEFORE releasing the slot or returning,
+    // even when the direct child exits immediately on SIGTERM while a SIGTERM-ignoring grandchild keeps running.
     const grandchildPidFile = path.join(root, 'grandchild.pid');
     const fakeCargoScript = path.join(root, 'fake-cargo.mjs');
     writeFileSync(
@@ -176,7 +196,8 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
       [
         'import { spawn } from "node:child_process";',
         'import { writeFileSync } from "node:fs";',
-        `const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });`,
+        'process.on("SIGTERM", () => process.exit(0));',
+        `const gc = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"], { stdio: "ignore" });`,
         `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));`,
         'setTimeout(() => {}, 30000);',
       ].join('\n'),

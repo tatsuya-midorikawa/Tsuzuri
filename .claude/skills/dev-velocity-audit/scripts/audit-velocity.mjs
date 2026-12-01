@@ -154,7 +154,7 @@ function checkCargoAndTests(root) {
     const suiteModRefs = new Set();
     for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
       if (!entry.isFile() || !/^suite_.*\.rs$/.test(entry.name)) continue;
-      const text = readFileSync(path.join(testsDir, entry.name), 'utf8');
+      const text = maskRustCommentsAndStrings(readFileSync(path.join(testsDir, entry.name), 'utf8'));
       for (const match of text.matchAll(/^\s*mod\s+([A-Za-z0-9_]+)\s*;/gm)) {
         suiteModRefs.add(match[1]);
       }
@@ -299,11 +299,73 @@ function resolveCompilerBinary(root, explicitBin) {
   };
 }
 
+const GEN_DOCS_ISOLATED_CHECK = `
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [genDocsPath, rootDir, compilerPath] = process.argv.slice(1);
+const mod = await import(pathToFileURL(genDocsPath).href);
+const tempOut = mkdtempSync(join(tmpdir(), "tz-audit-gendocs-"));
+try {
+  const run = (args) => spawnSync(compilerPath, args, {
+    cwd: rootDir,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, TSUZURI_CACHE_DIR: "", TSUZURI_KG: "0" },
+  });
+  let explain;
+  let catalog;
+  let std;
+  const context = {
+    root: rootDir,
+    hasExplain() { return (explain ??= run(["explain", "--catalog", "--json"]).status === 0); },
+    catalog() {
+      if (!catalog) {
+        const res = run(["explain", "--catalog", "--json"]);
+        if (res.status !== 0) throw new Error("explain --catalog --json failed: " + res.stderr);
+        catalog = res.stdout.split("\\n").filter(Boolean);
+      }
+      return catalog;
+    },
+    std() {
+      if (!std) {
+        const docDir = join(tempOut, "std-doc");
+        const res = run(["doc", join(rootDir, "std"), "-o", docDir]);
+        if (res.status !== 0) throw new Error("tsuzuri doc std failed: " + res.stderr);
+        const modules = {};
+        for (const file of readdirSync(docDir)) {
+          if (file.endsWith(".md") && file !== "index.md") {
+            modules[file.slice(0, -3)] = mod.parseStdPage(readFileSync(join(docDir, file), "utf8"));
+          }
+        }
+        std = modules;
+      }
+      return std;
+    },
+  };
+  const chapterStale = mod.assembleChapters ? mod.assembleChapters(rootDir, { check: true }) : [];
+  const { checked, stale, skipped } = mod.checkBlocks(context, {});
+  for (const name of skipped) console.log("skip " + name);
+  const allStale = [...chapterStale, ...stale];
+  if (allStale.length > 0) {
+    for (const report of allStale) console.error(report);
+    process.exit(1);
+  }
+  console.log("gen-docs: " + checked + " blocks checked, 0 stale");
+} finally {
+  rmSync(tempOut, { recursive: true, force: true });
+}
+`;
+
 function checkSplitScripts(root, options = {}) {
   const violations = [...checkChapterParity(root)];
   const incompleteChecks = [];
 
-  // 1. Documentation generated-block check (`scripts/gen-docs.mjs --check`).
+  // 1. Documentation generated-block check (`scripts/gen-docs.mjs`) using an isolated OS temp dir
+  // so existing `target/gen-docs` artifacts are never deleted or overwritten during an audit.
   const genDocsAbs = path.join(root, 'scripts', 'gen-docs.mjs');
   if (existsSync(genDocsAbs)) {
     const compiler = resolveCompilerBinary(root, options.compilerBin);
@@ -314,16 +376,15 @@ function checkSplitScripts(root, options = {}) {
         detail: `${compiler.missingReason}; chapter slice parity was checked, but compiler-generated doc blocks could not be verified.`,
       });
     } else {
-      const genDocsScratch = path.join(root, 'target', 'gen-docs');
-      const hadScratch = existsSync(genDocsScratch);
-      const res = spawnSync(process.execPath, [genDocsAbs, '--check', '--bin', compiler.path], {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 60_000,
-      });
-      if (!hadScratch && existsSync(genDocsScratch)) {
-        rmSync(genDocsScratch, { recursive: true, force: true });
-      }
+      const res = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', GEN_DOCS_ISOLATED_CHECK, genDocsAbs, root, compiler.path],
+        {
+          cwd: root,
+          encoding: 'utf8',
+          timeout: 60_000,
+        },
+      );
       const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
       if (res.status !== 0) {
         violations.push({
@@ -439,58 +500,76 @@ const child = spawn(cmd, args, {
   stdio: ["ignore", "ignore", "pipe"],
   detached: !isWin,
 });
+const pgid = child.pid;
 child.stderr.on("data", chunk => process.stderr.write(chunk));
 let timedOut = false;
-let closed = false;
-let killEscalation = null;
+let finishing = false;
 
-function killTree(force) {
-  if (!child.pid || closed) return;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function groupAlive() {
+  if (!pgid || isWin) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === "EPERM";
+  }
+}
+
+function signalGroup(force) {
+  if (!pgid) return;
   if (isWin) {
-    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    spawnSync("taskkill", ["/PID", String(pgid), "/T", "/F"], { stdio: "ignore" });
   } else {
     const sig = force ? "SIGKILL" : "SIGTERM";
-    try { process.kill(-child.pid, sig); } catch {}
-    try { process.kill(child.pid, sig); } catch {}
+    try { process.kill(-pgid, sig); } catch {}
+    try { process.kill(pgid, sig); } catch {}
   }
 }
 
-function cancelTree() {
-  if (closed) return;
-  killTree(false);
-  if (!isWin && !killEscalation) {
-    killEscalation = setTimeout(() => killTree(true), 200);
-    killEscalation.unref();
+async function drainGroupAndExit(exitCode) {
+  if (finishing) return;
+  finishing = true;
+  clearTimeout(timer);
+  if (timedOut) {
+    signalGroup(false);
+    const graceDeadline = Date.now() + 200;
+    while (groupAlive() && Date.now() < graceDeadline) {
+      await sleep(20);
+    }
+    if (groupAlive()) {
+      signalGroup(true);
+      const killDeadline = Date.now() + 2000;
+      while (groupAlive() && Date.now() < killDeadline) {
+        await sleep(20);
+      }
+    }
   }
-}
-
-const timer = setTimeout(() => {
-  timedOut = true;
-  cancelTree();
-}, remaining);
-timer.unref();
-
-process.on("SIGTERM", () => { timedOut = true; cancelTree(); });
-process.on("SIGINT", () => { timedOut = true; cancelTree(); });
-
-child.on("error", err => {
-  closed = true;
-  clearTimeout(timer);
-  if (killEscalation) clearTimeout(killEscalation);
-  process.stderr.write(String(err) + "\\n");
-  process.exit(1);
-});
-
-child.on("close", (code, signal) => {
-  closed = true;
-  clearTimeout(timer);
-  if (killEscalation) clearTimeout(killEscalation);
   const elapsed = Date.now() - start;
   if (timedOut) {
     process.stdout.write("__TZ_T0_TIMEOUT__=1\\n");
   }
   process.stdout.write("__TZ_T0_MS__=" + elapsed + "\\n");
-  process.exit(timedOut ? 124 : (code ?? (signal ? 1 : 0)));
+  process.exit(timedOut ? 124 : exitCode);
+}
+
+const timer = setTimeout(() => {
+  timedOut = true;
+  signalGroup(false);
+}, remaining);
+timer.unref();
+
+process.on("SIGTERM", () => { timedOut = true; signalGroup(false); });
+process.on("SIGINT", () => { timedOut = true; signalGroup(false); });
+
+child.on("error", err => {
+  process.stderr.write(String(err) + "\\n");
+  void drainGroupAndExit(1);
+});
+
+child.on("close", (code, signal) => {
+  void drainGroupAndExit(code ?? (signal ? 1 : 0));
 });
 `;
 
