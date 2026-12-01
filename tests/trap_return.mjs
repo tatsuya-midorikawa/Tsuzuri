@@ -27,7 +27,7 @@ const plainFixture = join(repository, "tests/fixtures/trap_return_plain");
 const source = readFileSync(join(fixture, "Main.tz"), "utf8");
 const plainSource = readFileSync(join(plainFixture, "Main.tz"), "utf8");
 const trapKindCount = Number(
-  readFileSync(join(repository, "src/trap.rs"), "utf8").match(/pub const ALL:\s*\[Self;\s*(\d+)\]/)?.[1],
+  readFileSync(join(repository, "crates/tsuzuri-diagnostics/src/trap.rs"), "utf8").match(/pub const ALL:\s*\[Self;\s*(\d+)\]/)?.[1],
 );
 assert.ok(Number.isInteger(trapKindCount) && trapKindCount >= 20, `unexpected TrapKind::ALL length: ${trapKindCount}`);
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-trap-return-"));

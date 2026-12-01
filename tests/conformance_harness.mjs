@@ -237,7 +237,7 @@ test('trap_line_parsing', () => {
 });
 
 test('trap_table_matches_src_trap_rs', () => {
-    const source = readFileSync(join(root, 'src/trap.rs'), 'utf8');
+    const source = readFileSync(join(root, 'crates/tsuzuri-diagnostics/src/trap.rs'), 'utf8');
     const body = source.slice(source.indexOf('pub fn description'), source.indexOf('pub fn diagnostic_kind'));
     const pairs = [...body.matchAll(/Self::([A-Za-z]+) =>\s*\{?\s*"([^"]+)"/g)].map(match => match[2]);
     assert.equal(pairs.length, Object.keys(TRAP_KINDS).length);

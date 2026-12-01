@@ -1154,6 +1154,13 @@ pub(crate) fn input_build_key(
         format!("{:?}", project.capabilities).as_bytes(),
     );
     hash.field("action", action.as_bytes());
+    hash.field("root-index", &(project.root as u64).to_le_bytes());
+    if let Some(root_source) = project.sources.get(project.root) {
+        hash.field(
+            "root-relative",
+            root_source.relative_path.as_os_str().as_encoded_bytes(),
+        );
+    }
     hash_output_path(&mut hash, options, output)?;
     if let Some(bytes) = windows_resources {
         hash.field("windows-resources", bytes);

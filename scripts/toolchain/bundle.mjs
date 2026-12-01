@@ -182,6 +182,7 @@ function versionLine(file) {
 /** Copies the license texts of the normal Rust dependencies compiled into the compiler. */
 async function crateLicenses(rustHost, licenses) {
   const metadata = JSON.parse(run('cargo', ['metadata', '--format-version', '1', '--locked', '--filter-platform', rustHost], true));
+  const workspaceMembers = new Set(metadata.workspace_members ?? []);
   const packages = new Map(metadata.packages.map(item => [item.id, item]));
   const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
   const reached = new Set();
@@ -194,7 +195,9 @@ async function crateLicenses(rustHost, licenses) {
       }
     }
   }
-  const crates = [...reached].map(id => packages.get(id))
+  const crates = [...reached]
+    .filter(id => !workspaceMembers.has(id))
+    .map(id => packages.get(id))
     .sort((left, right) => left.name.localeCompare(right.name) || left.version.localeCompare(right.version));
   const lines = ['Rust standard library: MIT OR Apache-2.0 (Apache-2.0 text: Tsuzuri.txt)'];
   for (const crate of crates) {

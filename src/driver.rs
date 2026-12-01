@@ -3041,6 +3041,15 @@ pub fn lookup_pre_analysis_cache(
     if !eligible_emit || !links.is_cacheable() {
         return PreAnalysisLookup::Miss { input_key: None };
     }
+    if options.emit == Emit::Executable
+        && !frontend.is_script
+        && project
+            .sources
+            .get(project.root)
+            .is_none_or(|source| source.relative_path != Path::new("Main.tz"))
+    {
+        return PreAnalysisLookup::Miss { input_key: None };
+    }
     if units::mode().is_err() {
         return PreAnalysisLookup::Miss { input_key: None };
     }
