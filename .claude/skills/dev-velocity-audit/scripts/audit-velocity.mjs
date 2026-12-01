@@ -423,6 +423,77 @@ function inspectTargetDebugDeps(root) {
   };
 }
 
+const T0_PROBE_SCRIPT = `
+const { spawn, spawnSync } = require("node:child_process");
+const deadlineAt = Number(process.argv[1]);
+const cmd = process.argv[2];
+const args = process.argv.slice(3);
+const remaining = deadlineAt - Date.now();
+if (remaining <= 0) {
+  process.stdout.write("__TZ_T0_TIMEOUT__=1\\n");
+  process.exit(124);
+}
+const start = Date.now();
+const isWin = process.platform === "win32";
+const child = spawn(cmd, args, {
+  stdio: ["ignore", "ignore", "pipe"],
+  detached: !isWin,
+});
+child.stderr.on("data", chunk => process.stderr.write(chunk));
+let timedOut = false;
+let closed = false;
+let killEscalation = null;
+
+function killTree(force) {
+  if (!child.pid || closed) return;
+  if (isWin) {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    const sig = force ? "SIGKILL" : "SIGTERM";
+    try { process.kill(-child.pid, sig); } catch {}
+    try { process.kill(child.pid, sig); } catch {}
+  }
+}
+
+function cancelTree() {
+  if (closed) return;
+  killTree(false);
+  if (!isWin && !killEscalation) {
+    killEscalation = setTimeout(() => killTree(true), 200);
+    killEscalation.unref();
+  }
+}
+
+const timer = setTimeout(() => {
+  timedOut = true;
+  cancelTree();
+}, remaining);
+timer.unref();
+
+process.on("SIGTERM", () => { timedOut = true; cancelTree(); });
+process.on("SIGINT", () => { timedOut = true; cancelTree(); });
+
+child.on("error", err => {
+  closed = true;
+  clearTimeout(timer);
+  if (killEscalation) clearTimeout(killEscalation);
+  process.stderr.write(String(err) + "\\n");
+  process.exit(1);
+});
+
+child.on("close", (code, signal) => {
+  closed = true;
+  clearTimeout(timer);
+  if (killEscalation) clearTimeout(killEscalation);
+  const elapsed = Date.now() - start;
+  if (timedOut) {
+    process.stdout.write("__TZ_T0_TIMEOUT__=1\\n");
+  }
+  process.stdout.write("__TZ_T0_MS__=" + elapsed + "\\n");
+  process.exit(timedOut ? 124 : (code ?? (signal ? 1 : 0)));
+});
+`;
+
 export function measureT0Clippy(root, runnerOptions = {}) {
   const cold = runnerOptions.coldOverride ?? !existsSync(path.join(root, 'target', 'debug', '.fingerprint'));
   const cargoCmd = runnerOptions.cargoCmd ?? 'cargo';
@@ -431,33 +502,25 @@ export function measureT0Clippy(root, runnerOptions = {}) {
   ];
   const timeoutMs = runnerOptions.timeoutMs ?? 300_000;
   const slotScript = runnerOptions.slotScript ?? path.join(root, 'scripts', 'slot.mjs');
-  const innerProbe = [
-    'const { spawnSync } = require("node:child_process");',
-    'const [cmd, ...args] = process.argv.slice(1);',
-    'const start = Date.now();',
-    'const res = spawnSync(cmd, args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });',
-    'const elapsed = Date.now() - start;',
-    'if (res.stderr) process.stderr.write(res.stderr);',
-    'process.stdout.write(`__TZ_T0_MS__=${elapsed}\\n`);',
-    'process.exit(res.status ?? 1);',
-  ].join(' ');
 
   const outerStart = Date.now();
+  const deadlineAt = outerStart + timeoutMs;
   const useSlot = existsSync(slotScript);
-  const cmd = process.execPath;
+  const probeArgs = ['-e', T0_PROBE_SCRIPT, String(deadlineAt), cargoCmd, ...cargoArgs];
   const args = useSlot
-    ? [slotScript, '--', process.execPath, '-e', innerProbe, cargoCmd, ...cargoArgs]
-    : ['-e', innerProbe, cargoCmd, ...cargoArgs];
-  const res = spawnSync(cmd, args, {
+    ? [slotScript, '--', process.execPath, ...probeArgs]
+    : probeArgs;
+  const res = spawnSync(process.execPath, args, {
     cwd: root,
     encoding: 'utf8',
-    timeout: timeoutMs,
+    timeout: timeoutMs + 3_000,
     env: runnerOptions.env ?? process.env,
   });
   const totalMs = Date.now() - outerStart;
   const marker = /__TZ_T0_MS__=(\d+)/.exec(res.stdout ?? '');
   const innerMs = marker ? Number(marker[1]) : null;
-  const timedOut = Boolean(res.error?.code === 'ETIMEDOUT' || res.signal);
+  const innerTimedOut = (res.stdout ?? '').includes('__TZ_T0_TIMEOUT__=1');
+  const timedOut = Boolean(innerTimedOut || res.error?.code === 'ETIMEDOUT' || res.signal);
   return {
     ok: res.status === 0 && !timedOut && innerMs !== null,
     cold,
@@ -467,11 +530,20 @@ export function measureT0Clippy(root, runnerOptions = {}) {
   };
 }
 
-function collectGitHubTelemetry(root) {
-  const telemetry = { available: false, ciMedianMinutes: null, recentPrs: [], warnings: [] };
+function collectGitHubTelemetry(root, ghOptions = {}) {
+  const ghCmd = ghOptions.ghCmd ?? 'gh';
+  const telemetry = {
+    available: false,
+    runsAvailable: false,
+    prsAvailable: false,
+    ciMedianMinutes: null,
+    recentPrs: [],
+    warnings: [],
+    errors: [],
+  };
   try {
     const runsRaw = execFileSync(
-      'gh',
+      ghCmd,
       ['run', 'list', '--workflow', 'ci.yml', '--status', 'completed', '--limit', '10', '--json', 'databaseId,conclusion,createdAt,updatedAt,event'],
       { cwd: root, encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -480,15 +552,23 @@ function collectGitHubTelemetry(root) {
       .filter(r => r.conclusion === 'success' && r.createdAt && r.updatedAt)
       .map(r => (Date.parse(r.updatedAt) - Date.parse(r.createdAt)) / 60_000)
       .filter(n => Number.isFinite(n) && n > 0);
-    telemetry.available = true;
+    telemetry.runsAvailable = true;
     telemetry.ciMedianMinutes = durationsMin.length ? +median(durationsMin).toFixed(1) : null;
+  } catch (error) {
+    telemetry.errors.push({
+      stage: 'ci_runs',
+      message: (error instanceof Error ? error.message : String(error)).split('\n')[0],
+    });
+  }
 
+  try {
     const prsRaw = execFileSync(
-      'gh',
+      ghCmd,
       ['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,createdAt,mergedAt,labels'],
       { cwd: root, encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] },
     );
     const prs = JSON.parse(prsRaw);
+    telemetry.prsAvailable = true;
     telemetry.recentPrs = prs.map(pr => {
       const leadMinutes = pr.createdAt && pr.mergedAt
         ? +((Date.parse(pr.mergedAt) - Date.parse(pr.createdAt)) / 60_000).toFixed(1)
@@ -498,11 +578,16 @@ function collectGitHubTelemetry(root) {
     });
     const fullLabelCount = telemetry.recentPrs.filter(pr => pr.labels.includes('ci:full')).length;
     if (telemetry.recentPrs.length >= 3 && fullLabelCount === telemetry.recentPrs.length) {
-      telemetry.warnings.push('All 5 most recent merged PRs used `ci:full`; prefer narrow labels (`ci:targets`, `ci:windows`, `ci:vscode`) when changes are platform/subsystem-scoped.');
+      telemetry.warnings.push(`All ${telemetry.recentPrs.length} most recent merged PRs used \`ci:full\`; prefer narrow labels (\`ci:targets\`, \`ci:windows\`, \`ci:vscode\`) when changes are platform/subsystem-scoped.`);
     }
-  } catch {
-    return telemetry;
+  } catch (error) {
+    telemetry.errors.push({
+      stage: 'merged_prs',
+      message: (error instanceof Error ? error.message : String(error)).split('\n')[0],
+    });
   }
+
+  telemetry.available = telemetry.runsAvailable && telemetry.prsAvailable;
   return telemetry;
 }
 
@@ -611,7 +696,7 @@ export function auditRepository(root = defaultRoot, options = {}) {
     });
   }
 
-  const github = withGitHub ? collectGitHubTelemetry(root) : null;
+  const github = withGitHub ? collectGitHubTelemetry(root, options.ghOptions) : null;
   if (github?.ciMedianMinutes !== null && github?.ciMedianMinutes !== undefined && github.ciMedianMinutes > THRESHOLDS.ciWorkflowMinutesTrigger) {
     triggers.push({
       id: 'ci_workflow_minutes_exceeded',
@@ -628,6 +713,15 @@ export function auditRepository(root = defaultRoot, options = {}) {
     ? { violations: checkChapterParity(root), incompleteChecks: [] }
     : checkSplitScripts(root, options);
   const incompleteChecks = [...scriptChecks.incompleteChecks];
+  if (github?.errors?.length) {
+    for (const err of github.errors) {
+      incompleteChecks.push({
+        id: `github_${err.stage}_unavailable`,
+        file: '.github/workflows/ci.yml',
+        detail: `GitHub telemetry (${err.stage}) failed: ${err.message}`,
+      });
+    }
+  }
   if (t0 && !t0.ok) {
     incompleteChecks.push({
       id: 't0_clippy_failed',
@@ -684,8 +778,14 @@ export function renderMarkdownReport(report) {
   if (report.t0) {
     lines.push(`- T0 clippy: ${report.t0.seconds ?? 'N/A'}s (queue=${report.t0.queueSeconds}s, ok=${report.t0.ok})`);
   }
-  if (report.github?.available) {
+  if (report.github?.runsAvailable) {
     lines.push(`- ci.yml median duration: ${report.github.ciMedianMinutes ?? 'N/A'} min`);
+  }
+  if (report.github?.warnings?.length) {
+    lines.push(`- GitHub warnings: ${report.github.warnings.length}`);
+    for (const gw of report.github.warnings) {
+      lines.push(`  - [GITHUB WARNING] ${gw}`);
+    }
   }
   lines.push(`- Next ticket IDs: PB=${report.tickets.nextIds.PB}, G=${report.tickets.nextIds.G}, PR=${report.tickets.nextIds.PR}, PM=${report.tickets.nextIds.PM}`);
   lines.push(`- Triggers fired: ${report.triggers.length}`);

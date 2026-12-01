@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { auditRepository, THRESHOLDS } from './audit-velocity.mjs';
+import { auditRepository, renderMarkdownReport, THRESHOLDS } from './audit-velocity.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const scriptPath = fileURLToPath(new URL('./audit-velocity.mjs', import.meta.url));
@@ -167,6 +167,96 @@ test('T0 timing excludes slot queue wait and does not fire crate-extraction trig
     assert.equal(failedReport.t0.ok, false);
     assert.equal(failedReport.triggers.some(t => t.id === 't0_clippy_seconds_exceeded'), false);
     assert.equal(failedReport.incompleteChecks.some(c => c.id === 't0_clippy_failed'), true);
+
+    // Timeout kills the entire Cargo/descendant process tree BEFORE releasing the slot or returning.
+    const grandchildPidFile = path.join(root, 'grandchild.pid');
+    const fakeCargoScript = path.join(root, 'fake-cargo.mjs');
+    writeFileSync(
+      fakeCargoScript,
+      [
+        'import { spawn } from "node:child_process";',
+        'import { writeFileSync } from "node:fs";',
+        `const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });`,
+        `writeFileSync(${JSON.stringify(grandchildPidFile)}, String(gc.pid));`,
+        'setTimeout(() => {}, 30000);',
+      ].join('\n'),
+    );
+    const timedOutReport = auditRepository(root, {
+      skipScripts: true,
+      measureT0: true,
+      t0RunnerOptions: {
+        coldOverride: false,
+        slotScript,
+        timeoutMs: 600,
+        cargoCmd: process.execPath,
+        cargoArgs: [fakeCargoScript],
+      },
+    });
+    assert.equal(timedOutReport.t0.timedOut, true);
+    assert.equal(timedOutReport.t0.ok, false);
+    const gcPid = Number(readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(gcPid) && gcPid > 0);
+    assert.throws(() => process.kill(gcPid, 0), /ESRCH/, 'grandchild process must be dead before measureT0Clippy returns');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('GitHub partial failures and label warnings are surfaced in both JSON and Markdown reports', () => {
+  if (process.platform === 'win32') return;
+  const root = makeHealthyFixture();
+  try {
+    const partialGh = path.join(root, 'partial-gh.sh');
+    writeFileSync(
+      partialGh,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "run" ]; then',
+        '  echo \'[{"databaseId":1,"conclusion":"success","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:12:00Z"}]\'',
+        '  exit 0',
+        'fi',
+        'echo "gh pr list auth error" >&2',
+        'exit 1',
+      ].join('\n'),
+    );
+    chmodSync(partialGh, 0o755);
+
+    const partial = auditRepository(root, {
+      skipScripts: true,
+      withGitHub: true,
+      ghOptions: { ghCmd: partialGh },
+    });
+    assert.equal(partial.github.available, false);
+    assert.equal(partial.github.runsAvailable, true);
+    assert.equal(partial.github.prsAvailable, false);
+    assert.ok(partial.incompleteChecks.some(c => c.id === 'github_merged_prs_unavailable'));
+    const partialMd = renderMarkdownReport(partial);
+    assert.match(partialMd, /ci\.yml median duration: 12 min/);
+    assert.match(partialMd, /\[INCOMPLETE\] github_merged_prs_unavailable/);
+
+    const warnGh = path.join(root, 'warn-gh.sh');
+    writeFileSync(
+      warnGh,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "run" ]; then',
+        '  echo \'[{"databaseId":1,"conclusion":"success","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:10:00Z"}]\'',
+        'else',
+        '  echo \'[{"number":1,"title":"a","createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T00:20:00Z","labels":[{"name":"ci:full"}]},{"number":2,"title":"b","createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T00:20:00Z","labels":[{"name":"ci:full"}]},{"number":3,"title":"c","createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T00:20:00Z","labels":[{"name":"ci:full"}]}]\'',
+        'fi',
+      ].join('\n'),
+    );
+    chmodSync(warnGh, 0o755);
+
+    const warned = auditRepository(root, {
+      skipScripts: true,
+      withGitHub: true,
+      ghOptions: { ghCmd: warnGh },
+    });
+    assert.equal(warned.github.available, true);
+    assert.equal(warned.github.warnings.length, 1);
+    const warnedMd = renderMarkdownReport(warned);
+    assert.match(warnedMd, /\[GITHUB WARNING\].*ci:full/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
