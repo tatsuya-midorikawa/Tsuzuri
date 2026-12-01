@@ -9,7 +9,7 @@
 | 依存 | [PB07](_completed/PB07-incremental-codegen.md), [PR08](_completed/PR08-cross-language-lto.md), (PB10) |
 | 後続 | (PB14) |
 | 関連 | [PB03](_completed/PB03-llvm-handoff.md), [PM08](_completed/PM08-binary-size.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 要承認: D1（CLI オプション `--lto thin|full` または環境変数による ThinLTO 分割モードの公開名。D-55 への登録を伴う）、D5（大規模プロジェクトで既定を `full`＝単一モジュールから `thin` へ切り替えるかどうかは、全ベンチマークで実行速度退行がないことを確認できた場合のみ別途承認を得る） |
 | 改善する劣位 | 現行の `-O1` 以上（`tsuzuri build` / `run` の既定 `-O3`）は常に全モジュールを 1 つの LLVM IR モジュールにまとめて 1 プロセスの `clang -O3` に渡す（PB07 D2）。これにより実質 Full LTO 相当の最高実行速度は得られるが、1,000 モジュール（IR 36.9 MB）の最適化が **1 コア直列で約 72.7 秒** かかり、さらに 1 行の編集でも毎回 72.7 秒丸ごとやり直しになる |

@@ -9,7 +9,7 @@
 | 依存 | [PB04](_completed/PB04-parallel-frontend.md), [PB07](_completed/PB07-incremental-codegen.md) |
 | 後続 | (PB13) |
 | 関連 | [PB03](_completed/PB03-llvm-handoff.md), [PB09](_completed/PB09-fast-backend-unit-cache.md), [PB15](PB15-deduplicate-identical-generated-functions.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（Phase 1 は出力 IR をスレッド数に依らず現行と 1 byte 単位で一致させる純粋な並列化。Phase 2 も分割ビルドの内部受け渡しから中間テキスト結合・再解析を省くのみで、外部仕様・公開シンボル・意味論を変えない） |
 | 改善する劣位 | `src/llvm.rs` の `emit_program` は文字列定数・メタデータ番号（`next_metadata`）・トラップ位置・`call_specialization` ワーカーが出力順で共有 `Globals` に積まれるため 1 スレッド直列で走り、合成 1,000 モジュールで約 1.0〜1.2 秒（`--emit llvm` 全体の約 38〜45%）を占める。さらに codegen unit 分割時は約 40 MB の単一 IR 文字列を作ってから `llvm_split.rs` で再度テキスト走査・分割しており、`split` 段の約 0.2 秒と二重の文字列確保を払っている |

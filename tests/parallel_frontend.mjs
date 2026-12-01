@@ -245,7 +245,23 @@ try {
     assert.ok(sum <= passes.total_ms + 0.5, `${threads} threads: phases ${sum} ms, total ${passes.total_ms} ms`);
   }
 
-  // 8. Repeats: no run differs from the first, at more threads than cores.
+  // 8. PB19: multiple unreadable/oversized source files report the lexicographically first error
+  // identically across thread counts.
+  {
+    const brokenLoad = join(directory, "broken-load");
+    mkdirSync(brokenLoad);
+    writeFileSync(join(brokenLoad, "Main.tz"), "Mod00.v\n");
+    for (let index = 0; index < 24; index++) {
+      const name = `Mod${String(index).padStart(2, "0")}.tz`;
+      if (index === 4) writeFileSync(join(brokenLoad, name), Buffer.from([0xff, 0xfe, 0x0a]));
+      else if (index === 19) writeFileSync(join(brokenLoad, name), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
+      else writeFileSync(join(brokenLoad, name), `pub def v :: i64 = ${index}\n`);
+    }
+    const err = equal("parallel load first broken file", ["check", brokenLoad], { status: 2 });
+    assert.match(err.stderr, /Mod04\.tz/);
+  }
+
+  // 9. Repeats: no run differs from the first, at more threads than cores.
   for (const [label, project, args] of [["s200", s200, ["check"]], ["moved", join(directory, "moved"), ["check", "--json"]], ["syntax", join(directory, "syntax"), ["check"]]]) {
     const first = cli([args[0], project, ...args.slice(1)], { threads: "16" });
     for (let repeat = 0; repeat < 20; repeat++) {

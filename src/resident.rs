@@ -412,10 +412,15 @@ pub(crate) fn warn(message: &str) {
     }
 }
 
+/// Whether the active state looks up and remembers files by stamp.
+pub(crate) fn caching_enabled() -> bool {
+    STAMP_SHOWS_WRITES && is_active()
+}
+
 /// The time a read begins, when a state is active and a stamp can show every write: `None`
 /// otherwise, and then nothing is looked up or remembered.
 pub(crate) fn clock() -> Option<SystemTime> {
-    (STAMP_SHOWS_WRITES && is_active()).then(SystemTime::now)
+    caching_enabled().then(SystemTime::now)
 }
 
 /// The identity of the compiler that the active state pinned, if it pinned one.

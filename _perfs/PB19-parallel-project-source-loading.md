@@ -9,7 +9,7 @@
 | 依存 | [PB04](_completed/PB04-parallel-frontend.md), [PB06](_completed/PB06-build-server.md) |
 | 後続 | – |
 | 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（読み込まれる `SourceFile` の集合・順序・エラー報告順序とメッセージを現行の直列読み込みと 1 byte 単位で一致させる内部並列化） |
 | 改善する劣位 | `PB04` で構文解析以降は並列化されたが、`src/driver.rs` の `Project::load_from_root`（`collect_sources` → `read_source_text`）は **1 スレッド直列** のままである。[benchmarks.md](../docs/benchmarks.md#pb06-常駐ビルドサーバーと-watch-モード) の計測のとおり、macOS（Endpoint Security の on-access scan）や Windows（Defender / NTFS）では 1,000 ファイルの直列 `open()` に **280〜640 ms**（初回 `serve` では数秒に達する例もあり、`check` 全体の 30〜45%）かかっている |

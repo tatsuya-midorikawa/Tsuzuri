@@ -9,7 +9,7 @@
 | 依存 | [PX03](_completed/PX03-build-benchmarks.md), [PB03](_completed/PB03-llvm-handoff.md), (PB13) |
 | 後続 | – |
 | 関連 | [PM08](_completed/PM08-binary-size.md), [TZ13](../_features/_completed/TZ13-remove-async.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（standalone `.wasm` の未到達非 export 関数の剪定は `wasm-ld --gc-sections` が最終的に捨てている関数を Clang 前に省くだけで成果物の意味も公開 export も変えない。生成 IR パターンの改善も意味論不変の範囲で行う。もし言語の公開仕様や WASM ABI を変える必要が出た場合は停止して報告する） |
 | 改善する劣位 | [benchmarks.md](../docs/benchmarks.md#ビルド速度) の既知の制限のとおり、合成 200 モジュールの native `-O3` が **7.39 秒** なのに対し WASM `-O3` は **65.4 秒（約 8.9 倍）** かかり、合成 1,000 モジュール（IR 41.6 MB）では Apple Clang 21・upstream Clang 21 ともに **600 秒のタイムアウトを超えてビルド不能** になっている。また `program_reach` の到達性剪定が native `Entry::Console` 限定のため、WASM では使われない公開関数の本体まですべて Clang `-O3` に渡されている |

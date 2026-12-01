@@ -2615,7 +2615,31 @@ pub fn read_source(path: &Path) -> Result<String, Diagnostic> {
 
 pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
     // A resident process remembers a text while the stamp of its file is the same, and then does not open the file.
-    let started = crate::resident::clock();
+    if let Some(started) = crate::resident::clock() {
+        let metadata =
+            fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
+        if !metadata.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::InputNotRegularFile,
+                "the source must be a regular file",
+            ));
+        }
+        if let Some(text) = crate::resident::cached_source(path, &metadata) {
+            return Ok(text);
+        }
+        let source = read_open_source(path)?;
+        crate::resident::remember_source(path, &metadata, started, &source);
+        return Ok(source);
+    }
+    read_source_uncached(path, false).map(|(source, _)| source)
+}
+
+pub(in crate::driver) fn read_source_uncached(
+    path: &Path,
+    remember: bool,
+) -> Result<(String, Option<(fs::Metadata, std::time::SystemTime)>), Diagnostic> {
+    // Capture `started` strictly before `fs::metadata` so racily-clean checks remain sound (PB19).
+    let started = remember.then(std::time::SystemTime::now);
     let metadata = fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
     if !metadata.is_file() {
         return Err(driver_error_of(
@@ -2623,11 +2647,11 @@ pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
             "the source must be a regular file",
         ));
     }
-    if started.is_some()
-        && let Some(text) = crate::resident::cached_source(path, &metadata)
-    {
-        return Ok(text);
-    }
+    let source = read_open_source(path)?;
+    Ok((source, started.map(|started| (metadata, started))))
+}
+
+fn read_open_source(path: &Path) -> Result<String, Diagnostic> {
     let file = fs::File::open(path).map_err(|error| io_error("read source", path, error))?;
     let opened = file
         .metadata()
@@ -2648,9 +2672,6 @@ pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_string(&mut source)
         .map_err(|error| io_error("read UTF-8 source", path, error))?;
-    if let Some(started) = started {
-        crate::resident::remember_source(path, &metadata, started, &source);
-    }
     Ok(source)
 }
 
