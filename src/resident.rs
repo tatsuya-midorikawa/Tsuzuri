@@ -121,7 +121,7 @@ impl<T> Remembered<T> {
 
 /// The most analysis snapshots kept per resident state (LRU).
 const MAX_ANALYSIS_SNAPSHOTS: usize = 2;
-type ParsedProgramMap = BTreeMap<(usize, u16), ([u8; 32], Box<[u8]>)>;
+pub(crate) type ParsedProgramMap = BTreeMap<(usize, u16), ([u8; 32], std::sync::Arc<[u8]>)>;
 
 /// The state of a process that stays.
 #[derive(Default)]
@@ -302,33 +302,16 @@ pub(crate) fn is_check_only() -> bool {
     CHECK_ONLY.with(std::cell::Cell::get)
 }
 
-pub(crate) fn lookup_parsed_program(
-    source_id: usize,
-    edition: crate::syntax::Edition,
-    text_hash: &[u8; 32],
-) -> Option<crate::syntax::Program> {
-    let encoded: Box<[u8]> = with(|state| {
-        let (saved_hash, bytes) = state.parsed_programs.get(&(source_id, edition.0))?;
-        (saved_hash == text_hash).then(|| bytes.clone())
-    })??;
-    crate::syntax_codec::decode(&encoded, source_id).ok()
+pub(crate) fn snapshot_parsed_programs() -> Option<ParsedProgramMap> {
+    with(|state| state.parsed_programs.clone())
 }
 
-pub(crate) fn store_parsed_program(
+pub(crate) fn commit_parsed_program(
     source_id: usize,
     edition: crate::syntax::Edition,
     text_hash: [u8; 32],
-    program: &crate::syntax::Program,
+    encoded: std::sync::Arc<[u8]>,
 ) {
-    if !is_active() {
-        return;
-    }
-    let Ok(encoded) =
-        crate::syntax_codec::encode(program, source_id, crate::syntax_codec::Mode::Full)
-    else {
-        return;
-    };
-    let encoded = encoded.into_boxed_slice();
     let new_len = encoded.len() as u64;
     with(|state| {
         if let Some((_, prev)) = state

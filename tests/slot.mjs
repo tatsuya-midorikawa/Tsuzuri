@@ -50,7 +50,20 @@ try {
     assert.deepEqual(await Promise.all([p1, p2, p3]), [0, 0, 0]);
     assert.equal(readFileSync(fifoOrder, 'utf8'), '123', 'waiting jobs acquire the slot in FIFO arrival order');
 
-    console.log('slot: at most 2 of 4 jobs ran at once, FIFO order held, dead owners and tickets were replaced, exit codes pass through');
+    // A freshly created slot with an empty pid file (initializing owner) must NOT be reaped as stale.
+    const initEnv = { ...process.env, TSUZURI_SLOTS: '2', TSUZURI_SLOT_DIR: join(root, 'init-slots') };
+    const initSlot0 = join(initEnv.TSUZURI_SLOT_DIR, 'slot-0');
+    mkdirSync(initSlot0, { recursive: true });
+    writeFileSync(join(initSlot0, 'pid'), '');
+    const initExit = await new Promise(resolve => spawn(
+        process.execPath,
+        [script, '--', process.execPath, '-e', 'process.exit(0)'],
+        { env: initEnv, stdio: 'inherit' }
+    ).on('exit', resolve));
+    assert.equal(initExit, 0);
+    assert.equal(readFileSync(join(initSlot0, 'pid'), 'utf8'), '', 'initializing empty-pid slot-0 was preserved');
+
+    console.log('slot: at most 2 of 4 jobs ran at once, FIFO order held, initializing empty-pid slots preserved, dead owners and tickets were replaced, exit codes pass through');
 } finally {
     rmSync(root, { recursive: true, force: true });
 }

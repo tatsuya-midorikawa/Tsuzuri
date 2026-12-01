@@ -3,7 +3,7 @@
 // The slots and a FIFO arrival ticket queue are directories under the temporary directory, shared by every worktree.
 // TSUZURI_SLOTS sets N (default: a third of the cores, at least 2). Dead slot owners and dead queue tickets are reaped.
 import { spawn } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,21 +30,24 @@ function alive(pid) {
 
 function stale(dir) {
     try {
-        return !alive(Number(readFileSync(join(dir, 'pid'), 'utf8')));
+        const pid = Number(readFileSync(join(dir, 'pid'), 'utf8').trim());
+        if (Number.isInteger(pid) && pid > 0) return !alive(pid);
+    } catch {}
+    // Missing, empty or partially written pid: the owner is between mkdir and atomic pid publish.
+    // Only an entry that stays uninitialized for a minute is a crash leftover.
+    try {
+        return Date.now() - statSync(dir).mtimeMs > 60_000;
     } catch {
-        // No pid yet: the owner is between mkdir and write. Only an entry that stays so for a minute is a crash leftover.
-        try {
-            return Date.now() - statSync(dir).mtimeMs > 60_000;
-        } catch {
-            return false;
-        }
+        return false;
     }
 }
 
 function take(dir) {
     try {
         mkdirSync(dir);
-        writeFileSync(join(dir, 'pid'), String(process.pid));
+        const tmp = join(dir, `pid.${process.pid}`);
+        writeFileSync(tmp, String(process.pid));
+        renameSync(tmp, join(dir, 'pid'));
         return true;
     } catch (error) {
         if (error.code === 'EEXIST') return false;

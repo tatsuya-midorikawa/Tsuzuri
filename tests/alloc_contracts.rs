@@ -12,16 +12,16 @@ fn std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3",
+                "alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3",
                 "--nocapture",
             ])
             .env(tsuzuri::llvm::STRINGS_VARIABLE, "utf16")
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success() && stdout.contains("running 1 test"),
+            "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         return;
