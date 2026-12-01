@@ -291,11 +291,19 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                     .and_then(Result::ok);
                 // A function without a plan for the tail convention keeps the plain one: the calls
                 // of it, and its own, are ordinary calls.
-                let win64_i128_div_helper = target.format == Format::Coff
+                let win64_i128_helper = target.format == Format::Coff
                     && target.arch == target::Arch::X86_64
                     && matches!(
                         sym.name,
-                        "__divti3" | "__udivti3" | "__modti3" | "__umodti3"
+                        "__multi3"
+                            | "__udivti3"
+                            | "__umodti3"
+                            | "__udivmodti4"
+                            | "__divti3"
+                            | "__modti3"
+                            | "__ashlti3"
+                            | "__lshrti3"
+                            | "__ashrti3"
                     );
                 let abi = match abi {
                     Some(abi) => abi,
@@ -306,7 +314,7 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                         sig.ret_ext,
                         &sig.params,
                         external,
-                        win64_i128_div_helper,
+                        win64_i128_helper,
                     )
                     .map_err(|failure| failure.in_function(sym.name))?,
                 };

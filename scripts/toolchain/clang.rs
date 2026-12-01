@@ -912,7 +912,9 @@ pub fn lower_distributed_thinlto(
                             "-o",
                         ])
                         .arg(&obj_path);
-                    if execute(&mut cc) != ExitCode::SUCCESS {
+                    if execute(&mut cc) != ExitCode::SUCCESS
+                        || !obj_path.metadata().is_ok_and(|m| m.len() > 0)
+                    {
                         failed.store(true, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }

@@ -521,9 +521,20 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     let clang_bin = std::env::var_os("TSUZURI_CLANG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("clang"));
-    let lld_bin = std::env::var_os("TSUZURI_WASM_LD")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("wasm-ld"));
+    let beside = clang_bin
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|parent| {
+            ["wasm-ld", "lld", "ld.lld"]
+                .into_iter()
+                .map(|name| parent.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+                .find(|p| p.is_file())
+        });
+    let lld_bin = beside.unwrap_or_else(|| {
+        std::env::var_os("TSUZURI_WASM_LD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("wasm-ld"))
+    });
     let clang_ver = Command::new(&clang_bin)
         .arg("--version")
         .output()
@@ -536,12 +547,17 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let (Some(clang_ver), Some(_lld_ver)) = (clang_ver, lld_ver) else {
+    let (Some(clang_ver), Some(lld_ver)) = (clang_ver, lld_ver) else {
         return;
     };
-    // Apple Xcode Clang (`Apple clang version ...`) cannot read ThinLTO summaries written by a newer
-    // Homebrew LLD; the bundled toolchain always pairs upstream Clang and LLD of the same LLVM release.
-    if clang_ver.contains("Apple clang") {
+    let major_of = |text: &str| -> Option<u32> {
+        text.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .find(|tok| tok.contains('.'))
+            .and_then(|tok| tok.split('.').next()?.parse::<u32>().ok())
+    };
+    // Skip when host `clang` and `lld` come from different LLVM major releases (e.g. `llvm@21` Clang
+    // paired with Homebrew `lld` 22); the bundled toolchain ships Clang and LLD of the same release.
+    if clang_ver.contains("Apple clang") || major_of(&clang_ver) != major_of(&lld_ver) {
         return;
     }
     let dir = std::env::temp_dir().join(format!(

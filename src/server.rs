@@ -933,7 +933,7 @@ pub struct ServeError {
 const NO_SOCKETS: &str = "the build server needs Unix domain sockets; use tsuzuri watch, or run check and build without a server";
 
 #[cfg(any(unix, windows))]
-pub use sockets::{control, request};
+pub use sockets::{check_socket_path, control, request};
 
 /// Serves the project of `config` until it has been idle for `config.idle`, `shutdown` is asked,
 /// or the compiler file is replaced. What the server wants in its log, and what the handler writes
@@ -1144,6 +1144,10 @@ mod sockets {
 
     /// Whether a socket can have the path `socket` (`sun_path` holds 104 bytes on macOS;
     /// traditional Win32 paths with `.sock.tmp.<pid>` stay within `MAX_PATH`).
+    pub fn check_socket_path(directory: &Path, root: &Path) -> Result<(), ServeError> {
+        check_path(&super::socket_path(directory, root))
+    }
+
     #[cfg(unix)]
     fn check_path(socket: &Path) -> Result<(), ServeError> {
         SocketAddr::from_pathname(socket).map(drop).map_err(|error| {

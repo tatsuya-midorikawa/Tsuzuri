@@ -5511,6 +5511,19 @@ fn start_server(input: &Path, idle: u64) -> ExitCode {
             EXIT_FAILURE,
         );
     };
+    if let Err(error) = server::check_socket_path(&directory, &root) {
+        let kind = if error.code == "E2000" {
+            DiagnosticKind::EnvironmentSettingInvalid
+        } else {
+            DiagnosticKind::BuildServerStartFailed
+        };
+        let exit = if error.code == "E2000" {
+            EXIT_USAGE
+        } else {
+            EXIT_FAILURE
+        };
+        return serve_failure(kind, error.message, exit);
+    }
     if let Err(message) = server::ensure_private_directory(&directory) {
         return serve_failure(
             DiagnosticKind::BuildServerStartFailed,
