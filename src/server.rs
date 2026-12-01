@@ -710,7 +710,7 @@ mod windows_acl {
             let trusted = trustee.eq_ignore_ascii_case(user_sid)
                 || matches!(
                     trustee.to_ascii_uppercase().as_str(),
-                    "SY" | "S-1-5-18" | "BA" | "S-1-5-32-544"
+                    "SY" | "S-1-5-18" | "BA" | "S-1-5-32-544" | "LA" | "DA" | "EA"
                 );
             if !trusted {
                 return false;
@@ -4049,8 +4049,8 @@ mod serve_tests {
     fn windows_shared_directory_is_refused_and_private_one_is_accepted() {
         let sid = "S-1-5-21-100-200-300-1001";
         assert!(super::windows_acl::sddl_allows_only_owner(
-            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)",
-            sid
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)",
+            "S-1-5-21-100-200-300-500"
         ));
         assert!(!super::windows_acl::sddl_allows_only_owner(
             "D:PAI(A;OICI;FA;;;S-1-5-21-100-200-300-1001)(A;OICI;FR;;;WD)",

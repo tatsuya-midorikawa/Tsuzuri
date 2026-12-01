@@ -1066,10 +1066,17 @@ impl BuildOptions {
     }
 
     pub fn validate(self) -> Result<(), Diagnostic> {
+        self.validate_without_backend_availability()?;
+        self.bundle_executable().validate_backend_availability()
+    }
+
+    pub fn validate_without_backend_availability(self) -> Result<(), Diagnostic> {
         if self.emit == Emit::App {
             self.validate_app(cfg!(target_os = "macos"))?;
             // Every other rule is the rule of the executable inside the bundle.
-            return self.bundle_executable().validate();
+            return self
+                .bundle_executable()
+                .validate_without_backend_availability();
         }
         if self.backend == Backend::Fast {
             // The advice of the fast backend's errors is `--backend llvm`, which would give the error
@@ -1081,7 +1088,7 @@ impl BuildOptions {
                 }
                 .validate()?;
             }
-            self.validate_fast()?;
+            self.validate_fast_options()?;
         }
         if self.emit.is_kernel()
             && (self.target != Target::Native
@@ -1413,7 +1420,7 @@ impl BuildOptions {
     /// not compile until someone decides whether the fast backend supports it. The checks that
     /// depend on the build of `tsuzuri` and on the host come last, so that the option errors do not
     /// depend on them.
-    fn validate_fast(self) -> Result<(), Diagnostic> {
+    fn validate_fast_options(self) -> Result<(), Diagnostic> {
         let Self {
             target,
             emit,
@@ -1562,6 +1569,13 @@ impl BuildOptions {
                 DiagnosticKind::FastBackendUnsupportedOption,
                 "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm",
             ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_backend_availability(self) -> Result<(), Diagnostic> {
+        if self.backend != Backend::Fast {
+            return Ok(());
         }
         if !cfg!(any(
             all(

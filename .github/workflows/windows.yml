@@ -118,14 +118,19 @@ jobs:
             target/release/build
             target/release/deps
             !target/release/deps/tsuzuri*
+            target/fast/release/.fingerprint
+            target/fast/release/build
+            target/fast/release/deps
+            !target/fast/release/deps/tsuzuri*
+            !target/fast/release/deps/tz_fast_cc*
             target/debug/.fingerprint
             target/debug/build
             target/debug/deps
             !target/debug/deps/suite_*
             !target/debug/deps/fast_backend*
             !target/debug/deps/tsuzuri*
-          key: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-
+          key: windows-cargo-v2-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: windows-cargo-v2-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-
       - uses: actions/setup-node@v7
         with:
           node-version: 24

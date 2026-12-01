@@ -524,12 +524,24 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     let lld_bin = std::env::var_os("TSUZURI_WASM_LD")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("wasm-ld"));
-    if Command::new(&clang_bin).arg("--version").output().is_err()
-        || !Command::new(&lld_bin)
-            .args(["-flavor", "gnu", "--version"])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    {
+    let clang_ver = Command::new(&clang_bin)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let lld_ver = Command::new(&lld_bin)
+        .args(["-flavor", "gnu", "--version"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let (Some(clang_ver), Some(_lld_ver)) = (clang_ver, lld_ver) else {
+        return;
+    };
+    // Apple Xcode Clang (`Apple clang version ...`) cannot read ThinLTO summaries written by a newer
+    // Homebrew LLD; the bundled toolchain always pairs upstream Clang and LLD of the same LLVM release.
+    if clang_ver.contains("Apple clang") {
         return;
     }
     let dir = std::env::temp_dir().join(format!(
@@ -610,6 +622,11 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     let cached_entries: Vec<_> = fs::read_dir(&cache)
         .unwrap()
         .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("dt-") && s.ends_with(".o")
+        })
         .collect();
     assert_eq!(cached_entries.len(), 2, "two cached backend objects");
     for i in 0..2 {

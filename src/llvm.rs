@@ -2860,6 +2860,8 @@ fn emit_program_in_sections(
     if emit_workers_count >= 2 {
         let template_globals = globals.worker_template();
         let template_specs = specializations.worker_clone();
+        let caller_platform = crate::target::current_platform();
+        let caller_fma = crate::target::hardware_fma_enabled();
         let mut budget_exhausted = false;
         let mut fn_buf = String::new();
         crate::parallel::ordered_for_each(
@@ -2868,6 +2870,9 @@ fn emit_program_in_sections(
             16,
             None,
             |index| {
+                let _target_scope = layout::target_scope(wasm);
+                let _platform_scope = crate::target::PlatformScope::enter(caller_platform);
+                let _fma_scope = crate::target::NativeFmaScope::enter(caller_fma);
                 let id = emittable[index];
                 emit_function_worker(module, wasm, id, &template_globals, &template_specs)
             },

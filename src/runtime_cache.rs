@@ -64,8 +64,7 @@ impl RuntimeSymbols {
                             local.0
                         },
                         |_, item| {
-                            let mut part = item.get();
-                            merged.0.append(&mut part);
+                            merged.0.extend(item.get());
                             std::ops::ControlFlow::Continue(())
                         },
                     );
@@ -96,8 +95,7 @@ impl RuntimeSymbols {
                         local.0
                     },
                     |_, item| {
-                        let mut part = item.get();
-                        merged.0.append(&mut part);
+                        merged.0.extend(item.get());
                         std::ops::ControlFlow::Continue(())
                     },
                 );
