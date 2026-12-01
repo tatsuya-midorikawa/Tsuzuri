@@ -344,15 +344,17 @@ impl FunctionEmitter<'_, '_> {
             && !units.is_empty()
             && units.iter().all(|unit| *unit <= 0xFF)
         {
-            let name = format!("@tz.literal.{}", self.globals.definitions.len());
             let escaped = units
                 .iter()
                 .map(|unit| format!("\\{unit:02X}"))
                 .collect::<String>();
-            self.globals.definitions.push(format!(
-                "{name} = private unnamed_addr constant [{} x i8] c\"{escaped}\"",
-                units.len()
-            ));
+            let name = self.globals.define_numbered(
+                "@tz.literal.",
+                format!(
+                    "private unnamed_addr constant [{} x i8] c\"{escaped}\"",
+                    units.len()
+                ),
+            );
             return (name, units.len() as u64 | LATIN1);
         }
         (self.string_constant(text), text.len() as u64)

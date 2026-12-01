@@ -22,7 +22,7 @@ use super::{
 };
 use crate::cache::{self, BuildCache, ToolIdentity};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::llvm::split::{SplitInput, Unit, split, split_for_fast};
+use crate::llvm::split::{SplitInput, SplitOptions, Unit, split_with_options};
 
 /// `TSUZURI_CODEGEN_UNITS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,14 +317,27 @@ pub(crate) fn build_with_backend(
     backend: CompileBackend<'_>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
+    build_with_options(text, modules, parent_directory, backend, None, messages)
+}
+
+pub(crate) fn build_with_options(
+    text: &str,
+    modules: &[&str],
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    max_module_buckets: Option<u64>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let split_time = crate::timings::Phase::start("split");
     let split_input = SplitInput { ir: text, modules };
-    let units = match if is_fast {
-        split_for_fast(&split_input)
-    } else {
-        split(&split_input)
-    } {
+    let units = match split_with_options(
+        &split_input,
+        SplitOptions {
+            mark_tail: is_fast,
+            max_module_buckets,
+        },
+    ) {
         Ok(units) => units,
         Err(_) => return Ok(None),
     };

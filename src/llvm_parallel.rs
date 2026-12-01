@@ -30,14 +30,14 @@ impl FunctionEmitter<'_, '_> {
         let symbol = if target.bound == 0 {
             format!("@tz.fn.{}", function.qualified_name())
         } else {
-            format!(
-                "@tz.specialized.{}",
-                self.specializations.request(Specialization {
+            self.specializations.request_symbol(
+                self.globals,
+                Specialization {
                     function: target.function,
                     callbacks: Vec::new(),
-                    borrowed: target.bound
-                })?
-            )
+                    borrowed: target.bound,
+                },
+            )?
         };
         let environment = self.value(format!("extractvalue %tz.closure {callback}, 1"));
         let captures = (0..target.bound)

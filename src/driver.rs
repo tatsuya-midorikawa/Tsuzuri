@@ -3753,7 +3753,13 @@ fn build_complete_keyed(
     // drop the unused ones; Mach-O subsections already allow it.
     let gc_sections =
         options.emit == Emit::Executable && options.target == Target::Native && !options.debug_info;
-    // The bytes of a SPIR-V module, which have no text form for `text` to carry (F09 Phase 3).
+    let want_suppress_closure_inlining = options.target == Target::Native
+        && !(options.emit == Emit::Header || options.emit.is_kernel())
+        && !matches!(
+            options.optimization,
+            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+        );
+    let mut closure_inlining_suppressed = false;
     let mut spirv = None;
     let emit_time = crate::timings::Phase::start("emit");
     let mut text = if options.emit == Emit::Header {
@@ -3837,8 +3843,10 @@ fn build_complete_keyed(
             // A freestanding object has no CPU dispatch: its runtime reads the CPU through the C library.
             && !options.freestanding
         {
+            closure_inlining_suppressed =
+                want_suppress_closure_inlining && crate::check::domain_calls(module).is_empty();
             let output = project.with_trap_sources(|sources| {
-                llvm::emit_native_build_numbered(
+                llvm::emit_native_build_with_inlining(
                     module,
                     emission,
                     sources,
@@ -3846,6 +3854,7 @@ fn build_complete_keyed(
                         .debug_info
                         .then_some(options.optimization != OptLevel::O0),
                     options.trap_info,
+                    closure_inlining_suppressed,
                     &numbering,
                 )
             })?;
@@ -3900,7 +3909,8 @@ fn build_complete_keyed(
             stable_traps = output.stable_sites;
             output.ir
         } else {
-            llvm::emit_with_options(module, emission)?
+            closure_inlining_suppressed = want_suppress_closure_inlining;
+            llvm::emit_with_closure_inlining(module, emission, closure_inlining_suppressed)?
         }
     };
     let overflow_sites = overflow
@@ -3910,13 +3920,7 @@ fn build_complete_keyed(
     drop(overflow);
     // The attribute that forces known closures to inline (PM02) is for `-O1` to `-O3`; the other levels
     // leave the inlining to the compiler.
-    if options.target == Target::Native
-        && !(options.emit == Emit::Header || options.emit.is_kernel())
-        && !matches!(
-            options.optimization,
-            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
-        )
-    {
+    if want_suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
     if platform.windows()

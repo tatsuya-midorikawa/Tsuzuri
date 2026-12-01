@@ -28,6 +28,52 @@ pub(crate) struct RuntimeSymbols(BTreeSet<String>);
 
 impl RuntimeSymbols {
     pub(crate) fn collect(source: &str) -> Self {
+        const PARALLEL_THRESHOLD: usize = 262_144;
+        if source.len() >= PARALLEL_THRESHOLD {
+            let workers =
+                crate::parallel::Parallelism::command_line().workers(source.len(), 65_536);
+            if workers >= 2 {
+                let bytes = source.as_bytes();
+                let mut bounds = Vec::with_capacity(workers + 1);
+                bounds.push(0usize);
+                for i in 1..workers {
+                    let mut pos = (source.len() * i) / workers;
+                    while pos < bytes.len() && bytes[pos] != b'\n' {
+                        pos += 1;
+                    }
+                    if pos < bytes.len() {
+                        pos += 1;
+                    }
+                    if pos > *bounds.last().unwrap() {
+                        bounds.push(pos);
+                    }
+                }
+                if *bounds.last().unwrap() < bytes.len() {
+                    bounds.push(bytes.len());
+                }
+                let slices = bounds.len() - 1;
+                if slices >= 2 {
+                    let mut merged = Self::default();
+                    crate::parallel::ordered_for_each(
+                        slices,
+                        slices,
+                        1,
+                        None,
+                        |idx| {
+                            let mut local = Self::default();
+                            local.extend(&source[bounds[idx]..bounds[idx + 1]]);
+                            local.0
+                        },
+                        |_, item| {
+                            let mut part = item.get();
+                            merged.0.append(&mut part);
+                            std::ops::ControlFlow::Continue(())
+                        },
+                    );
+                    return merged;
+                }
+            }
+        }
         let mut symbols = Self::default();
         symbols.extend(source);
         symbols
@@ -65,7 +111,10 @@ impl RuntimeSymbols {
                         index += 1;
                     }
                     if index > start {
-                        self.0.insert(source[start..index].to_owned());
+                        let name = &source[start..index];
+                        if !self.0.contains(name) {
+                            self.0.insert(name.to_owned());
+                        }
                     }
                 }
                 _ => index += 1,

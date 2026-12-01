@@ -28,6 +28,14 @@ pub(super) struct ComGlobals {
 }
 
 impl ComGlobals {
+    pub(super) fn is_used(&self) -> bool {
+        !self.iids.is_empty()
+            || !self.clsids.is_empty()
+            || self.co_create
+            || self.free_zstring
+            || self.next_slot_call > 0
+    }
+
     pub(super) fn merge_from(&mut self, mut other: ComGlobals) {
         self.iids.append(&mut other.iids);
         self.clsids.append(&mut other.clsids);

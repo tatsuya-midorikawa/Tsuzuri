@@ -42,7 +42,7 @@ pub(crate) mod layout;
 #[path = "llvm_return_slot.rs"]
 mod return_slot;
 #[path = "llvm_split.rs"]
-pub(crate) mod split;
+pub mod split;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
 use frame::Frame;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
@@ -985,9 +985,77 @@ pub fn emit_target(module: &CheckedModule, entry: Entry, wasm: bool) -> Result<S
     )
 }
 
+/// PB10 Phase 2: emits structured IR sections and splits them directly into codegen units without
+/// concatenating all functions into a single multi-megabyte IR string when no whole-module text
+/// rewrite applies; falls back to `split_with_options` on whole-module passes.
+pub fn emit_units(
+    module: &CheckedModule,
+    options: EmitOptions,
+    modules: &[&str],
+    split_options: split::SplitOptions,
+    suppress_closure_inlining: bool,
+) -> Result<Option<Vec<split::Unit>>, Diagnostic> {
+    let tests = runner_selection(module, options.entry);
+    let _target = layout::target_scope(options.wasm);
+    let concurrency = ConcurrencyTraits::of(module);
+    let instrumentation = Instrumentation {
+        allocator: options.allocator,
+        runtime_objects: options.runtime_objects,
+        wasm_simd128: options.wasm_simd128,
+        f16: options.f16,
+        executable_roots: options.entry == Entry::Console,
+        suppress_closure_inlining,
+        ..Instrumentation::default()
+    };
+    let spawning = concurrency.spawns || (!options.wasm && concurrency.parallel);
+    if !spawning
+        && !blocking_externs(module, options.wasm)
+        && (options.wasm || suppress_closure_inlining)
+    {
+        let mut exhausted = false;
+        if let Some(sections) = emit_program_sections_direct(
+            module,
+            options.entry,
+            options.wasm,
+            tests.as_deref(),
+            options.debug_output,
+            instrumentation,
+            concurrency,
+            &mut exhausted,
+        )? {
+            let refs: Vec<&str> = sections.iter().map(String::as_str).collect();
+            return Ok(split::split_sections(
+                &split::SplitSections {
+                    sections: &refs,
+                    modules,
+                },
+                split_options,
+            )
+            .ok());
+        }
+    }
+    let (ir, _) = emit_program(
+        module,
+        options.entry,
+        options.wasm,
+        tests.as_deref(),
+        options.debug_output,
+        instrumentation,
+    )?;
+    Ok(split::split_with_options(&split::SplitInput { ir: &ir, modules }, split_options).ok())
+}
+
 pub fn emit_with_options(
     module: &CheckedModule,
     options: EmitOptions,
+) -> Result<String, Diagnostic> {
+    emit_with_closure_inlining(module, options, false)
+}
+
+pub(crate) fn emit_with_closure_inlining(
+    module: &CheckedModule,
+    options: EmitOptions,
+    suppress_closure_inlining: bool,
 ) -> Result<String, Diagnostic> {
     let tests = runner_selection(module, options.entry);
     emit_program(
@@ -1001,6 +1069,7 @@ pub fn emit_with_options(
             runtime_objects: options.runtime_objects,
             wasm_simd128: options.wasm_simd128,
             f16: options.f16,
+            suppress_closure_inlining,
             ..Instrumentation::default()
         },
     )
@@ -1185,7 +1254,19 @@ pub fn emit_native_build_numbered(
     trap_info: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
-    emit_native(
+    emit_native_build_with_inlining(module, options, sources, debug, trap_info, false, numbering)
+}
+
+pub(crate) fn emit_native_build_with_inlining(
+    module: &CheckedModule,
+    options: EmitOptions,
+    sources: &[TrapSource<'_>],
+    debug: Option<bool>,
+    trap_info: bool,
+    suppress_closure_inlining: bool,
+    numbering: &dyn Fn(usize) -> TrapNumbering,
+) -> Result<EmitOutput, Diagnostic> {
+    emit_native_inner(
         module,
         options,
         sources,
@@ -1193,6 +1274,7 @@ pub fn emit_native_build_numbered(
         trap_info,
         cpu::host_levels(),
         options.entry == Entry::Console,
+        suppress_closure_inlining,
         numbering,
     )
 }
@@ -1208,7 +1290,7 @@ pub fn emit_native_build_for(
     trap_info: bool,
     levels: u8,
 ) -> Result<EmitOutput, Diagnostic> {
-    emit_native(
+    emit_native_inner(
         module,
         options,
         sources,
@@ -1216,12 +1298,13 @@ pub fn emit_native_build_for(
         trap_info,
         levels,
         false,
+        false,
         &|_| TrapNumbering::Dense,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_native(
+fn emit_native_inner(
     module: &CheckedModule,
     options: EmitOptions,
     sources: &[TrapSource<'_>],
@@ -1229,6 +1312,7 @@ fn emit_native(
     trap_info: bool,
     levels: u8,
     executable_roots: bool,
+    suppress_closure_inlining: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     if options.wasm {
@@ -1280,6 +1364,7 @@ fn emit_native(
             runtime_objects: options.runtime_objects,
             wasm_simd128: false,
             executable_roots,
+            suppress_closure_inlining,
             ..Instrumentation::default()
         },
     )?;
@@ -1555,6 +1640,7 @@ pub(crate) fn emit_wasm_build(
             range_flags: None,
             strings: None,
             executable_roots,
+            suppress_closure_inlining: false,
         },
     )?;
     // Before trap instrumentation, so an overflow reports the site of the checked function. TZ09:
@@ -1867,6 +1953,72 @@ struct Instrumentation<'a> {
     strings: Option<StringForm>,
     /// A native executable emits only what its entry and exports reach (PB03 D1).
     executable_roots: bool,
+    /// Omit closure/lambda `alwaysinline` directly during emission (`-O0` / `-Os` / `-Oz`, PB10).
+    suppress_closure_inlining: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ConcurrencyTraits {
+    spawns: bool,
+    parallel: bool,
+    waits: bool,
+    tzroutine: bool,
+}
+
+impl ConcurrencyTraits {
+    fn of(module: &CheckedModule) -> Self {
+        let reachable = reachable_functions(module, None, true);
+        let mut traits = Self::default();
+        for (id, function) in module.functions.iter().enumerate() {
+            if function.origin.module != ModuleOrigin::User && !reachable.contains(&id) {
+                continue;
+            }
+            if traits.spawns && traits.parallel && traits.waits && traits.tzroutine {
+                break;
+            }
+            let mut stack = vec![&function.body];
+            while let Some(expr) = stack.pop() {
+                match &expr.kind {
+                    TypedExprKind::RoutineGo(_) => {
+                        traits.spawns = true;
+                        traits.waits = true;
+                        traits.tzroutine = true;
+                    }
+                    TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                        if instance.builtin.spawns() {
+                            traits.spawns = true;
+                            traits.waits = true;
+                            traits.tzroutine = true;
+                        } else if instance.builtin.is_channel() {
+                            traits.waits = true;
+                            traits.tzroutine = true;
+                        } else if (instance.builtin.is_timer()
+                            && instance.builtin.length_nanoseconds().is_none())
+                            || instance.builtin.is_wait()
+                        {
+                            traits.tzroutine = true;
+                        }
+                    }
+                    TypedExprKind::Parallel(operation, _) => {
+                        if operation.spawns() {
+                            traits.spawns = true;
+                            traits.waits = true;
+                            traits.tzroutine = true;
+                        } else if !operation.is_scope() {
+                            traits.parallel = true;
+                        }
+                    }
+                    TypedExprKind::SelectWait(_) => {
+                        traits.waits = true;
+                        traits.tzroutine = true;
+                    }
+                    _ => {}
+                }
+                stack.extend(expr.children());
+            }
+        }
+        traits
+    }
 }
 
 fn emit_program(
@@ -1880,6 +2032,7 @@ fn emit_program(
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
     let _target = layout::target_scope(wasm);
+    let concurrency = ConcurrencyTraits::of(module);
     let mut exhausted = false;
     let first = emit_program_in(
         module,
@@ -1888,6 +2041,7 @@ fn emit_program(
         tests,
         debug_output,
         instrumentation,
+        concurrency,
         Drain::InRequestOrder,
         &mut exhausted,
     )?;
@@ -1905,6 +2059,7 @@ fn emit_program(
             tests,
             debug_output,
             instrumentation,
+            concurrency,
             Drain::DepthFirst,
             &mut exhausted,
         )?
@@ -1914,8 +2069,8 @@ fn emit_program(
     // thrown away.
     // TZ11, TZ12: a native Parallel.* starts helper tzroutines without a spawn of its own: their
     // frames need the probes, as in a program that spawns.
-    let spawn = spawns(module);
-    let spawning = spawn || (!wasm && scheduler_parallel(module));
+    let spawn = concurrency.spawns;
+    let spawning = spawn || (!wasm && concurrency.parallel);
     let output = if spawning {
         with_tzroutine_scopes(output, &tzroutine_boundaries(module))
     } else {
@@ -1949,8 +2104,13 @@ fn emit_program(
     } else {
         output
     };
+    let output = if !wasm && !instrumentation.suppress_closure_inlining {
+        limit_worker_inlining(output)
+    } else {
+        output
+    };
     Ok((
-        simd::with_vector_alignment(unique_declarations(limit_worker_inlining(output))),
+        simd::with_vector_alignment(unique_declarations(output)),
         marks,
     ))
 }
@@ -2270,6 +2430,7 @@ fn emit_program_in(
     tests: Option<&[usize]>,
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
+    concurrency: ConcurrencyTraits,
     drain: Drain,
     exhausted: &mut bool,
 ) -> Result<(String, Option<traps::Marks>), Diagnostic> {
@@ -2457,23 +2618,23 @@ fn emit_program_in(
     let mut intrinsics = BTreeSet::new();
     // Native code always has guaranteed tail calls; WebAssembly only with its tail-call feature.
     let tail_calls = !wasm || instrumentation.wasm_tail_call;
-    let recursive_functions = escape::recursive_functions(module);
-    let tail_groups = if tail_calls {
-        escape::tail_groups(module)
+    let recursive_functions: std::sync::Arc<[bool]> = escape::recursive_functions(module).into();
+    let tail_groups: std::sync::Arc<[usize]> = if tail_calls {
+        escape::tail_groups(module).into()
     } else {
-        Vec::new()
+        std::sync::Arc::new([])
     };
-    let wasm_noinline = if wasm {
-        wasm_mega_caller_noinline(module, &emitted, &recursive_functions, &tail_groups)
+    let wasm_noinline: std::sync::Arc<[bool]> = if wasm {
+        wasm_mega_caller_noinline(module, &emitted, &recursive_functions, &tail_groups).into()
     } else {
-        Vec::new()
+        std::sync::Arc::new([])
     };
     let mut globals = Globals {
         wasm,
-        spawns: spawns(module),
-        scheduler: !wasm && (spawns(module) || scheduler_parallel(module)),
-        waits: waits(module),
-        tzroutine: uses_tzroutine(module),
+        spawns: concurrency.spawns,
+        scheduler: !wasm && (concurrency.spawns || concurrency.parallel),
+        waits: concurrency.waits,
+        tzroutine: concurrency.tzroutine,
         blocking_externs: blocking_externs(module, wasm),
         memory64: instrumentation.memory64,
         // WASM has no `half` instructions: LLVM would call `__extendhfsf2` and `__truncsfhf2`.
@@ -2485,6 +2646,7 @@ fn emit_program_in(
         traps: instrumentation.traps.then(traps::Marks::default),
         cpu_dispatch: instrumentation.cpu_dispatch && !wasm,
         multiversion: instrumentation.multiversion && !wasm,
+        closure_inlining: !instrumentation.suppress_closure_inlining,
         coverage: instrumentation.coverage.cloned(),
         seed: instrumentation.seed,
         recursive_functions,
@@ -2494,9 +2656,9 @@ fn emit_program_in(
         range_flags,
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
-        user_drops: std::rc::Rc::new(identity_drops(module, &emitted)),
+        user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
         guard_callbacks_after_main: !wasm && entry == Entry::Console,
-        main_thread: std::rc::Rc::new(crate::check::main_thread_functions(module)),
+        main_thread: std::sync::Arc::new(crate::check::main_thread_functions(module)),
         ..Globals::default()
     };
     if let Some((sources, optimized)) = instrumentation.debug {
@@ -2509,85 +2671,92 @@ fn emit_program_in(
         ));
     }
     let mut specializations = Specializations::new(module);
-    let order = match drain {
+    let order: Vec<usize> = match drain {
         Drain::InRequestOrder => (0..module.functions.len()).collect(),
         Drain::DepthFirst => call_specialization::reference_order(module),
     };
-    for id in order {
-        let function = &module.functions[id];
-        // A callback extern, extern view, or C data symbol has no standalone function body: calls are lowered inline.
-        if !emitted[id]
-            || matches!(&function.body.kind, TypedExprKind::HostCall(import, _) if import.callbacks || import.lowers_inline())
-        {
-            continue;
-        }
-        let start = output.len();
-        let emitter = FunctionEmitter::new(
-            module,
-            function,
-            id,
-            &mut builtins,
-            &mut intrinsics,
-            &mut globals,
-            &mut specializations,
-        );
-        output.push_str(&emitter.emit());
-        output.push_str(&closure_wrappers(
-            module,
-            function,
-            id,
-            &mut builtins,
-            &mut intrinsics,
-            &mut globals,
-            &mut specializations,
-        ));
-        if function.exported {
-            let wrapper = if host_abi::extended(function)
-                || (!wasm && host_abi::has_handle_parameter(function))
-            {
-                host_abi::wrapper(
-                    module,
-                    function,
-                    id,
-                    host_abi::WrapperKind::Export,
-                    &mut builtins,
-                    &mut intrinsics,
-                    &mut globals,
-                    &mut specializations,
+    let emittable: Vec<usize> = order
+        .into_iter()
+        .filter(|&id| {
+            emitted[id]
+                && !matches!(
+                    &module.functions[id].body.kind,
+                    TypedExprKind::HostCall(import, _) if import.callbacks || import.lowers_inline()
                 )
-            } else {
-                let wrapper = export_wrapper(function, module);
-                // M09: the host chooses the thread that calls an export.
-                if globals.main_thread.contains(&id) {
-                    globals.main_thread_checked = true;
-                    wrapper.replacen(
-                        "entry:\n",
-                        &format!("entry:\n{}", mainthread::MAIN_THREAD_CHECK_CALL),
-                        1,
-                    )
-                } else {
-                    wrapper
+        })
+        .collect();
+    let emit_workers_count = if drain == Drain::InRequestOrder
+        && globals.debug.is_none()
+        && globals.overflow.is_none()
+        && emittable.len() >= MIN_PARALLEL_EMIT_FUNCTIONS
+    {
+        crate::parallel::Parallelism::command_line().workers(emittable.len(), 8)
+    } else {
+        1
+    };
+    if emit_workers_count >= 2 {
+        let template_globals = globals.worker_template();
+        let template_specs = specializations.worker_clone();
+        let mut budget_exhausted = false;
+        crate::parallel::ordered_for_each(
+            emittable.len(),
+            emit_workers_count,
+            16,
+            None,
+            |index| {
+                let id = emittable[index];
+                emit_function_worker(module, wasm, id, &template_globals, &template_specs)
+            },
+            |index, item| {
+                let id = emittable[index];
+                match item.get() {
+                    WorkerFunctionResult::Sequential => {
+                        emit_one_function(
+                            module,
+                            wasm,
+                            id,
+                            drain,
+                            &mut builtins,
+                            &mut intrinsics,
+                            &mut globals,
+                            &mut specializations,
+                            &mut output,
+                        );
+                    }
+                    WorkerFunctionResult::Chunk(chunk) => {
+                        if !merge_worker_chunk(
+                            module,
+                            id,
+                            *chunk,
+                            &mut builtins,
+                            &mut intrinsics,
+                            &mut globals,
+                            &mut specializations,
+                            &mut output,
+                        ) {
+                            budget_exhausted = true;
+                            return std::ops::ControlFlow::Break(());
+                        }
+                    }
                 }
-            };
-            output.push_str(&debug::wrapper(
-                wrapper,
-                module,
-                function,
-                &format!("@tz_{}", function.name),
-                &mut globals,
-            ));
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        if budget_exhausted {
+            *exhausted = true;
+            return Ok((String::new(), None));
         }
-        if let Some(marks) = &mut globals.traps {
-            marks.source(&output[start..], function);
-        }
-        if drain == Drain::DepthFirst {
-            call_specialization::emit_workers(
+    } else {
+        for id in emittable {
+            emit_one_function(
                 module,
+                wasm,
+                id,
+                drain,
                 &mut builtins,
                 &mut intrinsics,
                 &mut globals,
                 &mut specializations,
-                drain,
                 &mut output,
             );
         }
@@ -3863,6 +4032,491 @@ fn header_full(module: &CheckedModule, trap_return: bool, allocator: Allocator) 
     output
 }
 
+/// Direct structured section emission for `emit_units` (PB10 Phase 2): returns `[preamble, fn_0, ..., postamble]`
+/// without concatenating into a single string when `Drain::InRequestOrder` succeeds and no duplicate declarations
+/// or wide SIMD vector fixups apply.
+#[allow(clippy::too_many_arguments)]
+fn emit_program_sections_direct(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    tests: Option<&[usize]>,
+    debug_output: bool,
+    instrumentation: Instrumentation<'_>,
+    concurrency: ConcurrencyTraits,
+    exhausted: &mut bool,
+) -> Result<Option<Vec<String>>, Diagnostic> {
+    let (ir, _) = emit_program_in(
+        module,
+        entry,
+        wasm,
+        tests,
+        debug_output,
+        instrumentation,
+        concurrency,
+        Drain::InRequestOrder,
+        exhausted,
+    )?;
+    if *exhausted || repeats_a_declaration(&ir) || ir.contains(" x ") {
+        return Ok(None);
+    }
+    // Slice top-level sections by function boundaries into independent chunks for `split_sections`.
+    let mut sections = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = ir.as_bytes();
+    while cursor < bytes.len() {
+        if ir[cursor..].starts_with("define ") {
+            let start = cursor;
+            let mut line_start = cursor;
+            let mut end = bytes.len();
+            while line_start < bytes.len() {
+                let nl = bytes[line_start..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |pos| line_start + pos + 1);
+                let trimmed = ir[line_start..nl].trim_end();
+                line_start = nl;
+                if trimmed == "}" {
+                    end = line_start;
+                    break;
+                }
+            }
+            while end < bytes.len() && bytes[end] == b'\n' {
+                end += 1;
+            }
+            sections.push(ir[start..end].to_owned());
+            cursor = end;
+        } else {
+            let start = cursor;
+            while cursor < bytes.len() && !ir[cursor..].starts_with("define ") {
+                cursor = bytes[cursor..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |pos| cursor + pos + 1);
+            }
+            sections.push(ir[start..cursor].to_owned());
+        }
+    }
+    Ok(Some(sections))
+}
+/// Minimum number of emitted functions before spawning parallel `emit` workers (PB10 D3).
+const MIN_PARALLEL_EMIT_FUNCTIONS: usize = 64;
+
+enum DeferredOp {
+    Placeholder,
+    TrapSite(Span, Option<TrapKind>),
+    LoopUnroll,
+    DefNamed { prefix: &'static str, rhs: String },
+    Static(usize),
+    Tbaa(String),
+    Nonnull,
+    Metadata(String),
+    Specialization(call_specialization::Specialization),
+}
+
+#[derive(Default)]
+struct DeferredGlobals {
+    ops: Vec<DeferredOp>,
+    local_statics: BTreeSet<usize>,
+    local_tbaa: BTreeMap<String, u32>,
+    local_nonnull: Option<u32>,
+}
+
+impl DeferredGlobals {
+    fn push(&mut self, op: DeferredOp) -> u32 {
+        let slot = u32::try_from(self.ops.len()).expect("deferred globals per function fit in u32");
+        self.ops.push(op);
+        slot
+    }
+
+    fn reserve(&mut self) -> u32 {
+        self.push(DeferredOp::Placeholder)
+    }
+
+    fn set(&mut self, slot: u32, op: DeferredOp) {
+        self.ops[slot as usize] = op;
+    }
+}
+
+struct WorkerGlobalsTemplate {
+    spawns: bool,
+    scheduler: bool,
+    waits: bool,
+    tzroutine: bool,
+    blocking_externs: bool,
+    wasm: bool,
+    memory64: bool,
+    traps: bool,
+    cpu_dispatch: bool,
+    multiversion: bool,
+    closure_inlining: bool,
+    f16: F16Path,
+    user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
+    guard_callbacks_after_main: bool,
+    main_thread: std::sync::Arc<BTreeSet<usize>>,
+    coverage: Option<crate::coverage::CoveragePlan>,
+    seed: Option<u64>,
+    recursive_functions: std::sync::Arc<[bool]>,
+    tail_calls: bool,
+    tail_groups: std::sync::Arc<[usize]>,
+    wasm_noinline: std::sync::Arc<[bool]>,
+    range_flags: RangeFlags,
+    strings: StringForm,
+}
+
+impl WorkerGlobalsTemplate {
+    fn instantiate(&self) -> Globals {
+        Globals {
+            spawns: self.spawns,
+            scheduler: self.scheduler,
+            waits: self.waits,
+            tzroutine: self.tzroutine,
+            blocking_externs: self.blocking_externs,
+            wasm: self.wasm,
+            memory64: self.memory64,
+            traps: self.traps.then(traps::Marks::default),
+            cpu_dispatch: self.cpu_dispatch,
+            multiversion: self.multiversion,
+            closure_inlining: self.closure_inlining,
+            f16: self.f16,
+            user_drops: std::sync::Arc::clone(&self.user_drops),
+            guard_callbacks_after_main: self.guard_callbacks_after_main,
+            main_thread: std::sync::Arc::clone(&self.main_thread),
+            coverage: self.coverage.clone(),
+            seed: self.seed,
+            recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            tail_calls: self.tail_calls,
+            tail_groups: std::sync::Arc::clone(&self.tail_groups),
+            wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
+            range_flags: self.range_flags,
+            strings: self.strings,
+            deferred: Some(DeferredGlobals::default()),
+            ..Globals::default()
+        }
+    }
+}
+
+struct WorkerFunctionChunk {
+    text: String,
+    builtins: Builtins,
+    intrinsics: BTreeSet<String>,
+    ops: Vec<DeferredOp>,
+    recursive_types: BTreeSet<Type>,
+    shared_types: BTreeSet<(Type, bool)>,
+    anchor_types: BTreeSet<Type>,
+    callbacks: BTreeSet<usize>,
+    objc_blocks: BTreeSet<usize>,
+    data_symbols: BTreeMap<String, Span>,
+    weak_checked_symbols: BTreeSet<String>,
+    main_thread_checked: bool,
+    #[cfg(debug_assertions)]
+    emitted_copies: BTreeSet<(usize, Option<usize>, usize, usize)>,
+}
+
+enum WorkerFunctionResult {
+    Sequential,
+    Chunk(Box<WorkerFunctionChunk>),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_one_function(
+    module: &CheckedModule,
+    wasm: bool,
+    id: usize,
+    drain: Drain,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+    output: &mut String,
+) {
+    let function = &module.functions[id];
+    let start = output.len();
+    let emitter = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    output.push_str(&emitter.emit());
+    output.push_str(&closure_wrappers(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    ));
+    if function.exported {
+        let wrapper = if host_abi::extended(function)
+            || (!wasm && host_abi::has_handle_parameter(function))
+        {
+            host_abi::wrapper(
+                module,
+                function,
+                id,
+                host_abi::WrapperKind::Export,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            )
+        } else {
+            let wrapper = export_wrapper(function, module);
+            // M09: the host chooses the thread that calls an export.
+            if globals.main_thread.contains(&id) {
+                globals.main_thread_checked = true;
+                wrapper.replacen(
+                    "entry:\n",
+                    &format!("entry:\n{}", mainthread::MAIN_THREAD_CHECK_CALL),
+                    1,
+                )
+            } else {
+                wrapper
+            }
+        };
+        output.push_str(&debug::wrapper(
+            wrapper,
+            module,
+            function,
+            &format!("@tz_{}", function.name),
+            globals,
+        ));
+    }
+    if let Some(marks) = &mut globals.traps {
+        marks.source(&output[start..], function);
+    }
+    if drain == Drain::DepthFirst {
+        call_specialization::emit_workers(
+            module,
+            builtins,
+            intrinsics,
+            globals,
+            specializations,
+            drain,
+            output,
+        );
+    }
+}
+
+fn emit_function_worker(
+    module: &CheckedModule,
+    wasm: bool,
+    id: usize,
+    template_globals: &WorkerGlobalsTemplate,
+    template_specs: &Specializations,
+) -> WorkerFunctionResult {
+    let function = &module.functions[id];
+    let mut builtins = Builtins::new();
+    let mut intrinsics = BTreeSet::new();
+    let mut globals = template_globals.instantiate();
+    let mut specializations = template_specs.worker_clone();
+    let mut text = String::new();
+    let emitter = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        &mut builtins,
+        &mut intrinsics,
+        &mut globals,
+        &mut specializations,
+    );
+    text.push_str(&emitter.emit());
+    text.push_str(&closure_wrappers(
+        module,
+        function,
+        id,
+        &mut builtins,
+        &mut intrinsics,
+        &mut globals,
+        &mut specializations,
+    ));
+    if function.exported {
+        let wrapper = if host_abi::extended(function)
+            || (!wasm && host_abi::has_handle_parameter(function))
+        {
+            host_abi::wrapper(
+                module,
+                function,
+                id,
+                host_abi::WrapperKind::Export,
+                &mut builtins,
+                &mut intrinsics,
+                &mut globals,
+                &mut specializations,
+            )
+        } else {
+            let wrapper = export_wrapper(function, module);
+            if globals.main_thread.contains(&id) {
+                globals.main_thread_checked = true;
+                wrapper.replacen(
+                    "entry:\n",
+                    &format!("entry:\n{}", mainthread::MAIN_THREAD_CHECK_CALL),
+                    1,
+                )
+            } else {
+                wrapper
+            }
+        };
+        text.push_str(&wrapper);
+    }
+    if globals.parallel_kernels > 0 || globals.objc.used() || globals.com.is_used() {
+        return WorkerFunctionResult::Sequential;
+    }
+    WorkerFunctionResult::Chunk(Box::new(WorkerFunctionChunk {
+        text,
+        builtins,
+        intrinsics,
+        ops: globals.deferred.take().map_or_else(Vec::new, |d| d.ops),
+        recursive_types: globals.recursive_types,
+        shared_types: globals.shared_types,
+        anchor_types: globals.anchor_types,
+        callbacks: globals.callbacks,
+        objc_blocks: globals.objc_blocks,
+        data_symbols: globals.data_symbols,
+        weak_checked_symbols: globals.weak_checked_symbols,
+        main_thread_checked: globals.main_thread_checked,
+        #[cfg(debug_assertions)]
+        emitted_copies: globals.emitted_copies,
+    }))
+}
+
+fn substitute_placeholders(text: &str, resolved: &[usize]) -> String {
+    if resolved.is_empty() || !text.as_bytes().contains(&0x1f) {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len() + 16);
+    substitute_placeholders_into(text, resolved, &mut output);
+    output
+}
+
+fn substitute_placeholders_into(text: &str, resolved: &[usize], output: &mut String) {
+    if resolved.is_empty() || !text.as_bytes().contains(&0x1f) {
+        output.push_str(text);
+        return;
+    }
+    let bytes = text.as_bytes();
+    let mut cursor = 0usize;
+    while let Some(rel) = bytes[cursor..].iter().position(|&b| b == 0x1f) {
+        let marker_start = cursor + rel;
+        output.push_str(&text[cursor..marker_start]);
+        let digits_start = marker_start + 1;
+        let rel_end = bytes[digits_start..]
+            .iter()
+            .position(|&b| b == 0x1f)
+            .expect("balanced deferred placeholder");
+        let slot: usize = text[digits_start..digits_start + rel_end]
+            .parse()
+            .expect("numeric deferred slot");
+        let _ = write!(output, "{}", resolved[slot]);
+        cursor = digits_start + rel_end + 1;
+    }
+    output.push_str(&text[cursor..]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_worker_chunk(
+    module: &CheckedModule,
+    id: usize,
+    mut chunk: WorkerFunctionChunk,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+    output: &mut String,
+) -> bool {
+    let mut resolved = vec![0usize; chunk.ops.len()];
+    for (slot, op) in chunk.ops.into_iter().enumerate() {
+        match op {
+            DeferredOp::Placeholder => unreachable!("reserved placeholder was not filled"),
+            DeferredOp::TrapSite(span, kind) => {
+                let marks = globals
+                    .traps
+                    .as_mut()
+                    .expect("trap site recorded when traps enabled");
+                let meta_id = globals.next_metadata;
+                globals.next_metadata += 1;
+                marks.instructions.insert(meta_id, (span, kind));
+                globals.definitions.push(format!("!{meta_id} = !{{i32 0}}"));
+                resolved[slot] = meta_id;
+            }
+            DeferredOp::LoopUnroll => {
+                let meta_id = globals.next_metadata;
+                globals.next_metadata += 2;
+                globals.definitions.push(format!(
+                    "!{meta_id} = distinct !{{!{meta_id}, !{}}}\n!{} = !{{!\"llvm.loop.unroll.enable\"}}",
+                    meta_id + 1,
+                    meta_id + 1
+                ));
+                resolved[slot] = meta_id;
+            }
+            DeferredOp::DefNamed { prefix, rhs } => {
+                let def_index = globals.definitions.len();
+                globals
+                    .definitions
+                    .push(format!("{prefix}{def_index} = {rhs}"));
+                resolved[slot] = def_index;
+            }
+            DeferredOp::Static(static_id) => {
+                if globals.statics.insert(static_id)
+                    && let Some(definition) =
+                        static_definition(static_id, &module.statics[&static_id].value, module)
+                {
+                    globals.definitions.push(definition);
+                }
+            }
+            DeferredOp::Tbaa(storage) => {
+                resolved[slot] = facts::concrete_tbaa(globals, &storage);
+            }
+            DeferredOp::Nonnull => {
+                resolved[slot] = facts::concrete_nonnull(globals);
+            }
+            DeferredOp::Metadata(template) => {
+                let meta_id = globals.next_metadata;
+                globals.next_metadata += 1;
+                resolved[slot] = meta_id;
+                let rendered = substitute_placeholders(&template, &resolved);
+                globals.definitions.push(format!("!{meta_id} = {rendered}"));
+            }
+            DeferredOp::Specialization(spec) => {
+                let Some(spec_id) = specializations.request(spec) else {
+                    return false;
+                };
+                resolved[slot] = spec_id;
+            }
+        }
+    }
+    for (instance, ty) in chunk.builtins {
+        builtins.insert(instance, ty);
+    }
+    intrinsics.append(&mut chunk.intrinsics);
+    globals.recursive_types.append(&mut chunk.recursive_types);
+    globals.shared_types.append(&mut chunk.shared_types);
+    globals.anchor_types.append(&mut chunk.anchor_types);
+    globals.callbacks.append(&mut chunk.callbacks);
+    globals.objc_blocks.append(&mut chunk.objc_blocks);
+    for (symbol, span) in chunk.data_symbols {
+        globals.data_symbols.entry(symbol).or_insert(span);
+    }
+    globals
+        .weak_checked_symbols
+        .append(&mut chunk.weak_checked_symbols);
+    globals.main_thread_checked |= chunk.main_thread_checked;
+    #[cfg(debug_assertions)]
+    globals.emitted_copies.append(&mut chunk.emitted_copies);
+
+    let start = output.len();
+    substitute_placeholders_into(&chunk.text, &resolved, output);
+    if let Some(marks) = &mut globals.traps {
+        marks.source(&output[start..], &module.functions[id]);
+    }
+    true
+}
+
 struct Globals {
     /// The program can start a tzroutine (TZ02).
     spawns: bool,
@@ -3886,6 +4540,7 @@ struct Globals {
     debug: Option<debug::DebugContext>,
     cpu_dispatch: bool,
     multiversion: bool,
+    closure_inlining: bool,
     f16: F16Path,
     parallel_kernels: usize,
     recursive_types: BTreeSet<Type>,
@@ -3895,7 +4550,7 @@ struct Globals {
     /// W23: anchored value types whose `@tz.anchor.type.*` and `@tz.anchor.drop.*` helpers are emitted.
     anchor_types: BTreeSet<Type>,
     /// The user drop of each Drop type's `codegen_identity`, `identity_drops` (A29).
-    user_drops: std::rc::Rc<BTreeMap<Type, usize>>,
+    user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
     /// User functions the program hands to the host as C function pointers.
     callbacks: BTreeSet<usize>,
     /// M04: user functions the program wraps in `ObjC.block`.
@@ -3911,7 +4566,7 @@ struct Globals {
     /// W12: whether native `Entry::Console` callback wrappers check `@tz.main.done`.
     guard_callbacks_after_main: bool,
     /// M09: the functions with the effect `main_thread`, whose wrappers check the calling thread.
-    main_thread: std::rc::Rc<BTreeSet<usize>>,
+    main_thread: std::sync::Arc<BTreeSet<usize>>,
     /// M09: a wrapper calls `@tz.main_thread.check`, so the program defines it.
     main_thread_checked: bool,
     /// The regions that `tsuzuri test --coverage` counts (G18 Phase 2).
@@ -3924,22 +4579,112 @@ struct Globals {
     /// The static data that a body already refers to, by constant (D11 Phase 2): each is defined
     /// once, at its first use.
     statics: BTreeSet<usize>,
-    recursive_functions: Vec<bool>,
+    recursive_functions: std::sync::Arc<[bool]>,
     /// Whether a call that the language guarantees to be a tail call is a `musttail` call (PM09).
     tail_calls: bool,
     /// The group of each function for guaranteed tail calls, `escape::tail_groups`; empty unless
     /// `tail_calls`.
-    tail_groups: Vec<usize>,
+    tail_groups: std::sync::Arc<[usize]>,
     /// PB14: large non-trivial functions called from a mega-caller on WebAssembly, marked `noinline`
     /// so `LastCallToStaticBonus` does not merge hundreds of thousands of basic blocks into one
     /// structured-CFG `MachineFunction` (`WebAssemblyFixIrreducibleControlFlow` is cubic in size).
-    wasm_noinline: Vec<bool>,
+    wasm_noinline: std::sync::Arc<[bool]>,
     /// What the emitter writes where a range proof shows that an integer `+ - *` cannot overflow (PR02).
     range_flags: RangeFlags,
     /// The form of the strings that the program makes (PM03).
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
     overflow: Option<overflow_emit::Report>,
+    /// PB10: worker-local deferred numbering when emitting functions in parallel.
+    deferred: Option<DeferredGlobals>,
+}
+
+impl Globals {
+    fn worker_template(&self) -> WorkerGlobalsTemplate {
+        WorkerGlobalsTemplate {
+            spawns: self.spawns,
+            scheduler: self.scheduler,
+            waits: self.waits,
+            tzroutine: self.tzroutine,
+            blocking_externs: self.blocking_externs,
+            wasm: self.wasm,
+            memory64: self.memory64,
+            traps: self.traps.is_some(),
+            cpu_dispatch: self.cpu_dispatch,
+            multiversion: self.multiversion,
+            closure_inlining: self.closure_inlining,
+            f16: self.f16,
+            user_drops: std::sync::Arc::clone(&self.user_drops),
+            guard_callbacks_after_main: self.guard_callbacks_after_main,
+            main_thread: std::sync::Arc::clone(&self.main_thread),
+            coverage: self.coverage.clone(),
+            seed: self.seed,
+            recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            tail_calls: self.tail_calls,
+            tail_groups: std::sync::Arc::clone(&self.tail_groups),
+            wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
+            range_flags: self.range_flags,
+            strings: self.strings,
+        }
+    }
+
+    pub(super) fn define_numbered(&mut self, prefix: &'static str, rhs: String) -> String {
+        if let Some(deferred) = &mut self.deferred {
+            let slot = deferred.push(DeferredOp::DefNamed { prefix, rhs });
+            return format!("{prefix}\x1f{slot}\x1f");
+        }
+        let name = format!("{prefix}{}", self.definitions.len());
+        self.definitions.push(format!("{name} = {rhs}"));
+        name
+    }
+
+    pub(super) fn record_static(&mut self, id: usize, module: &CheckedModule) {
+        if let Some(deferred) = &mut self.deferred {
+            if deferred.local_statics.insert(id) {
+                deferred.push(DeferredOp::Static(id));
+            }
+            return;
+        }
+        let value = &module.statics[&id].value;
+        if self.statics.insert(id)
+            && let Some(definition) = static_definition(id, value, module)
+        {
+            self.definitions.push(definition);
+        }
+    }
+
+    pub(super) fn trap_site(
+        &mut self,
+        span: Span,
+        kind: Option<TrapKind>,
+    ) -> Option<facts::MetaId> {
+        self.traps.as_ref()?;
+        if let Some(deferred) = &mut self.deferred {
+            let slot = deferred.push(DeferredOp::TrapSite(span, kind));
+            return Some(facts::MetaId::Deferred(slot));
+        }
+        let marks = self.traps.as_mut()?;
+        let id = self.next_metadata;
+        self.next_metadata += 1;
+        marks.instructions.insert(id, (span, kind));
+        self.definitions.push(format!("!{id} = !{{i32 0}}"));
+        Some(facts::MetaId::Concrete(id))
+    }
+
+    pub(super) fn loop_unroll_metadata(&mut self) -> facts::MetaId {
+        if let Some(deferred) = &mut self.deferred {
+            let slot = deferred.push(DeferredOp::LoopUnroll);
+            return facts::MetaId::Deferred(slot);
+        }
+        let id = self.next_metadata;
+        self.next_metadata += 2;
+        self.definitions.push(format!(
+            "!{id} = distinct !{{!{id}, !{}}}\n!{} = !{{!\"llvm.loop.unroll.enable\"}}",
+            id + 1,
+            id + 1
+        ));
+        facts::MetaId::Concrete(id)
+    }
 }
 
 impl Default for Globals {
@@ -3975,12 +4720,13 @@ impl Default for Globals {
             debug: None,
             cpu_dispatch: false,
             multiversion: false,
+            closure_inlining: true,
             f16: F16Path::Soft,
             parallel_kernels: 0,
             recursive_types: BTreeSet::new(),
             shared_types: BTreeSet::new(),
             anchor_types: BTreeSet::new(),
-            user_drops: std::rc::Rc::default(),
+            user_drops: std::sync::Arc::default(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),
             data_symbols: BTreeMap::new(),
@@ -3988,20 +4734,21 @@ impl Default for Globals {
             objc: objc::ObjcGlobals::default(),
             com: com::ComGlobals::default(),
             guard_callbacks_after_main: false,
-            main_thread: std::rc::Rc::default(),
+            main_thread: std::sync::Arc::default(),
             main_thread_checked: false,
             coverage: None,
             seed: None,
             #[cfg(debug_assertions)]
             emitted_copies: BTreeSet::new(),
             statics: BTreeSet::new(),
-            recursive_functions: Vec::new(),
+            recursive_functions: std::sync::Arc::new([]),
             tail_calls: false,
-            tail_groups: Vec::new(),
-            wasm_noinline: Vec::new(),
+            tail_groups: std::sync::Arc::new([]),
+            wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             strings: StringForm::DEFAULT,
             overflow: None,
+            deferred: None,
         }
     }
 }
@@ -4046,7 +4793,7 @@ fn immediate_capture(function: &CheckedFunction, count: usize, globals: &Globals
 /// the descriptor keeps carries a second copy of the worker, and the same programs grew by 30 to 50 %;
 /// without the attribute they are as large as before (`docs/benchmarks.md`, PM02).
 fn inline_closures(globals: &Globals) -> bool {
-    !globals.wasm
+    globals.closure_inlining && !globals.wasm
 }
 
 const ALWAYS_INLINE: &str = " alwaysinline";
@@ -4372,14 +5119,14 @@ fn closure_wrappers(
                 {
                     Some(format!("@tz.fn.{name}"))
                 } else {
-                    apply
-                        .specializations
-                        .request(Specialization {
+                    apply.specializations.request_symbol(
+                        apply.globals,
+                        Specialization {
                             function: id,
                             callbacks: Vec::new(),
                             borrowed: count,
-                        })
-                        .map(|worker| format!("@tz.specialized.{worker}"))
+                        },
+                    )
                 }
             } else {
                 None
@@ -6918,7 +7665,7 @@ fn emit_typed_builtin(
         waits: shared_globals.waits,
         tzroutine: shared_globals.tzroutine,
         blocking_externs: shared_globals.blocking_externs,
-        user_drops: std::rc::Rc::clone(&shared_globals.user_drops),
+        user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
         // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
         // dropped object) records it in the program's one table, which comes back below.
         objc: if separate {
