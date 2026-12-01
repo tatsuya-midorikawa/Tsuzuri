@@ -2631,13 +2631,21 @@ pub(in crate::check) fn resolve_cached_drop_node(
             continue;
         }
         let mut child_nodes: Vec<Arc<DropNode>> = Vec::new();
-        for child_ty in &scc.external_children {
-            if let Some(Some(child_arc)) = guard.get(child_ty)
-                && !child_nodes
-                    .iter()
-                    .any(|existing| Arc::ptr_eq(existing, child_arc))
+        if scc.external_children.len() <= 1 {
+            if let Some(child_ty) = scc.external_children.first()
+                && let Some(Some(child_arc)) = guard.get(child_ty)
             {
                 child_nodes.push(Arc::clone(child_arc));
+            }
+        } else {
+            let mut seen_ptrs =
+                std::collections::HashSet::with_capacity(scc.external_children.len());
+            for child_ty in &scc.external_children {
+                if let Some(Some(child_arc)) = guard.get(child_ty)
+                    && seen_ptrs.insert(Arc::as_ptr(child_arc) as usize)
+                {
+                    child_nodes.push(Arc::clone(child_arc));
+                }
             }
         }
         let node = if scc.own_drops.is_empty() && child_nodes.is_empty() {
