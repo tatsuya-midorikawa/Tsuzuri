@@ -7829,6 +7829,7 @@ fn thinlto_native_link_args(
     args
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bitcode_ir(
     ir: &str,
     options: BuildOptions,

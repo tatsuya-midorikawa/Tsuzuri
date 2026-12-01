@@ -6,9 +6,9 @@
 | 分類 | ビルド速度・メモリ（`emit` 段後半の巨大文字列再確保・多重全文スキャンの除去） |
 | 優先度 | P3 |
 | 規模 | M（`driver.rs` と `llvm.rs` で事後的に行っているテキスト書き換え・スキャンを `EmitOptions` / 生成時の直接出力へ統合する） |
-| 依存 | [PB03](_completed/PB03-llvm-handoff.md), (PB10) |
+| 依存 | [PB03](_completed/PB03-llvm-handoff.md), ([PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md)) |
 | 後続 | – |
-| 関連 | [PM02](_completed/PM02-closure-representation.md), [M19](../_features/_completed/M19-macos-trap-report-os-log.md), [PB24](PB24-windows-host-build-velocity-parity.md) |
+| 関連 | [PM02](_completed/PM02-closure-representation.md), [M19](../_features/_completed/M19-macos-trap-report-os-log.md), [PB24](_completed/PB24-windows-host-build-velocity-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（最終的な LLVM IR 文字列を現行の後処理通過後と **1 byte 単位で完全一致** させる内部リファクタリング・高速化） |

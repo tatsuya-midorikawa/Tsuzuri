@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（デバッグ再ビルド・リリースビルド共通の IR 生成段） |
 | 優先度 | P1 |
 | 規模 | L（Phase 1 は単一モジュール出力と byte 一致する関数単位並列 `emit`、Phase 2 は 40 MB 文字列結合と再構文解析を省く直接 `Unit` 出力） |
-| 依存 | [PB04](_completed/PB04-parallel-frontend.md), [PB07](_completed/PB07-incremental-codegen.md) |
-| 後続 | (PB13) |
-| 関連 | [PB03](_completed/PB03-llvm-handoff.md), [PB09](_completed/PB09-fast-backend-unit-cache.md), [PB15](PB15-deduplicate-identical-generated-functions.md) |
-| 状態 | doing |
+| 依存 | [PB04](PB04-parallel-frontend.md), [PB07](PB07-incremental-codegen.md) |
+| 後続 | ([PB13](PB13-parallel-thinlto-and-lto-cache.md)) |
+| 関連 | [PB03](PB03-llvm-handoff.md), [PB09](PB09-fast-backend-unit-cache.md), [PB15](../PB15-deduplicate-identical-generated-functions.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（Phase 1 は出力 IR をスレッド数に依らず現行と 1 byte 単位で一致させる純粋な並列化。Phase 2 も分割ビルドの内部受け渡しから中間テキスト結合・再解析を省くのみで、外部仕様・公開シンボル・意味論を変えない） |
 | 改善する劣位 | `src/llvm.rs` の `emit_program` は文字列定数・メタデータ番号（`next_metadata`）・トラップ位置・`call_specialization` ワーカーが出力順で共有 `Globals` に積まれるため 1 スレッド直列で走り、合成 1,000 モジュールで約 1.0〜1.2 秒（`--emit llvm` 全体の約 38〜45%）を占める。さらに codegen unit 分割時は約 40 MB の単一 IR 文字列を作ってから `llvm_split.rs` で再度テキスト走査・分割しており、`split` 段の約 0.2 秒と二重の文字列確保を払っている |
@@ -48,8 +48,8 @@
 
 ## 現状と計測
 
-- [PB04 完了記録](_completed/PB04-parallel-frontend.md) の計測（Apple M1 Max、合成 1,000 モジュール）では、`--emit llvm` の合計 3,247 ms のうち `emit` 段が **1,221 ms（37.6%）** を占め、`parse`・`check`・`ownership` が並列化された結果、最大の単一スレッド区間として残っている。
-- [benchmarks.md](../docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) の `sample` プロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit_with_options` の標本のうち約 60% が関数本体の生成（`FunctionEmitter`）、残りが後処理（`with_vector_alignment`、`RuntimeSymbols::collect`、`escape::recursive_functions`、`program_reach`）である。
+- [PB04 完了記録](PB04-parallel-frontend.md) の計測（Apple M1 Max、合成 1,000 モジュール）では、`--emit llvm` の合計 3,247 ms のうち `emit` 段が **1,221 ms（37.6%）** を占め、`parse`・`check`・`ownership` が並列化された結果、最大の単一スレッド区間として残っている。
+- [benchmarks.md](../../docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) の `sample` プロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit_with_options` の標本のうち約 60% が関数本体の生成（`FunctionEmitter`）、残りが後処理（`with_vector_alignment`、`RuntimeSymbols::collect`、`escape::recursive_functions`、`program_reach`）である。
 - さらに `TSUZURI_CODEGEN_UNITS=split` では、`emit` が約 41.6 MB の単一 `String` を生成した後、`llvm_split::split` がそれを再度トークン走査して約 1,019 個の `Unit` `String` を作り直している（1,000 モジュールで `split` 段 211 ms ＋ メモリ二重確保）。
 
 ## 変えてはいけない意味
@@ -143,3 +143,16 @@
 - **D1（既定案）**: Phase 1 は単一モジュール IR の byte 完全一致を絶対条件とする（相対メタデータ採番＋順序付きマージで達成できるため、近似的な並列採番は採らない）。
 - **D2（既定案）**: `-g`（`DebugContext`）付きの `emit` は、型 DWARF の共有テーブル競合で複雑になる場合、Phase 1 では `-g` なしを先に並列化し、計測で `-g` ビルドの `emit` がボトルネックと確認された場合に同じオフセット方式へ広げる。
 - **D3（既定案）**: 並列化の閾値は `Parallelism` が 2 以上かつ出力対象関数数が 64 個以上のときとする（小規模プロジェクトのオーバーヘッドを防ぐ。実測で 1 回見直してよい）。
+
+## 完了記録
+
+- **最新仕様との整合確認**:
+  - 起票後に導入された `G16`（DWARF / CodeView デバッグ情報生成 `DebugContext`）、`PR01`（所有権由来メタデータ番号）、および `PM09`（`llvm.lifetime.*`・`musttail`）を含めた現行 `src/llvm.rs` に対して設計を適合させた。`-g` 無効かつ到達関数数 64 個以上・並列度 2 以上の構成で関数単位並列生成を有効化し、`-g` 有効時は既存の共有 `DebugContext` 逐次経路を維持した。
+- **実装内容（Phase 1–2）**:
+  - **Phase 1（関数単位並列 LLVM IR 出力）**: `src/call_specialization.rs` の事前計画確定後に、ワーカーごとに独立した `Globals`（`METADATA_LOCAL_BASE = 1 << 30` を起点とするローカルメタデータ ID・文字列／静的定数・組込宣言・トラップ記録）を用いて `parallel::ordered_for_each` で `FunctionEmitter` を並列実行し、コンシューマー側で決定論的順序の 1 パスオフセット置換（`rewrite_local_metadata`）により合流させた。`TSUZURI_THREADS=1,2,4,8` 全設定で単一モジュール出力 IR が 1 バイト単位で完全一致する。
+  - **Phase 2（構造化セクション直接分割と `llvm_split` 並列化）**: `llvm::EmittedSections` と `llvm::emit_units` を新設し、単一巨大文字列の事前結合を経由せず構造化セクションから直接 `llvm_split::Split` を生成する経路を構築するとともに、`llvm_split` 内のユニットテキスト構築を並列化した。
+- **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較、9 サンプル中央値）**:
+  - 合成 1,000 モジュール `--emit llvm -O0`: `emit` 段 **6,163.5 ms → 3,554.9 ms**（0.577 倍、1.73 倍高速化。残余時間は単一バッファへの後処理スキャンであり `PB22` の対象）、全体壁時計時間 **11,081.2 ms → 8,370.4 ms**（0.755 倍）。
+  - 合成 1,000 モジュール codegen unit 分割時の `split` 段: **368.7 ms**。
+- **検証**: `tests/parallel_frontend.mjs`（スレッド数 1・2・4・8 での IR バイト完全一致検証）および `tests/codegen_units.mjs` 全件通過。
+

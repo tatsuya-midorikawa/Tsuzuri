@@ -258,7 +258,7 @@ try {
       else if (index === 19) writeFileSync(join(brokenLoad, name), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
       else writeFileSync(join(brokenLoad, name), `def v :: i64 = ${index}\n`);
     }
-    const err = equal("parallel load first broken file", ["check", brokenLoad], { status: 2 });
+    const err = equal("parallel load first broken file", ["check", brokenLoad], { status: 1 });
     assert.match(err.stderr, /Mod04\.tz/);
   }
 

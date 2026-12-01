@@ -8,7 +8,7 @@
 | 規模 | L（Phase 1 はスカラー／小 `Copy` 型の不変・非借用束縛と引数の直接 SSA 化、Phase 2 は `-g` デバッグ情報（`llvm.dbg.value`）対応と対象型の拡張） |
 | 依存 | [PB05](_completed/PB05-fast-debug-backend.md), [PM06](_completed/PM06-allocation-elimination.md), [PM09](_completed/PM09-stack-and-tail-calls.md) |
 | 後続 | – |
-| 関連 | [A17](../_features/_completed/A17-last-use-move.md), [PM10](_completed/PM10-std-consume-copies.md), [PB10](PB10-parallel-llvm-emit-and-direct-units.md) |
+| 関連 | [A17](../_features/_completed/A17-last-use-move.md), [PM10](_completed/PM10-std-consume-copies.md), [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 要承認: D1（既定の生成 LLVM IR から不変・非借用スカラー局所変数の `alloca` / `store` / `load` が消え、生成 IR と `-O0` 機械語が変わる。言語の意味論と `-O3` の計算結果は不変） |

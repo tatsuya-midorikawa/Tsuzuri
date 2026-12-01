@@ -1095,16 +1095,51 @@ mod sockets {
         }
     }
 
+    #[allow(clippy::incompatible_msrv)]
+    fn lock_held_by_starting_server(socket: &Path) -> bool {
+        let lock_path = socket.with_extension("lock");
+        let Ok(file) = OpenOptions::new().write(true).open(lock_path) else {
+            return false;
+        };
+        matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+    }
+
+    fn wait_for_starting_endpoint(socket: &Path) {
+        if has_endpoint_file(socket) || !lock_held_by_starting_server(socket) {
+            return;
+        }
+        let started = Instant::now();
+        while started.elapsed() < HELLO_TIMEOUT {
+            if has_endpoint_file(socket) || !lock_held_by_starting_server(socket) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn connect_endpoint(socket: &Path) -> io::Result<(Stream, Option<String>)> {
         #[cfg(unix)]
         {
-            Stream::connect(socket).map(|stream| (stream, None))
+            match Stream::connect(socket) {
+                Ok(stream) => Ok((stream, None)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    wait_for_starting_endpoint(socket);
+                    Stream::connect(socket).map(|stream| (stream, None))
+                }
+                Err(err) => Err(err),
+            }
         }
         #[cfg(windows)]
         {
-            let endpoint = read_endpoint(socket).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "missing or invalid endpoint file")
-            })?;
+            let endpoint = match read_endpoint(socket) {
+                Some(ep) => ep,
+                None => {
+                    wait_for_starting_endpoint(socket);
+                    read_endpoint(socket).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "missing or invalid endpoint file")
+                    })?
+                }
+            };
             let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
             let stream = Stream::connect_timeout(&addr, HELLO_TIMEOUT)?;
             let _ = stream.set_nodelay(true);
@@ -1714,7 +1749,7 @@ mod sockets {
         let server_token = made.1.clone();
         let locks = lock.is_some();
         let cleanup = Cleanup {
-            made: made.clone(),
+            made,
             socket: socket.clone(),
             _lock: lock,
         };
@@ -1768,7 +1803,7 @@ mod sockets {
         // is not this server's any more, a connection would wake somebody else's: the thread is left
         // to end with the process.
         shared.stop.store(true, Ordering::Release);
-        if owns_endpoint(&socket, &made) && connect_endpoint(&socket).is_ok() {
+        if owns_endpoint(&socket, &cleanup.made) && connect_endpoint(&socket).is_ok() {
             let _ = acceptor.join();
         }
         // The socket and the lock go first, so that nobody who waits for the server to stop waits

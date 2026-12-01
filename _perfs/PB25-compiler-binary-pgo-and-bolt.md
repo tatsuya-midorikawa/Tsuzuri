@@ -8,7 +8,7 @@
 | 規模 | M（Phase 1 は代表的なコンパイル負荷を走らせる PGO 収集・再ビルドスクリプトと効果計測、Phase 2 は配布ビルド／VS Code 拡張パッケージングへの統合と Linux BOLT 評価） |
 | 依存 | [PX03](_completed/PX03-build-benchmarks.md), [PB05](_completed/PB05-fast-debug-backend.md) |
 | 後続 | – |
-| 関連 | [PR07](_completed/PR07-pgo.md), [PB08](_completed/PB08-lsp-refresh-cost.md), [PB10](PB10-parallel-llvm-emit-and-direct-units.md) |
+| 関連 | [PR07](_completed/PR07-pgo.md), [PB08](_completed/PB08-lsp-refresh-cost.md), [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | Phase 1（スクリプト整備と実測）は不要。Phase 2 の D2（`vscode.yml` 等の公式配布ビルド時間が増えるトレードオフを受け入れて配布バイナリに PGO を組み込むか）は Phase 1 の実測短縮率が 8% 以上であることを確認したうえで判断する（要承認） |
