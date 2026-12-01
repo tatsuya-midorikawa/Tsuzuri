@@ -238,6 +238,21 @@ pub(crate) fn remove_files(directory: &Path) {
     });
 }
 
+fn push_response_path(text: &mut String, path: &Path, windows_separators: bool) {
+    text.push('"');
+    for character in path.to_string_lossy().chars() {
+        if windows_separators && character == '\\' {
+            text.push('/');
+        } else {
+            if matches!(character, '\\' | '"') {
+                text.push('\\');
+            }
+            text.push(character);
+        }
+    }
+    text.push_str("\"\n");
+}
+
 /// Response file with paths relative to `directory` (`"units/u00000.o"`), returning `@objects.rsp`
 /// for a link command invoked with `current_dir(directory)` so LLVM's `computeLTOCacheKey` sees
 /// stable module identifiers across distinct staging directories (PB13 Phase 2).
@@ -248,18 +263,7 @@ pub(crate) fn relative_response_file(
     let mut text = String::new();
     for object in objects {
         let rel = object.strip_prefix(directory).unwrap_or(object.as_path());
-        text.push('"');
-        for character in rel.to_string_lossy().chars() {
-            if character == '\\' {
-                text.push('/');
-            } else {
-                if character == '"' {
-                    text.push('\\');
-                }
-                text.push(character);
-            }
-        }
-        text.push_str("\"\n");
+        push_response_path(&mut text, rel, cfg!(windows));
     }
     let path = directory.join("objects.rsp");
     fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
@@ -272,18 +276,7 @@ pub(crate) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsS
     let mut text = String::new();
     for object in objects {
         let resolved = cache::real_path(object).unwrap_or_else(|_| object.clone());
-        text.push('"');
-        for character in resolved.to_string_lossy().chars() {
-            if character == '\\' {
-                text.push('/');
-            } else {
-                if character == '"' {
-                    text.push('\\');
-                }
-                text.push(character);
-            }
-        }
-        text.push_str("\"\n");
+        push_response_path(&mut text, &resolved, cfg!(windows));
     }
     let path = directory.join("objects.rsp");
     fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
@@ -1131,5 +1124,16 @@ mod tests {
         }
         let absolute = here.join("tools").join("clang");
         assert_eq!(anchored(absolute.as_os_str()), absolute.into_os_string());
+    }
+
+    #[test]
+    fn push_response_path_normalizes_separators_only_on_windows() {
+        let mut win = String::new();
+        push_response_path(&mut win, Path::new(r#"dir\sub"q.o"#), true);
+        assert_eq!(win, "\"dir/sub\\\"q.o\"\n");
+
+        let mut unix = String::new();
+        push_response_path(&mut unix, Path::new(r#"dir\sub"q.o"#), false);
+        assert_eq!(unix, "\"dir\\\\sub\\\"q.o\"\n");
     }
 }

@@ -396,7 +396,7 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $binDir
       # PB24 Phase 3: x86-64 Windows COFF --backend fast (Cranelift + .pdata/.xdata unwind tables + COMDAT weak symbols).
-      - name: Fast backend clippy, build, suites, and Rust tests (PB24)
+      - name: Fast backend clippy, build, and suites (PB24)
         if: ${{ !cancelled() && matrix.group == 'fast' }}
         env:
           RUST_MIN_STACK: "4194304"
@@ -416,10 +416,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs programs failed: $LASTEXITCODE" }
           node tests/server.mjs target/fast/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "server.mjs with fast-backend failed: $LASTEXITCODE" }
-          if ($env:INPUT_FAST -ne 'true') {
-            cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops
-            if ($LASTEXITCODE -ne 0) { throw "fast-backend nextest failed: $LASTEXITCODE" }
-          }
+      - name: Fast backend Rust tests (PB24)
+        if: ${{ !cancelled() && matrix.group == 'fast' && !inputs.fast }}
+        env:
+          RUST_MIN_STACK: "4194304"
+          TSUZURI_FAST_CC: ${{ github.workspace }}\target\fast\release\tz-fast-cc.exe
+        run: |
+          cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops
+          if ($LASTEXITCODE -ne 0) { throw "fast-backend nextest failed: $LASTEXITCODE" }
       - name: W3 Rust tests
         if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
         env:

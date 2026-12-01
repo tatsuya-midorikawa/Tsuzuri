@@ -844,3 +844,76 @@ fn test_runner_reports_the_same_on_both_backends() {
         assert_eq!(report(Backend::Fast), expected, "{source}");
     }
 }
+
+#[test]
+fn weak_definitions_coalesce_across_objects_and_allow_strong_host_override() {
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let ir_a = "define weak i64 @custom_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\ndefine i64 @call_a(i64 %x) {\n  %r = call i64 @custom_hook(i64 %x)\n  ret i64 %r\n}\n";
+    let ir_b = "define weak i64 @custom_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\ndefine i64 @call_b(i64 %x) {\n  %r = call i64 @custom_hook(i64 %x)\n  ret i64 %r\n}\n";
+    let obj_a = backend::compile(ir_a, &options(1)).unwrap();
+    let obj_b = backend::compile(ir_b, &options(1)).unwrap();
+
+    let dir = std::env::temp_dir().join(format!("tsuzuri-fast-weak-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path_a = dir.join("a.o");
+    let path_b = dir.join("b.o");
+    std::fs::write(&path_a, &obj_a).unwrap();
+    std::fs::write(&path_b, &obj_b).unwrap();
+
+    let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+
+    // 1. Two fast-backend objects linked with no host override coalesce the weak fallback.
+    let host_default = dir.join("host_default.c");
+    std::fs::write(
+        &host_default,
+        "#include <stdint.h>\n#include <stdio.h>\nint64_t call_a(int64_t);\nint64_t call_b(int64_t);\nint main(void) { printf(\"%lld\\n\", (long long)(call_a(3) + call_b(4))); return 0; }\n",
+    )
+    .unwrap();
+    let exe_default = dir.join(format!("default{exe_ext}"));
+    let linked_default = Command::new(clang())
+        .arg(&host_default)
+        .arg(&path_a)
+        .arg(&path_b)
+        .arg("-o")
+        .arg(&exe_default)
+        .output()
+        .unwrap();
+    assert!(
+        linked_default.status.success(),
+        "coalescing two fast objects failed: {}",
+        String::from_utf8_lossy(&linked_default.stderr)
+    );
+    let out_default = Command::new(&exe_default).output().unwrap();
+    assert!(out_default.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_default.stdout).trim(), "27");
+
+    // 2. A strong host definition overrides the weak public symbol in both objects without duplicate-symbol errors.
+    let host_strong = dir.join("host_strong.c");
+    std::fs::write(
+        &host_strong,
+        "#include <stdint.h>\n#include <stdio.h>\nint64_t custom_hook(int64_t x) { return x * 100; }\nint64_t call_a(int64_t);\nint64_t call_b(int64_t);\nint main(void) { printf(\"%lld\\n\", (long long)(call_a(3) + call_b(4))); return 0; }\n",
+    )
+    .unwrap();
+    let exe_strong = dir.join(format!("strong{exe_ext}"));
+    let linked_strong = Command::new(clang())
+        .arg(&host_strong)
+        .arg(&path_a)
+        .arg(&path_b)
+        .arg("-o")
+        .arg(&exe_strong)
+        .output()
+        .unwrap();
+    assert!(
+        linked_strong.status.success(),
+        "strong host override failed: {}",
+        String::from_utf8_lossy(&linked_strong.stderr)
+    );
+    let out_strong = Command::new(&exe_strong).output().unwrap();
+    assert!(out_strong.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_strong.stdout).trim(), "700");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -483,9 +483,11 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         product.object.symbol_mut(symbol).scope =
             cranelift_object::object::write::SymbolScope::Linkage;
     }
-    if target.format == Format::Coff {
-        emit_coff_unwind_and_comdats(&mut product, &module, &needed, &infos, &coff_unwinds)?;
-    }
+    let coff_weak_pairs = if target.format == Format::Coff {
+        emit_coff_unwind_and_comdats(&mut product, &module, &needed, &infos, &coff_unwinds)?
+    } else {
+        Vec::new()
+    };
     if target.format == Format::MachO {
         // Without a platform load command the linker warns that it assumes macOS.
         let mut version = cranelift_object::object::write::MachOBuildVersion::default();
@@ -502,9 +504,12 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         let _debug_phase = Phase::start("backend.debug");
         debug::write(&mut product, module.text, &lines, target.format)?;
     }
-    let bytes = product
+    let mut bytes = product
         .emit()
         .map_err(|error| Failure::new(format!("the object writer: {error}")))?;
+    if !coff_weak_pairs.is_empty() {
+        patch_coff_weak_externals(&mut bytes, &coff_weak_pairs)?;
+    }
     drop(object_phase);
     Ok(bytes)
 }
@@ -632,22 +637,24 @@ fn emit_coff_unwind_and_comdats(
     needed: &[bool],
     infos: &[SymInfo],
     coff_unwinds: &[(u32, u32, Vec<u8>)],
-) -> Res<()> {
+) -> Res<Vec<(Vec<u8>, Vec<u8>)>> {
     use cranelift_object::object::write::{
         Comdat, Relocation, SectionId, SymbolId, SymbolScope, SymbolSection,
     };
     use cranelift_object::object::{
-        ComdatKind, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind,
+        ComdatKind, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolKind,
     };
 
-    // PE/COFF requires each `IMAGE_SCN_LNK_COMDAT` section's `SectionSymbol` to appear in the symbol
-    // table BEFORE its external COMDAT leader symbol, and both to precede any `ASSOCIATIVE` `.xdata`
-    // or `.pdata` section symbols. `ObjectModule` declares function/data symbols before defining their
-    // sections, so for each weak definition we demote the pre-declared symbol to a private local label
-    // in the same section (keeping intra-object relocations valid) and append the external COMDAT
-    // leader symbol immediately after `section_symbol(sec_id)`.
+    // Match W39 (`src/llvm.rs:502-509`): each weak definition's section gets an external COMDAT
+    // fallback leader `tz.weak.<name>` (placed immediately after `section_symbol(sec_id)` as PE/COFF
+    // requires), while the pre-declared public symbol `<name>` becomes an undefined symbol that
+    // `patch_coff_weak_externals` upgrades to `IMAGE_SYM_CLASS_WEAK_EXTERNAL` (`SEARCH_ALIAS`)
+    // linked to `tz.weak.<name>`. Keeping intra-object relocations pointed at `<name>` lets a strong
+    // host definition (such as `tsuzuri_free` or `runtime.o`) override the weak fallback cleanly
+    // while multiple Tsuzuri objects still coalesce `tz.weak.<name>` without `LNK1227`.
     let mut weak_leaders: std::collections::HashMap<u32, (SymbolId, SectionId)> =
         std::collections::HashMap::new();
+    let mut weak_pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (id, sym) in module.syms.iter().enumerate() {
         if !needed[id] || sym.linkage != Linkage::Weak || !sym.is_defined() {
             continue;
@@ -660,27 +667,39 @@ fn emit_coff_unwind_and_comdats(
         let SymbolSection::Section(sec_id) = product.object.symbol(orig_sym).section else {
             continue;
         };
-        let public_symbol = {
+        let (public_name, fallback_symbol) = {
             let cur = product.object.symbol(orig_sym);
-            cranelift_object::object::write::Symbol {
-                name: cur.name.clone(),
-                value: cur.value,
-                size: cur.size,
-                kind: cur.kind,
-                scope: cur.scope,
-                weak: cur.weak,
-                section: cur.section,
-                flags: cur.flags,
-            }
+            let mut fallback_name = Vec::with_capacity(b"tz.weak.".len() + cur.name.len());
+            fallback_name.extend_from_slice(b"tz.weak.");
+            fallback_name.extend_from_slice(&cur.name);
+            (
+                cur.name.clone(),
+                cranelift_object::object::write::Symbol {
+                    name: fallback_name,
+                    value: cur.value,
+                    size: cur.size,
+                    kind: cur.kind,
+                    scope: SymbolScope::Linkage,
+                    weak: false,
+                    section: cur.section,
+                    flags: cur.flags,
+                },
+            )
         };
         {
-            let local = product.object.symbol_mut(orig_sym);
-            local.name = format!(".Ltz.local.{id}").into_bytes();
-            local.scope = SymbolScope::Compilation;
+            let pub_sym = product.object.symbol_mut(orig_sym);
+            pub_sym.value = 0;
+            pub_sym.size = 0;
+            pub_sym.kind = SymbolKind::Data;
+            pub_sym.scope = SymbolScope::Linkage;
+            pub_sym.weak = false;
+            pub_sym.section = SymbolSection::Undefined;
         }
+        let fallback_name = fallback_symbol.name.clone();
         let _ = product.object.section_symbol(sec_id);
-        let leader = product.object.add_symbol(public_symbol);
+        let leader = product.object.add_symbol(fallback_symbol);
         weak_leaders.insert(id as u32, (leader, sec_id));
+        weak_pairs.push((public_name, fallback_name));
     }
 
     let mut unwind_sections: std::collections::HashMap<u32, [SectionId; 2]> =
@@ -749,5 +768,156 @@ fn emit_coff_unwind_and_comdats(
             sections,
         });
     }
+    Ok(weak_pairs)
+}
+
+fn coff_symbol_name<'a>(bytes: &'a [u8], strtab_off: usize, slot: &'a [u8]) -> Res<&'a [u8]> {
+    if slot[0..4] == [0, 0, 0, 0] {
+        let off = u32::from_le_bytes(slot[4..8].try_into().unwrap()) as usize;
+        let start = strtab_off
+            .checked_add(off)
+            .filter(|&pos| pos < bytes.len())
+            .ok_or_else(|| Failure::new("invalid COFF string table offset"))?;
+        let end = bytes[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(bytes.len(), |pos| start + pos);
+        Ok(&bytes[start..end])
+    } else {
+        let end = slot[0..8].iter().position(|&b| b == 0).unwrap_or(8);
+        Ok(&slot[0..end])
+    }
+}
+
+/// Converts each undefined public symbol in `weak_pairs` (`(public, fallback)`) into a PE/COFF
+/// `IMAGE_SYM_CLASS_WEAK_EXTERNAL` (`0x69`) record with one `AuxWeakExternal` record pointing at
+/// its `tz.weak.<name>` COMDAT leader (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS = 3`), updating section
+/// relocation symbol indices to match the inserted auxiliary records.
+fn patch_coff_weak_externals(bytes: &mut Vec<u8>, weak_pairs: &[(Vec<u8>, Vec<u8>)]) -> Res<()> {
+    const IMAGE_SYM_CLASS_EXTERNAL: u8 = 2;
+    const IMAGE_SYM_CLASS_WEAK_EXTERNAL: u8 = 0x69;
+    const IMAGE_WEAK_EXTERN_SEARCH_ALIAS: u32 = 3;
+    const IMAGE_SCN_LNK_NRELOC_OVFL: u32 = 0x0100_0000;
+
+    if bytes.len() < 20 {
+        bail!("truncated COFF header");
+    }
+    let num_sections = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+    let symtab_off = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let num_syms = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let strtab_off = symtab_off
+        .checked_add(
+            num_syms
+                .checked_mul(18)
+                .ok_or_else(|| Failure::new("COFF symbol overflow"))?,
+        )
+        .ok_or_else(|| Failure::new("COFF symbol table out of range"))?;
+    if symtab_off < 20 + num_sections * 40 || strtab_off + 4 > bytes.len() {
+        bail!("invalid COFF layout");
+    }
+
+    let weak_map: std::collections::HashMap<&[u8], &[u8]> = weak_pairs
+        .iter()
+        .map(|(pub_name, fb_name)| (pub_name.as_slice(), fb_name.as_slice()))
+        .collect();
+
+    let mut new_index = vec![0u32; num_syms];
+    let mut is_weak_primary = vec![false; num_syms];
+    let mut leader_new_index: std::collections::HashMap<Vec<u8>, u32> =
+        std::collections::HashMap::with_capacity(weak_pairs.len());
+
+    let mut old_idx = 0usize;
+    let mut cur_new_idx = 0u32;
+    while old_idx < num_syms {
+        let slot = &bytes[symtab_off + old_idx * 18..symtab_off + (old_idx + 1) * 18];
+        let aux = slot[17] as usize;
+        let name = coff_symbol_name(bytes, strtab_off, slot)?;
+        let section_num = i16::from_le_bytes([slot[12], slot[13]]);
+        let storage_class = slot[16];
+        new_index[old_idx] = cur_new_idx;
+        let promote_weak = section_num == 0
+            && storage_class == IMAGE_SYM_CLASS_EXTERNAL
+            && aux == 0
+            && weak_map.contains_key(name);
+        if section_num > 0 && storage_class == IMAGE_SYM_CLASS_EXTERNAL {
+            leader_new_index.insert(name.to_vec(), cur_new_idx);
+        }
+        is_weak_primary[old_idx] = promote_weak;
+        cur_new_idx += 1;
+        for a in 1..=aux {
+            if old_idx + a < num_syms {
+                new_index[old_idx + a] = cur_new_idx;
+                cur_new_idx += 1;
+            }
+        }
+        if promote_weak {
+            cur_new_idx += 1;
+        }
+        old_idx += 1 + aux;
+    }
+
+    for sec in 0..num_sections {
+        let hdr = 20 + sec * 40;
+        let reloc_ptr = u32::from_le_bytes(bytes[hdr + 24..hdr + 28].try_into().unwrap()) as usize;
+        let reloc_cnt_u16 = u16::from_le_bytes([bytes[hdr + 32], bytes[hdr + 33]]) as usize;
+        let chars = u32::from_le_bytes(bytes[hdr + 36..hdr + 40].try_into().unwrap());
+        if reloc_ptr == 0 || reloc_cnt_u16 == 0 {
+            continue;
+        }
+        let (first_reloc, total_relocs) =
+            if reloc_cnt_u16 == 0xffff && (chars & IMAGE_SCN_LNK_NRELOC_OVFL) != 0 {
+                let count = u32::from_le_bytes(bytes[reloc_ptr..reloc_ptr + 4].try_into().unwrap())
+                    as usize;
+                (1usize, count)
+            } else {
+                (0usize, reloc_cnt_u16)
+            };
+        for r in first_reloc..total_relocs {
+            let off = reloc_ptr + r * 10 + 4;
+            let old_sym = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+            let mapped = *new_index
+                .get(old_sym)
+                .ok_or_else(|| Failure::new("COFF relocation symbol index out of bounds"))?;
+            bytes[off..off + 4].copy_from_slice(&mapped.to_le_bytes());
+        }
+    }
+
+    let old_symtab = bytes[symtab_off..strtab_off].to_vec();
+    let strtab = bytes[strtab_off..].to_vec();
+    bytes.truncate(symtab_off);
+    bytes.reserve((cur_new_idx as usize) * 18 + strtab.len());
+
+    let mut idx = 0usize;
+    while idx < num_syms {
+        let slot = &old_symtab[idx * 18..(idx + 1) * 18];
+        let aux = slot[17] as usize;
+        if is_weak_primary[idx] {
+            let name = coff_symbol_name(&strtab, 0, slot)?;
+            let fallback = weak_map
+                .get(name)
+                .ok_or_else(|| Failure::new("missing COFF weak fallback mapping"))?;
+            let target_idx = *leader_new_index
+                .get(*fallback)
+                .ok_or_else(|| Failure::new("missing COFF weak fallback leader symbol"))?;
+            let mut primary = [0u8; 18];
+            primary.copy_from_slice(slot);
+            primary[14] = 0;
+            primary[15] = 0;
+            primary[16] = IMAGE_SYM_CLASS_WEAK_EXTERNAL;
+            primary[17] = 1;
+            bytes.extend_from_slice(&primary);
+
+            let mut aux_rec = [0u8; 18];
+            aux_rec[0..4].copy_from_slice(&target_idx.to_le_bytes());
+            aux_rec[4..8].copy_from_slice(&IMAGE_WEAK_EXTERN_SEARCH_ALIAS.to_le_bytes());
+            bytes.extend_from_slice(&aux_rec);
+        } else {
+            let end = ((idx + 1 + aux).min(num_syms)) * 18;
+            bytes.extend_from_slice(&old_symtab[idx * 18..end]);
+        }
+        idx += 1 + aux;
+    }
+    bytes.extend_from_slice(&strtab);
+    bytes[12..16].copy_from_slice(&cur_new_idx.to_le_bytes());
     Ok(())
 }

@@ -1788,6 +1788,9 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
             .status()
             .unwrap();
         assert!(status.success());
+        let first_run = Command::new(&inc_out).output().unwrap();
+        assert!(first_run.status.success());
+        assert_eq!(String::from_utf8_lossy(&first_run.stdout).trim(), "190");
         let thin_cache = cache_dir.join("thinlto");
         let count_entries = |dir: &Path| -> usize {
             fs::read_dir(dir)
@@ -1817,11 +1820,14 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
                 .status()
                 .unwrap();
             assert!(status2.success());
+            let second_run = Command::new(&inc_out).output().unwrap();
+            assert!(second_run.status.success());
+            assert_eq!(String::from_utf8_lossy(&second_run.stdout).trim(), "404");
             let after_count = count_entries(&thin_cache);
             let added = after_count.saturating_sub(before_count);
             assert!(
-                added <= 4 && added * 2 < before_count,
-                "expected untouched ThinLTO units to hit cache, got {added} new entries ({before_count} -> {after_count})"
+                (1..=4).contains(&added) && added * 2 < before_count,
+                "expected edited ThinLTO unit to recompile while untouched units hit cache, got {added} new entries ({before_count} -> {after_count})"
             );
         }
     }

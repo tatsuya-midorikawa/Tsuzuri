@@ -883,7 +883,7 @@ fn has_duplicate_eligible_call_in_block(
     lines: &[&str],
     eligible: &std::collections::HashSet<&str>,
 ) -> bool {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for &line in lines {
         let text = line.trim_start();
         let label = if text.starts_with('"') {
@@ -910,11 +910,9 @@ fn has_duplicate_eligible_call_in_block(
         if let Some(call) = traps::callable(rhs, false)
             && eligible.contains(call.name)
             && call.close + 1 == rhs.len()
+            && !seen.insert(call.name)
         {
-            if seen.contains(&call.name) {
-                return true;
-            }
-            seen.push(call.name);
+            return true;
         }
     }
     false
