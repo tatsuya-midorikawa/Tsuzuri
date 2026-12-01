@@ -1049,13 +1049,11 @@ pub fn emit_target(module: &CheckedModule, entry: Entry, wasm: bool) -> Result<S
 /// PB10 Phase 2: emits structured IR sections and splits them directly into codegen units without
 /// concatenating all functions into a single multi-megabyte IR string when no whole-module text
 /// rewrite applies; falls back to `split_with_options` on whole-module passes.
-pub fn emit_units(
+pub(crate) fn emit_sections_with_closure_inlining(
     module: &CheckedModule,
     options: EmitOptions,
-    modules: &[&str],
-    split_options: split::SplitOptions,
     suppress_closure_inlining: bool,
-) -> Result<Option<Vec<split::Unit>>, Diagnostic> {
+) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     let tests = runner_selection(module, options.entry);
     let _target = layout::target_scope(options.wasm);
     let concurrency = ConcurrencyTraits::of(module);
@@ -1069,32 +1067,55 @@ pub fn emit_units(
         ..Instrumentation::default()
     };
     let spawning = concurrency.spawns || (!options.wasm && concurrency.parallel);
-    if !spawning
-        && !blocking_externs(module, options.wasm)
-        && (options.wasm || suppress_closure_inlining)
+    if spawning
+        || blocking_externs(module, options.wasm)
+        || (!options.wasm && !suppress_closure_inlining)
     {
-        let mut exhausted = false;
-        if let Some(sections) = emit_program_sections_direct(
-            module,
-            options.entry,
-            options.wasm,
-            tests.as_deref(),
-            options.debug_output,
-            instrumentation,
-            concurrency,
-            &mut exhausted,
-        )? {
-            let refs: Vec<&str> = sections.iter().map(String::as_str).collect();
-            return Ok(split::split_sections(
-                &split::SplitSections {
-                    sections: &refs,
-                    modules,
-                },
-                split_options,
-            )
-            .ok());
-        }
+        return Ok(None);
     }
+    let mut exhausted = false;
+    emit_program_sections_direct(
+        module,
+        options.entry,
+        options.wasm,
+        tests.as_deref(),
+        options.debug_output,
+        instrumentation,
+        concurrency,
+        &mut exhausted,
+    )
+}
+
+pub fn emit_units(
+    module: &CheckedModule,
+    options: EmitOptions,
+    modules: &[&str],
+    split_options: split::SplitOptions,
+    suppress_closure_inlining: bool,
+) -> Result<Option<Vec<split::Unit>>, Diagnostic> {
+    if let Some((sections, _)) =
+        emit_sections_with_closure_inlining(module, options, suppress_closure_inlining)?
+    {
+        let refs: Vec<&str> = sections.iter().map(String::as_str).collect();
+        return Ok(split::split_sections(
+            &split::SplitSections {
+                sections: &refs,
+                modules,
+            },
+            split_options,
+        )
+        .ok());
+    }
+    let tests = runner_selection(module, options.entry);
+    let instrumentation = Instrumentation {
+        allocator: options.allocator,
+        runtime_objects: options.runtime_objects,
+        wasm_simd128: options.wasm_simd128,
+        f16: options.f16,
+        executable_roots: options.entry == Entry::Console,
+        suppress_closure_inlining,
+        ..Instrumentation::default()
+    };
     let (ir, _) = emit_program(
         module,
         options.entry,
@@ -1316,6 +1337,47 @@ pub fn emit_native_build_numbered(
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     emit_native_build_with_inlining(module, options, sources, debug, trap_info, false, numbering)
+}
+
+pub(crate) fn emit_native_sections_with_inlining(
+    module: &CheckedModule,
+    options: EmitOptions,
+    sources: &[TrapSource<'_>],
+    suppress_closure_inlining: bool,
+) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
+    if options.wasm || !crate::check::domain_calls(module).is_empty() || !suppress_closure_inlining
+    {
+        return Ok(None);
+    }
+    let _target = layout::target_scope(false);
+    let concurrency = ConcurrencyTraits::of(module);
+    if concurrency.spawns || concurrency.parallel || blocking_externs(module, false) {
+        return Ok(None);
+    }
+    let trusted_array = sources.iter().any(|source| {
+        source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
+    });
+    let mut exhausted = false;
+    emit_program_sections_direct(
+        module,
+        options.entry,
+        false,
+        None,
+        options.debug_output,
+        Instrumentation {
+            cpu_dispatch: trusted_array,
+            allocator: options.allocator,
+            f16: options.f16,
+            multiversion: true,
+            runtime_objects: options.runtime_objects,
+            wasm_simd128: false,
+            executable_roots: options.entry == Entry::Console,
+            suppress_closure_inlining,
+            ..Instrumentation::default()
+        },
+        concurrency,
+        &mut exhausted,
+    )
 }
 
 pub(crate) fn emit_native_build_with_inlining(
@@ -2495,6 +2557,41 @@ fn emit_program_in(
     drain: Drain,
     exhausted: &mut bool,
 ) -> Result<(String, Option<traps::Marks>), Diagnostic> {
+    emit_program_in_sections(
+        module,
+        entry,
+        wasm,
+        tests,
+        debug_output,
+        instrumentation,
+        concurrency,
+        drain,
+        exhausted,
+        None,
+    )
+    .map(|(ir, marks, _)| (ir, marks))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_program_in_sections(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    tests: Option<&[usize]>,
+    debug_output: bool,
+    instrumentation: Instrumentation<'_>,
+    concurrency: ConcurrencyTraits,
+    drain: Drain,
+    exhausted: &mut bool,
+    mut sections_out: Option<&mut Vec<String>>,
+) -> Result<
+    (
+        String,
+        Option<traps::Marks>,
+        Option<crate::runtime_cache::RuntimeSymbols>,
+    ),
+    Diagnostic,
+> {
     if instrumentation.runtime_objects
         && (instrumentation.traps
             || instrumentation.debug.is_some()
@@ -2755,10 +2852,16 @@ fn emit_program_in(
     } else {
         1
     };
+    if let Some(sec) = sections_out.as_deref_mut() {
+        sec.clear();
+        sec.reserve(emittable.len() + 2);
+        sec.push(std::mem::take(&mut output));
+    }
     if emit_workers_count >= 2 {
         let template_globals = globals.worker_template();
         let template_specs = specializations.worker_clone();
         let mut budget_exhausted = false;
+        let mut fn_buf = String::new();
         crate::parallel::ordered_for_each(
             emittable.len(),
             emit_workers_count,
@@ -2770,6 +2873,12 @@ fn emit_program_in(
             },
             |index, item| {
                 let id = emittable[index];
+                let dst = if sections_out.is_some() {
+                    fn_buf.clear();
+                    &mut fn_buf
+                } else {
+                    &mut output
+                };
                 match item.get() {
                     WorkerFunctionResult::Sequential => {
                         emit_one_function(
@@ -2781,7 +2890,7 @@ fn emit_program_in(
                             &mut intrinsics,
                             &mut globals,
                             &mut specializations,
-                            &mut output,
+                            dst,
                         );
                     }
                     WorkerFunctionResult::Chunk(chunk) => {
@@ -2793,33 +2902,55 @@ fn emit_program_in(
                             &mut intrinsics,
                             &mut globals,
                             &mut specializations,
-                            &mut output,
+                            dst,
                         ) {
                             budget_exhausted = true;
                             return std::ops::ControlFlow::Break(());
                         }
                     }
                 }
+                if let Some(sec) = sections_out.as_deref_mut() {
+                    sec.push(std::mem::take(&mut fn_buf));
+                }
                 std::ops::ControlFlow::Continue(())
             },
         );
         if budget_exhausted {
             *exhausted = true;
-            return Ok((String::new(), None));
+            if let Some(sec) = sections_out.as_deref_mut() {
+                sec.clear();
+            }
+            return Ok((String::new(), None, None));
         }
     } else {
         for id in emittable {
-            emit_one_function(
-                module,
-                wasm,
-                id,
-                drain,
-                &mut builtins,
-                &mut intrinsics,
-                &mut globals,
-                &mut specializations,
-                &mut output,
-            );
+            if let Some(sec) = sections_out.as_deref_mut() {
+                let mut fn_buf = String::new();
+                emit_one_function(
+                    module,
+                    wasm,
+                    id,
+                    drain,
+                    &mut builtins,
+                    &mut intrinsics,
+                    &mut globals,
+                    &mut specializations,
+                    &mut fn_buf,
+                );
+                sec.push(fn_buf);
+            } else {
+                emit_one_function(
+                    module,
+                    wasm,
+                    id,
+                    drain,
+                    &mut builtins,
+                    &mut intrinsics,
+                    &mut globals,
+                    &mut specializations,
+                    &mut output,
+                );
+            }
         }
     }
     output.push_str(&emit_dyn_tables(
@@ -3225,7 +3356,10 @@ entry:\n\
         output.push_str(&global);
         output.push('\n');
     }
-    let mut runtime_symbols = crate::runtime_cache::RuntimeSymbols::collect(&output);
+    let mut runtime_symbols = match sections_out.as_deref() {
+        Some(sec) => crate::runtime_cache::RuntimeSymbols::collect_sections(sec, &output),
+        None => crate::runtime_cache::RuntimeSymbols::collect(&output),
+    };
     let reads_counters = runtime_symbols.contains("tz.heap.counter");
     if reads_counters && matches!(allocator, Allocator::Host | Allocator::Small) {
         return Err(Diagnostic::of(
@@ -3701,12 +3835,38 @@ entry:\n\
     }
     #[cfg(debug_assertions)]
     check_copy_inventory(module, &globals.emitted_copies);
+    if let Some(sec) = sections_out {
+        let needs_whole_text = *exhausted
+            || (mutex && parallel)
+            || (!instrumentation.runtime_objects
+                && (runtime_symbols.prefix("tz_soft_")
+                    || runtime_symbols.prefix("tz_bid")
+                    || runtime_symbols.prefix("tz_fix")
+                    || runtime_symbols.prefix("tz_rat")))
+            || runtime_symbols.prefix("tz_math_");
+        if needs_whole_text {
+            sec.clear();
+            return Ok((String::new(), globals.traps, None));
+        }
+        let has_write_decl = sec.iter().any(|s| s.contains("declare i64 @write("))
+            || output.contains("declare i64 @write(");
+        if globals.overflow.is_some() && !wasm && !has_write_decl {
+            output.push_str("declare i64 @write(i32, ptr, i64)\n");
+        }
+        for part in sec.iter() {
+            check_data_symbol_declares(part, &globals.data_symbols)?;
+        }
+        check_data_symbol_declares(&output, &globals.data_symbols)?;
+        sec.push(output);
+        facts::reuse_pure_calls_sections(module, sec);
+        return Ok((String::new(), globals.traps, Some(runtime_symbols)));
+    }
     // The report writes through `write(2)`, declared as the trap reports declare it (A23).
     if globals.overflow.is_some() && !wasm && !output.contains("declare i64 @write(") {
         output.push_str("declare i64 @write(i32, ptr, i64)\n");
     }
     check_data_symbol_declares(&output, &globals.data_symbols)?;
-    Ok((facts::reuse_pure_calls(module, output), globals.traps))
+    Ok((facts::reuse_pure_calls(module, output), globals.traps, None))
 }
 
 /// Rejects any reached C data symbol whose name also appears as a `declare` in generated IR (M06 §4).
@@ -4106,8 +4266,9 @@ fn emit_program_sections_direct(
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
     exhausted: &mut bool,
-) -> Result<Option<Vec<String>>, Diagnostic> {
-    let (ir, _) = emit_program_in(
+) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
+    let mut sections = Vec::new();
+    let (_, _, syms) = emit_program_in_sections(
         module,
         entry,
         wasm,
@@ -4117,48 +4278,26 @@ fn emit_program_sections_direct(
         concurrency,
         Drain::InRequestOrder,
         exhausted,
+        Some(&mut sections),
     )?;
-    if *exhausted || repeats_a_declaration(&ir) || ir.contains(" x ") {
+    let Some(runtime_symbols) = syms else {
+        return Ok(None);
+    };
+    if *exhausted || sections.is_empty() {
         return Ok(None);
     }
-    // Slice top-level sections by function boundaries into independent chunks for `split_sections`.
-    let mut sections = Vec::new();
-    let mut cursor = 0usize;
-    let bytes = ir.as_bytes();
-    while cursor < bytes.len() {
-        if ir[cursor..].starts_with("define ") {
-            let start = cursor;
-            let mut line_start = cursor;
-            let mut end = bytes.len();
-            while line_start < bytes.len() {
-                let nl = bytes[line_start..]
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |pos| line_start + pos + 1);
-                let trimmed = ir[line_start..nl].trim_end();
-                line_start = nl;
-                if trimmed == "}" {
-                    end = line_start;
-                    break;
-                }
+    let mut declared = BTreeSet::new();
+    for section in &sections {
+        if simd::has_wide_vectors(section) {
+            return Ok(None);
+        }
+        for sym in section.lines().filter_map(declared_symbol) {
+            if !declared.insert(sym) {
+                return Ok(None);
             }
-            while end < bytes.len() && bytes[end] == b'\n' {
-                end += 1;
-            }
-            sections.push(ir[start..end].to_owned());
-            cursor = end;
-        } else {
-            let start = cursor;
-            while cursor < bytes.len() && !ir[cursor..].starts_with("define ") {
-                cursor = bytes[cursor..]
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |pos| cursor + pos + 1);
-            }
-            sections.push(ir[start..cursor].to_owned());
         }
     }
-    Ok(Some(sections))
+    Ok(Some((sections, runtime_symbols)))
 }
 /// Minimum number of emitted functions before spawning parallel `emit` workers (PB10 D3).
 const MIN_PARALLEL_EMIT_FUNCTIONS: usize = 64;

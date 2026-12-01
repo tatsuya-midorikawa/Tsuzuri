@@ -79,6 +79,40 @@ impl RuntimeSymbols {
         symbols
     }
 
+    pub(crate) fn collect_sections(sections: &[String], tail: &str) -> Self {
+        let total_len: usize = sections.iter().map(String::len).sum::<usize>() + tail.len();
+        if total_len >= 262_144 && sections.len() >= 8 {
+            let workers = crate::parallel::Parallelism::command_line().workers(sections.len(), 64);
+            if workers >= 2 {
+                let mut merged = Self::default();
+                merged.extend(tail);
+                crate::parallel::ordered_for_each(
+                    sections.len(),
+                    workers,
+                    32,
+                    None,
+                    |idx| {
+                        let mut local = Self::default();
+                        local.extend(&sections[idx]);
+                        local.0
+                    },
+                    |_, item| {
+                        let mut part = item.get();
+                        merged.0.append(&mut part);
+                        std::ops::ControlFlow::Continue(())
+                    },
+                );
+                return merged;
+            }
+        }
+        let mut symbols = Self::default();
+        for section in sections {
+            symbols.extend(section);
+        }
+        symbols.extend(tail);
+        symbols
+    }
+
     fn extend(&mut self, source: &str) {
         let bytes = source.as_bytes();
         let mut index = 0;

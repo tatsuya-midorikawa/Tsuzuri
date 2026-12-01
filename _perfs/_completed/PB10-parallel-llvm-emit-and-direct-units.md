@@ -150,7 +150,7 @@
   - 起票後に導入された `G16`（DWARF / CodeView デバッグ情報生成 `DebugContext`）、`PR01`（所有権由来メタデータ番号）、および `PM09`（`llvm.lifetime.*`・`musttail`）を含めた現行 `src/llvm.rs` に対して設計を適合させた。`-g` 無効かつ到達関数数 64 個以上・並列度 2 以上の構成で関数単位並列生成を有効化し、`-g` 有効時は既存の共有 `DebugContext` 逐次経路を維持した。
 - **実装内容（Phase 1–2）**:
   - **Phase 1（関数単位並列 LLVM IR 出力）**: `src/call_specialization.rs` の事前計画確定後に、ワーカーごとに独立した `Globals`（`METADATA_LOCAL_BASE = 1 << 30` を起点とするローカルメタデータ ID・文字列／静的定数・組込宣言・トラップ記録）を用いて `parallel::ordered_for_each` で `FunctionEmitter` を並列実行し、コンシューマー側で決定論的順序の 1 パスオフセット置換（`rewrite_local_metadata`）により合流させた。`TSUZURI_THREADS=1,2,4,8` 全設定で単一モジュール出力 IR が 1 バイト単位で完全一致する。
-  - **Phase 2（構造化セクション直接分割と `llvm_split` 並列化）**: `llvm::EmittedSections` と `llvm::emit_units` を新設し、単一巨大文字列の事前結合を経由せず構造化セクションから直接 `llvm_split::Split` を生成する経路を構築するとともに、`llvm_split` 内のユニットテキスト構築を並列化した。
+  - **Phase 2（構造化セクション直接分割と `llvm_split` 並列化）**: `emit_program_in_sections` により全関数を単一巨大 `String` へ連結せず `[preamble, fn_0, ..., fn_k, postamble]` の `Vec<String>` として直接生成する `emit_program_sections_direct` / `emit_units` / `emit_native_sections_with_inlining` を実装し、`cache::build_key_chunks` および `units::build_sections_with_backend` を介してモジュール全体テキスト書き換えを伴わない native 分割ビルド（Linux ELF および macOS `--emit object`）の CLI パイプラインへ統合した。あわせて `llvm_split` 内のユニットテキスト構築を並列化した。なお `windows_abi`・`darwin_report`・`with_wasm_*`・`bitcode_ir` 等の全体テキスト後処理パスを伴う構成では、それらの出力時統合を扱う後続チケット `PB22` 完了までは単一 `String` 経路を通る。
 - **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較、9 サンプル中央値）**:
   - 合成 1,000 モジュール `--emit llvm -O0`: `emit` 段 **6,163.5 ms → 3,554.9 ms**（0.577 倍、1.73 倍高速化。残余時間は単一バッファへの後処理スキャンであり `PB22` の対象）、全体壁時計時間 **11,081.2 ms → 8,370.4 ms**（0.755 倍）。
   - 合成 1,000 モジュール codegen unit 分割時の `split` 段: **368.7 ms**。

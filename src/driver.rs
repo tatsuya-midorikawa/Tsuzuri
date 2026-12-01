@@ -3897,6 +3897,8 @@ fn build_complete_keyed(
         );
     let mut closure_inlining_suppressed = false;
     let mut spirv = None;
+    let mut direct_sections: Option<Vec<String>> = None;
+    let mut precomputed_runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols> = None;
     let emit_time = crate::timings::Phase::start("emit");
     let mut text = if options.emit == Emit::Header {
         if options.trap_return {
@@ -3981,22 +3983,51 @@ fn build_complete_keyed(
         {
             closure_inlining_suppressed =
                 want_suppress_closure_inlining && crate::check::domain_calls(module).is_empty();
-            let output = project.with_trap_sources(|sources| {
-                llvm::emit_native_build_with_inlining(
-                    module,
-                    emission,
-                    sources,
-                    options
-                        .debug_info
-                        .then_some(options.optimization != OptLevel::O0),
-                    options.trap_info,
-                    closure_inlining_suppressed,
-                    &numbering,
-                )
-            })?;
-            trap_sites = output.trap_sites;
-            stable_traps = output.stable_sites;
-            output.ir
+            let try_direct_sections = codegen_mode != units::Mode::Single
+                && !platform.windows()
+                && !(platform.mach_o() && options.emit == Emit::Executable)
+                && !domain
+                && !options.debug_info
+                && !options.trap_info
+                && !options.overflow_report
+                && options.lto == LtoMode::Full
+                && units::eligible(options, platform, profile, facts);
+            if try_direct_sections
+                && let Some((secs, syms)) = project.with_trap_sources(|sources| {
+                    llvm::emit_native_sections_with_inlining(
+                        module,
+                        emission,
+                        sources,
+                        closure_inlining_suppressed,
+                    )
+                })?
+            {
+                let total_len: usize = secs.iter().map(String::len).sum();
+                if units::wanted(codegen_mode, total_len) {
+                    direct_sections = Some(secs);
+                    precomputed_runtime_symbols = Some(syms);
+                    String::new()
+                } else {
+                    secs.concat()
+                }
+            } else {
+                let output = project.with_trap_sources(|sources| {
+                    llvm::emit_native_build_with_inlining(
+                        module,
+                        emission,
+                        sources,
+                        options
+                            .debug_info
+                            .then_some(options.optimization != OptLevel::O0),
+                        options.trap_info,
+                        closure_inlining_suppressed,
+                        &numbering,
+                    )
+                })?;
+                trap_sites = output.trap_sites;
+                stable_traps = output.stable_sites;
+                output.ir
+            }
         } else if options.emit == Emit::Wasm
             || options.wasm_threads
             || options.target == Target::Wasm64
@@ -4128,11 +4159,15 @@ fn build_complete_keyed(
     debug_assert!(
         options.emit == Emit::Header
             || options.emit.is_kernel()
+            || direct_sections.is_some()
             || llvm::duplicate_declarations(&text).is_empty(),
         "the IR declares {:?} more than once",
         llvm::duplicate_declarations(&text)
     );
-    let runtime_symbols = crate::runtime_cache::RuntimeSymbols::collect(&text);
+    let runtime_symbols = match precomputed_runtime_symbols {
+        Some(syms) => syms,
+        None => crate::runtime_cache::RuntimeSymbols::collect(&text),
+    };
     let os_version_runtime = runtime_symbols.contains("tsuzuri_os_version");
     // M15 D13: the part of the runtime behind `Env.executable_path` is compiled only into the programs that reach it.
     let executable_path_runtime = runtime_symbols.contains("tsuzuri_os_executable_path");
@@ -4150,9 +4185,13 @@ fn build_complete_keyed(
     };
     let mut sys_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
     if options.target == Target::Native {
-        add_objc_libraries(&mut sys_libraries, &text, platform, links);
+        let ir_probe = direct_sections
+            .as_ref()
+            .and_then(|secs| secs.last().map(String::as_str))
+            .unwrap_or(&text);
+        add_objc_libraries(&mut sys_libraries, ir_probe, platform, links);
         if options.emit != Emit::Llvm {
-            add_com_libraries(&mut sys_libraries, &text, platform, links)?;
+            add_com_libraries(&mut sys_libraries, ir_probe, platform, links)?;
         }
     }
     let sys_frameworks = system_frameworks_from_symbols(module, &runtime_symbols, links);
@@ -4206,7 +4245,11 @@ fn build_complete_keyed(
     // `Gpu.Auto` add the Vulkan backend of src/runtime/gpu-vulkan.c to it (F09 Phases 2 and 3).
     let gpu_runtime = options.target == Target::Native && runtime_symbols.prefix("tsuzuri_gpu_");
     let gpu_source = if gpu_runtime {
-        llvm::gpu_runtime_source(&text)
+        let ir_probe = direct_sections
+            .as_ref()
+            .and_then(|secs| secs.last().map(String::as_str))
+            .unwrap_or(&text);
+        llvm::gpu_runtime_source(ir_probe)
     } else {
         String::new()
     };
@@ -4307,19 +4350,28 @@ fn build_complete_keyed(
     let stack_runtime = options.target == Target::Native
         && options.emit == Emit::Executable
         && platform.unix()
-        && (llvm::has_recursion(&text) || tzroutine_runtime);
+        && (match &direct_sections {
+            Some(secs) => secs.iter().any(|s| llvm::has_recursion(s)),
+            None => llvm::has_recursion(&text),
+        } || tzroutine_runtime);
     // TZ10 Phase 2: an executable that spawns stops a tzroutine that runs generated code without a
     // check with SIGURG (macOS and Linux). The generated code goes into its own section, which tells
     // the signal handler where it may stop a thread; the runtime is built with the handler. Objects
     // and libraries leave the host's signals alone (as stack.c does), and the fast backend cannot place
     // a function in a section: both keep the checks of Phase 1 only.
     let async_preempt = stack_runtime && tzroutine_runtime && !fast && llvm::spawns(module);
+    if async_preempt && let Some(secs) = direct_sections.take() {
+        text = secs.concat();
+    }
     // M10: the scheduler of an Objective-C image runs each tzroutine inside an autorelease pool of
     // the thread that runs it. Only the compiler writes the module flag that `uses_objc` reads, so
     // the runtime of every other program is the object that it was.
     let objc_pools = tzroutine_runtime
         && options.target == Target::Native
-        && objc_pools_runtime(&text, platform);
+        && match &direct_sections {
+            Some(secs) => secs.last().is_some_and(|s| objc_pools_runtime(s, platform)),
+            None => objc_pools_runtime(&text, platform),
+        };
     // M19: src/runtime/oslog-darwin.c decides where the reports of an Apple executable go. It is linked when
     // the IR's own writer asks it (`@tz.trap.write`) or when a C runtime that reports is linked; those C
     // runtimes are then built with TZ_REPORT_OSLOG, so that they ask it too.
@@ -4338,8 +4390,12 @@ fn build_complete_keyed(
     }
     // B10: the report of an executable built with --trap-info writes the chain of frames when
     // TSUZURI_TRAP_REPORT names a file (src/runtime/backtrace.c); only the executable's IR asks for it.
+    let backtrace_needle = format!("{}\n", llvm::BACKTRACE_DECLARATION);
     let backtrace_runtime = options.emit == Emit::Executable
-        && text.contains(&format!("{}\n", llvm::BACKTRACE_DECLARATION));
+        && match &direct_sections {
+            Some(secs) => secs.iter().any(|s| s.contains(&backtrace_needle)),
+            None => text.contains(&backtrace_needle),
+        };
     let debug_import = options.target.is_wasm() && runtime_symbols.contains("tsuzuri_debug_write");
     // A callback's address is a table index the host resolves through the exported table.
     let callback_table = options.target.is_wasm() && runtime_symbols.prefix("tz.callback.");
@@ -4635,19 +4691,37 @@ fn build_complete_keyed(
         let prepared = (|| -> io::Result<_> {
             let root = crate::cache::default_root()
                 .ok_or_else(|| io::Error::other("no cache directory is configured"))?;
-            let key = crate::cache::build_key(
-                project,
-                options,
-                action,
-                &text,
-                key_output,
-                links,
-                clang_identity.as_ref(),
-                staged_profile
-                    .as_ref()
-                    .map(profile::PreparedProfile::cache_field),
-                staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
-            )?;
+            let key = match &direct_sections {
+                Some(secs) => {
+                    let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                    crate::cache::build_key_chunks(
+                        project,
+                        options,
+                        action,
+                        &refs,
+                        key_output,
+                        links,
+                        clang_identity.as_ref(),
+                        staged_profile
+                            .as_ref()
+                            .map(profile::PreparedProfile::cache_field),
+                        staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
+                    )?
+                }
+                None => crate::cache::build_key(
+                    project,
+                    options,
+                    action,
+                    &text,
+                    key_output,
+                    links,
+                    clang_identity.as_ref(),
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
+                    staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
+                )?,
+            };
             let cache = crate::cache::BuildCache::open(&root)?;
             Ok((cache, key))
         })();
@@ -4790,7 +4864,7 @@ fn build_complete_keyed(
         } else {
             Vec::new()
         };
-        let text = match &staged_profile {
+        let mut text = match &staged_profile {
             Some(staged) if staged.instruments_wasm() => profile::wasm_instrumented_ir(text),
             _ => text,
         };
@@ -4804,9 +4878,12 @@ fn build_complete_keyed(
             stable_trap_sites: stable_traps,
             ..facts
         };
+        let effective_ir_len = direct_sections
+            .as_ref()
+            .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
         let can_split_units = !domain
             && units::eligible(options, platform, profile, split_facts)
-            && units::wanted(codegen_mode, text.len());
+            && units::wanted(codegen_mode, effective_ir_len);
         let can_split_thinlto =
             !domain && units::thinlto_eligible(options, platform, profile, split_facts);
         if fast {
@@ -4821,22 +4898,40 @@ fn build_complete_keyed(
                     .filter(|name| !name.starts_with('$'))
                     .collect();
                 let names: Vec<&str> = names.into_iter().collect();
-                if let Some(built) = units::build_with_backend(
-                    &text,
-                    &names,
-                    &temporary.path,
-                    units::CompileBackend::Fast {
-                        platform,
-                        wasm_multivalue: multivalue,
-                        cache_enabled: options.cache,
-                    },
-                    &mut messages,
-                )? {
+                let backend = units::CompileBackend::Fast {
+                    platform,
+                    wasm_multivalue: multivalue,
+                    cache_enabled: options.cache,
+                };
+                let built = match &direct_sections {
+                    Some(secs) => {
+                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                        units::build_sections_with_backend(
+                            &refs,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            None,
+                            &mut messages,
+                        )?
+                    }
+                    None => units::build_with_backend(
+                        &text,
+                        &names,
+                        &temporary.path,
+                        backend,
+                        &mut messages,
+                    )?,
+                };
+                if let Some(built) = built {
                     unit_symbols = built.localize;
                     unit_objects = Some(built.objects);
                 }
             }
             if unit_objects.is_none() {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
                 if let Some(mv) = multivalue {
                     translate_fast_wasm(&text, mv, &object)?;
                 } else {
@@ -4880,28 +4975,46 @@ fn build_complete_keyed(
                     .filter(|name| !name.starts_with('$'))
                     .collect();
                 let names: Vec<&str> = names.into_iter().collect();
-                let built = units::build_with_options(
-                    &text,
-                    &names,
-                    &temporary.path,
-                    units::CompileBackend::Clang {
-                        clang: tool("TSUZURI_CLANG", "clang"),
-                        args,
-                        hint: cross_hint(
-                            platform,
-                            "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
-                        ),
-                        identity: clang_identity.as_ref(),
-                    },
-                    can_split_thinlto.then_some(units::THINLTO_MODULE_BUCKETS),
-                    &mut messages,
-                )?;
+                let backend = units::CompileBackend::Clang {
+                    clang: tool("TSUZURI_CLANG", "clang"),
+                    args,
+                    hint: cross_hint(
+                        platform,
+                        "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+                    ),
+                    identity: clang_identity.as_ref(),
+                };
+                let bucket_cap = can_split_thinlto.then_some(units::THINLTO_MODULE_BUCKETS);
+                let built = match &direct_sections {
+                    Some(secs) => {
+                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                        units::build_sections_with_backend(
+                            &refs,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            bucket_cap,
+                            &mut messages,
+                        )?
+                    }
+                    None => units::build_with_options(
+                        &text,
+                        &names,
+                        &temporary.path,
+                        backend,
+                        bucket_cap,
+                        &mut messages,
+                    )?,
+                };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
                     unit_objects = Some(built.objects);
                 }
             }
             if unit_objects.is_none() {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
                 fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
             }
         }

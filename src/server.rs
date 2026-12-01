@@ -605,9 +605,213 @@ pub fn is_private_directory(directory: &Path) -> bool {
 }
 
 #[cfg(windows)]
+mod windows_acl {
+    use std::collections::HashMap;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    static USER_SID: OnceLock<Option<String>> = OnceLock::new();
+    static ACL_COUNTER: AtomicU64 = AtomicU64::new(0);
+    static PRIVATE_DIR_MEMO: OnceLock<Mutex<HashMap<PathBuf, (crate::resident::FileStamp, bool)>>> =
+        OnceLock::new();
+
+    fn system32_tool(name: &str) -> PathBuf {
+        std::env::var_os("SystemRoot").map_or_else(
+            || PathBuf::from(name),
+            |root| PathBuf::from(root).join("System32").join(name),
+        )
+    }
+
+    pub(super) fn current_user_sid() -> Option<&'static str> {
+        USER_SID
+            .get_or_init(|| {
+                let output = Command::new(system32_tool("whoami.exe"))
+                    .args(["/user", "/fo", "csv", "/nh"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()?;
+                if !output.status.success() {
+                    return None;
+                }
+                let line = String::from_utf8_lossy(&output.stdout);
+                let sid = line.trim().rsplit(',').next()?.trim().trim_matches('"');
+                (sid.starts_with("S-1-")
+                    && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                .then(|| sid.to_owned())
+            })
+            .as_deref()
+    }
+
+    pub(super) fn restrict_acl(path: &Path, is_dir: bool) -> io::Result<()> {
+        let sid = current_user_sid()
+            .ok_or_else(|| io::Error::other("cannot determine current Windows user SID"))?;
+        let grants = if is_dir {
+            [
+                format!("*{sid}:(OI)(CI)(F)"),
+                "*S-1-5-18:(OI)(CI)(F)".to_owned(),
+                "*S-1-5-32-544:(OI)(CI)(F)".to_owned(),
+            ]
+        } else {
+            [
+                format!("*{sid}:F"),
+                "*S-1-5-18:F".to_owned(),
+                "*S-1-5-32-544:F".to_owned(),
+            ]
+        };
+        let output = Command::new(system32_tool("icacls.exe"))
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r"])
+            .args(&grants)
+            .arg("/q")
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn sddl_allows_only_owner(sddl: &str, user_sid: &str) -> bool {
+        let Some(after_d) = sddl.find("D:").map(|idx| &sddl[idx + 2..]) else {
+            return false;
+        };
+        let dacl = after_d
+            .find("S:")
+            .map_or(after_d, |sacl_idx| &after_d[..sacl_idx])
+            .trim();
+        let Some(first_paren) = dacl.find('(') else {
+            // Empty or NULL DACL grants unrestricted or empty access.
+            return false;
+        };
+        let mut rest = &dacl[first_paren..];
+        let mut saw_allow = false;
+        while let Some(open) = rest.find('(') {
+            let after_open = &rest[open + 1..];
+            let Some(close) = after_open.find(')') else {
+                return false;
+            };
+            let ace = &after_open[..close];
+            rest = &after_open[close + 1..];
+            let fields: Vec<&str> = ace.split(';').collect();
+            if fields.len() != 6 {
+                return false;
+            }
+            let ace_type = fields[0].trim();
+            let trustee = fields[5].trim();
+            if matches!(ace_type, "D" | "OD" | "XD" | "AU" | "AL") {
+                continue;
+            }
+            saw_allow = true;
+            let trusted = trustee.eq_ignore_ascii_case(user_sid)
+                || matches!(
+                    trustee.to_ascii_uppercase().as_str(),
+                    "SY" | "S-1-5-18" | "BA" | "S-1-5-32-544"
+                );
+            if !trusted {
+                return false;
+            }
+        }
+        saw_allow
+    }
+
+    pub(super) fn verify_directory_owner_only(directory: &Path) -> Result<(), String> {
+        let Some(sid) = current_user_sid() else {
+            return Err(format!(
+                "cannot verify owner permissions of {}",
+                directory.display()
+            ));
+        };
+        let seq = ACL_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let save_file = std::env::temp_dir().join(format!(
+            "tsuzuri-acl-check-{}-{seq}.txt",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&save_file);
+        let output = Command::new(system32_tool("icacls.exe"))
+            .arg(directory)
+            .arg("/save")
+            .arg(&save_file)
+            .arg("/q")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("cannot inspect ACL of {}: {error}", directory.display()))?;
+        let raw = std::fs::read(&save_file);
+        let _ = std::fs::remove_file(&save_file);
+        if !output.status.success() {
+            return Err(format!(
+                "cannot inspect ACL of {}: {}",
+                directory.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let bytes =
+            raw.map_err(|error| format!("cannot read ACL of {}: {error}", directory.display()))?;
+        if bytes.len() < 2 || bytes.len() % 2 != 0 {
+            return Err(format!("invalid ACL data for {}", directory.display()));
+        }
+        let mut units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        if units.first() == Some(&0xFEFF) {
+            units.remove(0);
+        }
+        let text = String::from_utf16_lossy(&units);
+        let sddl_line = text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.contains("D:"))
+            .unwrap_or("");
+        if !sddl_allows_only_owner(sddl_line, sid) {
+            return Err(format!(
+                "{} is accessible to other local users; restrict permissions to the current user",
+                directory.display()
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn invalidate_memo(directory: &Path) {
+        if let Some(memo) = PRIVATE_DIR_MEMO.get()
+            && let Ok(mut guard) = memo.lock()
+        {
+            guard.remove(directory);
+        }
+    }
+
+    pub(super) fn is_directory_owner_only_cached(
+        directory: &Path,
+        metadata: &std::fs::Metadata,
+    ) -> bool {
+        let stamp = crate::resident::FileStamp::from_metadata(metadata);
+        let memo = PRIVATE_DIR_MEMO.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = memo.lock()
+            && let Some(&(cached_stamp, ok)) = guard.get(directory)
+            && cached_stamp == stamp
+        {
+            return ok;
+        }
+        let ok = verify_directory_owner_only(directory).is_ok();
+        if let Ok(mut guard) = memo.lock() {
+            if guard.len() >= 256 {
+                guard.clear();
+            }
+            guard.insert(directory.to_path_buf(), (stamp, ok));
+        }
+        ok
+    }
+}
+
+#[cfg(windows)]
 pub fn ensure_private_directory(directory: &Path) -> Result<(), String> {
     let describe =
         |what: &str, error: io::Error| format!("{what} {}: {error}", directory.display());
+    let mut created = false;
     match std::fs::symlink_metadata(directory) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -615,6 +819,7 @@ pub fn ensure_private_directory(directory: &Path) -> Result<(), String> {
                 .recursive(true)
                 .create(directory)
                 .map_err(|error| describe("cannot create", error))?;
+            created = true;
         }
         Err(error) => return Err(describe("cannot inspect", error)),
     }
@@ -626,13 +831,21 @@ pub fn ensure_private_directory(directory: &Path) -> Result<(), String> {
             directory.display()
         ));
     }
-    Ok(())
+    if created {
+        windows_acl::restrict_acl(directory, true)
+            .map_err(|error| describe("cannot restrict permissions on", error))?;
+        windows_acl::invalidate_memo(directory);
+    }
+    windows_acl::verify_directory_owner_only(directory)
 }
 
 #[cfg(windows)]
 pub fn is_private_directory(directory: &Path) -> bool {
-    std::fs::symlink_metadata(directory)
-        .is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
+    std::fs::symlink_metadata(directory).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && !metadata.is_symlink()
+            && windows_acl::is_directory_owner_only_cached(directory, &metadata)
+    })
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -864,7 +1077,22 @@ mod sockets {
             "token": endpoint.token,
         }));
         let tmp = socket.with_extension(format!("sock.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, text)?;
+        // Create an empty file and lock down its DACL to owner-only before writing the secret token.
+        {
+            let _ = std::fs::remove_file(&tmp);
+            let _empty = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+        }
+        if let Err(error) = super::windows_acl::restrict_acl(&tmp, false) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::write(&tmp, text) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
         if let Err(error) = std::fs::rename(&tmp, socket) {
             let _ = std::fs::remove_file(&tmp);
             return Err(error);
@@ -3814,5 +4042,46 @@ mod serve_tests {
         assert_eq!(server.status()["served"], json!(0));
         let (outcome, _) = server.stop();
         assert_eq!(outcome, Ok(Stop::Shutdown));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_directory_is_refused_and_private_one_is_accepted() {
+        let sid = "S-1-5-21-100-200-300-1001";
+        assert!(super::windows_acl::sddl_allows_only_owner(
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)",
+            sid
+        ));
+        assert!(!super::windows_acl::sddl_allows_only_owner(
+            "D:PAI(A;OICI;FA;;;S-1-5-21-100-200-300-1001)(A;OICI;FR;;;WD)",
+            sid
+        ));
+        assert!(!super::windows_acl::sddl_allows_only_owner(
+            "D:PAI(A;OICI;FA;;;S-1-5-21-100-200-300-1001)(A;OICI;FR;;;BU)",
+            sid
+        ));
+        assert!(!super::windows_acl::sddl_allows_only_owner("D:", sid));
+
+        let scratch = Scratch::new();
+        let private_dir = scratch.0.join("priv");
+        ensure_private_directory(&private_dir).unwrap();
+        assert!(is_private_directory(&private_dir));
+
+        let shared_dir = scratch.0.join("shared");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let icacls = std::env::var_os("SystemRoot").map_or_else(
+            || PathBuf::from("icacls.exe"),
+            |root| PathBuf::from(root).join("System32").join("icacls.exe"),
+        );
+        // Grant Everyone (`*S-1-1-0`) read access and verify both server and client reject it.
+        let status = std::process::Command::new(icacls)
+            .arg(&shared_dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)(R)", "/q"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!is_private_directory(&shared_dir));
+        let err = ensure_private_directory(&shared_dir).unwrap_err();
+        assert!(err.contains("accessible to other local users"), "{err}");
     }
 }

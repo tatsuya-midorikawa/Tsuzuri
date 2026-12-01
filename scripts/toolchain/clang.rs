@@ -546,6 +546,77 @@ fn sha256_bytes(chunks: &[&[u8]]) -> [u8; 32] {
     out
 }
 
+fn prune_distributed_thinlto_if_due(dir: &std::path::Path) {
+    const PRUNE_INTERVAL_SECS: u64 = 10 * 60;
+    const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+    const MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+    const STALE_TMP_SECS: u64 = 60 * 60;
+
+    let marker = dir.join(".dt-evicted");
+    let due = fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_none_or(|age| age.as_secs() >= PRUNE_INTERVAL_SECS);
+    if !due {
+        return;
+    }
+    let _ = fs::write(&marker, b"");
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut objects: Vec<(u64, PathBuf, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in read_dir.flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        if name.starts_with("dt-") && name.contains(".tmp.") {
+            if now.saturating_sub(modified) > STALE_TMP_SECS {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if name.starts_with("dt-") && name.ends_with(".o") {
+            let size = meta.len();
+            total = total.saturating_add(size);
+            objects.push((modified, path, size));
+        }
+    }
+    if total <= MAX_BYTES
+        && objects
+            .iter()
+            .all(|(used, _, _)| now.saturating_sub(*used) <= MAX_AGE_SECS)
+    {
+        return;
+    }
+    objects.sort_by_key(|a| a.0);
+    for (used, path, size) in objects {
+        if total <= MAX_BYTES && now.saturating_sub(used) <= MAX_AGE_SECS {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
 /// Distributed ThinLTO for the bundled toolchain (PB13 Phase 2): generates `.thinlto.bc` summaries
 /// and `.imports` lists via the bundled multicall LLD (`wasm-ld -flavor gnu|darwin|link`), compiles
 /// each bitcode unit to a native `.o` in parallel via bundled `clang -fthinlto-index=...` (caching
@@ -818,6 +889,9 @@ pub fn lower_distributed_thinlto(
                         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
                         let entry = cdir.join(format!("dt-{hex}.o"));
                         if entry.is_file() && fs::copy(&entry, &obj_path).is_ok() {
+                            if let Ok(file) = fs::OpenOptions::new().write(true).open(&entry) {
+                                let _ = file.set_modified(SystemTime::now());
+                            }
                             continue;
                         }
                         cache_file = Some(entry);
@@ -856,6 +930,9 @@ pub fn lower_distributed_thinlto(
     if failed.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = fs::remove_dir_all(&dist_dir);
         return Err(ExitCode::FAILURE);
+    }
+    if let Some(cdir) = &cache_dir {
+        prune_distributed_thinlto_if_due(cdir);
     }
 
     if unit_count > 64 {

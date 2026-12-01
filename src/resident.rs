@@ -30,7 +30,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// less than this long after the stamp's time can leave the stamp as it was.
 pub const RACY: Duration = Duration::from_secs(2);
 /// Whether every write to a file changes its stamp, so that a file whose stamp is the same need
-/// not be read: on Unix the status-change time says so, and a program cannot set it back.
+/// not be read: on Unix the status-change time (`ctime`) says so, and a program cannot set it back.
+/// On Windows, `ResidentState` still pins the compiler binary digest and powers `ResidentSnapshot`
+/// (PB11 content-verified incremental re-analysis), while `STAMP_SHOWS_WRITES` remains `false`
+/// because `creation_time` and `last_write_time` can be restored by writers.
 pub(crate) const STAMP_SHOWS_WRITES: bool = cfg!(unix);
 /// The most that a state holds before it drops everything (the sources, the digests).
 pub const MAX_RESIDENT_BYTES: u64 = 1 << 30;

@@ -1138,6 +1138,118 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
     output
 }
 
+pub(super) fn reuse_pure_calls_sections(module: &CheckedModule, sections: &mut [String]) {
+    let pure: std::collections::HashSet<String> = module
+        .functions
+        .iter()
+        .filter(|function| {
+            function.origin.pure
+                && function.capture_count == 0
+                && !function.is_once
+                && function.origin.cpu == 0
+                && matches!(function.signature.result, Type::Integer(..))
+                && function
+                    .signature
+                    .parameters
+                    .iter()
+                    .all(|ty| matches!(ty, Type::Integer(..)))
+        })
+        .map(|function| format!("@tz.fn.{}", function.qualified_name()))
+        .collect();
+    if pure.is_empty() {
+        return;
+    }
+    let eligible_owned: Vec<String> = sections
+        .iter()
+        .flat_map(|sec| sec.lines())
+        .filter(|line| line.starts_with("define internal ") && line.contains(" memory(none)"))
+        .filter_map(|line| traps::callable(line, true))
+        .map(|call| call.name)
+        .filter(|name| pure.contains(*name))
+        .map(str::to_owned)
+        .collect();
+    if eligible_owned.is_empty() {
+        return;
+    }
+    let eligible: std::collections::HashSet<&str> =
+        eligible_owned.iter().map(String::as_str).collect();
+    let workers = if sections.len() < 64 {
+        1
+    } else {
+        crate::parallel::Parallelism::command_line().workers(sections.len(), 16)
+    };
+    let mut updated: Vec<Option<String>> = (0..sections.len()).map(|_| None).collect();
+    crate::parallel::ordered_for_each(
+        sections.len(),
+        workers,
+        16,
+        None,
+        |idx| {
+            let sec = &sections[idx];
+            if !sec.contains("define ") {
+                return None;
+            }
+            if !sec.starts_with("define ") || sec.matches("\ndefine ").count() > 0 {
+                // Multi-function postamble section: run `reuse_pure_calls` on this small chunk.
+                let mut out = String::new();
+                let mut cur = 0usize;
+                let bytes = sec.as_bytes();
+                let mut changed = false;
+                while cur < bytes.len() {
+                    if sec[cur..].starts_with("define ") {
+                        let start = cur;
+                        let mut ls = cur;
+                        let mut end = bytes.len();
+                        while ls < bytes.len() {
+                            let nl = bytes[ls..]
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or(bytes.len(), |p| ls + p + 1);
+                            let trimmed = sec[ls..nl].trim_end();
+                            ls = nl;
+                            if trimmed == "}" {
+                                end = ls;
+                                break;
+                            }
+                        }
+                        let lines: Vec<&str> = sec[start..end].split_inclusive('\n').collect();
+                        if let Some(rewritten) = reuse_in_function_opt(&lines, &eligible) {
+                            changed = true;
+                            out.push_str(&rewritten);
+                        } else {
+                            out.push_str(&sec[start..end]);
+                        }
+                        cur = end;
+                    } else {
+                        let start = cur;
+                        while cur < bytes.len() && !sec[cur..].starts_with("define ") {
+                            cur = bytes[cur..]
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or(bytes.len(), |p| cur + p + 1);
+                        }
+                        out.push_str(&sec[start..cur]);
+                    }
+                }
+                return changed.then_some(out);
+            }
+            let lines: Vec<&str> = sec.split_inclusive('\n').collect();
+            reuse_in_function_opt(&lines, &eligible)
+        },
+        |idx, item| {
+            if let Some(rewritten) = item.get() {
+                updated[idx] = Some(rewritten);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    for (sec, repl) in sections.iter_mut().zip(updated) {
+        if let Some(rewritten) = repl {
+            *sec = rewritten;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

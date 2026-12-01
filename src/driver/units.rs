@@ -342,6 +342,30 @@ pub(crate) fn build_with_backend(
     build_with_options(text, modules, parent_directory, backend, None, messages)
 }
 
+pub(crate) fn build_sections_with_backend(
+    sections: &[&str],
+    modules: &[&str],
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    max_module_buckets: Option<u64>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
+    let is_fast = matches!(backend, CompileBackend::Fast { .. });
+    let split_time = crate::timings::Phase::start("split");
+    let units = match crate::llvm::split::split_sections(
+        &crate::llvm::split::SplitSections { sections, modules },
+        SplitOptions {
+            mark_tail: is_fast,
+            max_module_buckets,
+        },
+    ) {
+        Ok(units) => units,
+        Err(_) => return Ok(None),
+    };
+    drop(split_time);
+    compile_split_units(units, parent_directory, backend, messages)
+}
+
 pub(crate) fn build_with_options(
     text: &str,
     modules: &[&str],
@@ -374,7 +398,16 @@ pub(crate) fn build_with_options(
         }
     }
     drop(split_time);
+    compile_split_units(units, parent_directory, backend, messages)
+}
 
+fn compile_split_units(
+    units: Vec<Unit>,
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
+    let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let directory = parent_directory.join("units");
     fs::create_dir_all(&directory)
         .map_err(|error| io_error("create the unit directory", &directory, error))?;
