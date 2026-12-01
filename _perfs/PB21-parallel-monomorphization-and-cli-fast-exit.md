@@ -9,7 +9,7 @@
 | 依存 | [PB02](_completed/PB02-frontend-allocation.md), [PB04](_completed/PB04-parallel-frontend.md), [PB06](_completed/PB06-build-server.md) |
 | 後続 | – |
 | 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB11](_completed/PB11-resident-incremental-frontend.md) |
-| 状態 | todo |
+| 状態 | doing |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（診断・生成 IR・終了コード・常駐プロセスのメモリ管理を 1 byte も変えない純粋な内部高速化） |
 | 改善する劣位 | `PB11` の「単相関数本体のみの編集高速パス」が使えない場面（公開シグネチャ変更時・ジェネリック関数編集時・単発 `--no-server` ビルド・CI）では、PB04 が直列のまま残した **① 単発 CLI プロセス終了直前の巨大 `CheckedModule` / AST の再帰デストラクタ `drop`（1,000 モジュールで約 125 ms）** と、**② `src/polymorph.rs` の `specialize`（1,000 モジュールで約 220〜537 ms、G17 の 65,536 特殊化ベンチマークでは約 1.5〜2.0 秒）** がフロントエンドの支配的な直列床になっている |
@@ -33,6 +33,20 @@
 ## 目的
 
 単発 CLI 実行（`check`・`build`）および公開シグネチャ・ジェネリック関数変更時のフロントエンド所要時間を短縮し、特にジェネリック多用コード（数千〜数万インスタンスの単相化）でのスケーラビリティを大きく引き上げる。
+
+## 着手時の再検討（2026-12-01）
+
+現行 `main`（`b39e6318`、PR #172 マージ後）の実装と実測を照合し、以下の点を確認・最新化した。
+
+1. **モジュール分割・常駐スナップショットとの整合**:
+   - `src/timings.rs`・`src/parallel.rs` は `crates/tsuzuri-diagnostics` からの再公開に移行済みであり、単相化本体は `src/polymorph/specializer.rs` の `specialize_saving` に分離され、PB11 の `SavedSpecializer`（インメモリ増分再単相化用スナップショット）を任意で保存する構造になっている。
+   - Phase 2 の並列化は `save: Some(...)` 指定時の `SavedSpecializer`（`templates`・`keys`・`requests`・各種補助関数表・`vtables`・`upcasts`・`requires_rec`・`call_graph`）も 1 スレッド実行と完全同一の内容で保存する。
+2. **`specialize` 段の探索順と直列処理の内訳**:
+   - `Specializer.requests` は `Vec` の先頭から順に処理する FIFO（幅優先探索: BFS）であり、本体書き換え（`lower_tree`）の最中に型クラス解決・匿名共用体合成メソッド・`$intrinsic` / `$builtin` アダプタ・`Dyn.of` vtable が動的に追加される。したがって S2 で設計した **Frontier-Parallel BFS（各世代の未処理インスタンス群を `ordered_for_each` で並列具体化し、新規要求イベントをメインスレッドで元の順序どおり再生・採番してプレースホルダを解決する方式）** を採用する。
+   - さらに現行コードを精査した結果、常時ロードされる `std`（`Channel`・`WaitGroup` 等）が `Drop` インスタンスを定義するため `drops` フラグが全プログラムで真となり、具体化完了後に全特殊化関数本体を再走査する `drop_components` ループおよび `recursion::check_specialized`（呼び出し辺抽出＋強連結成分検査）、ならびに前段の `dependencies` 抽出も直列で実行されていた。Phase 2 ではこれらもワーカー内同時収集・`ordered_for_each` 並列化・ビット配列訪問管理に統合し、`specialize` 段全体の直列ボトルネックを解消する。
+3. **単発 CLI のデストラクタ解放コストの実測と安全な退避範囲**:
+   - ベースライン実測（`grid-256x256 --no-kg`）において、名前付きフェーズ合計（3,936 ms）と `total_ms`（4,416 ms）の差が **約 479 ms** あり、`CheckedModule`・`Project` に加えて `analyze_inputs_with` 末尾の構文木 `Vec<Program>` および `Specializer.templates` の個別 `drop` も無視できない割合を占めることを確認した。
+   - Phase 1 では `src/resident.rs` に単発 CLI 専用の退避スコープ `FastExitScope` を設け、`src/main.rs` の最上位単発コマンド実行（`!resident::is_active()`、非 `lsp`/`mcp`/`watch`/`serve`/`repl`、非デバッグビルドまたは `TSUZURI_FAST_EXIT=1`、かつ `TSUZURI_DROP_AT_EXIT=1` / サニタイザ環境変数未設定時）でのみ有効化する。`check` 専用実行（`is_check_only()`）では構文木・テンプレート・`CheckedModule`・`Project` を退避し、コード生成を伴う実行ではピーク RSS を増やさないよう構文木とテンプレートは通常解放したうえで終了直前の `CheckedModule`・`Project` のみを退避し、`timings::Report` 出力・標準出力／標準エラーのフラッシュ完了後に一括 `mem::forget` する。
 
 ## 着手条件と停止条件
 

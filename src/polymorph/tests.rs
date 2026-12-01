@@ -510,4 +510,138 @@ total
             Ok(())
         );
     }
+
+    #[test]
+    fn parallel_specialization_matches_sequential_ir_and_exact_limit() {
+        use crate::check::ModuleOrigin;
+        use crate::parallel::Parallelism;
+        use std::fmt::Write;
+
+        let run_with_threads = |sources: &[(&str, &str)],
+                                threads: usize,
+                                small_limit: bool|
+         -> Result<String, crate::diagnostic::DiagnosticSet> {
+            let std = crate::stdlib::sources_for(sources.iter().map(|(_, text)| *text));
+            let inputs: Vec<_> = sources
+                .iter()
+                .map(|(path, text)| (*path, *text, ModuleOrigin::User))
+                .chain(
+                    std.iter()
+                        .map(|(path, text)| (*path, *text, ModuleOrigin::Std)),
+                )
+                .map(|(path, text, origin)| crate::SourceInput {
+                    path,
+                    text,
+                    origin,
+                    namespace: "",
+                    edition: crate::syntax::Edition::LATEST,
+                    package: None,
+                })
+                .collect();
+            if small_limit {
+                TEST_LIMITS.set(Some(SMALL));
+            }
+            let analyzed = crate::analyze_inputs_with(
+                &inputs,
+                None,
+                None,
+                if threads == 1 {
+                    Parallelism::SEQUENTIAL
+                } else {
+                    Parallelism::eager(threads)
+                },
+            );
+            if small_limit {
+                TEST_LIMITS.set(None);
+            }
+            analyzed.map(|module| crate::llvm::emit(&module, crate::llvm::Entry::Library).unwrap())
+        };
+
+        // 1. Exact specialization limit (64) and 65th overflow (E1017) across 1, 2, 3, and 8 threads.
+        let mut exact = String::from(
+            "def wrap :: 'a -> ('a * i8) = \\x -> (x, 1i8)\ndef leaf :: ('a * i8) -> i8 = \\p -> match p with | (_, b) -> b\n",
+        );
+        for index in 0..(SMALL.total / 2) {
+            writeln!(
+                exact,
+                "record R{index} {{ v: i8 }}\ndef f{index} :: R{index} -> i8 = \\r -> leaf (wrap r)"
+            )
+            .unwrap();
+        }
+        exact.push_str("def main :: unit -> i32 = \\() -> 0i32\n");
+        let seq_exact_ir = run_with_threads(&[("Main.tz", &exact)], 1, true).unwrap();
+        for threads in [2, 3, 8] {
+            let par_ir = run_with_threads(&[("Main.tz", &exact)], threads, true).unwrap();
+            assert_eq!(
+                par_ir, seq_exact_ir,
+                "limit boundary IR diverged at {threads} threads"
+            );
+        }
+
+        let mut overflow = exact.clone();
+        overflow.push_str(
+            "record Extra { v: i8 }\ndef f_extra :: Extra -> i8 = \\r -> leaf (wrap r)\n",
+        );
+        let seq_err = run_with_threads(&[("Main.tz", &overflow)], 1, true).unwrap_err();
+        assert_eq!(seq_err.diagnostics[0].code, "E1017");
+        for threads in [2, 3, 8] {
+            let par_err = run_with_threads(&[("Main.tz", &overflow)], threads, true).unwrap_err();
+            assert_eq!(
+                par_err, seq_err,
+                "E1017 diagnostic diverged at {threads} threads"
+            );
+        }
+
+        // 2. Dynamic discovery paths: borrowed arithmetic adapters, tuple intrinsics, to_string,
+        // anonymous unions, Dyn.of + upcast, and user Drop glue waves.
+        let traits = "class Base<'a> {\n    def base :: ref 'a -> i64\n}\nclass Base<'a> => Derived<'a> {\n    def derived :: ref 'a -> i64\n}\n";
+        let dynamic = r#"record Meter { n: i64 }
+instance Add<Meter> { fn add a b = Meter { n: a.n + b.n } }
+instance Display<Meter> { fn display a = to_string a.n }
+instance Traits.Base<Meter> { fn base a = a.n }
+instance Traits.Derived<Meter> { fn derived a = a.n + 1 }
+
+record Guard { tag: i64 }
+instance Drop<Guard> { fn drop _self = () }
+
+def apply_bin :: ('a -> 'a -> 'a) -> 'a -> 'a -> 'a = \op a b -> op a b
+def pair_eq :: Eq<'a> => ('a * i64) -> ('a * i64) -> bool = \a b ->
+    let eq_fn = Eq.eq
+    eq_fn (ref a) (ref b)
+def show_val :: Display<'a> => 'a -> string = \v -> to_string v
+def hold_guard :: 'a -> i64 = \_x ->
+    let _g = Guard { tag: 7 }
+    1
+
+def step_one :: i64 -> i64 = \n ->
+    let m = apply_bin Add.add (Meter { n: n }) (Meter { n: 2 })
+    let s = show_val (Meter { n: m.n })
+    let u: (i64 | string) = n
+    let u_arr: [(i64 | string)] = [u, "ok"]
+    let d_sub: dyn Traits.Derived = Dyn.of (Meter { n: n })
+    let d_base: dyn Traits.Base = Dyn.of d_sub
+    let eq_ok = if pair_eq (n, 1) (n, 1) then 1 else 0
+    Traits.Base.base (ref d_base) + String.length (ref s) + String.length (ref (Display.display (ref u_arr))) + hold_guard n + eq_ok
+
+def step_two :: i64 -> i64 = \n ->
+    let m = apply_bin Add.add (Meter { n: n + 3 }) (Meter { n: 4 })
+    let u: (i64 | string) = "hi"
+    let u_arr: [(i64 | string)] = [u]
+    let d_sub: dyn Traits.Derived = Dyn.of (Meter { n: m.n })
+    let d_base: dyn Traits.Base = Dyn.of d_sub
+    Traits.Base.base (ref d_base) + String.length (ref (Display.display (ref u_arr))) + hold_guard (n, true)
+
+def main :: unit -> i32 = \() ->
+    ((step_one 10 + step_two 20) % 100) as i32
+"#;
+        let prog: &[(&str, &str)] = &[("Main.tz", dynamic), ("Traits.tt", traits)];
+        let seq_dyn_ir = run_with_threads(prog, 1, false).unwrap();
+        for threads in [2, 3, 8] {
+            let par_dyn_ir = run_with_threads(prog, threads, false).unwrap();
+            assert_eq!(
+                par_dyn_ir, seq_dyn_ir,
+                "dynamic specialization IR diverged at {threads} threads"
+            );
+        }
+    }
 }

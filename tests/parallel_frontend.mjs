@@ -252,6 +252,61 @@ try {
       assert.deepEqual(cli([args[0], project, ...args.slice(1)], { threads: "16" }), first, `${label}: repeat ${repeat}`);
     }
   }
+
+  // 9. PB21: parallel monomorphization (exact 65,536 specialization ceiling & byte-identical IR)
+  // and one-shot CLI fast exit (temporary directory cleanup and timing report flush).
+  {
+    const polyDir = join(directory, "pb21-poly");
+    mkdirSync(polyDir);
+    writeFileSync(join(polyDir, "Shared.tz"), [
+      "record Boxed<'a> { item: 'a, tag: i64 }",
+      "record Resource { id: i64 }",
+      "instance Drop<Resource> { fn drop _r = () }",
+      ...Array.from({ length: 16 }, (_, k) =>
+        `def g${k} :: own 'a -> i64 = \\x ->\n    let _res = Resource { id: ${k} }\n    let b = Boxed { item: x, tag: ${k + 1} }\n    b.tag`),
+    ].join("\n"));
+    const mainCalls = ["def main :: unit -> i32 = \\() ->\n    let mut sum = 0"];
+    for (let m = 0; m < 16; m++) {
+      const modLines = [`record R${m} { v: i64 }`, "def run :: i64 -> i64 = \\s ->"];
+      modLines.push("    " + Array.from({ length: 16 }, (_, k) => `Shared.g${k} (R${m} { v: s + ${k} })`).join(" + "));
+      writeFileSync(join(polyDir, `M${m}.tz`), modLines.join("\n") + "\n");
+      mainCalls.push(`    sum = sum + M${m}.run ${m}`);
+    }
+    mainCalls.push("    (sum % 127) as i32\n");
+    writeFileSync(join(polyDir, "Main.tz"), mainCalls.join("\n"));
+    emit("pb21-poly", polyDir, { counts: ["1", "2", "3", "8", undefined] });
+
+    const limitDir = join(directory, "pb21-limit");
+    mkdirSync(limitDir);
+    const doubling = Array.from({ length: 15 }, (_, level) =>
+      `def g${level} :: 'a -> unit = \\x ->\n    g${level + 1} (ref x, 0i8u)\n    g${level + 1} (ref x, 0i8)\n`);
+    doubling.push("def g15 :: 'a -> unit = \\_x -> ()\n", "def id :: 'a -> 'a = \\x -> x\n", "g0 1\nlet _ = id 1\n");
+    writeFileSync(join(limitDir, "Main.tz"), `${doubling.join("\n")}()\n`);
+    equal("pb21-65536-ok", ["check", limitDir, "--no-kg"], { counts: ["1", "2", "3", "8"], status: 0 });
+    writeFileSync(join(limitDir, "Main.tz"), `${doubling.join("\n")}let _ = id true\n()\n`);
+    const over = equal("pb21-65537-err", ["check", limitDir, "--json", "--no-kg"], { counts: ["1", "2", "3", "8"], status: 1 });
+    assert.equal(JSON.parse(over.stderr.trim().split("\n")[0]).code, "E1017");
+
+    const fastTmp = join(directory, "pb21-tmp");
+    mkdirSync(fastTmp);
+    const fastExe = join(directory, process.platform === "win32" ? "pb21-hello.exe" : "pb21-hello");
+    const okRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
+      threads: "4",
+      extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
+    });
+    assert.equal(okRun.status, 0, okRun.stderr);
+    assert.equal(readdirSync(fastTmp).length, 0, `temp files leaked on build success: ${readdirSync(fastTmp)}`);
+    assert.equal(JSON.parse(okRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
+
+    const failRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
+      threads: "4",
+      extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TSUZURI_CLANG: join(directory, "missing-clang"), TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
+    });
+    assert.notEqual(failRun.status, 0);
+    assert.equal(readdirSync(fastTmp).length, 0, `temp files leaked on clang error: ${readdirSync(fastTmp)}`);
+    assert.equal(JSON.parse(failRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
+  }
+
   console.log("parallel frontend e2e: ok");
 } finally {
   rmSync(directory, { recursive: true, force: true });

@@ -122,16 +122,19 @@ pub(super) fn check_with_precomputed(
 }
 
 pub(super) fn specialized_edges(function: &CheckedFunction, spec_count: usize) -> Vec<usize> {
-    let mut pending = vec![&function.body];
-    let mut targets = BTreeSet::new();
-    while let Some(expression) = pending.pop() {
-        if let TypedExprKind::Function(FunctionRef::User(callee)) = expression.kind
+    fn visit(expr: &TypedExpr, spec_count: usize, targets: &mut BTreeSet<usize>) {
+        if let TypedExprKind::Function(FunctionRef::User(callee)) = expr.kind
             && callee < spec_count
         {
             targets.insert(callee);
         }
-        pending.extend(expression.children());
+        let _ = expr.try_for_each_child(&mut |child| {
+            visit(child, spec_count, targets);
+            Ok(())
+        });
     }
+    let mut targets = BTreeSet::new();
+    visit(&function.body, spec_count, &mut targets);
     targets.into_iter().collect()
 }
 
@@ -143,6 +146,7 @@ pub(super) fn check_specialized_graph(
     check_graph(functions, graph, |id| requires_rec[id])
 }
 
+#[allow(dead_code)]
 pub(super) fn check_specialized(
     functions: &[CheckedFunction],
     requires_rec: &[bool],
@@ -167,29 +171,33 @@ fn check_graph(
             reverse[callee].push(caller);
         }
     }
-    let mut visited = BTreeSet::new();
-    let mut order = Vec::new();
+    let mut visited = vec![false; graph.len()];
+    let mut order = Vec::with_capacity(graph.len());
+    let mut stack = Vec::new();
     for root in 0..graph.len() {
-        let mut stack = vec![(root, false)];
+        if visited[root] {
+            continue;
+        }
+        stack.push((root, false));
         while let Some((node, finishing)) = stack.pop() {
             if finishing {
                 order.push(node);
-            } else if visited.insert(node) {
+            } else if !std::mem::replace(&mut visited[node], true) {
                 stack.push((node, true));
                 stack.extend(graph[node].iter().rev().map(|&next| (next, false)));
             }
         }
     }
-    visited.clear();
+    visited.fill(false);
     for root in order.into_iter().rev() {
-        if !visited.insert(root) {
+        if std::mem::replace(&mut visited[root], true) {
             continue;
         }
         let mut component = vec![root];
         let mut next = 0;
         while next < component.len() {
             for &caller in &reverse[component[next]] {
-                if visited.insert(caller) {
+                if !std::mem::replace(&mut visited[caller], true) {
                     component.push(caller);
                 }
             }

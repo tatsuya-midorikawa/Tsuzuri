@@ -302,6 +302,123 @@ pub(crate) fn is_check_only() -> bool {
     CHECK_ONLY.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    /// Pure in-memory AST/IR structures parked by a single-shot CLI process right before exit so
+    /// the OS reclaims their pages in bulk instead of running millions of recursive `free()` calls
+    /// (PB21 Phase 1). `None` in every library call, test, debug build (unless `TSUZURI_FAST_EXIT=1`),
+    /// sanitizer run, and resident mode (`watch`, `serve`, `lsp`, `mcp`, `repl`).
+    static FAST_EXIT_SINK: RefCell<Option<Vec<Box<dyn std::any::Any>>>> =
+        const { RefCell::new(None) };
+}
+
+fn fast_exit_allowed() -> bool {
+    if is_active() {
+        return false;
+    }
+    if std::env::var_os("TSUZURI_DROP_AT_EXIT").is_some_and(|v| v == "1")
+        || std::env::var_os("TSUZURI_ASAN").is_some_and(|v| v == "1")
+        || std::env::var_os("TSUZURI_TSAN").is_some_and(|v| v == "1")
+    {
+        return false;
+    }
+    if std::env::var_os("TSUZURI_FAST_EXIT").is_some_and(|v| v == "1") {
+        return true;
+    }
+    !cfg!(debug_assertions)
+}
+
+/// Scope entered only at the top-level exit of `main()` for one-shot commands. If dropped without
+/// calling [`FastExitScope::finish_and_forget`] (for example on panic unwind), all parked values
+/// are dropped normally.
+pub struct FastExitScope {
+    active: bool,
+}
+
+impl FastExitScope {
+    pub fn enter() -> Self {
+        if !fast_exit_allowed() {
+            return Self { active: false };
+        }
+        let installed = FAST_EXIT_SINK.with(|sink| {
+            let mut slot = sink.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(Vec::new());
+                true
+            } else {
+                false
+            }
+        });
+        Self { active: installed }
+    }
+
+    pub fn finish_and_forget(mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let parked = FAST_EXIT_SINK.with(|sink| sink.borrow_mut().take());
+        if !is_active()
+            && let Some(items) = parked
+            && !items.is_empty()
+        {
+            std::mem::forget(items);
+        }
+    }
+}
+
+impl Drop for FastExitScope {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = FAST_EXIT_SINK.with(|sink| sink.borrow_mut().take());
+        }
+    }
+}
+
+/// Parks a pure in-memory value (`Project`, `CheckedModule`, `Program`, `CheckedFunction` list,
+/// etc.) into the active [`FastExitScope`], or drops it immediately when no fast-exit scope is
+/// active, when a resident process is active, or while unwinding.
+pub fn park_for_fast_exit<T: 'static>(value: T) {
+    if is_active() || std::thread::panicking() {
+        return;
+    }
+    FAST_EXIT_SINK.with(|sink| {
+        if let Some(items) = sink.borrow_mut().as_mut() {
+            items.push(Box::new(value));
+        }
+    });
+}
+
+/// Wrapper that dereferences transparently to `T` and hands `T` to [`park_for_fast_exit`] on drop.
+pub struct DeferDrop<T: 'static>(Option<T>);
+
+impl<T: 'static> DeferDrop<T> {
+    pub fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+}
+
+impl<T: 'static> std::ops::Deref for DeferDrop<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("value is live until drop")
+    }
+}
+
+impl<T: 'static> std::ops::DerefMut for DeferDrop<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("value is live until drop")
+    }
+}
+
+impl<T: 'static> Drop for DeferDrop<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            park_for_fast_exit(value);
+        }
+    }
+}
+
 pub(crate) fn snapshot_parsed_programs() -> Option<ParsedProgramMap> {
     with(|state| state.parsed_programs.clone())
 }

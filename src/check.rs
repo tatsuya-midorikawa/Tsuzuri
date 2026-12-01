@@ -7990,6 +7990,7 @@ fn check_modules_collect(
         &names,
         copy_constraints,
         &recursive_functions,
+        parallelism,
         can_save_snapshot.then_some(&mut saved_spec),
         |module| {
             if resolve_api && let Some(index) = semantic {
@@ -8176,6 +8177,17 @@ fn check_modules_collect(
                 return Ok(result);
             }
         }
+    }
+    if crate::resident::is_check_only() {
+        crate::resident::park_for_fast_exit((
+            names,
+            classes,
+            function_declarations,
+            signatures,
+            name_uses,
+            references,
+            facts,
+        ));
     }
     Ok(module)
 }
