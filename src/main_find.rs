@@ -120,7 +120,11 @@ fn view(options: &FindOptions) -> Result<KgView, Diagnostic> {
     let Some(path) = &options.project else {
         return Ok(KgView::new(None, StdSource::Cache));
     };
-    let project = Project::load_for_tests(path).map_err(|error| error.diagnostic)?;
+    let project = Project::load_for_tests_with_parallelism(
+        path,
+        tsuzuri::parallel::Parallelism::command_line(),
+    )
+    .map_err(|error| error.diagnostic)?;
     let dir = open::directory(&project, None);
     let json = options.json;
     let data = open::open_project(&project, &dir, Refresh::Auto, &mut |set, project| {

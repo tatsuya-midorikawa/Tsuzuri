@@ -53,7 +53,8 @@ pub(crate) mod objc_encoding;
 pub mod overflow;
 pub mod ownership;
 pub mod package;
-mod parallel;
+#[doc(hidden)]
+pub mod parallel;
 pub mod parallel_report;
 pub mod parser;
 pub mod plist;

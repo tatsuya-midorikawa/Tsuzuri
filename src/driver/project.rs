@@ -741,7 +741,12 @@ impl Project {
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
     ) -> Result<Self, SourceError> {
-        Self::load_overlaid(input, overlays, true)
+        Self::load_overlaid_with(
+            input,
+            overlays,
+            true,
+            crate::parallel::Parallelism::library(),
+        )
     }
 
     /// `load_with_overlays` for the language server (PB08 O6): only the opt-in std modules that the
@@ -751,13 +756,19 @@ impl Project {
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
     ) -> Result<Self, SourceError> {
-        Self::load_overlaid(input, overlays, false)
+        Self::load_overlaid_with(
+            input,
+            overlays,
+            false,
+            crate::parallel::Parallelism::command_line(),
+        )
     }
 
-    pub(in crate::driver) fn load_overlaid(
+    pub(in crate::driver) fn load_overlaid_with(
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
         all_std: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let directory = if input.is_dir() {
             input
@@ -808,7 +819,7 @@ impl Project {
                 normalized.insert(path, text.clone());
             }
         }
-        Self::load_from_root(&directory, None, &normalized, all_std, true)
+        Self::load_from_root_with(&directory, None, &normalized, all_std, true, parallelism)
     }
 
     /// The package at `input` with its `Main.tz` replaced by `text`, or added when it has none
@@ -851,7 +862,7 @@ impl Project {
             overlays,
             all_std,
             dependencies,
-            crate::parallel::Parallelism::command_line(),
+            crate::parallel::Parallelism::library(),
         )
     }
 
@@ -1319,11 +1330,25 @@ impl Project {
     }
 
     pub fn load_for_tests(input: &Path) -> Result<Self, SourceError> {
-        Self::load_without_entry(input, true)
+        Self::load_for_tests_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_tests_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_without_entry_with(input, true, parallelism)
     }
 
     pub fn load_for_docs(input: &Path) -> Result<Self, SourceError> {
-        let mut project = Self::load_without_entry(input, true)?;
+        Self::load_for_docs_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_docs_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        let mut project = Self::load_without_entry_with(input, true, parallelism)?;
         let directory = if input.is_dir() {
             input
         } else {
@@ -1358,21 +1383,23 @@ impl Project {
         Ok(project)
     }
 
-    pub(in crate::driver) fn load_without_entry(
+    pub(in crate::driver) fn load_without_entry_with(
         input: &Path,
         dependencies: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect input", input, error)))?;
         if !metadata.is_dir() {
-            return Self::load_with(input, dependencies);
+            return Self::load_with_options(input, dependencies, parallelism);
         }
-        let project = Self::load_from_root(
+        let project = Self::load_from_root_with(
             input,
             None,
             &std::collections::BTreeMap::new(),
             false,
             dependencies,
+            parallelism,
         )?;
         if !project
             .sources
@@ -1394,16 +1421,31 @@ impl Project {
     /// reading git and registry dependencies or `Tsuzuri.lock`, which a package's own API does
     /// not depend on (G19). The root package is `Project::root_package`.
     pub fn load_for_api(input: &Path) -> Result<Self, SourceError> {
-        Self::load_without_entry(input, false)
+        Self::load_for_api_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_api_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_without_entry_with(input, false, parallelism)
     }
 
     pub fn load(input: &Path) -> Result<Self, SourceError> {
-        Self::load_with(input, true)
+        Self::load_with_parallelism(input, crate::parallel::Parallelism::library())
     }
 
-    pub(in crate::driver) fn load_with(
+    pub fn load_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_with_options(input, true, parallelism)
+    }
+
+    pub(in crate::driver) fn load_with_options(
         input: &Path,
         dependencies: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect source", input, error)))?;
@@ -1426,12 +1468,13 @@ impl Project {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        Self::load_from_root(
+        Self::load_from_root_with(
             parent,
             input.file_name().map(Path::new),
             &std::collections::BTreeMap::new(),
             false,
             dependencies,
+            parallelism,
         )
     }
 

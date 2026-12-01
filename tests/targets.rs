@@ -573,16 +573,23 @@ fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
             .unwrap();
         assert!(st.success());
     }
+    let quote_rsp = |path: &Path| {
+        let mut s = String::from("\"");
+        for ch in path.to_string_lossy().chars() {
+            if cfg!(windows) && ch == '\\' {
+                s.push('/');
+            } else {
+                if matches!(ch, '\\' | '"') {
+                    s.push('\\');
+                }
+                s.push(ch);
+            }
+        }
+        s.push_str("\"\n");
+        s
+    };
     let rsp = dir.join("units.rsp");
-    fs::write(
-        &rsp,
-        format!(
-            "\"{}\"\n\"{}\"\n",
-            a_bc.to_string_lossy().replace('\\', "/"),
-            b_bc.to_string_lossy().replace('\\', "/")
-        ),
-    )
-    .unwrap();
+    fs::write(&rsp, format!("{}{}", quote_rsp(&a_bc), quote_rsp(&b_bc))).unwrap();
     let cache = dir.join("thinlto-cache");
     let mut args = vec![
         OsString::from("-O3"),

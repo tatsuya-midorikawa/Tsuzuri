@@ -7900,13 +7900,24 @@ fn thinlto_native_link_args(
         }
         return args;
     }
-    if platform.windows() {
+    if platform.msvc() {
         args.push("-fuse-ld=lld".into());
         args.push(format!("-Wl,/opt:lldltojobs={jobs}").into());
         if let Some(dir) = cache_dir {
             args.push(format!("-Wl,/lldltocache:{}", dir.display()).into());
             args.push(
                 "-Wl,/lldltocachepolicy:cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+        return args;
+    }
+    if platform.windows() {
+        args.push("-fuse-ld=lld".into());
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
+            args.push(
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
             );
         }
         return args;

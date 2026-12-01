@@ -3350,7 +3350,10 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
         );
     }
     // A published package must check like any library first.
-    let project = match Project::load_for_tests(&directory) {
+    let project = match Project::load_for_tests_with_parallelism(
+        &directory,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -3492,13 +3495,15 @@ fn prove_command(arguments: &[OsString]) -> ExitCode {
         options.timeout_seconds = seconds;
     }
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    let mut project = match Project::load(&path) {
-        Ok(project) => project,
-        Err(error) => {
-            print_source_error(&error, json);
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut project =
+        match Project::load_with_parallelism(&path, tsuzuri::parallel::Parallelism::command_line())
+        {
+            Ok(project) => project,
+            Err(error) => {
+                print_source_error(&error, json);
+                return ExitCode::FAILURE;
+            }
+        };
     let module = match project.analyze_cached_with_contracts(
         false,
         driver::AnalysisKind::Program,
@@ -3724,7 +3729,10 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let json = arguments.json;
-    let project = match Project::load(&arguments.path) {
+    let project = match Project::load_with_parallelism(
+        &arguments.path,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -3807,10 +3815,11 @@ fn api_diff_command(arguments: &[OsString]) -> ExitCode {
     }
     let mut apis = Vec::new();
     for input in [old, new] {
+        let cli_par = tsuzuri::parallel::Parallelism::command_line();
         let loaded = if effective {
-            Project::load_for_docs(input)
+            Project::load_for_docs_with_parallelism(input, cli_par)
         } else {
-            Project::load_for_api(input)
+            Project::load_for_api_with_parallelism(input, cli_par)
         };
         let project = match loaded {
             Ok(project) => project,
@@ -4008,7 +4017,10 @@ fn fix_command(arguments: &[OsString]) -> ExitCode {
             json,
         );
     }
-    let mut project = match Project::load(&arguments.input) {
+    let mut project = match Project::load_with_parallelism(
+        &arguments.input,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -4534,16 +4546,17 @@ fn cli(
         return response.exit;
     }
     let load_time = tsuzuri::timings::Phase::start("load");
+    let cli_par = tsuzuri::parallel::Parallelism::command_line();
     let loaded = if arguments.test_doc {
-        Project::load_for_docs(&arguments.input)
+        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
     } else if matches!(arguments.action, Action::Test | Action::Bench) {
-        Project::load_for_tests(&arguments.input)
+        Project::load_for_tests_with_parallelism(&arguments.input, cli_par)
     } else if arguments.action == Action::Doc {
-        Project::load_for_docs(&arguments.input)
+        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
     } else if program_arguments.is_some() {
         Project::load_script(&arguments.input)
     } else {
-        Project::load(&arguments.input)
+        Project::load_with_parallelism(&arguments.input, cli_par)
     };
     drop(load_time);
     let mut project = match loaded {
@@ -4955,7 +4968,11 @@ fn select_affected(
     let base = if let Some(graph) = graph {
         graph?
     } else if given.is_dir() {
-        let base = Project::load_for_tests(given).map_err(|error| error.diagnostic)?;
+        let base = Project::load_for_tests_with_parallelism(
+            given,
+            tsuzuri::parallel::Parallelism::command_line(),
+        )
+        .map_err(|error| error.diagnostic)?;
         let dir = open::own_directory(&base);
         open::open_project(&base, &dir, Refresh::Auto, &mut |set, project| {
             report(set, project)
@@ -4965,8 +4982,11 @@ fn select_affected(
             .project_directory()
             .unwrap_or_else(|| PathBuf::from("."));
         let made = tsuzuri::kg::git::Checkout::create(&root, value)?;
-        let base =
-            Project::load_for_tests(made.project_root()).map_err(|error| error.diagnostic)?;
+        let base = Project::load_for_tests_with_parallelism(
+            made.project_root(),
+            tsuzuri::parallel::Parallelism::command_line(),
+        )
+        .map_err(|error| error.diagnostic)?;
         let dir = open::own_directory(&base);
         let data = open::open_project(&base, &dir, Refresh::Auto, &mut |set, project| {
             report(set, project)

@@ -3293,6 +3293,52 @@ mod tests {
         directory.close().unwrap();
     }
 
+    #[test]
+    fn thinlto_native_link_args_distinguishes_msvc_and_mingw_windows_targets() {
+        let opts = BuildOptions {
+            optimization: OptLevel::O3,
+            lto: LtoMode::Thin,
+            cache: false,
+            ..BuildOptions::default()
+        };
+        let msvc = crate::target::Platform::new(
+            crate::target::parse_target("x86_64-pc-windows-msvc")
+                .unwrap()
+                .1,
+        );
+        let mingw = crate::target::Platform::new(
+            crate::target::parse_target("x86_64-pc-windows-gnu")
+                .unwrap()
+                .1,
+        );
+        let msvc_args: Vec<String> =
+            super::super::thinlto_native_link_args(opts, msvc, OsStr::new("clang"), true)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        let mingw_args: Vec<String> =
+            super::super::thinlto_native_link_args(opts, mingw, OsStr::new("clang"), true)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        assert!(
+            msvc_args
+                .iter()
+                .any(|a| a.starts_with("-Wl,/opt:lldltojobs=")),
+            "{msvc_args:?}"
+        );
+        assert!(
+            mingw_args
+                .iter()
+                .any(|a| a.starts_with("-Wl,--thinlto-jobs=")),
+            "{mingw_args:?}"
+        );
+        assert!(
+            !mingw_args.iter().any(|a| a.contains("/opt:lldltojobs")),
+            "{mingw_args:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn refuses_hardlinks_and_symlinks() {

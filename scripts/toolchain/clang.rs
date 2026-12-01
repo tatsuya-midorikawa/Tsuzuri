@@ -939,12 +939,18 @@ pub fn lower_distributed_thinlto(
         let rsp_path = dist_dir.join("native-units.rsp");
         let mut rsp_text = String::new();
         for i in 0..unit_count {
-            let p = dist_dir
-                .join(format!("b{i:05}.o"))
-                .to_string_lossy()
-                .replace('\\', "/");
+            let p = dist_dir.join(format!("b{i:05}.o"));
             rsp_text.push('"');
-            rsp_text.push_str(&p);
+            for ch in p.to_string_lossy().chars() {
+                if cfg!(windows) && ch == '\\' {
+                    rsp_text.push('/');
+                } else {
+                    if matches!(ch, '\\' | '"') {
+                        rsp_text.push('\\');
+                    }
+                    rsp_text.push(ch);
+                }
+            }
             rsp_text.push_str("\"\n");
         }
         if let Err(error) = fs::write(&rsp_path, rsp_text) {
