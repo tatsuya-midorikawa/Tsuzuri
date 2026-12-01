@@ -357,7 +357,7 @@ clean:
   } else if (language === "rust") {
     files.push(["src/main.rs", main]);
     const dependencies = rustLayout === "workspace" ? `[dependencies]\n${range(modules).map((index) => `module${index} = { path = "module${index}" }`).join("\n")}\n` : "";
-    const workspace = rustLayout === "workspace" ? `[workspace]\nresolver = "2"\nmembers = [${range(modules).map((index) => `"module${index}"`).join(",")}]\n` : "";
+    const workspace = rustLayout === "workspace" ? `[workspace]\nresolver = "2"\nmembers = [${range(modules).map((index) => `"module${index}"`).join(",")}]\n` : "[workspace]\n";
     files.push(["Cargo.toml", `[package]\nname = "tsuzuri-build-bench"\nversion = "0.0.0"\nedition = "2021"\n${dependencies}${workspace}[profile.dev]\npanic = "abort"\n[profile.release]\npanic = "abort"\nlto = false\n`]);
     if (rustLayout === "workspace") for (const index of range(modules)) files.push([`module${index}/Cargo.toml`,
       `[package]\nname = "module${index}"\nversion = "0.0.0"\nedition = "2021"\n`]);

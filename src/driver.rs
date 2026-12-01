@@ -2949,6 +2949,7 @@ type Built = (
 
 thread_local! {
     static LAST_ARTIFACT_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static PRE_ANALYSIS_CLANG_IDENTITY: std::cell::RefCell<Option<(Cpu, crate::cache::ToolIdentity)>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn take_last_artifact_key() -> Option<String> {
@@ -3021,6 +3022,7 @@ pub fn lookup_pre_analysis_cache(
     action: &str,
     links: &LinkInputs,
 ) -> PreAnalysisLookup {
+    PRE_ANALYSIS_CLANG_IDENTITY.with(|slot| *slot.borrow_mut() = None);
     if !options.cache {
         return PreAnalysisLookup::Miss { input_key: None };
     }
@@ -3135,6 +3137,9 @@ pub fn lookup_pre_analysis_cache(
             cached,
             cache,
         }));
+    }
+    if let Some(identity) = clang_identity {
+        PRE_ANALYSIS_CLANG_IDENTITY.with(|slot| *slot.borrow_mut() = Some((options.cpu, identity)));
     }
     PreAnalysisLookup::Miss {
         input_key: Some(input_key),
@@ -4436,14 +4441,21 @@ fn build_complete_keyed(
         && !matches!(options.emit, Emit::Llvm | Emit::Header | Emit::Bitcode)
         && !options.emit.is_kernel()
     {
-        match crate::cache::tool_identity("TSUZURI_CLANG", "clang", options.cpu) {
-            Ok(identity) => Some(identity),
-            Err(error) => {
-                messages.push(format!("runtime object cache disabled: {error}"));
-                None
-            }
+        let pre = PRE_ANALYSIS_CLANG_IDENTITY
+            .with(|slot| slot.borrow_mut().take())
+            .and_then(|(cpu, id)| (cpu == options.cpu).then_some(id));
+        match pre {
+            Some(identity) => Some(identity),
+            None => match crate::cache::tool_identity("TSUZURI_CLANG", "clang", options.cpu) {
+                Ok(identity) => Some(identity),
+                Err(error) => {
+                    messages.push(format!("runtime object cache disabled: {error}"));
+                    None
+                }
+            },
         }
     } else {
+        PRE_ANALYSIS_CLANG_IDENTITY.with(|slot| *slot.borrow_mut() = None);
         None
     };
     let cache = if options.cache
