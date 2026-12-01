@@ -33,7 +33,7 @@
 - 回す範囲は README の「検証と性能測定」の T0〜T3（編集のたび／手順の 1 段ごと／完了の報告の前／CI）に従う。「変更の種類 → テスト」の表も README にある。小さい範囲から実行し、最後に全体を実行する:
 
 ```sh
-cargo test --locked --test suite_frontend <tests/ のファイル名から .rs を除いたもの>::   # ドメイン統合スイート内の 1 モジュール
+cargo nextest run --locked --test <suite_*> <tests/ のファイル名から .rs を除いたもの>::   # ドメイン統合スイート内の 1 モジュール（0 件一致は失敗）
 cargo test --locked <テスト関数名の一部>                                # 注意: 0 件でも成功する。出力の `running N tests` の N を必ず確かめる
 cargo fmt --all -- --check
 cargo clippy --workspace --lib --bins -- -D warnings                      # T0: ワークスペース全クレートのライブラリ・CLI 高速 lint
