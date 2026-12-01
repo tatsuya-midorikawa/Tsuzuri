@@ -44,13 +44,13 @@ pub const RESPONSE_DEADLINE: Duration = Duration::from_secs(10);
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_IDLE_SECONDS: u64 = 1800;
 pub const MAX_IDLE_SECONDS: u64 = 86400;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const HELLO_LIMIT: usize = 4096;
 /// How long `serve --status` and `--stop` wait for a reply, which the server makes at once.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long `serve --stop` waits for the socket of the server that it stopped to go away.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Why a server will not run a request. The client runs the command itself after any of them.
@@ -258,7 +258,11 @@ pub fn decode_operation(line: &[u8]) -> Result<Operation, String> {
 }
 
 pub fn encode_operation(operation: &Operation) -> String {
-    let value = match operation {
+    encode_operation_with_token(operation, None)
+}
+
+pub(crate) fn encode_operation_with_token(operation: &Operation, token: Option<&str>) -> String {
+    let mut value = match operation {
         Operation::Status => json!({"protocol": PROTOCOL, "op": "status"}),
         Operation::Shutdown => json!({"protocol": PROTOCOL, "op": "shutdown"}),
         Operation::Run(request) => json!({
@@ -270,6 +274,9 @@ pub fn encode_operation(operation: &Operation) -> String {
             "args": request.args,
         }),
     };
+    if let (Some(token), Some(object)) = (token, value.as_object_mut()) {
+        object.insert("token".to_owned(), json!(token));
+    }
     line(&value)
 }
 
@@ -485,9 +492,21 @@ fn default_directory() -> Option<PathBuf> {
         })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn default_directory() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|local| PathBuf::from(local).join(r"tsuzuri\server"))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn default_directory() -> Option<PathBuf> {
     None
+}
+
+/// Canonical path without the Windows `\\?\` verbatim prefix, matching external callers (`realpath`).
+pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
+    crate::cache::real_path(path)
 }
 
 /// The canonical directory of the project that `input` names, by the rules of `Project::load`: a
@@ -506,7 +525,7 @@ pub fn project_root(input: &Path) -> Option<PathBuf> {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
     };
-    std::fs::canonicalize(directory).ok()
+    canonical_path(directory).ok()
 }
 
 /// The socket of the server for `root` in `directory`: the first 16 hex digits of the SHA-256 of
@@ -585,12 +604,43 @@ pub fn is_private_directory(directory: &Path) -> bool {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn ensure_private_directory(directory: &Path) -> Result<(), String> {
+    let describe =
+        |what: &str, error: io::Error| format!("{what} {}: {error}", directory.display());
+    match std::fs::symlink_metadata(directory) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .create(directory)
+                .map_err(|error| describe("cannot create", error))?;
+        }
+        Err(error) => return Err(describe("cannot inspect", error)),
+    }
+    let metadata =
+        std::fs::symlink_metadata(directory).map_err(|error| describe("cannot inspect", error))?;
+    if metadata.is_symlink() || !metadata.is_dir() {
+        return Err(format!(
+            "{} must be a directory, not a file or a symbolic link",
+            directory.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn is_private_directory(directory: &Path) -> bool {
+    std::fs::symlink_metadata(directory)
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn ensure_private_directory(_directory: &Path) -> Result<(), String> {
     Err(NO_SOCKETS.to_owned())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn is_private_directory(_directory: &Path) -> bool {
     false
 }
@@ -666,10 +716,10 @@ pub struct ServeError {
     pub message: String,
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 const NO_SOCKETS: &str = "the build server needs Unix domain sockets; use tsuzuri watch, or run check and build without a server";
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use sockets::{control, request};
 
 /// Serves the project of `config` until it has been idle for `config.idle`, `shutdown` is asked,
@@ -680,7 +730,7 @@ pub use sockets::{control, request};
 /// line that does not fit in the queue (256 lines) is dropped and counted (`log_dropped` of
 /// `status`, and a line `serve: N log lines dropped` where the writer takes it), and the end of a
 /// server waits at most a second for the lines that are queued.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn serve(
     config: &Config,
     handler: &mut dyn Handler,
@@ -689,7 +739,7 @@ pub fn serve(
     sockets::serve(config, handler, Box::new(log))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn serve(
     _config: &Config,
     _handler: &mut dyn Handler,
@@ -704,24 +754,28 @@ pub fn serve(
 /// Runs the command line `args` of the project at `input` in a server, if one is running for it
 /// and takes the request: `None` means that the caller runs the command itself. Nothing is
 /// reported for why, so that the output of a command never depends on whether a server exists.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn request(_input: &Path, _args: &[OsString]) -> Option<Response> {
     None
 }
 
 /// Sends `status` or `shutdown` to the server of the project at `input`.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn control(_input: &Path, _operation: &Operation) -> Result<Map<String, Value>, String> {
     Err(NO_SOCKETS.to_owned())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod sockets {
     use super::*;
     use std::collections::BTreeMap;
     use std::fs::{File, OpenOptions, TryLockError};
+    #[cfg(windows)]
+    use std::net::{SocketAddr, TcpListener as Listener, TcpStream as Stream};
+    #[cfg(unix)]
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+    #[cfg(unix)]
+    use std::os::unix::net::{SocketAddr, UnixListener as Listener, UnixStream as Stream};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
     use std::sync::{Arc, Mutex, MutexGuard};
@@ -742,15 +796,127 @@ mod sockets {
         }
     }
 
+    #[cfg(unix)]
+    type EndpointIdentity = Option<(u64, u64)>;
+    #[cfg(windows)]
+    type EndpointIdentity = (u16, String);
+
     /// The identity of the file at `path`, which tells a socket that this process made from one that
     /// replaced it.
+    #[cfg(unix)]
     fn identity(path: &Path) -> Option<(u64, u64)> {
         std::fs::symlink_metadata(path)
             .ok()
             .map(|metadata| (metadata.dev(), metadata.ino()))
     }
 
-    /// Whether a socket can have the path `socket` (`sun_path` holds 104 bytes on macOS).
+    #[cfg(windows)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct Endpoint {
+        pub port: u16,
+        pub pid: u32,
+        pub token: String,
+    }
+
+    #[cfg(windows)]
+    pub(super) fn parse_endpoint(bytes: &[u8]) -> Option<Endpoint> {
+        let value: Value = serde_json::from_slice(bytes).ok()?;
+        let object = value.as_object()?;
+        if object.get("tsuzuri_endpoint")?.as_u64()? != 1 {
+            return None;
+        }
+        let port = u16::try_from(object.get("port")?.as_u64()?).ok()?;
+        if port == 0 {
+            return None;
+        }
+        let pid = u32::try_from(object.get("pid")?.as_u64()?).ok()?;
+        let token = object.get("token")?.as_str()?;
+        if token.len() != 64
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        Some(Endpoint {
+            port,
+            pid,
+            token: token.to_owned(),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn read_endpoint(socket: &Path) -> Option<Endpoint> {
+        let metadata = std::fs::symlink_metadata(socket).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let bytes = std::fs::read(socket).ok()?;
+        parse_endpoint(&bytes)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn write_endpoint(socket: &Path, endpoint: &Endpoint) -> io::Result<()> {
+        let text = super::line(&json!({
+            "tsuzuri_endpoint": 1,
+            "port": endpoint.port,
+            "pid": endpoint.pid,
+            "token": endpoint.token,
+        }));
+        let tmp = socket.with_extension(format!("sock.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        if let Err(error) = std::fs::rename(&tmp, socket) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn generate_token() -> String {
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
+        let mut hash = Sha256::new();
+        for round in 0..8_u64 {
+            let state = RandomState::new();
+            hash.update(&state.hash_one(round).to_le_bytes());
+        }
+        hash.update(&std::process::id().to_le_bytes());
+        if let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            hash.update(&elapsed.as_nanos().to_le_bytes());
+        }
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+        if left.len() != right.len() {
+            return false;
+        }
+        let mut diff = 0_u8;
+        for (&a, &b) in left.iter().zip(right.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+
+    #[cfg(windows)]
+    fn verify_token(line: &[u8], expected: &str) -> bool {
+        let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(line) else {
+            return false;
+        };
+        let Some(provided) = object.get("token").and_then(Value::as_str) else {
+            return false;
+        };
+        constant_time_eq(provided.as_bytes(), expected.as_bytes())
+    }
+
+    /// Whether a socket can have the path `socket` (`sun_path` holds 104 bytes on macOS;
+    /// traditional Win32 paths with `.sock.tmp.<pid>` stay within `MAX_PATH`).
+    #[cfg(unix)]
     fn check_path(socket: &Path) -> Result<(), ServeError> {
         SocketAddr::from_pathname(socket).map(drop).map_err(|error| {
             usage(format!(
@@ -758,6 +924,17 @@ mod sockets {
                 socket.display()
             ))
         })
+    }
+
+    #[cfg(windows)]
+    fn check_path(socket: &Path) -> Result<(), ServeError> {
+        if socket.as_os_str().len() > 220 {
+            return Err(usage(format!(
+                "the socket path {} is too long for this system; set TSUZURI_SERVER_DIR to a shorter directory",
+                socket.display()
+            )));
+        }
+        Ok(())
     }
 
     /// The lock that a server holds for as long as it lives, in a file beside its socket. The
@@ -771,15 +948,13 @@ mod sockets {
     #[allow(clippy::incompatible_msrv)]
     pub(super) fn take_lock(socket: &Path) -> Result<Option<File>, ServeError> {
         let path = socket.with_extension("lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|error| {
-                failure(format!("cannot open the lock {}: {error}", path.display()))
-            })?;
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options.open(&path).map_err(|error| {
+            failure(format!("cannot open the lock {}: {error}", path.display()))
+        })?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Err(failure(format!(
@@ -792,9 +967,10 @@ mod sockets {
 
     /// Takes the socket at `socket`: a socket that nobody answers is the leftover of a server that
     /// was killed, and goes; one that answers is a server that runs.
-    fn bind(socket: &Path) -> Result<UnixListener, ServeError> {
+    #[cfg(unix)]
+    fn bind(socket: &Path, _root: &Path) -> Result<(Listener, EndpointIdentity), ServeError> {
         for _ in 0..2 {
-            match UnixListener::bind(socket) {
+            match Listener::bind(socket) {
                 Ok(listener) => {
                     // Only this user can enter the directory, so nobody can connect before this.
                     if let Err(error) =
@@ -806,7 +982,8 @@ mod sockets {
                             socket.display()
                         )));
                     }
-                    return Ok(listener);
+                    let made = identity(socket);
+                    return Ok((listener, made));
                 }
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
                 Err(error) => {
@@ -825,7 +1002,7 @@ mod sockets {
                     socket.display()
                 )));
             }
-            match UnixStream::connect(socket) {
+            match Stream::connect(socket) {
                 Ok(_) => {
                     return Err(failure(format!(
                         "a build server is already running for this project ({})",
@@ -850,17 +1027,113 @@ mod sockets {
         )))
     }
 
+    #[cfg(windows)]
+    fn bind(socket: &Path, root: &Path) -> Result<(Listener, EndpointIdentity), ServeError> {
+        if let Ok(metadata) = std::fs::symlink_metadata(socket) {
+            if !metadata.is_file() {
+                return Err(failure(format!(
+                    "{} exists and is not a socket",
+                    socket.display()
+                )));
+            }
+            let bytes = std::fs::read(socket).map_err(|error| {
+                failure(format!("cannot inspect {}: {error}", socket.display()))
+            })?;
+            let Some(existing) = parse_endpoint(&bytes) else {
+                return Err(failure(format!(
+                    "{} exists and is not a socket",
+                    socket.display()
+                )));
+            };
+            let addr = SocketAddr::from(([127, 0, 0, 1], existing.port));
+            if let Ok(stream) = Stream::connect_timeout(&addr, Duration::from_millis(200)) {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                if let Ok(hello) = read_line_limited(&mut &stream, HELLO_LIMIT)
+                    && check_hello(&hello, root)
+                {
+                    return Err(failure(format!(
+                        "a build server is already running for this project ({})",
+                        socket.display()
+                    )));
+                }
+            }
+            let _ = std::fs::remove_file(socket);
+        }
+        let listener = Listener::bind(("127.0.0.1", 0)).map_err(|error| {
+            failure(format!(
+                "cannot create the socket {}: {error}",
+                socket.display()
+            ))
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| failure(format!("cannot inspect listener address: {error}")))?
+            .port();
+        let token = generate_token();
+        let endpoint = Endpoint {
+            port,
+            pid: std::process::id(),
+            token: token.clone(),
+        };
+        write_endpoint(socket, &endpoint).map_err(|error| {
+            failure(format!(
+                "cannot create the socket {}: {error}",
+                socket.display()
+            ))
+        })?;
+        Ok((listener, (port, token)))
+    }
+
+    fn owns_endpoint(socket: &Path, made: &EndpointIdentity) -> bool {
+        #[cfg(unix)]
+        {
+            identity(socket) == *made
+        }
+        #[cfg(windows)]
+        {
+            read_endpoint(socket).is_some_and(|ep| ep.port == made.0 && ep.token == made.1)
+        }
+    }
+
+    fn connect_endpoint(socket: &Path) -> io::Result<(Stream, Option<String>)> {
+        #[cfg(unix)]
+        {
+            Stream::connect(socket).map(|stream| (stream, None))
+        }
+        #[cfg(windows)]
+        {
+            let endpoint = read_endpoint(socket).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "missing or invalid endpoint file")
+            })?;
+            let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
+            let stream = Stream::connect_timeout(&addr, HELLO_TIMEOUT)?;
+            let _ = stream.set_nodelay(true);
+            Ok((stream, Some(endpoint.token)))
+        }
+    }
+
+    fn has_endpoint_file(socket: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket())
+        }
+        #[cfg(windows)]
+        {
+            read_endpoint(socket).is_some()
+        }
+    }
+
     /// Removes the socket at the end of the server if it is still the one that this server made, and
     /// then lets go of the lock (the field is dropped after `drop` has run).
     struct Cleanup {
         socket: PathBuf,
-        made: Option<(u64, u64)>,
+        made: EndpointIdentity,
         _lock: Option<File>,
     }
 
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            if identity(&self.socket) == self.made {
+            if owns_endpoint(&self.socket, &self.made) {
                 let _ = std::fs::remove_file(&self.socket);
             }
         }
@@ -1196,7 +1469,7 @@ mod sockets {
 
     /// A request for the thread that runs the commands.
     struct Job {
-        stream: UnixStream,
+        stream: Stream,
         request: Request,
         number: u64,
     }
@@ -1217,17 +1490,14 @@ mod sockets {
         idle: Duration,
         request_deadline: Duration,
         log: Log,
+        #[cfg(windows)]
+        token: String,
     }
 
     /// Accepts connections, says hello at once (so that a client that waits in the queue is not
     /// timed out by a command that runs), reads the request, and answers what does not need the
     /// thread that runs the commands; a request to run goes into the queue for that thread.
-    fn accept_loop(
-        listener: UnixListener,
-        sender: &Sender<Message>,
-        shared: &Shared,
-        info: &Acceptor,
-    ) {
+    fn accept_loop(listener: Listener, sender: &Sender<Message>, shared: &Shared, info: &Acceptor) {
         for incoming in listener.incoming() {
             if shared.stop.load(Ordering::Acquire) {
                 break;
@@ -1236,6 +1506,8 @@ mod sockets {
                 thread::sleep(Duration::from_millis(10));
                 continue;
             };
+            #[cfg(windows)]
+            let _ = stream.set_nodelay(true);
             shared.counters().activity = Instant::now();
             let _ = stream.set_write_timeout(Some(RESPONSE_DEADLINE));
             if stream.write_all(info.hello.as_bytes()).is_err() {
@@ -1249,7 +1521,7 @@ mod sockets {
 
     /// Writes `text` to the client of request `number`. A client that went away is not an error of
     /// the server.
-    fn reply(stream: &mut UnixStream, text: &str, number: u64, log: &Log) {
+    fn reply(stream: &mut Stream, text: &str, number: u64, log: &Log) {
         if let Err(error) = stream.write_all(text.as_bytes()) {
             log.line(format!(
                 "serve: request {number}: the reply could not be written ({error})"
@@ -1259,7 +1531,7 @@ mod sockets {
 
     /// Reads one request. `false` when the thread that runs the commands has ended.
     fn receive(
-        mut stream: UnixStream,
+        mut stream: Stream,
         sender: &Sender<Message>,
         shared: &Shared,
         info: &Acceptor,
@@ -1271,7 +1543,7 @@ mod sockets {
             },
             MAX_REQUEST_BYTES,
         );
-        let refuse = |stream: &mut UnixStream, number: u64, refused: &Refused| {
+        let refuse = |stream: &mut Stream, number: u64, refused: &Refused| {
             info.log.line(shared.refused(number, refused));
             reply(stream, &encode_refusal(refused), number, &info.log);
         };
@@ -1301,34 +1573,47 @@ mod sockets {
                 number,
                 &Refused::new(Refusal::Protocol, message),
             ),
-            Ok(Operation::Status) => {
-                reply(&mut stream, &shared.status(info), number, &info.log);
-            }
-            Ok(Operation::Shutdown) => {
-                shared.shutdown.store(true, Ordering::Release);
-                let running = running_json(shared.counters().running);
-                let text = super::line(
-                    &json!({"protocol": PROTOCOL, "ok": true, "pid": std::process::id(), "running": running}),
-                );
-                reply(&mut stream, &text, number, &info.log);
-                return sender.send(Message::Shutdown).is_ok();
-            }
-            Ok(Operation::Run(request)) => {
-                if shared.queued.load(Ordering::Acquire) >= QUEUE {
-                    shared.busy.fetch_add(1, Ordering::AcqRel);
-                    let refused = Refused::new(
-                        Refusal::Busy,
-                        format!("{QUEUE} requests are waiting for the server"),
-                    );
-                    reply(&mut stream, &encode_refusal(&refused), number, &info.log);
-                } else {
-                    shared.queued.fetch_add(1, Ordering::AcqRel);
-                    let job = Job {
-                        stream,
-                        request,
+            Ok(operation) => {
+                #[cfg(windows)]
+                if !verify_token(&line, &info.token) {
+                    refuse(
+                        &mut stream,
                         number,
-                    };
-                    return sender.send(Message::Run(job)).is_ok();
+                        &Refused::new(Refusal::Protocol, "invalid or missing authentication token"),
+                    );
+                    return true;
+                }
+                match operation {
+                    Operation::Status => {
+                        reply(&mut stream, &shared.status(info), number, &info.log);
+                    }
+                    Operation::Shutdown => {
+                        shared.shutdown.store(true, Ordering::Release);
+                        let running = running_json(shared.counters().running);
+                        let text = super::line(
+                            &json!({"protocol": PROTOCOL, "ok": true, "pid": std::process::id(), "running": running}),
+                        );
+                        reply(&mut stream, &text, number, &info.log);
+                        return sender.send(Message::Shutdown).is_ok();
+                    }
+                    Operation::Run(request) => {
+                        if shared.queued.load(Ordering::Acquire) >= QUEUE {
+                            shared.busy.fetch_add(1, Ordering::AcqRel);
+                            let refused = Refused::new(
+                                Refusal::Busy,
+                                format!("{QUEUE} requests are waiting for the server"),
+                            );
+                            reply(&mut stream, &encode_refusal(&refused), number, &info.log);
+                        } else {
+                            shared.queued.fetch_add(1, Ordering::AcqRel);
+                            let job = Job {
+                                stream,
+                                request,
+                                number,
+                            };
+                            return sender.send(Message::Run(job)).is_ok();
+                        }
+                    }
                 }
             }
         }
@@ -1338,7 +1623,7 @@ mod sockets {
     /// Whether the client has closed its end of the connection. A client keeps its end open until
     /// it has read the reply, so a request that waited and finds it closed was left by a client that
     /// has gone (it was interrupted while it waited), and nobody would read what it makes.
-    fn client_gone(stream: &UnixStream) -> bool {
+    fn client_gone(stream: &Stream) -> bool {
         if stream.set_nonblocking(true).is_err() {
             return false;
         }
@@ -1359,7 +1644,7 @@ mod sockets {
     /// A reader of the request line that gives up when the client is slow: the deadline is for the
     /// whole line, not for each read.
     struct DeadlineReader<'a> {
-        stream: &'a UnixStream,
+        stream: &'a Stream,
         deadline: Instant,
     }
 
@@ -1393,7 +1678,7 @@ mod sockets {
     /// Reads and drops, for a moment (a second at most), what a client that sent too much is still
     /// sending: a socket closed with unread data resets the connection, and the client may lose the
     /// refusal.
-    fn drain(stream: &UnixStream) {
+    fn drain(stream: &Stream) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
         let mut sink = [0_u8; 65536];
         let mut reader = stream;
@@ -1424,11 +1709,12 @@ mod sockets {
         let socket = socket_path(&config.directory, &config.root);
         check_path(&socket)?;
         let lock = take_lock(&socket)?;
-        let listener = bind(&socket)?;
-        let made = identity(&socket);
+        let (listener, made) = bind(&socket, &config.root)?;
+        #[cfg(windows)]
+        let server_token = made.1.clone();
         let locks = lock.is_some();
         let cleanup = Cleanup {
-            made,
+            made: made.clone(),
             socket: socket.clone(),
             _lock: lock,
         };
@@ -1460,6 +1746,8 @@ mod sockets {
             idle: config.idle,
             request_deadline: config.request_deadline,
             log: log.clone(),
+            #[cfg(windows)]
+            token: server_token,
         };
         let acceptor = {
             let shared = Arc::clone(&shared);
@@ -1480,7 +1768,7 @@ mod sockets {
         // is not this server's any more, a connection would wake somebody else's: the thread is left
         // to end with the process.
         shared.stop.store(true, Ordering::Release);
-        if identity(&socket) == made && UnixStream::connect(&socket).is_ok() {
+        if owns_endpoint(&socket, &made) && connect_endpoint(&socket).is_ok() {
             let _ = acceptor.join();
         }
         // The socket and the lock go first, so that nobody who waits for the server to stop waits
@@ -1556,11 +1844,11 @@ mod sockets {
         }
 
         /// Writes `text` to the client. A client that went away is not an error of the server.
-        fn send(&mut self, stream: &mut UnixStream, text: &str, number: u64) {
+        fn send(&mut self, stream: &mut Stream, text: &str, number: u64) {
             reply(stream, text, number, self.log);
         }
 
-        fn refuse(&mut self, stream: &mut UnixStream, number: u64, refused: &Refused) {
+        fn refuse(&mut self, stream: &mut Stream, number: u64, refused: &Refused) {
             self.log.line(self.shared.refused(number, refused));
             self.send(stream, &encode_refusal(refused), number);
         }
@@ -1582,12 +1870,7 @@ mod sockets {
             self.command(&mut stream, &request, number)
         }
 
-        fn command(
-            &mut self,
-            stream: &mut UnixStream,
-            request: &Request,
-            number: u64,
-        ) -> Option<Stop> {
+        fn command(&mut self, stream: &mut Stream, request: &Request, number: u64) -> Option<Stop> {
             if self.handler.compiler_changed() {
                 let refused = Refused::new(
                     Refusal::CompilerChanged,
@@ -1684,7 +1967,7 @@ mod sockets {
         limit: usize,
         control_timeout: Duration,
     ) -> Result<Vec<u8>, String> {
-        let mut stream = UnixStream::connect(socket)
+        let (mut stream, token) = connect_endpoint(socket)
             .map_err(|error| format!("cannot connect to {} ({error})", socket.display()))?;
         stream
             .set_read_timeout(Some(HELLO_TIMEOUT))
@@ -1702,7 +1985,7 @@ mod sockets {
             .set_read_timeout(wait)
             .map_err(|error| format!("cannot wait for the reply ({error})"))?;
         stream
-            .write_all(encode_operation(operation).as_bytes())
+            .write_all(encode_operation_with_token(operation, token.as_deref()).as_bytes())
             .map_err(|error| format!("the server did not take the request ({error})"))?;
         read_line_limited(&mut &stream, limit).map_err(|error| match error {
             LineError::Io(error)
@@ -1729,18 +2012,14 @@ mod sockets {
         }
         let root = project_root(input)?;
         let socket = socket_path(&directory, &root);
-        std::fs::symlink_metadata(&socket)
-            .ok()?
-            .file_type()
-            .is_socket()
-            .then_some((socket, root))
+        has_endpoint_file(&socket).then_some((socket, root))
     }
 
     pub fn request(input: &Path, args: &[OsString]) -> Option<Response> {
         let (socket, root) = find(input)?;
         let request = Request {
             cwd: std::env::current_dir().ok()?,
-            compiler: std::fs::canonicalize(std::env::current_exe().ok()?).ok()?,
+            compiler: canonical_path(&std::env::current_exe().ok()?).ok()?,
             env: current_environment().ok()?,
             args: args
                 .iter()
@@ -1764,9 +2043,7 @@ mod sockets {
         })?;
         let socket = socket_path(&directory, &root);
         let none = |why: &str| format!("no build server is running for {}{why}", root.display());
-        if !is_private_directory(&directory)
-            || !std::fs::symlink_metadata(&socket).is_ok_and(|m| m.file_type().is_socket())
-        {
+        if !is_private_directory(&directory) || !has_endpoint_file(&socket) {
             return Err(none(""));
         }
         let reply = exchange(&socket, &root, operation, MAX_RESPONSE_BYTES)
@@ -2050,7 +2327,7 @@ mod tests {
     #[test]
     fn project_root_matches_project_load() {
         let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
-        let canonical = std::fs::canonicalize(&temporary.path).unwrap();
+        let canonical = canonical_path(&temporary.path).unwrap();
         let app = temporary.path.join("app");
         std::fs::create_dir(&app).unwrap();
         std::fs::write(app.join("Main.tz"), "42\n").unwrap();
@@ -2070,7 +2347,7 @@ mod tests {
             );
         }
         // A bare file name is in the working directory, which is the process's.
-        let here = std::fs::canonicalize(".").unwrap();
+        let here = canonical_path(Path::new(".")).unwrap();
         assert_eq!(project_root(Path::new("Cargo.toml")), Some(here));
     }
 
@@ -2350,11 +2627,15 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod serve_tests {
     use super::*;
+    #[cfg(windows)]
+    use std::net::{TcpListener as TestListener, TcpStream as TestStream};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(unix)]
+    use std::os::unix::net::{UnixListener as TestListener, UnixStream as TestStream};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
@@ -2570,7 +2851,7 @@ mod serve_tests {
                 (outcome, text())
             });
             let deadline = Instant::now() + Duration::from_secs(10);
-            while UnixStream::connect(&socket).is_err() {
+            while connect_test_stream(&socket).is_err() {
                 assert!(Instant::now() < deadline, "the server did not start");
                 thread::sleep(Duration::from_millis(5));
             }
@@ -2591,7 +2872,7 @@ mod serve_tests {
 
         /// Sends `bytes` after the hello and returns the reply line.
         fn raw(&self, bytes: &[u8]) -> String {
-            let mut stream = UnixStream::connect(&self.socket).unwrap();
+            let (mut stream, _) = connect_test_stream(&self.socket).unwrap();
             let mut hello = String::new();
             read_hello(&mut stream, &mut hello);
             let _ = stream.write_all(bytes);
@@ -2608,11 +2889,26 @@ mod serve_tests {
         }
     }
 
+    fn connect_test_stream(socket: &Path) -> io::Result<(TestStream, Option<String>)> {
+        #[cfg(unix)]
+        {
+            TestStream::connect(socket).map(|s| (s, None))
+        }
+        #[cfg(windows)]
+        {
+            let ep = sockets::read_endpoint(socket)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no endpoint"))?;
+            let stream = TestStream::connect(("127.0.0.1", ep.port))?;
+            let _ = stream.set_nodelay(true);
+            Ok((stream, Some(ep.token)))
+        }
+    }
+
     fn exchange_line(socket: &Path, root: &Path, operation: &Operation) -> Option<Vec<u8>> {
         sockets::exchange(socket, root, operation, MAX_RESPONSE_BYTES).ok()
     }
 
-    fn read_hello(stream: &mut UnixStream, into: &mut String) {
+    fn read_hello(stream: &mut TestStream, into: &mut String) {
         let mut byte = [0_u8; 1];
         while stream.read_exact(&mut byte).is_ok() {
             if byte[0] == b'\n' {
@@ -2661,11 +2957,14 @@ mod serve_tests {
             "what the handler reports"
         );
         assert!(status["pid"].as_u64().unwrap() > 0);
-        let mode = std::fs::metadata(&server.socket)
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "only the owner can use the socket");
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&server.socket)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "only the owner can use the socket");
+        }
         let socket = server.socket.clone();
         let (outcome, log) = server.stop();
         assert_eq!(outcome, Ok(Stop::Shutdown));
@@ -2774,7 +3073,7 @@ mod serve_tests {
     fn a_slow_client_is_cut_off() {
         let scratch = Scratch::new();
         let server = Server::start(config(&scratch, Duration::from_secs(60)), Probe::default());
-        let mut slow = UnixStream::connect(&server.socket).unwrap();
+        let (mut slow, _) = connect_test_stream(&server.socket).unwrap();
         let mut hello = String::new();
         read_hello(&mut slow, &mut hello);
         slow.write_all(b"{\"protocol\":1,").unwrap();
@@ -2794,11 +3093,12 @@ mod serve_tests {
 
     /// Connects as a client does: reads the hello and sends `operation`, but does not wait. (The
     /// write of a client that was refused at once fails, which a client takes as a refusal too.)
-    fn begin(server: &Server, operation: &Operation) -> UnixStream {
-        let mut stream = UnixStream::connect(&server.socket).unwrap();
+    fn begin(server: &Server, operation: &Operation) -> TestStream {
+        let (mut stream, token) = connect_test_stream(&server.socket).unwrap();
         let mut hello = String::new();
         read_hello(&mut stream, &mut hello);
-        let _ = stream.write_all(encode_operation(operation).as_bytes());
+        let _ =
+            stream.write_all(encode_operation_with_token(operation, token.as_deref()).as_bytes());
         stream
     }
 
@@ -3132,7 +3432,7 @@ mod serve_tests {
         let ok = "{\"protocol\":1,\"ok\":true,\"exit\":0,\"stdout\":\"\",\"stderr\":\"\"}\n";
         let slow = |reply: &'static str| {
             let hello = hello.clone();
-            move |mut stream: UnixStream| {
+            move |mut stream: TestStream| {
                 let _ = stream.write_all(hello.as_bytes());
                 let mut request = String::new();
                 let _ = std::io::BufRead::read_line(
@@ -3143,7 +3443,7 @@ mod serve_tests {
                 let _ = stream.write_all(reply.as_bytes());
             }
         };
-        let within = |operation: &Operation, script: Box<dyn FnOnce(UnixStream) + Send>| {
+        let within = |operation: &Operation, script: Box<dyn FnOnce(TestStream) + Send>| {
             let (socket, handle) = fake_server(&scratch, script);
             let reply = sockets::exchange_within(
                 &socket,
@@ -3285,7 +3585,23 @@ mod serve_tests {
         let config_for = || config(&scratch, Duration::from_secs(60));
         let socket = socket_path(&scratch.0, &config_for().root);
         // The leftover of a server that was killed: the file, and nobody that answers.
-        drop(UnixListener::bind(&socket).unwrap());
+        #[cfg(unix)]
+        drop(TestListener::bind(&socket).unwrap());
+        #[cfg(windows)]
+        {
+            let dead = TestListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = dead.local_addr().unwrap().port();
+            drop(dead);
+            sockets::write_endpoint(
+                &socket,
+                &sockets::Endpoint {
+                    port,
+                    pid: 999_999,
+                    token: "a".repeat(64),
+                },
+            )
+            .unwrap();
+        }
         assert!(socket.exists());
         let server = Server::start(config_for(), Probe::default());
         let again = serve(&config_for(), &mut Probe::default(), Vec::new());
@@ -3319,7 +3635,7 @@ mod serve_tests {
     #[test]
     fn a_socket_path_beyond_the_system_limit_is_a_usage_error() {
         let mut long = config(&Scratch::new(), Duration::from_secs(1));
-        long.directory = PathBuf::from("/").join("d".repeat(200));
+        long.directory = std::env::temp_dir().join("d".repeat(250));
         let error = serve(&long, &mut Probe::default(), Vec::new()).unwrap_err();
         assert_eq!(error.code, "E2000");
         assert!(error.message.contains("too long"), "{}", error.message);
@@ -3328,10 +3644,26 @@ mod serve_tests {
     /// Runs `script` once for the first connection to a socket in `scratch`.
     fn fake_server(
         scratch: &Scratch,
-        script: impl FnOnce(UnixStream) + Send + 'static,
+        script: impl FnOnce(TestStream) + Send + 'static,
     ) -> (PathBuf, thread::JoinHandle<()>) {
         let socket = scratch.0.join("fake.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        #[cfg(unix)]
+        let listener = TestListener::bind(&socket).unwrap();
+        #[cfg(windows)]
+        let listener = {
+            let listener = TestListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            sockets::write_endpoint(
+                &socket,
+                &sockets::Endpoint {
+                    port,
+                    pid: std::process::id(),
+                    token: "b".repeat(64),
+                },
+            )
+            .unwrap();
+            listener
+        };
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             script(stream);
@@ -3348,7 +3680,7 @@ mod serve_tests {
 
         let hello = encode_hello(root);
         let ok = "{\"protocol\":1,\"ok\":true,\"exit\":0,\"stdout\":\"\",\"stderr\":\"\"}\n";
-        type Script = Box<dyn FnOnce(UnixStream) + Send>;
+        type Script = Box<dyn FnOnce(TestStream) + Send>;
         let scripts: Vec<(&str, Script, bool)> = vec![
             ("closes at once", Box::new(drop), false),
             (
@@ -3423,5 +3755,29 @@ mod serve_tests {
             let response = reply.as_deref().and_then(decode_response);
             assert_eq!(response.is_some(), answers, "{name}: {reply:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_endpoint_requires_matching_token() {
+        let scratch = Scratch::new();
+        let server = Server::start(config(&scratch, Duration::from_secs(60)), Probe::default());
+        assert_eq!(
+            reason(&server.raw(b"{\"protocol\":1,\"op\":\"status\"}\n")),
+            "protocol",
+            "missing token is refused"
+        );
+        let wrong = format!(
+            "{{\"protocol\":1,\"op\":\"shutdown\",\"token\":\"{}\"}}\n",
+            "0".repeat(64)
+        );
+        assert_eq!(
+            reason(&server.raw(wrong.as_bytes())),
+            "protocol",
+            "wrong token cannot shut down or inspect the server"
+        );
+        assert_eq!(server.status()["served"], json!(0));
+        let (outcome, _) = server.stop();
+        assert_eq!(outcome, Ok(Stop::Shutdown));
     }
 }

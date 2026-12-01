@@ -11,8 +11,8 @@ use cranelift_codegen::isa::CallConv;
 
 use super::error::{Res, bail};
 use super::module::Ext;
-use super::target::Target;
-use super::types::{Ty, Types};
+use super::target::{Arch, Format, Target};
+use super::types::{Compound, Ty, Types};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ParamPlan {
@@ -29,6 +29,8 @@ pub(crate) enum RetPlan {
     Scalar(ir::Type),
     /// At most two words, returned in registers.
     Leaves(Vec<ir::Type>),
+    /// Win64 external `<2 x i64>` returned in `XMM0` (used by `i128` runtime wrappers).
+    Xmm128,
     /// The caller passes the address of the result as the first parameter.
     Sret,
 }
@@ -136,10 +138,23 @@ fn plan_in(
             }
             return_plan = RetPlan::Scalar(ty);
         } else if external {
-            bail!(
-                "the result type {} of an external function",
-                types.describe(ret)
-            );
+            if target.format == Format::Coff
+                && target.arch == Arch::X86_64
+                && matches!(
+                    types.shape(ret),
+                    Some(Compound::Vector {
+                        len: 2,
+                        elem: Ty::Int(64)
+                    })
+                )
+            {
+                return_plan = RetPlan::Xmm128;
+            } else {
+                bail!(
+                    "the result type {} of an external function",
+                    types.describe(ret)
+                );
+            }
         } else {
             let leaves = types.leaves(ret)?;
             if leaves == 0 {
@@ -171,6 +186,7 @@ fn plan_in(
                 sig.returns.push(AbiParam::new(ty));
             }
         }
+        RetPlan::Xmm128 => sig.returns.push(AbiParam::new(types::I64X2)),
         RetPlan::Sret => sig.params.push(AbiParam::new(target.pointer)),
     }
     for &(ty, ext) in params {

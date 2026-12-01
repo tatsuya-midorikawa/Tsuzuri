@@ -70,8 +70,10 @@ jobs:
       fail-fast: false
       matrix:
         host: [win32-x64, win32-arm64]
-        group: [gate, tests-1, tests-2, tests-3]
+        group: [gate, fast, tests-1, tests-2, tests-3]
         exclude:
+          - host: win32-arm64
+            group: fast
           - host: win32-arm64
             group: tests-3
         include:
@@ -122,8 +124,8 @@ jobs:
             !target/debug/deps/suite_*
             !target/debug/deps/fast_backend*
             !target/debug/deps/tsuzuri*
-          key: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || 'tests' }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || 'tests' }}-
+          key: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: windows-cargo-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -331,17 +333,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "LLDB string formatter failed: $LASTEXITCODE" }
           python3 tests/lldb_lists.py
           if ($LASTEXITCODE -ne 0) { throw "LLDB list formatter failed: $LASTEXITCODE" }
-      # PB06: tsuzuri watch runs the commands again when a source changes. tsuzuri serve needs Unix domain sockets, so on Windows
-      # tests/server.mjs checks its E2000 and that --no-server is accepted.
-      - name: Watch mode and the build server (PB06)
+      # PB06 & PB24: tsuzuri watch and tsuzuri serve (loopback TCP + 256-bit token authentication + File::try_lock on Windows).
+      - name: Watch mode and the build server (PB06, PB24)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           node tests/watch.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "Watch failed: $LASTEXITCODE" }
           node tests/server.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "Build server failed: $LASTEXITCODE" }
-      # PB07: tests/codegen_units.mjs (codegen units of -O0 builds) is not run here. A Windows host always builds one module: the units
-      # rely on hidden symbols and a POSIX link, and the suite exits at once on win32. targets.yml runs it on the other hosts.
+      # PB07 & PB24: codegen units of -O0 native PE executables and wasm32 modules on Windows.
+      - name: Codegen units (PB07, PB24)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node tests/codegen_units.mjs target/release/tsuzuri.exe
+      # PB24: on win32-arm64 (where cranelift-object does not emit COFF), verify the clean E2000 diagnostic.
+      - name: Fast backend E2000 on Arm64 (PB24)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.host == 'win32-arm64' }}
+        run: node tests/fast_backend.mjs target/release/tsuzuri.exe
       - name: Prebuilt runtime cache and fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/prebuilt_runtime.mjs target/release/tsuzuri.exe
@@ -374,12 +381,12 @@ jobs:
       # Keep cargo-nextest inside workspace-relative `target/nextest-bin` (same pattern as `target/llvm-installer`).
       - uses: actions/cache@v6
         id: nextest
-        if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
+        if: ${{ !cancelled() && ((startsWith(matrix.group, 'tests-') && !inputs.fast) || matrix.group == 'fast') }}
         with:
           path: target/nextest-bin
           key: windows-nextest-0.9.148-${{ runner.os }}-${{ runner.arch }}
       - name: cargo-nextest
-        if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
+        if: ${{ !cancelled() && ((startsWith(matrix.group, 'tests-') && !inputs.fast) || matrix.group == 'fast') }}
         run: |
           $binDir = Join-Path $PWD 'target\nextest-bin\bin'
           $exe = Join-Path $binDir 'cargo-nextest.exe'
@@ -388,6 +395,31 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "cargo install cargo-nextest failed: $LASTEXITCODE" }
           }
           Add-Content -Path $env:GITHUB_PATH -Value $binDir
+      # PB24 Phase 3: x86-64 Windows COFF --backend fast (Cranelift + .pdata/.xdata unwind tables + COMDAT weak symbols).
+      - name: Fast backend clippy, build, suites, and Rust tests (PB24)
+        if: ${{ !cancelled() && matrix.group == 'fast' }}
+        env:
+          RUST_MIN_STACK: "4194304"
+        run: |
+          cargo clippy --locked --workspace --all-targets --features fast-backend -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "fast-backend clippy failed: $LASTEXITCODE" }
+          $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\fast'
+          cargo build --release --locked --features fast-backend --bin tsuzuri --bin tz-fast-cc
+          if ($LASTEXITCODE -ne 0) { throw "fast-backend release build failed: $LASTEXITCODE" }
+          $env:TSUZURI_FAST_CC = Join-Path $PWD 'target\fast\release\tz-fast-cc.exe'
+          Remove-Item Env:CARGO_TARGET_DIR
+          node tests/fast_backend.mjs target/fast/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs failed: $LASTEXITCODE" }
+          node tests/fast_backend.mjs inventory target/fast/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs inventory failed: $LASTEXITCODE" }
+          node tests/fast_backend.mjs programs target/fast/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs programs failed: $LASTEXITCODE" }
+          node tests/server.mjs target/fast/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "server.mjs with fast-backend failed: $LASTEXITCODE" }
+          if ($env:INPUT_FAST -ne 'true') {
+            cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops
+            if ($LASTEXITCODE -ne 0) { throw "fast-backend nextest failed: $LASTEXITCODE" }
+          }
       - name: W3 Rust tests
         if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
         env:

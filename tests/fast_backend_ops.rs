@@ -1,4 +1,7 @@
-#![cfg(all(feature = "fast-backend", unix))]
+#![cfg(all(
+    feature = "fast-backend",
+    any(unix, all(target_os = "windows", target_arch = "x86_64"))
+))]
 
 //! Reference test of the fast debug backend (PB05): one function per operation and operand type,
 //! compiled once by Clang from the IR text and once by the translator, and called on the same
@@ -1838,26 +1841,39 @@ fn operations_agree_with_clang() {
         let source = directory.join(format!("g{index}.ll"));
         std::fs::write(&source, text).unwrap();
         let llvm_object = directory.join(format!("g{index}.llvm.o"));
-        run(Command::new(clang())
-            .args(["-x", "ir", "-O0", "-c", "-Wno-override-module"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&llvm_object));
+        let mut llvm_cc = Command::new(clang());
+        llvm_cc.args(["-x", "ir", "-O0", "-c", "-Wno-override-module"]);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        llvm_cc.arg("-msse4.1");
+        run(llvm_cc.arg(&source).arg("-o").arg(&llvm_object));
         llvm_objects.push(llvm_object);
         let fast_object = directory.join(format!("g{index}.fast.o"));
         std::fs::write(&fast_object, object).unwrap();
         fast_objects.push(fast_object);
     }
-    let link = |objects: &[PathBuf], output: &Path| {
+    #[cfg(windows)]
+    let i128_helper = {
+        let ir_path = directory.join("win_i128.ll");
+        let obj_path = directory.join("win_i128.o");
+        std::fs::write(&ir_path, tsuzuri::llvm::windows_i128_helpers(false)).unwrap();
         run(Command::new(clang())
-            .arg(&host)
-            .args(objects)
-            .arg("-lm")
+            .args(["-x", "ir", "-O1", "-c", "-Wno-override-module"])
+            .arg(&ir_path)
             .arg("-o")
-            .arg(output));
+            .arg(&obj_path));
+        obj_path
     };
-    let llvm_program = directory.join("llvm");
-    let fast_program = directory.join("fast");
+    let link = |objects: &[PathBuf], output: &Path| {
+        let mut cmd = Command::new(clang());
+        cmd.arg(&host).args(objects);
+        #[cfg(windows)]
+        cmd.arg(&i128_helper);
+        #[cfg(unix)]
+        cmd.arg("-lm");
+        run(cmd.arg("-o").arg(output));
+    };
+    let llvm_program = directory.join(if cfg!(windows) { "llvm.exe" } else { "llvm" });
+    let fast_program = directory.join(if cfg!(windows) { "fast.exe" } else { "fast" });
     link(&llvm_objects, &llvm_program);
     link(&fast_objects, &fast_program);
     let expected = run(&mut Command::new(&llvm_program));

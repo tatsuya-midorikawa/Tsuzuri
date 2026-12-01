@@ -1321,7 +1321,7 @@ impl BuildOptions {
             wasm_max_memory: _,
             wasm_stack_size: _,
             cache: _,
-            trap_return: _,
+            trap_return,
             allocator: _,
             freestanding: _,
             strip: _,
@@ -1428,9 +1428,28 @@ impl BuildOptions {
                 "--backend fast does not support --cpu native yet; remove it or use --backend llvm",
             ));
         }
-        if !cfg!(all(
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+        if target == Target::Native && cfg!(target_os = "windows") && debug_info {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support -g on Windows; remove -g or use --backend llvm",
+            ));
+        }
+        if target == Target::Native
+            && cfg!(target_os = "windows")
+            && emit == Emit::Object
+            && trap_return
+        {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm",
+            ));
+        }
+        if !cfg!(any(
+            all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
         )) {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnavailable,
@@ -4314,6 +4333,12 @@ fn build_complete_keyed(
         return Err(driver_error_of(
             DiagnosticKind::PlatformUnsupportedApi,
             "Windows COFF objects with embedded tzroutine, CPU, IO, Net, or operating-system runtime are not supported; emit LLVM and link the runtime once, or build an executable",
+        ));
+    }
+    if options.backend == Backend::Fast && windows_trap_object {
+        return Err(driver_error_of(
+            DiagnosticKind::FastBackendUnsupportedConstruct,
+            "the fast backend cannot merge the Windows trap/domain C runtime into a single COFF object; build an executable or use --backend llvm",
         ));
     }
     let windows_resources_apply = matches!(action, "build" | "run")
@@ -8027,7 +8052,7 @@ pub(crate) struct TemporaryDirectory {
 
 impl TemporaryDirectory {
     pub(crate) fn new(parent: &Path) -> Result<Self, Diagnostic> {
-        let parent = fs::canonicalize(parent)
+        let parent = crate::cache::real_path(parent)
             .map_err(|error| io_error("resolve temporary directory parent", parent, error))?;
         for _ in 0..128 {
             let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);

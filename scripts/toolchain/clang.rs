@@ -245,14 +245,20 @@ fn main() -> ExitCode {
         .position(|pair| pair[0] == "-x" && pair[1] == "ir")
     {
         arguments.drain(language..language + 2);
-        let Some(input) = arguments.iter().position(|argument| {
-            PathBuf::from(argument)
-                .extension()
-                .is_some_and(|extension| extension == "ll")
-        }) else {
+        let inputs: Vec<usize> = arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, argument)| {
+                PathBuf::from(argument)
+                    .extension()
+                    .is_some_and(|extension| extension == "ll" || extension == "bc")
+                    .then_some(idx)
+            })
+            .collect();
+        if inputs.is_empty() {
             eprintln!("missing LLVM IR input");
             return ExitCode::FAILURE;
-        };
+        }
         let mut compilation = Command::new(&clang);
         compilation.args(["-target", &request.llvm, "-x", "ir", "-c"]);
         let mut index = 0;
@@ -281,13 +287,17 @@ fn main() -> ExitCode {
             }
             index += 1;
         }
-        compilation.arg(&arguments[input]);
         if arguments.iter().any(|argument| argument == "-c") {
+            for &idx in &inputs {
+                compilation.arg(&arguments[idx]);
+            }
             if let Some(output) = arguments.iter().position(|argument| argument == "-o") {
                 compilation.arg("-o").arg(&arguments[output + 1]);
             }
             return execute(&mut compilation);
         }
+        let input = inputs[0];
+        compilation.arg(&arguments[input]);
         let directory = env::temp_dir().join(format!(
             "tsuzuri-clang-{}-{}",
             std::process::id(),

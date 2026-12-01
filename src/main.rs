@@ -5392,7 +5392,7 @@ fn serve_main(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if !cfg!(unix) {
+    if !cfg!(any(unix, windows)) {
         return serve_failure(
             DiagnosticKind::OptionUnsupportedPlatform,
             "the build server needs Unix domain sockets; use tsuzuri watch, or run check and build without a server",
@@ -5462,7 +5462,7 @@ fn start_server(input: &Path, idle: u64) -> ExitCode {
             EXIT_FAILURE,
         );
     }
-    let compiler = env::current_exe().and_then(std::fs::canonicalize);
+    let compiler = env::current_exe().and_then(|path| server::canonical_path(&path));
     let cwd = env::current_dir();
     let (Ok(compiler), Ok(cwd)) = (compiler, cwd) else {
         return serve_failure(
@@ -5974,9 +5974,12 @@ mod tests {
     /// What `validate_fast` says last, to options that pass all of its own checks: a host that has no
     /// translator (checked first), then a `tsuzuri` built without it. None where the backend is there.
     fn fast_unavailable() -> Option<String> {
-        if !cfg!(all(
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+        if !cfg!(any(
+            all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
         )) {
             Some(format!(
                 "--backend fast is not available on {}-{}; use --backend llvm",
@@ -6176,7 +6179,6 @@ mod tests {
             vec!["Main.tz", "--backend", "fast", "-O0"],
             vec!["build", "Main.tz", "--backend", "fast", "--emit", "object"],
             vec!["build", "Main.tz", "--backend", "fast", "--emit", "exe"],
-            vec!["build", "Main.tz", "--backend", "fast", "-g"],
             vec![
                 "build",
                 "Main.tz",
@@ -6241,41 +6243,11 @@ mod tests {
                 "Main.tz",
                 "--backend",
                 "fast",
-                "--trap-mode",
-                "return",
-                "--emit",
-                "object",
-            ],
-            vec![
-                "build",
-                "Main.tz",
-                "--backend",
-                "fast",
                 "--freestanding",
                 "--allocator",
                 "host",
                 "--emit",
                 "object",
-            ],
-            vec![
-                "build",
-                "Main.tz",
-                "--backend",
-                "fast",
-                "--debug-info",
-                "--emit",
-                "object",
-            ],
-            vec![
-                "test",
-                "Main.tz",
-                "--index",
-                "0",
-                "-g",
-                "-o",
-                "tests",
-                "--backend",
-                "fast",
             ],
             vec![
                 "build",
@@ -6317,6 +6289,72 @@ mod tests {
                 }
                 (Err(message), Some(expected)) => assert_eq!(&message, expected, "{values:?}"),
                 (result, _) => panic!("{values:?}: {:?}", result.map(|_| ())),
+            }
+        }
+        for values in [
+            vec!["build", "Main.tz", "--backend", "fast", "-g"],
+            vec![
+                "build",
+                "Main.tz",
+                "--backend",
+                "fast",
+                "--debug-info",
+                "--emit",
+                "object",
+            ],
+            vec![
+                "test",
+                "Main.tz",
+                "--index",
+                "0",
+                "-g",
+                "-o",
+                "tests",
+                "--backend",
+                "fast",
+            ],
+        ] {
+            if cfg!(target_os = "windows") {
+                assert_eq!(
+                    parse(&values).unwrap_err(),
+                    "--backend fast does not support -g on Windows; remove -g or use --backend llvm",
+                    "{values:?}"
+                );
+            } else {
+                match (parse(&values), &unavailable) {
+                    (Ok(arguments), None) => {
+                        assert_eq!(arguments.options.backend, Backend::Fast, "{values:?}");
+                        assert_eq!(arguments.options.optimization, OptLevel::O0, "{values:?}");
+                    }
+                    (Err(message), Some(expected)) => {
+                        assert_eq!(&message, expected, "{values:?}")
+                    }
+                    (result, _) => panic!("{values:?}: {:?}", result.map(|_| ())),
+                }
+            }
+        }
+        let win_trap_obj = vec![
+            "build",
+            "Main.tz",
+            "--backend",
+            "fast",
+            "--trap-mode",
+            "return",
+            "--emit",
+            "object",
+        ];
+        if cfg!(target_os = "windows") {
+            assert_eq!(
+                parse(&win_trap_obj).unwrap_err(),
+                "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm"
+            );
+        } else {
+            match (parse(&win_trap_obj), &unavailable) {
+                (Ok(arguments), None) => {
+                    assert_eq!(arguments.options.backend, Backend::Fast);
+                }
+                (Err(message), Some(expected)) => assert_eq!(&message, expected),
+                (result, _) => panic!("{win_trap_obj:?}: {:?}", result.map(|_| ())),
             }
         }
         // Without the option, the options are the ones of the default code generator.

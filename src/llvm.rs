@@ -507,7 +507,10 @@ fn extract_param_types(params: &str) -> String {
 /// `$tz.weak.<name> = comdat any`, and `@<name>` becomes a `weak` alias to `@tz.weak.<name>`: every
 /// Tsuzuri object names the same coalesced fallback `tz.weak.<name>`, while a strong host definition
 /// still overrides `@<name>`.
-fn with_coff_comdats(ir: &str) -> String {
+pub(crate) fn with_coff_comdats(ir: &str) -> String {
+    if !ir.contains("define weak ") && !ir.contains(" = weak ") {
+        return ir.to_owned();
+    }
     let mut output = String::with_capacity(ir.len() + 1024);
     let mut comdats = Vec::new();
     let mut aliases = Vec::new();
@@ -626,6 +629,64 @@ fn with_coff_comdats(ir: &str) -> String {
         let _ = writeln!(output, "${comdat} = comdat any");
     }
     output
+}
+
+/// Reverts [`with_coff_comdats`] back to plain `define weak` / `weak global` definitions so
+/// `llvm_split` and the in-process fast backend see standard IR without top-level `$comdat` or
+/// `alias` items (PB24 Phases 1 and 3). For Clang COFF units, `units::build_with_options` reapplies
+/// [`with_coff_comdats`] to each split unit.
+pub(crate) fn strip_coff_comdats(ir: &str) -> std::borrow::Cow<'_, str> {
+    if !ir.contains(" = comdat any\n") {
+        return std::borrow::Cow::Borrowed(ir);
+    }
+    let mut hidden_weak = BTreeSet::new();
+    for line in ir.lines() {
+        if let Some((lhs, rhs)) = line.split_once(" = ")
+            && let Some(name) = lhs.strip_prefix('@')
+            && rhs.starts_with("weak hidden alias ")
+        {
+            hidden_weak.insert(name);
+        }
+    }
+    let mut out = String::with_capacity(ir.len());
+    for line in ir.lines() {
+        if line.starts_with("$tz.weak.") && line.ends_with(" = comdat any") {
+            continue;
+        }
+        if line.starts_with('@')
+            && (line.contains(" = weak alias ") || line.contains(" = weak hidden alias "))
+            && line.contains(", ptr @tz.weak.")
+        {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("define hidden ")
+            && let Some((ret_ty, after_at)) = rest.split_once(" @tz.weak.")
+            && let Some((name, after_name)) = after_at.split_once('(')
+        {
+            let vis = if hidden_weak.contains(name) {
+                "hidden "
+            } else {
+                ""
+            };
+            let cleaned = after_name.replacen(" comdat", "", 1);
+            let _ = writeln!(out, "define weak {vis}{ret_ty} @{name}({cleaned}");
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@tz.weak.")
+            && let Some((name, after_eq)) = rest.split_once(" = hidden global ")
+        {
+            let vis = if hidden_weak.contains(name) {
+                "hidden "
+            } else {
+                ""
+            };
+            let cleaned = after_eq.replacen(", comdat", "", 1);
+            let _ = writeln!(out, "@{name} = weak {vis}global {cleaned}");
+            continue;
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Lowers the standard IO to the WASI host: its `declare`s lose the `tsuzuri_io` import attributes,

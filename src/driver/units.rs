@@ -89,13 +89,15 @@ pub(super) fn eligible(
     profile: &Profile,
     facts: Facts,
 ) -> bool {
-    let native = platform.unix() && !platform.windows() && !platform.cross();
+    let host_target = platform.triple().is_none() && !platform.cross();
+    let native_exe = host_target && (platform.unix() || platform.windows());
+    let native_obj = host_target && platform.unix() && !platform.windows();
     let kind = match (options.target, options.emit) {
-        (Target::Native, Emit::Executable) => native,
+        (Target::Native, Emit::Executable) => native_exe,
         (Target::Native, Emit::Object) => {
-            native && facts.can_localize && !(platform.mach_o() && options.debug_info)
+            native_obj && facts.can_localize && !(platform.mach_o() && options.debug_info)
         }
-        (Target::Wasm32, Emit::Wasm) => !platform.windows() && !facts.stack_checks,
+        (Target::Wasm32, Emit::Wasm) => !facts.stack_checks,
         _ => false,
     };
     kind && options.optimization == OptLevel::O0
@@ -226,19 +228,25 @@ pub(crate) fn remove_files(directory: &Path) {
 pub(crate) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsString, Diagnostic> {
     let mut text = String::new();
     for object in objects {
+        let resolved = cache::real_path(object).unwrap_or_else(|_| object.clone());
         text.push('"');
-        for character in object.to_string_lossy().chars() {
-            if matches!(character, '"' | '\\') {
-                text.push('\\');
+        for character in resolved.to_string_lossy().chars() {
+            if character == '\\' {
+                text.push('/');
+            } else {
+                if character == '"' {
+                    text.push('\\');
+                }
+                text.push(character);
             }
-            text.push(character);
         }
         text.push_str("\"\n");
     }
     let path = directory.join("objects.rsp");
     fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
+    let rsp_path = cache::real_path(&path).unwrap_or(path);
     let mut argument = OsString::from("@");
-    argument.push(&path);
+    argument.push(&rsp_path);
     Ok(argument)
 }
 
@@ -330,8 +338,13 @@ pub(crate) fn build_with_options(
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let split_time = crate::timings::Phase::start("split");
-    let split_input = SplitInput { ir: text, modules };
-    let units = match split_with_options(
+    let had_coff_comdats = text.contains(" = comdat any\n");
+    let stripped = crate::llvm::strip_coff_comdats(text);
+    let split_input = SplitInput {
+        ir: &stripped,
+        modules,
+    };
+    let mut units = match split_with_options(
         &split_input,
         SplitOptions {
             mark_tail: is_fast,
@@ -341,6 +354,11 @@ pub(crate) fn build_with_options(
         Ok(units) => units,
         Err(_) => return Ok(None),
     };
+    if had_coff_comdats && !is_fast {
+        for unit in &mut units {
+            unit.text = crate::llvm::with_coff_comdats(&unit.text);
+        }
+    }
     drop(split_time);
 
     let directory = parent_directory.join("units");
@@ -764,10 +782,6 @@ mod tests {
         let ok = |options, platform: Platform, profile: &Profile| {
             eligible(options, platform, profile, Facts::default())
         };
-        if cfg!(windows) {
-            assert!(!ok(base, host, &Profile::None), "Windows builds one unit");
-            return;
-        }
         assert!(ok(base, host, &Profile::None));
         // Options that only change the compile or the link are no reason not to cut.
         for options in [
@@ -966,14 +980,18 @@ mod tests {
             !ok(object, host, &Profile::None),
             "object without a localizer"
         );
-        assert!(eligible(object, host, &Profile::None, localizing), "object");
+        assert_eq!(
+            eligible(object, host, &Profile::None, localizing),
+            !host.windows(),
+            "object"
+        );
         let debug_object = BuildOptions {
             debug_info: true,
             ..object
         };
         assert_eq!(
             eligible(debug_object, host, &Profile::None, localizing),
-            !host.mach_o(),
+            !host.mach_o() && !host.windows(),
             "object with debug information"
         );
         assert!(

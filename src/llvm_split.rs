@@ -579,7 +579,8 @@ fn linkage_words(
                 linkage.weak = true;
                 true
             }
-            "external" | "default" | "dso_local" | "dso_preemptable" => true,
+            "external" | "default" | "dso_local" | "dso_preemptable" | "dllexport"
+            | "dllimport" => true,
             "unnamed_addr" if global => {
                 unnamed = Unnamed::Global;
                 true

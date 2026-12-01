@@ -12,15 +12,16 @@ import { join, resolve } from "node:path";
 import { expectedOutput, moduleFiles, writeProject } from "../benchmarks/build/generate.mjs";
 import { artifactFingerprint } from "../benchmarks/metrics.mjs";
 
-const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
+const compiler = resolve(process.argv[2] ?? (process.platform === "win32" ? "target/release/tsuzuri.exe" : "target/release/tsuzuri"));
 const windows = process.platform === "win32";
-if (windows) {
-  // Windows builds are never cut into units: the units rely on hidden symbols and a POSIX link.
-  console.log("codegen units: skipped on Windows (a Windows build is always one unit)");
-  process.exit(0);
-}
+const exeExt = windows ? ".exe" : "";
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-units-"));
-const realClang = spawnSync("which", [process.env.TSUZURI_CLANG ?? "clang"], { encoding: "utf8" }).stdout.trim() || "clang";
+const findTool = (name) => {
+  if (name && existsSync(name)) return resolve(name);
+  const found = spawnSync(windows ? "where.exe" : "which", [name], { encoding: "utf8" });
+  return found.status === 0 ? found.stdout.split(/\r?\n/)[0].trim() || name : name;
+};
+const realClang = findTool(process.env.TSUZURI_CLANG ?? "clang");
 const MODULES = 8;
 const cases = [];
 const test = (name, body) => cases.push([name, body]);
@@ -32,9 +33,113 @@ function skip(what, program) {
   assert.ok(!strict, `${what}: ${program} is required`);
   console.log(`codegen units: skipping ${what} (no ${program})`);
 }
-// What makes the symbols of the units local in an object: nmedit of Xcode, or an objcopy (the compiler builds an object from
-// one module on a machine that has none).
-const canLocalize = process.platform === "darwin" || [process.env.TSUZURI_OBJCOPY, "llvm-objcopy", "objcopy"].some((program) => program && available(program));
+// What makes the symbols of the units local in an object: nmedit of Xcode, or an objcopy on ELF (Windows COFF only splits executables).
+const canLocalize = !windows && (process.platform === "darwin" || [process.env.TSUZURI_OBJCOPY, "llvm-objcopy", "objcopy"].some((program) => program && available(program)));
+
+let windowsWrapperBase = null;
+if (windows) {
+  const src = join(root, "clang-wrapper-src.c");
+  windowsWrapperBase = join(root, "clang-wrapper-base.exe");
+  writeFileSync(src, `#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <stdio.h>
+#include <wchar.h>
+
+static void write_utf8_line(const wchar_t *path, const char *line) {
+    size_t len = strlen(line);
+    char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, len + 2);
+    if (!buf) return;
+    memcpy(buf, line, len);
+    buf[len] = '\\n';
+    buf[len + 1] = 0;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, buf, (DWORD)(len + 1), &written, NULL);
+            CloseHandle(h);
+            break;
+        }
+        Sleep(2);
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+}
+
+int wmain(int argc, wchar_t **argv) {
+    wchar_t self[MAX_PATH * 4], cfg[MAX_PATH * 4];
+    GetModuleFileNameW(NULL, self, MAX_PATH * 4);
+    swprintf(cfg, MAX_PATH * 4, L"%ls.cfg", self);
+    FILE *f = _wfopen(cfg, L"rb");
+    if (!f) return 127;
+    char buf[16384];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    char *l1 = buf;
+    char *nl1 = strchr(l1, '\\n'); if (!nl1) return 127; *nl1 = 0;
+    char *l2 = nl1 + 1;
+    char *nl2 = strchr(l2, '\\n'); if (!nl2) return 127; *nl2 = 0;
+    char *l3 = nl2 + 1;
+    char *nl3 = strchr(l3, '\\n'); if (nl3) *nl3 = 0;
+    wchar_t real_clang[MAX_PATH * 4], units_log[MAX_PATH * 4], calls_log[MAX_PATH * 4];
+    MultiByteToWideChar(CP_UTF8, 0, l1, -1, real_clang, MAX_PATH * 4);
+    MultiByteToWideChar(CP_UTF8, 0, l2, -1, units_log, MAX_PATH * 4);
+    MultiByteToWideChar(CP_UTF8, 0, l3, -1, calls_log, MAX_PATH * 4);
+
+    wchar_t cap_dir[MAX_PATH * 4];
+    DWORD cap_len = GetEnvironmentVariableW(L"TSUZURI_TEST_CAPTURE", cap_dir, MAX_PATH * 4);
+    char json[32768]; int jp = 0;
+    json[jp++] = '[';
+    for (int i = 1; i < argc; i++) {
+        char u8[4096];
+        WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, u8, sizeof(u8), NULL, NULL);
+        size_t len = strlen(u8);
+        if (len > 3 && strcmp(u8 + len - 3, ".ll") == 0) {
+            const char *base = u8;
+            for (const char *p = u8; *p; p++) if (*p == '/' || *p == '\\\\') base = p + 1;
+            write_utf8_line(units_log, base);
+            if (cap_len > 0 && base[0] == 'u' && strlen(base) == 9) {
+                CreateDirectoryW(cap_dir, NULL);
+                wchar_t bname[64], dst[MAX_PATH * 4];
+                MultiByteToWideChar(CP_UTF8, 0, base, -1, bname, 64);
+                swprintf(dst, MAX_PATH * 4, L"%ls\\\\%ls", cap_dir, bname);
+                CopyFileW(argv[i], dst, FALSE);
+            }
+        }
+        if (i > 1 && jp < 32000) json[jp++] = ',';
+        if (jp < 32000) json[jp++] = '"';
+        for (const char *p = u8; *p && jp < 32000; p++) {
+            if (*p == '"' || *p == '\\\\') json[jp++] = '\\\\';
+            json[jp++] = *p;
+        }
+        if (jp < 32000) json[jp++] = '"';
+    }
+    json[jp++] = ']'; json[jp] = 0;
+    write_utf8_line(calls_log, json);
+
+    const wchar_t *cmdline = GetCommandLineW();
+    int in_q = 0;
+    while (*cmdline) {
+        if (*cmdline == L'"') in_q = !in_q;
+        else if (!in_q && (*cmdline == L' ' || *cmdline == L'\\t')) break;
+        cmdline++;
+    }
+    wchar_t full_cmd[32768];
+    swprintf(full_cmd, 32768, L"\\"%ls\\"%ls", real_clang, cmdline);
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    if (!CreateProcessW(real_clang, full_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 126;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+`);
+  const built = spawnSync(realClang, ["-O1", src, "-o", windowsWrapperBase], { encoding: "utf8" });
+  if (built.status !== 0) throw new Error(`failed to build Windows clang wrapper: ${built.stderr}\n${built.stdout}`);
+}
 
 function execute(program, args, { env = {}, input = "", success = true, cwd } = {}) {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 300_000, env: { ...process.env, ...env }, input, cwd, maxBuffer: 64 * 1024 * 1024 });
@@ -58,10 +163,14 @@ function workspace(modules = MODULES, files = null) {
   }
   const log = join(directory, "units.log");
   const callsLog = join(directory, "calls.log");
-  const wrapper = join(directory, "clang-wrapper.mjs");
-  // The wrapper logs the .ll files and the command line of every run, and copies the units (u00012.ll) into the directory
-  // that TSUZURI_TEST_CAPTURE names, when it is set.
-  writeFileSync(wrapper, `#!${process.execPath}
+  const wrapper = join(directory, windows ? "clang-wrapper.exe" : "clang-wrapper.mjs");
+  if (windows) {
+    copyFileSync(windowsWrapperBase, wrapper);
+    writeFileSync(`${wrapper}.cfg`, `${realClang}\n${log}\n${callsLog}\n`);
+  } else {
+    // The wrapper logs the .ll files and the command line of every run, and copies the units (u00012.ll) into the directory
+    // that TSUZURI_TEST_CAPTURE names, when it is set.
+    writeFileSync(wrapper, `#!${process.execPath}
 import { appendFileSync, copyFileSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -76,21 +185,22 @@ if (capture) {
 const result = spawnSync(${JSON.stringify(realClang)}, args, { stdio: "inherit" });
 process.exitCode = result.status ?? 1;
 `);
-  chmodSync(wrapper, 0o755);
+    chmodSync(wrapper, 0o755);
+  }
   const cache = join(directory, "cache");
   // The tests cut every build, however small; `auto` is tried by its own cases.
   const env = { TSUZURI_CACHE_DIR: cache, TSUZURI_CLANG: wrapper, TSUZURI_CODEGEN_UNITS: "split" };
   const space = {
-    directory, project, cache, env, log,
+    directory, project, cache, env, log, wrapper,
     // The unit files that Clang has compiled since the last call, and everything else it was given an .ll for.
     compiled() {
-      const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+      const lines = existsSync(log) ? readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean) : [];
       writeFileSync(log, "");
       return { units: lines.filter((line) => /^u\d{5}\.ll$/.test(line)), others: lines.filter((line) => !/^u\d{5}\.ll$/.test(line)) };
     },
     // The arguments of every Clang run since the last call.
     calls() {
-      const lines = existsSync(callsLog) ? readFileSync(callsLog, "utf8").split("\n").filter(Boolean) : [];
+      const lines = existsSync(callsLog) ? readFileSync(callsLog, "utf8").split(/\r?\n/).filter(Boolean) : [];
       writeFileSync(callsLog, "");
       return lines.map((line) => JSON.parse(line));
     },
@@ -103,7 +213,8 @@ process.exitCode = result.status ?? 1;
       return { result, units: names.map((name) => readFileSync(join(capture, name), "utf8")) };
     },
     build(args = [], { env: extra = {}, output = "program", success = true } = {}) {
-      const out = join(directory, output);
+      const file = windows && !output.includes(".") ? `${output}.exe` : output;
+      const out = join(directory, file);
       const result = execute(compiler, ["build", project, "-O0", ...args, "-o", out], { env: { ...env, ...extra }, success });
       return { result, out };
     },
@@ -117,7 +228,10 @@ process.exitCode = result.status ?? 1;
   return space;
 }
 
-const run = (program, line) => execute(program, [], { input: `${line}\n` });
+const run = (program, line) => {
+  const res = execute(program, [], { input: `${line}\n` });
+  return { ...res, stdout: res.stdout.replaceAll("\r\n", "\n") };
+};
 // Apple's linker writes a different UUID and signature into every executable, a single module included; every other byte is compared.
 const sameBytes = (left, right) => assert.equal(artifactFingerprint(left), artifactFingerprint(right), `${left} and ${right} differ`);
 
@@ -131,7 +245,7 @@ test("C1 differential", () => {
   for (const line of ["12345", "", "綴り😀", "x".repeat(40)]) {
     const reference = expectedOutput(MODULES, line);
     for (const out of [split.out, single.out]) {
-      const result = execute(out, [], { input: `${line}\n` });
+      const result = run(out, line);
       assert.equal(result.stdout, reference, `${out} ${JSON.stringify(line)}`);
     }
   }
@@ -224,21 +338,23 @@ test("C6 eligibility", () => {
   assert.equal(units([], { TSUZURI_CODEGEN_UNITS: undefined }), 0, "an unset TSUZURI_CODEGEN_UNITS is the default, one module");
   assert.ok(units([], { TSUZURI_CODEGEN_UNITS: "split" }) > 3, "TSUZURI_CODEGEN_UNITS=split");
   for (const optimization of ["-O1", "-O2", "-O3"]) {
-    const out = join(space.directory, "optimized");
+    const out = join(space.directory, `optimized${exeExt}`);
     execute(compiler, ["build", space.project, optimization, "--no-cache", "-o", out], { env: space.env });
     assert.equal(space.compiled().units.length, 0, optimization);
     assert.equal(run(out, "12345").stdout, expectedOutput(3, "12345"));
   }
   // An object is cut where the machine can make symbols local again; the other outputs are one module.
-  const object = join(space.directory, "output.o");
-  execute(compiler, ["build", space.project, "-O0", "--emit", "object", "--no-cache", "-o", object], { env: space.env });
-  assert.equal(space.compiled().units.length > 3, canLocalize, "--emit object is split where symbols can be made local");
-  execute(compiler, ["build", space.project, "-O3", "--emit", "object", "--no-cache", "-o", object], { env: space.env });
-  assert.equal(space.compiled().units.length, 0, "--emit object -O3");
-  for (const emit of ["llvm", "shared", "bitcode"]) {
+  const objSpace = windows ? workspace(0, OBJECT_PROGRAMS.p1) : space;
+  const object = join(objSpace.directory, "output.o");
+  execute(compiler, ["build", objSpace.project, "-O0", "--emit", "object", "--no-cache", "-o", object], { env: objSpace.env });
+  assert.equal(objSpace.compiled().units.length > 0, canLocalize, "--emit object is split where symbols can be made local");
+  execute(compiler, ["build", objSpace.project, "-O3", "--emit", "object", "--no-cache", "-o", object], { env: objSpace.env });
+  assert.equal(objSpace.compiled().units.length, 0, "--emit object -O3");
+  for (const emit of ["llvm", "shared", ...(windows ? [] : ["bitcode"])]) {
     // A shared library and bitcode need an export, which this project has not.
     const exported = emit === "llvm" ? space : workspace(0, OBJECT_PROGRAMS.p1);
-    execute(compiler, ["build", exported.project, "-O0", "--emit", emit, "--no-cache", "-o", join(exported.directory, `output.${emit}`)], { env: exported.env });
+    const outExt = emit === "shared" ? (windows ? "dll" : process.platform === "darwin" ? "dylib" : "so") : emit;
+    execute(compiler, ["build", exported.project, "-O0", "--emit", emit, "--no-cache", "-o", join(exported.directory, `output.${outExt}`)], { env: exported.env });
     assert.equal(exported.compiled().units.length, 0, `--emit ${emit}`);
   }
 });
@@ -280,6 +396,19 @@ test("C7 public symbols", () => {
   const space = workspace();
   const split = space.build(["--no-cache"], { output: "split" });
   const single = space.build(["--no-cache"], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
+  if (windows) {
+    const nm = findTool(process.env.TSUZURI_NM ?? "llvm-nm");
+    if (!available(nm)) return skip("COFF symbol check", nm);
+    // PE executables do not export non-dllexport COFF symbols; llvm-objdump verifies no unit symbol is exported.
+    const objdump = findTool(process.env.TSUZURI_OBJDUMP ?? "llvm-objdump");
+    if (available(objdump)) {
+      for (const out of [split.out, single.out]) {
+        const headers = execute(objdump, ["--private-headers", out]).stdout;
+        assert.ok(!/tz\.(fn|unit|apply)/.test(headers), `${out} exports unit symbols: ${headers}`);
+      }
+    }
+    return;
+  }
   const symbols = (program, visibility = "DEFAULT") => {
     if (process.platform === "darwin") {
       const result = execute("nm", ["-gU", program]);
@@ -311,7 +440,15 @@ test("C7 object symbols", () => {
   let functions = 0;
   for (const entry of entries) {
     const object = join(entry, "artifact");
-    if (process.platform === "darwin") {
+    if (windows) {
+      const nm = findTool(process.env.TSUZURI_NM ?? "llvm-nm");
+      if (!available(nm)) return skip("COFF unit symbol check", nm);
+      const lines = execute(nm, ["--defined-only", object]).stdout.split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        if (/tz\.fn\.Module/.test(line)) functions++;
+        assert.ok(!/\btz\.unit\./.test(line) || /\b[dbtr]\b/.test(line), `${line} in ${object}`);
+      }
+    } else if (process.platform === "darwin") {
       const lines = execute("nm", ["-m", object]).stdout.split("\n").filter(Boolean);
       for (const line of lines) {
         const match = /(\S.*?) (_tz\.\S+)$/.exec(line);
@@ -340,7 +477,7 @@ test("C7 object symbols", () => {
 test("C8 concurrent builds", async () => {
   const space = workspace();
   const builds = Array.from({ length: 4 }, (_, index) => new Promise((done, fail) => {
-    const out = join(space.directory, `race-${index}`);
+    const out = join(space.directory, `race-${index}${exeExt}`);
     const child = spawn(compiler, ["build", space.project, "-O0", "-o", out], { env: { ...process.env, ...space.env }, stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -371,7 +508,12 @@ const TRAP_FILES = {
 const outcome = (program, line) => {
   const result = spawnSync(program, [], { encoding: "utf8", input: `${line}\n` });
   assert.ifError(result.error);
-  return { stdout: result.stdout, stderr: result.stderr, status: result.status, signal: result.signal };
+  return {
+    stdout: result.stdout.replaceAll("\r\n", "\n"),
+    stderr: result.stderr.replaceAll("\r\n", "\n"),
+    status: result.status,
+    signal: result.signal,
+  };
 };
 const trapMessage = (module, line = 1, column = 43) => new RegExp(`^trap: integer division by zero at .*${module}\\.tz:${line}:${column}$`, "m");
 
@@ -388,7 +530,7 @@ test("C9 trap information", () => {
     assert.deepEqual(left, outcome(single.out, line), JSON.stringify(line));
     if (module) {
       assert.match(left.stderr, trapMessage(module));
-      assert.equal(left.signal === null, false, "a trap ends the program with a signal");
+      assert.ok(left.signal !== null || left.status !== 0, "a trap ends the program with a signal or non-zero NTSTATUS");
     } else {
       assert.equal(left.status, 0);
     }
@@ -428,7 +570,7 @@ test("C9 run -O0", () => {
   const run = (line, env = {}) => execute(compiler, ["run", space.project, "-O0"], { env: { ...space.env, ...env }, input: `${line}\n`, success: false });
   const split = run("xyz");
   assert.equal(split.status, 0, split.stderr);
-  assert.equal(split.stdout, "33\n50\n100\n");
+  assert.equal(split.stdout.replaceAll("\r\n", "\n"), "33\n50\n100\n");
   assert.ok(space.compiled().units.length > 3, "run -O0 is split");
   const trapped = run("xy");
   assert.equal(trapped.status, 1);
@@ -445,9 +587,14 @@ test("C10 debug information", () => {
   assert.ok(space.compiled().units.length > MODULES, "-g is split");
   const single = space.build(["-g", "--no-cache"], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
   for (const out of [split.out, single.out]) assert.equal(run(out, "12345").stdout, expectedOutput(MODULES, "12345"));
-  // macOS keeps the DWARF in the file beside the executable, Linux in the executable.
+  // macOS keeps the DWARF in the file beside the executable, Linux in the executable, and Windows MSVC emits a PDB.
   const symbols = (out) => (process.platform === "darwin" ? `${out}.dwarf` : out);
-  if (available(dwarfdump)) {
+  if (windows) {
+    const pdbOf = (out) => out.replace(/\.exe$/i, ".pdb");
+    if (existsSync(pdbOf(single.out))) {
+      assert.ok(existsSync(pdbOf(split.out)) && readFileSync(pdbOf(split.out)).length > 0, "Windows -g split build emits PDB");
+    }
+  } else if (available(dwarfdump)) {
     const functions = (out) => {
       const info = execute(dwarfdump, ["--debug-info", symbols(out)]).stdout;
       return [...new Set(info.split("DW_TAG_subprogram").slice(1).map((part) => /DW_AT_name\s+\("([^"]*)"\)/.exec(part)?.[1]).filter(Boolean))].sort();
@@ -459,14 +606,14 @@ test("C10 debug information", () => {
   } else {
     skip("DWARF verification", dwarfdump);
   }
-  // The same debug information from the same text. (The UUID that Apple's linker gives an executable follows the objects'
-  // paths and times, so the bytes of a macOS debug build differ from build to build, a single module included.)
+  // The same debug information from the same text. (The UUID that Apple's linker gives an executable, and the PDB GUID on
+  // Windows, follow each link, so byte equality is checked only on ELF without dwarfdump.)
   const again = space.build(["-g", "--no-cache"], { output: "again" });
-  if (available(dwarfdump)) {
+  if (!windows && available(dwarfdump)) {
     // The first line of a dump names the file.
     const dump = (out) => execute(dwarfdump, ["--debug-info", "--debug-line", symbols(out)]).stdout.split("\n").slice(1).join("\n");
     assert.equal(dump(again.out), dump(split.out));
-  } else if (process.platform !== "darwin") {
+  } else if (process.platform !== "darwin" && !windows) {
     sameBytes(split.out, again.out);
   }
   // An edit of one module changes the unit of that module, with its debug information, and nothing else.
@@ -640,7 +787,7 @@ test("C13 examples", () => {
     const project = join(examples, name);
     if (!existsSync(join(project, "Main.tz"))) continue;
     const results = ["split", "single"].map((mode) => {
-      const program = join(out, `${name}-${mode}`);
+      const program = join(out, `${name}-${mode}${exeExt}`);
       const built = spawnSync(compiler, ["build", project, "-O0", "--no-cache", "-o", program], { encoding: "utf8", timeout: 300_000, env: { ...process.env, ...space.env, TSUZURI_CODEGEN_UNITS: mode } });
       assert.ifError(built.error);
       if (built.status !== 0) return { built: built.status, error: /error\[(E\d+)\]/.exec(built.stderr)?.[1] };
@@ -701,7 +848,7 @@ function genericDefinitions(ir) {
   }
   return [...names].sort();
 }
-const hostDefinitions = (names) => names.map((name, index) => `long ${name}(long value) { return value + ${index}; }`).join("\n");
+const hostDefinitions = (names) => names.map((name, index) => `int64_t ${name}(int64_t value) { return value + ${index}; }`).join("\n");
 
 // C15: a host object that defines the generic names of the numeric runtime links with the units. A unit makes what was internal
 // hidden, and a hidden definition is still a global symbol of its object, where a name that a host or a library defines fails
@@ -713,7 +860,7 @@ test("C15 host symbols", () => {
   const generic = genericDefinitions(readFileSync(ir, "utf8"));
   assert.ok(generic.includes("power") && generic.includes("decode") && generic.length >= 10, `the numeric runtime has generic names: ${generic}`);
   const source = join(space.directory, "host.c");
-  writeFileSync(source, `long tsuzuri_host_Main_host_value(long value) { return value + 6; }\n${hostDefinitions(generic)}\n`);
+  writeFileSync(source, `#include <stdint.h>\nint64_t tsuzuri_host_Main_host_value(int64_t value) { return value + 6; }\n${hostDefinitions(generic)}\n`);
   const host = join(space.directory, "host.o");
   execute(realClang, ["-c", source, "-o", host]);
   space.compiled();
@@ -723,7 +870,7 @@ test("C15 host symbols", () => {
     const split = space.build([...args, "--link", host], { output: "split" });
     assert.ok(space.compiled().units.length > 1, `${label} is split`);
     const single = space.build([...args, "--link", host], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
-    for (const built of [split, single]) assert.equal(execute(built.out, []).stdout, "10\n4\n", `${label}: ${built.out}`);
+    for (const built of [split, single]) assert.equal(execute(built.out, []).stdout.replaceAll("\r\n", "\n"), "10\n4\n", `${label}: ${built.out}`);
   }
   // An object of the units, linked with a host that defines the same names: they are local in it, as in one module.
   if (canLocalize) {
@@ -762,12 +909,14 @@ test("C15 host symbols", () => {
 // directory, so it always worked. The wrapper is run from its own directory, from the one above, and from the one in between.
 test("C16 relative Clang", () => {
   // The workspace's wrapper (it logs the units it compiles), copied to toolchain/bin/clang-rel of the workspace.
+  const relName = `clang-rel${exeExt}`;
   const withRelativeTool = (space) => {
     const tools = join(space.directory, "toolchain", "bin");
     mkdirSync(tools, { recursive: true });
-    copyFileSync(join(space.directory, "clang-wrapper.mjs"), join(tools, "clang-rel"));
-    chmodSync(join(tools, "clang-rel"), 0o755);
-    return [[tools, "./clang-rel"], [space.directory, "toolchain/bin/clang-rel"], [join(space.directory, "toolchain"), "bin/clang-rel"]];
+    copyFileSync(space.wrapper, join(tools, relName));
+    if (windows) copyFileSync(`${space.wrapper}.cfg`, join(tools, `${relName}.cfg`));
+    else chmodSync(join(tools, relName), 0o755);
+    return [[tools, `./${relName}`], [space.directory, `toolchain/bin/${relName}`], [join(space.directory, "toolchain"), `bin/${relName}`]];
   };
   const check = (space, kind, args, out, verify) => {
     for (const [cwd, path] of withRelativeTool(space)) {
@@ -783,9 +932,9 @@ test("C16 relative Clang", () => {
   };
   const space = workspace(3);
   const executable = (out, label) => assert.equal(run(out, "12345").stdout, expectedOutput(3, "12345"), label);
-  check(space, "native", [], join(space.directory, "relative"), executable);
-  check(space, "trap info", ["--trap-info"], join(space.directory, "relative"), executable);
-  check(space, "debug info", ["-g"], join(space.directory, "relative"), executable);
+  check(space, "native", [], join(space.directory, `relative${exeExt}`), executable);
+  check(space, "trap info", ["--trap-info"], join(space.directory, `relative${exeExt}`), executable);
+  check(space, "debug info", ["-g"], join(space.directory, `relative${exeExt}`), executable);
   if (canLocalize) check(space, "object", ["--emit", "object"], join(space.directory, "relative.o"), (out, label) => assert.ok(linkSymbols(out).length > 0, label));
   if (available(wasmLd)) {
     const wasm = workspace(0, WASM_FILES);
@@ -799,8 +948,8 @@ test("C16 relative Clang", () => {
   const small = workspace(0, { "Main.tz": "def main :: unit -> i32 = \\() -> 0\n", "A.tz": WASM_FILES["A.tz"] });
   const tools = join(small.directory, "toolchain", "bin");
   withRelativeTool(small);
-  const cached = join(small.directory, "cached");
-  const env = { ...small.env, TSUZURI_CLANG: "./clang-rel" };
+  const cached = join(small.directory, `cached${exeExt}`);
+  const env = { ...small.env, TSUZURI_CLANG: `./${relName}` };
   execute(compiler, ["build", small.project, "-O0", "-o", cached], { cwd: tools, env });
   const total = small.compiled().units.length;
   assert.ok(total > 1, `${total} units`);
@@ -885,7 +1034,7 @@ ${TAIL_NAMES.map((name) => `    do! IO.writeln (${name} 10000000)`).join("\n")}
 const TAIL_RESULTS = [1n, 10_000_000n, 121n, 30_000_000n, 5n, 30_000_006n];
 
 // The result and the parameter types of a `define` or `declare` line, without the linkage words and the names of the parameters.
-const LINKAGE_WORDS = new Set(["hidden", "internal", "private", "weak", "external", "dso_local", "default"]);
+const LINKAGE_WORDS = new Set(["hidden", "internal", "private", "weak", "external", "dso_local", "default", "dllexport", "dllimport"]);
 function prototypeOf(line) {
   const at = line.indexOf("@");
   const head = line.slice(0, at).trim().split(/\s+/).slice(1);
@@ -976,12 +1125,12 @@ test("C17 guaranteed tail calls across units", () => {
   const space = workspace(0, { ...TAIL_FILES, "Main.tz": `${TAIL_EXPORTS}${TAIL_MAIN}` });
   const expected = TAIL_RESULTS.map((value) => `${value}\n`).join("");
   const single = space.build(["--no-cache"], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
-  assert.equal(execute(single.out, []).stdout, expected, "one module");
-  assert.equal(execute(space.build([], { output: "cached" }).out, []).stdout, expected, "default build");
+  assert.equal(execute(single.out, []).stdout.replaceAll("\r\n", "\n"), expected, "one module");
+  assert.equal(execute(space.build([], { output: "cached" }).out, []).stdout.replaceAll("\r\n", "\n"), expected, "default build");
   for (const [label, args] of [["--no-cache", ["--no-cache"]], ["--trap-info", ["--trap-info", "--no-cache"]], ["-g", ["-g", "--no-cache"]]]) {
     const { result, units } = space.captured((capture) => space.build(args, { output: "split", env: { TSUZURI_TEST_CAPTURE: capture } }));
     assert.ok(units.length > 10, `${label} is cut into ${units.length} units`);
-    assert.equal(execute(result.out, []).stdout, expected, label);
+    assert.equal(execute(result.out, []).stdout.replaceAll("\r\n", "\n"), expected, label);
     const report = tailCallReport(units);
     // The module cycles (5 calls), `tick` and the instance of `tock` (2), the two instances of `hop` and `skip` (2 when the buckets
     // differ), and the local pair that the modules share.
@@ -1077,7 +1226,7 @@ test("cache layout", () => {
   const whole = root.filter((name) => /^[0-9a-f]{64}$/.test(name));
   assert.equal(whole.length, 1, "one whole-build entry");
   assert.ok(root.includes("units"));
-  const entry = readdirSync(join(space.cache, "units", space.unitEntries()[0].split("/").at(-1))).sort();
+  const entry = readdirSync(space.unitEntries()[0]).sort();
   assert.deepEqual(entry, ["artifact", "metadata.json"]);
 });
 

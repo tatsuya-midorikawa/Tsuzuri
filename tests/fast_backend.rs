@@ -1,4 +1,7 @@
-#![cfg(all(feature = "fast-backend", unix))]
+#![cfg(all(
+    feature = "fast-backend",
+    any(unix, all(target_os = "windows", target_arch = "x86_64"))
+))]
 
 //! The translator of the fast debug backend (PB05): what it reads, how it lays out types, and what it
 //! refuses. Behavior of the programs it builds is checked by `tests/fast_backend.mjs`. The tests build
@@ -412,20 +415,39 @@ fn link_and_run(label: &str, object: &[u8], host: Option<&str>) -> Option<String
         std::env::temp_dir().join(format!("tsuzuri-fast-tail-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    let (object_path, program) = (directory.join("tail.o"), directory.join("tail"));
+    let (object_path, program) = (
+        directory.join("tail.o"),
+        directory.join(if cfg!(windows) { "tail.exe" } else { "tail" }),
+    );
     std::fs::write(&object_path, object).unwrap();
     let mut link = Command::new(clang());
     if let Some(host) = host {
         std::fs::write(directory.join("host.c"), host).unwrap();
         link.arg(directory.join("host.c"));
     }
-    let linked = link
-        .arg(&object_path)
-        .arg("-lm")
-        .arg("-o")
-        .arg(&program)
-        .output()
-        .expect("Clang starts");
+    #[cfg(windows)]
+    {
+        let i128_ll = directory.join("i128.ll");
+        std::fs::write(&i128_ll, tsuzuri::llvm::windows_i128_helpers(false)).unwrap();
+        let i128_o = directory.join("i128.o");
+        let built = Command::new(clang())
+            .args(["-x", "ir", "-O1", "-c", "-Wno-override-module"])
+            .arg(&i128_ll)
+            .arg("-o")
+            .arg(&i128_o)
+            .output()
+            .expect("Clang starts");
+        assert!(
+            built.status.success(),
+            "i128 helpers: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        link.arg(&i128_o);
+    }
+    link.arg(&object_path);
+    #[cfg(unix)]
+    link.arg("-lm");
+    let linked = link.arg("-o").arg(&program).output().expect("Clang starts");
     assert!(
         linked.status.success(),
         "{label}: {}",
@@ -732,12 +754,31 @@ fn debug_program_ir(source: &str) -> String {
 /// the number of threads, and IR without debug information gives none.
 #[test]
 fn debug_information_adds_a_line_table() {
+    use tsuzuri::target::{Platform, parse_target};
+    let dwarf_platform = if cfg!(windows) {
+        Platform::new(parse_target("x86_64-unknown-linux-gnu").unwrap().1)
+    } else {
+        Platform::HOST
+    };
+    let dwarf_opts = |threads: usize| Options {
+        platform: dwarf_platform,
+        ..options(threads)
+    };
+    #[cfg(windows)]
+    {
+        let err = backend::compile(&debug_program_ir(PROGRAMS[0]), &options(1)).unwrap_err();
+        assert_eq!(err.code, "E2002");
+        assert!(
+            err.message
+                .contains("DWARF debug information in a Windows object")
+        );
+    }
     let contains =
         |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
     for source in PROGRAMS {
         let ir = debug_program_ir(source);
         assert!(ir.contains("!DICompileUnit("), "{source}");
-        let object = backend::compile(&ir, &options(1))
+        let object = backend::compile(&ir, &dwarf_opts(1))
             .unwrap_or_else(|error| panic!("{source}\n{}", error.message));
         for needle in [
             &b"debug_line"[..],
@@ -754,11 +795,11 @@ fn debug_information_adds_a_line_table() {
         }
         for threads in [3, 8] {
             assert!(
-                object == backend::compile(&ir, &options(threads)).unwrap(),
+                object == backend::compile(&ir, &dwarf_opts(threads)).unwrap(),
                 "{threads} threads change the -g object of {source}"
             );
         }
-        let plain = backend::compile(&program_ir(source), &options(1)).unwrap();
+        let plain = backend::compile(&program_ir(source), &dwarf_opts(1)).unwrap();
         assert!(!contains(&plain, b"debug_line"), "{source}");
         assert!(!contains(&plain, b"Main.tz"), "{source}");
     }

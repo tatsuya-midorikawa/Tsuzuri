@@ -49,6 +49,10 @@ pub(crate) struct FileStamp {
     identity: (u64, u64),
     #[cfg(unix)]
     changed: (i64, i64),
+    #[cfg(windows)]
+    created: u64,
+    #[cfg(windows)]
+    written: u64,
 }
 
 impl FileStamp {
@@ -63,6 +67,8 @@ impl FileStamp {
     pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
         Self {
             regular: metadata.is_file(),
             len: metadata.len(),
@@ -71,6 +77,10 @@ impl FileStamp {
             identity: (metadata.dev(), metadata.ino()),
             #[cfg(unix)]
             changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(windows)]
+            created: metadata.creation_time(),
+            #[cfg(windows)]
+            written: metadata.last_write_time(),
         }
     }
 

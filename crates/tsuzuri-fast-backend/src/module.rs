@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use super::error::{Failure, FxMap, Res, bail};
 use super::func::NONE;
 use super::lex::Lexer;
-use super::types::{Ty, TypeTable, Types};
+use super::types::{Compound, Ty, TypeTable, Types};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Linkage {
@@ -586,13 +586,80 @@ fn add_symbol<'a>(syms: &mut Vec<Sym<'a>>, by_name: &mut FxMap<&'a str, u32>, sy
     }
 }
 
+/// Reverses `llvm::with_coff_comdats` (`$tz.weak.<name> = comdat any` + internal body + weak alias)
+/// back to plain `weak` definitions so the fast backend can emit native COFF `IMAGE_COMDAT_SELECT_ANY`
+/// sections without needing general LLVM alias lowering.
+pub(crate) fn strip_coff_comdats(ir: &str) -> Cow<'_, str> {
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+    if !ir.contains(" = comdat any\n") {
+        return Cow::Borrowed(ir);
+    }
+    let mut hidden_weak = BTreeSet::new();
+    for line in ir.lines() {
+        if let Some((lhs, rhs)) = line.split_once(" = ")
+            && let Some(name) = lhs.strip_prefix('@')
+            && rhs.starts_with("weak hidden alias ")
+        {
+            hidden_weak.insert(name);
+        }
+    }
+    let mut out = String::with_capacity(ir.len());
+    for line in ir.lines() {
+        if line.starts_with("$tz.weak.") && line.ends_with(" = comdat any") {
+            continue;
+        }
+        if line.starts_with('@')
+            && (line.contains(" = weak alias ") || line.contains(" = weak hidden alias "))
+            && line.contains(", ptr @tz.weak.")
+        {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("define hidden ")
+            && let Some((ret_ty, after_at)) = rest.split_once(" @tz.weak.")
+            && let Some((name, after_name)) = after_at.split_once('(')
+        {
+            let vis = if hidden_weak.contains(name) {
+                "hidden "
+            } else {
+                ""
+            };
+            let cleaned = after_name.replacen(" comdat", "", 1);
+            let _ = writeln!(out, "define weak {vis}{ret_ty} @{name}({cleaned}");
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@tz.weak.")
+            && let Some((name, after_eq)) = rest.split_once(" = hidden global ")
+        {
+            let vis = if hidden_weak.contains(name) {
+                "hidden "
+            } else {
+                ""
+            };
+            let cleaned = after_eq.replacen(", comdat", "", 1);
+            let _ = writeln!(out, "@{name} = weak {vis}global {cleaned}");
+            continue;
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    Cow::Owned(out)
+}
+
 /// Splits the module into its types and symbols.
 pub(crate) fn scan(text: &str) -> Res<Module<'_>> {
-    scan_with(text, 8)
+    scan_for(
+        text,
+        8,
+        cfg!(all(target_os = "windows", target_arch = "x86_64")),
+    )
 }
 
 /// `scan` for a target whose pointers are `pointer` bytes wide.
 pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
+    scan_for(text, pointer, false)
+}
+
+pub(crate) fn scan_for(text: &str, pointer: u8, win64_i128: bool) -> Res<Module<'_>> {
     let mut types = Types::builder_with(text, pointer);
     // First every named type, because a use may come before its definition.
     let mut order = Vec::new();
@@ -706,6 +773,14 @@ pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
         want("fmodf", Ty::Float, &[Ty::Float, Ty::Float]);
     }
     let wide = Ty::Int(128);
+    let win64_ret = if win64_i128 {
+        Some(types.intern(Compound::Vector {
+            len: 2,
+            elem: Ty::Int(64),
+        })?)
+    } else {
+        None
+    };
     for (pattern, name) in [
         (" udiv i128 ", "__udivti3"),
         (" sdiv i128 ", "__divti3"),
@@ -713,7 +788,11 @@ pub(crate) fn scan_with(text: &str, pointer: u8) -> Res<Module<'_>> {
         (" srem i128 ", "__modti3"),
     ] {
         if text.contains(pattern) {
-            want(name, wide, &[wide, wide]);
+            if let Some(i64x2) = win64_ret {
+                want(name, i64x2, &[Ty::Ptr, Ty::Ptr]);
+            } else {
+                want(name, wide, &[wide, wide]);
+            }
         }
     }
     if pointer == 4 {
