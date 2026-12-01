@@ -1,4 +1,33 @@
 use super::*;
+use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+/// Minimum items per worker in a specialization frontier (`workers >= 2` requires at least 32
+/// pending instances unless `Parallelism::eager` is active in tests, avoiding thread overhead on
+/// small programs such as `hello`: PB21 S3).
+const SPECIALIZE_PER_WORKER: usize = 16;
+const SPECIALIZE_CHUNK: usize = 8;
+/// Maximum instances lowered per parallel sub-batch before replaying onto `Specializer`, bounding
+/// peak retained bodies/events on wide frontiers and enforcing `MAX_SPECIALIZATIONS` promptly.
+const MAX_PARALLEL_FRONTIER_BATCH: usize = 512;
+/// High bit tagging local event placeholders emitted by parallel workers before main-thread replay.
+const LOCAL_PLACEHOLDER_BIT: usize = 1usize << (usize::BITS - 1);
+
+fn collect_template_calls(expression: &TypedExpr, calls: &mut Vec<(usize, Vec<Type>, Span)>) {
+    let _ = expression.try_for_each_child(&mut |child| {
+        collect_template_calls(child, calls);
+        Ok(())
+    });
+    match &expression.kind {
+        TypedExprKind::GenericFunction(id, types) => {
+            calls.push((*id, types.clone(), expression.span))
+        }
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            calls.push((*id, Vec::new(), expression.span))
+        }
+        _ => {}
+    }
+}
 
 pub(in crate::check) struct SavedSpecializer {
     pub(in crate::check) templates: Vec<CheckedFunction>,
@@ -15,12 +44,14 @@ pub(in crate::check) struct SavedSpecializer {
     pub(in crate::check) call_graph: Vec<Vec<usize>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::check) fn specialize_saving(
     mut module: CheckedModule,
     classes: &Classes,
     names: &Names,
     copy_constraints: Vec<BTreeSet<String>>,
     recursive_functions: &BTreeSet<usize>,
+    parallelism: crate::parallel::Parallelism,
     save: Option<&mut Option<SavedSpecializer>>,
     before_specialization: impl FnOnce(&CheckedModule) -> bool,
 ) -> Result<CheckedModule, Diagnostic> {
@@ -65,22 +96,31 @@ pub(in crate::check) fn specialize_saving(
         }
         function.constraints = constraints;
     }
-    let mut dependencies = Vec::new();
-    for function in &mut module.functions {
-        let mut calls = Vec::new();
-        walk(&mut function.body, &mut |expression| {
-            match &expression.kind {
-                TypedExprKind::GenericFunction(id, types) => {
-                    calls.push((*id, types.clone(), expression.span))
-                }
-                TypedExprKind::Function(FunctionRef::User(id)) => {
-                    calls.push((*id, Vec::new(), expression.span))
-                }
-                _ => {}
-            }
-            Ok(())
-        })?;
-        dependencies.push(calls);
+    let dep_workers = parallelism.workers(module.functions.len().max(1), SPECIALIZE_PER_WORKER * 4);
+    let mut dependencies = Vec::with_capacity(module.functions.len());
+    if dep_workers >= 2 {
+        let functions_ref = &module.functions;
+        crate::parallel::ordered_for_each(
+            functions_ref.len(),
+            dep_workers,
+            SPECIALIZE_CHUNK * 4,
+            None,
+            |id| {
+                let mut calls = Vec::new();
+                collect_template_calls(&functions_ref[id].body, &mut calls);
+                calls
+            },
+            |_, item| {
+                dependencies.push(item.get());
+                ControlFlow::Continue(())
+            },
+        );
+    } else {
+        for function in &module.functions {
+            let mut calls = Vec::new();
+            collect_template_calls(&function.body, &mut calls);
+            dependencies.push(calls);
+        }
     }
     // The first call of each function to itself at types that wrap its type parameters.
     let wrapping_calls: BTreeMap<usize, Span> = dependencies
@@ -326,6 +366,7 @@ pub(in crate::check) fn specialize_saving(
         limits: specialization_limits(),
         lineage: Vec::new(),
         instantiating: None,
+        drop_cache: RwLock::new(BTreeMap::new()),
     };
     // Benches start only after everything else is specialized, so that they never renumber the
     // instances that normal and test builds emit (G18).
@@ -357,40 +398,170 @@ pub(in crate::check) fn specialize_saving(
     let mut bench_drops = BTreeSet::new();
     let mut benches_started = false;
     let drops = classes.drop_heads().next().is_some();
-    let mut scanned = 0;
-    let mut seen = BTreeSet::new();
+    let mut emitted_drop_nodes = BTreeSet::new();
+    let mut emitted_drop_types = BTreeSet::new();
+    let mut call_graph: Vec<Vec<usize>> = Vec::with_capacity(base_count);
     loop {
-        while next < specializer.requests.len() {
-            let (id, types) = specializer.requests[next].clone();
-            // Every specialization of such a function would request a larger one.
-            if let Some(span) = wrapping_calls.get(&id) {
-                return Err(growth_error(
-                    &specializer.templates[id].qualified_name(),
-                    *span,
-                ));
-            }
-            specializer.instantiating = Some(next);
-            let function = specializer.instantiate(id, &types, next)?;
-            specializer.instantiating = None;
-            specializer.functions.push(function);
-            next += 1;
-        }
         let mut found = BTreeSet::new();
-        if drops {
-            // Drop glue calls the user drop of every Drop type that a specialized function holds;
-            // the drops can hold more Drop types, so this runs to a fixed point (B07 D6).
-            let types = specializer.types;
-            for function in &mut specializer.functions[scanned..] {
-                for parameter in &function.parameters {
-                    drop_components(&parameter.ty, &types, &mut seen, &mut found);
+        while next < specializer.requests.len() {
+            let remaining = specializer.requests.len() - next;
+            let batch_len = remaining.min(MAX_PARALLEL_FRONTIER_BATCH);
+            let workers = parallelism.workers(batch_len, SPECIALIZE_PER_WORKER);
+            if workers < 2 {
+                let end = next + batch_len;
+                while next < end {
+                    let (id, types) = specializer.requests[next].clone();
+                    // Every specialization of such a function would request a larger one.
+                    if let Some(span) = wrapping_calls.get(&id) {
+                        return Err(growth_error(
+                            &specializer.templates[id].qualified_name(),
+                            *span,
+                        ));
+                    }
+                    specializer.instantiating = Some(next);
+                    let template = &mut specializer.templates[id];
+                    let function = if template.type_parameters.is_empty() {
+                        let body =
+                            std::mem::replace(&mut template.body, TypedExpr::error(template.span));
+                        CheckedFunction {
+                            body,
+                            ..template.clone()
+                        }
+                    } else {
+                        template.clone()
+                    };
+                    let mut sink = SeqSink {
+                        specializer: &mut specializer,
+                        callees: BTreeSet::new(),
+                    };
+                    let (function, fn_drops) =
+                        instantiate_body(function, &types, next, drops, &mut sink)?;
+                    let callees: Vec<usize> = sink.callees.into_iter().collect();
+                    specializer.instantiating = None;
+                    fn_drops.drain_into(
+                        &mut emitted_drop_nodes,
+                        &mut emitted_drop_types,
+                        &mut found,
+                    );
+                    specializer.functions.push(function);
+                    call_graph.push(callees);
+                    next += 1;
                 }
-                drop_components(&function.signature.as_type(), &types, &mut seen, &mut found);
-                expression_types(&mut function.body, &mut |ty, _| {
-                    drop_components(ty, &types, &mut seen, &mut found);
-                    Ok(())
-                })?;
+            } else {
+                let start = next;
+                let taken_bodies: Vec<Mutex<Option<TypedExpr>>> = (0..batch_len)
+                    .map(|offset| {
+                        let (id, _) = &specializer.requests[start + offset];
+                        let template = &mut specializer.templates[*id];
+                        if template.type_parameters.is_empty() {
+                            Mutex::new(Some(std::mem::replace(
+                                &mut template.body,
+                                TypedExpr::error(template.span),
+                            )))
+                        } else {
+                            Mutex::new(None)
+                        }
+                    })
+                    .collect();
+                let mut outcomes = Vec::with_capacity(batch_len);
+                {
+                    let specializer_ref = &specializer;
+                    let wrapping_ref = &wrapping_calls;
+                    let bodies_ref = &taken_bodies;
+                    let mut tracker = BatchLimitTracker::default();
+                    crate::parallel::ordered_for_each(
+                        batch_len,
+                        workers,
+                        SPECIALIZE_CHUNK,
+                        None,
+                        |offset| {
+                            let instance = start + offset;
+                            let (id, ref types) = specializer_ref.requests[instance];
+                            let tpl = &specializer_ref.templates[id];
+                            if let Some(&span) = wrapping_ref.get(&id) {
+                                return ParallelOutcome {
+                                    origin: tpl.origin.generated(instance),
+                                    events: Vec::new(),
+                                    callees: BTreeSet::new(),
+                                    result: Err(growth_error(&tpl.qualified_name(), span)),
+                                };
+                            }
+                            let taken = bodies_ref[offset]
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .take();
+                            let function = if let Some(body) = taken {
+                                CheckedFunction {
+                                    body,
+                                    ..tpl.clone()
+                                }
+                            } else {
+                                tpl.clone()
+                            };
+                            let mut sink = ParallelSink::new(
+                                specializer_ref,
+                                function.origin.generated(instance),
+                            );
+                            let result =
+                                instantiate_body(function, types, instance, drops, &mut sink);
+                            ParallelOutcome {
+                                origin: sink.current,
+                                events: sink.events,
+                                callees: sink.callees,
+                                result,
+                            }
+                        },
+                        |offset, item| {
+                            let outcome = item.get();
+                            let stop = outcome.result.is_err()
+                                || tracker.exceeds_limits(
+                                    specializer_ref,
+                                    start + offset,
+                                    &outcome.events,
+                                );
+                            outcomes.push(outcome);
+                            if stop {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        },
+                    );
+                }
+                let processed = outcomes.len();
+                for (offset, outcome) in outcomes.into_iter().enumerate() {
+                    let instance = start + offset;
+                    specializer.instantiating = Some(instance);
+                    specializer.current = outcome.origin;
+                    let resolved = replay_events(&mut specializer, outcome.events)?;
+                    let (mut function, fn_drops) = outcome.result?;
+                    specializer.instantiating = None;
+                    let callees = if resolved.is_empty() {
+                        outcome.callees.into_iter().collect()
+                    } else {
+                        patch_placeholders(&mut function.body, &resolved);
+                        let mut mapped = BTreeSet::new();
+                        for raw in outcome.callees {
+                            let id = if (raw & LOCAL_PLACEHOLDER_BIT) != 0 {
+                                resolved[raw & !LOCAL_PLACEHOLDER_BIT]
+                            } else {
+                                raw
+                            };
+                            mapped.insert(id);
+                        }
+                        mapped.into_iter().collect()
+                    };
+                    fn_drops.drain_into(
+                        &mut emitted_drop_nodes,
+                        &mut emitted_drop_types,
+                        &mut found,
+                    );
+                    specializer.functions.push(function);
+                    call_graph.push(callees);
+                }
+                debug_assert_eq!(processed, batch_len);
+                next = start + processed;
             }
-            scanned = specializer.functions.len();
         }
         if !found.is_empty() {
             let types = specializer.types;
@@ -429,7 +600,20 @@ pub(in crate::check) fn specialize_saving(
         .iter()
         .map(|(template, _)| *template < original_count && !recursive_functions.contains(template))
         .collect();
-    let call_graph = recursion::check_specialized(&specializer.functions, &requires_rec)?;
+    let spec_count = specializer.functions.len();
+    for edges in &mut call_graph {
+        edges.retain(|&callee| callee < spec_count);
+    }
+    #[cfg(debug_assertions)]
+    for (idx, function) in specializer.functions.iter().enumerate() {
+        debug_assert_eq!(
+            call_graph[idx],
+            recursion::specialized_edges(function, spec_count),
+            "inline callee collection diverged on {}",
+            function.qualified_name()
+        );
+    }
+    recursion::check_specialized_graph(&specializer.functions, &call_graph, &requires_rec)?;
     if let Some(slot) = save {
         *slot = Some(SavedSpecializer {
             templates: specializer.templates,
@@ -445,6 +629,14 @@ pub(in crate::check) fn specialize_saving(
             requires_rec,
             call_graph,
         });
+    } else if crate::resident::is_check_only() {
+        crate::resident::park_for_fast_exit((
+            specializer.templates,
+            specializer.requests,
+            specializer.lineage,
+            requires_rec,
+            call_graph,
+        ));
     }
     let (vtables, dyn_layouts) = dyn_layouts(classes, specializer.vtables, &specializer.upcasts);
     let functions = specializer.functions;
@@ -537,6 +729,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
         limits: specialization_limits(),
         lineage: Vec::new(),
         instantiating: None,
+        drop_cache: RwLock::new(BTreeMap::new()),
     };
     let drops = classes.drop_heads().next().is_some();
     let mut out = Vec::with_capacity(updates.len());
@@ -686,6 +879,20 @@ pub(in crate::check) fn dyn_layouts(
     }
 }
 
+fn may_hold_drop_component(ty: &Type) -> bool {
+    match ty {
+        Type::Record(..)
+        | Type::Union(..)
+        | Type::Tuple(..)
+        | Type::Array(..)
+        | Type::List(..)
+        | Type::Vec(..)
+        | Type::Once(..) => true,
+        Type::Shared(_, kind) => !kind.weak(),
+        _ => false,
+    }
+}
+
 /// Adds the Drop types that a value of `ty` owns, itself included; borrows and function
 /// environments own nothing that their type shows.
 pub(in crate::check) fn drop_components(
@@ -694,9 +901,12 @@ pub(in crate::check) fn drop_components(
     seen: &mut BTreeSet<Type>,
     found: &mut BTreeSet<Type>,
 ) {
+    if !may_hold_drop_component(ty) || seen.contains(ty) {
+        return;
+    }
     let mut pending = vec![ty.clone()];
     while let Some(ty) = pending.pop() {
-        if !seen.insert(ty.clone()) {
+        if !may_hold_drop_component(&ty) || !seen.insert(ty.clone()) {
             continue;
         }
         if ty.has_user_drop(types) {
@@ -744,6 +954,8 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) lineage: Vec<(Option<usize>, usize)>,
     /// The request being instantiated.
     pub(in crate::check) instantiating: Option<usize>,
+    /// Memoized transitive `Drop` DAG nodes per concrete container type across all functions.
+    pub(in crate::check) drop_cache: DropCache,
 }
 
 impl Specializer<'_> {
@@ -812,7 +1024,7 @@ impl Specializer<'_> {
         instance: usize,
     ) -> Result<CheckedFunction, Diagnostic> {
         let template = &mut self.templates[id];
-        let mut function = if template.type_parameters.is_empty() {
+        let function = if template.type_parameters.is_empty() {
             let body = std::mem::replace(&mut template.body, TypedExpr::error(template.span));
             CheckedFunction {
                 body,
@@ -821,435 +1033,12 @@ impl Specializer<'_> {
         } else {
             template.clone()
         };
-        let substitutions: BTreeMap<_, _> = function
-            .type_parameters
-            .iter()
-            .cloned()
-            .zip(types.iter().cloned())
-            .collect();
-        if !types.is_empty() {
-            function.name = format!("{}.$mono.{instance}", function.name);
-            // The instances of a generic `@cpu` function keep its CPU levels (F08 Phase 3).
-            let cpu = function.origin.cpu;
-            let pure = function.origin.pure;
-            // A20: an instance is checked against the attributes of its declaration.
-            let asserts = function.origin.asserts;
-            let index_method = function.origin.index_method;
-            function.origin = function.origin.generated(instance);
-            function.origin.cpu = cpu;
-            function.origin.pure = pure;
-            function.origin.asserts = asserts;
-            function.origin.index_method = index_method;
-        }
-        for constraint in &function.constraints {
-            self.classes.validate(
-                &Constraint {
-                    class: constraint.class,
-                    ty: substitute(&constraint.ty, &substitutions),
-                    span: constraint.span,
-                },
-                &self.types,
-            )?;
-        }
-        for member in &function.members {
-            let member = member.substituted(&substitutions, member.span);
-            self.member_target(&member)?;
-        }
-        if !substitutions.is_empty() {
-            for parameter in &mut function.parameters {
-                parameter.ty = substitute(&parameter.ty, &substitutions);
-            }
-            function.signature.parameters = function
-                .signature
-                .parameters
-                .iter()
-                .map(|ty| substitute(ty, &substitutions))
-                .collect();
-            function.signature.result = substitute(&function.signature.result, &substitutions);
-        }
-        validate_size(&function.signature.as_type(), &self.types, function.span)?;
-        expression_types(&mut function.body, &mut |ty, span| {
-            if !substitutions.is_empty() {
-                *ty = substitute(ty, &substitutions);
-            }
-            require_concrete(ty, span)?;
-            validate_size(ty, &self.types, span)?;
-            Ok(())
-        })?;
-        walk(&mut function.body, &mut |expression| {
-            if let TypedExprKind::TypeFunction {
-                receiver,
-                name,
-                module,
-            } = &expression.kind
-            {
-                let member = MemberConstraint {
-                    receiver: receiver.clone(),
-                    name: name.clone(),
-                    module: module.clone(),
-                    signature: Some(expression.ty.clone()),
-                    declared: false,
-                    span: expression.span,
-                };
-                let (id, types) = self.member_target(&member)?;
-                expression.kind = TypedExprKind::GenericFunction(id, types);
-            }
-            Ok(())
-        })?;
-        for (class, ty, span) in captures(&mut function.body, self.classes, &self.types, |id| {
-            self.templates[id].parameters.len()
-        })? {
-            self.classes.validate(
-                &Constraint {
-                    class: self.classes.names[class],
-                    ty,
-                    span,
-                },
-                &self.types,
-            )?;
-        }
-        self.current = function.origin.generated(instance);
-        self.lower_tree(&mut function.body)?;
-        function.type_parameters.clear();
-        function.constraints.clear();
-        function.members.clear();
+        let mut sink = SeqSink {
+            specializer: self,
+            callees: BTreeSet::new(),
+        };
+        let (function, _) = instantiate_body(function, types, instance, false, &mut sink)?;
         Ok(function)
-    }
-
-    pub(in crate::check) fn member_target(
-        &self,
-        member: &MemberConstraint,
-    ) -> Result<(usize, Vec<Type>), Diagnostic> {
-        let id = self.names.member_function(
-            &member.module,
-            &member.receiver,
-            &member.name,
-            &self.types,
-            member.span,
-        )?;
-        let Some(expected) = &member.signature else {
-            return Ok((id, Vec::new()));
-        };
-        let target = &self.templates[id];
-        let mut inference = Inference::default();
-        let types: Vec<_> = target
-            .type_parameters
-            .iter()
-            .map(|_| inference.fresh())
-            .collect();
-        let substitutions = target
-            .type_parameters
-            .iter()
-            .cloned()
-            .zip(types.clone())
-            .collect();
-        let mut actual = substitute(
-            &Type::function_with_conventions(
-                target.signature.parameters.clone(),
-                target.signature.result.clone(),
-                Vec::new(),
-                target.origin.pure,
-            ),
-            &substitutions,
-        );
-        if actual.function_purity() == Some(true) && expected.function_purity() == Some(false) {
-            actual.set_function_purity(false);
-        }
-        inference.unify(&actual, expected, &self.types, member.span)?;
-        let types: Vec<_> = types.iter().map(|ty| inference.resolve(ty)).collect();
-        for ty in &types {
-            require_concrete(ty, member.span)?;
-        }
-        Ok((id, types))
-    }
-
-    pub(in crate::check) fn lower_tree(
-        &mut self,
-        expression: &mut TypedExpr,
-    ) -> Result<(), Diagnostic> {
-        // NC03 (D1-A): a direct full-argument call such as `Add.add a b` on a non-intrinsic type
-        // borrows its operands directly via `operator_call`, matching `a + b` without a value
-        // adapter wrapper or moving `a` and `b`.
-        if let TypedExprKind::Call(callee, arguments) = &mut expression.kind
-            && let TypedExprKind::Method(class, method, ty) = &callee.kind
-            && borrowed_arithmetic_class(&self.classes.declarations[*class].name)
-            && !self.classes.intrinsic(*class, ty, &self.types)
-            && arguments.len()
-                == self.classes.declarations[*class].methods[*method]
-                    .signature(expression.span)?
-                    .parameters
-                    .len()
-        {
-            let class = *class;
-            let method = *method;
-            let ty = ty.clone();
-            for argument in arguments.iter_mut() {
-                self.lower_tree(argument)?;
-            }
-            let args = std::mem::take(arguments);
-            expression.kind = self.operator_call(class, method, &ty, args, expression.span)?;
-            return Ok(());
-        }
-        expression.try_for_each_child_mut(&mut |child| self.lower_tree(child))?;
-        self.lower(expression)
-    }
-
-    pub(in crate::check) fn lower(&mut self, expression: &mut TypedExpr) -> Result<(), Diagnostic> {
-        use TypedExprKind::*;
-        let replacement = match &expression.kind {
-            Function(FunctionRef::User(id)) => Some(Function(FunctionRef::User(self.request(
-                *id,
-                Vec::new(),
-                expression.span,
-            )?))),
-            GenericFunction(id, types) => Some(Function(FunctionRef::User(self.request(
-                *id,
-                types.clone(),
-                expression.span,
-            )?))),
-            Method(class, method, ty) => {
-                // F15: a generic function's `Monoid` method gets its concrete receiver only here.
-                if self.classes.declarations[*class].name == MONOID_CLASS {
-                    if ty.holds_float(&self.types) {
-                        return Err(monoid_float(ty, &self.types, expression.span));
-                    }
-                    if let Some(diag) = monoid_inexact_product(ty, &self.types, expression.span) {
-                        return Err(diag);
-                    }
-                }
-                if let Some((function, arguments)) =
-                    self.classes
-                        .resolved_method(*class, *method, ty, &self.types)
-                {
-                    let arguments = if self.classes.declarations[*class].arity > 0 {
-                        let target = &self.templates[function];
-                        let mut inference = Inference::default();
-                        let variables: Vec<_> = target
-                            .type_parameters
-                            .iter()
-                            .map(|_| inference.fresh())
-                            .collect();
-                        let substitutions = target
-                            .type_parameters
-                            .iter()
-                            .cloned()
-                            .zip(variables.iter().cloned())
-                            .collect();
-                        inference.unify(
-                            &substitute(&target.signature.as_type(), &substitutions),
-                            &expression.ty,
-                            &self.types,
-                            expression.span,
-                        )?;
-                        variables.iter().map(|ty| inference.resolve(ty)).collect()
-                    } else {
-                        arguments
-                    };
-                    if borrowed_arithmetic_class(&self.classes.declarations[*class].name) {
-                        let id = self.borrowed_arithmetic_adapter(
-                            *class,
-                            *method,
-                            ty,
-                            function,
-                            arguments,
-                            expression.span,
-                        )?;
-                        Some(Function(FunctionRef::User(id)))
-                    } else {
-                        Some(Function(FunctionRef::User(self.request(
-                            function,
-                            arguments,
-                            expression.span,
-                        )?)))
-                    }
-                } else {
-                    // Intrinsic method values get ordinary monomorphic wrappers as well.
-                    let id = self.intrinsic_function(*class, *method, ty, expression.span)?;
-                    Some(Function(FunctionRef::User(id)))
-                }
-            }
-            Function(FunctionRef::Builtin(instance))
-                if instance.builtin == Builtin::DisplayQuoted
-                    && !matches!(
-                        instance.types[0],
-                        Type::String | Type::Utf8String | Type::Char | Type::Utf8Char
-                    ) =>
-            {
-                let class = self.classes.names["Display"];
-                let function = if self.classes.anonymous_union(&instance.types[0]) {
-                    // A26: the payload keeps its quotes, which `Display.display` drops.
-                    let ty = instance.types[0].clone();
-                    self.quoted_display_function(&ty, expression.span)?
-                } else if let Some((function, arguments)) =
-                    self.classes
-                        .resolved_method(class, 0, &instance.types[0], &self.types)
-                {
-                    self.request(function, arguments, expression.span)?
-                } else {
-                    self.intrinsic_function(class, 0, &instance.types[0], expression.span)?
-                };
-                Some(Function(FunctionRef::User(function)))
-            }
-            Function(FunctionRef::Builtin(instance))
-                if instance.builtin == Builtin::ToString
-                    && !self.classes.intrinsic(
-                        self.classes.names["Display"],
-                        &instance.types[0],
-                        &self.types,
-                    ) =>
-            {
-                Some(Function(FunctionRef::User(
-                    self.string_function(&instance.types[0], expression.span)?,
-                )))
-            }
-            Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf => {
-                let instance = instance.clone();
-                self.dyn_of(&instance, expression.span)?;
-                None
-            }
-            GenericInteger(value, negative) => Some(
-                Checker::integer_literal(
-                    *value,
-                    None,
-                    Some(&expression.ty),
-                    *negative,
-                    expression.span,
-                    &self.types,
-                )?
-                .0,
-            ),
-            Unary(UnaryOp::Negate, operand)
-                if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_rational() =>
-            {
-                let GenericFloat(value) = &operand.kind else {
-                    unreachable!()
-                };
-                let Type::Rational(bits) = expression.ty else {
-                    unreachable!()
-                };
-                Some(Rational(Box::new(crate::numeric::rational_literal(
-                    value,
-                    bits,
-                    true,
-                    expression.span,
-                )?)))
-            }
-            GenericFloat(value) if expression.ty.is_rational() => {
-                let Type::Rational(bits) = expression.ty else {
-                    unreachable!()
-                };
-                Some(Rational(Box::new(crate::numeric::rational_literal(
-                    value,
-                    bits,
-                    false,
-                    expression.span,
-                )?)))
-            }
-            Unary(UnaryOp::Negate, operand)
-                if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_fixed_point() =>
-            {
-                let GenericFloat(value) = &operand.kind else {
-                    unreachable!()
-                };
-                let (bits, scale) = expression
-                    .ty
-                    .fixed_point_scale()
-                    .expect("specialized fixed-point has concrete scale");
-                Some(Int(crate::numeric::fixed_point_literal(
-                    value,
-                    bits,
-                    scale,
-                    true,
-                    expression.span,
-                )?))
-            }
-            GenericFloat(value) if expression.ty.is_fixed_point() => {
-                let (bits, scale) = expression
-                    .ty
-                    .fixed_point_scale()
-                    .expect("specialized fixed-point has concrete scale");
-                Some(Int(crate::numeric::fixed_point_literal(
-                    value,
-                    bits,
-                    scale,
-                    false,
-                    expression.span,
-                )?))
-            }
-            GenericFloat(value) => Some(Float(crate::numeric::float_literal(
-                value,
-                &expression.ty,
-                expression.span,
-            )?)),
-            Binary(operator, left, right)
-                if !matches!(operator, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
-            {
-                let (class, method) = self.classes.operation(Operation::Binary(*operator));
-                if self.classes.intrinsic(class, &left.ty, &self.types) {
-                    if !(*operator == BinaryOp::Add && left.ty.is_string())
-                        && (matches!(left.kind, TypedExprKind::ReferenceOperand(_))
-                            || matches!(right.kind, TypedExprKind::ReferenceOperand(_)))
-                    {
-                        let unwrap_ref_op = |op: &TypedExpr| {
-                            if let TypedExprKind::ReferenceOperand(inner) = &op.kind {
-                                TypedExpr {
-                                    kind: TypedExprKind::Dereference(inner.clone()),
-                                    ty: op.ty.clone(),
-                                    span: op.span,
-                                }
-                            } else {
-                                op.clone()
-                            }
-                        };
-                        Some(Binary(
-                            *operator,
-                            Box::new(unwrap_ref_op(left)),
-                            Box::new(unwrap_ref_op(right)),
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(self.operator_call(
-                        class,
-                        method,
-                        &left.ty,
-                        vec![(**left).clone(), (**right).clone()],
-                        expression.span,
-                    )?)
-                }
-            }
-            Unary(operator, operand) if *operator != UnaryOp::Not => {
-                let (class, method) = self.classes.operation(Operation::Unary(*operator));
-                if self.classes.intrinsic(class, &operand.ty, &self.types) {
-                    if let TypedExprKind::ReferenceOperand(inner) = &operand.kind {
-                        Some(Unary(
-                            *operator,
-                            Box::new(TypedExpr {
-                                kind: TypedExprKind::Dereference(inner.clone()),
-                                ty: operand.ty.clone(),
-                                span: operand.span,
-                            }),
-                        ))
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(self.operator_call(
-                        class,
-                        method,
-                        &operand.ty,
-                        vec![(**operand).clone()],
-                        expression.span,
-                    )?)
-                }
-            }
-            _ => None,
-        };
-        if let Some(kind) = replacement {
-            expression.kind = kind;
-        }
-        Ok(())
     }
 
     /// Requests what a `Dyn.of` needs (A14): the vtable of the stored type, or nothing but an
@@ -1336,100 +1125,6 @@ impl Specializer<'_> {
         }
         self.vtables.insert((key, value.clone()), functions);
         Ok(())
-    }
-
-    pub(in crate::check) fn operator_call(
-        &mut self,
-        class: usize,
-        method: usize,
-        ty: &Type,
-        arguments: Vec<TypedExpr>,
-        span: Span,
-    ) -> Result<TypedExprKind, Diagnostic> {
-        let declaration = &self.classes.declarations[class];
-        let borrowed_arith = borrowed_arithmetic_class(&declaration.name)
-            && !self.classes.intrinsic(class, ty, &self.types);
-        let template_sig = declaration.methods[method].signature(span)?;
-        let subs = BTreeMap::from([(declaration.variable.clone(), ty.clone())]);
-        let signature = if borrowed_arith {
-            Type::function(
-                template_sig
-                    .parameters
-                    .iter()
-                    .map(|p| Type::Reference(Box::new(substitute(p, &subs)), false))
-                    .collect(),
-                substitute(&template_sig.result, &subs),
-            )
-        } else {
-            substitute(&template_sig.as_type(), &subs)
-        };
-        let id = if self.classes.structural(class, ty) {
-            self.intrinsic_function(class, method, ty, span)?
-        } else {
-            let (function, types) = self
-                .classes
-                .resolved_method(class, method, ty, &self.types)
-                .ok_or_else(|| {
-                    Diagnostic::of(
-                        DiagnosticKind::NoInstanceForOperator,
-                        "no instance for this operator",
-                        span,
-                    )
-                })?;
-            self.request(function, types, span)?
-        };
-        let arguments = if matches!(declaration.name.as_str(), "Eq" | "Ord") || borrowed_arith {
-            arguments
-                .into_iter()
-                .map(|argument| {
-                    let arg_ty = argument.ty.clone();
-                    let arg_span = argument.span;
-                    if let TypedExprKind::ReferenceOperand(inner) = argument.kind {
-                        TypedExpr {
-                            ty: Type::Reference(Box::new(arg_ty.clone()), false),
-                            span: arg_span,
-                            kind: TypedExprKind::Borrow(
-                                Box::new(TypedExpr {
-                                    kind: TypedExprKind::Dereference(inner),
-                                    ty: arg_ty,
-                                    span: arg_span,
-                                }),
-                                false,
-                            ),
-                        }
-                    } else {
-                        TypedExpr {
-                            ty: Type::Reference(Box::new(arg_ty), false),
-                            span: arg_span,
-                            kind: TypedExprKind::BorrowOperand(Box::new(argument)),
-                        }
-                    }
-                })
-                .collect()
-        } else {
-            arguments
-                .into_iter()
-                .map(|argument| {
-                    if let TypedExprKind::ReferenceOperand(inner) = argument.kind {
-                        TypedExpr {
-                            kind: TypedExprKind::Dereference(inner),
-                            ty: argument.ty,
-                            span: argument.span,
-                        }
-                    } else {
-                        argument
-                    }
-                })
-                .collect()
-        };
-        Ok(TypedExprKind::Call(
-            Box::new(TypedExpr {
-                kind: TypedExprKind::Function(FunctionRef::User(id)),
-                ty: signature,
-                span,
-            }),
-            arguments,
-        ))
     }
 
     /// Value-taking adapter for first-class method values (`let f = Add.add`, partial applications)
@@ -2095,4 +1790,1379 @@ pub(crate) fn builtin_instance_by_type(class: &str, ty: &Type) -> Option<bool> {
         }
         _ => return None,
     })
+}
+
+trait SpecializeSink {
+    fn templates(&self) -> &[CheckedFunction];
+    fn classes(&self) -> &Classes;
+    fn names(&self) -> &Names;
+    fn types(&self) -> &TypeContext<'_>;
+    fn drop_cache(&self) -> &DropCache;
+    fn set_current(&mut self, origin: FunctionOrigin);
+    fn record_callee(&mut self, callee: usize);
+    fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic>;
+    fn borrowed_arithmetic_adapter(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        target_template: usize,
+        target_args: Vec<Type>,
+        span: Span,
+    ) -> Result<usize, Diagnostic>;
+    fn intrinsic_function(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        span: Span,
+    ) -> Result<usize, Diagnostic>;
+    fn quoted_display_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic>;
+    fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic>;
+    fn dyn_of(&mut self, instance: &BuiltinInstance, span: Span) -> Result<(), Diagnostic>;
+}
+
+struct SeqSink<'a, 'b> {
+    specializer: &'b mut Specializer<'a>,
+    callees: BTreeSet<usize>,
+}
+
+impl SpecializeSink for SeqSink<'_, '_> {
+    fn templates(&self) -> &[CheckedFunction] {
+        &self.specializer.templates
+    }
+
+    fn classes(&self) -> &Classes {
+        self.specializer.classes
+    }
+
+    fn names(&self) -> &Names {
+        self.specializer.names
+    }
+
+    fn types(&self) -> &TypeContext<'_> {
+        &self.specializer.types
+    }
+
+    fn drop_cache(&self) -> &DropCache {
+        &self.specializer.drop_cache
+    }
+
+    fn set_current(&mut self, origin: FunctionOrigin) {
+        self.specializer.current = origin;
+    }
+
+    fn record_callee(&mut self, callee: usize) {
+        self.callees.insert(callee);
+    }
+
+    fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic> {
+        self.specializer.request(id, types, span)
+    }
+
+    fn borrowed_arithmetic_adapter(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        target_template: usize,
+        target_args: Vec<Type>,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        self.specializer.borrowed_arithmetic_adapter(
+            class,
+            method,
+            ty,
+            target_template,
+            target_args,
+            span,
+        )
+    }
+
+    fn intrinsic_function(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        self.specializer.intrinsic_function(class, method, ty, span)
+    }
+
+    fn quoted_display_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        self.specializer.quoted_display_function(ty, span)
+    }
+
+    fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        self.specializer.string_function(ty, span)
+    }
+
+    fn dyn_of(&mut self, instance: &BuiltinInstance, span: Span) -> Result<(), Diagnostic> {
+        self.specializer.dyn_of(instance, span)
+    }
+}
+
+enum PendingEvent {
+    Request {
+        id: usize,
+        types: Vec<Type>,
+        span: Span,
+    },
+    BorrowedArithmeticAdapter {
+        class: usize,
+        method: usize,
+        ty: Type,
+        target_template: usize,
+        target_args: Vec<Type>,
+        span: Span,
+    },
+    IntrinsicFunction {
+        class: usize,
+        method: usize,
+        ty: Type,
+        span: Span,
+    },
+    QuotedDisplay {
+        ty: Type,
+        span: Span,
+    },
+    ToString {
+        ty: Type,
+        span: Span,
+    },
+    DynUpcast {
+        source: DynType,
+        target: DynType,
+    },
+    DynOf {
+        instance: BuiltinInstance,
+        span: Span,
+    },
+}
+
+struct ParallelOutcome {
+    origin: FunctionOrigin,
+    events: Vec<PendingEvent>,
+    callees: BTreeSet<usize>,
+    result: Result<(CheckedFunction, DropCollector), Diagnostic>,
+}
+
+#[derive(Default)]
+struct BatchLimitTracker {
+    new_requests: BTreeSet<(usize, Vec<Type>)>,
+    new_adapters: BTreeSet<(usize, usize, Type)>,
+    new_intrinsics: BTreeSet<(usize, usize, Type)>,
+    new_quoted: BTreeSet<Type>,
+    new_to_strings: BTreeSet<Type>,
+    added_count: usize,
+    saw_dyn_of: bool,
+}
+
+impl BatchLimitTracker {
+    /// Returns `true` when replaying `events` at `instance` is guaranteed to fail with a
+    /// specialization-limit or lineage-growth diagnostic, allowing `ordered_for_each` to stop
+    /// scheduling later frontier chunks immediately.
+    fn exceeds_limits(
+        &mut self,
+        specializer: &Specializer<'_>,
+        instance: usize,
+        events: &[PendingEvent],
+    ) -> bool {
+        let ceiling = specializer.base_count + specializer.limits.total;
+        for event in events {
+            match event {
+                PendingEvent::Request { id, types, .. } => {
+                    let key = (*id, types.clone());
+                    if !specializer.keys.contains_key(&key) && self.new_requests.insert(key) {
+                        if !self.saw_dyn_of {
+                            let size = types
+                                .iter()
+                                .map(|ty| type_size(ty).unwrap_or(usize::MAX))
+                                .fold(0, usize::saturating_add);
+                            let mut growth = 0;
+                            let mut ancestor = Some(instance);
+                            for _ in 0..MAX_LINEAGE_WALK {
+                                let Some(index) = ancestor else {
+                                    break;
+                                };
+                                let (parent, ancestor_size) = specializer.lineage[index];
+                                growth += usize::from(
+                                    specializer.requests[index].0 == *id && ancestor_size < size,
+                                );
+                                ancestor = parent;
+                            }
+                            if growth > specializer.limits.depth {
+                                return true;
+                            }
+                        }
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::BorrowedArithmeticAdapter {
+                    class, method, ty, ..
+                } => {
+                    let key = (*class, *method, ty.clone());
+                    if !specializer.arithmetic_adapters.contains_key(&key)
+                        && self.new_adapters.insert(key)
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::IntrinsicFunction {
+                    class, method, ty, ..
+                } => {
+                    let key = (*class, *method, ty.clone());
+                    if !specializer.intrinsics.contains_key(&key) && self.new_intrinsics.insert(key)
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::QuotedDisplay { ty, .. } => {
+                    if !specializer.quoted_displays.contains_key(ty)
+                        && self.new_quoted.insert(ty.clone())
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::ToString { ty, .. } => {
+                    if !specializer.to_strings.contains_key(ty)
+                        && self.new_to_strings.insert(ty.clone())
+                    {
+                        self.added_count += 1;
+                    }
+                }
+                PendingEvent::DynUpcast { .. } => {}
+                PendingEvent::DynOf { .. } => {
+                    self.saw_dyn_of = true;
+                }
+            }
+            if specializer.requests.len() + self.added_count > ceiling {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct ParallelSink<'a, 'b> {
+    snapshot: &'b Specializer<'a>,
+    current: FunctionOrigin,
+    events: Vec<PendingEvent>,
+    placeholder_count: usize,
+    local_requests: BTreeMap<(usize, Vec<Type>), usize>,
+    local_arithmetic_adapters: BTreeMap<(usize, usize, Type), usize>,
+    local_intrinsics: BTreeMap<(usize, usize, Type), usize>,
+    local_quoted_displays: BTreeMap<Type, usize>,
+    local_to_strings: BTreeMap<Type, usize>,
+    local_upcasts: BTreeSet<(DynType, DynType)>,
+    local_vtables: BTreeSet<(DynType, Type)>,
+    callees: BTreeSet<usize>,
+}
+
+impl<'a, 'b> ParallelSink<'a, 'b> {
+    fn new(snapshot: &'b Specializer<'a>, current: FunctionOrigin) -> Self {
+        Self {
+            snapshot,
+            current,
+            events: Vec::new(),
+            placeholder_count: 0,
+            local_requests: BTreeMap::new(),
+            local_arithmetic_adapters: BTreeMap::new(),
+            local_intrinsics: BTreeMap::new(),
+            local_quoted_displays: BTreeMap::new(),
+            local_to_strings: BTreeMap::new(),
+            local_upcasts: BTreeSet::new(),
+            local_vtables: BTreeSet::new(),
+            callees: BTreeSet::new(),
+        }
+    }
+
+    fn push_id_event(&mut self, event: PendingEvent) -> usize {
+        let index = self.placeholder_count;
+        self.placeholder_count += 1;
+        self.events.push(event);
+        LOCAL_PLACEHOLDER_BIT | index
+    }
+}
+
+impl SpecializeSink for ParallelSink<'_, '_> {
+    fn templates(&self) -> &[CheckedFunction] {
+        &self.snapshot.templates
+    }
+
+    fn classes(&self) -> &Classes {
+        self.snapshot.classes
+    }
+
+    fn names(&self) -> &Names {
+        self.snapshot.names
+    }
+
+    fn types(&self) -> &TypeContext<'_> {
+        &self.snapshot.types
+    }
+
+    fn drop_cache(&self) -> &DropCache {
+        &self.snapshot.drop_cache
+    }
+
+    fn set_current(&mut self, origin: FunctionOrigin) {
+        self.current = origin;
+    }
+
+    fn record_callee(&mut self, callee: usize) {
+        self.callees.insert(callee);
+    }
+
+    fn request(&mut self, id: usize, types: Vec<Type>, span: Span) -> Result<usize, Diagnostic> {
+        for ty in &types {
+            require_concrete(ty, span)?;
+        }
+        let key = (id, types);
+        if let Some(&spec_id) = self.snapshot.keys.get(&key) {
+            return Ok(spec_id);
+        }
+        if let Some(&placeholder) = self.local_requests.get(&key) {
+            return Ok(placeholder);
+        }
+        let placeholder = self.push_id_event(PendingEvent::Request {
+            id: key.0,
+            types: key.1.clone(),
+            span,
+        });
+        self.local_requests.insert(key, placeholder);
+        Ok(placeholder)
+    }
+
+    fn borrowed_arithmetic_adapter(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        target_template: usize,
+        target_args: Vec<Type>,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        let key = (class, method, ty.clone());
+        if let Some(&tpl_id) = self.snapshot.arithmetic_adapters.get(&key) {
+            return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
+        }
+        if let Some(&placeholder) = self.local_arithmetic_adapters.get(&key) {
+            return Ok(placeholder);
+        }
+        let _ = self.snapshot.classes.declarations[class].methods[method].signature(span)?;
+        let placeholder = self.push_id_event(PendingEvent::BorrowedArithmeticAdapter {
+            class,
+            method,
+            ty: ty.clone(),
+            target_template,
+            target_args,
+            span,
+        });
+        self.local_arithmetic_adapters.insert(key, placeholder);
+        Ok(placeholder)
+    }
+
+    fn intrinsic_function(
+        &mut self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        let key = (class, method, ty.clone());
+        if let Some(&tpl_id) = self.snapshot.intrinsics.get(&key) {
+            return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
+        }
+        if let Some(&placeholder) = self.local_intrinsics.get(&key) {
+            return Ok(placeholder);
+        }
+        let _ = self.snapshot.classes.declarations[class].methods[method].signature(span)?;
+        let placeholder = self.push_id_event(PendingEvent::IntrinsicFunction {
+            class,
+            method,
+            ty: ty.clone(),
+            span,
+        });
+        self.local_intrinsics.insert(key, placeholder);
+        Ok(placeholder)
+    }
+
+    fn quoted_display_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        if let Some(&tpl_id) = self.snapshot.quoted_displays.get(ty) {
+            return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
+        }
+        if let Some(&placeholder) = self.local_quoted_displays.get(ty) {
+            return Ok(placeholder);
+        }
+        let placeholder = self.push_id_event(PendingEvent::QuotedDisplay {
+            ty: ty.clone(),
+            span,
+        });
+        self.local_quoted_displays.insert(ty.clone(), placeholder);
+        Ok(placeholder)
+    }
+
+    fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        if let Some(&tpl_id) = self.snapshot.to_strings.get(ty) {
+            return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
+        }
+        if let Some(&placeholder) = self.local_to_strings.get(ty) {
+            return Ok(placeholder);
+        }
+        let placeholder = self.push_id_event(PendingEvent::ToString {
+            ty: ty.clone(),
+            span,
+        });
+        self.local_to_strings.insert(ty.clone(), placeholder);
+        Ok(placeholder)
+    }
+
+    fn dyn_of(&mut self, instance: &BuiltinInstance, span: Span) -> Result<(), Diagnostic> {
+        let [value, Type::Dyn(target)] = instance.types.as_slice() else {
+            unreachable!("Dyn.of stores a value in a dyn type")
+        };
+        let key = target.vtable_key();
+        if !target.borrowed && value.carries_loans(&self.snapshot.types) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::DynHoldsBorrowWithoutRegion,
+                format!(
+                    "a dyn value without a region cannot hold borrowed data, and {} holds borrows; store an owned value, or name a region, as in 'dyn Shapes.Shape {{r}}'",
+                    value.display(&self.snapshot.types)
+                ),
+                span,
+            ));
+        }
+        if let Type::Dyn(source) = value
+            && self.snapshot.classes.upcasts(source, target)
+        {
+            let source = source.vtable_key();
+            if source != key
+                && !self
+                    .snapshot
+                    .upcasts
+                    .contains(&(source.clone(), key.clone()))
+                && self.local_upcasts.insert((source.clone(), key.clone()))
+            {
+                self.events.push(PendingEvent::DynUpcast {
+                    source,
+                    target: key,
+                });
+            }
+            return Ok(());
+        }
+        if value.reaches_exclusive(&self.snapshot.types) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::DynHoldsExclusiveBorrow,
+                format!(
+                    "a dyn value cannot hold exclusive borrows, and {} holds one; store an owned value",
+                    value.display(&self.snapshot.types)
+                ),
+                span,
+            ));
+        }
+        let vtable_key = (key.clone(), value.clone());
+        if self.snapshot.vtables.contains_key(&vtable_key)
+            || self.local_vtables.contains(&vtable_key)
+        {
+            return Ok(());
+        }
+        self.local_vtables.insert(vtable_key);
+        self.events.push(PendingEvent::DynOf {
+            instance: instance.clone(),
+            span,
+        });
+        Ok(())
+    }
+}
+
+fn replay_events(
+    specializer: &mut Specializer<'_>,
+    events: Vec<PendingEvent>,
+) -> Result<Vec<usize>, Diagnostic> {
+    let mut resolved = Vec::new();
+    for event in events {
+        match event {
+            PendingEvent::Request { id, types, span } => {
+                resolved.push(specializer.request(id, types, span)?);
+            }
+            PendingEvent::BorrowedArithmeticAdapter {
+                class,
+                method,
+                ty,
+                target_template,
+                target_args,
+                span,
+            } => {
+                resolved.push(specializer.borrowed_arithmetic_adapter(
+                    class,
+                    method,
+                    &ty,
+                    target_template,
+                    target_args,
+                    span,
+                )?);
+            }
+            PendingEvent::IntrinsicFunction {
+                class,
+                method,
+                ty,
+                span,
+            } => {
+                resolved.push(specializer.intrinsic_function(class, method, &ty, span)?);
+            }
+            PendingEvent::QuotedDisplay { ty, span } => {
+                resolved.push(specializer.quoted_display_function(&ty, span)?);
+            }
+            PendingEvent::ToString { ty, span } => {
+                resolved.push(specializer.string_function(&ty, span)?);
+            }
+            PendingEvent::DynUpcast { source, target } => {
+                specializer.upcasts.insert((source, target));
+            }
+            PendingEvent::DynOf { instance, span } => {
+                specializer.dyn_of(&instance, span)?;
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn patch_placeholders(expression: &mut TypedExpr, resolved: &[usize]) {
+    if let TypedExprKind::Function(FunctionRef::User(id)) = &mut expression.kind
+        && (*id & LOCAL_PLACEHOLDER_BIT) != 0
+    {
+        *id = resolved[*id & !LOCAL_PLACEHOLDER_BIT];
+    }
+    let _ = expression.try_for_each_child_mut(&mut |child| {
+        patch_placeholders(child, resolved);
+        Ok(())
+    });
+}
+
+fn resolve_member_target(
+    names: &Names,
+    templates: &[CheckedFunction],
+    types_ctx: &TypeContext<'_>,
+    member: &MemberConstraint,
+) -> Result<(usize, Vec<Type>), Diagnostic> {
+    let id = names.member_function(
+        &member.module,
+        &member.receiver,
+        &member.name,
+        types_ctx,
+        member.span,
+    )?;
+    let Some(expected) = &member.signature else {
+        return Ok((id, Vec::new()));
+    };
+    let target = &templates[id];
+    let mut inference = Inference::default();
+    let types: Vec<_> = target
+        .type_parameters
+        .iter()
+        .map(|_| inference.fresh())
+        .collect();
+    let substitutions = target
+        .type_parameters
+        .iter()
+        .cloned()
+        .zip(types.clone())
+        .collect();
+    let mut actual = substitute(
+        &Type::function_with_conventions(
+            target.signature.parameters.clone(),
+            target.signature.result.clone(),
+            Vec::new(),
+            target.origin.pure,
+        ),
+        &substitutions,
+    );
+    if actual.function_purity() == Some(true) && expected.function_purity() == Some(false) {
+        actual.set_function_purity(false);
+    }
+    inference.unify(&actual, expected, types_ctx, member.span)?;
+    let types: Vec<_> = types.iter().map(|ty| inference.resolve(ty)).collect();
+    for ty in &types {
+        require_concrete(ty, member.span)?;
+    }
+    Ok((id, types))
+}
+
+#[derive(Debug)]
+pub(in crate::check) struct DropNode {
+    pub(in crate::check) own: Box<[Type]>,
+    pub(in crate::check) children: Box<[Arc<DropNode>]>,
+}
+
+pub(in crate::check) type DropCache = RwLock<BTreeMap<Type, Option<Arc<DropNode>>>>;
+
+#[derive(Default)]
+struct DropCollector {
+    seen_nodes: BTreeSet<usize>,
+    roots: Vec<Arc<DropNode>>,
+}
+
+impl DropCollector {
+    fn record(&mut self, ty: &Type, types: &TypeContext<'_>, cache: &DropCache) {
+        if let Some(node) = resolve_cached_drop_node(ty, types, cache)
+            && self.seen_nodes.insert(Arc::as_ptr(&node) as usize)
+        {
+            self.roots.push(node);
+        }
+    }
+
+    fn drain_into(
+        self,
+        emitted_nodes: &mut BTreeSet<usize>,
+        emitted_types: &mut BTreeSet<Type>,
+        found: &mut BTreeSet<Type>,
+    ) {
+        let mut stack = self.roots;
+        while let Some(node) = stack.pop() {
+            if !emitted_nodes.insert(Arc::as_ptr(&node) as usize) {
+                continue;
+            }
+            for ty in &node.own {
+                if emitted_types.insert(ty.clone()) {
+                    found.insert(ty.clone());
+                }
+            }
+            for child in &node.children {
+                stack.push(Arc::clone(child));
+            }
+        }
+    }
+}
+
+fn owned_drop_children(ty: &Type, types: &TypeContext<'_>) -> Vec<Type> {
+    let mut out = Vec::new();
+    match ty {
+        Type::Record(id, arguments) => {
+            for field in types.record_fields(*id, arguments) {
+                if may_hold_drop_component(&field) {
+                    out.push(field);
+                }
+            }
+        }
+        Type::Union(id, arguments) => {
+            for payload in types.union_payloads(*id, arguments).into_iter().flatten() {
+                if may_hold_drop_component(&payload) {
+                    out.push(payload);
+                }
+            }
+        }
+        Type::Tuple(elements) => {
+            for elem in elements {
+                if may_hold_drop_component(elem) {
+                    out.push(elem.clone());
+                }
+            }
+        }
+        Type::Array(element) | Type::List(element) | Type::Vec(element) | Type::Once(element)
+            if may_hold_drop_component(element) =>
+        {
+            out.push((**element).clone());
+        }
+        // The last strong pointer drops the shared value (C10).
+        Type::Shared(element, kind) if !kind.weak() && may_hold_drop_component(element) => {
+            out.push((**element).clone());
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Computes and memoizes the `DropNode` DAG for `ty` and every uncached owned descendant it
+/// reaches using iterative Tarjan SCC. Types with no transitive `Drop` components cache `None`,
+/// non-`Drop` wrappers with a single non-empty child reuse that child's `Arc<DropNode>` directly,
+/// and multi-child or `Drop`-implementing SCCs store only their own `Drop` types plus child `Arc`
+/// edges so cache memory stays `O(V + E)` rather than `O(N * M)`.
+pub(in crate::check) fn resolve_cached_drop_node(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    cache: &DropCache,
+) -> Option<Arc<DropNode>> {
+    if !may_hold_drop_component(ty) {
+        return None;
+    }
+    if let Some(cached) = cache
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(ty)
+        .cloned()
+    {
+        return cached;
+    }
+
+    struct PoppedScc {
+        members: Vec<Type>,
+        own_drops: Vec<Type>,
+        external_children: Vec<Type>,
+    }
+
+    let mut local_resolved: BTreeSet<Type> = BTreeSet::new();
+    let is_resolved = |candidate: &Type, resolved: &BTreeSet<Type>| -> bool {
+        resolved.contains(candidate)
+            || cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(candidate)
+    };
+
+    let mut nodes: Vec<Type> = Vec::new();
+    let mut node_ids: BTreeMap<Type, usize> = BTreeMap::new();
+    let mut index_of: Vec<usize> = Vec::new();
+    let mut lowlink: Vec<usize> = Vec::new();
+    let mut on_stack: Vec<bool> = Vec::new();
+    let mut parent_of: Vec<Option<usize>> = Vec::new();
+    let mut children_of: Vec<Vec<Type>> = Vec::new();
+    let mut scc_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut popped_sccs: Vec<PoppedScc> = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    let push_node = |node_ty: Type,
+                     parent: Option<usize>,
+                     nodes: &mut Vec<Type>,
+                     node_ids: &mut BTreeMap<Type, usize>,
+                     index_of: &mut Vec<usize>,
+                     lowlink: &mut Vec<usize>,
+                     on_stack: &mut Vec<bool>,
+                     parent_of: &mut Vec<Option<usize>>,
+                     children_of: &mut Vec<Vec<Type>>,
+                     scc_stack: &mut Vec<usize>,
+                     call_stack: &mut Vec<(usize, usize)>| {
+        let id = nodes.len();
+        let children = owned_drop_children(&node_ty, types);
+        node_ids.insert(node_ty.clone(), id);
+        nodes.push(node_ty);
+        index_of.push(id);
+        lowlink.push(id);
+        on_stack.push(true);
+        parent_of.push(parent);
+        children_of.push(children);
+        scc_stack.push(id);
+        call_stack.push((id, 0));
+    };
+
+    push_node(
+        ty.clone(),
+        None,
+        &mut nodes,
+        &mut node_ids,
+        &mut index_of,
+        &mut lowlink,
+        &mut on_stack,
+        &mut parent_of,
+        &mut children_of,
+        &mut scc_stack,
+        &mut call_stack,
+    );
+
+    while let Some((u, child_pos)) = call_stack.pop() {
+        if child_pos < children_of[u].len() {
+            call_stack.push((u, child_pos + 1));
+            let child_ty = children_of[u][child_pos].clone();
+            if is_resolved(&child_ty, &local_resolved) {
+                continue;
+            }
+            if let Some(&v) = node_ids.get(&child_ty) {
+                if on_stack[v] {
+                    lowlink[u] = lowlink[u].min(index_of[v]);
+                }
+            } else {
+                push_node(
+                    child_ty,
+                    Some(u),
+                    &mut nodes,
+                    &mut node_ids,
+                    &mut index_of,
+                    &mut lowlink,
+                    &mut on_stack,
+                    &mut parent_of,
+                    &mut children_of,
+                    &mut scc_stack,
+                    &mut call_stack,
+                );
+            }
+        } else {
+            if lowlink[u] == index_of[u] {
+                let mut component = Vec::new();
+                while let Some(w) = scc_stack.pop() {
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == u {
+                        break;
+                    }
+                }
+                let member_set: BTreeSet<Type> =
+                    component.iter().map(|&w| nodes[w].clone()).collect();
+                let mut own_drops = BTreeSet::new();
+                let mut external_children = BTreeSet::new();
+                for &w in &component {
+                    if nodes[w].has_user_drop(types) {
+                        own_drops.insert(nodes[w].clone());
+                    }
+                    for child_ty in &children_of[w] {
+                        if !member_set.contains(child_ty) {
+                            external_children.insert(child_ty.clone());
+                        }
+                    }
+                }
+                for member_ty in &member_set {
+                    local_resolved.insert(member_ty.clone());
+                }
+                popped_sccs.push(PoppedScc {
+                    members: member_set.into_iter().collect(),
+                    own_drops: own_drops.into_iter().collect(),
+                    external_children: external_children.into_iter().collect(),
+                });
+            }
+            if let Some(p) = parent_of[u] {
+                lowlink[p] = lowlink[p].min(lowlink[u]);
+            }
+        }
+    }
+
+    let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+    for scc in popped_sccs {
+        if scc.members.iter().all(|member| guard.contains_key(member)) {
+            continue;
+        }
+        let mut child_nodes: Vec<Arc<DropNode>> = Vec::new();
+        if scc.external_children.len() <= 1 {
+            if let Some(child_ty) = scc.external_children.first()
+                && let Some(Some(child_arc)) = guard.get(child_ty)
+            {
+                child_nodes.push(Arc::clone(child_arc));
+            }
+        } else {
+            let mut seen_ptrs =
+                std::collections::HashSet::with_capacity(scc.external_children.len());
+            for child_ty in &scc.external_children {
+                if let Some(Some(child_arc)) = guard.get(child_ty)
+                    && seen_ptrs.insert(Arc::as_ptr(child_arc) as usize)
+                {
+                    child_nodes.push(Arc::clone(child_arc));
+                }
+            }
+        }
+        let node = if scc.own_drops.is_empty() && child_nodes.is_empty() {
+            None
+        } else if scc.own_drops.is_empty() && child_nodes.len() == 1 {
+            Some(child_nodes.pop().unwrap())
+        } else {
+            Some(Arc::new(DropNode {
+                own: scc.own_drops.into_boxed_slice(),
+                children: child_nodes.into_boxed_slice(),
+            }))
+        };
+        for member_ty in scc.members {
+            guard.entry(member_ty).or_insert_with(|| node.clone());
+        }
+    }
+    guard.get(ty).cloned().flatten()
+}
+
+fn instantiate_body(
+    mut function: CheckedFunction,
+    types: &[Type],
+    instance: usize,
+    collect_drops: bool,
+    sink: &mut impl SpecializeSink,
+) -> Result<(CheckedFunction, DropCollector), Diagnostic> {
+    let substitutions: BTreeMap<_, _> = function
+        .type_parameters
+        .iter()
+        .cloned()
+        .zip(types.iter().cloned())
+        .collect();
+    if !types.is_empty() {
+        function.name = format!("{}.$mono.{instance}", function.name);
+        // The instances of a generic `@cpu` function keep its CPU levels (F08 Phase 3).
+        let cpu = function.origin.cpu;
+        let pure = function.origin.pure;
+        // A20: an instance is checked against the attributes of its declaration.
+        let asserts = function.origin.asserts;
+        let index_method = function.origin.index_method;
+        function.origin = function.origin.generated(instance);
+        function.origin.cpu = cpu;
+        function.origin.pure = pure;
+        function.origin.asserts = asserts;
+        function.origin.index_method = index_method;
+    }
+    for constraint in &function.constraints {
+        sink.classes().validate(
+            &Constraint {
+                class: constraint.class,
+                ty: substitute(&constraint.ty, &substitutions),
+                span: constraint.span,
+            },
+            sink.types(),
+        )?;
+    }
+    for member in &function.members {
+        let member = member.substituted(&substitutions, member.span);
+        resolve_member_target(sink.names(), sink.templates(), sink.types(), &member)?;
+    }
+    if !substitutions.is_empty() {
+        for parameter in &mut function.parameters {
+            substitute_in_place(&mut parameter.ty, &substitutions);
+        }
+        for param_ty in &mut function.signature.parameters {
+            substitute_in_place(param_ty, &substitutions);
+        }
+        substitute_in_place(&mut function.signature.result, &substitutions);
+    }
+    let types_ctx = *sink.types();
+    validate_size(&function.signature.as_type(), &types_ctx, function.span)?;
+    expression_types(&mut function.body, &mut |ty, span| {
+        substitute_in_place(ty, &substitutions);
+        require_concrete(ty, span)?;
+        validate_size(ty, &types_ctx, span)?;
+        Ok(())
+    })?;
+    walk(&mut function.body, &mut |expression| {
+        if let TypedExprKind::TypeFunction {
+            receiver,
+            name,
+            module,
+        } = &expression.kind
+        {
+            let member = MemberConstraint {
+                receiver: receiver.clone(),
+                name: name.clone(),
+                module: module.clone(),
+                signature: Some(expression.ty.clone()),
+                declared: false,
+                span: expression.span,
+            };
+            let (id, types) =
+                resolve_member_target(sink.names(), sink.templates(), &types_ctx, &member)?;
+            expression.kind = TypedExprKind::GenericFunction(id, types);
+        }
+        Ok(())
+    })?;
+    for (class, ty, span) in captures(&mut function.body, sink.classes(), &types_ctx, |id| {
+        sink.templates()[id].parameters.len()
+    })? {
+        sink.classes().validate(
+            &Constraint {
+                class: sink.classes().names[class],
+                ty,
+                span,
+            },
+            &types_ctx,
+        )?;
+    }
+    sink.set_current(function.origin.generated(instance));
+    lower_tree_with_sink(&mut function.body, sink)?;
+    let mut found_drops = DropCollector::default();
+    if collect_drops {
+        let types_ctx = *sink.types();
+        let drop_cache = sink.drop_cache();
+        for parameter in &function.parameters {
+            found_drops.record(&parameter.ty, &types_ctx, drop_cache);
+        }
+        found_drops.record(&function.signature.as_type(), &types_ctx, drop_cache);
+        expression_types(&mut function.body, &mut |ty, _| {
+            found_drops.record(ty, &types_ctx, drop_cache);
+            Ok(())
+        })?;
+    }
+    function.type_parameters.clear();
+    function.constraints.clear();
+    function.members.clear();
+    Ok((function, found_drops))
+}
+
+fn lower_tree_with_sink(
+    expression: &mut TypedExpr,
+    sink: &mut impl SpecializeSink,
+) -> Result<(), Diagnostic> {
+    // NC03 (D1-A): a direct full-argument call such as `Add.add a b` on a non-intrinsic type
+    // borrows its operands directly via `operator_call`, matching `a + b` without a value
+    // adapter wrapper or moving `a` and `b`.
+    if let TypedExprKind::Call(callee, arguments) = &mut expression.kind
+        && let TypedExprKind::Method(class, method, ty) = &callee.kind
+        && borrowed_arithmetic_class(&sink.classes().declarations[*class].name)
+        && !sink.classes().intrinsic(*class, ty, sink.types())
+        && arguments.len()
+            == sink.classes().declarations[*class].methods[*method]
+                .signature(expression.span)?
+                .parameters
+                .len()
+    {
+        let class = *class;
+        let method = *method;
+        let ty = ty.clone();
+        for argument in arguments.iter_mut() {
+            lower_tree_with_sink(argument, sink)?;
+        }
+        let args = std::mem::take(arguments);
+        expression.kind = operator_call_with_sink(sink, class, method, &ty, args, expression.span)?;
+        return Ok(());
+    }
+    expression.try_for_each_child_mut(&mut |child| lower_tree_with_sink(child, sink))?;
+    lower_node_with_sink(expression, sink)
+}
+
+fn lower_node_with_sink(
+    expression: &mut TypedExpr,
+    sink: &mut impl SpecializeSink,
+) -> Result<(), Diagnostic> {
+    use TypedExprKind::*;
+    let replacement = match &expression.kind {
+        Function(FunctionRef::User(id)) => {
+            let spec_id = sink.request(*id, Vec::new(), expression.span)?;
+            sink.record_callee(spec_id);
+            Some(Function(FunctionRef::User(spec_id)))
+        }
+        GenericFunction(id, types) => {
+            let spec_id = sink.request(*id, types.clone(), expression.span)?;
+            sink.record_callee(spec_id);
+            Some(Function(FunctionRef::User(spec_id)))
+        }
+        Method(class, method, ty) => {
+            // F15: a generic function's `Monoid` method gets its concrete receiver only here.
+            if sink.classes().declarations[*class].name == MONOID_CLASS {
+                if ty.holds_float(sink.types()) {
+                    return Err(monoid_float(ty, sink.types(), expression.span));
+                }
+                if let Some(diag) = monoid_inexact_product(ty, sink.types(), expression.span) {
+                    return Err(diag);
+                }
+            }
+            if let Some((function, arguments)) =
+                sink.classes()
+                    .resolved_method(*class, *method, ty, sink.types())
+            {
+                let arguments = if sink.classes().declarations[*class].arity > 0 {
+                    let target = &sink.templates()[function];
+                    let mut inference = Inference::default();
+                    let variables: Vec<_> = target
+                        .type_parameters
+                        .iter()
+                        .map(|_| inference.fresh())
+                        .collect();
+                    let substitutions = target
+                        .type_parameters
+                        .iter()
+                        .cloned()
+                        .zip(variables.iter().cloned())
+                        .collect();
+                    inference.unify(
+                        &substitute(&target.signature.as_type(), &substitutions),
+                        &expression.ty,
+                        sink.types(),
+                        expression.span,
+                    )?;
+                    variables.iter().map(|ty| inference.resolve(ty)).collect()
+                } else {
+                    arguments
+                };
+                let spec_id =
+                    if borrowed_arithmetic_class(&sink.classes().declarations[*class].name) {
+                        sink.borrowed_arithmetic_adapter(
+                            *class,
+                            *method,
+                            ty,
+                            function,
+                            arguments,
+                            expression.span,
+                        )?
+                    } else {
+                        sink.request(function, arguments, expression.span)?
+                    };
+                sink.record_callee(spec_id);
+                Some(Function(FunctionRef::User(spec_id)))
+            } else {
+                // Intrinsic method values get ordinary monomorphic wrappers as well.
+                let id = sink.intrinsic_function(*class, *method, ty, expression.span)?;
+                sink.record_callee(id);
+                Some(Function(FunctionRef::User(id)))
+            }
+        }
+        Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::DisplayQuoted
+                && !matches!(
+                    instance.types[0],
+                    Type::String | Type::Utf8String | Type::Char | Type::Utf8Char
+                ) =>
+        {
+            let class = sink.classes().names["Display"];
+            let function = if sink.classes().anonymous_union(&instance.types[0]) {
+                // A26: the payload keeps its quotes, which `Display.display` drops.
+                let ty = instance.types[0].clone();
+                sink.quoted_display_function(&ty, expression.span)?
+            } else if let Some((function, arguments)) =
+                sink.classes()
+                    .resolved_method(class, 0, &instance.types[0], sink.types())
+            {
+                sink.request(function, arguments, expression.span)?
+            } else {
+                sink.intrinsic_function(class, 0, &instance.types[0], expression.span)?
+            };
+            sink.record_callee(function);
+            Some(Function(FunctionRef::User(function)))
+        }
+        Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::ToString
+                && !sink.classes().intrinsic(
+                    sink.classes().names["Display"],
+                    &instance.types[0],
+                    sink.types(),
+                ) =>
+        {
+            let id = sink.string_function(&instance.types[0], expression.span)?;
+            sink.record_callee(id);
+            Some(Function(FunctionRef::User(id)))
+        }
+        Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf => {
+            let instance = instance.clone();
+            sink.dyn_of(&instance, expression.span)?;
+            None
+        }
+        GenericInteger(value, negative) => Some(
+            Checker::integer_literal(
+                *value,
+                None,
+                Some(&expression.ty),
+                *negative,
+                expression.span,
+                sink.types(),
+            )?
+            .0,
+        ),
+        Unary(UnaryOp::Negate, operand)
+            if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_rational() =>
+        {
+            let GenericFloat(value) = &operand.kind else {
+                unreachable!()
+            };
+            let Type::Rational(bits) = expression.ty else {
+                unreachable!()
+            };
+            Some(Rational(Box::new(crate::numeric::rational_literal(
+                value,
+                bits,
+                true,
+                expression.span,
+            )?)))
+        }
+        GenericFloat(value) if expression.ty.is_rational() => {
+            let Type::Rational(bits) = expression.ty else {
+                unreachable!()
+            };
+            Some(Rational(Box::new(crate::numeric::rational_literal(
+                value,
+                bits,
+                false,
+                expression.span,
+            )?)))
+        }
+        Unary(UnaryOp::Negate, operand)
+            if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_fixed_point() =>
+        {
+            let GenericFloat(value) = &operand.kind else {
+                unreachable!()
+            };
+            let (bits, scale) = expression
+                .ty
+                .fixed_point_scale()
+                .expect("specialized fixed-point has concrete scale");
+            Some(Int(crate::numeric::fixed_point_literal(
+                value,
+                bits,
+                scale,
+                true,
+                expression.span,
+            )?))
+        }
+        GenericFloat(value) if expression.ty.is_fixed_point() => {
+            let (bits, scale) = expression
+                .ty
+                .fixed_point_scale()
+                .expect("specialized fixed-point has concrete scale");
+            Some(Int(crate::numeric::fixed_point_literal(
+                value,
+                bits,
+                scale,
+                false,
+                expression.span,
+            )?))
+        }
+        GenericFloat(value) => Some(Float(crate::numeric::float_literal(
+            value,
+            &expression.ty,
+            expression.span,
+        )?)),
+        Binary(operator, left, right)
+            if !matches!(operator, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
+        {
+            let (class, method) = sink.classes().operation(Operation::Binary(*operator));
+            if sink.classes().intrinsic(class, &left.ty, sink.types()) {
+                if !(*operator == BinaryOp::Add && left.ty.is_string())
+                    && (matches!(left.kind, TypedExprKind::ReferenceOperand(_))
+                        || matches!(right.kind, TypedExprKind::ReferenceOperand(_)))
+                {
+                    let unwrap_ref_op = |op: &TypedExpr| {
+                        if let TypedExprKind::ReferenceOperand(inner) = &op.kind {
+                            TypedExpr {
+                                kind: TypedExprKind::Dereference(inner.clone()),
+                                ty: op.ty.clone(),
+                                span: op.span,
+                            }
+                        } else {
+                            op.clone()
+                        }
+                    };
+                    Some(Binary(
+                        *operator,
+                        Box::new(unwrap_ref_op(left)),
+                        Box::new(unwrap_ref_op(right)),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                Some(operator_call_with_sink(
+                    sink,
+                    class,
+                    method,
+                    &left.ty,
+                    vec![(**left).clone(), (**right).clone()],
+                    expression.span,
+                )?)
+            }
+        }
+        Unary(operator, operand) if *operator != UnaryOp::Not => {
+            let (class, method) = sink.classes().operation(Operation::Unary(*operator));
+            if sink.classes().intrinsic(class, &operand.ty, sink.types()) {
+                if let TypedExprKind::ReferenceOperand(inner) = &operand.kind {
+                    Some(Unary(
+                        *operator,
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Dereference(inner.clone()),
+                            ty: operand.ty.clone(),
+                            span: operand.span,
+                        }),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                Some(operator_call_with_sink(
+                    sink,
+                    class,
+                    method,
+                    &operand.ty,
+                    vec![(**operand).clone()],
+                    expression.span,
+                )?)
+            }
+        }
+        _ => None,
+    };
+    if let Some(kind) = replacement {
+        expression.kind = kind;
+    }
+    Ok(())
+}
+
+fn operator_call_with_sink(
+    sink: &mut impl SpecializeSink,
+    class: usize,
+    method: usize,
+    ty: &Type,
+    arguments: Vec<TypedExpr>,
+    span: Span,
+) -> Result<TypedExprKind, Diagnostic> {
+    let declaration = &sink.classes().declarations[class];
+    let borrowed_arith = borrowed_arithmetic_class(&declaration.name)
+        && !sink.classes().intrinsic(class, ty, sink.types());
+    let borrows_operands = matches!(declaration.name.as_str(), "Eq" | "Ord") || borrowed_arith;
+    let template_sig = declaration.methods[method].signature(span)?;
+    let subs = BTreeMap::from([(declaration.variable.clone(), ty.clone())]);
+    let signature = if borrowed_arith {
+        Type::function(
+            template_sig
+                .parameters
+                .iter()
+                .map(|p| Type::Reference(Box::new(substitute(p, &subs)), false))
+                .collect(),
+            substitute(&template_sig.result, &subs),
+        )
+    } else {
+        substitute(&template_sig.as_type(), &subs)
+    };
+    let id = if sink.classes().structural(class, ty) {
+        sink.intrinsic_function(class, method, ty, span)?
+    } else {
+        let (function, types) = sink
+            .classes()
+            .resolved_method(class, method, ty, sink.types())
+            .ok_or_else(|| {
+                Diagnostic::of(
+                    DiagnosticKind::NoInstanceForOperator,
+                    "no instance for this operator",
+                    span,
+                )
+            })?;
+        sink.request(function, types, span)?
+    };
+    sink.record_callee(id);
+    let arguments = if borrows_operands {
+        arguments
+            .into_iter()
+            .map(|argument| {
+                let arg_ty = argument.ty.clone();
+                let arg_span = argument.span;
+                if let TypedExprKind::ReferenceOperand(inner) = argument.kind {
+                    TypedExpr {
+                        ty: Type::Reference(Box::new(arg_ty.clone()), false),
+                        span: arg_span,
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Dereference(inner),
+                                ty: arg_ty,
+                                span: arg_span,
+                            }),
+                            false,
+                        ),
+                    }
+                } else {
+                    TypedExpr {
+                        ty: Type::Reference(Box::new(arg_ty), false),
+                        span: arg_span,
+                        kind: TypedExprKind::BorrowOperand(Box::new(argument)),
+                    }
+                }
+            })
+            .collect()
+    } else {
+        arguments
+            .into_iter()
+            .map(|argument| {
+                if let TypedExprKind::ReferenceOperand(inner) = argument.kind {
+                    TypedExpr {
+                        kind: TypedExprKind::Dereference(inner),
+                        ty: argument.ty,
+                        span: argument.span,
+                    }
+                } else {
+                    argument
+                }
+            })
+            .collect()
+    };
+    Ok(TypedExprKind::Call(
+        Box::new(TypedExpr {
+            kind: TypedExprKind::Function(FunctionRef::User(id)),
+            ty: signature,
+            span,
+        }),
+        arguments,
+    ))
 }

@@ -316,7 +316,34 @@ fn no_instance(class: &str, ty: &Type, types: &TypeContext<'_>) -> String {
     format!("no instance for {class}<{}>; {advice}", ty.display(types))
 }
 
+fn needs_substitution(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(_) | Type::Application(..) | Type::FnPtr(_) => true,
+        Type::Partial(partial) => partial.trailing.iter().any(needs_substitution),
+        Type::Array(element)
+        | Type::ArrayView(element)
+        | Type::FixedPoint(_, element)
+        | Type::List(element)
+        | Type::Vec(element)
+        | Type::Shared(element, _)
+        | Type::Once(element)
+        | Type::Reference(element, _) => needs_substitution(element),
+        Type::FixedArray(element, length) => {
+            needs_substitution(element) || needs_substitution(length)
+        }
+        Type::Tuple(elements) => elements.iter().any(needs_substitution),
+        Type::Function(parameters, result) => {
+            parameters.iter().any(needs_substitution) || needs_substitution(result)
+        }
+        Type::Record(_, args) | Type::Union(_, args) => args.iter().any(needs_substitution),
+        _ => false,
+    }
+}
+
 pub(super) fn substitute(ty: &Type, substitutions: &BTreeMap<String, Type>) -> Type {
+    if substitutions.is_empty() || !needs_substitution(ty) {
+        return ty.clone();
+    }
     map_type(ty, &mut |ty| match ty {
         Type::Variable(name) => substitutions
             .get(name)
@@ -324,6 +351,12 @@ pub(super) fn substitute(ty: &Type, substitutions: &BTreeMap<String, Type>) -> T
             .unwrap_or_else(|| ty.clone()),
         _ => ty.clone(),
     })
+}
+
+pub(super) fn substitute_in_place(ty: &mut Type, substitutions: &BTreeMap<String, Type>) {
+    if !substitutions.is_empty() && needs_substitution(ty) {
+        *ty = substitute(ty, substitutions);
+    }
 }
 
 pub(super) fn bounded_type(ty: &Type, span: Span) -> Result<(), Diagnostic> {

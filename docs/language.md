@@ -67,7 +67,7 @@ codegen unit（PB07・PB09・PB12）は、環境変数 `TSUZURI_CODEGEN_UNITS` �
 フロントエンドは不要な本体・局所値の複製と子列の確保を省き、型述語に private TypeId arena を使います。
 公開 AST と型の契約、宣言・子・診断・捕捉の順序、所有権規則、構文・CLI・資源上限は変わりません。
 型付き IR 全体の arena 移行は行っていません。
-フロントエンドは、構文解析・関数ごとの型検査・所有権の検査を複数のスレッドで実行できます（環境変数 `TSUZURI_THREADS`。
+フロントエンドは、構文解析・関数ごとの型検査・単相化・所有権の検査を複数のスレッドで実行できます（環境変数 `TSUZURI_THREADS`。
 [コンパイラのスレッド数](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)）。
 診断の順序・件数・上限、IR、キャッシュの内容はスレッド数で変わりません。
 
