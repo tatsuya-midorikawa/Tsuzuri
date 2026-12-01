@@ -200,7 +200,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB18 | [システムツール識別・自身ダイジェストのディスクメモ化と SHA-256 の共有・並列化](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) | P1 | M | G11, PB03, PB06 | done（Phase 1–2: `<cache>/tools/` stat 署名メモ化、SHA-256 圧縮ループ展開、ソース群並列ハッシュ化） |
 | PB19 | [`Project::load` の並列ファイル読み込みと UTF-8 検査](PB19-parallel-project-source-loading.md) | P2 | S | PB04, PB06 | todo |
 | PB20 | [依存パッケージ（`Tsuzuri.toml` `[dependencies]`）の事前解析要約・オブジェクトキャッシュ](PB20-dependency-package-analysis-and-object-cache.md) | P2 | XL | E04, G17, PB07, (PB11) | todo |
-| PB21 | [単相化本体生成（`polymorph::specialize`）の並列化と単発 CLI 終了時の `CheckedModule` 個別解放省略](PB21-parallel-monomorphization-and-cli-fast-exit.md) | P2 | M | PB02, PB04, PB06 | todo |
+| PB21 | [単相化本体生成（`polymorph::specialize`）の並列化と単発 CLI 終了時の `CheckedModule` 個別解放省略](_completed/PB21-parallel-monomorphization-and-cli-fast-exit.md) | P2 | M | PB02, PB04, PB06 | done（Phase 1–2: 単発 CLI 終了時の AST・テンプレート・`CheckedModule`・`Project` 一括退避と `polymorph::specialize_saving` の世代単位並列具体化。8 スレッド時の `specialize` 段は合成 1,000 mod で 883.7 → 190.2 ms、256×256 = 65,536 特殊化で 1,836.3 → 508.3 ms（1 スレッド比 0.321 倍）、`check` 壁時計時間は 1,000 mod で 2,633.0 → 1,818.0 ms・65,536 特殊化で 4,467.7 → 3,029.3 ms） |
 | PB22 | [巨大 LLVM IR 文字列に対する多重後処理スキャンの出力時統合](PB22-single-pass-ir-emission-without-post-scans.md) | P3 | M | PB03, (PB10) | todo |
 | PB23 | [macOS ローカル `-g` デバッグビルドにおける debug map（`LC_OSO`）活用と `dsymutil` の遅延・省略](PB23-macos-debug-map-lazy-dwarf.md) | P2 | M | G16, PB07 | todo |
 | PB24 | [Windows ホストの開発速度パリティ（CGU 分割・Named Pipe `serve`・`--backend fast` COFF 対応）](PB24-windows-host-build-velocity-parity.md) | P1 | XL | PB05, PB06, PB07, (PB09) | todo |
