@@ -353,7 +353,14 @@ jobs:
       # PB24: on win32-arm64 (where cranelift-object does not emit COFF), verify the clean E2000 diagnostic.
       - name: Fast backend E2000 on Arm64 (PB24)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.host == 'win32-arm64' }}
-        run: node tests/fast_backend.mjs target/release/tsuzuri.exe
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const assert = require("node:assert/strict");
+            const res = spawnSync("target/release/tsuzuri.exe", ["build", "examples/hello", "--backend", "fast", "-o", "target/arm64-fast-probe.exe"], { encoding: "utf8" });
+            assert.equal(res.status, 2, res.stderr);
+            assert.match(res.stderr, /error\[E2000\]: --backend fast is not available on windows-aarch64; use --backend llvm/);
+          '
       - name: Prebuilt runtime cache and fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/prebuilt_runtime.mjs target/release/tsuzuri.exe

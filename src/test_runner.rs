@@ -176,11 +176,6 @@ fn run_with_timeout(
             "--backend fast tests only the native target; use --backend llvm to test a WebAssembly target",
         ));
     }
-    BuildOptions {
-        backend: options.backend,
-        ..BuildOptions::default()
-    }
-    .validate_backend_availability()?;
     if options.backend == Backend::Fast
         && (options.cet_compat.is_some() || options.cf_guard.is_some())
     {

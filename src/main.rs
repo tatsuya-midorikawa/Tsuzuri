@@ -1987,7 +1987,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         lto: lto.unwrap_or_default(),
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
-    options.validate_without_backend_availability()?;
+    options.validate()?;
     let profile = match (profile_generate, profile_use) {
         (Some(_), Some(_)) => {
             return Err(command_line_error(
@@ -2003,11 +2003,6 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     };
     // The profile of an application bundle is the profile of the executable inside it (M15).
     profile.validate(options.bundle_executable())?;
-    if action != Action::Test {
-        options
-            .bundle_executable()
-            .validate_backend_availability()?;
-    }
     if let Some(error) = output.as_deref().and_then(|output| {
         driver::bindings_output_error(options.emit, output)
             .or_else(|| driver::app_output_error(options.emit, output))
@@ -4591,7 +4586,7 @@ fn cli(
         arguments.options = arguments.options.with_manifest_windows(&project.windows);
     }
     // Command-line values were validated during parsing, so only manifest values can fail here.
-    if let Err(mut error) = arguments.options.validate_without_backend_availability() {
+    if let Err(mut error) = arguments.options.validate() {
         // The diagnostic keeps its code and kind; the message names where the setting came from.
         error.message = format!(
             "{} (after applying the root package's [wasm])",
