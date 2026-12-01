@@ -306,7 +306,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [genDocsPath, rootDir, compilerPath] = process.argv.slice(1);
+const [genDocsPath, rootDir, compilerPath] = process.argv.slice(2);
 const mod = await import(pathToFileURL(genDocsPath).href);
 const tempOut = mkdtempSync(join(tmpdir(), "tz-audit-gendocs-"));
 try {
@@ -378,7 +378,7 @@ function checkSplitScripts(root, options = {}) {
     } else {
       const res = spawnSync(
         process.execPath,
-        ['--input-type=module', '-e', GEN_DOCS_ISOLATED_CHECK, genDocsAbs, root, compiler.path],
+        ['--input-type=module', '-e', GEN_DOCS_ISOLATED_CHECK, '--', '--isolated-check', genDocsAbs, root, compiler.path],
         {
           cwd: root,
           encoding: 'utf8',
