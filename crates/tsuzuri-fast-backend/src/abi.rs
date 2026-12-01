@@ -97,7 +97,28 @@ pub(crate) fn plan(
     params: &[(Ty, Ext)],
     external: bool,
 ) -> Res<Abi> {
-    plan_in(types, target, ret, ret_ext, params, external, false)
+    plan_in(types, target, ret, ret_ext, params, external, false, false)
+}
+
+pub(crate) fn plan_with_win64_xmm128(
+    types: &Types<'_>,
+    target: &Target,
+    ret: Ty,
+    ret_ext: Ext,
+    params: &[(Ty, Ext)],
+    external: bool,
+    win64_xmm128_ret: bool,
+) -> Res<Abi> {
+    plan_in(
+        types,
+        target,
+        ret,
+        ret_ext,
+        params,
+        external,
+        false,
+        win64_xmm128_ret,
+    )
 }
 
 /// The plan of a function that a `musttail` call enters or leaves (PM09): the tail convention of
@@ -111,9 +132,10 @@ pub(crate) fn plan_tail(
     ret_ext: Ext,
     params: &[(Ty, Ext)],
 ) -> Res<Abi> {
-    plan_in(types, target, ret, ret_ext, params, false, true)
+    plan_in(types, target, ret, ret_ext, params, false, true, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_in(
     types: &Types<'_>,
     target: &Target,
@@ -122,6 +144,7 @@ fn plan_in(
     params: &[(Ty, Ext)],
     external: bool,
     tail: bool,
+    win64_xmm128_ret: bool,
 ) -> Res<Abi> {
     let mut sig = Signature::new(if tail {
         CallConv::Tail
@@ -138,7 +161,8 @@ fn plan_in(
             }
             return_plan = RetPlan::Scalar(ty);
         } else if external {
-            if target.format == Format::Coff
+            if win64_xmm128_ret
+                && target.format == Format::Coff
                 && target.arch == Arch::X86_64
                 && matches!(
                     types.shape(ret),

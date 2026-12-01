@@ -291,10 +291,24 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                     .and_then(Result::ok);
                 // A function without a plan for the tail convention keeps the plain one: the calls
                 // of it, and its own, are ordinary calls.
+                let win64_i128_div_helper = target.format == Format::Coff
+                    && target.arch == target::Arch::X86_64
+                    && matches!(
+                        sym.name,
+                        "__divti3" | "__udivti3" | "__modti3" | "__umodti3"
+                    );
                 let abi = match abi {
                     Some(abi) => abi,
-                    None => abi::plan(&types, &target, sig.ret, sig.ret_ext, &sig.params, external)
-                        .map_err(|failure| failure.in_function(sym.name))?,
+                    None => abi::plan_with_win64_xmm128(
+                        &types,
+                        &target,
+                        sig.ret,
+                        sig.ret_ext,
+                        &sig.params,
+                        external,
+                        win64_i128_div_helper,
+                    )
+                    .map_err(|failure| failure.in_function(sym.name))?,
                 };
                 let function = object
                     .declare_function(
