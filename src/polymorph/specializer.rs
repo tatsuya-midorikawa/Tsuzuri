@@ -2393,6 +2393,47 @@ fn empty_drop_slice() -> &'static Arc<[Type]> {
     EMPTY.get_or_init(|| Arc::from([]))
 }
 
+fn owned_drop_children(ty: &Type, types: &TypeContext<'_>) -> Vec<Type> {
+    let mut out = Vec::new();
+    match ty {
+        Type::Record(id, arguments) => {
+            for field in types.record_fields(*id, arguments) {
+                if may_hold_drop_component(&field) {
+                    out.push(field);
+                }
+            }
+        }
+        Type::Union(id, arguments) => {
+            for payload in types.union_payloads(*id, arguments).into_iter().flatten() {
+                if may_hold_drop_component(&payload) {
+                    out.push(payload);
+                }
+            }
+        }
+        Type::Tuple(elements) => {
+            for elem in elements {
+                if may_hold_drop_component(elem) {
+                    out.push(elem.clone());
+                }
+            }
+        }
+        Type::Array(element) | Type::List(element) | Type::Vec(element) | Type::Once(element)
+            if may_hold_drop_component(element) =>
+        {
+            out.push((**element).clone());
+        }
+        // The last strong pointer drops the shared value (C10).
+        Type::Shared(element, kind) if !kind.weak() && may_hold_drop_component(element) => {
+            out.push((**element).clone());
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Computes and memoizes the transitive `Drop` components of `ty` and every uncached owned
+/// descendant it reaches, using iterative Tarjan SCC so mutually recursive types in a cycle all
+/// receive their complete shared `Drop` set and shared payloads are never rescanned across wrappers.
 fn collect_cached_drop_components(
     ty: &Type,
     types: &TypeContext<'_>,
@@ -2411,20 +2452,142 @@ fn collect_cached_drop_components(
         found.extend(cached.iter().cloned());
         return;
     }
-    let mut local_seen = BTreeSet::new();
-    let mut local_found = BTreeSet::new();
-    drop_components(ty, types, &mut local_seen, &mut local_found);
-    let arc: Arc<[Type]> = if local_found.is_empty() {
-        empty_drop_slice().clone()
-    } else {
-        local_found.iter().cloned().collect::<Vec<_>>().into()
+
+    let mut local_resolved: BTreeMap<Type, Arc<[Type]>> = BTreeMap::new();
+    let lookup =
+        |candidate: &Type, resolved: &BTreeMap<Type, Arc<[Type]>>| -> Option<Arc<[Type]>> {
+            if let Some(arc) = resolved.get(candidate) {
+                return Some(arc.clone());
+            }
+            cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(candidate)
+                .cloned()
+        };
+
+    let mut nodes: Vec<Type> = Vec::new();
+    let mut node_ids: BTreeMap<Type, usize> = BTreeMap::new();
+    let mut index_of: Vec<usize> = Vec::new();
+    let mut lowlink: Vec<usize> = Vec::new();
+    let mut on_stack: Vec<bool> = Vec::new();
+    let mut parent_of: Vec<Option<usize>> = Vec::new();
+    let mut children_of: Vec<Vec<Type>> = Vec::new();
+    let mut scc_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    let push_node = |node_ty: Type,
+                     parent: Option<usize>,
+                     nodes: &mut Vec<Type>,
+                     node_ids: &mut BTreeMap<Type, usize>,
+                     index_of: &mut Vec<usize>,
+                     lowlink: &mut Vec<usize>,
+                     on_stack: &mut Vec<bool>,
+                     parent_of: &mut Vec<Option<usize>>,
+                     children_of: &mut Vec<Vec<Type>>,
+                     scc_stack: &mut Vec<usize>,
+                     call_stack: &mut Vec<(usize, usize)>| {
+        let id = nodes.len();
+        let children = owned_drop_children(&node_ty, types);
+        node_ids.insert(node_ty.clone(), id);
+        nodes.push(node_ty);
+        index_of.push(id);
+        lowlink.push(id);
+        on_stack.push(true);
+        parent_of.push(parent);
+        children_of.push(children);
+        scc_stack.push(id);
+        call_stack.push((id, 0));
     };
-    cache
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(ty.clone())
-        .or_insert(arc);
-    found.extend(local_found);
+
+    push_node(
+        ty.clone(),
+        None,
+        &mut nodes,
+        &mut node_ids,
+        &mut index_of,
+        &mut lowlink,
+        &mut on_stack,
+        &mut parent_of,
+        &mut children_of,
+        &mut scc_stack,
+        &mut call_stack,
+    );
+
+    while let Some((u, child_pos)) = call_stack.pop() {
+        if child_pos < children_of[u].len() {
+            call_stack.push((u, child_pos + 1));
+            let child_ty = children_of[u][child_pos].clone();
+            if lookup(&child_ty, &local_resolved).is_some() {
+                continue;
+            }
+            if let Some(&v) = node_ids.get(&child_ty) {
+                if on_stack[v] {
+                    lowlink[u] = lowlink[u].min(index_of[v]);
+                }
+            } else {
+                push_node(
+                    child_ty,
+                    Some(u),
+                    &mut nodes,
+                    &mut node_ids,
+                    &mut index_of,
+                    &mut lowlink,
+                    &mut on_stack,
+                    &mut parent_of,
+                    &mut children_of,
+                    &mut scc_stack,
+                    &mut call_stack,
+                );
+            }
+        } else {
+            if lowlink[u] == index_of[u] {
+                let mut component = Vec::new();
+                while let Some(w) = scc_stack.pop() {
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == u {
+                        break;
+                    }
+                }
+                let mut comp_drops = BTreeSet::new();
+                for &w in &component {
+                    if nodes[w].has_user_drop(types) {
+                        comp_drops.insert(nodes[w].clone());
+                    }
+                    for child_ty in &children_of[w] {
+                        if let Some(child_arc) = lookup(child_ty, &local_resolved) {
+                            comp_drops.extend(child_arc.iter().cloned());
+                        }
+                    }
+                }
+                let arc: Arc<[Type]> = if comp_drops.is_empty() {
+                    empty_drop_slice().clone()
+                } else {
+                    comp_drops.into_iter().collect::<Vec<_>>().into()
+                };
+                for w in component {
+                    local_resolved.insert(nodes[w].clone(), arc.clone());
+                }
+            }
+            if let Some(p) = parent_of[u] {
+                lowlink[p] = lowlink[p].min(lowlink[u]);
+            }
+        }
+    }
+
+    let result_arc = local_resolved
+        .get(ty)
+        .cloned()
+        .unwrap_or_else(|| empty_drop_slice().clone());
+    {
+        let mut guard = cache.write().unwrap_or_else(PoisonError::into_inner);
+        for (visited_ty, arc) in local_resolved {
+            guard.entry(visited_ty).or_insert(arc);
+        }
+    }
+    found.extend(result_arc.iter().cloned());
 }
 
 fn instantiate_body(

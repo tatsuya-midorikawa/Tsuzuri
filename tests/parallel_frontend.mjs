@@ -293,7 +293,7 @@ try {
       "def main :: unit -> i32 = \\() -> (metadata_only 0) as i32\n",
     ].join("\n"));
     const refDropIr = emit("pb21-ref-drop", refDropDir, { counts: ["1", "2", "3", "8", undefined] });
-    assert.ok(!refDropIr.text.toString("utf8").includes("Handle$drop") && !refDropIr.text.toString("utf8").includes("Drop.drop"),
+    assert.ok(!/@tz\.fn\.Main\.\$instance\.\d+\.drop/.test(refDropIr.text.toString("utf8")),
       "metadata-only generic Drop must not specialize its destructor");
 
     const limitDir = join(directory, "pb21-limit");

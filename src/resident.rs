@@ -1074,11 +1074,12 @@ mod tests {
         }
         FAST_EXIT_SINK.with(|sink| assert!(sink.borrow().is_none()));
 
-        // 5. Subprocess environment matrix: default debug, forced fast-exit, explicit opt-out, and
-        // sanitizer modes (`TSUZURI_ASAN=1`, `TSUZURI_TSAN=1`).
+        // 5. Subprocess environment matrix: default profile, forced fast-exit, explicit opt-out,
+        // and sanitizer modes (`TSUZURI_ASAN=1`, `TSUZURI_TSAN=1`).
         let exe = std::env::current_exe().unwrap();
+        let default_expected_drops = if cfg!(debug_assertions) { 2 } else { 0 };
         for (extra_env, expected_drops) in [
-            (&[][..], 2),
+            (&[][..], default_expected_drops),
             (&[("TSUZURI_FAST_EXIT", "1")][..], 0),
             (
                 &[("TSUZURI_FAST_EXIT", "1"), ("TSUZURI_DROP_AT_EXIT", "1")][..],

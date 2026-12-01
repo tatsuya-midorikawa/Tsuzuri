@@ -673,9 +673,13 @@ def main :: unit -> i32 = \() ->
         }
         ref_only.push_str("def main :: unit -> i32 = \\() -> (metadata_only 0) as i32\n");
         let ref_prog: &[(&str, &str)] = &[("Main.tz", &ref_only), ("RefTraits.tt", ref_traits)];
+        let has_user_drop_fn = |ir: &str| {
+            ir.lines()
+                .any(|line| line.contains("@tz.fn.Main.$instance.") && line.contains(".drop"))
+        };
         let seq_ref_ir = run_with_threads(ref_prog, 1, true).unwrap();
         assert!(
-            !seq_ref_ir.contains("Handle$drop") && !seq_ref_ir.contains("Drop.drop"),
+            !has_user_drop_fn(&seq_ref_ir),
             "metadata-only Handle<i64> specialized its destructor:\n{seq_ref_ir}"
         );
         for threads in [2, 3, 8] {
@@ -717,6 +721,44 @@ def main :: unit -> i32 = \() ->
             assert_eq!(
                 par_wide_err, seq_wide_err,
                 "wide frontier E1017 diagnostic diverged at {threads} threads"
+            );
+        }
+
+        // 5. Mutually recursive types and shared payload wrappers: descendant Drop components are
+        // memoized across wrappers and cycles preserve all reachable destructors.
+        let cyclic = r#"record LeafGuard { id: i64 }
+instance Drop<LeafGuard> { fn drop _g = () }
+
+record SharedInner { a: i64, b: i64 }
+record SharedOuter { inner: SharedInner }
+record WrapOne { payload: SharedOuter }
+record WrapTwo { payload: SharedOuter }
+
+union NodeA =
+    | EndA
+    | NextB of [NodeB]
+union NodeB =
+    | EndB of LeafGuard
+    | NextA of [NodeA]
+
+def touch_wrappers :: WrapOne -> WrapTwo -> i64 = \w1 w2 -> w1.payload.inner.a + w2.payload.inner.b
+def make_cycle :: unit -> NodeA = \() -> EndA
+def main :: unit -> i32 = \() ->
+    let _c = make_cycle ()
+    let s = SharedOuter { inner: SharedInner { a: 1, b: 2 } }
+    let s2 = SharedOuter { inner: SharedInner { a: 3, b: 4 } }
+    (touch_wrappers (WrapOne { payload: s }) (WrapTwo { payload: s2 }) - 5) as i32
+"#;
+        let seq_cyclic_ir = run_with_threads(&[("Main.tz", cyclic)], 1, false).unwrap();
+        assert!(
+            has_user_drop_fn(&seq_cyclic_ir),
+            "mutually recursive NodeA -> NodeB -> LeafGuard must specialize LeafGuard destructor:\n{seq_cyclic_ir}"
+        );
+        for threads in [2, 3, 8] {
+            let par_cyclic_ir = run_with_threads(&[("Main.tz", cyclic)], threads, false).unwrap();
+            assert_eq!(
+                par_cyclic_ir, seq_cyclic_ir,
+                "cyclic Drop IR diverged at {threads} threads"
             );
         }
     }
