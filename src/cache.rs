@@ -1128,6 +1128,73 @@ fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32
     out
 }
 
+/// Directory under `<cache>/thinlto/` used by LLD / `ld64` / `wasm-ld` / `tsuzuri-clang` for ThinLTO
+/// incremental backend object caching (PB13 Phase 2).
+pub(crate) fn thinlto_cache_dir() -> Option<PathBuf> {
+    let root = default_root()?;
+    BuildCache::open(&root).ok()?;
+    let dir = root.join("thinlto");
+    fs::create_dir_all(&dir).ok()?;
+    real_path(&dir).ok()
+}
+
+/// Memoizes [`crate::driver::lto::probe_target_attributes`] in `<cache>/tools/ta-<hash>.json` keyed
+/// by `(ToolIdentity, flags)` so `--lto thin` and `--emit bitcode` probe Clang at most once per
+/// compiler/target/CPU flag combination (PB13).
+pub(crate) fn memoized_target_attributes(
+    identity: Option<&ToolIdentity>,
+    flags: &[std::ffi::OsString],
+    compute: impl FnOnce()
+        -> Result<crate::driver::lto::TargetAttributes, crate::diagnostic::Diagnostic>,
+) -> Result<crate::driver::lto::TargetAttributes, crate::diagnostic::Diagnostic> {
+    if let Some(id) = identity
+        && let Some(tools_dir) = open_cache_subdir("tools")
+    {
+        let mut key_hash = Sha256::new();
+        key_hash.field("format", &TOOL_MEMO_FORMAT.to_le_bytes());
+        id.hash_into(&mut key_hash);
+        for flag in flags {
+            key_hash.field("flag", flag.as_encoded_bytes());
+        }
+        let memo_name = format!("ta-{}.json", key_hash.hex());
+        if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 16384)
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
+            && parsed["format"].as_u64() == Some(TOOL_MEMO_FORMAT)
+            && let (Some(cpu), Some(sum)) = (parsed["cpu"].as_str(), parsed["checksum"].as_str())
+        {
+            let tune = parsed["tune"].as_str();
+            let features = parsed["features"].as_str();
+            let mut verify = Sha256::new();
+            verify.field("cpu", cpu.as_bytes());
+            verify.field("tune", tune.unwrap_or("").as_bytes());
+            verify.field("features", features.unwrap_or("").as_bytes());
+            if verify.hex() == sum {
+                return Ok(crate::driver::lto::TargetAttributes::new(
+                    cpu, tune, features,
+                ));
+            }
+        }
+        let attrs = compute()?;
+        let mut sum = Sha256::new();
+        sum.field("cpu", attrs.cpu().as_bytes());
+        sum.field("tune", attrs.tune().unwrap_or("").as_bytes());
+        sum.field("features", attrs.features().unwrap_or("").as_bytes());
+        let record = json!({
+            "format": TOOL_MEMO_FORMAT,
+            "cpu": attrs.cpu(),
+            "tune": attrs.tune(),
+            "features": attrs.features(),
+            "checksum": sum.hex(),
+        });
+        if let Ok(bytes) = serde_json::to_vec(&record) {
+            write_memo_atomic(&tools_dir, &memo_name, &bytes);
+            evict_tools_dir(&tools_dir);
+        }
+        return Ok(attrs);
+    }
+    compute()
+}
+
 /// First-stage whole-build cache key computed strictly from inputs before `analyze` and `emit` (PB17).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input_build_key(
@@ -2054,6 +2121,8 @@ mod tests {
         let root = temporary.path.join("cache");
         let cache = BuildCache::open(&root).unwrap();
         fs::create_dir_all(root.join("packages/git/package")).unwrap();
+        fs::create_dir_all(root.join("thinlto")).unwrap();
+        fs::write(root.join("thinlto/dt-sample.o"), b"cached").unwrap();
         // The marker is written once, so it is older than the age limit after a month.
         fs::OpenOptions::new()
             .write(true)
@@ -2064,7 +2133,20 @@ mod tests {
         cache.evict().unwrap();
         assert!(root.join(".tsuzuri-cache").is_file());
         assert!(root.join("packages/git/package").is_dir());
+        assert!(root.join("thinlto/dt-sample.o").is_file());
         BuildCache::open(&root).unwrap();
+    }
+
+    #[test]
+    fn lto_mode_separates_thin_keys_without_changing_default_full_debug_format() {
+        use crate::driver::{BuildOptions, LtoMode};
+        let default_opts = BuildOptions::default();
+        assert!(!format!("{default_opts:?}").contains("lto:"));
+        let thin_opts = BuildOptions {
+            lto: LtoMode::Thin,
+            ..default_opts
+        };
+        assert!(format!("{thin_opts:?}").contains("lto: Thin"));
     }
 
     #[cfg(unix)]

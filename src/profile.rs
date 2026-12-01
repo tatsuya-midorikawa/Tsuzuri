@@ -76,6 +76,12 @@ impl Profile {
                 "--backend fast cannot instrument or optimize with a profile; use --backend llvm with --profile-generate and --profile-use",
             ));
         }
+        if options.lto == crate::driver::LtoMode::Thin {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionConflict,
+                "--lto thin cannot be combined with --profile-generate or --profile-use; use --lto full",
+            ));
+        }
         if options.target.is_wasm() {
             return self.validate_wasm(options);
         }

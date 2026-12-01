@@ -1230,6 +1230,38 @@ test("cache layout", () => {
   assert.deepEqual(entry, ["artifact", "metadata.json"]);
 });
 
+// PB13: `--lto thin` splits `-O1`..`-O3` and `-Oz` native executables and wasm32 modules into cached bitcode units,
+// recompiles only the edited module's bucket on an incremental edit, and populates `<cache>/thinlto/`.
+test("PB13 --lto thin", () => {
+  const space = workspace(6);
+  const fullOut = join(space.directory, `full${exeExt}`);
+  execute(compiler, ["build", space.project, "-O3", "--lto", "full", "-o", fullOut], { env: space.env });
+  assert.equal(space.compiled().units.length, 0, "--lto full compiles one module");
+
+  const thinOut = join(space.directory, `thin${exeExt}`);
+  execute(compiler, ["build", space.project, "-O3", "--lto", "thin", "-o", thinOut], { env: space.env });
+  const coldUnits = space.compiled().units.length;
+  assert.ok(coldUnits > 6, `--lto thin splits into bitcode units: ${coldUnits}`);
+  assert.equal(run(thinOut, "12345").stdout, expectedOutput(6, "12345"));
+  assert.equal(run(thinOut, "12345").stdout, run(fullOut, "12345").stdout);
+  assert.ok(existsSync(join(space.cache, "thinlto")), "<cache>/thinlto/ exists");
+
+  for (const [name, text] of moduleFiles(2, { salt: 9 })) writeFileSync(join(space.project, name), text);
+  const editedOut = join(space.directory, `thin-edited${exeExt}`);
+  execute(compiler, ["build", space.project, "-O3", "--lto", "thin", "-o", editedOut], { env: space.env });
+  assert.equal(space.compiled().units.length, 1, "editing one module recompiles only its ThinLTO unit");
+  assert.equal(run(editedOut, "12345").stdout, expectedOutput(6, "12345", { index: 2, salt: 9 }));
+
+  if (available(wasmLd)) {
+    const wspace = workspace(0, WASM_FILES);
+    const wThin = join(wspace.directory, "thin.wasm");
+    execute(compiler, ["build", wspace.project, "--target", "wasm32", "-O3", "--lto", "thin", "-o", wThin], { env: wspace.env });
+    assert.ok(wspace.compiled().units.length > 3, "wasm32 -O3 --lto thin splits into units");
+    assert.equal(instantiate(wThin).tz_run(7n, 2n), 11n);
+    assert.equal(instantiate(wThin).tz_lam(10n), 16n);
+  }
+});
+
 let passed = 0;
 // TSUZURI_UNITS_ONLY=<regular expression> runs the cases whose names match (a development aid).
 const only = process.env.TSUZURI_UNITS_ONLY ? new RegExp(process.env.TSUZURI_UNITS_ONLY) : null;

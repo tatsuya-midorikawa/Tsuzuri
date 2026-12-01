@@ -279,7 +279,13 @@ Build options:
                          --profile-use, wasm64, other targets and --emit kinds, and for wasm32
                          --wasm-feature, --wasm-host, --wasm-opt, and -g; test runs the native
                          target only. It needs a tsuzuri built with --features fast-backend on a
-                         macOS or Linux host with an AArch64 or x86-64 CPU
+                         macOS or Linux host with an AArch64 or x86-64 CPU, or Windows x86-64
+                         (-g stays with llvm on Windows)
+  --lto full|thin        Link-time optimization mode for optimized (-O1..-O3, -Os, -Oz) native
+                         executables and wasm32 modules in build and run (default: full). full
+                         optimizes the whole program as one LLVM module; thin splits the IR into
+                         up to 64 deterministic bitcode units compiled in parallel and links with
+                         parallel ThinLTO and <cache>/thinlto/ for fast large release rebuilds
   --cpu generic|native   CPU tuning for native build/run (default: generic)
                          native uses this machine's ISA; not portable to older CPUs
   --link PATH            Link a host object or static library into a native executable
@@ -563,6 +569,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut emit = None;
     let mut optimization = None;
     let mut backend = None;
+    let mut lto = None;
     let mut cpu = None;
     let mut json = false;
     let mut deny_warnings = false;
@@ -1338,6 +1345,27 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     );
                     continue;
                 }
+                Some("--lto") => {
+                    if lto.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "lto specified more than once",
+                        ));
+                    }
+                    lto = Some(
+                        match next_value(arguments, &mut position, "--lto")?.to_str() {
+                            Some("full") => driver::LtoMode::Full,
+                            Some("thin") => driver::LtoMode::Thin,
+                            _ => {
+                                return Err(command_line_error(
+                                    DiagnosticKind::OptionInvalidValue,
+                                    "lto must be 'full' or 'thin'",
+                                ));
+                            }
+                        },
+                    );
+                    continue;
+                }
                 Some("--cpu") => {
                     if cpu.is_some() {
                         return Err(command_line_error(
@@ -1455,6 +1483,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
             "--backend applies only to build, run, and test",
+        ));
+    }
+    if lto.is_some() && !matches!(action, Action::Build | Action::Run) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--lto applies only to build and run",
         ));
     }
     if no_server && !matches!(action, Action::Check | Action::Build) {
@@ -1950,6 +1984,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         cet_compat,
         cf_guard,
         macos_min_version: None,
+        lto: lto.unwrap_or_default(),
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
     options.validate()?;

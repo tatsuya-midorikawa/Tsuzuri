@@ -110,6 +110,32 @@ pub(super) fn eligible(
         && matches!(profile, Profile::None)
 }
 
+/// Default maximum module hash buckets for `--lto thin` (PB13 D2): projects with 64 or fewer
+/// modules keep 1 module per unit; larger projects hash deterministically into 64 module buckets.
+pub(crate) const THINLTO_MODULE_BUCKETS: u64 = 64;
+
+/// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13).
+pub(super) fn thinlto_eligible(
+    options: BuildOptions,
+    _platform: Platform,
+    profile: &Profile,
+    facts: Facts,
+) -> bool {
+    let kind = match (options.target, options.emit) {
+        (Target::Native, Emit::Executable) => true,
+        (Target::Wasm32, Emit::Wasm) => !facts.stack_checks,
+        _ => false,
+    };
+    kind && options.lto == super::LtoMode::Thin
+        && options.optimization != OptLevel::O0
+        && options.backend == Backend::Llvm
+        && (!options.trap_info || facts.stable_trap_sites)
+        && !options.trap_return
+        && !options.freestanding
+        && !options.wasm_threads
+        && matches!(profile, Profile::None)
+}
+
 /// Whether `mode` cuts an eligible build whose IR text has `bytes` bytes.
 pub(crate) fn wanted(mode: Mode, bytes: usize) -> bool {
     match mode {
@@ -137,18 +163,7 @@ pub(crate) enum CompileBackend<'a> {
     },
 }
 
-/// What compiling the units takes: the Clang, its arguments up to the inputs, and where the objects go.
-pub(super) struct Config<'a> {
-    pub clang: OsString,
-    /// `-x ir -Wno-override-module -O0 ...`: everything but `-c` and the inputs.
-    pub args: Vec<OsString>,
-    pub hint: String,
-    pub directory: &'a Path,
-    /// The identity of the Clang when the unit cache is enabled.
-    pub identity: Option<&'a ToolIdentity>,
-}
-
-fn jobs() -> usize {
+pub(crate) fn jobs() -> usize {
     match crate::parallel::thread_setting(env::var_os(crate::parallel::THREADS_VARIABLE).as_deref())
     {
         Ok(Some(threads)) => threads,
@@ -223,6 +238,34 @@ pub(crate) fn remove_files(directory: &Path) {
     });
 }
 
+/// Response file with paths relative to `directory` (`"units/u00000.o"`), returning `@objects.rsp`
+/// for a link command invoked with `current_dir(directory)` so LLVM's `computeLTOCacheKey` sees
+/// stable module identifiers across distinct staging directories (PB13 Phase 2).
+pub(crate) fn relative_response_file(
+    objects: &[PathBuf],
+    directory: &Path,
+) -> Result<OsString, Diagnostic> {
+    let mut text = String::new();
+    for object in objects {
+        let rel = object.strip_prefix(directory).unwrap_or(object.as_path());
+        text.push('"');
+        for character in rel.to_string_lossy().chars() {
+            if character == '\\' {
+                text.push('/');
+            } else {
+                if character == '"' {
+                    text.push('\\');
+                }
+                text.push(character);
+            }
+        }
+        text.push_str("\"\n");
+    }
+    let path = directory.join("objects.rsp");
+    fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
+    Ok(OsString::from("@objects.rsp"))
+}
+
 /// The response file that names the objects to link, one quoted path per line (a link of thousands of objects does not
 /// fit on a command line everywhere), as the argument `@<file>`.
 pub(crate) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsString, Diagnostic> {
@@ -294,28 +337,6 @@ pub(crate) fn anchored(program: &OsStr) -> OsString {
         Ok(directory) => directory.join(path).into_os_string(),
         Err(_) => program.to_owned(),
     }
-}
-
-/// Cuts `text` into units and returns the object of each, in the order of the units, or `None` when `text` has a
-/// form that a unit cannot hold (the caller builds one module instead, which is always correct).
-pub(super) fn build(
-    text: &str,
-    modules: &[&str],
-    config: &Config<'_>,
-    messages: &mut Vec<String>,
-) -> Result<Option<Built>, Diagnostic> {
-    build_with_backend(
-        text,
-        modules,
-        config.directory,
-        CompileBackend::Clang {
-            clang: config.clang.clone(),
-            args: config.args.clone(),
-            hint: config.hint.clone(),
-            identity: config.identity,
-        },
-        messages,
-    )
 }
 
 pub(crate) fn build_with_backend(
@@ -507,6 +528,7 @@ pub(crate) fn build_with_options(
                 for (bundle, outcome) in bundles.into_iter().zip(outcomes) {
                     compiled.push((bundle, outcome?));
                 }
+                let expects_bitcode = args.iter().any(|arg| arg == "-flto=thin");
                 for (bundle, _) in &compiled {
                     for index in bundle {
                         if !objects[*index].is_file() {
@@ -517,6 +539,9 @@ pub(crate) fn build_with_options(
                                     units[*index].name
                                 ),
                             ));
+                        }
+                        if expects_bitcode {
+                            super::lto::check_bitcode(&objects[*index], clang)?;
                         }
                     }
                 }

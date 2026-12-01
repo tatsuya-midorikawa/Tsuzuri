@@ -515,6 +515,120 @@ fn the_bundled_launcher_rejects_intel_macos_hosts_and_targets() {
     }
 }
 
+#[test]
+fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
+    use std::ffi::OsString;
+    let clang_bin = std::env::var_os("TSUZURI_CLANG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("clang"));
+    let lld_bin = std::env::var_os("TSUZURI_WASM_LD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("wasm-ld"));
+    if Command::new(&clang_bin).arg("--version").output().is_err()
+        || Command::new(&lld_bin).arg("--version").output().is_err()
+    {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-launcher-dist-thinlto-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let triple = if cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-musl"
+    } else {
+        "x86_64-unknown-linux-musl"
+    };
+    let backend = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x86-64"
+    };
+    if !has_backend(clang_bin.to_str().unwrap_or("clang"), backend) {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let a_ll = dir.join("a.ll");
+    let b_ll = dir.join("b.ll");
+    fs::write(
+        &a_ll,
+        "define hidden i32 @step(i32 %x) {\n  %r = add i32 %x, 41\n  ret i32 %r\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &b_ll,
+        "declare hidden i32 @step(i32)\ndefine i32 @main() {\n  %r = call i32 @step(i32 1)\n  ret i32 %r\n}\n",
+    )
+    .unwrap();
+    let a_bc = dir.join("a.o");
+    let b_bc = dir.join("b.o");
+    for (src, dst) in [(&a_ll, &a_bc), (&b_ll, &b_bc)] {
+        let st = Command::new(&clang_bin)
+            .args(["-target", triple, "-x", "ir", "-O3", "-flto=thin", "-c"])
+            .arg(src)
+            .arg("-o")
+            .arg(dst)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let rsp = dir.join("units.rsp");
+    fs::write(
+        &rsp,
+        format!(
+            "\"{}\"\n\"{}\"\n",
+            a_bc.to_string_lossy().replace('\\', "/"),
+            b_bc.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let cache = dir.join("thinlto-cache");
+    let mut args = vec![
+        OsString::from("-O3"),
+        OsString::from("-flto=thin"),
+        OsString::from("-Wl,--thinlto-jobs=2"),
+        OsString::from(format!("-Wl,--thinlto-cache-dir={}", cache.display())),
+        OsString::from(format!("@{}", rsp.display())),
+        OsString::from("-o"),
+        dir.join("out").into_os_string(),
+    ];
+    let staged = shim::lower_distributed_thinlto(&mut args, triple, &clang_bin, &lld_bin)
+        .expect("distributed thinlto succeeds")
+        .expect("staging dir");
+    assert!(!args.iter().any(|a| a == "-flto=thin"));
+    let cached_entries: Vec<_> = fs::read_dir(&cache)
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(cached_entries.len(), 2, "two cached backend objects");
+    for i in 0..2 {
+        let obj = fs::read(staged.join(format!("b{i:05}.o"))).unwrap();
+        assert_eq!(&obj[..4], b"\x7fELF");
+    }
+    let _ = fs::remove_dir_all(&staged);
+
+    // Second run hits `<cache>/thinlto/` without recompiling untouched units.
+    let mut args2 = vec![
+        OsString::from("-O3"),
+        OsString::from("-flto=thin"),
+        OsString::from("-Wl,--thinlto-jobs=2"),
+        OsString::from(format!("-Wl,--thinlto-cache-dir={}", cache.display())),
+        OsString::from(format!("@{}", rsp.display())),
+    ];
+    let staged2 = shim::lower_distributed_thinlto(&mut args2, triple, &clang_bin, &lld_bin)
+        .expect("cached distributed thinlto succeeds")
+        .expect("staging dir 2");
+    for i in 0..2 {
+        assert_eq!(
+            &fs::read(staged2.join(format!("b{i:05}.o"))).unwrap()[..4],
+            b"\x7fELF"
+        );
+    }
+    let _ = fs::remove_dir_all(&staged2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 mod fake_toolchain {
     use super::*;
