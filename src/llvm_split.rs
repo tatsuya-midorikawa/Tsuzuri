@@ -33,6 +33,10 @@ use std::sync::OnceLock;
 
 use crate::cache::Sha256;
 
+#[path = "llvm_dedup.rs"]
+mod dedup;
+pub use dedup::deduplicate_generated_functions;
+
 /// A fast, fixed hash for the tables of names: the text is hashed once per token, millions of times.
 #[derive(Default, Clone, Copy)]
 struct Fx(u64);
