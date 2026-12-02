@@ -376,6 +376,8 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			const result = await runCompiler(context, root, testDebugArguments(root, index, run), { signal: abort.signal });
 			execution.appendOutput((result.stdout + result.stderr).replace(/\r?\n/g, '\r\n'));
 			await publishDiagnostics(root, result.stderr, start);
+			workflow.endRun?.(activeRun);
+			activeRun = undefined;
 			const built = jsonLines(result.stdout).find(record => record.type === 'debug');
 			if (result.code !== 0 || !built || typeof built.program !== 'string' || !Array.isArray(built.arguments)) {
 				throw new Error(result.stderr || 'The test debug build failed.');

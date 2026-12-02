@@ -405,12 +405,10 @@ function validDependencyName(name: string): boolean {
 		&& name.split('-').every(part => /^[a-z][a-z0-9]*$/.test(part));
 }
 
-function validRelativeDepPath(depPath: string): boolean {
-	return depPath.length > 0
-		&& !depPath.includes('\0')
-		&& !depPath.startsWith('/')
-		&& !depPath.startsWith('\\')
-		&& !/^[A-Za-z]:/.test(depPath);
+function validRelativeDepPath(depPath: string, platform: string = process.platform): boolean {
+	if (depPath.length === 0 || depPath.includes('\0') || depPath.startsWith('/')) { return false; }
+	if (platform === 'win32' && (depPath.startsWith('\\') || /^[A-Za-z]:/.test(depPath))) { return false; }
+	return true;
 }
 
 function validSemver(version: string): boolean {
@@ -479,15 +477,15 @@ function validRpath(value: string): boolean {
 	return value.length > 0 && !value.includes(',') && !/[\x00-\x1f\x7f]/.test(value) && anchored;
 }
 
-function pathFileName(relPath: string): string | undefined {
-	if (!validRelativeDepPath(relPath)) { return undefined; }
-	const segs = relPath.split(/[\\/]/).filter(Boolean);
+function pathFileName(relPath: string, platform: string = process.platform): string | undefined {
+	if (!validRelativeDepPath(relPath, platform)) { return undefined; }
+	const segs = (platform === 'win32' ? relPath.split(/[\\/]/) : relPath.split('/')).filter(Boolean);
 	const last = segs.at(-1);
 	return last && last !== '.' && last !== '..' ? last : undefined;
 }
 
-function hasPathExtension(relPath: string, exts: readonly string[]): boolean {
-	const name = pathFileName(relPath);
+function hasPathExtension(relPath: string, exts: readonly string[], platform: string = process.platform): boolean {
+	const name = pathFileName(relPath, platform);
 	if (!name) { return false; }
 	const dot = name.lastIndexOf('.');
 	return dot > 0 && exts.includes(name.slice(dot + 1).toLowerCase());
@@ -554,7 +552,7 @@ export interface ParsedManifestDependencies {
  * `Tsuzuri.toml` manifest, matching the syntax and validation rules of `src/package.rs` so manifests rejected by the
  * compiler return `{ paths: [], hasGitOrRegistry: false }`.
  */
-export function parseManifestDependencies(manifestText: string): ParsedManifestDependencies {
+export function parseManifestDependencies(manifestText: string, platform: string = process.platform): ParsedManifestDependencies {
 	const empty: ParsedManifestDependencies = { paths: [], hasGitOrRegistry: false };
 	if (Buffer.byteLength(manifestText, 'utf8') > 1024 * 1024) { return empty; }
 	const found: string[] = [];
@@ -601,7 +599,7 @@ export function parseManifestDependencies(manifestText: string): ParsedManifestD
 			if (form === 'path') {
 				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const depPath = parseManifestString(cursor);
-				if (depPath === undefined || !validRelativeDepPath(depPath)) { return empty; }
+				if (depPath === undefined || !validRelativeDepPath(depPath, platform)) { return empty; }
 				if (takeManifestToken(cursor, ',')) {
 					const extraKey = parseManifestKey(cursor);
 					if (extraKey === 'native') {
@@ -677,17 +675,17 @@ export function parseManifestDependencies(manifestText: string): ParsedManifestD
 				if (key === 'libraries' && !arr.every(validLibraryName)) { return empty; }
 				if (key === 'frameworks' && !arr.every(validFrameworkName)) { return empty; }
 				if (key === 'rpath' && !arr.every(validRpath)) { return empty; }
-				if ((key === 'link' || key === 'search' || key === 'framework_search') && !arr.every(validRelativeDepPath)) { return empty; }
+				if ((key === 'link' || key === 'search' || key === 'framework_search') && !arr.every(item => validRelativeDepPath(item, platform))) { return empty; }
 			} else if (currentSection === 'windows') {
 				if (!['subsystem', 'manifest', 'icon', 'version', 'resources'].includes(key)) { return empty; }
 				if (key === 'resources') {
 					const arr = parseManifestStringArray(cursor);
-					if (!arr || !finishManifestLine(cursor) || !arr.every(item => hasPathExtension(item, ['rc', 'res']))) { return empty; }
+					if (!arr || !finishManifestLine(cursor) || !arr.every(item => hasPathExtension(item, ['rc', 'res'], platform))) { return empty; }
 				} else {
 					const val = parseManifestString(cursor);
 					if (val === undefined || !finishManifestLine(cursor)) { return empty; }
 					if (key === 'subsystem' && val !== 'console' && val !== 'windows') { return empty; }
-					if ((key === 'manifest' || key === 'icon') && !validRelativeDepPath(val)) { return empty; }
+					if ((key === 'manifest' || key === 'icon') && !validRelativeDepPath(val, platform)) { return empty; }
 					if (key === 'version' && !validWindowsVersion(val)) { return empty; }
 				}
 			} else if (currentSection === 'macos') {
@@ -705,7 +703,7 @@ export function parseManifestDependencies(manifestText: string): ParsedManifestD
 					if (!arr || !finishManifestLine(cursor)) { return empty; }
 					const nameSet = key === 'embed' ? macosEmbedNames : macosResourceNames;
 					for (const item of arr) {
-						const fname = pathFileName(item);
+						const fname = pathFileName(item, platform);
 						if (!fname || nameSet.has(fname.toLowerCase())) { return empty; }
 						nameSet.add(fname.toLowerCase());
 					}
@@ -717,11 +715,11 @@ export function parseManifestDependencies(manifestText: string): ParsedManifestD
 					if (key === 'name' && (!val || val.includes('/') || hasControlChars(val))) { return empty; }
 					if ((key === 'version' || key === 'build') && !validBundleVersion(val)) { return empty; }
 					if (key === 'icon') {
-						const fname = pathFileName(val);
-						if (!fname || !hasPathExtension(val, ['icns']) || macosResourceNames.has(fname.toLowerCase())) { return empty; }
+						const fname = pathFileName(val, platform);
+						if (!fname || !hasPathExtension(val, ['icns'], platform) || macosResourceNames.has(fname.toLowerCase())) { return empty; }
 						macosResourceNames.add(fname.toLowerCase());
 					}
-					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val)) { return empty; }
+					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val, platform)) { return empty; }
 					if (key === 'sign_identity') {
 						if (!val || hasControlChars(val)) { return empty; }
 						macosSignIdentity = val;
@@ -745,8 +743,8 @@ export function parseManifestDependencies(manifestText: string): ParsedManifestD
 	return { paths: found, hasGitOrRegistry };
 }
 
-export function manifestPathDependencies(manifestText: string): string[] {
-	return parseManifestDependencies(manifestText).paths;
+export function manifestPathDependencies(manifestText: string, platform: string = process.platform): string[] {
+	return parseManifestDependencies(manifestText, platform).paths;
 }
 
 /**

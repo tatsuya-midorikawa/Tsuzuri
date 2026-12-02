@@ -631,8 +631,14 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n'), []);
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\n[dependencies]\nlib = { path = ".scratch/lib" }\n'), []);
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\n[windows]\nsubsystem = "bogus"\n'), []);
-	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "/abs/lib" }\n'), []);
-	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "C:\\\\abs\\\\lib" }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "/abs/lib" }\n', 'linux'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "C:\\\\abs\\\\lib" }\n', 'win32'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ndrive = { path = "C:lib" }\n', 'win32'), []);
+	// On POSIX, `C:lib` is a valid relative path (`src/package.rs:1933–1938`) and must not reject sibling hidden dependencies.
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ncol = { path = "C:lib" }\nhidden = { path = "../.deps/lib" }\n', 'linux'),
+		['C:lib', '../.deps/lib'],
+	);
 	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 
