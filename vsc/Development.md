@@ -108,6 +108,7 @@ npm run test:installed
 ```
 
 Homebrew の LLVM と lld が別パッケージの場合は `TSUZURI_WASM_LD=/absolute/path/to/wasm-ld` も指定します。
+`TSUZURI_PREBUILT_TOOLCHAIN_BINS` に、同じ入力からビルド済みの `tsuzuri` と `tsuzuri-clang`（Windows は `.exe`）を置いたディレクトリ（絶対パスか、リポジトリからの相対パス）を指定すると、`npm run toolchain` は `cargo build --release` とランチャーの `rustc` を実行せず、その 2 つをコピーします。片方でも無ければエラーです。CI（`vscode.yml`）が、入力のハッシュが完全に一致するキャッシュを復元したときだけ使います。手元では指定しません（古いバイナリを同梱しないため）。
 Windows は環境変数 LLVM_PREFIX に LLVM 21 のインストール先を指定します。ターゲットの CPU と Node／Rust／LLVM の CPU を一致させてください。
 開発・パッケージ作成・再検証・IDE 統合テストのホストも上の 5 環境だけです。対象外では、既存のツールチェーンや VSIX があっても処理の最初にエラーとなり、VS Code の取得やネイティブツールの起動を行いません。
 `npm test` は隔離された VS Code 1.103.2 を取得します。既存 VS Code を使う場合は VSCODE_EXECUTABLE_PATH を実行ファイルの絶対パスにします。

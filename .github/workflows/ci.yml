@@ -25,7 +25,9 @@ on:
       - docs/**
       - Cargo.*
       - .config/**
-      - .github/workflows/**
+      # Only this workflow: the others are checked by their own trigger or scope label (G49), and tests/platforms.mjs,
+      # which reads targets.yml, windows.yml and vscode.yml, also runs in vscode.yml.
+      - .github/workflows/ci.yml
   push:
     branches:
       - main

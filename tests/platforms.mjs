@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSupportedHost, platforms, mingwChecksums } from '../scripts/toolchain/bundle.mjs';
+import { assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, suffix } from '../scripts/toolchain/bundle.mjs';
 import { debuggerChecksums } from '../vsc/scripts/toolchain.mjs';
 
 const hosts = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -53,6 +55,42 @@ const mismatchedClang = spawnSync(process.execPath, ['--input-type=module', '-e'
 `], { encoding: 'utf8', timeout: 30_000 });
 assert.ifError(mismatchedClang.error);
 assert.equal(mismatchedClang.status, 0, mismatchedClang.stderr);
+
+// G49: with prebuilt binaries, the bundle runs neither `cargo build --release` nor the `rustc` of the launcher, and an
+// incomplete directory is an error instead of a silent build.
+const scratch = mkdtempSync(path.join(tmpdir(), 'tsuzuri-platforms-'));
+try {
+  const prebuilt = path.join(scratch, 'prebuilt');
+  const bin = path.join(scratch, 'bin');
+  mkdirSync(prebuilt);
+  mkdirSync(bin);
+  const calls = [];
+  const record = (command, args) => { calls.push([command, ...args]); return ''; };
+  writeFileSync(path.join(prebuilt, `tsuzuri${suffix}`), 'compiler');
+  await assert.rejects(prebuiltBinaries(prebuilt), { message: `TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${path.join(prebuilt, `tsuzuri-clang${suffix}`)} is missing.` });
+  writeFileSync(path.join(prebuilt, `tsuzuri-clang${suffix}`), 'launcher');
+  assert.equal(await prebuiltBinaries(prebuilt), prebuilt);
+  assert.equal(await prebuiltBinaries(''), null);
+  await compilerBinaries(bin, prebuilt, record);
+  assert.deepEqual(readdirSync(bin).sort(), [`tsuzuri${suffix}`, `tsuzuri-clang${suffix}`].sort());
+  assert.equal(readFileSync(path.join(bin, `tsuzuri-clang${suffix}`), 'utf8'), 'launcher');
+  assert.deepEqual(calls, [[path.join(bin, `tsuzuri${suffix}`), '--version']]);
+  calls.length = 0;
+  // Without prebuilt binaries both are built; the copy of the release binary fails where none was built, after `cargo` ran.
+  await compilerBinaries(path.join(scratch, 'absent'), null, record).catch(() => {});
+  assert.deepEqual(calls[0], ['cargo', 'build', '--release', '--locked']);
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
+const vscode = readFileSync(new URL('../.github/workflows/vscode.yml', import.meta.url), 'utf8');
+const prebuiltKey = /^ +key: (vsc-compiler-\S+ .+)$/m.exec(vscode)?.[1] ?? '';
+for (const input of ['matrix.target', 'steps.rust-id.outputs.hash', "'Cargo.toml'", "'Cargo.lock'", "'src/**'", "'crates/**'", "'std/**'", "'guide/**'",
+  "'scripts/toolchain/**'", "'.github/workflows/vscode.yml'"]) {
+  assert.ok(prebuiltKey.includes(input), `the key of the prebuilt compiler lacks ${input}`);
+}
+// An inexact key would hand the bundle a compiler of other sources.
+const restoreStep = vscode.slice(vscode.indexOf('actions/cache/restore@')).split(/^ {6}- /m)[0];
+assert.ok(restoreStep.includes(prebuiltKey) && !restoreStep.includes('restore-keys'), 'the prebuilt compiler has restore-keys');
 
 const runners = {
   'darwin-arm64': 'macos-15',

@@ -13,6 +13,18 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   read (`benchmarks/`, `guide/`, `docs/`), `docs.yml` on documentation and drift checks (the user language reference lives in `Tsuzuri-Reference`); `targets.yml`, `windows.yml` and `vscode.yml` on every push to
   `main` that changes what they build or read (their `paths`) and, on a pull request, with the workflow-specific label (`ci:targets`, `ci:windows`, `ci:vscode`) or the umbrella label `ci:full`.
   Prefer the narrowest `ci:*` label matching the host/subsystem changed, use `[skip ci]` commits while iterating on PR review comments before triggering CI, and never push minor commits that cancel an active long-running gate before all jobs report. Watch the first post-merge run of the full gates on `main`.
+- Of the workflow files, only `.github/workflows/ci.yml` is in the `paths` of `ci.yml`: a pull request that edits another
+  workflow does not start the Rust tests. `vscode.yml`, `targets.yml` and `windows.yml` are checked with their scope
+  label, `docs.yml` by its own `paths`, and `tests/platforms.mjs` (which reads the host matrices) also runs in `vscode.yml`.
+- `vscode.yml` restores the release compiler and the Clang launcher (`target/vsc-prebuilt`) from a cache and hands them to
+  `npm run toolchain` with `TSUZURI_PREBUILT_TOOLCHAIN_BINS`, which then skips `cargo build --release` and the launcher's
+  `rustc` (G49). The key is the whole contract: the host, the hash of `rustc -vV`, `RUSTFLAGS` and the runner image version, and `hashFiles` of every
+  input of the two builds (`Cargo.*`, `src/**`, `crates/**`, `std/**` and `guide/**`, which the compiler embeds,
+  `scripts/toolchain/**`, the workflow itself). Never give it `restore-keys`: an inexact hit would bundle a compiler of
+  other sources. A new input of the build (another embedded directory, a build script, a flag) goes into the key in
+  the same change; `tests/platforms.mjs` checks the inputs it knows. Only the two binaries are cached: the handbook, the
+  licenses, the prebuilt runtime, the bundle manifest, `--verify` and every test run each time, and a `vsc-v*` tag builds
+  both from source. A pull request reads the cache of `main` (saved by the run after the merge) and its own.
 - Each host's checks are split into parallel jobs (`matrix.group` in `ci.yml`, `targets.yml` and `windows.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
   `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. The account runs 20 jobs at a time,

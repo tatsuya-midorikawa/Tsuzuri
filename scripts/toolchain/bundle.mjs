@@ -212,8 +212,47 @@ async function crateLicenses(rustHost, licenses) {
   await writeFile(path.join(licenses, 'rust-crates.txt'), lines.join('\n') + '\n');
 }
 
+/**
+ * The directory of prebuilt binaries that `TSUZURI_PREBUILT_TOOLCHAIN_BINS` names (absolute, or relative to the
+ * repository), or null when it is unset or empty. The directory holds the compiler and the Clang launcher of an earlier
+ * build from the same inputs (G49: vscode.yml restores them from a cache whose key is the hash of every input of the
+ * two builds). A named directory that lacks one of them is an error: nothing is built in its place.
+ */
+export async function prebuiltBinaries(value = process.env.TSUZURI_PREBUILT_TOOLCHAIN_BINS) {
+  if (!value) { return null; }
+  const directory = path.resolve(repository, value);
+  for (const name of [`tsuzuri${suffix}`, `tsuzuri-clang${suffix}`]) {
+    if (!(await lstat(path.join(directory, name)).catch(() => null))?.isFile()) {
+      throw new Error(`TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${path.join(directory, name)} is missing.`);
+    }
+  }
+  return directory;
+}
+
+/**
+ * Puts the compiler and the Clang launcher into `bin`: copies of the two in `prebuilt` (a result of `prebuiltBinaries`),
+ * or, without it, the results of `cargo build --release` and of the `rustc` of the launcher. A copied compiler must run.
+ */
+export async function compilerBinaries(bin, prebuilt, execute = run) {
+  const compiler = `tsuzuri${suffix}`;
+  const launcher = `tsuzuri-clang${suffix}`;
+  if (prebuilt) {
+    for (const name of [compiler, launcher]) { await copyFile(path.join(prebuilt, name), path.join(bin, name)); }
+    console.log(`Using the prebuilt ${compiler} and ${launcher} of ${prebuilt}`);
+  } else {
+    if (process.platform === 'win32') { process.env.RUSTFLAGS = `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`; }
+    execute('cargo', ['build', '--release', '--locked']);
+    await copyFile(path.join(repository, 'target', 'release', compiler), path.join(bin, compiler));
+    execute('rustc', ['--edition=2024', '-O', ...(process.platform === 'win32' ? ['-C', 'target-feature=+crt-static'] : []),
+      path.join(repository, 'scripts', 'toolchain', 'clang.rs'), '-o', path.join(bin, launcher)]);
+  }
+  if (process.platform !== 'win32') { for (const name of [compiler, launcher]) { await chmod(path.join(bin, name), 0o755); } }
+  if (prebuilt) { execute(path.join(bin, compiler), ['--version'], true); }
+}
+
 export async function bundle(destination) {
   assertSupportedHost();
+  const prebuilt = await prebuiltBinaries();
   const rustHost = /^host: (.+)$/m.exec(run('rustc', ['-vV'], true))?.[1];
   const architecture = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
   if (!rustHost?.startsWith(`${architecture}-`)) { throw new Error(`Rust host ${rustHost} does not match the native toolchain host ${host}.`); }
@@ -344,12 +383,7 @@ export async function bundle(destination) {
         if (name.endsWith('.dll')) { await native(path.join(llvm, 'bin', name), path.join(stage, 'bin', name)); }
       }
     }
-    if (process.platform === 'win32') { process.env.RUSTFLAGS = `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`; }
-    run('cargo', ['build', '--release', '--locked']);
-    await copyFile(path.join(repository, 'target', 'release', `tsuzuri${suffix}`), path.join(stage, 'bin', `tsuzuri${suffix}`));
-    run('rustc', ['--edition=2024', '-O', ...(process.platform === 'win32' ? ['-C', 'target-feature=+crt-static'] : []),
-      path.join(repository, 'scripts', 'toolchain', 'clang.rs'), '-o', path.join(stage, 'bin', `tsuzuri-clang${suffix}`)]);
-    if (process.platform !== 'win32') { await chmod(path.join(stage, 'bin', 'tsuzuri'), 0o755); }
+    await compilerBinaries(path.join(stage, 'bin'), prebuilt);
     await copyFile(path.join(repository, 'LICENSE'), path.join(stage, 'licenses', 'Tsuzuri.txt'));
     // The LLDB formatters for `-g` builds, which `command script import` loads, and the natvis views
     // that MSVC links of `-g` objects embed with /NATVIS (G16).

@@ -157,10 +157,49 @@ jobs:
       # PB05: the fast backend is compiled only with its feature. Windows does not run it yet, so this is where its Windows code is checked.
       - run: cargo clippy --manifest-path ../Cargo.toml --locked --workspace --all-targets --features fast-backend -- -D warnings
       - run: npm run test:unit
+      # G49: the release compiler and the Clang launcher of an earlier run with the same inputs. The key names every input
+      # of the two builds: the Rust toolchain, RUSTFLAGS and the runner image (its linker, SDK and C runtime), the sources
+      # and what they embed (std/, guide/), the build settings, scripts/toolchain/ (clang.rs, and the flags that
+      # bundle.mjs passes) and this file. Only the exact key
+      # restores them: there are no restore-keys, so a binary of other inputs is never used. On a hit `npm run toolchain`
+      # copies the two binaries instead of running `cargo build --release` and the launcher's `rustc`; the handbook, the
+      # licenses, the prebuilt runtime, the bundle and its verification are made on every run. A `vsc-v*` tag builds both.
+      - name: Rust toolchain and runner image identity
+        id: rust-id
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
+        run: |
+          printf 'hash=%s\n' "$({ rustc -vV; printf '%s\n' "${RUSTFLAGS:-}" "${ImageOS:-} ${ImageVersion:-}"; } | node -e "process.stdin.pipe(require('node:crypto').createHash('sha256').setEncoding('hex')).pipe(process.stdout)")" >> "$GITHUB_OUTPUT"
+      - name: Prebuilt compiler and launcher
+        id: prebuilt
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
+        uses: actions/cache/restore@v6
+        with:
+          path: target/vsc-prebuilt
+          key: vsc-compiler-${{ matrix.target }}-${{ steps.rust-id.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.config/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**', '.github/workflows/vscode.yml') }}
       - run: npm run toolchain
+        env:
+          TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${{ steps.prebuilt.outputs.cache-hit == 'true' && 'target/vsc-prebuilt' || '' }}
+      # The Windows PDB step below runs the compiler from where `cargo build --release` leaves it.
+      - name: Restored compiler in target/release
+        if: ${{ steps.prebuilt.outputs.cache-hit == 'true' }}
+        run: |
+          mkdir -p ../target/release
+          cp "../target/vsc-prebuilt/tsuzuri${{ runner.os == 'Windows' && '.exe' || '' }}" ../target/release/
       - name: Compiler LSP protocol
         run: node ../tests/lsp_sessions.mjs "toolchain/bin/tsuzuri${{ runner.os == 'Windows' && '.exe' || '' }}"
       - run: npm run test:toolchain
+      # Saved here, after the bundle passed its smoke test and before the integration suites, so that a failure of a
+      # later step does not cost the next run its build.
+      - name: Compiler and launcher for the cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && steps.prebuilt.outputs.cache-hit != 'true' }}
+        run: |
+          mkdir -p ../target/vsc-prebuilt
+          cp "../target/release/tsuzuri${{ runner.os == 'Windows' && '.exe' || '' }}" "toolchain/bin/tsuzuri-clang${{ runner.os == 'Windows' && '.exe' || '' }}" ../target/vsc-prebuilt/
+      - uses: actions/cache/save@v6
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && steps.prebuilt.outputs.cache-hit != 'true' }}
+        with:
+          path: target/vsc-prebuilt
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
       - run: node ../scripts/toolchain/archive.mjs toolchain ../target/dist
       - name: Standalone archive smoke
         run: |

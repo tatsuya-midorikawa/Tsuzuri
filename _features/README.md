@@ -316,8 +316,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G46 | [`tsuzuri fmt` が、`if`・`elif` の枝の最後が `else` のない `if` で、その後に `elif` が続くファイルを `E2000` で拒否する](_completed/G46-formatter-elif-after-else-less-if.md) | P2 | S | – | done（実在する `else`／`elif` を持つ `ExprKind::If`・`IfLet` のみを `else_owners` に登録し、コーパス全 423 ファイルの整形結果 0 byte 差分を維持したまま修正） |
 | G47 | [Tsuzuri-Reference に `Linalg` のページがなく、`tensor.md` が `Tensor` の公開関数 140 個を挙げていない](_completed/G47-reference-linalg-page-and-tensor-functions.md) | P2 | M | NC07, NC08, NC20 | done |
 | G48 | [`repo-kb` における不具合調査チケット見出しの役割分類拡張と `brief` 抽出対象への追加](G48-repo-kb-bug-ticket-roles.md) | P2 | S | G32 | todo |
-| G49 | [VS Code 拡張機能専用変更における CI ツールチェーンキャッシュとワークフロートリガーの最適化](G49-vscode-ci-toolchain-cache-and-fastpath.md) | P2 | M | G14 | todo |
+| G49 | [VS Code 拡張機能専用変更における CI ツールチェーンキャッシュとワークフロートリガーの最適化](_completed/G49-vscode-ci-toolchain-cache-and-fastpath.md) | P2 | M | G14 | done（`vscode.yml` が、ホスト・Rust ツールチェーン・ビルドの全入力のハッシュが完全に一致するキャッシュから release のコンパイラとランチャーを復元し、`TSUZURI_PREBUILT_TOOLCHAIN_BINS` で `npm run toolchain` に渡して `cargo build --release` とランチャーの `rustc` を省く（`restore-keys` なし。ハンドブック・ライセンス・同梱ランタイム・検証・全テストは毎回実行し、`vsc-v*` のタグは常にビルドする）。`ci.yml` のワークフローのパスは `.github/workflows/ci.yml` だけにした） |
 | G50 | [Copilot PR レビュー反復の収束統制と PR 作成前ローカル静的検査ゲートの整備](G50-pr-review-convergence-and-local-gate.md) | P1 | S | – | todo |
+| G51 | [同梱ツールチェーンの C ランタイムのオブジェクトがステージングディレクトリの乱数名を埋め込み、バンドルの識別子がビルドごとに変わる](G51-bundle-runtime-objects-embed-stage-path.md) | P3 | S | G14 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1454,11 +1455,11 @@ C# の `Task<T>` 相当機能の導入要否とメリット・デメリットの
 
 ## 追加チケット（2026-12-02。`G42` 実証開発に基づく開発プロセス・CI 高速化：G48〜G50）
 
-開発プロセス高速化（PR `#172`）完了後の実証実装（PR `#176`、`G42`、HEAD `46b84be2`）および同時期の PR `#174`・`#175` の実測分析から特定された残存ボトルネックを解消するため、[G48](G48-repo-kb-bug-ticket-roles.md)・[G49](G49-vscode-ci-toolchain-cache-and-fastpath.md)・[G50](G50-pr-review-convergence-and-local-gate.md) を起票した。3 件とも言語仕様・コンパイラ生成物を変更しない内部改善であり、承認不要で互いに独立に着手できる。
+開発プロセス高速化（PR `#172`）完了後の実証実装（PR `#176`、`G42`、HEAD `46b84be2`）および同時期の PR `#174`・`#175` の実測分析から特定された残存ボトルネックを解消するため、[G48](G48-repo-kb-bug-ticket-roles.md)・[G49](_completed/G49-vscode-ci-toolchain-cache-and-fastpath.md)・[G50](G50-pr-review-convergence-and-local-gate.md) を起票した。3 件とも言語仕様・コンパイラ生成物を変更しない内部改善であり、承認不要で互いに独立に着手できる。
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
 | ツール | [G48](G48-repo-kb-bug-ticket-roles.md) | `scripts/repo-kb/tickets.mjs` の役割分類と `brief.mjs` の抽出対象を拡張し、不具合調査チケットの見出し（`観測`・`原因`・`仮説`・`進め方`・`直し方`）を `brief` 1 回で取得可能にする | 不要 |
-| CI 基盤 | [G49](G49-vscode-ci-toolchain-cache-and-fastpath.md) | `src/**` 等が不変な `vsc/**` 変更 PR で `vscode.yml` が厳密入力ハッシュ一致のコンパイラバイナリキャッシュを再利用できるようにし、`ci.yml` のワークフローパストリガーを `.github/workflows/ci.yml` に適正化する | 不要 |
+| CI 基盤 | [G49](_completed/G49-vscode-ci-toolchain-cache-and-fastpath.md) | `src/**` 等が不変な `vsc/**` 変更 PR で `vscode.yml` が厳密入力ハッシュ一致のコンパイラバイナリキャッシュを再利用できるようにし、`ci.yml` のワークフローパストリガーを `.github/workflows/ci.yml` に適正化する | 不要 |
 | プロセス | [G50](G50-pr-review-convergence-and-local-gate.md) | `.github/copilot-instructions.md` によるレビュー判定基準の明文化、PR 前ローカル一括検査 `scripts/check-pr-ready.mjs`、および `dev-velocity-audit` の PR レビュー回数監視を整備し、Copilot レビュー反復を 1〜3 回以内に収束させる | 不要 |
 

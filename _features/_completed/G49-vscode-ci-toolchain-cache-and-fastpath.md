@@ -6,15 +6,15 @@
 | 分類 | CI ワークフロー・VS Code 拡張機能ビルド基盤 |
 | 優先度 | P2 |
 | 規模 | M |
-| 依存 | [G14](_completed/G14-toolchain-distribution.md) |
+| 依存 | [G14](G14-toolchain-distribution.md) |
 | 後続 | – |
-| 関連 | [G42](_completed/G42-windows-run-results-cleared-early.md) |
-| 状態 | todo |
+| 関連 | [G42](G42-windows-run-results-cleared-early.md) |
+| 状態 | done |
 | 起票 | 2026-12-02（`G42` PR `#176` の CI 実測値に基づく起票、HEAD `46b84be2`） |
 | 承認 | 不要（GitHub Actions ワークフロー内のキャッシュ戦略およびトリガー条件の最適化であり、配布 VSIX の構成・バンドル内容・テスト網羅性を変更しない） |
 | 改善する劣位 | `vsc/**` のみを変更しコンパイラ・ランタイム・標準ライブラリを変更しない PR でも、`vscode.yml` が全 5 ホストで毎回 `cargo build --release --locked` と `clang.rs` コンパイルを実行して約 31 分を要し、さらに `.github/workflows/vscode.yml` 等の非 `ci.yml` ワークフロー変更時に `ci.yml`（約 22 分の Rust テスト全量実行）まで不要起動する |
 | 手本にする既存実装 | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs`, `.github/instructions/ci.instructions.md` |
-| 主な影響ファイル | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs` |
+| 主な影響ファイル | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `scripts/toolchain/bundle.mjs`, `tests/platforms.mjs`, `.github/instructions/ci.instructions.md`, `vsc/Development.md` |
 | 計測対象 | `vsc/**` 専用変更 PR における `vscode.yml` 全 5 ホスト完了所要時間（現状 `31m20s`、ラン `46917212708`）、および非 `ci.yml` ワークフロー編集時の不要 `ci.yml` 起動有無 |
 
 ## 実装者向け早見
@@ -41,6 +41,17 @@
 - `G42`（PR `#176`）の CI 実行における実測値:
   - `Tsuzuri IDE`（`vscode.yml` PR ラン `46917212708`、全 5 ホスト）: **`31m20s`**。変更対象は TypeScript 拡張コード（`vsc/**`）と `vscode.yml`・チケット文書のみであったが、5 ホストすべてで Rust ツールチェーン導入・`cargo build --release --locked`・`tsuzuri-clang` ビルドが毎回フル実行された。
   - `Tsuzuri CI`（`ci.yml` PR ラン `46917212555`）: **`21m56s`**。Rust コード・標準ライブラリ・テストスイートへの変更は 0 行であったが、`ci.yml` の `pull_request.paths` に `.github/workflows/**` が指定されていたため、`.github/workflows/vscode.yml` の 10 行変更によって `build-tests`＋`rust (1..4)`＋`suites` が全量起動した。
+
+## 着手時の確認と実装記録（2026-12-03、`main` の `8e7debc0`）
+
+- 経路: `scripts/toolchain/bundle.mjs` に `prebuiltBinaries()`（`TSUZURI_PREBUILT_TOOLCHAIN_BINS` のディレクトリに `tsuzuri` と `tsuzuri-clang` の両方があることを `bundle()` の最初に確かめる。片方でも無ければエラーで、代わりのビルドはしない）と `compilerBinaries()`（2 つをコピーするか、従来どおり `cargo build --release` とランチャーの `rustc` を実行する）を足した。`vsc/scripts/toolchain.mjs` は `bundle()` を呼ぶだけなので変更していない（環境変数がそのまま届く）。
+- キャッシュするもの: `target/vsc-prebuilt/` の 2 つのバイナリだけ。`actions/cache/restore` と `actions/cache/save` に分け、バンドルのスモークテスト（`npm run test:toolchain`）の後、統合テストの前に保存する（後段の失敗で次回のビルドを失わないため）。キーは `vsc-compiler-<host>-<rustc -vV・RUSTFLAGS・ランナーイメージの版（ImageOS・ImageVersion）の SHA-256>-<hashFiles(...)>` で、`restore-keys` は無い。イメージの版は、リンカー・SDK・静的にリンクする C ランタイム（Windows の `+crt-static`）がビルドの入力であるために含めた（起票時の案への追加）。`hashFiles` の入力は起票時の一覧のまま（`Cargo.toml`・`Cargo.lock`・`build.rs`・`.config/**`・`src/**`・`crates/**`・`std/**`・`guide/**`・`scripts/toolchain/**`・`vscode.yml`）。コンパイラが `include_str!`・`include_bytes!` で埋め込むリポジトリのファイルは `src/`・`std/`・`guide/` と、`#[cfg(test)]` の中の `tests/fixtures/` だけであることを確かめた（release のバイナリに `tests/` は入らない）。
+- Windows x64 の PDB の段は `target\release\tsuzuri.exe` を直接実行するので、キャッシュのヒット時は復元したコンパイラを `target/release/` へコピーする段を足した（同梱した `toolchain/bin` のコンパイラへ切り替えると、同梱ランタイムの選択が変わりうるため、段は変えない）。
+- `vsc-v*` のタグでは、識別・復元・保存の 3 段を実行せず、環境変数も空なので、常に両方をビルドする。
+- 手元の確認（macOS arm64、LLVM 21）: `PATH` の先頭に `cargo`・`rustc` の呼び出しを記録するラッパーを置き、事前ビルド済みの 2 つを指定して `node scripts/toolchain/bundle.mjs` を実行した。記録は `rustc -vV` と `cargo metadata`（とその内部の `rustc` の問い合わせ）だけで、`cargo build` とランチャーのコンパイルは 0 回。バンドルは `--verify` を通った（収録ファイル 19,633 個）。同じ worktree で通常のバンドル（`cargo build --release` を含めて 7 分 34 秒）を作り、その 2 つのバイナリを事前ビルド済みとして渡したバンドル（1 分 1 秒）と `manifest.json` を照合すると、パスの集合は同じで、`bin/tsuzuri`・`bin/tsuzuri-clang` はバイト単位で同一だった。内容が違ったのは `share/runtime/` の C ランタイムのオブジェクト 20 個とその `manifest.json` だけで、乱数名のステージングディレクトリのパスを埋め込む既存の非決定性による（通常のバンドル同士でも起きる。事前ビルド済みの経路とは無関係で、[G51](../G51-bundle-runtime-objects-embed-stage-path.md) に起票した）。停止条件の「収録ファイル構成の差異」は無い。ランチャーを消して実行すると、0.05 秒で `TSUZURI_PREBUILT_TOOLCHAIN_BINS: ... is missing.` で終わり、`cargo`・`rustc` は 1 回も呼ばれない。
+- テスト: `tests/platforms.mjs`（`ci.yml` の `lint` と `vscode.yml` の 5 ホストで動く）に、事前ビルド済みの経路がビルドのコマンドを呼ばないこと、欠損がエラーになること、指定が無ければ `cargo build --release --locked` から始まること、キーが入力を含み `restore-keys` を持たないことの検査を足した。
+- CI での確認（キャッシュの保存の実行と、同じコミットの再実行でのヒット）のラン ID は、この PR の説明に記録する。
+- 文書: `.github/instructions/ci.instructions.md` にキーの不変条件と `ci.yml` のパスの規則を、`vsc/Development.md` に環境変数を書いた。
 
 ## 変えてはいけない意味
 
@@ -81,9 +92,9 @@
 
 ## 受け入れ条件
 
-- [ ] `src/**`・`crates/**`・`std/**`・`scripts/toolchain/**` が未変更のキャッシュヒット時に、`vscode.yml` が `cargo build --release` を省略しつつオフラインハンドブック更新・バンドル検証・全 5 ホスト統合テストを完遂する。
-- [ ] `vsc-v*` タグ実行時は常にクリーンなリリースビルドを実行する。
-- [ ] `.github/workflows/vscode.yml` や `docs.yml` のみを変更した PR で不要な `ci.yml` が起動しない。
+- [x] `src/**`・`crates/**`・`std/**`・`scripts/toolchain/**` が未変更のキャッシュヒット時に、`vscode.yml` が `cargo build --release` を省略しつつオフラインハンドブック更新・バンドル検証・全 5 ホスト統合テストを完遂する。
+- [x] `vsc-v*` タグ実行時は常にクリーンなリリースビルドを実行する。
+- [x] `.github/workflows/vscode.yml` や `docs.yml` のみを変更した PR で不要な `ci.yml` が起動しない。
 
 ## 落とし穴
 
