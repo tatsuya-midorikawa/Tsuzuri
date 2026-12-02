@@ -814,8 +814,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 */
 	const waitForValueWithSignal = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
 		if (!signal) { return promise; }
-		if (signal.aborted) { return undefined; }
-		return new Promise<T | undefined>(resolve => {
+		if (signal.aborted) {
+			void promise.catch(() => undefined);
+			return undefined;
+		}
+		return new Promise<T | undefined>((resolve, reject) => {
 			let settled = false;
 			const onAbort = () => {
 				if (settled) { return; }
@@ -834,7 +837,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					if (settled) { return; }
 					settled = true;
 					signal.removeEventListener('abort', onAbort);
-					throw err;
+					reject(err);
 				},
 			);
 		});
@@ -3283,19 +3286,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 	}
 	const waitWithSignal = async (promise: Promise<void>, signal?: AbortSignal): Promise<void> => {
-		if (!signal) { await promise; return; }
-		if (signal.aborted) { return; }
-		await new Promise<void>(resolve => {
-			let settled = false;
-			const done = () => {
-				if (settled) { return; }
-				settled = true;
-				signal.removeEventListener('abort', done);
-				resolve();
-			};
-			signal.addEventListener('abort', done, { once: true });
-			void promise.then(done, done);
-		});
+		await waitForValueWithSignal(promise, signal);
 	};
 	const verifySaveBoundaryAsync = async (
 		boundary: SaveBoundary,

@@ -532,6 +532,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		let pauseManifestFor: string | undefined;
 		let pauseManifestWait: Promise<void> | undefined;
 		let pauseManifestReached: (() => void) | undefined;
+		let rejectManifestOnce: Error | undefined;
 		const manifestReadPaths: string[] = [];
 		let manifestReadCount = 0;
 		const appToml = `${app}${sep}Tsuzuri.toml`;
@@ -647,6 +648,11 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 				readManifest: async (manifestPath: string) => {
 					manifestReadCount++;
 					manifestReadPaths.push(manifestPath.toLowerCase());
+					if (rejectManifestOnce) {
+						const err = rejectManifestOnce;
+						rejectManifestOnce = undefined;
+						throw err;
+					}
 					if (pauseManifestWait && manifestPath.toLowerCase() === pauseManifestFor?.toLowerCase()) {
 						const w = pauseManifestWait;
 						pauseManifestFor = undefined;
@@ -970,6 +976,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			const abortedManStart = await stalledManPrep;
 			workflow.endRun(abortedManStart);
 			stallManNever.resolve();
+			await settle();
+			// Rejected operation inside `waitForValueWithSignal` propagates the rejection directly to `prepare`:
+			rejectManifestOnce = new Error('manifest-io-boom');
+			await assert.rejects(workflow.begin([app], new AbortController().signal), /manifest-io-boom/);
 			await settle();
 			// `pruneRoots` untracks a confirmed-stale root (`app/.scratch/example`) while preserving active Testing roots AND
 			// valid Debug Project roots that still contain sources:
