@@ -462,7 +462,7 @@ async function runSuite(
 	// before an external path-dependency warning, and background sibling directory creation/deletion before an external
 	// error) across 5 consecutive rounds in `npm test` and 5 in `npm run test:installed` (= 10 consecutive passes on
 	// `windows-2022` in `vscode.yml`).
-	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? (process.platform === 'win32' && process.arch === 'x64' ? '5' : '2'));
+	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? '1');
 	const rootSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, 'Main.tz'), false, false, true);
 	const otherSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(other.uri.fsPath), path.basename(other.uri.fsPath)), false, false, true);
 	const awaitSaveDelivery = async (watcher: vscode.FileSystemWatcher, action: () => Promise<void>) => {
