@@ -23,7 +23,7 @@ class DiscoveryError extends Error {
 }
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
-	markStart?: (initialRoots?: readonly string[]) => RunStart;
+	markStart?: (initialRoots?: readonly string[], signal?: AbortSignal) => RunStart;
 	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	endRun?: (start?: RunStart) => void;
@@ -276,7 +276,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
+			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
 			activeRun = mark;
 			await refreshRoots();
 			if (token.isCancellationRequested) { return summary; }
@@ -347,7 +347,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
+			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
 			activeRun = mark;
 			await refreshRoots();
 			if (token.isCancellationRequested) { return summary; }

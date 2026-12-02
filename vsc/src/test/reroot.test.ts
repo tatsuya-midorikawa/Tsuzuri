@@ -529,6 +529,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
 		let customClocksByDev: Map<number, number> | undefined;
+		const manifestReadPaths: string[] = [];
 		let manifestReadCount = 0;
 		const appToml = `${app}${sep}Tsuzuri.toml`;
 		const peerToml = `${workspace}${sep}peer${sep}Tsuzuri.toml`;
@@ -642,6 +643,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 				fileVersion: (target: string) => versions.get(target.toLowerCase()) ?? 'v1',
 				readManifest: (manifestPath: string) => {
 					manifestReadCount++;
+					manifestReadPaths.push(manifestPath.toLowerCase());
 					return manifests.get(manifestPath.toLowerCase());
 				},
 				listFiles: async (base: string) => {
@@ -813,6 +815,58 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await settle();
 			assert.equal(manifestReadCount, beforeManifestReads, 'excluded .scratch/example/Tsuzuri.toml must not re-read tracked manifests');
 			stats.delete(excludedManifest);
+			// Selected-only manifest refresh on the run path: running `[app]` alone must NOT re-read `peerToml`:
+			manifestReadPaths.length = 0;
+			const singleAppRun = await workflow.begin([app]);
+			workflow.endRun(singleAppRun);
+			assert.equal(manifestReadPaths.includes(peerToml.toLowerCase()), false, 'running [app] must not re-read unrelated peerToml');
+			// Post-start rewrite of a previously indexed file outside a new scan's coverage (`scanComplete = false`) keeping
+			// an older mtime (`800 < 1300`) still invalidates via verified boundary version:
+			now = 1300;
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 800, size: 10 });
+			versions.set(appMain.toLowerCase(), 'v-cov-before');
+			const covSeed = await workflow.begin([app]);
+			workflow.endRun(covSeed);
+			scanComplete = false;
+			const uncoveredRewriteRun = await workflow.begin([app]); // `appMain` is NOT in `rootSnapshot`, only in `saveBoundary`!
+			versions.set(appMain.toLowerCase(), 'v-cov-after'); // same mtime `800 <= 1300`, changed content!
+			await emitSourceChange(appMain);
+			await workflow.publishDiagnostics(app, rootDiag, uncoveredRewriteRun);
+			workflow.endRun(uncoveredRewriteRun);
+			assert.equal(diagnostics.get(appMain), undefined, 'rewrite of indexed file outside snapshot coverage must drop diagnostics');
+			scanComplete = true;
+			// Windows same-size rewrite restoring `mtimeMs` while advancing `ctimeMs`:
+			// (i) before `markStart`: `ctimeMs` change triggers digest re-read at `markStart`, preserving valid diagnostics;
+			// (ii) after `markStart`: digest differs from `confirmedStartVersions`, dropping stale diagnostics:
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 800, size: 10 });
+			versions.set(appMain.toLowerCase(), 'v-win-base');
+			const winBaseSeed = await workflow.begin([app]);
+			workflow.endRun(winBaseSeed);
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 1250, size: 10 }); // restored `mtimeMs = 800`, updated `ctimeMs = 1250 <= 1300`
+			versions.set(appMain.toLowerCase(), 'v-win-premark');
+			const winPreMark = workflow.markStart([app]);
+			const winPrePrep = await workflow.prepare([app], winPreMark);
+			await emitSourceChange(appMain); // delayed notification for pre-`markStart` restored-mtime rewrite
+			await workflow.publishDiagnostics(app, rootDiag, winPrePrep);
+			workflow.endRun(winPrePrep);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'pre-markStart restored-mtime rewrite with newer ctimeMs must preserve diagnostics');
+			diagnostics.delete(appMain);
+			const winPostReach = deferred();
+			const winPostResume = deferred();
+			pauseListFor = app;
+			pausedListReached = winPostReach.resolve;
+			pausedListResume = winPostResume.promise;
+			const winPostMark = workflow.markStart([app]);
+			const winPostPrep = workflow.prepare([app], winPostMark);
+			await winPostReach.promise;
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 1300, size: 10 });
+			versions.set(appMain.toLowerCase(), 'v-win-postmark');
+			await emitSourceChange(appMain);
+			winPostResume.resolve();
+			const winPostStart = await winPostPrep;
+			await workflow.publishDiagnostics(app, rootDiag, winPostStart);
+			workflow.endRun(winPostStart);
+			assert.equal(diagnostics.get(appMain), undefined, 'post-markStart restored-mtime rewrite must drop diagnostics');
 			now = 1015;
 			diagnostics.delete(appMain);
 
@@ -1783,6 +1837,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 		// Wide directory (`150,000` synthetic subdirectories) must be bounded by `maxDirs` without `RangeError`:
 		let lstatCalls = 0;
+		let wideYielded = 0;
 		const wideDir = path.join(tempDir, 'wide-proj');
 		await mkdir(wideDir, { recursive: true });
 		await fsWrite(path.join(wideDir, 'Main.tz'), 'def w :: i64 = 1\n');
@@ -1792,14 +1847,15 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			{
 				lstatFile: async (f: string) => { lstatCalls++; return fsLstat(f); },
 				statFile: async (f: string) => fsStat(f),
-				readDirectory: async (dir: string) => {
-					if (dir === wideDir) {
-						const many: { name: string; kind: 'file' | 'directory' }[] = [{ name: 'Main.tz', kind: 'file' }];
-						for (let idx = 0; idx < 150_000; idx++) { many.push({ name: `sub-${idx}`, kind: 'directory' }); }
-						return many;
+				readDirectory: (dir: string) => (async function* () {
+					if (dir !== wideDir) { return; }
+					wideYielded++;
+					yield { name: 'Main.tz', kind: 'file' as const };
+					for (let idx = 0; idx < 150_000; idx++) {
+						wideYielded++;
+						yield { name: `sub-${idx}`, kind: 'directory' as const };
 					}
-					return [];
-				},
+				})(),
 			},
 		);
 		const wideRemovals = realWatchers.filter(w => w.pattern === '**').at(-1)!;
@@ -1808,8 +1864,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		wideRemovals.created.forEach(fn => fn({ fsPath: path.join(tempDir, 'target', 'tz', 'kg', 'tmp'), scheme: 'file' }));
 		await wideWorkflow.ready();
 		assert.equal(lstatCalls, 0, 'ignored .git and target/tz/kg creations must not queue lstat');
+		wideYielded = 0;
 		const wideStart = await wideWorkflow.begin([wideDir]);
 		wideWorkflow.endRun(wideStart);
+		assert.ok(wideYielded <= 25000, `incremental directory reader must stop at scan budget (yielded=${wideYielded})`);
 		assert.ok(wideStart.rootSnapshot?.scannedDirs.size && wideStart.rootSnapshot.scannedDirs.size <= 8192);
 		assert.ok((wideStart.rootSnapshot?.skippedDirs.size ?? 0) <= 8192, 'skippedDirs must stay bounded on wide directories');
 		const wideDirKey = process.platform === 'win32' ? wideDir.toLowerCase() : wideDir;
@@ -1909,6 +1967,23 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		badUtf8Sources.changed.forEach(fn => fn({ fsPath: badDepSrc, scheme: 'file' }));
 		await badUtf8Workflow.ready();
 		assert.equal(realDiagnostics.get(path.join(badUtf8Root, 'Main.tz'))?.length, 1, 'invalid UTF-8 manifest must not activate hidden dependency');
+		// Leading UTF-8 BOM (`0xEF 0xBB 0xBF`) before `[package]` is preserved (`ignoreBOM: true`) and rejected like the compiler:
+		const bomTomlBytes = Buffer.concat([
+			Buffer.from([0xef, 0xbb, 0xbf]),
+			Buffer.from('[package]\nname = "bad"\nversion = "0.1.0"\n\n[dependencies]\npkg = { path = ".baddep/pkg" }\n', 'utf8'),
+		]);
+		await fsWrite(path.join(badUtf8Root, 'Tsuzuri.toml'), bomTomlBytes);
+		badUtf8Sources.changed.forEach(fn => fn({ fsPath: path.join(badUtf8Root, 'Tsuzuri.toml'), scheme: 'file' }));
+		await badUtf8Workflow.ready();
+		const bomRun = await badUtf8Workflow.begin([badUtf8Root]);
+		await badUtf8Workflow.publishDiagnostics(badUtf8Root, badDiag, bomRun);
+		badUtf8Workflow.endRun(bomRun);
+		assert.equal(realDiagnostics.get(path.join(badUtf8Root, 'Main.tz'))?.length, 1);
+		await new Promise(resolve => setTimeout(resolve, 25));
+		await fsWrite(badDepSrc, 'export def d :: i64 = 3\n');
+		badUtf8Sources.changed.forEach(fn => fn({ fsPath: badDepSrc, scheme: 'file' }));
+		await badUtf8Workflow.ready();
+		assert.equal(realDiagnostics.get(path.join(badUtf8Root, 'Main.tz'))?.length, 1, 'BOM-prefixed manifest must not activate hidden dependency');
 		realDiagnostics.delete(path.join(badUtf8Root, 'Main.tz'));
 
 		// (B) Unindexed existing file with future `mtime` (`+60s`) on a fresh workflow's FIRST run whose delayed notification
@@ -1972,12 +2047,25 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await fsWrite(sameTickFolderChild, 'def stc :: i64 = 1\n');
 		let pauseStList: Promise<void> | undefined;
 		let stListReached: (() => void) | undefined;
-		const fixedTickSec = Math.ceil(Date.now() / 1000) + 2;
+		let pauseVerifyPath: string | undefined;
+		let pauseVerifyWait: Promise<void> | undefined;
+		let pauseVerifyReached: (() => void) | undefined;
+		const fixedTickSec = Math.ceil(Date.now() / 1000) + 4;
 		const stWorkflow = loaded.registerWorkflow(
 			{ subscriptions, extensionUri: { fsPath: sameTickDelDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
 			{ appendLine() {}, append() {}, show() {} },
 			{
 				now: () => fixedTickSec * 1000,
+				lstatFile: async (f: string) => {
+					if (pauseVerifyWait && f === pauseVerifyPath) {
+						const w = pauseVerifyWait;
+						pauseVerifyPath = undefined;
+						pauseVerifyWait = undefined;
+						pauseVerifyReached?.();
+						await w;
+					}
+					return fsLstat(f);
+				},
 				readDirectory: async (dir: string) => {
 					if (pauseStList && dir === sameTickDelDir) {
 						const w = pauseStList;
@@ -1998,10 +2086,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const stDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: sameTickMain, span: { start: 0, end: 1 } })}\n`;
 		const stSeed = await stWorkflow.begin([sameTickDelDir]);
 		stWorkflow.endRun(stSeed);
-		// Pre-`markStart` deletion in the SAME tick (`dirStamp.time === 70000 === started`):
+		// Pre-`markStart` deletion strictly before `started` (`dirStamp.time < started`):
 		await fsUnlink(sameTickVictimFile);
 		await rm(sameTickSubFolder, { recursive: true, force: true });
-		await utimes(sameTickDelDir, fixedTickSec, fixedTickSec);
+		await utimes(sameTickDelDir, fixedTickSec - 1, fixedTickSec - 1);
 		const stPreMark = stWorkflow.markStart([sameTickDelDir]);
 		const stPreStart = await stWorkflow.prepare([sameTickDelDir], stPreMark);
 		stRemovals.deleted.forEach(fn => fn({ fsPath: sameTickVictimFile, scheme: 'file' }));
@@ -2009,29 +2097,46 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await stWorkflow.ready();
 		await stWorkflow.publishDiagnostics(sameTickDelDir, stDiag, stPreStart);
 		stWorkflow.endRun(stPreStart);
-		assert.equal(realDiagnostics.get(sameTickMain)?.length, 1, 'same-tick pre-markStart deletion of indexed file and folder must preserve diagnostics');
+		assert.equal(realDiagnostics.get(sameTickMain)?.length, 1, 'pre-markStart deletion strictly before started must preserve diagnostics');
 		realDiagnostics.delete(sameTickMain);
-		// Re-seed `Victim.tz` & `SubFolder`, then delete AFTER `markStart` in the SAME tick (`dirStamp.time === 70000 === started`):
+		// Pause start verification ITSELF (`lstatFile` on `Victim.tz`), delete `Victim.tz` with equal parent timestamp
+		// (`dirStamp.time === started`), and verify equal timestamp is treated as inconclusive so diagnostics are dropped:
 		await mkdir(sameTickSubFolder, { recursive: true });
 		await fsWrite(sameTickVictimFile, 'def stv :: i64 = 2\n');
 		await fsWrite(sameTickFolderChild, 'def stc :: i64 = 2\n');
 		const stReseed = await stWorkflow.begin([sameTickDelDir]);
 		stWorkflow.endRun(stReseed);
-		const stPostReach = deferred();
-		const stPostResume = deferred();
-		stListReached = stPostReach.resolve;
-		pauseStList = stPostResume.promise;
-		const stPostMark = stWorkflow.markStart([sameTickDelDir]);
-		const stPostPrep = stWorkflow.prepare([sameTickDelDir], stPostMark);
-		await stPostReach.promise;
+		const verReach = deferred();
+		const verResume = deferred();
+		pauseVerifyPath = sameTickVictimFile;
+		pauseVerifyReached = verReach.resolve;
+		pauseVerifyWait = verResume.promise;
+		const stVerMark = stWorkflow.markStart([sameTickDelDir]);
+		await verReach.promise;
 		await fsUnlink(sameTickVictimFile);
-		await utimes(sameTickDelDir, fixedTickSec, fixedTickSec);
+		await utimes(sameTickDelDir, fixedTickSec, fixedTickSec); // equal to `started`!
+		verResume.resolve();
+		const stVerStart = await stWorkflow.prepare([sameTickDelDir], stVerMark);
 		stRemovals.deleted.forEach(fn => fn({ fsPath: sameTickVictimFile, scheme: 'file' }));
-		stPostResume.resolve();
-		const stPostStart = await stPostPrep;
-		await stWorkflow.publishDiagnostics(sameTickDelDir, stDiag, stPostStart);
-		stWorkflow.endRun(stPostStart);
-		assert.equal(realDiagnostics.get(sameTickMain), undefined, 'same-tick post-markStart deletion of indexed file must drop diagnostics');
+		await stWorkflow.ready();
+		await stWorkflow.publishDiagnostics(sameTickDelDir, stDiag, stVerStart);
+		stWorkflow.endRun(stVerStart);
+		assert.equal(realDiagnostics.get(sameTickMain), undefined, 'deletion during paused start verification with equal parent timestamp must drop diagnostics');
+		// Also verify `AbortSignal` interrupts stalled boundary verification immediately without hanging `prepare`:
+		const cancelStallReach = deferred();
+		const cancelStallNever = deferred();
+		pauseVerifyPath = sameTickMain;
+		pauseVerifyReached = cancelStallReach.resolve;
+		pauseVerifyWait = cancelStallNever.promise;
+		const cancelAbort = new AbortController();
+		const stalledMark = stWorkflow.markStart([sameTickDelDir], cancelAbort.signal);
+		await cancelStallReach.promise;
+		const stalledPrep = stWorkflow.prepare([sameTickDelDir], stalledMark, cancelAbort.signal);
+		cancelAbort.abort();
+		const cancelledMarkResult = await stalledPrep; // must resolve immediately upon abort!
+		stWorkflow.endRun(cancelledMarkResult);
+		cancelStallNever.resolve();
+		await stWorkflow.ready();
 
 		// (D) Recreated folder before run with delayed old `onDidDelete` (in-flight and post-publish) preserves diagnostics,
 		//     whereas real post-start folder deletion/replacement clears diagnostics:

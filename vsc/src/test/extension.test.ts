@@ -464,23 +464,50 @@ async function runSuite(
 	// `windows-2022` in `vscode.yml`).
 	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? '1');
 	const awaitSaveDelivery = async (description: string, targetPath: string, action: () => Promise<void>) => {
-		await new Promise<void>(resolve => setTimeout(resolve, 150));
+		await api.workflow.ready();
+		const normalizedTarget = path.normalize(targetPath);
+		const matchesTarget = (candidate: string) => process.platform === 'win32'
+			? path.normalize(candidate).toLowerCase() === normalizedTarget.toLowerCase()
+			: path.normalize(candidate) === normalizedTarget;
+		let heldWriteCount = 0;
+		const releaseHeldWrites = api.workflow.holdWrites(candidate => {
+			if (matchesTarget(candidate)) {
+				heldWriteCount++;
+				return true;
+			}
+			return false;
+		});
+		try {
+			await action();
+			if (process.platform === 'darwin') {
+				// On macOS, FSEvents can omit save notifications on freshly watched files (see line 363).
+				const deadline = Date.now() + 1500;
+				while (heldWriteCount === 0 && Date.now() < deadline) {
+					await new Promise<void>(resolve => setTimeout(resolve, 25));
+				}
+			} else {
+				await waitFor(description, () => heldWriteCount > 0 ? true : undefined);
+			}
+		} finally {
+			await releaseHeldWrites();
+		}
+		await api.workflow.ready();
+	};
+	const awaitIndexedWrite = async (description: string, targetPath: string, action: () => Promise<void>) => {
 		await api.workflow.ready();
 		const beforeCount = api.workflow.processedCount(targetPath);
 		await action();
 		const expectedBytes = (await stat(targetPath)).size;
-		const sawCurrentSave = () => api.workflow.processedCount(targetPath) > beforeCount
+		const sawWrite = () => api.workflow.processedCount(targetPath) > beforeCount
 			&& api.workflow.lastProcessedSize(targetPath) === expectedBytes;
 		if (process.platform === 'darwin') {
-			// On macOS, FSEvents can omit save notifications on freshly watched files (see line 363).
-			const deadline = Date.now() + 3000;
-			while (!sawCurrentSave() && Date.now() < deadline) {
+			const deadline = Date.now() + 1500;
+			while (!sawWrite() && Date.now() < deadline) {
 				await new Promise<void>(resolve => setTimeout(resolve, 25));
 			}
 		} else {
-			await waitFor(description, () => sawCurrentSave() ? true : undefined);
+			await waitFor(description, () => sawWrite() ? true : undefined);
 		}
-		await new Promise<void>(resolve => setTimeout(resolve, 150));
 		await api.workflow.ready();
 	};
 	const calcWarningText = 'export def twice :: i64 -> i64 = \\value ->\n    let unused = 7\n    value * 2 + Shapes.base()\n';
@@ -512,7 +539,7 @@ async function runSuite(
 			const delayedTransient = path.join(packages, `g42-delayed-${round}`);
 			await mkdir(delayedTransient, { recursive: true });
 			const delayedMain = path.join(delayedTransient, 'Main.tz');
-			await awaitSaveDelivery(`create notification of g42-delayed-${round}`, delayedMain, async () => {
+			await awaitIndexedWrite(`create notification of g42-delayed-${round}`, delayedMain, async () => {
 				await writeFile(delayedMain, `def dv :: i64 = ${round}\n`);
 			});
 			let heldDeleteCount = 0;
