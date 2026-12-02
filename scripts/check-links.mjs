@@ -85,8 +85,9 @@ export function main(argv) {
     }
     if (into.length === 0) into.push('docs/benchmarks.md');
     // Tracked and untracked files of the work tree; a file deleted without `git rm` is still in the index.
-    const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '*.md'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-        .split('\n')
+    // `-z` keeps a non-ASCII path as it is (without it, git quotes and escapes the name).
+    const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '*.md'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        .split('\0')
         .filter((file) => Boolean(file) && !/^docs\/(?:language|architecture)\//.test(file) && existsSync(resolve(root, file)));
     const { links, withFragment, distinct, broken } = checkLinks({ root, files, into });
     console.log(`check-links: ${links} links into ${into.join(', ')} (${withFragment} with a fragment, ${distinct} distinct), ${broken.length} broken`);
