@@ -4,11 +4,14 @@ import { expandCell } from './repo.mjs';
 import { mentions } from './decisions.mjs';
 import { cp, inputText, readText, take } from './text.mjs';
 
+// Aliases are tried in order: the headings of a feature ticket come first, those of a bug or flake ticket
+// (観測・仮説・進め方 …) after them, so a ticket that has both keeps its feature heading.
 export const ROLES = {
     quick: ['実装者向け早見'], purpose: ['目的', '目的と実装範囲'], start: ['着手条件と停止条件'],
-    current: ['現状', '現状と計測'], frozen: ['変えてはいけない意味'],
-    spec: ['仕様', '確定した仕様', '確定した API と意味', '実装仕様', '現在の構文'],
-    design: ['設計'], steps: ['実装手順'], tests: ['テスト計画'], docs: ['ドキュメント'],
+    current: ['現状', '現状と計測', '観測', '原因', '背景', '現象'], frozen: ['変えてはいけない意味'],
+    spec: ['仕様', '確定した仕様', '確定した API と意味', '実装仕様', '現在の構文', '結果を消す・出さない判定', '現行の判定'],
+    design: ['設計', '解決方針', '直し方', '修正方針', '仮説', '推定される原因'],
+    steps: ['実装手順', '進め方', '調査と修正の手順'], tests: ['テスト計画'], docs: ['ドキュメント'],
     accept: ['受け入れ条件'], pitfalls: ['落とし穴'], nongoals: ['対象外'],
     decisions: ['決定事項', '未決事項', '決定事項の結果'], needs: ['前提とする他チケットのインターフェース'],
     gives: ['他チケットへの提供インターフェース', '他チケットへ提供するインターフェース', '後続に提供するインターフェース'],
