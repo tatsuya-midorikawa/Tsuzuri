@@ -11,6 +11,7 @@ const clockProbeByte = Buffer.of(0);
 const ignoredScanDirs = new Set(['.git', '.tsuzuri', '.vscode-test']);
 const maxManifestBytes = 1024 * 1024;
 const maxFingerprintBytes = 16 * 1024 * 1024;
+const maxPrepareFingerprintBytes = 64 * 1024 * 1024;
 
 /** Overrides for unit tests of `registerWorkflow`. */
 export interface WorkflowEnvironment {
@@ -27,10 +28,12 @@ export interface WorkflowEnvironment {
 
 export interface RunSnapshot {
 	files: Set<string>;
+	unhashedFiles: Set<string>;
 	presentOtherEntries: Set<string>;
 	rawFiles: Map<string, string>;
 	nonRegularFiles: Map<string, string>;
 	scannedDirs: Set<string>;
+	dirScannedAtSeq: Map<string, number>;
 	childDirs: Map<string, Set<string>>;
 	probedChildDirs: Map<string, Set<string>>;
 	skippedDirs: Set<string>;
@@ -244,20 +247,21 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		fileDigestCache.set(key, entry);
 	};
 	type ObservedFileOutcome =
-		| { kind: 'ok'; info: { mtimeMs: number; ctimeMs: number; size?: number }; version?: string; seq: number; endSeq: number }
+		| { kind: 'ok'; info: { mtimeMs: number; ctimeMs: number; size?: number }; version?: string; unhashedByBudget?: boolean; bytesHashed: number; seq: number; endSeq: number }
 		| { kind: 'nonRegular'; info: { mtimeMs: number; ctimeMs: number }; seq: number; endSeq: number }
 		| { kind: 'missing' }
 		| { kind: 'unstable' }
 		| { kind: 'error'; error: unknown };
 	/**
-	 * Captures `(mtimeMs, ctimeMs, size)` and (when `needHash` is true) SHA-256 content version from the SAME file version
-	 * on disk, revalidating against the path afterwards so concurrent saves never pair an older timestamp with newer bytes.
-	 * When `needHash` is a predicate, `lstat` runs first and only opens/hashes the file when `needHash(info)` holds.
+	 * Captures `(mtimeMs, ctimeMs, size)` and (when `shouldHash` allows) SHA-256 content version from the SAME file version
+	 * on disk, revalidating against the path afterwards so concurrent saves never pair an older timestamp with newer bytes,
+	 * and honoring an optional total cold-read byte budget (`hashBudget`) so `prepare` cannot read unbounded workspace data.
 	 */
 	const observeFileAtomically = async (
 		file: string,
 		safeClockFloor?: number,
 		shouldHash?: (info: { mtimeMs: number; ctimeMs: number; size?: number }, seq: number) => boolean,
+		hashBudget?: { bytesUsed: number; maxBytes: number },
 	): Promise<ObservedFileOutcome> => {
 		const key = memberKey(file);
 		if (env.statFile || env.fileVersion) {
@@ -275,46 +279,65 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				const rawStat = info as { mtimeMs: number; ctimeMs: number; size?: number; dev?: number; ino?: number };
 				if (shouldHash && !shouldHash(rawStat, attemptSeq)) {
 					fileDigestCache.delete(key);
-					return { kind: 'ok', info: rawStat, version: undefined, seq: attemptSeq, endSeq: ++observationSeq };
+					return { kind: 'ok', info: rawStat, version: undefined, bytesHashed: 0, seq: attemptSeq, endSeq: ++observationSeq };
 				}
 				const stampedTime = stampedFileTime(rawStat, platform);
 				const cacheEligible = safeClockFloor !== undefined && stampedTime < safeClockFloor;
 				if (cacheEligible && rawStat.dev !== undefined && rawStat.ino !== undefined && rawStat.ino > 0 && typeof rawStat.size === 'number') {
 					const cached = fileDigestCache.get(key);
 					if (cached && cached.dev === rawStat.dev && cached.ino === rawStat.ino && cached.mtimeMs === rawStat.mtimeMs && cached.ctimeMs === rawStat.ctimeMs && cached.size === rawStat.size) {
-						return { kind: 'ok', info: rawStat, version: cached.version, seq: attemptSeq, endSeq: ++observationSeq };
+						return { kind: 'ok', info: rawStat, version: cached.version, bytesHashed: 0, seq: attemptSeq, endSeq: ++observationSeq };
 					}
 				}
+				const estBytes = typeof rawStat.size === 'number' ? rawStat.size : 0;
+				const skipByCapOrBudget = estBytes > maxFingerprintBytes || Boolean(hashBudget && hashBudget.bytesUsed + estBytes > hashBudget.maxBytes);
 				let version: string | undefined;
-				if (env.fileVersion) {
-					try {
-						version = await env.fileVersion(file);
-					} catch (err) {
-						return isMissingError(err) ? { kind: 'missing' } : { kind: 'error', error: err };
-					}
-				} else {
-					let handle;
-					try {
-						handle = await fsOpen(file, 'r');
-						const openedMeta = await handle.stat();
-						if (!openedMeta.isFile() || openedMeta.size > maxFingerprintBytes) { version = undefined; }
-						else {
-							const hash = createHash('sha256');
-							const buf = Buffer.allocUnsafe(65536);
-							let total = 0;
-							for (;;) {
-								const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-								if (bytesRead <= 0) { break; }
-								total += bytesRead;
-								if (total > maxFingerprintBytes) { version = undefined; break; }
-								hash.update(buf.subarray(0, bytesRead));
-							}
-							if (total <= maxFingerprintBytes) { version = `${total}:${hash.digest('hex')}`; }
+				let bytesReadTotal = 0;
+				let skippedByBudget = skipByCapOrBudget;
+				if (!skipByCapOrBudget) {
+					if (env.fileVersion) {
+						try {
+							version = await env.fileVersion(file);
+							bytesReadTotal = estBytes;
+						} catch (err) {
+							return isMissingError(err) ? { kind: 'missing' } : { kind: 'error', error: err };
 						}
-					} catch {
-						version = undefined;
-					} finally {
-						await handle?.close().catch(() => undefined);
+					} else {
+						let handle;
+						let replacedWithNonFile = false;
+						try {
+							handle = await fsOpen(file, 'r');
+							const openedMeta = await handle.stat();
+							if (!openedMeta.isFile()) {
+								replacedWithNonFile = true;
+							} else if (openedMeta.size > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed + openedMeta.size > hashBudget.maxBytes)) {
+								skippedByBudget = true;
+							} else {
+								const hash = createHash('sha256');
+								const buf = Buffer.allocUnsafe(65536);
+								let total = 0;
+								for (;;) {
+									const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+									if (bytesRead <= 0) { break; }
+									total += bytesRead;
+									if (total > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed + total > hashBudget.maxBytes)) {
+										skippedByBudget = true;
+										break;
+									}
+									hash.update(buf.subarray(0, bytesRead));
+								}
+								if (!skippedByBudget) {
+									bytesReadTotal = total;
+									version = `${total}:${hash.digest('hex')}`;
+								}
+							}
+						} catch {
+							version = undefined;
+							bytesReadTotal = 0;
+						} finally {
+							await handle?.close().catch(() => undefined);
+						}
+						if (replacedWithNonFile) { continue; }
 					}
 				}
 				let afterInfo;
@@ -323,13 +346,15 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				} catch (err) {
 					return isMissingError(err) ? { kind: 'missing' } : { kind: 'error', error: err };
 				}
+				if (afterInfo.isSymbolicLink?.() === true || afterInfo.isFile?.() === false) { continue; }
 				if (afterInfo.mtimeMs === rawStat.mtimeMs && afterInfo.ctimeMs === rawStat.ctimeMs && afterInfo.size === rawStat.size) {
-					if (safeClockFloor !== undefined && stampedTime < safeClockFloor && rawStat.dev !== undefined && rawStat.ino !== undefined && rawStat.ino > 0 && typeof rawStat.size === 'number') {
+					if (!skippedByBudget && hashBudget) { hashBudget.bytesUsed += bytesReadTotal; }
+					if (!skippedByBudget && safeClockFloor !== undefined && stampedTime < safeClockFloor && rawStat.dev !== undefined && rawStat.ino !== undefined && rawStat.ino > 0 && typeof rawStat.size === 'number') {
 						putFileDigestCache(key, { dev: rawStat.dev, ino: rawStat.ino, mtimeMs: rawStat.mtimeMs, ctimeMs: rawStat.ctimeMs, size: rawStat.size, version });
 					} else {
 						fileDigestCache.delete(key);
 					}
-					return { kind: 'ok', info: rawStat, version, seq: attemptSeq, endSeq: ++observationSeq };
+					return { kind: 'ok', info: rawStat, version, unhashedByBudget: skippedByBudget, bytesHashed: bytesReadTotal, seq: attemptSeq, endSeq: ++observationSeq };
 				}
 			}
 			return { kind: 'unstable' };
@@ -347,14 +372,25 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 			if (shouldHash && !shouldHash(pathMeta, attemptSeq)) {
 				fileDigestCache.delete(key);
-				return { kind: 'ok', info: pathMeta, version: undefined, seq: attemptSeq, endSeq: ++observationSeq };
+				return { kind: 'ok', info: pathMeta, version: undefined, bytesHashed: 0, seq: attemptSeq, endSeq: ++observationSeq };
 			}
 			const pathTime = stampedFileTime(pathMeta, platform);
 			if (safeClockFloor !== undefined && pathTime < safeClockFloor && pathMeta.ino > 0) {
 				const cached = fileDigestCache.get(key);
 				if (cached && cached.dev === pathMeta.dev && cached.ino === pathMeta.ino && cached.mtimeMs === pathMeta.mtimeMs && cached.ctimeMs === pathMeta.ctimeMs && cached.size === pathMeta.size) {
-					return { kind: 'ok', info: pathMeta, version: cached.version, seq: attemptSeq, endSeq: ++observationSeq };
+					return { kind: 'ok', info: pathMeta, version: cached.version, bytesHashed: 0, seq: attemptSeq, endSeq: ++observationSeq };
 				}
+			}
+			if (pathMeta.size > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed + pathMeta.size > hashBudget.maxBytes)) {
+				let afterMeta;
+				try { afterMeta = await lstat(file); } catch (err) {
+					return isMissingError(err) ? { kind: 'missing' } : { kind: 'error', error: err };
+				}
+				if (!afterMeta.isSymbolicLink() && afterMeta.isFile() && afterMeta.dev === pathMeta.dev && afterMeta.ino === pathMeta.ino && afterMeta.mtimeMs === pathMeta.mtimeMs && afterMeta.ctimeMs === pathMeta.ctimeMs && afterMeta.size === pathMeta.size) {
+					fileDigestCache.delete(key);
+					return { kind: 'ok', info: pathMeta, version: undefined, unhashedByBudget: true, bytesHashed: 0, seq: attemptSeq, endSeq: ++observationSeq };
+				}
+				continue;
 			}
 			let handle;
 			try {
@@ -365,18 +401,23 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				}
 				let version: string | undefined;
 				let total = 0;
-				if (openedMeta.size <= maxFingerprintBytes) {
+				let skippedByBudget = openedMeta.size > maxFingerprintBytes || Boolean(hashBudget && hashBudget.bytesUsed + openedMeta.size > hashBudget.maxBytes);
+				if (!skippedByBudget) {
 					const hash = createHash('sha256');
 					const buf = Buffer.allocUnsafe(65536);
-					let exceeded = false;
 					for (;;) {
 						const { bytesRead } = await handle.read(buf, 0, buf.length, null);
 						if (bytesRead <= 0) { break; }
 						total += bytesRead;
-						if (total > maxFingerprintBytes) { exceeded = true; break; }
+						if (total > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed + total > hashBudget.maxBytes)) {
+							skippedByBudget = true;
+							break;
+						}
 						hash.update(buf.subarray(0, bytesRead));
 					}
-					if (!exceeded) { version = `${total}:${hash.digest('hex')}`; }
+					if (!skippedByBudget) {
+						version = `${total}:${hash.digest('hex')}`;
+					}
 				}
 				const afterHandle = await handle.stat();
 				const afterPath = await lstat(file);
@@ -391,10 +432,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					&& afterPath.mtimeMs === openedMeta.mtimeMs
 					&& afterPath.ctimeMs === openedMeta.ctimeMs
 					&& afterPath.size === openedMeta.size
-					&& (openedMeta.size > maxFingerprintBytes || total === openedMeta.size)
+					&& (skippedByBudget || total === openedMeta.size)
 				) {
+					if (!skippedByBudget && hashBudget) { hashBudget.bytesUsed += total; }
 					const openedTime = stampedFileTime(openedMeta, platform);
-					if (safeClockFloor !== undefined && openedTime < safeClockFloor && openedMeta.ino > 0) {
+					if (!skippedByBudget && safeClockFloor !== undefined && openedTime < safeClockFloor && openedMeta.ino > 0) {
 						putFileDigestCache(key, {
 							dev: openedMeta.dev,
 							ino: openedMeta.ino,
@@ -406,7 +448,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					} else {
 						fileDigestCache.delete(key);
 					}
-					return { kind: 'ok', info: openedMeta, version, seq: attemptSeq, endSeq: ++observationSeq };
+					return { kind: 'ok', info: openedMeta, version, unhashedByBudget: skippedByBudget, bytesHashed: skippedByBudget ? 0 : total, seq: attemptSeq, endSeq: ++observationSeq };
 				}
 			} catch (err) {
 				if (isMissingError(err)) { return { kind: 'missing' }; }
@@ -734,16 +776,21 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				}
 			}
 			const allListed = [...normalized.files, ...(normalized.nonRegularFiles ?? [])];
+			const listSeq = ++observationSeq;
 			if (normalized.scannedDirs) {
 				for (const dir of normalized.scannedDirs) {
 					const k = memberKey(dir);
 					snap.scannedDirs.add(k);
+					snap.probedChildDirs.delete(k);
+					snap.dirScannedAtSeq.set(k, listSeq);
 					snap.skippedDirs.delete(k);
 					if (!snap.childDirs.has(k)) { snap.childDirs.set(k, new Set<string>()); }
 				}
 			} else if (complete) {
 				const baseKey = memberKey(base);
 				snap.scannedDirs.add(baseKey);
+				snap.probedChildDirs.delete(baseKey);
+				snap.dirScannedAtSeq.set(baseKey, listSeq);
 				snap.skippedDirs.delete(baseKey);
 				if (!snap.childDirs.has(baseKey)) { snap.childDirs.set(baseKey, new Set<string>()); }
 				for (const file of allListed) {
@@ -751,6 +798,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					while (inRoot(base, dir, platform)) {
 						const dk = memberKey(dir);
 						snap.scannedDirs.add(dk);
+						snap.probedChildDirs.delete(dk);
+						snap.dirScannedAtSeq.set(dk, listSeq);
 						snap.skippedDirs.delete(dk);
 						if (!snap.childDirs.has(dk)) { snap.childDirs.set(dk, new Set<string>()); }
 						if (dk === baseKey || paths.dirname(dir) === dir) { break; }
@@ -794,6 +843,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					return;
 				}
 				const ancKey = memberKey(anc);
+				snap.dirScannedAtSeq.set(ancKey, ++observationSeq);
 				if (!snap.probedChildDirs.has(ancKey)) { snap.probedChildDirs.set(ancKey, new Set<string>()); }
 				for (const entry of entries) {
 					const childKey = memberKey(paths.join(anc, entry.name));
@@ -876,6 +926,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					return [] as [string, number][];
 				}
 				snap.scannedDirs.add(dirKey);
+				snap.probedChildDirs.delete(dirKey);
+				snap.dirScannedAtSeq.set(dirKey, ++observationSeq);
 				snap.skippedDirs.delete(dirKey);
 				if (!snap.childDirs.has(dirKey)) { snap.childDirs.set(dirKey, new Set<string>()); }
 				for (const entry of entries) {
@@ -1076,6 +1128,50 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const knownMembersByRoot = new Map<string, PathTreeIndex>();
 	const activeDeletedPaths = new PathTreeIndex();
 	const deletedAtSeq = new Map<string, number>();
+	const createdAtSeq = new Map<string, number>();
+	const createdPathsIndex = new PathTreeIndex();
+	const recordCreatedSeq = (rawPath: string): number => {
+		const norm = paths.normalize(rawPath);
+		const key = memberKey(norm);
+		const seq = ++observationSeq;
+		if (createdAtSeq.size >= 4096) {
+			const oldest = createdAtSeq.keys().next().value;
+			if (oldest !== undefined) {
+				const oldRaw = createdPathsIndex.rawByKey.get(oldest) ?? oldest;
+				createdPathsIndex.removeExact(oldRaw);
+				createdAtSeq.delete(oldest);
+			}
+		}
+		createdPathsIndex.add(norm);
+		createdAtSeq.set(key, seq);
+		return seq;
+	};
+	const latestCreateOverlapSeq = (rawPath: string): number => {
+		const norm = paths.normalize(rawPath);
+		let best = 0;
+		let cur = norm;
+		for (;;) {
+			const s = createdAtSeq.get(memberKey(cur));
+			if (s !== undefined && s > best) { best = s; }
+			const parent = paths.dirname(cur);
+			if (parent === cur) { break; }
+			cur = parent;
+		}
+		const targetKey = memberKey(norm);
+		if (createdPathsIndex.hasUnder(norm)) {
+			const stack = [targetKey];
+			while (stack.length) {
+				const k = stack.pop()!;
+				const s = createdAtSeq.get(k);
+				if (s !== undefined && s > best) { best = s; }
+				const kids = createdPathsIndex.childrenByDir.get(k);
+				if (kids) {
+					for (const child of kids) { stack.push(child); }
+				}
+			}
+		}
+		return best;
+	};
 	const latestWatcherStartSeq = new Map<string, number>();
 	const inFlightStamps = new Map<string, { rerunKind?: 'create' | 'change' }>();
 	const processedWrites = new Map<string, number>();
@@ -1083,7 +1179,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const activeScanDeletions = new Set<PathTreeIndex>();
 	const pendingScans = new Set<Promise<unknown>>();
 	const pendingWatcherTasks = new Set<Promise<unknown>>();
-	const inFlightRuns = new Set<WeakRef<RunStart>>();
+	const inFlightRuns = new Map<symbol, WeakRef<RunStart>>();
+	const runTokens = new WeakMap<RunStart, symbol>();
 	let observationSeq = 0;
 	let deletionSeq = 0;
 	const trackWatcher = <T>(task: Promise<T>): Promise<T> => {
@@ -1102,9 +1199,25 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			cur = parent;
 		}
 	};
-	const clearActiveDeletedForExisting = (rawPath: string) => {
+	const hasOverlappingDeleteAfter = (rawPath: string, sinceSeq: number): boolean => {
+		if (latestDeleteSeqFor(rawPath) > sinceSeq) { return true; }
 		const norm = paths.normalize(rawPath);
-		activeDeletedPaths.removeUnder(norm);
+		const targetKey = memberKey(norm);
+		if (!activeDeletedPaths.hasUnder(norm)) { return false; }
+		const stack = [targetKey];
+		while (stack.length) {
+			const k = stack.pop()!;
+			if ((deletedAtSeq.get(k) ?? 0) > sinceSeq) { return true; }
+			const kids = activeDeletedPaths.childrenByDir.get(k);
+			if (kids) {
+				for (const child of kids) { stack.push(child); }
+			}
+		}
+		return false;
+	};
+	const clearActiveDeletedExactAndAncestors = (rawPath: string) => {
+		const norm = paths.normalize(rawPath);
+		activeDeletedPaths.removeExact(norm);
 		let cur = paths.dirname(norm);
 		for (;;) {
 			if (activeDeletedPaths.hasExact(memberKey(cur))) {
@@ -1116,6 +1229,40 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			cur = parent;
 		}
 	};
+	const confirmRecreatedIfTombstoned = (rawPath: string) => {
+		const startSeq = recordCreatedSeq(rawPath);
+		if (!activeDeletedPaths.overlaps(rawPath)) { return; }
+		void trackWatcher((async () => {
+			const existsRoot = await (lstatFile ? lstatFile(rawPath) : statFile(rawPath)).then(() => true, () => false);
+			if (!existsRoot) { return; }
+			if (latestDeleteSeqFor(rawPath) <= startSeq) {
+				clearActiveDeletedExactAndAncestors(rawPath);
+			}
+			const norm = paths.normalize(rawPath);
+			const rootKey = memberKey(norm);
+			if (!activeDeletedPaths.hasUnder(norm)) { return; }
+			const descendants: string[] = [];
+			const stack = [rootKey];
+			while (stack.length) {
+				const k = stack.pop()!;
+				if (k !== rootKey && activeDeletedPaths.hasExact(k)) {
+					descendants.push(activeDeletedPaths.rawByKey.get(k) ?? k);
+				}
+				const kids = activeDeletedPaths.childrenByDir.get(k);
+				if (kids) {
+					for (const child of kids) { stack.push(child); }
+				}
+			}
+			await Promise.all(descendants.map(async descRaw => {
+				const subSeq = ++observationSeq;
+				const ok = await (lstatFile ? lstatFile(descRaw) : statFile(descRaw)).then(() => true, () => false);
+				if (ok && latestDeleteSeqFor(descRaw) <= subSeq) {
+					clearActiveDeletedExactAndAncestors(descRaw);
+				}
+			}));
+		})());
+	};
+	const clearActiveDeletedForExisting = clearActiveDeletedExactAndAncestors;
 	const addKnownMember = (_key: string, rawPath: string, confirmAlive = true) => {
 		knownMembers.add(rawPath);
 		if (confirmAlive) { clearActiveDeletedForExisting(rawPath); }
@@ -1134,10 +1281,12 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const createEmptySnapshot = (seed?: RunSnapshot): RunSnapshot => ({
 		files: new Set<string>(seed?.files),
+		unhashedFiles: new Set<string>(seed?.unhashedFiles),
 		presentOtherEntries: new Set<string>(seed?.presentOtherEntries),
 		rawFiles: new Map<string, string>(seed?.rawFiles),
 		nonRegularFiles: new Map<string, string>(seed?.nonRegularFiles),
 		scannedDirs: new Set<string>(seed?.scannedDirs),
+		dirScannedAtSeq: new Map<string, number>(seed?.dirScannedAtSeq),
 		childDirs: new Map<string, Set<string>>([...(seed?.childDirs ?? [])].map(([k, v]) => [k, new Set<string>(v)])),
 		probedChildDirs: new Map<string, Set<string>>([...(seed?.probedChildDirs ?? [])].map(([k, v]) => [k, new Set<string>(v)])),
 		skippedDirs: new Set<string>(seed?.skippedDirs),
@@ -1148,7 +1297,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		capturedAtSeq: new Map<string, number>(seed?.capturedAtSeq),
 		capturedEndSeq: new Map<string, number>(seed?.capturedEndSeq),
 	});
-	const recordSnapshotStamps = async (snap: RunSnapshot, signal?: AbortSignal) => {
+	const recordSnapshotStamps = async (snap: RunSnapshot, signal?: AbortSignal, hashBudget?: { bytesUsed: number; maxBytes: number }) => {
 		const safeClockFloor = clockNow();
 		const nonRegularEntries = [...snap.nonRegularFiles.entries()];
 		for (let i = 0; i < nonRegularEntries.length; i += 8) {
@@ -1169,15 +1318,16 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}));
 		}
 		const entries = [...snap.rawFiles.entries()];
-		// Bound concurrency to 8 while reusing `fileDigestCache` (`(dev, ino, mtimeMs, ctimeMs, size)`) for files strictly
-		// older than `safeClockFloor` so unchanged files avoid rereading/rehashing across runs.
+		// Bound concurrency to 8 and total cold-read bytes via `hashBudget` while reusing `fileDigestCache` for files
+		// strictly older than `safeClockFloor`; files whose content hash was skipped by budget keep their metadata baseline
+		// and are recorded in `unhashedFiles` so same-tick/same-size ties are treated conservatively as changed.
 		for (let i = 0; i < entries.length; i += 8) {
 			if (signal?.aborted) { return; }
 			const slice = entries.slice(i, i + 8);
 			await Promise.all(slice.map(async ([key, rawPath]) => {
 				if (snap.timesAtStart.has(key) || signal?.aborted) { return; }
 				const delAt = deletionSeq;
-				const outcome = await observeFileAtomically(rawPath, safeClockFloor);
+				const outcome = await observeFileAtomically(rawPath, safeClockFloor, undefined, hashBudget);
 				if (outcome.kind !== 'ok' && outcome.kind !== 'nonRegular') { return; }
 				if (deletionSeq === delAt) { clearActiveDeletedForExisting(rawPath); }
 				snap.capturedAtSeq.set(key, outcome.seq);
@@ -1186,7 +1336,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				snap.entryKindsAtStart.set(key, outcome.kind === 'ok' ? 'regular' : 'nonRegular');
 				if (outcome.kind === 'ok') {
 					if (typeof outcome.info.size === 'number') { snap.sizesAtStart.set(key, outcome.info.size); }
-					if (outcome.version !== undefined) { snap.versionsAtStart.set(key, outcome.version); }
+					if (outcome.unhashedByBudget) { snap.unhashedFiles.add(key); }
+					else if (outcome.version !== undefined) { snap.versionsAtStart.set(key, outcome.version); }
 				}
 			}));
 		}
@@ -1275,14 +1426,14 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 	};
 	/**
-	 * Whether `snapshot` proves that `targetPath` (file or folder) was already absent when `snapshot` was captured, so a
-	 * delayed `onDidDelete` notification for a path deleted before the run does not falsely clear or drop valid diagnostics.
+	 * Returns the sequence number of the directory read that proved `targetPath` was already absent when `snapshot` was
+	 * captured, or `undefined` when `snapshot` cannot prove `targetPath` was absent.
 	 */
-	const isProvenAbsentFromSnapshot = (snapshot: RunSnapshot | undefined, targetPath: string): boolean => {
-		if (!snapshot) { return false; }
+	const provenAbsentAtSeq = (snapshot: RunSnapshot | undefined, targetPath: string): number | undefined => {
+		if (!snapshot) { return undefined; }
 		const normalized = paths.normalize(targetPath);
 		const targetKey = memberKey(normalized);
-		if (env.listFiles && !projectFile(normalized)) { return false; }
+		if (env.listFiles && !projectFile(normalized)) { return undefined; }
 		if (
 			snapshot.files.has(targetKey)
 			|| snapshot.presentOtherEntries.has(targetKey)
@@ -1290,37 +1441,48 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			|| snapshot.skippedDirs.has(targetKey)
 			|| snapshot.probedChildDirs.has(targetKey)
 		) {
-			return false;
+			return undefined;
 		}
 		let current = paths.dirname(normalized);
 		let prevChildKey = targetKey;
+		const postCreateSeq = latestCreateOverlapSeq(normalized);
+		const validAbsentSeq = (seq: number | undefined) => seq !== undefined && postCreateSeq <= seq ? seq : undefined;
 		for (;;) {
 			const curKey = memberKey(current);
 			if (prevChildKey !== targetKey) {
 				const probed = snapshot.probedChildDirs.get(curKey);
-				if (probed !== undefined && !probed.has(prevChildKey)) { return true; }
+				if (probed !== undefined && !probed.has(prevChildKey)) {
+					return validAbsentSeq(snapshot.dirScannedAtSeq.get(curKey));
+				}
 			}
-			if (snapshot.skippedDirs.has(curKey)) { return false; }
+			if (snapshot.skippedDirs.has(curKey)) { return undefined; }
 			if (snapshot.scannedDirs.has(curKey)) {
 				const children = snapshot.childDirs.get(curKey);
 				if (prevChildKey === targetKey) {
-					return children !== undefined && !children.has(targetKey) && !snapshot.files.has(targetKey) && !snapshot.presentOtherEntries.has(targetKey);
+					return children !== undefined && !children.has(targetKey) && !snapshot.files.has(targetKey) && !snapshot.presentOtherEntries.has(targetKey)
+						? validAbsentSeq(snapshot.dirScannedAtSeq.get(curKey))
+						: undefined;
 				}
-				return children !== undefined && !children.has(prevChildKey);
+				return children !== undefined && !children.has(prevChildKey)
+					? validAbsentSeq(snapshot.dirScannedAtSeq.get(curKey))
+					: undefined;
 			}
 			const parent = paths.dirname(current);
-			if (parent === current) { return false; }
+			if (parent === current) { return undefined; }
 			prevChildKey = curKey;
 			current = parent;
 		}
 	};
+	const isProvenAbsentFromSnapshot = (snapshot: RunSnapshot | undefined, targetPath: string): boolean =>
+		provenAbsentAtSeq(snapshot, targetPath) !== undefined;
 	/**
 	 * Evaluates whether `event` represents a change relative to `snap` on the file's own volume:
 	 * - file known to be absent from `snap` (whether reported as `create` or `change`) -> changed;
 	 * - observed entry kind (`regular` vs `nonRegular` symlink), timestamp, or byte size differs from `snap` -> changed;
-	 * - timestamp matches `snap.timesAtStart` -> changed iff content `version` differs from `snap.versionsAtStart`.
+	 * - timestamp matches `snap.timesAtStart` -> changed iff content `version` differs from `snap.versionsAtStart` (or if
+	 *   hashing was skipped by budget and `event.time >= fallbackStart`).
 	 */
-	const changedAgainstSnapshot = (snap: RunSnapshot, event: WriteEventRecord): boolean => {
+	const changedAgainstSnapshot = (snap: RunSnapshot, event: WriteEventRecord, fallbackStart?: number): boolean => {
 		const key = memberKey(event.file);
 		if (isNewlyCreatedAfterSnapshot(snap, event.file)) { return true; }
 		const prevTime = snap.timesAtStart.get(key);
@@ -1330,6 +1492,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		if (event.time !== prevTime) { return true; }
 		const prevSize = snap.sizesAtStart.get(key);
 		if (prevSize !== undefined && event.size !== undefined && event.size !== prevSize) { return true; }
+		if (snap.unhashedFiles.has(key)) {
+			return fallbackStart !== undefined ? event.time > fallbackStart : false;
+		}
 		if (event.version !== undefined) {
 			const baseVer = snap.versionsAtStart.get(key);
 			if (baseVer !== undefined && baseVer !== event.version) { return true; }
@@ -1342,11 +1507,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * - if the read intervals overlapped and `event` appears to differ from `snap`, re-reads the current settled file once
 	 *   so an older watcher read finishing late after `prepare` never falsely invalidates diagnostics.
 	 */
-	const reconcileEventAgainstSnapshot = async (snap: RunSnapshot, event: WriteEventRecord): Promise<boolean> => {
+	const reconcileEventAgainstSnapshot = async (snap: RunSnapshot, event: WriteEventRecord, fallbackStart?: number): Promise<boolean> => {
 		const key = memberKey(event.file);
 		const snapStart = snap.capturedAtSeq.get(key);
 		if (snapStart !== undefined && event.endSeq < snapStart) { return false; }
-		if (!changedAgainstSnapshot(snap, event)) { return false; }
+		if (!changedAgainstSnapshot(snap, event, fallbackStart)) { return false; }
 		const snapEnd = snap.capturedEndSeq.get(key) ?? snapStart;
 		if (snapEnd !== undefined && event.completedSeq <= snapEnd) {
 			const settled = await observeFileAtomically(event.file);
@@ -1364,7 +1529,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				endSeq: settled.endSeq,
 				detail: event.detail,
 			};
-			return changedAgainstSnapshot(snap, settledEv);
+			return changedAgainstSnapshot(snap, settledEv, fallbackStart);
 		}
 		return true;
 	};
@@ -1414,7 +1579,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		const file = uri.fsPath;
 		const normFile = paths.normalize(file);
 		const deletedKey = memberKey(normFile);
-		if (activeDeletedPaths.hasExact(deletedKey)) { return; }
+		const lastDel = deletedAtSeq.get(deletedKey) ?? 0;
+		const sawRecreateAfterDelete = (createdAtSeq.get(deletedKey) ?? 0) > lastDel;
+		if (!sawRecreateAfterDelete && activeDeletedPaths.hasExact(deletedKey)) { return; }
 		activeDeletedPaths.evictOldestIfOver(1024);
 		deletionSeq++;
 		activeDeletedPaths.add(normFile);
@@ -1455,9 +1622,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 		}
 		const affectedRootSet = new Set(matchingInRoots);
-		for (const ref of [...inFlightRuns]) {
+		for (const [tokenKey, ref] of [...inFlightRuns]) {
 			const run = ref.deref();
-			if (!run) { inFlightRuns.delete(ref); continue; }
+			if (!run) { inFlightRuns.delete(tokenKey); continue; }
 			if (!run.deleteEvents) { continue; }
 			let pushEvent = false;
 			if (matchingInRoots.length) {
@@ -1508,7 +1675,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 			created.watcher.onDidDelete(deleted);
 			const onWrite = (kind: 'create' | 'change') => (uri: vscode.Uri) => {
-				if (kind === 'create') { dirListingCache.delete(memberKey(paths.dirname(uri.fsPath))); }
+				if (kind === 'create') {
+					dirListingCache.delete(memberKey(paths.dirname(uri.fsPath)));
+					confirmRecreatedIfTombstoned(uri.fsPath);
+				}
 				if (!projectFile(uri.fsPath)) { return; }
 				const check = async () => {
 					if (paths.basename(uri.fsPath).toLowerCase() === 'tsuzuri.toml') { await scheduleBackgroundRefresh(); }
@@ -1614,10 +1784,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				affectsOutsideAnyRoot = true;
 			}
 		}
-		for (const ref of [...inFlightRuns]) {
+		for (const [tokenKey, ref] of [...inFlightRuns]) {
 			const run = ref.deref();
 			if (!run) {
-				inFlightRuns.delete(ref);
+				inFlightRuns.delete(tokenKey);
 				continue;
 			}
 			if (!run.writeEvents) { continue; }
@@ -1647,7 +1817,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (state.shownSnapshot && isCoveredBySnapshot(state.shownSnapshot, file)) {
 					const snapAtCheck = state.shownSnapshot;
 					const shownAtCheck = state.shown;
-					void trackWatcher(reconcileEventAgainstSnapshot(snapAtCheck, event).then(changed => {
+					void trackWatcher(reconcileEventAgainstSnapshot(snapAtCheck, event, shownAtCheck).then(changed => {
 						if (changed && roots.get(root) === state && state.shownSnapshot === snapAtCheck && state.shown === shownAtCheck) {
 							clear(root, state, `snapshot-write-in-root file=${file} time=${time} (${detail})`);
 						}
@@ -1660,7 +1830,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (state.external && state.shownSnapshot && isCoveredBySnapshot(state.shownSnapshot, file)) {
 					const snapAtCheck = state.shownSnapshot;
 					const shownAtCheck = state.shown;
-					void trackWatcher(reconcileEventAgainstSnapshot(snapAtCheck, event).then(changed => {
+					void trackWatcher(reconcileEventAgainstSnapshot(snapAtCheck, event, shownAtCheck).then(changed => {
 						if (changed && roots.get(root) === state && state.shownSnapshot === snapAtCheck && state.shown === shownAtCheck) {
 							clear(root, state, `snapshot-write-outside file=${file} time=${time} (${detail})`);
 						}
@@ -1668,7 +1838,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					continue;
 				}
 				if (time >= state.writtenOutside) { state.writtenOutside = time; state.writtenOutsideBy = `${file} (${detail})`; }
-				if (state.external && time > state.shown) {
+				if (state.external && ((platform === 'win32' && kind === 'create') || time > state.shown)) {
 					clear(root, state, `write-outside file=${file} time=${time} (${detail}) shown=${state.shown}`);
 				}
 			}
@@ -1683,6 +1853,14 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		processedWrites.set(key, (processedWrites.get(key) ?? 0) + 1);
 		if (typeof size === 'number') { lastProcessedSizes.set(key, size); }
 	}
+	function endRun(run?: RunStart) {
+		if (!run) { return; }
+		const sym = runTokens.get(run);
+		if (sym !== undefined) {
+			inFlightRuns.delete(sym);
+			runTokens.delete(run);
+		}
+	}
 	/**
 	 * Synchronously registers `initialRoots` and records the save-time change counter (`epoch`) right after `saveAll(false)`
 	 * before any asynchronous root discovery (`refreshRoots`), then `prepare` snapshots the selected roots before compilation.
@@ -1690,32 +1868,36 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	function markStart(initialRoots: readonly string[] = []): RunStart {
 		for (const root of initialRoots) { rootState(root, false); }
 		const run: RunStart = { epoch: changes, started: clockNow(), writeEvents: [], deleteEvents: [] };
-		for (const ref of [...inFlightRuns]) {
-			if (!ref.deref()) { inFlightRuns.delete(ref); }
+		for (const [tokenKey, ref] of [...inFlightRuns]) {
+			if (!ref.deref()) { inFlightRuns.delete(tokenKey); }
 		}
 		if (inFlightRuns.size >= 64) {
-			const oldest = inFlightRuns.values().next().value;
-			if (oldest) {
-				const evicted = oldest.deref();
-				if (evicted) { evicted.evicted = true; }
-				inFlightRuns.delete(oldest);
-			}
+			const [oldestKey, oldestRef] = inFlightRuns.entries().next().value as [symbol, WeakRef<RunStart>];
+			const evicted = oldestRef.deref();
+			if (evicted) { evicted.evicted = true; }
+			inFlightRuns.delete(oldestKey);
 		}
-		inFlightRuns.add(new WeakRef(run));
+		const sym = Symbol();
+		runTokens.set(run, sym);
+		inFlightRuns.set(sym, new WeakRef(run));
 		return run;
 	}
 	/**
 	 * Establishes verified run-start file baselines (`timesAtStart`, `sizesAtStart`, `versionsAtStart`) for `selectedRoots`
 	 * and their transitive path dependencies (`allForSeeds`) — and, when an external path, Git, or registry dependency is
-	 * present, a bounded workspace baseline (`maxDirs: 2048, maxFiles: 4096`) — reusing `dirListingCache` and `fileDigestCache`
-	 * so unchanged runs perform zero source rereads/rehashes, while honoring `signal` cancellation between batches.
+	 * present, a bounded workspace baseline (`maxDirs: 2048, maxFiles: 4096`, bounded total cold-read budget) — reusing
+	 * `dirListingCache` and `fileDigestCache` while keeping `mark.started` as the save-time clock for uncovered paths.
 	 */
 	async function prepare(selectedRoots: readonly string[], mark: RunStart = markStart(selectedRoots), signal?: AbortSignal): Promise<RunStart> {
 		for (const root of selectedRoots) { rootState(root, false); }
 		if (signal?.aborted) { return mark; }
 		const { allForSeeds, depsByRoot, perRootAllowed, rootsWithRemoteDeps } = await refreshAllowedPackages(selectedRoots);
 		if (signal?.aborted) { return mark; }
+		const hashBudget = { bytesUsed: 0, maxBytes: maxPrepareFingerprintBytes };
 		const rootSnapshot = await scanTrees(allForSeeds, undefined, undefined, signal);
+		if (signal?.aborted) { return mark; }
+		// Prioritize project inputs (`rootSnapshot`) before spending fingerprinting budget on sibling workspace folders.
+		await recordSnapshotStamps(rootSnapshot, signal, hashBudget);
 		if (signal?.aborted) { return mark; }
 		const hasExternalDeps = selectedRoots.some(root =>
 			rootsWithRemoteDeps.has(memberKey(root))
@@ -1725,30 +1907,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			? await scanTrees(wsFolders, rootSnapshot, { maxDirs: 2048, maxFiles: 4096 }, signal)
 			: rootSnapshot;
 		if (signal?.aborted) { return mark; }
-		await recordSnapshotStamps(fullSnapshot, signal);
-		if (signal?.aborted) { return mark; }
-		const boundary = Math.max(mark.started, clockNow());
 		if (fullSnapshot !== rootSnapshot) {
-			for (const [k, t] of fullSnapshot.timesAtStart) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.timesAtStart.set(k, t); }
-			}
-			for (const [k, sz] of fullSnapshot.sizesAtStart) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.sizesAtStart.set(k, sz); }
-			}
-			for (const [k, ek] of fullSnapshot.entryKindsAtStart) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.entryKindsAtStart.set(k, ek); }
-			}
-			for (const [k, v] of fullSnapshot.versionsAtStart) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.versionsAtStart.set(k, v); }
-			}
-			for (const [k, sq] of fullSnapshot.capturedAtSeq) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.capturedAtSeq.set(k, sq); }
-			}
-			for (const [k, eq] of fullSnapshot.capturedEndSeq) {
-				if (rootSnapshot.files.has(k)) { rootSnapshot.capturedEndSeq.set(k, eq); }
-			}
+			await recordSnapshotStamps(fullSnapshot, signal, hashBudget);
+			if (signal?.aborted) { return mark; }
 		}
-		mark.started = boundary;
 		mark.snapshotReadySeq = ++observationSeq;
 		mark.rootSnapshot = rootSnapshot;
 		mark.fullSnapshot = fullSnapshot;
@@ -1769,8 +1931,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			const kept: WriteEventRecord[] = [];
 			for (const ev of latestByFile.values()) {
 				const changed = isCoveredBySnapshot(fullSnapshot, ev.file)
-					? await reconcileEventAgainstSnapshot(fullSnapshot, ev)
-					: ev.time > boundary;
+					? await reconcileEventAgainstSnapshot(fullSnapshot, ev, mark.started)
+					: (platform === 'win32' && ev.kind === 'create' && !selectedRoots.every(r => inRoot(r, ev.file, platform)))
+						? true
+						: ev.time > mark.started;
 				if (changed) { kept.push(ev); }
 			}
 			const arrivedDuringReconcile = mark.writeEvents ?? [];
@@ -1795,8 +1959,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	// A delayed event for a file that was already deleted (`ENOENT`/`ENOTDIR`) is ignored: `onDidDelete` already counted
 	// the deletion when it happened, and fabricating `now` here would invalidate a later run (G42).
 	const needsContentDigestForWatcher = (file: string, info: { mtimeMs: number; ctimeMs: number }, seq: number): boolean => {
-		for (const ref of inFlightRuns) {
+		for (const [tokenKey, ref] of [...inFlightRuns]) {
 			if (ref.deref()) { return true; }
+			inFlightRuns.delete(tokenKey);
 		}
 		const key = memberKey(file);
 		const time = stampedFileTime(info, platform);
@@ -1857,7 +2022,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		})();
 	};
 	const watchSource = (kind: 'create' | 'change') => (uri: vscode.Uri) => {
-		if (kind === 'create') { dirListingCache.delete(memberKey(paths.dirname(uri.fsPath))); }
+		if (kind === 'create') {
+			dirListingCache.delete(memberKey(paths.dirname(uri.fsPath)));
+			recordCreatedSeq(uri.fsPath);
+		}
 		const check = async () => {
 			if (paths.basename(uri.fsPath).toLowerCase() === 'tsuzuri.toml') { await scheduleBackgroundRefresh(); }
 			const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
@@ -1873,12 +2041,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	context.subscriptions.push(sources, sources.onDidCreate(watchSource('create')), sources.onDidChange(watchSource('change')), removals,
 		removals.onDidCreate(uri => {
 			dirListingCache.delete(memberKey(paths.dirname(uri.fsPath)));
-			if (!activeDeletedPaths.overlaps(uri.fsPath)) { return; }
-			const delAt = deletionSeq;
-			void trackWatcher((lstatFile ? lstatFile(uri.fsPath) : statFile(uri.fsPath)).then(
-				() => { if (deletionSeq === delAt) { clearActiveDeletedForExisting(uri.fsPath); } },
-				() => undefined,
-			));
+			confirmRecreatedIfTombstoned(uri.fsPath);
 		}),
 		removals.onDidDelete(deleted),
 		vscode.workspace.onDidChangeTextDocument(event => {
@@ -1993,15 +2156,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			code: typeof item.code === 'object' ? String(item.code.value) : item.code === undefined ? undefined : String(item.code),
 			line: item.range.start.line, character: item.range.start.character,
 		});
-		const filtered: [vscode.Uri, vscode.Diagnostic[], boolean][] = [];
-		for (const [file, entries] of grouped) {
-			const uri = vscode.Uri.file(file);
-			// The language server reports the front-end diagnostics as the user types, so the run adds only the others.
-			const server = vscode.languages.getDiagnostics(uri).filter(item => item.source === 'tsuzuri').map(position);
-			const added = entries.filter(entry => !reportedByServer(position(entry), server));
-			if (added.length) { filtered.push([uri, added, !inRoot(root, file, platform)]); }
-		}
-		const external = filtered.some(([, , isOutside]) => isOutside) || [...grouped.keys()].some(file => !inRoot(root, file, platform));
+		const external = [...grouped.keys()].some(file => !inRoot(root, file, platform));
 		const rootKey = memberKey(root);
 		const rootAllowed = isAllowedForRoot(root, start.allowedByRoot);
 		let inRootWriteChange: WriteEventRecord | undefined;
@@ -2014,13 +2169,13 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			if (inRoot(root, ev.file, platform)) {
 				if (inRootWriteChange || !affectsPackage(root, ev.file, rootAllowed, platform)) { continue; }
 				const changed = rootSnapshot && isCoveredBySnapshot(rootSnapshot, ev.file)
-					? await reconcileEventAgainstSnapshot(rootSnapshot, ev)
+					? await reconcileEventAgainstSnapshot(rootSnapshot, ev, start.started)
 					: ev.time > start.started;
 				if (changed) { inRootWriteChange = ev; }
 			} else if (external && !outsideWriteChange) {
 				const changed = fullSnapshot && isCoveredBySnapshot(fullSnapshot, ev.file)
-					? await reconcileEventAgainstSnapshot(fullSnapshot, ev)
-					: ev.time > start.started;
+					? await reconcileEventAgainstSnapshot(fullSnapshot, ev, start.started)
+					: (platform === 'win32' && ev.kind === 'create') ? true : ev.time > start.started;
 				if (changed) { outsideWriteChange = ev; }
 			}
 			if (inRootWriteChange && (!external || outsideWriteChange)) { break; }
@@ -2033,15 +2188,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					if (inRootDeleteChange || (!delEv.affectedRoots.has(rootKey) && !affectsPackage(root, delEv.file, rootAllowed, platform))) {
 						continue;
 					}
-					const provenAbsent = start.snapshotReadySeq !== undefined
-						&& delEv.seq > start.snapshotReadySeq
-						&& isProvenAbsentFromSnapshot(rootSnapshot, delEv.file);
-					if (!provenAbsent) { inRootDeleteChange = delEv.file; }
+					const absentAt = provenAbsentAtSeq(rootSnapshot, delEv.file);
+					if (absentAt === undefined || delEv.seq <= absentAt) { inRootDeleteChange = delEv.file; }
 				} else if (external && !outsideDeleteChange && delEv.relevantOutside) {
-					const provenAbsent = start.snapshotReadySeq !== undefined
-						&& delEv.seq > start.snapshotReadySeq
-						&& isProvenAbsentFromSnapshot(fullSnapshot, delEv.file);
-					if (!provenAbsent) { outsideDeleteChange = delEv.file; }
+					const absentAt = provenAbsentAtSeq(fullSnapshot, delEv.file);
+					if (absentAt === undefined || delEv.seq <= absentAt) { outsideDeleteChange = delEv.file; }
 				}
 			}
 		}
@@ -2072,9 +2223,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 		clear(root, state);
 		state.shown = start.started;
-		for (const [uri, candidate] of filtered) {
+		// Deduplicate the full compiler result once, right before publishing, so LSP withdrawals during the await above are shown.
+		for (const [file, entries] of grouped) {
+			const uri = vscode.Uri.file(file);
 			const server = vscode.languages.getDiagnostics(uri).filter(item => item.source === 'tsuzuri').map(position);
-			const added = candidate.filter(entry => !reportedByServer(position(entry), server));
+			const added = entries.filter(entry => !reportedByServer(position(entry), server));
 			if (!added.length) { continue; }
 			diagnostics.set(uri, added);
 			state.uris.push(uri);
@@ -2150,10 +2303,13 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			if (!await vscode.workspace.saveAll(false)) { return undefined; }
 			const controller = new AbortController();
 			const cancellation = token.onCancellationRequested(() => controller.abort());
+			let activeRun: RunStart | undefined;
 			try {
 				if (token.isCancellationRequested) { return undefined; }
 				const mark = markStart([root]);
+				activeRun = mark;
 				const start = await prepare([root], mark, controller.signal);
+				activeRun = start;
 				if (token.isCancellationRequested || controller.signal.aborted) { return undefined; }
 				output.show(true);
 				const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Tsuzuri: Building for Debug', cancellable: true },
@@ -2168,7 +2324,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				await publishDiagnostics(root, result.stderr, start);
 				if (result.code !== 0) { throw new Error('Tsuzuri debug build failed. See Problems and Tsuzuri Output.'); }
 				if (controller.signal.aborted) { return undefined; }
-			} finally { cancellation.dispose(); }
+			} finally {
+				endRun(activeRun);
+				cancellation.dispose();
+			}
 			const resolved: vscode.DebugConfiguration = {
 				...configuration, ...lldbLaunch(outputPath(root, 'debug'), formatters(context), configuration), cwd: root,
 				name: configuration.name || 'Debug Tsuzuri',
@@ -2229,5 +2388,5 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const processedCount = (targetPath: string) => processedWrites.get(memberKey(targetPath)) ?? 0;
 	const lastProcessedSize = (targetPath: string) => lastProcessedSizes.get(memberKey(targetPath));
-	return { markStart, prepare, begin, track, publishDiagnostics, ensureDebugger, trace, ready, processedCount, lastProcessedSize };
+	return { markStart, prepare, begin, endRun, track, publishDiagnostics, ensureDebugger, trace, ready, processedCount, lastProcessedSize };
 }

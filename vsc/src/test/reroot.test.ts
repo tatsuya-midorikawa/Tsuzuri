@@ -1370,16 +1370,33 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const combinedDiag = `${subAppDiag}${subLocalDiag}`;
 		const pubPromise = pausedWorkflow.publishDiagnostics(subAppDir, combinedDiag, livePassRun);
 		await reachedOutside.promise;
-		// While outside check is paused, write a real change to `subAppMain` (root-local) and wait for watcher delivery:
+		// While outside check is paused, write a real change to `subAppMain` (root-local) and await watcher tasks (`ready()`):
 		await new Promise(resolve => setTimeout(resolve, 25));
 		await fsWrite(subAppMain, 'def m :: i64 = 99\n');
 		pausedSources.changed.forEach(fn => fn({ fsPath: subAppMain, scheme: 'file' }));
-		await new Promise(resolve => setTimeout(resolve, 25));
+		await pausedWorkflow.ready();
 		pauseOutsideRead = undefined;
 		resumeOutside.resolve();
 		await pubPromise;
+		pausedWorkflow.endRun(livePassRun);
 		assert.equal(realDiagnostics.get(subAppMain), undefined);
 		assert.equal(realDiagnostics.get(path.join(tempDir, 'Ext.tz')), undefined);
+
+		// Also verify: a delayed deletion callback for a predating deletion arriving AFTER directory listing yet BEFORE
+		// fingerprinting finishes (`fileVersion` paused during `begin`) compares against `dirScannedAtSeq` and preserves diagnostics!
+		const reachedMidPrep = deferred();
+		const resumeMidPrep = deferred();
+		outsideReadReached = reachedMidPrep.resolve;
+		pauseOutsideRead = resumeMidPrep.promise;
+		const midPrepBegin = pausedWorkflow.begin([subAppDir]);
+		await reachedMidPrep.promise; // directory listing finished; fingerprinting is paused on `probeTarget`!
+		realRemovals.deleted.forEach(fn => fn({ fsPath: path.join(subAppDir, 'GoneBeforeListing.tz'), scheme: 'file' }));
+		pauseOutsideRead = undefined;
+		resumeMidPrep.resolve();
+		const midPrepStart = await midPrepBegin;
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, midPrepStart);
+		pausedWorkflow.endRun(midPrepStart);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });

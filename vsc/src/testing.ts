@@ -26,6 +26,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	markStart?: (initialRoots?: readonly string[]) => RunStart;
 	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
+	endRun?: (start?: RunStart) => void;
 	track: (root: string) => void;
 	publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>;
 	ensureDebugger: () => Promise<void>;
@@ -272,15 +273,18 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const abort = new AbortController();
 		const subscription = token.onCancellationRequested(() => abort.abort());
 		const pending = new Set<vscode.TestItem>();
+		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
+			activeRun = mark;
 			await refreshRoots();
 			if (token.isCancellationRequested) { return summary; }
 			const selectedRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
 				? await workflow.prepare(selectedRoots, mark, abort.signal)
 				: await workflow.begin(selectedRoots, abort.signal);
+			activeRun = start;
 			for (const root of selectedRoots) {
 				if (token.isCancellationRequested) { break; }
 				await discoverForRun(root, abort.signal, start);
@@ -321,7 +325,11 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				if (token.isCancellationRequested) { execution.skipped(item); summary.skipped++; }
 				else { execution.errored(item, new vscode.TestMessage(String(error))); summary.errored++; }
 			}
-		} finally { subscription.dispose(); execution.end(); }
+		} finally {
+			workflow.endRun?.(activeRun);
+			subscription.dispose();
+			execution.end();
+		}
 		return summary;
 	}
 
@@ -336,15 +344,18 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const subscription = token.onCancellationRequested(() => abort.abort());
 		let item: vscode.TestItem | undefined;
 		let runner: string | undefined;
+		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
+			activeRun = mark;
 			await refreshRoots();
 			if (token.isCancellationRequested) { return summary; }
 			const targetRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
 				? await workflow.prepare(targetRoots, mark, abort.signal)
 				: await workflow.begin(targetRoots, abort.signal);
+			activeRun = start;
 			if (token.isCancellationRequested) { return summary; }
 			const selected: vscode.TestItem[] = [];
 			for (const root of targetRoots) {
@@ -392,6 +403,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				summary.errored++;
 			}
 		} finally {
+			workflow.endRun?.(activeRun);
 			subscription.dispose();
 			execution.end();
 			// The session has ended, so nothing holds the runner; a file that cannot be removed only stays behind.
