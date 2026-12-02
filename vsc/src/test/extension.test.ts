@@ -507,10 +507,26 @@ async function runSuite(
 			assert.equal(copies(calc, 'W1001').length, 1);
 			await rm(transient, { recursive: true });
 			await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
-			await writeFile(calc.fsPath, calcErrorText);
-			assert.deepEqual(await runProject(app), failed);
-			await new Promise<void>(resolve => setTimeout(resolve, 150));
-			assert.equal(copies(calc, 'E1003').length, 1);
+			// Separate case: delete an already-existing sibling directory BEFORE starting the next run while holding its
+			// watcher delete notification across the run boundary, then release it after the `E1003` run and verify `E1003` stays!
+			const delayedTransient = path.join(packages, `g42-delayed-${round}`);
+			await mkdir(delayedTransient, { recursive: true });
+			const delayedMain = path.join(delayedTransient, 'Main.tz');
+			await awaitSaveDelivery(`create notification of g42-delayed-${round}`, delayedMain, async () => {
+				await writeFile(delayedMain, `def dv :: i64 = ${round}\n`);
+			});
+			const releaseHeldDeletes = api.workflow.holdDeletes(targetPath => targetPath.startsWith(delayedTransient));
+			try {
+				await rm(delayedTransient, { recursive: true });
+				await new Promise<void>(resolve => setTimeout(resolve, 40));
+				await writeFile(calc.fsPath, calcErrorText);
+				assert.deepEqual(await runProject(app), failed);
+				await releaseHeldDeletes();
+				await new Promise<void>(resolve => setTimeout(resolve, 150));
+				assert.equal(copies(calc, 'E1003').length, 1);
+			} finally {
+				await releaseHeldDeletes();
+			}
 			await writeFile(calc.fsPath, calcWarningText);
 			await cleared(`dependency E1003 cleared before restoring W1001 in round ${round}`, calc);
 			assert.deepEqual(await runProject(app), passed);

@@ -524,6 +524,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const hiddenToml = `${workspace}${sep}.tsuzuri${sep}cache.toml`;
 		const subscriptions: { dispose: () => void }[] = [];
 		const watchers: WatcherStub[] = [];
+		const docListeners: ((ev: { document: { uri: Uri }; contentChanges: unknown[] }) => void)[] = [];
 		const outputLines: string[] = [];
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
@@ -588,7 +589,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					};
 				},
 				onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
-				onDidChangeTextDocument: () => ({ dispose() {} }),
+				onDidChangeTextDocument: (fn: (ev: { document: { uri: Uri }; contentChanges: unknown[] }) => void) => {
+					docListeners.push(fn);
+					return { dispose() {} };
+				},
 			},
 			tasks: { registerTaskProvider: () => ({ dispose() {} }) },
 			commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => undefined },
@@ -1050,13 +1054,18 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			stats.delete(recentSaved);
 			for (const bf of bigFiles) { stats.delete(bf); }
 
-			// 3c-concurrent-runs. `prepare` on run A must not mutate a `WriteEventRecord` shared with concurrent run B!
+			// 3c-concurrent-runs & same-tick paused-prepare reconciliation:
+			// (1) `prepare` on run A must not mutate a `WriteEventRecord` shared with concurrent run B (where a pre-`markStart`
+			//     disk write preceded `markRunB` in tick `4635` while `baseVer.time < 4635`, preserving Run B's valid diagnostics);
+			// (2) when `saveBoundary` already holds a version in the same tick (`baseVer.time === started === 4640`) and no editor
+			//     edit occurred, a same-tick disk rewrite (`'v-pre4640' -> 'v-post4640'`) observed during paused `prepare` drops
+			//     stale diagnostics, whereas a delayed pre-run save with matching digest preserves them!
 			now = 4630;
 			const markRunA = workflow.markStart([app]);
 			now = 4635;
 			stats.set(appMain, { mtimeMs: 4635, ctimeMs: 4635 });
 			versions.set(appMain.toLowerCase(), 'v-run-b');
-			const markRunB = workflow.markStart([app]); // started AFTER the 4635 save!
+			const markRunB = workflow.markStart([app]); // started AFTER the 4635 write!
 			await emitSourceChange(appMain); // notification arrives while BOTH Run A and Run B are in-flight before `prepare`
 			const prepRunA = await workflow.prepare([app], markRunA);
 			const prepRunB = await workflow.prepare([app], markRunB);
@@ -1066,6 +1075,56 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(appMain)?.length, 1, 'Run B started at 4635 save and must preserve diagnostics');
 			workflow.endRun(prepRunA);
 			workflow.endRun(prepRunB);
+			diagnostics.delete(appMain);
+
+			// Paused-prepare same-tick test:
+			// (a) delayed pre-run save at `4640 === started` (already saved before `markStart`) preserves diagnostics;
+			// (b) same-tick disk rewrite after `markStart` during paused `prepare` (`4640 === started`, version changed from `saveBoundary`) drops!
+			now = 4640;
+			stats.set(appMain, { mtimeMs: 4640, ctimeMs: 4640 });
+			versions.set(appMain.toLowerCase(), 'v-pre4640');
+			await emitSourceChange(appMain); // `liveVersions` records `'v-pre4640'` at `4640`
+			const preSaveReach = deferred();
+			const preSaveResume = deferred();
+			pauseListFor = app;
+			pausedListReached = preSaveReach.resolve;
+			pausedListResume = preSaveResume.promise;
+			const preSaveMark = workflow.markStart([app]);
+			const preSavePrep = workflow.prepare([app], preSaveMark);
+			await preSaveReach.promise;
+			await emitSourceChange(appMain); // delayed duplicate notification for unchanged `'v-pre4640'` during paused `prepare`
+			preSaveResume.resolve();
+			const preSaveStart = await preSavePrep;
+			await workflow.publishDiagnostics(app, rootDiag, preSaveStart);
+			workflow.endRun(preSaveStart);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'delayed pre-run save during paused prepare must preserve diagnostics');
+			diagnostics.delete(appMain);
+
+			const sameTickReach = deferred();
+			const sameTickResume = deferred();
+			pauseListFor = app;
+			pausedListReached = sameTickReach.resolve;
+			pausedListResume = sameTickResume.promise;
+			const sameTickMark = workflow.markStart([app]); // `saveBoundary` has `'v-pre4640'` at `4640`
+			const sameTickPrep = workflow.prepare([app], sameTickMark);
+			await sameTickReach.promise;
+			// Same-tick disk rewrite (`mtimeMs === 4640 === started`, digest changed to `'v-post4640'`) before fingerprinting:
+			versions.set(appMain.toLowerCase(), 'v-post4640');
+			await emitSourceChange(appMain);
+			sameTickResume.resolve();
+			const sameTickStart = await sameTickPrep;
+			await workflow.publishDiagnostics(app, rootDiag, sameTickStart);
+			workflow.endRun(sameTickStart);
+			assert.equal(diagnostics.get(appMain), undefined, 'same-tick disk rewrite during paused prepare must drop stale diagnostics');
+			// Editor edit (`editedKeys`) followed by pre-`markStart` `saveAll` in the same tick `4640` preserves diagnostics:
+			docListeners.forEach(fn => fn({ document: { uri: { fsPath: appMain, scheme: 'file' } }, contentChanges: [{}] }));
+			versions.set(appMain.toLowerCase(), 'v-editorsave4640');
+			const editorSaveMark = workflow.markStart([app]);
+			await emitSourceChange(appMain);
+			const editorSaveStart = await workflow.prepare([app], editorSaveMark);
+			await workflow.publishDiagnostics(app, rootDiag, editorSaveStart);
+			workflow.endRun(editorSaveStart);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'pre-run editor saveAll in same tick must preserve diagnostics');
 			diagnostics.delete(appMain);
 
 			// 3c-unverified-create. An unverified `onDidCreate` for a missing path must NOT clear tombstone deduplication, so a
@@ -1411,6 +1470,9 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
 
 		let pauseOutsideRead: Promise<void> | undefined;
+		let pauseLstatFor: string | undefined;
+		let pauseLstatWait: Promise<void> | undefined;
+		let pauseLstatReached: (() => void) | undefined;
 		let outsideReadReached: (() => void) | undefined;
 		let pauseBeforeListing: Promise<void> | undefined;
 		let beforeListingReached: (() => void) | undefined;
@@ -1420,7 +1482,16 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
 			{ appendLine() {}, append() {}, show() {} },
 			{
-				lstatFile: async (f: string) => fsLstat(f),
+				lstatFile: async (f: string) => {
+					if (pauseLstatWait && f === pauseLstatFor) {
+						const w = pauseLstatWait;
+						pauseLstatFor = undefined;
+						pauseLstatWait = undefined;
+						pauseLstatReached?.();
+						await w;
+					}
+					return fsLstat(f);
+				},
 				statFile: async (f: string) => fsStat(f),
 				readDirectory: async (dir: string) => {
 					if (pauseBeforeListing) {
@@ -1705,6 +1776,44 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const wideStart = await wideWorkflow.begin([wideDir]);
 		wideWorkflow.endRun(wideStart);
 		assert.ok(wideStart.rootSnapshot?.scannedDirs.size && wideStart.rootSnapshot.scannedDirs.size <= 8192);
+		assert.ok((wideStart.rootSnapshot?.skippedDirs.size ?? 0) <= 8192, 'skippedDirs must stay bounded on wide directories');
+		const wideDirKey = process.platform === 'win32' ? wideDir.toLowerCase() : wideDir;
+		assert.equal(wideStart.rootSnapshot?.partiallyIndexedDirs.has(wideDirKey), true);
+		assert.ok((wideStart.rootSnapshot?.childDirs.get(wideDirKey)?.size ?? 0) <= 8192);
+
+		// Delayed `onDidDelete` for a file that was ALREADY replaced before the run began (both in-flight and after publish)
+		// must preserve valid diagnostics, whereas a subsequent real post-start deletion must clear/suppress them!
+		const replacedFile = path.join(subAppDir, 'ReplacedBeforeRun.tz');
+		await fsWrite(replacedFile, 'def rep :: i64 = 1\n');
+		const seedRep = await pausedWorkflow.begin([subAppDir]);
+		pausedWorkflow.endRun(seedRep);
+		// Pre-run atomic replacement (`unlink` + new `writeFile`) before `repRun`:
+		await fsUnlink(replacedFile);
+		await fsWrite(replacedFile, 'def rep :: i64 = 2\n');
+		const repRun = await pausedWorkflow.begin([subAppDir]);
+		// Delayed `onDidDelete` from the pre-run `unlink` arrives while `repRun` is in-flight:
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: replacedFile, scheme: 'file' }));
+		await pausedWorkflow.ready();
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, repRun);
+		pausedWorkflow.endRun(repRun);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'delayed delete after pre-run replacement must not drop valid diagnostics');
+		// Settled delayed `onDidDelete` after `publishDiagnostics` while `replacedFile` still matches `shownSnapshot` preserves diagnostics:
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: replacedFile, scheme: 'file' }));
+		await pausedWorkflow.ready();
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'delayed delete after pre-run replacement must not clear shown diagnostics');
+		// Overlapping real `unlink` + `onDidDelete` arriving while another delayed delete reconciliation is suspended clears diagnostics:
+		const overlapReach = deferred();
+		const overlapResume = deferred();
+		pauseLstatFor = replacedFile;
+		pauseLstatReached = overlapReach.resolve;
+		pauseLstatWait = overlapResume.promise;
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: replacedFile, scheme: 'file' }));
+		await overlapReach.promise;
+		await fsUnlink(replacedFile);
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: replacedFile, scheme: 'file' }));
+		overlapResume.resolve();
+		await pausedWorkflow.ready();
+		assert.equal(realDiagnostics.get(subAppMain), undefined, 'overlapping real deletion during delete reconciliation must clear diagnostics');
 
 		// Symlink replaced by regular file between directory listing and snapshot stamping preserves valid diagnostics:
 		if (process.platform !== 'win32') {

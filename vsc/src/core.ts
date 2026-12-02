@@ -572,11 +572,11 @@ export function parseManifestDependencies(manifestText: string, platform: string
 	let macosSignIdentity: string | undefined;
 	const macosResourceNames = new Set<string>();
 	const macosEmbedNames = new Set<string>();
-	for (const rawLine of manifestText.split(/\r?\n/)) {
-		const trimmed = rawLine.replace(/^[ \t]+/, '');
+	for (const rawLine of manifestText.split('\n')) {
+		const trimmed = rawLine.replace(/\r+$/, '').replace(/^[ \t]+/, '');
 		if (!trimmed || trimmed.startsWith('#')) { continue; }
 		if (trimmed.startsWith('[')) {
-			const header = /^\[([A-Za-z0-9_-]+)\][ \t]*(?:#.*)?$/.exec(trimmed);
+			const header = /^\[([A-Za-z0-9_-]+)\][ \t]*(?:#[\s\S]*)?$/.exec(trimmed);
 			if (!header) { return empty; }
 			const section = header[1];
 			if (!validManifestSections.has(section) || seenSections.has(section)) { return empty; }

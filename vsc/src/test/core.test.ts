@@ -657,6 +657,11 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/Foo.txt", "assets/foo.txt"]\n', 'darwin'),
 		[],
 	);
+	// Trailing bare `\r` on the final line and U+2028 / U+2029 inside section-header comments match `src/package.rs`.
+	assert.deepEqual(
+		manifestPathDependencies('[package] # header comment \u2028\u2029 ok\nname = "app"\r\nversion = "0.1.0"\n[dependencies] # \u2028\nhidden = { path = "../.deps/lib" }\r', 'linux'),
+		['../.deps/lib'],
+	);
 	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 
