@@ -193,6 +193,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && !self.globals.debug_unoptimized()
         {
             " alwaysinline"
+        } else if self
+            .globals
+            .wasm_noinline
+            .get(self.function_id)
+            .copied()
+            .unwrap_or(false)
+            && self.symbol.starts_with("@tz.fn.")
+        {
+            " noinline"
         } else {
             ""
         };
@@ -306,13 +315,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let _ = write!(text, ", !dbg !{location}");
         }
         if text.contains("call ") {
-            if let Some(marks) = &mut self.globals.traps {
-                let id = self.globals.next_metadata;
-                self.globals.next_metadata += 1;
-                marks
-                    .instructions
-                    .insert(id, (self.current_span, self.trap_kind));
-                self.globals.definitions.push(format!("!{id} = !{{i32 0}}"));
+            if let Some(id) = self.globals.trap_site(self.current_span, self.trap_kind) {
                 let _ = write!(text, ", !tz.site !{id}");
             }
         }
@@ -479,13 +482,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return;
         }
-        let id = self.globals.next_metadata;
-        self.globals.next_metadata += 2;
-        self.globals.definitions.push(format!(
-            "!{id} = distinct !{{!{id}, !{}}}\n!{} = !{{!\"llvm.loop.unroll.enable\"}}",
-            id + 1,
-            id + 1
-        ));
+        let id = self.globals.loop_unroll_metadata();
         let branch = self.lines.last_mut().expect("loop back edge");
         debug_assert!(branch.trim_start().starts_with("br "));
         let _ = write!(branch, ", !llvm.loop !{id}");
@@ -938,7 +935,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     pub(in crate::llvm) fn string_constant(&mut self, text: &StringLiteral) -> String {
-        let name = format!("@tz.literal.{}", self.globals.definitions.len());
         let constant = match text {
             StringLiteral::Utf16(units) => {
                 let values = units
@@ -956,10 +952,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 format!("[{} x i8] c\"{escaped}\"", text.len())
             }
         };
-        self.globals
-            .definitions
-            .push(format!("{name} = private unnamed_addr constant {constant}"));
-        name
+        self.globals.define_numbered(
+            "@tz.literal.",
+            format!("private unnamed_addr constant {constant}"),
+        )
     }
 
     /// The operand for the static data of a constant, which it defines at its first use (D11
@@ -967,11 +963,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// code reads in place; any other value's is the address of its global.
     pub(in crate::llvm) fn static_operand(&mut self, id: usize) -> String {
         let value = &self.module.statics[&id].value;
-        if self.globals.statics.insert(id)
-            && let Some(definition) = static_definition(id, value, self.module)
-        {
-            self.globals.definitions.push(definition);
-        }
+        self.globals.record_static(id, self.module);
         match (&value.ty, &value.kind) {
             (Type::Array(_), TypedExprKind::Array(elements)) if elements.is_empty() => {
                 "zeroinitializer".into()
@@ -2876,12 +2868,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 let symbol = if callbacks.is_empty() {
                     format!("@tz.fn.{}", function.qualified_name())
-                } else if let Some(variant) = self.specializations.request(Specialization {
-                    function: id,
-                    callbacks: callbacks.clone(),
-                    borrowed: 0,
-                }) {
-                    format!("@tz.specialized.{variant}")
+                } else if let Some(symbol) = self.specializations.request_symbol(
+                    self.globals,
+                    Specialization {
+                        function: id,
+                        callbacks: callbacks.clone(),
+                        borrowed: 0,
+                    },
+                ) {
+                    symbol
                 } else {
                     callbacks.clear();
                     format!("@tz.fn.{}", function.qualified_name())
@@ -3044,12 +3039,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let symbol = if target.bound == 0 {
             format!("@tz.fn.{}", function.qualified_name())
         } else {
-            let id = self.specializations.request(Specialization {
-                function: target.function,
-                callbacks: Vec::new(),
-                borrowed: target.bound,
-            })?;
-            format!("@tz.specialized.{id}")
+            self.specializations.request_symbol(
+                self.globals,
+                Specialization {
+                    function: target.function,
+                    callbacks: Vec::new(),
+                    borrowed: target.bound,
+                },
+            )?
         };
         // After the last early return: a caller without this call evaluates `callee` itself.
         let callee = self.skip_identity_calls(callee);

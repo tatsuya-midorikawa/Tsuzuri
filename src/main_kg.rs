@@ -333,7 +333,8 @@ fn kg_dir_of(arguments: &KgArguments) -> Option<PathBuf> {
 }
 
 fn load_project(path: &Path) -> Result<Project, Diagnostic> {
-    Project::load_for_tests(path).map_err(|error| error.diagnostic)
+    Project::load_for_tests_with_parallelism(path, tsuzuri::parallel::Parallelism::command_line())
+        .map_err(|error| error.diagnostic)
 }
 
 /// `tsuzuri kg build [PATH] [--kg-dir DIR] [--std] [--force] [--json]`.

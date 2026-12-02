@@ -369,6 +369,40 @@ try {
     writeFileSync(file, coff);
     assert.throws(() => artifactFingerprint(file), /COFF section headers/);
   });
+  test("PE fingerprints exclude only the native linker timestamps", () => {
+    const file = join(metricTemporary, "pe-artifact.exe");
+    const pe = Buffer.alloc(512, 0);
+    pe.writeUInt16LE(0x5a4d, 0);
+    pe.writeUInt32LE(128, 0x3c);
+    pe.write("PE\0\0", 128, "ascii");
+    pe.writeUInt16LE(0x8664, 132);
+    pe.writeUInt16LE(1, 134);
+    pe.writeUInt32LE(0x6aceeee0, 136);
+    pe.writeUInt16LE(240, 148);
+    const opt = 152, sec = 392;
+    pe.writeUInt16LE(0x20b, opt);
+    pe.writeUInt32LE(16, opt + 108);
+    pe.writeUInt32LE(0x1010, opt + 112 + 48);
+    pe.writeUInt32LE(28, opt + 112 + 52);
+    pe.write(".rdata", sec, "ascii");
+    pe.writeUInt32LE(64, sec + 8);
+    pe.writeUInt32LE(0x1000, sec + 12);
+    pe.writeUInt32LE(64, sec + 16);
+    pe.writeUInt32LE(440, sec + 20);
+    pe.writeUInt32LE(0x6aceeee0, 440 + 16 + 4);
+    writeFileSync(file, pe);
+    const original = artifactFingerprint(file);
+    pe.writeUInt32LE(0x6aceeee9, 136);
+    pe.writeUInt32LE(0x6aceeee9, 440 + 16 + 4);
+    writeFileSync(file, pe);
+    assert.equal(artifactFingerprint(file), original);
+    pe[440] = 0x90;
+    writeFileSync(file, pe);
+    assert.notEqual(artifactFingerprint(file), original);
+    pe.writeUInt16LE(4, 134);
+    writeFileSync(file, pe);
+    assert.throws(() => artifactFingerprint(file), /PE section headers/);
+  });
   test("the IR diff runner counts a diagnostic as a failure of the project and a missing compiler as a failure of the run", () => {
     if (platform() === "win32") return;
     const script = fileURLToPath(new URL("../benchmarks/layout/ir-diff.mjs", import.meta.url));
@@ -470,7 +504,7 @@ try {
     assert.ok(state.status === 1 || /^Z/.test(state.stdout.trim()), `timed-out child ${pid} is still running: ${state.stdout}`);
   }); else console.log("skip measureProcess: macOS/Linux /usr/bin/time not found");
   test("tracked malloc/calloc/realloc/free and overflow", () => {
-    const source = join(metricTemporary, "host.c"), binary = join(metricTemporary, "host");
+    const source = join(metricTemporary, "host.c"), binary = join(metricTemporary, platform() === "win32" ? "host.exe" : "host");
     writeFileSync(source, `#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
@@ -497,7 +531,7 @@ int main(int argc,char **argv) {
   return 0;
 }\n`);
     execFileSync(process.env.TSUZURI_CLANG ?? "clang", ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-      source, new URL("../benchmarks/tracked_alloc.c", import.meta.url).pathname, "-o", binary]);
+      source, fileURLToPath(new URL("../benchmarks/tracked_alloc.c", import.meta.url)), "-o", binary]);
     execFileSync(binary);
     for (const argument of ["overflow", "malloc-overflow"]) {
       const failed = spawnSync(binary, [argument], { encoding: "utf8" });
@@ -571,9 +605,9 @@ int main(int argc,char **argv) {
   });
   test("large WASM guard includes runtime cache variants", () => {
     for (const [, target, opt] of VARIANTS.filter(([, target, opt]) => target === "wasm32" && opt === "O3")) {
-      for (const modules of [201, 1000]) assert.equal(skipLargeWasm(modules, target, opt, false), true);
-      for (const modules of [null, 10, 200]) assert.equal(skipLargeWasm(modules, target, opt, false), false);
-      assert.equal(skipLargeWasm(1000, target, opt, true), false);
+      for (const modules of [1001, 2000]) assert.equal(skipLargeWasm(modules, target, opt, false), true);
+      for (const modules of [null, 10, 200, 1000]) assert.equal(skipLargeWasm(modules, target, opt, false), false);
+      assert.equal(skipLargeWasm(2000, target, opt, true), false);
     }
     assert.equal(skipLargeWasm(1000, "native", "O3", false), false);
     assert.equal(skipLargeWasm(1000, "wasm32", "O0", false), false);

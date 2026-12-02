@@ -238,34 +238,113 @@ fn nonmemory_instruction(rhs: &str) -> bool {
         && rhs.contains(", label %"))
 }
 
-fn metadata(globals: &mut Globals, content: impl AsRef<str>) -> usize {
+#[derive(Clone, Copy)]
+pub(super) enum MetaId {
+    Concrete(usize),
+    Deferred(u32),
+}
+
+impl std::fmt::Display for MetaId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Concrete(id) => write!(f, "{id}"),
+            Self::Deferred(slot) => write!(f, "\x1f{slot}\x1f"),
+        }
+    }
+}
+
+fn metadata(globals: &mut Globals, content: impl AsRef<str>) -> MetaId {
+    if let Some(deferred) = &mut globals.deferred {
+        let slot = deferred.push(DeferredOp::Metadata(content.as_ref().to_owned()));
+        return MetaId::Deferred(slot);
+    }
     let id = globals.next_metadata;
     globals.next_metadata += 1;
     globals
         .definitions
         .push(format!("!{id} = {}", content.as_ref()));
-    id
+    MetaId::Concrete(id)
 }
 
-fn tbaa(globals: &mut Globals, storage: &str) -> usize {
+fn metadata_distinct(globals: &mut Globals, render: impl FnOnce(MetaId) -> String) -> MetaId {
+    if let Some(deferred) = &mut globals.deferred {
+        let slot = deferred.reserve();
+        let body = render(MetaId::Deferred(slot));
+        deferred.set(slot, DeferredOp::Metadata(body));
+        return MetaId::Deferred(slot);
+    }
+    let id = globals.next_metadata;
+    globals.next_metadata += 1;
+    let body = render(MetaId::Concrete(id));
+    globals.definitions.push(format!("!{id} = {body}"));
+    MetaId::Concrete(id)
+}
+
+pub(super) fn concrete_tbaa(globals: &mut Globals, storage: &str) -> usize {
     if let Some(id) = globals.facts.tbaa.get(storage) {
         return *id;
     }
     let byte = if let Some(id) = globals.facts.tbaa.get("byte") {
         *id
     } else {
-        let root = metadata(globals, "!{!\"Tsuzuri scalar storage\"}");
-        let byte = metadata(
+        let MetaId::Concrete(root) = metadata(globals, "!{!\"Tsuzuri scalar storage\"}") else {
+            unreachable!("concrete_tbaa requires concrete globals");
+        };
+        let MetaId::Concrete(byte) = metadata(
             globals,
             format!("!{{!\"omnipotent byte\", !{root}, i64 0}}"),
-        );
+        ) else {
+            unreachable!("concrete_tbaa requires concrete globals");
+        };
         globals.facts.tbaa.insert("byte".into(), byte);
         byte
     };
-    let base = metadata(globals, format!("!{{!\"{storage}\", !{byte}, i64 0}}"));
-    let tag = metadata(globals, format!("!{{!{base}, !{base}, i64 0}}"));
+    let MetaId::Concrete(base) = metadata(globals, format!("!{{!\"{storage}\", !{byte}, i64 0}}"))
+    else {
+        unreachable!("concrete_tbaa requires concrete globals");
+    };
+    let MetaId::Concrete(tag) = metadata(globals, format!("!{{!{base}, !{base}, i64 0}}")) else {
+        unreachable!("concrete_tbaa requires concrete globals");
+    };
     globals.facts.tbaa.insert(storage.into(), tag);
     tag
+}
+
+pub(super) fn concrete_nonnull(globals: &mut Globals) -> usize {
+    match globals.facts.nonnull {
+        Some(id) => id,
+        None => {
+            let MetaId::Concrete(id) = metadata(globals, "!{}") else {
+                unreachable!("concrete_nonnull requires concrete globals");
+            };
+            globals.facts.nonnull = Some(id);
+            id
+        }
+    }
+}
+
+fn tbaa(globals: &mut Globals, storage: &str) -> MetaId {
+    if let Some(deferred) = &mut globals.deferred {
+        if let Some(&slot) = deferred.local_tbaa.get(storage) {
+            return MetaId::Deferred(slot);
+        }
+        let slot = deferred.push(DeferredOp::Tbaa(storage.to_owned()));
+        deferred.local_tbaa.insert(storage.to_owned(), slot);
+        return MetaId::Deferred(slot);
+    }
+    MetaId::Concrete(concrete_tbaa(globals, storage))
+}
+
+fn nonnull_meta(globals: &mut Globals) -> MetaId {
+    if let Some(deferred) = &mut globals.deferred {
+        if let Some(slot) = deferred.local_nonnull {
+            return MetaId::Deferred(slot);
+        }
+        let slot = deferred.push(DeferredOp::Nonnull);
+        deferred.local_nonnull = Some(slot);
+        return MetaId::Deferred(slot);
+    }
+    MetaId::Concrete(concrete_nonnull(globals))
 }
 
 fn tbaa_scalar(storage: &str) -> bool {
@@ -277,22 +356,18 @@ fn tbaa_scalar(storage: &str) -> bool {
 fn scopes(
     roots: &BTreeMap<usize, Root>,
     globals: &mut Globals,
-) -> BTreeMap<usize, (usize, Option<usize>)> {
+) -> BTreeMap<usize, (MetaId, Option<MetaId>)> {
     if roots.len() < 2 || !roots.values().any(|root| root.exclusive) {
         return BTreeMap::new();
     }
-    let domain = globals.next_metadata;
-    let domain = metadata(
-        globals,
-        format!("distinct !{{!{domain}, !\"Tsuzuri loans\"}}"),
-    );
+    let domain = metadata_distinct(globals, |domain| {
+        format!("distinct !{{!{domain}, !\"Tsuzuri loans\"}}")
+    });
     let mut nodes = BTreeMap::new();
     for index in roots.keys() {
-        let node = globals.next_metadata;
-        let node = metadata(
-            globals,
-            format!("distinct !{{!{node}, !{domain}, !\"argument {index}\"}}"),
-        );
+        let node = metadata_distinct(globals, |node| {
+            format!("distinct !{{!{node}, !{domain}, !\"argument {index}\"}}")
+        });
         nodes.insert(*index, node);
     }
     roots
@@ -701,14 +776,7 @@ pub(super) fn apply(
                     Some(Origin::Allocation | Origin::Argument(_))
                 )
             {
-                let id = match globals.facts.nonnull {
-                    Some(id) => id,
-                    None => {
-                        let id = metadata(globals, "!{}");
-                        globals.facts.nonnull = Some(id);
-                        id
-                    }
-                };
+                let id = nonnull_meta(globals);
                 let _ = write!(suffix, ", !nonnull !{id}");
             }
         }
@@ -811,13 +879,56 @@ fn private_integer_slots<'a>(lines: &[&'a str]) -> BTreeSet<&'a str> {
     slots
 }
 
-fn reuse_in_function(lines: &[&str], eligible: &BTreeSet<&str>) -> String {
+fn has_duplicate_eligible_call_in_block(
+    lines: &[&str],
+    eligible: &std::collections::HashSet<&str>,
+) -> bool {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for &line in lines {
+        let text = line.trim_start();
+        let label = if text.starts_with('"') {
+            traps::quoted_end(text.as_bytes(), 0).is_some_and(|end| text[end..].starts_with(':'))
+        } else {
+            text.split_once(':').is_some_and(|(name, _)| {
+                !name.is_empty()
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'$' | b'-')
+                    })
+            })
+        };
+        if label {
+            seen.clear();
+            continue;
+        }
+        if !text.contains(" = call ") {
+            continue;
+        }
+        let (_, rhs) = instruction(line);
+        if !rhs.starts_with("call ") {
+            continue;
+        }
+        if let Some(call) = traps::callable(rhs, false)
+            && eligible.contains(call.name)
+            && call.close + 1 == rhs.len()
+            && !seen.insert(call.name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn reuse_in_function_opt(
+    lines: &[&str],
+    eligible: &std::collections::HashSet<&str>,
+) -> Option<String> {
     if lines
         .iter()
         .try_fold(BUDGET, |remaining, line| remaining.checked_sub(line.len()))
         .is_none()
+        || !has_duplicate_eligible_call_in_block(lines, eligible)
     {
-        return lines.concat();
+        return None;
     }
     let private = private_integer_slots(lines);
     let mut stored = BTreeMap::new();
@@ -882,7 +993,7 @@ fn reuse_in_function(lines: &[&str], eligible: &BTreeSet<&str>) -> String {
         };
         if !eligible.contains(call.name) || call.close + 1 != rhs.len() {
             continue;
-        }
+        };
         let key = replace_locals(rhs, &values);
         match calls.get(&key) {
             Some(previous) => {
@@ -896,22 +1007,30 @@ fn reuse_in_function(lines: &[&str], eligible: &BTreeSet<&str>) -> String {
         }
     }
     if aliases.is_empty() {
-        return lines.concat();
+        return None;
     }
     // A loop phi can precede the call that supplies its back edge. Rewrite the whole function
     // only after collecting aliases; replacing later lines alone leaves an undefined SSA value.
-    lines
-        .iter()
-        .enumerate()
-        .filter(|(position, _)| !removed.contains(position))
-        .map(|(_, line)| replace_locals(line, &aliases))
-        .collect()
+    Some(
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| !removed.contains(position))
+            .map(|(_, line)| replace_locals(line, &aliases))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+fn reuse_in_function(lines: &[&str], eligible: &BTreeSet<&str>) -> String {
+    let set: std::collections::HashSet<&str> = eligible.iter().copied().collect();
+    reuse_in_function_opt(lines, &set).unwrap_or_else(|| lines.concat())
 }
 
 /// Reuse only an already executed integer-scalar call in its own basic block. Source purity
 /// and the independently emitted memory(none) proof are both necessary, never interchangeable.
 pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
-    let pure: BTreeSet<_> = module
+    let pure: std::collections::HashSet<String> = module
         .functions
         .iter()
         .filter(|function| {
@@ -931,7 +1050,7 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
     if pure.is_empty() {
         return ir;
     }
-    let eligible: BTreeSet<_> = ir
+    let eligible: std::collections::HashSet<&str> = ir
         .lines()
         .filter(|line| line.starts_with("define internal ") && line.contains(" memory(none)"))
         .filter_map(|line| traps::callable(line, true))
@@ -941,23 +1060,194 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
     if eligible.is_empty() {
         return ir;
     }
-    let mut output = String::with_capacity(ir.len());
-    let mut function = Vec::new();
-    for line in ir.split_inclusive('\n') {
-        if line.starts_with("define ") || !function.is_empty() {
-            function.push(line);
-            if line.trim_end() == "}" {
-                output.push_str(&reuse_in_function(&function, &eligible));
-                function.clear();
+    // Collect top-level spans `(start..end, is_function)` so untouched functions are copied directly
+    // by byte slice and large function lists run across worker threads (PB10).
+    let mut spans: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = ir.as_bytes();
+    while cursor < bytes.len() {
+        if ir[cursor..].starts_with("define ") {
+            let start = cursor;
+            let mut line_start = cursor;
+            let mut end = bytes.len();
+            while line_start < bytes.len() {
+                let nl = bytes[line_start..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |pos| line_start + pos + 1);
+                let trimmed = ir[line_start..nl].trim_end();
+                line_start = nl;
+                if trimmed == "}" {
+                    end = line_start;
+                    break;
+                }
             }
+            spans.push((start..end, true));
+            cursor = end;
         } else {
-            output.push_str(line);
+            let start = cursor;
+            while cursor < bytes.len() && !ir[cursor..].starts_with("define ") {
+                cursor = bytes[cursor..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(bytes.len(), |pos| cursor + pos + 1);
+            }
+            spans.push((start..cursor, false));
         }
     }
-    for line in function {
-        output.push_str(line);
+    let fn_indices: Vec<usize> = spans
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, is_fn))| (*is_fn).then_some(i))
+        .collect();
+    let workers = if fn_indices.len() < 64 {
+        1
+    } else {
+        crate::parallel::active().workers(fn_indices.len(), 16)
+    };
+    let mut rewrites: Vec<Option<String>> = (0..spans.len()).map(|_| None).collect();
+    let mut any_rewritten = false;
+    crate::parallel::ordered_for_each(
+        fn_indices.len(),
+        workers,
+        16,
+        None,
+        |idx| {
+            let range = &spans[fn_indices[idx]].0;
+            let lines: Vec<&str> = ir[range.clone()].split_inclusive('\n').collect();
+            reuse_in_function_opt(&lines, &eligible)
+        },
+        |idx, item| {
+            if let Some(rewritten) = item.get() {
+                any_rewritten = true;
+                rewrites[fn_indices[idx]] = Some(rewritten);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    if !any_rewritten {
+        return ir;
+    }
+    let mut output = String::with_capacity(ir.len());
+    for (index, (range, _)) in spans.into_iter().enumerate() {
+        match rewrites[index].take() {
+            Some(rewritten) => output.push_str(&rewritten),
+            None => output.push_str(&ir[range]),
+        }
     }
     output
+}
+
+pub(super) fn reuse_pure_calls_sections(module: &CheckedModule, sections: &mut [String]) {
+    let pure: std::collections::HashSet<String> = module
+        .functions
+        .iter()
+        .filter(|function| {
+            function.origin.pure
+                && function.capture_count == 0
+                && !function.is_once
+                && function.origin.cpu == 0
+                && matches!(function.signature.result, Type::Integer(..))
+                && function
+                    .signature
+                    .parameters
+                    .iter()
+                    .all(|ty| matches!(ty, Type::Integer(..)))
+        })
+        .map(|function| format!("@tz.fn.{}", function.qualified_name()))
+        .collect();
+    if pure.is_empty() {
+        return;
+    }
+    let eligible_owned: Vec<String> = sections
+        .iter()
+        .flat_map(|sec| sec.lines())
+        .filter(|line| line.starts_with("define internal ") && line.contains(" memory(none)"))
+        .filter_map(|line| traps::callable(line, true))
+        .map(|call| call.name)
+        .filter(|name| pure.contains(*name))
+        .map(str::to_owned)
+        .collect();
+    if eligible_owned.is_empty() {
+        return;
+    }
+    let eligible: std::collections::HashSet<&str> =
+        eligible_owned.iter().map(String::as_str).collect();
+    let workers = if sections.len() < 64 {
+        1
+    } else {
+        crate::parallel::active().workers(sections.len(), 16)
+    };
+    let mut updated: Vec<Option<String>> = (0..sections.len()).map(|_| None).collect();
+    crate::parallel::ordered_for_each(
+        sections.len(),
+        workers,
+        16,
+        None,
+        |idx| {
+            let sec = &sections[idx];
+            if !sec.contains("define ") {
+                return None;
+            }
+            if !sec.starts_with("define ") || sec.matches("\ndefine ").count() > 0 {
+                // Multi-function postamble section: run `reuse_pure_calls` on this small chunk.
+                let mut out = String::new();
+                let mut cur = 0usize;
+                let bytes = sec.as_bytes();
+                let mut changed = false;
+                while cur < bytes.len() {
+                    if sec[cur..].starts_with("define ") {
+                        let start = cur;
+                        let mut ls = cur;
+                        let mut end = bytes.len();
+                        while ls < bytes.len() {
+                            let nl = bytes[ls..]
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or(bytes.len(), |p| ls + p + 1);
+                            let trimmed = sec[ls..nl].trim_end();
+                            ls = nl;
+                            if trimmed == "}" {
+                                end = ls;
+                                break;
+                            }
+                        }
+                        let lines: Vec<&str> = sec[start..end].split_inclusive('\n').collect();
+                        if let Some(rewritten) = reuse_in_function_opt(&lines, &eligible) {
+                            changed = true;
+                            out.push_str(&rewritten);
+                        } else {
+                            out.push_str(&sec[start..end]);
+                        }
+                        cur = end;
+                    } else {
+                        let start = cur;
+                        while cur < bytes.len() && !sec[cur..].starts_with("define ") {
+                            cur = bytes[cur..]
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .map_or(bytes.len(), |p| cur + p + 1);
+                        }
+                        out.push_str(&sec[start..cur]);
+                    }
+                }
+                return changed.then_some(out);
+            }
+            let lines: Vec<&str> = sec.split_inclusive('\n').collect();
+            reuse_in_function_opt(&lines, &eligible)
+        },
+        |idx, item| {
+            if let Some(rewritten) = item.get() {
+                updated[idx] = Some(rewritten);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    for (sec, repl) in sections.iter_mut().zip(updated) {
+        if let Some(rewritten) = repl {
+            *sec = rewritten;
+        }
+    }
 }
 
 #[cfg(test)]

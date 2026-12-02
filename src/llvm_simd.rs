@@ -14,8 +14,12 @@ const WIDE_VECTORS: [&str; 6] = [
 /// LLVM aligns a 256-bit vector to 32 bytes, but the heap, array elements, frames, and union
 /// payloads guarantee 16. Every load and store of a type that holds such a vector states
 /// `align 16` or less, so no access assumes more alignment than its storage has.
+pub(super) fn has_wide_vectors(ir: &str) -> bool {
+    ir.contains(" x ") && WIDE_VECTORS.iter().any(|vector| ir.contains(vector))
+}
+
 pub(super) fn with_vector_alignment(ir: String) -> String {
-    if !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
+    if !ir.contains(" x ") || !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
         return ir;
     }
     let wide = wide_types(&ir);
@@ -32,7 +36,7 @@ pub(super) fn with_vector_alignment(ir: String) -> String {
 /// The named types of `ir` that hold a wide vector directly or through other named types.
 pub(super) fn wide_types(ir: &str) -> BTreeSet<&str> {
     let mut wide = BTreeSet::new();
-    if !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
+    if !ir.contains(" x ") || !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
         return wide;
     }
     let definitions: Vec<(&str, &str)> = ir

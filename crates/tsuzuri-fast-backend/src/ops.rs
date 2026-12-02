@@ -126,7 +126,32 @@ impl<'w, 'a> Lower<'w, 'a> {
                     BinOp::URem => "__umodti3",
                     _ => "__modti3",
                 };
-                self.call_library(name, &[x, y])?
+                let uses_win64_xmm = self
+                    .module
+                    .by_name
+                    .get(name)
+                    .and_then(|&id| match &self.syms[id as usize].class {
+                        super::lower::SymClass::Function(abi) => {
+                            Some(matches!(abi.ret, super::abi::RetPlan::Xmm128))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                if uses_win64_xmm {
+                    let pointer = self.target.pointer;
+                    let slot_a = self.new_slot(16, 16)?;
+                    let slot_b = self.new_slot(16, 16)?;
+                    self.b.ins().stack_store(x, slot_a, 0);
+                    self.b.ins().stack_store(y, slot_b, 0);
+                    let addr_a = self.b.ins().stack_addr(pointer, slot_a, 0);
+                    let addr_b = self.b.ins().stack_addr(pointer, slot_b, 0);
+                    let vec_res = self.call_library(name, &[addr_a, addr_b])?;
+                    let lo = self.b.ins().extractlane(vec_res, 0);
+                    let hi = self.b.ins().extractlane(vec_res, 1);
+                    self.b.ins().iconcat(lo, hi)
+                } else {
+                    self.call_library(name, &[x, y])?
+                }
             }
             BinOp::UDiv => self.b.ins().udiv(x, y),
             BinOp::URem => self.b.ins().urem(x, y),

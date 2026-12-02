@@ -74,6 +74,21 @@ pub struct SplitInput<'a> {
     pub modules: &'a [&'a str],
 }
 
+/// PB10 Phase 2: structured IR sections (header/types, emitted function chunks, globals/metadata/runtime)
+/// split directly into units without concatenating them into a single multi-megabyte string.
+pub struct SplitSections<'a> {
+    pub sections: &'a [&'a str],
+    pub modules: &'a [&'a str],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplitOptions {
+    /// Preserve `"tz-tail"` marks across units for the fast backend (PB09).
+    pub mark_tail: bool,
+    /// Cap module-owned units into at most `N` deterministic buckets for ThinLTO (PB13).
+    pub max_module_buckets: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
     pub name: String,
@@ -564,7 +579,8 @@ fn linkage_words(
                 linkage.weak = true;
                 true
             }
-            "external" | "default" | "dso_local" | "dso_preemptable" => true,
+            "external" | "default" | "dso_local" | "dso_preemptable" | "dllexport"
+            | "dllimport" => true,
             "unnamed_addr" if global => {
                 unnamed = Unnamed::Global;
                 true
@@ -755,12 +771,51 @@ fn parse_type_name(line: &str) -> Option<&str> {
 }
 
 fn parse(ir: &str) -> Result<Parsed<'_>, SplitError> {
-    parse_entities(ir).map_err(|error| error.locate(ir))
+    let mut parsed = Parsed::default();
+    parse_entities_into(ir, &mut parsed).map_err(|error| error.locate(ir))?;
+    finalize_parsed(&mut parsed);
+    Ok(parsed)
+}
+
+fn parse_sections<'a>(sections: &[&'a str]) -> Result<Parsed<'a>, SplitError> {
+    let mut parsed = Parsed::default();
+    let mut line_base = 0usize;
+    for &section in sections {
+        if let Err(error) = parse_entities_into(section, &mut parsed) {
+            return Err(match error.locate(section) {
+                SplitError::UnknownLine { line, text } => SplitError::UnknownLine {
+                    line: line_base + line,
+                    text,
+                },
+                SplitError::Unsupported { line, what } => SplitError::Unsupported {
+                    line: line_base + line,
+                    what,
+                },
+                SplitError::Malformed { line, what } => SplitError::Malformed {
+                    line: line_base + line,
+                    what,
+                },
+                other => other,
+            });
+        }
+        line_base += section.as_bytes().iter().filter(|&&b| b == b'\n').count();
+    }
+    finalize_parsed(&mut parsed);
+    Ok(parsed)
+}
+
+fn finalize_parsed(parsed: &mut Parsed<'_>) {
+    let mut first = vec![false; 256];
+    for definition in &parsed.types {
+        if let Some(byte) = definition.name.bytes().next() {
+            first[byte as usize] = true;
+        }
+    }
+    parsed.type_first = first;
 }
 
 /// [`parse`], with the byte offset of each entity where an error says its line.
-fn parse_entities(ir: &str) -> Result<Parsed<'_>, SplitError> {
-    let mut parsed = Parsed::default();
+fn parse_entities_into<'a>(ir: &'a str, parsed: &mut Parsed<'a>) -> Result<(), SplitError> {
     let mut cursor = 0;
     while cursor < ir.len() {
         let end = line_end(ir, cursor);
@@ -862,14 +917,7 @@ fn parse_entities(ir: &str) -> Result<Parsed<'_>, SplitError> {
         }
         cursor = if end >= ir.len() { ir.len() } else { end + 1 };
     }
-    let mut first = vec![false; 256];
-    for definition in &parsed.types {
-        if let Some(byte) = definition.name.bytes().next() {
-            first[byte as usize] = true;
-        }
-    }
-    parsed.type_first = first;
-    Ok(parsed)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1083,10 +1131,11 @@ fn function_edges(parsed: &Parsed<'_>, text: &str, nodes: &FastMap<usize, usize>
     targets.into_iter().collect()
 }
 
-/// The unit that a function is defined in: a module's, or one of the buckets.
+/// The unit that a function is defined in: a module's, a coalesced module bucket, or one of the runtime buckets.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Home<'a> {
     Bucket(u64),
+    ModuleBucket(u64),
     Module(&'a str),
 }
 
@@ -1134,6 +1183,7 @@ struct Plan<'a> {
 /// the functions that use it: when all of them are in one unit it goes there, so that an edit to a module changes the
 /// unit of that module alone however many lambdas it has; when they are in several it goes to the bucket that its
 /// name hashes to. The functions are placed users first, so a lambda inside a lambda follows the outer one.
+#[allow(clippy::too_many_arguments)]
 fn place<'a>(
     parsed: &Parsed<'a>,
     owners: &[Option<&'a str>],
@@ -1142,6 +1192,7 @@ fn place<'a>(
     unstable: &[usize],
     nodes: &FastMap<usize, usize>,
     edges: &[Vec<usize>],
+    module_buckets: Option<u64>,
 ) -> Vec<Home<'a>> {
     let count = parsed.functions.len();
     let by_name = |id: usize| {
@@ -1151,7 +1202,10 @@ fn place<'a>(
     };
     let mut homes: Vec<Home<'a>> = (0..count)
         .map(|id| match owners[id] {
-            Some(module) => Home::Module(module),
+            Some(module) => match module_buckets {
+                Some(limit) => Home::ModuleBucket(bucket_mod(module, limit.max(1))),
+                None => Home::Module(module),
+            },
             None => by_name(id),
         })
         .collect();
@@ -1213,7 +1267,11 @@ fn place<'a>(
     homes
 }
 
-fn plan<'a>(parsed: &Parsed<'a>, modules: &FastSet<&str>) -> Result<Plan<'a>, SplitError> {
+fn plan<'a>(
+    parsed: &Parsed<'a>,
+    modules: &FastSet<&str>,
+    module_buckets: Option<u64>,
+) -> Result<Plan<'a>, SplitError> {
     let count = parsed.functions.len();
     let mut owners = Vec::with_capacity(count);
     let mut unstable = Vec::new();
@@ -1259,9 +1317,24 @@ fn plan<'a>(parsed: &Parsed<'a>, modules: &FastSet<&str>) -> Result<Plan<'a>, Sp
     let edges: Vec<Vec<usize>> = if unstable.is_empty() {
         Vec::new()
     } else {
-        (0..count)
-            .map(|id| function_edges(parsed, parsed.functions[id].text, &nodes))
-            .collect()
+        let workers = if count < 64 {
+            1
+        } else {
+            crate::parallel::active().workers(count, 16)
+        };
+        let mut collected = vec![Vec::new(); count];
+        crate::parallel::ordered_for_each(
+            count,
+            workers,
+            32,
+            None,
+            |id| function_edges(parsed, parsed.functions[id].text, &nodes),
+            |id, item| {
+                collected[id] = item.get();
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        collected
     };
     if !unstable.is_empty() {
         let graph: Vec<Vec<usize>> = unstable.iter().map(|id| edges[*id].clone()).collect();
@@ -1356,7 +1429,14 @@ fn plan<'a>(parsed: &Parsed<'a>, modules: &FastSet<&str>) -> Result<Plan<'a>, Sp
         }
     }
     let homes = place(
-        parsed, &owners, &renamed, &canonical, &unstable, &nodes, &edges,
+        parsed,
+        &owners,
+        &renamed,
+        &canonical,
+        &unstable,
+        &nodes,
+        &edges,
+        module_buckets,
     );
     Ok(Plan {
         renamed,
@@ -1365,13 +1445,17 @@ fn plan<'a>(parsed: &Parsed<'a>, modules: &FastSet<&str>) -> Result<Plan<'a>, Sp
     })
 }
 
-fn bucket(name: &str) -> u64 {
+fn bucket_mod(name: &str, modulus: u64) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in name.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    (hash ^ (hash >> 32)) % BUCKETS
+    (hash ^ (hash >> 32)) % modulus
+}
+
+fn bucket(name: &str) -> u64 {
+    bucket_mod(name, BUCKETS)
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1979,20 +2063,49 @@ fn compute_tail_marks(parsed: &Parsed<'_>) -> Vec<bool> {
 /// Cuts `input.ir` into units, in a fixed order: the buckets `g.0` to `g.f`, then the modules by name. A unit that
 /// would hold nothing is not made.
 pub fn split(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
-    split_inner(input, false)
+    split_with_options(input, SplitOptions::default())
 }
 
 /// Cuts `input.ir` into units for the in-process fast backend (PB09), preserving global PM09 tail-call
 /// convention marks (`"tz-tail"`) across unit boundaries.
 pub fn split_for_fast(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
-    split_inner(input, true)
+    split_with_options(
+        input,
+        SplitOptions {
+            mark_tail: true,
+            ..SplitOptions::default()
+        },
+    )
 }
 
-fn split_inner(input: &SplitInput<'_>, mark_tail: bool) -> Result<Vec<Unit>, SplitError> {
+pub fn split_with_options(
+    input: &SplitInput<'_>,
+    options: SplitOptions,
+) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse(input.ir)?;
-    let modules: FastSet<&str> = input.modules.iter().copied().collect();
-    let plan = plan(&parsed, &modules)?;
-    let tail_marks = mark_tail.then(|| compute_tail_marks(&parsed));
+    split_parsed(parsed, input.modules, options)
+}
+
+/// PB10 Phase 2: cuts structured IR sections directly into units without building a single concatenated IR string.
+pub fn split_sections(
+    input: &SplitSections<'_>,
+    options: SplitOptions,
+) -> Result<Vec<Unit>, SplitError> {
+    let parsed = parse_sections(input.sections)?;
+    split_parsed(parsed, input.modules, options)
+}
+
+fn split_parsed(
+    parsed: Parsed<'_>,
+    module_list: &[&str],
+    options: SplitOptions,
+) -> Result<Vec<Unit>, SplitError> {
+    let modules: FastSet<&str> = module_list.iter().copied().collect();
+    let effective_buckets = options
+        .max_module_buckets
+        .filter(|&limit| (modules.len() as u64) > limit);
+    let plan = plan(&parsed, &modules, effective_buckets)?;
+    let tail_marks = options.mark_tail.then(|| compute_tail_marks(&parsed));
 
     let mut members: BTreeMap<Home<'_>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
     for (id, _) in parsed.functions.iter().enumerate() {
@@ -2026,34 +2139,58 @@ fn split_inner(input: &SplitInput<'_>, mark_tail: bool) -> Result<Vec<Unit>, Spl
     for id in 0..parsed.functions.len() {
         homes.functions[id] = homes.functions[plan.canonical[id]];
     }
-    let mut units = Vec::with_capacity(members.len());
-    for (unit, (home, (functions, globals))) in members.iter().enumerate() {
-        let mut builder = Builder::new(&parsed, &plan.renamed, None, Some((&homes, unit)));
-        builder.tail_marks = tail_marks.as_deref();
-        let text = builder.unit(functions, globals);
-        let name = match home {
-            Home::Bucket(bucket) => format!("g.{bucket:x}"),
-            Home::Module(module) => format!("m.{module}"),
-        };
-        let mut localize: Vec<String> = functions
-            .iter()
-            .filter(|&&id| parsed.functions[id].linkage.word.is_some())
-            .map(|&id| function_name(&parsed, &plan.renamed, None, id).to_owned())
-            .chain(
-                globals
-                    .iter()
-                    .filter(|&&id| parsed.globals[id].linkage.is_some())
-                    .map(|&id| parsed.globals[id].unit_name().to_owned()),
-            )
-            .collect();
-        localize.sort_unstable();
-        units.push(Unit {
-            name,
-            text,
-            localize,
-        });
-    }
-    Ok(units)
+    let member_vec: Vec<(Home<'_>, Vec<usize>, Vec<usize>)> = members
+        .into_iter()
+        .map(|(home, (functions, globals))| (home, functions, globals))
+        .collect();
+    let workers = if member_vec.len() < 16 {
+        1
+    } else {
+        crate::parallel::active().workers(member_vec.len(), 4)
+    };
+    let mut units: Vec<Option<Unit>> = (0..member_vec.len()).map(|_| None).collect();
+    crate::parallel::ordered_for_each(
+        member_vec.len(),
+        workers,
+        4,
+        None,
+        |unit| {
+            let (home, functions, globals) = &member_vec[unit];
+            let mut builder = Builder::new(&parsed, &plan.renamed, None, Some((&homes, unit)));
+            builder.tail_marks = tail_marks.as_deref();
+            let text = builder.unit(functions, globals);
+            let name = match home {
+                Home::Bucket(bucket) => format!("g.{bucket:x}"),
+                Home::ModuleBucket(bucket) => format!("b.{bucket:03x}"),
+                Home::Module(module) => format!("m.{module}"),
+            };
+            let mut localize: Vec<String> = functions
+                .iter()
+                .filter(|&&id| parsed.functions[id].linkage.word.is_some())
+                .map(|&id| function_name(&parsed, &plan.renamed, None, id).to_owned())
+                .chain(
+                    globals
+                        .iter()
+                        .filter(|&&id| parsed.globals[id].linkage.is_some())
+                        .map(|&id| parsed.globals[id].unit_name().to_owned()),
+                )
+                .collect();
+            localize.sort_unstable();
+            Unit {
+                name,
+                text,
+                localize,
+            }
+        },
+        |unit, item| {
+            units[unit] = Some(item.get());
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    Ok(units
+        .into_iter()
+        .map(|unit| unit.expect("every unit rendered"))
+        .collect())
 }
 
 #[cfg(test)]
@@ -2243,7 +2380,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules).unwrap();
+        let plan = plan(&original, &modules, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -3602,7 +3739,7 @@ entry:
             // What the text holds, less the functions that equal ones merge into one (the two copies of the pair of local
             // functions are one function without trap information, which gives their sites a number of their own).
             let parsed = parse(&ir).unwrap();
-            let plan = plan(&parsed, &modules.iter().copied().collect()).unwrap();
+            let plan = plan(&parsed, &modules.iter().copied().collect(), None).unwrap();
             let kept: usize = parsed
                 .functions
                 .iter()
@@ -4023,5 +4160,98 @@ entry:
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn pb10_split_sections_and_emit_units_match_monolithic_split_and_bucket_cap() {
+        use crate::llvm::{Allocator, EmitOptions, Entry, F16Path, emit_units, emit_with_options};
+        let sources = &[
+            ("Helper.tz", HELPER),
+            ("Other.tz", OTHER),
+            ("Main.tz", MAIN),
+        ];
+        let module = crate::analyze_modules(sources).unwrap();
+        let options = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: true,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let module_names = &["Helper", "Main", "Other"];
+        let monolithic =
+            crate::llvm::without_closure_inlining(emit_with_options(&module, options).unwrap());
+        // Note: `emit_units` uses `executable_roots = true` for `Entry::Console`, matching `emit_native_build`.
+        let expected_ir = crate::llvm::without_closure_inlining(
+            crate::llvm::emit_native_build(&module, options, &[], None, false)
+                .unwrap()
+                .ir,
+        );
+        let expected_units = split(&SplitInput {
+            ir: &expected_ir,
+            modules: module_names,
+        })
+        .unwrap();
+        let direct_units = emit_units(
+            &module,
+            options,
+            module_names,
+            SplitOptions::default(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(direct_units, expected_units);
+
+        // Multi-section slicing produces identical units to monolithic `split`.
+        let chunks: Vec<&str> = monolithic.split_inclusive("}\n\n").collect();
+        assert!(chunks.len() > 3);
+        let from_sections = split_sections(
+            &SplitSections {
+                sections: &chunks,
+                modules: module_names,
+            },
+            SplitOptions::default(),
+        )
+        .unwrap();
+        let from_monolithic = split(&SplitInput {
+            ir: &monolithic,
+            modules: module_names,
+        })
+        .unwrap();
+        assert_eq!(from_sections, from_monolithic);
+
+        // Module bucket cap coalesces when `modules.len() > limit` and preserves module units when `<= limit`.
+        let uncoalesced = split_with_options(
+            &SplitInput {
+                ir: &monolithic,
+                modules: module_names,
+            },
+            SplitOptions {
+                mark_tail: false,
+                max_module_buckets: Some(4),
+            },
+        )
+        .unwrap();
+        assert_eq!(uncoalesced, from_monolithic);
+        let coalesced = split_with_options(
+            &SplitInput {
+                ir: &monolithic,
+                modules: module_names,
+            },
+            SplitOptions {
+                mark_tail: false,
+                max_module_buckets: Some(2),
+            },
+        )
+        .unwrap();
+        assert!(
+            coalesced.iter().any(|u| u.name.starts_with("b.")),
+            "expected coalesced b.* buckets: {:?}",
+            coalesced.iter().map(|u| &u.name).collect::<Vec<_>>()
+        );
+        assert!(coalesced.iter().all(|u| !u.name.starts_with("m.")));
     }
 }

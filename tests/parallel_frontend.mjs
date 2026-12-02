@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { writeProject } from "../benchmarks/build/generate.mjs";
 
 // PB04: the frontend (parse, body check, finish, ownership) runs on worker threads, up to
@@ -12,7 +13,7 @@ import { writeProject } from "../benchmarks/build/generate.mjs";
 // compiler. The Rust tests (src/lib.rs, src/parallel.rs) compare the typed modules.
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const baseline = process.env.TSUZURI_BASELINE ? resolve(process.env.TSUZURI_BASELINE) : null;
-const repository = resolve(new URL("..", import.meta.url).pathname);
+const repository = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const directory = mkdtempSync(join(tmpdir(), "tsuzuri-parallel-frontend-e2e-"));
 // Unset means the compiler's own choice: the available cores, at most 8.
 const THREADS = ["1", "2", "8", undefined];
@@ -245,7 +246,23 @@ try {
     assert.ok(sum <= passes.total_ms + 0.5, `${threads} threads: phases ${sum} ms, total ${passes.total_ms} ms`);
   }
 
-  // 8. Repeats: no run differs from the first, at more threads than cores.
+  // 8. PB19: multiple unreadable/oversized source files report the lexicographically first error
+  // identically across thread counts.
+  {
+    const brokenLoad = join(directory, "broken-load");
+    mkdirSync(brokenLoad);
+    writeFileSync(join(brokenLoad, "Main.tz"), "Mod00.v\n");
+    for (let index = 0; index < 24; index++) {
+      const name = `Mod${String(index).padStart(2, "0")}.tz`;
+      if (index === 4) writeFileSync(join(brokenLoad, name), Buffer.from([0xff, 0xfe, 0x0a]));
+      else if (index === 19) writeFileSync(join(brokenLoad, name), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
+      else writeFileSync(join(brokenLoad, name), `def v :: i64 = ${index}\n`);
+    }
+    const err = equal("parallel load first broken file", ["check", brokenLoad], { status: 1 });
+    assert.match(err.stderr, /Mod04\.tz/);
+  }
+
+  // 9. Repeats: no run differs from the first, at more threads than cores.
   for (const [label, project, args] of [["s200", s200, ["check"]], ["moved", join(directory, "moved"), ["check", "--json"]], ["syntax", join(directory, "syntax"), ["check"]]]) {
     const first = cli([args[0], project, ...args.slice(1)], { threads: "16" });
     for (let repeat = 0; repeat < 20; repeat++) {

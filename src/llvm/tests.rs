@@ -935,6 +935,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             false,
             false,
             false,
+            false,
             &|_| TrapNumbering::Dense,
         )
         .unwrap();
@@ -1684,5 +1685,105 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
                 }
             }
         }
+    }
+
+    #[test]
+    fn pb14_standalone_wasm_prunes_unreached_public_functions_and_keeps_object_roots() {
+        let user = [
+            (
+                "Lib.tz",
+                "def used :: i64 -> i64 = \\x -> x + 1\ndef unused :: i64 -> i64 = \\x -> x * 99\nexport def exported :: i64 -> i64 = \\x -> used x\n",
+            ),
+            ("Main.tz", "Lib.used 41\n"),
+        ];
+        let module = crate::analyze_modules(&user).unwrap();
+        let sources: Vec<TrapSource<'_>> = user
+            .iter()
+            .copied()
+            .map(|(path, text)| TrapSource { path, text })
+            .collect();
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: true,
+            wasm_simd128: true,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let standalone = emit_wasm_build(
+            &module,
+            options,
+            &sources,
+            None,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap();
+        assert!(standalone.ir.contains("@tz.fn.Lib.used("));
+        assert!(standalone.ir.contains("@tz_exported("));
+        assert!(!standalone.ir.contains("@tz.fn.Lib.unused("));
+
+        let object_ir = emit_with_options(&module, options).unwrap();
+        assert!(object_ir.contains("@tz.fn.Lib.unused("));
+    }
+
+    #[test]
+    fn pb14_wasm_mega_caller_marks_large_callees_noinline_without_touching_small_helpers() {
+        let mut text = String::new();
+        for m in 0..8 {
+            for f in 0..8 {
+                let _ = writeln!(
+                    text,
+                    "private def h_{m}_{f} :: i64 -> i64 = \\x -> ((x * 31 + {m}) + ({f} * 17)) - (x / 2)"
+                );
+            }
+            let _ = writeln!(text, "def big_{m} :: i64 -> i64 = \\seed ->");
+            text.push_str("    let mut s = seed\n");
+            for f in 0..8 {
+                let _ = writeln!(text, "    s = h_{m}_{f} s + h_{m}_{f} (s + 1)");
+            }
+            text.push_str("    s\n");
+        }
+        text.push_str("export def total :: i64 -> i64 = \\seed ->\n    let mut acc = 0\n");
+        for m in 0..8 {
+            let _ = writeln!(text, "    acc = acc + big_{m} seed");
+        }
+        text.push_str("    acc\n");
+
+        let module = crate::analyze(&text).unwrap();
+        let wasm_ir = emit_target(&module, Entry::Library, true).unwrap();
+        let native_ir = emit_target(&module, Entry::Library, false).unwrap();
+        for m in 0..8 {
+            let header = format!("@tz.fn.Main.big_{m}(");
+            let wasm_line = wasm_ir
+                .lines()
+                .find(|line| line.starts_with("define internal ") && line.contains(&header))
+                .unwrap();
+            assert!(
+                wasm_line.contains(" noinline "),
+                "expected noinline on large WASM callee: {wasm_line}"
+            );
+            let native_line = native_ir
+                .lines()
+                .find(|line| line.starts_with("define internal ") && line.contains(&header))
+                .unwrap();
+            assert!(!native_line.contains(" noinline "));
+        }
+        let small_line = wasm_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define internal ") && line.contains("@tz.fn.Main.h_0_0(")
+            })
+            .unwrap();
+        assert!(
+            !small_line.contains(" noinline"),
+            "small helpers stay inlineable: {small_line}"
+        );
     }
 }

@@ -298,10 +298,11 @@ fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observa
             .entry(path.clone())
             .or_insert_with(|| FileStamp::of(path));
     }
+    let cli_par = crate::parallel::Parallelism::command_line();
     let loaded = if tests {
-        Project::load_for_tests(input)
+        Project::load_for_tests_with_parallelism(input, cli_par)
     } else {
-        Project::load(input)
+        Project::load_with_parallelism(input, cli_par)
     };
     let project = match loaded {
         Ok(project) => project,

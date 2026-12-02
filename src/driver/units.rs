@@ -22,7 +22,7 @@ use super::{
 };
 use crate::cache::{self, BuildCache, ToolIdentity};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::llvm::split::{SplitInput, Unit, split, split_for_fast};
+use crate::llvm::split::{SplitInput, SplitOptions, Unit, split_with_options};
 
 /// `TSUZURI_CODEGEN_UNITS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,18 +89,46 @@ pub(super) fn eligible(
     profile: &Profile,
     facts: Facts,
 ) -> bool {
-    let native = platform.unix() && !platform.windows() && !platform.cross();
+    let host_target = platform.triple().is_none() && !platform.cross();
+    let native_exe = host_target && (platform.unix() || platform.windows());
+    let native_obj = host_target && platform.unix() && !platform.windows();
     let kind = match (options.target, options.emit) {
-        (Target::Native, Emit::Executable) => native,
+        (Target::Native, Emit::Executable) => native_exe,
         (Target::Native, Emit::Object) => {
-            native && facts.can_localize && !(platform.mach_o() && options.debug_info)
+            native_obj && facts.can_localize && !(platform.mach_o() && options.debug_info)
         }
-        (Target::Wasm32, Emit::Wasm) => !platform.windows() && !facts.stack_checks,
+        (Target::Wasm32, Emit::Wasm) => !facts.stack_checks,
         _ => false,
     };
     kind && options.optimization == OptLevel::O0
         && (options.backend == Backend::Llvm
             || (options.backend == Backend::Fast && cfg!(feature = "fast-backend")))
+        && (!options.trap_info || facts.stable_trap_sites)
+        && !options.trap_return
+        && !options.freestanding
+        && !options.wasm_threads
+        && matches!(profile, Profile::None)
+}
+
+/// Default maximum module hash buckets for `--lto thin` (PB13 D2): projects with 64 or fewer
+/// modules keep 1 module per unit; larger projects hash deterministically into 64 module buckets.
+pub(crate) const THINLTO_MODULE_BUCKETS: u64 = 64;
+
+/// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13).
+pub(super) fn thinlto_eligible(
+    options: BuildOptions,
+    _platform: Platform,
+    profile: &Profile,
+    facts: Facts,
+) -> bool {
+    let kind = match (options.target, options.emit) {
+        (Target::Native, Emit::Executable) => true,
+        (Target::Wasm32, Emit::Wasm) => !facts.stack_checks,
+        _ => false,
+    };
+    kind && options.lto == super::LtoMode::Thin
+        && options.optimization != OptLevel::O0
+        && options.backend == Backend::Llvm
         && (!options.trap_info || facts.stable_trap_sites)
         && !options.trap_return
         && !options.freestanding
@@ -135,18 +163,7 @@ pub(crate) enum CompileBackend<'a> {
     },
 }
 
-/// What compiling the units takes: the Clang, its arguments up to the inputs, and where the objects go.
-pub(super) struct Config<'a> {
-    pub clang: OsString,
-    /// `-x ir -Wno-override-module -O0 ...`: everything but `-c` and the inputs.
-    pub args: Vec<OsString>,
-    pub hint: String,
-    pub directory: &'a Path,
-    /// The identity of the Clang when the unit cache is enabled.
-    pub identity: Option<&'a ToolIdentity>,
-}
-
-fn jobs() -> usize {
+pub(crate) fn jobs() -> usize {
     match crate::parallel::thread_setting(env::var_os(crate::parallel::THREADS_VARIABLE).as_deref())
     {
         Ok(Some(threads)) => threads,
@@ -221,24 +238,51 @@ pub(crate) fn remove_files(directory: &Path) {
     });
 }
 
+fn push_response_path(text: &mut String, path: &Path, windows_separators: bool) {
+    text.push('"');
+    for character in path.to_string_lossy().chars() {
+        if windows_separators && character == '\\' {
+            text.push('/');
+        } else {
+            if matches!(character, '\\' | '"') {
+                text.push('\\');
+            }
+            text.push(character);
+        }
+    }
+    text.push_str("\"\n");
+}
+
+/// Response file with paths relative to `directory` (`"units/u00000.o"`), returning `@objects.rsp`
+/// for a link command invoked with `current_dir(directory)` so LLVM's `computeLTOCacheKey` sees
+/// stable module identifiers across distinct staging directories (PB13 Phase 2).
+pub(crate) fn relative_response_file(
+    objects: &[PathBuf],
+    directory: &Path,
+) -> Result<OsString, Diagnostic> {
+    let mut text = String::new();
+    for object in objects {
+        let rel = object.strip_prefix(directory).unwrap_or(object.as_path());
+        push_response_path(&mut text, rel, cfg!(windows));
+    }
+    let path = directory.join("objects.rsp");
+    fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
+    Ok(OsString::from("@objects.rsp"))
+}
+
 /// The response file that names the objects to link, one quoted path per line (a link of thousands of objects does not
 /// fit on a command line everywhere), as the argument `@<file>`.
 pub(crate) fn response_file(objects: &[PathBuf], directory: &Path) -> Result<OsString, Diagnostic> {
     let mut text = String::new();
     for object in objects {
-        text.push('"');
-        for character in object.to_string_lossy().chars() {
-            if matches!(character, '"' | '\\') {
-                text.push('\\');
-            }
-            text.push(character);
-        }
-        text.push_str("\"\n");
+        let resolved = cache::real_path(object).unwrap_or_else(|_| object.clone());
+        push_response_path(&mut text, &resolved, cfg!(windows));
     }
     let path = directory.join("objects.rsp");
     fs::write(&path, text).map_err(|error| io_error("write the object list", &path, error))?;
+    let rsp_path = cache::real_path(&path).unwrap_or(path);
     let mut argument = OsString::from("@");
-    argument.push(&path);
+    argument.push(&rsp_path);
     Ok(argument)
 }
 
@@ -288,28 +332,6 @@ pub(crate) fn anchored(program: &OsStr) -> OsString {
     }
 }
 
-/// Cuts `text` into units and returns the object of each, in the order of the units, or `None` when `text` has a
-/// form that a unit cannot hold (the caller builds one module instead, which is always correct).
-pub(super) fn build(
-    text: &str,
-    modules: &[&str],
-    config: &Config<'_>,
-    messages: &mut Vec<String>,
-) -> Result<Option<Built>, Diagnostic> {
-    build_with_backend(
-        text,
-        modules,
-        config.directory,
-        CompileBackend::Clang {
-            clang: config.clang.clone(),
-            args: config.args.clone(),
-            hint: config.hint.clone(),
-            identity: config.identity,
-        },
-        messages,
-    )
-}
-
 pub(crate) fn build_with_backend(
     text: &str,
     modules: &[&str],
@@ -317,19 +339,75 @@ pub(crate) fn build_with_backend(
     backend: CompileBackend<'_>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
+    build_with_options(text, modules, parent_directory, backend, None, messages)
+}
+
+pub(crate) fn build_sections_with_backend(
+    sections: &[&str],
+    modules: &[&str],
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    max_module_buckets: Option<u64>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let split_time = crate::timings::Phase::start("split");
-    let split_input = SplitInput { ir: text, modules };
-    let units = match if is_fast {
-        split_for_fast(&split_input)
-    } else {
-        split(&split_input)
-    } {
+    let units = match crate::llvm::split::split_sections(
+        &crate::llvm::split::SplitSections { sections, modules },
+        SplitOptions {
+            mark_tail: is_fast,
+            max_module_buckets,
+        },
+    ) {
         Ok(units) => units,
         Err(_) => return Ok(None),
     };
     drop(split_time);
+    compile_split_units(units, parent_directory, backend, messages)
+}
 
+pub(crate) fn build_with_options(
+    text: &str,
+    modules: &[&str],
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    max_module_buckets: Option<u64>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
+    let is_fast = matches!(backend, CompileBackend::Fast { .. });
+    let split_time = crate::timings::Phase::start("split");
+    let had_coff_comdats = text.contains(" = comdat any\n");
+    let stripped = crate::llvm::strip_coff_comdats(text);
+    let split_input = SplitInput {
+        ir: &stripped,
+        modules,
+    };
+    let mut units = match split_with_options(
+        &split_input,
+        SplitOptions {
+            mark_tail: is_fast,
+            max_module_buckets,
+        },
+    ) {
+        Ok(units) => units,
+        Err(_) => return Ok(None),
+    };
+    if had_coff_comdats && !is_fast {
+        for unit in &mut units {
+            unit.text = crate::llvm::with_coff_comdats(&unit.text);
+        }
+    }
+    drop(split_time);
+    compile_split_units(units, parent_directory, backend, messages)
+}
+
+fn compile_split_units(
+    units: Vec<Unit>,
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    messages: &mut Vec<String>,
+) -> Result<Option<Built>, Diagnostic> {
+    let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let directory = parent_directory.join("units");
     fs::create_dir_all(&directory)
         .map_err(|error| io_error("create the unit directory", &directory, error))?;
@@ -476,6 +554,7 @@ pub(crate) fn build_with_backend(
                 for (bundle, outcome) in bundles.into_iter().zip(outcomes) {
                     compiled.push((bundle, outcome?));
                 }
+                let expects_bitcode = args.iter().any(|arg| arg == "-flto=thin");
                 for (bundle, _) in &compiled {
                     for index in bundle {
                         if !objects[*index].is_file() {
@@ -486,6 +565,9 @@ pub(crate) fn build_with_backend(
                                     units[*index].name
                                 ),
                             ));
+                        }
+                        if expects_bitcode {
+                            super::lto::check_bitcode(&objects[*index], clang)?;
                         }
                     }
                 }
@@ -751,10 +833,6 @@ mod tests {
         let ok = |options, platform: Platform, profile: &Profile| {
             eligible(options, platform, profile, Facts::default())
         };
-        if cfg!(windows) {
-            assert!(!ok(base, host, &Profile::None), "Windows builds one unit");
-            return;
-        }
         assert!(ok(base, host, &Profile::None));
         // Options that only change the compile or the link are no reason not to cut.
         for options in [
@@ -953,14 +1031,18 @@ mod tests {
             !ok(object, host, &Profile::None),
             "object without a localizer"
         );
-        assert!(eligible(object, host, &Profile::None, localizing), "object");
+        assert_eq!(
+            eligible(object, host, &Profile::None, localizing),
+            !host.windows(),
+            "object"
+        );
         let debug_object = BuildOptions {
             debug_info: true,
             ..object
         };
         assert_eq!(
             eligible(debug_object, host, &Profile::None, localizing),
-            !host.mach_o(),
+            !host.mach_o() && !host.windows(),
             "object with debug information"
         );
         assert!(
@@ -1075,5 +1157,16 @@ mod tests {
         }
         let absolute = here.join("tools").join("clang");
         assert_eq!(anchored(absolute.as_os_str()), absolute.into_os_string());
+    }
+
+    #[test]
+    fn push_response_path_normalizes_separators_only_on_windows() {
+        let mut win = String::new();
+        push_response_path(&mut win, Path::new(r#"dir\sub"q.o"#), true);
+        assert_eq!(win, "\"dir/sub\\\"q.o\"\n");
+
+        let mut unix = String::new();
+        push_response_path(&mut unix, Path::new(r#"dir\sub"q.o"#), false);
+        assert_eq!(unix, "\"dir\\\\sub\\\"q.o\"\n");
     }
 }

@@ -955,6 +955,31 @@ pub(crate) fn build_key(
     profile: Option<(&str, &[u8])>,
     windows_resources: Option<&[u8]>,
 ) -> io::Result<String> {
+    build_key_chunks(
+        project,
+        options,
+        action,
+        &[ir],
+        output,
+        links,
+        clang,
+        profile,
+        windows_resources,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_key_chunks(
+    project: &crate::driver::Project,
+    options: crate::driver::BuildOptions,
+    action: &str,
+    ir_chunks: &[&str],
+    output: &Path,
+    links: &crate::driver::LinkInputs,
+    clang: Option<&ToolIdentity>,
+    profile: Option<(&str, &[u8])>,
+    windows_resources: Option<&[u8]>,
+) -> io::Result<String> {
     use crate::driver::{Emit, Target};
     let mut hash = Sha256::new();
     hash.field("format", &FORMAT.to_le_bytes());
@@ -965,7 +990,7 @@ pub(crate) fn build_key(
     hash.field("options", format!("{options:?}").as_bytes());
     hash.field("action", action.as_bytes());
     hash_output_path(&mut hash, options, output)?;
-    hash.field("ir-and-embedded-runtime", ir.as_bytes());
+    hash.field_chunks("ir-and-embedded-runtime", ir_chunks);
     // The profile that Clang reads, or the directory that an instrumented program writes to (PR07). A
     // build without one adds nothing, so its key is the one that there was before.
     if let Some((tag, bytes)) = profile {
@@ -1039,9 +1064,11 @@ pub(crate) fn build_key(
             // The fast backend never gets here: it refuses a macOS debug object that needs the C runtime.
             if options.emit == Emit::Object
                 && options.backend == crate::driver::Backend::Llvm
-                && (ir.contains("@tsuzuri_tz_")
-                    || ir.contains("@tsuzuri_channel_")
-                    || ir.contains("@tsuzuri_mainthread_"))
+                && ir_chunks.iter().any(|chunk| {
+                    chunk.contains("@tsuzuri_tz_")
+                        || chunk.contains("@tsuzuri_channel_")
+                        || chunk.contains("@tsuzuri_mainthread_")
+                })
             {
                 tools.push(("TSUZURI_LLVM_LINK", "llvm-link"));
             }
@@ -1126,6 +1153,134 @@ fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32
         }
     }
     out
+}
+
+/// Directory under `<cache>/thinlto/` used by LLD / `ld64` / `wasm-ld` / `tsuzuri-clang` for ThinLTO
+/// incremental backend object caching (PB13 Phase 2).
+pub(crate) fn thinlto_cache_dir() -> Option<PathBuf> {
+    let root = default_root()?;
+    BuildCache::open(&root).ok()?;
+    let dir = root.join("thinlto");
+    fs::create_dir_all(&dir).ok()?;
+    real_path(&dir).ok()
+}
+
+pub(crate) const DIST_THINLTO_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const DIST_THINLTO_STALE_TMP_MS: u64 = 60 * 60 * 1000;
+
+/// Bounds `dt-*.o` objects written by Distributed ThinLTO under `<cache>/thinlto/` to `max_bytes`
+/// and `max_age_ms`, tolerating concurrent readers and writers.
+pub(crate) fn prune_distributed_thinlto(dir: &Path, max_bytes: u64, max_age_ms: u64) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = now_ms();
+    let mut objects: Vec<(u64, PathBuf, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in read_dir.flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
+        if name.starts_with("dt-") && name.contains(".tmp.") {
+            if now.saturating_sub(modified) > DIST_THINLTO_STALE_TMP_MS {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if name.starts_with("dt-") && name.ends_with(".o") {
+            let size = meta.len();
+            total = total.saturating_add(size);
+            objects.push((modified, path, size));
+        }
+    }
+    if total <= max_bytes
+        && objects
+            .iter()
+            .all(|(used, _, _)| now.saturating_sub(*used) <= max_age_ms)
+    {
+        return;
+    }
+    objects.sort_by_key(|a| a.0);
+    for (used, path, size) in objects {
+        if total <= max_bytes && now.saturating_sub(used) <= max_age_ms {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Memoizes [`crate::driver::lto::probe_target_attributes`] in `<cache>/tools/ta-<hash>.json` keyed
+/// by `(ToolIdentity, flags)` so `--lto thin` and `--emit bitcode` probe Clang at most once per
+/// compiler/target/CPU flag combination (PB13).
+pub(crate) fn memoized_target_attributes(
+    identity: Option<&ToolIdentity>,
+    flags: &[std::ffi::OsString],
+    compute: impl FnOnce()
+        -> Result<crate::driver::lto::TargetAttributes, crate::diagnostic::Diagnostic>,
+) -> Result<crate::driver::lto::TargetAttributes, crate::diagnostic::Diagnostic> {
+    if let Some(id) = identity
+        && let Some(tools_dir) = open_cache_subdir("tools")
+    {
+        let mut key_hash = Sha256::new();
+        key_hash.field("format", &TOOL_MEMO_FORMAT.to_le_bytes());
+        if !id.hash_into(&mut key_hash) {
+            return compute();
+        }
+        for flag in flags {
+            key_hash.field("flag", flag.as_encoded_bytes());
+        }
+        let memo_name = format!("ta-{}.json", key_hash.hex());
+        if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 16384)
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
+            && parsed["format"].as_u64() == Some(TOOL_MEMO_FORMAT)
+            && let (Some(cpu), Some(sum)) = (parsed["cpu"].as_str(), parsed["checksum"].as_str())
+        {
+            let tune = parsed["tune"].as_str();
+            let features = parsed["features"].as_str();
+            let mut verify = Sha256::new();
+            verify.field("cpu", cpu.as_bytes());
+            verify.field("tune", tune.unwrap_or("").as_bytes());
+            verify.field("features", features.unwrap_or("").as_bytes());
+            if verify.hex() == sum {
+                return Ok(crate::driver::lto::TargetAttributes::new(
+                    cpu, tune, features,
+                ));
+            }
+        }
+        let attrs = compute()?;
+        let mut sum = Sha256::new();
+        sum.field("cpu", attrs.cpu().as_bytes());
+        sum.field("tune", attrs.tune().unwrap_or("").as_bytes());
+        sum.field("features", attrs.features().unwrap_or("").as_bytes());
+        let record = json!({
+            "format": TOOL_MEMO_FORMAT,
+            "cpu": attrs.cpu(),
+            "tune": attrs.tune(),
+            "features": attrs.features(),
+            "checksum": sum.hex(),
+        });
+        if let Ok(bytes) = serde_json::to_vec(&record) {
+            write_memo_atomic(&tools_dir, &memo_name, &bytes);
+            evict_tools_dir(&tools_dir);
+        }
+        return Ok(attrs);
+    }
+    compute()
 }
 
 /// First-stage whole-build cache key computed strictly from inputs before `analyze` and `emit` (PB17).
@@ -1728,6 +1883,13 @@ impl BuildCache {
                 Err(error) => return Err(error),
             }
         }
+        if !self.file_system_stats {
+            prune_distributed_thinlto(
+                &self.root.join("thinlto"),
+                DIST_THINLTO_MAX_BYTES,
+                self.max_age_ms,
+            );
+        }
         Ok(())
     }
 }
@@ -1796,6 +1958,16 @@ impl Sha256 {
         self.update(tag.as_bytes());
         self.update(&(bytes.len() as u64).to_le_bytes());
         self.update(bytes);
+    }
+
+    pub fn field_chunks(&mut self, tag: &str, chunks: &[&str]) {
+        self.update(&(tag.len() as u64).to_le_bytes());
+        self.update(tag.as_bytes());
+        let total: u64 = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        self.update(&total.to_le_bytes());
+        for chunk in chunks {
+            self.update(chunk.as_bytes());
+        }
     }
 
     fn compress(&mut self, block: &[u8; 64]) {
@@ -2054,6 +2226,8 @@ mod tests {
         let root = temporary.path.join("cache");
         let cache = BuildCache::open(&root).unwrap();
         fs::create_dir_all(root.join("packages/git/package")).unwrap();
+        fs::create_dir_all(root.join("thinlto")).unwrap();
+        fs::write(root.join("thinlto/dt-sample.o"), b"cached").unwrap();
         // The marker is written once, so it is older than the age limit after a month.
         fs::OpenOptions::new()
             .write(true)
@@ -2064,7 +2238,78 @@ mod tests {
         cache.evict().unwrap();
         assert!(root.join(".tsuzuri-cache").is_file());
         assert!(root.join("packages/git/package").is_dir());
+        assert!(root.join("thinlto/dt-sample.o").is_file());
         BuildCache::open(&root).unwrap();
+    }
+
+    #[test]
+    fn lto_mode_separates_thin_keys_without_changing_default_full_debug_format() {
+        use crate::driver::{BuildOptions, LtoMode};
+        let default_opts = BuildOptions::default();
+        assert!(!format!("{default_opts:?}").contains("lto:"));
+        let thin_opts = BuildOptions {
+            lto: LtoMode::Thin,
+            ..default_opts
+        };
+        assert!(format!("{thin_opts:?}").contains("lto: Thin"));
+    }
+
+    #[test]
+    fn distributed_thinlto_pruning_enforces_size_and_age_limits_and_incomplete_identity_bypasses_memo()
+     {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let thinlto = temporary.path.join("thinlto");
+        fs::create_dir_all(&thinlto).unwrap();
+        let old = thinlto.join("dt-old.o");
+        let newer = thinlto.join("dt-new.o");
+        let stale_tmp = thinlto.join("dt-abc.o.tmp.123.0");
+        fs::write(&old, vec![0u8; 600]).unwrap();
+        fs::write(&newer, vec![0u8; 600]).unwrap();
+        fs::write(&stale_tmp, b"partial").unwrap();
+        let two_hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&stale_tmp)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        prune_distributed_thinlto(&thinlto, 800, 7 * 24 * 3600 * 1000);
+        assert!(!old.exists(), "oldest dt-*.o should be evicted over cap");
+        assert!(newer.is_file(), "newest dt-*.o within cap must remain");
+        assert!(
+            !stale_tmp.exists(),
+            "stale .tmp staging file must be cleaned"
+        );
+
+        // `field_chunks` hashes identically to `field` on the concatenated text.
+        let mut h1 = Sha256::new();
+        h1.field("ir", b"hello world!");
+        let mut h2 = Sha256::new();
+        h2.field_chunks("ir", &["hello ", "", "world!"]);
+        assert_eq!(h1.hex(), h2.hex());
+
+        // An incomplete bundled `ToolIdentity` (`hash_into() == false`) must bypass memoization.
+        let incomplete = ToolIdentity::with_fingerprint(
+            vec![("bundled-resources", Vec::new())],
+            temporary.path.clone(),
+            None,
+        );
+        let mut calls = 0usize;
+        for cpu in ["cpu-a", "cpu-b"] {
+            let got = memoized_target_attributes(Some(&incomplete), &[], || {
+                calls += 1;
+                Ok(crate::driver::lto::TargetAttributes::new(cpu, None, None))
+            })
+            .unwrap();
+            assert_eq!(got.cpu(), cpu);
+        }
+        assert_eq!(calls, 2);
     }
 
     #[cfg(unix)]

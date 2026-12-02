@@ -279,7 +279,13 @@ Build options:
                          --profile-use, wasm64, other targets and --emit kinds, and for wasm32
                          --wasm-feature, --wasm-host, --wasm-opt, and -g; test runs the native
                          target only. It needs a tsuzuri built with --features fast-backend on a
-                         macOS or Linux host with an AArch64 or x86-64 CPU
+                         macOS or Linux host with an AArch64 or x86-64 CPU, or Windows x86-64
+                         (-g stays with llvm on Windows)
+  --lto full|thin        Link-time optimization mode for optimized (-O1..-O3, -Os, -Oz) native
+                         executables and wasm32 modules in build and run (default: full). full
+                         optimizes the whole program as one LLVM module; thin splits the IR into
+                         up to 64 deterministic bitcode units compiled in parallel and links with
+                         parallel ThinLTO and <cache>/thinlto/ for fast large release rebuilds
   --cpu generic|native   CPU tuning for native build/run (default: generic)
                          native uses this machine's ISA; not portable to older CPUs
   --link PATH            Link a host object or static library into a native executable
@@ -563,6 +569,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut emit = None;
     let mut optimization = None;
     let mut backend = None;
+    let mut lto = None;
     let mut cpu = None;
     let mut json = false;
     let mut deny_warnings = false;
@@ -1338,6 +1345,27 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     );
                     continue;
                 }
+                Some("--lto") => {
+                    if lto.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "lto specified more than once",
+                        ));
+                    }
+                    lto = Some(
+                        match next_value(arguments, &mut position, "--lto")?.to_str() {
+                            Some("full") => driver::LtoMode::Full,
+                            Some("thin") => driver::LtoMode::Thin,
+                            _ => {
+                                return Err(command_line_error(
+                                    DiagnosticKind::OptionInvalidValue,
+                                    "lto must be 'full' or 'thin'",
+                                ));
+                            }
+                        },
+                    );
+                    continue;
+                }
                 Some("--cpu") => {
                     if cpu.is_some() {
                         return Err(command_line_error(
@@ -1455,6 +1483,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
             "--backend applies only to build, run, and test",
+        ));
+    }
+    if lto.is_some() && !matches!(action, Action::Build | Action::Run) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--lto applies only to build and run",
         ));
     }
     if no_server && !matches!(action, Action::Check | Action::Build) {
@@ -1950,6 +1984,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         cet_compat,
         cf_guard,
         macos_min_version: None,
+        lto: lto.unwrap_or_default(),
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
     options.validate()?;
@@ -3315,7 +3350,10 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
         );
     }
     // A published package must check like any library first.
-    let project = match Project::load_for_tests(&directory) {
+    let project = match Project::load_for_tests_with_parallelism(
+        &directory,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -3457,13 +3495,15 @@ fn prove_command(arguments: &[OsString]) -> ExitCode {
         options.timeout_seconds = seconds;
     }
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    let mut project = match Project::load(&path) {
-        Ok(project) => project,
-        Err(error) => {
-            print_source_error(&error, json);
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut project =
+        match Project::load_with_parallelism(&path, tsuzuri::parallel::Parallelism::command_line())
+        {
+            Ok(project) => project,
+            Err(error) => {
+                print_source_error(&error, json);
+                return ExitCode::FAILURE;
+            }
+        };
     let module = match project.analyze_cached_with_contracts(
         false,
         driver::AnalysisKind::Program,
@@ -3689,7 +3729,10 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let json = arguments.json;
-    let project = match Project::load(&arguments.path) {
+    let project = match Project::load_with_parallelism(
+        &arguments.path,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -3772,10 +3815,11 @@ fn api_diff_command(arguments: &[OsString]) -> ExitCode {
     }
     let mut apis = Vec::new();
     for input in [old, new] {
+        let cli_par = tsuzuri::parallel::Parallelism::command_line();
         let loaded = if effective {
-            Project::load_for_docs(input)
+            Project::load_for_docs_with_parallelism(input, cli_par)
         } else {
-            Project::load_for_api(input)
+            Project::load_for_api_with_parallelism(input, cli_par)
         };
         let project = match loaded {
             Ok(project) => project,
@@ -3973,7 +4017,10 @@ fn fix_command(arguments: &[OsString]) -> ExitCode {
             json,
         );
     }
-    let mut project = match Project::load(&arguments.input) {
+    let mut project = match Project::load_with_parallelism(
+        &arguments.input,
+        tsuzuri::parallel::Parallelism::command_line(),
+    ) {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -4452,6 +4499,7 @@ fn cli(
     {
         return code;
     }
+    let _cli_parallel = tsuzuri::parallel::CommandLineScope::enter();
     // G27: the knowledge graph of check, build, run and test (not of a script). The settings are
     // checked before any source is read.
     // `test --doc` analyzes the package to run its doc examples; it writes no knowledge graph.
@@ -4511,16 +4559,17 @@ fn cli(
         return response.exit;
     }
     let load_time = tsuzuri::timings::Phase::start("load");
+    let cli_par = tsuzuri::parallel::Parallelism::command_line();
     let loaded = if arguments.test_doc {
-        Project::load_for_docs(&arguments.input)
+        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
     } else if matches!(arguments.action, Action::Test | Action::Bench) {
-        Project::load_for_tests(&arguments.input)
+        Project::load_for_tests_with_parallelism(&arguments.input, cli_par)
     } else if arguments.action == Action::Doc {
-        Project::load_for_docs(&arguments.input)
+        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
     } else if program_arguments.is_some() {
         Project::load_script(&arguments.input)
     } else {
-        Project::load(&arguments.input)
+        Project::load_with_parallelism(&arguments.input, cli_par)
     };
     drop(load_time);
     let mut project = match loaded {
@@ -4934,7 +4983,11 @@ fn select_affected(
     let base = if let Some(graph) = graph {
         graph?
     } else if given.is_dir() {
-        let base = Project::load_for_tests(given).map_err(|error| error.diagnostic)?;
+        let base = Project::load_for_tests_with_parallelism(
+            given,
+            tsuzuri::parallel::Parallelism::command_line(),
+        )
+        .map_err(|error| error.diagnostic)?;
         let dir = open::own_directory(&base);
         open::open_project(&base, &dir, Refresh::Auto, &mut |set, project| {
             report(set, project)
@@ -4944,8 +4997,11 @@ fn select_affected(
             .project_directory()
             .unwrap_or_else(|| PathBuf::from("."));
         let made = tsuzuri::kg::git::Checkout::create(&root, value)?;
-        let base =
-            Project::load_for_tests(made.project_root()).map_err(|error| error.diagnostic)?;
+        let base = Project::load_for_tests_with_parallelism(
+            made.project_root(),
+            tsuzuri::parallel::Parallelism::command_line(),
+        )
+        .map_err(|error| error.diagnostic)?;
         let dir = open::own_directory(&base);
         let data = open::open_project(&base, &dir, Refresh::Auto, &mut |set, project| {
             report(set, project)
@@ -5406,7 +5462,7 @@ fn serve_main(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if !cfg!(unix) {
+    if !cfg!(any(unix, windows)) {
         return serve_failure(
             DiagnosticKind::OptionUnsupportedPlatform,
             "the build server needs Unix domain sockets; use tsuzuri watch, or run check and build without a server",
@@ -5469,6 +5525,19 @@ fn start_server(input: &Path, idle: u64) -> ExitCode {
             EXIT_FAILURE,
         );
     };
+    if let Err(error) = server::check_socket_path(&directory, &root) {
+        let kind = if error.code == "E2000" {
+            DiagnosticKind::EnvironmentSettingInvalid
+        } else {
+            DiagnosticKind::BuildServerStartFailed
+        };
+        let exit = if error.code == "E2000" {
+            EXIT_USAGE
+        } else {
+            EXIT_FAILURE
+        };
+        return serve_failure(kind, error.message, exit);
+    }
     if let Err(message) = server::ensure_private_directory(&directory) {
         return serve_failure(
             DiagnosticKind::BuildServerStartFailed,
@@ -5476,7 +5545,7 @@ fn start_server(input: &Path, idle: u64) -> ExitCode {
             EXIT_FAILURE,
         );
     }
-    let compiler = env::current_exe().and_then(std::fs::canonicalize);
+    let compiler = env::current_exe().and_then(|path| server::canonical_path(&path));
     let cwd = env::current_dir();
     let (Ok(compiler), Ok(cwd)) = (compiler, cwd) else {
         return serve_failure(
@@ -5988,9 +6057,12 @@ mod tests {
     /// What `validate_fast` says last, to options that pass all of its own checks: a host that has no
     /// translator (checked first), then a `tsuzuri` built without it. None where the backend is there.
     fn fast_unavailable() -> Option<String> {
-        if !cfg!(all(
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+        if !cfg!(any(
+            all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
         )) {
             Some(format!(
                 "--backend fast is not available on {}-{}; use --backend llvm",
@@ -6190,7 +6262,6 @@ mod tests {
             vec!["Main.tz", "--backend", "fast", "-O0"],
             vec!["build", "Main.tz", "--backend", "fast", "--emit", "object"],
             vec!["build", "Main.tz", "--backend", "fast", "--emit", "exe"],
-            vec!["build", "Main.tz", "--backend", "fast", "-g"],
             vec![
                 "build",
                 "Main.tz",
@@ -6255,41 +6326,11 @@ mod tests {
                 "Main.tz",
                 "--backend",
                 "fast",
-                "--trap-mode",
-                "return",
-                "--emit",
-                "object",
-            ],
-            vec![
-                "build",
-                "Main.tz",
-                "--backend",
-                "fast",
                 "--freestanding",
                 "--allocator",
                 "host",
                 "--emit",
                 "object",
-            ],
-            vec![
-                "build",
-                "Main.tz",
-                "--backend",
-                "fast",
-                "--debug-info",
-                "--emit",
-                "object",
-            ],
-            vec![
-                "test",
-                "Main.tz",
-                "--index",
-                "0",
-                "-g",
-                "-o",
-                "tests",
-                "--backend",
-                "fast",
             ],
             vec![
                 "build",
@@ -6331,6 +6372,72 @@ mod tests {
                 }
                 (Err(message), Some(expected)) => assert_eq!(&message, expected, "{values:?}"),
                 (result, _) => panic!("{values:?}: {:?}", result.map(|_| ())),
+            }
+        }
+        for values in [
+            vec!["build", "Main.tz", "--backend", "fast", "-g"],
+            vec![
+                "build",
+                "Main.tz",
+                "--backend",
+                "fast",
+                "--debug-info",
+                "--emit",
+                "object",
+            ],
+            vec![
+                "test",
+                "Main.tz",
+                "--index",
+                "0",
+                "-g",
+                "-o",
+                "tests",
+                "--backend",
+                "fast",
+            ],
+        ] {
+            if cfg!(target_os = "windows") {
+                assert_eq!(
+                    parse(&values).unwrap_err(),
+                    "--backend fast does not support -g on Windows; remove -g or use --backend llvm",
+                    "{values:?}"
+                );
+            } else {
+                match (parse(&values), &unavailable) {
+                    (Ok(arguments), None) => {
+                        assert_eq!(arguments.options.backend, Backend::Fast, "{values:?}");
+                        assert_eq!(arguments.options.optimization, OptLevel::O0, "{values:?}");
+                    }
+                    (Err(message), Some(expected)) => {
+                        assert_eq!(&message, expected, "{values:?}")
+                    }
+                    (result, _) => panic!("{values:?}: {:?}", result.map(|_| ())),
+                }
+            }
+        }
+        let win_trap_obj = vec![
+            "build",
+            "Main.tz",
+            "--backend",
+            "fast",
+            "--trap-mode",
+            "return",
+            "--emit",
+            "object",
+        ];
+        if cfg!(target_os = "windows") {
+            assert_eq!(
+                parse(&win_trap_obj).unwrap_err(),
+                "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm"
+            );
+        } else {
+            match (parse(&win_trap_obj), &unavailable) {
+                (Ok(arguments), None) => {
+                    assert_eq!(arguments.options.backend, Backend::Fast);
+                }
+                (Err(message), Some(expected)) => assert_eq!(&message, expected),
+                (result, _) => panic!("{win_trap_obj:?}: {:?}", result.map(|_| ())),
             }
         }
         // Without the option, the options are the ones of the default code generator.

@@ -51,8 +51,6 @@ impl Target {
         let format = if platform.mach_o() {
             Format::MachO
         } else if platform.windows() {
-            // CLI builds reject Windows hosts and `--target TRIPLE` with E2000 (only `tests/fast_backend.rs` reaches this);
-            // enabling COFF requires `.pdata` unwind tables (`unwind_info=true`) and verifying the Windows ABI helpers.
             Format::Coff
         } else if platform.linux_kernel() {
             Format::Elf
@@ -106,7 +104,14 @@ impl Target {
         set("enable_nan_canonicalization", "false")?;
         set("enable_probestack", "true")?;
         set("probestack_strategy", "inline")?;
-        set("unwind_info", "false")?;
+        set(
+            "unwind_info",
+            if self.format == Format::Coff {
+                "true"
+            } else {
+                "false"
+            },
+        )?;
         set("preserve_frame_pointers", "true")?;
         if self.arch == Arch::X86_64 {
             // Without this, Cranelift's x86-64 code generator panics at an i128 in a signature;

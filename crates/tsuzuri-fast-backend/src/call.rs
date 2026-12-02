@@ -188,6 +188,11 @@ impl<'w, 'a> Lower<'w, 'a> {
             }
             RetPlan::Scalar(_) => Val::S(results[0]),
             RetPlan::Leaves(_) => self.leaves_to_val(ret, &results),
+            RetPlan::Xmm128 => {
+                let lo = self.b.ins().extractlane(results[0], 0);
+                let hi = self.b.ins().extractlane(results[0], 1);
+                self.leaves_to_val(ret, &[lo, hi])
+            }
             RetPlan::Sret => {
                 let address = result_address.expect("an sret call has a result address");
                 if self.is_large(ret)? {

@@ -11,8 +11,8 @@ use cranelift_codegen::isa::CallConv;
 
 use super::error::{Res, bail};
 use super::module::Ext;
-use super::target::Target;
-use super::types::{Ty, Types};
+use super::target::{Arch, Format, Target};
+use super::types::{Compound, Ty, Types};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ParamPlan {
@@ -29,6 +29,8 @@ pub(crate) enum RetPlan {
     Scalar(ir::Type),
     /// At most two words, returned in registers.
     Leaves(Vec<ir::Type>),
+    /// Win64 external `<2 x i64>` returned in `XMM0` (used by `i128` runtime wrappers).
+    Xmm128,
     /// The caller passes the address of the result as the first parameter.
     Sret,
 }
@@ -95,7 +97,28 @@ pub(crate) fn plan(
     params: &[(Ty, Ext)],
     external: bool,
 ) -> Res<Abi> {
-    plan_in(types, target, ret, ret_ext, params, external, false)
+    plan_in(types, target, ret, ret_ext, params, external, false, false)
+}
+
+pub(crate) fn plan_with_win64_xmm128(
+    types: &Types<'_>,
+    target: &Target,
+    ret: Ty,
+    ret_ext: Ext,
+    params: &[(Ty, Ext)],
+    external: bool,
+    win64_xmm128_ret: bool,
+) -> Res<Abi> {
+    plan_in(
+        types,
+        target,
+        ret,
+        ret_ext,
+        params,
+        external,
+        false,
+        win64_xmm128_ret,
+    )
 }
 
 /// The plan of a function that a `musttail` call enters or leaves (PM09): the tail convention of
@@ -109,9 +132,10 @@ pub(crate) fn plan_tail(
     ret_ext: Ext,
     params: &[(Ty, Ext)],
 ) -> Res<Abi> {
-    plan_in(types, target, ret, ret_ext, params, false, true)
+    plan_in(types, target, ret, ret_ext, params, false, true, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_in(
     types: &Types<'_>,
     target: &Target,
@@ -120,6 +144,7 @@ fn plan_in(
     params: &[(Ty, Ext)],
     external: bool,
     tail: bool,
+    win64_xmm128_ret: bool,
 ) -> Res<Abi> {
     let mut sig = Signature::new(if tail {
         CallConv::Tail
@@ -136,10 +161,24 @@ fn plan_in(
             }
             return_plan = RetPlan::Scalar(ty);
         } else if external {
-            bail!(
-                "the result type {} of an external function",
-                types.describe(ret)
-            );
+            if win64_xmm128_ret
+                && target.format == Format::Coff
+                && target.arch == Arch::X86_64
+                && matches!(
+                    types.shape(ret),
+                    Some(Compound::Vector {
+                        len: 2,
+                        elem: Ty::Int(64)
+                    })
+                )
+            {
+                return_plan = RetPlan::Xmm128;
+            } else {
+                bail!(
+                    "the result type {} of an external function",
+                    types.describe(ret)
+                );
+            }
         } else {
             let leaves = types.leaves(ret)?;
             if leaves == 0 {
@@ -171,6 +210,7 @@ fn plan_in(
                 sig.returns.push(AbiParam::new(ty));
             }
         }
+        RetPlan::Xmm128 => sig.returns.push(AbiParam::new(types::I64X2)),
         RetPlan::Sret => sig.params.push(AbiParam::new(target.pointer)),
     }
     for &(ty, ext) in params {

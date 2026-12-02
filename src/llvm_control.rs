@@ -575,15 +575,15 @@ impl FunctionEmitter<'_, '_> {
             _ => self.value(format!("zext {source_type} {offset} to i64")),
         };
         let ty = self.ty(result_type);
-        let name = format!("@tz.match.table.{}", self.globals.definitions.len());
-        self.globals.definitions.push(format!(
-            "{name} = private unnamed_addr constant [{width} x {ty}] [{}]",
+        let rhs = format!(
+            "private unnamed_addr constant [{width} x {ty}] [{}]",
             constants
                 .into_iter()
                 .map(|value| format!("{ty} {value}"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
+        );
+        let name = self.globals.define_numbered("@tz.match.table.", rhs);
         let pointer = self.value(format!(
             "getelementptr inbounds [{width} x {ty}], ptr {name}, i64 0, i64 {index}"
         ));

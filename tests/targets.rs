@@ -515,6 +515,163 @@ fn the_bundled_launcher_rejects_intel_macos_hosts_and_targets() {
     }
 }
 
+#[test]
+fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
+    use std::ffi::OsString;
+    let clang_bin = std::env::var_os("TSUZURI_CLANG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("clang"));
+    let beside = clang_bin
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|parent| {
+            ["wasm-ld", "lld", "ld.lld"]
+                .into_iter()
+                .map(|name| parent.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+                .find(|p| p.is_file())
+        });
+    let lld_bin = beside.unwrap_or_else(|| {
+        std::env::var_os("TSUZURI_WASM_LD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("wasm-ld"))
+    });
+    let clang_ver = Command::new(&clang_bin)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let lld_ver = Command::new(&lld_bin)
+        .args(["-flavor", "gnu", "--version"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let (Some(clang_ver), Some(lld_ver)) = (clang_ver, lld_ver) else {
+        return;
+    };
+    let major_of = |text: &str| -> Option<u32> {
+        text.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .find(|tok| tok.contains('.'))
+            .and_then(|tok| tok.split('.').next()?.parse::<u32>().ok())
+    };
+    // Skip when host `clang` and `lld` come from different LLVM major releases (e.g. `llvm@21` Clang
+    // paired with Homebrew `lld` 22); the bundled toolchain ships Clang and LLD of the same release.
+    if clang_ver.contains("Apple clang") || major_of(&clang_ver) != major_of(&lld_ver) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-launcher-dist-thinlto-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let triple = if cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-musl"
+    } else {
+        "x86_64-unknown-linux-musl"
+    };
+    let backend = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x86-64"
+    };
+    if !has_backend(clang_bin.to_str().unwrap_or("clang"), backend) {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let a_ll = dir.join("a.ll");
+    let b_ll = dir.join("b.ll");
+    fs::write(
+        &a_ll,
+        "define hidden i32 @step(i32 %x) {\n  %r = add i32 %x, 41\n  ret i32 %r\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        &b_ll,
+        "declare hidden i32 @step(i32)\ndefine i32 @main() {\n  %r = call i32 @step(i32 1)\n  ret i32 %r\n}\n",
+    )
+    .unwrap();
+    let a_bc = dir.join("a.o");
+    let b_bc = dir.join("b.o");
+    for (src, dst) in [(&a_ll, &a_bc), (&b_ll, &b_bc)] {
+        let st = Command::new(&clang_bin)
+            .args(["-target", triple, "-x", "ir", "-O3", "-flto=thin", "-c"])
+            .arg(src)
+            .arg("-o")
+            .arg(dst)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let quote_rsp = |path: &Path| {
+        let mut s = String::from("\"");
+        for ch in path.to_string_lossy().chars() {
+            if cfg!(windows) && ch == '\\' {
+                s.push('/');
+            } else {
+                if matches!(ch, '\\' | '"') {
+                    s.push('\\');
+                }
+                s.push(ch);
+            }
+        }
+        s.push_str("\"\n");
+        s
+    };
+    let rsp = dir.join("units.rsp");
+    fs::write(&rsp, format!("{}{}", quote_rsp(&a_bc), quote_rsp(&b_bc))).unwrap();
+    let cache = dir.join("thinlto-cache");
+    let mut args = vec![
+        OsString::from("-O3"),
+        OsString::from("-flto=thin"),
+        OsString::from("-Wl,--thinlto-jobs=2"),
+        OsString::from(format!("-Wl,--thinlto-cache-dir={}", cache.display())),
+        OsString::from(format!("@{}", rsp.display())),
+        OsString::from("-o"),
+        dir.join("out").into_os_string(),
+    ];
+    let staged = shim::lower_distributed_thinlto(&mut args, triple, &clang_bin, &lld_bin)
+        .expect("distributed thinlto succeeds")
+        .expect("staging dir");
+    assert!(!args.iter().any(|a| a == "-flto=thin"));
+    let cached_entries: Vec<_> = fs::read_dir(&cache)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("dt-") && s.ends_with(".o")
+        })
+        .collect();
+    assert_eq!(cached_entries.len(), 2, "two cached backend objects");
+    for i in 0..2 {
+        let obj = fs::read(staged.join(format!("b{i:05}.o"))).unwrap();
+        assert_eq!(&obj[..4], b"\x7fELF");
+    }
+    let _ = fs::remove_dir_all(&staged);
+
+    // Second run hits `<cache>/thinlto/` without recompiling untouched units.
+    let mut args2 = vec![
+        OsString::from("-O3"),
+        OsString::from("-flto=thin"),
+        OsString::from("-Wl,--thinlto-jobs=2"),
+        OsString::from(format!("-Wl,--thinlto-cache-dir={}", cache.display())),
+        OsString::from(format!("@{}", rsp.display())),
+    ];
+    let staged2 = shim::lower_distributed_thinlto(&mut args2, triple, &clang_bin, &lld_bin)
+        .expect("cached distributed thinlto succeeds")
+        .expect("staging dir 2");
+    for i in 0..2 {
+        assert_eq!(
+            &fs::read(staged2.join(format!("b{i:05}.o"))).unwrap()[..4],
+            b"\x7fELF"
+        );
+    }
+    let _ = fs::remove_dir_all(&staged2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 mod fake_toolchain {
     use super::*;

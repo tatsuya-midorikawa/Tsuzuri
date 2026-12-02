@@ -2557,12 +2557,11 @@ Tsuzuri は check、LLVM IR、native `-O0`・`-O3`、WASM `-O0`・`-O3`、変更
 warm は外部ツールが無いこと、編集は外部ツールが走ることを標本ごとに検査します。
 main の無い実プロジェクトの実行ファイルなど、`E2004` だけを理由付きで skip し、ほかの失敗はエラーです。
 
-**大規模 WASM `-O3` の既知の制限:** 2026-10-14、1,000 module（41,566,509 bytes の IR）は
-Apple Clang 21.0.0 と upstream Clang 21.1.8 の両方で 600 秒の process timeout を超えました。
-sample では LLVM の InstCombine／known-bits の計算などに時間があり、Apple の処理は終了前に大きなメモリも使いました。
-標準の run は 200 を超える合成 module の WASM `-O3` だけを理由付きで除外し、`projects.json` の
-`skipped_variants` に残します。`--large-wasm` を付けた明示要求は試行し、timeout をエラーとして返します。
-WASM `-O0`、native と 200 module の全組は除外しません。LLVM の flags や生成する処理を変えて隠しません。
+**大規模 WASM `-O3` の既知の制限（PB14 で解消済み）:** 2026-10-14 時点では、1,000 module（41,566,509 bytes の IR）は
+Apple Clang 21.0.0 と upstream Clang 21.1.8 の両方で 600 秒の process timeout を超えていました（`WebAssemblyFixIrreducibleControlFlow` の超線形爆発）。
+PB14（集約関数における複数ブロック関数への過度な一括インライン展開抑制＋`Emit::Wasm` 到達性剪定）により 1,000 module WASM `-O3` が数十秒で完走するようになり、
+標準の run では `skipLargeWasm` の上限を 1,000 を超える合成 module（`modules > 1000`）へ引き上げました。`--large-wasm` を付けた明示要求は 1,000 超も試行し、timeout をエラーとして返します。
+WASM `-O0`、native と 1,000 module 以下の全組は除外しません。
 タイムアウトでは `/usr/bin/time` だけでなく、所有する process group のコンパイラ・子ツールも
 `SIGKILL` で終了させます。`SIGTERM` を無視する子がいても残しません。
 
@@ -3590,9 +3589,9 @@ bitcode は IR のテキストと同じ意味・同じ決定性を保てても�
 `output.replace`・`lines().join` のような単なる複写は上位に出ません。runtime object を使うビルド（IR に 256 bit ベクトルがない）の事前判定を 6 回の全走査から
 1 回の `<` の検索へ替える試作は、1,000 モジュールの実行ファイルで `emit` 1,307.7 → 1,289.4 ms（1.4%）にしかならず、採否の基準（2%）を下回るので戻しました。
 
-**WASM の剪定（D9）。** 採用しません。試作（`--emit wasm` だけ根を限る）の 1,000 モジュール `-O0` では、成果物が 5,905,346 bytes で変わらず（`wasm-ld` が未使用の関数を
+**WASM の剪定（D9）。** PB03 時点では採用しませんでした。試作（`--emit wasm` だけ根を限る）の 1,000 モジュール `-O0` では、成果物が 5,905,346 bytes で変わらず（`wasm-ld` が未使用の関数を
 元から捨てるため）、効果は Clang の時間だけで、W2 のように一部だけ使う形でしか出ないと見込みますが、その形では測っていません。`host_entries`・`reaches_reactor` の根の整合と 33 か所の `EmitOptions`、
-Async・host の glue の到達性の検証が要り、得に見合いません（`host_entries`・`reaches_reactor` と Async の glue は、TZ13 で `Async` とともに削除しました）。
+Async・host の glue の到達性の検証が要り、得に見合いません（`host_entries`・`reaches_reactor` と Async の glue は、TZ13 で `Async` とともに削除しました。その後 PB14 にて `EmitOptions::prune_exports` を導入し、standalone `Emit::Wasm` での到達性剪定を有効化しました）。
 
 再現: `node benchmarks/check-handoff-equivalence.mjs --before <旧> --after <新> --out <dir> [--quick] [--modes ...]`（差分の検査。`wasmt`・`wasi`・`exegc`・`libc` が cache あり。`lib0`・`lib3`・`libg`・`libt`・`libc` は入口のないプロジェクトを実行ファイルにする）、
 `node tests/handoff_tools.mjs <compiler>`・`node tests/llvm_handoff.mjs <compiler>`・`node tests/bundle_identity.mjs <compiler>`（プロセスの数・引数・失敗の検査）。
@@ -6111,6 +6110,30 @@ Apple Silicon（`darwin-arm64`、`-O3`、5 試行の中央値、共有 CI には
 
 - **決定論と常駐安全性の確認**: `hello`・`synthetic-200`・`synthetic-1000`・`grid-64x64`・`grid-128x128`・`grid-256x256` およびリポジトリ内の全 `examples/`・`tests/fixtures/` において、変更前コンパイラおよび `TSUZURI_THREADS=1,2,3,8` 間の生成 LLVM IR が 1 バイト単位で完全一致すること、65,536 上限到達と 65,537 個目の `E1017` 診断が全スレッド数で一致すること、ならびに常駐モード（`serve`・`watch`・`lsp`・`mcp`）では退避経路に入らず通常解放されることを確認しました。8 スレッド並列具体化時のピーク RSS はワーカースレッドのスタックと局所アロケータにより `check` で +1.5〜5.8%（`emit-llvm` では +0.4〜0.9%）増加します。
 - **測定していない項目**: Linux・Windows・x86-64 実機でのスケーラビリティ測定。共有 CI ランナーには速度の合否閾値を設けません。
+
+## ビルド速度基盤の拡充（PB10・PB13・PB14・PB19・PB24、2026-12-01）
+
+並列ソース読み込み（PB19）、関数単位並列 LLVM IR 生成・直接ユニット分割（PB10）、大規模 WASM `-O3` 超線形 CFG 爆発の解消・到達性剪定（PB14）、Windows ホストの codegen unit 分割・常駐ビルドサーバー `tsuzuri serve`・x86-64 COFF `--backend fast` 対応（PB24）、およびリリースビルドの 64 バケット並列 ThinLTO・`<cache>/thinlto/`・同梱ツールチェーン Distributed ThinLTO（PB13）について、Windows 11 x86-64 実機（LLVM/Clang 21、`lld-link` / `wasm-ld`、基準コミット `b39e6318` との同一マシン前後比較、Release バイナリ中央値）での測定結果は以下のとおりです。
+
+| チケット | 種目・条件 | 規模 | 改善前（`b39e6318`） | 改善後 | 比率（後/前） | 備考 |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| PB19 | `check --no-server` の `load` 段 | 合成 200 mod | 28.4 ms | **9.8 ms** | **0.345x** | `ordered_for_each`（最大 8 ワーカー）並列ファイル読み込み＋UTF-8 検証 |
+| PB19 | `check --no-server` の `load` 段 | 合成 1,000 mod | 132.1 ms | **40.5 ms** | **0.307x** | NTFS / Defender 下での直列 `open` ボトルネックを 3.26 倍高速化 |
+| PB10 | `--emit llvm -O0 --no-cache` の `emit` 段 | 合成 1,000 mod | 6,163.5 ms | **3,554.9 ms** | **0.577x** | 関数単位並列 `FunctionEmitter`（スレッド数 1・2・4・8 で出力 IR 完全一致） |
+| PB10 | `--emit llvm -O0 --no-cache` 全体壁時計 | 合成 1,000 mod | 11,081.2 ms | **8,370.4 ms** | **0.755x** | 構造化直接分割 `emit_units` 併用時の `split` 段は 368.7 ms |
+| PB14 | `build --target wasm32 -O3 --no-cache` | 合成 200 mod | 103,449.2 ms | **12,095.9 ms** | **0.117x** | `WebAssemblyFixIrreducibleControlFlow` 超線形爆発の解消（**8.55x** 高速化、`.wasm` 624,008 B） |
+| PB14 + PB13 | `build --target wasm32 -O3 --lto thin --no-cache` | 合成 200 mod | 103,449.2 ms | **6,598.6 ms** | **0.064x** | `wasm-ld --thinlto-jobs` 併用により **15.68x** 高速化 |
+| PB14 | `build --target wasm32 -O3 --no-cache` | 合成 1,000 mod | > 600,000 ms（timeout） | **72,810 ms**（`--lto thin`: **約 22,000 ms**） | — | 600 秒タイムアウトを解消し Node.js 実行の BigInt 参照値一致を確認 |
+| PB24 | Windows `check`（単発 対 `tsuzuri serve`） | 合成 200 mod | 760.5 ms（単発） | **124.1 ms**（`serve`） | **0.163x** | ループバック TCP + 256-bit トークン認証 + `ResidentSnapshot`（**6.13x** 高速化） |
+| PB24 | Windows `build -O0 --no-cache`（`llvm` 対 `fast`） | 合成 200 mod | 3,113.4 ms（`llvm`） | **1,864.7 ms**（`fast`） | **0.599x** | x86-64 COFF Cranelift + `.xdata`/`.pdata` アンワインド表 + Win64 `XMM0` `i128` 規約 |
+| PB13 | `build -O3 --no-cache` 初回（`full` 対 `thin`） | 合成 200 mod | 10,831.8 ms（`full`） | **7,427.4 ms**（`thin`） | **0.686x** | 64 バケット並列 bitcode 生成＋`lld-link` 並列 ThinLTO |
+| PB13 | `build -O3 --no-cache` 初回（`full` 対 `thin`） | 合成 1,000 mod | 94,192.1 ms（`full`） | **20,304.3 ms**（`thin`） | **0.216x** | 単一モジュール `-O3` 比 **4.64x** 高速化 |
+| PB13 | 1 モジュール編集後 `-O3 --lto thin --no-kg` | 合成 200 mod | 10,831.8 ms（`full`） | **2,110.6 ms** | **0.195x** | 変更 1 バケットのみ再生成（**5.13x** 高速化） |
+| PB13 | 1 モジュール編集後 `-O3 --lto thin --no-kg` | 合成 1,000 mod | 94,192.1 ms（`full`） | **11,364.9 ms**（`serve`）／**11,827.6 ms**（単発） | **0.121x** | 79/80 ユニットが `<cache>/thinlto/` ヒット、バックエンド＋リンク合計 **1,343.6 ms**（`units` 180.5 ms + `tool.clang` 1,163.1 ms） |
+| PB13 | 8 モジュール横断ホットループ実行速度（`-O3`） | 80,000,000 反復 | 1,097.82 ms（`full`） | **1,097.71 ms**（`thin`） | **0.9999x** | `target-cpu`/`target-features` スタンプによりモジュール境界呼び出しが完全インライン展開 |
+
+- **PB13 における既定モードの不変性と使い分け**: PB13 の `--lto` オプションは未指定時に従来どおり `full`（単一モジュール最適化）を選択するため、`--lto` 導入自体による既定モードの生成 IR・成果物・キャッシュキーへの変更はありません（なお、PB14 によるスタンドアロン WASM 出力の到達性剪定および大域 `noinline` 付与に伴う IR・バイナリ変化は除きます）。`--lto thin` は大規模プロジェクトの高速リリースビルドおよび増分リリースビルド向けの明示オプションです。
+- **測定していない項目**: macOS Arm64・Linux x86-64／Arm64・Windows Arm64 専用計測機での同一スイート再測定。共有 CI ランナーには速度の合否閾値を設けません。
 
 ## 現実的な次の指標
 

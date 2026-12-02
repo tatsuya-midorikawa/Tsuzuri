@@ -1,4 +1,7 @@
-#![cfg(all(feature = "fast-backend", unix))]
+#![cfg(all(
+    feature = "fast-backend",
+    any(unix, all(target_os = "windows", target_arch = "x86_64"))
+))]
 
 //! The translator of the fast debug backend (PB05): what it reads, how it lays out types, and what it
 //! refuses. Behavior of the programs it builds is checked by `tests/fast_backend.mjs`. The tests build
@@ -412,20 +415,39 @@ fn link_and_run(label: &str, object: &[u8], host: Option<&str>) -> Option<String
         std::env::temp_dir().join(format!("tsuzuri-fast-tail-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    let (object_path, program) = (directory.join("tail.o"), directory.join("tail"));
+    let (object_path, program) = (
+        directory.join("tail.o"),
+        directory.join(if cfg!(windows) { "tail.exe" } else { "tail" }),
+    );
     std::fs::write(&object_path, object).unwrap();
     let mut link = Command::new(clang());
     if let Some(host) = host {
         std::fs::write(directory.join("host.c"), host).unwrap();
         link.arg(directory.join("host.c"));
     }
-    let linked = link
-        .arg(&object_path)
-        .arg("-lm")
-        .arg("-o")
-        .arg(&program)
-        .output()
-        .expect("Clang starts");
+    #[cfg(windows)]
+    {
+        let i128_ll = directory.join("i128.ll");
+        std::fs::write(&i128_ll, tsuzuri::llvm::windows_i128_helpers(false)).unwrap();
+        let i128_o = directory.join("i128.o");
+        let built = Command::new(clang())
+            .args(["-x", "ir", "-O1", "-c", "-Wno-override-module"])
+            .arg(&i128_ll)
+            .arg("-o")
+            .arg(&i128_o)
+            .output()
+            .expect("Clang starts");
+        assert!(
+            built.status.success(),
+            "i128 helpers: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        link.arg(&i128_o);
+    }
+    link.arg(&object_path);
+    #[cfg(unix)]
+    link.arg("-lm");
+    let linked = link.arg("-o").arg(&program).output().expect("Clang starts");
     assert!(
         linked.status.success(),
         "{label}: {}",
@@ -732,12 +754,31 @@ fn debug_program_ir(source: &str) -> String {
 /// the number of threads, and IR without debug information gives none.
 #[test]
 fn debug_information_adds_a_line_table() {
+    use tsuzuri::target::{Platform, parse_target};
+    let dwarf_platform = if cfg!(windows) {
+        Platform::new(parse_target("x86_64-unknown-linux-gnu").unwrap().1)
+    } else {
+        Platform::HOST
+    };
+    let dwarf_opts = |threads: usize| Options {
+        platform: dwarf_platform,
+        ..options(threads)
+    };
+    #[cfg(windows)]
+    {
+        let err = backend::compile(&debug_program_ir(PROGRAMS[0]), &options(1)).unwrap_err();
+        assert_eq!(err.code, "E2002");
+        assert!(
+            err.message
+                .contains("DWARF debug information in a Windows object")
+        );
+    }
     let contains =
         |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
     for source in PROGRAMS {
         let ir = debug_program_ir(source);
         assert!(ir.contains("!DICompileUnit("), "{source}");
-        let object = backend::compile(&ir, &options(1))
+        let object = backend::compile(&ir, &dwarf_opts(1))
             .unwrap_or_else(|error| panic!("{source}\n{}", error.message));
         for needle in [
             &b"debug_line"[..],
@@ -754,11 +795,11 @@ fn debug_information_adds_a_line_table() {
         }
         for threads in [3, 8] {
             assert!(
-                object == backend::compile(&ir, &options(threads)).unwrap(),
+                object == backend::compile(&ir, &dwarf_opts(threads)).unwrap(),
                 "{threads} threads change the -g object of {source}"
             );
         }
-        let plain = backend::compile(&program_ir(source), &options(1)).unwrap();
+        let plain = backend::compile(&program_ir(source), &dwarf_opts(1)).unwrap();
         assert!(!contains(&plain, b"debug_line"), "{source}");
         assert!(!contains(&plain, b"Main.tz"), "{source}");
     }
@@ -802,4 +843,77 @@ fn test_runner_reports_the_same_on_both_backends() {
         assert!(!expected.0.is_empty());
         assert_eq!(report(Backend::Fast), expected, "{source}");
     }
+}
+
+#[test]
+fn weak_definitions_coalesce_across_objects_and_allow_strong_host_override() {
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let ir_a = "define weak i64 @custom_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\ndefine i64 @call_a(i64 %x) {\n  %r = call i64 @custom_hook(i64 %x)\n  ret i64 %r\n}\n";
+    let ir_b = "define weak i64 @custom_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\ndefine i64 @call_b(i64 %x) {\n  %r = call i64 @custom_hook(i64 %x)\n  ret i64 %r\n}\n";
+    let obj_a = backend::compile(ir_a, &options(1)).unwrap();
+    let obj_b = backend::compile(ir_b, &options(1)).unwrap();
+
+    let dir = std::env::temp_dir().join(format!("tsuzuri-fast-weak-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path_a = dir.join("a.o");
+    let path_b = dir.join("b.o");
+    std::fs::write(&path_a, &obj_a).unwrap();
+    std::fs::write(&path_b, &obj_b).unwrap();
+
+    let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+
+    // 1. Two fast-backend objects linked with no host override coalesce the weak fallback.
+    let host_default = dir.join("host_default.c");
+    std::fs::write(
+        &host_default,
+        "#include <stdint.h>\n#include <stdio.h>\nint64_t call_a(int64_t);\nint64_t call_b(int64_t);\nint main(void) { printf(\"%lld\\n\", (long long)(call_a(3) + call_b(4))); return 0; }\n",
+    )
+    .unwrap();
+    let exe_default = dir.join(format!("default{exe_ext}"));
+    let linked_default = Command::new(clang())
+        .arg(&host_default)
+        .arg(&path_a)
+        .arg(&path_b)
+        .arg("-o")
+        .arg(&exe_default)
+        .output()
+        .unwrap();
+    assert!(
+        linked_default.status.success(),
+        "coalescing two fast objects failed: {}",
+        String::from_utf8_lossy(&linked_default.stderr)
+    );
+    let out_default = Command::new(&exe_default).output().unwrap();
+    assert!(out_default.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_default.stdout).trim(), "27");
+
+    // 2. A strong host definition overrides the weak public symbol in both objects without duplicate-symbol errors.
+    let host_strong = dir.join("host_strong.c");
+    std::fs::write(
+        &host_strong,
+        "#include <stdint.h>\n#include <stdio.h>\nint64_t custom_hook(int64_t x) { return x * 100; }\nint64_t call_a(int64_t);\nint64_t call_b(int64_t);\nint main(void) { printf(\"%lld\\n\", (long long)(call_a(3) + call_b(4))); return 0; }\n",
+    )
+    .unwrap();
+    let exe_strong = dir.join(format!("strong{exe_ext}"));
+    let linked_strong = Command::new(clang())
+        .arg(&host_strong)
+        .arg(&path_a)
+        .arg(&path_b)
+        .arg("-o")
+        .arg(&exe_strong)
+        .output()
+        .unwrap();
+    assert!(
+        linked_strong.status.success(),
+        "strong host override failed: {}",
+        String::from_utf8_lossy(&linked_strong.stderr)
+    );
+    let out_strong = Command::new(&exe_strong).output().unwrap();
+    assert!(out_strong.status.success());
+    assert_eq!(String::from_utf8_lossy(&out_strong.stdout).trim(), "700");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

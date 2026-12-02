@@ -6,16 +6,21 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync as nodeRealpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
+const realpathSync = nodeRealpathSync.native;
+
+const windows = process.platform === "win32";
+const exeExt = windows ? ".exe" : "";
+const compiler = resolve(process.argv[2] ?? `target/release/tsuzuri${exeExt}`);
 // A short name: a socket path has at most 103 bytes on macOS.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "tzs-")));
 const srv = join(root, "s");
 const env = { ...process.env, TSUZURI_CACHE_DIR: join(root, "c"), TSUZURI_SERVER_DIR: srv, TSUZURI_THREADS: "2" };
+if (windows && env.Path && !env.PATH) { env.PATH = env.Path; delete env.Path; }
 delete env.TSUZURI_TIME_PASSES;
 const servers = new Set();
 // The logs of every server that this test started, for the message of a failure.
@@ -106,7 +111,13 @@ async function stop(server, project, options = {}) {
 // that was abandoned (only a connection that sends nothing is closed at once).
 function talk(socketPath, send) {
   return new Promise((done, fail) => {
-    const socket = net.createConnection(socketPath);
+    let target = socketPath;
+    if (windows) {
+      let ep;
+      try { ep = JSON.parse(readFileSync(socketPath, "utf8")); } catch (error) { fail(error); return; }
+      target = { host: "127.0.0.1", port: ep.port };
+    }
+    const socket = net.createConnection(target);
     let data = "";
     const timer = setTimeout(() => { socket.destroy(); fail(new Error("no answer after 30 s")); }, 30_000);
     socket.setEncoding("utf8");
@@ -121,7 +132,7 @@ function talk(socketPath, send) {
 // it also ends the connection with that text after the first request line.
 async function impostor(project, behave, answerOnce = null) {
   mkdirSync(srv, { recursive: true, mode: 0o700 });
-  chmodSync(srv, 0o700);
+  if (!windows) chmodSync(srv, 0o700);
   const path = socketOf(project);
   rmSync(path, { force: true });
   const fake = { connections: 0, requests: [], answerOnce };
@@ -138,7 +149,14 @@ async function impostor(project, behave, answerOnce = null) {
     });
     behave(connection, fake);
   });
-  await new Promise((done) => fake.server.listen(path, done));
+  if (windows) {
+    await new Promise((done) => fake.server.listen(0, "127.0.0.1", () => {
+      writeFileSync(path, `${JSON.stringify({ tsuzuri_endpoint: 1, port: fake.server.address().port, pid: process.pid, token: "f".repeat(64) })}\n`);
+      done();
+    }));
+  } else {
+    await new Promise((done) => fake.server.listen(path, done));
+  }
   fake.close = async () => { await new Promise((done) => fake.server.close(done)); rmSync(path, { force: true }); };
   return fake;
 }
@@ -147,9 +165,9 @@ const helloOf = (project, overrides = {}) => `${JSON.stringify({ protocol: 1, se
 
 function copyOf(name) {
   mkdirSync(join(root, "b"), { recursive: true });
-  const copy = join(root, "b", name);
+  const copy = join(root, "b", `${name}${exeExt}`);
   copyFileSync(compiler, copy);
-  chmodSync(copy, 0o755);
+  if (!windows) chmodSync(copy, 0o755);
   return copy;
 }
 
@@ -168,17 +186,10 @@ try {
   const out = join(root, "o");
   mkdirSync(out);
 
-  if (process.platform === "win32") {
-    // No server without Unix domain sockets: `serve` says so, and every command runs by itself.
-    const serve = run(["serve", app]);
-    assert.equal(serve.status, 2);
-    assert.match(serve.stderr, /error\[E2000\]: the build server needs Unix domain sockets/);
-    const checked = run(["check", app]);
-    assert.equal(checked.status, 0);
-    assert.deepEqual(run(["check", app, "--no-server"]), checked);
-    console.log("Server: Windows has no server; serve is E2000, and check and build run by themselves");
-  } else {
-    assert.ok(socketOf(app).length < 100, `the socket path is ${socketOf(app).length} bytes: set TMPDIR to a shorter directory`);
+  {
+    if (!windows) {
+      assert.ok(socketOf(app).length < 100, `the socket path is ${socketOf(app).length} bytes: set TMPDIR to a shorter directory`);
+    }
 
     // 0: what a client sends. An impostor takes the request of a real client and shows it.
     const spy = await impostor(app, (connection) => connection.write(helloOf(app)), "");
@@ -193,6 +204,7 @@ try {
     assert.equal(template.cwd, root);
     assert.equal(template.compiler, realpathSync(compiler));
     assert.deepEqual(template.args, ["check", app]);
+    if (windows) assert.equal(template.token, "f".repeat(64));
     assert.ok(template.env.some(([name, value]) => name === "TSUZURI_THREADS" && value === "2"));
     assert.ok(template.env.every((pair) => Array.isArray(pair) && pair.length === 2));
     assert.ok(!template.env.some(([name]) => name === "TERM_PROGRAM" || name === "EDITOR"), "only the variables that matter are sent");
@@ -204,8 +216,16 @@ try {
     assert.equal(first.root, realpathSync(app));
     assert.equal(first.compiler, realpathSync(compiler));
     assert.equal(first.compiler_sha256, createHash("sha256").update(readFileSync(compiler)).digest("hex"));
-    assert.equal(statSync(srv).mode & 0o777, 0o700, "the directory is private");
-    assert.equal(statSync(socketOf(app)).mode & 0o777, 0o600, "and so is the socket");
+    if (windows) {
+      const ep = JSON.parse(readFileSync(socketOf(app), "utf8"));
+      assert.equal(ep.tsuzuri_endpoint, 1);
+      assert.ok(ep.port > 0);
+      assert.match(ep.token, /^[0-9a-f]{64}$/);
+      template.token = ep.token;
+    } else {
+      assert.equal(statSync(srv).mode & 0o777, 0o700, "the directory is private");
+      assert.equal(statSync(socketOf(app)).mode & 0o777, 0o600, "and so is the socket");
+    }
     assert.match(server.log, /^serve: listening on .*\.sock for /);
 
     // Runs `args` and says how many requests the server ran for it, and what it refused.
@@ -224,7 +244,7 @@ try {
       { args: ["build", app, "--emit", "llvm", "-O0", "-o", join(out, "a.ll")], artifact: join(out, "a.ll") },
       { args: ["build", app, "--target", "wasm32", "-O0", "-o", join(out, "a.wasm")], artifact: join(out, "a.wasm") },
       { args: ["build", app, "--emit", "llvm", "-O3", "--no-cache", "-o", join(out, "n.ll")], artifact: join(out, "n.ll") },
-      { args: ["build", app, "-O0", "--cpu", "generic", "-o", join(out, "a")], executable: join(out, "a") },
+      { args: ["build", app, "-O0", "--cpu", "generic", "-o", join(out, `a${exeExt}`)], executable: join(out, `a${exeExt}`) },
     ];
     // Options that other tickets added travel in the request like any other: bitcode (PR08), an instrumented
     // build and a profile that is not there (PR07), the fast backend (PB05). The first two need what a host may not
@@ -236,8 +256,8 @@ try {
     save(main, "42\n");
     for (const [label, command] of [
       ["--emit bitcode", { args: ["build", app, "--emit", "bitcode", "-O0", "-o", join(out, "a.bc")], artifact: join(out, "a.bc") }],
-      ["--profile-generate", { args: ["build", app, "--profile-generate", join(out, "prof"), "-O0", "-o", join(out, "p")], executable: join(out, "p") }],
-      ["--backend fast", { args: ["build", app, "-O0", "--backend", "fast", "-o", join(out, "f")], executable: join(out, "f") }],
+      ["--profile-generate", { args: ["build", app, "--profile-generate", join(out, "prof"), "-O0", "-o", join(out, `p${exeExt}`)], executable: join(out, `p${exeExt}`) }],
+      ["--backend fast", { args: ["build", app, "-O0", "--backend", "fast", "-o", join(out, `f${exeExt}`)], executable: join(out, `f${exeExt}`) }],
       ["--backend fast --emit object", { args: ["build", app, "-O0", "--backend", "fast", "--emit", "object", "-o", join(out, "f.o")], artifact: join(out, "f.o") }],
       ["--backend fast --target wasm32", { args: ["build", app, "--target", "wasm32", "-O0", "--backend", "fast", "-o", join(out, "f.wasm")], artifact: join(out, "f.wasm") }],
     ]) {
@@ -249,14 +269,20 @@ try {
         commands.push(command);
         continue;
       }
-      if (label.startsWith("--backend fast") && /built without the fast backend/.test(result.stderr)) {
-        console.log(`Server: ${label} is not tested: this tsuzuri was built without the fast backend`);
+      if (label.startsWith("--backend fast") && (/built without the fast backend/.test(result.stderr) || (windows && /--backend fast is not available on windows/.test(result.stderr)))) {
+        console.log(`Server: ${label} is not tested: ${result.stderr.split("\n")[0]}`);
+        continue;
+      }
+      if (windows && /error\[E2000\]/.test(result.stderr)) {
+        console.log(`Server: ${label} is not tested on Windows (${result.stderr.split("\n")[0]})`);
         continue;
       }
       assert.ok(!strict && /error\[E2002\]/.test(result.stderr), `${label} fails alone${strict ? " where the toolchain is meant to be there" : ""}:\n${result.stderr}`);
       console.log(`Server: ${label} is not tested: it fails alone on this host (${result.stderr.split("\n")[0]})`);
     }
-    commands.push({ args: ["build", app, "--profile-use", join(out, "none.profdata"), "-O0", "-o", join(out, "q")], executable: join(out, "q") });
+    if (!windows) {
+      commands.push({ args: ["build", app, "--profile-use", join(out, "none.profdata"), "-O0", "-o", join(out, `q${exeExt}`)], executable: join(out, `q${exeExt}`) });
+    }
     const hold = join(root, "Main.tz.hold");
     const extra = join(app, "Extra.tz");
     const states = [
@@ -303,14 +329,14 @@ try {
       assert.deepEqual(through.result, alone(args), args.join(" "));
     }
     // A symbolic link is not a project root (E1011): the server is not asked.
-    symlinkSync(app, join(root, "applink"));
+    symlinkSync(app, join(root, "applink"), "dir");
     const linked = ask(["check", "applink"]);
     assert.equal(linked.served, 0);
     assert.equal(linked.result.status, 1);
     assert.match(linked.result.stderr, /E1011/);
 
     // 1b: what the server remembers. When the sources are older than the window of 2 s, a request
-    // opens no file (the counters of `status` say what the server's memory did).
+    // opens no file on Unix, and on every OS holds the incremental frontend state in memory.
     await pause(2_500);
     run(["check", app]);
     run(["check", app]);
@@ -318,8 +344,10 @@ try {
     run(["check", app]);
     const after = status(app);
     assert.ok(before.resident_bytes > 0, "the server holds the sources");
-    assert.ok(after.source_hits > before.source_hits, "a request was answered from memory");
-    assert.equal(after.source_reads, before.source_reads, "and opened no file");
+    if (!windows) {
+      assert.ok(after.source_hits > before.source_hits, "a request was answered from memory");
+      assert.equal(after.source_reads, before.source_reads, "and opened no file");
+    }
     assert.equal(after.refused, 0);
 
     // 1c: a file that the server remembers and that then changes, in every way that leaves most of
@@ -352,7 +380,7 @@ try {
     };
     // A setting that the compiler reads (TSUZURI_*, PATH, the SDK, ...) differs, or is there for one only.
     refusedBy("env", ["check", app], { env: { TSUZURI_THREADS: "3" } });
-    refusedBy("env", ["check", app], { env: { PATH: `${root}:${process.env.PATH}` } });
+    refusedBy("env", ["check", app], { env: { PATH: `${root}${windows ? ";" : ":"}${env.PATH}` } });
     refusedBy("env", ["check", app], { env: { TSUZURI_FUTURE_SETTING: "1" } });
     refusedBy("env", ["check", app], { env: { MACOSX_DEPLOYMENT_TARGET: "10.15" } });
     refusedBy("env", ["build", app, "--emit", "llvm", "-O0", "-o", join(out, "e.ll")], { env: { LC_ALL: "de_DE.UTF-8" } });
@@ -404,8 +432,14 @@ try {
     const direct = await raw(asRun({}));
     assert.equal(direct.ok, true);
     assert.deepEqual({ status: direct.exit, stdout: direct.stdout, stderr: direct.stderr }, alone(["check", app]));
+    if (windows) {
+      assert.equal(await refusal(asRun({ token: "0".repeat(64) })), "protocol");
+      const withoutToken = { ...template };
+      delete withoutToken.token;
+      assert.equal(await refusal(`${JSON.stringify(withoutToken)}\n`), "protocol");
+    }
     const counters = status(app);
-    assert.equal(counters.refusals.protocol, 6);
+    assert.equal(counters.refusals.protocol, windows ? 8 : 6);
     assert.equal(counters.refusals["too-large"], 2);
     assert.equal(counters.refusals.unsupported, 9);
     assert.equal(counters.refusals.root, 2);
@@ -490,33 +524,36 @@ try {
     rmSync(socketOf(app));
 
     // 7: the directory of the sockets is private, or there is no server.
+    if (!windows) {
+      rmSync(srv, { recursive: true, force: true });
+      mkdirSync(srv, { mode: 0o755 });
+      chmodSync(srv, 0o755);
+      const shared = run(["serve", app]);
+      assert.equal(shared.status, 1);
+      assert.match(shared.stderr, /error\[E2001\].*is open to other users \(mode 755\)/);
+      assert.deepEqual(run(["check", app]), expected);
+      chmodSync(srv, 0o700);
+      server = startServer([app]);
+      await ready(server, app);
+      assert.equal(ask(["check", app]).served, 1);
+      // A directory that others can enter is not one to trust, even after the server started in it.
+      const servedBefore = status(app).served;
+      chmodSync(srv, 0o755);
+      assert.deepEqual(run(["check", app]), expected);
+      assert.match(run(["serve", "--status", app]).stderr, /no build server is running/);
+      chmodSync(srv, 0o700);
+      assert.equal(status(app).served, servedBefore, "a client does not use a socket in a shared directory");
+      await stop(server, app);
+    }
     rmSync(srv, { recursive: true, force: true });
-    mkdirSync(srv, { mode: 0o755 });
-    chmodSync(srv, 0o755);
-    const shared = run(["serve", app]);
-    assert.equal(shared.status, 1);
-    assert.match(shared.stderr, /error\[E2001\].*is open to other users \(mode 755\)/);
-    assert.deepEqual(run(["check", app]), expected);
-    chmodSync(srv, 0o700);
-    server = startServer([app]);
-    await ready(server, app);
-    assert.equal(ask(["check", app]).served, 1);
-    // A directory that others can enter is not one to trust, even after the server started in it.
-    const servedBefore = status(app).served;
-    chmodSync(srv, 0o755);
-    assert.deepEqual(run(["check", app]), expected);
-    assert.match(run(["serve", "--status", app]).stderr, /no build server is running/);
-    chmodSync(srv, 0o700);
-    assert.equal(status(app).served, servedBefore, "a client does not use a socket in a shared directory");
-    await stop(server, app);
-    rmSync(srv, { recursive: true });
     mkdirSync(join(root, "real"), { mode: 0o700 });
-    symlinkSync(join(root, "real"), srv);
+    symlinkSync(join(root, "real"), srv, "dir");
     const linkedDirectory = run(["serve", app]);
     assert.equal(linkedDirectory.status, 1);
     assert.match(linkedDirectory.stderr, /E2001.*not a file or a symbolic link/);
     assert.deepEqual(run(["check", app]), expected);
-    unlinkSync(srv);
+    if (windows) rmSync(srv, { recursive: true, force: true });
+    else unlinkSync(srv);
     // The setting itself: relative, empty, and too long for a socket path.
     const relative = run(["serve", app], { env: { TSUZURI_SERVER_DIR: "relative/dir" } });
     assert.equal(relative.status, 2);
@@ -524,7 +561,7 @@ try {
     const off = run(["serve", app], { env: { TSUZURI_SERVER_DIR: "" } });
     assert.equal(off.status, 2);
     assert.match(off.stderr, /E2000.*turned off/);
-    const long = run(["serve", app], { env: { TSUZURI_SERVER_DIR: join(root, "d".repeat(120)) } });
+    const long = run(["serve", app], { env: { TSUZURI_SERVER_DIR: join(root, "d".repeat(windows ? 230 : 120)) } });
     assert.equal(long.status, 2);
     assert.match(long.stderr, /E2000.*too long for this system/);
     const disabled = run(["serve", "--status", app], { env: { TSUZURI_SERVER_DIR: "" } });
@@ -545,7 +582,18 @@ try {
     assert.equal(copied.served, 1);
     assert.deepEqual(copied.result, expected);
     copyFileSync(compiler, `${replaceable}.next`);
-    chmodSync(`${replaceable}.next`, 0o755);
+    if (windows) {
+      const now = new Date();
+      utimesSync(`${replaceable}.next`, now, now);
+      for (let attempt = 0; attempt < 50; attempt++) {
+        try { renameSync(replaceable, `${replaceable}.old`); break; } catch (error) {
+          if (attempt === 49 || !["EBUSY", "EPERM"].includes(error.code)) throw error;
+          await pause(20);
+        }
+      }
+    } else {
+      chmodSync(`${replaceable}.next`, 0o755);
+    }
     renameSync(`${replaceable}.next`, replaceable);
     // The compiler that asks is the new file, at the same path: the server is the old one.
     assert.deepEqual(run(["check", app], withCopy), expected);
@@ -561,10 +609,47 @@ try {
     const gate = join(root, "gate");
     mkdirSync(gate);
     const opened = join(gate, "open");
-    const holding = join(gate, "clang");
-    const realClang = process.env.TSUZURI_CLANG ?? spawnSync("sh", ["-c", "command -v clang"], { encoding: "utf8" }).stdout.trim();
-    writeFileSync(holding, `#!/bin/sh\nwhile [ ! -e "$TZ_GATE" ]; do sleep 0.05; done\nexec "$TZ_REAL_CLANG" "$@"\n`);
-    chmodSync(holding, 0o755);
+    const holding = join(gate, `clang${exeExt}`);
+    const realClang = process.env.TSUZURI_CLANG ?? (windows
+      ? spawnSync("where.exe", ["clang"], { encoding: "utf8" }).stdout.split(/\r?\n/)[0].trim()
+      : spawnSync("sh", ["-c", "command -v clang"], { encoding: "utf8" }).stdout.trim());
+    if (windows) {
+      const holdSrc = join(gate, "holding.c");
+      writeFileSync(holdSrc, `#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <stdio.h>
+#include <wchar.h>
+int wmain(void) {
+    wchar_t gate_file[MAX_PATH * 4], real_clang[MAX_PATH * 4];
+    if (!GetEnvironmentVariableW(L"TZ_GATE", gate_file, MAX_PATH * 4)) return 125;
+    if (!GetEnvironmentVariableW(L"TZ_REAL_CLANG", real_clang, MAX_PATH * 4)) return 125;
+    while (GetFileAttributesW(gate_file) == INVALID_FILE_ATTRIBUTES) Sleep(20);
+    const wchar_t *cmdline = GetCommandLineW();
+    int in_q = 0;
+    while (*cmdline) {
+        if (*cmdline == L'"') in_q = !in_q;
+        else if (!in_q && (*cmdline == L' ' || *cmdline == L'\\t')) break;
+        cmdline++;
+    }
+    wchar_t full_cmd[32768];
+    swprintf(full_cmd, 32768, L"\\"%ls\\"%ls", real_clang, cmdline);
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    if (!CreateProcessW(real_clang, full_cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 126;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+`);
+      const builtHold = spawnSync(realClang, ["-O1", holdSrc, "-o", holding], { encoding: "utf8" });
+      assert.equal(builtHold.status, 0, builtHold.stderr);
+    } else {
+      writeFileSync(holding, `#!/bin/sh\nwhile [ ! -e "$TZ_GATE" ]; do sleep 0.05; done\nexec "$TZ_REAL_CLANG" "$@"\n`);
+      chmodSync(holding, 0o755);
+    }
     // Only TSUZURI_CLANG is compared; the others belong to the script, and are given to every process, so that
     // a client that runs a build itself waits at the gate too.
     const held = { env: { TSUZURI_CLANG: holding, TZ_GATE: opened, TZ_REAL_CLANG: realClang } };
@@ -578,7 +663,7 @@ try {
       }
       throw new Error(`${what} did not happen\n${server.log}`);
     };
-    const build = (name) => runAsync(["build", app, "-O0", "--cpu", "generic", "-o", join(out, name)], held);
+    const build = (name) => runAsync(["build", app, "-O0", "--cpu", "generic", "-o", join(out, `${name}${exeExt}`)], held);
     const beforeHeld = status(app, held);
     const slowBuild = build("held");
     const running = await waitFor("a request that runs", (current) => current.running !== null);
@@ -715,10 +800,14 @@ try {
     servers.add(silent);
     const quietExit = new Promise((done) => silent.on("exit", (code, signal) => { servers.delete(silent); done({ code, signal }); }));
     const quietAsk = async (line) => JSON.parse((await talk(socketOf(app), line)).reply);
-    const statusLine = `${JSON.stringify({ protocol: 1, op: "status" })}\n`;
+    const statusLine = () => {
+      const payload = { protocol: 1, op: "status" };
+      if (windows) payload.token = JSON.parse(readFileSync(socketOf(app), "utf8")).token;
+      return `${JSON.stringify(payload)}\n`;
+    };
     let quietStatus = null;
     for (let waited = 0; waited < 30_000 && quietStatus === null; waited += 20) {
-      try { quietStatus = await quietAsk(statusLine); } catch { await pause(20); }
+      try { quietStatus = await quietAsk(statusLine()); } catch { await pause(20); }
     }
     assert.ok(quietStatus !== null, "the server whose standard error is not read did not start");
     assert.equal(quietStatus.log_dropped, 0);
@@ -730,12 +819,12 @@ try {
       for (const { reply } of replies) assert.equal(JSON.parse(reply).error, "protocol");
     }
     // The lines that did not fit are dropped and counted, and a command that is asked now is run by the server.
-    const flooded = await within(quietAsk(statusLine), 30_000, "a status after the refusals");
+    const flooded = await within(quietAsk(statusLine()), 30_000, "a status after the refusals");
     assert.ok(flooded.log_dropped > 0, `the pipe was full, so lines were dropped: ${JSON.stringify(flooded)}`);
     assert.equal(flooded.refusals.protocol, 3_000);
     const quietCheck = await within(runAsync(["check", app]), 60_000, "a check after the refusals");
     assert.deepEqual(quietCheck, expected);
-    assert.equal((await within(quietAsk(statusLine), 30_000, "a status after the check")).served, flooded.served + 1, "the server ran it");
+    assert.equal((await within(quietAsk(statusLine()), 30_000, "a status after the check")).served, flooded.served + 1, "the server ran it");
     // And it stops when it is asked to, with the pipe still full.
     const quietStop = await within(runAsync(["serve", "--stop", app]), 60_000, "serve --stop");
     assert.equal(quietStop.status, 0, quietStop.stderr);

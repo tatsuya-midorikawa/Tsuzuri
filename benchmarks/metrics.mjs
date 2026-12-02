@@ -53,6 +53,49 @@ export function artifactFingerprint(file) {
       offset += size;
     }
     assert.equal(offset, end, "inconsistent Mach-O load commands");
+  } else if (bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d) {
+    const pe = bytes.readUInt32LE(0x3c);
+    if (pe >= 64 && pe + 24 <= bytes.length && bytes.readUInt32LE(pe) === 0x00004550) {
+      const sections = bytes.readUInt16LE(pe + 6), optSize = bytes.readUInt16LE(pe + 20);
+      const optOffset = pe + 24, secOffset = optOffset + optSize;
+      assert.ok(sections > 0 && secOffset + sections * 40 <= bytes.length, "invalid PE section headers");
+      // Native Windows linkers record wall time in the PE COFF header, export table, and debug directory entries.
+      bytes.fill(0, pe + 8, pe + 12);
+      const rvaToOffset = (rva, size) => {
+        for (let i = 0; i < sections; ++i) {
+          const sh = secOffset + i * 40;
+          const vsize = bytes.readUInt32LE(sh + 8), vaddr = bytes.readUInt32LE(sh + 12);
+          const rawSize = bytes.readUInt32LE(sh + 16), rawPtr = bytes.readUInt32LE(sh + 20);
+          const span = vsize > 0 ? Math.min(vsize, rawSize) : rawSize;
+          if (rva >= vaddr && rva + size <= vaddr + span && rawPtr + (rva - vaddr) + size <= bytes.length) {
+            return rawPtr + (rva - vaddr);
+          }
+        }
+        return -1;
+      };
+      const magic = optSize >= 2 ? bytes.readUInt16LE(optOffset) : 0;
+      const ddBase = magic === 0x20b ? 112 : magic === 0x10b ? 96 : 0;
+      if (ddBase > 0 && optSize >= ddBase) {
+        const numRva = bytes.readUInt32LE(optOffset + ddBase - 4);
+        assert.ok(ddBase + numRva * 8 <= optSize, "invalid PE data directories");
+        if (numRva > 0) {
+          const expRva = bytes.readUInt32LE(optOffset + ddBase), expSize = bytes.readUInt32LE(optOffset + ddBase + 4);
+          if (expRva > 0 && expSize >= 40) {
+            const expOff = rvaToOffset(expRva, 40);
+            if (expOff >= 0) bytes.fill(0, expOff + 4, expOff + 8);
+          }
+        }
+        if (numRva > 6) {
+          const dbgRva = bytes.readUInt32LE(optOffset + ddBase + 48), dbgSize = bytes.readUInt32LE(optOffset + ddBase + 52);
+          if (dbgRva > 0 && dbgSize > 0) {
+            assert.equal(dbgSize % 28, 0, "invalid PE debug directory size");
+            const dbgOff = rvaToOffset(dbgRva, dbgSize);
+            assert.ok(dbgOff >= 0, "invalid PE debug directory RVA");
+            for (let off = 0; off < dbgSize; off += 28) bytes.fill(0, dbgOff + off + 4, dbgOff + off + 8);
+          }
+        }
+      }
+    }
   } else if (bytes.length >= 20 && [0x14c, 0x8664, 0xaa64].includes(bytes.readUInt16LE(0))
     && bytes.readUInt16LE(16) === 0) {
     const sections = bytes.readUInt16LE(2);

@@ -273,6 +273,28 @@ impl LinkInputs {
         Ok(())
     }
 
+    fn absolutize(&self) -> Self {
+        let resolve_one = |p: &Path| {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p))
+            }
+        };
+        Self {
+            paths: self.paths.iter().map(|p| resolve_one(p)).collect(),
+            libraries: self.libraries.clone(),
+            search: self.search.iter().map(|p| resolve_one(p)).collect(),
+            frameworks: self.frameworks.clone(),
+            framework_search: self
+                .framework_search
+                .iter()
+                .map(|p| resolve_one(p))
+                .collect(),
+            rpaths: self.rpaths.clone(),
+        }
+    }
+
     /// Adds the inputs to a clang link line in M20 Spec 5 order:
     /// `-L` -> `-F` -> bundled SDK `-F`/`-L` -> `-x none` paths -> `-l` -> `@link` `-l` ->
     /// `-framework` -> `@link(framework = ...)` `-framework` -> `-Wl,-rpath,...`.
@@ -864,7 +886,26 @@ pub enum CfGuard {
     Checks,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Link-time / multi-unit optimization mode for `-O1`..`-O3`, `-Os`, and `-Oz` builds (PB13).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LtoMode {
+    /// Whole-program single LLVM module compilation (default).
+    #[default]
+    Full,
+    /// Deterministic coarse codegen-unit splitting into summary bitcode + parallel ThinLTO + `<cache>/thinlto/`.
+    Thin,
+}
+
+impl LtoMode {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Thin => "thin",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct BuildOptions {
     pub target: Target,
     pub emit: Emit,
@@ -921,6 +962,47 @@ pub struct BuildOptions {
     pub cf_guard: Option<CfGuard>,
     /// `[macos] min_version` (M17): minimum macOS version for Mach-O compilation and linking.
     pub macos_min_version: Option<crate::target::MacosVersion>,
+    /// `--lto full|thin` (PB13): omitted from `Debug` when `Full` so existing cache keys do not change.
+    pub lto: LtoMode,
+}
+
+impl std::fmt::Debug for BuildOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = formatter.debug_struct("BuildOptions");
+        s.field("target", &self.target)
+            .field("emit", &self.emit)
+            .field("optimization", &self.optimization)
+            .field("backend", &self.backend)
+            .field("cpu", &self.cpu)
+            .field("debug_output", &self.debug_output)
+            .field("trap_info", &self.trap_info)
+            .field("debug_info", &self.debug_info)
+            .field("wasm_simd", &self.wasm_simd)
+            .field("wasm_threads", &self.wasm_threads)
+            .field("wasm_jspi", &self.wasm_jspi)
+            .field("wasm_webgpu", &self.wasm_webgpu)
+            .field("wasm_net", &self.wasm_net)
+            .field("wasm_tail_call", &self.wasm_tail_call)
+            .field("wasm_host", &self.wasm_host)
+            .field("wasm_max_memory", &self.wasm_max_memory)
+            .field("wasm_stack_size", &self.wasm_stack_size)
+            .field("cache", &self.cache)
+            .field("trap_return", &self.trap_return)
+            .field("allocator", &self.allocator)
+            .field("freestanding", &self.freestanding)
+            .field("strip", &self.strip)
+            .field("wasm_opt", &self.wasm_opt)
+            .field("triple", &self.triple)
+            .field("overflow_report", &self.overflow_report)
+            .field("subsystem", &self.subsystem)
+            .field("cet_compat", &self.cet_compat)
+            .field("cf_guard", &self.cf_guard)
+            .field("macos_min_version", &self.macos_min_version);
+        if self.lto != LtoMode::Full {
+            s.field("lto", &self.lto);
+        }
+        s.finish()
+    }
 }
 
 impl Default for BuildOptions {
@@ -955,6 +1037,7 @@ impl Default for BuildOptions {
             cet_compat: None,
             cf_guard: None,
             macos_min_version: None,
+            lto: LtoMode::Full,
         }
     }
 }
@@ -1292,6 +1375,35 @@ impl BuildOptions {
             ));
         }
         wasm_memory_limits(self.target, self.wasm_max_memory, self.wasm_stack_size)?;
+        if self.lto == LtoMode::Thin {
+            if self.optimization == OptLevel::O0 {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionConflict,
+                    "--lto thin requires an optimized build (-O1, -O2, -O3, -Os or -Oz); for parallel -O0 builds use --backend fast or TSUZURI_CODEGEN_UNITS=split",
+                ));
+            }
+            if !matches!(
+                (self.target, self.emit),
+                (Target::Native, Emit::Executable) | (Target::Wasm32, Emit::Wasm)
+            ) {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionRequiresBuild,
+                    "--lto thin applies only to native executables (--emit exe) and wasm32 modules (--target wasm32 --emit wasm); remove --lto thin or use --lto full",
+                ));
+            }
+            if self.trap_return {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionConflict,
+                    "--lto thin cannot be combined with --trap-mode return; use --lto full",
+                ));
+            }
+            if self.wasm_threads {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionConflict,
+                    "--lto thin cannot be combined with --wasm-feature threads; use --lto full",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1321,7 +1433,7 @@ impl BuildOptions {
             wasm_max_memory: _,
             wasm_stack_size: _,
             cache: _,
-            trap_return: _,
+            trap_return,
             allocator: _,
             freestanding: _,
             strip: _,
@@ -1332,7 +1444,14 @@ impl BuildOptions {
             cet_compat,
             cf_guard,
             macos_min_version: _,
+            lto,
         } = self;
+        if lto == LtoMode::Thin {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --lto thin; remove --lto thin or use --backend llvm",
+            ));
+        }
         if cet_compat.is_some() {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnsupportedOption,
@@ -1428,9 +1547,28 @@ impl BuildOptions {
                 "--backend fast does not support --cpu native yet; remove it or use --backend llvm",
             ));
         }
-        if !cfg!(all(
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+        if target == Target::Native && cfg!(target_os = "windows") && debug_info {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support -g on Windows; remove -g or use --backend llvm",
+            ));
+        }
+        if target == Target::Native
+            && cfg!(target_os = "windows")
+            && emit == Emit::Object
+            && trap_return
+        {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm",
+            ));
+        }
+        if !cfg!(any(
+            all(
+                any(target_os = "macos", target_os = "linux"),
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
         )) {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnavailable,
@@ -2615,7 +2753,31 @@ pub fn read_source(path: &Path) -> Result<String, Diagnostic> {
 
 pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
     // A resident process remembers a text while the stamp of its file is the same, and then does not open the file.
-    let started = crate::resident::clock();
+    if let Some(started) = crate::resident::clock() {
+        let metadata =
+            fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
+        if !metadata.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::InputNotRegularFile,
+                "the source must be a regular file",
+            ));
+        }
+        if let Some(text) = crate::resident::cached_source(path, &metadata) {
+            return Ok(text);
+        }
+        let source = read_open_source(path)?;
+        crate::resident::remember_source(path, &metadata, started, &source);
+        return Ok(source);
+    }
+    read_source_uncached(path, false).map(|(source, _)| source)
+}
+
+pub(in crate::driver) fn read_source_uncached(
+    path: &Path,
+    remember: bool,
+) -> Result<(String, Option<(fs::Metadata, std::time::SystemTime)>), Diagnostic> {
+    // Capture `started` strictly before `fs::metadata` so racily-clean checks remain sound (PB19).
+    let started = remember.then(std::time::SystemTime::now);
     let metadata = fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
     if !metadata.is_file() {
         return Err(driver_error_of(
@@ -2623,11 +2785,11 @@ pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
             "the source must be a regular file",
         ));
     }
-    if started.is_some()
-        && let Some(text) = crate::resident::cached_source(path, &metadata)
-    {
-        return Ok(text);
-    }
+    let source = read_open_source(path)?;
+    Ok((source, started.map(|started| (metadata, started))))
+}
+
+fn read_open_source(path: &Path) -> Result<String, Diagnostic> {
     let file = fs::File::open(path).map_err(|error| io_error("read source", path, error))?;
     let opened = file
         .metadata()
@@ -2648,9 +2810,6 @@ pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_string(&mut source)
         .map_err(|error| io_error("read UTF-8 source", path, error))?;
-    if let Some(started) = started {
-        crate::resident::remember_source(path, &metadata, started, &source);
-    }
     Ok(source)
 }
 
@@ -3697,15 +3856,13 @@ fn build_complete_keyed(
     };
     // The sites of a build from codegen units keep their numbers when another file is edited.
     let numbering = |bytes: usize| {
-        if units::eligible(
-            options,
-            platform,
-            profile,
-            units::Facts {
-                stable_trap_sites: true,
-                ..facts
-            },
-        ) && units::wanted(codegen_mode, bytes)
+        let stable_facts = units::Facts {
+            stable_trap_sites: true,
+            ..facts
+        };
+        if (units::eligible(options, platform, profile, stable_facts)
+            && units::wanted(codegen_mode, bytes))
+            || units::thinlto_eligible(options, platform, profile, stable_facts)
         {
             llvm::TrapNumbering::Stable
         } else {
@@ -3732,8 +3889,16 @@ fn build_complete_keyed(
     // drop the unused ones; Mach-O subsections already allow it.
     let gc_sections =
         options.emit == Emit::Executable && options.target == Target::Native && !options.debug_info;
-    // The bytes of a SPIR-V module, which have no text form for `text` to carry (F09 Phase 3).
+    let want_suppress_closure_inlining = options.target == Target::Native
+        && !(options.emit == Emit::Header || options.emit.is_kernel())
+        && !matches!(
+            options.optimization,
+            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+        );
+    let mut closure_inlining_suppressed = false;
     let mut spirv = None;
+    let mut direct_sections: Option<Vec<String>> = None;
+    let mut precomputed_runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols> = None;
     let emit_time = crate::timings::Phase::start("emit");
     let mut text = if options.emit == Emit::Header {
         if options.trap_return {
@@ -3816,22 +3981,55 @@ fn build_complete_keyed(
             // A freestanding object has no CPU dispatch: its runtime reads the CPU through the C library.
             && !options.freestanding
         {
-            let output = project.with_trap_sources(|sources| {
-                llvm::emit_native_build_numbered(
-                    module,
-                    emission,
-                    sources,
-                    options
-                        .debug_info
-                        .then_some(options.optimization != OptLevel::O0),
-                    options.trap_info,
-                    &numbering,
-                )
-            })?;
-            trap_sites = output.trap_sites;
-            stable_traps = output.stable_sites;
-            output.ir
-        } else if options.wasm_threads
+            closure_inlining_suppressed =
+                want_suppress_closure_inlining && crate::check::domain_calls(module).is_empty();
+            let try_direct_sections = codegen_mode != units::Mode::Single
+                && !platform.windows()
+                && !(platform.mach_o() && options.emit == Emit::Executable)
+                && !domain
+                && !options.debug_info
+                && !options.trap_info
+                && !options.overflow_report
+                && options.lto == LtoMode::Full
+                && units::eligible(options, platform, profile, facts);
+            if try_direct_sections
+                && let Some((secs, syms)) = project.with_trap_sources(|sources| {
+                    llvm::emit_native_sections_with_inlining(
+                        module,
+                        emission,
+                        sources,
+                        closure_inlining_suppressed,
+                    )
+                })?
+            {
+                let total_len: usize = secs.iter().map(String::len).sum();
+                if units::wanted(codegen_mode, total_len) {
+                    direct_sections = Some(secs);
+                    precomputed_runtime_symbols = Some(syms);
+                    String::new()
+                } else {
+                    secs.concat()
+                }
+            } else {
+                let output = project.with_trap_sources(|sources| {
+                    llvm::emit_native_build_with_inlining(
+                        module,
+                        emission,
+                        sources,
+                        options
+                            .debug_info
+                            .then_some(options.optimization != OptLevel::O0),
+                        options.trap_info,
+                        closure_inlining_suppressed,
+                        &numbering,
+                    )
+                })?;
+                trap_sites = output.trap_sites;
+                stable_traps = output.stable_sites;
+                output.ir
+            }
+        } else if options.emit == Emit::Wasm
+            || options.wasm_threads
             || options.target == Target::Wasm64
             || stack_checks
             || options.wasm_tail_call
@@ -3849,6 +4047,7 @@ fn build_complete_keyed(
                     options.target == Target::Wasm64,
                     stack_checks,
                     options.wasm_tail_call,
+                    options.emit == Emit::Wasm,
                     &numbering,
                 )
             })?;
@@ -3877,7 +4076,8 @@ fn build_complete_keyed(
             stable_traps = output.stable_sites;
             output.ir
         } else {
-            llvm::emit_with_options(module, emission)?
+            closure_inlining_suppressed = want_suppress_closure_inlining;
+            llvm::emit_with_closure_inlining(module, emission, closure_inlining_suppressed)?
         }
     };
     let overflow_sites = overflow
@@ -3887,13 +4087,7 @@ fn build_complete_keyed(
     drop(overflow);
     // The attribute that forces known closures to inline (PM02) is for `-O1` to `-O3`; the other levels
     // leave the inlining to the compiler.
-    if options.target == Target::Native
-        && !(options.emit == Emit::Header || options.emit.is_kernel())
-        && !matches!(
-            options.optimization,
-            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
-        )
-    {
+    if want_suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
     if platform.windows()
@@ -3965,11 +4159,15 @@ fn build_complete_keyed(
     debug_assert!(
         options.emit == Emit::Header
             || options.emit.is_kernel()
+            || direct_sections.is_some()
             || llvm::duplicate_declarations(&text).is_empty(),
         "the IR declares {:?} more than once",
         llvm::duplicate_declarations(&text)
     );
-    let runtime_symbols = crate::runtime_cache::RuntimeSymbols::collect(&text);
+    let runtime_symbols = match precomputed_runtime_symbols {
+        Some(syms) => syms,
+        None => crate::runtime_cache::RuntimeSymbols::collect(&text),
+    };
     let os_version_runtime = runtime_symbols.contains("tsuzuri_os_version");
     // M15 D13: the part of the runtime behind `Env.executable_path` is compiled only into the programs that reach it.
     let executable_path_runtime = runtime_symbols.contains("tsuzuri_os_executable_path");
@@ -3987,9 +4185,13 @@ fn build_complete_keyed(
     };
     let mut sys_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
     if options.target == Target::Native {
-        add_objc_libraries(&mut sys_libraries, &text, platform, links);
+        let ir_probe = direct_sections
+            .as_ref()
+            .and_then(|secs| secs.last().map(String::as_str))
+            .unwrap_or(&text);
+        add_objc_libraries(&mut sys_libraries, ir_probe, platform, links);
         if options.emit != Emit::Llvm {
-            add_com_libraries(&mut sys_libraries, &text, platform, links)?;
+            add_com_libraries(&mut sys_libraries, ir_probe, platform, links)?;
         }
     }
     let sys_frameworks = system_frameworks_from_symbols(module, &runtime_symbols, links);
@@ -4043,7 +4245,11 @@ fn build_complete_keyed(
     // `Gpu.Auto` add the Vulkan backend of src/runtime/gpu-vulkan.c to it (F09 Phases 2 and 3).
     let gpu_runtime = options.target == Target::Native && runtime_symbols.prefix("tsuzuri_gpu_");
     let gpu_source = if gpu_runtime {
-        llvm::gpu_runtime_source(&text)
+        let ir_probe = direct_sections
+            .as_ref()
+            .and_then(|secs| secs.last().map(String::as_str))
+            .unwrap_or(&text);
+        llvm::gpu_runtime_source(ir_probe)
     } else {
         String::new()
     };
@@ -4144,19 +4350,28 @@ fn build_complete_keyed(
     let stack_runtime = options.target == Target::Native
         && options.emit == Emit::Executable
         && platform.unix()
-        && (llvm::has_recursion(&text) || tzroutine_runtime);
+        && (match &direct_sections {
+            Some(secs) => secs.iter().any(|s| llvm::has_recursion(s)),
+            None => llvm::has_recursion(&text),
+        } || tzroutine_runtime);
     // TZ10 Phase 2: an executable that spawns stops a tzroutine that runs generated code without a
     // check with SIGURG (macOS and Linux). The generated code goes into its own section, which tells
     // the signal handler where it may stop a thread; the runtime is built with the handler. Objects
     // and libraries leave the host's signals alone (as stack.c does), and the fast backend cannot place
     // a function in a section: both keep the checks of Phase 1 only.
     let async_preempt = stack_runtime && tzroutine_runtime && !fast && llvm::spawns(module);
+    if async_preempt && let Some(secs) = direct_sections.take() {
+        text = secs.concat();
+    }
     // M10: the scheduler of an Objective-C image runs each tzroutine inside an autorelease pool of
     // the thread that runs it. Only the compiler writes the module flag that `uses_objc` reads, so
     // the runtime of every other program is the object that it was.
     let objc_pools = tzroutine_runtime
         && options.target == Target::Native
-        && objc_pools_runtime(&text, platform);
+        && match &direct_sections {
+            Some(secs) => secs.last().is_some_and(|s| objc_pools_runtime(s, platform)),
+            None => objc_pools_runtime(&text, platform),
+        };
     // M19: src/runtime/oslog-darwin.c decides where the reports of an Apple executable go. It is linked when
     // the IR's own writer asks it (`@tz.trap.write`) or when a C runtime that reports is linked; those C
     // runtimes are then built with TZ_REPORT_OSLOG, so that they ask it too.
@@ -4175,8 +4390,12 @@ fn build_complete_keyed(
     }
     // B10: the report of an executable built with --trap-info writes the chain of frames when
     // TSUZURI_TRAP_REPORT names a file (src/runtime/backtrace.c); only the executable's IR asks for it.
+    let backtrace_needle = format!("{}\n", llvm::BACKTRACE_DECLARATION);
     let backtrace_runtime = options.emit == Emit::Executable
-        && text.contains(&format!("{}\n", llvm::BACKTRACE_DECLARATION));
+        && match &direct_sections {
+            Some(secs) => secs.iter().any(|s| s.contains(&backtrace_needle)),
+            None => text.contains(&backtrace_needle),
+        };
     let debug_import = options.target.is_wasm() && runtime_symbols.contains("tsuzuri_debug_write");
     // A callback's address is a table index the host resolves through the exported table.
     let callback_table = options.target.is_wasm() && runtime_symbols.prefix("tz.callback.");
@@ -4287,6 +4506,12 @@ fn build_complete_keyed(
         return Err(driver_error_of(
             DiagnosticKind::PlatformUnsupportedApi,
             "Windows COFF objects with embedded tzroutine, CPU, IO, Net, or operating-system runtime are not supported; emit LLVM and link the runtime once, or build an executable",
+        ));
+    }
+    if options.backend == Backend::Fast && windows_trap_object {
+        return Err(driver_error_of(
+            DiagnosticKind::FastBackendUnsupportedConstruct,
+            "the fast backend cannot merge the Windows trap/domain C runtime into a single COFF object; build an executable or use --backend llvm",
         ));
     }
     let windows_resources_apply = matches!(action, "build" | "run")
@@ -4466,19 +4691,37 @@ fn build_complete_keyed(
         let prepared = (|| -> io::Result<_> {
             let root = crate::cache::default_root()
                 .ok_or_else(|| io::Error::other("no cache directory is configured"))?;
-            let key = crate::cache::build_key(
-                project,
-                options,
-                action,
-                &text,
-                key_output,
-                links,
-                clang_identity.as_ref(),
-                staged_profile
-                    .as_ref()
-                    .map(profile::PreparedProfile::cache_field),
-                staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
-            )?;
+            let key = match &direct_sections {
+                Some(secs) => {
+                    let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                    crate::cache::build_key_chunks(
+                        project,
+                        options,
+                        action,
+                        &refs,
+                        key_output,
+                        links,
+                        clang_identity.as_ref(),
+                        staged_profile
+                            .as_ref()
+                            .map(profile::PreparedProfile::cache_field),
+                        staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
+                    )?
+                }
+                None => crate::cache::build_key(
+                    project,
+                    options,
+                    action,
+                    &text,
+                    key_output,
+                    links,
+                    clang_identity.as_ref(),
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
+                    staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
+                )?,
+            };
             let cache = crate::cache::BuildCache::open(&root)?;
             Ok((cache, key))
         })();
@@ -4599,7 +4842,8 @@ fn build_complete_keyed(
         }
         // The attributes make a host's inliner accept the functions, and for `+simd128` keep the SIMD of a function
         // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
-        if options.emit == Emit::Bitcode && (options.target == Target::Native || options.wasm_simd)
+        if (options.emit == Emit::Bitcode || options.lto == LtoMode::Thin)
+            && (options.target == Target::Native || options.wasm_simd)
         {
             text = bitcode_ir(
                 &text,
@@ -4609,6 +4853,7 @@ fn build_complete_keyed(
                 f16,
                 fma,
                 &temporary.path,
+                clang_identity.as_ref(),
             )?;
         }
         // The merge of the C runtime hides every symbol that only the runtime defines, so the ones a host calls are
@@ -4619,7 +4864,7 @@ fn build_complete_keyed(
         } else {
             Vec::new()
         };
-        let text = match &staged_profile {
+        let mut text = match &staged_profile {
             Some(staged) if staged.instruments_wasm() => profile::wasm_instrumented_ir(text),
             _ => text,
         };
@@ -4629,17 +4874,18 @@ fn build_complete_keyed(
         let mut unit_objects: Option<Vec<PathBuf>> = None;
         // What a relocatable object of the units makes local again.
         let mut unit_symbols: Vec<String> = Vec::new();
+        let split_facts = units::Facts {
+            stable_trap_sites: stable_traps,
+            ..facts
+        };
+        let effective_ir_len = direct_sections
+            .as_ref()
+            .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
         let can_split_units = !domain
-            && units::eligible(
-                options,
-                platform,
-                profile,
-                units::Facts {
-                    stable_trap_sites: stable_traps,
-                    ..facts
-                },
-            )
-            && units::wanted(codegen_mode, text.len());
+            && units::eligible(options, platform, profile, split_facts)
+            && units::wanted(codegen_mode, effective_ir_len);
+        let can_split_thinlto =
+            !domain && units::thinlto_eligible(options, platform, profile, split_facts);
         if fast {
             let multivalue = (options.target == Target::Wasm32)
                 .then(|| wasm_multivalue(&numeric_objects))
@@ -4652,22 +4898,40 @@ fn build_complete_keyed(
                     .filter(|name| !name.starts_with('$'))
                     .collect();
                 let names: Vec<&str> = names.into_iter().collect();
-                if let Some(built) = units::build_with_backend(
-                    &text,
-                    &names,
-                    &temporary.path,
-                    units::CompileBackend::Fast {
-                        platform,
-                        wasm_multivalue: multivalue,
-                        cache_enabled: options.cache,
-                    },
-                    &mut messages,
-                )? {
+                let backend = units::CompileBackend::Fast {
+                    platform,
+                    wasm_multivalue: multivalue,
+                    cache_enabled: options.cache,
+                };
+                let built = match &direct_sections {
+                    Some(secs) => {
+                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                        units::build_sections_with_backend(
+                            &refs,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            None,
+                            &mut messages,
+                        )?
+                    }
+                    None => units::build_with_backend(
+                        &text,
+                        &names,
+                        &temporary.path,
+                        backend,
+                        &mut messages,
+                    )?,
+                };
+                if let Some(built) = built {
                     unit_symbols = built.localize;
                     unit_objects = Some(built.objects);
                 }
             }
             if unit_objects.is_none() {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
                 if let Some(mv) = multivalue {
                     translate_fast_wasm(&text, mv, &object)?;
                 } else {
@@ -4676,12 +4940,15 @@ fn build_complete_keyed(
             }
         } else {
             // A program with failure domains is instrumented like `--trap-mode return`, which is one module.
-            if can_split_units {
+            if can_split_units || can_split_thinlto {
                 let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module"]
                     .into_iter()
                     .map(OsString::from)
                     .collect();
                 args.push(options.optimization.flag().into());
+                if can_split_thinlto {
+                    args.push("-flto=thin".into());
+                }
                 if options.debug_info {
                     args.push("-g".into());
                 }
@@ -4708,27 +4975,46 @@ fn build_complete_keyed(
                     .filter(|name| !name.starts_with('$'))
                     .collect();
                 let names: Vec<&str> = names.into_iter().collect();
-                let built = units::build(
-                    &text,
-                    &names,
-                    &units::Config {
-                        clang: tool("TSUZURI_CLANG", "clang"),
-                        args,
-                        hint: cross_hint(
-                            platform,
-                            "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
-                        ),
-                        directory: &temporary.path,
-                        identity: clang_identity.as_ref(),
-                    },
-                    &mut messages,
-                )?;
+                let backend = units::CompileBackend::Clang {
+                    clang: tool("TSUZURI_CLANG", "clang"),
+                    args,
+                    hint: cross_hint(
+                        platform,
+                        "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+                    ),
+                    identity: clang_identity.as_ref(),
+                };
+                let bucket_cap = can_split_thinlto.then_some(units::THINLTO_MODULE_BUCKETS);
+                let built = match &direct_sections {
+                    Some(secs) => {
+                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                        units::build_sections_with_backend(
+                            &refs,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            bucket_cap,
+                            &mut messages,
+                        )?
+                    }
+                    None => units::build_with_options(
+                        &text,
+                        &names,
+                        &temporary.path,
+                        backend,
+                        bucket_cap,
+                        &mut messages,
+                    )?,
+                };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
                     unit_objects = Some(built.objects);
                 }
             }
             if unit_objects.is_none() {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
                 fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
             }
         }
@@ -4741,7 +5027,11 @@ fn build_complete_keyed(
         // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
         let units_linked_by_clang =
             unit_objects.is_some() && options.emit == Emit::Executable && dwarf_sidecar.is_none();
+        let relative_thinlto_units = options.lto == LtoMode::Thin && unit_objects.is_some();
         let module_input: OsString = match &unit_objects {
+            Some(objects) if relative_thinlto_units => {
+                units::relative_response_file(objects, &temporary.path)?
+            }
             Some(objects) => units::response_file(objects, &temporary.path)?,
             None => object.clone().into_os_string(),
         };
@@ -5061,7 +5351,15 @@ fn build_complete_keyed(
                 collect_message(&mut messages, run_tool(&mut runtime, &hint)?);
             }
         }
-        let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+        let raw_clang = tool("TSUZURI_CLANG", "clang");
+        let mut clang = Command::new(if relative_thinlto_units {
+            units::anchored(&raw_clang)
+        } else {
+            raw_clang
+        });
+        if relative_thinlto_units {
+            clang.current_dir(&temporary.path);
+        }
         let wasi_object = temporary.path.join("wasi.o");
         if wasi_runtime {
             let source = temporary.path.join("wasi.c");
@@ -5273,6 +5571,12 @@ fn build_complete_keyed(
                 clang
                     .args(sdk_args(platform)?)
                     .args(final_link_args(platform)?)
+                    .args(thinlto_native_link_args(
+                        options,
+                        platform,
+                        &tool("TSUZURI_CLANG", "clang"),
+                        unit_objects.is_some(),
+                    ))
                     .args(subsystem_link_args(
                         options.subsystem,
                         msvc_linker_for(platform),
@@ -5379,7 +5683,11 @@ fn build_complete_keyed(
             clang.args(["-x", "none"]).arg(&report_object);
         }
         if options.emit == Emit::Executable && dwarf_sidecar.is_none() {
-            links.add_to(&mut clang, link_extras)?;
+            if relative_thinlto_units {
+                links.absolutize().add_to(&mut clang, link_extras)?;
+            } else {
+                links.add_to(&mut clang, link_extras)?;
+            }
             if let Some((res_path, _)) = &staged_resources {
                 clang.args(["-x", "none"]).arg(res_path);
             }
@@ -5387,7 +5695,12 @@ fn build_complete_keyed(
         if options.emit == Emit::Executable
             && let Some(pdb) = &pdb
         {
-            clang.args(pdb_link_args(&staged_pdb, pdb, &temporary.path)?);
+            let pdb_published = if relative_thinlto_units && !pdb.is_absolute() {
+                env::current_dir().map_or_else(|_| pdb.clone(), |cwd| cwd.join(pdb))
+            } else {
+                pdb.clone()
+            };
+            clang.args(pdb_link_args(&staged_pdb, &pdb_published, &temporary.path)?);
         }
         if fast
             && unit_objects.is_none()
@@ -5469,11 +5782,25 @@ fn build_complete_keyed(
                 )?,
             );
         } else if dwarf_sidecar.is_some() {
-            let mut linker = Command::new(tool("TSUZURI_CLANG", "clang"));
+            let clang_prog = tool("TSUZURI_CLANG", "clang");
+            let mut linker = Command::new(if relative_thinlto_units {
+                units::anchored(&clang_prog)
+            } else {
+                clang_prog.clone()
+            });
+            if relative_thinlto_units {
+                linker.current_dir(&temporary.path);
+            }
             linker
                 .args(target_args(platform, macos_choice))
                 .args(sdk_args(platform)?)
                 .args(final_link_args(platform)?)
+                .args(thinlto_native_link_args(
+                    options,
+                    platform,
+                    &clang_prog,
+                    unit_objects.is_some(),
+                ))
                 .arg(&module_input)
                 .args(["-g", "-lm"]);
             // The link of an instrumented program reads Clang's profile runtime, which the compile did not.
@@ -5501,7 +5828,11 @@ fn build_complete_keyed(
             if report_runtime {
                 linker.arg(&report_object);
             }
-            links.add_to(&mut linker, link_extras)?;
+            if relative_thinlto_units {
+                links.absolutize().add_to(&mut linker, link_extras)?;
+            } else {
+                links.add_to(&mut linker, link_extras)?;
+            }
             linker.arg("-o").arg(&artifact);
             let linked = run_tool(
                 &mut linker,
@@ -5612,7 +5943,26 @@ fn build_complete_keyed(
             );
         }
         if options.emit == Emit::Wasm {
-            let mut linker = Command::new(tool("TSUZURI_WASM_LD", "wasm-ld"));
+            let raw_wld = tool("TSUZURI_WASM_LD", "wasm-ld");
+            let mut linker = Command::new(if relative_thinlto_units {
+                units::anchored(&raw_wld)
+            } else {
+                raw_wld
+            });
+            if relative_thinlto_units {
+                linker.current_dir(&temporary.path);
+            }
+            if options.lto == LtoMode::Thin && unit_objects.is_some() {
+                linker.arg(format!("--thinlto-jobs={}", units::jobs()));
+                if options.cache
+                    && let Some(cache_dir) = crate::cache::thinlto_cache_dir()
+                {
+                    linker.arg(format!("--thinlto-cache-dir={}", cache_dir.display()));
+                    linker.arg(
+                        "--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m",
+                    );
+                }
+            }
             linker.args(&numeric_objects);
             linker
                 .arg("--no-entry")
@@ -7503,6 +7853,107 @@ fn wasm_multivalue(_: &[PathBuf]) -> Result<bool, Diagnostic> {
 /// The IR of a `--emit bitcode` build with the target attributes that a C function compiled with the same flags has
 /// (PR08 D3): the CPU and its tuning, and for `--cpu native` the features too. A WebAssembly function keeps its
 /// features as well, because `+simd128` is what lets the link's code generator use SIMD for it.
+fn has_lld_for_elf(clang: &OsStr) -> bool {
+    if env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld") {
+        return true;
+    }
+    if let Some(parent) = Path::new(clang)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        for name in ["ld.lld", "ld.lld.exe"] {
+            if parent.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    Command::new("ld.lld")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2): selects LLD where the
+/// system default linker cannot read LLVM bitcode (`lld-link` on Windows MSVC, `ld.lld` on ELF when
+/// available), passes `--thinlto-jobs=<N>`, and wires `<cache>/thinlto/` with per-linker flag syntax.
+fn thinlto_native_link_args(
+    options: BuildOptions,
+    platform: Platform,
+    clang: &OsStr,
+    has_units: bool,
+) -> Vec<OsString> {
+    if options.lto != LtoMode::Thin || !has_units {
+        return Vec::new();
+    }
+    let jobs = units::jobs();
+    let cache_dir = options
+        .cache
+        .then(crate::cache::thinlto_cache_dir)
+        .flatten();
+    let mut args: Vec<OsString> = vec![options.optimization.flag().into(), "-flto=thin".into()];
+    if bundled_launcher(clang) {
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
+        }
+        return args;
+    }
+    if platform.msvc() {
+        args.push("-fuse-ld=lld".into());
+        args.push(format!("-Wl,/opt:lldltojobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,/lldltocache:{}", dir.display()).into());
+            args.push(
+                "-Wl,/lldltocachepolicy:cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+        return args;
+    }
+    if platform.windows() {
+        args.push("-fuse-ld=lld".into());
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
+            args.push(
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+        return args;
+    }
+    if platform.mach_o() {
+        let uses_lld = env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld");
+        if uses_lld {
+            args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+            if let Some(dir) = cache_dir {
+                args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
+                args.push(
+                    "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m"
+                        .into(),
+                );
+            }
+        } else if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
+        }
+        return args;
+    }
+    if has_lld_for_elf(clang) {
+        if !platform.cross() && !env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld") {
+            args.push("-fuse-ld=lld".into());
+        }
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
+            args.push(
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+    }
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
 fn bitcode_ir(
     ir: &str,
     options: BuildOptions,
@@ -7511,6 +7962,7 @@ fn bitcode_ir(
     f16: llvm::F16Path,
     fma: bool,
     directory: &Path,
+    clang_identity: Option<&crate::cache::ToolIdentity>,
 ) -> Result<String, Diagnostic> {
     let wasm = options.target.is_wasm();
     let mut flags = if wasm {
@@ -7533,8 +7985,10 @@ fn bitcode_ir(
                 .map(OsString::from),
         );
     }
-    let attributes =
-        lto::probe_target_attributes(&tool("TSUZURI_CLANG", "clang"), &flags, directory)?;
+    let clang_prog = tool("TSUZURI_CLANG", "clang");
+    let attributes = crate::cache::memoized_target_attributes(clang_identity, &flags, || {
+        lto::probe_target_attributes(&clang_prog, &flags, directory)
+    })?;
     let attributes = if wasm || options.cpu == Cpu::Native {
         attributes
     } else {
@@ -8000,7 +8454,7 @@ pub(crate) struct TemporaryDirectory {
 
 impl TemporaryDirectory {
     pub(crate) fn new(parent: &Path) -> Result<Self, Diagnostic> {
-        let parent = fs::canonicalize(parent)
+        let parent = crate::cache::real_path(parent)
             .map_err(|error| io_error("resolve temporary directory parent", parent, error))?;
         for _ in 0..128 {
             let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -8043,8 +8497,31 @@ impl TemporaryDirectory {
     }
 }
 
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
 fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
-    for delay_ms in [5u64, 10, 20, 40, 80, 160] {
+    for delay_ms in [5u64, 15, 30, 60, 120, 250, 500, 1000] {
         match fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -8052,11 +8529,15 @@ fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
                 if error.kind() == io::ErrorKind::DirectoryNotEmpty
                     || (cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 145))) =>
             {
+                #[cfg(windows)]
+                clear_readonly_recursive(path);
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
             Err(error) => return Err(error),
         }
     }
+    #[cfg(windows)]
+    clear_readonly_recursive(path);
     fs::remove_dir_all(path)
 }
 

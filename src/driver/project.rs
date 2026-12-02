@@ -45,9 +45,33 @@ impl SourceError {
     }
 }
 
+/// Minimum uncached source files in one package root before spawning I/O workers (PB19 D1).
+const MIN_PARALLEL_SOURCE_FILES: usize = 16;
+/// Maximum concurrent file-reading workers during `Project::load` (PB19 D1).
+const MAX_SOURCE_LOAD_WORKERS: usize = 8;
+
 impl SourceFile {
-    pub(in crate::driver) fn read(path: &Path, edition: Edition) -> Result<Self, SourceError> {
-        let text = read_source(path).map_err(|error| SourceError::new(path, error))?;
+    pub(in crate::driver) fn read_uncached(
+        path: &Path,
+        edition: Edition,
+        remember: bool,
+    ) -> Result<(Self, Option<(fs::Metadata, std::time::SystemTime)>), SourceError> {
+        if source_kind(path).is_none() {
+            return Err(SourceError::new(
+                path,
+                driver_error_of(
+                    DiagnosticKind::InputExtensionInvalid,
+                    "input files must use '.tz' (code), '.tt' (type classes), or '.tc' (computation builder); rename old '.tzr' code files to '.tz'",
+                ),
+            ));
+        }
+        let (text, stamped) =
+            read_source_uncached(path, remember).map_err(|error| SourceError::new(path, error))?;
+        let source = Self::from_loaded_text(path, edition, text)?;
+        Ok((source, stamped))
+    }
+
+    fn from_loaded_text(path: &Path, edition: Edition, text: String) -> Result<Self, SourceError> {
         let name = path.file_stem().and_then(OsStr::to_str).ok_or_else(|| {
             SourceError::new(
                 path,
@@ -717,7 +741,12 @@ impl Project {
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
     ) -> Result<Self, SourceError> {
-        Self::load_overlaid(input, overlays, true)
+        Self::load_overlaid_with(
+            input,
+            overlays,
+            true,
+            crate::parallel::Parallelism::library(),
+        )
     }
 
     /// `load_with_overlays` for the language server (PB08 O6): only the opt-in std modules that the
@@ -727,13 +756,19 @@ impl Project {
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
     ) -> Result<Self, SourceError> {
-        Self::load_overlaid(input, overlays, false)
+        Self::load_overlaid_with(
+            input,
+            overlays,
+            false,
+            crate::parallel::Parallelism::command_line(),
+        )
     }
 
-    pub(in crate::driver) fn load_overlaid(
+    pub(in crate::driver) fn load_overlaid_with(
         input: &Path,
         overlays: &std::collections::BTreeMap<PathBuf, String>,
         all_std: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let directory = if input.is_dir() {
             input
@@ -784,7 +819,7 @@ impl Project {
                 normalized.insert(path, text.clone());
             }
         }
-        Self::load_from_root(&directory, None, &normalized, all_std, true)
+        Self::load_from_root_with(&directory, None, &normalized, all_std, true, parallelism)
     }
 
     /// The package at `input` with its `Main.tz` replaced by `text`, or added when it has none
@@ -820,6 +855,24 @@ impl Project {
         overlays: &std::collections::BTreeMap<PathBuf, String>,
         all_std: bool,
         dependencies: bool,
+    ) -> Result<Self, SourceError> {
+        Self::load_from_root_with(
+            directory,
+            selected,
+            overlays,
+            all_std,
+            dependencies,
+            crate::parallel::Parallelism::library(),
+        )
+    }
+
+    pub(in crate::driver) fn load_from_root_with(
+        directory: &Path,
+        selected: Option<&Path>,
+        overlays: &std::collections::BTreeMap<PathBuf, String>,
+        all_std: bool,
+        dependencies: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let lock = if dependencies {
             read_lockfile(directory)?
@@ -863,6 +916,7 @@ impl Project {
         // The sources of each git package by `/`-separated path, for its content hash.
         let mut fetched =
             std::collections::BTreeMap::<&Path, std::collections::BTreeMap<String, usize>>::new();
+        let remember = crate::resident::caching_enabled();
         for root in &roots {
             let package = packages.iter().find(|package| package.id.root == *root);
             // A source is read with its own package's edition; without a manifest, the latest.
@@ -880,16 +934,38 @@ impl Project {
                     paths.insert(path.clone(), Some(text));
                 }
             }
+            struct UnreadSource<'p> {
+                path: PathBuf,
+                relative_path: PathBuf,
+                name: String,
+                edition: Edition,
+                package: Option<crate::package::PackageId>,
+                namespace: String,
+                hash_key: Option<(&'p LoadedPackage, String)>,
+            }
+            enum LoadStep<'p> {
+                Ready(SourceFile, Option<(&'p LoadedPackage, String)>),
+                Unread(UnreadSource<'p>),
+                Fail(SourceError),
+                LimitExceeded,
+            }
+            let mut steps = Vec::with_capacity(paths.len());
+            let mut unread_positions = Vec::new();
+            let mut file_count = 0usize;
             for (path, overlay) in paths {
-                let relative = path.strip_prefix(root).map_err(|_| {
-                    SourceError::new(
-                        &path,
-                        driver_error_of(
-                            DiagnosticKind::SourceOutsidePackageRoot,
-                            "source is outside its package root",
-                        ),
-                    )
-                })?;
+                let relative = match path.strip_prefix(root) {
+                    Ok(relative) => relative,
+                    Err(_) => {
+                        steps.push(LoadStep::Fail(SourceError::new(
+                            &path,
+                            driver_error_of(
+                                DiagnosticKind::SourceOutsidePackageRoot,
+                                "source is outside its package root",
+                            ),
+                        )));
+                        break;
+                    }
+                };
                 if relative
                     .components()
                     .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
@@ -923,53 +999,161 @@ impl Project {
                                 .strip_prefix(namespace.as_str())
                                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
                     }) {
-                        return Err(SourceError::new(
+                        steps.push(LoadStep::Fail(SourceError::new(
                             &path,
                             driver_error_of(
                                 DiagnosticKind::ModuleNamespaceCollision,
                                 "root module collides with a dependency namespace",
                             ),
-                        ));
+                        )));
+                        break;
                     }
                     relative.to_owned()
                 };
-                let name = crate::module_name_from_relative(&relative_path)
-                    .map_err(|error| SourceError::new(&path, error))?;
-                let mut source = if let Some(text) = overlay {
-                    SourceFile {
-                        path,
-                        relative_path: relative_path.clone(),
-                        name: name.clone(),
-                        text: text.clone(),
-                        origin: ModuleOrigin::User,
-                        package: None,
-                        namespace: String::new(),
-                        edition,
+                let name = match crate::module_name_from_relative(&relative_path) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        steps.push(LoadStep::Fail(SourceError::new(&path, error)));
+                        break;
                     }
-                } else {
-                    SourceFile::read(&path, edition)?
                 };
-                source.relative_path = relative_path;
-                source.name = name;
-                source.package = package.map(|package| package.id.clone());
-                if root == directory {
-                    source.namespace = root_namespace.clone();
-                }
-                if let Some((package, key)) = hash_key {
-                    fetched
-                        .entry(&package.id.root)
-                        .or_default()
-                        .insert(key, sources.len());
-                }
-                sources.push(source);
-                if sources.len() > 4096 {
-                    return Err(SourceError::new(
-                        directory,
-                        driver_error_of(
-                            DiagnosticKind::PackageGraphLimit,
-                            "package graph exceeds 4096 source files",
-                        ),
+                let package_id = package.map(|package| package.id.clone());
+                let namespace = if root == directory {
+                    root_namespace.clone()
+                } else {
+                    String::new()
+                };
+                if let Some(text) = overlay {
+                    steps.push(LoadStep::Ready(
+                        SourceFile {
+                            path,
+                            relative_path,
+                            name,
+                            text: text.clone(),
+                            origin: ModuleOrigin::User,
+                            package: package_id,
+                            namespace,
+                            edition,
+                        },
+                        hash_key,
                     ));
+                } else if remember
+                    && source_kind(&path).is_some()
+                    && let Ok(metadata) = fs::metadata(&path)
+                    && metadata.is_file()
+                    && let Some(text) = crate::resident::cached_source(&path, &metadata)
+                    && let Ok(mut source) = SourceFile::from_loaded_text(&path, edition, text)
+                {
+                    source.relative_path = relative_path;
+                    source.name = name;
+                    source.package = package_id;
+                    source.namespace = namespace;
+                    steps.push(LoadStep::Ready(source, hash_key));
+                } else {
+                    unread_positions.push(steps.len());
+                    steps.push(LoadStep::Unread(UnreadSource {
+                        path,
+                        relative_path,
+                        name,
+                        edition,
+                        package: package_id,
+                        namespace,
+                        hash_key,
+                    }));
+                }
+                file_count += 1;
+                if sources.len() + file_count > 4096 {
+                    steps.push(LoadStep::LimitExceeded);
+                    break;
+                }
+            }
+            if !unread_positions.is_empty() {
+                let workers = if unread_positions.len() < MIN_PARALLEL_SOURCE_FILES {
+                    1
+                } else {
+                    parallelism
+                        .workers(unread_positions.len(), 4)
+                        .min(MAX_SOURCE_LOAD_WORKERS)
+                };
+                let unread_paths: Vec<(&Path, Edition)> = unread_positions
+                    .iter()
+                    .map(|&pos| match &steps[pos] {
+                        LoadStep::Unread(item) => (item.path.as_path(), item.edition),
+                        _ => unreachable!("unread_positions indexes LoadStep::Unread"),
+                    })
+                    .collect();
+                let mut loaded_results: Vec<Option<SourceFile>> =
+                    (0..unread_positions.len()).map(|_| None).collect();
+                let mut first_error = None;
+                crate::parallel::ordered_for_each(
+                    unread_positions.len(),
+                    workers,
+                    4,
+                    None,
+                    |index| {
+                        let (path, edition) = unread_paths[index];
+                        SourceFile::read_uncached(path, edition, remember)
+                    },
+                    |index, item| match item.get() {
+                        Ok((source, stamped)) => {
+                            if let Some((metadata, started)) = &stamped {
+                                crate::resident::remember_source(
+                                    &source.path,
+                                    metadata,
+                                    *started,
+                                    &source.text,
+                                );
+                            }
+                            loaded_results[index] = Some(source);
+                            std::ops::ControlFlow::Continue(())
+                        }
+                        Err(error) => {
+                            first_error = Some(error);
+                            std::ops::ControlFlow::Break(())
+                        }
+                    },
+                );
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
+                for (index, pos) in unread_positions.into_iter().enumerate() {
+                    let mut source = loaded_results[index]
+                        .take()
+                        .expect("every unread source succeeded");
+                    let LoadStep::Unread(unread) =
+                        std::mem::replace(&mut steps[pos], LoadStep::LimitExceeded)
+                    else {
+                        unreachable!("unread_positions indexes LoadStep::Unread");
+                    };
+                    source.relative_path = unread.relative_path;
+                    source.name = unread.name;
+                    source.package = unread.package;
+                    source.namespace = unread.namespace;
+                    steps[pos] = LoadStep::Ready(source, unread.hash_key);
+                }
+            }
+            for step in steps {
+                match step {
+                    LoadStep::Ready(source, hash_key) => {
+                        if let Some((package, key)) = hash_key {
+                            fetched
+                                .entry(&package.id.root)
+                                .or_default()
+                                .insert(key, sources.len());
+                        }
+                        sources.push(source);
+                    }
+                    LoadStep::Fail(error) => return Err(error),
+                    LoadStep::LimitExceeded => {
+                        return Err(SourceError::new(
+                            directory,
+                            driver_error_of(
+                                DiagnosticKind::PackageGraphLimit,
+                                "package graph exceeds 4096 source files",
+                            ),
+                        ));
+                    }
+                    LoadStep::Unread(_) => unreachable!("all Unread steps resolved above"),
                 }
             }
         }
@@ -1146,11 +1330,25 @@ impl Project {
     }
 
     pub fn load_for_tests(input: &Path) -> Result<Self, SourceError> {
-        Self::load_without_entry(input, true)
+        Self::load_for_tests_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_tests_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_without_entry_with(input, true, parallelism)
     }
 
     pub fn load_for_docs(input: &Path) -> Result<Self, SourceError> {
-        let mut project = Self::load_without_entry(input, true)?;
+        Self::load_for_docs_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_docs_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        let mut project = Self::load_without_entry_with(input, true, parallelism)?;
         let directory = if input.is_dir() {
             input
         } else {
@@ -1185,21 +1383,23 @@ impl Project {
         Ok(project)
     }
 
-    pub(in crate::driver) fn load_without_entry(
+    pub(in crate::driver) fn load_without_entry_with(
         input: &Path,
         dependencies: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect input", input, error)))?;
         if !metadata.is_dir() {
-            return Self::load_with(input, dependencies);
+            return Self::load_with_options(input, dependencies, parallelism);
         }
-        let project = Self::load_from_root(
+        let project = Self::load_from_root_with(
             input,
             None,
             &std::collections::BTreeMap::new(),
             false,
             dependencies,
+            parallelism,
         )?;
         if !project
             .sources
@@ -1221,16 +1421,31 @@ impl Project {
     /// reading git and registry dependencies or `Tsuzuri.lock`, which a package's own API does
     /// not depend on (G19). The root package is `Project::root_package`.
     pub fn load_for_api(input: &Path) -> Result<Self, SourceError> {
-        Self::load_without_entry(input, false)
+        Self::load_for_api_with_parallelism(input, crate::parallel::Parallelism::library())
+    }
+
+    pub fn load_for_api_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_without_entry_with(input, false, parallelism)
     }
 
     pub fn load(input: &Path) -> Result<Self, SourceError> {
-        Self::load_with(input, true)
+        Self::load_with_parallelism(input, crate::parallel::Parallelism::library())
     }
 
-    pub(in crate::driver) fn load_with(
+    pub fn load_with_parallelism(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_with_options(input, true, parallelism)
+    }
+
+    pub(in crate::driver) fn load_with_options(
         input: &Path,
         dependencies: bool,
+        parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect source", input, error)))?;
@@ -1253,12 +1468,13 @@ impl Project {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        Self::load_from_root(
+        Self::load_from_root_with(
             parent,
             input.file_name().map(Path::new),
             &std::collections::BTreeMap::new(),
             false,
             dependencies,
+            parallelism,
         )
     }
 
@@ -1691,5 +1907,199 @@ impl AnalysisKind {
             Self::Tests => "tests",
             Self::Docs => "docs",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parallel::{PARALLEL_STAGES, Parallelism};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn parallel_source_loading_matches_sequential_order_and_threshold() {
+        let temp = TemporaryDirectory::new(&std::env::temp_dir()).expect("temporary directory");
+        let small = temp.path.join("small");
+        fs::create_dir_all(&small).unwrap();
+        for index in 0..10 {
+            fs::write(
+                small.join(format!("Mod{index:02}.tz")),
+                format!("def value :: i64 = {index}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(small.join("Main.tz"), "Mod00.value + Mod09.value\n").unwrap();
+        let before_small = PARALLEL_STAGES.get();
+        let loaded_small = Project::load_from_root_with(
+            &small,
+            None,
+            &BTreeMap::new(),
+            false,
+            false,
+            Parallelism::fixed(8),
+        )
+        .unwrap();
+        assert_eq!(
+            PARALLEL_STAGES.get() - before_small,
+            0,
+            "fewer than 16 files stay on the calling thread"
+        );
+        assert!(loaded_small.sources.len() > 10);
+
+        let large = temp.path.join("large");
+        fs::create_dir_all(&large).unwrap();
+        for index in 0..32 {
+            fs::write(
+                large.join(format!("Mod{index:02}.tz")),
+                format!("def value :: i64 = {index}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(large.join("Main.tz"), "Mod00.value + Mod31.value\n").unwrap();
+        let seq = Project::load_from_root_with(
+            &large,
+            None,
+            &BTreeMap::new(),
+            false,
+            false,
+            Parallelism::SEQUENTIAL,
+        )
+        .unwrap();
+        let before_par = PARALLEL_STAGES.get();
+        let par = Project::load_from_root_with(
+            &large,
+            None,
+            &BTreeMap::new(),
+            false,
+            false,
+            Parallelism::fixed(8),
+        )
+        .unwrap();
+        assert_eq!(PARALLEL_STAGES.get() - before_par, 1);
+        assert_eq!(seq.root, par.root);
+        assert_eq!(seq.sources.len(), par.sources.len());
+        for (left, right) in seq.sources.iter().zip(&par.sources) {
+            assert_eq!(left.path, right.path);
+            assert_eq!(left.relative_path, right.relative_path);
+            assert_eq!(left.name, right.name);
+            assert_eq!(left.text, right.text);
+            assert_eq!(left.origin, right.origin);
+            assert_eq!(left.namespace, right.namespace);
+            assert_eq!(left.edition, right.edition);
+        }
+    }
+
+    #[test]
+    fn parallel_source_loading_reports_the_first_broken_file_in_sorted_order() {
+        let temp = TemporaryDirectory::new(&std::env::temp_dir()).expect("temporary directory");
+        for swap in [false, true] {
+            let root = temp.path.join(if swap { "swap" } else { "normal" });
+            fs::create_dir_all(&root).unwrap();
+            for index in 0..24 {
+                let path = root.join(format!("Mod{index:02}.tz"));
+                if index == 5 {
+                    if swap {
+                        fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
+                    } else {
+                        fs::write(&path, vec![b' '; MAX_SOURCE_BYTES + 1]).unwrap();
+                    }
+                } else if index == 17 {
+                    if swap {
+                        fs::write(&path, vec![b' '; MAX_SOURCE_BYTES + 1]).unwrap();
+                    } else {
+                        fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
+                    }
+                } else {
+                    fs::write(&path, format!("def value :: i64 = {index}\n")).unwrap();
+                }
+            }
+            let expected = Project::load_from_root_with(
+                &root,
+                None,
+                &BTreeMap::new(),
+                false,
+                false,
+                Parallelism::SEQUENTIAL,
+            )
+            .unwrap_err();
+            assert_eq!(expected.path, root.join("Mod05.tz"));
+            for parallelism in [
+                Parallelism::fixed(2),
+                Parallelism::fixed(8),
+                Parallelism::eager(8),
+            ] {
+                let found = Project::load_from_root_with(
+                    &root,
+                    None,
+                    &BTreeMap::new(),
+                    false,
+                    false,
+                    parallelism,
+                )
+                .unwrap_err();
+                assert_eq!(found.path, expected.path);
+                assert_eq!(found.diagnostic.code, expected.diagnostic.code);
+                assert_eq!(found.diagnostic.message, expected.diagnostic.message);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_source_loading_populates_and_hits_resident_state_on_calling_thread() {
+        let temp = TemporaryDirectory::new(&std::env::temp_dir()).expect("temporary directory");
+        let root = temp.path.join("resident-load");
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..24 {
+            fs::write(
+                root.join(format!("Mod{index:02}.tz")),
+                format!("def value :: i64 = {index}\n"),
+            )
+            .unwrap();
+        }
+        fs::write(root.join("Main.tz"), "Mod00.value + Mod23.value\n").unwrap();
+        // Wait past RACY (2 s) so stamps are clean and eligible for ResidentState hits.
+        std::thread::sleep(crate::resident::RACY + std::time::Duration::from_millis(100));
+
+        let mut state = crate::resident::ResidentState::new();
+        {
+            let _scope = crate::resident::Scope::enter(&mut state);
+            let before = PARALLEL_STAGES.get();
+            let first = Project::load_from_root_with(
+                &root,
+                None,
+                &BTreeMap::new(),
+                false,
+                false,
+                Parallelism::fixed(8),
+            )
+            .unwrap();
+            assert_eq!(PARALLEL_STAGES.get() - before, 1);
+            assert!(first.sources.len() >= 25);
+        }
+        assert_eq!(state.source_reads, 25);
+        assert_eq!(state.source_hits, 0);
+
+        {
+            let _scope = crate::resident::Scope::enter(&mut state);
+            let before = PARALLEL_STAGES.get();
+            let second = Project::load_from_root_with(
+                &root,
+                None,
+                &BTreeMap::new(),
+                false,
+                false,
+                Parallelism::fixed(8),
+            )
+            .unwrap();
+            assert_eq!(
+                PARALLEL_STAGES.get() - before,
+                0,
+                "resident hits resolve on the calling thread without spawning workers"
+            );
+            assert!(second.sources.len() >= 25);
+        }
+        assert_eq!(state.source_reads, 25);
+        assert_eq!(state.source_hits, 25);
     }
 }

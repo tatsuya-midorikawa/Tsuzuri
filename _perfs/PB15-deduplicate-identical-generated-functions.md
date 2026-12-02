@@ -8,7 +8,7 @@
 | 規模 | M（`llvm_split.rs` が既に持つ生成関数の SCC 正規化ハッシュ統合を、単一モジュール IR にも適用する） |
 | 依存 | [PM02](_completed/PM02-closure-representation.md), [PB07](_completed/PB07-incremental-codegen.md), [PM08](_completed/PM08-binary-size.md) |
 | 後続 | – |
-| 関連 | [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md) |
+| 関連 | [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md), [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 要承認: D1（既定の `-O1`〜`-O3` / `-Os` / `-Oz` の生成 IR から重複する生成関数定義が統合され、生成 IR と成果物の関数数が減る。言語の意味論・公開シンボル・デバッグ体験は変わらない） |

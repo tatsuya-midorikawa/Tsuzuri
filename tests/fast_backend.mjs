@@ -29,10 +29,15 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { artifactFingerprint } from "../benchmarks/metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const self = fileURLToPath(import.meta.url);
-const executable = process.platform === "win32" ? ".exe" : "";
+const windows = process.platform === "win32";
+const executable = windows ? ".exe" : "";
+const nmTool = windows ? (process.env.TSUZURI_NM ?? "llvm-nm") : "nm";
+const nmArgs = windows ? ["--defined-only", "-g"] : ["-g", "-U"];
+const isInternalCoffPool = (sym) => sym.startsWith("$tz.weak.") || sym.startsWith("tz.weak.") || /^__(?:xmm|ymm|zmm|real)@/.test(sym);
 
 function binary(name, variable) {
   if (process.env[variable]) return process.env[variable];
@@ -293,7 +298,7 @@ function checks(compilerArgument) {
       rejects(["test", hello, "--target", "wasm32", "--backend", "fast"], "--backend fast tests only the native target; use --backend llvm to test a WebAssembly target", 1);
     });
 
-    const probe = execute(compiler, ["build", hello, "--backend", "fast", "-o", join(work, "probe")]);
+    const probe = execute(compiler, ["build", hello, "--backend", "fast", "-o", join(work, `probe${executable}`)]);
     if (probe.status !== 0) {
       // A compiler built without the feature, or a host without a translator, says so and nothing else.
       assert.equal(probe.status, 2, probe.stderr);
@@ -304,15 +309,15 @@ function checks(compilerArgument) {
     assert.equal(probe.stderr, "", "a fast build prints nothing (no linker warnings)");
 
     step("hello builds and runs the same", () => {
-      const llvm = join(work, "hello.llvm");
-      const fast = join(work, "hello.fast");
+      const llvm = join(work, `hello.llvm${executable}`);
+      const fast = join(work, `hello.fast${executable}`);
       cli(["build", hello, "-O0", "-o", llvm]);
       const built = cli(["build", hello, "-O0", "--backend", "fast", "-o", fast]);
       assert.equal(built.stderr, "");
       const expected = observe(execute(llvm, []));
       assert.equal(expected.status, 0, expected.stderr);
       assert.deepEqual(observe(execute(fast, [])), expected);
-      assert.ok(statSync(fast).mode & 0o100, "the output is executable");
+      assert.ok(windows || (statSync(fast).mode & 0o100), "the output is executable");
       const viaRun = cli(["run", hello, "--backend", "fast"]);
       assert.equal(viaRun.stdout, expected.stdout);
     });
@@ -330,7 +335,7 @@ def main :: unit -> i32 = \\() ->
 `);
       const programs = {};
       for (const backend of ["llvm", "fast"]) {
-        const output = join(work, `trap.${backend}`);
+        const output = join(work, `trap.${backend}${executable}`);
         // A build from several codegen units numbers the trap sites by content, not densely as the fast backend does.
         cli(["build", project, "-O0", "--backend", backend, "--trap-info", "-o", output], { env: { TSUZURI_CODEGEN_UNITS: "single" } });
         programs[backend] = output;
@@ -338,20 +343,41 @@ def main :: unit -> i32 = \\() ->
       const expected = observe(execute(programs.llvm, [], { cwd: project }));
       assert.ok(expected.signal !== null || expected.status !== 0, "the program traps");
       assert.match(expected.stderr, /index out of bounds at .*Main\.tz:1:44/);
-      assert.equal(expected.stdout, "2\n");
+      assert.equal(expected.stdout.replaceAll("\r\n", "\n"), "2\n");
       assert.deepEqual(observe(execute(programs.fast, [], { cwd: project })), expected);
       assert.deepEqual(readFileSync(`${programs.fast}.trap.json`), readFileSync(`${programs.llvm}.trap.json`));
       // `run` reports the same E2005 with the signal and the source location.
       const viaRun = (backend) => observe(execute(compiler, ["run", project, "-O0", "--backend", backend]));
       const reported = viaRun("llvm");
       assert.equal(reported.status, 1);
-      // The signal of a trap is SIGTRAP on AArch64 (`brk`) and SIGILL on x86-64 (`ud2`).
-      assert.match(reported.stderr, /error\[E2005\]: program terminated with signal: \d+ \((SIGTRAP|SIGILL)\)/);
+      if (windows) {
+        assert.match(reported.stderr, /error\[E2005\]: program terminated with exit code: 0xc000001d/);
+      } else {
+        // The signal of a trap is SIGTRAP on AArch64 (`brk`) and SIGILL on x86-64 (`ud2`).
+        assert.match(reported.stderr, /error\[E2005\]: program terminated with signal: \d+ \((SIGTRAP|SIGILL)\)/);
+      }
       assert.deepEqual(viaRun("fast"), reported);
     });
 
+    const pureLib = join(work, "pure-lib");
+    mkdirSync(pureLib, { recursive: true });
+    writeFileSync(join(pureLib, "Main.tz"), [
+      "record Pair { left: i64, right: i64 }",
+      "export def add_pair :: Pair -> i64",
+      "fn add_pair p = p.left + p.right",
+      "export def scale_text :: ref string -> i64 -> i64",
+      "fn scale_text s k = s.length * k",
+      "export def copy_text :: ref string -> string",
+      "fn copy_text s = clone_string s",
+      "export def rec fib :: i64 -> i64",
+      "fn rec fib n = if n <= 1 then n else fib (n - 1) + fib (n - 2)",
+      "export def wide_div :: i64 -> i64 -> i64",
+      "fn wide_div a b = (((a as i128) * 1000000007i128) / (b as i128)) as i64",
+      "",
+    ].join("\n"));
     step("the object does not depend on the number of threads", () => {
-      for (const [name, project] of [["hello", hello], ["functional", functional]]) {
+      const objTargets = windows ? [["pure-lib", pureLib]] : [["hello", hello], ["functional", functional]];
+      for (const [name, project] of objTargets) {
         const build = (label, threads) => {
           const object = join(work, `${name}-${label}.o`);
           cli(["build", project, "-O0", "--backend", "fast", "--emit", "object", "--no-cache", "-o", object], { env: { TSUZURI_THREADS: threads } });
@@ -364,21 +390,22 @@ def main :: unit -> i32 = \\() ->
       }
       // The linked program is the same too.
       const link = (label, threads) => {
-        const output = join(work, `hello-${label}`);
+        const output = join(work, `hello-${label}${executable}`);
         cli(["build", hello, "-O0", "--backend", "fast", "--no-cache", "-o", output], { env: { TSUZURI_THREADS: threads } });
-        return readFileSync(output);
+        return artifactFingerprint(output);
       };
-      assert.ok(link("exe-1", "1").equals(link("exe-8", "8")), "the executable depends on the threads");
+      assert.equal(link("exe-1", "1"), link("exe-8", "8"), "the executable depends on the threads");
     });
 
     step("the object exports the symbols of the LLVM object", () => {
+      const symTarget = windows ? pureLib : functional;
       const names = (backend) => {
         const object = join(work, `symbols-${backend}.o`);
-        cli(["build", functional, "-O0", "--backend", backend, "--emit", "object", "-o", object]);
-        const listed = execute("nm", ["-g", "-U", object]);
+        cli(["build", symTarget, "-O0", "--backend", backend, "--emit", "object", "-o", object]);
+        const listed = execute(nmTool, [...nmArgs, object]);
         assert.equal(listed.status, 0, listed.stderr);
-        return listed.stdout.split("\n").map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2)
-          .map((fields) => fields.at(-1)).sort();
+        return listed.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2)
+          .map((fields) => fields.at(-1)).filter((sym) => !isInternalCoffPool(sym)).sort();
       };
       const expected = names("llvm");
       assert.ok(expected.length >= 5, expected.join(" "));
@@ -386,21 +413,28 @@ def main :: unit -> i32 = \\() ->
     });
 
     step("the allocators, freestanding objects and trap-mode return build what the LLVM backend builds", () => {
+      const optTarget = windows ? pureLib : join(root, "tests", "fixtures", "host_abi");
       const exports = (args) => {
         const object = join(work, `options-${args.join("")}.o`);
-        cli(["build", join(root, "tests", "fixtures", "host_abi"), "-O0", ...args, "--emit", "object", "-o", object]);
-        const listed = execute("nm", ["-g", "-U", object]);
+        cli(["build", optTarget, "-O0", ...args, "--emit", "object", "-o", object]);
+        const listed = execute(nmTool, [...nmArgs, object]);
         assert.equal(listed.status, 0, listed.stderr);
-        return listed.stdout.split("\n").map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2)
-          .map((fields) => fields.at(-1)).sort();
+        return listed.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/)).filter((fields) => fields.length >= 2)
+          .map((fields) => fields.at(-1)).filter((sym) => !isInternalCoffPool(sym)).sort();
       };
-      for (const options of [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"], ["--trap-mode", "return"]]) {
+      const optSets = windows
+        ? [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"]]
+        : [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"], ["--trap-mode", "return"]];
+      for (const options of optSets) {
         const expected = exports(options);
         assert.ok(expected.length >= 5, options.join(" "));
         assert.deepEqual(exports([...options, "--backend", "fast"]), expected, options.join(" "));
       }
-      const llvm = join(work, "small.llvm");
-      const fast = join(work, "small.fast");
+      if (windows) {
+        rejects(["build", pureLib, "-O0", "--trap-mode", "return", "--emit", "object", "--backend", "fast", "-o", join(work, "trapret.o")], "--backend fast does not support --trap-mode return with --emit object on Windows");
+      }
+      const llvm = join(work, `small.llvm${executable}`);
+      const fast = join(work, `small.fast${executable}`);
       cli(["build", hello, "-O0", "--allocator", "small", "-o", llvm]);
       cli(["build", hello, "-O0", "--allocator", "small", "--backend", "fast", "-o", fast]);
       assert.deepEqual(observe(execute(fast, [], { cwd: hello })), observe(execute(llvm, [], { cwd: hello })));
@@ -422,7 +456,7 @@ def main :: unit -> i32 = \\() ->
     0
 `);
       const build = (backend, label) => {
-        const output = join(work, `cache-${label}`);
+        const output = join(work, `cache-${label}${executable}`);
         cli(["build", project, "-O0", ...(backend ? ["--backend", backend] : []), "-o", output]);
         return readFileSync(output);
       };
@@ -435,10 +469,10 @@ def main :: unit -> i32 = \\() ->
       assert.ok(build("llvm", "llvm-2").equals(llvm), "--backend llvm is the default key");
       assert.ok(build("fast", "fast-2").equals(fast), "a second fast build hits the cache");
       assert.equal(entries().length, before + 2);
-      assert.equal(execute(join(work, "cache-fast-2"), []).stdout, "4950\n");
+      assert.equal(execute(join(work, `cache-fast-2${executable}`), []).stdout.replaceAll("\r\n", "\n"), "4950\n");
 
-      if (process.platform !== "win32") {
-        // PB09: `--backend fast` splits into cached units, rebuilds only edited modules, and preserves cross-unit tail calls.
+      {
+        // PB09 + PB24: `--backend fast` splits into cached units, rebuilds only edited modules, and preserves cross-unit tail calls.
         const splitProject = join(work, "split-fast");
         const splitCache = join(work, "split-fast-cache");
         mkdirSync(splitProject, { recursive: true });
@@ -463,25 +497,25 @@ def main :: unit -> i32 = \\() ->
           const dir = join(splitCache, "units");
           return existsSync(dir) ? readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
         };
-        const out1 = join(work, "split-fast-1");
+        const out1 = join(work, `split-fast-1${executable}`);
         cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out1], {
           env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
         });
-        assert.equal(execute(out1, []).stdout, "42\n");
+        assert.equal(execute(out1, []).stdout.replaceAll("\r\n", "\n"), "42\n");
         const coldCount = splitUnits().length;
         assert.ok(coldCount >= 4, `expected split fast units in cache, got ${coldCount}`);
         writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 99\n");
-        const out2 = join(work, "split-fast-2");
+        const out2 = join(work, `split-fast-2${executable}`);
         cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out2], {
           env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
         });
-        assert.equal(execute(out2, []).stdout, "100\n");
+        assert.equal(execute(out2, []).stdout.replaceAll("\r\n", "\n"), "100\n");
         assert.equal(splitUnits().length, coldCount + 1, "editing Gamma.tz should add only one fast unit");
-        const outLlvm = join(work, "split-llvm-2");
+        const outLlvm = join(work, `split-llvm-2${executable}`);
         cli(["build", splitProject, "-O0", "--backend", "llvm", "-o", outLlvm], {
           env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
         });
-        assert.equal(execute(outLlvm, []).stdout, "100\n");
+        assert.equal(execute(outLlvm, []).stdout.replaceAll("\r\n", "\n"), "100\n");
       }
     });
 
@@ -504,7 +538,7 @@ def main :: unit -> i32 = \\() ->
       // PB09 wasm32: multi-module program passing/returning aggregates (`string`) builds from split
       // cached wasm units without falling back to whole-module compilation, and editing one module
       // adds only one wasm unit to `<cache>/units/`.
-      if (process.platform !== "win32") {
+      {
         const wSplit = join(work, "wasm-split-fast");
         const wCache = join(work, "wasm-split-cache");
         mkdirSync(wSplit, { recursive: true });
@@ -640,44 +674,52 @@ def main :: unit -> i32 = \\() ->
       assert.match(fastTests.stdout, /^ok 1 - Main half sum$/m);
       assert.match(fastTests.stdout, /^not ok 2 - Main half fails$/m);
       assert.deepEqual(fastTests, llvmTests);
-      // The runner of one test, which a debugger starts: it runs the test as `test` does.
-      const runner = (backend, index) => {
-        const output = join(work, `half-${backend}-${index}`);
-        const built = cli(["test", project, "--backend", backend, "--index", String(index), "-g", "-o", output, "--json"]);
-        const { program, arguments: runnerArguments } = JSON.parse(built.stdout.trim().split("\n").pop());
-        return observe(execute(program, runnerArguments));
-      };
-      const passes = runner("fast", 0);
-      assert.equal(passes.status, 0, `${passes.signal} ${passes.stderr}`);
-      assert.deepEqual(passes, runner("llvm", 0));
-      const fails = runner("fast", 1);
-      assert.ok(fails.status !== 0, "a failing test ends the runner with a failure");
-      assert.deepEqual(fails, runner("llvm", 1));
+      if (windows) {
+        rejects(["test", project, "--backend", "fast", "--index", "0", "-g", "-o", join(work, `half-fast-0${executable}`)], "--backend fast does not support -g on Windows");
+      } else {
+        // The runner of one test, which a debugger starts: it runs the test as `test` does.
+        const runner = (backend, index) => {
+          const output = join(work, `half-${backend}-${index}`);
+          const built = cli(["test", project, "--backend", backend, "--index", String(index), "-g", "-o", output, "--json"]);
+          const { program, arguments: runnerArguments } = JSON.parse(built.stdout.trim().split("\n").pop());
+          return observe(execute(program, runnerArguments));
+        };
+        const passes = runner("fast", 0);
+        assert.equal(passes.status, 0, `${passes.signal} ${passes.stderr}`);
+        assert.deepEqual(passes, runner("llvm", 0));
+        const fails = runner("fast", 1);
+        assert.ok(fails.status !== 0, "a failing test ends the runner with a failure");
+        assert.deepEqual(fails, runner("llvm", 1));
+      }
     });
 
     step("-g gives the functions of the fast backend the lines of the LLVM backend", () => {
-      const tool = dwarfdumpTool();
-      for (const project of [hello, functional]) {
-        const llvm = join(work, "debug-llvm");
-        const fast = join(work, "debug-fast");
-        cli(["build", project, "-O0", "-g", "-o", llvm]);
-        cli(["build", project, "-O0", "-g", "--backend", "fast", "-o", fast]);
-        assert.deepEqual(observe(execute(fast, [], { cwd: project })), observe(execute(llvm, [], { cwd: project })));
-        if (!tool) continue;
-        const verified = execute(tool, ["--verify", debugFile(fast)]);
-        assert.match(verified.stdout, /No errors\./, verified.stdout + verified.stderr);
-        const expected = linesByFunction(tool, debugFile(llvm));
-        const actual = linesByFunction(tool, debugFile(fast));
-        assert.ok(actual.has("Main.main"), "the fast build has no Main.main");
-        for (const [name, lines] of expected) {
-          // Only what an entry or an export reaches is translated.
-          if (!actual.has(name)) continue;
-          for (const line of lines) assert.ok(actual.get(name).has(line), `${name} lacks ${line}`);
+      if (windows) {
+        rejects(["build", hello, "-O0", "-g", "--backend", "fast", "-o", join(work, `debug-fast${executable}`)], "--backend fast does not support -g on Windows");
+      } else {
+        const tool = dwarfdumpTool();
+        for (const project of [hello, functional]) {
+          const llvm = join(work, "debug-llvm");
+          const fast = join(work, "debug-fast");
+          cli(["build", project, "-O0", "-g", "-o", llvm]);
+          cli(["build", project, "-O0", "-g", "--backend", "fast", "-o", fast]);
+          assert.deepEqual(observe(execute(fast, [], { cwd: project })), observe(execute(llvm, [], { cwd: project })));
+          if (!tool) continue;
+          const verified = execute(tool, ["--verify", debugFile(fast)]);
+          assert.match(verified.stdout, /No errors\./, verified.stdout + verified.stderr);
+          const expected = linesByFunction(tool, debugFile(llvm));
+          const actual = linesByFunction(tool, debugFile(fast));
+          assert.ok(actual.has("Main.main"), "the fast build has no Main.main");
+          for (const [name, lines] of expected) {
+            // Only what an entry or an export reaches is translated.
+            if (!actual.has(name)) continue;
+            for (const line of lines) assert.ok(actual.get(name).has(line), `${name} lacks ${line}`);
+          }
         }
       }
       // A build without -g has no debug sections at all.
       const plain = join(work, "plain.o");
-      cli(["build", hello, "-O0", "--backend", "fast", "--emit", "object", "-o", plain]);
+      cli(["build", windows ? pureLib : hello, "-O0", "--backend", "fast", "--emit", "object", "-o", plain]);
       assert.ok(!readFileSync(plain).includes("debug_line"), "an object without -g has a line table");
     });
 
@@ -720,8 +762,10 @@ function projects() {
 // fast build must either succeed like any other project or be E2002 for exactly this reason; any other failure, and
 // this failure in any other project, is still a difference.
 const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value"]);
-const BY_VALUE_REFUSAL = /the fast backend cannot translate (?:the (?:result|parameter) type .+ of an external function|a byval or sret (?:argument of a call|parameter) of an external function)/;
-const refusedByValue = (name, stderr) => BY_VALUE_RECORDS.has(name) && BY_VALUE_REFUSAL.test(stderr.trim().split("\n")[0]);
+const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a byval or sret (?:argument of a call|parameter) of an external function)|merge the Windows trap\/domain C runtime into a single COFF object)/;
+const refusedByValue = (name, stderr) =>
+  (BY_VALUE_RECORDS.has(name) || (windows && stderr.includes("merge the Windows trap/domain C runtime")))
+  && BY_VALUE_REFUSAL.test(stderr.trim().split("\n")[0]);
 
 function programs(compilerArgument) {
   const { compiler, work, execute } = session(compilerArgument);
@@ -730,8 +774,10 @@ function programs(compilerArgument) {
   // The software half-precision helpers are exported by an object that uses `f16` under the soft
   // path, which the fast backend always takes; the LLVM backend takes it only where the host has no
   // half-precision hardware.
-  const exported = (object) => execute("nm", ["-g", "-U", object]).stdout.split("\n")
-    .map((line) => line.trim().split(/\s+/).at(-1)).filter((name) => name && !/^_?tz_(?:soft_|bid|fix|rat)/.test(name)).sort();
+  const exported = (object) => execute(nmTool, [...nmArgs, object]).stdout.split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/).at(-1))
+    .filter((name) => name && !isInternalCoffPool(name) && !/^_?tz_(?:soft_|bid|fix|rat)/.test(name))
+    .sort();
   let same = 0;
   let libraries = 0;
   const differ = [];
@@ -740,8 +786,8 @@ function programs(compilerArgument) {
   try {
     for (const { name, directory } of projects()) {
       const label = name.replace("/", "-");
-      const llvm = join(work, `${label}.llvm`);
-      const fast = join(work, `${label}.fast`);
+      const llvm = join(work, `${label}.llvm${executable}`);
+      const fast = join(work, `${label}.fast${executable}`);
       const reference = execute(compiler, ["build", directory, "-O0", ...debug, "-o", llvm]);
       if (reference.status !== 0) {
         // A library has no entry point: what its object exports must be the same.

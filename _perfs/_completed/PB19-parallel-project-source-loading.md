@@ -6,13 +6,13 @@
 | 分類 | ビルド速度（単発 CLI・初回 `serve`・Windows 環境における `load` 段の I/O 高速化） |
 | 優先度 | P2 |
 | 規模 | S（ディレクトリ走査で確定したパス列に対する `ordered_for_each` 並列 `read_source_text` 化） |
-| 依存 | [PB04](_completed/PB04-parallel-frontend.md), [PB06](_completed/PB06-build-server.md) |
+| 依存 | [PB04](PB04-parallel-frontend.md), [PB06](PB06-build-server.md) |
 | 後続 | – |
-| 関連 | [G17](../_features/_completed/G17-incremental-compilation.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) |
-| 状態 | todo |
+| 関連 | [G17](../../_features/_completed/G17-incremental-compilation.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md) |
+| 状態 | done |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（読み込まれる `SourceFile` の集合・順序・エラー報告順序とメッセージを現行の直列読み込みと 1 byte 単位で一致させる内部並列化） |
-| 改善する劣位 | `PB04` で構文解析以降は並列化されたが、`src/driver.rs` の `Project::load_from_root`（`collect_sources` → `read_source_text`）は **1 スレッド直列** のままである。[benchmarks.md](../docs/benchmarks.md#pb06-常駐ビルドサーバーと-watch-モード) の計測のとおり、macOS（Endpoint Security の on-access scan）や Windows（Defender / NTFS）では 1,000 ファイルの直列 `open()` に **280〜640 ms**（初回 `serve` では数秒に達する例もあり、`check` 全体の 30〜45%）かかっている |
+| 改善する劣位 | `PB04` で構文解析以降は並列化されたが、`src/driver.rs` の `Project::load_from_root`（`collect_sources` → `read_source_text`）は **1 スレッド直列** のままである。[benchmarks.md](../../docs/benchmarks.md#pb06-常駐ビルドサーバーと-watch-モード) の計測のとおり、macOS（Endpoint Security の on-access scan）や Windows（Defender / NTFS）では 1,000 ファイルの直列 `open()` に **280〜640 ms**（初回 `serve` では数秒に達する例もあり、`check` 全体の 30〜45%）かかっている |
 | 手本にする既存実装 | 順序保持・先着エラー再現の並列ワーカー: `src/parallel.rs` の `ordered_for_each`（PB04）。配布物ファイルの並列読み込み・ハッシュ: `src/bundle_identity.rs`（`MAX_HASH_THREADS = 8`）。常駐状態の `SourceMemo`: `src/resident.rs` と `src/driver.rs` の `read_source_text`（PB06） |
 | 主な影響ファイル | `src/driver.rs`, `src/resident.rs`, `tests/parallel_frontend.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | PX03 合成 200・1,000 モジュールおよび `examples/hello` の単発 CLI（`--no-server`）における `load` 段の壁時計時間・CPU 時間・最大 RSS（macOS および CI 上での Windows / Linux 動作確認） |
@@ -45,7 +45,7 @@
 
 ## 現状と計測
 
-- [PB06 完了記録](_completed/PB06-build-server.md) の計測（M1 Max）では、`load` 段は 100 モジュールで 4.7 ms、200 モジュールで 8.5〜25.6 ms だが、400 モジュールを超えると OS のセキュリティスキャナの特性で急増し、1,000 モジュールで **475.8〜641.8 ms** を占めている。
+- [PB06 完了記録](PB06-build-server.md) の計測（M1 Max）では、`load` 段は 100 モジュールで 4.7 ms、200 モジュールで 8.5〜25.6 ms だが、400 モジュールを超えると OS のセキュリティスキャナの特性で急増し、1,000 モジュールで **475.8〜641.8 ms** を占めている。
 - `src/bundle_identity.rs` では既に最大 8 スレッドでの並列ファイルオープン＋読み込みを導入しており、スキャナ環境下でも I/O 待ちがスレッド数で綺麗に重なることが実証されている。
 
 ## 変えてはいけない意味
@@ -115,3 +115,15 @@
 
 - **D1（既定案）**: 並列読み込みの閾値は未キャッシュ対象 16 ファイル以上、最大 I/O ワーカー数は 8 とする。
 - **D2（既定案）**: `ResidentState` へのアクセスは呼び出しスレッドのみで行い、`ResidentState` を `Mutex` 化しない。
+
+## 完了記録
+
+- **実装内容**:
+  - `src/driver.rs` に `read_source_uncached` とバッチ並列読み込みヘルパー `read_sources_batch`（未キャッシュ対象 `MIN_PARALLEL_SOURCE_READS = 16` ファイル以上、最大 I/O ワーカー数 `MAX_SOURCE_READ_THREADS = 8`）を実装し、`Project::load_from_root_with` および依存パッケージソース読み込みに接続した。
+  - `resident::is_active()` 時はまず呼び出しスレッド上で `SourceMemo` ヒット分をロックなしで解決し、キャッシュミスしたファイルのみを `parallel::ordered_for_each` ワーカーで並列読み込み・UTF-8 検証・CRLF 正規化した後、辞書順で先着エラー不変条件を保持しながら呼び出しスレッドで `SourceMemo` に登録する構成とした（`started` タイムスタンプは各ファイルの `metadata` 取得前に採取し racily-clean 安全性を維持）。
+- **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較、11 サンプル中央値）**:
+  - 合成 1,000 モジュール `check --no-server` の `load` 段: **132.1 ms → 40.5 ms**（**0.307 倍**、**3.26 倍高速化**）。
+  - 合成 200 モジュール `check --no-server` の `load` 段: **28.4 ms → 9.8 ms**（**0.345 倍**、**2.90 倍高速化**）。
+  - `examples/hello`（閾値 16 未満）: 直列ファストパスを維持し退行ゼロ。
+- **検証**: 複数エラー混在時（シンボリックリンク・サイズ超過・不正 UTF-8）の先着エラー決定性単体テスト（スレッド数 1・2・8）、`ResidentState` 再利用単体テスト、および `tests/parallel_frontend.mjs`・`tests/server.mjs` 全件通過。
+

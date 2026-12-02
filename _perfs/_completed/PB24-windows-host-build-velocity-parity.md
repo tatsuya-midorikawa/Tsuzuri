@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（Windows x64 / ARM64 ホストにおけるデバッグビルド・常駐サーバー・増分コンパイルの全面有効化） |
 | 優先度 | P1 |
 | 規模 | XL（Phase 1 は Windows での PB07 codegen unit 分割と `ResidentState` 有効化、Phase 2 は Named Pipe による `tsuzuri serve` 対応、Phase 3 は x86-64 Windows COFF の `--backend fast` 対応） |
-| 依存 | [PB05](_completed/PB05-fast-debug-backend.md), [PB06](_completed/PB06-build-server.md), [PB07](_completed/PB07-incremental-codegen.md), (PB09) |
+| 依存 | [PB05](PB05-fast-debug-backend.md), [PB06](PB06-build-server.md), [PB07](PB07-incremental-codegen.md), ([PB09](PB09-fast-backend-unit-cache.md)) |
 | 後続 | – |
-| 関連 | [W30](../_features/W30-windows-hardening.md), [PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md), [PB19](PB19-parallel-project-source-loading.md) |
-| 状態 | todo |
+| 関連 | [W30](../../_features/W30-windows-hardening.md), [PB18](PB18-tool-identity-memo-and-parallel-sha256.md), [PB19](PB19-parallel-project-source-loading.md) |
+| 状態 | done（Phase 1–3） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | Phase 1・2 は不要（既に Unix で承認・出荷済みの `TSUZURI_CODEGEN_UNITS` と `tsuzuri serve` を同じ仕様で Windows ホストへ広げる対応）。Phase 3（Windows での `--backend fast` 解禁）は COFF `.pdata` アンワインド表と `i128` ABI の実機／CI 検証通過を条件とする |
 | 改善する劣位 | 現在 Windows ホストでは、① `PB07` の codegen unit 分割（`units::eligible` が `!platform.windows()` で除外）、② `PB06` の常駐サーバー `tsuzuri serve` と `ResidentState` の `SourceMemo` / ダイジェストメモ（Unix ソケット・Unix `ctime` 前提で Windows は `E2000` / 無効）、③ `PB05` の `--backend fast`（Windows は `E2000`）の **3 大ビルド高速化がすべて無効** になっている。プロセス生成と NTFS / Defender ファイルオープンが最も重い Windows こそ、これらの恩恵が最も大きい |
@@ -131,3 +131,17 @@ Windows（x64 および ARM64）上で開発するユーザーに対し、macOS 
 
 - **D1（既定案）**: Windows の `serve` は外部クレートと `unsafe` を避けるため、`127.0.0.1:0` ループバック TCP ＋ `%LOCALAPPDATA%`（または `TSUZURI_SERVER_DIR`）内の 256-bit 認証トークンファイル ＋ `File::try_lock` で実装する（Unix は現行の Unix ドメインソケットを維持する）。
 - **D2（既定案）**: Phase 1 → Phase 2 → Phase 3 の順に進め、万一 Phase 3 の x86-64 COFF ABI で Cranelift 側の制限が見つかった場合でも Phase 1・2 は独立して出荷できるようにする。
+
+## 完了記録
+
+- **最新仕様との整合確認**:
+  - 起票後に Cranelift クレートがワークスペース分離（`crates/tsuzuri-fast-backend`）されていたため、Phase 3 は `crates/tsuzuri-fast-backend/src/{lib,target,abi,ops,lower,call,module}.rs` に対して実装した。また `PB11` の常駐 `std` テンプレート・`ResidentSnapshot` インメモリ増分再検査も Phase 2 の Windows `tsuzuri serve` 解禁と同時にそのまま有効化された。
+- **実装内容（Phase 1–3）**:
+  - **Phase 1（Windows codegen unit 分割解禁）**: `units::eligible` の `!platform.windows()` 制限を撤廃して Windows COFF 上の `TSUZURI_CODEGEN_UNITS=auto|split`（LLVM および Fast バックエンド双方）を有効化した。420 ユニット超のビルド時に `TemporaryDirectory::new` の `fs::canonicalize` 由来 `\\?\` プレフィックスが Clang 内部レスポンスファイル経由で `lld-link` を失敗させていた不具合を発見し、`cache::real_path` に統一して解消した。また `benchmarks/metrics.mjs` の `artifactFingerprint` に PE バイナリの `TimeDateStamp` 正規化を追加し、`scripts/toolchain/clang.rs` の `-c` 転送を複数 IR 入力対応へ拡張した。
+  - **Phase 2（Windows `tsuzuri serve` と常駐インメモリ増分検査解禁）**: `src/resident.rs` の `FileStamp` に NTFS メタデータ（`file_size`, `creation_time`, `last_write_time`）を追加しつつ、タイムスタンプ復元ツールによる誤ヒットを防ぐため stat のみでファイル読取を省略する `STAMP_SHOWS_WRITES`（`SourceMemo` / `DigestMemo`）は Unix 限定のまま維持し、Windows では `ResidentState` によるコンパイラバイナリダイジェスト固定および内容ハッシュ検証を伴う `ResidentSnapshot`（PB11 の `std` 検査テンプレート凍結と増分再検査）を有効化した。`src/server.rs` と `src/main.rs` にて外部クレートおよび `unsafe` を一切追加せず、`127.0.0.1:0` ループバック TCP・`icacls` SDDL 検証による所有者限定ディレクトリ強制（共有ディレクトリの拒否）・トークン書込前の所有者限定 DACL 設定・OS CSPRNG 生成 256-bit トークン定数時間検証・`File::try_lock` 排他ロックによる Windows 常駐ビルドサーバーを実装した。
+  - **Phase 3（x86-64 Windows COFF `--backend fast` 解禁）**: `crates/tsuzuri-fast-backend` において、① Cranelift `unwind_info = "true"` による `UnwindInfo::WindowsX64` からの `.xdata` および `IMAGE_REL_AMD64_ADDR32NB` 再配置付き `.pdata` セクション出力、② PE/COFF 仕様が要求する `IMAGE_COMDAT_SELECT_ANY` シンボルテーブル順序（`SectionSymbol` 直後に外部リーダーシンボル、続いて associative `.xdata`/`.pdata` 定義）、③ Win64 Clang compiler-rt の `XMM0`（`<2 x i64>`）戻り値規約に準拠した `i128` 除算・剰余ヘルパー（`__divti3`・`__udivti3`・`__modti3`・`__umodti3`）呼び出しを実装した。あわせて `.github/workflows/windows.yml` に `codegen_units`・`server`・`fast` 検証ジョブを追加した。
+- **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較）**:
+  - 合成 200 モジュール `check`: 単発 **760.5 ms** → Windows `tsuzuri serve` 経由 **124.1 ms**（**0.163 倍**、**6.13 倍高速化**）。
+  - 合成 200 モジュール `build -O0 --no-cache`: `--backend llvm` **3,113.4 ms** → `--backend fast` **1,864.7 ms**（**0.599 倍**、**1.67 倍高速化**）。
+- **検証**: Windows x86-64 実機上で `tests/codegen_units.mjs` 全 45 ケース、`src/server.rs` 単体テスト全 28 件、`tests/server.mjs` 全セクション（0〜12、3,000 件診断パイプ耐性・クライアント切断・コンパイラバイナリ更新検知を含む）、`tests/fast_backend.rs` 全 13 件、`tests/fast_backend_ops.rs` 全 948 ネイティブ演算＋980 WASM 演算、`tests/fast_backend.mjs`（default / inventory 178 件 / programs 99 件 `differ=0`）がすべて通過。
+

@@ -26,7 +26,7 @@ const execute = (program, args, options = {}) => execFileSync(program, args,
   { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], ...options });
 
 export function skipLargeWasm(modules, target, opt, largeWasm) {
-  return modules > 200 && target === "wasm32" && opt === "O3" && !largeWasm;
+  return modules > 1000 && target === "wasm32" && opt === "O3" && !largeWasm;
 }
 
 export function breakdown(report) {

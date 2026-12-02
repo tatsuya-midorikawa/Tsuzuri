@@ -30,7 +30,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// less than this long after the stamp's time can leave the stamp as it was.
 pub const RACY: Duration = Duration::from_secs(2);
 /// Whether every write to a file changes its stamp, so that a file whose stamp is the same need
-/// not be read: on Unix the status-change time says so, and a program cannot set it back.
+/// not be read: on Unix the status-change time (`ctime`) says so, and a program cannot set it back.
+/// On Windows, `ResidentState` still pins the compiler binary digest and powers `ResidentSnapshot`
+/// (PB11 content-verified incremental re-analysis), while `STAMP_SHOWS_WRITES` remains `false`
+/// because `creation_time` and `last_write_time` can be restored by writers.
 pub(crate) const STAMP_SHOWS_WRITES: bool = cfg!(unix);
 /// The most that a state holds before it drops everything (the sources, the digests).
 pub const MAX_RESIDENT_BYTES: u64 = 1 << 30;
@@ -49,6 +52,10 @@ pub(crate) struct FileStamp {
     identity: (u64, u64),
     #[cfg(unix)]
     changed: (i64, i64),
+    #[cfg(windows)]
+    created: u64,
+    #[cfg(windows)]
+    written: u64,
 }
 
 impl FileStamp {
@@ -63,6 +70,8 @@ impl FileStamp {
     pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
         Self {
             regular: metadata.is_file(),
             len: metadata.len(),
@@ -71,6 +80,10 @@ impl FileStamp {
             identity: (metadata.dev(), metadata.ino()),
             #[cfg(unix)]
             changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(windows)]
+            created: metadata.creation_time(),
+            #[cfg(windows)]
+            written: metadata.last_write_time(),
         }
     }
 
@@ -533,10 +546,15 @@ pub(crate) fn warn(message: &str) {
     }
 }
 
+/// Whether the active state looks up and remembers files by stamp.
+pub(crate) fn caching_enabled() -> bool {
+    STAMP_SHOWS_WRITES && is_active()
+}
+
 /// The time a read begins, when a state is active and a stamp can show every write: `None`
 /// otherwise, and then nothing is looked up or remembered.
 pub(crate) fn clock() -> Option<SystemTime> {
-    (STAMP_SHOWS_WRITES && is_active()).then(SystemTime::now)
+    caching_enabled().then(SystemTime::now)
 }
 
 /// The identity of the compiler that the active state pinned, if it pinned one.

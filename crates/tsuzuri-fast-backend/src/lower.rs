@@ -898,6 +898,13 @@ impl<'w, 'a> Lower<'w, 'a> {
                 let leaves = self.leaves(value)?;
                 self.b.ins().return_(&leaves);
             }
+            RetPlan::Xmm128 => {
+                let value = self.val(val, ty)?;
+                let leaves = self.leaves(value)?;
+                let v0 = self.b.ins().scalar_to_vector(types::I64X2, leaves[0]);
+                let vec_val = self.b.ins().insertlane(v0, leaves[1], 1);
+                self.b.ins().return_(&[vec_val]);
+            }
             RetPlan::Sret => {
                 let Some(pointer) = self.sret else {
                     bail!("a result pointer that was not passed");

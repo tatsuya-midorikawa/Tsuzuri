@@ -1760,23 +1760,29 @@ mod tests {
         // The host and the build of `tsuzuri` decide last, after every option has passed.
         let available = cfg!(all(
             feature = "fast-backend",
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+            any(
+                all(
+                    any(target_os = "macos", target_os = "linux"),
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                ),
+                all(target_os = "windows", target_arch = "x86_64")
+            )
         ));
+        let debug_available = available && !cfg!(target_os = "windows");
         for emit in [Emit::Executable, Emit::Object] {
             let result = BuildOptions { emit, ..fast }.validate();
             assert_eq!(result.is_ok(), available, "{emit:?}: {result:?}");
             if let Err(error) = result {
                 assert_eq!(error.code, "E2000");
             }
-            // `-g` adds the line table and the functions of the program (WP12).
+            // `-g` adds the line table and the functions of the program (WP12; Unix DWARF only).
             let result = BuildOptions {
                 emit,
                 debug_info: true,
                 ..fast
             }
             .validate();
-            assert_eq!(result.is_ok(), available, "{emit:?} -g: {result:?}");
+            assert_eq!(result.is_ok(), debug_available, "{emit:?} -g: {result:?}");
         }
         // The programmatic default is -O3, which the fast backend does not translate.
         let error = BuildOptions {
@@ -1857,8 +1863,13 @@ mod tests {
         };
         let available = cfg!(all(
             feature = "fast-backend",
-            any(target_os = "macos", target_os = "linux"),
-            any(target_arch = "aarch64", target_arch = "x86_64")
+            any(
+                all(
+                    any(target_os = "macos", target_os = "linux"),
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                ),
+                all(target_os = "windows", target_arch = "x86_64")
+            )
         ));
         for emit in [Emit::Wasm, Emit::Object] {
             let result = BuildOptions { emit, ..wasm }.validate();
@@ -3291,6 +3302,52 @@ mod tests {
         assert_eq!(project.source_for(&error).path, Path::new("std/Broken.tz"));
         assert_eq!(project.input(), directory.path.join("Main.tz"));
         directory.close().unwrap();
+    }
+
+    #[test]
+    fn thinlto_native_link_args_distinguishes_msvc_and_mingw_windows_targets() {
+        let opts = BuildOptions {
+            optimization: OptLevel::O3,
+            lto: LtoMode::Thin,
+            cache: false,
+            ..BuildOptions::default()
+        };
+        let msvc = crate::target::Platform::new(
+            crate::target::parse_target("x86_64-pc-windows-msvc")
+                .unwrap()
+                .1,
+        );
+        let mingw = crate::target::Platform::new(
+            crate::target::parse_target("x86_64-pc-windows-gnu")
+                .unwrap()
+                .1,
+        );
+        let msvc_args: Vec<String> =
+            super::super::thinlto_native_link_args(opts, msvc, OsStr::new("clang"), true)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        let mingw_args: Vec<String> =
+            super::super::thinlto_native_link_args(opts, mingw, OsStr::new("clang"), true)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        assert!(
+            msvc_args
+                .iter()
+                .any(|a| a.starts_with("-Wl,/opt:lldltojobs=")),
+            "{msvc_args:?}"
+        );
+        assert!(
+            mingw_args
+                .iter()
+                .any(|a| a.starts_with("-Wl,--thinlto-jobs=")),
+            "{mingw_args:?}"
+        );
+        assert!(
+            !mingw_args.iter().any(|a| a.contains("/opt:lldltojobs")),
+            "{mingw_args:?}"
+        );
     }
 
     #[cfg(unix)]

@@ -245,14 +245,20 @@ fn main() -> ExitCode {
         .position(|pair| pair[0] == "-x" && pair[1] == "ir")
     {
         arguments.drain(language..language + 2);
-        let Some(input) = arguments.iter().position(|argument| {
-            PathBuf::from(argument)
-                .extension()
-                .is_some_and(|extension| extension == "ll")
-        }) else {
+        let inputs: Vec<usize> = arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, argument)| {
+                PathBuf::from(argument)
+                    .extension()
+                    .is_some_and(|extension| extension == "ll" || extension == "bc")
+                    .then_some(idx)
+            })
+            .collect();
+        if inputs.is_empty() {
             eprintln!("missing LLVM IR input");
             return ExitCode::FAILURE;
-        };
+        }
         let mut compilation = Command::new(&clang);
         compilation.args(["-target", &request.llvm, "-x", "ir", "-c"]);
         let mut index = 0;
@@ -281,13 +287,17 @@ fn main() -> ExitCode {
             }
             index += 1;
         }
-        compilation.arg(&arguments[input]);
         if arguments.iter().any(|argument| argument == "-c") {
+            for &idx in &inputs {
+                compilation.arg(&arguments[idx]);
+            }
             if let Some(output) = arguments.iter().position(|argument| argument == "-o") {
                 compilation.arg("-o").arg(&arguments[output + 1]);
             }
             return execute(&mut compilation);
         }
+        let input = inputs[0];
+        compilation.arg(&arguments[input]);
         let directory = env::temp_dir().join(format!(
             "tsuzuri-clang-{}-{}",
             std::process::id(),
@@ -320,10 +330,38 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    let mut thinlto_temp = None;
+    let is_link = !arguments
+        .iter()
+        .any(|argument| argument == "-c" || argument == "-S" || argument == "-E");
+    if is_link && !request.wasm && arguments.iter().any(|arg| arg == "-flto=thin") {
+        let lld = env::var_os("TSUZURI_LLD")
+            .or_else(|| env::var_os("TSUZURI_WASM_LD"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                root.join("bin").join(if cfg!(windows) {
+                    "wasm-ld.exe"
+                } else {
+                    "wasm-ld"
+                })
+            });
+        match lower_distributed_thinlto(&mut arguments, &request.llvm, &clang, &lld) {
+            Ok(dir) => thinlto_temp = dir,
+            Err(code) => {
+                if let Some(directory) = temporary {
+                    let _ = fs::remove_dir_all(directory);
+                }
+                return code;
+            }
+        }
+    }
     // Zig 0.16.0 crashes while linking on ARM64 Windows hosts, so that bundle ships llvm-mingw.
     let mut command = if cfg!(all(windows, target_arch = "aarch64")) && !request.wasm {
         if !(request.llvm.starts_with("aarch64-") && request.llvm.ends_with("-windows-gnu")) {
             if let Some(directory) = temporary {
+                let _ = fs::remove_dir_all(directory);
+            }
+            if let Some(directory) = thinlto_temp {
                 let _ = fs::remove_dir_all(directory);
             }
             eprintln!(
@@ -359,7 +397,589 @@ fn main() -> ExitCode {
     if let Some(directory) = temporary {
         let _ = fs::remove_dir_all(directory);
     }
+    if let Some(directory) = thinlto_temp {
+        let _ = fs::remove_dir_all(directory);
+    }
     result
+}
+
+fn is_bitcode_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    file.read(&mut head).ok() == Some(4)
+        && (head.starts_with(b"BC\xC0\xDE") || head == [0xDE, 0xC0, 0x17, 0x0B])
+}
+
+fn parse_rsp_tokens(text: &str) -> Vec<OsString> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut item = String::new();
+        if ch == '"' {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '"' {
+                    break;
+                }
+                if c == '\\'
+                    && let Some(&next) = chars.peek()
+                    && (next == '"' || next == '\\')
+                {
+                    item.push(chars.next().unwrap());
+                    continue;
+                }
+                item.push(c);
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                item.push(chars.next().unwrap());
+            }
+        }
+        if !item.is_empty() {
+            out.push(OsString::from(item));
+        }
+    }
+    out
+}
+
+fn sha256_bytes(chunks: &[&[u8]]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let compress = |state: &mut [u32; 8], block: &[u8; 64]| {
+        let mut w = [0u32; 64];
+        for (i, word) in w.iter_mut().take(16).enumerate() {
+            *word = u32::from_be_bytes([
+                block[4 * i],
+                block[4 * i + 1],
+                block[4 * i + 2],
+                block[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    };
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
+    let mut total_bits = 0u64;
+    for chunk in chunks {
+        total_bits = total_bits.wrapping_add((chunk.len() as u64) * 8);
+        let mut src = *chunk;
+        while !src.is_empty() {
+            let take = (64 - buf_len).min(src.len());
+            buf[buf_len..buf_len + take].copy_from_slice(&src[..take]);
+            buf_len += take;
+            src = &src[take..];
+            if buf_len == 64 {
+                compress(&mut state, &buf);
+                buf_len = 0;
+            }
+        }
+    }
+    buf[buf_len] = 0x80;
+    buf_len += 1;
+    if buf_len > 56 {
+        buf[buf_len..64].fill(0);
+        compress(&mut state, &buf);
+        buf_len = 0;
+    }
+    buf[buf_len..56].fill(0);
+    buf[56..64].copy_from_slice(&total_bits.to_be_bytes());
+    compress(&mut state, &buf);
+    let mut out = [0u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn prune_distributed_thinlto_if_due(dir: &std::path::Path) {
+    const PRUNE_INTERVAL_SECS: u64 = 10 * 60;
+    const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+    const MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+    const STALE_TMP_SECS: u64 = 60 * 60;
+
+    let marker = dir.join(".dt-evicted");
+    let due = fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_none_or(|age| age.as_secs() >= PRUNE_INTERVAL_SECS);
+    if !due {
+        return;
+    }
+    let _ = fs::write(&marker, b"");
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut objects: Vec<(u64, PathBuf, u64)> = Vec::new();
+    let mut total = 0u64;
+    for entry in read_dir.flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        if name.starts_with("dt-") && name.contains(".tmp.") {
+            if now.saturating_sub(modified) > STALE_TMP_SECS {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if name.starts_with("dt-") && name.ends_with(".o") {
+            let size = meta.len();
+            total = total.saturating_add(size);
+            objects.push((modified, path, size));
+        }
+    }
+    if total <= MAX_BYTES
+        && objects
+            .iter()
+            .all(|(used, _, _)| now.saturating_sub(*used) <= MAX_AGE_SECS)
+    {
+        return;
+    }
+    objects.sort_by_key(|a| a.0);
+    for (used, path, size) in objects {
+        if total <= MAX_BYTES && now.saturating_sub(used) <= MAX_AGE_SECS {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Distributed ThinLTO for the bundled toolchain (PB13 Phase 2): generates `.thinlto.bc` summaries
+/// and `.imports` lists via the bundled multicall LLD (`wasm-ld -flavor gnu|darwin|link`), compiles
+/// each bitcode unit to a native `.o` in parallel via bundled `clang -fthinlto-index=...` (caching
+/// native `.o` artifacts in `<cache>/thinlto/`), and rewrites `arguments` so `zig cc` only links
+/// native `.o` files.
+pub fn lower_distributed_thinlto(
+    arguments: &mut Vec<OsString>,
+    llvm_target: &str,
+    clang: &std::path::Path,
+    lld: &std::path::Path,
+) -> Result<Option<PathBuf>, ExitCode> {
+    let mut jobs = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(16);
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut expanded: Vec<OsString> = Vec::with_capacity(arguments.len());
+    for arg in arguments.drain(..) {
+        if let Some(s) = arg.to_str() {
+            if s == "-flto=thin" || s.starts_with("-Wl,--thinlto-cache-policy=") {
+                continue;
+            }
+            if let Some(rest) = s.strip_prefix("-Wl,--thinlto-jobs=") {
+                if let Ok(parsed) = rest.parse::<usize>()
+                    && parsed >= 1
+                {
+                    jobs = parsed;
+                }
+                continue;
+            }
+            if let Some(rest) = s.strip_prefix("-Wl,--thinlto-cache-dir=") {
+                if !rest.is_empty() {
+                    cache_dir = Some(PathBuf::from(rest));
+                }
+                continue;
+            }
+            if let Some(rsp) = s.strip_prefix('@')
+                && let Ok(text) = fs::read_to_string(rsp)
+            {
+                expanded.extend(parse_rsp_tokens(&text));
+                continue;
+            }
+        }
+        expanded.push(arg);
+    }
+
+    let mut bc_indices: Vec<usize> = Vec::new();
+    let mut native_objs: Vec<PathBuf> = Vec::new();
+    let mut skip_next = false;
+    for (idx, arg) in expanded.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "-o" || arg == "-L" || arg == "-l" || arg == "-F" || arg == "-framework" {
+            skip_next = true;
+            continue;
+        }
+        if arg.to_string_lossy().starts_with('-') {
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        if is_bitcode_file(&path) {
+            bc_indices.push(idx);
+        } else if path.is_file() {
+            let abs = if path.is_absolute() {
+                path
+            } else {
+                env::current_dir().map_or_else(|_| path.clone(), |cwd| cwd.join(&path))
+            };
+            native_objs.push(abs);
+        }
+    }
+    if bc_indices.is_empty() {
+        *arguments = expanded;
+        return Ok(None);
+    }
+
+    let mut codegen_flags: Vec<OsString> = Vec::new();
+    for arg in &expanded {
+        let s = arg.to_string_lossy();
+        if s.starts_with("-O")
+            || s.starts_with("-m")
+            || s == "-g"
+            || s == "-fPIC"
+            || s == "-ffunction-sections"
+            || s == "-fdata-sections"
+        {
+            codegen_flags.push(arg.clone());
+        }
+    }
+
+    let dist_dir = env::temp_dir().join(format!(
+        "tsuzuri-dist-thinlto-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    if let Err(error) = fs::create_dir_all(&dist_dir) {
+        eprintln!("cannot create ThinLTO staging directory: {error}");
+        return Err(ExitCode::FAILURE);
+    }
+
+    let unit_count = bc_indices.len();
+    let mut staged_names: Vec<String> = Vec::with_capacity(unit_count);
+    let mut bc_digests: Vec<[u8; 32]> = Vec::with_capacity(unit_count);
+    for (unit_idx, &arg_idx) in bc_indices.iter().enumerate() {
+        let name = format!("b{unit_idx:05}.bc");
+        let dst = dist_dir.join(&name);
+        let bytes = match fs::read(&expanded[arg_idx]) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&dist_dir);
+                eprintln!("cannot read ThinLTO unit: {error}");
+                return Err(ExitCode::FAILURE);
+            }
+        };
+        bc_digests.push(sha256_bytes(&[&bytes]));
+        if let Err(error) = fs::write(&dst, &bytes) {
+            let _ = fs::remove_dir_all(&dist_dir);
+            eprintln!("cannot stage ThinLTO unit: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+        staged_names.push(name);
+    }
+
+    let mut index_cmd = Command::new(lld);
+    index_cmd.current_dir(&dist_dir);
+    if llvm_target.contains("apple-macosx") {
+        let ver = llvm_target
+            .split("macosx")
+            .nth(1)
+            .unwrap_or("12.0.0")
+            .split('.')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(".");
+        index_cmd.args([
+            "-flavor",
+            "darwin",
+            "-arch",
+            "arm64",
+            "-platform_version",
+            "macos",
+            &ver,
+            &ver,
+            "--thinlto-index-only",
+            "--thinlto-emit-imports-files",
+            "-undefined",
+            "dynamic_lookup",
+            "-e",
+            "_main",
+        ]);
+    } else if llvm_target.contains("windows") {
+        let machine = if llvm_target.starts_with("aarch64") {
+            "/machine:arm64"
+        } else {
+            "/machine:x64"
+        };
+        index_cmd.args([
+            "-flavor",
+            "link",
+            machine,
+            "/lldmingw",
+            "/force:unresolved",
+            "/entry:main",
+            "/thinlto-index-only",
+            "/thinlto-emit-imports-files",
+        ]);
+    } else {
+        index_cmd.args([
+            "-flavor",
+            "gnu",
+            "--thinlto-index-only",
+            "--thinlto-emit-imports-files",
+            "--unresolved-symbols=ignore-all",
+            "-e",
+            "main",
+        ]);
+    }
+    for name in &staged_names {
+        index_cmd.arg(name);
+    }
+    for obj in &native_objs {
+        index_cmd.arg(obj);
+    }
+    let idx_code = execute(&mut index_cmd);
+    if idx_code != ExitCode::SUCCESS {
+        let _ = fs::remove_dir_all(&dist_dir);
+        return Err(idx_code);
+    }
+
+    let clang_sig = fs::metadata(clang)
+        .ok()
+        .and_then(|m| {
+            let mtime = m
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some(format!("{}:{mtime}", m.len()))
+        })
+        .unwrap_or_default();
+    if let Some(dir) = &cache_dir {
+        let _ = fs::create_dir_all(dir);
+    }
+
+    let workers = jobs.min(unit_count).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let failed = &failed;
+            let staged_names = &staged_names;
+            let bc_digests = &bc_digests;
+            let codegen_flags = &codegen_flags;
+            let dist_dir = &dist_dir;
+            let cache_dir = cache_dir.as_deref();
+            let clang_sig = clang_sig.as_bytes();
+            scope.spawn(move || {
+                loop {
+                    if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= unit_count {
+                        break;
+                    }
+                    let bc_name = &staged_names[i];
+                    let idx_name = format!("{bc_name}.thinlto.bc");
+                    let imp_name = format!("{bc_name}.imports");
+                    let obj_path = dist_dir.join(format!("b{i:05}.o"));
+
+                    let mut cache_file: Option<PathBuf> = None;
+                    if let Some(cdir) = cache_dir
+                        && let Ok(idx_bytes) = fs::read(dist_dir.join(&idx_name))
+                    {
+                        let mut parts: Vec<Vec<u8>> = vec![
+                            b"dist-thinlto-v1".to_vec(),
+                            llvm_target.as_bytes().to_vec(),
+                            clang_sig.to_vec(),
+                            bc_digests[i].to_vec(),
+                            idx_bytes,
+                        ];
+                        for f in codegen_flags {
+                            parts.push(f.as_encoded_bytes().to_vec());
+                        }
+                        if let Ok(imp_text) = fs::read_to_string(dist_dir.join(&imp_name)) {
+                            for line in imp_text.lines() {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let fname = std::path::Path::new(trimmed)
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or(trimmed);
+                                if let Some(pos) = staged_names.iter().position(|n| n == fname) {
+                                    parts.push(bc_digests[pos].to_vec());
+                                } else if let Ok(imp_bytes) = fs::read(dist_dir.join(trimmed)) {
+                                    parts.push(sha256_bytes(&[&imp_bytes]).to_vec());
+                                }
+                            }
+                        }
+                        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+                        let digest = sha256_bytes(&refs);
+                        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                        let entry = cdir.join(format!("dt-{hex}.o"));
+                        if entry.is_file() && fs::copy(&entry, &obj_path).is_ok() {
+                            if let Ok(file) = fs::OpenOptions::new().write(true).open(&entry) {
+                                let _ = file.set_modified(SystemTime::now());
+                            }
+                            continue;
+                        }
+                        cache_file = Some(entry);
+                    }
+
+                    let mut cc = Command::new(clang);
+                    cc.current_dir(dist_dir)
+                        .args(["-target", llvm_target])
+                        .args(codegen_flags)
+                        .args([
+                            "-x",
+                            "ir",
+                            bc_name,
+                            &format!("-fthinlto-index={idx_name}"),
+                            "-Wno-unused-command-line-argument",
+                            "-Wno-override-module",
+                            "-c",
+                            "-o",
+                        ])
+                        .arg(&obj_path);
+                    if execute(&mut cc) != ExitCode::SUCCESS
+                        || !obj_path.metadata().is_ok_and(|m| m.len() > 0)
+                    {
+                        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    if let Some(entry) = cache_file {
+                        let tmp = entry.with_extension(format!("tmp.{}.{i}", std::process::id()));
+                        if fs::copy(&obj_path, &tmp).is_ok() {
+                            let _ = fs::rename(&tmp, &entry);
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if failed.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = fs::remove_dir_all(&dist_dir);
+        return Err(ExitCode::FAILURE);
+    }
+    if let Some(cdir) = &cache_dir {
+        prune_distributed_thinlto_if_due(cdir);
+    }
+
+    if unit_count > 64 {
+        let rsp_path = dist_dir.join("native-units.rsp");
+        let mut rsp_text = String::new();
+        for i in 0..unit_count {
+            let p = dist_dir.join(format!("b{i:05}.o"));
+            rsp_text.push('"');
+            for ch in p.to_string_lossy().chars() {
+                if cfg!(windows) && ch == '\\' {
+                    rsp_text.push('/');
+                } else {
+                    if matches!(ch, '\\' | '"') {
+                        rsp_text.push('\\');
+                    }
+                    rsp_text.push(ch);
+                }
+            }
+            rsp_text.push_str("\"\n");
+        }
+        if let Err(error) = fs::write(&rsp_path, rsp_text) {
+            let _ = fs::remove_dir_all(&dist_dir);
+            eprintln!("cannot write native response file: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+        let first_bc = bc_indices[0];
+        let bc_set: std::collections::HashSet<usize> = bc_indices.into_iter().collect();
+        let mut rebuilt = Vec::with_capacity(expanded.len());
+        for (idx, arg) in expanded.into_iter().enumerate() {
+            if idx == first_bc {
+                let mut at = OsString::from("@");
+                at.push(&rsp_path);
+                rebuilt.push(at);
+            } else if !bc_set.contains(&idx) {
+                rebuilt.push(arg);
+            }
+        }
+        *arguments = rebuilt;
+    } else {
+        for (unit_idx, &arg_idx) in bc_indices.iter().enumerate() {
+            expanded[arg_idx] = dist_dir.join(format!("b{unit_idx:05}.o")).into_os_string();
+        }
+        *arguments = expanded;
+    }
+    Ok(Some(dist_dir))
 }
 
 fn execute(command: &mut Command) -> ExitCode {

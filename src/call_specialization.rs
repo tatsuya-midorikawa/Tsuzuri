@@ -26,7 +26,7 @@ pub(super) enum Drain {
 }
 
 pub(super) struct Specializations {
-    pub eligible: Vec<BTreeSet<usize>>,
+    pub eligible: std::sync::Arc<Vec<BTreeSet<usize>>>,
     pub requests: Vec<Specialization>,
     keys: BTreeMap<Specialization, usize>,
     readable: BTreeMap<ClosureTarget, bool>,
@@ -80,7 +80,20 @@ impl Specializations {
             }
         }
         Self {
-            eligible,
+            eligible: std::sync::Arc::new(eligible),
+            requests: Vec::new(),
+            keys: BTreeMap::new(),
+            readable: BTreeMap::new(),
+            refused: false,
+            next: 0,
+            pending: Vec::new(),
+            scheduled: 0,
+        }
+    }
+
+    pub fn worker_clone(&self) -> Self {
+        Self {
+            eligible: std::sync::Arc::clone(&self.eligible),
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
@@ -127,6 +140,14 @@ impl Specializations {
     /// Whether a request found the budget spent, so that some call keeps its generic path.
     pub fn exhausted(&self) -> bool {
         self.refused
+    }
+
+    pub fn request_symbol(&mut self, globals: &mut Globals, key: Specialization) -> Option<String> {
+        if let Some(deferred) = &mut globals.deferred {
+            let slot = deferred.push(DeferredOp::Specialization(key));
+            return Some(format!("@tz.specialized.\x1f{slot}\x1f"));
+        }
+        self.request(key).map(|id| format!("@tz.specialized.{id}"))
     }
 
     /// The next requested worker to emit, with its id.

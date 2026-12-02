@@ -85,6 +85,8 @@ impl Options {
 /// Reads every function of the module without lowering it. It is the translator's front end alone:
 /// the tests use it to see that every IR the compiler and the runtime produce is understood.
 pub fn read_module(ir: &str) -> Result<ReadStats, Diagnostic> {
+    let normalized = module::strip_coff_comdats(ir);
+    let ir = normalized.as_ref();
     let module = module::scan(ir).map_err(Failure::into_diagnostic)?;
     let reachable = module.reachable();
     let mut cx = func::Cx {
@@ -188,6 +190,8 @@ struct Compiled {
     relocs: Vec<ModuleReloc>,
     /// With `-g`: where the code came from, for a function that has a `!dbg` subprogram.
     lines: Option<debug::FunctionLines>,
+    /// Win64 `.xdata` `UNWIND_INFO` bytes when targeting COFF (`unwind_info = true`).
+    win64_unwind: Option<Vec<u8>>,
 }
 
 struct State {
@@ -200,22 +204,31 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-fn object_linkage(linkage: Linkage, defined: bool) -> ObjectLinkage {
+fn object_linkage(linkage: Linkage, defined: bool, format: Format) -> ObjectLinkage {
     if !defined {
         return ObjectLinkage::Import;
     }
     match linkage {
         Linkage::Local => ObjectLinkage::Local,
         Linkage::External => ObjectLinkage::Export,
+        // `object::write::coff` writes `IMAGE_SYM_CLASS_WEAK_EXTERNAL` without an aux record when
+        // `symbol.weak` is set; COFF weak definitions use `IMAGE_COMDAT_SELECT_ANY` on an external symbol.
+        Linkage::Weak if format == Format::Coff => ObjectLinkage::Export,
         Linkage::Weak => ObjectLinkage::Preemptible,
     }
 }
 
 fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> Res<Vec<u8>> {
+    let normalized = module::strip_coff_comdats(ir);
+    let ir = normalized.as_ref();
     let target = Target::new(platform)?;
     let isa = target.isa(verify)?;
     let scan = Phase::start("backend.scan");
-    let module = module::scan(ir)?;
+    let module = module::scan_for(
+        ir,
+        8,
+        target.format == Format::Coff && target.arch == target::Arch::X86_64,
+    )?;
     let needed = module.reachable();
     let tail = module.tail_functions(&needed);
     let types = Types::overlay(&module.types, ir);
@@ -262,7 +275,9 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                 // whereas `weak hidden` runtime helpers (`@__multi3`, etc.) keep the platform C ABI.
                 let split_internal =
                     sym.hidden && sym.linkage != Linkage::Weak && name.starts_with("tz.");
-                let external = *header != module::SYNTHETIC
+                let synthetic_internal =
+                    *header == module::SYNTHETIC && target.format != Format::Coff;
+                let external = !synthetic_internal
                     && !split_internal
                     && (sym.linkage != Linkage::Local || !defined);
                 if external && sig.indirect {
@@ -276,13 +291,39 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                     .and_then(Result::ok);
                 // A function without a plan for the tail convention keeps the plain one: the calls
                 // of it, and its own, are ordinary calls.
+                let win64_i128_helper = target.format == Format::Coff
+                    && target.arch == target::Arch::X86_64
+                    && matches!(
+                        sym.name,
+                        "__multi3"
+                            | "__udivti3"
+                            | "__umodti3"
+                            | "__udivmodti4"
+                            | "__divti3"
+                            | "__modti3"
+                            | "__ashlti3"
+                            | "__lshrti3"
+                            | "__ashrti3"
+                    );
                 let abi = match abi {
                     Some(abi) => abi,
-                    None => abi::plan(&types, &target, sig.ret, sig.ret_ext, &sig.params, external)
-                        .map_err(|failure| failure.in_function(sym.name))?,
+                    None => abi::plan_with_win64_xmm128(
+                        &types,
+                        &target,
+                        sig.ret,
+                        sig.ret_ext,
+                        &sig.params,
+                        external,
+                        win64_i128_helper,
+                    )
+                    .map_err(|failure| failure.in_function(sym.name))?,
                 };
                 let function = object
-                    .declare_function(&name, object_linkage(sym.linkage, defined), &abi.sig)
+                    .declare_function(
+                        &name,
+                        object_linkage(sym.linkage, defined, target.format),
+                        &abi.sig,
+                    )
                     .map_err(|error| Failure::new(format!("the symbol @{}: {error}", sym.name)))?;
                 infos.push(SymInfo {
                     class: SymClass::Function(Box::new(abi)),
@@ -301,12 +342,18 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
             } => {
                 let defined = init.is_some();
                 let data = object
-                    .declare_data(&name, object_linkage(sym.linkage, defined), !constant, *tls)
+                    .declare_data(
+                        &name,
+                        object_linkage(sym.linkage, defined, target.format),
+                        !constant,
+                        *tls,
+                    )
                     .map_err(|error| Failure::new(format!("the symbol @{}: {error}", sym.name)))?;
                 infos.push(SymInfo {
                     class: SymClass::Data { tls: *tls },
                     id: data.as_u32(),
-                    colocated: defined && (sym.linkage != Linkage::Weak || sym.hidden),
+                    colocated: (defined && (sym.linkage != Linkage::Weak || sym.hidden))
+                        || (target.format == Format::Coff && name == "__ImageBase"),
                 });
                 if defined {
                     globals.push(id as u32);
@@ -331,6 +378,7 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
     let workers = parallelism.workers(work.len(), 8);
     let mut failure: Option<Failure> = None;
     let mut lines: Vec<debug::FunctionLines> = Vec::new();
+    let mut coff_unwinds: Vec<(u32, u32, Vec<u8>)> = Vec::new();
     ordered_for_each(
         work.len(),
         workers,
@@ -339,7 +387,9 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         |index| compile_function(&shared, index),
         |index, item| match item.get() {
             Ok(compiled) => {
-                let id = FuncId::from_u32(infos[work[index] as usize].id);
+                let sym_id = work[index];
+                let id = FuncId::from_u32(infos[sym_id as usize].id);
+                let code_len = compiled.bytes.len() as u32;
                 match object.define_function_bytes(
                     id,
                     compiled.alignment,
@@ -348,6 +398,9 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                 ) {
                     Ok(()) => {
                         lines.extend(compiled.lines);
+                        if let Some(xdata) = compiled.win64_unwind {
+                            coff_unwinds.push((sym_id, code_len, xdata));
+                        }
                         ControlFlow::Continue(())
                     }
                     Err(error) => {
@@ -393,9 +446,10 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         );
         description.set_align(u64::from(*align).max(natural).max(1));
         match init {
-            // Mach-O has no weak definitions in zerofill sections: Clang writes the zeros out.
+            // Mach-O and COFF COMDATs need initialized sections rather than zerofill/BSS.
             data::Init::Zero(size)
-                if sym.linkage == Linkage::Weak && target.format == Format::MachO =>
+                if sym.linkage == Linkage::Weak
+                    && matches!(target.format, Format::MachO | Format::Coff) =>
             {
                 description.define(vec![0; size as usize].into_boxed_slice());
             }
@@ -451,6 +505,11 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         product.object.symbol_mut(symbol).scope =
             cranelift_object::object::write::SymbolScope::Linkage;
     }
+    let coff_weak_pairs = if target.format == Format::Coff {
+        emit_coff_unwind_and_comdats(&mut product, &module, &needed, &infos, &coff_unwinds)?
+    } else {
+        Vec::new()
+    };
     if target.format == Format::MachO {
         // Without a platform load command the linker warns that it assumes macOS.
         let mut version = cranelift_object::object::write::MachOBuildVersion::default();
@@ -467,9 +526,12 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         let _debug_phase = Phase::start("backend.debug");
         debug::write(&mut product, module.text, &lines, target.format)?;
     }
-    let bytes = product
+    let mut bytes = product
         .emit()
         .map_err(|error| Failure::new(format!("the object writer: {error}")))?;
+    if !coff_weak_pairs.is_empty() {
+        patch_coff_weak_externals(&mut bytes, &coff_weak_pairs)?;
+    }
     drop(object_phase);
     Ok(bytes)
 }
@@ -567,10 +629,317 @@ fn compile_in(shared: &Shared<'_>, state: &mut State, id: u32) -> Res<Compiled> 
             .map(|run| (run.start, run.loc.bits()))
             .collect(),
     });
+    let win64_unwind = if shared.target.format == Format::Coff {
+        match code
+            .create_unwind_info(&*shared.isa)
+            .map_err(|error| Failure::new(format!("unwind info: {error:?}")))?
+        {
+            Some(cranelift_codegen::isa::unwind::UnwindInfo::WindowsX64(unwind)) => {
+                let mut buf = vec![0u8; unwind.emit_size()];
+                unwind.emit(&mut buf);
+                Some(buf)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     Ok(Compiled {
         bytes,
         alignment,
         relocs,
         lines,
+        win64_unwind,
     })
+}
+
+fn emit_coff_unwind_and_comdats(
+    product: &mut cranelift_object::ObjectProduct,
+    module: &Module<'_>,
+    needed: &[bool],
+    infos: &[SymInfo],
+    coff_unwinds: &[(u32, u32, Vec<u8>)],
+) -> Res<Vec<(Vec<u8>, Vec<u8>)>> {
+    use cranelift_object::object::write::{
+        Comdat, Relocation, SectionId, SymbolId, SymbolScope, SymbolSection,
+    };
+    use cranelift_object::object::{
+        ComdatKind, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind, SymbolKind,
+    };
+
+    // Match W39 (`src/llvm.rs:502-509`): each weak definition's section gets an external COMDAT
+    // fallback leader `tz.weak.<name>` (placed immediately after `section_symbol(sec_id)` as PE/COFF
+    // requires), while the pre-declared public symbol `<name>` becomes an undefined symbol that
+    // `patch_coff_weak_externals` upgrades to `IMAGE_SYM_CLASS_WEAK_EXTERNAL` (`SEARCH_ALIAS`)
+    // linked to `tz.weak.<name>`. Keeping intra-object relocations pointed at `<name>` lets a strong
+    // host definition (such as `tsuzuri_free` or `runtime.o`) override the weak fallback cleanly
+    // while multiple Tsuzuri objects still coalesce `tz.weak.<name>` without `LNK1227`.
+    let mut weak_leaders: std::collections::HashMap<u32, (SymbolId, SectionId)> =
+        std::collections::HashMap::new();
+    let mut weak_pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for (id, sym) in module.syms.iter().enumerate() {
+        if !needed[id] || sym.linkage != Linkage::Weak || !sym.is_defined() {
+            continue;
+        }
+        let orig_sym = match &sym.kind {
+            SymKind::Function { .. } => product.function_symbol(FuncId::from_u32(infos[id].id)),
+            SymKind::Global { .. } => product.data_symbol(DataId::from_u32(infos[id].id)),
+            SymKind::Unsupported(_) => continue,
+        };
+        let SymbolSection::Section(sec_id) = product.object.symbol(orig_sym).section else {
+            continue;
+        };
+        let (public_name, fallback_symbol) = {
+            let cur = product.object.symbol(orig_sym);
+            let mut fallback_name = Vec::with_capacity(b"tz.weak.".len() + cur.name.len());
+            fallback_name.extend_from_slice(b"tz.weak.");
+            fallback_name.extend_from_slice(&cur.name);
+            (
+                cur.name.clone(),
+                cranelift_object::object::write::Symbol {
+                    name: fallback_name,
+                    value: cur.value,
+                    size: cur.size,
+                    kind: cur.kind,
+                    scope: SymbolScope::Linkage,
+                    weak: false,
+                    section: cur.section,
+                    flags: cur.flags,
+                },
+            )
+        };
+        {
+            let pub_sym = product.object.symbol_mut(orig_sym);
+            pub_sym.value = 0;
+            pub_sym.size = 0;
+            pub_sym.kind = SymbolKind::Data;
+            pub_sym.scope = SymbolScope::Linkage;
+            pub_sym.weak = false;
+            pub_sym.section = SymbolSection::Undefined;
+        }
+        let fallback_name = fallback_symbol.name.clone();
+        let _ = product.object.section_symbol(sec_id);
+        let leader = product.object.add_symbol(fallback_symbol);
+        weak_leaders.insert(id as u32, (leader, sec_id));
+        weak_pairs.push((public_name, fallback_name));
+    }
+
+    let mut unwind_sections: std::collections::HashMap<u32, [SectionId; 2]> =
+        std::collections::HashMap::with_capacity(coff_unwinds.len());
+    for (sym_id, code_len, xdata) in coff_unwinds {
+        let func_sym = weak_leaders
+            .get(sym_id)
+            .map(|&(leader, _)| leader)
+            .unwrap_or_else(|| {
+                product.function_symbol(FuncId::from_u32(infos[*sym_id as usize].id))
+            });
+        let xdata_sec =
+            product
+                .object
+                .add_section(Vec::new(), b".xdata".to_vec(), SectionKind::ReadOnlyData);
+        let xdata_sym = product.object.section_symbol(xdata_sec);
+        product.object.set_section_data(xdata_sec, xdata.clone(), 4);
+
+        let pdata_sec =
+            product
+                .object
+                .add_section(Vec::new(), b".pdata".to_vec(), SectionKind::ReadOnlyData);
+        let _pdata_sym = product.object.section_symbol(pdata_sec);
+        product.object.set_section_data(pdata_sec, vec![0u8; 12], 4);
+
+        let flags = RelocationFlags::Generic {
+            kind: RelocationKind::ImageOffset,
+            encoding: RelocationEncoding::Generic,
+            size: 32,
+        };
+        for (offset, symbol, addend) in [
+            (0u64, func_sym, 0i64),
+            (4u64, func_sym, i64::from(*code_len)),
+            (8u64, xdata_sym, 0i64),
+        ] {
+            product
+                .object
+                .add_relocation(
+                    pdata_sec,
+                    Relocation {
+                        offset,
+                        symbol,
+                        addend,
+                        flags,
+                    },
+                )
+                .map_err(|error| Failure::new(format!("the COFF .pdata relocation: {error}")))?;
+        }
+        unwind_sections.insert(*sym_id, [xdata_sec, pdata_sec]);
+    }
+
+    for (id, sym) in module.syms.iter().enumerate() {
+        if !needed[id] || sym.linkage != Linkage::Weak || !sym.is_defined() {
+            continue;
+        }
+        let Some(&(leader, sec_id)) = weak_leaders.get(&(id as u32)) else {
+            continue;
+        };
+        let mut sections = vec![sec_id];
+        if let Some(extra) = unwind_sections.get(&(id as u32)) {
+            sections.extend_from_slice(extra);
+        }
+        product.object.add_comdat(Comdat {
+            kind: ComdatKind::Any,
+            symbol: leader,
+            sections,
+        });
+    }
+    Ok(weak_pairs)
+}
+
+fn coff_symbol_name<'a>(bytes: &'a [u8], strtab_off: usize, slot: &'a [u8]) -> Res<&'a [u8]> {
+    if slot[0..4] == [0, 0, 0, 0] {
+        let off = u32::from_le_bytes(slot[4..8].try_into().unwrap()) as usize;
+        let start = strtab_off
+            .checked_add(off)
+            .filter(|&pos| pos < bytes.len())
+            .ok_or_else(|| Failure::new("invalid COFF string table offset"))?;
+        let end = bytes[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(bytes.len(), |pos| start + pos);
+        Ok(&bytes[start..end])
+    } else {
+        let end = slot[0..8].iter().position(|&b| b == 0).unwrap_or(8);
+        Ok(&slot[0..end])
+    }
+}
+
+/// Converts each undefined public symbol in `weak_pairs` (`(public, fallback)`) into a PE/COFF
+/// `IMAGE_SYM_CLASS_WEAK_EXTERNAL` (`0x69`) record with one `AuxWeakExternal` record pointing at
+/// its `tz.weak.<name>` COMDAT leader (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS = 3`), updating section
+/// relocation symbol indices to match the inserted auxiliary records.
+fn patch_coff_weak_externals(bytes: &mut Vec<u8>, weak_pairs: &[(Vec<u8>, Vec<u8>)]) -> Res<()> {
+    const IMAGE_SYM_CLASS_EXTERNAL: u8 = 2;
+    const IMAGE_SYM_CLASS_WEAK_EXTERNAL: u8 = 0x69;
+    const IMAGE_WEAK_EXTERN_SEARCH_ALIAS: u32 = 3;
+    const IMAGE_SCN_LNK_NRELOC_OVFL: u32 = 0x0100_0000;
+
+    if bytes.len() < 20 {
+        bail!("truncated COFF header");
+    }
+    let num_sections = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+    let symtab_off = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let num_syms = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let strtab_off = symtab_off
+        .checked_add(
+            num_syms
+                .checked_mul(18)
+                .ok_or_else(|| Failure::new("COFF symbol overflow"))?,
+        )
+        .ok_or_else(|| Failure::new("COFF symbol table out of range"))?;
+    if symtab_off < 20 + num_sections * 40 || strtab_off + 4 > bytes.len() {
+        bail!("invalid COFF layout");
+    }
+
+    let weak_map: std::collections::HashMap<&[u8], &[u8]> = weak_pairs
+        .iter()
+        .map(|(pub_name, fb_name)| (pub_name.as_slice(), fb_name.as_slice()))
+        .collect();
+
+    let mut new_index = vec![0u32; num_syms];
+    let mut is_weak_primary = vec![false; num_syms];
+    let mut leader_new_index: std::collections::HashMap<Vec<u8>, u32> =
+        std::collections::HashMap::with_capacity(weak_pairs.len());
+
+    let mut old_idx = 0usize;
+    let mut cur_new_idx = 0u32;
+    while old_idx < num_syms {
+        let slot = &bytes[symtab_off + old_idx * 18..symtab_off + (old_idx + 1) * 18];
+        let aux = slot[17] as usize;
+        let name = coff_symbol_name(bytes, strtab_off, slot)?;
+        let section_num = i16::from_le_bytes([slot[12], slot[13]]);
+        let storage_class = slot[16];
+        new_index[old_idx] = cur_new_idx;
+        let promote_weak = section_num == 0
+            && storage_class == IMAGE_SYM_CLASS_EXTERNAL
+            && aux == 0
+            && weak_map.contains_key(name);
+        if section_num > 0 && storage_class == IMAGE_SYM_CLASS_EXTERNAL {
+            leader_new_index.insert(name.to_vec(), cur_new_idx);
+        }
+        is_weak_primary[old_idx] = promote_weak;
+        cur_new_idx += 1;
+        for a in 1..=aux {
+            if old_idx + a < num_syms {
+                new_index[old_idx + a] = cur_new_idx;
+                cur_new_idx += 1;
+            }
+        }
+        if promote_weak {
+            cur_new_idx += 1;
+        }
+        old_idx += 1 + aux;
+    }
+
+    for sec in 0..num_sections {
+        let hdr = 20 + sec * 40;
+        let reloc_ptr = u32::from_le_bytes(bytes[hdr + 24..hdr + 28].try_into().unwrap()) as usize;
+        let reloc_cnt_u16 = u16::from_le_bytes([bytes[hdr + 32], bytes[hdr + 33]]) as usize;
+        let chars = u32::from_le_bytes(bytes[hdr + 36..hdr + 40].try_into().unwrap());
+        if reloc_ptr == 0 || reloc_cnt_u16 == 0 {
+            continue;
+        }
+        let (first_reloc, total_relocs) =
+            if reloc_cnt_u16 == 0xffff && (chars & IMAGE_SCN_LNK_NRELOC_OVFL) != 0 {
+                let count = u32::from_le_bytes(bytes[reloc_ptr..reloc_ptr + 4].try_into().unwrap())
+                    as usize;
+                (1usize, count)
+            } else {
+                (0usize, reloc_cnt_u16)
+            };
+        for r in first_reloc..total_relocs {
+            let off = reloc_ptr + r * 10 + 4;
+            let old_sym = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+            let mapped = *new_index
+                .get(old_sym)
+                .ok_or_else(|| Failure::new("COFF relocation symbol index out of bounds"))?;
+            bytes[off..off + 4].copy_from_slice(&mapped.to_le_bytes());
+        }
+    }
+
+    let old_symtab = bytes[symtab_off..strtab_off].to_vec();
+    let strtab = bytes[strtab_off..].to_vec();
+    bytes.truncate(symtab_off);
+    bytes.reserve((cur_new_idx as usize) * 18 + strtab.len());
+
+    let mut idx = 0usize;
+    while idx < num_syms {
+        let slot = &old_symtab[idx * 18..(idx + 1) * 18];
+        let aux = slot[17] as usize;
+        if is_weak_primary[idx] {
+            let name = coff_symbol_name(&strtab, 0, slot)?;
+            let fallback = weak_map
+                .get(name)
+                .ok_or_else(|| Failure::new("missing COFF weak fallback mapping"))?;
+            let target_idx = *leader_new_index
+                .get(*fallback)
+                .ok_or_else(|| Failure::new("missing COFF weak fallback leader symbol"))?;
+            let mut primary = [0u8; 18];
+            primary.copy_from_slice(slot);
+            primary[14] = 0;
+            primary[15] = 0;
+            primary[16] = IMAGE_SYM_CLASS_WEAK_EXTERNAL;
+            primary[17] = 1;
+            bytes.extend_from_slice(&primary);
+
+            let mut aux_rec = [0u8; 18];
+            aux_rec[0..4].copy_from_slice(&target_idx.to_le_bytes());
+            aux_rec[4..8].copy_from_slice(&IMAGE_WEAK_EXTERN_SEARCH_ALIAS.to_le_bytes());
+            bytes.extend_from_slice(&aux_rec);
+        } else {
+            let end = ((idx + 1 + aux).min(num_syms)) * 18;
+            bytes.extend_from_slice(&old_symtab[idx * 18..end]);
+        }
+        idx += 1 + aux;
+    }
+    bytes.extend_from_slice(&strtab);
+    bytes[12..16].copy_from_slice(&cur_new_idx.to_le_bytes());
+    Ok(())
 }

@@ -6,13 +6,13 @@
 | 分類 | ビルド速度（WebAssembly `-O3` ビルドのスケーラビリティとタイムアウト解消） |
 | 優先度 | P1 |
 | 規模 | M（Phase 1 は `-ftime-trace` による超線形パスの特定と IR パターン改善＋WASM 到達性剪定、Phase 2 は 1,000 モジュール WASM `-O3` の標準ベンチマーク復帰） |
-| 依存 | [PX03](_completed/PX03-build-benchmarks.md), [PB03](_completed/PB03-llvm-handoff.md), (PB13) |
+| 依存 | [PX03](PX03-build-benchmarks.md), [PB03](PB03-llvm-handoff.md), ([PB13](PB13-parallel-thinlto-and-lto-cache.md)) |
 | 後続 | – |
-| 関連 | [PM08](_completed/PM08-binary-size.md), [TZ13](../_features/_completed/TZ13-remove-async.md) |
-| 状態 | todo |
+| 関連 | [PM08](PM08-binary-size.md), [TZ13](../../_features/_completed/TZ13-remove-async.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（standalone `.wasm` の未到達非 export 関数の剪定は `wasm-ld --gc-sections` が最終的に捨てている関数を Clang 前に省くだけで成果物の意味も公開 export も変えない。生成 IR パターンの改善も意味論不変の範囲で行う。もし言語の公開仕様や WASM ABI を変える必要が出た場合は停止して報告する） |
-| 改善する劣位 | [benchmarks.md](../docs/benchmarks.md#ビルド速度) の既知の制限のとおり、合成 200 モジュールの native `-O3` が **7.39 秒** なのに対し WASM `-O3` は **65.4 秒（約 8.9 倍）** かかり、合成 1,000 モジュール（IR 41.6 MB）では Apple Clang 21・upstream Clang 21 ともに **600 秒のタイムアウトを超えてビルド不能** になっている。また `program_reach` の到達性剪定が native `Entry::Console` 限定のため、WASM では使われない公開関数の本体まですべて Clang `-O3` に渡されている |
+| 改善する劣位 | [benchmarks.md](../../docs/benchmarks.md#ビルド速度) の既知の制限のとおり、合成 200 モジュールの native `-O3` が **7.39 秒** なのに対し WASM `-O3` は **65.4 秒（約 8.9 倍）** かかり、合成 1,000 モジュール（IR 41.6 MB）では Apple Clang 21・upstream Clang 21 ともに **600 秒のタイムアウトを超えてビルド不能** になっている。また `program_reach` の到達性剪定が native `Entry::Console` 限定のため、WASM では使われない公開関数の本体まですべて Clang `-O3` に渡されている |
 | 手本にする既存実装 | 実行ファイルの到達性剪定: `src/llvm.rs` の `program_reach`・`executable_roots`（PB03 D1）。WASM ビルドパイプライン: `src/driver.rs` の `emit_wasm_build`・`wasm_target_args`。ビルド速度計測と `--large-wasm`: `benchmarks/run-build.mjs`（PX03）。サイズ・export 一致検証: `benchmarks/check-handoff-equivalence.mjs`、`tests/size.mjs` |
 | 主な影響ファイル | `src/llvm.rs`, `src/driver.rs`, `benchmarks/run-build.mjs`, `benchmarks/check-handoff-equivalence.mjs`, `tests/llvm_handoff.mjs`, `tests/size.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | 合成 50・100・200・400・1,000 モジュールおよび W2（1,000 モジュール中 100 モジュールのみ到達）の `--target wasm32 -O3` の壁時計時間・Clang パス別時間（`-ftime-trace`）・最大 RSS・生成 `.wasm` の CODE/DATA サイズ、ならびに `benchmarks/` WASM 実行時間 |
@@ -131,3 +131,19 @@ WebAssembly ターゲットのリリースビルド（`-O3`）における超線
 
 - **D1（既定案）**: 必ず手順 1 の `-ftime-trace` プロファイルで超線形パスを特定してからコード変更を行う。当て推量でインライン閾値や最適化レベルを下げない。
 - **D2（既定案）**: 到達性剪定は `Emit::Wasm` にのみ適用し、`Emit::Object` と `Emit::Llvm` の出力は変えない（PB03 の `Emit::Executable` と対称な規則にする）。
+
+## 完了記録
+
+- **原因特定（`-ftime-trace` プロファイル分析）**:
+  - 合成 200 モジュールの `clang --target=wasm32-unknown-unknown -O3 -ftime-trace` を解析した結果、従来の予備推測（`InstCombine`）ではなく、バックエンドの **`WebAssemblyFixIrreducibleControlFlow` パス単独で 88.2 秒（全コンパイル時間 103.4 秒の 85%）** を消費する超線形爆発が発生していたことを特定した。
+  - 真因は、`Main.total` のような多数関数への直列呼び出し集約関数に対して LLVM インライナーが 200〜1,000 個のループ・分岐付き被呼出関数を単一巨大関数へインライン展開し、複合制御フローの非可約ループ修復グラフ探索が $O(N^2)$ 超に爆発していた点にある。
+- **実装内容（Phase 1–2）**:
+  - **超線形 CFG 爆発の解消**: `src/llvm.rs` に `wasm_mega_caller_noinline` を導入し、WASM ターゲットにおいて 64 個以上の相異なる複数ブロック関数を直接呼び出す集約関数から被呼出複数ブロック関数への過度な一括インライン展開を抑制した（小規模単一ブロックヘルパーのインライン展開は 100% 維持）。
+  - **Standalone `Emit::Wasm` の到達性剪定**: `EmitOptions::prune_exports` を追加し、`Emit::Wasm` では `exported`・`entry`（WASI `_start` / `main` を含む）・`implicit`（`user_drops`・JSPI / Debug 等）のみを到達根として未到達の非 export `pub def` を Clang 渡しの前に剪定した（`Emit::Object` および `Emit::Llvm` は従来どおり全公開関数を保持）。
+  - **PX03 標準ベンチマーク復帰（Phase 2）**: `benchmarks/run-build.mjs` の `skipLargeWasm` 閾値を `modules > 200` から `modules > 1000` へ引き上げ、1,000 モジュール WASM `-O3` を標準計測対象に復帰させた。
+- **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較）**:
+  - 合成 200 モジュール `--target wasm32 -O3 --no-cache`: **103,449.2 ms（613,308 B）→ 12,095.9 ms（624,008 B）**（**0.117 倍**、**8.55 倍高速化**、受け入れ条件 `<= 0.35 倍` 達成）。`PB13` の `--lto thin` 併用時は **6,598.6 ms**（**0.064 倍**、**15.68 倍高速化**）。
+  - 合成 1,000 モジュール `--target wasm32 -O3 --no-cache`: 従来 `> 600,000 ms`（タイムアウト不能）→ 単一モジュール **72.8 秒**、`--lto thin` 併用時 **約 22 秒** で完走し、Node.js 上の実行結果が BigInt 参照値と完全一致。
+  - W2（1,000 モジュール中 100 モジュールのみ到達）`--target wasm32 -O3`: 未到達 900 モジュール（18,000 関数）が Clang 前に剪定され、100 モジュール相当の時間（**約 6.1 秒**）で完了。
+- **検証**: `tests/llvm_handoff.mjs`（WASM 未到達 `pub def` 剪定および `Emit::Object` / `Emit::Llvm` 保持検証）、`tests/size.mjs`、全 WASM テストスイート通過。
+

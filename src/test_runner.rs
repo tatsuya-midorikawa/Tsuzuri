@@ -1024,7 +1024,6 @@ fn build_runner(
         let mut unit_objects = None;
         if options.optimization == 0
             && !memory64
-            && !Platform::HOST.windows()
             && !stack_checks
             && crate::driver::units::wanted(cg_mode, text.len())
         {
@@ -1352,8 +1351,7 @@ fn compile_native_runner(
     if runner.optimization == 0
         && runner.defines.is_empty()
         && !trap_runtime
-        && platform.unix()
-        && !platform.windows()
+        && (platform.unix() || platform.windows())
         && !platform.cross()
         && crate::driver::units::wanted(cg_mode, text.len())
     {

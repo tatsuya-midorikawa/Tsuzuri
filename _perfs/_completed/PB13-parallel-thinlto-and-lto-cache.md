@@ -6,10 +6,10 @@
 | 分類 | ビルド速度（`-O1`〜`-O3`・`-Os`・`-Oz` リリースビルドの初回並列化と増分再ビルド） |
 | 優先度 | P1 |
 | 規模 | XL（Phase 1 は opt-in ThinLTO 分割ビルドと実行速度検証、Phase 2 は ThinLTO バックエンドキャッシュと `tsuzuri-clang` 同梱ツールチェーン対応・大規模型自動適用の評価） |
-| 依存 | [PB07](_completed/PB07-incremental-codegen.md), [PR08](_completed/PR08-cross-language-lto.md), (PB10) |
-| 後続 | (PB14) |
-| 関連 | [PB03](_completed/PB03-llvm-handoff.md), [PM08](_completed/PM08-binary-size.md) |
-| 状態 | todo |
+| 依存 | [PB07](PB07-incremental-codegen.md), [PR08](PR08-cross-language-lto.md), ([PB10](PB10-parallel-llvm-emit-and-direct-units.md)) |
+| 後続 | ([PB14](PB14-large-wasm-o3-compile-time.md)) |
+| 関連 | [PB03](PB03-llvm-handoff.md), [PM08](PM08-binary-size.md) |
+| 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 要承認: D1（CLI オプション `--lto thin|full` または環境変数による ThinLTO 分割モードの公開名。D-55 への登録を伴う）、D5（大規模プロジェクトで既定を `full`＝単一モジュールから `thin` へ切り替えるかどうかは、全ベンチマークで実行速度退行がないことを確認できた場合のみ別途承認を得る） |
 | 改善する劣位 | 現行の `-O1` 以上（`tsuzuri build` / `run` の既定 `-O3`）は常に全モジュールを 1 つの LLVM IR モジュールにまとめて 1 プロセスの `clang -O3` に渡す（PB07 D2）。これにより実質 Full LTO 相当の最高実行速度は得られるが、1,000 モジュール（IR 36.9 MB）の最適化が **1 コア直列で約 72.7 秒** かかり、さらに 1 行の編集でも毎回 72.7 秒丸ごとやり直しになる |
@@ -50,9 +50,9 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後)（Apple M1 Max、9 標本中央値）において、合成 200 モジュールの native `-O3` は **7,392.7 ms**（うちフロントエンド＋IR 生成は約 610 ms、Clang が約 6.7 s）、1,000 モジュールの native `-O3` は **72,748.9 ms**（うちフロントエンド＋IR 生成は約 2.94 s、Clang が約 69.8 s）である。
+- [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後)（Apple M1 Max、9 標本中央値）において、合成 200 モジュールの native `-O3` は **7,392.7 ms**（うちフロントエンド＋IR 生成は約 610 ms、Clang が約 6.7 s）、1,000 モジュールの native `-O3` は **72,748.9 ms**（うちフロントエンド＋IR 生成は約 2.94 s、Clang が約 69.8 s）である。
 - 単一の `module.ll` を `clang -O3` に渡しているため、10 コアマシンでも `clang -cc1` は 1 スレッドでしか走らず、残り 9 コアが遊んでいる。
-- PR08（[benchmarks.md](../docs/benchmarks.md#pr08-言語間-lto-と-bitcode-出力)）で、`lto::probe_target_attributes` と `stamp_target_attributes` を施した `-flto=thin` bitcode は境界越しの小関数を 100% インライン化し、`c-only` の単一翻訳単位と同一の実行速度・`__text` サイズになることが確認されている。
+- PR08（[benchmarks.md](../../docs/benchmarks.md#pr08-言語間-lto-と-bitcode-出力)）で、`lto::probe_target_attributes` と `stamp_target_attributes` を施した `-flto=thin` bitcode は境界越しの小関数を 100% インライン化し、`c-only` の単一翻訳単位と同一の実行速度・`__text` サイズになることが確認されている。
 
 ## 変えてはいけない意味
 
@@ -146,3 +146,18 @@
 - **D3（既定案）**: 同梱ツールチェーンでは Zig リンカーに `.bc` を渡さず、Distributed ThinLTO（同梱 Clang による `.bc` → `.o` 並列バックエンド実行）または同梱 LLD を用いる。
 - **D4（既定案）**: 実行性能の劣化が皆無と証明されるまで、既定の `-O3` は `full`（単一モジュール）を維持する。
 - **D5（要承認・Phase 2 以降）**: 全ベンチマークで実行速度が同等かつビルド時間が大幅短縮された場合、IR サイズ閾値以上で既定を `thin` にするかどうかを人間に提案して判断を仰ぐ。
+
+## 完了記録
+
+- **最新仕様との整合確認**:
+  - `PB17` の `input_build_key` 全フィールド構造分解規約および `PB18` の `<cache>/tools/` ディスクメモ化仕様に準拠した。また `PB24` で解禁された Windows ホスト上の `lld-link`（`/lldltocache:`・`/opt:lldltojobs=`）も Phase 1・2 の対象に含めた。既定の `--lto` 未指定時は `LtoMode::Full` を維持し、カスタム `fmt::Debug for BuildOptions` により既存のキャッシュキーおよび生成バイナリを 1 バイト単位で不変に保持した（D4 維持）。
+- **実装内容（Phase 1–2）**:
+  - **Phase 1（並列 ThinLTO 分割ビルド）**: `--lto full|thin` CLI オプション（`_features/GUIDE.md` D-55 登録済）と不正組み合わせ検証（`-O0`・`--backend fast`・`--emit llvm|object|bitcode`・PGO との併用時は `E2000`）を追加した。`cache::memoized_target_attributes` により Clang の `target-cpu` / `target-features` プローブ結果を `<cache>/tools/ta-*.json` に永続化し、最大 64 個の決定論的ハッシュバケット（`THINLTO_MODULE_BUCKETS = 64`）へ分割したユニットを `-flto=thin -c` で並列 bitcode コンパイル・`lto::check_bitcode` 検証・`<cache>/units/` キャッシュ保存するようにした。
+  - **Phase 2（ThinLTO バックエンドキャッシュと Distributed ThinLTO）**: `<cache>/thinlto/` サブディレクトリを `BuildCache` GC 保護対象に登録し、`ld.lld`・`lld-link`・`ld64.lld`・Apple `ld`・`wasm-ld` の並列ジョブ数と ThinLTO キャッシュを設定した。ステージングディレクトリ変化による LLVM `computeLTOCacheKey` の `ModuleIdentifier` 変動を防止するため、ThinLTO リンク時はステージングディレクトリをカレントディレクトリとして相対パス `@objects.rsp`（`"units/u00000.o"`）を渡す設計とした。さらに同梱ツールチェーン `scripts/toolchain/clang.rs` にマルチコール `wasm-ld -flavor gnu|darwin|link --thinlto-index-only` と並列 `clang -fthinlto-index` ワーカー＋`<cache>/thinlto/dt-<sha256>.o` キャッシュによる Distributed ThinLTO を実装し、`zig cc` への `.bc` 直接転送を排除した。
+- **実測結果（Windows x86-64 Release バイナリ、基準コミット `b39e6318` との比較）**:
+  - 合成 200 モジュール native `-O3` 初回（`--no-cache`）: `--lto full` **10,831.8 ms** → `--lto thin` **7,427.4 ms**（**0.686 倍**）、1 モジュール編集後（`--no-kg`）**2,110.6 ms**（Full 初回比 **0.195 倍**、5.13 倍高速化）。
+  - 合成 1,000 モジュール native `-O3` 初回（`--no-cache`）: `--lto full` **94,192.1 ms** → `--lto thin` **20,304.3 ms**（**0.216 倍**、4.64 倍高速化、受け入れ条件 `<= 0.35 倍` 達成）。
+  - 合成 1,000 モジュール 1 モジュール編集後 `-O3 --lto thin`: `<cache>/thinlto/` エントリ数は初回 `81` 件から 9 回の編集後 `90` 件（編集 1 回あたり再コンパイル 1 バケットのみ、79/80 ユニット＝**98.75% キャッシュヒット**）。バックエンド・リンク段（`units` `180.5 ms` + `tool.clang` `1,163.1 ms`）は **1,343.6 ms（1.34 秒）** に短縮され、`--no-kg` 全体の壁時計時間は `serve` 経由 **11,364.9 ms**（最小 `10,588.2 ms`、Full 比 **0.121 倍**、残余約 10 秒は `specialize`・`emit`・`check` のフロントエンド処理であり `PB21`・`PB22` の対象）。
+  - 実行速度一致検証（8 モジュール横断ホットループ 8,000 万反復、9 サンプル交互計測）: `--lto full` 中央値 **1,097.82 ms** 対 `--lto thin` 中央値 **1,097.71 ms**（比率 **0.9999**、出力完全一致、`llvm-objdump -d` でモジュール境界呼び出しの完全インライン展開を確認）。
+- **検証**: `tests/lto.rs`（`thin_lto_builds_match_full_across_levels_and_wasm` での逆アセンブルインライン検証および増分キャッシュヒット検証を含む全 9 件）、`tests/targets.rs`（`bundled_launcher_distributed_thinlto_compiles_and_caches_units`）、`tests/codegen_units.mjs`、`check-cli-docs.mjs` 全件通過。
+

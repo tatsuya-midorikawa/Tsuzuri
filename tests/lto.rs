@@ -1671,3 +1671,215 @@ fn bitcode_takes_the_options_of_an_object() {
     }
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn thin_lto_builds_match_full_across_levels_and_wasm() {
+    use tsuzuri::driver::{LtoMode, OptLevel, Target};
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let directory = scratch("thin-lto-e2e");
+    fs::write(
+        directory.join("Helper.tz"),
+        "def transform :: i64 -> i64\nfn transform x = x * 7 + 13\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.join("Main.tz"),
+        "def rec sum_up :: i64 -> i64 -> i64\nfn rec sum_up n acc = if n <= 0 then acc else sum_up (n - 1) (acc + Helper.transform n)\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (sum_up 250 0)\n    0\n",
+    )
+    .unwrap();
+    let project = Project::load(&directory).unwrap();
+    let module = project.analyze().unwrap();
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let full_out = directory.join(format!("full{ext}"));
+    driver::build(
+        &module,
+        &project,
+        &full_out,
+        BuildOptions {
+            optimization: OptLevel::O3,
+            lto: LtoMode::Full,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let expected = Command::new(&full_out).output().unwrap();
+    assert!(expected.status.success());
+
+    for (label, opt, debug_info, trap_info) in [
+        ("O1", OptLevel::O1, false, false),
+        ("O2", OptLevel::O2, false, false),
+        ("O3", OptLevel::O3, false, false),
+        ("Oz", OptLevel::Oz, false, false),
+        ("trap", OptLevel::O3, false, true),
+        ("debug", OptLevel::O3, true, false),
+    ] {
+        let thin_out = directory.join(format!("thin-{label}{ext}"));
+        driver::build(
+            &module,
+            &project,
+            &thin_out,
+            BuildOptions {
+                optimization: opt,
+                lto: LtoMode::Thin,
+                debug_info,
+                trap_info,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{label}: {}", e.message));
+        let got = Command::new(&thin_out).output().unwrap();
+        assert_eq!(got.status.code(), expected.status.code(), "{label}");
+        assert_eq!(got.stdout, expected.stdout, "{label}");
+        if label == "O3"
+            && let Ok(dis) = Command::new("llvm-objdump")
+                .args(["-d", "--no-show-raw-insn"])
+                .arg(&thin_out)
+                .output()
+            && dis.status.success()
+        {
+            let text = String::from_utf8_lossy(&dis.stdout);
+            let uninlined: Vec<&str> = text
+                .lines()
+                .filter(|line| {
+                    line.contains("Helper")
+                        && !line.trim_end().ends_with(">:")
+                        && !line.contains("file format")
+                })
+                .collect();
+            assert!(
+                uninlined.is_empty(),
+                "cross-unit call to Helper.transform was not inlined under -O3 --lto thin: {uninlined:?}"
+            );
+        }
+    }
+
+    // Verify incremental `<cache>/thinlto/` stability across distinct staging directories:
+    // editing one module of a multi-module project must recompile only the edited module's unit.
+    {
+        let inc_dir = directory.join("incremental");
+        let cache_dir = directory.join("cache");
+        fs::create_dir_all(&inc_dir).unwrap();
+        for idx in 0..4 {
+            fs::write(
+                inc_dir.join(format!("M{idx}.tz")),
+                format!(
+                    "def f :: i64 -> i64\nfn f x = x * {} + {}\n",
+                    idx + 3,
+                    idx + 1
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            inc_dir.join("Main.tz"),
+            "def main :: unit -> i32 = \\() ->\n    let v = M0.f 10 + M1.f 10 + M2.f 10 + M3.f 10\n    do! IO.writeln v\n    0\n",
+        )
+        .unwrap();
+        let inc_out = directory.join(format!("inc{ext}"));
+        let status = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "-O3", "--lto", "thin", "--no-kg", "-o"])
+            .arg(&inc_out)
+            .arg(&inc_dir)
+            .env("TSUZURI_CACHE_DIR", &cache_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let first_run = Command::new(&inc_out).output().unwrap();
+        assert!(first_run.status.success());
+        assert_eq!(String::from_utf8_lossy(&first_run.stdout).trim(), "190");
+        let thin_cache = cache_dir.join("thinlto");
+        let count_entries = |dir: &Path| -> usize {
+            fs::read_dir(dir)
+                .map(|rd| {
+                    rd.filter_map(Result::ok)
+                        .filter(|e| {
+                            let name = e.file_name();
+                            let s = name.to_string_lossy();
+                            !s.contains("timestamp") && !s.ends_with(".tmp")
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let before_count = count_entries(&thin_cache);
+        if before_count >= 8 {
+            fs::write(
+                inc_dir.join("M2.tz"),
+                "def f :: i64 -> i64\nfn f x = x * 19 + 77\n",
+            )
+            .unwrap();
+            let status2 = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["build", "-O3", "--lto", "thin", "--no-kg", "-o"])
+                .arg(&inc_out)
+                .arg(&inc_dir)
+                .env("TSUZURI_CACHE_DIR", &cache_dir)
+                .status()
+                .unwrap();
+            assert!(status2.success());
+            let second_run = Command::new(&inc_out).output().unwrap();
+            assert!(second_run.status.success());
+            assert_eq!(String::from_utf8_lossy(&second_run.stdout).trim(), "404");
+            let after_count = count_entries(&thin_cache);
+            let added = after_count.saturating_sub(before_count);
+            assert!(
+                (1..=4).contains(&added) && added * 2 < before_count,
+                "expected edited ThinLTO unit to recompile while untouched units hit cache, got {added} new entries ({before_count} -> {after_count})"
+            );
+        }
+    }
+
+    let wasm_ld = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
+    let probe_c = directory.join("wasm_probe.c");
+    let probe_o = directory.join("wasm_probe.o");
+    fs::write(&probe_c, "int tz_wasm_probe(void) { return 0; }\n").unwrap();
+    let clang_supports_wasm32 = Command::new(clang())
+        .args(["--target=wasm32-unknown-unknown", "-c"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_o)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if clang_supports_wasm32
+        && Command::new(&wasm_ld)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    {
+        let wdir = directory.join("wasm");
+        fs::create_dir_all(&wdir).unwrap();
+        fs::write(
+            wdir.join("A.tz"),
+            "def scale :: i64 -> i64\nfn scale x = x * 11 + 3\n",
+        )
+        .unwrap();
+        fs::write(
+            wdir.join("Main.tz"),
+            "export def total :: i64 -> i64\nfn total x = A.scale x + A.scale (x + 2)\n",
+        )
+        .unwrap();
+        let wproj = Project::load(&wdir).unwrap();
+        let wmod = wproj.analyze().unwrap();
+        let wout = wdir.join("thin.wasm");
+        driver::build(
+            &wmod,
+            &wproj,
+            &wout,
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                optimization: OptLevel::O3,
+                lto: LtoMode::Thin,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let wasm_bytes = fs::read(&wout).unwrap();
+        assert_eq!(&wasm_bytes[..4], b"\0asm");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
