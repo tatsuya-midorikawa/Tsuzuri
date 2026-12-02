@@ -517,6 +517,10 @@ function validMacosCategory(text: string): boolean {
 	return text.startsWith('public.app-category.') && /^[a-z-]+$/.test(text.slice('public.app-category.'.length));
 }
 
+function asciiLowerCase(text: string): string {
+	return text.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
 function hasControlChars(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
 		const code = text.charCodeAt(i);
@@ -704,8 +708,9 @@ export function parseManifestDependencies(manifestText: string, platform: string
 					const nameSet = key === 'embed' ? macosEmbedNames : macosResourceNames;
 					for (const item of arr) {
 						const fname = pathFileName(item, platform);
-						if (!fname || nameSet.has(fname.toLowerCase())) { return empty; }
-						nameSet.add(fname.toLowerCase());
+						const folded = fname ? asciiLowerCase(fname) : undefined;
+						if (!folded || nameSet.has(folded)) { return empty; }
+						nameSet.add(folded);
 					}
 				} else {
 					const val = parseManifestString(cursor);
@@ -716,8 +721,9 @@ export function parseManifestDependencies(manifestText: string, platform: string
 					if ((key === 'version' || key === 'build') && !validBundleVersion(val)) { return empty; }
 					if (key === 'icon') {
 						const fname = pathFileName(val, platform);
-						if (!fname || !hasPathExtension(val, ['icns'], platform) || macosResourceNames.has(fname.toLowerCase())) { return empty; }
-						macosResourceNames.add(fname.toLowerCase());
+						const folded = fname ? asciiLowerCase(fname) : undefined;
+						if (!folded || !hasPathExtension(val, ['icns'], platform) || macosResourceNames.has(folded)) { return empty; }
+						macosResourceNames.add(folded);
 					}
 					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val, platform)) { return empty; }
 					if (key === 'sign_identity') {

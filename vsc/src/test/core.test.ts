@@ -648,6 +648,15 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/.."]\n', 'darwin'),
 		[],
 	);
+	// Non-ASCII letters (`Ä.txt` vs `ä.txt`) are distinct under Rust ASCII-only case folding (`src/package.rs:247–253`).
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/Ä.txt", "assets/ä.txt"]\n', 'darwin'),
+		['../.deps/lib'],
+	);
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/Foo.txt", "assets/foo.txt"]\n', 'darwin'),
+		[],
+	);
 	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 

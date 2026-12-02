@@ -53,7 +53,7 @@
 ## 受け入れ条件
 
 - [x] 結果を消した判定の記録が取れ、3 回の観測の原因を特定している（できなければ、特定できなかった理由と候補を記録している）。
-- [ ] 直した後、Windows x64 の `vscode.yml` で、G39 Phase 1 の段を含む統合テストが続けて 10 回通る（CI 実行完了後にラン URL とともに確定）。
+- [ ] 直した後、Windows x64 の `vscode.yml`（手動 `workflow_dispatch` で入力 `integration_runs=5` を指定して起動。通常の PR・push・既定入力 `integration_runs=1` では各スイート 1 回のみ実行）で、G39 Phase 1 の段を含む統合テスト（`npm test` 5 回＋`npm run test:installed` 5 回の計 10 回）が続けて 10 回通る（CI 実行完了後にラン URL とともに確定）。
 - [ ] G39 Phase 1 の統合テストの検査（変えたら消える、変えていなければ残る）がすべての環境で通る（CI 実行完了後にラン URL とともに確定）。
 - [x] 振る舞いを変えたときは `vsc/README.md`・`vsc/CHANGELOG.md` を更新している。
 
@@ -81,8 +81,8 @@ CI ジョブログ（run `44756268093` job `136408407811` を含む 3 件の観�
   - `clockNow`: `mkdtempSync` による専用ディレクトリ内に `O_CREAT | O_EXCL` で排他作成したプローブファイルを、Windows では書き込み後にハンドルを `closeSync` で閉じてから `statSync` で取得することで NTFS `LastWriteTime` の確定を保証しつつ、`begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
   - `isMissingError` / `unclassifiedWrite`: `stat` が `ENOENT` / `ENOTDIR` で失敗した遅延イベントは無視し、権限エラー等の非欠損エラーは未来時刻ではなく変更エポック（`changed` / `outside`）の加算で無効化することで同一ティック内の後続実行を阻害しないようにした。
   - `manifestPathDependencies` / `affectsPackage`: `Tsuzuri.toml` の `[dependencies]` `path` 指定を再帰的に解決し、追跡中のプロジェクトルートおよび明示的なパス依存パッケージのみを除外境界の基準とすることで、除外ディレクトリ配下の未参照パッケージ（`.scratch/example/Main.tz` 等）による誤消去を防止しつつ `../.deps/lib` や `.deps/nested` 等の明示的依存イベントを保持した。
-- **単体テスト・統合テスト強化（`vsc/src/test/core.test.ts`, `vsc/src/test/reroot.test.ts`, `vsc/src/test/extension.test.ts`）**:
-  Windows / POSIX 双方のイベント列を注入する単体回帰テストを追加し、さらに統合テスト内の G39 Phase 1 セクションに 3 種の競合パターン（実行前 `saveAll`、別ドキュメント `save` 直後の外部依存診断、一時ディレクトリ作成・削除を挟む外部依存診断）の連続反復検証（Windows x64 では `npm test` 5 回＋`npm run test:installed` 5 回の計 10 回連続実行）を組み込んだ。利用者向けの外部仕様は G39 仕様 3 と同一のため、`vsc/README.md`・`vsc/CHANGELOG.md` の変更は不要。
+- **単体テスト・統合テスト強化（`vsc/src/test/core.test.ts`, `vsc/src/test/reroot.test.ts`, `vsc/src/test/extension.test.ts`, `.github/workflows/vscode.yml`）**:
+  Windows / POSIX 双方のイベント列を注入する単体回帰テストを追加し、さらに統合テスト内の G39 Phase 1 セクションに 3 種の競合パターン（実行前 `saveAll`、別ドキュメント `save` 直後の外部依存診断、一時ディレクトリ作成・削除を挟む外部依存診断）の連続反復検証を組み込んだ。Windows x64 での 10 回連続通過検証は `vscode.yml` を手動 `workflow_dispatch` で入力 `integration_runs=5`（`npm test` 5 回＋`npm run test:installed` 5 回の計 10 回。通常の PR・push・既定値 `1` では各 1 回実行）を指定して実行する。利用者向けの外部仕様は G39 仕様 3 と同一のため、`vsc/README.md`・`vsc/CHANGELOG.md` の変更は不要。
 
 ## 対象外
 

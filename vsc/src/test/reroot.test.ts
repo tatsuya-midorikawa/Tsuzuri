@@ -1644,6 +1644,68 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		pausedWorkflow.endRun(writeGapStart);
 		assert.equal(realDiagnostics.get(subAppMain), undefined);
 
+		// (a) A file actually indexed by the previous scan, deleted BEFORE `markStart`, whose delayed `onDidDelete` arrives
+		//     during `prepare` preserves valid diagnostics via directory-timestamp timing evidence;
+		// (b) a new source created BEFORE `markStart` (after an earlier scan) whose delayed `onDidCreate` arrives DURING
+		//     `prepare` reconciles against the fresh snapshot and preserves valid diagnostics;
+		// (c) ignored `.git`/`target/tz/kg` creations do not queue `lstat`, and a wide 150,000-entry directory does not throw `RangeError`.
+		const indexedThenPreDel = path.join(subAppDir, 'IndexedThenPreDel.tz');
+		await fsWrite(indexedThenPreDel, 'def idel :: i64 = 1\n');
+		const seedIndexedRun = await pausedWorkflow.begin([subAppDir]);
+		pausedWorkflow.endRun(seedIndexedRun);
+		assert.equal(seedIndexedRun.rootSnapshot?.files.has(process.platform === 'win32' ? indexedThenPreDel.toLowerCase() : indexedThenPreDel), true);
+		await fsUnlink(indexedThenPreDel);
+		const createdBeforeMark = path.join(subAppDir, 'CreatedBeforeMarkMidPrep.tz');
+		await fsWrite(createdBeforeMark, 'def cbm :: i64 = 1\n');
+		await new Promise(resolve => setTimeout(resolve, 25)); // advance clock past directory & file modification time
+		const preIdxReached = deferred();
+		const preIdxResume = deferred();
+		beforeListingReached = preIdxReached.resolve;
+		pauseBeforeListing = preIdxResume.promise;
+		const preIdxMark = pausedWorkflow.markStart([subAppDir]);
+		const preIdxPrep = pausedWorkflow.prepare([subAppDir], preIdxMark);
+		await preIdxReached.promise;
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: indexedThenPreDel, scheme: 'file' }));
+		pausedSources.created.forEach(fn => fn({ fsPath: createdBeforeMark, scheme: 'file' }));
+		await until(() => pausedWorkflow.processedCount(createdBeforeMark) >= 1, 'watcher read during paused prepare');
+		preIdxResume.resolve();
+		const preIdxStart = await preIdxPrep;
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, preIdxStart);
+		pausedWorkflow.endRun(preIdxStart);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'delayed pre-start delete of indexed file and pre-start create delivered during prepare must preserve diagnostics');
+		realDiagnostics.delete(subAppMain);
+
+		// Wide directory (`150,000` synthetic subdirectories) must be bounded by `maxDirs` without `RangeError`:
+		let lstatCalls = 0;
+		const wideDir = path.join(tempDir, 'wide-proj');
+		await mkdir(wideDir, { recursive: true });
+		await fsWrite(path.join(wideDir, 'Main.tz'), 'def w :: i64 = 1\n');
+		const wideWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				lstatFile: async (f: string) => { lstatCalls++; return fsLstat(f); },
+				statFile: async (f: string) => fsStat(f),
+				readDirectory: async (dir: string) => {
+					if (dir === wideDir) {
+						const many: { name: string; kind: 'file' | 'directory' }[] = [{ name: 'Main.tz', kind: 'file' }];
+						for (let idx = 0; idx < 150_000; idx++) { many.push({ name: `sub-${idx}`, kind: 'directory' }); }
+						return many;
+					}
+					return [];
+				},
+			},
+		);
+		const wideRemovals = realWatchers.filter(w => w.pattern === '**').at(-1)!;
+		lstatCalls = 0;
+		wideRemovals.created.forEach(fn => fn({ fsPath: path.join(tempDir, '.git', 'objects', 'aa'), scheme: 'file' }));
+		wideRemovals.created.forEach(fn => fn({ fsPath: path.join(tempDir, 'target', 'tz', 'kg', 'tmp'), scheme: 'file' }));
+		await wideWorkflow.ready();
+		assert.equal(lstatCalls, 0, 'ignored .git and target/tz/kg creations must not queue lstat');
+		const wideStart = await wideWorkflow.begin([wideDir]);
+		wideWorkflow.endRun(wideStart);
+		assert.ok(wideStart.rootSnapshot?.scannedDirs.size && wideStart.rootSnapshot.scannedDirs.size <= 8192);
+
 		// Symlink replaced by regular file between directory listing and snapshot stamping preserves valid diagnostics:
 		if (process.platform !== 'win32') {
 			const swapSymPath = path.join(subAppDir, 'SwapSym.tz');
