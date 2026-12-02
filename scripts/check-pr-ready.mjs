@@ -22,6 +22,9 @@ const npm = (...args) => ({ command: 'npm', args, cwd: 'vsc', shell: process.pla
 const SCRIPT_SUITES = [
     [/^(?:scripts\/repo-kb(?:\.mjs$|\/)|scripts\/check-guide-lite\.mjs$|tests\/repo_kb\.mjs$|tests\/fixtures\/repo_kb\/)/, node('tests/repo_kb.mjs')],
     [/^(?:scripts\/check-links|tests\/check_links)\.mjs$/, node('tests/check_links.mjs')],
+    [/^(?:scripts\/gen-docs\.mjs$|tests\/gen_docs\.mjs$|tests\/fixtures\/gen-docs\/)/, node('tests/gen_docs.mjs')],
+    [/^(?:scripts\/check-cli-docs|tests\/check_cli_docs)\.mjs$/, node('tests/check_cli_docs.mjs')],
+    [/^(?:scripts|tests)\/slot\.mjs$/, node('tests/slot.mjs')],
     [/^(?:scripts\/check-pr-ready|tests\/check_pr_ready)\.mjs$/, node('tests/check_pr_ready.mjs')],
     [/^\.claude\/skills\/dev-velocity-audit\//, node('--test', '.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs')],
 ];
@@ -30,11 +33,12 @@ const SCRIPT_SUITES = [
 export function areas(files) {
     const any = pattern => files.some(file => pattern.test(file));
     return {
-        rust: any(/^(?:src|crates|tests|benches)\/.*\.rs$|^Cargo\.(?:toml|lock)$|^build\.rs$/),
+        rust: any(/^(?:src|crates|tests|benches)\/.*\.rs$|(?:^|\/)Cargo\.toml$|^Cargo\.lock$|^build\.rs$/),
         runtime: any(/^src\/runtime\//),
-        std: any(/^std\//),
-        // What the generated blocks and the drift checks of `docs.yml` read.
-        docs: any(/^(?:docs|std|src|crates|benchmarks)\/|^README\.md$|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
+        // `std/Tensor.tz` is assembled from `std/tensor/*.part` by the generator.
+        tensor: any(/^std\/|^scripts\/gen-tensor-operators\.mjs$/),
+        // What the generated blocks and the drift checks of `docs.yml` read (`Cargo.toml` holds the version they compare).
+        docs: any(/^(?:docs|std|src|crates|benchmarks)\/|^README\.md$|^Cargo\.|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
         vsc: any(/^vsc\//),
         platforms: any(/^(?:\.github\/workflows|scripts\/toolchain|vsc\/scripts)\/|^vsc\/package\.json$|^tests\/platforms\.mjs$/),
     };
@@ -61,7 +65,7 @@ export function selectChecks({ files, removed = [], compiler = null }) {
         checks.push({ name: 'cargo clippy', ...slot('cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings') });
     }
     if (touched.runtime) checks.push({ name: 'runtime includes', command: 'sh', args: ['scripts/check-runtime-includes.sh'] });
-    if (touched.std) checks.push({ name: 'tensor operators', ...node('scripts/gen-tensor-operators.mjs', '--check') });
+    if (touched.tensor) checks.push({ name: 'tensor operators', ...node('scripts/gen-tensor-operators.mjs', '--check') });
     if (touched.docs) {
         // The generated blocks come from the compiler: build the dev binary so that a stale one is never read.
         if (!compiler) checks.push({ name: 'dev binary', ...slot('cargo', 'build', '--locked') });

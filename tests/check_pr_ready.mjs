@@ -41,6 +41,10 @@ try {
         assert.ok(names({ files: ['src/runtime/tzroutine.c'] }).includes('runtime includes'));
         assert.ok(!names({ files: ['src/runtime/tzroutine.c'] }).includes('cargo clippy'));
         assert.ok(names({ files: ['std/Tensor.tz'] }).includes('tensor operators'));
+        assert.deepEqual(names({ files: ['scripts/gen-tensor-operators.mjs'] }), [...ALWAYS, 'tensor operators']);
+        assert.deepEqual(names({ files: ['crates/tsuzuri-fast-backend/Cargo.toml'] }),
+            [...ALWAYS, 'cargo fmt', 'cargo clippy', 'dev binary', 'generated docs', 'CLI docs']);
+        assert.deepEqual(names({ files: ['Cargo.toml'] }), [...ALWAYS, 'cargo fmt', 'cargo clippy', 'dev binary', 'generated docs', 'CLI docs']);
         assert.ok(names({ files: ['tests/suite_core.rs'] }).includes('cargo fmt'));
         assert.ok(!names({ files: ['tests/features.mjs'] }).includes('cargo fmt'));
     });
@@ -54,13 +58,17 @@ try {
         assert.deepEqual(names({ files: ['scripts/repo-kb/brief.mjs'] }), [...ALWAYS, 'tests/repo_kb.mjs']);
         assert.deepEqual(names({ files: ['tests/check_pr_ready.mjs'] }), [...ALWAYS, 'tests/check_pr_ready.mjs']);
         assert.ok(names({ files: [], removed: ['scripts/check-links.mjs'] }).includes('tests/check_links.mjs'));
+        assert.ok(names({ files: ['scripts/gen-docs.mjs'] }).includes('tests/gen_docs.mjs'));
+        assert.ok(names({ files: ['tests/fixtures/gen-docs/std.md'] }).includes('tests/gen_docs.mjs'));
+        assert.ok(names({ files: ['scripts/check-cli-docs.mjs'] }).includes('tests/check_cli_docs.mjs'));
+        assert.deepEqual(names({ files: ['scripts/slot.mjs'] }), [...ALWAYS, 'tests/slot.mjs']);
         assert.ok(names({ files: ['.claude/skills/dev-velocity-audit/SKILL.md'] })
             .includes('.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs'));
     });
     test('areas are independent of each other', () => {
         assert.deepEqual(areas(['AGENTS.md', '.github/copilot-instructions.md']),
-            { rust: false, runtime: false, std: false, docs: false, vsc: false, platforms: false });
-        assert.deepEqual(areas(['Cargo.lock']), { rust: true, runtime: false, std: false, docs: false, vsc: false, platforms: false });
+            { rust: false, runtime: false, tensor: false, docs: false, vsc: false, platforms: false });
+        assert.deepEqual(areas(['Cargo.lock']), { rust: true, runtime: false, tensor: false, docs: true, vsc: false, platforms: false });
     });
     test('manifest warnings fail the gate, and so does an unreadable manifest', () => {
         const manifest = join(scratch, 'manifest.json');
