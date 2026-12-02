@@ -23,7 +23,7 @@ class DiscoveryError extends Error {
 }
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
-	begin: (roots: readonly string[]) => RunStart; track: (root: string) => void; publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>; ensureDebugger: () => Promise<void>;
+	begin: (roots: readonly string[]) => Promise<RunStart> | RunStart; track: (root: string) => void; publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>; ensureDebugger: () => Promise<void>;
 }) {
 	const { publishDiagnostics } = workflow;
 	const controller = vscode.tests.createTestController('tsuzuri', 'Tsuzuri');
@@ -269,7 +269,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const pending = new Set<vscode.TestItem>();
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const start = workflow.begin([...roots.keys()]);
+			const start = await workflow.begin([...roots.keys()]);
 			await refreshRoots();
 			for (const root of requestedRoots(request)) {
 				if (token.isCancellationRequested) { break; }
@@ -328,7 +328,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let runner: string | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const start = workflow.begin([...roots.keys()]);
+			const start = await workflow.begin([...roots.keys()]);
 			await refreshRoots();
 			const selected: vscode.TestItem[] = [];
 			for (const root of requestedRoots(request)) {

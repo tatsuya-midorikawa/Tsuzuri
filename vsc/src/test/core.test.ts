@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -618,8 +618,13 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 	assert.ok(affectsPackage('/w/app', '/w/app/.deps/nested/Calc.tz', dir => packages.has(dir), 'linux'));
 	assert.ok(affectsPackage('c:\\w', 'C:\\w\\.deps\\lib\\Calc.tz', dir => packages.has(dir.toLowerCase()), 'win32'));
 	assert.ok(!affectsPackage('/w', '/w/.tsuzuri/cache.toml', dir => packages.has(dir), 'linux'));
+	assert.ok(!affectsPackage('/w/app', '/w/app/.scratch/example/Main.tz', dir => packages.has(dir), 'linux'));
 	assert.ok(!affectsPackage('/w', '/w/.deps/lib/.hidden/Scratch.tz', dir => packages.has(dir), 'linux'));
 	assert.ok(!affectsPackage('/w', '/w/.deps/lib/target/tz/kg/nodes.jsonl', dir => packages.has(dir), 'linux'));
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", capabilities = ["stdio"] }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n\n[wasm]\nstack-size = "1MiB"\n'),
+		['../.deps/lib', '.deps/nested'],
+	);
 });
 
 test('a run result duplicates a language server diagnostic of the same code that starts at the same position', () => {

@@ -527,13 +527,19 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const outputLines: string[] = [];
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
+		const appToml = `${app}${sep}Tsuzuri.toml`;
 		const stats = new Map<string, { mtimeMs: number; ctimeMs: number } | Error>([
+			[appToml, { mtimeMs: 1000, ctimeMs: 1000 }],
 			[appMain, { mtimeMs: 1015.8, ctimeMs: 1015.8 }],
 			[otherMain, { mtimeMs: 1015.2, ctimeMs: 1015.2 }],
+			[`${explicitSiblingDep}${sep}Tsuzuri.toml`, { mtimeMs: 1000, ctimeMs: 1000 }],
 			[explicitSiblingCalc, { mtimeMs: 1000, ctimeMs: 1000 }],
+			[`${explicitNestedDep}${sep}Tsuzuri.toml`, { mtimeMs: 1000, ctimeMs: 1000 }],
 			[explicitNestedCalc, { mtimeMs: 1000, ctimeMs: 1000 }],
 		]);
-		const packageDirs = new Set([app, `${workspace}${sep}lib`, `${workspace}${sep}other`, explicitSiblingDep, explicitNestedDep].map(d => d.toLowerCase()));
+		const manifests = new Map<string, string>([
+			[appToml.toLowerCase(), '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested" }\n'],
+		]);
 		const vscodeStub = {
 			Uri: { file: (fsPath: string): Uri => ({ fsPath, scheme: 'file' }), joinPath: (base: Uri, ...parts: string[]): Uri => ({ fsPath: [base.fsPath, ...parts].join(sep), scheme: 'file' }) },
 			RelativePattern: class { constructor(public base: string, public pattern: string) {} },
@@ -591,6 +597,11 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
 		}, { setTimeout, clearTimeout });
 		let scanComplete = true;
+		let customScannedDirs: string[] | undefined;
+		let pauseListFor: string | undefined;
+		let pausedListReached: (() => void) | undefined;
+		let pausedListResume: Promise<void> | undefined;
+		const allowedForTest = () => new Set([app, `${workspace}${sep}lib`, `${workspace}${sep}other`, `${workspace}${sep}peer`, explicitSiblingDep, ...(stats.has(`${explicitNestedDep}${sep}Tsuzuri.toml`) ? [explicitNestedDep] : [])].map(d => d.toLowerCase()));
 		const workflow = loaded.registerWorkflow(
 			{ subscriptions, extensionUri: { fsPath: workspace, scheme: 'file' }, asAbsolutePath: (p: string) => p },
 			{ appendLine: (line: string) => outputLines.push(line), append() {}, show() {} },
@@ -603,20 +614,29 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					if (!entry) { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }
 					return entry;
 				},
-				hasMarker: (dir: string) => packageDirs.has(dir.toLowerCase()),
-				listFiles: (base: string) => ({
-					files: scanComplete
-						? [...stats.entries()]
-							.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => packageDirs.has(dir.toLowerCase()), platform))
-							.map(([file]) => file)
-						: [],
-					complete: scanComplete,
-				}),
+				readManifest: (manifestPath: string) => manifests.get(manifestPath.toLowerCase()),
+				listFiles: async (base: string) => {
+					if (pauseListFor && base.toLowerCase() === pauseListFor.toLowerCase()) {
+						pauseListFor = undefined;
+						pausedListReached?.();
+						await pausedListResume;
+					}
+					const allowed = allowedForTest();
+					return {
+						files: scanComplete
+							? [...stats.entries()]
+								.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => allowed.has(dir.toLowerCase()), platform))
+								.map(([file]) => file)
+							: [],
+						complete: scanComplete,
+						scannedDirs: customScannedDirs,
+					};
+				},
 				trace: true,
 			},
 		);
 		const peerApp = `${workspace}${sep}peer`;
-		packageDirs.add(peerApp.toLowerCase());
+		await workflow.ready();
 		const sourceWatcher = watchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
 		const removalsWatcher = watchers.find(w => w.pattern === '**')!;
 		const emitSourceCreate = async (target: string) => {
@@ -639,12 +659,25 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			// 1. Pre-run save (mtimeMs == 1015 == started, including delayed `onDidCreate` on macOS/Windows), plus NTFS
 			//    ChangeTime advancing to 3500 ms without content edit: on Windows (`win32`) the diagnostic stays; on POSIX
 			//    (`linux`) `ctimeMs` counts as a move and drops/clears it.
-			const start1 = workflow.begin([app]);
+			const start1 = await workflow.begin([app]);
 			stats.set(appMain, { mtimeMs: 1015.8, ctimeMs: 1015.8 });
 			await emitSourceCreate(appMain);
 			await emitSourceChange(appMain);
 			await workflow.publishDiagnostics(app, rootDiag, start1);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
+
+			// 1a. Undeclared markers under excluded directories (`app/.scratch/example/Main.tz` and `.tsuzuri/scratch/Main.tz`)
+			//     do NOT reset exclusions or clear/drop valid diagnostics, even if a delayed `onDidCreate` arrives after deletion.
+			const scratchMain = `${app}${sep}.scratch${sep}example${sep}Main.tz`;
+			const tsuzuriScratch = `${workspace}${sep}.tsuzuri${sep}scratch${sep}Main.tz`;
+			stats.set(scratchMain, { mtimeMs: 9999, ctimeMs: 9999 });
+			stats.set(tsuzuriScratch, { mtimeMs: 9999, ctimeMs: 9999 });
+			await emitRootWrite(scratchMain, 'created');
+			await emitSourceCreate(scratchMain);
+			await emitSourceCreate(tsuzuriScratch);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			stats.delete(scratchMain);
+			stats.delete(tsuzuriScratch);
 
 			// 1b. Cross-root move into `app` with unchanged older `mtimeMs` (500 < started): clears a shown root-local
 			//     (`external === false`) diagnostic AND rejects an in-flight root-local run even on Windows (`win32`).
@@ -652,26 +685,35 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceCreate(appMoved);
 			assert.equal(diagnostics.get(appMain), undefined);
 			stats.delete(appMoved);
-			await emitRootWrite(appMoved, 'changed'); // no-op before delete
 			watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!
 				.deleted.forEach(fn => fn({ fsPath: appMoved, scheme: 'file' }));
 			await settle();
-			const startMoveInFlight = workflow.begin([app]);
+			const startMoveInFlight = await workflow.begin([app]);
 			stats.set(appMoved, { mtimeMs: 500, ctimeMs: 1300 });
 			await emitSourceCreate(appMoved);
 			await workflow.publishDiagnostics(app, rootDiag, startMoveInFlight);
 			assert.equal(diagnostics.get(appMain), undefined);
 
 			// 1c. Starting `begin([app])` after an old-mtime source moves into `app` (before `onDidCreate` arrives) must NOT
-			//     hide the move from `peerApp`'s existing external diagnostics when the delayed `onDidCreate` arrives.
+			//     hide the move from `peerApp`'s existing external diagnostics when the delayed `onDidCreate` arrives; and
+			//     pausing `begin`'s directory read establishes membership before the compiler starts while still clearing
+			//     earlier shown diagnostics during the pause.
 			const appMovedCross = `${app}${sep}MovedCross.tz`;
-			const startPeer = workflow.begin([peerApp]);
+			const startPeer = await workflow.begin([peerApp]);
 			await workflow.publishDiagnostics(peerApp, externalDiag, startPeer);
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			const reached = deferred();
+			const resume = deferred();
+			pauseListFor = app;
+			pausedListReached = reached.resolve;
+			pausedListResume = resume.promise;
+			const pendingBegin = workflow.begin([app]);
+			await reached.promise;
 			stats.set(appMovedCross, { mtimeMs: 500, ctimeMs: 1350 });
-			workflow.begin([app]);
 			await emitSourceCreate(appMovedCross);
 			assert.equal(diagnostics.get(libCalc), undefined);
+			resume.resolve();
+			await pendingBegin;
 
 			// 1d. Delayed pre-run creation AFTER initial activation: both a new in-root file and a new sibling file saved on
 			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish.
@@ -680,7 +722,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			const preSiblingCreated = `${workspace}${sep}other${sep}PreSibling.tz`;
 			stats.set(preRootCreated, { mtimeMs: 1400, ctimeMs: 1400 });
 			stats.set(preSiblingCreated, { mtimeMs: 1400, ctimeMs: 1400 });
-			const startPreCreated = workflow.begin([app]);
+			const startPreCreated = await workflow.begin([app]);
 			await emitSourceCreate(preRootCreated);
 			await emitSourceCreate(preSiblingCreated);
 			await workflow.publishDiagnostics(app, externalDiag, startPreCreated);
@@ -689,7 +731,18 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceCreate(preSiblingCreated);
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
 
-			const start2 = workflow.begin([app]);
+			// 1e. Per-directory scan coverage: even if an unrelated sibling subtree is omitted from `scannedDirs`, create
+			//     detection in completed `app` still catches an old-mtime move into `app`.
+			customScannedDirs = [app];
+			const startPerDir = await workflow.begin([app]);
+			const appMovedPartial = `${app}${sep}MovedPartial.tz`;
+			stats.set(appMovedPartial, { mtimeMs: 500, ctimeMs: 1450 });
+			await emitSourceCreate(appMovedPartial);
+			await workflow.publishDiagnostics(app, rootDiag, startPerDir);
+			assert.equal(diagnostics.get(appMain), undefined);
+			customScannedDirs = undefined;
+
+			const start2 = await workflow.begin([app]);
 			stats.set(otherMain, { mtimeMs: 1015.2, ctimeMs: 3500.9 });
 			await emitSourceChange(otherMain);
 			await workflow.publishDiagnostics(app, externalDiag, start2);
@@ -702,7 +755,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			// 2. Delayed watcher event for an already-deleted file (`ENOENT`) and for an ignored `.tsuzuri/` file:
 			//    neither fabricates `now` to drop or clear an external result.
 			now = 4000;
-			const start3 = workflow.begin([app]);
+			const start3 = await workflow.begin([app]);
 			await emitSourceChange(`${workspace}${sep}deleted${sep}Gone.tz`);
 			stats.set(hiddenToml, { mtimeMs: 9999, ctimeMs: 9999 });
 			await emitSourceChange(hiddenToml);
@@ -718,7 +771,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.ok(workflow.trace.some((line: string) => line.includes('clear') && line.includes('write-outside') && line.includes('Calc.tz')));
 
 			now = 4100;
-			const startNested = workflow.begin([app]);
+			const startNested = await workflow.begin([app]);
 			await workflow.publishDiagnostics(app, rootDiag, startNested);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
 			stats.set(explicitNestedCalc, { mtimeMs: 4150, ctimeMs: 4150 });
@@ -729,16 +782,16 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			//     regardless of whether `removals` or `app`'s root watcher fires first (even after `Tsuzuri.toml` is gone).
 			for (const rootFirst of [true, false]) {
 				now += 100;
-				packageDirs.add(explicitNestedDep.toLowerCase());
+				stats.set(`${explicitNestedDep}${sep}Tsuzuri.toml`, { mtimeMs: now, ctimeMs: now });
 				stats.set(explicitNestedCalc, { mtimeMs: now, ctimeMs: now });
 				await emitRootWrite(explicitNestedCalc, 'created');
 				now += 10;
-				const startBoth = workflow.begin([app, peerApp]);
+				const startBoth = await workflow.begin([app, peerApp]);
 				await workflow.publishDiagnostics(app, rootDiag, startBoth);
 				await workflow.publishDiagnostics(peerApp, externalDiag, startBoth);
 				assert.equal(diagnostics.get(appMain)?.length, 1);
 				assert.equal(diagnostics.get(libCalc)?.length, 1);
-				packageDirs.delete(explicitNestedDep.toLowerCase());
+				stats.delete(`${explicitNestedDep}${sep}Tsuzuri.toml`);
 				stats.delete(explicitNestedCalc);
 				const rootWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
 				const first = rootFirst ? rootWatcher.deleted : removalsWatcher.deleted;
@@ -756,9 +809,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			scanComplete = false;
 			const externalIncompleteRoot = platform === 'win32' ? 'c:\\ext\\app' : '/ext/app';
 			const externalIncompleteMain = `${externalIncompleteRoot}${sep}Main.tz`;
-			packageDirs.add(externalIncompleteRoot.toLowerCase());
 			stats.set(externalIncompleteMain, { mtimeMs: 4600, ctimeMs: 4600 });
-			const startIncomplete = workflow.begin([externalIncompleteRoot]);
+			const startIncomplete = await workflow.begin([externalIncompleteRoot]);
 			const extWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === externalIncompleteRoot)!;
 			extWatcher.created.forEach(fn => fn({ fsPath: externalIncompleteMain, scheme: 'file' }));
 			await settle();
@@ -767,15 +819,20 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(externalIncompleteMain)?.length, 1);
 			scanComplete = true;
 
-			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run and records `stat-error` + `drop`.
+			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run via epoch increment (`changed(...)`),
+			//    while a subsequent run started in the SAME clock tick (`now = 5000`) publishes cleanly without waiting.
 			now = 5000;
-			const start4 = workflow.begin([app]);
+			const start4 = await workflow.begin([app]);
 			stats.set(appMain, Object.assign(new Error('denied'), { code: 'EACCES' }));
 			await emitSourceChange(appMain);
 			await workflow.publishDiagnostics(app, rootDiag, start4);
 			assert.equal(diagnostics.get(appMain), undefined);
 			assert.ok(workflow.trace.some((line: string) => line.includes('stat-error') && line.includes('EACCES')));
-			assert.ok(workflow.trace.some((line: string) => line.includes('drop') && line.includes('written(')));
+			assert.ok(workflow.trace.some((line: string) => line.includes('drop') && line.includes('changed(')));
+			stats.set(appMain, { mtimeMs: 5000, ctimeMs: 5000 });
+			const start4After = await workflow.begin([app]);
+			await workflow.publishDiagnostics(app, rootDiag, start4After);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
 			assert.equal(outputLines.length, workflow.trace.length);
 		} finally {
 			subscriptions.forEach(item => item.dispose());
@@ -802,6 +859,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const cacheCalc = path.join(cacheDep, 'Calc.tz');
 		const nodeSource = path.join(nodeMod, 'Mod.tz');
 		const prunedToml = path.join(prunedDir, 'state.toml');
+		const rootManifest = path.join(tempDir, 'Tsuzuri.toml');
+		await fsWrite(rootManifest, '[package]\nname = "root"\nversion = "0.1.0"\n\n[dependencies]\ncachelib = { path = ".cache/lib" }\n');
 		await fsWrite(probeTarget, 'def x :: i64 = 1\n');
 		await fsWrite(cacheManifest, '[package]\nname = "lib"\nversion = "0.1.0"\n');
 		await fsWrite(cacheCalc, 'export def c :: i64 = 1\n');
@@ -863,9 +922,13 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			{ appendLine() {}, append() {}, show() {} },
 		);
 		await workflow.ready();
-		const fileStamped = core.stampedFileTime(await fsStat(probeTarget));
-		const runStart = workflow.begin([tempDir]);
-		assert.ok(runStart.started >= fileStamped, `expected started (${runStart.started}) >= fileStamped (${fileStamped})`);
+		for (let sample = 0; sample < 3; sample++) {
+			await fsWrite(probeTarget, `def x :: i64 = ${sample}\n`);
+			const fileStamped = core.stampedFileTime(await fsStat(probeTarget));
+			const sampledStart = await workflow.begin([tempDir]);
+			assert.ok(sampledStart.started >= fileStamped, `sample ${sample}: expected started (${sampledStart.started}) >= fileStamped (${fileStamped})`);
+		}
+		const runStart = await workflow.begin([tempDir]);
 		const realSources = realWatchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
 		for (const existingFile of [cacheCalc, nodeSource, prunedToml]) {
 			realSources.created.forEach(fn => fn({ fsPath: existingFile, scheme: 'file' }));
@@ -874,24 +937,33 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const realDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: probeTarget, span: { start: 0, end: 1 } })}\n`;
 		await workflow.publishDiagnostics(tempDir, realDiag, runStart);
 		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+		// Clean runs (no diagnostics) clear shown state without retaining snapshots.
+		const cleanStart = await workflow.begin([tempDir]);
+		await workflow.publishDiagnostics(tempDir, '', cleanStart);
+		assert.equal(realDiagnostics.get(probeTarget), undefined);
+		const restoreStart = await workflow.begin([tempDir]);
+		await workflow.publishDiagnostics(tempDir, realDiag, restoreStart);
+		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
 		// A post-run write to `.cache/lib/Calc.tz` (strictly newer real mtime/ctime) clears the diagnostic.
 		await new Promise(resolve => setTimeout(resolve, 25));
 		await fsWrite(cacheCalc, 'export def c :: i64 = 2\n');
 		realSources.changed.forEach(fn => fn({ fsPath: cacheCalc, scheme: 'file' }));
 		await until(() => realDiagnostics.get(probeTarget) === undefined, 'post-run edit in .cache/lib clears diagnostic');
 
-		// Creating a brand-new explicit package `.newdeps/pkg/Tsuzuri.toml` AFTER the initial scan refreshes package markers,
-		// so subsequent edits to `.newdeps/pkg/Dep.tz` are NOT dropped by a stale negative marker cache.
+		// Creating a brand-new explicit package `.newdeps/pkg/Tsuzuri.toml` and referencing it in `Tsuzuri.toml` AFTER the
+		// initial scan refreshes allowed packages, so subsequent edits to `.newdeps/pkg/Dep.tz` clear shown diagnostics.
 		const newDepDir = path.join(tempDir, '.newdeps', 'pkg');
 		await mkdir(newDepDir, { recursive: true });
 		const newDepToml = path.join(newDepDir, 'Tsuzuri.toml');
 		const newDepSource = path.join(newDepDir, 'Dep.tz');
 		await fsWrite(newDepToml, '[package]\nname = "pkg"\nversion = "0.1.0"\n');
 		await fsWrite(newDepSource, 'export def d :: i64 = 1\n');
+		await fsWrite(rootManifest, '[package]\nname = "root"\nversion = "0.1.0"\n\n[dependencies]\ncachelib = { path = ".cache/lib" }\npkg = { path = ".newdeps/pkg" }\n');
 		realSources.created.forEach(fn => fn({ fsPath: newDepToml, scheme: 'file' }));
 		realSources.created.forEach(fn => fn({ fsPath: newDepSource, scheme: 'file' }));
+		realSources.changed.forEach(fn => fn({ fsPath: rootManifest, scheme: 'file' }));
 		await settle();
-		const runAfterNewDep = workflow.begin([tempDir]);
+		const runAfterNewDep = await workflow.begin([tempDir]);
 		await workflow.ready();
 		await workflow.publishDiagnostics(tempDir, realDiag, runAfterNewDep);
 		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);

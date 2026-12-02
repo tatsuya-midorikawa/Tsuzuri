@@ -393,7 +393,7 @@ async function runSuite(
 		return { root, uri, text: JSON.stringify({ severity: 'error', code: 'E2005', message: 'late', path: uri.fsPath, span: { start: 0, end: 3 } }) };
 	};
 	const edited = await lateRoot('late-edited');
-	let lateStart = api.workflow.begin([]);
+	let lateStart = await api.workflow.begin([]);
 	const lateDocument = await vscode.workspace.openTextDocument(edited.uri);
 	const lateEdit = new vscode.WorkspaceEdit();
 	lateEdit.insert(edited.uri, lateDocument.positionAt(0), '\n');
@@ -403,7 +403,7 @@ async function runSuite(
 	assert.equal(copies(edited.uri).length, 0);
 	assert.ok(await lateDocument.save());
 	const untouched = await lateRoot('late-untouched');
-	lateStart = api.workflow.begin([]);
+	lateStart = await api.workflow.begin([]);
 	api.workflow.track(untouched.root);
 	await api.workflow.publishDiagnostics(untouched.root, untouched.text, lateStart);
 	assert.equal(copies(untouched.uri, 'E2005').length, 1);
@@ -479,9 +479,11 @@ async function runSuite(
 			sub2.dispose();
 		}
 	};
+	const calcWarningText = 'export def twice :: i64 -> i64 = \\value ->\n    let unused = 7\n    value * 2 + Shapes.base()\n';
+	const calcErrorText = 'export def twice :: i64 -> i64 = \\value -> value * 2 + true\n';
 	try {
 		for (let round = 1; round <= g42Rounds; round++) {
-			await replace(original.replace('    let result', `    let unused = ${round}\n    let result`));
+			await replace(`${original}${'\n'.repeat(round)}`);
 			await awaitSaveDelivery(rootSaves, async () => {
 				const roundToken = new vscode.CancellationTokenSource();
 				try {
@@ -502,8 +504,13 @@ async function runSuite(
 			assert.equal(copies(calc, 'W1001').length, 1);
 			await rm(transient, { recursive: true });
 			await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
-			assert.deepEqual(await runProject(app), passed);
+			await writeFile(calc.fsPath, calcErrorText);
+			assert.deepEqual(await runProject(app), failed);
 			await new Promise<void>(resolve => setTimeout(resolve, 150));
+			assert.equal(copies(calc, 'E1003').length, 1);
+			await writeFile(calc.fsPath, calcWarningText);
+			await cleared(`dependency E1003 cleared before restoring W1001 in round ${round}`, calc);
+			assert.deepEqual(await runProject(app), passed);
 			assert.equal(copies(calc, 'W1001').length, 1);
 		}
 	} finally {

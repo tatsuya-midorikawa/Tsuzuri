@@ -341,22 +341,45 @@ export function affectsRoot(root: string, file: string, platform: string = proce
 }
 
 /**
- * Whether `file` below `bound` is kept when exclusions are evaluated relative to its nearest owning package up to `bound`
- * (`hasMarker` checks `Tsuzuri.toml` / `Main.tz`), matching compiler source discovery (`src/driver/project.rs`): an
- * explicit dependency at `ws/.deps/lib/Calc.tz` or `app/.deps/lib/Calc.tz` is evaluated relative to `.deps/lib`, while
- * `ws/.tsuzuri/cache.toml` or `app/.deps/lib/.hidden/Scratch.tz` is still excluded.
+ * Extracts relative `path = "..."` entries from the `[dependencies]` section of a `Tsuzuri.toml` manifest (`src/package.rs`).
+ */
+export function manifestPathDependencies(manifestText: string): string[] {
+	const found: string[] = [];
+	let inDependencies = false;
+	for (const rawLine of manifestText.split(/\r?\n/)) {
+		const trimmed = rawLine.trim();
+		if (!trimmed || trimmed.startsWith('#')) { continue; }
+		const header = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+		if (header) {
+			inDependencies = header[1].trim() === 'dependencies';
+			continue;
+		}
+		if (!inDependencies) { continue; }
+		const match = /^[^#=]+\s*=\s*\{\s*path\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+		if (match) {
+			found.push(match[1].replace(/\\(["\\nrt])/g, (_all, ch: string) =>
+				ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch));
+		}
+	}
+	return found;
+}
+
+/**
+ * Whether `file` below `bound` is kept when exclusions are evaluated relative to `bound` or the deepest explicitly allowed
+ * package root (`isAllowedPackage` holds only for tracked project roots and resolved `[dependencies]` `path` packages, never
+ * arbitrary `.scratch/example/Main.tz` markers under excluded directories).
  */
 export function affectsPackage(
 	bound: string,
 	file: string,
-	hasMarker: (directory: string) => boolean,
+	isAllowedPackage: (directory: string) => boolean,
 	platform: string = process.platform,
 ): boolean {
 	const paths = platform === 'win32' ? path.win32 : path.posix;
 	if (!inRoot(bound, file, platform)) { return false; }
 	let owner = bound;
 	for (let current = paths.dirname(file); inRoot(bound, current, platform); current = paths.dirname(current)) {
-		if (hasMarker(current)) { owner = current; break; }
+		if (isAllowedPackage(current)) { owner = current; break; }
 		if (current === bound || paths.dirname(current) === current) { break; }
 	}
 	return affectsRoot(owner, file, platform);

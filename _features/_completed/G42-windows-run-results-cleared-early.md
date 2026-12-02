@@ -76,11 +76,11 @@ CI ジョブログ（run `44756268093` job `136408407811` を含む 3 件の観�
 
 - **判定トレース記録（`vsc/src/workflow.ts`, `vsc/scripts/test-extension.mjs`, `vsc/src/test/extension.test.ts`）**:
   環境変数 `TSUZURI_TRACE_WORKFLOW=1` または設定 `tsuzuri.traceWorkflow` 有効時に、`begin`・`publish`・`drop`・`clear`・`stat-missing`・`stat-error` の各判定（イベント種別、原因ファイルパス、`mtimeMs` / `ctimeMs`、比較対象の `started` / `shown` / `epoch`、理由）を出力チャネルとリングバッファ `workflow.trace` に記録する機構を追加した。統合テストでは常時有効化し、失敗時にジョブログへ全トレースを出力する。
-- **ファイルシステムクロック同期と時刻・構成・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`）**:
-  - `stampedFileTime` / メンバーシップ管理: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を比較しつつ、`begin()` 時点の既存プロジェクトファイル集合（`members`）を保持することで、遅延到着した既存ファイルの `onDidCreate` を抑制したまま、`mtimeMs` が古いまま移動流入した新規ファイルの `onDidCreate` を構造変化として検知する。
-  - `clockNow`: `mkdtempSync` による専用ディレクトリ内に `O_CREAT | O_EXCL | O_RDWR` で排他作成したプローブファイルへの同期書き込み＋`fstatSync` でファイルシステム自身の `mtimeMs` クロックを取得し、シンボリックリンク追跡を防止しつつ `begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
-  - `isMissingError`: `stat` が `ENOENT` / `ENOTDIR` で失敗した遅延イベントは無視し、権限エラー等の非欠損エラーのみ `clockNow() + 1` で安全側に無効化するよう修正した。
-  - `affectsPackage`: `sources`・`removals`・ルート監視の除外判定を最寄りの所有パッケージ（`Tsuzuri.toml` / `Main.tz`）基準に統一し、`../.deps/lib` や `.deps/lib` 等の明示的な依存パッケージに対する変更イベントを保持したまま `.tsuzuri/` や `target/tz/kg/` を除外した。
+- **ファイルシステムクロック同期と時刻・構成・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`, `vsc/src/testing.ts`）**:
+  - `stampedFileTime` / ディレクトリ単位スナップショット管理: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を比較しつつ、`await begin()` でコンパイラ起動前に開始ルートおよびその解決済みパス依存パッケージのみを並列走査してディレクトリ単位の走査済み集合（`scannedDirs`）と既存ファイル集合を記録することで、既存ファイルの遅延 `onDidCreate` を抑制したまま、古い `mtimeMs` を保持して移動流入した新規ファイルの `onDidCreate` を構造変化として検知する。外部診断が存在する実行でのみワークスペース補完走査を遅延利用し、診断が 0 件または全件重複除外された実行ではスナップショットを保持しない。
+  - `clockNow`: `mkdtempSync` による専用ディレクトリ内に `O_CREAT | O_EXCL` で排他作成したプローブファイルを、Windows では書き込み後にハンドルを `closeSync` で閉じてから `statSync` で取得することで NTFS `LastWriteTime` の確定を保証しつつ、`begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。
+  - `isMissingError` / `unclassifiedWrite`: `stat` が `ENOENT` / `ENOTDIR` で失敗した遅延イベントは無視し、権限エラー等の非欠損エラーは未来時刻ではなく変更エポック（`changed` / `outside`）の加算で無効化することで同一ティック内の後続実行を阻害しないようにした。
+  - `manifestPathDependencies` / `affectsPackage`: `Tsuzuri.toml` の `[dependencies]` `path` 指定を再帰的に解決し、追跡中のプロジェクトルートおよび明示的なパス依存パッケージのみを除外境界の基準とすることで、除外ディレクトリ配下の未参照パッケージ（`.scratch/example/Main.tz` 等）による誤消去を防止しつつ `../.deps/lib` や `.deps/nested` 等の明示的依存イベントを保持した。
 - **単体テスト・統合テスト強化（`vsc/src/test/core.test.ts`, `vsc/src/test/reroot.test.ts`, `vsc/src/test/extension.test.ts`）**:
   Windows / POSIX 双方のイベント列を注入する単体回帰テストを追加し、さらに統合テスト内の G39 Phase 1 セクションに 3 種の競合パターン（実行前 `saveAll`、別ドキュメント `save` 直後の外部依存診断、一時ディレクトリ作成・削除を挟む外部依存診断）の連続反復検証（Windows x64 では `npm test` 5 回＋`npm run test:installed` 5 回の計 10 回連続実行）を組み込んだ。利用者向けの外部仕様は G39 仕様 3 と同一のため、`vsc/README.md`・`vsc/CHANGELOG.md` の変更は不要。
 

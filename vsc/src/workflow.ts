@@ -1,28 +1,28 @@
-import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdtempSync, openSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, mkdtempSync, openSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Action, affectsPackage, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isMissingError, isNamespace, jsonLines, lldbLaunch, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, stampedFileTime, supportsDebug } from './core';
+import { Action, affectsPackage, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isMissingError, isNamespace, jsonLines, lldbLaunch, manifestPathDependencies, outputPath, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, stampedFileTime, supportsDebug } from './core';
 import { runCompiler, toolchain } from './toolchain';
 
 const clockProbeByte = Buffer.of(0);
 const ignoredScanDirs = new Set(['.git', '.tsuzuri', '.vscode-test']);
-const markerNames = new Set(['tsuzuri.toml', 'main.tz']);
 
 /** Overrides for unit tests of `registerWorkflow`. */
 export interface WorkflowEnvironment {
 	platform?: string;
 	now?: () => number;
 	statFile?: (file: string) => Promise<{ mtimeMs: number; ctimeMs: number }>;
-	hasMarker?: (directory: string) => boolean;
-	listFiles?: (directory: string) => string[] | { files: string[]; complete: boolean } | Promise<string[] | { files: string[]; complete: boolean }>;
+	readManifest?: (manifestFile: string) => string | undefined | Promise<string | undefined>;
+	readDirectory?: (directory: string) => Promise<{ name: string; kind: 'file' | 'directory' | 'other' }[]>;
+	listFiles?: (directory: string) => string[] | { files: string[]; complete?: boolean; scannedDirs?: string[] } | Promise<string[] | { files: string[]; complete?: boolean; scannedDirs?: string[] }>;
 	trace?: boolean;
 }
 
 export interface RunSnapshot {
 	files: Set<string>;
-	bases: Map<string, { raw: string; complete: boolean }>;
+	scannedDirs: Set<string>;
 }
 
 /**
@@ -32,7 +32,8 @@ export interface RunSnapshot {
 export interface RunStart {
 	epoch: number;
 	started: number;
-	snapshot?: Promise<RunSnapshot>;
+	rootSnapshot?: RunSnapshot;
+	workspaceSnapshot?: () => Promise<RunSnapshot>;
 	createdEvents?: string[];
 }
 
@@ -152,57 +153,112 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const paths = platform === 'win32' ? path.win32 : path.posix;
 	const statFile = env.statFile ?? stat;
 	const memberKey = (file: string) => platform === 'win32' ? paths.normalize(file).toLowerCase() : paths.normalize(file);
-	const markerDirs = new Set<string>();
-	const hasMarker = env.hasMarker ?? ((directory: string) => {
-		const key = memberKey(directory);
-		if (markerDirs.has(key)) { return true; }
-		if (existsSync(paths.join(directory, 'Tsuzuri.toml')) || existsSync(paths.join(directory, 'Main.tz'))) {
-			markerDirs.add(key);
-			return true;
-		}
-		return false;
-	});
-	const isInPrunedScanDir = (base: string, file: string): boolean => {
-		if (!inRoot(base, file, platform)) { return false; }
-		const parts = paths.relative(base, file).split(/[\\/]/).slice(0, -1);
-		return parts.some((part, index) => ignoredScanDirs.has(part)
-			|| (part === 'target' && parts[index + 1] === 'tz' && parts[index + 2] === 'kg'));
+	const allowedPackages = new Set<string>();
+	const isAllowedPackage = (directory: string) => allowedPackages.has(memberKey(directory));
+	const readManifestText = async (manifestPath: string): Promise<string | undefined> => {
+		if (env.readManifest) { return env.readManifest(manifestPath); }
+		try { return await readFile(manifestPath, 'utf8'); } catch { return undefined; }
 	};
-	const scanProjectFilesAsync = async (base: string): Promise<{ files: string[]; complete: boolean }> => {
-		if (env.listFiles) {
-			const result = await env.listFiles(base);
-			return Array.isArray(result) ? { files: result, complete: true } : result;
+	/**
+	 * Resolves `seedRoots` and their transitive `[dependencies]` `path = "..."` targets (`Tsuzuri.toml`), updating
+	 * `allowedPackages` so only tracked project roots and explicit path dependencies bypass dot-directory exclusions.
+	 */
+	const refreshAllowedPackages = async (seedRoots: readonly string[] = []): Promise<string[]> => {
+		const nextAllowed = new Set<string>();
+		const queue: string[] = [];
+		const enqueue = (candidate: string) => {
+			const normalized = paths.normalize(candidate);
+			const key = memberKey(normalized);
+			if (!nextAllowed.has(key)) {
+				nextAllowed.add(key);
+				queue.push(normalized);
+			}
+		};
+		for (const root of roots.keys()) { enqueue(root); }
+		for (const root of seedRoots) { enqueue(root); }
+		const resolvedForSeed = new Set<string>(seedRoots.map(r => paths.normalize(r)));
+		for (let i = 0; i < queue.length && i < 1024; i++) {
+			const pkg = queue[i];
+			const manifestText = await readManifestText(paths.join(pkg, 'Tsuzuri.toml'));
+			if (!manifestText) { continue; }
+			const fromSeed = [...resolvedForSeed].some(r => memberKey(r) === memberKey(pkg));
+			for (const rel of manifestPathDependencies(manifestText)) {
+				const depDir = paths.resolve(pkg, rel);
+				const hasToml = await statFile(paths.join(depDir, 'Tsuzuri.toml')).then(() => true, () => false);
+				const hasMain = hasToml || await statFile(paths.join(depDir, 'Main.tz')).then(() => true, () => false);
+				if (!hasMain) { continue; }
+				enqueue(depDir);
+				if (fromSeed) { resolvedForSeed.add(depDir); }
+			}
 		}
-		const collected: string[] = [];
-		const normalQueue: [string, number][] = [[base, 0]];
-		const dotQueue: [string, number][] = [];
-		let visited = 0;
-		let complete = true;
-		while (normalQueue.length || dotQueue.length) {
-			if (visited >= 8192) { complete = false; break; }
-			const [directory, depth] = (normalQueue.shift() ?? dotQueue.shift())!;
-			if (depth >= 32) { complete = false; continue; }
-			visited++;
-			let entries;
-			try { entries = await readdir(directory, { withFileTypes: true }); } catch (error) {
-				if (!isMissingError(error)) { complete = false; }
-				continue;
-			}
-			if (depth > 0 && entries.some(entry => entry.name.toLowerCase() === '.tsuzuri-kg')) { continue; }
-			if (entries.some(entry => !entry.isDirectory() && markerNames.has(entry.name.toLowerCase()))) {
-				markerDirs.add(memberKey(directory));
-			}
-			for (const entry of entries) {
-				const child = paths.join(directory, entry.name);
-				if (entry.isDirectory()) {
-					if (ignoredScanDirs.has(entry.name)) { continue; }
-					(entry.name.startsWith('.') ? dotQueue : normalQueue).push([child, depth + 1]);
-				} else if (entry.isFile() && projectFile(child) && affectsPackage(base, child, dir => markerDirs.has(memberKey(dir)), platform)) {
-					collected.push(child);
+		allowedPackages.clear();
+		for (const key of nextAllowed) { allowedPackages.add(key); }
+		return [...resolvedForSeed];
+	};
+	const listDirEntries = async (directory: string): Promise<{ name: string; kind: 'file' | 'directory' | 'other' }[]> => {
+		if (env.readDirectory) { return env.readDirectory(directory); }
+		const entries = await readdir(directory, { withFileTypes: true });
+		return entries.map(entry => ({
+			name: entry.name,
+			kind: entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other',
+		}));
+	};
+	const scanBaseInto = async (base: string, files: Set<string>, scannedDirs: Set<string>, deletions?: ReadonlySet<string>) => {
+		if (env.listFiles) {
+			const raw = await env.listFiles(base);
+			const normalized = Array.isArray(raw) ? { files: raw, complete: true, scannedDirs: undefined } : raw;
+			const complete = normalized.complete ?? true;
+			if (normalized.scannedDirs) {
+				for (const dir of normalized.scannedDirs) { scannedDirs.add(memberKey(dir)); }
+			} else if (complete) {
+				scannedDirs.add(memberKey(base));
+				for (const file of normalized.files) {
+					let dir = paths.dirname(file);
+					while (inRoot(base, dir, platform)) {
+						scannedDirs.add(memberKey(dir));
+						if (memberKey(dir) === memberKey(base) || paths.dirname(dir) === dir) { break; }
+						dir = paths.dirname(dir);
+					}
 				}
 			}
+			for (const file of normalized.files) {
+				const key = memberKey(file);
+				files.add(key);
+				if (!deletions || !isDeletedInSet(deletions, key)) { knownMembers.add(key); }
+			}
+			return;
 		}
-		return { files: collected, complete };
+		let frontier: [string, number][] = [[base, 0]];
+		let visited = 0;
+		while (frontier.length && visited < 8192) {
+			const batch = frontier.slice(0, Math.min(frontier.length, 64, 8192 - visited));
+			frontier = frontier.slice(batch.length);
+			visited += batch.length;
+			const nextLevel = await Promise.all(batch.map(async ([directory, depth]) => {
+				if (depth >= 32) { return [] as [string, number][]; }
+				let entries;
+				try { entries = await listDirEntries(directory); } catch { return [] as [string, number][]; }
+				if (depth > 0 && entries.some(entry => entry.name.toLowerCase() === '.tsuzuri-kg')) { return [] as [string, number][]; }
+				scannedDirs.add(memberKey(directory));
+				const children: [string, number][] = [];
+				for (const entry of entries) {
+					const child = paths.join(directory, entry.name);
+					if (entry.kind === 'directory') {
+						if (ignoredScanDirs.has(entry.name)) { continue; }
+						if (entry.name.startsWith('.') && !([...allowedPackages].some(pkg => inRoot(child, pkg, platform) || inRoot(pkg, child, platform)))) {
+							continue;
+						}
+						children.push([child, depth + 1]);
+					} else if (entry.kind === 'file' && projectFile(child) && affectsPackage(base, child, isAllowedPackage, platform)) {
+						const key = memberKey(child);
+						files.add(key);
+						if (!deletions || !isDeletedInSet(deletions, key)) { knownMembers.add(key); }
+					}
+				}
+				return children;
+			}));
+			for (const children of nextLevel) { frontier.push(...children); }
+		}
 	};
 	const trace: string[] = [];
 	const tracing = () => env.trace ?? (process.env.TSUZURI_TRACE_WORKFLOW === '1'
@@ -217,25 +273,37 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	let clockFd: number | undefined;
 	let clockDir: string | undefined;
 	let clockPath: string | undefined;
+	let clockSampleSeq = 0;
 	/**
 	 * Reads the file system's own modification-time clock so `begin` compares on the same clock as `stamped`: on Windows
 	 * Server VMs, NTFS `LastWriteTime` can differ from V8's `Date.now()` by up to one 15.6 ms system-timer tick (G42).
-	 * Creates the probe exclusively inside a private `mkdtempSync` directory so a pre-created symlink cannot be followed.
+	 * On Windows, NTFS is only guaranteed to commit `LastWriteTime` when the writing handle closes, so each Windows sample
+	 * writes and closes an exclusively-created file inside a private `mkdtempSync` directory before reading `statSync`.
 	 */
 	const clockNow = (): number => {
 		if (env.now) { return env.now(); }
 		try {
-			if (clockFd === undefined) {
-				const dir = mkdtempSync(path.join(os.tmpdir(), 'tsuzuri-clock-'));
-				const target = path.join(dir, 'probe');
+			if (clockDir === undefined) {
+				clockDir = mkdtempSync(path.join(os.tmpdir(), 'tsuzuri-clock-'));
+			}
+			if (platform === 'win32') {
+				const samplePath = path.join(clockDir, `probe-${++clockSampleSeq}`);
+				const fd = openSync(samplePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
 				try {
-					clockFd = openSync(target, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
-					clockDir = dir;
-					clockPath = target;
-				} catch (error) {
-					try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-					throw error;
+					writeSync(fd, clockProbeByte, 0, 1);
+				} finally {
+					closeSync(fd);
 				}
+				try {
+					return stampedFileTime(statSync(samplePath), platform);
+				} finally {
+					try { unlinkSync(samplePath); } catch { /* ignore */ }
+				}
+			}
+			if (clockFd === undefined) {
+				const target = path.join(clockDir, 'probe');
+				clockFd = openSync(target, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
+				clockPath = target;
 			}
 			writeSync(clockFd, clockProbeByte, 0, 1, 0);
 			return stampedFileTime(fstatSync(clockFd), platform);
@@ -285,83 +353,58 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 		return false;
 	};
-	const inWorkspaceFolder = (target: string): string | undefined =>
-		(vscode.workspace.workspaceFolders ?? []).find(folder => inRoot(folder.uri.fsPath, target, platform))?.uri.fsPath;
-	const applyImmediateListFiles = (base: string): { keys: string[]; complete: boolean } | undefined => {
-		if (!env.listFiles) { return undefined; }
-		const result = env.listFiles(base);
-		if (result instanceof Promise) { return undefined; }
-		const normalized = Array.isArray(result) ? { files: result, complete: true } : result;
-		return { keys: normalized.files.map(memberKey), complete: normalized.complete };
-	};
-	const recordMarkerIfPresent = (file: string, bound?: string) => {
-		if (!markerNames.has(paths.basename(file).toLowerCase())) { return; }
-		if (bound && isInPrunedScanDir(bound, file)) { return; }
-		markerDirs.add(memberKey(paths.dirname(file)));
-	};
-	/**
-	 * Captures a non-blocking membership snapshot of workspace folders and any external `startedRoots` at a run boundary,
-	 * including open file-scheme project documents. Synchronous test stubs resolve immediately without an async turn.
-	 */
-	const captureSnapshot = (startedRoots: readonly string[]): Promise<RunSnapshot> => {
-		const baseList: string[] = [];
-		const seenBases = new Set<string>();
-		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			const key = memberKey(folder.uri.fsPath);
-			if (!seenBases.has(key)) { seenBases.add(key); baseList.push(folder.uri.fsPath); }
-		}
-		for (const root of startedRoots) {
-			if (inWorkspaceFolder(root) !== undefined) { continue; }
-			const key = memberKey(root);
-			if (!seenBases.has(key)) { seenBases.add(key); baseList.push(root); }
-		}
+	const collectOpenDocKeys = (): string[] => {
 		const openDocKeys: string[] = [];
 		for (const doc of vscode.workspace.textDocuments ?? []) {
 			if (doc.uri.scheme === 'file' && projectFile(doc.uri.fsPath)) {
 				openDocKeys.push(memberKey(doc.uri.fsPath));
 			}
 		}
-		const immediate = baseList.map(base => ({ base, result: applyImmediateListFiles(base) }));
-		if (immediate.every(item => item.result !== undefined)) {
-			const files = new Set<string>(openDocKeys);
-			const bases = new Map<string, { raw: string; complete: boolean }>();
-			for (const { base, result } of immediate) {
-				bases.set(memberKey(base), { raw: base, complete: result!.complete });
-				for (const key of result!.keys) {
-					files.add(key);
-					knownMembers.add(key);
-				}
-			}
-			return Promise.resolve({ files, bases });
+		return openDocKeys;
+	};
+	const scanTrees = (bases: readonly string[], seedFiles?: Iterable<string>, seedDirs?: Iterable<string>): Promise<RunSnapshot> => {
+		const uniqueBases: string[] = [];
+		const seen = new Set<string>();
+		for (const base of bases) {
+			const key = memberKey(base);
+			if (!seen.has(key)) { seen.add(key); uniqueBases.push(base); }
 		}
 		const deletionsDuringScan = new Set<string>();
 		activeScanDeletions.add(deletionsDuringScan);
 		return trackScan((async () => {
 			try {
-				const files = new Set<string>(openDocKeys);
-				const bases = new Map<string, { raw: string; complete: boolean }>();
-				for (const base of baseList) {
-					const scanned = await scanProjectFilesAsync(base);
-					bases.set(memberKey(base), { raw: base, complete: scanned.complete });
-					for (const file of scanned.files) {
-						const key = memberKey(file);
-						files.add(key);
-						if (!isDeletedInSet(deletionsDuringScan, key)) { knownMembers.add(key); }
-					}
-				}
-				return { files, bases };
+				const files = new Set<string>(seedFiles);
+				const scannedDirs = new Set<string>(seedDirs);
+				for (const key of collectOpenDocKeys()) { files.add(key); }
+				await Promise.all(uniqueBases.map(base => scanBaseInto(base, files, scannedDirs, deletionsDuringScan)));
+				return { files, scannedDirs };
 			} finally {
 				activeScanDeletions.delete(deletionsDuringScan);
 			}
 		})());
 	};
-	const isNewlyCreatedAfterSnapshot = (snapshot: RunSnapshot | undefined, scopeBase: string | undefined, file: string): boolean => {
-		if (!snapshot || !scopeBase) { return false; }
-		const baseInfo = snapshot.bases.get(memberKey(scopeBase));
-		if (!baseInfo || !baseInfo.complete || isInPrunedScanDir(baseInfo.raw, file)) { return false; }
-		return !snapshot.files.has(memberKey(file));
+	const isNewlyCreatedAfterSnapshot = (snapshot: RunSnapshot | undefined, file: string): boolean => {
+		if (!snapshot) { return false; }
+		const parentKey = memberKey(paths.dirname(file));
+		if (env.listFiles && !env.readDirectory) {
+			// When a unit test stubs `listFiles` at base granularity, any scanned ancestor directory covers non-pruned subpaths.
+			let covered = snapshot.scannedDirs.has(parentKey);
+			if (!covered) {
+				for (const dir of snapshot.scannedDirs) {
+					if (inRoot(dir, parentKey, platform)) { covered = true; break; }
+				}
+			}
+			if (!covered) { return false; }
+			const parts = paths.normalize(file).split(/[\\/]/).slice(0, -1);
+			if (parts.some((part, idx) => ignoredScanDirs.has(part) || (part === 'target' && parts[idx + 1] === 'tz' && parts[idx + 2] === 'kg'))) {
+				return false;
+			}
+			return !snapshot.files.has(memberKey(file));
+		}
+		return snapshot.scannedDirs.has(parentKey) && !snapshot.files.has(memberKey(file));
 	};
-	void captureSnapshot([]);
+	void trackScan(refreshAllowedPackages([]).then(() =>
+		scanTrees((vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath))));
 	/**
 	 * Numbers every change. A run keeps the number reached at its saveAll (`epoch`), and a change numbered after it in
 	 * its root (or outside it, for a result there) makes its result stale.
@@ -379,27 +422,26 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		const hadKnown = hasMembersUnder(knownMembers, file);
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
-				if (hadKnown || affectsPackage(root, file, hasMarker, platform)) {
+				if (hadKnown || affectsPackage(root, file, isAllowedPackage, platform)) {
 					state.changed = ++changes;
 					state.changedBy = `delete:${file}`;
 					clear(root, state, `delete-in-root file=${file} epoch=${state.changed}`);
 				}
-			} else if (hadKnown || (!folder || affectsPackage(folder, file, hasMarker, platform))) {
+			} else if (hadKnown || (!folder || affectsPackage(folder, file, isAllowedPackage, platform))) {
 				changedOutside(root, state, `delete:${file}`);
 			}
 		}
 		const deletedKey = memberKey(file);
 		for (const activeDeletions of activeScanDeletions) { activeDeletions.add(deletedKey); }
 		removeMembersUnder(knownMembers, file);
-		if (markerNames.has(paths.basename(file).toLowerCase())) {
-			markerDirs.delete(memberKey(paths.dirname(file)));
-		} else {
-			removeMembersUnder(markerDirs, file);
+		if (paths.basename(file).toLowerCase() === 'tsuzuri.toml') {
+			void trackScan(refreshAllowedPackages([]));
 		}
 	}
 	function rootState(root: string): RootResult {
 		let state = roots.get(root);
 		if (!state) {
+			allowedPackages.add(memberKey(root));
 			const created: RootResult = {
 				uris: [], external: false, shown: -Infinity, changed: changes, outside: changes, written: -Infinity, writtenOutside: -Infinity,
 				// Every deletion under the root (a folder that is deleted or moved arrives as one event of the folder), and the
@@ -407,11 +449,15 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				// folders (`tsuzuri.projectPath`, an absolute `project` of a debug configuration).
 				watcher: vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**')),
 			};
-			if (inWorkspaceFolder(root) === undefined) { void captureSnapshot([root]); }
+			void trackScan(refreshAllowedPackages([root]).then(pkgs => scanTrees(pkgs)));
 			created.watcher.onDidDelete(deleted);
 			const onWrite = (kind: 'create' | 'change') => (uri: vscode.Uri) => {
-				if (kind === 'create') { recordMarkerIfPresent(uri.fsPath, root); }
-				if (projectFile(uri.fsPath) && affectsPackage(root, uri.fsPath, hasMarker, platform)) { stamped(uri, kind); }
+				if (!projectFile(uri.fsPath)) { return; }
+				const check = async () => {
+					if (paths.basename(uri.fsPath).toLowerCase() === 'tsuzuri.toml') { await refreshAllowedPackages([]); }
+					if (affectsPackage(root, uri.fsPath, isAllowedPackage, platform)) { stamped(uri, kind); }
+				};
+				void check();
 			};
 			created.watcher.onDidCreate(onWrite('create'));
 			created.watcher.onDidChange(onWrite('change'));
@@ -454,12 +500,32 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * event for a path that was not present at `begin` (such as a file moved in with an older `mtimeMs` on Windows)
 	 * counts as a structural membership change regardless of its preserved `mtimeMs`.
 	 */
+	/**
+	 * Invalidates in-flight and shown results by advancing change epochs (rather than fabricating a future write time) when
+	 * `stat` fails with a non-missing error (`EACCES`), so a subsequent run started in the same clock tick can publish.
+	 */
+	function unclassifiedWrite(file: string, detail: string) {
+		for (const [root, state] of roots) {
+			if (inRoot(root, file, platform)) {
+				state.changed = ++changes;
+				state.changedBy = `${file} (${detail})`;
+				clear(root, state, `stat-error-in-root file=${file} (${detail}) epoch=${state.changed}`);
+			} else {
+				changedOutside(root, state, `${file} (${detail})`);
+			}
+		}
+	}
+	/**
+	 * A source that a watcher reports created or written at `time` makes stale the results of the runs that started
+	 * before it, whether shown or still running; it is not a change for a run that started after it, which read it. The
+	 * saveAll before a run can reach the watcher after the run has started, or after its result is shown. A `create`
+	 * event for a path that was not present at `begin` (such as a file moved in with an older `mtimeMs` on Windows)
+	 * counts as a structural membership change regardless of its preserved `mtimeMs`.
+	 */
 	function written(file: string, time: number, detail: string, kind: 'create' | 'change' = 'change') {
 		const key = memberKey(file);
 		knownMembers.add(key);
-		const wsFolder = inWorkspaceFolder(file);
 		if (kind === 'create') {
-			recordMarkerIfPresent(file, wsFolder);
 			for (const ref of [...inFlightRuns]) {
 				const run = ref.deref();
 				if (run) { run.createdEvents?.push(file); } else { inFlightRuns.delete(ref); }
@@ -467,8 +533,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
-				const rootScope = inWorkspaceFolder(root) ?? root;
-				if (kind === 'create' && isNewlyCreatedAfterSnapshot(state.shownSnapshot, rootScope, file)) {
+				if (kind === 'create' && isNewlyCreatedAfterSnapshot(state.shownSnapshot, file)) {
 					state.changed = ++changes;
 					state.changedBy = `create:${file}`;
 					clear(root, state, `create-in-root file=${file} (${detail}) epoch=${state.changed}`);
@@ -477,7 +542,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (time >= state.written) { state.written = time; state.writtenBy = `${file} (${detail})`; }
 				if (time > state.shown) { clear(root, state, `write-in-root file=${file} time=${time} (${detail}) shown=${state.shown}`); }
 			} else {
-				if (kind === 'create' && state.external && isNewlyCreatedAfterSnapshot(state.shownSnapshot, wsFolder, file)) {
+				if (kind === 'create' && state.external && isNewlyCreatedAfterSnapshot(state.shownSnapshot, file)) {
 					changedOutside(root, state, `create:${file}`);
 					continue;
 				}
@@ -489,15 +554,16 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 	}
 	/**
-	 * Records the start of runs of the compiler in `roots`, right after the saveAll that precedes them (G39 spec 3): an edit
-	 * after it leaves the saved files that the compiler reads behind the editor. `publishDiagnostics` takes the result; a
-	 * root that the run finds later (`track`) shares the start.
+	 * Records the start of runs of the compiler in `startedRoots`, right after the saveAll that precedes them (G39 spec 3):
+	 * `epoch` and `createdEvents` are captured immediately before scanning `startedRoots` and their path dependencies, and
+	 * `RunStart` resolves before the compiler starts so no post-`begin` file move overlaps compilation undetected.
+	 * Unrelated workspace folders are scanned lazily only if a run actually publishes external diagnostics.
 	 */
-	function begin(startedRoots: readonly string[]): RunStart {
+	async function begin(startedRoots: readonly string[]): Promise<RunStart> {
 		for (const root of startedRoots) { rootState(root); }
-		const snapshot = captureSnapshot(startedRoots);
-		const started = clockNow();
-		const run: RunStart = { epoch: changes, started, snapshot, createdEvents: [] };
+		const epoch = changes;
+		const createdEvents: string[] = [];
+		const run: RunStart = { epoch, started: -Infinity, createdEvents };
 		for (const ref of [...inFlightRuns]) {
 			if (!ref.deref()) { inFlightRuns.delete(ref); }
 		}
@@ -506,7 +572,20 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			if (oldest) { inFlightRuns.delete(oldest); }
 		}
 		inFlightRuns.add(new WeakRef(run));
-		recordTrace(`begin roots=[${startedRoots.join(', ')}] epoch=${changes} started=${started} wall=${Date.now()}`);
+		const rootAndDeps = await refreshAllowedPackages(startedRoots);
+		const rootSnapshot = await scanTrees(rootAndDeps);
+		let wsSnapshotPromise: Promise<RunSnapshot> | undefined;
+		const wsFolders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
+		// Start the workspace supplement non-blockingly at the run boundary only when workspace folders exist outside the
+		// started root's own scanned tree; clean and root-local runs never await it.
+		const unvisitedWs = wsFolders.filter(folder => !rootSnapshot.scannedDirs.has(memberKey(folder)));
+		if (unvisitedWs.length) {
+			wsSnapshotPromise = scanTrees(wsFolders, rootSnapshot.files, rootSnapshot.scannedDirs);
+		}
+		run.rootSnapshot = rootSnapshot;
+		run.workspaceSnapshot = () => wsSnapshotPromise ?? Promise.resolve(rootSnapshot);
+		run.started = clockNow();
+		recordTrace(`begin roots=[${startedRoots.join(', ')}] epoch=${run.epoch} started=${run.started} wall=${Date.now()}`);
 		return run;
 	}
 	/**
@@ -533,22 +612,24 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					recordTrace(`stat-missing file=${uri.fsPath} code=${code}`);
 					return;
 				}
-				const fallback = clockNow() + 1;
-				recordTrace(`stat-error file=${uri.fsPath} code=${code} fallback=${fallback}`);
-				written(uri.fsPath, fallback, `stat-error=${code}`, kind);
+				recordTrace(`stat-error file=${uri.fsPath} code=${code}`);
+				unclassifiedWrite(uri.fsPath, `stat-error=${code}`);
 			},
 		);
 	};
 	const watchSource = (kind: 'create' | 'change') => (uri: vscode.Uri) => {
-		const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
-		if (kind === 'create') { recordMarkerIfPresent(uri.fsPath, folder); }
-		if (folder && !affectsPackage(folder, uri.fsPath, hasMarker, platform)) { return; }
-		stamped(uri, kind);
+		const check = async () => {
+			if (paths.basename(uri.fsPath).toLowerCase() === 'tsuzuri.toml') { await refreshAllowedPackages([]); }
+			const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+			if (folder && !affectsPackage(folder, uri.fsPath, isAllowedPackage, platform)) { return; }
+			stamped(uri, kind);
+		};
+		void check();
 	};
 	const sources = vscode.workspace.createFileSystemWatcher(`**/${sourceFiles}`);
 	// Each root's own watcher sees the deletions under it; this one sees those outside it, where a path dependency's
 	// deleted folder also arrives as one event. Names that module discovery does not read are left out, as under a root,
-	// with exclusions evaluated relative to the nearest owning package.
+	// with exclusions evaluated relative to explicitly tracked roots and resolved `[dependencies]` path packages.
 	const removals = vscode.workspace.createFileSystemWatcher('**', true, true, false);
 	context.subscriptions.push(sources, sources.onDidCreate(watchSource('create')), sources.onDidChange(watchSource('change')), removals,
 		removals.onDidDelete(deleted),
@@ -557,7 +638,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			if (event.contentChanges.length && document.scheme === 'file') { edited(document.fsPath, projectFile(document.fsPath)); }
 		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(event => {
-			if (event.added.length) { void captureSnapshot(event.added.map(folder => folder.uri.fsPath)); }
+			if (event.added.length) {
+				void trackScan(refreshAllowedPackages([]).then(() => scanTrees(event.added.map(folder => folder.uri.fsPath))));
+			}
 			for (const [root, state] of roots) {
 				if (event.removed.some(folder => inRoot(folder.uri.fsPath, root, platform))) {
 					removed.set(root, ++changes);
@@ -649,13 +732,27 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		// A change since the run started makes its result stale (G39 spec 3). A result in a file outside the root depends
 		// on every source outside the root, since any of them can cause it.
 		const state = roots.get(root);
-		const snapshot = start.snapshot ? await start.snapshot : undefined;
-		const external = [...grouped.keys()].some(file => !inRoot(root, file, platform));
-		const rootScope = inWorkspaceFolder(root) ?? root;
+		const position = (item: vscode.Diagnostic) => ({
+			code: typeof item.code === 'object' ? String(item.code.value) : item.code === undefined ? undefined : String(item.code),
+			line: item.range.start.line, character: item.range.start.character,
+		});
+		const filtered: [vscode.Uri, vscode.Diagnostic[], boolean][] = [];
+		for (const [file, entries] of grouped) {
+			const uri = vscode.Uri.file(file);
+			// The language server reports the front-end diagnostics as the user types, so the run adds only the others.
+			const server = vscode.languages.getDiagnostics(uri).filter(item => item.source === 'tsuzuri').map(position);
+			const added = entries.filter(entry => !reportedByServer(position(entry), server));
+			if (added.length) { filtered.push([uri, added, !inRoot(root, file, platform)]); }
+		}
+		const external = filtered.some(([, , isOutside]) => isOutside) || [...grouped.keys()].some(file => !inRoot(root, file, platform));
+		const rootSnapshot = start.rootSnapshot;
+		const fullSnapshot = external && filtered.length && start.workspaceSnapshot
+			? await start.workspaceSnapshot()
+			: rootSnapshot;
 		const createdInRoot = (start.createdEvents ?? []).find(file =>
-			inRoot(root, file, platform) && isNewlyCreatedAfterSnapshot(snapshot, rootScope, file));
-		const createdOutside = external ? (start.createdEvents ?? []).find(file =>
-			!inRoot(root, file, platform) && isNewlyCreatedAfterSnapshot(snapshot, inWorkspaceFolder(file), file)) : undefined;
+			inRoot(root, file, platform) && isNewlyCreatedAfterSnapshot(rootSnapshot, file));
+		const createdOutside = external && filtered.length ? (start.createdEvents ?? []).find(file =>
+			!inRoot(root, file, platform) && isNewlyCreatedAfterSnapshot(fullSnapshot, file)) : undefined;
 		const removedAt = removed.get(root) ?? 0;
 		const dropReason = !state ? 'missing-root'
 			: state.changed > start.epoch ? `changed(${state.changed}>${start.epoch} by ${state.changedBy ?? '?'})`
@@ -672,22 +769,13 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 		clear(root, state);
 		state.shown = start.started;
-		state.shownSnapshot = snapshot;
-		const position = (item: vscode.Diagnostic) => ({
-			code: typeof item.code === 'object' ? String(item.code.value) : item.code === undefined ? undefined : String(item.code),
-			line: item.range.start.line, character: item.range.start.character,
-		});
-		for (const [file, entries] of grouped) {
-			const uri = vscode.Uri.file(file);
-			// The language server reports the front-end diagnostics as the user types, so the run adds only the others.
-			const server = vscode.languages.getDiagnostics(uri).filter(item => item.source === 'tsuzuri').map(position);
-			const added = entries.filter(entry => !reportedByServer(position(entry), server));
-			if (!added.length) { continue; }
+		for (const [uri, added] of filtered) {
 			diagnostics.set(uri, added);
 			state.uris.push(uri);
 		}
-		state.external = external;
-		recordTrace(`publish root=${root} uris=${state.uris.length} external=${external} epoch=${start.epoch} shown=${state.shown}`);
+		state.external = state.uris.length > 0 && filtered.some(([, , isOutside]) => isOutside);
+		state.shownSnapshot = state.uris.length ? (state.external ? fullSnapshot : rootSnapshot) : undefined;
+		recordTrace(`publish root=${root} uris=${state.uris.length} external=${state.external} epoch=${start.epoch} shown=${state.shown}`);
 		// Ensure the file-system clock has advanced past `shown` before returning so any file written after this run
 		// completes receives a timestamp strictly greater than `shown`, even when a fast failure took less than one OS tick.
 		if (!env.now && state.uris.length) {
@@ -754,7 +842,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			const root = configuration.project ? path.resolve(folder?.uri.fsPath ?? '', configuration.project)
 				: await projectFor(folder?.uri);
 			if (!await vscode.workspace.saveAll(false)) { return undefined; }
-			const start = begin([root]);
+			const start = await begin([root]);
 			const controller = new AbortController();
 			const cancellation = token.onCancellationRequested(() => controller.abort());
 			try {
