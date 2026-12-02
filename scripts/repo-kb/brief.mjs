@@ -14,6 +14,8 @@ export const STAGES = [
     { quick: 2000, start: 1500, spec: 800, design: 600, steps: 1800, tests: 400, accept: 600, commands: 300 },
     { lite: 3000 },
 ];
+// `current` is not in STAGES: the other parts choose the stage, and `current` takes the first of these caps that fits.
+export const CURRENT_CAPS = [Infinity, 4000, 2500, 1500, 600, 0];
 export function cut(text, cap, pointer) {
     const total = cp(text);
     const command = /^(?:cat|sed|node) /.test(pointer) ? pointer : `node scripts/repo-kb.mjs ${pointer}`;
@@ -38,7 +40,7 @@ export function brief(ctx, kb, id, opts) {
     const source = read(ticket.path);
     if (source === null) return null;
     const md = parseMarkdown(source);
-    const roles = ['quick', 'start', 'spec', 'design', 'steps', 'tests', 'accept', ...opts.with];
+    const roles = [...new Set(['quick', 'start', 'current', 'spec', 'design', 'steps', 'tests', 'accept', ...opts.with])];
     const parts = roles.map(role => {
         const heading = roleHeading(md, role);
         if (!heading) return { key: role, title: role, text: null, pointer: `section ${id} ${role}` };
@@ -61,7 +63,7 @@ export function brief(ctx, kb, id, opts) {
     }
     const cited = new Set();
     const referenceText = md.lines.slice(0, (md.headings.find(h => h.level === 2)?.line ?? md.lines.length + 1) - 1).join('\n')
-        + parts.map(p => p.text ?? '').join('\n');
+        + parts.filter(p => p.key !== 'current').map(p => p.text ?? '').join('\n');
     for (const m of referenceText.matchAll(/D-([0-9]{2,3})(?:[〜–~]D-([0-9]{2,3}))?(?![0-9])/g)) {
         for (let n = Number(m[1]); n <= Math.min(Number(m[2] ?? m[1]), Number(m[1]) + 59); n++) cited.add(`D-${String(n).padStart(2, '0')}`);
     }
@@ -81,7 +83,7 @@ export function brief(ctx, kb, id, opts) {
             content.push(`${key} ${title.split(' (')[0]} ${result.shown}/${result.total} ${result.state}`);
             bodies.push(`=== ${title} ===\n${result.text}`);
         }
-        for (const p of parts) add(p.key, p.title, p.text, caps[p.key], p.pointer);
+        for (const p of parts) if (p.key !== 'current' || caps.current !== null) add(p.key, p.title, p.text, caps[p.key], p.pointer);
         add('interfaces', 'INTERFACES', interfaces.map(part => part.text).join('\n\n'), caps.interfaces,
             interfaces.map(part => `node scripts/repo-kb.mjs section ${part.id} ${part.role}`).join('; '));
         for (const d of decisions.slice(0, caps.decisionCount)) {
@@ -116,14 +118,15 @@ export function brief(ctx, kb, id, opts) {
         ].join('\n');
     }
     const caps = {};
+    const fits = caps => cp(render(caps)) <= opts.maxChars;
     for (let stage = 0; stage < STAGES.length; stage++) {
         Object.assign(caps, STAGES[stage]);
-        if (stage === 6 && lite !== null) {
-            const minimum = render(caps);
-            caps.lite = Math.max(3000, 3000 + opts.maxChars - cp(minimum) - 100);
-        }
-        const result = render(caps);
-        if (cp(result) <= opts.maxChars) return result;
+        // The parts that a pack had before `current` joined the default roles choose the stage, so none of them is
+        // cut earlier than it was. `current` then takes the largest cap that still fits, down to its pointer line.
+        if (!fits({ ...caps, current: null })) continue;
+        const chosen = { ...caps, current: CURRENT_CAPS.find(current => fits({ ...caps, current })) ?? null };
+        if (stage === 6 && lite !== null) chosen.lite = Math.max(3000, 3000 + opts.maxChars - cp(render(chosen)) - 100);
+        return render(chosen);
     }
     const error = new Error('cannot fit in --max-chars');
     error.status = 1;

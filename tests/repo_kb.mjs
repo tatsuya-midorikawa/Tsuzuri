@@ -15,7 +15,7 @@ import { indexTests } from '../scripts/repo-kb/tests-index.mjs';
 import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
-import { brief, cut, STAGES } from '../scripts/repo-kb/brief.mjs';
+import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -158,6 +158,18 @@ test('files_cell_forms', () => {
 test('ticket_sections_roles_and_aliases', () => {
     assert.equal(roleHeading(parseMarkdown('## 確定した仕様\nbody'), 'spec').title, '確定した仕様');
     assert.equal(roleHeading(parseMarkdown('## 確定した仕様\nbody'), 'quick'), undefined);
+});
+test('ticket_sections_bug_ticket_aliases', () => {
+    const bug = parseMarkdown('## 観測\na\n## 結果を消す・出さない判定（`vsc/src/workflow.ts`）\nb\n## 仮説（どれも確かめていない）\nc\n## 進め方\nd');
+    assert.deepEqual(['current', 'spec', 'design', 'steps'].map(role => roleHeading(bug, role).title),
+        ['観測', '結果を消す・出さない判定（`vsc/src/workflow.ts`）', '仮説（どれも確かめていない）', '進め方']);
+    for (const [role, titles] of [['current', ['原因', '背景', '現象']], ['spec', ['現行の判定']],
+        ['design', ['解決方針', '直し方', '修正方針', '推定される原因（確かめていない）']], ['steps', ['調査と修正の手順']]]) {
+        for (const title of titles) assert.equal(roleHeading(parseMarkdown(`## ${title}\nbody`), role).title, title);
+    }
+    const both = parseMarkdown('## 観測\na\n## 仮説\nb\n## 進め方\nc\n## 現状（HEAD で確認）\nd\n## 設計\ne\n## 実装手順\nf');
+    assert.deepEqual(['current', 'design', 'steps'].map(role => roleHeading(both, role).title), ['現状（HEAD で確認）', '設計', '実装手順']);
+    assert.equal(roleHeading(parseMarkdown('## 概要\n### 観測\nbody'), 'current'), undefined);
 });
 test('ticket_headings_index_has_levels_lines_chars', () => {
     const t = ticket('A01-alpha.md');
@@ -405,6 +417,50 @@ test('brief_truncation_stages_follow_the_table', () => {
     assert.equal(STAGES[2].spec, 9000);
     assert.equal(STAGES[5].quick, 2000);
     assert.equal(cut('a😀\nb', 2, 'section A01 spec').text.startsWith('a😀'), true);
+});
+const bugTicket = body => new Map([['_features/A01-alpha.md', `# A01: Alpha\n## 観測\n${body}## 推定される原因（確かめていない）\n原因の本文。\n`
+    + '## 進め方\n手順の本文。\n## 受け入れ条件\n- [ ] 全部。\n']]);
+test('brief_includes_bug_ticket_sections', () => {
+    const ctx = context();
+    ctx.texts = bugTicket('観測の本文。\n');
+    const text = pack(ctx, fixtureKb(), 'A01');
+    let previous = -1;
+    for (const title of ['TICKET A01 / current: 観測 ', 'TICKET A01 / design: 推定される原因（確かめていない） ', 'TICKET A01 / steps: 進め方 ',
+        'TICKET A01 / accept: 受け入れ条件 ']) {
+        const index = text.indexOf(`=== ${title}`);
+        assert.ok(index > previous, title);
+        previous = index;
+    }
+    for (const body of ['観測の本文。', '原因の本文。', '手順の本文。']) assert.ok(text.includes(body), body);
+    assert.match(sectionText(ctx, fixtureKb(), 'A01', 'current'), /^=== SECTION A01 観測 /);
+    assert.equal(pack(ctx, fixtureKb(), 'A01', { with: ['current'] }), text);
+});
+test('brief_shortens_current_with_a_pointer', () => {
+    const ctx = context();
+    ctx.texts = bugTicket('long\n'.repeat(4000));
+    const text = pack(ctx, fixtureKb(), 'A01', { maxChars: 16000 });
+    assert.ok(cp(text) <= 16000);
+    assert.match(text, /^current TICKET A01 \/ current: 観測 \d+\/20005 shortened$/m);
+    assert.match(text, /\[shortened: \d+ of 20005 chars; rest: node scripts\/repo-kb\.mjs section A01 current --phase 1\]/);
+    assert.ok(text.includes('原因の本文。') && text.includes('手順の本文。'));
+});
+test('brief_current_takes_only_the_room_the_other_parts_leave', () => {
+    const kb = fixtureKb();
+    const source = inputText(context(), '_features/A01-alpha.md').replace('## 仕様\n', '## 仕様\n' + 'long\n'.repeat(4000));
+    const others = text => text.split('=== CONTENTS ===\n')[1].split('\n===')[0].split('\n').filter(line => !line.startsWith('current '));
+    for (const maxChars of [16000, 18000, 24000, 60000]) {
+        const without = context();
+        without.texts = new Map([['_features/A01-alpha.md', source]]);
+        const withCurrent = context();
+        withCurrent.texts = new Map([['_features/A01-alpha.md', `${source}## 現状\nD-03 ${'now\n'.repeat(2000)}`]]);
+        const text = pack(withCurrent, kb, 'A01', { maxChars, lite: false });
+        assert.ok(cp(text) <= maxChars, String(maxChars));
+        assert.deepEqual(others(text), others(pack(without, kb, 'A01', { maxChars, lite: false })), String(maxChars));
+        assert.match(text, /^current TICKET A01 \/ current: 現状 \d+\/\d+ (?:full|shortened|omitted)$/m);
+    }
+    assert.deepEqual(CURRENT_CAPS, [...CURRENT_CAPS].sort((a, b) => b - a));
+    assert.equal(CURRENT_CAPS.at(-1), 0);
+    assert.ok(STAGES.every(stage => !('current' in stage)));
 });
 test('brief_no_lite_option', () => {
     const text = pack(context(), fixtureKb(), 'A01', { lite: false });
