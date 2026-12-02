@@ -465,14 +465,21 @@ async function runSuite(
 	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? '1');
 	const rootSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, 'Main.tz'), false, false, true);
 	const otherSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(other.uri.fsPath), path.basename(other.uri.fsPath)), false, false, true);
-	const awaitSaveDelivery = async (watcher: vscode.FileSystemWatcher, action: () => Promise<void>) => {
+	const awaitSaveDelivery = async (description: string, watcher: vscode.FileSystemWatcher, action: () => Promise<void>) => {
+		let notified = false;
 		let notify!: () => void;
-		const seen = new Promise<void>(resolve => { notify = resolve; });
+		const seen = new Promise<void>(resolve => { notify = () => { notified = true; resolve(); }; });
 		const sub1 = watcher.onDidCreate(() => notify());
 		const sub2 = watcher.onDidChange(() => notify());
 		try {
+			await new Promise<void>(resolve => setTimeout(resolve, 50));
 			await action();
-			await Promise.race([seen, new Promise<void>(resolve => setTimeout(resolve, 600))]);
+			if (process.platform === 'darwin') {
+				// On macOS, FSEvents can omit save notifications on freshly watched files (see line 363).
+				await Promise.race([seen, new Promise<void>(resolve => setTimeout(resolve, 3000))]);
+			} else {
+				await waitFor(description, () => notified ? true : undefined);
+			}
 			await new Promise<void>(resolve => setTimeout(resolve, 150));
 		} finally {
 			sub1.dispose();
@@ -484,7 +491,7 @@ async function runSuite(
 	try {
 		for (let round = 1; round <= g42Rounds; round++) {
 			await replace(`${original}${'\n'.repeat(round)}`);
-			await awaitSaveDelivery(rootSaves, async () => {
+			await awaitSaveDelivery(`save notification of Main.tz in G42 round ${round}`, rootSaves, async () => {
 				const roundToken = new vscode.CancellationTokenSource();
 				try {
 					assert.deepEqual(await api.testing.run(new vscode.TestRunRequest([project]), roundToken.token, 0), { passed: 1, failed: 1, errored: 0, skipped: 0 });
@@ -494,9 +501,8 @@ async function runSuite(
 			const transient = path.join(packages, `g42-round-${round}`);
 			await mkdir(transient, { recursive: true });
 			await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
-			await replaceText(liveOther, `${otherText}\n`);
-			await replaceText(liveOther, otherText);
-			await awaitSaveDelivery(otherSaves, async () => {
+			await replaceText(liveOther, `${otherText}${'\n'.repeat(round)}`);
+			await awaitSaveDelivery(`save notification of other/Main.tz in G42 round ${round}`, otherSaves, async () => {
 				assert.ok(await liveOther.save());
 				assert.deepEqual(await runProject(app), passed);
 			});
@@ -514,6 +520,10 @@ async function runSuite(
 			assert.equal(copies(calc, 'W1001').length, 1);
 		}
 	} finally {
+		if (liveOther.getText() !== otherText) {
+			await replaceText(liveOther, otherText);
+			await liveOther.save();
+		}
 		rootSaves.dispose();
 		otherSaves.dispose();
 	}

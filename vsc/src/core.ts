@@ -362,9 +362,11 @@ function parseManifestString(cursor: { rest: string }): string | undefined {
 			else if (esc === 'r') { out += '\r'; }
 			else if (esc === 't') { out += '\t'; }
 			else { return undefined; }
-		} else if (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) {
-			return undefined;
 		} else {
+			const code = ch.charCodeAt(0);
+			if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+				return undefined;
+			}
 			out += ch;
 		}
 	}
@@ -438,6 +440,89 @@ function validGitRev(rev: string): boolean {
 	return /^[0-9a-f]{40}$/.test(rev);
 }
 
+function parseWasmSize(text: string): boolean {
+	const match = /^([0-9]+)(KiB|MiB|GiB)?$/.exec(text);
+	if (!match) { return false; }
+	try {
+		const mult = match[2] === 'KiB' ? 1024n : match[2] === 'MiB' ? 1048576n : match[2] === 'GiB' ? 1073741824n : 1n;
+		const bytes = BigInt(match[1]) * mult;
+		return bytes >= 0n && bytes <= 18446744073709551615n;
+	} catch {
+		return false;
+	}
+}
+
+function validWindowsVersion(text: string): boolean {
+	const parts = text.split('.');
+	if (parts.length !== 3 && parts.length !== 4) { return false; }
+	return parts.every(part => /^(?:0|[1-9][0-9]{0,4})$/.test(part) && Number(part) <= 65535);
+}
+
+const forbiddenLibExtensions = ['.a', '.so', '.dylib', '.lib', '.dll', '.o', '.obj', '.tbd'];
+
+function validLibraryName(name: string): boolean {
+	return /^[A-Za-z0-9_][A-Za-z0-9_+.-]*$/.test(name)
+		&& !(name.startsWith('lib') && name.length > 3)
+		&& !forbiddenLibExtensions.some(ext => name.endsWith(ext));
+}
+
+function validFrameworkName(name: string): boolean {
+	return /^[A-Za-z0-9_][A-Za-z0-9_+.-]*$/.test(name) && !name.endsWith('.framework');
+}
+
+function validRpath(value: string): boolean {
+	const anchored = value.startsWith('/')
+		|| value === '@executable_path'
+		|| value.startsWith('@executable_path/')
+		|| value === '@loader_path'
+		|| value.startsWith('@loader_path/');
+	return value.length > 0 && !value.includes(',') && !/[\x00-\x1f\x7f]/.test(value) && anchored;
+}
+
+function pathFileName(relPath: string): string | undefined {
+	if (!validRelativeDepPath(relPath)) { return undefined; }
+	const segs = relPath.split(/[\\/]/).filter(Boolean);
+	const last = segs.at(-1);
+	return last && last !== '.' && last !== '..' ? last : undefined;
+}
+
+function hasPathExtension(relPath: string, exts: readonly string[]): boolean {
+	const name = pathFileName(relPath);
+	if (!name) { return false; }
+	const dot = name.lastIndexOf('.');
+	return dot > 0 && exts.includes(name.slice(dot + 1).toLowerCase());
+}
+
+function validMacosMinVersion(text: string): boolean {
+	if (!text) { return false; }
+	const parts = text.split('.');
+	if (parts.length < 1 || parts.length > 3) { return false; }
+	if (!parts.every(p => /^[0-9]{1,5}$/.test(p) && Number(p) <= 65535)) { return false; }
+	return Number(parts[0]) >= 12;
+}
+
+function validBundleId(text: string): boolean {
+	return text.split('.').every(part => /^[A-Za-z0-9-]+$/.test(part));
+}
+
+function validBundleVersion(text: string): boolean {
+	const parts = text.split('.');
+	return parts.length >= 1 && parts.length <= 3
+		&& parts.every(part => /^[0-9]{1,10}$/.test(part) && Number(part) <= 2147483647);
+}
+
+function validMacosCategory(text: string): boolean {
+	return text.startsWith('public.app-category.') && /^[a-z-]+$/.test(text.slice('public.app-category.'.length));
+}
+
+function hasControlChars(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) { return true; }
+	}
+	return false;
+}
+
 function finishManifestLine(cursor: { rest: string }): boolean {
 	const tail = cursor.rest.replace(/^[ \t]+/, '');
 	return !tail || tail.startsWith('#');
@@ -472,6 +557,8 @@ export function manifestPathDependencies(manifestText: string): string[] {
 	let capabilitiesHasAllow = false;
 	let macosTimestamp = false;
 	let macosSignIdentity: string | undefined;
+	const macosResourceNames = new Set<string>();
+	const macosEmbedNames = new Set<string>();
 	for (const rawLine of manifestText.split(/\r?\n/)) {
 		const trimmed = rawLine.replace(/^[ \t]+/, '');
 		if (!trimmed || trimmed.startsWith('#')) { continue; }
@@ -545,6 +632,7 @@ export function manifestPathDependencies(manifestText: string): string[] {
 			} else {
 				return [];
 			}
+			if (seenDeps.size > 1024) { return []; }
 		} else {
 			const keysInSection = sectionKeys.get(currentSection)!;
 			if (keysInSection.has(key)) { return []; }
@@ -552,7 +640,7 @@ export function manifestPathDependencies(manifestText: string): string[] {
 			if (currentSection === 'wasm') {
 				if (key !== 'max-memory' && key !== 'stack-size') { return []; }
 				const val = parseManifestString(cursor);
-				if (!val || !/^[0-9]+(?:KiB|MiB|GiB)?$/.test(val) || !finishManifestLine(cursor)) { return []; }
+				if (!val || !parseWasmSize(val) || !finishManifestLine(cursor)) { return []; }
 			} else if (currentSection === 'registry') {
 				const val = parseManifestString(cursor);
 				if (!val || !finishManifestLine(cursor)) { return []; }
@@ -571,13 +659,23 @@ export function manifestPathDependencies(manifestText: string): string[] {
 				capabilitiesHasAllow = true;
 			} else if (currentSection === 'native') {
 				if (!['link', 'libraries', 'search', 'frameworks', 'framework_search', 'rpath'].includes(key)) { return []; }
-				if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+				const arr = parseManifestStringArray(cursor);
+				if (!arr || !finishManifestLine(cursor)) { return []; }
+				if (key === 'libraries' && !arr.every(validLibraryName)) { return []; }
+				if (key === 'frameworks' && !arr.every(validFrameworkName)) { return []; }
+				if (key === 'rpath' && !arr.every(validRpath)) { return []; }
+				if ((key === 'link' || key === 'search' || key === 'framework_search') && !arr.every(validRelativeDepPath)) { return []; }
 			} else if (currentSection === 'windows') {
 				if (!['subsystem', 'manifest', 'icon', 'version', 'resources'].includes(key)) { return []; }
 				if (key === 'resources') {
-					if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+					const arr = parseManifestStringArray(cursor);
+					if (!arr || !finishManifestLine(cursor) || !arr.every(item => hasPathExtension(item, ['rc', 'res']))) { return []; }
 				} else {
-					if (parseManifestString(cursor) === undefined || !finishManifestLine(cursor)) { return []; }
+					const val = parseManifestString(cursor);
+					if (val === undefined || !finishManifestLine(cursor)) { return []; }
+					if (key === 'subsystem' && val !== 'console' && val !== 'windows') { return []; }
+					if ((key === 'manifest' || key === 'icon') && !validRelativeDepPath(val)) { return []; }
+					if (key === 'version' && !validWindowsVersion(val)) { return []; }
 				}
 			} else if (currentSection === 'macos') {
 				if (!['min_version', 'bundle_id', 'name', 'version', 'build', 'icon', 'resources', 'embed', 'info_plist', 'category', 'ui_element', 'sign_identity', 'entitlements', 'hardened_runtime', 'timestamp'].includes(key)) {
@@ -590,11 +688,32 @@ export function manifestPathDependencies(manifestText: string): string[] {
 					cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
 					if (!finishManifestLine(cursor)) { return []; }
 				} else if (key === 'resources' || key === 'embed') {
-					if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+					const arr = parseManifestStringArray(cursor);
+					if (!arr || !finishManifestLine(cursor)) { return []; }
+					const nameSet = key === 'embed' ? macosEmbedNames : macosResourceNames;
+					for (const item of arr) {
+						const fname = pathFileName(item);
+						if (!fname || nameSet.has(fname.toLowerCase())) { return []; }
+						nameSet.add(fname.toLowerCase());
+					}
 				} else {
 					const val = parseManifestString(cursor);
 					if (val === undefined || !finishManifestLine(cursor)) { return []; }
-					if (key === 'sign_identity') { macosSignIdentity = val; }
+					if (key === 'min_version' && !validMacosMinVersion(val)) { return []; }
+					if (key === 'bundle_id' && !validBundleId(val)) { return []; }
+					if (key === 'name' && (!val || val.includes('/') || hasControlChars(val))) { return []; }
+					if ((key === 'version' || key === 'build') && !validBundleVersion(val)) { return []; }
+					if (key === 'icon') {
+						const fname = pathFileName(val);
+						if (!fname || !hasPathExtension(val, ['icns']) || macosResourceNames.has(fname.toLowerCase())) { return []; }
+						macosResourceNames.add(fname.toLowerCase());
+					}
+					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val)) { return []; }
+					if (key === 'sign_identity') {
+						if (!val || hasControlChars(val)) { return []; }
+						macosSignIdentity = val;
+					}
+					if (key === 'category' && !validMacosCategory(val)) { return []; }
 				}
 			}
 		}
@@ -605,11 +724,11 @@ export function manifestPathDependencies(manifestText: string): string[] {
 	if (macosTimestamp && (!macosSignIdentity || macosSignIdentity === '-')) { return []; }
 	const pkgName = packageFields.get('name');
 	const pkgVersion = packageFields.get('version');
-	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion || !validSemver(pkgVersion)) { return []; }
+	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion) { return []; }
 	const pkgEdition = packageFields.get('edition');
-	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027') { return []; }
+	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027' && pkgEdition !== '2028') { return []; }
 	const pkgNamespace = packageFields.get('namespace');
-	if (pkgNamespace !== undefined && !isNamespace(pkgNamespace)) { return []; }
+	if (pkgNamespace !== undefined && (Buffer.byteLength(pkgNamespace, 'utf8') > 255 || !isNamespace(pkgNamespace))) { return []; }
 	return found;
 }
 
@@ -625,13 +744,14 @@ export function affectsPackage(
 	platform: string = process.platform,
 ): boolean {
 	const paths = platform === 'win32' ? path.win32 : path.posix;
-	if (!inRoot(bound, file, platform)) { return false; }
+	const normalizedFile = paths.normalize(file);
+	if (!inRoot(bound, normalizedFile, platform)) { return false; }
 	let owner = bound;
-	for (let current = paths.dirname(file); inRoot(bound, current, platform); current = paths.dirname(current)) {
+	for (let current = normalizedFile; inRoot(bound, current, platform); current = paths.dirname(current)) {
 		if (isAllowedPackage(current)) { owner = current; break; }
 		if (current === bound || paths.dirname(current) === current) { break; }
 	}
-	return affectsRoot(owner, file, platform);
+	return affectsRoot(owner, normalizedFile, platform);
 }
 
 /**

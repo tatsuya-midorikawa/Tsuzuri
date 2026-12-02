@@ -607,6 +607,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		let pauseListFor: string | undefined;
 		let pausedListReached: (() => void) | undefined;
 		let pausedListResume: Promise<void> | undefined;
+		const listedBases: string[] = [];
+		let extraListedFiles: string[] = [];
 		const versions = new Map<string, string>([
 			[appMain.toLowerCase(), 'v1'],
 			[otherMain.toLowerCase(), 'v1'],
@@ -633,6 +635,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 				fileVersion: (target: string) => versions.get(target.toLowerCase()) ?? 'v1',
 				readManifest: (manifestPath: string) => manifests.get(manifestPath.toLowerCase()),
 				listFiles: async (base: string) => {
+					listedBases.push(base);
 					if (pauseListFor && base.toLowerCase() === pauseListFor.toLowerCase()) {
 						pauseListFor = undefined;
 						pausedListReached?.();
@@ -641,9 +644,12 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					const allowed = allowedForTest();
 					return {
 						files: scanComplete
-							? [...stats.entries()]
-								.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => allowed.has(dir.toLowerCase()), platform))
-								.map(([file]) => file)
+							? [
+								...[...stats.entries()]
+									.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file) && core.affectsPackage(base, file, dir => allowed.has(dir.toLowerCase()), platform))
+									.map(([file]) => file),
+								...extraListedFiles.filter(file => core.inRoot(base, file, platform)),
+							]
 							: [],
 						complete: scanComplete,
 						scannedDirs: customScannedDirs,
@@ -850,19 +856,44 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 			// 1d. Delayed pre-run creation AFTER initial activation: both a new in-root file and a new sibling file saved on
 			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish.
+			//     Also verify `begin([app])` keeps workspace-wide scans off the run startup path AND preserves sibling
+			//     `Tsuzuri.toml` / `Tsuzuri.lock` baselines across delayed pre-run saves!
+			const peerLock = `${workspace}${sep}peer${sep}Tsuzuri.lock`;
+			stats.set(peerLock, { mtimeMs: 1000, ctimeMs: 1000 });
+			await emitSourceCreate(peerLock);
 			now = 1400;
 			const preRootCreated = `${app}${sep}PreCreated.tz`;
 			const preSiblingCreated = `${workspace}${sep}other${sep}PreSibling.tz`;
-			stats.set(preRootCreated, { mtimeMs: 1400, ctimeMs: 1400 });
-			stats.set(preSiblingCreated, { mtimeMs: 1400, ctimeMs: 1400 });
+			stats.set(preRootCreated, { mtimeMs: 1400.625, ctimeMs: 1400.625 });
+			stats.set(preSiblingCreated, { mtimeMs: 1400.625, ctimeMs: 1400.625 });
+			listedBases.length = 0;
 			const startPreCreated = await workflow.begin([app]);
+			assert.ok(!listedBases.some(b => b.toLowerCase() === workspace.toLowerCase()), 'begin([app]) must not scan the whole workspace on startup');
 			await emitSourceCreate(preRootCreated);
 			await emitSourceCreate(preSiblingCreated);
+			await emitSourceChange(peerToml);
+			await emitSourceChange(peerLock);
 			await workflow.publishDiagnostics(app, externalDiag, startPreCreated);
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
 			await emitSourceCreate(preRootCreated);
 			await emitSourceCreate(preSiblingCreated);
+			await emitSourceChange(peerToml);
+			await emitSourceChange(peerLock);
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			// Also verify that if a file is unlinked right after `listFiles` lists it (so `statFile` throws `ENOENT`),
+			// `recordSnapshotStamps` does NOT clear `activeDeletedPaths` and a second watcher's duplicate delete is ignored:
+			const unlinkedMidScan = `${app}${sep}UnlinkedMidScan.tz`;
+			const appRootW = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
+			appRootW.deleted.forEach(fn => fn({ fsPath: unlinkedMidScan, scheme: 'file' }));
+			await settle();
+			extraListedFiles = [unlinkedMidScan]; // listed by `readdir`, yet `statFile` throws `ENOENT`
+			const startAfterMidScanDelete = await workflow.begin([app]);
+			extraListedFiles = [];
+			removalsWatcher.deleted.forEach(fn => fn({ fsPath: unlinkedMidScan, scheme: 'file' }));
+			await settle();
+			await workflow.publishDiagnostics(app, rootDiag, startAfterMidScanDelete);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			diagnostics.delete(appMain);
 
 			// 1e. Per-directory scan coverage: even if an unrelated sibling subtree is omitted from `scannedDirs`, create
 			//     detection in completed `app` still catches an old-mtime move into `app`.
@@ -1143,6 +1174,32 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await fsWrite(newDepSource, 'export def d :: i64 = 2\n');
 		realSources.changed.forEach(fn => fn({ fsPath: newDepSource, scheme: 'file' }));
 		await until(() => realDiagnostics.get(probeTarget) === undefined, 'post-run edit in newly created .newdeps/pkg clears diagnostic');
+
+		// Same-size rewrite with restored old mtime (> 5s older than clock probe) without `fileVersion` override:
+		// real `readFileVersion` content baseline in `versionsAtStart` catches the rewrite and clears the stale diagnostic.
+		const { utimes } = await import('node:fs/promises');
+		const oldMtimeWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				statFile: async (f: string) => {
+					const s = await fsStat(f);
+					return { mtimeMs: s.mtimeMs, ctimeMs: s.mtimeMs, size: s.size };
+				},
+			},
+		);
+		await oldMtimeWorkflow.ready();
+		const oldTimeSec = Math.floor((Date.now() - 60_000) / 1000);
+		await fsWrite(probeTarget, 'def x :: i64 = 1\n');
+		await utimes(probeTarget, oldTimeSec, oldTimeSec);
+		const winStart = await oldMtimeWorkflow.begin([tempDir]);
+		await oldMtimeWorkflow.publishDiagnostics(tempDir, realDiag, winStart);
+		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+		await fsWrite(probeTarget, 'def x :: i64 = 9\n'); // identical byte length, restored 60s-old mtime
+		await utimes(probeTarget, oldTimeSec, oldTimeSec);
+		const winSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		winSources.changed.forEach(fn => fn({ fsPath: probeTarget, scheme: 'file' }));
+		await until(() => realDiagnostics.get(probeTarget) === undefined, 'same-size rewrite with restored 60s-old mtime clears diagnostic');
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });
