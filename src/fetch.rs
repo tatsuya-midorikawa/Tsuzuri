@@ -885,6 +885,8 @@ impl Repository {
             "http.followRedirects=false",
             "credential.helper=",
             "fetch.recurseSubmodules=false",
+            "gc.auto=0",
+            "maintenance.auto=false",
         ] {
             command.arg("-c").arg(setting);
         }

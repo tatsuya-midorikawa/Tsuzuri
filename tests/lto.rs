@@ -1833,7 +1833,22 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
     }
 
     let wasm_ld = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
-    if Command::new(&wasm_ld).arg("--version").output().is_ok() {
+    let probe_c = directory.join("wasm_probe.c");
+    let probe_o = directory.join("wasm_probe.o");
+    fs::write(&probe_c, "int tz_wasm_probe(void) { return 0; }\n").unwrap();
+    let clang_supports_wasm32 = Command::new(clang())
+        .args(["--target=wasm32-unknown-unknown", "-c"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_o)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if clang_supports_wasm32
+        && Command::new(&wasm_ld)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    {
         let wdir = directory.join("wasm");
         fs::create_dir_all(&wdir).unwrap();
         fs::write(

@@ -2577,7 +2577,11 @@ fn publish_prints_index_entries() {
         "{{\n  \"version\": \"1.2.0\",\n  \"git\": \"{url}\",\n  \"rev\": \"{rev}\",\n  \"sha256\": \"{sha256}\",\n  \"dependencies\": {{\n    \"delta\": \"1.0.0\"\n  }}\n}}\n"
     );
     assert_eq!(String::from_utf8(output.stdout).unwrap(), entry);
-    assert!(output.stderr.is_empty());
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     // The printed entry is what the index lists, so an app can resolve it.
     registry
         .versions

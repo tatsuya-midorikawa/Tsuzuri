@@ -8497,8 +8497,31 @@ impl TemporaryDirectory {
     }
 }
 
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.is_symlink() {
+        return;
+    }
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
 fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
-    for delay_ms in [5u64, 10, 20, 40, 80, 160] {
+    for delay_ms in [5u64, 15, 30, 60, 120, 250, 500, 1000] {
         match fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -8506,11 +8529,15 @@ fn remove_dir_all_retrying(path: &Path) -> io::Result<()> {
                 if error.kind() == io::ErrorKind::DirectoryNotEmpty
                     || (cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 145))) =>
             {
+                #[cfg(windows)]
+                clear_readonly_recursive(path);
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
             Err(error) => return Err(error),
         }
     }
+    #[cfg(windows)]
+    clear_readonly_recursive(path);
     fs::remove_dir_all(path)
 }
 
