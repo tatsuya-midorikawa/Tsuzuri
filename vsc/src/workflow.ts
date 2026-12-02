@@ -1001,11 +1001,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				rootsWithRemoteDeps,
 			};
 		};
-		if (onlySeedClosure && signal) {
-			return runRefresh();
-		}
 		const task = refreshQueue.then(runRefresh, runRefresh);
 		refreshQueue = task.then(() => undefined, () => undefined);
+		if (signal) {
+			return waitForValueWithSignal(task, signal).then(res => res ?? emptyResult());
+		}
 		return task;
 	};
 	const scheduleBackgroundRefresh = (): Promise<void> => {
@@ -4218,24 +4218,41 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const processedCount = (targetPath: string) => processedWrites.get(memberKey(targetPath)) ?? 0;
 	const lastProcessedSize = (targetPath: string) => lastProcessedSizes.get(memberKey(targetPath));
-	const pruneRoots = async (retainedRoots: ReadonlySet<string>): Promise<void> => {
-		const retainedKeys = new Set<string>();
-		for (const r of retainedRoots) { retainedKeys.add(memberKey(paths.normalize(r))); }
+	const pruneRoots = async (staleRoots: readonly string[], activeTestingRoots?: ReadonlySet<string>): Promise<void> => {
+		const staleKeys = new Set<string>(staleRoots.map(r => memberKey(paths.normalize(r))));
+		const keptKeys = new Set<string>();
+		if (activeTestingRoots) {
+			for (const r of activeTestingRoots) { keptKeys.add(memberKey(paths.normalize(r))); }
+		}
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			retainedKeys.add(memberKey(paths.normalize(folder.uri.fsPath)));
+			keptKeys.add(memberKey(paths.normalize(folder.uri.fsPath)));
 		}
 		for (const document of vscode.workspace.textDocuments ?? []) {
 			if (document.languageId === 'tsuzuri' && document.uri.scheme === 'file') {
 				const found = await projectRootFor(document.uri).catch(() => undefined);
 				if (found && await documentHasProject(document.uri, found, document).catch(() => false)) {
-					retainedKeys.add(memberKey(paths.normalize(found.root)));
+					keptKeys.add(memberKey(paths.normalize(found.root)));
 				}
 			}
 		}
+		const isStillValidDebugRoot = async (rawRoot: string, rk: string): Promise<boolean> => {
+			if (staleKeys.has(rk)) { return false; }
+			if (keptKeys.has(rk)) { return true; }
+			if (env.listFiles) {
+				const res = await Promise.resolve(env.listFiles(rawRoot)).catch(() => []);
+				const files = Array.isArray(res) ? res : res.files;
+				return files.some(f => projectFile(f));
+			}
+			const stillValid = await directoryExists(rawRoot).catch(() => false)
+				&& await projectRoots.hasSources(rawRoot).catch(() => false)
+				&& memberKey((await directoryRoot(rawRoot).catch(() => ({ root: '' }))).root) === rk;
+			if (stillValid) { keptKeys.add(rk); }
+			return stillValid;
+		};
 		let removedAny = false;
 		for (const [root, state] of [...roots]) {
 			const rk = memberKey(root);
-			if (!retainedKeys.has(rk)) {
+			if (staleKeys.has(rk) || !await isStillValidDebugRoot(root, rk)) {
 				removed.set(root, ++changes);
 				clear(root, state, `prune-retired-root epoch=${changes}`);
 				state.watcher.dispose();
@@ -4245,8 +4262,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				removedAny = true;
 			}
 		}
-		for (const rk of [...trackedSeedRoots.keys()]) {
-			if (!retainedKeys.has(rk)) {
+		for (const [rk, rawRoot] of [...trackedSeedRoots]) {
+			if (staleKeys.has(rk) || !await isStillValidDebugRoot(rawRoot, rk)) {
 				trackedSeedRoots.delete(rk);
 				removedAny = true;
 			}

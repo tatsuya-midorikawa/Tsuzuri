@@ -27,7 +27,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	endRun?: (start?: RunStart) => void;
-	pruneRoots?: (retainedRoots: ReadonlySet<string>) => Promise<void> | void;
+	pruneRoots?: (staleRoots: readonly string[], activeTestingRoots?: ReadonlySet<string>) => Promise<void> | void;
 	track: (root: string) => void;
 	publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>;
 	ensureDebugger: () => Promise<void>;
@@ -186,7 +186,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		}
 		stale.forEach(removeProject);
 		for (const root of used) { addProject(root); }
-		await workflow.pruneRoots?.(used);
+		await workflow.pruneRoots?.(stale, new Set(roots.keys()));
 	}
 
 	const changed = async (uri: vscode.Uri) => {

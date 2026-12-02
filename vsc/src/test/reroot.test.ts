@@ -877,23 +877,86 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await workflow.publishDiagnostics(app, rootDiag, winPostStart);
 			workflow.endRun(winPostStart);
 			assert.equal(diagnostics.get(appMain), undefined, 'post-markStart restored-mtime rewrite must drop diagnostics');
-			// Idle same-size restored-`mtime` rewrite advancing `ctimeMs` must NOT pair the stale digest with the new `ctimeMs`:
-			stats.set(appMain, { mtimeMs: 800, ctimeMs: 800, size: 10 });
-			versions.set(appMain.toLowerCase(), 'v-idle-old');
-			const idleSeed = await workflow.begin([app]);
-			workflow.endRun(idleSeed);
-			// Idle watcher notification arrives (no active run, no displayed diagnostics -> `version` is `undefined`):
-			stats.set(appMain, { mtimeMs: 800, ctimeMs: 1290, size: 10 });
-			versions.set(appMain.toLowerCase(), 'v-idle-new');
-			await emitSourceChange(appMain);
-			// Next run starts with `'v-idle-new'` already on disk and receives a delayed duplicate notification:
-			const afterIdleMark = workflow.markStart([app]);
-			const afterIdleStart = await workflow.prepare([app], afterIdleMark);
-			await emitSourceChange(appMain);
-			await workflow.publishDiagnostics(app, rootDiag, afterIdleStart);
-			workflow.endRun(afterIdleStart);
-			assert.equal(diagnostics.get(appMain)?.length, 1, 'idle restored-mtime rewrite must not cache stale digest with new ctimeMs');
-			diagnostics.delete(appMain);
+			// Idle same-size restored-`mtime` rewrite advancing `ctimeMs` on a fresh workflow (no active run, no shown snapshot)
+			// must NOT call `fileVersion` during the idle event AND must NOT pair the stale digest with the new `ctimeMs`:
+			{
+				const idleWatchers: WatcherStub[] = [];
+				const idleDiags = new Map<string, unknown[]>();
+				let idleFileVersionCalls = 0;
+				const loadedIdle = load('workflow', {
+					vscode: {
+						...vscodeStub,
+						languages: {
+							createDiagnosticCollection: () => ({
+								set: (uri: Uri, items: unknown[]) => idleDiags.set(uri.fsPath, items),
+								delete: (uri: Uri) => idleDiags.delete(uri.fsPath),
+								clear: () => idleDiags.clear(),
+								dispose: () => {},
+							}),
+							getDiagnostics: () => [],
+						},
+						workspace: {
+							...vscodeStub.workspace,
+							createFileSystemWatcher: (pattern: unknown) => {
+								const w: WatcherStub = { pattern, created: [], changed: [], deleted: [], dispose() {} };
+								idleWatchers.push(w);
+								return {
+									onDidCreate: (fn: (uri: Uri) => void) => { w.created.push(fn); return { dispose() {} }; },
+									onDidChange: (fn: (uri: Uri) => void) => { w.changed.push(fn); return { dispose() {} }; },
+									onDidDelete: (fn: (uri: Uri) => void) => { w.deleted.push(fn); return { dispose() {} }; },
+									dispose: () => {},
+								};
+							},
+						},
+					},
+					'./core': core,
+					'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
+				}, { setTimeout, clearTimeout });
+				const idleWf = loadedIdle.registerWorkflow(
+					{ subscriptions, extensionUri: { fsPath: workspace, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+					{ appendLine() {}, append() {}, show() {} },
+					{
+						platform,
+						now: () => now,
+						statFile: async (target: string) => {
+							const entry = stats.get(target);
+							if (entry instanceof Error) { throw entry; }
+							if (!entry) { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }
+							return entry;
+						},
+						fileVersion: (target: string) => {
+							idleFileVersionCalls++;
+							return versions.get(target.toLowerCase()) ?? 'v1';
+						},
+						readManifest: (manifestPath: string) => manifests.get(manifestPath.toLowerCase()),
+						listFiles: async (base: string) => ({
+							files: [...stats.entries()]
+								.filter(([file, value]) => !(value instanceof Error) && core.inRoot(base, file, platform) && core.projectFile(file))
+								.map(([file]) => file),
+							complete: true,
+						}),
+					},
+				);
+				await idleWf.ready();
+				const idleSources = idleWatchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
+				stats.set(appMain, { mtimeMs: 800, ctimeMs: 800, size: 10 });
+				versions.set(appMain.toLowerCase(), 'v-idle-old');
+				const idleSeed = await idleWf.begin([app]);
+				idleWf.endRun(idleSeed);
+				idleFileVersionCalls = 0;
+				stats.set(appMain, { mtimeMs: 800, ctimeMs: 1290, size: 10 });
+				versions.set(appMain.toLowerCase(), 'v-idle-new');
+				idleSources.changed.forEach(fn => fn({ fsPath: appMain, scheme: 'file' }));
+				await idleWf.ready();
+				assert.equal(idleFileVersionCalls, 0, 'idle watcher notification must skip fileVersion hashing');
+				const afterIdleMark = idleWf.markStart([app]);
+				const afterIdleStart = await idleWf.prepare([app], afterIdleMark);
+				idleSources.changed.forEach(fn => fn({ fsPath: appMain, scheme: 'file' }));
+				await idleWf.ready();
+				await idleWf.publishDiagnostics(app, rootDiag, afterIdleStart);
+				idleWf.endRun(afterIdleStart);
+				assert.equal(idleDiags.get(appMain)?.length, 1, 'idle restored-mtime rewrite must not cache stale digest with new ctimeMs');
+			}
 			// Stalled manifest read during `prepare` resolves immediately when `AbortSignal` aborts:
 			const stallManReach = deferred();
 			const stallManNever = deferred();
@@ -908,15 +971,24 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			workflow.endRun(abortedManStart);
 			stallManNever.resolve();
 			await settle();
-			// `pruneRoots` untracks a retired project root (`app/.scratch/example`) so subsequent scratch edits there do NOT
-			// clear unrelated external diagnostics, while keeping active projects' dependencies intact:
+			// `pruneRoots` untracks a confirmed-stale root (`app/.scratch/example`) while preserving active Testing roots AND
+			// valid Debug Project roots that still contain sources:
 			const retiredScratchRoot = `${app}${sep}.scratch${sep}example`;
 			const retiredScratchSrc = `${retiredScratchRoot}${sep}Main.tz`;
+			const debugOnlyNestedRoot = `${workspace}${sep}debug-only-nested`;
+			const debugOnlyMain = `${debugOnlyNestedRoot}${sep}Main.tz`;
 			stats.set(retiredScratchSrc, { mtimeMs: 1000, ctimeMs: 1000 });
+			stats.set(debugOnlyMain, { mtimeMs: 1000, ctimeMs: 1000 });
 			const retiredRun = await workflow.begin([retiredScratchRoot]);
 			workflow.endRun(retiredRun);
+			const debugOnlyRun = await workflow.begin([debugOnlyNestedRoot]);
+			const debugOnlyDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: debugOnlyMain, span: { start: 0, end: 1 } })}\n`;
+			await workflow.publishDiagnostics(debugOnlyNestedRoot, debugOnlyDiag, debugOnlyRun);
+			workflow.endRun(debugOnlyRun);
+			assert.equal(diagnostics.get(debugOnlyMain)?.length, 1);
 			stats.delete(retiredScratchSrc);
-			await workflow.pruneRoots(new Set([app, peerApp]));
+			await workflow.pruneRoots([retiredScratchRoot], new Set([app, peerApp]));
+			assert.equal(diagnostics.get(debugOnlyMain)?.length, 1, 'valid Debug Project root must remain tracked across pruneRoots');
 			const extAfterPrune = await workflow.begin([app]);
 			await workflow.publishDiagnostics(app, externalDiag, extAfterPrune);
 			workflow.endRun(extAfterPrune);
@@ -925,6 +997,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceChange(retiredScratchSrc);
 			assert.equal(diagnostics.get(libCalc)?.length, 1, 'retired scratch root must not clear external diagnostics after pruneRoots');
 			stats.delete(retiredScratchSrc);
+			stats.delete(debugOnlyMain);
+			diagnostics.delete(debugOnlyMain);
 			diagnostics.delete(libCalc);
 			now = 1015;
 			diagnostics.delete(appMain);
