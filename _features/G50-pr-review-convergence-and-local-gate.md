@@ -62,7 +62,7 @@
 
 ### 後続に提供するインターフェース
 - `.github/copilot-instructions.md`: GitHub Copilot Code Review およびエディタ内 Copilot が共通参照する簡潔・一意なレビュー基準文書。
-- `node scripts/check-pr-ready.mjs [--base <ref>]`: `git diff --name-only <base>...HEAD` から変更領域（Rust / `std/` / `vsc/` / `docs/` / `_features/`・`_perfs/`）を自動判定し、該当する T0/T2 高速検査（`repo-kb verify`・`check-guide-lite`・`check-links`・`platforms.mjs`・`vsc` lint/unit 等）を一括実行するスクリプト。
+- `node scripts/check-pr-ready.mjs [--base <ref>]`: `git diff --name-only <base>...HEAD` から変更領域（Rust / `std/` / `vsc/` / `docs/` / `_features/`・`_perfs/`）を自動判定し、該当する T0/T2 高速検査（`repo-kb build` 後の `target/repo-kb/manifest.json` における `warnings.length === 0` 検証および `repo-kb verify`・`check-guide-lite`・`check-links`・`platforms.mjs`・`vsc` lint/unit 等）を一括実行し、警告または失敗が 1 件でもあれば非ゼロ終了コードを返すスクリプト。
 - `audit-velocity.mjs` の `--with-github` 出力への `pr_review_rounds` 集計および監視指標（Watch `> 3` 回、Trigger `> 5` 回）の追加。
 
 ## 設計
@@ -71,7 +71,7 @@
    - リポジトリの設計方針（`docs/architecture.md`・`docs/language.md` 準拠、5 対応ホスト契約、決定論的出力、最小かつ完結した変更）を簡潔に記述する。
    - レビューにおいて優先指摘すべき事項（論理バグ、境界条件・整数あふれ・UTF-8/パス正規化不整合、非同期競合・キャンセル漏れ、テストの非決定性）と、指摘すべきでない事項（既に定数上限や型で境界付けられた内部経路への投機的抽象化、PR スコープ外の既存コードの書き換え、CI 通過前に完了化できない受け入れ条件チェックボックスへの指摘）を明確に定義する。
 2. **`scripts/check-pr-ready.mjs` の実装**:
-   - 変更ファイル集合から必要なローカル検査コマンドのみを選択実行し、PR プッシュ前に 1 コマンド（数秒〜数十秒）で機械的ミス（リンク切れ、`repo-kb` 警告、型エラー、フォーマット差分）をゼロにする。
+   - 変更ファイル集合から必要なローカル検査コマンドのみを選択実行し、`repo-kb build` 実行後に `target/repo-kb/manifest.json` の `warnings` 配列が空でない場合も明示的に非ゼロ終了させることで、PR プッシュ前に 1 コマンド（数秒〜数十秒）で機械的ミス（リンク切れ、`repo-kb` 警告、型エラー、フォーマット差分）をゼロにする。
 3. **`dev-velocity-audit` と `AGENTS.md` の更新**:
    - `audit-velocity.mjs --with-github` で直近マージ済み PR の `copilot-pull-request-reviewer[bot]` レビュー回数を自動計測し、平均または中央値が閾値を超えた場合に検出できるようにする。
 
