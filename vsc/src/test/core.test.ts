@@ -622,9 +622,14 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 	assert.ok(!affectsPackage('/w', '/w/.deps/lib/.hidden/Scratch.tz', dir => packages.has(dir), 'linux'));
 	assert.ok(!affectsPackage('/w', '/w/.deps/lib/target/tz/kg/nodes.jsonl', dir => packages.has(dir), 'linux'));
 	assert.deepEqual(
-		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", capabilities = ["stdio"] }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n\n[wasm]\nstack-size = "1MiB"\n'),
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", native = true, capabilities = ["stdio", "fs"] } # comment\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n\n[wasm]\nstack-size = "1MiB"\n'),
 		['../.deps/lib', '.deps/nested'],
 	);
+	// Invalid dependency declarations (`typo = true`, rooted paths, unknown sections, duplicate keys) are rejected.
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib", typo = true }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "/abs/lib" }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "C:\\\\abs\\\\lib" }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 
 test('a run result duplicates a language server diagnostic of the same code that starts at the same position', () => {

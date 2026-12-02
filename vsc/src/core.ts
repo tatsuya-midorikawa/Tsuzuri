@@ -340,28 +340,140 @@ export function affectsRoot(root: string, file: string, platform: string = proce
 	return !parts.some((part, index) => part.startsWith('.') || (part === 'target' && parts[index + 1] === 'tz' && parts[index + 2] === 'kg'));
 }
 
-/**
- * Extracts relative `path = "..."` entries from the `[dependencies]` section of a `Tsuzuri.toml` manifest (`src/package.rs`).
- */
-export function manifestPathDependencies(manifestText: string): string[] {
-	const found: string[] = [];
-	let inDependencies = false;
-	for (const rawLine of manifestText.split(/\r?\n/)) {
-		const trimmed = rawLine.trim();
-		if (!trimmed || trimmed.startsWith('#')) { continue; }
-		const header = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
-		if (header) {
-			inDependencies = header[1].trim() === 'dependencies';
-			continue;
+const validManifestCapabilities = new Set(['env', 'ffi', 'fs', 'gpu', 'net', 'process', 'random', 'stdio', 'time']);
+const validManifestSections = new Set(['package', 'dependencies', 'wasm', 'native', 'registry', 'capabilities', 'windows', 'macos']);
+
+function parseManifestString(cursor: { rest: string }): string | undefined {
+	cursor.rest = cursor.rest.replace(/^[ \t]+/, '');
+	if (!cursor.rest.startsWith('"')) { return undefined; }
+	let index = 1;
+	let out = '';
+	while (index < cursor.rest.length) {
+		const ch = cursor.rest[index++];
+		if (ch === '"') {
+			cursor.rest = cursor.rest.slice(index);
+			return out;
 		}
-		if (!inDependencies) { continue; }
-		const match = /^[^#=]+\s*=\s*\{\s*path\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed);
-		if (match) {
-			found.push(match[1].replace(/\\(["\\nrt])/g, (_all, ch: string) =>
-				ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch));
+		if (ch === '\\') {
+			if (index >= cursor.rest.length) { return undefined; }
+			const esc = cursor.rest[index++];
+			if (esc === '"' || esc === '\\') { out += esc; }
+			else if (esc === 'n') { out += '\n'; }
+			else if (esc === 'r') { out += '\r'; }
+			else if (esc === 't') { out += '\t'; }
+			else { return undefined; }
+		} else if (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) {
+			return undefined;
+		} else {
+			out += ch;
 		}
 	}
-	return found;
+	return undefined;
+}
+
+function parseManifestKey(cursor: { rest: string }): string | undefined {
+	cursor.rest = cursor.rest.replace(/^[ \t]+/, '');
+	const match = /^[A-Za-z0-9_-]+/.exec(cursor.rest);
+	if (!match) { return undefined; }
+	cursor.rest = cursor.rest.slice(match[0].length);
+	return match[0];
+}
+
+function takeManifestToken(cursor: { rest: string }, token: string): boolean {
+	const trimmed = cursor.rest.replace(/^[ \t]+/, '');
+	if (!trimmed.startsWith(token)) { return false; }
+	cursor.rest = trimmed.slice(token.length);
+	return true;
+}
+
+function parseManifestCapabilities(cursor: { rest: string }): boolean {
+	if (!takeManifestToken(cursor, '=') || !takeManifestToken(cursor, '[')) { return false; }
+	const seen = new Set<string>();
+	while (!takeManifestToken(cursor, ']')) {
+		const name = parseManifestString(cursor);
+		if (!name || !validManifestCapabilities.has(name) || seen.has(name)) { return false; }
+		seen.add(name);
+		if (!takeManifestToken(cursor, ',') && !cursor.rest.replace(/^[ \t]+/, '').startsWith(']')) { return false; }
+	}
+	return true;
+}
+
+function validDependencyName(name: string): boolean {
+	return Buffer.byteLength(name, 'utf8') <= 255
+		&& name.split('-').every(part => /^[a-z][a-z0-9]*$/.test(part));
+}
+
+function validRelativeDepPath(depPath: string): boolean {
+	return depPath.length > 0
+		&& !depPath.includes('\0')
+		&& !depPath.startsWith('/')
+		&& !depPath.startsWith('\\')
+		&& !/^[A-Za-z]:/.test(depPath);
+}
+
+/**
+ * Extracts validated relative `path = "..."` entries from the `[dependencies]` section of a `Tsuzuri.toml` manifest,
+ * matching the syntax and validation rules of `src/package.rs` so rejected declarations (`typo = true`, rooted paths,
+ * duplicate keys, invalid section order) never widen watcher exclusions.
+ */
+export function manifestPathDependencies(manifestText: string): string[] {
+	if (Buffer.byteLength(manifestText, 'utf8') > 1024 * 1024) { return []; }
+	const found: string[] = [];
+	const seenSections = new Set<string>();
+	const seenDeps = new Set<string>();
+	let currentSection = '';
+	for (const rawLine of manifestText.split(/\r?\n/)) {
+		const trimmed = rawLine.replace(/^[ \t]+/, '');
+		if (!trimmed || trimmed.startsWith('#')) { continue; }
+		if (trimmed.startsWith('[')) {
+			const header = /^\[([A-Za-z0-9_-]+)\][ \t]*(?:#.*)?$/.exec(trimmed);
+			if (!header) { return []; }
+			const section = header[1];
+			if (!validManifestSections.has(section) || seenSections.has(section)) { return []; }
+			if (seenSections.size === 0 && section !== 'package') { return []; }
+			seenSections.add(section);
+			currentSection = section;
+			continue;
+		}
+		if (!currentSection) { return []; }
+		if (currentSection !== 'dependencies') { continue; }
+		const cursor = { rest: trimmed };
+		const depName = parseManifestKey(cursor);
+		if (!depName || !validDependencyName(depName) || seenDeps.has(depName)) { return []; }
+		seenDeps.add(depName);
+		if (seenDeps.size > 1024 || !takeManifestToken(cursor, '=') || !takeManifestToken(cursor, '{')) { return []; }
+		const form = parseManifestKey(cursor);
+		if (form === 'path') {
+			if (!takeManifestToken(cursor, '=')) { return []; }
+			const depPath = parseManifestString(cursor);
+			if (depPath === undefined || !validRelativeDepPath(depPath)) { return []; }
+			if (takeManifestToken(cursor, ',')) {
+				const extraKey = parseManifestKey(cursor);
+				if (extraKey === 'native') {
+					if (!takeManifestToken(cursor, '=')) { return []; }
+					const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
+					if (!boolMatch) { return []; }
+					cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
+					if (takeManifestToken(cursor, ',')) {
+						if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+					}
+				} else if (extraKey === 'capabilities') {
+					if (!parseManifestCapabilities(cursor)) { return []; }
+				} else {
+					return [];
+				}
+			}
+			if (!takeManifestToken(cursor, '}')) { return []; }
+			const tail = cursor.rest.replace(/^[ \t]+/, '');
+			if (tail && !tail.startsWith('#')) { return []; }
+			found.push(depPath);
+		} else if (form === 'git' || form === 'version') {
+			if (!/\}[ \t]*(?:#.*)?$/.test(cursor.rest)) { return []; }
+		} else {
+			return [];
+		}
+	}
+	return seenSections.has('package') ? found : [];
 }
 
 /**

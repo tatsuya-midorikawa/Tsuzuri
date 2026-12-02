@@ -23,7 +23,7 @@ class DiscoveryError extends Error {
 }
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
-	markStart?: () => RunStart;
+	markStart?: (initialRoots?: readonly string[]) => RunStart;
 	prepare?: (roots: readonly string[], mark: RunStart) => Promise<RunStart> | RunStart;
 	begin: (roots: readonly string[]) => Promise<RunStart> | RunStart;
 	track: (root: string) => void;
@@ -274,7 +274,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		const pending = new Set<vscode.TestItem>();
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart() : undefined;
+			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
 			await refreshRoots();
 			const selectedRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
@@ -337,7 +337,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let runner: string | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart() : undefined;
+			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
 			await refreshRoots();
 			const targetRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare

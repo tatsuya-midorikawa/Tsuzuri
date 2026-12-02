@@ -615,6 +615,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		]);
 		const allowedForTest = () => new Set([
 			app, `${workspace}${sep}lib`, `${workspace}${sep}other`, `${workspace}${sep}peer`, explicitSiblingDep,
+			`${app}${sep}.deps${sep}peeronly`,
 			...(stats.has(`${explicitNestedDep}${sep}Tsuzuri.toml`) && (manifests.get(appToml.toLowerCase()) ?? '').includes('.deps/nested') ? [explicitNestedDep] : []),
 		].map(d => d.toLowerCase()));
 		const workflow = loaded.registerWorkflow(
@@ -744,9 +745,9 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceChange(appMain); // same tick 1015, changed content v3 -> clears!
 			assert.equal(diagnostics.get(appMain), undefined);
 
-			// 1b-move-up. File with older timestamp (`900 < boundary 1015`) edited up to `1015` during/after the run is
-			//             detected via `timesAtStart`, AND clearing an older displayed result does NOT advance shared change
-			//             counters to suppress a newer in-flight run that already captured the change.
+			// 1b-move-up. File with older timestamp (`900 < boundary 1015`) edited up to `1015`, AND in-place restore resetting
+			//             timestamp to an OLDER value (`900 -> 400`), AND `%TEMP%` clock lagging workspace timestamps (`now = 10`
+			//             while file mtime is `9000`): all evaluated accurately against the per-file snapshot!
 			stats.set(appMain, { mtimeMs: 900, ctimeMs: 900 });
 			const startOldStamp = await workflow.begin([app]);
 			await workflow.publishDiagnostics(app, rootDiag, startOldStamp);
@@ -757,7 +758,50 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(appMain), undefined);
 			await workflow.publishDiagnostics(app, rootDiag, startNewerInFlight);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
+			// In-place restore to older mtime (400 < 1015) clears displayed diagnostics AND rejects in-flight runs:
+			stats.set(appMain, { mtimeMs: 400, ctimeMs: 400 });
+			await emitSourceChange(appMain);
+			assert.equal(diagnostics.get(appMain), undefined);
+			stats.set(appMain, { mtimeMs: 9000, ctimeMs: 9000 });
+			now = 10; // simulate `%TEMP%` probe lagging workspace volume by 8,990 ms
+			const startLaggingTemp = await workflow.begin([app]);
+			await emitSourceChange(appMain); // unchanged pre-run save on workspace volume (mtime 9000, same version)
+			await workflow.publishDiagnostics(app, rootDiag, startLaggingTemp);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			now = 1015;
 			diagnostics.delete(appMain);
+
+			// 1b-per-root-excl. If `peerApp` depends on `../app/.deps/peeronly` while `app` does NOT, writes under
+			//                   `app/.deps/peeronly` do NOT clear or drop `app`'s local diagnostics, yet DO clear `peerApp`'s
+			//                   external diagnostics. Also verify a root opened at a path containing `.tsuzuri` above the root!
+			const peerOnlyDep = `${app}${sep}.deps${sep}peeronly`;
+			const peerOnlyCalc = `${peerOnlyDep}${sep}Calc.tz`;
+			manifests.set(peerToml.toLowerCase(), '[package]\nname = "peer"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../lib" }\npeeronly = { path = "../app/.deps/peeronly" }\n');
+			stats.set(peerOnlyCalc, { mtimeMs: 1000, ctimeMs: 1000 });
+			const startAppAndPeer = await workflow.begin([app, peerApp]);
+			await workflow.publishDiagnostics(app, rootDiag, startAppAndPeer);
+			await workflow.publishDiagnostics(peerApp, externalDiag, startAppAndPeer);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			stats.set(peerOnlyCalc, { mtimeMs: 1200, ctimeMs: 1200 });
+			await emitSourceChange(peerOnlyCalc);
+			assert.equal(diagnostics.get(appMain)?.length, 1); // `app` ignores `.deps/peeronly`!
+			assert.equal(diagnostics.get(libCalc), undefined); // `peerApp`'s external result IS cleared!
+			diagnostics.delete(appMain);
+			manifests.set(peerToml.toLowerCase(), '[package]\nname = "peer"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../lib" }\n');
+			const rootUnderTsuzuriDir = platform === 'win32' ? 'c:\\work\\.tsuzuri\\proj' : '/work/.tsuzuri/proj';
+			const rootUnderTsuzuriMain = `${rootUnderTsuzuriDir}${sep}Main.tz`;
+			const rootUnderTsuzuriMoved = `${rootUnderTsuzuriDir}${sep}Moved.tz`;
+			stats.set(rootUnderTsuzuriMain, { mtimeMs: 1000, ctimeMs: 1000 });
+			const startUnderTsuzuri = await workflow.begin([rootUnderTsuzuriDir]);
+			const underDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: rootUnderTsuzuriMain, span: { start: 0, end: 1 } })}\n`;
+			await workflow.publishDiagnostics(rootUnderTsuzuriDir, underDiag, startUnderTsuzuri);
+			assert.equal(diagnostics.get(rootUnderTsuzuriMain)?.length, 1);
+			stats.set(rootUnderTsuzuriMoved, { mtimeMs: 500, ctimeMs: 1200 });
+			const underWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === rootUnderTsuzuriDir)!;
+			underWatcher.created.forEach(fn => fn({ fsPath: rootUnderTsuzuriMoved, scheme: 'file' }));
+			await settle();
+			assert.equal(diagnostics.get(rootUnderTsuzuriMain), undefined);
 
 			// 1c. Starting `begin([app])` after an old-mtime source moves into `app` (before `onDidCreate` arrives) must NOT
 			//     hide the move from `peerApp`'s existing external diagnostics when the delayed `onDidCreate` arrives; and
