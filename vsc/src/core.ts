@@ -479,9 +479,9 @@ function validRpath(value: string): boolean {
 
 function pathFileName(relPath: string, platform: string = process.platform): string | undefined {
 	if (!validRelativeDepPath(relPath, platform)) { return undefined; }
-	const segs = (platform === 'win32' ? relPath.split(/[\\/]/) : relPath.split('/')).filter(Boolean);
+	const segs = (platform === 'win32' ? relPath.split(/[\\/]/) : relPath.split('/')).filter(seg => seg.length > 0 && seg !== '.');
 	const last = segs.at(-1);
-	return last && last !== '.' && last !== '..' ? last : undefined;
+	return last && last !== '..' ? last : undefined;
 }
 
 function hasPathExtension(relPath: string, exts: readonly string[], platform: string = process.platform): boolean {

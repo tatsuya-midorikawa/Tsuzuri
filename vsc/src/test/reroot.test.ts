@@ -1015,9 +1015,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(libCalc), undefined, 'old-mtime create at tombstoned path must clear external diagnostic even after removals.onDidCreate');
 			scanComplete = true;
 
-			// 3c-budget. Concurrent 8-way fingerprinting reserves bytes upfront so total bytes read never exceeds the 62 MiB
-			//            full-hash allowance, and budget-skipped (`unhashedFiles`) entries compare untruncated timestamps so a
-			//            sub-ms same-size rewrite clears stale diagnostics while an unchanged pre-run save preserves them!
+			// 3c-budget. Concurrent 8-way fingerprinting reserves bytes upfront so total bytes read never exceeds 64 MiB;
+			//            recently-saved files (`>= started`) are prioritized ahead of cold files so pre-run saves receive full
+			//            SHA-256 hashes and preserve valid diagnostics, while budget-skipped (`unhashedFiles`) entries invalidate
+			//            conservatively rather than trusting partial matches!
 			now = 4620;
 			let concurrentBytesCharged = 0;
 			const bigFiles: string[] = [];
@@ -1025,8 +1026,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			for (let idx = 0; idx < 8; idx++) {
 				const bf = `${app}${sep}Big${idx}.tz`;
 				bigFiles.push(bf);
-				stats.set(bf, { mtimeMs: 4620.25, ctimeMs: 4620.25, size: tenMiB });
+				stats.set(bf, { mtimeMs: 1000, ctimeMs: 1000, size: tenMiB });
 			}
+			const recentSaved = `${app}${sep}RecentSaved.tz`;
+			stats.set(recentSaved, { mtimeMs: 4620.25, ctimeMs: 4620.25, size: 1024 });
 			const startBudget = await workflow.begin([app]);
 			for (const bf of bigFiles) {
 				const bKey = platform === 'win32' ? bf.toLowerCase() : bf;
@@ -1034,25 +1037,36 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					concurrentBytesCharged += tenMiB;
 				}
 			}
-			assert.ok(concurrentBytesCharged <= 62 * 1024 * 1024, `expected <= 62 MiB charged, got ${concurrentBytesCharged}`);
+			assert.ok(concurrentBytesCharged <= 64 * 1024 * 1024, `expected <= 64 MiB charged, got ${concurrentBytesCharged}`);
+			assert.ok(!startBudget.rootSnapshot?.unhashedFiles.has(platform === 'win32' ? recentSaved.toLowerCase() : recentSaved), 'boundary-tick saved file must be prioritized before cold files');
 			const skippedFile = bigFiles.find(bf => startBudget.rootSnapshot?.unhashedFiles.has(platform === 'win32' ? bf.toLowerCase() : bf))!;
-			assert.ok(skippedFile, 'at least two 10 MiB files must be skipped by the 62 MiB full-hash budget');
-			await emitSourceChange(skippedFile); // unchanged untruncated mtimeMs 4620.25 -> preserves valid diagnostics!
+			assert.ok(skippedFile, 'at least two 10 MiB cold files must be skipped by the 64 MiB budget');
+			await emitSourceChange(recentSaved); // prioritized full hash matches -> preserves valid diagnostics!
 			await workflow.publishDiagnostics(app, rootDiag, startBudget);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
-			await emitSourceChange(skippedFile);
-			assert.equal(diagnostics.get(appMain)?.length, 1);
-			if (platform === 'win32') {
-				// On Windows, NTFS ChangeTime-only bump on an `unhashedFiles` entry must NOT clear diagnostics:
-				stats.set(skippedFile, { mtimeMs: 4620.25, ctimeMs: 9999.75, size: tenMiB });
-				await emitSourceChange(skippedFile);
-				assert.equal(diagnostics.get(appMain)?.length, 1);
-			}
-			// Same-size rewrite advancing sub-millisecond timestamp (`4620.25 -> 4620.75`, both truncating to `4620 === started`) -> clears!
-			stats.set(skippedFile, { mtimeMs: 4620.75, ctimeMs: 4620.75, size: tenMiB });
+			// Notification on budget-skipped (`unhashedFiles`) file conservatively clears diagnostics:
 			await emitSourceChange(skippedFile);
 			assert.equal(diagnostics.get(appMain), undefined);
+			stats.delete(recentSaved);
 			for (const bf of bigFiles) { stats.delete(bf); }
+
+			// 3c-concurrent-runs. `prepare` on run A must not mutate a `WriteEventRecord` shared with concurrent run B!
+			now = 4630;
+			const markRunA = workflow.markStart([app]);
+			now = 4635;
+			stats.set(appMain, { mtimeMs: 4635, ctimeMs: 4635 });
+			versions.set(appMain.toLowerCase(), 'v-run-b');
+			const markRunB = workflow.markStart([app]); // started AFTER the 4635 save!
+			await emitSourceChange(appMain); // notification arrives while BOTH Run A and Run B are in-flight before `prepare`
+			const prepRunA = await workflow.prepare([app], markRunA);
+			const prepRunB = await workflow.prepare([app], markRunB);
+			await workflow.publishDiagnostics(app, rootDiag, prepRunA);
+			assert.equal(diagnostics.get(appMain), undefined, 'Run A started before 4635 save and must drop');
+			await workflow.publishDiagnostics(app, rootDiag, prepRunB);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'Run B started at 4635 save and must preserve diagnostics');
+			workflow.endRun(prepRunA);
+			workflow.endRun(prepRunB);
+			diagnostics.delete(appMain);
 
 			// 3c-unverified-create. An unverified `onDidCreate` for a missing path must NOT clear tombstone deduplication, so a
 			//                       duplicate `onDidDelete` from the other watcher does not clear a newer run's diagnostics.
@@ -1224,7 +1238,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		for (const existingFile of [cacheCalc, nodeSource, prunedToml]) {
 			realSources.created.forEach(fn => fn({ fsPath: existingFile, scheme: 'file' }));
 		}
-		await settle();
+		await workflow.ready();
 		const realDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: probeTarget, span: { start: 0, end: 1 } })}\n`;
 		await workflow.publishDiagnostics(tempDir, realDiag, runStart);
 		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
@@ -1253,7 +1267,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		realSources.created.forEach(fn => fn({ fsPath: newDepToml, scheme: 'file' }));
 		realSources.created.forEach(fn => fn({ fsPath: newDepSource, scheme: 'file' }));
 		realSources.changed.forEach(fn => fn({ fsPath: rootManifest, scheme: 'file' }));
-		await settle();
+		await workflow.ready();
 		const runAfterNewDep = await workflow.begin([tempDir]);
 		await workflow.ready();
 		await workflow.publishDiagnostics(tempDir, realDiag, runAfterNewDep);
@@ -1335,14 +1349,14 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			const symRun = await workflow.begin([tempDir]);
 			// Delayed notification for existing symlinked `sib-sym/Tsuzuri.toml` does NOT drop valid diagnostic:
 			realSources.created.forEach(fn => fn({ fsPath: sibSymManifest, scheme: 'file' }));
-			await settle();
+			await workflow.ready();
 			await workflow.publishDiagnostics(tempDir, realDiag, symRun);
 			assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
 			// Edit inside symlinked `.symdeps/linked/Sym.tz` is ignored because symlinked dep was not allowlisted:
 			await new Promise(resolve => setTimeout(resolve, 25));
 			await fsWrite(path.join(symTarget, 'Sym.tz'), 'export def s :: i64 = 2\n');
 			realSources.changed.forEach(fn => fn({ fsPath: symSource, scheme: 'file' }));
-			await settle();
+			await workflow.ready();
 			assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
 		}
 
@@ -1367,7 +1381,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		assert.ok(subRun.fullSnapshot?.scannedDirs.has(process.platform === 'win32' ? tempDir.toLowerCase() : tempDir));
 		// Delayed pre-run save on existing workspace `probeTarget` (`Main.tz`) is recognized as unchanged, not newly created:
 		realSources.created.forEach(fn => fn({ fsPath: probeTarget, scheme: 'file' }));
-		await settle();
+		await workflow.ready();
 		await workflow.publishDiagnostics(subAppDir, subAppDiag, subRun);
 		assert.equal(realDiagnostics.get(path.join(tempDir, 'Ext.tz'))?.length, 1);
 		// Edit under `subapp/.scratch/lib` (behind `missing/..`) does NOT clear local diagnostics of `subapp`:
@@ -1380,7 +1394,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const subHiddenCalc = path.join(subHidden, 'Calc.tz');
 		await fsWrite(subHiddenCalc, 'export def h :: i64 = 2\n');
 		realSources.changed.forEach(fn => fn({ fsPath: subHiddenCalc, scheme: 'file' }));
-		await settle();
+		await workflow.ready();
 		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
 		const preAborted = new AbortController();
 		preAborted.abort();
@@ -1400,7 +1414,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		let outsideReadReached: (() => void) | undefined;
 		let pauseBeforeListing: Promise<void> | undefined;
 		let beforeListingReached: (() => void) | undefined;
-		let onListedDirHook: ((dir: string) => Promise<void>) | undefined;
+		let onListedDirHook: ((dir: string, mapped: { name: string; kind: 'file' | 'directory' | 'symlink' | 'other' }[]) => Promise<void>) | undefined;
 		let lazyVersionCalls = 0;
 		const pausedWorkflow = loaded.registerWorkflow(
 			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
@@ -1420,7 +1434,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 						name: entry.name,
 						kind: (entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other') as 'file' | 'directory' | 'symlink' | 'other',
 					}));
-					if (onListedDirHook) { await onListedDirHook(dir); }
+					if (onListedDirHook) { await onListedDirHook(dir, mapped); }
 					return mapped;
 				},
 				fileVersion: async (f: string) => {
@@ -1511,6 +1525,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		// Real post-start in-root deletion BEFORE first async listing suppresses diagnostics:
 		const realPostStartLocal = path.join(subAppDir, 'RealPostStartLocal.tz');
 		await fsWrite(realPostStartLocal, 'def gone :: i64 = 1\n');
+		pausedSources.created.forEach(fn => fn({ fsPath: realPostStartLocal, scheme: 'file' }));
+		await pausedWorkflow.ready();
 		const preListReached2 = deferred();
 		const preListResume2 = deferred();
 		beforeListingReached = preListReached2.resolve;
@@ -1529,6 +1545,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		// Real post-start outside-root deletion BEFORE first async listing suppresses external diagnostics:
 		const realPostStartExt = path.join(tempDir, 'RealPostStartExt.tz');
 		await fsWrite(realPostStartExt, 'def extgone :: i64 = 1\n');
+		pausedSources.created.forEach(fn => fn({ fsPath: realPostStartExt, scheme: 'file' }));
+		await pausedWorkflow.ready();
 		const preListReached3 = deferred();
 		const preListResume3 = deferred();
 		beforeListingReached = preListReached3.resolve;
@@ -1543,6 +1561,28 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await pausedWorkflow.publishDiagnostics(subAppDir, subAppDiag, postExtDelStart);
 		pausedWorkflow.endRun(postExtDelStart);
 		assert.equal(realDiagnostics.get(path.join(tempDir, 'Ext.tz')), undefined);
+
+		// Post-start deletion inside a directory that was NOT yet observed at `markStart` (even when `onDidDelete` arrives
+		// AFTER `prepare` lists the parent directory!) must suppress diagnostics rather than mistaking `delSeq > absentAt`
+		// for pre-run absence:
+		const unobservedDir = path.join(subAppDir, 'unobserved-sub');
+		await mkdir(unobservedDir, { recursive: true });
+		const unobservedFile = path.join(unobservedDir, 'Unobs.tz');
+		await fsWrite(unobservedFile, 'def u :: i64 = 1\n');
+		const unobsReached = deferred();
+		const unobsResume = deferred();
+		beforeListingReached = unobsReached.resolve;
+		pauseBeforeListing = unobsResume.promise;
+		const unobsMark = pausedWorkflow.markStart([subAppDir]); // `unobservedDir` was NOT in `liveScannedDirs` at `markStart`!
+		const unobsPrep = pausedWorkflow.prepare([subAppDir], unobsMark);
+		await unobsReached.promise;
+		await fsUnlink(unobservedFile); // deleted BEFORE `prepare` lists `unobservedDir`
+		unobsResume.resolve();
+		const unobsStart = await unobsPrep; // `prepare` listed `unobservedDir` after deletion (`absentAt` recorded)
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: unobservedFile, scheme: 'file' })); // arrives AFTER `absentAt`!
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, unobsStart);
+		pausedWorkflow.endRun(unobsStart);
+		assert.equal(realDiagnostics.get(subAppMain), undefined, 'unobserved post-start deletion must suppress diagnostics');
 
 		// Delayed pre-run deletion arriving AFTER directory listing yet BEFORE fingerprinting finishes:
 		await fsWrite(probeTarget, 'def x :: i64 = 2\n');
@@ -1562,11 +1602,14 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		realDiagnostics.delete(subAppMain);
 
 		// Disk write after `markStart` whose watcher read finishes BEFORE `prepare` fingerprints the file suppresses diagnostics,
-		// whereas a previously-deleted path recreated BEFORE `markStart` whose delayed `onDidCreate` arrives before `prepare` preserves them:
+		// whereas (a) a previously-deleted path recreated BEFORE `markStart` and (b) an existing file with a future `mtime`
+		// (`+60s`) whose delayed notification arrives before `prepare` both preserve valid diagnostics:
 		const restoredBeforeMark = path.join(subAppDir, 'RestoredBeforeMark.tz');
 		pausedRemovals.deleted.forEach(fn => fn({ fsPath: restoredBeforeMark, scheme: 'file' }));
 		await pausedWorkflow.ready();
 		await fsWrite(restoredBeforeMark, 'def r :: i64 = 1\n');
+		pausedRemovals.created.forEach(fn => fn({ fsPath: restoredBeforeMark, scheme: 'file' }));
+		await pausedWorkflow.ready();
 		const restoredMark = pausedWorkflow.markStart([subAppDir]);
 		pausedSources.created.forEach(fn => fn({ fsPath: restoredBeforeMark, scheme: 'file' }));
 		await pausedWorkflow.ready();
@@ -1574,6 +1617,21 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, restoredStart);
 		pausedWorkflow.endRun(restoredStart);
 		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
+		realDiagnostics.delete(subAppMain);
+
+		const futureFile = path.join(subAppDir, 'FutureStamp.tz');
+		const futureSec = Math.floor((Date.now() + 60_000) / 1000);
+		await fsWrite(futureFile, 'def fut :: i64 = 1\n');
+		await utimes(futureFile, futureSec, futureSec);
+		pausedSources.created.forEach(fn => fn({ fsPath: futureFile, scheme: 'file' }));
+		await pausedWorkflow.ready();
+		const futureMark = pausedWorkflow.markStart([subAppDir]);
+		pausedSources.changed.forEach(fn => fn({ fsPath: futureFile, scheme: 'file' })); // delayed notification with future mtime > started!
+		await pausedWorkflow.ready();
+		const futureStart = await pausedWorkflow.prepare([subAppDir], futureMark);
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, futureStart);
+		pausedWorkflow.endRun(futureStart);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'unchanged pre-existing future-mtime file must preserve diagnostics');
 		realDiagnostics.delete(subAppMain);
 
 		const writeGapMark = pausedWorkflow.markStart([subAppDir]);
@@ -1592,15 +1650,19 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			const swapTarget = path.join(tempDir, 'SwapTarget.tz');
 			await fsWrite(swapTarget, 'def sw :: i64 = 1\n');
 			await fsSymlink(swapTarget, swapSymPath, 'file');
-			onListedDirHook = async (dir: string) => {
+			let sawListedAsSymlink = false;
+			onListedDirHook = async (dir: string, mapped) => {
 				if (dir === subAppDir) {
 					onListedDirHook = undefined;
+					sawListedAsSymlink = mapped.some(e => e.name === 'SwapSym.tz' && e.kind === 'symlink');
 					await fsUnlink(swapSymPath);
 					await fsWrite(swapSymPath, 'def sw :: i64 = 2\n');
 				}
 			};
 			const swapStart = await pausedWorkflow.begin([subAppDir]);
 			onListedDirHook = undefined;
+			assert.equal(sawListedAsSymlink, true, 'SwapSym.tz must be listed as symlink before replacement');
+			assert.equal(swapStart.rootSnapshot?.entryKindsAtStart.get(swapSymPath), 'regular');
 			pausedSources.created.forEach(fn => fn({ fsPath: swapSymPath, scheme: 'file' }));
 			await pausedWorkflow.ready();
 			await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, swapStart);

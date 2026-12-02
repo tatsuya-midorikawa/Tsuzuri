@@ -639,6 +639,15 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ncol = { path = "C:lib" }\nhidden = { path = "../.deps/lib" }\n', 'linux'),
 		['C:lib', '../.deps/lib'],
 	);
+	// Trailing `.` in `[macos] resources = ["assets/."]` matches Rust `Path::file_name()` (`Some("assets")`) without rejecting dependencies, while `"assets/.."` is rejected.
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/."]\n', 'darwin'),
+		['../.deps/lib'],
+	);
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/.."]\n', 'darwin'),
+		[],
+	);
 	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 
