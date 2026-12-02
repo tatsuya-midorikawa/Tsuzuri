@@ -83,7 +83,8 @@ try {
     test('changed files cover commits, the index, the work tree and untracked files', () => {
         const repo = join(scratch, 'repo');
         mkdirSync(join(repo, 'docs'), { recursive: true });
-        const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo, encoding: 'utf8' });
+        // The fixture commits must not depend on the signing settings of the machine.
+        const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
         git('init', '--quiet', '--initial-branch', 'main');
         for (const file of ['a.md', 'b.md', 'c.md', 'docs/d.md']) writeFileSync(join(repo, file), `${file}\n`);
         git('add', '.');
