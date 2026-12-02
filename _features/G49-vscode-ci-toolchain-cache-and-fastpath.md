@@ -13,14 +13,14 @@
 | 起票 | 2026-12-02（`G42` PR `#176` の CI 実測値に基づく起票、HEAD `46b84be2`） |
 | 承認 | 不要（GitHub Actions ワークフロー内のキャッシュ戦略およびトリガー条件の最適化であり、配布 VSIX の構成・バンドル内容・テスト網羅性を変更しない） |
 | 改善する劣位 | `vsc/**` のみを変更しコンパイラ・ランタイム・標準ライブラリを変更しない PR でも、`vscode.yml` が全 5 ホストで毎回 `cargo build --release --locked` と `clang.rs` コンパイルを実行して約 31 分を要し、さらに `.github/workflows/vscode.yml` 等の非 `ci.yml` ワークフロー変更時に `ci.yml`（約 22 分の Rust テスト全量実行）まで不要起動する |
-| 手本にする既存実装 | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `vsc/scripts/toolchain.mjs`, `.github/instructions/ci.instructions.md` |
-| 主な影響ファイル | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `vsc/scripts/toolchain.mjs` |
+| 手本にする既存実装 | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs`, `.github/instructions/ci.instructions.md` |
+| 主な影響ファイル | `.github/workflows/vscode.yml`, `.github/workflows/ci.yml`, `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs` |
 | 計測対象 | `vsc/**` 専用変更 PR における `vscode.yml` 全 5 ホスト完了所要時間（現状 `31m20s`、ラン `46917212708`）、および非 `ci.yml` ワークフロー編集時の不要 `ci.yml` 起動有無 |
 
 ## 実装者向け早見
 
-- 範囲: `.github/workflows/vscode.yml` における 5 ホスト別のコンパイラ・ランチャー成果物（`tsuzuri`・`tsuzuri-clang`）キャッシュ導入と、`.github/workflows/ci.yml` の `.github/workflows/**` トリガー精緻化。
-- 最初に読む: `.github/instructions/ci.instructions.md`、`.github/workflows/vscode.yml`（1〜215 行）、`.github/workflows/ci.yml`（15〜40 行）、`vsc/scripts/toolchain.mjs`。
+- 範囲: `scripts/toolchain/bundle.mjs` への事前ビルド済みバイナリ再利用経路の追加、`.github/workflows/vscode.yml` における 5 ホスト別のコンパイラ・ランチャー成果物（`tsuzuri`・`tsuzuri-clang`）キャッシュ導入、および `.github/workflows/ci.yml` の `.github/workflows/**` トリガー精緻化。
+- 最初に読む: `.github/instructions/ci.instructions.md`、`scripts/toolchain/bundle.mjs`（340〜370 行）、`.github/workflows/vscode.yml`（1〜215 行）、`.github/workflows/ci.yml`（15〜40 行）、`vsc/scripts/toolchain.mjs`。
 
 ## 目的
 
@@ -58,16 +58,17 @@
 
 ## 設計
 
-1. **ツールチェーン入力厳密ハッシュによるバイナリキャッシュ（`vscode.yml`）**:
-   - キャッシュキーを `vsc-compiler-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**') }}` とし（`restore-keys` による前方一致フォールバックは**禁止**し、完全一致時のみヒットさせる）、`vsc-v*` タグ以外の実行で `target/release/tsuzuri(.exe)` 等をキャッシュ・復元する。
-   - キャッシュヒット時は `cargo build --release --locked` をスキップし、`vsc/scripts/toolchain.mjs` によるオフラインハンドブック生成（`docs/`・`_features/`・`std/`・`examples/`・`README.md` のコピー）とバンドル組立・`--verify`・統合テストは毎回必ず実行する。これによりハンドブックの鮮度と全統合テスト網羅性を 100% 維持したまま、最も重い Rust リリースコンパイル時間（15〜20 分）を削減する。
+1. **ツールチェーン入力厳密ハッシュによるバイナリキャッシュ（`scripts/toolchain/bundle.mjs`・`vsc/scripts/toolchain.mjs`・`vscode.yml`）**:
+   - キャッシュキーを `vsc-compiler-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**') }}` とし（`restore-keys` による前方一致フォールバックは**禁止**し、完全一致時のみヒットさせる）、`vsc-v*` タグ以外の実行でコンパイル済みの `tsuzuri` 本体および `tsuzuri-clang` ランチャーバイナリをキャッシュ・復元する。
+   - 現行の `npm run toolchain` が呼び出す `scripts/toolchain/bundle.mjs`（348〜351 行付近）は `cargo build --release --locked` とランチャー用 `rustc` を無条件実行するため、`bundle.mjs`（および `vsc/scripts/toolchain.mjs`）に復元済みバイナリディレクトリを受け取る明示オプションまたは環境変数（例: `TSUZURI_PREBUILT_TOOLCHAIN_BINS`）を追加する。指定時は両バイナリの存在・実行可否を検証したうえで `cargo build` および `rustc` を実行せず、オフラインハンドブック生成（`docs/`・`_features/`・`std/`・`examples/`・`README.md` のコピー）とバンドル組立・`--verify`・統合テストは毎回必ず実行する。これによりハンドブックの鮮度と全統合テスト網羅性を 100% 維持したまま、最も重い Rust リリースコンパイル時間（15〜20 分）を確実に削減する。
 2. **`ci.yml` パストリガーの適正化**:
    - `.github/workflows/ci.yml` の `pull_request.paths` にある `.github/workflows/**` を `.github/workflows/ci.yml` に絞り込む（他のワークフローは自身の `pull_request` トリガーまたは専用ラベルで検証される）。
 
 ## 実装手順
 
 1. **変更**: `.github/workflows/ci.yml`。**内容**: `pull_request.paths` の `.github/workflows/**` を `.github/workflows/ci.yml` に変更する。**確認**: YAML 構文検証および `node tests/platforms.mjs`。
-2. **変更**: `.github/workflows/vscode.yml`。**内容**: `vsc-v*` タグ以外のジョブで厳密ハッシュキーの `actions/cache` を導入し、キャッシュヒット時は `cargo build --release --locked` を省略して `toolchain.mjs` 組立・検証へ進むよう構成する。**確認**: PR 上で `ci:vscode` を付与して 2 回実行（またはキャッシュ保存後の再実行）し、全 5 ホストで VSIX ビルド・`npm test`・`npm run test:installed` が通過することを確認する。
+2. **変更**: `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs`。**内容**: 復元済みの `tsuzuri` および `tsuzuri-clang` バイナリを受け渡す経路を追加し、指定時に `cargo build` およびランチャー用 `rustc` が呼ばれないことをテスト・ログで検証できるようにする（ハンドブック生成・バンドル組立・`--verify` は毎回実行）。**確認**: ダミーまたは存在しない `CARGO`／`RUSTC` 環境変数の下で事前ビルド済みバイナリ指定実行が再コンパイルなしに成功し、バイナリ欠損時は即座に失敗することを確認する。
+3. **変更**: `.github/workflows/vscode.yml`。**内容**: `vsc-v*` タグ以外のジョブで厳密ハッシュキーの `actions/cache` を導入し、キャッシュヒット時は復元済みバイナリを `bundle.mjs` に渡して Rust ツールチェーン導入・再コンパイルを省略し、キャッシュミス時はビルド成果物を保存するよう構成する。**確認**: PR 上で `ci:vscode` を付与してキャッシュ保存後とヒット後の双方を実行し、ヒット時に `cargo build`・`rustc` が実行されず全 5 ホストで VSIX ビルド・`npm test`・`npm run test:installed` が通過することを確認する。
 
 ## テスト計画
 
