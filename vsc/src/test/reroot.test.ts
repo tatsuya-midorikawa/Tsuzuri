@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath as fsRealpath, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -529,6 +529,9 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
 		let customClocksByDev: Map<number, number> | undefined;
+		let pauseManifestFor: string | undefined;
+		let pauseManifestWait: Promise<void> | undefined;
+		let pauseManifestReached: (() => void) | undefined;
 		const manifestReadPaths: string[] = [];
 		let manifestReadCount = 0;
 		const appToml = `${app}${sep}Tsuzuri.toml`;
@@ -641,9 +644,16 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					return entry;
 				},
 				fileVersion: (target: string) => versions.get(target.toLowerCase()) ?? 'v1',
-				readManifest: (manifestPath: string) => {
+				readManifest: async (manifestPath: string) => {
 					manifestReadCount++;
 					manifestReadPaths.push(manifestPath.toLowerCase());
+					if (pauseManifestWait && manifestPath.toLowerCase() === pauseManifestFor?.toLowerCase()) {
+						const w = pauseManifestWait;
+						pauseManifestFor = undefined;
+						pauseManifestWait = undefined;
+						pauseManifestReached?.();
+						await w;
+					}
 					return manifests.get(manifestPath.toLowerCase());
 				},
 				listFiles: async (base: string) => {
@@ -867,6 +877,55 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await workflow.publishDiagnostics(app, rootDiag, winPostStart);
 			workflow.endRun(winPostStart);
 			assert.equal(diagnostics.get(appMain), undefined, 'post-markStart restored-mtime rewrite must drop diagnostics');
+			// Idle same-size restored-`mtime` rewrite advancing `ctimeMs` must NOT pair the stale digest with the new `ctimeMs`:
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 800, size: 10 });
+			versions.set(appMain.toLowerCase(), 'v-idle-old');
+			const idleSeed = await workflow.begin([app]);
+			workflow.endRun(idleSeed);
+			// Idle watcher notification arrives (no active run, no displayed diagnostics -> `version` is `undefined`):
+			stats.set(appMain, { mtimeMs: 800, ctimeMs: 1290, size: 10 });
+			versions.set(appMain.toLowerCase(), 'v-idle-new');
+			await emitSourceChange(appMain);
+			// Next run starts with `'v-idle-new'` already on disk and receives a delayed duplicate notification:
+			const afterIdleMark = workflow.markStart([app]);
+			const afterIdleStart = await workflow.prepare([app], afterIdleMark);
+			await emitSourceChange(appMain);
+			await workflow.publishDiagnostics(app, rootDiag, afterIdleStart);
+			workflow.endRun(afterIdleStart);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'idle restored-mtime rewrite must not cache stale digest with new ctimeMs');
+			diagnostics.delete(appMain);
+			// Stalled manifest read during `prepare` resolves immediately when `AbortSignal` aborts:
+			const stallManReach = deferred();
+			const stallManNever = deferred();
+			pauseManifestFor = appToml;
+			pauseManifestReached = stallManReach.resolve;
+			pauseManifestWait = stallManNever.promise;
+			const manAbort = new AbortController();
+			const stalledManPrep = workflow.begin([app], manAbort.signal);
+			await stallManReach.promise;
+			manAbort.abort();
+			const abortedManStart = await stalledManPrep;
+			workflow.endRun(abortedManStart);
+			stallManNever.resolve();
+			await settle();
+			// `pruneRoots` untracks a retired project root (`app/.scratch/example`) so subsequent scratch edits there do NOT
+			// clear unrelated external diagnostics, while keeping active projects' dependencies intact:
+			const retiredScratchRoot = `${app}${sep}.scratch${sep}example`;
+			const retiredScratchSrc = `${retiredScratchRoot}${sep}Main.tz`;
+			stats.set(retiredScratchSrc, { mtimeMs: 1000, ctimeMs: 1000 });
+			const retiredRun = await workflow.begin([retiredScratchRoot]);
+			workflow.endRun(retiredRun);
+			stats.delete(retiredScratchSrc);
+			await workflow.pruneRoots(new Set([app, peerApp]));
+			const extAfterPrune = await workflow.begin([app]);
+			await workflow.publishDiagnostics(app, externalDiag, extAfterPrune);
+			workflow.endRun(extAfterPrune);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			stats.set(retiredScratchSrc, { mtimeMs: 2000, ctimeMs: 2000 });
+			await emitSourceChange(retiredScratchSrc);
+			assert.equal(diagnostics.get(libCalc)?.length, 1, 'retired scratch root must not clear external diagnostics after pruneRoots');
+			stats.delete(retiredScratchSrc);
+			diagnostics.delete(libCalc);
 			now = 1015;
 			diagnostics.delete(appMain);
 
@@ -2208,6 +2267,96 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, ppStart2);
 		pausedWorkflow.endRun(ppStart2);
 		assert.equal(realDiagnostics.get(subAppMain), undefined, 'preserved-mtime/size rewrite notified after prepare must drop diagnostics');
+
+		// (F) First-run unindexed source rewritten after `markStart` before `prepare` reads it drops diagnostics even when
+		//     its watcher notification arrives AFTER `prepare`, AND excess `..` at filesystem root (`../../...`) continues
+		//     dependency traversal like `src/driver/project.rs`:
+		const unidxLateDir = path.join(tempDir, 'unidx-late-proj');
+		await mkdir(unidxLateDir, { recursive: true });
+		const unidxLateMain = path.join(unidxLateDir, 'Main.tz');
+		await fsWrite(unidxLateMain, 'def ul :: i64 = 1\n');
+		let pauseLateList: Promise<void> | undefined;
+		let lateListReached: (() => void) | undefined;
+		const unidxLateWf = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: unidxLateDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				readDirectory: async (dir: string) => {
+					if (pauseLateList && dir === unidxLateDir) {
+						const w = pauseLateList;
+						pauseLateList = undefined;
+						lateListReached?.();
+						await w;
+					}
+					const entries = await fsReaddir(dir, { withFileTypes: true });
+					return entries.map(entry => ({
+						name: entry.name,
+						kind: (entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other') as 'file' | 'directory' | 'symlink' | 'other',
+					}));
+				},
+			},
+		);
+		const unidxLateSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		const ulReach = deferred();
+		const ulResume = deferred();
+		lateListReached = ulReach.resolve;
+		pauseLateList = ulResume.promise;
+		const ulMark = unidxLateWf.markStart([unidxLateDir]);
+		const ulPrep = unidxLateWf.prepare([unidxLateDir], ulMark);
+		await ulReach.promise;
+		await new Promise(resolve => setTimeout(resolve, 25)); // advance clock past `ulMark.started`
+		await fsWrite(unidxLateMain, 'def ul :: i64 = 2\n'); // rewritten after `markStart`, before `prepare` reads it!
+		ulResume.resolve();
+		const ulStart = await ulPrep;
+		const beforeUlCount = unidxLateWf.processedCount(unidxLateMain);
+		unidxLateSources.changed.forEach(fn => fn({ fsPath: unidxLateMain, scheme: 'file' })); // delivered AFTER `prepare`!
+		await until(() => unidxLateWf.processedCount(unidxLateMain) > beforeUlCount, 'late notification on first-run rewrite');
+		const ulDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: unidxLateMain, span: { start: 0, end: 1 } })}\n`;
+		await unidxLateWf.publishDiagnostics(unidxLateDir, ulDiag, ulStart);
+		unidxLateWf.endRun(ulStart);
+		assert.equal(realDiagnostics.get(unidxLateMain), undefined, 'first-run post-markStart rewrite notified after prepare must drop diagnostics');
+
+		// Excess `..` segments reaching filesystem root continue traversal to reach a dot-prefixed dependency:
+		const realTempDir = await fsRealpath(tempDir);
+		const rootClampApp = path.join(realTempDir, 'root-clamp-app');
+		const rootClampDep = path.join(realTempDir, '.rootclamp', 'dep');
+		await mkdir(rootClampApp, { recursive: true });
+		await mkdir(rootClampDep, { recursive: true });
+		const rootClampMain = path.join(rootClampApp, 'Main.tz');
+		const rootClampCalc = path.join(rootClampDep, 'Calc.tz');
+		await fsWrite(rootClampMain, 'def rc :: i64 = 1\n');
+		await fsWrite(path.join(rootClampDep, 'Tsuzuri.toml'), '[package]\nname = "dep"\nversion = "0.1.0"\n');
+		await fsWrite(rootClampCalc, 'export def c :: i64 = 1\n');
+		const relFromRoot = path.relative(path.parse(rootClampDep).root, rootClampDep).split(path.sep).join('/');
+		const excessUp = `${'../'.repeat(30)}${relFromRoot}`;
+		await fsWrite(path.join(rootClampApp, 'Tsuzuri.toml'), `[package]\nname = "rc"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "${excessUp}" }\n`);
+		const loadedClamp = load('workflow', {
+			vscode: {
+				...vscodeReal,
+				workspace: {
+					...vscodeReal.workspace,
+					workspaceFolders: [{ uri: { fsPath: realTempDir, scheme: 'file' }, name: 'real-root', index: 0 }],
+					getWorkspaceFolder: (target: Uri) => core.inRoot(realTempDir, target.fsPath) ? { uri: { fsPath: realTempDir, scheme: 'file' } } : undefined,
+				},
+			},
+			'./core': core,
+			'./toolchain': { runCompiler: async () => passed, toolchain: async () => ({ compiler: 'tsuzuri', root: '.', env: {} }) },
+		}, { setTimeout, clearTimeout });
+		const rcWorkflow = loadedClamp.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: realTempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+		);
+		await rcWorkflow.ready();
+		const rcSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		const rcRun = await rcWorkflow.begin([rootClampApp]);
+		const rcDiag = `${JSON.stringify({ severity: 'error', code: 'E1003', message: 'err', path: rootClampCalc, span: { start: 0, end: 1 } })}\n`;
+		await rcWorkflow.publishDiagnostics(rootClampApp, rcDiag, rcRun);
+		rcWorkflow.endRun(rcRun);
+		assert.equal(realDiagnostics.get(rootClampCalc)?.length, 1);
+		await new Promise(resolve => setTimeout(resolve, 25));
+		await fsWrite(rootClampCalc, 'export def c :: i64 = 2\n');
+		rcSources.changed.forEach(fn => fn({ fsPath: rootClampCalc, scheme: 'file' }));
+		await until(() => realDiagnostics.get(rootClampCalc) === undefined, 'excess .. at filesystem root must still track dot-prefixed dependency');
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });

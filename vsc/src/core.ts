@@ -336,7 +336,8 @@ export function rootSpelling(root: string, real: string, file: string, platform:
  */
 export function affectsRoot(root: string, file: string, platform: string = process.platform): boolean {
 	if (!inRoot(root, file, platform)) { return false; }
-	const parts = (platform === 'win32' ? path.win32 : path.posix).relative(root, file).split(/[\\/]/);
+	const p = platform === 'win32' ? path.win32 : path.posix;
+	const parts = p.relative(root, file).split(platform === 'win32' ? /[\\/]/ : /\//);
 	return !parts.some((part, index) => part.startsWith('.') || (part === 'target' && parts[index + 1] === 'tz' && parts[index + 2] === 'kg'));
 }
 

@@ -673,9 +673,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			const prevSpelledCur = spelledCur;
 			if (part === '..') {
 				const parent = paths.dirname(cur);
-				if (parent === cur) { return undefined; }
 				cur = parent;
 				spelledCur = paths.dirname(spelledCur);
+				if (parent === prevCur) { continue; }
 			} else {
 				cur = paths.join(cur, part);
 				spelledCur = paths.join(spelledCur, part);
@@ -812,33 +812,66 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * including declared dependency directories whose marker does not exist yet (`E1032`). When `onlySeedClosure` is true
 	 * (`prepare`), only `seedRoots` and their transitive dependencies are traversed while reusing cachedmanifest data.
 	 */
+	const waitForValueWithSignal = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
+		if (!signal) { return promise; }
+		if (signal.aborted) { return undefined; }
+		return new Promise<T | undefined>(resolve => {
+			let settled = false;
+			const onAbort = () => {
+				if (settled) { return; }
+				settled = true;
+				resolve(undefined);
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			void promise.then(
+				value => {
+					if (settled) { return; }
+					settled = true;
+					signal.removeEventListener('abort', onAbort);
+					resolve(value);
+				},
+				err => {
+					if (settled) { return; }
+					settled = true;
+					signal.removeEventListener('abort', onAbort);
+					throw err;
+				},
+			);
+		});
+	};
 	const refreshAllowedPackages = (
 		seedRoots: readonly string[] = [],
 		onlySeedClosure = false,
 		safeFloor?: number,
 		safeFloorsByDev?: ReadonlyMap<number, number>,
+		signal?: AbortSignal,
 	): Promise<{ allForSeeds: string[]; depsByRoot: Map<string, string[]>; perRootAllowed: Map<string, Set<string>>; rootsWithRemoteDeps: Set<string> }> => {
 		for (const root of seedRoots) {
 			const normalized = paths.normalize(root);
 			trackedSeedRoots.set(memberKey(normalized), normalized);
 		}
+		const emptyResult = () => ({
+			allForSeeds: [] as string[],
+			depsByRoot: new Map<string, string[]>(),
+			perRootAllowed: new Map<string, Set<string>>(),
+			rootsWithRemoteDeps: new Set<string>(),
+		});
 		const runRefresh = async () => {
+			if (signal?.aborted) { return emptyResult(); }
 			const effectiveFloor = safeFloor ?? (!env.now ? clockNow() : env.now());
 			const wsDirs = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
 			const effectiveFloorsByDev = safeFloorsByDev ?? sampleClocksForPaths([...seedRoots, ...roots.keys(), ...wsDirs], effectiveFloor);
-			if (!onlySeedClosure) {
-				globalPkgLoaded.clear();
-				globalPkgRawByKey.clear();
-				globalPkgEdges.clear();
-				globalPkgRemoteDeps.clear();
-				globalDeclaredByPkg.clear();
-			}
+			const localRawByKey = new Map<string, string>(onlySeedClosure ? globalPkgRawByKey : []);
+			const localEdges = new Map<string, string[]>(onlySeedClosure ? globalPkgEdges : []);
+			const localRemoteDeps = new Set<string>(onlySeedClosure ? globalPkgRemoteDeps : []);
+			const localDeclaredByPkg = new Map<string, Set<string>>(onlySeedClosure ? [...globalDeclaredByPkg].map(([k, v]) => [k, new Set(v)]) : []);
+			const localLoaded = new Set<string>(onlySeedClosure ? globalPkgLoaded : []);
 			const queue: string[] = [];
 			const queued = new Set<string>();
 			const enqueueActive = (candidate: string) => {
 				const normalized = paths.normalize(candidate);
 				const key = memberKey(normalized);
-				globalPkgRawByKey.set(key, normalized);
+				localRawByKey.set(key, normalized);
 				if (!queued.has(key)) {
 					queued.add(key);
 					queue.push(normalized);
@@ -847,15 +880,15 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			const recordMissingCandidate = (candidate: string) => {
 				const normalized = paths.normalize(candidate);
 				const key = memberKey(normalized);
-				globalPkgRawByKey.set(key, normalized);
-				globalPkgEdges.delete(key);
-				globalPkgRemoteDeps.delete(key);
-				globalDeclaredByPkg.delete(key);
+				localRawByKey.set(key, normalized);
+				localEdges.delete(key);
+				localRemoteDeps.delete(key);
+				localDeclaredByPkg.delete(key);
 			};
 			if (onlySeedClosure) {
 				for (const root of seedRoots) { enqueueActive(root); }
 				for (const root of roots.keys()) {
-					if (!globalPkgLoaded.has(memberKey(root))) { enqueueActive(root); }
+					if (!localLoaded.has(memberKey(root))) { enqueueActive(root); }
 				}
 			} else {
 				for (const root of roots.keys()) { enqueueActive(root); }
@@ -863,23 +896,27 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				for (const root of seedRoots) { enqueueActive(root); }
 			}
 			for (let i = 0; i < queue.length && i < 1024; i++) {
+				if (signal?.aborted) { return emptyResult(); }
 				const pkg = queue[i];
 				const pkgKey = memberKey(pkg);
-				globalPkgLoaded.add(pkgKey);
-				const parsedDeps = await loadManifestDepsCached(pkg, effectiveFloor, effectiveFloorsByDev);
+				const parsedDeps = await waitForValueWithSignal(loadManifestDepsCached(pkg, effectiveFloor, effectiveFloorsByDev), signal);
+				if (signal?.aborted) { return emptyResult(); }
+				localLoaded.add(pkgKey);
 				if (!parsedDeps) {
-					globalPkgEdges.delete(pkgKey);
-					globalPkgRemoteDeps.delete(pkgKey);
-					globalDeclaredByPkg.delete(pkgKey);
+					localEdges.delete(pkgKey);
+					localRemoteDeps.delete(pkgKey);
+					localDeclaredByPkg.delete(pkgKey);
 					continue;
 				}
-				if (parsedDeps.hasGitOrRegistry) { globalPkgRemoteDeps.add(pkgKey); }
-				else { globalPkgRemoteDeps.delete(pkgKey); }
+				if (parsedDeps.hasGitOrRegistry) { localRemoteDeps.add(pkgKey); }
+				else { localRemoteDeps.delete(pkgKey); }
 				const directDeps: string[] = [];
 				const pkgDeclared = new Set<string>();
 				for (const rel of parsedDeps.paths) {
+					if (signal?.aborted) { return emptyResult(); }
 					pkgDeclared.add(memberKey(paths.resolve(pkg, rel)));
-					const resolved = await resolveDependencyDir(pkg, rel);
+					const resolved = await waitForValueWithSignal(resolveDependencyDir(pkg, rel), signal);
+					if (signal?.aborted) { return emptyResult(); }
 					if (!resolved) { continue; }
 					pkgDeclared.add(memberKey(resolved.dir));
 					if (resolved.exists) {
@@ -889,8 +926,27 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					}
 					directDeps.push(memberKey(resolved.dir));
 				}
-				globalPkgEdges.set(pkgKey, directDeps);
-				globalDeclaredByPkg.set(pkgKey, pkgDeclared);
+				localEdges.set(pkgKey, directDeps);
+				localDeclaredByPkg.set(pkgKey, pkgDeclared);
+			}
+			if (signal?.aborted) { return emptyResult(); }
+			if (!onlySeedClosure) {
+				globalPkgLoaded.clear();
+				globalPkgRawByKey.clear();
+				globalPkgEdges.clear();
+				globalPkgRemoteDeps.clear();
+				globalDeclaredByPkg.clear();
+			}
+			for (const k of localLoaded) { globalPkgLoaded.add(k); }
+			for (const [k, v] of localRawByKey) { globalPkgRawByKey.set(k, v); }
+			for (const [k, v] of localEdges) { globalPkgEdges.set(k, v); }
+			for (const k of queued) {
+				if (!localEdges.has(k)) { globalPkgEdges.delete(k); }
+				if (localRemoteDeps.has(k)) { globalPkgRemoteDeps.add(k); }
+				else { globalPkgRemoteDeps.delete(k); }
+				const decl = localDeclaredByPkg.get(k);
+				if (decl) { globalDeclaredByPkg.set(k, decl); }
+				else { globalDeclaredByPkg.delete(k); }
 			}
 			const computeClosure = (startRaw: string): { keys: Set<string>; raws: string[]; hasRemote: boolean } => {
 				const startKey = memberKey(startRaw);
@@ -945,6 +1001,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				rootsWithRemoteDeps,
 			};
 		};
+		if (onlySeedClosure && signal) {
+			return runRefresh();
+		}
 		const task = refreshQueue.then(runRefresh, runRefresh);
 		refreshQueue = task.then(() => undefined, () => undefined);
 		return task;
@@ -2679,11 +2738,21 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 			return false;
 		}
-		if (duringPrepare && devStart !== undefined && event.time > devStart) {
-			if (!isNewlyCreatedInBoundary(b, event.file) && event.rawMeta !== undefined && Math.trunc(event.rawMeta.ctimeMs) <= devStart) {
-				return false;
+		if (devStart !== undefined) {
+			const snapTime = snap.timesAtStart.get(key);
+			const snapRaw = snap.rawMetaAtStart.get(key);
+			if (!isCoveredDirInBoundary(b, event.file) && snapTime !== undefined && snapTime > devStart) {
+				if (snapRaw !== undefined && Math.trunc(snapRaw.ctimeMs) <= devStart) {
+					return false;
+				}
+				return true;
 			}
-			return true;
+			if (duringPrepare && event.time > devStart) {
+				if (!isNewlyCreatedInBoundary(b, event.file) && event.rawMeta !== undefined && Math.trunc(event.rawMeta.ctimeMs) <= devStart) {
+					return false;
+				}
+				return true;
+			}
 		}
 		return false;
 	};
@@ -3100,7 +3169,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				&& prevLive.size === size
 				&& (!prevLive.rawMeta || !rawMeta || (
 					prevLive.rawMeta.mtimeMs === rawMeta.mtimeMs
-					&& (platform === 'win32' || prevLive.rawMeta.ctimeMs === rawMeta.ctimeMs)
+					&& prevLive.rawMeta.ctimeMs === rawMeta.ctimeMs
 					&& prevLive.rawMeta.ino === rawMeta.ino
 				));
 			putLiveVersion(key, {
@@ -3431,7 +3500,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		if (signal?.aborted) { return mark; }
 		if (mark.boundaryVerifyPromise) { await waitWithSignal(mark.boundaryVerifyPromise, signal); }
 		if (signal?.aborted) { return mark; }
-		const { allForSeeds, depsByRoot, perRootAllowed, rootsWithRemoteDeps } = await refreshAllowedPackages(selectedRoots, true, mark.started, mark.clocksByDev);
+		const { allForSeeds, depsByRoot, perRootAllowed, rootsWithRemoteDeps } = await refreshAllowedPackages(selectedRoots, true, mark.started, mark.clocksByDev, signal);
 		if (signal?.aborted) { return mark; }
 		const hashBudget: HashBudget = {
 			bytesUsed: 0,
@@ -4149,6 +4218,43 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const processedCount = (targetPath: string) => processedWrites.get(memberKey(targetPath)) ?? 0;
 	const lastProcessedSize = (targetPath: string) => lastProcessedSizes.get(memberKey(targetPath));
+	const pruneRoots = async (retainedRoots: ReadonlySet<string>): Promise<void> => {
+		const retainedKeys = new Set<string>();
+		for (const r of retainedRoots) { retainedKeys.add(memberKey(paths.normalize(r))); }
+		for (const folder of vscode.workspace.workspaceFolders ?? []) {
+			retainedKeys.add(memberKey(paths.normalize(folder.uri.fsPath)));
+		}
+		for (const document of vscode.workspace.textDocuments ?? []) {
+			if (document.languageId === 'tsuzuri' && document.uri.scheme === 'file') {
+				const found = await projectRootFor(document.uri).catch(() => undefined);
+				if (found && await documentHasProject(document.uri, found, document).catch(() => false)) {
+					retainedKeys.add(memberKey(paths.normalize(found.root)));
+				}
+			}
+		}
+		let removedAny = false;
+		for (const [root, state] of [...roots]) {
+			const rk = memberKey(root);
+			if (!retainedKeys.has(rk)) {
+				removed.set(root, ++changes);
+				clear(root, state, `prune-retired-root epoch=${changes}`);
+				state.watcher.dispose();
+				roots.delete(root);
+				allowedByRoot.delete(rk);
+				knownMembersByRoot.delete(rk);
+				removedAny = true;
+			}
+		}
+		for (const rk of [...trackedSeedRoots.keys()]) {
+			if (!retainedKeys.has(rk)) {
+				trackedSeedRoots.delete(rk);
+				removedAny = true;
+			}
+		}
+		if (removedAny) {
+			await trackScan(refreshAllowedPackages([], false));
+		}
+	};
 	const holdDeletes = (predicate: (fsPath: string) => boolean) => {
 		heldDeletesPredicate = predicate;
 		return async () => {
@@ -4167,5 +4273,5 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			await ready();
 		};
 	};
-	return { markStart, prepare, begin, endRun, track, publishDiagnostics, ensureDebugger, trace, ready, processedCount, lastProcessedSize, holdDeletes, holdWrites };
+	return { markStart, prepare, begin, endRun, pruneRoots, track, publishDiagnostics, ensureDebugger, trace, ready, processedCount, lastProcessedSize, holdDeletes, holdWrites };
 }

@@ -27,6 +27,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	endRun?: (start?: RunStart) => void;
+	pruneRoots?: (retainedRoots: ReadonlySet<string>) => Promise<void> | void;
 	track: (root: string) => void;
 	publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>;
 	ensureDebugger: () => Promise<void>;
@@ -185,6 +186,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		}
 		stale.forEach(removeProject);
 		for (const root of used) { addProject(root); }
+		await workflow.pruneRoots?.(used);
 	}
 
 	const changed = async (uri: vscode.Uri) => {
@@ -278,7 +280,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
 			activeRun = mark;
-			await refreshRoots();
+			if (!request.include?.length) { await refreshRoots(); }
 			if (token.isCancellationRequested) { return summary; }
 			const selectedRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
@@ -349,7 +351,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
 			activeRun = mark;
-			await refreshRoots();
+			if (!request.include?.length) { await refreshRoots(); }
 			if (token.isCancellationRequested) { return summary; }
 			const targetRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
