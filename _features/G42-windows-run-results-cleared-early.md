@@ -75,7 +75,7 @@ CI ジョブログ（run `44756268093` job `136408407811` を含む 3 件の観�
 ### 実装内容
 
 - **判定トレース記録（`vsc/src/workflow.ts`, `vsc/scripts/test-extension.mjs`, `vsc/src/test/extension.test.ts`）**:
-  環境変数 `TSUZURI_TRACE_WORKFLOW=1` または設定 `tsuzuri.traceWorkflow` 有効時に、`begin`・`publish`・`drop`・`clear`・`stat-missing`・`stat-error` の各判定（イベント種別、原因ファイルパス、`mtimeMs` / `ctimeMs`、比較対象の `started` / `shown` / `epoch`、理由）を出力チャネルとリングバッファ `workflow.trace` に記録する機構を追加した。統合テストでは常時有効化し、失敗時にジョブログへ全トレースを出力する。
+  環境変数 `TSUZURI_TRACE_WORKFLOW=1` 有効時に、`begin`・`publish`・`drop`・`clear`・`stat-missing`・`stat-error` の各判定（イベント種別、原因ファイルパス、`mtimeMs` / `ctimeMs`、比較対象の `started` / `shown` / `epoch`、理由）を出力チャネルとリングバッファ `workflow.trace` に記録する機構を追加した。統合テストでは常時有効化し、失敗時にジョブログへ全トレースを出力する。
 - **ファイルシステムクロック同期と時刻・構成・例外判定の修正（`vsc/src/core.ts`, `vsc/src/workflow.ts`, `vsc/src/testing.ts`）**:
   - `stampedFileTime` / ディレクトリ単位スナップショット管理: Windows（`win32`）では `Math.trunc(info.mtimeMs)`、POSIX では `Math.trunc(Math.max(info.mtimeMs, info.ctimeMs))` を比較しつつ、`await begin()` でコンパイラ起動前に開始ルートおよびその解決済みパス依存パッケージのみを並列走査してディレクトリ単位の走査済み集合（`scannedDirs`）と既存ファイル集合を記録することで、既存ファイルの遅延 `onDidCreate` を抑制したまま、古い `mtimeMs` を保持して移動流入した新規ファイルの `onDidCreate` を構造変化として検知する。外部診断が存在する実行でのみワークスペース補完走査を遅延利用し、診断が 0 件または全件重複除外された実行ではスナップショットを保持しない。
   - `clockNow`: `mkdtempSync` による専用ディレクトリ内に `O_CREAT | O_EXCL` で排他作成したプローブファイルを、Windows では書き込み後にハンドルを `closeSync` で閉じてから `statSync` で取得することで NTFS `LastWriteTime` の確定を保証しつつ、`begin()` の `started` と `publishDiagnostics` 完了時のティック境界待機を同一クロック基準に統一した。テスト側の `writeFile` にあった `Date.now()` 待機ワークアラウンドも撤去した。

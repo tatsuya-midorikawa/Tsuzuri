@@ -528,10 +528,12 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const outputLines: string[] = [];
 		const diagnostics = new Map<string, unknown[]>();
 		let now = 1015; // Already aligned to filesystem clock (+15 ms ahead of a hypothetical 1000 ms wall clock).
+		let customClocksByDev: Map<number, number> | undefined;
+		let manifestReadCount = 0;
 		const appToml = `${app}${sep}Tsuzuri.toml`;
 		const peerToml = `${workspace}${sep}peer${sep}Tsuzuri.toml`;
 		const libToml = `${workspace}${sep}lib${sep}Tsuzuri.toml`;
-		const stats = new Map<string, { mtimeMs: number; ctimeMs: number; size?: number } | Error>([
+		const stats = new Map<string, { mtimeMs: number; ctimeMs: number; size?: number; dev?: number } | Error>([
 			[appToml, { mtimeMs: 1000, ctimeMs: 1000 }],
 			[peerToml, { mtimeMs: 1000, ctimeMs: 1000 }],
 			[libToml, { mtimeMs: 1000, ctimeMs: 1000 }],
@@ -630,6 +632,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			{
 				platform,
 				now: () => now,
+				clocksByDev: () => customClocksByDev ?? new Map<number, number>(),
 				statFile: async (target: string) => {
 					const entry = stats.get(target);
 					if (entry instanceof Error) { throw entry; }
@@ -637,7 +640,10 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					return entry;
 				},
 				fileVersion: (target: string) => versions.get(target.toLowerCase()) ?? 'v1',
-				readManifest: (manifestPath: string) => manifests.get(manifestPath.toLowerCase()),
+				readManifest: (manifestPath: string) => {
+					manifestReadCount++;
+					return manifests.get(manifestPath.toLowerCase());
+				},
 				listFiles: async (base: string) => {
 					listedBases.push(base);
 					if (pauseListFor && base.toLowerCase() === pauseListFor.toLowerCase()) {
@@ -778,6 +784,35 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceChange(appMain); // unchanged pre-run save on workspace volume (mtime 9000, same version)
 			await workflow.publishDiagnostics(app, rootDiag, startLaggingTemp);
 			assert.equal(diagnostics.get(appMain)?.length, 1);
+			// Per-volume baseline clocks (`clocksByDev`) on an uncovered path (`scanComplete = false`):
+			// primary clock is `1300` (`dev: 1`), while `dev: 2` has clock `2500`; an uncovered change on `dev: 2` with
+			// `mtime = 2400 <= 2500` preserves diagnostics (even though `2400 > 1300`), whereas `mtime = 2501 > 2500` drops!
+			now = 1300;
+			customClocksByDev = new Map<number, number>([[1, 1300], [2, 2500]]);
+			scanComplete = false;
+			const volUncovered = `${app}${sep}UncoveredVol2.tz`;
+			const startVolClock = await workflow.begin([app]);
+			stats.set(volUncovered, { mtimeMs: 2400, ctimeMs: 2400, dev: 2 });
+			await emitSourceChange(volUncovered);
+			await workflow.publishDiagnostics(app, rootDiag, startVolClock);
+			assert.equal(diagnostics.get(appMain)?.length, 1, 'uncovered file on dev=2 with mtime 2400 <= devClock 2500 must preserve');
+			stats.set(volUncovered, { mtimeMs: 2501, ctimeMs: 2501, dev: 2 });
+			await emitSourceChange(volUncovered);
+			assert.equal(diagnostics.get(appMain), undefined, 'uncovered file on dev=2 with mtime 2501 > devClock 2500 must clear');
+			stats.delete(volUncovered);
+			scanComplete = true;
+			customClocksByDev = undefined;
+			// Excluded `.scratch/example/Tsuzuri.toml` save/create/delete must NOT trigger background manifest refreshes:
+			await settle();
+			const beforeManifestReads = manifestReadCount;
+			const excludedManifest = `${workspace}${sep}.scratch${sep}example${sep}Tsuzuri.toml`;
+			stats.set(excludedManifest, { mtimeMs: 1300, ctimeMs: 1300 });
+			await emitSourceCreate(excludedManifest);
+			await emitSourceChange(excludedManifest);
+			removalsWatcher.deleted.forEach(fn => fn({ fsPath: excludedManifest, scheme: 'file' }));
+			await settle();
+			assert.equal(manifestReadCount, beforeManifestReads, 'excluded .scratch/example/Tsuzuri.toml must not re-read tracked manifests');
+			stats.delete(excludedManifest);
 			now = 1015;
 			diagnostics.delete(appMain);
 
@@ -1839,7 +1874,235 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, swapStart);
 			pausedWorkflow.endRun(swapStart);
 			assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
+			realDiagnostics.delete(subAppMain);
 		}
+
+		// Round 19 regression suite on real temp filesystem:
+		// (A) Invalid UTF-8 bytes in `Tsuzuri.toml` comment line abort manifest decoding (matching compiler `read_to_string`)
+		//     so `[dependencies]` declared after invalid UTF-8 are NOT added to `allowedPackages`:
+		const badUtf8Root = path.join(tempDir, 'bad-utf8-proj');
+		const badUtf8HiddenDep = path.join(badUtf8Root, '.baddep', 'pkg');
+		await mkdir(badUtf8HiddenDep, { recursive: true });
+		await fsWrite(path.join(badUtf8Root, 'Main.tz'), 'def b :: i64 = 1\n');
+		await fsWrite(path.join(badUtf8HiddenDep, 'Tsuzuri.toml'), '[package]\nname = "pkg"\nversion = "0.1.0"\n');
+		const badDepSrc = path.join(badUtf8HiddenDep, 'Dep.tz');
+		await fsWrite(badDepSrc, 'export def d :: i64 = 1\n');
+		const invalidTomlBytes = Buffer.concat([
+			Buffer.from('# broken utf8: ', 'utf8'),
+			Buffer.from([0xff, 0xfe]),
+			Buffer.from('\n[package]\nname = "bad"\nversion = "0.1.0"\n\n[dependencies]\npkg = { path = ".baddep/pkg" }\n', 'utf8'),
+		]);
+		await fsWrite(path.join(badUtf8Root, 'Tsuzuri.toml'), invalidTomlBytes);
+		const badUtf8Workflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: badUtf8Root, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+		);
+		await badUtf8Workflow.ready();
+		const badUtf8Sources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		const badRun = await badUtf8Workflow.begin([badUtf8Root]);
+		const badDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: path.join(badUtf8Root, 'Main.tz'), span: { start: 0, end: 1 } })}\n`;
+		await badUtf8Workflow.publishDiagnostics(badUtf8Root, badDiag, badRun);
+		badUtf8Workflow.endRun(badRun);
+		assert.equal(realDiagnostics.get(path.join(badUtf8Root, 'Main.tz'))?.length, 1);
+		await new Promise(resolve => setTimeout(resolve, 25));
+		await fsWrite(badDepSrc, 'export def d :: i64 = 2\n');
+		badUtf8Sources.changed.forEach(fn => fn({ fsPath: badDepSrc, scheme: 'file' }));
+		await badUtf8Workflow.ready();
+		assert.equal(realDiagnostics.get(path.join(badUtf8Root, 'Main.tz'))?.length, 1, 'invalid UTF-8 manifest must not activate hidden dependency');
+		realDiagnostics.delete(path.join(badUtf8Root, 'Main.tz'));
+
+		// (B) Unindexed existing file with future `mtime` (`+60s`) on a fresh workflow's FIRST run whose delayed notification
+		//     arrives DURING paused `prepare` preserves valid diagnostics:
+		const unidxDir = path.join(tempDir, 'unindexed-future-proj');
+		await mkdir(unidxDir, { recursive: true });
+		const unidxMain = path.join(unidxDir, 'Main.tz');
+		const unidxFut = path.join(unidxDir, 'UnindexedFuture.tz');
+		await fsWrite(unidxMain, 'def um :: i64 = 1\n');
+		await fsWrite(unidxFut, 'def uf :: i64 = 1\n');
+		const fut2Sec = Math.floor((Date.now() + 60_000) / 1000);
+		await utimes(unidxFut, fut2Sec, fut2Sec);
+		let pauseUnidxList: Promise<void> | undefined;
+		let unidxListReached: (() => void) | undefined;
+		const unidxWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				readDirectory: async (dir: string) => {
+					if (pauseUnidxList && dir === unidxDir) {
+						const w = pauseUnidxList;
+						pauseUnidxList = undefined;
+						unidxListReached?.();
+						await w;
+					}
+					const entries = await fsReaddir(dir, { withFileTypes: true });
+					return entries.map(entry => ({
+						name: entry.name,
+						kind: (entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other') as 'file' | 'directory' | 'symlink' | 'other',
+					}));
+				},
+			},
+		);
+		const unidxSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		const unidxReach = deferred();
+		const unidxResume = deferred();
+		unidxListReached = unidxReach.resolve;
+		pauseUnidxList = unidxResume.promise;
+		const unidxMark = unidxWorkflow.markStart([unidxDir]); // `unidxFut` is NOT in `liveEntries` yet!
+		const unidxPrep = unidxWorkflow.prepare([unidxDir], unidxMark);
+		await unidxReach.promise;
+		unidxSources.changed.forEach(fn => fn({ fsPath: unidxFut, scheme: 'file' }));
+		await until(() => unidxWorkflow.processedCount(unidxFut) >= 1, 'delayed future-mtime notification during first-run prepare');
+		unidxResume.resolve();
+		const unidxStart = await unidxPrep;
+		const unidxDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: unidxMain, span: { start: 0, end: 1 } })}\n`;
+		await unidxWorkflow.publishDiagnostics(unidxDir, unidxDiag, unidxStart);
+		unidxWorkflow.endRun(unidxStart);
+		assert.equal(realDiagnostics.get(unidxMain)?.length, 1, 'unindexed future-mtime file notified during first-run prepare must preserve diagnostics');
+		realDiagnostics.delete(unidxMain);
+
+		// (C) Same-tick (`fixedClock = 70000`) pre-`markStart` vs post-`markStart` deletion of an indexed file AND folder:
+		const sameTickDelDir = path.join(tempDir, 'sametick-del-proj');
+		const sameTickSubFolder = path.join(sameTickDelDir, 'SubFolder');
+		await mkdir(sameTickSubFolder, { recursive: true });
+		const sameTickMain = path.join(sameTickDelDir, 'Main.tz');
+		const sameTickVictimFile = path.join(sameTickDelDir, 'Victim.tz');
+		const sameTickFolderChild = path.join(sameTickSubFolder, 'Child.tz');
+		await fsWrite(sameTickMain, 'def stm :: i64 = 1\n');
+		await fsWrite(sameTickVictimFile, 'def stv :: i64 = 1\n');
+		await fsWrite(sameTickFolderChild, 'def stc :: i64 = 1\n');
+		let pauseStList: Promise<void> | undefined;
+		let stListReached: (() => void) | undefined;
+		const fixedTickSec = Math.ceil(Date.now() / 1000) + 2;
+		const stWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: sameTickDelDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				now: () => fixedTickSec * 1000,
+				readDirectory: async (dir: string) => {
+					if (pauseStList && dir === sameTickDelDir) {
+						const w = pauseStList;
+						pauseStList = undefined;
+						stListReached?.();
+						await w;
+					}
+					const entries = await fsReaddir(dir, { withFileTypes: true });
+					return entries.map(entry => ({
+						name: entry.name,
+						kind: (entry.isSymbolicLink() ? 'symlink' : entry.isDirectory() ? 'directory' : entry.isFile() ? 'file' : 'other') as 'file' | 'directory' | 'symlink' | 'other',
+					}));
+				},
+			},
+		);
+		await stWorkflow.ready();
+		const stRemovals = realWatchers.filter(w => w.pattern === '**').at(-1)!;
+		const stDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: sameTickMain, span: { start: 0, end: 1 } })}\n`;
+		const stSeed = await stWorkflow.begin([sameTickDelDir]);
+		stWorkflow.endRun(stSeed);
+		// Pre-`markStart` deletion in the SAME tick (`dirStamp.time === 70000 === started`):
+		await fsUnlink(sameTickVictimFile);
+		await rm(sameTickSubFolder, { recursive: true, force: true });
+		await utimes(sameTickDelDir, fixedTickSec, fixedTickSec);
+		const stPreMark = stWorkflow.markStart([sameTickDelDir]);
+		const stPreStart = await stWorkflow.prepare([sameTickDelDir], stPreMark);
+		stRemovals.deleted.forEach(fn => fn({ fsPath: sameTickVictimFile, scheme: 'file' }));
+		stRemovals.deleted.forEach(fn => fn({ fsPath: sameTickSubFolder, scheme: 'file' }));
+		await stWorkflow.ready();
+		await stWorkflow.publishDiagnostics(sameTickDelDir, stDiag, stPreStart);
+		stWorkflow.endRun(stPreStart);
+		assert.equal(realDiagnostics.get(sameTickMain)?.length, 1, 'same-tick pre-markStart deletion of indexed file and folder must preserve diagnostics');
+		realDiagnostics.delete(sameTickMain);
+		// Re-seed `Victim.tz` & `SubFolder`, then delete AFTER `markStart` in the SAME tick (`dirStamp.time === 70000 === started`):
+		await mkdir(sameTickSubFolder, { recursive: true });
+		await fsWrite(sameTickVictimFile, 'def stv :: i64 = 2\n');
+		await fsWrite(sameTickFolderChild, 'def stc :: i64 = 2\n');
+		const stReseed = await stWorkflow.begin([sameTickDelDir]);
+		stWorkflow.endRun(stReseed);
+		const stPostReach = deferred();
+		const stPostResume = deferred();
+		stListReached = stPostReach.resolve;
+		pauseStList = stPostResume.promise;
+		const stPostMark = stWorkflow.markStart([sameTickDelDir]);
+		const stPostPrep = stWorkflow.prepare([sameTickDelDir], stPostMark);
+		await stPostReach.promise;
+		await fsUnlink(sameTickVictimFile);
+		await utimes(sameTickDelDir, fixedTickSec, fixedTickSec);
+		stRemovals.deleted.forEach(fn => fn({ fsPath: sameTickVictimFile, scheme: 'file' }));
+		stPostResume.resolve();
+		const stPostStart = await stPostPrep;
+		await stWorkflow.publishDiagnostics(sameTickDelDir, stDiag, stPostStart);
+		stWorkflow.endRun(stPostStart);
+		assert.equal(realDiagnostics.get(sameTickMain), undefined, 'same-tick post-markStart deletion of indexed file must drop diagnostics');
+
+		// (D) Recreated folder before run with delayed old `onDidDelete` (in-flight and post-publish) preserves diagnostics,
+		//     whereas real post-start folder deletion/replacement clears diagnostics:
+		const recFolder = path.join(subAppDir, 'RecreatedFolder');
+		await mkdir(recFolder, { recursive: true });
+		await fsWrite(path.join(recFolder, 'Mod.tz'), 'def rf :: i64 = 1\n');
+		const recSeed = await pausedWorkflow.begin([subAppDir]);
+		pausedWorkflow.endRun(recSeed);
+		await rm(recFolder, { recursive: true, force: true });
+		await mkdir(recFolder, { recursive: true });
+		await fsWrite(path.join(recFolder, 'Mod.tz'), 'def rf :: i64 = 2\n');
+		const recRun = await pausedWorkflow.begin([subAppDir]);
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: recFolder, scheme: 'file' })); // delayed delete of old folder in-flight!
+		await pausedWorkflow.ready();
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, recRun);
+		pausedWorkflow.endRun(recRun);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'delayed delete of pre-run recreated folder must not drop diagnostics');
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: recFolder, scheme: 'file' })); // delayed delete of old folder on shownSnapshot!
+		await pausedWorkflow.ready();
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1, 'delayed delete of pre-run recreated folder must not clear shown diagnostics');
+		await rm(recFolder, { recursive: true, force: true });
+		pausedRemovals.deleted.forEach(fn => fn({ fsPath: recFolder, scheme: 'file' }));
+		await pausedWorkflow.ready();
+		assert.equal(realDiagnostics.get(subAppMain), undefined, 'real deletion of recreated folder must clear shown diagnostics');
+
+		// (E) Post-`markStart` disk rewrite BEFORE `prepare` reads the file (preserving `mtime` and byte `size`!) drops stale
+		//     diagnostics BOTH when the watcher notification arrives DURING `prepare` AND when it arrives AFTER `prepare`:
+		const prePrepTarget = path.join(subAppDir, 'PrePrepRewrite.tz');
+		const preservedSec = Math.floor((Date.now() - 10_000) / 1000);
+		await fsWrite(prePrepTarget, 'def pp :: i64 = 1\n'); // 18 bytes
+		await utimes(prePrepTarget, preservedSec, preservedSec);
+		const ppSeed = await pausedWorkflow.begin([subAppDir]);
+		pausedWorkflow.endRun(ppSeed);
+		// (E1) Notification arrives DURING `prepare`:
+		const ppReach1 = deferred();
+		const ppResume1 = deferred();
+		beforeListingReached = ppReach1.resolve;
+		pauseBeforeListing = ppResume1.promise;
+		const ppMark1 = pausedWorkflow.markStart([subAppDir]);
+		const ppPrep1 = pausedWorkflow.prepare([subAppDir], ppMark1);
+		await ppReach1.promise;
+		await fsWrite(prePrepTarget, 'def pp :: i64 = 2\n'); // same 18 bytes!
+		await utimes(prePrepTarget, preservedSec, preservedSec); // preserved mtime!
+		const beforePpCount1 = pausedWorkflow.processedCount(prePrepTarget);
+		pausedSources.changed.forEach(fn => fn({ fsPath: prePrepTarget, scheme: 'file' }));
+		await until(() => pausedWorkflow.processedCount(prePrepTarget) > beforePpCount1, 'rewrite notification during prepare');
+		ppResume1.resolve();
+		const ppStart1 = await ppPrep1;
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, ppStart1);
+		pausedWorkflow.endRun(ppStart1);
+		assert.equal(realDiagnostics.get(subAppMain), undefined, 'preserved-mtime/size rewrite notified during prepare must drop diagnostics');
+		// (E2) Notification arrives AFTER `prepare`:
+		const ppSeed2 = await pausedWorkflow.begin([subAppDir]);
+		pausedWorkflow.endRun(ppSeed2);
+		const ppReach2 = deferred();
+		const ppResume2 = deferred();
+		beforeListingReached = ppReach2.resolve;
+		pauseBeforeListing = ppResume2.promise;
+		const ppMark2 = pausedWorkflow.markStart([subAppDir]);
+		const ppPrep2 = pausedWorkflow.prepare([subAppDir], ppMark2);
+		await ppReach2.promise;
+		await fsWrite(prePrepTarget, 'def pp :: i64 = 3\n'); // same 18 bytes!
+		await utimes(prePrepTarget, preservedSec, preservedSec); // preserved mtime!
+		ppResume2.resolve();
+		const ppStart2 = await ppPrep2; // `prepare` captured `'def pp :: i64 = 3\n'`, AFTER `markStart`!
+		const beforePpCount2 = pausedWorkflow.processedCount(prePrepTarget);
+		pausedSources.changed.forEach(fn => fn({ fsPath: prePrepTarget, scheme: 'file' })); // arrives AFTER `prepare`!
+		await until(() => pausedWorkflow.processedCount(prePrepTarget) > beforePpCount2, 'rewrite notification after prepare');
+		await pausedWorkflow.publishDiagnostics(subAppDir, subLocalDiag, ppStart2);
+		pausedWorkflow.endRun(ppStart2);
+		assert.equal(realDiagnostics.get(subAppMain), undefined, 'preserved-mtime/size rewrite notified after prepare must drop diagnostics');
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });

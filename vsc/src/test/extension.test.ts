@@ -515,14 +515,21 @@ async function runSuite(
 			await awaitSaveDelivery(`create notification of g42-delayed-${round}`, delayedMain, async () => {
 				await writeFile(delayedMain, `def dv :: i64 = ${round}\n`);
 			});
-			const releaseHeldDeletes = api.workflow.holdDeletes(targetPath => targetPath.startsWith(delayedTransient));
+			let heldDeleteCount = 0;
+			const releaseHeldDeletes = api.workflow.holdDeletes(targetPath => {
+				if (targetPath.startsWith(delayedTransient)) {
+					heldDeleteCount++;
+					return true;
+				}
+				return false;
+			});
 			try {
 				await rm(delayedTransient, { recursive: true });
-				await new Promise<void>(resolve => setTimeout(resolve, 40));
+				await waitFor(`held delete notification of g42-delayed-${round}`, () => heldDeleteCount > 0 ? true : undefined);
 				await writeFile(calc.fsPath, calcErrorText);
 				assert.deepEqual(await runProject(app), failed);
 				await releaseHeldDeletes();
-				await new Promise<void>(resolve => setTimeout(resolve, 150));
+				await api.workflow.ready();
 				assert.equal(copies(calc, 'E1003').length, 1);
 			} finally {
 				await releaseHeldDeletes();

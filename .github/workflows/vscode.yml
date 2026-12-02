@@ -11,6 +11,10 @@ on:
       integration_runs:
         description: 'Consecutive runs per integration suite on win32-x64'
         required: false
+        type: choice
+        options:
+          - '1'
+          - '5'
         default: '1'
   pull_request:
     types: [opened, reopened, synchronize, labeled]
@@ -180,7 +184,7 @@ jobs:
           INTEGRATION_RUNS: ${{ matrix.target == 'win32-x64' && inputs.integration_runs || '1' }}
         run: |
           runs="${INTEGRATION_RUNS:-1}"
-          if ! [[ "$runs" =~ ^[1-9][0-9]*$ ]]; then echo "Invalid integration_runs: $runs" >&2; exit 1; fi
+          if [ "$runs" != "1" ] && [ "$runs" != "5" ]; then echo "Invalid integration_runs: $runs (expected 1 or 5)" >&2; exit 1; fi
           for ((i = 1; i <= runs; i++)); do
             echo "=== npm test ($i/$runs) ==="
             npm test
@@ -195,7 +199,7 @@ jobs:
           INTEGRATION_RUNS: ${{ matrix.target == 'win32-x64' && inputs.integration_runs || '1' }}
         run: |
           runs="${INTEGRATION_RUNS:-1}"
-          if ! [[ "$runs" =~ ^[1-9][0-9]*$ ]]; then echo "Invalid integration_runs: $runs" >&2; exit 1; fi
+          if [ "$runs" != "1" ] && [ "$runs" != "5" ]; then echo "Invalid integration_runs: $runs (expected 1 or 5)" >&2; exit 1; fi
           for ((i = 1; i <= runs; i++)); do
             echo "=== npm run test:installed ($i/$runs) ==="
             npm run test:installed
