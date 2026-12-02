@@ -673,6 +673,22 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceCreate(appMovedCross);
 			assert.equal(diagnostics.get(libCalc), undefined);
 
+			// 1d. Delayed pre-run creation AFTER initial activation: both a new in-root file and a new sibling file saved on
+			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish.
+			now = 1400;
+			const preRootCreated = `${app}${sep}PreCreated.tz`;
+			const preSiblingCreated = `${workspace}${sep}other${sep}PreSibling.tz`;
+			stats.set(preRootCreated, { mtimeMs: 1400, ctimeMs: 1400 });
+			stats.set(preSiblingCreated, { mtimeMs: 1400, ctimeMs: 1400 });
+			const startPreCreated = workflow.begin([app]);
+			await emitSourceCreate(preRootCreated);
+			await emitSourceCreate(preSiblingCreated);
+			await workflow.publishDiagnostics(app, externalDiag, startPreCreated);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			await emitSourceCreate(preRootCreated);
+			await emitSourceCreate(preSiblingCreated);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+
 			const start2 = workflow.begin([app]);
 			stats.set(otherMain, { mtimeMs: 1015.2, ctimeMs: 3500.9 });
 			await emitSourceChange(otherMain);
@@ -774,7 +790,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), 'tsuzuri-clock-test-'));
 	const subscriptions: { dispose: () => void }[] = [];
 	try {
-		const { writeFile: fsWrite, stat: fsStat, utimes: fsUtimes } = await import('node:fs/promises');
+		const { writeFile: fsWrite, stat: fsStat } = await import('node:fs/promises');
 		const cacheDep = path.join(tempDir, '.cache', 'lib');
 		const nodeMod = path.join(tempDir, 'node_modules', 'pkg');
 		const prunedDir = path.join(tempDir, '.tsuzuri');
@@ -858,12 +874,31 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const realDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: probeTarget, span: { start: 0, end: 1 } })}\n`;
 		await workflow.publishDiagnostics(tempDir, realDiag, runStart);
 		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
-		// A post-run write to `.cache/lib/Calc.tz` (strictly newer mtime/ctime) clears the diagnostic.
-		const future = new Date(Date.now() + 2000);
+		// A post-run write to `.cache/lib/Calc.tz` (strictly newer real mtime/ctime) clears the diagnostic.
+		await new Promise(resolve => setTimeout(resolve, 25));
 		await fsWrite(cacheCalc, 'export def c :: i64 = 2\n');
-		await fsUtimes(cacheCalc, future, future);
 		realSources.changed.forEach(fn => fn({ fsPath: cacheCalc, scheme: 'file' }));
 		await until(() => realDiagnostics.get(probeTarget) === undefined, 'post-run edit in .cache/lib clears diagnostic');
+
+		// Creating a brand-new explicit package `.newdeps/pkg/Tsuzuri.toml` AFTER the initial scan refreshes package markers,
+		// so subsequent edits to `.newdeps/pkg/Dep.tz` are NOT dropped by a stale negative marker cache.
+		const newDepDir = path.join(tempDir, '.newdeps', 'pkg');
+		await mkdir(newDepDir, { recursive: true });
+		const newDepToml = path.join(newDepDir, 'Tsuzuri.toml');
+		const newDepSource = path.join(newDepDir, 'Dep.tz');
+		await fsWrite(newDepToml, '[package]\nname = "pkg"\nversion = "0.1.0"\n');
+		await fsWrite(newDepSource, 'export def d :: i64 = 1\n');
+		realSources.created.forEach(fn => fn({ fsPath: newDepToml, scheme: 'file' }));
+		realSources.created.forEach(fn => fn({ fsPath: newDepSource, scheme: 'file' }));
+		await settle();
+		const runAfterNewDep = workflow.begin([tempDir]);
+		await workflow.ready();
+		await workflow.publishDiagnostics(tempDir, realDiag, runAfterNewDep);
+		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+		await new Promise(resolve => setTimeout(resolve, 25));
+		await fsWrite(newDepSource, 'export def d :: i64 = 2\n');
+		realSources.changed.forEach(fn => fn({ fsPath: newDepSource, scheme: 'file' }));
+		await until(() => realDiagnostics.get(probeTarget) === undefined, 'post-run edit in newly created .newdeps/pkg clears diagnostic');
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });
