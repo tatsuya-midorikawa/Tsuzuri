@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::marker::PhantomData;
 
 pub use tsuzuri_diagnostics::parallel::*;
 
@@ -6,12 +7,12 @@ thread_local! {
     static CLI_SCOPE_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-pub struct CommandLineScope(());
+pub struct CommandLineScope(PhantomData<*const ()>);
 
 impl CommandLineScope {
     pub fn enter() -> Self {
         CLI_SCOPE_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        Self(())
+        Self(PhantomData)
     }
 }
 
