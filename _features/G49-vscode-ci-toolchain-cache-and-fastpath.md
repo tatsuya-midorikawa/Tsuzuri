@@ -60,15 +60,15 @@
 
 1. **ツールチェーン入力厳密ハッシュによるバイナリキャッシュ（`scripts/toolchain/bundle.mjs`・`vsc/scripts/toolchain.mjs`・`vscode.yml`）**:
    - キャッシュキーを `vsc-compiler-${{ matrix.target }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**') }}` とし（`restore-keys` による前方一致フォールバックは**禁止**し、完全一致時のみヒットさせる）、`vsc-v*` タグ以外の実行でコンパイル済みの `tsuzuri` 本体および `tsuzuri-clang` ランチャーバイナリをキャッシュ・復元する。
-   - 現行の `npm run toolchain` が呼び出す `scripts/toolchain/bundle.mjs`（348〜351 行付近）は `cargo build --release --locked` とランチャー用 `rustc` を無条件実行するため、`bundle.mjs`（および `vsc/scripts/toolchain.mjs`）に復元済みバイナリディレクトリを受け取る明示オプションまたは環境変数（例: `TSUZURI_PREBUILT_TOOLCHAIN_BINS`）を追加する。指定時は両バイナリの存在・実行可否を検証したうえで `cargo build` および `rustc` を実行せず、オフラインハンドブック生成（`docs/`・`_features/`・`std/`・`examples/`・`README.md` のコピー）とバンドル組立・`--verify`・統合テストは毎回必ず実行する。これによりハンドブックの鮮度と全統合テスト網羅性を 100% 維持したまま、最も重い Rust リリースコンパイル時間（15〜20 分）を確実に削減する。
+   - 現行の `npm run toolchain` が呼び出す `scripts/toolchain/bundle.mjs`（348〜351 行付近）は `cargo build --release --locked` とランチャー用 `rustc` コンパイルを無条件実行するため、`bundle.mjs`（および `vsc/scripts/toolchain.mjs`）に復元済みバイナリディレクトリを受け取る明示オプションまたは環境変数（例: `TSUZURI_PREBUILT_TOOLCHAIN_BINS`）を追加する。なお `bundle.mjs` 内の `rustc -vV`（ホストターゲット識別）および `cargo metadata`（`crateLicenses` ライセンス収集）、ならびにワークフロー内の必要な Rust 静的検査のために Rust ツールチェーン環境自体は維持し、省略対象を `cargo build --release` およびランチャー `clang.rs` の `rustc` コンパイルの 2 工程に限定する。指定時は両バイナリの存在・実行可否を検証したうえで上記 2 つのコンパイルを実行せず、オフラインハンドブック生成（`docs/`・`_features/`・`std/`・`examples/`・`README.md` のコピー）とライセンス収集・バンドル組立・`--verify`・統合テストは毎回必ず実行する。これによりハンドブックの鮮度と全統合テスト網羅性を 100% 維持したまま、最も重いリリースコンパイル時間（15〜20 分）を確実に削減する。
 2. **`ci.yml` パストリガーの適正化**:
    - `.github/workflows/ci.yml` の `pull_request.paths` にある `.github/workflows/**` を `.github/workflows/ci.yml` に絞り込む（他のワークフローは自身の `pull_request` トリガーまたは専用ラベルで検証される）。
 
 ## 実装手順
 
 1. **変更**: `.github/workflows/ci.yml`。**内容**: `pull_request.paths` の `.github/workflows/**` を `.github/workflows/ci.yml` に変更する。**確認**: YAML 構文検証および `node tests/platforms.mjs`。
-2. **変更**: `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs`。**内容**: 復元済みの `tsuzuri` および `tsuzuri-clang` バイナリを受け渡す経路を追加し、指定時に `cargo build` およびランチャー用 `rustc` が呼ばれないことをテスト・ログで検証できるようにする（ハンドブック生成・バンドル組立・`--verify` は毎回実行）。**確認**: ダミーまたは存在しない `CARGO`／`RUSTC` 環境変数の下で事前ビルド済みバイナリ指定実行が再コンパイルなしに成功し、バイナリ欠損時は即座に失敗することを確認する。
-3. **変更**: `.github/workflows/vscode.yml`。**内容**: `vsc-v*` タグ以外のジョブで厳密ハッシュキーの `actions/cache` を導入し、キャッシュヒット時は復元済みバイナリを `bundle.mjs` に渡して Rust ツールチェーン導入・再コンパイルを省略し、キャッシュミス時はビルド成果物を保存するよう構成する。**確認**: PR 上で `ci:vscode` を付与してキャッシュ保存後とヒット後の双方を実行し、ヒット時に `cargo build`・`rustc` が実行されず全 5 ホストで VSIX ビルド・`npm test`・`npm run test:installed` が通過することを確認する。
+2. **変更**: `scripts/toolchain/bundle.mjs`, `vsc/scripts/toolchain.mjs`。**内容**: 復元済みの `tsuzuri` および `tsuzuri-clang` バイナリを受け渡す経路を追加し、指定時に `cargo build` および `clang.rs` コンパイル用 `rustc` が呼ばれない（一方で `rustc -vV`・`cargo metadata`・ハンドブック生成・バンドル組立・`--verify` は正常実行される）ようにする。**確認**: `PATH` 先頭に引数記録用ラッパースクリプト（`cargo`・`rustc`）を配置して事前ビルド済みバイナリ指定実行を行い、`cargo build` およびランチャーコンパイル呼び出しが 0 回であること、かつバイナリ欠損時は即座に失敗することを確認する。
+3. **変更**: `.github/workflows/vscode.yml`。**内容**: 既存の Rust ツールチェーン導入（`rustc -vV`・`cargo metadata`・Clippy 用）は維持しつつ、`vsc-v*` タグ以外のジョブで厳密ハッシュキーの `actions/cache` を導入し、キャッシュヒット時は復元済みバイナリを `bundle.mjs` に渡してリリースビルドとランチャーコンパイルを省略し、キャッシュミス時はビルド成果物を保存するよう構成する。**確認**: PR 上で `ci:vscode` を付与してキャッシュ保存後とヒット後の双方を実行し、ヒット時にリリースビルドとランチャーコンパイルが省略されつつ全 5 ホストで VSIX ビルド・`npm test`・`npm run test:installed` が通過することを確認する。
 
 ## テスト計画
 

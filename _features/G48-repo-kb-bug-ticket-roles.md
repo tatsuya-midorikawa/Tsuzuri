@@ -53,6 +53,7 @@
 
 ### 後続に提供するインターフェース
 - `ROLES.current`: 既存の `['現状', '現状と計測']` の末尾に `'観測'`・`'原因'`・`'背景'`・`'現象'` を追加する。
+- `ROLES.spec`: 既存の別名配列の末尾に `'結果を消す・出さない判定'`・`'現行の判定'` を追加する（`観測` を `current`、`仮説` を `design` で取得しつつ、現行コードの判定規則も独立ロール `spec` として同時に抽出できるようにする）。
 - `ROLES.design`: 既存の `['設計']` の末尾に `'解決方針'`・`'直し方'`・`'修正方針'`・`'仮説'`・`'推定される原因'` を追加する。
 - `ROLES.steps`: 既存の `['実装手順']` の末尾に `'進め方'`・`'調査と修正の手順'` を追加する。
 - `brief.mjs` の既定 `roles` 配列: `'quick'`・`'start'` の直後に `'current'` を含め、`STAGES` の段階別文字数制限に `current` の上限を設定する。
@@ -64,7 +65,7 @@
 
 ## 実装手順
 
-1. **変更**: `scripts/repo-kb/tickets.mjs`。**内容**: `ROLES.current`・`ROLES.design`・`ROLES.steps` の末尾に不具合調査チケット見出しを追加する。**確認**: `node scripts/repo-kb.mjs section G43 current` 等が該当セクションを返すこと。
+1. **変更**: `scripts/repo-kb/tickets.mjs`。**内容**: `ROLES.current`・`ROLES.spec`・`ROLES.design`・`ROLES.steps` の末尾に不具合調査チケット見出しを追加する。**確認**: `node scripts/repo-kb.mjs section G43 current` および `section G42 spec` 等が該当セクションを返すこと。
 2. **変更**: `scripts/repo-kb/brief.mjs`。**内容**: `roles` 配列および `STAGES` に `current` を追加する。**確認**: `node scripts/repo-kb.mjs brief G43`・`brief TZ16`・`brief F16` が現象・原因・方針セクションを出力すること。
 3. **変更**: `tests/repo_kb.mjs`。**内容**: 不具合調査形式の見出しを持つチケットに対して `brief` および `section` が各ロールを抽出する単体・統合テストを追加する。**確認**: `node tests/repo_kb.mjs && node scripts/repo-kb.mjs build && node scripts/repo-kb.mjs verify`。
 
