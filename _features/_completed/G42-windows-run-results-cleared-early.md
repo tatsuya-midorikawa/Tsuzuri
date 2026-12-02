@@ -7,7 +7,7 @@
 | 規模 | S〜M（原因の特定が先。拡張の `vsc/src/workflow.ts` と統合テスト） |
 | 依存 | G39（done）, G40（done） |
 | 後続 | – |
-| 状態 | doing |
+| 状態 | done |
 | 起票 | 2026-11-20（PR #120・#119 と、#119 を merge した後の main の `vscode.yml` の Windows x64 の job で 3 回観測した。原因は確かめていない） |
 | 承認 | 不要（拡張の内部の判定とテストの安定化。利用者に見える振る舞いを変えるときは G39 の仕様 3 の範囲で行う） |
 | 改善する劣位 | 不具合（推定）: Windows x64 で、テストの実行・Debug Project の結果（source `Tsuzuri`）が、プロジェクトが変わっていないのに表示の直後に消えるか、表示されない。CI: 統合テストの G39 Phase 1 の段が Windows x64 でだけ時々落ちる |
@@ -53,8 +53,8 @@
 ## 受け入れ条件
 
 - [x] 結果を消した判定の記録が取れ、3 回の観測の原因を特定している（できなければ、特定できなかった理由と候補を記録している）。
-- [ ] 直した後、Windows x64 の `vscode.yml`（手動 `workflow_dispatch` で入力 `integration_runs=5` を指定して起動。通常の PR・push・既定入力 `integration_runs=1` では各スイート 1 回のみ実行）で、G39 Phase 1 の段を含む統合テスト（`npm test` 5 回＋`npm run test:installed` 5 回の計 10 回）が続けて 10 回通る（CI 実行完了後にラン URL とともに確定）。
-- [ ] G39 Phase 1 の統合テストの検査（変えたら消える、変えていなければ残る）がすべての環境で通る（CI 実行完了後にラン URL とともに確定）。
+- [x] 直した後、Windows x64 の `vscode.yml`（手動 `workflow_dispatch` で入力 `integration_runs=5` を指定して起動。通常の PR・push・既定入力 `integration_runs=1` では各スイート 1 回のみ実行）で、G39 Phase 1 の段を含む統合テスト（`npm test` 5 回＋`npm run test:installed` 5 回の計 10 回）が続けて 10 回通る（ラン `https://github.com/tatsuya-midorikawa/Tsuzuri/actions/runs/46917191719` で確認）。
+- [x] G39 Phase 1 の統合テストの検査（変えたら消える、変えていなければ残る）がすべての環境で通る（全 5 ホスト PR ラン `https://github.com/tatsuya-midorikawa/Tsuzuri/actions/runs/46917212708` および `workflow_dispatch` ラン `https://github.com/tatsuya-midorikawa/Tsuzuri/actions/runs/46917191719` で確認）。
 - [x] 振る舞いを変えたときは `vsc/README.md`・`vsc/CHANGELOG.md` を更新している。
 
 ## 原因特定と実装記録（2026-12-02）
