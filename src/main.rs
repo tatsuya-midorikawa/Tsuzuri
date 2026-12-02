@@ -4452,12 +4452,24 @@ fn main() -> ExitCode {
         time_passes.disarm();
         return serve_main(&raw[1..]);
     }
-    ExitCode::from(cli(
+    let fast_exit = if raw.first().is_some_and(|command| *command == "lsp") {
+        None
+    } else {
+        Some(tsuzuri::resident::FastExitScope::enter())
+    };
+    let code = cli(
         &raw,
         program_arguments.as_deref(),
         &mut io::stdout(),
         &mut io::stderr(),
-    ))
+    );
+    drop(time_passes);
+    let _ = io::stdout().flush();
+    let _ = io::stderr().flush();
+    if let Some(scope) = fast_exit {
+        scope.finish_and_forget();
+    }
+    ExitCode::from(code)
 }
 
 /// Runs the command line `raw` that is a project command: everything after the commands that need
@@ -4577,6 +4589,7 @@ fn cli(
             }
         };
     }
+    let mut project = tsuzuri::resident::DeferDrop::new(project);
     let mut arguments = arguments;
     arguments.options = arguments
         .options
@@ -4769,13 +4782,14 @@ fn cli(
     );
     drop(_check_only);
     let module = match analysis {
-        Ok(module) => module,
+        Ok(module) => tsuzuri::resident::DeferDrop::new(module),
         Err(errors) => {
             write_diagnostics(err, &errors, &project, arguments.json);
             if let Some(pending) = pending {
                 kg_notice = tsuzuri::kg::build::complete(pending, &project, Err(&errors));
             }
             write_messages(err, kg_notice.as_slice(), arguments.json);
+            tsuzuri::resident::park_for_fast_exit(errors);
             return EXIT_FAILURE;
         }
     };
@@ -4887,11 +4901,11 @@ fn cli(
     }
     // F15: the report of a check that passed goes to stdout; diagnostics stay on stderr.
     if arguments.report_parallel {
-        let report = tsuzuri::parallel_report::build(&module, &project);
+        let report = tsuzuri::parallel_report::build(&module, &*project);
         let text = if arguments.json {
-            tsuzuri::parallel_report::render_json(&report, &project)
+            tsuzuri::parallel_report::render_json(&report, &*project)
         } else {
-            tsuzuri::parallel_report::render_text(&report, &project)
+            tsuzuri::parallel_report::render_text(&report, &*project)
         };
         let _ = out.write_all(text.as_bytes());
     }

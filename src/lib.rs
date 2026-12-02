@@ -673,6 +673,10 @@ fn analyze_inputs_unannotated(
             embedded_std_from,
         ),
     };
+    drop(modules);
+    if resident::is_check_only() {
+        resident::park_for_fast_exit(programs);
+    }
     checked.map(|mut module| {
         module.warnings.extend(skipped);
         module

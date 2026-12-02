@@ -269,6 +269,84 @@ try {
       assert.deepEqual(cli([args[0], project, ...args.slice(1)], { threads: "16" }), first, `${label}: repeat ${repeat}`);
     }
   }
+
+  // 9. PB21: parallel monomorphization (exact 65,536 specialization ceiling & byte-identical IR)
+  // and one-shot CLI fast exit (temporary directory cleanup and timing report flush).
+  {
+    const polyDir = join(directory, "pb21-poly");
+    mkdirSync(polyDir);
+    writeFileSync(join(polyDir, "Shared.tz"), [
+      "record Boxed<'a> { item: 'a, tag: i64 }",
+      "record Resource { id: i64 }",
+      "instance Drop<Resource> { fn drop _r = () }",
+      ...Array.from({ length: 16 }, (_, k) =>
+        `def g${k} :: own 'a -> i64 = \\x ->\n    let _res = Resource { id: ${k} }\n    let b = Boxed { item: x, tag: ${k + 1} }\n    b.tag`),
+    ].join("\n"));
+    const mainCalls = ["def main :: unit -> i32 = \\() ->\n    let mut sum = 0"];
+    for (let m = 0; m < 16; m++) {
+      const modLines = [`record R${m} { v: i64 }`, "def run :: i64 -> i64 = \\s ->"];
+      modLines.push("    " + Array.from({ length: 16 }, (_, k) => `Shared.g${k} (R${m} { v: s + ${k} })`).join(" + "));
+      writeFileSync(join(polyDir, `M${m}.tz`), modLines.join("\n") + "\n");
+      mainCalls.push(`    sum = sum + M${m}.run ${m}`);
+    }
+    mainCalls.push("    (sum % 127) as i32\n");
+    writeFileSync(join(polyDir, "Main.tz"), mainCalls.join("\n"));
+    emit("pb21-poly", polyDir, { counts: ["1", "2", "3", "8", undefined] });
+
+    const refDropDir = join(directory, "pb21-ref-drop");
+    mkdirSync(refDropDir);
+    writeFileSync(join(refDropDir, "Inspect.tt"), "class Inspect<'a> {\n    def inspect :: ref 'a -> i64\n}\n");
+    writeFileSync(join(refDropDir, "Main.tz"), [
+      "record Handle<'a> { value: 'a }",
+      "instance Drop<Handle<'a>> { fn drop _h = () }",
+      "record Callback<'a> { run: ref 'a -> i64 }",
+      "instance Inspect.Inspect<Callback<'a>> { fn inspect _c = 1 }",
+      "def read_callback :: Callback<'a> -> i64 = \\_c -> 2",
+      "def ignore_ref_maybe :: Maybe<ref 'a> -> i64 = \\_m -> 0",
+      "export def metadata_only :: i64 -> i64 = \\n ->",
+      "    let c: Callback<Handle<i64>> = Callback { run: \\_h -> n }",
+      "    let m: Maybe<ref Handle<i64>> = None",
+      "    Inspect.Inspect.inspect (ref c) + read_callback c + ignore_ref_maybe m",
+      "def main :: unit -> i32 = \\() -> (metadata_only 0) as i32\n",
+    ].join("\n"));
+    const refDropIr = emit("pb21-ref-drop", refDropDir, { counts: ["1", "2", "3", "8", undefined] });
+    assert.ok(!/@tz\.fn\.Main\.\$instance\.\d+\.drop/.test(refDropIr.text.toString("utf8")),
+      "metadata-only generic Drop must not specialize its destructor");
+
+    const limitDir = join(directory, "pb21-limit");
+    mkdirSync(limitDir);
+    const doubling = Array.from({ length: 15 }, (_, level) =>
+      `def g${level} :: 'a -> unit = \\x ->\n    g${level + 1} (ref x, 0i8u)\n    g${level + 1} (ref x, 0i8)\n`);
+    doubling.push("def g15 :: 'a -> unit = \\_x -> ()\n", "def id :: 'a -> 'a = \\x -> x\n", "g0 1\nlet _ = id 1\n");
+    writeFileSync(join(limitDir, "Main.tz"), `${doubling.join("\n")}()\n`);
+    equal("pb21-65536-ok", ["check", limitDir, "--no-kg"], { counts: ["1", "2", "3", "8"], status: 0 });
+    writeFileSync(join(limitDir, "Main.tz"), `${doubling.join("\n")}let _ = id true\n()\n`);
+    const over = equal("pb21-65537-err", ["check", limitDir, "--json", "--no-kg"], { counts: ["1", "2", "3", "8"], status: 1 });
+    assert.equal(JSON.parse(over.stderr.trim().split("\n")[0]).code, "E1017");
+
+    const fastTmp = join(directory, "pb21-tmp");
+    mkdirSync(fastTmp);
+    const exeName = process.platform === "win32" ? "pb21-hello.exe" : "pb21-hello";
+    const fastExe = join(fastTmp, exeName);
+    const okRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
+      threads: "4",
+      extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
+    });
+    assert.equal(okRun.status, 0, okRun.stderr);
+    const okEntries = readdirSync(fastTmp).filter(entry => entry !== exeName);
+    assert.deepEqual(okEntries, [], `staging files leaked in output directory on build success: ${okEntries}`);
+    assert.equal(JSON.parse(okRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
+    rmSync(fastExe);
+
+    const failRun = cli(["build", hello, "--no-cache", "--no-server", "--no-kg", "-o", fastExe], {
+      threads: "4",
+      extra: { TSUZURI_FAST_EXIT: "1", TSUZURI_TIME_PASSES: "1", TSUZURI_CLANG: join(directory, "missing-clang"), TMPDIR: fastTmp, TEMP: fastTmp, TMP: fastTmp },
+    });
+    assert.notEqual(failRun.status, 0);
+    assert.deepEqual(readdirSync(fastTmp), [], `staging files leaked in output directory on clang error: ${readdirSync(fastTmp)}`);
+    assert.equal(JSON.parse(failRun.stderr.trim().split("\n").at(-1)).time_passes, 1);
+  }
+
   console.log("parallel frontend e2e: ok");
 } finally {
   rmSync(directory, { recursive: true, force: true });
