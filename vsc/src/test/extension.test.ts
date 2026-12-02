@@ -647,13 +647,23 @@ async function runSuite(
 		if (vscode.debug.activeDebugSession) { await vscode.debug.stopDebugging(); }
 	}
 
-	// G39: Debug Project reports E1036 of its build until the project changes.
+	// G39 / G42: Debug Project reports E1036 of its build across a delayed saveAll notification, then clears on a later edit.
 	await writeFile(manifest, denied);
-	assert.equal(await vscode.commands.executeCommand('tsuzuri.debug', limitedUri), false);
-	assert.equal(copies(limitedUri, 'E1036').length, 1);
+	const debugSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(limited, 'Main.tz'), false, false, true);
+	try {
+		const unsavedBeforeDebug = `${limitedText}\n\n`;
+		const editedDoc = await vscode.workspace.openTextDocument(limitedUri);
+		await replaceText(editedDoc, unsavedBeforeDebug);
+		await awaitSaveDelivery('save notification of limited/Main.tz during Debug Project', debugSaves, async () => {
+			assert.equal(await vscode.commands.executeCommand('tsuzuri.debug', limitedUri), false);
+		});
+		assert.equal(copies(limitedUri, 'E1036').length, 1);
+	} finally {
+		debugSaves.dispose();
+	}
 	await editLimited(`${limitedText}\n`);
 	await cleared('Debug Project result cleared by an edit', limitedUri);
-	console.log('VS Code: Debug Project reports E1036 of its build until an edit.');
+	console.log('VS Code: Debug Project reports E1036 of its build across delayed save notifications until an edit.');
 	await removeFolder();
 	console.log('All Tsuzuri VS Code integration checks passed.');
 }

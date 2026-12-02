@@ -497,8 +497,12 @@ function validMacosMinVersion(text: string): boolean {
 	if (!text) { return false; }
 	const parts = text.split('.');
 	if (parts.length < 1 || parts.length > 3) { return false; }
-	if (!parts.every(p => /^[0-9]{1,5}$/.test(p) && Number(p) <= 65535)) { return false; }
-	return Number(parts[0]) >= 12;
+	if (!parts.every(p => /^[0-9]+$/.test(p) && (() => {
+		try { return BigInt(p) <= 65535n; } catch { return false; }
+	})())) {
+		return false;
+	}
+	return BigInt(parts[0]) >= 12n;
 }
 
 function validBundleId(text: string): boolean {

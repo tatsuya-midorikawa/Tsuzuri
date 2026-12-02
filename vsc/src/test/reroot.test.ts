@@ -855,20 +855,23 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await pendingBegin;
 
 			// 1d. Delayed pre-run creation AFTER initial activation: both a new in-root file and a new sibling file saved on
-			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish.
-			//     Also verify `begin([app])` keeps workspace-wide scans off the run startup path AND preserves sibling
-			//     `Tsuzuri.toml` / `Tsuzuri.lock` baselines across delayed pre-run saves!
+			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish;
+			//     a root without external dependencies (`lib`) skips scanning `workspace`; sibling `Tsuzuri.toml` / `Tsuzuri.lock`
+			//     baselines survive delayed pre-run saves; AND a post-start sibling write advancing mtime from an older value
+			//     up to `boundaryTime` (`900 -> 1400`) clears/drops external diagnostics while a pre-run save already at `1400` survives!
+			listedBases.length = 0;
+			await workflow.begin([`${workspace}${sep}lib`]);
+			assert.ok(!listedBases.some(b => b.toLowerCase() === workspace.toLowerCase()), 'root without external deps must not scan workspace');
 			const peerLock = `${workspace}${sep}peer${sep}Tsuzuri.lock`;
+			const siblingSameTick = `${workspace}${sep}other${sep}SameTickSibling.tz`;
 			stats.set(peerLock, { mtimeMs: 1000, ctimeMs: 1000 });
-			await emitSourceCreate(peerLock);
+			stats.set(siblingSameTick, { mtimeMs: 900, ctimeMs: 900 });
 			now = 1400;
 			const preRootCreated = `${app}${sep}PreCreated.tz`;
 			const preSiblingCreated = `${workspace}${sep}other${sep}PreSibling.tz`;
 			stats.set(preRootCreated, { mtimeMs: 1400.625, ctimeMs: 1400.625 });
 			stats.set(preSiblingCreated, { mtimeMs: 1400.625, ctimeMs: 1400.625 });
-			listedBases.length = 0;
 			const startPreCreated = await workflow.begin([app]);
-			assert.ok(!listedBases.some(b => b.toLowerCase() === workspace.toLowerCase()), 'begin([app]) must not scan the whole workspace on startup');
 			await emitSourceCreate(preRootCreated);
 			await emitSourceCreate(preSiblingCreated);
 			await emitSourceChange(peerToml);
@@ -880,12 +883,18 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceChange(peerToml);
 			await emitSourceChange(peerLock);
 			assert.equal(diagnostics.get(libCalc)?.length, 1);
-			// Also verify that if a file is unlinked right after `listFiles` lists it (so `statFile` throws `ENOENT`),
-			// `recordSnapshotStamps` does NOT clear `activeDeletedPaths` and a second watcher's duplicate delete is ignored:
+			// Post-start sibling write advancing mtime from 900 -> 1400 (`=== boundaryTime`) clears shown external diagnostic:
+			versions.set(siblingSameTick.toLowerCase(), 'v2');
+			stats.set(siblingSameTick, { mtimeMs: 1400.4, ctimeMs: 1400.4 });
+			await emitSourceChange(siblingSameTick);
+			assert.equal(diagnostics.get(libCalc), undefined);
+			// Also verify that a delayed missing-path `onDidChange` does NOT clear `activeDeletedPaths` and that if a file is
+			// unlinked right after `listFiles` lists it (`statFile` throws `ENOENT`), a second watcher's duplicate delete is ignored:
 			const unlinkedMidScan = `${app}${sep}UnlinkedMidScan.tz`;
 			const appRootW = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
 			appRootW.deleted.forEach(fn => fn({ fsPath: unlinkedMidScan, scheme: 'file' }));
 			await settle();
+			await emitSourceChange(unlinkedMidScan); // missing-path change must NOT clear deletion marker!
 			extraListedFiles = [unlinkedMidScan]; // listed by `readdir`, yet `statFile` throws `ENOENT`
 			const startAfterMidScanDelete = await workflow.begin([app]);
 			extraListedFiles = [];
@@ -1200,6 +1209,64 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const winSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
 		winSources.changed.forEach(fn => fn({ fsPath: probeTarget, scheme: 'file' }));
 		await until(() => realDiagnostics.get(probeTarget) === undefined, 'same-size rewrite with restored 60s-old mtime clears diagnostic');
+
+		// Verify: (a) activation performs zero scans (`fileVersion` count == 0 until first run), (b) repeat unchanged run
+		// reuses `fileDigestCache` (`fileVersion` count == 0 on second run), (c) symlinked `.symdeps/linked` dependency is
+		// NOT allowlisted, and (d) an existing symlinked `Tsuzuri.toml` in a sibling directory does NOT look newly created!
+		let versionReads = 0;
+		const cacheCheckWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				statFile: async (f: string) => fsStat(f),
+				fileVersion: async (f: string) => { versionReads++; return `ver:${(await fsStat(f)).size}`; },
+				lstatFile: process.platform !== 'win32' ? undefined : async (f: string) => {
+					if (f.includes('.symdeps')) {
+						return { mtimeMs: 1000, ctimeMs: 1000, size: 0, isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
+					}
+					const s = await fsStat(f);
+					return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size, isSymbolicLink: () => false, isFile: () => s.isFile(), isDirectory: () => s.isDirectory() };
+				},
+			},
+		);
+		await cacheCheckWorkflow.ready();
+		assert.equal(versionReads, 0, 'activation must not scan or hash workspace files');
+		await new Promise(resolve => setTimeout(resolve, 25)); // ensure file timestamps precede `safeClockFloor`
+		await cacheCheckWorkflow.begin([tempDir]);
+		const firstRunReads = versionReads;
+		assert.ok(firstRunReads > 0);
+		versionReads = 0;
+		await cacheCheckWorkflow.begin([tempDir]);
+		assert.equal(versionReads, 0, 'repeat unchanged run must reuse cached file digests without rereading');
+		if (process.platform !== 'win32') {
+			const { symlink } = await import('node:fs/promises');
+			const symTarget = path.join(tempDir, 'sym-target');
+			const symDepParent = path.join(tempDir, '.symdeps');
+			const symLinkDir = path.join(symDepParent, 'linked');
+			await mkdir(symTarget, { recursive: true });
+			await mkdir(symDepParent, { recursive: true });
+			await fsWrite(path.join(symTarget, 'Tsuzuri.toml'), '[package]\nname = "linked"\nversion = "0.1.0"\n');
+			const symSource = path.join(symLinkDir, 'Sym.tz');
+			await fsWrite(path.join(symTarget, 'Sym.tz'), 'export def s :: i64 = 1\n');
+			await symlink(symTarget, symLinkDir, 'dir');
+			const sibSymDir = path.join(tempDir, 'sib-sym');
+			await mkdir(sibSymDir, { recursive: true });
+			const sibSymManifest = path.join(sibSymDir, 'Tsuzuri.toml');
+			await symlink(path.join(symTarget, 'Tsuzuri.toml'), sibSymManifest, 'file');
+			await fsWrite(rootManifest, '[package]\nname = "root"\nversion = "0.1.0"\n\n[dependencies]\ncachelib = { path = ".cache/lib" }\nlinked = { path = ".symdeps/linked" }\n');
+			const symRun = await workflow.begin([tempDir]);
+			// Delayed notification for existing symlinked `sib-sym/Tsuzuri.toml` does NOT drop valid diagnostic:
+			realSources.created.forEach(fn => fn({ fsPath: sibSymManifest, scheme: 'file' }));
+			await settle();
+			await workflow.publishDiagnostics(tempDir, realDiag, symRun);
+			assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+			// Edit inside symlinked `.symdeps/linked/Sym.tz` is ignored because symlinked dep was not allowlisted:
+			await new Promise(resolve => setTimeout(resolve, 25));
+			await fsWrite(path.join(symTarget, 'Sym.tz'), 'export def s :: i64 = 2\n');
+			realSources.changed.forEach(fn => fn({ fsPath: symSource, scheme: 'file' }));
+			await settle();
+			assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+		}
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });
