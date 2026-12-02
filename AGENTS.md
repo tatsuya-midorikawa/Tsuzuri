@@ -97,14 +97,23 @@ The dev profile is `opt-level = 1` (`Cargo.toml`), so the Rust tests and the dev
 `--release` for a performance claim or a suite that needs it, not before every suite. `cargo test <name>` succeeds when
 it runs 0 tests: check `running N tests`.
 
+`node scripts/check-pr-ready.mjs` is the gate before a pull request: it reads the files the branch changes against
+`origin/main` (`--base <ref>` for another base, `--list` to print the selection) and runs the static checks those files
+call for (`repo-kb` build with no warnings and `verify`, GUIDE-LITE references, links into every changed or moved
+Markdown file, and by area `cargo fmt`, `cargo clippy --all-targets`, the generated-docs and CLI-docs drift checks on a
+fresh dev binary, the `vsc` type check, lint and unit tests, `tests/platforms.mjs`, the suite of a changed script).
+It exits 1 when one of them fails. It does not run the Rust tests or the end-to-end suites, so it adds to T2 and does
+not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building the dev binary.
+
 ## CI
 
 - A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing a `cargo nextest` archive, parallel `rust` test slices, and `suites` with the core end-to-end suites) and `docs.yml` when it changes
   `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
   on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts).
 - Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
-  1. Complete implementation, local T2 verification, and a self-review pass before opening a pull request; keep one ticket or fix per pull request.
+  1. Complete implementation, local T2 verification, a passing `node scripts/check-pr-ready.mjs`, and a self-review pass before opening a pull request; keep one ticket or fix per pull request.
   2. Push initial PR commits and review-fix commits with `[skip ci]` while resolving `copilot-pull-request-reviewer` feedback so GitHub Actions workflows do not run repeatedly during review rounds.
+     Settle the review within three rounds. Fix a finding that shows a specification violation, a real defect or a regression risk (the kinds `.github/copilot-instructions.md` lists), in one batch per round. Decline a speculative or defensive request outside the ticket (a guard for a path a constant, a type or an earlier check already bounds; a rewrite of unchanged code) with a reply that states the reason, and resolve the thread. Do not add code only to quiet a comment: new code draws new comments. A valid finding of the third round is fixed before CI, without requesting a fourth round.
   3. Once all review comments are resolved, push one trigger commit without `[skip ci]` (and apply only the needed `ci:*` label) to execute GitHub Actions workflows.
   4. Never push trivial or cosmetic commits while a CI run is in progress: let active workflows finish so all platform failures surface in one batch, then push a single combined fix.
 - Read CI yourself: `gh run list --branch <branch>`, `gh run watch <id> --exit-status`, `gh run view <id> --log-failed`.

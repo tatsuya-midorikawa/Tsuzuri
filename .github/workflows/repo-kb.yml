@@ -33,3 +33,5 @@ jobs:
           node scripts/repo-kb.mjs verify
       - name: GUIDE-LITE references
         run: node scripts/check-guide-lite.mjs
+      - name: Tests of the gate before a pull request
+        run: node tests/check_pr_ready.mjs

@@ -41,6 +41,7 @@ node .claude/skills/dev-velocity-audit/scripts/audit-velocity.mjs --measure-t0 -
    `TSUZURI_TIME_PASSES=1 target/debug/tsuzuri build examples/hello -O0 -o target/scratch/vel-audit/hello` を 2 回連続実行し、2 回目（warm）で `check`・`emit` 段がスキップ（PB17）され、`cache` 段が数 ms 以内（PB18）であることを確認する。
 2. **PR レビュー・CI キャンセル履歴（`--with-github` 補足）**:
    直近マージ済み PR において、Copilot レビュー反復中に `[skip ci]` 未使用による不要な `ci.yml` キャンセルが頻発していないか、また局所変更 PR に過剰な `ci:full` が付与されていないかを確認する。
+   `--with-github` は、直近マージ済み PR 5 件それぞれの Copilot レビュー往復回数（`github.recentPrs[].reviewRounds`。`copilot-pull-request-reviewer` が提出したレビューの件数）と、レビューを受けた PR の中央値・最大値（`github.prReviewRounds`）を出力する。往復回数が多い PR は、指摘の種別（実害のある不具合か、境界付け済みの経路への投機的な防御コード要求か）を `gh pr view <番号> --json reviews` で確認する。
 
 ---
 
@@ -55,12 +56,13 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 | `doc_file_bytes_exceeded` | `docs/` 内の非結合・非生成 `.md` サイズ | `> 400 KB` | **`> 600 KB`** | 章ディレクトリ分割＋`scripts/gen-docs.mjs` への決定論的結合登録 |
 | `t0_clippy_seconds_exceeded` | `cargo clippy --workspace --lib --bins` 所要時間 | – | **`> 15 秒`** | ルート `tsuzuri` クレートからの独立サブシステム（例: `kg`・`diagram`・`prove` 等）のクレート分離 |
 | `ci_workflow_minutes_exceeded` | `ci.yml` 成功ラン全体の中央値所要時間 | – | **`> 25 分`** | `ci.yml` の `rust` スライス数（現在 `4`）の拡大、または `suites` ジョブの並列グループ分割 |
+| `pr_review_rounds_exceeded`（Watch は `pr_review_rounds_watch`） | 直近マージ済み PR の Copilot レビュー往復回数の中央値（`--with-github`） | `> 3` 回 | **`> 5` 回** | PR 作成前の `node scripts/check-pr-ready.mjs` の徹底、`AGENTS.md`（CI）の「最大 3 往復」収束規則の適用、投機的な指摘が原因なら `.github/copilot-instructions.md` の判定基準の補強 |
 
 ---
 
 ## Step 3. 日常予防ルールの遵守監査
 
-`audit-velocity.mjs` の `violations` 出力および GitHub PR 履歴から、以下の 6 原則の逸脱有無を検査する。
+`audit-velocity.mjs` の `violations` 出力および GitHub PR 履歴から、以下の 7 原則の逸脱有無を検査する。
 
 1. **`autotests_not_disabled` / `excess_test_targets`**: ルート `Cargo.toml` で `autotests = false` が維持され、`[[test]]` ターゲット数が上限（12 個）以内に収まっていること。
 2. **`unregistered_integration_test`**: `tests/*.rs` の全統合テストファイルがいずれかの `tests/suite_*.rs` に `mod` 登録されていること。
@@ -68,6 +70,7 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 4. **`duplicate_builtin_fact_table`**: `src/kg/effects.rs`・`src/pure_rules.rs` が `crate::check::effects::builtin_facts` への委譲を維持し、独立した重複 `Builtin` 分類表を再定義していないこと。
 5. **`split_assembly_drift` / `incompleteChecks`**: 章分割ファイルと結合生成物の一致、`gen-tensor-operators.mjs --check`、`gen-docs.mjs --check`（`TSUZURI_BIN`・`target/release/tsuzuri`・`target/debug/tsuzuri` の順で解決し、未ビルド時は `incompleteChecks` として明示報告）、`check-guide-lite.mjs`、および読み取り専用の `repo-kb.mjs verify`（既存 `target/repo-kb/manifest.json` の `warnings` 0 件確認を含む）がすべて通過すること。
 6. **PR・CI ラベル運用衛生**: レビュー反復時の `[skip ci]` 付与と、変更範囲に合致した最小ラベル（`ci:targets` / `ci:windows` / `ci:vscode`）の運用が維持されていること。
+7. **PR 作成前ローカルゲートとレビュー収束**: PR 作成前に `node scripts/check-pr-ready.mjs` が通過しており、Copilot レビューが最大 3 往復で収束していること（`AGENTS.md` の CI 節。超過は Step 2 の `pr_review_rounds_*` が検出する）。
 
 ---
 

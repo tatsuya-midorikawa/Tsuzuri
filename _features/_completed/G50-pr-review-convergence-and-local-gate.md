@@ -8,13 +8,13 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G31](_completed/G31-ai-cost-metrics.md), [G42](_completed/G42-windows-run-results-cleared-early.md) |
-| 状態 | todo |
+| 関連 | [G31](G31-ai-cost-metrics.md), [G42](G42-windows-run-results-cleared-early.md) |
+| 状態 | done |
 | 起票 | 2026-12-02（PR `#174`・`#175`・`#176` の横断的リードタイム計測に基づく起票、HEAD `46b84be2`） |
 | 承認 | 不要（リポジトリ内のレビュー規約 `.github/copilot-instructions.md`・事前検証スクリプト・開発スキル文書の整備であり、言語仕様・コンパイラ出力を変更しない） |
 | 改善する劣位 | 仕様理解＋ローカル実装が 36 分で完了する一方、PR 作成後の無制限な Copilot PR レビュー反復が PR `#174` で 6 回、PR `#175` で 13 回、PR `#176` で 25 回（約 16.4 時間、全所要時間の約 90%）発生し、機能実装リードタイムの最大のボトルネックとなっている |
 | 手本にする既存実装 | `.claude/skills/dev-velocity-audit/SKILL.md`, `.claude/skills/dev-velocity-audit/scripts/audit-velocity.mjs`, `AGENTS.md`, `.github/instructions/ci.instructions.md` |
-| 主な影響ファイル | `.github/copilot-instructions.md`（新規）, `scripts/check-pr-ready.mjs`（新規）, `.claude/skills/dev-velocity-audit/SKILL.md`, `.claude/skills/dev-velocity-audit/scripts/audit-velocity.mjs`, `AGENTS.md` |
+| 主な影響ファイル | `.github/copilot-instructions.md`（新規）, `scripts/check-pr-ready.mjs`（新規）, `tests/check_pr_ready.mjs`（新規）, `scripts/check-links.mjs`, `.github/workflows/repo-kb.yml`, `.claude/skills/dev-velocity-audit/SKILL.md`, `.claude/skills/dev-velocity-audit/scripts/audit-velocity.mjs`, `AGENTS.md` |
 | 計測対象 | PR 1 件あたりの Copilot PR レビュー往復回数（現状 6〜25 回 → 目標 1〜3 回以内）、および PR オープンから `main` マージまでの総所要時間 |
 
 ## 実装者向け早見
@@ -49,6 +49,16 @@
   1. リポジトリに `.github/copilot-instructions.md` が存在せず、Copilot Code Review に Tsuzuri の設計原則（最小差分・YAGNI・上限付き構造の不変条件・チケット完了移動タイミング）が伝達されていない。
   2. PR オープン前に変更領域に応じた必須ローカル検査（`repo-kb`・`check-guide-lite`・`check-links`・対象サブシステムの lint/test）を一括検証する単一ゲートコマンドがない。
   3. `dev-velocity-audit` に PR あたりのレビュー反復回数監視指標（Watch / Trigger）が含まれていない。
+
+## 着手時の確認と実装記録（2026-12-03、`main` の `8e7debc0`）
+
+- 着手条件の確認: `gh pr view <番号> --json reviews` で数えた Copilot のレビューは PR `#174` が 6 回、`#175` が 13 回、`#176` が 25 回（起票時の値と一致）。インラインの指摘は `#174` が 6 件、`#175` が 15 件、`#176` が 167 件。`#176` の指摘の多くは、前の往復の指摘に応じて足した防御コード（一時ディレクトリの探査ファイル、時計の精度の探査、監視対象の走査）に対する派生の指摘で、起票時の分析（新規コードへの指摘の連鎖）と合う。`#174`・`#175` の指摘は実害のある不具合（リンクエラー、MinGW のリンカー引数、テストの破損）が中心だった。
+- `gh pr list --json reviews` は PR 1 件につき先頭 100 件のレビューで止まる（`#176` は 192 件のうち Copilot の 13 回しか数えない）。`audit-velocity.mjs` は PR ごとに `gh pr view <番号> --json reviews` を呼ぶ。作者の返信は作者自身のレビューになるので、`copilot-pull-request-reviewer` で始まる login だけを数える。
+- 出力の名前: JSON は既存の camelCase に合わせ、PR ごとが `github.recentPrs[].reviewRounds`、集計が `github.prReviewRounds`（`reviewedPrs`・`median`・`max`。Copilot のレビューを 1 回以上受けた PR だけで計算し、無ければ `null`）。判定は中央値で、Watch が `pr_review_rounds_watch`（`> 3`）、Trigger が `pr_review_rounds_exceeded`（`> 5`）。レビューの取得に失敗したときは `incompleteChecks` の `github_pr_reviews_unavailable`。2026-12-03 の実測は中央値 6・最大 25 で、Trigger が発火する（このチケットの対象そのもの）。
+- `check-pr-ready.mjs` の変更ファイルは、`<base>...HEAD` に加えて、ステージ済み・未ステージ・未追跡のファイルも含める（コミット前にも使えるようにするため）。`--list` は選んだ検査を実行せずに表示する。リンクの検査は既存の `scripts/check-links.mjs --into` に、変更・移動・削除した Markdown を渡す（チケットを `_completed/` へ移した後に残る古いリンクと、見出しの改名で切れたリンクを検出する）。生成文書の検査（`gen-docs.mjs --check`・`check-cli-docs.mjs`）は、古い release binary を読まないよう、dev binary を `cargo build --locked` で最新にしてから `TSUZURI_BIN` で渡す（`TSUZURI_BIN` を指定すればそれを使う）。Rust のテストと end-to-end の suite は実行しない（`AGENTS.md` の T1・T2）。
+- 同じ PR で直した既存不具合: `scripts/check-links.mjs` が `<a id="...">` の明示アンカーをリンク先と認めず、`--into docs/language.md` が `#objective-c-の例外の境界` の 2 件を誤って報告した（既定の `--into docs/benchmarks.md` では現れない）。ゲートが変更した文書を `--into` に渡すと、`docs/language.md` を変える PR がすべて落ちるので、明示アンカーを認めた（`tests/check_links.mjs` に回帰テスト）。
+- レビュー第 1 回（2026-12-03）で直した点: 明示アンカーはコードフェンスの外だけを数える。`check-links.mjs` の検査元は、追跡・未追跡の実在する Markdown にした（`git rm` せずに消したファイルが索引に残り、読み込みで異常終了していた）。ゲートの選択に、ワークスペースのメンバーの `Cargo.toml`（Rust の lint）、ルートの `Cargo.*`（生成文書・CLI 文書の検査。`check-cli-docs.mjs` が版を照合する）、`scripts/gen-tensor-operators.mjs`（`--check`）、`gen-docs`・`check-cli-docs`・`slot` の suite を足した。
+- テスト: `tests/check_pr_ready.mjs`（変更パターンごとの選択、manifest の警告、git の変更ファイル、終了コード）を足し、すべての PR で動く `repo-kb.yml` に登録した。`audit-velocity.test.mjs` に往復回数の集計・Watch・Trigger・取得失敗のテストを足した。
 
 ## 変えてはいけない意味
 
@@ -93,9 +103,9 @@
 
 ## 受け入れ条件
 
-- [ ] `.github/copilot-instructions.md` が配置され、Tsuzuri の不変条件と PR レビュー判定基準が明文化されている。
-- [ ] `node scripts/check-pr-ready.mjs` が変更ファイルに応じた必須検査を実行し、異常時に非ゼロ終了コードを返す。
-- [ ] `audit-velocity.mjs --with-github --json` が PR レビュー反復回数を出力し、`repo-kb`・`check-guide-lite`・`check-links` がすべて警告ゼロで通過する。
+- [x] `.github/copilot-instructions.md` が配置され、Tsuzuri の不変条件と PR レビュー判定基準が明文化されている。
+- [x] `node scripts/check-pr-ready.mjs` が変更ファイルに応じた必須検査を実行し、異常時に非ゼロ終了コードを返す。
+- [x] `audit-velocity.mjs --with-github --json` が PR レビュー反復回数を出力し、`repo-kb`・`check-guide-lite`・`check-links` がすべて警告ゼロで通過する。
 
 ## 落とし穴
 
