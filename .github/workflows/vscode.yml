@@ -7,6 +7,15 @@ name: Tsuzuri IDE
 
 on:
   workflow_dispatch:
+    inputs:
+      integration_runs:
+        description: 'Consecutive runs per integration suite on win32-x64'
+        required: false
+        type: choice
+        options:
+          - '1'
+          - '5'
+        default: '1'
   pull_request:
     types: [opened, reopened, synchronize, labeled]
   push:
@@ -64,7 +73,7 @@ jobs:
             llvm_installer: LLVM-21.1.8-woa64.exe
             llvm_sha256: 1a770a49460b73667c1750b79f90e7027ead468f966c5d30e180cae19f61d91e
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.target == 'win32-x64' && inputs.integration_runs != '' && inputs.integration_runs != '1' && 90 || 60 }}
     defaults:
       run:
         working-directory: vsc
@@ -171,14 +180,30 @@ jobs:
         run: xvfb-run -a npm test
       - name: VS Code integration on Windows and macOS
         if: runner.os != 'Linux'
-        run: npm test
+        env:
+          INTEGRATION_RUNS: ${{ matrix.target == 'win32-x64' && inputs.integration_runs || '1' }}
+        run: |
+          runs="${INTEGRATION_RUNS:-1}"
+          if [ "$runs" != "1" ] && [ "$runs" != "5" ]; then echo "Invalid integration_runs: $runs (expected 1 or 5)" >&2; exit 1; fi
+          for ((i = 1; i <= runs; i++)); do
+            echo "=== npm test ($i/$runs) ==="
+            npm test
+          done
       - run: npm run vsix
       - name: Installed VSIX integration on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:installed
       - name: Installed VSIX integration on Windows and macOS
         if: runner.os != 'Linux'
-        run: npm run test:installed
+        env:
+          INTEGRATION_RUNS: ${{ matrix.target == 'win32-x64' && inputs.integration_runs || '1' }}
+        run: |
+          runs="${INTEGRATION_RUNS:-1}"
+          if [ "$runs" != "1" ] && [ "$runs" != "5" ]; then echo "Invalid integration_runs: $runs (expected 1 or 5)" >&2; exit 1; fi
+          for ((i = 1; i <= runs; i++)); do
+            echo "=== npm run test:installed ($i/$runs) ==="
+            npm run test:installed
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: tsuzuri-${{ matrix.target }}

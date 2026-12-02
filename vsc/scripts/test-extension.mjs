@@ -69,7 +69,7 @@ try {
     vscodeExecutablePath: executable,
     extensionDevelopmentPath: developmentPath,
     extensionTestsPath: path.join(extension, 'out', 'test', 'extension.test.js'),
-    extensionTestsEnv: { TSUZURI_TEST_PROJECT: project, TSUZURI_TEST_OTHER: other, TSUZURI_TEST_PACKAGES: packages, TSUZURI_TEST_LOOSE: loose, TSUZURI_TEST_LOOSE2: loose2, TSUZURI_TEST_INSTALLED: process.argv.includes('--installed') ? '1' : '0' },
+    extensionTestsEnv: { TSUZURI_TEST_PROJECT: project, TSUZURI_TEST_OTHER: other, TSUZURI_TEST_PACKAGES: packages, TSUZURI_TEST_LOOSE: loose, TSUZURI_TEST_LOOSE2: loose2, TSUZURI_TEST_INSTALLED: process.argv.includes('--installed') ? '1' : '0', TSUZURI_TRACE_WORKFLOW: '1' },
     launchArgs: [workspace, '--extensions-dir', extensions, '--user-data-dir', userData, '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust', '--disable-gpu', '--no-sandbox'],
   });
 } finally {

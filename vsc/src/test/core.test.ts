@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -603,6 +603,68 @@ test('compiler byte offsets become the positions of the text that VS Code shows'
 	assert.deepEqual(at('a\u00e9b', 2), [0, 1]);
 	assert.deepEqual(at('ab\nc', 99), [1, 1]);
 	assert.deepEqual(at('ab', -5), [0, 0]);
+});
+
+test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX status-change times', () => {
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'win32'), 1000);
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'linux'), 2500);
+	assert.equal(stampedFileTime({ mtimeMs: 1000.9, ctimeMs: 2500.4 }, 'darwin'), 2500);
+	assert.ok(isMissingError(Object.assign(new Error('gone'), { code: 'ENOENT' })));
+	assert.ok(isMissingError(Object.assign(new Error('not dir'), { code: 'ENOTDIR' })));
+	assert.ok(!isMissingError(Object.assign(new Error('denied'), { code: 'EACCES' })));
+	assert.ok(!isMissingError(new Error('plain')));
+	const packages = new Set(['/w/.deps/lib', '/w/app/.deps/nested', 'c:\\w\\.deps\\lib']);
+	assert.ok(affectsPackage('/w', '/w/.deps/lib/Calc.tz', dir => packages.has(dir), 'linux'));
+	assert.ok(affectsPackage('/w/app', '/w/app/.deps/nested/Calc.tz', dir => packages.has(dir), 'linux'));
+	assert.ok(affectsPackage('/w/app', '/w/app/.deps/nested', dir => packages.has(dir), 'linux'));
+	assert.ok(affectsPackage('c:\\w', 'C:\\w\\.deps\\lib\\Calc.tz', dir => packages.has(dir.toLowerCase()), 'win32'));
+	assert.ok(!affectsPackage('/w', '/w/.tsuzuri/cache.toml', dir => packages.has(dir), 'linux'));
+	assert.ok(!affectsPackage('/w/app', '/w/app/.scratch/example/Main.tz', dir => packages.has(dir), 'linux'));
+	assert.ok(!affectsPackage('/w', '/w/.deps/lib/.hidden/Scratch.tz', dir => packages.has(dir), 'linux'));
+	assert.ok(!affectsPackage('/w', '/w/.deps/lib/target/tz/kg/nodes.jsonl', dir => packages.has(dir), 'linux'));
+	assert.ok(affectsRoot('/w/app', '/w/app/x\\.scratch/Main.tz', 'linux'));
+	assert.ok(affectsPackage('/w/app', '/w/app/x\\.scratch/Main.tz', dir => packages.has(dir), 'linux'));
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0-dev"\nedition = "2028"\n\n[dependencies]\nlib = { path = "../.deps/lib" }\nnested = { path = ".deps/nested", native = true, capabilities = ["stdio", "fs"] } # comment\ngitdep = { git = "https://example.com/r.git", rev = "0123456789abcdef0123456789abcdef01234567" }\n\n[wasm]\nstack-size = "0"\nmax-memory = "64MiB"\n\n[windows]\nsubsystem = "windows"\n\n[macos]\nmin_version = "12.000000"\n'),
+		['../.deps/lib', '.deps/nested'],
+	);
+	// Invalid dependency declarations (`typo = true`, invalid `rev`, missing `version`, invalid `subsystem`, rooted paths, unknown sections) are rejected.
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib", typo = true }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\n[dependencies]\nlib = { path = ".scratch/lib" }\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\n[windows]\nsubsystem = "bogus"\n'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "/abs/lib" }\n', 'linux'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "C:\\\\abs\\\\lib" }\n', 'win32'), []);
+	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ndrive = { path = "C:lib" }\n', 'win32'), []);
+	// On POSIX, `C:lib` is a valid relative path (`src/package.rs:1933–1938`) and must not reject sibling hidden dependencies.
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ncol = { path = "C:lib" }\nhidden = { path = "../.deps/lib" }\n', 'linux'),
+		['C:lib', '../.deps/lib'],
+	);
+	// Trailing `.` in `[macos] resources = ["assets/."]` matches Rust `Path::file_name()` (`Some("assets")`) without rejecting dependencies, while `"assets/.."` is rejected.
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/."]\n', 'darwin'),
+		['../.deps/lib'],
+	);
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/.."]\n', 'darwin'),
+		[],
+	);
+	// Non-ASCII letters (`Ä.txt` vs `ä.txt`) are distinct under Rust ASCII-only case folding (`src/package.rs:247–253`).
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/Ä.txt", "assets/ä.txt"]\n', 'darwin'),
+		['../.deps/lib'],
+	);
+	assert.deepEqual(
+		manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nhidden = { path = "../.deps/lib" }\n[macos]\nresources = ["assets/Foo.txt", "assets/foo.txt"]\n', 'darwin'),
+		[],
+	);
+	// Trailing bare `\r` on the final line and U+2028 / U+2029 inside section-header comments match `src/package.rs`.
+	assert.deepEqual(
+		manifestPathDependencies('[package] # header comment \u2028\u2029 ok\nname = "app"\r\nversion = "0.1.0"\n[dependencies] # \u2028\nhidden = { path = "../.deps/lib" }\r', 'linux'),
+		['../.deps/lib'],
+	);
+	assert.deepEqual(manifestPathDependencies('[dependencies]\nlib = { path = "../lib" }\n'), []);
 });
 
 test('a run result duplicates a language server diagnostic of the same code that starts at the same position', () => {
