@@ -411,17 +411,67 @@ function validRelativeDepPath(depPath: string): boolean {
 		&& !/^[A-Za-z]:/.test(depPath);
 }
 
+function validSemver(version: string): boolean {
+	const parts = version.split('.');
+	if (parts.length !== 3) { return false; }
+	return parts.every(part => /^(?:0|[1-9][0-9]*)$/.test(part) && (() => {
+		try { return BigInt(part) <= 18446744073709551615n; } catch { return false; }
+	})());
+}
+
+function validGitUrl(url: string): boolean {
+	if (url.length > 2048) { return false; }
+	const rest = url.startsWith('https://') && !url.startsWith('https:///')
+		? url.slice('https://'.length)
+		: url.startsWith('file:///')
+			? url.slice('file:///'.length)
+			: '';
+	if (!rest) { return false; }
+	for (let i = 0; i < url.length; i++) {
+		const code = url.charCodeAt(i);
+		if (code < 0x21 || code > 0x7e || '@?#\\'.includes(url[i])) { return false; }
+	}
+	return true;
+}
+
+function validGitRev(rev: string): boolean {
+	return /^[0-9a-f]{40}$/.test(rev);
+}
+
+function finishManifestLine(cursor: { rest: string }): boolean {
+	const tail = cursor.rest.replace(/^[ \t]+/, '');
+	return !tail || tail.startsWith('#');
+}
+
+function parseManifestStringArray(cursor: { rest: string }): string[] | undefined {
+	if (!takeManifestToken(cursor, '[')) { return undefined; }
+	const values: string[] = [];
+	while (!takeManifestToken(cursor, ']')) {
+		const val = parseManifestString(cursor);
+		if (val === undefined) { return undefined; }
+		values.push(val);
+		if (!takeManifestToken(cursor, ',') && !cursor.rest.replace(/^[ \t]+/, '').startsWith(']')) { return undefined; }
+	}
+	return values;
+}
+
 /**
  * Extracts validated relative `path = "..."` entries from the `[dependencies]` section of a `Tsuzuri.toml` manifest,
- * matching the syntax and validation rules of `src/package.rs` so rejected declarations (`typo = true`, rooted paths,
- * duplicate keys, invalid section order) never widen watcher exclusions.
+ * matching the syntax and validation rules of `src/package.rs` so manifests rejected by the compiler (missing required
+ * `[package]` fields, malformed `git`/`version` dependencies, `typo = true`, rooted paths, invalid sections) return `[]`.
  */
 export function manifestPathDependencies(manifestText: string): string[] {
 	if (Buffer.byteLength(manifestText, 'utf8') > 1024 * 1024) { return []; }
 	const found: string[] = [];
 	const seenSections = new Set<string>();
+	const packageFields = new Map<string, string>();
+	const sectionKeys = new Map<string, Set<string>>();
 	const seenDeps = new Set<string>();
 	let currentSection = '';
+	let registryHasIndex = false;
+	let capabilitiesHasAllow = false;
+	let macosTimestamp = false;
+	let macosSignIdentity: string | undefined;
 	for (const rawLine of manifestText.split(/\r?\n/)) {
 		const trimmed = rawLine.replace(/^[ \t]+/, '');
 		if (!trimmed || trimmed.startsWith('#')) { continue; }
@@ -432,48 +482,135 @@ export function manifestPathDependencies(manifestText: string): string[] {
 			if (!validManifestSections.has(section) || seenSections.has(section)) { return []; }
 			if (seenSections.size === 0 && section !== 'package') { return []; }
 			seenSections.add(section);
+			sectionKeys.set(section, new Set<string>());
 			currentSection = section;
 			continue;
 		}
 		if (!currentSection) { return []; }
-		if (currentSection !== 'dependencies') { continue; }
 		const cursor = { rest: trimmed };
-		const depName = parseManifestKey(cursor);
-		if (!depName || !validDependencyName(depName) || seenDeps.has(depName)) { return []; }
-		seenDeps.add(depName);
-		if (seenDeps.size > 1024 || !takeManifestToken(cursor, '=') || !takeManifestToken(cursor, '{')) { return []; }
-		const form = parseManifestKey(cursor);
-		if (form === 'path') {
-			if (!takeManifestToken(cursor, '=')) { return []; }
-			const depPath = parseManifestString(cursor);
-			if (depPath === undefined || !validRelativeDepPath(depPath)) { return []; }
-			if (takeManifestToken(cursor, ',')) {
-				const extraKey = parseManifestKey(cursor);
-				if (extraKey === 'native') {
-					if (!takeManifestToken(cursor, '=')) { return []; }
-					const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
-					if (!boolMatch) { return []; }
-					cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
-					if (takeManifestToken(cursor, ',')) {
-						if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+		const key = parseManifestKey(cursor);
+		if (!key || !takeManifestToken(cursor, '=')) { return []; }
+		if (currentSection === 'package') {
+			if (!['name', 'version', 'namespace', 'edition'].includes(key) || packageFields.has(key)) { return []; }
+			const val = parseManifestString(cursor);
+			if (!val || !finishManifestLine(cursor)) { return []; }
+			packageFields.set(key, val);
+		} else if (currentSection === 'dependencies') {
+			if (!validDependencyName(key) || seenDeps.has(key) || !takeManifestToken(cursor, '{')) { return []; }
+			seenDeps.add(key);
+			if (seenDeps.size > 1024) { return []; }
+			const form = parseManifestKey(cursor);
+			if (form === 'path') {
+				if (!takeManifestToken(cursor, '=')) { return []; }
+				const depPath = parseManifestString(cursor);
+				if (depPath === undefined || !validRelativeDepPath(depPath)) { return []; }
+				if (takeManifestToken(cursor, ',')) {
+					const extraKey = parseManifestKey(cursor);
+					if (extraKey === 'native') {
+						if (!takeManifestToken(cursor, '=')) { return []; }
+						const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
+						if (!boolMatch) { return []; }
+						cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
+						if (takeManifestToken(cursor, ',')) {
+							if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+						}
+					} else if (extraKey === 'capabilities') {
+						if (!parseManifestCapabilities(cursor)) { return []; }
+					} else {
+						return [];
 					}
-				} else if (extraKey === 'capabilities') {
-					if (!parseManifestCapabilities(cursor)) { return []; }
+				}
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+				found.push(depPath);
+			} else if (form === 'git') {
+				if (!takeManifestToken(cursor, '=')) { return []; }
+				const url = parseManifestString(cursor);
+				if (!url || !validGitUrl(url) || !takeManifestToken(cursor, ',') || parseManifestKey(cursor) !== 'rev' || !takeManifestToken(cursor, '=')) {
+					return [];
+				}
+				const rev = parseManifestString(cursor);
+				if (!rev || !validGitRev(rev)) { return []; }
+				if (takeManifestToken(cursor, ',')) {
+					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+				}
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+			} else if (form === 'version') {
+				if (!takeManifestToken(cursor, '=')) { return []; }
+				const ver = parseManifestString(cursor);
+				if (!ver || !validSemver(ver)) { return []; }
+				if (takeManifestToken(cursor, ',')) {
+					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+				}
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+			} else {
+				return [];
+			}
+		} else {
+			const keysInSection = sectionKeys.get(currentSection)!;
+			if (keysInSection.has(key)) { return []; }
+			keysInSection.add(key);
+			if (currentSection === 'wasm') {
+				if (key !== 'max-memory' && key !== 'stack-size') { return []; }
+				const val = parseManifestString(cursor);
+				if (!val || !/^[0-9]+(?:KiB|MiB|GiB)?$/.test(val) || !finishManifestLine(cursor)) { return []; }
+			} else if (currentSection === 'registry') {
+				const val = parseManifestString(cursor);
+				if (!val || !finishManifestLine(cursor)) { return []; }
+				if (key === 'index') {
+					if (!validGitUrl(val)) { return []; }
+					registryHasIndex = true;
+				} else if (key === 'rev') {
+					if (!validGitRev(val)) { return []; }
 				} else {
 					return [];
 				}
+			} else if (currentSection === 'capabilities') {
+				if (key !== 'allow') { return []; }
+				cursor.rest = `= ${cursor.rest}`;
+				if (!parseManifestCapabilities(cursor) || !finishManifestLine(cursor)) { return []; }
+				capabilitiesHasAllow = true;
+			} else if (currentSection === 'native') {
+				if (!['link', 'libraries', 'search', 'frameworks', 'framework_search', 'rpath'].includes(key)) { return []; }
+				if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+			} else if (currentSection === 'windows') {
+				if (!['subsystem', 'manifest', 'icon', 'version', 'resources'].includes(key)) { return []; }
+				if (key === 'resources') {
+					if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+				} else {
+					if (parseManifestString(cursor) === undefined || !finishManifestLine(cursor)) { return []; }
+				}
+			} else if (currentSection === 'macos') {
+				if (!['min_version', 'bundle_id', 'name', 'version', 'build', 'icon', 'resources', 'embed', 'info_plist', 'category', 'ui_element', 'sign_identity', 'entitlements', 'hardened_runtime', 'timestamp'].includes(key)) {
+					return [];
+				}
+				if (key === 'ui_element' || key === 'hardened_runtime' || key === 'timestamp') {
+					const boolMatch = /^(true|false)(?=[ \t#]|$)/.exec(cursor.rest.replace(/^[ \t]+/, ''));
+					if (!boolMatch) { return []; }
+					if (key === 'timestamp' && boolMatch[1] === 'true') { macosTimestamp = true; }
+					cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
+					if (!finishManifestLine(cursor)) { return []; }
+				} else if (key === 'resources' || key === 'embed') {
+					if (!parseManifestStringArray(cursor) || !finishManifestLine(cursor)) { return []; }
+				} else {
+					const val = parseManifestString(cursor);
+					if (val === undefined || !finishManifestLine(cursor)) { return []; }
+					if (key === 'sign_identity') { macosSignIdentity = val; }
+				}
 			}
-			if (!takeManifestToken(cursor, '}')) { return []; }
-			const tail = cursor.rest.replace(/^[ \t]+/, '');
-			if (tail && !tail.startsWith('#')) { return []; }
-			found.push(depPath);
-		} else if (form === 'git' || form === 'version') {
-			if (!/\}[ \t]*(?:#.*)?$/.test(cursor.rest)) { return []; }
-		} else {
-			return [];
 		}
 	}
-	return seenSections.has('package') ? found : [];
+	if (!seenSections.has('package')) { return []; }
+	if (seenSections.has('registry') && !registryHasIndex) { return []; }
+	if (seenSections.has('capabilities') && !capabilitiesHasAllow) { return []; }
+	if (macosTimestamp && (!macosSignIdentity || macosSignIdentity === '-')) { return []; }
+	const pkgName = packageFields.get('name');
+	const pkgVersion = packageFields.get('version');
+	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion || !validSemver(pkgVersion)) { return []; }
+	const pkgEdition = packageFields.get('edition');
+	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027') { return []; }
+	const pkgNamespace = packageFields.get('namespace');
+	if (pkgNamespace !== undefined && !isNamespace(pkgNamespace)) { return []; }
+	return found;
 }
 
 /**

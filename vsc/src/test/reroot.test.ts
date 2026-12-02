@@ -787,6 +787,30 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceChange(peerOnlyCalc);
 			assert.equal(diagnostics.get(appMain)?.length, 1); // `app` ignores `.deps/peeronly`!
 			assert.equal(diagnostics.get(libCalc), undefined); // `peerApp`'s external result IS cleared!
+			// Also verify `EACCES` stat error AND deletion under `app/.deps/peeronly` leave `app`'s local diagnostics intact:
+			stats.set(peerOnlyCalc, Object.assign(new Error('denied'), { code: 'EACCES' }));
+			await emitSourceChange(peerOnlyCalc);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			stats.delete(peerOnlyCalc);
+			const appWatcherPeerOnly = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!;
+			appWatcherPeerOnly.deleted.forEach(fn => fn({ fsPath: peerOnlyCalc, scheme: 'file' }));
+			removalsWatcher.deleted.forEach(fn => fn({ fsPath: peerOnlyCalc, scheme: 'file' }));
+			await settle();
+			assert.equal(diagnostics.get(appMain)?.length, 1);
+			// Verify `onDidChange` (not only `onDidCreate`) on a file absent from the snapshot clears diagnostics, and
+			// duplicate deletion notifications across watchers do NOT drop a new run started between the two callbacks!
+			const appChangedAbsent = `${app}${sep}AbsentReportedAsChange.tz`;
+			stats.set(appChangedAbsent, { mtimeMs: 500, ctimeMs: 1250 });
+			await emitSourceChange(appChangedAbsent);
+			assert.equal(diagnostics.get(appMain), undefined);
+			stats.delete(appChangedAbsent);
+			appWatcherPeerOnly.deleted.forEach(fn => fn({ fsPath: appChangedAbsent, scheme: 'file' }));
+			await settle();
+			const startBetweenDeletes = await workflow.begin([app]);
+			removalsWatcher.deleted.forEach(fn => fn({ fsPath: appChangedAbsent, scheme: 'file' }));
+			await settle();
+			await workflow.publishDiagnostics(app, rootDiag, startBetweenDeletes);
+			assert.equal(diagnostics.get(appMain)?.length, 1);
 			diagnostics.delete(appMain);
 			manifests.set(peerToml.toLowerCase(), '[package]\nname = "peer"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../lib" }\n');
 			const rootUnderTsuzuriDir = platform === 'win32' ? 'c:\\work\\.tsuzuri\\proj' : '/work/.tsuzuri/proj';

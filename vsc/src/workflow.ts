@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, mkdtempSync, openSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, open as fsOpen, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -9,12 +9,15 @@ import { runCompiler, toolchain } from './toolchain';
 
 const clockProbeByte = Buffer.of(0);
 const ignoredScanDirs = new Set(['.git', '.tsuzuri', '.vscode-test']);
+const maxManifestBytes = 1024 * 1024;
+const maxFingerprintBytes = 16 * 1024 * 1024;
+const emptyMemberSet: ReadonlySet<string> = new Set<string>();
 
 /** Overrides for unit tests of `registerWorkflow`. */
 export interface WorkflowEnvironment {
 	platform?: string;
 	now?: () => number;
-	statFile?: (file: string) => Promise<{ mtimeMs: number; ctimeMs: number }>;
+	statFile?: (file: string) => Promise<{ mtimeMs: number; ctimeMs: number; size?: number }>;
 	fileVersion?: (file: string) => string | undefined | Promise<string | undefined>;
 	readManifest?: (manifestFile: string) => string | undefined | Promise<string | undefined>;
 	readDirectory?: (directory: string) => Promise<{ name: string; kind: 'file' | 'directory' | 'other' }[]>;
@@ -29,14 +32,18 @@ export interface RunSnapshot {
 	childDirs: Map<string, Set<string>>;
 	skippedDirs: Set<string>;
 	timesAtStart: Map<string, number>;
+	sizesAtStart: Map<string, number>;
 	versionsAtStart: Map<string, string>;
+	capturedAtSeq: Map<string, number>;
 }
 
 export interface WriteEventRecord {
 	file: string;
 	time: number;
+	size?: number;
 	kind: 'create' | 'change';
 	version?: string;
+	completedSeq: number;
 	detail: string;
 }
 
@@ -183,16 +190,55 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const readFileVersion = async (file: string): Promise<string | undefined> => {
 		if (env.fileVersion) { return env.fileVersion(file); }
+		let handle;
 		try {
-			const bytes = await readFile(file);
-			return `${bytes.length}:${createHash('sha256').update(bytes).digest('hex')}`;
+			const meta = await lstat(file);
+			if (!meta.isFile() || meta.size > maxFingerprintBytes) { return undefined; }
+			handle = await fsOpen(file, 'r');
+			const openedMeta = await handle.stat();
+			if (!openedMeta.isFile() || openedMeta.size > maxFingerprintBytes) { return undefined; }
+			const hash = createHash('sha256');
+			const buf = Buffer.allocUnsafe(65536);
+			let total = 0;
+			for (;;) {
+				const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+				if (bytesRead <= 0) { break; }
+				total += bytesRead;
+				if (total > maxFingerprintBytes) { return undefined; }
+				hash.update(buf.subarray(0, bytesRead));
+			}
+			return `${total}:${hash.digest('hex')}`;
 		} catch {
 			return undefined;
+		} finally {
+			await handle?.close().catch(() => undefined);
 		}
 	};
 	const readManifestText = async (manifestPath: string): Promise<string | undefined> => {
 		if (env.readManifest) { return env.readManifest(manifestPath); }
-		try { return await readFile(manifestPath, 'utf8'); } catch { return undefined; }
+		let handle;
+		try {
+			const meta = await lstat(manifestPath);
+			if (!meta.isFile() || meta.isSymbolicLink() || meta.size > maxManifestBytes) { return undefined; }
+			handle = await fsOpen(manifestPath, 'r');
+			const openedMeta = await handle.stat();
+			if (!openedMeta.isFile() || openedMeta.size > maxManifestBytes) { return undefined; }
+			const chunks: Buffer[] = [];
+			const buf = Buffer.allocUnsafe(Math.min(65536, Math.max(1, openedMeta.size + 1)));
+			let total = 0;
+			for (;;) {
+				const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+				if (bytesRead <= 0) { break; }
+				total += bytesRead;
+				if (total > maxManifestBytes) { return undefined; }
+				chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+			}
+			return Buffer.concat(chunks, total).toString('utf8');
+		} catch {
+			return undefined;
+		} finally {
+			await handle?.close().catch(() => undefined);
+		}
 	};
 	let refreshQueue: Promise<void> = Promise.resolve();
 	let coalescedBackgroundRefresh: Promise<void> | undefined;
@@ -299,7 +345,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		if (!set) { childDirs.set(parentKey, set = new Set<string>()); }
 		set.add(childKey);
 	};
-	const scanBaseInto = async (base: string, snap: RunSnapshot, deletions?: ReadonlySet<string>) => {
+	const scanBaseInto = async (base: string, snap: RunSnapshot, deletions?: ReadonlySet<string>, sourcesOnly = false) => {
+		const acceptsFile = (candidate: string) => sourcesOnly ? /\.(?:tz|tt|tc)$/.test(candidate) : projectFile(candidate);
 		if (env.listFiles) {
 			const raw = await env.listFiles(base);
 			const normalized = Array.isArray(raw) ? { files: raw, complete: true, scannedDirs: undefined, childDirs: undefined, skippedDirs: undefined } : raw;
@@ -338,10 +385,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			for (const d of ignoredScanDirs) { snap.skippedDirs.add(memberKey(paths.join(base, d))); }
 			snap.skippedDirs.add(memberKey(paths.join(base, 'target', 'tz', 'kg')));
 			for (const file of normalized.files) {
+				if (!acceptsFile(file)) { continue; }
 				const key = memberKey(file);
 				snap.files.add(key);
 				snap.rawFiles.set(key, file);
-				if (!deletions || !isDeletedInSet(deletions, key)) { knownMembers.add(key); }
+				if (!deletions || !isDeletedInSet(deletions, key)) { addKnownMember(key, file); }
 			}
 			return;
 		}
@@ -401,10 +449,10 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 							continue;
 						}
 						children.push([child, depth + 1]);
-					} else if (entry.kind === 'file' && projectFile(child) && affectsPackage(base, child, isAllowedPackage, platform)) {
+					} else if (entry.kind === 'file' && acceptsFile(child) && affectsPackage(base, child, isAllowedPackage, platform)) {
 						snap.files.add(childKey);
 						snap.rawFiles.set(childKey, child);
-						if (!deletions || !isDeletedInSet(deletions, childKey)) { knownMembers.add(childKey); }
+						if (!deletions || !isDeletedInSet(deletions, childKey)) { addKnownMember(childKey, child); }
 					}
 				}
 				return children;
@@ -476,10 +524,33 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * tombstones are retained only while an asynchronous scan is actively running and discarded immediately when it ends.
 	 */
 	const knownMembers = new Set<string>();
+	const knownMembersByRoot = new Map<string, Set<string>>();
 	const knownRawPaths = new Map<string, string>();
+	const activeDeletedPaths = new Set<string>();
 	const activeScanDeletions = new Set<Set<string>>();
 	const pendingScans = new Set<Promise<unknown>>();
 	const inFlightRuns = new Set<WeakRef<RunStart>>();
+	let observationSeq = 0;
+	const clearActiveDeletedForExisting = (key: string) => {
+		activeDeletedPaths.delete(key);
+		for (const deletedPath of [...activeDeletedPaths]) {
+			if (inRoot(deletedPath, key, platform) || inRoot(key, deletedPath, platform)) {
+				activeDeletedPaths.delete(deletedPath);
+			}
+		}
+	};
+	const addKnownMember = (key: string, rawPath: string) => {
+		knownMembers.add(key);
+		knownRawPaths.set(key, rawPath);
+		clearActiveDeletedForExisting(key);
+		for (const root of roots.keys()) {
+			if (inRoot(root, rawPath, platform) && affectsPackage(root, rawPath, isAllowedForRoot(root), platform)) {
+				let set = knownMembersByRoot.get(memberKey(root));
+				if (!set) { knownMembersByRoot.set(memberKey(root), set = new Set<string>()); }
+				set.add(key);
+			}
+		}
+	};
 	const trackScan = <T>(task: Promise<T>): Promise<T> => {
 		pendingScans.add(task);
 		void task.finally(() => pendingScans.delete(task));
@@ -517,25 +588,34 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		childDirs: new Map<string, Set<string>>([...(seed?.childDirs ?? [])].map(([k, v]) => [k, new Set<string>(v)])),
 		skippedDirs: new Set<string>(seed?.skippedDirs),
 		timesAtStart: new Map<string, number>(seed?.timesAtStart),
+		sizesAtStart: new Map<string, number>(seed?.sizesAtStart),
 		versionsAtStart: new Map<string, string>(seed?.versionsAtStart),
+		capturedAtSeq: new Map<string, number>(seed?.capturedAtSeq),
 	});
-	const recordSnapshotStamps = async (snap: RunSnapshot) => {
+	const recordSnapshotStamps = async (snap: RunSnapshot, boundaryTime: number) => {
 		const entries = [...snap.rawFiles.entries()];
-		for (let i = 0; i < entries.length; i += 64) {
-			const slice = entries.slice(i, i + 64);
+		// Bound concurrency to 8 so fingerprinting never holds 64 buffers in memory at once, and only compute SHA-256 content
+		// hashes for files near the run boundary (`|boundary - fileTime| <= 5000` or stubbed tests), using `(time, size)` for
+		// older untouched files.
+		for (let i = 0; i < entries.length; i += 8) {
+			const slice = entries.slice(i, i + 8);
 			await Promise.all(slice.map(async ([key, rawPath]) => {
-				knownRawPaths.set(key, rawPath);
+				addKnownMember(key, rawPath);
 				if (snap.timesAtStart.has(key)) { return; }
+				snap.capturedAtSeq.set(key, ++observationSeq);
 				const info = await statFile(rawPath).catch(() => undefined);
 				if (!info) { return; }
 				const fileTime = stampedFileTime(info, platform);
 				snap.timesAtStart.set(key, fileTime);
-				const ver = await readFileVersion(rawPath);
-				if (ver !== undefined) { snap.versionsAtStart.set(key, ver); }
+				if (typeof info.size === 'number') { snap.sizesAtStart.set(key, info.size); }
+				if (env.fileVersion || Math.abs(boundaryTime - fileTime) <= 5000) {
+					const ver = await readFileVersion(rawPath);
+					if (ver !== undefined) { snap.versionsAtStart.set(key, ver); }
+				}
 			}));
 		}
 	};
-	const scanTrees = (bases: readonly string[], seed?: RunSnapshot): Promise<RunSnapshot> => {
+	const scanTrees = (bases: readonly string[], seed?: RunSnapshot, sourcesOnly = false): Promise<RunSnapshot> => {
 		const uniqueBases: string[] = [];
 		const seen = new Set<string>();
 		for (const base of bases) {
@@ -547,10 +627,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		return trackScan((async () => {
 			try {
 				const snap = createEmptySnapshot(seed);
-				await Promise.all(uniqueBases.map(base => scanBaseInto(base, snap, deletionsDuringScan)));
-				for (const [k, raw] of snap.rawFiles) {
-					if (!isDeletedInSet(deletionsDuringScan, k)) { knownRawPaths.set(k, raw); }
-				}
+				await Promise.all(uniqueBases.map(base => scanBaseInto(base, snap, deletionsDuringScan, sourcesOnly)));
 				return snap;
 			} finally {
 				activeScanDeletions.delete(deletionsDuringScan);
@@ -560,7 +637,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	const isCoveredBySnapshot = (snapshot: RunSnapshot | undefined, file: string): boolean => {
 		if (!snapshot) { return false; }
 		const normalizedFile = paths.normalize(file);
-		if (snapshot.timesAtStart.has(memberKey(normalizedFile))) { return true; }
+		const key = memberKey(normalizedFile);
+		// A listed file whose baseline `stat` failed (`!timesAtStart.has(key)`) is treated as uncovered so timestamp fallback applies.
+		if (snapshot.files.has(key)) { return snapshot.timesAtStart.has(key); }
 		let current = paths.dirname(normalizedFile);
 		let prevChildKey: string | undefined;
 		for (;;) {
@@ -602,16 +681,18 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	/**
 	 * Evaluates whether `event` represents a change relative to `snap` on the file's own volume:
-	 * - newly created / moved-in file absent from `snap` -> changed;
-	 * - timestamp differs from `snap.timesAtStart` (newer write OR older in-place restore!) -> changed;
+	 * - file known to be absent from `snap` (whether reported as `create` or `change`) -> changed;
+	 * - timestamp or byte size differs from `snap` (newer write OR older in-place restore!) -> changed;
 	 * - timestamp matches `snap.timesAtStart` -> changed iff content `version` differs from `snap.versionsAtStart`.
 	 */
 	const changedAgainstSnapshot = (snap: RunSnapshot, event: WriteEventRecord): boolean => {
 		const key = memberKey(event.file);
-		if (event.kind === 'create' && isNewlyCreatedAfterSnapshot(snap, event.file)) { return true; }
+		if (isNewlyCreatedAfterSnapshot(snap, event.file)) { return true; }
 		const prevTime = snap.timesAtStart.get(key);
-		if (prevTime === undefined) { return event.kind === 'create' && isNewlyCreatedAfterSnapshot(snap, event.file); }
+		if (prevTime === undefined) { return false; }
 		if (event.time !== prevTime) { return true; }
+		const prevSize = snap.sizesAtStart.get(key);
+		if (prevSize !== undefined && event.size !== undefined && event.size !== prevSize) { return true; }
 		if (event.version !== undefined) {
 			const baseVer = snap.versionsAtStart.get(key);
 			if (baseVer !== undefined && baseVer !== event.version) { return true; }
@@ -636,9 +717,22 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				knownRawPaths.delete(key);
 			}
 		}
+		for (const [rootKey, rootSet] of knownMembersByRoot) {
+			const rootRaw = [...roots.keys()].find(r => memberKey(r) === rootKey);
+			if (!rootRaw) {
+				knownMembersByRoot.delete(rootKey);
+				continue;
+			}
+			for (const key of [...rootSet]) {
+				const raw = knownRawPaths.get(key) ?? key;
+				if (!affectsPackage(rootRaw, raw, isAllowedForRoot(rootRaw), platform)) {
+					rootSet.delete(key);
+				}
+			}
+		}
 	}
 	void trackScan(refreshAllowedPackages([]).then(() =>
-		scanTrees((vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath))));
+		scanTrees((vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath), undefined, true)));
 	/**
 	 * Numbers every change. A run keeps the number reached at its saveAll (`epoch`), and a change numbered after it in
 	 * its root (or outside it, for a result there) makes its result stale.
@@ -647,19 +741,27 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	/** The number of the last removal of each root's workspace folder, so a run that started before it shows nothing. */
 	const removed = new Map<string, number>();
 	/**
-	 * Classifies and invalidates every root affected by deleting `file` BEFORE mutating `knownMembers`, so callback
-	 * ordering between per-root watchers and the workspace `removals` watcher never hides a deleted explicit dependency.
+	 * Classifies and invalidates every root affected by deleting `file` BEFORE mutating `knownMembers`, deduplicating
+	 * duplicate notifications across per-root and workspace watchers until the path is recreated.
 	 */
 	function deleted(uri: vscode.Uri) {
 		const file = uri.fsPath;
+		const deletedKey = memberKey(file);
+		if (activeDeletedPaths.has(deletedKey)) { return; }
+		if (activeDeletedPaths.size >= 1024) {
+			const oldest = activeDeletedPaths.values().next().value;
+			if (oldest) { activeDeletedPaths.delete(oldest); }
+		}
+		activeDeletedPaths.add(deletedKey);
 		const scope = containingScope(file);
-		const hadKnown = hasMembersUnder(knownMembers, file);
-		const relevantOutside = hadKnown || (scope
+		const hadKnownAny = hasMembersUnder(knownMembers, file);
+		const relevantOutside = hadKnownAny || (scope
 			? affectsPackage(scope, file, isAllowedPackage, platform)
 			: affectsRoot(paths.dirname(file), file, platform));
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
-				if (hadKnown || affectsPackage(root, file, isAllowedForRoot(root), platform)) {
+				const hadKnownForRoot = hasMembersUnder(knownMembersByRoot.get(memberKey(root)) ?? emptyMemberSet, file);
+				if (hadKnownForRoot || affectsPackage(root, file, isAllowedForRoot(root), platform)) {
 					state.changed = ++changes;
 					state.changedBy = `delete:${file}`;
 					clear(root, state, `delete-in-root file=${file} epoch=${state.changed}`);
@@ -668,9 +770,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				changedOutside(root, state, `delete:${file}`);
 			}
 		}
-		const deletedKey = memberKey(file);
 		for (const activeDeletions of activeScanDeletions) { activeDeletions.add(deletedKey); }
 		removeMembersUnder(knownMembers, file);
+		for (const rootSet of knownMembersByRoot.values()) { removeMembersUnder(rootSet, file); }
 		if (paths.basename(file).toLowerCase() === 'tsuzuri.toml') {
 			void trackScan(scheduleBackgroundRefresh());
 		}
@@ -725,6 +827,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * the results of the other roots that point outside their root.
 	 */
 	function edited(file: string, source: boolean) {
+		clearActiveDeletedForExisting(memberKey(file));
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
 				state.changed = ++changes;
@@ -734,39 +837,29 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 	}
 	/**
-	 * A source that a watcher reports created or written at `time` makes stale the results of the runs that started
-	 * before it, whether shown or still running; it is not a change for a run that started after it, which read it. The
-	 * saveAll before a run can reach the watcher after the run has started, or after its result is shown. A `create`
-	 * event for a path that was not present at `begin` (such as a file moved in with an older `mtimeMs` on Windows)
-	 * counts as a structural membership change regardless of its preserved `mtimeMs`.
-	 */
-	/**
 	 * Invalidates in-flight and shown results by advancing change epochs (rather than fabricating a future write time) when
-	 * `stat` fails with a non-missing error (`EACCES`), so a subsequent run started in the same clock tick can publish.
+	 * `stat` fails with a non-missing error (`EACCES`), applying root-specific exclusions before advancing `state.changed`.
 	 */
 	function unclassifiedWrite(file: string, detail: string) {
+		const scope = containingScope(file);
+		const relevantOutside = scope
+			? affectsPackage(scope, file, isAllowedPackage, platform)
+			: affectsRoot(paths.dirname(file), file, platform);
 		for (const [root, state] of roots) {
 			if (inRoot(root, file, platform)) {
+				if (!affectsPackage(root, file, isAllowedForRoot(root), platform)) { continue; }
 				state.changed = ++changes;
 				state.changedBy = `${file} (${detail})`;
 				clear(root, state, `stat-error-in-root file=${file} (${detail}) epoch=${state.changed}`);
-			} else {
+			} else if (relevantOutside) {
 				changedOutside(root, state, `${file} (${detail})`);
 			}
 		}
 	}
-	/**
-	 * A source that a watcher reports created or written at `time` makes stale the results of the runs that started
-	 * before it, whether shown or still running; it is not a change for a run that started after it, which read it. The
-	 * saveAll before a run can reach the watcher after the run has started, or after its result is shown. A `create`
-	 * event for a path that was not present at `begin` (such as a file moved in with an older `mtimeMs` on Windows)
-	 * counts as a structural membership change regardless of its preserved `mtimeMs`.
-	 */
-	function written(file: string, time: number, detail: string, kind: 'create' | 'change' = 'change', version?: string) {
+	function written(file: string, time: number, detail: string, kind: 'create' | 'change' = 'change', version?: string, size?: number) {
 		const key = memberKey(file);
-		knownMembers.add(key);
-		knownRawPaths.set(key, file);
-		const event: WriteEventRecord = { file, time, kind, version, detail };
+		addKnownMember(key, file);
+		const event: WriteEventRecord = { file, time, size, kind, version, completedSeq: ++observationSeq, detail };
 		for (const ref of [...inFlightRuns]) {
 			const run = ref.deref();
 			if (!run) {
@@ -818,7 +911,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		return run;
 	}
 	/**
-	 * Establishes per-file timestamps and content versions for `selectedRoots` (and workspace folders when any individual
+	 * Establishes per-file timestamps and content versions for `selectedRoots` (and workspace source files when any individual
 	 * selected root references an external dependency) BEFORE compiler discovery/compilation starts.
 	 */
 	async function prepare(selectedRoots: readonly string[], mark: RunStart = markStart(selectedRoots)): Promise<RunStart> {
@@ -829,26 +922,40 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			(depsByRoot.get(memberKey(root)) ?? []).some(dep => !inRoot(root, dep, platform)));
 		const wsFolders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
 		const fullSnapshot = hasExternalDeps && wsFolders.length
-			? await scanTrees(wsFolders, rootSnapshot)
+			? await scanTrees(wsFolders, rootSnapshot, true)
 			: rootSnapshot;
-		await recordSnapshotStamps(fullSnapshot);
+		const boundary = Math.max(mark.started, clockNow());
+		await recordSnapshotStamps(fullSnapshot, boundary);
 		if (fullSnapshot !== rootSnapshot) {
 			for (const [k, t] of fullSnapshot.timesAtStart) {
 				if (rootSnapshot.files.has(k)) { rootSnapshot.timesAtStart.set(k, t); }
 			}
+			for (const [k, sz] of fullSnapshot.sizesAtStart) {
+				if (rootSnapshot.files.has(k)) { rootSnapshot.sizesAtStart.set(k, sz); }
+			}
 			for (const [k, v] of fullSnapshot.versionsAtStart) {
 				if (rootSnapshot.files.has(k)) { rootSnapshot.versionsAtStart.set(k, v); }
 			}
+			for (const [k, sq] of fullSnapshot.capturedAtSeq) {
+				if (rootSnapshot.files.has(k)) { rootSnapshot.capturedAtSeq.set(k, sq); }
+			}
 		}
-		const boundary = Math.max(mark.started, clockNow());
-		// Any write event that arrived before `prepare` completed and was absorbed into the pre-compiler snapshot is reconciled;
-		// only events that represent a post-snapshot change stay.
 		mark.started = boundary;
 		mark.rootSnapshot = rootSnapshot;
 		mark.fullSnapshot = fullSnapshot;
 		mark.allowedByRoot = perRootAllowed;
 		if (mark.writeEvents?.length) {
-			mark.writeEvents = mark.writeEvents.filter(ev =>
+			// Reconcile watcher observations that arrived during `prepare` in capture order per file: observations completed
+			// strictly before `recordSnapshotStamps` began reading that file were superseded by the snapshot; among later
+			// observations for the same file, keep the latest observation in capture order if it differs from the snapshot.
+			const latestByFile = new Map<string, WriteEventRecord>();
+			for (const ev of mark.writeEvents) {
+				const k = memberKey(ev.file);
+				const capturedSeq = fullSnapshot.capturedAtSeq.get(k);
+				if (capturedSeq !== undefined && ev.completedSeq < capturedSeq) { continue; }
+				latestByFile.set(k, ev);
+			}
+			mark.writeEvents = [...latestByFile.values()].filter(ev =>
 				isCoveredBySnapshot(fullSnapshot, ev.file) ? changedAgainstSnapshot(fullSnapshot, ev) : ev.time > boundary);
 		}
 		recordTrace(`begin roots=[${selectedRoots.join(', ')}] epoch=${mark.epoch} started=${mark.started} wall=${Date.now()}`);
@@ -886,7 +993,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				const time = stampedFileTime(info, platform);
 				const key = memberKey(uri.fsPath);
 				const version = needsVersionForTie(key, time) ? await readFileVersion(uri.fsPath) : undefined;
-				written(uri.fsPath, time, `mtimeMs=${info.mtimeMs} ctimeMs=${info.ctimeMs}`, kind, version);
+				written(uri.fsPath, time, `mtimeMs=${info.mtimeMs} ctimeMs=${info.ctimeMs}`, kind, version, info.size);
 			},
 			error => {
 				const code = (error as NodeJS.ErrnoException)?.code ?? String(error);
@@ -931,13 +1038,14 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 			for (const folder of event.removed) {
 				removeMembersUnder(knownMembers, folder.uri.fsPath);
+				for (const rootSet of knownMembersByRoot.values()) { removeMembersUnder(rootSet, folder.uri.fsPath); }
 				for (const [key, raw] of [...trackedSeedRoots]) {
 					if (inRoot(folder.uri.fsPath, raw, platform)) { trackedSeedRoots.delete(key); }
 				}
 			}
 			if (event.added.length || event.removed.length) {
 				void trackScan(refreshAllowedPackages([]).then(() =>
-					event.added.length ? scanTrees(event.added.map(folder => folder.uri.fsPath)) : undefined));
+					event.added.length ? scanTrees(event.added.map(folder => folder.uri.fsPath), undefined, true) : undefined));
 			}
 		}),
 		new vscode.Disposable(() => {
@@ -1072,7 +1180,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			diagnostics.set(uri, added);
 			state.uris.push(uri);
 		}
-		state.external = state.uris.length > 0 && state.uris.some(uri => !inRoot(root, uri.fsPath, platform));
+		state.external = state.uris.length > 0 && external;
 		state.shownSnapshot = state.uris.length ? (state.external ? fullSnapshot : rootSnapshot) : undefined;
 		recordTrace(`publish root=${root} uris=${state.uris.length} external=${state.external} epoch=${start.epoch} shown=${state.shown}`);
 		// Ensure the file-system clock has advanced past `shown` before returning so any file written after this run
