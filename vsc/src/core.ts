@@ -544,14 +544,21 @@ function parseManifestStringArray(cursor: { rest: string }): string[] | undefine
 	return values;
 }
 
+export interface ParsedManifestDependencies {
+	paths: string[];
+	hasGitOrRegistry: boolean;
+}
+
 /**
- * Extracts validated relative `path = "..."` entries from the `[dependencies]` section of a `Tsuzuri.toml` manifest,
- * matching the syntax and validation rules of `src/package.rs` so manifests rejected by the compiler (missing required
- * `[package]` fields, malformed `git`/`version` dependencies, `typo = true`, rooted paths, invalid sections) return `[]`.
+ * Extracts validated relative `path = "..."` entries and whether `git`/`version` dependencies are declared from a
+ * `Tsuzuri.toml` manifest, matching the syntax and validation rules of `src/package.rs` so manifests rejected by the
+ * compiler return `{ paths: [], hasGitOrRegistry: false }`.
  */
-export function manifestPathDependencies(manifestText: string): string[] {
-	if (Buffer.byteLength(manifestText, 'utf8') > 1024 * 1024) { return []; }
+export function parseManifestDependencies(manifestText: string): ParsedManifestDependencies {
+	const empty: ParsedManifestDependencies = { paths: [], hasGitOrRegistry: false };
+	if (Buffer.byteLength(manifestText, 'utf8') > 1024 * 1024) { return empty; }
 	const found: string[] = [];
+	let hasGitOrRegistry = false;
 	const seenSections = new Set<string>();
 	const packageFields = new Map<string, string>();
 	const sectionKeys = new Map<string, Set<string>>();
@@ -568,172 +575,178 @@ export function manifestPathDependencies(manifestText: string): string[] {
 		if (!trimmed || trimmed.startsWith('#')) { continue; }
 		if (trimmed.startsWith('[')) {
 			const header = /^\[([A-Za-z0-9_-]+)\][ \t]*(?:#.*)?$/.exec(trimmed);
-			if (!header) { return []; }
+			if (!header) { return empty; }
 			const section = header[1];
-			if (!validManifestSections.has(section) || seenSections.has(section)) { return []; }
-			if (seenSections.size === 0 && section !== 'package') { return []; }
+			if (!validManifestSections.has(section) || seenSections.has(section)) { return empty; }
+			if (seenSections.size === 0 && section !== 'package') { return empty; }
 			seenSections.add(section);
 			sectionKeys.set(section, new Set<string>());
 			currentSection = section;
 			continue;
 		}
-		if (!currentSection) { return []; }
+		if (!currentSection) { return empty; }
 		const cursor = { rest: trimmed };
 		const key = parseManifestKey(cursor);
-		if (!key || !takeManifestToken(cursor, '=')) { return []; }
+		if (!key || !takeManifestToken(cursor, '=')) { return empty; }
 		if (currentSection === 'package') {
-			if (!['name', 'version', 'namespace', 'edition'].includes(key) || packageFields.has(key)) { return []; }
+			if (!['name', 'version', 'namespace', 'edition'].includes(key) || packageFields.has(key)) { return empty; }
 			const val = parseManifestString(cursor);
-			if (!val || !finishManifestLine(cursor)) { return []; }
+			if (!val || !finishManifestLine(cursor)) { return empty; }
 			packageFields.set(key, val);
 		} else if (currentSection === 'dependencies') {
-			if (!validDependencyName(key) || seenDeps.has(key) || !takeManifestToken(cursor, '{')) { return []; }
+			if (!validDependencyName(key) || seenDeps.has(key) || !takeManifestToken(cursor, '{')) { return empty; }
 			seenDeps.add(key);
-			if (seenDeps.size > 1024) { return []; }
+			if (seenDeps.size > 1024) { return empty; }
 			const form = parseManifestKey(cursor);
 			if (form === 'path') {
-				if (!takeManifestToken(cursor, '=')) { return []; }
+				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const depPath = parseManifestString(cursor);
-				if (depPath === undefined || !validRelativeDepPath(depPath)) { return []; }
+				if (depPath === undefined || !validRelativeDepPath(depPath)) { return empty; }
 				if (takeManifestToken(cursor, ',')) {
 					const extraKey = parseManifestKey(cursor);
 					if (extraKey === 'native') {
-						if (!takeManifestToken(cursor, '=')) { return []; }
+						if (!takeManifestToken(cursor, '=')) { return empty; }
 						const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
-						if (!boolMatch) { return []; }
+						if (!boolMatch) { return empty; }
 						cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
 						if (takeManifestToken(cursor, ',')) {
-							if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+							if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
 						}
 					} else if (extraKey === 'capabilities') {
-						if (!parseManifestCapabilities(cursor)) { return []; }
+						if (!parseManifestCapabilities(cursor)) { return empty; }
 					} else {
-						return [];
+						return empty;
 					}
 				}
-				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
 				found.push(depPath);
 			} else if (form === 'git') {
-				if (!takeManifestToken(cursor, '=')) { return []; }
+				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const url = parseManifestString(cursor);
 				if (!url || !validGitUrl(url) || !takeManifestToken(cursor, ',') || parseManifestKey(cursor) !== 'rev' || !takeManifestToken(cursor, '=')) {
-					return [];
+					return empty;
 				}
 				const rev = parseManifestString(cursor);
-				if (!rev || !validGitRev(rev)) { return []; }
+				if (!rev || !validGitRev(rev)) { return empty; }
 				if (takeManifestToken(cursor, ',')) {
-					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
 				}
-				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
+				hasGitOrRegistry = true;
 			} else if (form === 'version') {
-				if (!takeManifestToken(cursor, '=')) { return []; }
+				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const ver = parseManifestString(cursor);
-				if (!ver || !validSemver(ver)) { return []; }
+				if (!ver || !validSemver(ver)) { return empty; }
 				if (takeManifestToken(cursor, ',')) {
-					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return []; }
+					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
 				}
-				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return []; }
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
+				hasGitOrRegistry = true;
 			} else {
-				return [];
+				return empty;
 			}
-			if (seenDeps.size > 1024) { return []; }
+			if (seenDeps.size > 1024) { return empty; }
 		} else {
 			const keysInSection = sectionKeys.get(currentSection)!;
-			if (keysInSection.has(key)) { return []; }
+			if (keysInSection.has(key)) { return empty; }
 			keysInSection.add(key);
 			if (currentSection === 'wasm') {
-				if (key !== 'max-memory' && key !== 'stack-size') { return []; }
+				if (key !== 'max-memory' && key !== 'stack-size') { return empty; }
 				const val = parseManifestString(cursor);
-				if (!val || !parseWasmSize(val) || !finishManifestLine(cursor)) { return []; }
+				if (!val || !parseWasmSize(val) || !finishManifestLine(cursor)) { return empty; }
 			} else if (currentSection === 'registry') {
 				const val = parseManifestString(cursor);
-				if (!val || !finishManifestLine(cursor)) { return []; }
+				if (!val || !finishManifestLine(cursor)) { return empty; }
 				if (key === 'index') {
-					if (!validGitUrl(val)) { return []; }
+					if (!validGitUrl(val)) { return empty; }
 					registryHasIndex = true;
 				} else if (key === 'rev') {
-					if (!validGitRev(val)) { return []; }
+					if (!validGitRev(val)) { return empty; }
 				} else {
-					return [];
+					return empty;
 				}
 			} else if (currentSection === 'capabilities') {
-				if (key !== 'allow') { return []; }
+				if (key !== 'allow') { return empty; }
 				cursor.rest = `= ${cursor.rest}`;
-				if (!parseManifestCapabilities(cursor) || !finishManifestLine(cursor)) { return []; }
+				if (!parseManifestCapabilities(cursor) || !finishManifestLine(cursor)) { return empty; }
 				capabilitiesHasAllow = true;
 			} else if (currentSection === 'native') {
-				if (!['link', 'libraries', 'search', 'frameworks', 'framework_search', 'rpath'].includes(key)) { return []; }
+				if (!['link', 'libraries', 'search', 'frameworks', 'framework_search', 'rpath'].includes(key)) { return empty; }
 				const arr = parseManifestStringArray(cursor);
-				if (!arr || !finishManifestLine(cursor)) { return []; }
-				if (key === 'libraries' && !arr.every(validLibraryName)) { return []; }
-				if (key === 'frameworks' && !arr.every(validFrameworkName)) { return []; }
-				if (key === 'rpath' && !arr.every(validRpath)) { return []; }
-				if ((key === 'link' || key === 'search' || key === 'framework_search') && !arr.every(validRelativeDepPath)) { return []; }
+				if (!arr || !finishManifestLine(cursor)) { return empty; }
+				if (key === 'libraries' && !arr.every(validLibraryName)) { return empty; }
+				if (key === 'frameworks' && !arr.every(validFrameworkName)) { return empty; }
+				if (key === 'rpath' && !arr.every(validRpath)) { return empty; }
+				if ((key === 'link' || key === 'search' || key === 'framework_search') && !arr.every(validRelativeDepPath)) { return empty; }
 			} else if (currentSection === 'windows') {
-				if (!['subsystem', 'manifest', 'icon', 'version', 'resources'].includes(key)) { return []; }
+				if (!['subsystem', 'manifest', 'icon', 'version', 'resources'].includes(key)) { return empty; }
 				if (key === 'resources') {
 					const arr = parseManifestStringArray(cursor);
-					if (!arr || !finishManifestLine(cursor) || !arr.every(item => hasPathExtension(item, ['rc', 'res']))) { return []; }
+					if (!arr || !finishManifestLine(cursor) || !arr.every(item => hasPathExtension(item, ['rc', 'res']))) { return empty; }
 				} else {
 					const val = parseManifestString(cursor);
-					if (val === undefined || !finishManifestLine(cursor)) { return []; }
-					if (key === 'subsystem' && val !== 'console' && val !== 'windows') { return []; }
-					if ((key === 'manifest' || key === 'icon') && !validRelativeDepPath(val)) { return []; }
-					if (key === 'version' && !validWindowsVersion(val)) { return []; }
+					if (val === undefined || !finishManifestLine(cursor)) { return empty; }
+					if (key === 'subsystem' && val !== 'console' && val !== 'windows') { return empty; }
+					if ((key === 'manifest' || key === 'icon') && !validRelativeDepPath(val)) { return empty; }
+					if (key === 'version' && !validWindowsVersion(val)) { return empty; }
 				}
 			} else if (currentSection === 'macos') {
 				if (!['min_version', 'bundle_id', 'name', 'version', 'build', 'icon', 'resources', 'embed', 'info_plist', 'category', 'ui_element', 'sign_identity', 'entitlements', 'hardened_runtime', 'timestamp'].includes(key)) {
-					return [];
+					return empty;
 				}
 				if (key === 'ui_element' || key === 'hardened_runtime' || key === 'timestamp') {
 					const boolMatch = /^(true|false)(?=[ \t#]|$)/.exec(cursor.rest.replace(/^[ \t]+/, ''));
-					if (!boolMatch) { return []; }
+					if (!boolMatch) { return empty; }
 					if (key === 'timestamp' && boolMatch[1] === 'true') { macosTimestamp = true; }
 					cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
-					if (!finishManifestLine(cursor)) { return []; }
+					if (!finishManifestLine(cursor)) { return empty; }
 				} else if (key === 'resources' || key === 'embed') {
 					const arr = parseManifestStringArray(cursor);
-					if (!arr || !finishManifestLine(cursor)) { return []; }
+					if (!arr || !finishManifestLine(cursor)) { return empty; }
 					const nameSet = key === 'embed' ? macosEmbedNames : macosResourceNames;
 					for (const item of arr) {
 						const fname = pathFileName(item);
-						if (!fname || nameSet.has(fname.toLowerCase())) { return []; }
+						if (!fname || nameSet.has(fname.toLowerCase())) { return empty; }
 						nameSet.add(fname.toLowerCase());
 					}
 				} else {
 					const val = parseManifestString(cursor);
-					if (val === undefined || !finishManifestLine(cursor)) { return []; }
-					if (key === 'min_version' && !validMacosMinVersion(val)) { return []; }
-					if (key === 'bundle_id' && !validBundleId(val)) { return []; }
-					if (key === 'name' && (!val || val.includes('/') || hasControlChars(val))) { return []; }
-					if ((key === 'version' || key === 'build') && !validBundleVersion(val)) { return []; }
+					if (val === undefined || !finishManifestLine(cursor)) { return empty; }
+					if (key === 'min_version' && !validMacosMinVersion(val)) { return empty; }
+					if (key === 'bundle_id' && !validBundleId(val)) { return empty; }
+					if (key === 'name' && (!val || val.includes('/') || hasControlChars(val))) { return empty; }
+					if ((key === 'version' || key === 'build') && !validBundleVersion(val)) { return empty; }
 					if (key === 'icon') {
 						const fname = pathFileName(val);
-						if (!fname || !hasPathExtension(val, ['icns']) || macosResourceNames.has(fname.toLowerCase())) { return []; }
+						if (!fname || !hasPathExtension(val, ['icns']) || macosResourceNames.has(fname.toLowerCase())) { return empty; }
 						macosResourceNames.add(fname.toLowerCase());
 					}
-					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val)) { return []; }
+					if ((key === 'info_plist' || key === 'entitlements') && !pathFileName(val)) { return empty; }
 					if (key === 'sign_identity') {
-						if (!val || hasControlChars(val)) { return []; }
+						if (!val || hasControlChars(val)) { return empty; }
 						macosSignIdentity = val;
 					}
-					if (key === 'category' && !validMacosCategory(val)) { return []; }
+					if (key === 'category' && !validMacosCategory(val)) { return empty; }
 				}
 			}
 		}
 	}
-	if (!seenSections.has('package')) { return []; }
-	if (seenSections.has('registry') && !registryHasIndex) { return []; }
-	if (seenSections.has('capabilities') && !capabilitiesHasAllow) { return []; }
-	if (macosTimestamp && (!macosSignIdentity || macosSignIdentity === '-')) { return []; }
+	if (!seenSections.has('package')) { return empty; }
+	if (seenSections.has('registry') && !registryHasIndex) { return empty; }
+	if (seenSections.has('capabilities') && !capabilitiesHasAllow) { return empty; }
+	if (macosTimestamp && (!macosSignIdentity || macosSignIdentity === '-')) { return empty; }
 	const pkgName = packageFields.get('name');
 	const pkgVersion = packageFields.get('version');
-	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion) { return []; }
+	if (!pkgName || !validDependencyName(pkgName) || !pkgVersion) { return empty; }
 	const pkgEdition = packageFields.get('edition');
-	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027' && pkgEdition !== '2028') { return []; }
+	if (pkgEdition !== undefined && pkgEdition !== '2026' && pkgEdition !== '2027' && pkgEdition !== '2028') { return empty; }
 	const pkgNamespace = packageFields.get('namespace');
-	if (pkgNamespace !== undefined && (Buffer.byteLength(pkgNamespace, 'utf8') > 255 || !isNamespace(pkgNamespace))) { return []; }
-	return found;
+	if (pkgNamespace !== undefined && (Buffer.byteLength(pkgNamespace, 'utf8') > 255 || !isNamespace(pkgNamespace))) { return empty; }
+	return { paths: found, hasGitOrRegistry };
+}
+
+export function manifestPathDependencies(manifestText: string): string[] {
+	return parseManifestDependencies(manifestText).paths;
 }
 
 /**

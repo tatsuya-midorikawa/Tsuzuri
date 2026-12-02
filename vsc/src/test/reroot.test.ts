@@ -1224,8 +1224,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 					if (f.includes('.symdeps')) {
 						return { mtimeMs: 1000, ctimeMs: 1000, size: 0, isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
 					}
-					const s = await fsStat(f);
-					return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size, isSymbolicLink: () => false, isFile: () => s.isFile(), isDirectory: () => s.isDirectory() };
+					return fsStat(f);
 				},
 			},
 		);
@@ -1267,6 +1266,48 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await settle();
 			assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
 		}
+
+		// Verify: (a) `path = "missing/../.scratch/lib"` stops at `missing` without allowlisting `.scratch/lib`,
+		// (b) probing a missing sibling dep `../missing-dep` keeps workspace sibling files in `scannedDirs`,
+		// (c) `git` dependency triggers workspace snapshot, and (d) aborted `AbortSignal` short-circuits `prepare`.
+		const scratchHiddenLib = path.join(tempDir, '.scratch', 'lib');
+		await mkdir(scratchHiddenLib, { recursive: true });
+		const scratchHiddenCalc = path.join(scratchHiddenLib, 'Calc.tz');
+		await fsWrite(path.join(scratchHiddenLib, 'Tsuzuri.toml'), '[package]\nname = "lib"\nversion = "0.1.0"\n');
+		await fsWrite(scratchHiddenCalc, 'export def h :: i64 = 1\n');
+		const subAppDir = path.join(tempDir, 'subapp');
+		await mkdir(subAppDir, { recursive: true });
+		const subAppMain = path.join(subAppDir, 'Main.tz');
+		await fsWrite(subAppMain, 'def m :: i64 = 1\n');
+		await fsWrite(
+			path.join(subAppDir, 'Tsuzuri.toml'),
+			'[package]\nname = "subapp"\nversion = "0.1.0"\n\n[dependencies]\nmissingdep = { path = "../missing-dep" }\nscratch = { path = "missing/../.scratch/lib" }\nremote = { git = "https://example.com/r.git", rev = "0123456789abcdef0123456789abcdef01234567" }\n',
+		);
+		const subAppDiag = `${JSON.stringify({ severity: 'error', code: 'E2007', message: 'lock', path: path.join(tempDir, 'Ext.tz'), span: { start: 0, end: 1 } })}\n`;
+		const subRun = await workflow.begin([subAppDir]);
+		assert.ok(subRun.fullSnapshot?.scannedDirs.has(process.platform === 'win32' ? tempDir.toLowerCase() : tempDir));
+		// Delayed pre-run save on existing workspace `probeTarget` (`Main.tz`) is recognized as unchanged, not newly created:
+		realSources.created.forEach(fn => fn({ fsPath: probeTarget, scheme: 'file' }));
+		await settle();
+		await workflow.publishDiagnostics(subAppDir, subAppDiag, subRun);
+		assert.equal(realDiagnostics.get(path.join(tempDir, 'Ext.tz'))?.length, 1);
+		// Edit under `subapp/.scratch/lib` (behind `missing/..`) does NOT clear local diagnostics of `subapp`:
+		const subLocalDiag = `${JSON.stringify({ severity: 'error', code: 'E1032', message: 'missing', path: subAppMain, span: { start: 0, end: 1 } })}\n`;
+		const subLocalRun = await workflow.begin([subAppDir]);
+		await workflow.publishDiagnostics(subAppDir, subLocalDiag, subLocalRun);
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
+		const subHidden = path.join(subAppDir, '.scratch', 'lib');
+		await mkdir(subHidden, { recursive: true });
+		const subHiddenCalc = path.join(subHidden, 'Calc.tz');
+		await fsWrite(subHiddenCalc, 'export def h :: i64 = 2\n');
+		realSources.changed.forEach(fn => fn({ fsPath: subHiddenCalc, scheme: 'file' }));
+		await settle();
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
+		const preAborted = new AbortController();
+		preAborted.abort();
+		const abortedMark = workflow.markStart([subAppDir]);
+		const abortedStart = await workflow.prepare([subAppDir], abortedMark, preAborted.signal);
+		assert.equal(abortedStart.rootSnapshot, undefined);
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });

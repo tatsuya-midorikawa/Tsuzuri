@@ -24,8 +24,8 @@ class DiscoveryError extends Error {
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
 	markStart?: (initialRoots?: readonly string[]) => RunStart;
-	prepare?: (roots: readonly string[], mark: RunStart) => Promise<RunStart> | RunStart;
-	begin: (roots: readonly string[]) => Promise<RunStart> | RunStart;
+	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
+	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
 	track: (root: string) => void;
 	publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>;
 	ensureDebugger: () => Promise<void>;
@@ -276,10 +276,11 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
 			await refreshRoots();
+			if (token.isCancellationRequested) { return summary; }
 			const selectedRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
-				? await workflow.prepare(selectedRoots, mark)
-				: await workflow.begin(selectedRoots);
+				? await workflow.prepare(selectedRoots, mark, abort.signal)
+				: await workflow.begin(selectedRoots, abort.signal);
 			for (const root of selectedRoots) {
 				if (token.isCancellationRequested) { break; }
 				await discoverForRun(root, abort.signal, start);
@@ -339,10 +340,12 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
 			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)]) : undefined;
 			await refreshRoots();
+			if (token.isCancellationRequested) { return summary; }
 			const targetRoots = [...requestedRoots(request)];
 			const start = mark && workflow.prepare
-				? await workflow.prepare(targetRoots, mark)
-				: await workflow.begin(targetRoots);
+				? await workflow.prepare(targetRoots, mark, abort.signal)
+				: await workflow.begin(targetRoots, abort.signal);
+			if (token.isCancellationRequested) { return summary; }
 			const selected: vscode.TestItem[] = [];
 			for (const root of targetRoots) {
 				await discoverForRun(root, abort.signal, start);
