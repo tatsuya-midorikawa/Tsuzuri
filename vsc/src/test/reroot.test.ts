@@ -1056,7 +1056,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), 'tsuzuri-clock-test-'));
 	const subscriptions: { dispose: () => void }[] = [];
 	try {
-		const { writeFile: fsWrite, stat: fsStat } = await import('node:fs/promises');
+		const { writeFile: fsWrite, stat: fsStat, readFile: fsRead } = await import('node:fs/promises');
 		const cacheDep = path.join(tempDir, '.cache', 'lib');
 		const nodeMod = path.join(tempDir, 'node_modules', 'pkg');
 		const prunedDir = path.join(tempDir, '.tsuzuri');
@@ -1308,6 +1308,78 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		const abortedMark = workflow.markStart([subAppDir]);
 		const abortedStart = await workflow.prepare([subAppDir], abortedMark, preAborted.signal);
 		assert.equal(abortedStart.rootSnapshot, undefined);
+
+		// Verify: (a) late delete notification targeting a path already absent from snapshot preserves valid diagnostics,
+		// (b) idle watcher events (no active run, no displayed diagnostics) do not read/hash file contents, and
+		// (c) a root-local write arriving while `publishDiagnostics` awaits an outside-root read drops stale diagnostics!
+		const realRemovals = realWatchers.find(w => w.pattern === '**')!;
+		realRemovals.deleted.forEach(fn => fn({ fsPath: path.join(subAppDir, 'NeverExisted.tz'), scheme: 'file' }));
+		await workflow.ready();
+		assert.equal(realDiagnostics.get(subAppMain)?.length, 1);
+
+		let pauseOutsideRead: Promise<void> | undefined;
+		let outsideReadReached: (() => void) | undefined;
+		let lazyVersionCalls = 0;
+		const pausedWorkflow = loaded.registerWorkflow(
+			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
+			{ appendLine() {}, append() {}, show() {} },
+			{
+				statFile: async (f: string) => fsStat(f),
+				fileVersion: async (f: string) => {
+					lazyVersionCalls++;
+					if (pauseOutsideRead && f === probeTarget) {
+						outsideReadReached?.();
+						await pauseOutsideRead;
+					}
+					const text = await fsRead(f, 'utf8');
+					return `text:${text}`;
+				},
+			},
+		);
+		const pausedSources = realWatchers.filter(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz')).at(-1)!;
+		// Idle watcher event (no in-flight run, no displayed snapshot) must NOT call `fileVersion`:
+		lazyVersionCalls = 0;
+		pausedSources.changed.forEach(fn => fn({ fsPath: probeTarget, scheme: 'file' }));
+		await pausedWorkflow.ready();
+		assert.equal(lazyVersionCalls, 0, 'idle watcher event must skip content hashing');
+
+		// Start run on `subAppDir` (has git dep -> external baseline), inject overlapping outside event on `probeTarget`,
+		// and while `publishDiagnostics` awaits `reconcileEventAgainstSnapshot` on `probeTarget`, emit a real root-local
+		// write on `subAppMain` — `publishDiagnostics` must see that root-local write in its live pass and drop!
+		const livePassRun = await pausedWorkflow.begin([subAppDir]);
+		const probeKey = process.platform === 'win32' ? probeTarget.toLowerCase() : probeTarget;
+		const snapStartSeq = livePassRun.fullSnapshot!.capturedAtSeq.get(probeKey)!;
+		const snapEndSeq = livePassRun.fullSnapshot!.capturedEndSeq.get(probeKey)!;
+		livePassRun.writeEvents!.push({
+			file: probeTarget,
+			time: livePassRun.fullSnapshot!.timesAtStart.get(probeKey)!,
+			size: 999999, // differs from snapshot so `reconcileEventAgainstSnapshot` re-reads `probeTarget`
+			entryKind: 'regular',
+			kind: 'change',
+			version: 'stale-overlap',
+			completedSeq: snapStartSeq,
+			endSeq: snapEndSeq,
+			detail: 'overlap',
+		});
+		const reachedOutside = deferred();
+		const resumeOutside = deferred();
+		outsideReadReached = reachedOutside.resolve;
+		pauseOutsideRead = resumeOutside.promise;
+		realDiagnostics.delete(path.join(tempDir, 'Ext.tz'));
+		realDiagnostics.delete(subAppMain);
+		const combinedDiag = `${subAppDiag}${subLocalDiag}`;
+		const pubPromise = pausedWorkflow.publishDiagnostics(subAppDir, combinedDiag, livePassRun);
+		await reachedOutside.promise;
+		// While outside check is paused, write a real change to `subAppMain` (root-local) and wait for watcher delivery:
+		await new Promise(resolve => setTimeout(resolve, 25));
+		await fsWrite(subAppMain, 'def m :: i64 = 99\n');
+		pausedSources.changed.forEach(fn => fn({ fsPath: subAppMain, scheme: 'file' }));
+		await new Promise(resolve => setTimeout(resolve, 25));
+		pauseOutsideRead = undefined;
+		resumeOutside.resolve();
+		await pubPromise;
+		assert.equal(realDiagnostics.get(subAppMain), undefined);
+		assert.equal(realDiagnostics.get(path.join(tempDir, 'Ext.tz')), undefined);
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });

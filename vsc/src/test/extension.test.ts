@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { activate } from '../extension';
@@ -463,35 +463,32 @@ async function runSuite(
 	// error) across 5 consecutive rounds in `npm test` and 5 in `npm run test:installed` (= 10 consecutive passes on
 	// `windows-2022` in `vscode.yml`).
 	const g42Rounds = Number(process.env.TSUZURI_G42_ROUNDS ?? '1');
-	const rootSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, 'Main.tz'), false, false, true);
-	const otherSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(path.dirname(other.uri.fsPath), path.basename(other.uri.fsPath)), false, false, true);
-	const awaitSaveDelivery = async (description: string, watcher: vscode.FileSystemWatcher, action: () => Promise<void>) => {
-		let notified = false;
-		let notify!: () => void;
-		const seen = new Promise<void>(resolve => { notify = () => { notified = true; resolve(); }; });
-		const sub1 = watcher.onDidCreate(() => notify());
-		const sub2 = watcher.onDidChange(() => notify());
-		try {
-			await new Promise<void>(resolve => setTimeout(resolve, 50));
-			await action();
-			if (process.platform === 'darwin') {
-				// On macOS, FSEvents can omit save notifications on freshly watched files (see line 363).
-				await Promise.race([seen, new Promise<void>(resolve => setTimeout(resolve, 3000))]);
-			} else {
-				await waitFor(description, () => notified ? true : undefined);
+	const awaitSaveDelivery = async (description: string, targetPath: string, action: () => Promise<void>) => {
+		await new Promise<void>(resolve => setTimeout(resolve, 150));
+		await api.workflow.ready();
+		const beforeCount = api.workflow.processedCount(targetPath);
+		await action();
+		const expectedBytes = (await stat(targetPath)).size;
+		const sawCurrentSave = () => api.workflow.processedCount(targetPath) > beforeCount
+			&& api.workflow.lastProcessedSize(targetPath) === expectedBytes;
+		if (process.platform === 'darwin') {
+			// On macOS, FSEvents can omit save notifications on freshly watched files (see line 363).
+			const deadline = Date.now() + 3000;
+			while (!sawCurrentSave() && Date.now() < deadline) {
+				await new Promise<void>(resolve => setTimeout(resolve, 25));
 			}
-			await new Promise<void>(resolve => setTimeout(resolve, 150));
-		} finally {
-			sub1.dispose();
-			sub2.dispose();
+		} else {
+			await waitFor(description, () => sawCurrentSave() ? true : undefined);
 		}
+		await new Promise<void>(resolve => setTimeout(resolve, 150));
+		await api.workflow.ready();
 	};
 	const calcWarningText = 'export def twice :: i64 -> i64 = \\value ->\n    let unused = 7\n    value * 2 + Shapes.base()\n';
 	const calcErrorText = 'export def twice :: i64 -> i64 = \\value -> value * 2 + true\n';
 	try {
 		for (let round = 1; round <= g42Rounds; round++) {
 			await replace(`${original}${'\n'.repeat(round)}`);
-			await awaitSaveDelivery(`save notification of Main.tz in G42 round ${round}`, rootSaves, async () => {
+			await awaitSaveDelivery(`save notification of Main.tz in G42 round ${round}`, uri.fsPath, async () => {
 				const roundToken = new vscode.CancellationTokenSource();
 				try {
 					assert.deepEqual(await api.testing.run(new vscode.TestRunRequest([project]), roundToken.token, 0), { passed: 1, failed: 1, errored: 0, skipped: 0 });
@@ -502,7 +499,7 @@ async function runSuite(
 			await mkdir(transient, { recursive: true });
 			await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
 			await replaceText(liveOther, `${otherText}${'\n'.repeat(round)}`);
-			await awaitSaveDelivery(`save notification of other/Main.tz in G42 round ${round}`, otherSaves, async () => {
+			await awaitSaveDelivery(`save notification of other/Main.tz in G42 round ${round}`, other.uri.fsPath, async () => {
 				assert.ok(await liveOther.save());
 				assert.deepEqual(await runProject(app), passed);
 			});
@@ -524,8 +521,6 @@ async function runSuite(
 			await replaceText(liveOther, otherText);
 			await liveOther.save();
 		}
-		rootSaves.dispose();
-		otherSaves.dispose();
 	}
 	await replace(original);
 	assert.ok(await document.save());
@@ -649,18 +644,13 @@ async function runSuite(
 
 	// G39 / G42: Debug Project reports E1036 of its build across a delayed saveAll notification, then clears on a later edit.
 	await writeFile(manifest, denied);
-	const debugSaves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(limited, 'Main.tz'), false, false, true);
-	try {
-		const unsavedBeforeDebug = `${limitedText}\n\n`;
-		const editedDoc = await vscode.workspace.openTextDocument(limitedUri);
-		await replaceText(editedDoc, unsavedBeforeDebug);
-		await awaitSaveDelivery('save notification of limited/Main.tz during Debug Project', debugSaves, async () => {
-			assert.equal(await vscode.commands.executeCommand('tsuzuri.debug', limitedUri), false);
-		});
-		assert.equal(copies(limitedUri, 'E1036').length, 1);
-	} finally {
-		debugSaves.dispose();
-	}
+	const unsavedBeforeDebug = `${limitedText}\n\n`;
+	const editedDoc = await vscode.workspace.openTextDocument(limitedUri);
+	await replaceText(editedDoc, unsavedBeforeDebug);
+	await awaitSaveDelivery('save notification of limited/Main.tz during Debug Project', limitedUri.fsPath, async () => {
+		assert.equal(await vscode.commands.executeCommand('tsuzuri.debug', limitedUri), false);
+	});
+	assert.equal(copies(limitedUri, 'E1036').length, 1);
 	await editLimited(`${limitedText}\n`);
 	await cleared('Debug Project result cleared by an edit', limitedUri);
 	console.log('VS Code: Debug Project reports E1036 of its build across delayed save notifications until an edit.');
