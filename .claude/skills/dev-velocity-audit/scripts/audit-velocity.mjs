@@ -19,6 +19,8 @@ export const THRESHOLDS = Object.freeze({
   targetDebugDepsFilesWatch: 5_000,
   t0ClippySecondsTrigger: 15,
   ciWorkflowMinutesTrigger: 25,
+  prReviewRoundsWatch: 3,
+  prReviewRoundsTrigger: 5,
 });
 
 function walkFiles(directory, predicate, results = []) {
@@ -626,6 +628,7 @@ function collectGitHubTelemetry(root, ghOptions = {}) {
     prsAvailable: false,
     ciMedianMinutes: null,
     recentPrs: [],
+    prReviewRounds: null,
     warnings: [],
     errors: [],
   };
@@ -662,7 +665,7 @@ function collectGitHubTelemetry(root, ghOptions = {}) {
         ? +((Date.parse(pr.mergedAt) - Date.parse(pr.createdAt)) / 60_000).toFixed(1)
         : null;
       const labels = (pr.labels ?? []).map(l => l.name);
-      return { number: pr.number, title: pr.title, leadMinutes, labels };
+      return { number: pr.number, title: pr.title, leadMinutes, labels, reviewRounds: null };
     });
     const fullLabelCount = telemetry.recentPrs.filter(pr => pr.labels.includes('ci:full')).length;
     if (telemetry.recentPrs.length >= 3 && fullLabelCount === telemetry.recentPrs.length) {
@@ -671,6 +674,29 @@ function collectGitHubTelemetry(root, ghOptions = {}) {
   } catch (error) {
     telemetry.errors.push({
       stage: 'merged_prs',
+      message: (error instanceof Error ? error.message : String(error)).split('\n')[0],
+    });
+  }
+
+  // One review submitted by the Copilot reviewer is one round; replies of the author are reviews of their own login.
+  // `gh pr view` pages through every review of a pull request, while `gh pr list --json reviews` stops at 100.
+  try {
+    for (const pr of telemetry.recentPrs) {
+      const reviewsRaw = execFileSync(
+        ghCmd,
+        ['pr', 'view', String(pr.number), '--json', 'reviews'],
+        { cwd: root, encoding: 'utf8', timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      pr.reviewRounds = (JSON.parse(reviewsRaw).reviews ?? [])
+        .filter(r => (r.author?.login ?? '').startsWith('copilot-pull-request-reviewer')).length;
+    }
+    const rounds = telemetry.recentPrs.map(pr => pr.reviewRounds).filter(n => n > 0);
+    if (rounds.length) {
+      telemetry.prReviewRounds = { reviewedPrs: rounds.length, median: +median(rounds).toFixed(1), max: Math.max(...rounds) };
+    }
+  } catch (error) {
+    telemetry.errors.push({
+      stage: 'pr_reviews',
       message: (error instanceof Error ? error.message : String(error)).split('\n')[0],
     });
   }
@@ -795,6 +821,19 @@ export function auditRepository(root = defaultRoot, options = {}) {
     });
   }
 
+  const reviewRounds = github?.prReviewRounds?.median ?? null;
+  if (reviewRounds !== null && reviewRounds > THRESHOLDS.prReviewRoundsTrigger) {
+    triggers.push({
+      id: 'pr_review_rounds_exceeded',
+      file: '.github/copilot-instructions.md',
+      value: reviewRounds,
+      threshold: THRESHOLDS.prReviewRoundsTrigger,
+      action: 'Run `node scripts/check-pr-ready.mjs` before opening a pull request, settle the review within three rounds (AGENTS.md, CI), and tighten .github/copilot-instructions.md where the extra rounds were speculative.',
+    });
+  } else if (reviewRounds !== null && reviewRounds > THRESHOLDS.prReviewRoundsWatch) {
+    watches.push({ id: 'pr_review_rounds_watch', file: '.github/copilot-instructions.md', value: reviewRounds, threshold: THRESHOLDS.prReviewRoundsWatch });
+  }
+
   const cargoAudit = checkCargoAndTests(root);
   const rustViolations = checkRustPreventiveRules(root, [...rustCodeFiles, ...testRsFiles]);
   const scriptChecks = skipScripts
@@ -868,6 +907,10 @@ export function renderMarkdownReport(report) {
   }
   if (report.github?.runsAvailable) {
     lines.push(`- ci.yml median duration: ${report.github.ciMedianMinutes ?? 'N/A'} min`);
+  }
+  if (report.github?.prReviewRounds) {
+    const rounds = report.github.prReviewRounds;
+    lines.push(`- Copilot review rounds per merged PR: median ${rounds.median}, max ${rounds.max} (${rounds.reviewedPrs} reviewed PRs)`);
   }
   if (report.github?.warnings?.length) {
     lines.push(`- GitHub warnings: ${report.github.warnings.length}`);

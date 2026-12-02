@@ -1,6 +1,7 @@
 // Relative links into a document (G35): every `[text](path#fragment)` of the tracked Markdown files
 // (outside code fences) that points into `--into` (default `docs/benchmarks.md`) must name an existing
-// file and heading. `--list-headings PATH` prints the heading slugs of a document, one per line.
+// file and a heading or `<a id="...">` anchor of it. `--list-headings PATH` prints the heading slugs of a
+// document, one per line.
 //
 // usage: node scripts/check-links.mjs [--into PATH]... [--list-headings PATH]
 
@@ -30,7 +31,14 @@ export function headings(source) {
 export function checkLinks({ root: base, files, into }) {
     const targets = new Set(into.map((path) => resolve(base, path)));
     const cache = new Map();
-    const anchors = (path) => cache.get(path) ?? cache.set(path, new Set(headings(readFileSync(path, 'utf8')))).get(path);
+    // A fragment names a heading or an explicit `<a id="...">` anchor of the document.
+    const anchors = (path) => {
+        if (!cache.has(path)) {
+            const source = readFileSync(path, 'utf8');
+            cache.set(path, new Set([...headings(source), ...[...source.matchAll(/<a id="([^"]+)"><\/a>/g)].map((anchor) => anchor[1])]));
+        }
+        return cache.get(path);
+    };
     let links = 0;
     let withFragment = 0;
     const distinct = new Set();

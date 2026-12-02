@@ -29,6 +29,10 @@ try {
             broken: ['a.md: missing heading b.md#nope'],
         });
     });
+    test('an explicit anchor is a fragment target', () => {
+        writeFileSync(join(scratch, 'c.md'), '# C\n\n<a id="named"></a>\n\n[x](#named) [y](c.md#c) [z](#unnamed)\n');
+        assert.deepEqual(checkLinks({ root: scratch, files: ['c.md'], into: ['c.md'] }).broken, ['c.md: missing heading #unnamed']);
+    });
     test('a missing file is reported', () => {
         assert.deepEqual(checkLinks({ root: scratch, files: ['a.md'], into: ['missing.md'] }).broken, ['a.md: missing file missing.md']);
     });
