@@ -652,11 +652,26 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await emitSourceCreate(appMoved);
 			assert.equal(diagnostics.get(appMain), undefined);
 			stats.delete(appMoved);
+			await emitRootWrite(appMoved, 'changed'); // no-op before delete
+			watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === app)!
+				.deleted.forEach(fn => fn({ fsPath: appMoved, scheme: 'file' }));
+			await settle();
 			const startMoveInFlight = workflow.begin([app]);
 			stats.set(appMoved, { mtimeMs: 500, ctimeMs: 1300 });
 			await emitSourceCreate(appMoved);
 			await workflow.publishDiagnostics(app, rootDiag, startMoveInFlight);
 			assert.equal(diagnostics.get(appMain), undefined);
+
+			// 1c. Starting `begin([app])` after an old-mtime source moves into `app` (before `onDidCreate` arrives) must NOT
+			//     hide the move from `peerApp`'s existing external diagnostics when the delayed `onDidCreate` arrives.
+			const appMovedCross = `${app}${sep}MovedCross.tz`;
+			const startPeer = workflow.begin([peerApp]);
+			await workflow.publishDiagnostics(peerApp, externalDiag, startPeer);
+			assert.equal(diagnostics.get(libCalc)?.length, 1);
+			stats.set(appMovedCross, { mtimeMs: 500, ctimeMs: 1350 });
+			workflow.begin([app]);
+			await emitSourceCreate(appMovedCross);
+			assert.equal(diagnostics.get(libCalc), undefined);
 
 			const start2 = workflow.begin([app]);
 			stats.set(otherMain, { mtimeMs: 1015.2, ctimeMs: 3500.9 });
@@ -700,6 +715,8 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 				now += 100;
 				packageDirs.add(explicitNestedDep.toLowerCase());
 				stats.set(explicitNestedCalc, { mtimeMs: now, ctimeMs: now });
+				await emitRootWrite(explicitNestedCalc, 'created');
+				now += 10;
 				const startBoth = workflow.begin([app, peerApp]);
 				await workflow.publishDiagnostics(app, rootDiag, startBoth);
 				await workflow.publishDiagnostics(peerApp, externalDiag, startBoth);
@@ -717,15 +734,21 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 				assert.equal(diagnostics.get(libCalc), undefined, `rootFirst=${rootFirst}`);
 			}
 
-			// 3c. When a membership scan is incomplete (`complete === false`), a delayed pre-run `onDidCreate` on an unvisited
-			//     existing source (`mtimeMs <= started`) is NOT misclassified as a newly created file.
+			// 3c. When an external root's membership scan is incomplete (`complete === false`), a delayed pre-run `onDidCreate`
+			//     on an unvisited existing source (`mtimeMs <= started`) is NOT misclassified as a newly created file.
 			now = 4600;
 			scanComplete = false;
-			stats.set(appMain, { mtimeMs: 4600, ctimeMs: 4600 });
-			const startIncomplete = workflow.begin([app]);
-			await emitSourceCreate(appMain);
-			await workflow.publishDiagnostics(app, rootDiag, startIncomplete);
-			assert.equal(diagnostics.get(appMain)?.length, 1);
+			const externalIncompleteRoot = platform === 'win32' ? 'c:\\ext\\app' : '/ext/app';
+			const externalIncompleteMain = `${externalIncompleteRoot}${sep}Main.tz`;
+			packageDirs.add(externalIncompleteRoot.toLowerCase());
+			stats.set(externalIncompleteMain, { mtimeMs: 4600, ctimeMs: 4600 });
+			const startIncomplete = workflow.begin([externalIncompleteRoot]);
+			const extWatcher = watchers.find(w => typeof w.pattern === 'object' && w.pattern !== null && (w.pattern as { base?: string }).base === externalIncompleteRoot)!;
+			extWatcher.created.forEach(fn => fn({ fsPath: externalIncompleteMain, scheme: 'file' }));
+			await settle();
+			const extDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: externalIncompleteMain, span: { start: 0, end: 1 } })}\n`;
+			await workflow.publishDiagnostics(externalIncompleteRoot, extDiag, startIncomplete);
+			assert.equal(diagnostics.get(externalIncompleteMain)?.length, 1);
 			scanComplete = true;
 
 			// 4. Non-missing stat error (`EACCES`) conservatively drops an in-flight run and records `stat-error` + `drop`.
@@ -745,25 +768,66 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 	await runScenario('win32');
 	await runScenario('linux');
 
-	// Verify the real OS file-system clock probe (`clockNow` without `env.now`) aligns with disk writes and cleans up its probe file.
+	// Verify the real async scanner (`scanProjectFilesAsync`) + real OS file-system clock probe (`clockNow` without `env.now`):
+	// explicit dependencies under `.cache/lib` and sources under `node_modules` are included in the snapshot (and pruned
+	// `.tsuzuri/` paths are treated as unknown rather than absent), so delayed pre-run `onDidCreate` events do NOT drop/clear.
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), 'tsuzuri-clock-test-'));
 	const subscriptions: { dispose: () => void }[] = [];
 	try {
+		const { writeFile: fsWrite, stat: fsStat, utimes: fsUtimes } = await import('node:fs/promises');
+		const cacheDep = path.join(tempDir, '.cache', 'lib');
+		const nodeMod = path.join(tempDir, 'node_modules', 'pkg');
+		const prunedDir = path.join(tempDir, '.tsuzuri');
+		await mkdir(cacheDep, { recursive: true });
+		await mkdir(nodeMod, { recursive: true });
+		await mkdir(prunedDir, { recursive: true });
+		const probeTarget = path.join(tempDir, 'Main.tz');
+		const cacheManifest = path.join(cacheDep, 'Tsuzuri.toml');
+		const cacheCalc = path.join(cacheDep, 'Calc.tz');
+		const nodeSource = path.join(nodeMod, 'Mod.tz');
+		const prunedToml = path.join(prunedDir, 'state.toml');
+		await fsWrite(probeTarget, 'def x :: i64 = 1\n');
+		await fsWrite(cacheManifest, '[package]\nname = "lib"\nversion = "0.1.0"\n');
+		await fsWrite(cacheCalc, 'export def c :: i64 = 1\n');
+		await fsWrite(nodeSource, 'def m :: i64 = 2\n');
+		await fsWrite(prunedToml, 'cached = true\n');
+		const realDiagnostics = new Map<string, unknown[]>();
+		const realWatchers: WatcherStub[] = [];
 		const vscodeReal = {
 			Uri: { file: (fsPath: string): Uri => ({ fsPath, scheme: 'file' }), joinPath: (base: Uri, ...parts: string[]): Uri => ({ fsPath: path.join(base.fsPath, ...parts), scheme: 'file' }) },
 			RelativePattern: class { constructor(public base: string, public pattern: string) {} },
-			Range: class { constructor(public sl: number, public sc: number, public el: number, public ec: number) {} },
+			Range: class {
+				start: { line: number; character: number };
+				end: { line: number; character: number };
+				constructor(sl: number, sc: number, el: number, ec: number) { this.start = { line: sl, character: sc }; this.end = { line: el, character: ec }; }
+			},
 			Diagnostic: class { constructor(public range: unknown, public message: string, public severity: number) {} },
 			DiagnosticSeverity: { Error: 0, Warning: 1 },
 			TaskScope: { Workspace: 1 }, TaskGroup: { Test: 1, Build: 2 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
 			DebugConfigurationProviderTriggerKind: { Dynamic: 2 },
 			Disposable: class { constructor(private fn: () => void) {} dispose() { this.fn(); } },
-			languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }), getDiagnostics: () => [] },
+			languages: {
+				createDiagnosticCollection: () => ({
+					set: (target: Uri, entries: unknown[]) => { realDiagnostics.set(target.fsPath, entries); },
+					delete: (target: Uri) => { realDiagnostics.delete(target.fsPath); },
+					dispose() {},
+				}),
+				getDiagnostics: () => [],
+			},
 			workspace: {
-				workspaceFolders: [],
-				getWorkspaceFolder: () => undefined,
+				workspaceFolders: [{ uri: { fsPath: tempDir, scheme: 'file' }, name: 'ws', index: 0 }],
+				getWorkspaceFolder: (target: Uri) => core.inRoot(tempDir, target.fsPath) ? { uri: { fsPath: tempDir, scheme: 'file' } } : undefined,
 				getConfiguration: () => ({ get: (_k: string, fallback: unknown) => fallback }),
-				createFileSystemWatcher: () => ({ onDidCreate: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} }),
+				createFileSystemWatcher: (pattern: unknown) => {
+					const watcher: WatcherStub = { pattern, created: [], changed: [], deleted: [], dispose() {} };
+					realWatchers.push(watcher);
+					return {
+						onDidCreate: (fn: (uri: Uri) => void) => { watcher.created.push(fn); return { dispose() {} }; },
+						onDidChange: (fn: (uri: Uri) => void) => { watcher.changed.push(fn); return { dispose() {} }; },
+						onDidDelete: (fn: (uri: Uri) => void) => { watcher.deleted.push(fn); return { dispose() {} }; },
+						dispose() {},
+					};
+				},
 				onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
 				onDidChangeTextDocument: () => ({ dispose() {} }),
 			},
@@ -782,12 +846,24 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
 			{ appendLine() {}, append() {}, show() {} },
 		);
-		const probeTarget = path.join(tempDir, 'Main.tz');
-		const { writeFile: fsWrite, stat: fsStat } = await import('node:fs/promises');
-		await fsWrite(probeTarget, 'def x :: i64 = 1\n');
+		await workflow.ready();
 		const fileStamped = core.stampedFileTime(await fsStat(probeTarget));
 		const runStart = workflow.begin([tempDir]);
 		assert.ok(runStart.started >= fileStamped, `expected started (${runStart.started}) >= fileStamped (${fileStamped})`);
+		const realSources = realWatchers.find(w => typeof w.pattern === 'string' && w.pattern.includes('{*.tz'))!;
+		for (const existingFile of [cacheCalc, nodeSource, prunedToml]) {
+			realSources.created.forEach(fn => fn({ fsPath: existingFile, scheme: 'file' }));
+		}
+		await settle();
+		const realDiag = `${JSON.stringify({ severity: 'error', code: 'E2006', message: 'failed', path: probeTarget, span: { start: 0, end: 1 } })}\n`;
+		await workflow.publishDiagnostics(tempDir, realDiag, runStart);
+		assert.equal(realDiagnostics.get(probeTarget)?.length, 1);
+		// A post-run write to `.cache/lib/Calc.tz` (strictly newer mtime/ctime) clears the diagnostic.
+		const future = new Date(Date.now() + 2000);
+		await fsWrite(cacheCalc, 'export def c :: i64 = 2\n');
+		await fsUtimes(cacheCalc, future, future);
+		realSources.changed.forEach(fn => fn({ fsPath: cacheCalc, scheme: 'file' }));
+		await until(() => realDiagnostics.get(probeTarget) === undefined, 'post-run edit in .cache/lib clears diagnostic');
 	} finally {
 		subscriptions.forEach(item => item.dispose());
 		await rm(tempDir, { recursive: true, force: true });
