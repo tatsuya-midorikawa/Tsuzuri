@@ -339,16 +339,17 @@ static void *tzr_fiber_create(size_t reserve, LPFIBER_START_ROUTINE start, void 
  * Windows Server 2022) the CONTEXT takes 11,567 bytes instead of 3,247, the default guard region of
  * a fiber no longer holds it, and the overflow of a tzroutine ended the process with
  * STATUS_ACCESS_VIOLATION instead of STATUS_STACK_OVERFLOW, whatever the size of the stack. So on
- * a machine whose CONTEXT is larger than a page, every G's fiber guarantees the CONTEXT and two
- * pages more for its overflow. The other machines keep the OS's default (a guarantee of 0), and
- * with it the usable part of their stacks. */
+ * a machine whose CONTEXT is larger than a page, every G's fiber guarantees the CONTEXT and one
+ * page more, in whole pages, for its overflow (16 KiB there; 12 KiB was the smallest guarantee that
+ * worked, 8 KiB did not). The other machines keep the OS's default (a guarantee of 0), and with it
+ * the usable part of their stacks. */
 #ifndef CONTEXT_XSTATE
 #define CONTEXT_XSTATE (CONTEXT_AMD64 | 0x00000040L)
 #endif
 static ULONG tzr_fiber_guarantee; /* written once by tzr_init, before the first fiber */
 static ULONG tzr_guarantee_for_context(DWORD context_bytes) {
     if (context_bytes <= 4096) return 0;
-    return (ULONG)((context_bytes + 2 * 4096 + 4095) / 4096 * 4096);
+    return (ULONG)((context_bytes + 4096 + 4095) / 4096 * 4096);
 }
 static void tzr_fiber_guarantee_init(void) {
 #if defined(_M_X64) || defined(__x86_64__)

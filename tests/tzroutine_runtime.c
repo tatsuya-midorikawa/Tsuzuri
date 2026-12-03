@@ -624,9 +624,9 @@ static void test_stack_size(void) {
     }
 #if defined(_WIN32)
     /* TZ16: no guarantee while the exception's CONTEXT fits a page (3,247 bytes with AVX-512), and
-     * the CONTEXT and two pages more, in whole pages, when it does not */
+     * the CONTEXT and one page more, in whole pages, when it does not */
     CHECK(tzr_guarantee_for_context(3247) == 0 && tzr_guarantee_for_context(4096) == 0);
-    CHECK(tzr_guarantee_for_context(4097) == 4 * 4096 && tzr_guarantee_for_context(11567) == 5 * 4096);
+    CHECK(tzr_guarantee_for_context(4097) == 3 * 4096 && tzr_guarantee_for_context(11567) == 4 * 4096);
     s = run_child_with("child-guarantee-fits", "64");
     CHECK_EXITED(s, 0);
     s = run_child_with("child-guarantee-overflow", "64");
