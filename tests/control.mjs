@@ -563,7 +563,33 @@ int main(int argc, char **argv) {
   const ranBin = execute(directBin, [], false);
   assert.equal(ranBin.status, 5);
   assert.equal(ranBin.stdout.replace(/\r\n/g, "\n"), "n=5\n");
-  console.log(`control: ${cases.length} cases, ownership cleanup, traps and loop boundaries passed on native/WASM at O0/O3`);
+  // F16: the C compiler reports no loop that it could not unroll. The first four are loops that LLVM cannot unroll
+  // (a trip count that depends on the data, a self tail call, a bounds check that stays); the last one gets the hint.
+  const loops = {
+    While: "export def count :: ref [i64] -> i64\nfn count xs =\n    let mut i = 0\n    while i < xs.length && xs[i] != 0 do\n        i = i + 1\n    i\n",
+    Data: "export def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n",
+    Tail: "def rec walk :: own i64 -> own i64 -> i64\nfn rec walk n acc =\n    let mut total = acc\n    total = total + n\n    if n % 7 == 0 then total else walk (n + 3) total\n\nexport def start :: own i64 -> i64\nfn start n = walk n 0\n",
+    Guard: "export def total :: ref [i64] -> own i64 -> i64\nfn total xs n =\n    let mut sum = 0\n    for i in 0 ..< n do\n        sum = sum + xs[i]\n    sum\n",
+    Lookup: "def weight :: own i64 -> i64\nfn weight n =\n    match n with\n    | 0 -> 17\n    | 1 -> 3\n    | 2 -> 29\n    | _ -> 7\n\nexport def sum :: own i64 -> own i64 -> i64\nfn sum n seed =\n    let mut total = seed\n    for i in 0 ..< n do\n        total = total + weight ((seed + i) & 3) * (i + 1)\n    total\n",
+  };
+  const main = "def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n\nlet! line = IO.readln ()\nmatch line with\n| Maybe.Some text -> IO.writeln (run text.length)\n| Maybe.None -> IO.writeln \"?\"\n";
+  const quiet = (label, args) => assert.doesNotMatch(cli(args).stderr, /loop not unrolled|pass-failed/, label);
+  for (const [name, source] of [...Object.entries(loops), ["Main", main]]) {
+    const directory = join(temporary, `unroll-${name}`);
+    mkdirSync(directory);
+    const file = join(directory, `${name}.tz`);
+    writeFileSync(file, source);
+    const emit = name === "Main" ? [] : ["--emit", "object"];
+    for (const optimization of ["-O0", "-O1", "-O2", "-O3"]) {
+      quiet(`${name} ${optimization}`, ["build", file, ...emit, optimization, "-o", join(directory, "native.out")]);
+      quiet(`${name} wasm32 ${optimization}`, ["build", file, "--target", "wasm32", ...emit, optimization, "-o", join(directory, "wasm.out")]);
+    }
+    if (name !== "Main") {
+      const ir = cli(["build", file, "--emit", "llvm", "-o", join(directory, "module.ll")]) && readFileSync(join(directory, "module.ll"), "utf8");
+      assert.equal(ir.includes("llvm.loop.unroll.enable"), name === "Lookup", `${name}: the unroll hint`);
+    }
+  }
+  console.log(`control: ${cases.length} cases, ownership cleanup, traps, loop boundaries and unroll hints passed on native/WASM at O0/O3`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

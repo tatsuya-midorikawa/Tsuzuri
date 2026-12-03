@@ -1202,16 +1202,103 @@ fn control_lowering_is_direct_and_tail_calls_stay_loops() {
     );
     assert!(!ir.contains("@tz.alloc"));
     assert!(ir.contains("phi ptr"));
-    for add in ["total + i", "Add.add total i"] {
-        let ir = accepts(&format!(
-            "def f :: i64 -> i64\nfn f n = {{ let mut total = 0; for i in 0..n do total = {add}; total }}"
-        ));
-        assert!(ir.contains("llvm.loop.unroll.enable"), "{add}");
+}
+
+#[test]
+fn unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll() {
+    // F16: LLVM reports a hint that it cannot honor (`loop not unrolled`), and it unrolls a hinted
+    // loop before it tries to vectorize it.
+    const HINT: &str = "llvm.loop.unroll.enable";
+    const WEIGHT: &str = "def weight :: own i64 -> i64\nfn weight n = match n with | 0 -> 17 | 1 -> 3 | 2 -> 29 | 3 -> 7 | _ -> 13\n";
+    let hinted = |body: &str| {
+        accepts(&format!(
+            "{WEIGHT}def f :: own i64 -> own i64 -> i64\nfn f n seed = {body}"
+        ))
+        .contains(HINT)
+    };
+    // A unit step over i64, a body of one basic block, one integer reduction, a `match` on an
+    // integer behind the call or in the body.
+    for body in [
+        "{ let mut total = seed; for i in 0 ..< n do total = total + weight ((seed + i) & 3) * (i + 1); total }",
+        "{ let mut total = seed; for i in 0 ..= n - 1 do total = Add.add total (weight (i & 3)); total }",
+        "{ let mut total = seed; for i in n .. -1 ..= 0 do total = total ^ weight (i & 3); total }",
+        "{ let mut total = seed; for i in 0 ..< n do total = total + (match i & 3 with | 0 -> 17 | 1 -> 3 | 2 -> 29 | _ -> 7); total }",
+    ] {
+        assert!(hinted(body), "{body}");
     }
-    let ir = accepts(
-        "def f :: i64 -> i64\nfn f n = { let mut i = 0; let mut state = 1; while i < n do { state = (state ^ (Bits.ushr state 13)) * 17; i = i + 1; }; state }",
-    );
-    assert!(!ir.contains("llvm.loop.unroll.enable"));
+    for (reason, body) in [
+        // LLVM cannot unroll these: the trip count depends on the data, or the loop has a second exit.
+        (
+            "while",
+            "{ let mut x = n; while x % 7 != 0 do x = x + weight (x & 3); x }",
+        ),
+        (
+            "step",
+            "{ let mut total = seed; for i in 0 .. 3 ..< n do total = total + weight (i & 3); total }",
+        ),
+        (
+            "variable step",
+            "{ let mut total = seed; for i in 0 .. seed ..< n do total = total + weight (i & 3); total }",
+        ),
+        (
+            "trap in the body",
+            "{ let mut total = seed; for i in 0 ..< n do total = total + weight (i & 3) / seed; total }",
+        ),
+        (
+            "break",
+            "{ let mut total = seed; for i in 0 ..< n do { if i == seed then break; total = total + weight (i & 3) }; total }",
+        ),
+        (
+            "inner loop",
+            "{ let mut total = seed; for i in 0 ..< n do for j in 0 .. 2 ..< 8 do total = total + weight ((i + j) & 3); total }",
+        ),
+        // A callee that can trap, or that is not known, can add an exit once LLVM inlines it.
+        (
+            "trap in the callee",
+            "{ let mut total = seed; for i in 0 ..< n do total = total + weight (i & 3) + rem i seed; total }",
+        ),
+        (
+            "builtin",
+            "{ let mut total = seed; for i in 0 ..< n do total = total + weight (Int.min i 3); total }",
+        ),
+        // The vectorizer takes these, and does better than the unroller.
+        (
+            "arithmetic",
+            "{ let mut total = 0; for i in 0 ..< n do total = total + ((i ^ seed) * 31 & 255); total }",
+        ),
+        (
+            "arithmetic callee",
+            "{ let mut total = 0; for i in 0 ..< n do total = total + mix i seed; total }",
+        ),
+        (
+            "product",
+            "{ let mut total = 1; for i in 0 ..< n do total = total * (seed + i); total }",
+        ),
+        // Not one integer reduction.
+        (
+            "mixer",
+            "{ let mut i = 0; let mut state = 1; while i < n do { state = (state ^ (Bits.ushr state 13)) * 17; i = i + 1; }; state + seed }",
+        ),
+        (
+            "two assignments",
+            "{ let mut total = seed; let mut other = 0; for i in 0 ..< n do { total = total + weight (i & 3); other = other + 1 }; total + other }",
+        ),
+    ] {
+        let source = format!(
+            "{WEIGHT}def rem :: own i64 -> own i64 -> i64\nfn rem x y = x % y\ndef mix :: own i64 -> own i64 -> i64\nfn mix x seed = (x ^ seed) * 31 & 255\ndef f :: own i64 -> own i64 -> i64\nfn f n seed = {body}"
+        );
+        assert!(!accepts(&source).contains(HINT), "{reason}");
+    }
+    // A narrow counter is lowered through an i64 counter and `llvm.assume`; LLVM does not always unroll it.
+    assert!(!accepts(&format!(
+        "{WEIGHT}def f :: own i32 -> i64\nfn f n = {{ let mut total = 0; for i in 0i32 ..< n do total = total + weight ((i as i64) & 3); total }}"
+    ))
+    .contains(HINT));
+    // A self tail call is a loop without a trip count.
+    assert!(!accepts(&format!(
+        "{WEIGHT}def rec f :: own i64 -> own i64 -> i64\nfn rec f n acc = {{ let mut total = acc; total = total + weight (n & 3); if n % 7 == 0 then total else f (n + 3) total }}"
+    ))
+    .contains(HINT));
 }
 
 #[test]

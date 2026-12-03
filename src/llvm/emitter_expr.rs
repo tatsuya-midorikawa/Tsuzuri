@@ -42,7 +42,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             unmarked_frames: 0,
             heap_initializer: false,
             ranges: crate::ranges::RangeFacts::default(),
-            proven_reads: 0,
             borrowed_worker: false,
             builtins,
             intrinsics,
@@ -402,7 +401,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.instruction(format!("br i1 {condition}, label %{yes}, label %{no}"));
     }
 
-    pub(in crate::llvm) fn hint_loop(&mut self, body: &TypedExpr, reads: usize) {
+    /// Asks LLVM to unroll the loop whose back edge is the last line (`llvm.loop.unroll.enable`),
+    /// when LLVM can unroll it and does not vectorize it (F16). LLVM reports a hint that it cannot
+    /// honor (`-Wpass-failed`), and it unrolls a hinted loop before it tries to vectorize it. The
+    /// caller is a `for` over an i64 range with the step 1 or -1, so the loop has a trip count.
+    /// The hint goes to a small integer reduction over a table lookup (a `match` on an integer)
+    /// whose body cannot leave the loop: the latch stays the only exit.
+    pub(in crate::llvm) fn hint_loop(&mut self, body: &TypedExpr) {
         fn uses(expression: &TypedExpr, id: usize) -> bool {
             matches!(expression.kind, TypedExprKind::Local(local) if local == id)
                 || expression
@@ -456,36 +461,73 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 .into_iter()
                 .all(|child| small(child, remaining))
         }
-        // A loop that waits on a `Channel` (TZ03) or a `DataChannel` runs until a receive or a send says
-        // so: it has no trip count to unroll by.
-        fn waits(expression: &TypedExpr, module: &CheckedModule) -> bool {
-            let channel = match &expression.kind {
-                TypedExprKind::SelectWait(_) => true,
-                TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
-                    instance.builtin.is_channel()
+        // Whether `expression` has a `match` on an integer, when it is made only of what neither
+        // traps nor loops, also after LLVM inlines its calls: integer operators that do not trap,
+        // integer casts, locals, literals, assignments and, in the loop body itself, calls of
+        // functions made of the same (`inlined` is the body of one). `None` for anything else.
+        fn lookups(expression: &TypedExpr, module: &CheckedModule, inlined: bool) -> Option<bool> {
+            use TypedExprKind::*;
+            if let Some((operator, left, right, _)) =
+                call_specialization::binary_operation(expression, module)
+            {
+                use BinaryOp::*;
+                return matches!(
+                    operator,
+                    Add | Subtract
+                        | Multiply
+                        | BitAnd
+                        | BitOr
+                        | BitXor
+                        | Equal
+                        | NotEqual
+                        | Less
+                        | LessEqual
+                        | Greater
+                        | GreaterEqual
+                )
+                .then(|| all(false, [left, right], module, inlined))?;
+            }
+            match &expression.kind {
+                Int(_) | Bool(_) | Local(_) => Some(false),
+                Cast(value) if expression.ty.is_integer() && value.ty.is_integer() => {
+                    lookups(value, module, inlined)
                 }
-                // Every use of a builtin calls its `$builtin` wrapper.
-                TypedExprKind::Function(FunctionRef::User(id)) => {
-                    let function = &module.functions[*id];
-                    function.module == "$builtin"
-                        && ["Channel.", "DataChannel.", "SendOnly.", "ReceiveOnly."]
-                            .iter()
-                            .any(|module| function.name.starts_with(module))
+                Assign(..) | Block { .. } => all(false, expression.children(), module, inlined),
+                Match { value, arms, .. } if value.ty.is_integer() => {
+                    let arms = arms
+                        .iter()
+                        .flat_map(|arm| arm.guard.iter().chain(std::iter::once(&arm.body)));
+                    all(
+                        true,
+                        std::iter::once(value.as_ref()).chain(arms),
+                        module,
+                        inlined,
+                    )
                 }
-                _ => false,
-            };
-            channel
-                || expression
-                    .children()
-                    .into_iter()
-                    .any(|child| waits(child, module))
+                Call(function, arguments) if !inlined => {
+                    let Function(FunctionRef::User(id)) = function.kind else {
+                        return None;
+                    };
+                    let found = lookups(&module.functions[id].body, module, true)?;
+                    all(found, arguments, module, inlined)
+                }
+                _ => None,
+            }
         }
-        // Without a bounds check, the hint makes LLVM unroll before it vectorizes; let the vectorizer go first.
-        if self.proven_reads != reads
-            || !small(body, &mut 64)
+        fn all<'a>(
+            found: bool,
+            children: impl IntoIterator<Item = &'a TypedExpr>,
+            module: &CheckedModule,
+            inlined: bool,
+        ) -> Option<bool> {
+            children.into_iter().try_fold(found, |found, child| {
+                Some(found | lookups(child, module, inlined)?)
+            })
+        }
+        if !small(body, &mut 64)
             || assignments(body) != 1
             || !reduction(body, self.module)
-            || waits(body, self.module)
+            || lookups(body, self.module, false) != Some(true)
         {
             return;
         }
@@ -878,7 +920,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.drop_all();
                 self.back_edges.push((self.block.clone(), values));
                 self.jump("loop");
-                self.hint_loop(&self.function.body, 0);
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
                 if self.is_self(callee, std::slice::from_ref(argument.as_ref()))
@@ -888,7 +929,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.drop_all();
                 self.back_edges.push((self.block.clone(), values));
                 self.jump("loop");
-                self.hint_loop(&self.function.body, 0);
             }
             TypedExprKind::Call(callee, arguments)
                 if self.guaranteed_tail(callee, arguments.len()).is_some() =>
@@ -2382,7 +2422,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let Type::Array(element) = ty else {
             unreachable!("range facts only prove arrays")
         };
-        self.proven_reads += 1;
         let data = self.value(format!("extractvalue {} {collection}, 0", self.ty(ty)));
         self.element_pointer(element, &data, index)
     }

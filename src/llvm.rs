@@ -7382,8 +7382,6 @@ struct FunctionEmitter<'a, 'b> {
     unmarked_frames: usize,
     heap_initializer: bool,
     ranges: crate::ranges::RangeFacts,
-    /// Array reads emitted without a bounds check so far.
-    proven_reads: usize,
     borrowed_worker: bool,
     builtins: &'b mut Builtins,
     intrinsics: &'b mut BTreeSet<String>,
