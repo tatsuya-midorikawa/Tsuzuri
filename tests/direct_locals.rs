@@ -49,13 +49,8 @@ fn defined<'a>(body: &'a str, text: &str) -> &'a str {
 }
 
 fn has_line(body: &str, text: &str) -> bool {
-    body.lines().any(|line| {
-        line.trim()
-            .split(", !")
-            .next()
-            .unwrap()
-            .ends_with(text)
-    })
+    body.lines()
+        .any(|line| line.trim().split(", !").next().unwrap().ends_with(text))
 }
 
 #[test]
@@ -65,7 +60,10 @@ fn immutable_register_bindings_and_parameters_have_no_slot() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    assert!(!body.contains("load ") && !body.contains("store "), "{body}");
+    assert!(
+        !body.contains("load ") && !body.contains("store "),
+        "{body}"
+    );
     // Each use names the value of its binding: the parameters' phis and the two results.
     let x = defined(&body, "add i64 %p0, %p1");
     let y = defined(&body, &format!("mul i64 {x}, %p0"));
@@ -90,10 +88,16 @@ fn every_register_type_is_held_as_a_value() {
         let source = format!("def f :: {ty} -> {ty}\nfn f a = {{ let x = {value}; x }}");
         let body = function_ir(&source, "f");
         assert!(slots(&body).is_empty(), "{ty}\n{body}");
-        assert!(has_line(&body, " %p0"), "{ty}: the result is the parameter\n{body}");
+        assert!(
+            has_line(&body, " %p0"),
+            "{ty}: the result is the parameter\n{body}"
+        );
     }
     // A literal is the value of its binding, and a use of the binding is the literal.
-    let body = function_ir("def f :: i64 -> i64\nfn f a = { let five = 5; a + five }", "f");
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f a = { let five = 5; a + five }",
+        "f",
+    );
     assert!(slots(&body).is_empty(), "{body}");
     defined(&body, "add i64 %p0, 5");
 }
@@ -169,7 +173,10 @@ fn a_match_switches_on_the_value_of_a_binding() {
     );
     assert!(slots(&body).is_empty(), "{body}");
     let key = defined(&body, "srem i64 %p0, 5");
-    assert!(body.contains(&format!("switch i64 {key}, label %")), "{body}");
+    assert!(
+        body.contains(&format!("switch i64 {key}, label %")),
+        "{body}"
+    );
     // The binding `n` of the last arm is another name of `key`.
     defined(&body, &format!("add i64 {key}, {key}"));
     defined(&body, &format!("add i64 {key}, 200"));
@@ -212,8 +219,14 @@ fn bindings_keep_the_order_of_their_evaluation() {
     assert!(slots(&body).is_empty(), "{body}");
     let first = defined(&body, "call i64 @tz.fn.Main.effect(i64 %p0)");
     let doubled = defined(&body, "mul i64 %p0, 2");
-    let second = defined(&body, &format!("call i64 @tz.fn.Main.effect(i64 {doubled})"));
-    assert!(body.find(first).unwrap() < body.find(second).unwrap(), "{body}");
+    let second = defined(
+        &body,
+        &format!("call i64 @tz.fn.Main.effect(i64 {doubled})"),
+    );
+    assert!(
+        body.find(first).unwrap() < body.find(second).unwrap(),
+        "{body}"
+    );
     defined(&body, &format!("sub i64 {second}, {first}"));
 }
 

@@ -607,8 +607,14 @@ fn the_parameters_of_a_tail_loop_change_together() {
         rotated(5)
     );
     let ir = program_ir(&source);
-    assert!(ir.contains("%p1 = phi i64 [ %arg1, %entry ], [ %p2, %"), "{ir}");
-    assert!(ir.contains("%p2 = phi i64 [ %arg2, %entry ], [ %p1, %"), "{ir}");
+    assert!(
+        ir.contains("%p1 = phi i64 [ %arg1, %entry ], [ %p2, %"),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("%p2 = phi i64 [ %arg2, %entry ], [ %p1, %"),
+        "{ir}"
+    );
     let object = backend::compile(&ir, &options(2)).unwrap();
     if let Some(output) = link_and_run("exchange", &object, None) {
         assert_eq!(output, "");
