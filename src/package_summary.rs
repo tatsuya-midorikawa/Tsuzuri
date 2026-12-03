@@ -266,7 +266,7 @@ fn plain_name(name: &str) -> bool {
 fn removable(
     program: &Program,
     text: &str,
-    warned: &[Span],
+    warned: &Warned,
 ) -> Vec<(usize, std::ops::Range<usize>)> {
     if program.source_kind != Some(SourceKind::Code) {
         return Vec::new();
@@ -326,15 +326,42 @@ fn removable(
         if starts.get(next + 1).is_some_and(|other| *other < end) {
             continue;
         }
-        if warned
-            .iter()
-            .any(|span| span.start < end && start <= span.end)
-        {
+        if warned.overlaps(start, end) {
             continue;
         }
         found.push((index, start..end));
     }
     found
+}
+
+/// The spans of the warnings in one source, for the question whether a declaration holds one.
+#[derive(Default)]
+struct Warned {
+    /// The start of each span in ascending order, with the greatest end of the spans up to it.
+    spans: Vec<(usize, usize)>,
+}
+
+impl Warned {
+    fn new(mut spans: Vec<Span>) -> Self {
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut greatest = 0;
+        let spans = spans
+            .iter()
+            .map(|span| {
+                greatest = greatest.max(span.end);
+                (span.start, greatest)
+            })
+            .collect();
+        Self { spans }
+    }
+
+    /// Whether a span starts before `end` and ends at `start` or after it.
+    fn overlaps(&self, start: usize, end: usize) -> bool {
+        let before = self.spans.partition_point(|(from, _)| *from < end);
+        before
+            .checked_sub(1)
+            .is_some_and(|last| self.spans[last].1 >= start)
+    }
 }
 
 /// A function that the plan leaves out, by its index in `Program::functions` and its name.
@@ -380,31 +407,38 @@ fn last_segment(name: &str) -> &str {
 /// The names of the root package that a text of another package could spell to reach it.
 #[derive(Default)]
 struct RootNames<'p> {
-    /// The types and classes that the root package declares itself.
+    /// The modules, by the last segment of their names.
+    modules: BTreeSet<&'p str>,
+    /// The records, unions and extern types, and the classes, that the root package declares.
     types: BTreeSet<&'p str>,
-    /// The modules, type aliases, cases, active patterns, builder aliases and functions that
-    /// syntax names.
+    classes: BTreeSet<&'p str>,
+    /// The type aliases, which may name a type of any package.
+    aliases: BTreeSet<&'p str>,
+    /// The cases, active patterns, builder aliases and functions that syntax names.
     others: BTreeSet<&'p str>,
-    /// The class and the type of every instance.
+    /// The class and the type of every instance, as they are written.
     instances: Vec<(&'p str, Option<&'p str>)>,
 }
 
-/// The name at the head of an instance's type.
+/// The name at the head of an instance's type, as it is written.
 fn head(ty: &TypeExpr) -> Option<&str> {
     match &ty.kind {
-        TypeExprKind::Named(name) => Some(last_segment(name)),
-        TypeExprKind::Apply(name, _) => Some(last_segment(&name.text)),
+        TypeExprKind::Named(name) => Some(name),
+        TypeExprKind::Apply(name, _) => Some(&name.text),
         TypeExprKind::Regions(inner, _) => head(inner),
         _ => None,
     }
 }
 
+/// Whether `name` has no module or namespace before it.
+fn unqualified(name: &str) -> bool {
+    !name.contains(['.', ':'])
+}
+
 impl<'p> RootNames<'p> {
     fn add(&mut self, name: &'p str, program: &'p Program) {
-        self.others.insert(last_segment(name));
-        // An alias names a type of any package, so it is a name to keep apart and no proof that
-        // an instance is for a type of the root.
-        self.others.extend(
+        self.modules.insert(last_segment(name));
+        self.aliases.extend(
             program
                 .type_aliases
                 .iter()
@@ -434,9 +468,14 @@ impl<'p> RootNames<'p> {
                     .map(|declared| &declared.name),
             )
             .chain(program.records.iter().map(|declared| &declared.name))
-            .chain(program.unions.iter().map(|declared| &declared.name))
-            .chain(program.classes.iter().map(|declared| &declared.name));
+            .chain(program.unions.iter().map(|declared| &declared.name));
         self.types.extend(types.map(|name| name.text.as_str()));
+        self.classes.extend(
+            program
+                .classes
+                .iter()
+                .map(|declared| declared.name.text.as_str()),
+        );
         let cases = program
             .unions
             .iter()
@@ -462,8 +501,25 @@ impl<'p> RootNames<'p> {
             program
                 .instances
                 .iter()
-                .map(|instance| (last_segment(&instance.class.text), head(&instance.ty))),
+                .map(|instance| (instance.class.text.as_str(), head(&instance.ty))),
         );
+    }
+
+    /// Whether an instance is for a class or a type that only the root package can mean. A class
+    /// is one of the root when it is written with a module of the root; a type when it is written
+    /// alone and no alias of the root has its name (an alias may name a type of any package, and
+    /// a qualified name a type of another package with the name of one of the root). The names
+    /// of the root are apart from the words of the dependencies, so a type of a dependency is
+    /// never written alone with the name of one of the root.
+    fn owns(&self, class: &str, ty: Option<&str>) -> bool {
+        let name = last_segment(class);
+        let module = class[..class.len() - name.len()].trim_end_matches(['.', ':']);
+        (!module.is_empty()
+            && self.modules.contains(last_segment(module))
+            && self.classes.contains(name))
+            || ty.is_some_and(|ty| {
+                unqualified(ty) && self.types.contains(ty) && !self.aliases.contains(ty)
+            })
     }
 
     /// Whether no text made of `words` can reach the code of the root package.
@@ -473,13 +529,20 @@ impl<'p> RootNames<'p> {
             name.bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         };
-        self.types
-            .iter()
-            .chain(&self.others)
-            .all(|name| word(name) && !words.contains_key(name))
-            && self.instances.iter().all(|(class, ty)| {
-                self.types.contains(class) || ty.is_some_and(|ty| self.types.contains(ty))
-            })
+        [
+            &self.modules,
+            &self.types,
+            &self.classes,
+            &self.aliases,
+            &self.others,
+        ]
+        .into_iter()
+        .flatten()
+        .all(|name| word(name) && !words.contains_key(name))
+            && self
+                .instances
+                .iter()
+                .all(|(class, ty)| self.owns(class, *ty))
     }
 }
 
@@ -613,6 +676,7 @@ impl Summary {
         for warning in warnings {
             spans_by_source(warning, &mut warned);
         }
+        let warned: Vec<Warned> = warned.into_iter().map(Warned::new).collect();
         for (source, (input, (name, program))) in inputs.iter().zip(programs).enumerate() {
             if input.origin == ModuleOrigin::Std || is_dependency(input) {
                 words(input.text, |word, member| {
@@ -659,6 +723,15 @@ impl Summary {
         })
     }
 
+    /// Whether the recorded counts reach a limit by themselves, so that no reduced analysis can be
+    /// taken. The bodies of the root are part of the counts: a full analysis counts again.
+    pub(crate) fn at_a_limit(&self) -> bool {
+        limits()
+            .iter()
+            .zip(&self.counts)
+            .any(|(limit, count)| count >= limit)
+    }
+
     /// Whether the summary was recorded with these root interfaces.
     pub(crate) fn matches_root(&self, root_world: &[u8; 32]) -> bool {
         self.root_world == *root_world
@@ -676,13 +749,7 @@ impl Summary {
         let dependencies: Vec<usize> = (0..inputs.len())
             .filter(|index| is_dependency(&inputs[*index]))
             .collect();
-        // Counts that reach a limit by themselves leave no room for any reduced analysis.
-        if dependencies.len() != self.sources.len()
-            || limits()
-                .iter()
-                .zip(&self.counts)
-                .any(|(limit, count)| count >= limit)
-        {
+        if dependencies.len() != self.sources.len() {
             return None;
         }
         let ids: HashMap<&str, u32> = self
@@ -698,15 +765,25 @@ impl Summary {
         if !root.apart_from(&ids) {
             return None;
         }
+        // The functions by their name alone (a member constraint names any of them), by their
+        // source (a bare name is a function of its own module), and by the name of their module.
         let mut by_name: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+        let mut local: HashMap<(usize, u32), usize> = HashMap::new();
+        let mut qualified: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
         for (source, summary) in self.sources.iter().enumerate() {
             for (function, entry) in summary.functions.iter().enumerate() {
                 by_name
                     .entry(entry.name)
                     .or_default()
                     .push((source, function));
+                local.insert((source, entry.name), function);
+                qualified
+                    .entry((summary.stem, entry.name))
+                    .or_default()
+                    .push((source, function));
             }
         }
+        let stems: BTreeSet<u32> = self.sources.iter().map(|summary| summary.stem).collect();
         let mut kept: Vec<Vec<bool>> = self
             .sources
             .iter()
@@ -737,19 +814,21 @@ impl Summary {
                 keep(self, source, function, &mut kept, &mut pending);
             }
         }
-        // `spelled[word]` is the number of the unit that spells it, while that unit is read.
-        let mut spelled = vec![0u32; self.words.len()];
-        let mut unit_number = 0u32;
         while let Some((own, unit)) = pending.pop() {
-            unit_number += 1;
+            let spelled: Vec<u32> = unit
+                .iter()
+                .copied()
+                .filter(|word| stems.contains(word))
+                .collect();
             for word in unit.iter() {
-                *spelled.get_mut(*word as usize)? = unit_number;
-            }
-            for word in unit.iter() {
-                for &(source, function) in by_name.get(word).into_iter().flatten() {
-                    // Bare in its own module, or in a text that also spells the module's name.
-                    if own == Some(source)
-                        || spelled.get(self.sources[source].stem as usize) == Some(&unit_number)
+                // Bare in its own module, or in a text that also spells the module's name.
+                if let Some(own) = own
+                    && let Some(&function) = local.get(&(own, *word))
+                {
+                    keep(self, own, function, &mut kept, &mut pending);
+                }
+                for stem in &spelled {
+                    for &(source, function) in qualified.get(&(*stem, *word)).into_iter().flatten()
                     {
                         keep(self, source, function, &mut kept, &mut pending);
                     }
@@ -1383,6 +1462,21 @@ mod tests {
         assert!(plans(&[("Main.tz", main), ("Kinds.tz", own)], A));
         let orphan = "instance Format<Pair> {\n    fn format pair = \"p\"\n}\n";
         assert!(!plans(&[("Main.tz", main), ("Kinds.tz", orphan)], A));
+        // A class of the root is written with its module; a type of the root alone.
+        let class = "class Scored<'a> {\n    def score :: 'a -> i64\n}\n";
+        let scored = "instance Kinds.Scored<Sdk::A.Pair> {\n    fn score pair = 1\n}\n";
+        assert!(plans(&[("Main.tz", scored), ("Kinds.tz", class)], A));
+        let bare = "instance Scored<Sdk::A.Pair> {\n    fn score pair = 1\n}\n";
+        assert!(!plans(&[("Main.tz", bare), ("Kinds.tz", class)], A));
+        let far = "record Shape { side: i64 }\n\ninstance Format<Other::Shape> {\n    fn format shape spec = \"s\"\n}\n";
+        assert!(!plans(&[("Main.tz", main), ("Kinds.tz", far)], A));
+        // An alias with the name of a type of another module of the root.
+        let shadow =
+            "type Shape = i64\n\ninstance Format<Shape> {\n    fn format shape spec = \"s\"\n}\n";
+        assert!(!plans(
+            &[("Main.tz", main), ("Kinds.tz", types), ("Local.tz", shadow)],
+            A
+        ));
         // An alias of the root may name a type of the dependency: no proof, and a name to keep apart.
         let alias =
             "type Mine = Sdk::A.Pair\n\ninstance Format<Mine> {\n    fn format pair = \"p\"\n}\n";

@@ -462,10 +462,12 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     let (untrusted, ran) = scratch.same(&["check", ".", "--warn", "untrusted-extern"]);
     assert_eq!((untrusted.status, ran), (Some(0), Ran::Full));
     // The LLVM IR of a build, without the Objective-C class: only an Apple target emits one.
+    // The project has a summary that `check` uses, and the build does not read it.
     fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
     let emit = |cached: bool, output: &str| {
         let output = scratch.path(output);
-        let (outcome, _) = scratch.run(
+        let (outcome, phases) = scratch.run(
             &[
                 "build",
                 ".",
@@ -478,6 +480,10 @@ fn other_commands_and_policies_analyze_the_whole_program() {
             cached,
         );
         assert_eq!(outcome.status, Some(0), "{}", outcome.stderr);
+        assert!(
+            phases.iter().all(|phase| !phase.starts_with("summary")),
+            "{phases:?}"
+        );
         fs::read(output).unwrap()
     };
     assert!(emit(false, "reference.ll") == emit(true, "cached.ll"));

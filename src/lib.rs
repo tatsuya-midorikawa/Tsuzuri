@@ -548,9 +548,11 @@ fn analyze_inputs_unannotated(
             Some(Reduced::Passed(module)) => return Ok(*module),
             // The summary is the one that a full analysis would record again.
             Some(Reduced::NoPlan) => {}
-            Some(Reduced::Failed) | None => {
+            // A summary that was tried is compared with the next one, so that an equal one is
+            // not written again; other bytes are not kept through the analysis.
+            tried => {
                 package_summary::reset_counts();
-                recording = Some((key, stored));
+                recording = Some((key, stored.filter(|_| tried.is_some())));
             }
         }
     }
@@ -810,6 +812,9 @@ fn analyze_reduced(
     if !package_summary::root_world(inputs, interfaces)
         .is_some_and(|world| summary.matches_root(&world))
     {
+        return Reduced::Failed;
+    }
+    if summary.at_a_limit() {
         return Reduced::Failed;
     }
     let Some(plan) = summary.plan(
