@@ -11,7 +11,7 @@
 | 関連 | [PB08](_completed/PB08-lsp-refresh-cost.md), [PB06](_completed/PB06-build-server.md) |
 | 状態 | todo |
 | 起票 | 2026-12-03（PB20 の実装中に範囲を確認した。PB20 は診断だけを出す単発の `check` の縮小解析を実装した） |
-| 承認 | Phase 1・3・4 は不要（出力を変えない内部最適化）。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く。依存パッケージのファイルを開いたときの診断・補完の扱いを決める必要がある）は要承認 |
+| 承認 | Phase 1・3・4 は不要（出力を変えない内部最適化）。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認した（PB20 の完了報告で、PB27 を次の選定の対象にする案とあわせて選んだ）。依存パッケージのファイルを開いたときの診断・補完の扱いは未決で、Phase 2 の着手時に、開いたファイルの診断と補完を変えない形を既定案として決め、このチケットに記録する |
 | 改善する劣位 | PB20 の後も、次の経路は依存パッケージの全関数を毎回検査する。① マニフェストのある project の既定の `check`（知識グラフが既定で有効で、ソースの編集後は構築の計画が `Build` になり、`resident::is_check_only` が偽になる。構築は全宣言の捕捉を要する）。② `watch check`・`serve`・言語サーバー（常駐状態では PB20 の縮小解析を試さない）。③ 依存パッケージの本文が root パッケージの宣言名（`Main`・`Utils` などのモジュール名、型名、ケース名）と同じ単語を 1 つでも含む project（PB20 は何も除かない）。④ エラーのある実行（PB20 は縮小解析の結果を捨てて完全解析を実行するので、エラーを直している間の `check` は PB20 の前より縮小解析 1 回の分だけ遅い） |
 | 主な影響ファイル | `src/package_summary.rs`, `src/lib.rs`, `src/kg/build.rs`, `src/check/kg_capture.rs`, `src/check_incremental.rs`, `src/lsp.rs`, `src/main.rs`, `tests/package_summary.rs`, `tests/kg.rs`, `benchmarks/run-packages.mjs`, `docs/architecture.md`, `docs/language.md`, `docs/benchmarks.md` |
 | 計測対象 | `benchmarks/run-packages.mjs`（500 モジュールの依存パッケージのうち 3 モジュールを使う root）の `check`（知識グラフあり）の時間と最大 RSS、`watch check` の再実行、言語サーバーの `didChange` から診断までの時間 |
