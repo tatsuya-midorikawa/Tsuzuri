@@ -693,7 +693,7 @@ graph LR
 | PB24 | Phase 1・2 はなし（Unix で出荷済みの仕様の Windows 展開）。Phase 3 は Windows 実機 CI 検証を条件とする |
 | PB25 | Phase 1 はなし。D2（Phase 2: リリース配布 CI ワークフローへの PGO 組み込み） |
 | PB26 | Phase 1 はなし。D1（Phase 2: `test --index N -g -o` の `--debug-map`）、D2（Phase 3: `run -g` の `dsymutil` をトラップ時まで遅延） |
-| PB27 | Phase 1・3・4 はなし。D1（Phase 2: 言語サーバーが依存パッケージの参照されない関数の検査を省く） |
+| PB27 | なし（Phase 1・3・4 はもともと不要。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認済み。依存パッケージのファイルを開いたときの診断・補完の扱いは、着手時に決めて記録する） |
 | PB28 | D1（Phase 1: 既定の生成 LLVM IR の特殊化関数の名前と名前付き型の出力順の変更） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |

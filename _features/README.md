@@ -324,6 +324,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G54 | [squash マージのコミット本文に `[skip ci]` が残り、`main` のマージ後ワークフローが起動しない](_completed/G54-squash-merge-body-skips-main-workflows.md) | P1 | S | – | done（リポジトリ設定を `PR_TITLE`・`PR_BODY` に変更。`AGENTS.md` の CI 節に手順 5） |
 | G55 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Document has been closed` により落ちることがある](_completed/G55-vsc-integration-document-closed-on-windows.md) | P3 | S | G40, G42 | done（統合テストは `TextDocument` を保持せず、URI から取得する） |
 | G56 | [`tests/fast_backend.mjs wasm` の一致検査が、`fixtures/overflow_report` の `tz_tail32` の 5 秒の上限で落ちることがある](G56-fast-wasm-parity-export-timeout.md) | P2 | S | PB05 | todo |
+| G57 | [`tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` が、macOS arm64 の runner で標準エラーを残さずに SIGABRT で終了することがある](G57-analysis-determinism-test-aborts-without-stderr.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
