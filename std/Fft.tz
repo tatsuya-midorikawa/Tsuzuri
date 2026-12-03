@@ -126,8 +126,7 @@ fn smooth_factors n =
     if rest == 1 then Maybe.Some (Array.sub 0 count (ref factors))
     else Maybe.None
 
-// `value` doubled until it is at least `least`. A recursion and not a loop: the compiler asks LLVM to unroll a
-// loop of one assignment, and LLVM cannot unroll this one.
+// `value` doubled until it is at least `least`.
 private def rec doubled_to :: own i64 -> own i64 -> i64
 fn rec doubled_to least value = if value < least then doubled_to least (value * 2) else value
 

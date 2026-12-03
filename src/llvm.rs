@@ -2815,6 +2815,7 @@ fn emit_program_in_sections(
         range_flags,
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
+        unroll_hints: !NO_UNROLL_HINTS.get(),
         user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
         guard_callbacks_after_main: !wasm && entry == Entry::Console,
         main_thread: std::sync::Arc::new(crate::check::main_thread_functions(module)),
@@ -4308,6 +4309,28 @@ fn emit_program_sections_direct(
 /// Minimum number of emitted functions before spawning parallel `emit` workers (PB10 D3).
 const MIN_PARALLEL_EMIT_FUNCTIONS: usize = 64;
 
+thread_local! {
+    static NO_UNROLL_HINTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it is alive, IR emission on this thread writes no `llvm.loop.unroll.enable` (F16). The
+/// driver enters it for a build whose loops LLVM does not unroll on request (the counters of a
+/// profile) or reports at link time, where no Clang flag reaches (`--lto thin`, bitcode).
+#[must_use = "the hints are withheld only while the scope is alive"]
+pub struct NoUnrollHints(bool);
+
+impl NoUnrollHints {
+    pub fn enter() -> Self {
+        Self(NO_UNROLL_HINTS.replace(true))
+    }
+}
+
+impl Drop for NoUnrollHints {
+    fn drop(&mut self) {
+        NO_UNROLL_HINTS.set(self.0);
+    }
+}
+
 enum DeferredOp {
     Placeholder,
     TrapSite(Span, Option<TrapKind>),
@@ -4368,6 +4391,7 @@ struct WorkerGlobalsTemplate {
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     strings: StringForm,
+    unroll_hints: bool,
 }
 
 impl WorkerGlobalsTemplate {
@@ -4396,6 +4420,7 @@ impl WorkerGlobalsTemplate {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             strings: self.strings,
+            unroll_hints: self.unroll_hints,
             deferred: Some(DeferredGlobals::default()),
             ..Globals::default()
         }
@@ -4801,6 +4826,8 @@ struct Globals {
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
     overflow: Option<overflow_emit::Report>,
+    /// Whether a loop may get `llvm.loop.unroll.enable` (F16): not under `NoUnrollHints`.
+    unroll_hints: bool,
     /// PB10: worker-local deferred numbering when emitting functions in parallel.
     deferred: Option<DeferredGlobals>,
 }
@@ -4831,6 +4858,7 @@ impl Globals {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             strings: self.strings,
+            unroll_hints: self.unroll_hints,
         }
     }
 
@@ -4954,6 +4982,7 @@ impl Default for Globals {
             range_flags: RangeFlags::DEFAULT,
             strings: StringForm::DEFAULT,
             overflow: None,
+            unroll_hints: true,
             deferred: None,
         }
     }
@@ -7872,6 +7901,7 @@ fn emit_typed_builtin(
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
         strings: shared_globals.strings,
+        unroll_hints: shared_globals.unroll_hints,
         spawns: shared_globals.spawns,
         scheduler: shared_globals.scheduler,
         waits: shared_globals.waits,

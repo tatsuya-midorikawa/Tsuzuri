@@ -564,13 +564,15 @@ int main(int argc, char **argv) {
   assert.equal(ranBin.status, 5);
   assert.equal(ranBin.stdout.replace(/\r\n/g, "\n"), "n=5\n");
   // F16: the C compiler reports no loop that it could not unroll. The first four are loops that LLVM cannot unroll
-  // (a trip count that depends on the data, a self tail call, a bounds check that stays); the last one gets the hint.
+  // (a trip count that depends on the data, a self tail call, a bounds check that stays) and get no hint. The last two
+  // get the hint: LLVM unrolls Lookup, and it does not unroll Wide once it has inlined the forty arms of `weight`.
   const loops = {
     While: "export def count :: ref [i64] -> i64\nfn count xs =\n    let mut i = 0\n    while i < xs.length && xs[i] != 0 do\n        i = i + 1\n    i\n",
     Data: "export def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n",
     Tail: "def rec walk :: own i64 -> own i64 -> i64\nfn rec walk n acc =\n    let mut total = acc\n    total = total + n\n    if n % 7 == 0 then total else walk (n + 3) total\n\nexport def start :: own i64 -> i64\nfn start n = walk n 0\n",
     Guard: "export def total :: ref [i64] -> own i64 -> i64\nfn total xs n =\n    let mut sum = 0\n    for i in 0 ..< n do\n        sum = sum + xs[i]\n    sum\n",
     Lookup: "def weight :: own i64 -> i64\nfn weight n =\n    match n with\n    | 0 -> 17\n    | 1 -> 3\n    | 2 -> 29\n    | _ -> 7\n\nexport def sum :: own i64 -> own i64 -> i64\nfn sum n seed =\n    let mut total = seed\n    for i in 0 ..< n do\n        total = total + weight ((seed + i) & 3) * (i + 1)\n    total\n",
+    Wide: `def weight :: own i64 -> own i64 -> i64\nfn weight n x =\n    match n with\n${Array.from({ length: 40 }, (_, k) => `    | ${k} -> n * ${k * 7 + 3} + x * ${k + 2} - ${k * k}\n`).join("")}    | _ -> x\n\nexport def sum :: own i64 -> own i64 -> i64\nfn sum n seed =\n    let mut total = seed\n    for i in 0 ..< n do\n        total = total + weight ((seed + i) & 63) i\n    total\n`,
   };
   const main = "def run :: own i64 -> i64\nfn run start =\n    let mut x = start\n    while x % 7 != 0 do\n        x = x + 3\n    x\n\nlet! line = IO.readln ()\nmatch line with\n| Maybe.Some text -> IO.writeln (run text.length)\n| Maybe.None -> IO.writeln \"?\"\n";
   const quiet = (label, args) => assert.doesNotMatch(cli(args).stderr, /loop not unrolled|pass-failed/, label);
@@ -586,7 +588,13 @@ int main(int argc, char **argv) {
     }
     if (name !== "Main") {
       const ir = cli(["build", file, "--emit", "llvm", "-o", join(directory, "module.ll")]) && readFileSync(join(directory, "module.ll"), "utf8");
-      assert.equal(ir.includes("llvm.loop.unroll.enable"), name === "Lookup", `${name}: the unroll hint`);
+      assert.equal(ir.includes("llvm.loop.unroll.enable"), name === "Lookup" || name === "Wide", `${name}: the unroll hint`);
+    }
+    // The counting of `--overflow-report` (the default of `tsuzuri test`) keeps LLVM from unrolling the loop on wasm32.
+    if (name === "Lookup") {
+      quiet("Lookup wasm32 overflow report", ["build", file, "--overflow-report", "--target", "wasm32", "--emit", "object", "-O3", "-o", join(directory, "wasm.out")]);
+      const ir = cli(["build", file, "--overflow-report", "--emit", "llvm", "-o", join(directory, "report.ll")]) && readFileSync(join(directory, "report.ll"), "utf8");
+      assert.ok(!ir.includes("llvm.loop.unroll.enable"), "Lookup: no unroll hint under the overflow report");
     }
   }
   console.log(`control: ${cases.length} cases, ownership cleanup, traps, loop boundaries and unroll hints passed on native/WASM at O0/O3`);

@@ -1289,6 +1289,16 @@ fn unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll() {
         );
         assert!(!accepts(&source).contains(HINT), "{reason}");
     }
+    // The driver withholds the hint where a report could not be silenced (`--lto thin`, bitcode, a profile).
+    {
+        let _scope = tsuzuri::llvm::NoUnrollHints::enter();
+        assert!(!hinted(
+            "{ let mut total = seed; for i in 0 ..< n do total = total + weight (i & 3); total }"
+        ));
+    }
+    assert!(hinted(
+        "{ let mut total = seed; for i in 0 ..< n do total = total + weight (i & 3); total }"
+    ));
     // A narrow counter is lowered through an i64 counter and `llvm.assume`; LLVM does not always unroll it.
     assert!(!accepts(&format!(
         "{WEIGHT}def f :: own i32 -> i64\nfn f n = {{ let mut total = 0; for i in 0i32 ..< n do total = total + weight ((i as i64) & 3); total }}"

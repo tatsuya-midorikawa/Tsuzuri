@@ -588,6 +588,7 @@ pub fn build_debug_runner(
         let mut compile = Command::new(tool("TSUZURI_CLANG", "clang"));
         compile
             .args(["-x", "ir", "-Wno-override-module", "-g", "-c"])
+            .arg(crate::driver::UNROLL_REPORT_OFF)
             .arg(&optimization)
             .args(compile_args(platform, macos_choice))
             .args(no_sdk_args(platform))
@@ -1074,6 +1075,7 @@ fn build_runner(
             let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
             clang
                 .args(["-x", "ir", "-Wno-override-module"])
+                .arg(crate::driver::UNROLL_REPORT_OFF)
                 .arg(format!("-O{}", options.optimization))
                 .arg(&ir)
                 .arg(if memory64 {
@@ -1530,6 +1532,7 @@ fn compile_native_runner(
     } else {
         clang
             .args(["-x", "ir", "-Wno-override-module"])
+            .arg(crate::driver::UNROLL_REPORT_OFF)
             .arg(format!("-O{}", runner.optimization))
             .arg(&ir)
             .arg("-x")

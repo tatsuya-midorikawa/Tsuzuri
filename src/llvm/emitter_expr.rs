@@ -524,7 +524,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 Some(found | lookups(child, module, inlined)?)
             })
         }
-        if !small(body, &mut 64)
+        // The counting of the overflow report (A23) keeps LLVM from unrolling the loop on wasm32.
+        if !self.globals.unroll_hints
+            || self.globals.overflow.is_some()
+            || !small(body, &mut 64)
             || assignments(body) != 1
             || !reduction(body, self.module)
             || lookups(body, self.module, false) != Some(true)
