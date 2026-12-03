@@ -273,6 +273,7 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
 - `cargo nextest run --locked --test suite_frontend computations::`: 32 件通過（新しいテストを含む）。
 - `node scripts/slot.mjs -- cargo nextest run --locked --workspace`（T2）: 3,933 件を実行し、3,929 件通過、4 件失敗、4 件 skip。失敗の 4 件は `suite_numeric` の `tensor_stats`（2 件）と `tensor_codec`（2 件）で、別のセッションの負荷でディスクが飽和していた間の実行である（各 65〜82 秒）。負荷が下がった後の 4 件だけの再実行は、すべて通過した（20 秒）。このチケットの変更（暗黙の計算の検査）とは関係しない。
+- レビュー対応（1 往復目）と `main`（`3f5cbb04`。W44・PB23・TZ16 を含む）の取り込みの後の再検証: 取り込みの前のコンパイラで、手順 1 の集合に `CTL-034` を足した 493 プログラムを基準と比べ直し、差は新たに受け入れる 7 形と新しい適合性テストだけだった。`unit` を作るビルダーの 2 形（`Trace.tc`・`Step.tc`）と `do` で終わる `unit` の形の IR（native・wasm32）も基準と一致した。取り込みの後の `cargo clippy --locked --workspace --all-targets -- -D warnings` は通過、`node scripts/slot.mjs -- cargo nextest run --locked --workspace` は 3,940 件すべて通過（4 件 skip）。`--area TYP` の適合性テストは 28 件通過、`check-spec --require-markers` は 275 active・280 tests。
 - `node scripts/conformance.mjs target/debug/tsuzuri.exe --area CTL`: 34 件通過（`CTL-034` を含む）。`node scripts/check-spec.mjs --require-markers`: ok（274 active、279 tests。`spec/README.md` の表は `--write` で更新）。`node scripts/gen-docs.mjs --check`: 11 ブロック、stale 0。`node scripts/check-cli-docs.mjs`: 4 検査、失敗 0。
 - `Tsuzuri-Reference`: `node scripts/check-docs.mjs docs/expressions/computation-expressions.md docs/stdlib/sys/io.md`: 2 ページ、32 リンク、11 例、native 20 run、すべて通過。
 - この Windows のホストで実行できない `tests/computations.mjs` の全体（ホストの C を `-lm` でリンクする）は実行していない。追加した 3 形は上の `tsuzuri run` で個別に確かめた。CI の Linux の `suites` で確かめる。
@@ -282,8 +283,9 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 - `docs/language.md`・`docs/language/04-computation-and-concurrency.md`（「ビルダー名を省略した本体」に、裸の `do` の後の最後の式の扱い。規則の印 `CTL-034`）。
 - `spec/rules/CTL.md`（`CTL-034`）、`spec/README.md`（生成の表）。
 - `Tsuzuri-Reference`: `docs/expressions/computation-expressions.md`（「ビルダー名の省略形」に裸の `do` の規則と `run=42` の例）、`docs/stdlib/sys/io.md`（「終了コードとトップレベル式の評価」の箇条）。
-- `README.md`・`docs/architecture.md`: 変更なし（記述が誤りになる箇所は無い）。
+- `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（direct style の段落に、`entry_value`・ヒント・`keep_unit_context`・`do_keyword` と `FRONTEND_FORMAT` 41）。
+- `README.md`: 変更なし（記述が誤りになる箇所は無い）。
 
 ### 変更したファイル
 
-`src/computation.rs`、`src/check.rs`、`src/check/checker_expr.rs`、`tests/computations.rs`、`tests/computations.mjs`、`tests/conformance/CTL/CTL-034-bare-do-keeps-entry-value.tz`、`spec/rules/CTL.md`、`spec/README.md`、`docs/language.md`、`docs/language/04-computation-and-concurrency.md`、`_features/README.md`、`_features/W43-plain-do-in-lambda-returns-unit.md`・`_features/W44-literal-constraint-error-location.md`（W38 へのリンク）、このチケット。
+`src/computation.rs`、`src/check.rs`、`src/check/checker_expr.rs`、`src/syntax.rs`、`src/parser.rs`、`src/syntax_codec.rs`、`src/frontend_cache.rs`、`docs/architecture.md`、`docs/architecture/02-build-cache-and-platform.md`、`tests/computations.rs`、`tests/computations.mjs`、`tests/conformance/CTL/CTL-034-bare-do-keeps-entry-value.tz`、`spec/rules/CTL.md`、`spec/README.md`、`docs/language.md`、`docs/language/04-computation-and-concurrency.md`、`_features/README.md`、`_features/W43-plain-do-in-lambda-returns-unit.md`・`_features/W44-literal-constraint-error-location.md`（W38 へのリンク）、このチケット。
