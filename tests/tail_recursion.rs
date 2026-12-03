@@ -36,6 +36,33 @@ fn emits_integer_argument_arithmetic_after_operand_evaluation() {
     }
 }
 
+/// PB16: the parameters have no slot, so an argument that is another parameter is that parameter's
+/// phi. The phis of a block read their values on the edge together: an exchange needs no copy.
+#[test]
+fn exchanged_arguments_are_phis_that_read_each_other() {
+    let source = "
+        def rec f :: i64 -> i64 -> i64 -> i64
+        fn rec f n a b = if n == 0 then a * 1000 + b else f (n - 1) b a
+    ";
+    let body = function_ir(source, "f");
+    assert!(!body.contains("alloca") && !body.contains("call i64 @tz.fn.Main.f("));
+    let next = body
+        .lines()
+        .find(|line| line.contains("sub i64 %p0, 1"))
+        .and_then(|line| line.split_once(" = "))
+        .map(|(name, _)| name.trim())
+        .unwrap_or_else(|| panic!("{body}"));
+    let phis: Vec<_> = body
+        .lines()
+        .filter(|line| line.contains(" = phi "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(phis.len(), 3, "{body}");
+    assert!(phis[0].starts_with(&format!("%p0 = phi i64 [ %arg0, %entry ], [ {next}, %")));
+    assert!(phis[1].starts_with("%p1 = phi i64 [ %arg1, %entry ], [ %p2, %"));
+    assert!(phis[2].starts_with("%p2 = phi i64 [ %arg2, %entry ], [ %p1, %"));
+}
+
 #[test]
 fn snapshots_both_operands_before_later_argument_effects() {
     let source = "

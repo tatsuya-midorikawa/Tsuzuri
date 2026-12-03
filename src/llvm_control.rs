@@ -237,10 +237,7 @@ impl FunctionEmitter<'_, '_> {
             self.instruction(format!(
                 "{current} = phi {ty} [ {first}, %{entry} ], [ {next}, %{step} ]"
             ));
-            self.instruction(format!(
-                "store {ty} {current}, ptr {}",
-                self.locals[&local.id]
-            ));
+            self.set_counter(local, &current);
             let reads = self.proven_reads;
             self.loop_body(body, &exit, &latch);
             self.jump(&latch);
@@ -294,10 +291,7 @@ impl FunctionEmitter<'_, '_> {
             };
             self.branch(&within, &work, &exit);
             self.begin(&work);
-            self.instruction(format!(
-                "store {ty} {current}, ptr {}",
-                self.locals[&local.id]
-            ));
+            self.set_counter(local, &current);
             let reads = self.proven_reads;
             self.loop_body(body, &exit, &advance);
             self.jump(&advance);
@@ -317,6 +311,18 @@ impl FunctionEmitter<'_, '_> {
             self.hint_loop(body, reads);
         }
         self.begin(&exit);
+    }
+
+    /// Gives the counter `local`, which `bind_local` has bound, its value for one iteration.
+    fn set_counter(&mut self, local: &Local, value: &str) {
+        match self.ssa_locals.get_mut(&local.id) {
+            Some(held) => value.clone_into(held),
+            None => self.instruction(format!(
+                "store {} {value}, ptr {}",
+                self.ty(&local.ty),
+                self.locals[&local.id]
+            )),
+        }
     }
 
     fn narrow_range_loop(
@@ -360,10 +366,7 @@ impl FunctionEmitter<'_, '_> {
         self.intrinsics
             .insert("declare void @llvm.assume(i1)".into());
         self.instruction(format!("call void @llvm.assume(i1 {in_range})"));
-        self.instruction(format!(
-            "store {ty} {narrowed}, ptr {}",
-            self.locals[&local.id]
-        ));
+        self.set_counter(local, &narrowed);
         let reads = self.proven_reads;
         self.loop_body(body, &exit, &advance);
         self.jump(&advance);
@@ -400,7 +403,7 @@ impl FunctionEmitter<'_, '_> {
                 &data,
                 &length,
                 |emitter, pointer, exit, advance| {
-                    emitter.locals.insert(local.id, pointer.to_owned());
+                    emitter.bind_storage(local.id, pointer.to_owned());
                     emitter.loop_body(body, exit, advance);
                 },
             );
@@ -412,13 +415,13 @@ impl FunctionEmitter<'_, '_> {
             let slot = self.slot(&local.ty);
             self.array_loop_control(&length, |emitter, index, exit, advance| {
                 let pointer = emitter.string_unit_pointer(&latin1, &data, index, &slot);
-                emitter.locals.insert(local.id, pointer);
+                emitter.bind_storage(local.id, pointer);
                 emitter.loop_body(body, exit, advance);
             });
         } else {
             self.array_loop_control(&length, |emitter, index, exit, advance| {
                 let pointer = emitter.element_pointer(&local.ty, &data, index);
-                emitter.locals.insert(local.id, pointer);
+                emitter.bind_storage(local.id, pointer);
                 emitter.loop_body(body, exit, advance);
             });
         }
@@ -623,8 +626,7 @@ impl FunctionEmitter<'_, '_> {
         let lent =
             matches!(matched.kind, TypedExprKind::Local(id) if self.borrowed_locals.contains(&id));
         if Self::is_place(matched) {
-            let pointer = self.place(matched);
-            self.locals.insert(local.id, pointer);
+            self.bind_alias(local.id, matched);
             self.borrowed_locals.insert(local.id);
             let frames = self.frame_of_place(matched);
             if !frames.is_empty() {
@@ -643,6 +645,8 @@ impl FunctionEmitter<'_, '_> {
             let subject = if plan.tag {
                 let slot = self.locals[&local.id].clone();
                 self.load_tag(&local.ty, &slot)
+            } else if let Some(value) = self.ssa_locals.get(&local.id) {
+                value.clone()
             } else {
                 self.value(format!(
                     "load {}, ptr {}",
@@ -681,7 +685,8 @@ impl FunctionEmitter<'_, '_> {
                 for step in &alternative.steps {
                     if let PatternStep::Bind(local, _) = step {
                         if prepared.insert(local.id) {
-                            self.bind_local(local, "zeroinitializer");
+                            // Each alternative stores its own value, so the binding has a slot.
+                            self.bind_slot(local, "zeroinitializer");
                         }
                     }
                 }
@@ -689,8 +694,12 @@ impl FunctionEmitter<'_, '_> {
             let temporaries = self.scopes.last().unwrap().clone();
             if switch.is_none() {
                 let ready = self.label();
+                // The block of an only alternative is the one way to the body, so its bindings name
+                // their storage there; several alternatives meet through a slot per binding.
+                let single = arm.alternatives.len() == 1;
                 let pointers: BTreeMap<_, _> = bindings
                     .iter()
+                    .filter(|_| !single)
                     .map(|(local, _)| {
                         (
                             local.id,
@@ -728,6 +737,10 @@ impl FunctionEmitter<'_, '_> {
                         }
                     }
                     for (binding, projection) in &alternative.bindings {
+                        if single {
+                            self.bind_alias(binding.id, projection);
+                            continue;
+                        }
                         let pointer = self.place(projection);
                         self.instruction(format!(
                             "store ptr {pointer}, ptr {}",
@@ -740,15 +753,17 @@ impl FunctionEmitter<'_, '_> {
                     }
                 }
                 self.begin(&ready);
-                for (binding, _) in bindings {
-                    let pointer = self.value(format!("load ptr, ptr {}", pointers[&binding.id]));
-                    self.locals.insert(binding.id, pointer);
+                for (binding, slot) in bindings
+                    .iter()
+                    .filter_map(|(binding, _)| Some((binding, pointers.get(&binding.id)?)))
+                {
+                    let pointer = self.value(format!("load ptr, ptr {slot}"));
+                    self.bind_storage(binding.id, pointer);
                 }
             } else {
                 // Every alternative of a switched arm binds the subject or its payload storage.
                 for (binding, projection) in bindings {
-                    let pointer = self.place(projection);
-                    self.locals.insert(binding.id, pointer);
+                    self.bind_alias(binding.id, projection);
                 }
             }
             for (binding, _) in bindings {

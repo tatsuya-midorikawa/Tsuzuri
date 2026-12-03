@@ -670,8 +670,10 @@ impl FunctionEmitter<'_, '_> {
     /// Records that the value bound to `local` may contain the given stack parts.
     pub(super) fn bind_frames(&mut self, local: &Local, frames: Vec<Frame>) {
         if !frames.is_empty() {
-            let slot = self.locals[&local.id].clone();
-            self.frame_slots.insert(slot, frames.clone());
+            // A local without a slot owns nothing, so no drop asks for the frames of its storage.
+            if let Some(slot) = self.locals.get(&local.id) {
+                self.frame_slots.insert(slot.clone(), frames.clone());
+            }
             self.frame_locals.insert(local.id, frames);
         }
     }

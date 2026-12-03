@@ -36,6 +36,19 @@
 2. リリースビルド（`-O1`〜`-O3`）で Clang の `SROA` / `EarlyCSE` / `InstCombine` が処理する命令数を減らし、バックエンド最適化時間を短縮する。
 3. デバッグビルド（`llvm -O0` および `--backend fast`）の翻訳時間・スタックフレームサイズ・実行速度を改善する（特に Cranelift `opt_level=none` と内蔵 wasm32 生成器では、不要なスタックスロット計算 `add x4, sp, #offset` + メモリ往復がそのまま消える）。
 
+## 着手時の再検討（2026-12-03）
+
+現行 `main`（`8b1be958`）のコードと照合し、起票時（2026-11-30）の記述との食い違いを次のとおり改めた。以下の節と食い違う記述は、この節を優先する。
+
+1. **コードの位置**: `slot`・`bind_local`・`bind` は `src/llvm/emitter_expr.rs` にある（`src/llvm.rs:6668-6750` ではない）。`FunctionEmitter` の構造体の定義だけが `src/llvm.rs` にある。高速バックエンドは `crates/tsuzuri-fast-backend/src/`（`lower.rs`・`wasm/lower.rs`）で、`src/backend/mod.rs` はその再公開である。
+2. **引数はすでに phi である**: `FunctionEmitter::emit` は、どの関数も `entry:`（`alloca` だけ）→ `loop:` の形で出力し、`loop:` の先頭で引数を `%pN = phi [ %argN, %entry ], [ 次の値, 自己末尾呼び出しのブロック ]...` として受ける。変更前は、その `%pN` を `bind_local` がスロットへ `store` していた。したがって、引数の SSA 化は `%pN` をそのまま局所変数の値として登録するだけで足り、**自己末尾再帰を持つ関数の引数も対象にできる**（「早見」と「仕様」の「自己末尾再帰を持たない関数の値引数」という限定は不要）。バックエッジの同時更新は phi の意味（同じブロックの phi は入る辺の値を同時に読む）が担う。変更前は実引数がスロットから `load` した新しい値だったが、変更後は `f b a` のような入れ替えで `%p0 = phi [ .., [ %p1, %b ] ]`・`%p1 = phi [ .., [ %p0, %b ] ]` と、phi が同じブロックの別の phi を読む形が出る。LLVM と、高速バックエンドの 2 つの翻訳（Cranelift はブロック引数、wasm32 は「全部の値をスタックに積んでから代入」）は並行代入として扱う。この形をテストで固定する。
+3. **`locals` の値はスロットとは限らない**: `for x in xs` の要素と `match` の束縛は、対象の格納場所を指すポインター（別名）を `locals` に入れる。`alloca` と `store` を作るのは `bind_local` だけで、その呼び出し元は ① `let`（`bind`）、② 引数、③ 範囲の `for` のカウンター、④ place でない `match` の対象、⑤ `match` の束縛を値として写す箇所（view でない束縛）、⑥ `PatternStep::Bind` の束縛、の 6 つである。⑥ は alternative ごとに `store` するのでスロットのまま残し（新しい `bind_slot`）、① 〜 ⑤ を SSA 化の対象にする。③ は、反復ごとにスロットへ `store` していたループの phi（`current`。64 bit 未満のカウンターは `narrowed`）を、そのままカウンターの値にする。
+4. **`borrowed_locals` はアドレスの取得を表さない**: この集合は「その局所変数の値を解放する責任が呼び出し元にある」ことの記録で（借用するワーカーの引数、所有関数の捕捉、`for`・`match` の別名）、`drop` と複製の判定にだけ使う。SSA 化の対象の型は解放を持たないので、条件 2 の `!self.borrowed_locals.contains(&local.id)` は条件にしない。アドレスの取得は、新しい事前走査 `escape::addressed_locals`（`Borrow`・`BorrowOperand`・`Assign` の place の根の局所変数）で判定する。「設計」の `address_taken_locals` はこの関数である。
+5. **OR パターンは phi を作らない**: 複数の alternative を持つアーム（`switch` にならない `match`）の束縛は、変更前から「束縛ごとのポインターのスロット」へ alternative ごとに `store` し、合流のブロックで `load` する（メモリを通る合流）。SSA の値が複数のブロックから合流する箇所はなく、停止条件 S2 に当たる形は生じない。
+6. **事前走査が見ない経路の place**: SSA で持つ局所変数の place が要るとき（`switch` にならない `match` がその局所変数を束縛へ別名にする、など）は、`emit_place` がその場で値を新しいスロットへ写して、そのアドレスを返す。対象は不変の束縛で、内部可変性を持つ型は対象外（下の型の一覧）なので、写しを書き換える経路はなく、意味は変わらない。`match` の対象と束縛がそのまま別名になる経路（`switch` になる `match`）は、ポインターではなく値を別名にする（`bind_alias`）。
+7. **対象の型（Phase 1）**: `Integer`・`Binary`・`Decimal`・`FixedPoint`・`Simd`・`Bool`・`Unit`・`Char`・`Utf8Char`・`FnPtr`、スライスでない `Reference`、解放を持たない `Handle`（Objective-C の物体と COM のインターフェースは解放を持つので対象外）。どれも LLVM の 1 つのレジスター型（整数・浮動小数点・`ptr`・ベクトル）である。`Rational`（`{ iN, iN }`）・タプル・レコード・共用体・固定長配列は Phase 2 の評価に回す。
+8. **`-g`**: `Globals::debug` が `Some`（`-g`。最適化の有無によらない）のとき、事前走査の結果を持たず、全部の束縛がスロットのままになる（D2）。`emit` を通らない補助の関数（`auxiliary`・`io::entry` など）も同じ。
+
 ## 着手条件と停止条件
 
 ### 着手条件

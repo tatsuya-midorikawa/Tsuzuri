@@ -382,9 +382,20 @@ fn lifetime_markers_do_not_consume_trap_sites() {
         let traced = llvm::emit_with_trap_info(&module, options, &sources).unwrap();
         assert_eq!(markers(&traced.ir), markers(&plain));
         assert!(!traced.ir.contains("!tz.site"));
-        // With line tables the markers have no location, while the calls around them do.
+        // With line tables the markers have no location, while the calls around them do. A debug
+        // build keeps a slot for every binding (PB16), which numbers the frames differently.
         let debugged = llvm::emit_with_debug_info(&module, options, &sources, false, true).unwrap();
-        assert_eq!(markers(&debugged.ir), markers(&plain));
+        let unnamed = |lines: Vec<String>| -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| {
+                    let (marker, frame) = line.rsplit_once("ptr %v").unwrap();
+                    assert!(frame.strip_suffix(')').unwrap().parse::<usize>().is_ok());
+                    marker.to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(unnamed(markers(&debugged.ir)), unnamed(markers(&plain)));
         assert!(
             debugged
                 .ir

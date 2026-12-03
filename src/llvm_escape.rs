@@ -52,6 +52,33 @@ pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
     candidates
 }
 
+/// The locals whose storage `body` names: the root of a place that it borrows or assigns. A
+/// binding of any other local needs no address of its own (PB16).
+pub(crate) fn addressed_locals(body: &TypedExpr) -> BTreeSet<usize> {
+    let mut addressed = BTreeSet::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let TypedExprKind::Borrow(place, _)
+        | TypedExprKind::BorrowOperand(place)
+        | TypedExprKind::Assign(place, _) = &expression.kind
+        {
+            let mut root = place.as_ref();
+            while let TypedExprKind::Field(value, _)
+            | TypedExprKind::Index(value, _)
+            | TypedExprKind::UnionPayload { value, .. }
+            | TypedExprKind::ListTail(value, _) = &root.kind
+            {
+                root = value;
+            }
+            if let TypedExprKind::Local(id) = root.kind {
+                addressed.insert(id);
+            }
+        }
+        pending.extend(expression.children());
+    }
+    addressed
+}
+
 /// The functions that each function names, in id order: by a call or a function value, and, if
 /// `closures` is true, by a closure too.
 fn edges(module: &CheckedModule, closures: bool) -> Vec<Vec<usize>> {
