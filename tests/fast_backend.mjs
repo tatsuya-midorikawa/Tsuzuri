@@ -528,7 +528,7 @@ def main :: unit -> i32 = \\() ->
       const behavior = (file) => {
         const result = spawnSync(process.execPath, [self, "__wasmrun", file], { encoding: "utf8", timeout: 60_000 });
         assert.equal(result.status, 0, result.stderr);
-        return result.stdout;
+        return wasmBehavior(JSON.parse(result.stdout));
       };
       const llvm = output(undefined, "llvm");
       const fast = output("fast", "fast");
@@ -579,6 +579,37 @@ def main :: unit -> i32 = \\() ->
       assert.ok(!readFileSync(fast).equals(readFileSync(llvm)), "the fast module is not the LLVM artifact");
       assert.ok(readFileSync(output("fast", "fast-again")).equals(readFileSync(fast)), "a second fast build");
       assert.ok(readFileSync(output("llvm", "llvm-again")).equals(readFileSync(llvm)), "--backend llvm is the default");
+    });
+
+    step("the wasm32 comparison tells a module that does not finish from a slow one (G56)", () => {
+      // The rule for an export that a module does not finish, on times that no machine has to reproduce.
+      const limits = { first: 5_000, long: 60_000, ratio: 4 };
+      const finished = (ms) => ({ result: { attempts: ["1"], log: [] }, ms });
+      const cut = { result: { timeout: true }, ms: undefined };
+      assert.equal(wasmCutOff(finished(6_000), finished(40_000), limits), undefined, "two modules that finish are compared by their results");
+      assert.match(wasmCutOff(finished(9_000), cut, limits).differ, /^fast does not finish within 60000 ms, llvm finished in 9000 ms$/);
+      assert.match(wasmCutOff(cut, finished(15_000), limits).differ, /^llvm does not finish within 60000 ms, fast finished in 15000 ms$/);
+      assert.match(wasmCutOff(finished(15_001), cut, limits).undecided, /^fast does not finish within 60000 ms and llvm needed 15001 ms/);
+      assert.match(wasmCutOff(cut, cut, limits).undecided, /^neither module finishes within 60000 ms$/);
+
+      // The same on modules: one whose export returns at once, one that returns another value, one that never returns.
+      const probe = (label, ...shape) => {
+        const file = join(work, `probe-${label}.wasm`);
+        writeFileSync(file, wasmProbe(...shape));
+        return file;
+      };
+      const [quick, other, hang] = [probe("quick", 1), probe("other", 1, 1), probe("hang")];
+      assert.deepEqual(wasmCompare(quick, quick), { undecided: [], slow: [], stub: false });
+      assert.match(wasmCompare(quick, other).differ, /^tz_probe: llvm \{"attempts":.* fast \{"attempts":/);
+      // With a first wait that no worker meets, both exports go to the long run: the results are still compared there
+      // (two cut-off exports used to count as agreement).
+      const noFirst = { first: 0, long: 20_000, ratio: 4 };
+      assert.deepEqual(wasmCompare(quick, quick, noFirst), { undecided: [], slow: [], stub: false });
+      assert.match(wasmCompare(quick, other, noFirst).differ, /^tz_probe: llvm \{"attempts":.* fast \{"attempts":/);
+      const short = { first: 200, long: 4_000, ratio: 4 };
+      assert.match(wasmCompare(quick, hang, short).differ, /^tz_probe: fast does not finish within 4000 ms, llvm finished in \d+ ms$/);
+      assert.match(wasmCompare(hang, quick, short).differ, /^tz_probe: llvm does not finish within 4000 ms, fast finished in \d+ ms$/);
+      assert.deepEqual(wasmCompare(hang, hang, short), { undecided: ["tz_probe: neither module finishes within 4000 ms"], slow: [], stub: false });
     });
 
     step("a wasm32 object and the Clang object that does 128-bit arithmetic agree on the compiler runtime", () => {
@@ -1055,29 +1086,40 @@ function wasmWorker() {
   const value = instance.exports[workerData.name];
   // The parameter types are not visible from JavaScript: try BigInts, then numbers, with the same inputs for both modules.
   const attempts = [];
+  const started = performance.now();
   for (const make of [(n) => BigInt(n), (n) => n]) {
     for (const seed of [0, 1, 7, -3]) {
       attempts.push(outcome(() => value(...Array.from({ length: value.length }, (_, index) => make(seed + index)))));
     }
   }
-  parentPort.postMessage({ attempts, log, stub });
+  parentPort.postMessage({ attempts, log, stub, ms: Math.round(performance.now() - started) });
 }
 
-// `node tests/fast_backend.mjs __wasmrun FILE.wasm`: calls every exported function (the entry first, the rest by
-// name) in a fresh instance with a few inputs, and prints what happened as JSON. The two backends' modules must
-// print the same.
-async function wasmRun(file) {
+// G56: the waits for one export, in milliseconds. All the attempts at an export run in one worker. `first` is the
+// wait of the first pass. An export that either module does not finish within it runs again in both modules with
+// `long`, so that the two are compared by what they return and not by which of them a slow machine cuts off. When
+// one module does not finish within `long` either, that is a difference only if the other needed at most
+// `long / ratio`: nearer to the limit, and when neither finishes, the export is undecided, which is not agreement.
+const WASM_LIMITS = { first: 5_000, long: 60_000, ratio: 4 };
+
+// `node tests/fast_backend.mjs __wasmrun FILE.wasm [LIMIT [EXPORT]]`: calls every exported function (the entry first,
+// the rest by name), or only EXPORT, in a fresh instance with a few inputs, and prints what happened as JSON:
+// `results` and `stub`, which the two backends' modules must agree on, and `ms`, the time of each export that
+// finished within LIMIT milliseconds.
+async function wasmRun(file, limit = WASM_LIMITS.first, only = undefined) {
   const module = new WebAssembly.Module(readFileSync(file));
   const names = WebAssembly.Module.exports(module)
     .filter(({ kind, name }) => kind === "function" && !/^(tsuzuri_(alloc|free|thread|async)|__)/.test(name))
     .map(({ name }) => name).sort()
-    .sort((a, b) => Number(b === "tsuzuri_main") - Number(a === "tsuzuri_main"));
+    .sort((a, b) => Number(b === "tsuzuri_main") - Number(a === "tsuzuri_main"))
+    .filter((name) => only === undefined || name === only);
   const results = {};
+  const ms = {};
   let stub = false;
   for (const name of names) {
     const worker = new Worker(`(${wasmWorker})()`, { eval: true, workerData: { file, name } });
     results[name] = await new Promise((done) => {
-      const timer = setTimeout(() => done({ timeout: true }), 5_000);
+      const timer = setTimeout(() => done({ timeout: true }), limit);
       worker.once("message", (message) => {
         clearTimeout(timer);
         done(message);
@@ -1090,30 +1132,102 @@ async function wasmRun(file) {
     await worker.terminate();
     stub ||= Boolean(results[name].stub);
     delete results[name].stub;
+    if (results[name].ms !== undefined) ms[name] = results[name].ms;
+    delete results[name].ms;
   }
-  console.log(JSON.stringify({ results, stub }));
+  console.log(JSON.stringify({ results, stub, ms }));
+}
+
+// What a run of `__wasmrun` shows without the times, which differ from run to run.
+const wasmBehavior = ({ results, stub }) => JSON.stringify({ results, stub });
+
+// The parsed output of `__wasmrun` for a module, or `{ failure }` when the run printed nothing.
+function wasmDescribe(file, limit = WASM_LIMITS.first, only = undefined) {
+  const result = spawnSync(process.execPath, [self, "__wasmrun", file, String(limit), ...(only === undefined ? [] : [only])], {
+    encoding: "utf8", timeout: only === undefined ? 120_000 : limit + 30_000, maxBuffer: 1 << 26,
+  });
+  return result.status === 0 && result.stdout
+    ? JSON.parse(result.stdout)
+    : { failure: `run failed: ${result.error?.code ?? result.status} ${result.stderr.trim().split("\n")[0]}` };
+}
+
+// G56: what to make of an export after the long runs, given what the two modules reported for it and how long the
+// one that finished took. `undefined` when both finished: their results are compared like those of any export.
+function wasmCutOff(llvm, fast, { long, ratio }) {
+  if (!llvm.result.timeout && !fast.result.timeout) return undefined;
+  if (llvm.result.timeout && fast.result.timeout) return { undecided: `neither module finishes within ${long} ms` };
+  const [cut, finished, ms] = llvm.result.timeout ? ["llvm", "fast", fast.ms] : ["fast", "llvm", llvm.ms];
+  return ms * ratio <= long
+    ? { differ: `${cut} does not finish within ${long} ms, ${finished} finished in ${ms} ms` }
+    : { undecided: `${cut} does not finish within ${long} ms and ${finished} needed ${ms} ms, too near the limit to tell a hang from a slower module` };
+}
+
+// G56: compares what two modules with the same exports do. `{ differ }` holds the first difference. Otherwise
+// `undecided` lists the exports that could not be compared, `slow` those that took over a second in either module,
+// and `stub` says whether a host import was stubbed.
+function wasmCompare(llvmFile, fastFile, limits = WASM_LIMITS) {
+  const llvm = wasmDescribe(llvmFile, limits.first);
+  const fast = wasmDescribe(fastFile, limits.first);
+  if (llvm.failure || fast.failure) {
+    return llvm.failure === fast.failure
+      ? { undecided: [], slow: [], stub: false }
+      : { differ: `llvm ${(llvm.failure ?? wasmBehavior(llvm)).slice(0, 120)} | fast ${(fast.failure ?? wasmBehavior(fast)).slice(0, 120)}` };
+  }
+  const undecided = [];
+  const slow = [];
+  for (const name of new Set([...Object.keys(llvm.results), ...Object.keys(fast.results)])) {
+    if (llvm.results[name]?.timeout || fast.results[name]?.timeout) {
+      for (const [side, file] of [[llvm, llvmFile], [fast, fastFile]]) {
+        const again = wasmDescribe(file, limits.long, name);
+        if (again.failure) return { differ: `${name}: ${side === llvm ? "llvm" : "fast"} ${again.failure.slice(0, 200)}` };
+        side.results[name] = again.results[name];
+        side.ms[name] = again.ms[name];
+        side.stub ||= again.stub;
+      }
+      const verdict = wasmCutOff(
+        { result: llvm.results[name], ms: llvm.ms[name] }, { result: fast.results[name], ms: fast.ms[name] }, limits);
+      if (verdict?.differ) return { differ: `${name}: ${verdict.differ}` };
+      if (verdict?.undecided) {
+        undecided.push(`${name}: ${verdict.undecided}`);
+        continue;
+      }
+    }
+    const [expected, actual] = [JSON.stringify(llvm.results[name]), JSON.stringify(fast.results[name])];
+    if (expected !== actual) return { differ: `${name}: llvm ${String(expected).slice(0, 200)} fast ${String(actual).slice(0, 200)}` };
+    if (Math.max(llvm.ms[name] ?? 0, fast.ms[name] ?? 0) > 1_000) slow.push(`${name}: llvm ${llvm.ms[name]} ms, fast ${fast.ms[name]} ms`);
+  }
+  if (llvm.stub !== fast.stub) return { differ: `host imports stubbed: llvm ${llvm.stub} fast ${fast.stub}` };
+  return { undecided, slow, stub: llvm.stub };
+}
+
+// G56: a module with the one export `tz_probe :: i32 -> i32` for the checks of the comparison itself. Without
+// `iterations` its loop never ends; with it the loop runs that many times and the result is the argument plus
+// `bias` plus a value that depends on the loop alone.
+function wasmProbe(iterations, bias = 0) {
+  assert.ok(iterations === undefined || (iterations > 0 && iterations < 64 && bias >= 0 && bias < 64), "the constants are one-byte LEB128");
+  const section = (id, bytes) => [id, bytes.length, ...bytes];
+  const body = iterations === undefined
+    ? [0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x41, 0x00, 0x0b]
+    : [
+      0x02, 0x01, 0x7e, 0x01, 0x7f, // local 1: the i64 counter, local 2: the i32 accumulator
+      0x42, iterations, 0x21, 0x01,
+      0x03, 0x40,
+      0x20, 0x02, 0x41, 0x1f, 0x6c, 0x20, 0x01, 0xa7, 0x6a, 0x21, 0x02, // accumulator = accumulator * 31 + counter
+      0x20, 0x01, 0x42, 0x01, 0x7d, 0x22, 0x01, 0x42, 0x00, 0x52, 0x0d, 0x00, // repeat while --counter != 0
+      0x0b,
+      0x20, 0x02, 0x20, 0x00, 0x6a, 0x41, bias, 0x6a, 0x0b,
+    ];
+  return Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, [0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f]),
+    ...section(3, [0x01, 0x00]),
+    ...section(7, [0x01, 0x08, ...Buffer.from("tz_probe"), 0x00, 0x00]),
+    ...section(10, [0x01, body.length, ...body]),
+  ]);
 }
 
 function wasmPrograms(compilerArgument) {
   const { compiler, work, execute } = session(compilerArgument);
-  // What differs first between the two runs' JSON: the output, or the results of an export.
-  const firstDifference = (expected, actual) => {
-    try {
-      const [a, b] = [JSON.parse(expected), JSON.parse(actual)];
-      for (const key of new Set([...Object.keys(a.results ?? {}), ...Object.keys(b.results ?? {})])) {
-        if (JSON.stringify(a.results?.[key]) !== JSON.stringify(b.results?.[key])) {
-          return `${key}: llvm ${JSON.stringify(a.results?.[key]).slice(0, 200)} fast ${JSON.stringify(b.results?.[key]).slice(0, 200)}`;
-        }
-      }
-      return `llvm ${expected.slice(0, 100)} fast ${actual.slice(0, 100)}`;
-    } catch {
-      return `llvm ${expected.slice(0, 120)} | fast ${actual.slice(0, 120)}`;
-    }
-  };
-  const describe = (file) => {
-    const result = spawnSync(process.execPath, [self, "__wasmrun", file], { encoding: "utf8", timeout: 120_000, maxBuffer: 1 << 26 });
-    return result.status === 0 && result.stdout ? result.stdout.trim() : `run failed: ${result.error?.code ?? result.status} ${result.stderr.trim().split("\n")[0]}`;
-  };
   const shape = (file) => spawnSync(process.execPath, ["-e", `
     const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
     const key = (entry) => JSON.stringify(entry);
@@ -1123,6 +1237,8 @@ function wasmPrograms(compilerArgument) {
   let stubbed = 0;
   const sizes = { llvm: 0, fast: 0 };
   const differ = [];
+  const undecided = [];
+  const slow = [];
   const skipped = [];
   const extra = process.env.FAST_WASM_ARGS ? process.env.FAST_WASM_ARGS.split(" ") : [];
   try {
@@ -1148,23 +1264,30 @@ function wasmPrograms(compilerArgument) {
         differ.push(`${name}: the imports or exports differ`);
         continue;
       }
-      const expected = describe(llvm);
-      const actual = describe(fast);
-      if (expected !== actual) {
-        differ.push(`${name}: ${firstDifference(expected, actual)}`);
+      const verdict = wasmCompare(llvm, fast);
+      if (verdict.differ) {
+        differ.push(`${name}: ${verdict.differ}`);
+        continue;
+      }
+      slow.push(...verdict.slow.map((line) => `${name}: ${line}`));
+      if (verdict.undecided.length > 0) {
+        undecided.push(...verdict.undecided.map((line) => `${name}: ${line}`));
         continue;
       }
       same++;
       sizes.llvm += statSync(llvm).size;
       sizes.fast += statSync(fast).size;
-      if (expected.includes('"stub":true')) stubbed++;
+      if (verdict.stub) stubbed++;
     }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
-  console.log(`same-behavior=${same} (with host imports stubbed: ${stubbed}) differ=${differ.length} skipped=${skipped.length}`);
+  console.log(`same-behavior=${same} (with host imports stubbed: ${stubbed}) differ=${differ.length} undecided=${undecided.length} skipped=${skipped.length}`);
   console.log(`module bytes: llvm ${sizes.llvm}, fast ${sizes.fast} (${(sizes.fast / sizes.llvm).toFixed(2)}x)`);
   for (const line of differ) console.log(`DIFFER ${line}`);
+  // Neither of these fails the run: how long an export takes depends on the machine (G56).
+  for (const line of undecided) console.log(`UNDECIDED ${line}`);
+  for (const line of slow) console.log(`slow ${line}`);
   for (const line of skipped) console.log(`skipped ${line}`);
   process.exit(differ.length === 0 ? 0 : 1);
 }
@@ -1173,7 +1296,7 @@ const [mode, ...rest] = process.argv.slice(2);
 switch (mode) {
   case "__clang": clangWrapper(rest); break;
   case "__tsuzuri": compilerWrapper(rest); break;
-  case "__wasmrun": await wasmRun(rest[0]); break;
+  case "__wasmrun": await wasmRun(rest[0], rest[1] === undefined ? undefined : Number(rest[1]), rest[2]); break;
   case "wrapper": console.log(writeWrappers(resolve(rest[0] ?? join(root, "target", "fast-wrapper")))); break;
   case "parity": parity(rest); break;
   case "programs": programs(rest[0]); break;
