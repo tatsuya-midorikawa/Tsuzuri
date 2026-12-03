@@ -9,9 +9,9 @@
 | 依存 | [PB05](_completed/PB05-fast-debug-backend.md), [PM06](_completed/PM06-allocation-elimination.md), [PM09](_completed/PM09-stack-and-tail-calls.md) |
 | 後続 | – |
 | 関連 | [A17](../_features/_completed/A17-last-use-move.md), [PM10](_completed/PM10-std-consume-copies.md), [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md) |
-| 状態 | todo |
+| 状態 | done（2026-12-03。Phase 1・2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
-| 承認 | 要承認: D1（既定の生成 LLVM IR から不変・非借用スカラー局所変数の `alloca` / `store` / `load` が消え、生成 IR と `-O0` 機械語が変わる。言語の意味論と `-O3` の計算結果は不変） |
+| 承認 | D1 は 2026-12-03 の依頼による委任で承認済み（既定の生成 LLVM IR から不変・非借用スカラー局所変数の `alloca` / `store` / `load` が消え、生成 IR と `-O0` 機械語が変わる。言語の意味論と `-O3` の計算結果は不変） |
 | 改善する劣位 | `src/llvm.rs:6668-6725` の `FunctionEmitter::bind_local` は、再代入も借用も一切されない単純な `let x = a + b` や関数引数であっても、無条件にエントリーブロックへ `%t = alloca <ty>, align 16` を追加して `store` し、参照のたびに `load` 命令を出している。これにより ① 生成 IR の行数・テキストサイズ・コンパイラ RSS が膨らみ、② リリースビルド（`-O3`）では Clang の `SROA`（`mem2reg`）と初期 `InstCombine` が数万関数の `alloca` 昇格を毎回やり直し、③ `--backend fast`（`opt_level=none` の Cranelift / 内蔵 wasm 生成器）では `mem2reg` が走らないため `-O0` のスタックフレームと `load`/`store` 命令数がそのまま肥大化している |
 | 手本にする既存実装 | 束縛と局所スロット管理: `src/llvm.rs` の `FunctionEmitter::bind`・`bind_local`・`locals`・`borrowed_locals`。自己末尾呼び出しのループ引数 phi 化: `src/llvm.rs` の末尾再帰 lowering（引数更新とエントリーブロック分離）。高速バックエンドの SSA 値処理: `src/backend/lower.rs`・`src/backend/wasm/lower.rs`（SSA 値ならスタックスロットを使わずレジスタ／WASM local 再利用に乗る） |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm_control.rs`, `src/llvm_debug.rs`, `tests/control.rs`, `tests/debug_info.rs`, `tests/fast_backend.rs`, `tests/tail_recursion.rs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
@@ -48,6 +48,8 @@
 6. **事前走査が見ない経路の place**: SSA で持つ局所変数の place が要るとき（`switch` にならない `match` がその局所変数を束縛へ別名にする、など）は、`emit_place` がその場で値を新しいスロットへ写して、そのアドレスを返す。対象は不変の束縛で、内部可変性を持つ型は対象外（下の型の一覧）なので、写しを書き換える経路はなく、意味は変わらない。`match` の対象と束縛がそのまま別名になる経路（`switch` になる `match`）は、ポインターではなく値を別名にする（`bind_alias`）。
 7. **対象の型（Phase 1）**: `Integer`・`Binary`・`Decimal`・`FixedPoint`・`Simd`・`Bool`・`Unit`・`Char`・`Utf8Char`・`FnPtr`、スライスでない `Reference`、解放を持たない `Handle`（Objective-C の物体と COM のインターフェースは解放を持つので対象外）。どれも LLVM の 1 つのレジスター型（整数・浮動小数点・`ptr`・ベクトル）である。`Rational`（`{ iN, iN }`）・タプル・レコード・共用体・固定長配列は Phase 2 の評価に回す。
 8. **`-g`**: `Globals::debug` が `Some`（`-g`。最適化の有無によらない）のとき、事前走査の結果を持たず、全部の束縛がスロットのままになる（D2）。`emit` を通らない補助の関数（`auxiliary`・`io::entry` など）も同じ。
+9. **alternative が 1 つのアームの束縛**: `switch` にならない `match`（ガードや入れ子のパターンを持つもの）は、変更前、alternative が 1 つだけのアームでも束縛ごとに「ポインターのスロット」（`alloca ptr`）を作り、`store ptr` と `load ptr` を通していた。alternative が 1 つなら、そのブロックが本体への唯一の道で合流がないので、束縛をそのまま対象の別名にする（`bind_alias`）。これをしないと、値で持つ対象を `| n when n > 4 -> ...` のようなアームが束縛するたびに、6 の「その場の写し」のスロットと `store` が増える。束縛の型によらない（所有値の束縛のポインターのスロットも消える）。OR パターンのアームは 5 のまま。
+10. **テストの置き場所**: スロットの有無を調べる Rust のテストは、新しい `tests/direct_locals.rs`（`suite_codegen`）にまとめる（「主な影響ファイル」の `tests/control.rs` には IR のスロットを数える補助がない）。自己末尾再帰の phi は `tests/tail_recursion.rs`、高速バックエンドの実行は `tests/fast_backend.rs`、native・WASM の `-O0`・`-O3` の実行結果は `tests/features.mjs` の `direct_locals`（fixture は `tests/fixtures/direct_locals/`、期待値は BigInt のモデル）に置く。
 
 ## 着手条件と停止条件
 
@@ -142,6 +144,6 @@
 
 ## 決定事項
 
-- **D1（要承認）**: `-g` なしのビルドにおいて、不変・非借用・非 Drop の単一 LLVM 値型ローカル変数を直接 SSA 値として出力する。
-- **D2（既定案）**: `-g`（`--debug-info`）有効時は G16 D7 のステップ実行位置と `llvm.dbg.declare` による確実な変数表示を守るため、従来の `alloca` 出力を維持する。
+- **D1（承認済み。2026-12-03）**: `-g` なしのビルドにおいて、不変・非借用・非 Drop の単一 LLVM 値型ローカル変数を直接 SSA 値として出力する。利用者の 2026-12-03 の依頼（未着手チケットの実装で、設計判断は最善の選択肢を自律的に採用してよい）による委任で承認済みとして扱った。既定の生成 IR と `-O0` の機械語が変わり、言語の意味と `-O3` の計算結果は変わらない。
+- **D2（既定案。Phase 2 ② で確定）**: `-g`（`--debug-info`）有効時は G16 D7 のステップ実行位置と `llvm.dbg.declare` による確実な変数表示を守るため、最適化の水準によらず、従来の `alloca` 出力を維持する。
 - **D3（既定案）**: 既存テスト（`tests/control.rs` 等）のうち、最適化の主眼ではなく「従来の `alloca` 出力テキストそのもの」に依存していた IR 文字列検査があれば、「既存テストへの影響」として手順 3 で新しい SSA 出力に合わせて更新し、意味的な検査はすべて維持する。

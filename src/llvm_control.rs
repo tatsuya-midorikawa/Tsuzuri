@@ -753,11 +753,8 @@ impl FunctionEmitter<'_, '_> {
                     }
                 }
                 self.begin(&ready);
-                for (binding, slot) in bindings
-                    .iter()
-                    .filter_map(|(binding, _)| Some((binding, pointers.get(&binding.id)?)))
-                {
-                    let pointer = self.value(format!("load ptr, ptr {slot}"));
+                for (binding, _) in bindings.iter().filter(|_| !single) {
+                    let pointer = self.value(format!("load ptr, ptr {}", pointers[&binding.id]));
                     self.bind_storage(binding.id, pointer);
                 }
             } else {
