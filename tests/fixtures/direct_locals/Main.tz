@@ -1,0 +1,149 @@
+// PB16: an immutable binding of a register type (a number, a flag, a character, a reference) has
+// no stack slot; its uses read the value of the binding. Each function reads such bindings in one
+// shape of control flow, and `tests/features.mjs` compares the results with a model.
+
+def mark :: ref mut i64 -> i64 -> i64
+fn mark state digit = { deref state = deref state * 10 + digit; deref state }
+
+// The bindings are read in the opposite order of their evaluation.
+export def evaluation_order :: i64 -> i64 -> i64 = \a b ->
+    let mut state = 0
+    let first = mark (ref mut state) a
+    let second = mark (ref mut state) b
+    second * 1000 + first - state
+
+// A self tail call that exchanges its arguments: each parameter takes the other's old value.
+def rec swap :: own i64 -> own i64 -> own i64 -> i64
+fn rec swap n a b = if n == 0 then a * 1000 + b else swap (n - 1) b a
+
+export def swapped :: i64 -> i64 -> i64 -> i64 = \n a b -> swap n a b
+
+def rec rotate :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn rec rotate n a b c = if n == 0 then (a * 100 + b) * 100 + c else rotate (n - 1) b c (a + 1)
+
+export def rotated :: i64 -> i64 -> i64 -> i64 -> i64 = \n a b c -> rotate n a b c
+
+// A mutual recursion (guaranteed tail calls) whose parameters are read after a binding.
+def rec even_steps :: own i64 -> own i64 -> i64
+def and odd_steps :: own i64 -> own i64 -> i64
+fn rec even_steps n total =
+    let next = total * 3 + n
+    if n == 0 then next else odd_steps (n - 1) next
+and odd_steps n total =
+    let next = total * 5 - n
+    if n == 0 then next else even_steps (n - 1) next
+
+export def alternating :: i64 -> i64 = \n -> even_steps n 1
+
+// The counter of a range and a binding in its body, with `continue` and `break`.
+export def counted :: i64 -> i64 -> i64 = \a b ->
+    let mut total = 0
+    for i in a ..= b do
+        let square = i * i
+        if square % 3 == 0 then continue
+        if square > 5000 then break
+        total = total * 31 + square - i
+    total
+
+export def counted_narrow :: i64 -> i64 -> i64 = \a b ->
+    let mut total = 0
+    for i in (a as i8) ..= (b as i8) do
+        let wide = i as i64
+        total = total * 31 + wide
+    total
+
+export def counted_step :: i64 -> i64 -> i64 -> i64 = \a step b ->
+    let mut total = 0
+    for i in a .. step ..= b do
+        let twice = i * 2
+        total = total * 31 + twice
+    total
+
+// The counter is lent, so it keeps an address.
+def read :: ref i64 -> i64 = \value -> deref value + 1
+
+export def counter_lent :: i64 -> i64 = \n ->
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + read (ref i) * i
+    total
+
+// A switch on a binding, arms that bind the subject, a guard, and alternatives.
+export def classify :: i64 -> i64 = \x ->
+    let key = x % 7
+    match key with
+    | 0 -> 100
+    | 1 | 2 -> key + 200
+    | n when n > 4 -> n * 2 + key
+    | n -> n + key * 10
+
+export def classify_pair :: i64 -> i64 -> i64 = \x y ->
+    let left = x % 3
+    let right = y % 3
+    match (left, right) with
+    | (0, n) | (n, 0) -> n + 10
+    | (1, n) when n == left -> 20
+    | (m, n) -> m * 10 + n + 30
+
+// Bindings of the two branches of an `if`, and a binding after them.
+export def branches :: i64 -> i64 = \x ->
+    let a = x + 1
+    let b =
+        if a % 2 == 0 then
+            let c = a * 3
+            c + a
+        else
+            let c = a - 7
+            c * a
+    let d = b - a
+    d * 2 + a
+
+// A binding in a `while` body is a new value in every iteration.
+export def collatz :: i64 -> i64 = \start ->
+    let mut value = start
+    let mut steps = 0
+    while value != 1 do
+        let half = value / 2
+        let odd = value % 2 == 1
+        value = if odd then value * 3 + 1 else half
+        steps = steps + 1
+    steps
+
+// A lent binding keeps an address; the same binding is also read as a value.
+export def lent :: i64 -> i64 = \x ->
+    let y = x * 2
+    read (ref y) + y
+
+// A closure captures the value of a binding.
+export def captured :: i64 -> i64 = \x ->
+    let offset = x % 13
+    let add = \value -> value + offset
+    add (add x) - offset
+
+// A handler reads a binding that precedes the `try`.
+export def guarded :: i64 -> i64 -> i64 = \a b ->
+    let base = a * 2
+    let result = try @checked base * b with | e -> e
+    match result with
+    | Ok value -> value + base
+    | Error _ -> base - 1
+
+// Flags, floats, characters and constants.
+export def scalars :: i64 -> i64 = \x ->
+    let five = 5
+    let ten = five + five
+    let half = (x as f64) * 0.5
+    let big = half > 3.0
+    let letter = if big then 'b' else 's'
+    let code = Char.to_u16 letter as i64
+    let unit = ()
+    let flags = if big && x % 2 == 0 then 1 else 0
+    (half * 4.0) as i64 + code * ten + flags
+
+// A reference in a binding, read and written through.
+export def through_reference :: i64 -> i64 = \x ->
+    let mut cell = x
+    let target = ref mut cell
+    deref target = deref target + 5
+    let twice = deref target * 2
+    twice + cell

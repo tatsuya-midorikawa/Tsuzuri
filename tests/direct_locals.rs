@@ -1,0 +1,303 @@
+//! PB16: an immutable binding of a register type is its SSA value. A binding that is assigned or
+//! lent, that owns something, or that a debugger shows keeps a slot in the entry block.
+
+use tsuzuri::trap::TrapSource;
+use tsuzuri::{analyze, llvm};
+
+fn emit(source: &str, wasm: bool) -> String {
+    let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let first = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+    assert_eq!(
+        first,
+        llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+    );
+    first
+}
+
+fn body_of<'a>(ir: &'a str, name: &str) -> &'a str {
+    ir.split_once(&format!("@tz.fn.Main.{name}("))
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .1
+        .split("\n}")
+        .next()
+        .unwrap()
+}
+
+/// The body of `name` in the native IR; the WebAssembly IR has the same slots.
+fn function_ir(source: &str, name: &str) -> String {
+    let native = body_of(&emit(source, false), name).to_owned();
+    let wasm = emit(source, true);
+    assert_eq!(slots(&native), slots(body_of(&wasm, name)), "{source}");
+    native
+}
+
+/// The types of the slots of `body`, in order.
+fn slots(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter_map(|line| line.split_once(" = alloca ")?.1.strip_suffix(", align 16"))
+        .collect()
+}
+
+/// The name of the value that the one line holding `text` defines.
+fn defined<'a>(body: &'a str, text: &str) -> &'a str {
+    let mut lines = body.lines().filter(|line| line.contains(text));
+    let line = lines
+        .next()
+        .unwrap_or_else(|| panic!("no `{text}`\n{body}"));
+    assert!(lines.next().is_none(), "several `{text}`\n{body}");
+    line.split_once(" = ").unwrap().0.trim()
+}
+
+fn has_line(body: &str, text: &str) -> bool {
+    body.lines()
+        .any(|line| line.trim().split(", !").next().unwrap().ends_with(text))
+}
+
+#[test]
+fn immutable_register_bindings_and_parameters_have_no_slot() {
+    let body = function_ir(
+        "def f :: i64 -> i64 -> i64\nfn f a b = { let x = a + b; let y = x * a; y - x }",
+        "f",
+    );
+    assert!(slots(&body).is_empty(), "{body}");
+    assert!(
+        !body.contains("load ") && !body.contains("store "),
+        "{body}"
+    );
+    // Each use names the value of its binding: the parameters' phis and the two results.
+    let x = defined(&body, "add i64 %p0, %p1");
+    let y = defined(&body, &format!("mul i64 {x}, %p0"));
+    let result = defined(&body, &format!("sub i64 {y}, {x}"));
+    assert!(has_line(&body, &format!("ret i64 {result}")), "{body}");
+}
+
+#[test]
+fn every_register_type_is_held_as_a_value() {
+    for (ty, value) in [
+        ("i8", "a"),
+        ("i64u", "a"),
+        ("i128", "a"),
+        ("f32", "a"),
+        ("f64", "a"),
+        ("bool", "a"),
+        ("char", "a"),
+        ("unit", "a"),
+        ("&i64", "a"),
+        ("&mut i64", "a"),
+    ] {
+        let source = format!("def f :: {ty} -> {ty}\nfn f a = {{ let x = {value}; x }}");
+        let body = function_ir(&source, "f");
+        assert!(slots(&body).is_empty(), "{ty}\n{body}");
+        assert!(
+            has_line(&body, " %p0"),
+            "{ty}: the result is the parameter\n{body}"
+        );
+    }
+    // A literal is the value of its binding, and a use of the binding is the literal.
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f a = { let five = 5; a + five }",
+        "f",
+    );
+    assert!(slots(&body).is_empty(), "{body}");
+    defined(&body, "add i64 %p0, 5");
+}
+
+#[test]
+fn bindings_that_need_an_address_keep_their_slot() {
+    // Assigned.
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f a = { let mut x = a; x = x + 1; x }",
+        "f",
+    );
+    assert_eq!(slots(&body), ["i64"], "{body}");
+    // An assigned parameter.
+    let body = function_ir("def f :: i64 -> i64\nfn f mut a = { a = a + 1; a }", "f");
+    assert_eq!(slots(&body), ["i64"], "{body}");
+    // Lent: the borrow passes the address of the slot, and the other use reads the same slot.
+    let body = function_ir(
+        "def read :: &i64 -> i64\nfn read r = *r\ndef f :: i64 -> i64\nfn f a = { let y = a * 2; read (&y) + y }",
+        "f",
+    );
+    assert_eq!(slots(&body), ["i64"], "{body}");
+    let slot = defined(&body, " = alloca i64");
+    assert!(
+        body.contains(&format!("call i64 @tz.fn.Main.read(ptr {slot})")),
+        "{body}"
+    );
+    // Captured: each closure reads the capture from its slot, which keeps the two branches of the
+    // `if` apart for LLVM (`escape::addressed_locals`).
+    // (The native body: a WebAssembly closure keeps a 64-bit capture in an environment of its own.)
+    let source = "def f :: i64 -> i64 -> i64\nfn f a b = { let offset = a * 2; let g: i64 -> i64 = if b == 0 then \\x -> x + offset else \\x -> x - offset; g b }";
+    emit(source, true);
+    let native = emit(source, false);
+    let body = body_of(&native, "f");
+    assert_eq!(slots(body), ["i64", "%tz.closure"], "{body}");
+    let slot = defined(body, " = alloca i64");
+    assert_eq!(
+        body.matches(&format!("load i64, ptr {slot}")).count(),
+        2,
+        "{body}"
+    );
+    // Owning: a string is dropped through its slot.
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f a = { let text = to_string a; String.length text }",
+        "f",
+    );
+    assert!(slots(&body).contains(&"%tz.string"), "{body}");
+}
+
+#[test]
+fn a_range_counter_is_the_phi_of_its_loop() {
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f n = { let mut total = 0; for i in 0 ..= n do { let square = i * i; total = total + square }; total }",
+        "f",
+    );
+    // Only `total` has a slot; the counter and `square` are values.
+    assert_eq!(slots(&body), ["i64"], "{body}");
+    let counter = defined(&body, " = phi i64 [ 0, %");
+    let square = defined(&body, &format!("mul i64 {counter}, {counter}"));
+    assert!(body.contains(&format!(", {square}")), "{body}");
+    assert_eq!(body.matches("store i64 ").count(), 2, "{body}");
+    // A narrow counter is the truncated wide one.
+    let body = function_ir(
+        "def f :: i8 -> i64\nfn f n = { let mut total = 0; for i in 0i8 ..= n do { total = total + (i as i64) }; total }",
+        "f",
+    );
+    assert_eq!(slots(&body), ["i64"], "{body}");
+    // The truncated counter is read by the proof of its range and by the body's cast.
+    let counter = defined(&body, " = trunc i64 ");
+    assert_eq!(
+        body.matches(&format!("sext i8 {counter} to i64")).count(),
+        2,
+        "{body}"
+    );
+    // A lent counter keeps its slot, which each iteration writes.
+    let body = function_ir(
+        "def read :: &i64 -> i64\nfn read r = *r\ndef f :: i64 -> i64\nfn f n = { let mut total = 0; for i in 0 ..= n do { total = total + read (&i) }; total }",
+        "f",
+    );
+    assert_eq!(slots(&body), ["i64", "i64"], "{body}");
+}
+
+#[test]
+fn a_match_switches_on_the_value_of_a_binding() {
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f x = { let key = x % 5; match key with | 0 -> 100 | 1 -> key + 200 | n -> n + key }",
+        "f",
+    );
+    assert!(slots(&body).is_empty(), "{body}");
+    let key = defined(&body, "srem i64 %p0, 5");
+    assert!(
+        body.contains(&format!("switch i64 {key}, label %")),
+        "{body}"
+    );
+    // The binding `n` of the last arm is another name of `key`.
+    defined(&body, &format!("add i64 {key}, {key}"));
+    defined(&body, &format!("add i64 {key}, 200"));
+}
+
+#[test]
+fn an_arm_with_one_alternative_binds_without_a_slot() {
+    // A guard keeps the `match` from being a switch; the binding of each arm is still another
+    // name of the subject, which is the value of `key`.
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f x = { let key = x % 7; match key with | n when n > 4 -> n * 2 | n -> n + key }",
+        "f",
+    );
+    assert!(slots(&body).is_empty(), "{body}");
+    let key = defined(&body, "srem i64 %p0, 7");
+    defined(&body, &format!("icmp sgt i64 {key}, 4"));
+    defined(&body, &format!("mul i64 {key}, 2"));
+    defined(&body, &format!("add i64 {key}, {key}"));
+}
+
+#[test]
+fn alternatives_meet_through_a_slot_of_each_binding() {
+    // `n` is the second element in one alternative and the first in the other: each alternative
+    // stores the address of its element, and the body reads through the one that matched. The
+    // program means the same as before (`tests/features.mjs`, `direct_locals`).
+    let body = function_ir(
+        "def f :: i64 -> i64\nfn f x = { let key = x % 3; match (key, x) with | (0, n) | (n, 0) -> n | (m, n) -> m + n + key }",
+        "f",
+    );
+    assert_eq!(slots(&body), ["{ i64, i64 }", "ptr"], "{body}");
+    assert_eq!(body.matches("store ptr ").count(), 2, "{body}");
+}
+
+#[test]
+fn bindings_keep_the_order_of_their_evaluation() {
+    let body = function_ir(
+        "def effect :: i64 -> i64\nfn effect n = n + 1\ndef f :: i64 -> i64\nfn f a = { let first = effect a; let second = effect (a * 2); second - first }",
+        "f",
+    );
+    assert!(slots(&body).is_empty(), "{body}");
+    let first = defined(&body, "call i64 @tz.fn.Main.effect(i64 %p0)");
+    let doubled = defined(&body, "mul i64 %p0, 2");
+    let second = defined(
+        &body,
+        &format!("call i64 @tz.fn.Main.effect(i64 {doubled})"),
+    );
+    assert!(
+        body.find(first).unwrap() < body.find(second).unwrap(),
+        "{body}"
+    );
+    defined(&body, &format!("sub i64 {second}, {first}"));
+}
+
+#[test]
+fn debug_information_keeps_every_slot() {
+    let source = "def f :: i64 -> i64 -> i64\nfn f a b = { let x = a + b; x * 2 }";
+    let module = analyze(source).unwrap();
+    let sources = [TrapSource {
+        path: "sources/Main.tz",
+        text: source,
+    }];
+    for wasm in [false, true] {
+        let options = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let plain = llvm::emit_with_options(&module, options).unwrap();
+        assert!(slots(body_of(&plain, "f")).is_empty(), "{plain}");
+        // Trap sites are not debug information.
+        let traced = llvm::emit_with_trap_info(&module, options, &sources).unwrap();
+        assert!(slots(body_of(&traced.ir, "f")).is_empty(), "{}", traced.ir);
+        // `-g`, optimized or not: a slot and a declaration for `a`, `b` and `x` (G16 D7).
+        for optimized in [false, true] {
+            let debugged =
+                llvm::emit_with_debug_info(&module, options, &sources, optimized, false).unwrap();
+            let body = body_of(&debugged.ir, "f");
+            assert_eq!(slots(body), ["i64", "i64", "i64"], "{body}");
+            assert_eq!(body.matches("@llvm.dbg.declare(").count(), 3, "{body}");
+        }
+    }
+    // An arm with one alternative binds through its pointer slot under `-g`: the store of the
+    // pointer is located at the `match`, which keeps that line in the line table.
+    let source =
+        "def g :: i64 -> i64\nfn g x = { match x with | n when n > 4 -> n * 2 | n -> n + 1 }";
+    let module = analyze(source).unwrap();
+    let sources = [TrapSource {
+        path: "sources/Main.tz",
+        text: source,
+    }];
+    let options = llvm::EmitOptions {
+        entry: llvm::Entry::Library,
+        wasm: false,
+        debug_output: false,
+        runtime_objects: false,
+        wasm_simd128: false,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let plain = llvm::emit_with_options(&module, options).unwrap();
+    assert!(slots(body_of(&plain, "g")).is_empty(), "{plain}");
+    let debugged = llvm::emit_with_debug_info(&module, options, &sources, false, false).unwrap();
+    let body = body_of(&debugged.ir, "g");
+    assert_eq!(slots(body).iter().filter(|ty| **ty == "ptr").count(), 2);
+    assert_eq!(body.matches("store ptr ").count(), 2, "{body}");
+}

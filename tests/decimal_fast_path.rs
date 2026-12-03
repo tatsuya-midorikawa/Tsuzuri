@@ -62,10 +62,11 @@ export def run :: i64 -> i64 = \n ->
         ("tz.fn.Main.cmp32", &["call i32 @tz_bid32_cmp(i32"][..]),
     ] {
         let body = function_body(&ir, fn_name);
+        // The two parameters are values too (PB16), so the body has no slot at all.
         assert_eq!(
             body.matches(" = alloca ").count(),
-            2,
-            "expected zero operand/result spill allocas beyond 2 parameter slots in {fn_name}:\n{body}"
+            0,
+            "expected no operand/result spill and no parameter slot in {fn_name}:\n{body}"
         );
         assert!(!body.contains("@tz_soft_"), "{body}");
         for call in expected_calls {

@@ -589,6 +589,38 @@ fn a_mutual_recursion_of_a_program_keeps_the_stack_flat() {
     }
 }
 
+/// PB16: the parameters of a function have no slot, so the arguments of a self tail call that are
+/// other parameters make phis that read each other. Both parameters change on the back edge
+/// together: an exchange after `n` calls, and a rotation of three that adds one.
+#[test]
+fn the_parameters_of_a_tail_loop_change_together() {
+    let rotated = |calls: i64| {
+        let (mut a, mut b, mut c) = (1i64, 2i64, 3i64);
+        for _ in 0..calls {
+            (a, b, c) = (b, c, a + 1);
+        }
+        (a * 100 + b) * 100 + c
+    };
+    let source = format!(
+        "def rec swap :: i64 -> i64 -> i64 -> i64\nfn rec swap n a b = if n == 0 then a * 1000 + b else swap (n - 1) b a\ndef rec rotate :: i64 -> i64 -> i64 -> i64 -> i64\nfn rec rotate n a b c = if n == 0 then (a * 100 + b) * 100 + c else rotate (n - 1) b c (a + 1)\ndef main :: unit -> i32 = \\() ->\n    if swap 0 1 2 == 1002 && swap 1 1 2 == 2001 && swap 1000001 1 2 == 2001 && rotate 1 1 2 3 == {} && rotate 5 1 2 3 == {} then 0 else 1\n",
+        rotated(1),
+        rotated(5)
+    );
+    let ir = program_ir(&source);
+    assert!(
+        ir.contains("%p1 = phi i64 [ %arg1, %entry ], [ %p2, %"),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("%p2 = phi i64 [ %arg2, %entry ], [ %p1, %"),
+        "{ir}"
+    );
+    let object = backend::compile(&ir, &options(2)).unwrap();
+    if let Some(output) = link_and_run("exchange", &object, None) {
+        assert_eq!(output, "");
+    }
+}
+
 /// The functions that cannot have the tail convention (one that other code can call through a
 /// pointer, and one with a parameter that travels in memory) make ordinary calls out of the
 /// `musttail` calls that enter or leave them, and the program means the same.

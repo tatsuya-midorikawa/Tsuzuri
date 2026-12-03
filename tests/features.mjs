@@ -525,6 +525,133 @@ const suites = {
       assert.match(ir, /add i64 %[\w.]+, 1/);
     },
   },
+  // PB16: bindings without a stack slot, in every shape of control flow. The model below computes each
+  // result with BigInt, independently of the compiler.
+  direct_locals: {
+    cases: (() => {
+      const wrap = (value) => BigInt.asIntN(64, value);
+      const MAX = (1n << 63n) - 1n;
+      const model = {
+        evaluation_order: (a, b) => {
+          const first = a;
+          const state = wrap(a * 10n + b);
+          return wrap(state * 1000n + first - state);
+        },
+        swapped: (n, a, b) => {
+          for (let i = 0n; i < n; i++) [a, b] = [b, a];
+          return wrap(a * 1000n + b);
+        },
+        rotated: (n, a, b, c) => {
+          for (let i = 0n; i < n; i++) [a, b, c] = [b, c, a + 1n];
+          return wrap((a * 100n + b) * 100n + c);
+        },
+        alternating: (n) => {
+          let total = 1n;
+          for (let even = true; ; even = !even, n -= 1n) {
+            total = wrap(even ? total * 3n + n : total * 5n - n);
+            if (n === 0n) return total;
+          }
+        },
+        counted: (a, b) => {
+          let total = 0n;
+          for (let i = a; i <= b; i++) {
+            const square = i * i;
+            if (square % 3n === 0n) continue;
+            if (square > 5000n) break;
+            total = wrap(total * 31n + square - i);
+          }
+          return total;
+        },
+        counted_narrow: (a, b) => {
+          let total = 0n;
+          for (let i = BigInt.asIntN(8, a); i <= BigInt.asIntN(8, b); i++) total = wrap(total * 31n + i);
+          return total;
+        },
+        counted_step: (a, step, b) => {
+          let total = 0n;
+          for (let i = a; step > 0n ? i <= b : i >= b; i += step) total = wrap(total * 31n + i * 2n);
+          return total;
+        },
+        counter_lent: (n) => {
+          let total = 0n;
+          for (let i = 0n; i < n; i++) total += (i + 1n) * i;
+          return total;
+        },
+        classify: (x) => {
+          const key = x % 7n;
+          if (key === 0n) return 100n;
+          if (key === 1n || key === 2n) return key + 200n;
+          return key > 4n ? key * 2n + key : key + key * 10n;
+        },
+        classify_pair: (x, y) => {
+          const [left, right] = [x % 3n, y % 3n];
+          if (left === 0n) return right + 10n;
+          if (right === 0n) return left + 10n;
+          if (left === 1n && right === left) return 20n;
+          return left * 10n + right + 30n;
+        },
+        branches: (x) => {
+          const a = x + 1n;
+          const b = a % 2n === 0n ? a * 3n + a : (a - 7n) * a;
+          return wrap((b - a) * 2n + a);
+        },
+        collatz: (start) => {
+          let steps = 0n;
+          for (let value = start; value !== 1n; steps++) value = value % 2n === 1n ? value * 3n + 1n : value / 2n;
+          return steps;
+        },
+        lent: (x) => x * 2n + 1n + x * 2n,
+        captured: (x) => x + (x % 13n),
+        guarded: (a, b) => {
+          const base = a * 2n;
+          const product = base * b;
+          return product === wrap(product) ? product + base : base - 1n;
+        },
+        // `half * 4.0` is exactly `2 x` for these small arguments.
+        scalars: (x) => {
+          const big = x > 6n;
+          return 2n * x + (big ? 98n : 115n) * 10n + (big && x % 2n === 0n ? 1n : 0n);
+        },
+        through_reference: (x) => (x + 5n) * 3n,
+      };
+      const inputs = {
+        evaluation_order: [[1n, 2n], [7n, 9n], [0n, 0n], [-3n, 4n]],
+        swapped: [[0n, 1n, 2n], [1n, 1n, 2n], [2n, 1n, 2n], [7n, -5n, 9n], [1000001n, 3n, 4n]],
+        rotated: [[0n, 1n, 2n, 3n], [1n, 1n, 2n, 3n], [2n, 1n, 2n, 3n], [3n, 1n, 2n, 3n], [10n, 5n, 6n, 7n]],
+        alternating: [[0n], [1n], [2n], [9n], [1000n]],
+        counted: [[0n, 10n], [1n, 100n], [-4n, 4n], [5n, 4n], [70n, 80n]],
+        counted_narrow: [[0n, 10n], [-128n, 127n], [127n, 127n], [5n, 4n], [300n, 310n]],
+        counted_step: [[0n, 3n, 20n], [20n, -3n, 0n], [5n, 1n, 5n], [5n, 2n, 4n]],
+        counter_lent: [[0n], [1n], [10n], [1000n]],
+        classify: [[0n], [1n], [2n], [3n], [4n], [5n], [6n], [7n], [15n], [-1n], [-6n]],
+        classify_pair: [0n, 1n, 2n].flatMap((x) => [0n, 1n, 2n].map((y) => [x, y])),
+        branches: [[0n], [1n], [6n], [7n], [-9n], [MAX - 1n]],
+        collatz: [[1n], [2n], [7n], [27n], [97n]],
+        lent: [[0n], [5n], [-8n]],
+        captured: [[0n], [12n], [13n], [40n], [-5n]],
+        guarded: [[3n, 4n], [0n, 9n], [MAX / 2n, 2n], [-7n, 6n], [1n << 40n, 1n << 40n]],
+        scalars: [[0n], [6n], [7n], [8n], [100n], [-3n]],
+        through_reference: [[0n], [5n], [-5n]],
+      };
+      return Object.entries(inputs).flatMap(([name, list]) => list.map((args) => [name, args, model[name](...args)]));
+    })(),
+    traps: [["counted_step", [0n, 0n, 5n], "range step is zero"]],
+    trapKind: "range step is zero",
+    inspect(ir) {
+      const body = (name) => ir.split(`@tz.fn.Main.${name}(`)[1].split("\n}")[0];
+      // No slot: the parameters and the bindings of a function that neither lends nor assigns them.
+      for (const name of ["swap", "rotate", "even_steps", "branches", "classify", "scalars"]) {
+        assert.doesNotMatch(body(name), / = alloca /, `${name} has no slot`);
+      }
+      // A parameter of a self tail call takes another parameter's old value.
+      assert.match(body("swap"), /%p1 = phi i64 \[ %arg1, %entry \], \[ %p2, %\w+ \]/);
+      assert.match(body("swap"), /%p2 = phi i64 \[ %arg2, %entry \], \[ %p1, %\w+ \]/);
+      // One slot each: the lent binding, the lent counter, the assigned locals.
+      assert.equal(body("lent").match(/ = alloca /g).length, 1);
+      assert.equal(body("counter_lent").match(/ = alloca /g).length, 2);
+      assert.equal(body("collatz").match(/ = alloca /g).length, 2);
+    },
+  },
   contracts: {
     options: ["--contracts", "check"],
     cases: (() => {
@@ -790,6 +917,7 @@ const suites = {
       ])),
       ...[min, -1n, 0n, 1n, max].flatMap(seed => [
         ["shared_alias", [seed], BigInt.asIntN(64, seed * 2n)],
+        ["kept_reference", [seed], BigInt.asIntN(64, seed + 1n)],
         ["returned_reference", [seed], BigInt.asIntN(64, seed * 2n)],
         ["callback_reference", [seed], seed],
         ["stored_reference", [seed], seed],
@@ -803,9 +931,11 @@ const suites = {
       assert.match(ir, /!alias\.scope !\d+/);
       assert.match(ir, /!noalias !\d+/);
       assert.match(ir, /!tbaa !\d+/);
-      assert.match(ir, /!nonnull !\d+/);
       assert.match(ir, /@tz\.fn\.Main\.accumulate\(ptr noalias nocapture noundef nonnull/);
       const body = name => ir.slice(ir.indexOf(`@tz.fn.Main.${name}(`)).split("\n}\n")[0];
+      // A reference parameter is a value (PB16); only one that a `let mut` keeps in a slot is reloaded.
+      assert.match(body("kept"), /load ptr, ptr %\w+, !nonnull !\d+/);
+      assert.doesNotMatch(body("together"), /load ptr/);
       assert.doesNotMatch(body("atomic_steps"), /!tbaa|!noalias|!alias\.scope/);
       assert.doesNotMatch(body("mutex_steps"), /!tbaa|!noalias|!alias\.scope/);
       assert.doesNotMatch(body("first_pair"), /!noalias|!alias\.scope/);

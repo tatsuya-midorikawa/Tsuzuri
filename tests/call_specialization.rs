@@ -21,7 +21,9 @@ fn known_continuations_use_direct_workers_and_entry_block_storage() {
     let worker = body(&ir, "tz.fn.Main.run");
     assert!(worker.contains("@tz.specialized."));
     assert!(!worker.contains("@tz.alloc("));
-    assert!(worker.rfind("alloca").unwrap() < worker.find("br label %loop").unwrap());
+    // Storage, if the worker has any, is in the entry block; `offset` and `x` are values (PB16).
+    let entry_end = worker.find("br label %loop").unwrap();
+    assert!(worker.rfind("alloca").is_none_or(|slot| slot < entry_end));
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
     llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
 }

@@ -59,6 +59,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             debug_scope: None,
             debug_switch: false,
             locals: BTreeMap::new(),
+            ssa_locals: BTreeMap::new(),
+            addressed_locals: None,
             next_value: 0,
             next_block: 0,
             block: "entry".into(),
@@ -119,6 +121,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 .debug_subprogram(self.module, self.function, &self.symbol, false);
         self.single_use = call_specialization::single_use_locals(&self.function.body);
         self.last_uses = last_use::LastUses::analyze(self.function, self.module);
+        // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
+        // and whose store is the line that a debugger stops at (G16 D7).
+        if self.globals.debug.is_none() {
+            self.addressed_locals = Some(escape::addressed_locals(&self.function.body));
+        }
         self.staying = if self.native_windows {
             BTreeSet::new()
         } else {
@@ -511,7 +518,46 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         slot
     }
 
+    /// Whether a binding of `local` is its SSA value, with no slot (PB16): the local is immutable,
+    /// the body never names its storage and no closure captures it (`escape::addressed_locals`),
+    /// and its type is one register that owns nothing, so no store, move or drop ever needs its
+    /// address.
+    pub(in crate::llvm) fn holds_value(&self, local: &Local) -> bool {
+        !local.mutable
+            && self
+                .addressed_locals
+                .as_ref()
+                .is_some_and(|addressed| !addressed.contains(&local.id))
+            && match &local.ty {
+                Type::Integer(..)
+                | Type::Binary(_)
+                | Type::Decimal(_)
+                | Type::FixedPoint(..)
+                | Type::Simd(_)
+                | Type::Bool
+                | Type::Unit
+                | Type::Char
+                | Type::Utf8Char
+                | Type::FnPtr(_) => true,
+                Type::Reference(..) => local.ty.slice_element().is_none(),
+                Type::Handle(..) => !local.ty.needs_drop(&self.module.types()),
+                _ => false,
+            }
+    }
+
+    /// Binds `local` to `value`: as the value itself (`holds_value`), or in a new slot.
     pub(in crate::llvm) fn bind_local(&mut self, local: &Local, value: &str) {
+        if self.holds_value(local) {
+            debug_assert!(!local.ty.needs_drop(&self.module.types()));
+            self.locals.remove(&local.id);
+            self.ssa_locals.insert(local.id, value.to_owned());
+        } else {
+            self.bind_slot(local, value);
+        }
+    }
+
+    /// Binds `local` to a new slot that holds `value`.
+    pub(in crate::llvm) fn bind_slot(&mut self, local: &Local, value: &str) {
         self.forget_temporary(value);
         let slot = self.slot(&local.ty);
         if let Some(scope) = self.debug_scope
@@ -553,12 +599,32 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.instruction(store);
             self.current_span = previous;
         }
-        self.locals.insert(local.id, slot.clone());
+        self.bind_storage(local.id, slot.clone());
         if local.ty.needs_drop(&self.module.types()) && !self.borrowed_locals.contains(&local.id) {
             self.scopes
                 .last_mut()
                 .unwrap()
                 .push((slot, local.ty.clone()));
+        }
+    }
+
+    /// Makes `pointer` the storage of the local `id`.
+    pub(in crate::llvm) fn bind_storage(&mut self, id: usize, pointer: String) {
+        self.ssa_locals.remove(&id);
+        self.locals.insert(id, pointer);
+    }
+
+    /// Makes the local `id` another name of `place`: of its value, if that is a local without a
+    /// slot, and of its storage otherwise.
+    pub(in crate::llvm) fn bind_alias(&mut self, id: usize, place: &TypedExpr) {
+        if let TypedExprKind::Local(source) = place.kind
+            && let Some(value) = self.ssa_locals.get(&source).cloned()
+        {
+            self.locals.remove(&id);
+            self.ssa_locals.insert(id, value);
+        } else {
+            let pointer = self.place(place);
+            self.bind_storage(id, pointer);
         }
     }
 
@@ -857,6 +923,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         take: bool,
         relocate: bool,
     ) -> String {
+        if let TypedExprKind::Local(id) = expression.kind
+            && let Some(value) = self.ssa_locals.get(&id)
+        {
+            return value.clone();
+        }
         let slot = self.place(expression);
         let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
         if take && expression.ty.needs_drop(&self.module.types()) {
@@ -1689,7 +1760,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn emit_place(&mut self, expression: &TypedExpr) -> String {
         match &expression.kind {
-            TypedExprKind::Local(id) => self.locals[id].clone(),
+            TypedExprKind::Local(id) => match self.ssa_locals.get(id).cloned() {
+                // A place that reads a local without a slot gets a copy of it: nothing writes an
+                // immutable local, so the copy keeps its value.
+                Some(value) => self.spill(&expression.ty, &value),
+                None => self.locals[id].clone(),
+            },
             TypedExprKind::Static(id) => {
                 let operand = self.static_operand(*id);
                 if matches!(expression.ty, Type::Array(_)) {

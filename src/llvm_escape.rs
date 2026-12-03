@@ -52,6 +52,42 @@ pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
     candidates
 }
 
+/// The locals that keep a slot whatever their type (PB16): the root of a place that `body` borrows
+/// or assigns, whose storage it names, and a local that a closure captures. A capture that is
+/// read from its slot in both branches of an `if` keeps LLVM from merging the two closures into
+/// one select of aggregates, through which it no longer resolves the calls of their descriptors
+/// (`closure_churn` of `benchmarks/control` at `-O3`).
+pub(crate) fn addressed_locals(body: &TypedExpr) -> BTreeSet<usize> {
+    let mut addressed = BTreeSet::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let TypedExprKind::Closure(_, captures) = &expression.kind {
+            addressed.extend(captures.iter().filter_map(|capture| match capture.kind {
+                TypedExprKind::Local(id) => Some(id),
+                _ => None,
+            }));
+        }
+        if let TypedExprKind::Borrow(place, _)
+        | TypedExprKind::BorrowOperand(place)
+        | TypedExprKind::Assign(place, _) = &expression.kind
+        {
+            let mut root = place.as_ref();
+            while let TypedExprKind::Field(value, _)
+            | TypedExprKind::Index(value, _)
+            | TypedExprKind::UnionPayload { value, .. }
+            | TypedExprKind::ListTail(value, _) = &root.kind
+            {
+                root = value;
+            }
+            if let TypedExprKind::Local(id) = root.kind {
+                addressed.insert(id);
+            }
+        }
+        pending.extend(expression.children());
+    }
+    addressed
+}
+
 /// The functions that each function names, in id order: by a call or a function value, and, if
 /// `closures` is true, by a closure too.
 fn edges(module: &CheckedModule, closures: bool) -> Vec<Vec<usize>> {

@@ -376,10 +376,11 @@ test("C6 auto threshold", () => {
   const small = workspace(3);
   small.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
   assert.equal(small.compiled().units.length, 0);
-  const large = workspace(420);
+  // 480 modules are 16.9 MB of IR (about 34.8 KB a module since PB16; 420 modules are 14.8 MB now).
+  const large = workspace(480);
   const { out } = large.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
-  assert.ok(large.compiled().units.length > 420, "a large program is cut under auto");
-  assert.equal(run(out, "12345").stdout, expectedOutput(420, "12345"));
+  assert.ok(large.compiled().units.length > 480, "a large program is cut under auto");
+  assert.equal(run(out, "12345").stdout, expectedOutput(480, "12345"));
   const slightly = workspace(300);
   slightly.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
   assert.equal(slightly.compiled().units.length, 0, "a program below the threshold is one module under auto");

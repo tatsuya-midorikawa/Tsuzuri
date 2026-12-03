@@ -268,13 +268,20 @@ def mixed :: ref Mixed -> i64 = \value -> match value with
     | Mixed.Word number -> number
     | Mixed.Real number -> number as i64
 def scalar :: ref i64 -> i64 = \value -> deref value
+def kept :: ref i64 -> i64 = \value ->
+    let mut slot = value
+    deref slot
 "#;
     for wasm in [false, true] {
         let ir = emit(source, wasm);
         assert!(!function(&ir, "mixed").contains("!tbaa"));
         assert!(!function(&ir, "mixed").contains("!alias.scope"));
-        assert!(function(&ir, "scalar").contains("!nonnull"));
+        // The parameter is a value (PB16): the read goes through it, with no reload.
+        assert!(!function(&ir, "scalar").contains("load ptr"));
         assert!(function(&ir, "scalar").contains("!tbaa"));
+        // A reference that is spilled to a private slot keeps its facts when it is reloaded.
+        assert!(function(&ir, "kept").contains("!nonnull"));
+        assert!(function(&ir, "kept").contains("!tbaa"));
     }
 }
 

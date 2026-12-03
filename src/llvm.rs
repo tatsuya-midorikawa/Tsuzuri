@@ -7393,7 +7393,15 @@ struct FunctionEmitter<'a, 'b> {
     debug_declarations: Vec<String>,
     debug_scope: Option<usize>,
     debug_switch: bool,
+    /// The slot, or the storage that a loop or a `match` lends, of each local that has an address.
     locals: BTreeMap<usize, String>,
+    /// The value of each local that has no slot (PB16): an immutable binding of a register type
+    /// that the body neither lends, assigns nor captures (`holds_value`). A local is in `locals` or
+    /// here.
+    ssa_locals: BTreeMap<usize, String>,
+    /// The locals that keep a slot whatever their type (`escape::addressed_locals`); `None` in an
+    /// emitter that `emit` does not drive, where every binding keeps its slot.
+    addressed_locals: Option<BTreeSet<usize>>,
     next_value: usize,
     next_block: usize,
     block: String,
