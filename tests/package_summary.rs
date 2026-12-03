@@ -461,7 +461,8 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     );
     let (untrusted, ran) = scratch.same(&["check", ".", "--warn", "untrusted-extern"]);
     assert_eq!((untrusted.status, ran), (Some(0), Ran::Full));
-    // The LLVM IR of a build.
+    // The LLVM IR of a build, without the Objective-C class: only an Apple target emits one.
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
     let emit = |cached: bool, output: &str| {
         let output = scratch.path(output);
         let (outcome, _) = scratch.run(
@@ -483,7 +484,7 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     // An enforced policy reads the capabilities of every function (`E1036`).
     let policy = |grants: &str| {
         format!(
-            "{}\n[capabilities]\nallow = [\"stdio\", \"ffi\", \"fs\"]\n",
+            "{}\n[capabilities]\nallow = [\"stdio\", \"fs\"]\n",
             APP.replace(
                 "\"../sdk\" }",
                 &format!("\"../sdk\", capabilities = [{grants}] }}")
@@ -494,9 +495,9 @@ fn other_commands_and_policies_analyze_the_whole_program() {
         "sdk/Files.tz",
         "def load :: string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
     );
-    scratch.write("app/Tsuzuri.toml", &policy("\"ffi\", \"fs\""));
+    scratch.write("app/Tsuzuri.toml", &policy("\"fs\""));
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Full));
-    scratch.write("app/Tsuzuri.toml", &policy("\"ffi\""));
+    scratch.write("app/Tsuzuri.toml", &policy(""));
     assert_eq!(scratch.fails("E1036"), Ran::Full);
     assert_eq!(scratch.fails("E1036"), Ran::Full);
 }

@@ -3017,12 +3017,16 @@ fn summarize_roots(
         }
         locals.insert(id, local);
     }
-    // PB20: what the limits above bound, over the whole program when the scope is `All`.
+    // PB20: what the limits above bound. The instances that other functions ask for are roots
+    // too, so every summary counts over the bodies of the whole program.
     crate::package_summary::note(
         crate::package_summary::Counter::EffectFunctions,
         locals.len(),
     );
     crate::package_summary::note(crate::package_summary::Counter::EffectNodes, state.nodes);
+    if given.is_none() && matches!(options.scope, Scope::All) {
+        crate::package_summary::note(crate::package_summary::Counter::WholeEffectSummaries, 1);
+    }
     let graph: BTreeMap<usize, Vec<usize>> = locals
         .iter()
         .map(|(&id, local)| {
@@ -4286,6 +4290,8 @@ pub(crate) fn impurities(
             scanned.push((*function, *line, local));
         }
     }
+    // PB20: the conditions of every function and instance of the program share the node limit.
+    crate::package_summary::note(crate::package_summary::Counter::EffectNodes, state.nodes);
     let summaries = summarize_from(module, options, &callees)?;
     let mut found = Vec::new();
     for (function, line, local) in scanned {

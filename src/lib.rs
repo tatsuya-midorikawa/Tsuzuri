@@ -536,12 +536,14 @@ fn analyze_inputs_unannotated(
             && !resident::is_active()
             && package_summary::applies(inputs)
     }) {
+        // The phase of a summary that was found begins with its key and its decoding.
+        let started = timings::start();
         let key = package_summary::dependency_key(cache.identity(), inputs);
         let stored = cache.read_summary();
         let reduced = stored
             .as_deref()
             .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key))
-            .map(|summary| analyze_reduced(inputs, cache, &summary, parallelism));
+            .map(|summary| analyze_reduced(inputs, cache, &summary, parallelism, started));
         match reduced {
             Some(Reduced::Passed(module)) => return Ok(*module),
             // The summary is the one that a full analysis would record again.
@@ -777,8 +779,16 @@ fn analyze_reduced(
     cache: &mut frontend_cache::FrontendCache,
     summary: &package_summary::Summary,
     parallelism: parallel::Parallelism,
+    started: Option<std::time::Instant>,
 ) -> Reduced {
-    let summary_time = timings::Phase::start("summary-plan");
+    /// The phase `summary-plan`, from `started` until it is dropped.
+    struct PlanTime(Option<std::time::Instant>);
+    impl Drop for PlanTime {
+        fn drop(&mut self) {
+            timings::finish("summary-plan", self.0);
+        }
+    }
+    let summary_time = PlanTime(started);
     // The root sources first: they decide whether the summary applies and what stays.
     let shared = &*cache;
     let Some(roots) = inputs

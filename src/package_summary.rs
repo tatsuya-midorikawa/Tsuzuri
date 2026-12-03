@@ -64,8 +64,8 @@ pub(crate) enum Counter {
     /// The same after specialization (`pure_rules::validate`).
     PureFunctions,
     PureNodes,
-    /// The functions and the expression nodes of the effect summaries (`effects::summarize`),
-    /// which cover every function when the program has a thread-bound handle (`E1017`).
+    /// The functions and the expression nodes that the effect summaries and the scan of the
+    /// contract conditions read (`effects::summarize`, `effects::impurities`, `E1017`).
     EffectFunctions,
     EffectNodes,
     /// The bytes of static data of the constants and literals that bodies read in place (`E1026`).
@@ -73,9 +73,13 @@ pub(crate) enum Counter {
     /// Whether a body builds a device backend, which retargets every device call of the program
     /// (`gpu_devices::retarget_calls`). Its limit is 1: neither analysis may have one.
     DeviceBackends,
+    /// The effect summaries that cover every function (`effects::Scope::All`). A program has them
+    /// when a declaration or a body names a thread-bound handle, so both analyses must have them
+    /// or neither (`within_limits`); the number has no limit.
+    WholeEffectSummaries,
 }
 
-pub(crate) const COUNTERS: usize = 9;
+pub(crate) const COUNTERS: usize = 10;
 
 thread_local! {
     static COUNTS: Cell<[u64; COUNTERS]> = const { Cell::new([0; COUNTERS]) };
@@ -115,17 +119,22 @@ fn limits() -> [u64; COUNTERS] {
         effects.nodes as u64,
         crate::check::static_data_limit() as u64,
         1,
+        u64::MAX,
     ]
 }
 
 /// Whether the full analysis stays under every whole-program limit when the reduced analysis
 /// counted `reduced` and the recorded full analysis counted `full`: what the reduction left out
-/// counts at most what the whole recorded program did.
+/// counts at most what the whole recorded program did. The summaries of every function must be
+/// in both analyses or in neither: a body that only one of them reads can be what turns them on,
+/// and then the recorded count says nothing about the functions that were left out.
 fn within_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
-    limits()
-        .iter()
-        .zip(reduced.iter().zip(full))
-        .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
+    let whole = Counter::WholeEffectSummaries as usize;
+    (reduced[whole] == 0) == (full[whole] == 0)
+        && limits()
+            .iter()
+            .zip(reduced.iter().zip(full))
+            .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
 }
 
 /// The warnings that leaving functions out of a module can cause: what the functions used is
@@ -371,9 +380,10 @@ fn last_segment(name: &str) -> &str {
 /// The names of the root package that a text of another package could spell to reach it.
 #[derive(Default)]
 struct RootNames<'p> {
-    /// The types and classes.
+    /// The types and classes that the root package declares itself.
     types: BTreeSet<&'p str>,
-    /// The modules, cases, active patterns, builder aliases and functions that syntax names.
+    /// The modules, type aliases, cases, active patterns, builder aliases and functions that
+    /// syntax names.
     others: BTreeSet<&'p str>,
     /// The class and the type of every instance.
     instances: Vec<(&'p str, Option<&'p str>)>,
@@ -392,11 +402,18 @@ fn head(ty: &TypeExpr) -> Option<&str> {
 impl<'p> RootNames<'p> {
     fn add(&mut self, name: &'p str, program: &'p Program) {
         self.others.insert(last_segment(name));
+        // An alias names a type of any package, so it is a name to keep apart and no proof that
+        // an instance is for a type of the root.
+        self.others.extend(
+            program
+                .type_aliases
+                .iter()
+                .map(|declared| declared.name.text.as_str()),
+        );
         let types = program
-            .type_aliases
+            .extern_types
             .iter()
             .map(|declared| &declared.name)
-            .chain(program.extern_types.iter().map(|declared| &declared.name))
             .chain(
                 program
                     .extern_interfaces
@@ -546,11 +563,11 @@ impl Interner {
     }
 }
 
-/// Every span of `diagnostic` that lies in source `source`.
-fn spans_in(diagnostic: &Diagnostic, source: usize, found: &mut Vec<Span>) {
+/// Adds every span of `diagnostic` to the spans of its source in `found`.
+fn spans_by_source(diagnostic: &Diagnostic, found: &mut [Vec<Span>]) {
     let mut push = |span: Span| {
-        if span.source == Some(source) {
-            found.push(span);
+        if let Some(spans) = span.source.and_then(|source| found.get_mut(source)) {
+            spans.push(span);
         }
     };
     push(diagnostic.span);
@@ -592,6 +609,10 @@ impl Summary {
             }
         }
         recorded.sort_unstable();
+        let mut warned = vec![Vec::new(); inputs.len()];
+        for warning in warnings {
+            spans_by_source(warning, &mut warned);
+        }
         for (source, (input, (name, program))) in inputs.iter().zip(programs).enumerate() {
             if input.origin == ModuleOrigin::Std || is_dependency(input) {
                 words(input.text, |word, member| {
@@ -603,11 +624,7 @@ impl Summary {
             if !is_dependency(input) {
                 continue;
             }
-            let mut warned = Vec::new();
-            for warning in warnings {
-                spans_in(warning, source, &mut warned);
-            }
-            let functions = removable(program, input.text, &warned);
+            let functions = removable(program, input.text, &warned[source]);
             let mut remainder = String::with_capacity(input.text.len());
             let mut at = 0;
             let mut summaries = Vec::with_capacity(functions.len());
@@ -660,7 +677,11 @@ impl Summary {
             .filter(|index| is_dependency(&inputs[*index]))
             .collect();
         // Counts that reach a limit by themselves leave no room for any reduced analysis.
-        if dependencies.len() != self.sources.len() || !within_limits(&[0; COUNTERS], &self.counts)
+        if dependencies.len() != self.sources.len()
+            || limits()
+                .iter()
+                .zip(&self.counts)
+                .any(|(limit, count)| count >= limit)
         {
             return None;
         }
@@ -1261,6 +1282,7 @@ mod tests {
         for counter in [
             Counter::PureTemplateNodes,
             Counter::EffectFunctions,
+            Counter::EffectNodes,
             Counter::StaticBytes,
         ] {
             let limit = limits[counter as usize];
@@ -1268,6 +1290,11 @@ mod tests {
             assert!(!within_limits(&only(counter, limit), &zero));
             assert!(within_limits(&only(counter, 1), &only(counter, limit - 2)));
         }
+        // The summaries of every function are in both analyses or in neither.
+        let whole = Counter::WholeEffectSummaries;
+        assert!(within_limits(&only(whole, 3), &only(whole, 5)));
+        assert!(!within_limits(&only(whole, 3), &zero));
+        assert!(!within_limits(&zero, &only(whole, 5)));
         // A device backend in either analysis decides how the other checks its device calls.
         let devices = Counter::DeviceBackends;
         assert!(!within_limits(&only(devices, 1), &zero));
@@ -1356,6 +1383,16 @@ mod tests {
         assert!(plans(&[("Main.tz", main), ("Kinds.tz", own)], A));
         let orphan = "instance Format<Pair> {\n    fn format pair = \"p\"\n}\n";
         assert!(!plans(&[("Main.tz", main), ("Kinds.tz", orphan)], A));
+        // An alias of the root may name a type of the dependency: no proof, and a name to keep apart.
+        let alias =
+            "type Mine = Sdk::A.Pair\n\ninstance Format<Mine> {\n    fn format pair = \"p\"\n}\n";
+        assert!(!plans(&[("Main.tz", main), ("Kinds.tz", alias)], A));
+        let named = "type Mine = i64\n";
+        assert!(plans(&[("Main.tz", main), ("Kinds.tz", named)], A));
+        assert!(!plans(
+            &[("Main.tz", main), ("Kinds.tz", named)],
+            "// Mine\ndef f :: i64 -> i64 = \\x -> x\n"
+        ));
     }
 
     #[test]

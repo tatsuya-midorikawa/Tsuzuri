@@ -112,7 +112,7 @@ for (const [variant, command, cacheDirectory, opt] of variants) {
   }
   records.push(...processRecords(context, {
     suite: "packages", workload, size: modules, language: "tsuzuri", variant, target: "native", opt,
-  }, samples, { phases: variant.startsWith("check") }));
+  }, samples));
   manifests.push({ workload, variant, command: [compiler, ...command], cache: cacheDirectory === "" ? "disabled" : "warm" });
   console.log(`${workload}/${variant}: ${samples.wall_ms.length} samples`);
 }

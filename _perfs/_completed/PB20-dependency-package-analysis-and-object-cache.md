@@ -135,7 +135,7 @@
 - **D2（既定案のまま）**: `TSUZURI_CACHE_DIR=` のときは要約を読み書きせず、全ソースを一括解析する（`check` は `--no-cache` を受け付けない）。
 - **D3**: 対象は診断だけを出す単発の `check`（`resident::is_check_only` かつ常駐状態でない）に限る。build・run・test・doc・audit・言語サーバー・`watch`・`serve` は完全解析（着手時の再検討 3〜5）。
 - **D4**: 縮小解析の結果は、エラーがなく、依存パッケージのソースの警告が記録と一致し（記録にない警告は未使用の `private` 宣言の `W1002` だけを捨て、ほかは不採用の理由にする）、プログラム全体の計数（特殊化、純粋性と効果の走査、静的データ、device の backend）の和が上限未満のときだけ採用する。それ以外は完全解析を実行する（`docs/architecture.md` の「依存パッケージの要約（PB20）」）。
-- **D5**: 除いた関数が root のコードへ到達しないことを、依存パッケージの単語表と root の宣言名が重ならないこと、および root の instance が root のクラスか型に対するものであることで保証する。成立しない project では何も除かない（細分化は PB27 の Phase 3）。
+- **D5**: 除いた関数が root のコードへ到達しないことを、依存パッケージの単語表と root の宣言名が重ならないこと、および root の instance が root の自分で宣言したクラスか型（別名を除く）に対するものであることで保証する。成立しない project では何も除かない（細分化は PB27 の Phase 3）。
 - **D6**: 依存パッケージのマニフェストの変更のうち、解析の入力（パッケージ名＝名前空間、edition、ソースの集合）を変えるものだけが key を変える。版番号だけの変更は解析結果を変えないので、要約を使い続ける。
 
 ## 実装と検証（2026-12-03）
@@ -145,7 +145,7 @@
 - `src/package_summary.rs`（新規）: key（`dependency_key`）、root の interface の hash（`root_world`）、要約（`Summary::build`・`encode`・`decode`）、除く関数の計画（`Summary::plan`。単語の閉包と `RootNames`）、結果の採否（`Summary::accept`）、全体上限の計数（`note`・`counts`）。
 - `src/lib.rs`: `analyze_inputs_unannotated` が、対象の実行で要約を読み、`analyze_reduced`（root の構文解析 → interface の照合 → 計画 → 全ソースの構文解析と関数の除去 → 検査 → 採否）を試す。成立しなければ従来の経路で完全解析し、成功したら要約を記録する。
 - `src/frontend_cache.rs`: `s-<project key>.tzs` の読み書きと掃除の対象への追加。
-- `src/polymorph/specializer.rs`・`src/pure_rules.rs`・`src/effects.rs`・`src/constants.rs`・`src/check/ffi_objc_com.rs`・`src/gpu_devices.rs`: プログラム全体の計数の記録（特殊化の数、純粋性と効果の走査の関数とノードの数、静的データの量、device の backend を組み立てる本体の有無）。効果の走査・静的データ・device の backend・`W1008` の扱いは、PR のレビュー（1 往復目）の指摘で足しました。
+- `src/polymorph/specializer.rs`・`src/pure_rules.rs`・`src/effects.rs`・`src/constants.rs`・`src/check/ffi_objc_com.rs`・`src/gpu_devices.rs`: プログラム全体の計数の記録（特殊化の数、純粋性と効果の走査の関数とノードの数、静的データの量、device の backend を組み立てる本体の有無）。効果の走査・静的データ・device の backend・`W1008` の扱いは PR のレビューの 1 往復目、契約の条件の走査・全関数の効果の要約の有無・型の別名の扱いは 2 往復目の指摘で足しました。
 - `tests/package_summary.rs`（新規、`suite_tooling`）: cache の有無で終了コード・標準出力・標準エラーが byte 単位で一致することと、どの解析が走ったか（`TSUZURI_TIME_PASSES=1` の段）を 7 件で検査する（root の本体が決める依存パッケージの警告 `W1008` と、device の backend を含む）。パッケージをまたぐジェネリック関数、instance、`E1016`、edition（依存 2026・root 2027、依存 2027）、`W1005`、依存パッケージの警告、`--deny-warnings`、`--json`、強制された `[capabilities]`（`E1036`）、`audit --json`、`--emit llvm` の IR、利用者の `Drop`、Objective-C の `extern class export`、パス依存の本体・公開型・マニフェスト・ソースの増減、root の interface の変更、壊れた要約ファイル。
 - `tests/codegen_units.mjs` の C20（Phase 2）: 別ディレクトリの 2 つの project が同じ依存パッケージを使うとき、2 つ目は unit を 1 つもコンパイルせず、root の本体を編集した後は root の unit だけをコンパイルする。
 - `benchmarks/run-packages.mjs`（新規）: 下の計測。
@@ -197,6 +197,7 @@
 - 対象は診断だけを出す単発の `check` です。マニフェストのある project の既定（知識グラフあり）ではソースの編集後に知識グラフを構築するので、`--no-kg` か `TSUZURI_KG=0` のときだけ効きます。
 - 依存パッケージの本文（comment・文字列を含む）が root の宣言名（`Main` などのモジュール名、型名、ケース名など）と同じ単語を含む project、root がほかのパッケージの型にほかのパッケージの型クラスの instance を宣言する project では、何も除きません。依存パッケージが `Main.tz` を持つ場合もこれに当たります。
 - 依存パッケージか root の本体が device の backend（`Gpu.WebGpu` など）を組み立てる project では、何も除きません。
+- 依存パッケージの効果の属性（`@no_alloc` など）を持つ総称関数を、除かれる依存関数だけが具体化している project では、縮小解析が記録にない `W1008` を出すので、毎回完全解析に戻ります（診断は変わりません）。
 - エラーのある実行は、縮小解析の後に完全解析を実行するので、完全解析だけの実行より遅くなります（この計測の project で縮小解析 1 回は約 0.2 秒）。
 - root の interface を変えた後の最初の `check` は完全解析です。
 
