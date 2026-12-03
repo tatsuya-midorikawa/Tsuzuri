@@ -60,6 +60,12 @@ codegen unit（PB07・PB09・PB12・PB24）は、環境変数 `TSUZURI_CODEGEN_U
 1 つのモジュールの本体の編集で Clang がコンパイルし直すのは、そのモジュールの unit だけです。unit 1 つにつき約 8 ms の CPU 時間の Clang のジョブがかかるので、小さいプログラムの初回のビルドは分けないほうが速く、`auto` は大きいプログラムだけを分けます。
 詳細は [コード生成の単位](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)、[unit の object のキャッシュ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) と [性能測定](benchmarks.md#pb07-codegen-unit-による増分ビルド) にあります。
 
+`--debug-map`（PB23）は、macOS の `-g` の実行ファイル（`build` の `--emit exe`）で DWARF を codegen unit の object に残す opt-in のオプションです。指定すると、`TSUZURI_CODEGEN_UNITS` の値によらずビルドを codegen unit に分割し、unit の object を `<cache>/units/<鍵>/artifact` から直接リンクします。Apple のリンカーは DWARF を複写せず、DWARF を持つ object のパスと更新時刻を実行ファイルの debug map（シンボル表の `N_OSO`）に記録し、LLDB は必要になった object の DWARF をそのパスから読みます。そのため `dsymutil` を実行せず、`<出力>.dwarf` を書きません（同じ出力先に以前のビルドの `.dwarf` があれば削除します）。LLDB は `target symbols add` なしでデバッグ情報を読みます。
+全 unit の object をビルドキャッシュに保持できないビルドは、オプションなしの `-g` と同じく `dsymutil` を実行して `<出力>.dwarf` を書きます。該当するのは、`-O0` 以外、`--no-cache`、キャッシュのディレクトリを使えない環境、codegen unit の対象外の構成（上の一覧）、Clang が警告を出した unit を含むビルドです。どちらの形式になったかは `<出力>.dwarf` の有無で判別できます。
+`--debug-map` の実行ファイルは自己完結しません。デバッグ情報を読めるのは、ビルドした機械のビルドキャッシュに unit の object がビルド時のまま残っている間だけです（unit のキャッシュは 30 日・2 GiB を超えた項目を古い順に削除します。object が消えるか書き直されると、LLDB はその object のデバッグ情報を読みません）。別の機械へ渡す実行ファイルや保存する実行ファイルには、オプションなしの `-g` を使います。無変更の再ビルドは、キャッシュ済みの実行ファイルが名指す object がすべてリンク時のファイルのまま（パスと更新時刻が一致）である場合に限りキャッシュから復元し、そうでなければ欠けた unit だけをコンパイルしてリンクし直します。
+`-g` のない指定、`--emit exe` 以外の出力（`app`・`shared`・`object` など）、Mach-O 以外のターゲットは `E2000`（`--debug-map requires ...`）、`build` 以外のコマンドは `E2000`（`--debug-map is only valid with build`）です。`run` と `test` は対象外で、`run` はトラップの呼び出し履歴の解決に `<実行ファイル>.dwarf` を使い続けます。プログラムのコード・意味・診断と、DWARF の内容（関数名・ファイル・行・変数・型）は、codegen unit に分割した `-g` のビルドと同じです。
+詳細は [macOS の debug map ビルド](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/debugging.md) にあります。
+
 ## ソースと宣言
 
 <!-- rule: CTL-029 --> <!-- rule: EDN-006 --> <!-- rule: LEX-001 --> <!-- rule: LEX-005 --> <!-- rule: LEX-006 --> <!-- rule: LEX-007 --> <!-- rule: MOD-005 --> <!-- rule: MOD-006 --> <!-- rule: MOD-007 --> <!-- rule: MOD-008 --> <!-- rule: OWN-011 --> <!-- rule: SYN-003 --> <!-- rule: SYN-007 --> <!-- rule: TYP-013 --> <!-- rule: TYP-019 -->
