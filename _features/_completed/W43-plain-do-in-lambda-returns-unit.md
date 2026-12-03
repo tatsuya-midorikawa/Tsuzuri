@@ -7,10 +7,10 @@
 | 規模 | S |
 | 依存 | W38 |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done（2026-12-03） |
 | 起票 | 2026-11-22（D-63。W01〜W41 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（文書の規則「裸の `do expr` は `unit` の通常式です」（`computation-expressions.md` の「所有権」の末尾）に実装を合わせる修正。今拒否しているプログラムの一部を受け入れるだけで、受け入れていたプログラムの意味・IR・診断は変えない。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
-| 手本にする既存実装 | [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value`（`$entry` の最後の式を値にする補助）、`src/computation.rs` の `Checker::direct_context`・`Checker::direct_root`、`Checker::implicit_root` の `let Some(builder) = builder else` の match |
+| 手本にする既存実装 | [W38](W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value`（`$entry` の最後の式を値にする補助）、`src/computation.rs` の `Checker::direct_context`・`Checker::direct_root`、`Checker::implicit_root` の `let Some(builder) = builder else` の match |
 | 主な影響ファイル | `src/computation.rs`（`Checker::implicit_root`・`Checker::direct_context`、W38 の `entry_value` を一般にした `Checker::last_value`）、`src/check.rs`（`Checker` の欄 `last_value_hints` とその初期化）、`tests/computations.rs`、`tests/computations.mjs`、`spec/rules/CTL.md`、`tests/conformance/CTL/`、`_tsuzuri/language-reference/computation-expressions/computation-expressions.md`、`docs/language.md` |
 
 ## 実装者向け早見
@@ -43,7 +43,7 @@ W38 はトップレベルのコードについて同じ食い違いを直す。�
 ### 着手条件
 
 - `node scripts/repo-kb.mjs brief W43`。「現状」の表を HEAD で繰り返し、同じ結果になることを確かめる。食い違えば、このチケットを直してから始める。
-- [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) が `main` に入っている（依存）。入っていなければ始めない。[W02](_completed/W02-break-in-do-function.md) と [W31](_completed/W31-top-level-loop-before-do.md) が入っているかも確かめ、入っていればその上に作る（「前提とする他チケットのインターフェース」）。
+- [W38](W38-top-level-plain-do-misplaced-e1003.md) が `main` に入っている（依存）。入っていなければ始めない。[W02](W02-break-in-do-function.md) と [W31](W31-top-level-loop-before-do.md) が入っているかも確かめ、入っていればその上に作る（「前提とする他チケットのインターフェース」）。
 
 ### 停止条件
 
@@ -86,7 +86,7 @@ IR の比較（`build --emit llvm`。native の `-O0`・`-O1` と `--target wasm
 
 - `src/computation.rs` の `check_implicit` は、素の `$implicit` を `implicit_root(None, …)` に渡す（`strip_prefix("$implicit.root.")` が `None`）。ラムダは `src/closures.rs` の `Checker::lambda` が、注釈が無ければ本体を新しい推論変数 `Some(&result)` で検査する。`let` の値のブロックは `None` で、`if` の `then` の枝は `if` の期待する型で検査される（`src/check.rs` の `ExprKind::If`）。
 - `Checker::implicit_root`: `direct_context` は期待する型が未定の推論変数なら偽である。`implicit_candidates(expected, true)` からも 1 つのビルダーは決まらない。束縛が無いので `implicit_prefix(body, …)` が最後の文まで取り、`Expression` を `annotation: unit` の `_` の束縛として検査する。残りは空なので、`[] => Unit` の腕が本体の値を `()` にし、期待する型（ラムダの結果の変数）を `unit` に決める。
-- 位置が `5` になるもの（q2）は、数値リテラルの型の変数が `unit` に解かれ、`src/polymorph.rs` の `Checker::finish` がリテラルの位置で制約の誤りを出すためである（[W44](_completed/W44-literal-constraint-error-location.md)）。
+- 位置が `5` になるもの（q2）は、数値リテラルの型の変数が `unit` に解かれ、`src/polymorph.rs` の `Checker::finish` がリテラルの位置で制約の誤りを出すためである（[W44](W44-literal-constraint-error-location.md)）。
 
 ## 仕様
 
@@ -97,6 +97,33 @@ IR の比較（`build --emit llvm`。native の `-O0`・`-O1` と `--target wasm
 5. 結果: l1・q2・b1・i1・m1・a1・t3・g3・j2 を受け入れる。q2 は `5` を表示し、標準エラーに `x` を出す。j2 は腕の `do!` をその場で実行して `1` を返す。j1 は今と同じ `E1003` のままである。
 
 ## 設計
+
+### 着手時の再検討（2026-12-03、HEAD `4718056f`）
+
+「現状」の表は HEAD でも同じ結果だった（q2 だけ、W44 が入ったので `E1003` の主位置が `5:9`、リテラルの `3:17` は関連位置になっている）。起票時（`fa40eede`）の設計との食い違いは次のとおりで、下の「実装した形」に改めた。
+
+- **ヒントは W38 が入れた**: W38 は S1 に当たったので（W38 の「着手時の再検討」）、このチケットの D2 のヒントを先に入れた。HEAD には欄 `Checker::last_value_hints`、ヒントを見る `direct_context`、`$entry` の最後の式をヒントで検査する `Checker::entry_value` がある。このチケットで `src/check.rs` に足す欄は無い。
+- **W38 のレビューで足した 3 つの規則は、広げた先にもそのまま効く**: (a) `do expr` と書いた最後の文は値にしない（`ComputationStatement::do_keyword`）。(b) 最後の式の値の位置にある本体が `do expr` で終わるときは、最後の式を従来どおり `unit` で検査する（`value_ends_in_do`）。(c) 結果が `unit` の操作を持つビルダーがあるプロジェクトでは、ヒントを期待する本体を従来どおりそのビルダーが組み立てる（`keep_unit_context`）。仕様 2 の「`unit` の文として扱う」場合に (a)・(b) が加わる。
+- **残る変更は 2 つ**: `entry_value` を `last_value` に改名することと、`implicit_root` の条件を `$entry` から「ビルダー名が無く、最後の文が `do` と書いていない式の文」（`tail`）に広げること。
+
+### 実装した形
+
+`Checker::implicit_root` の先頭で `tail` を決め、`if builder.is_none()` の枝と `let Some(builder) = builder else` の match の腕の `entry` を `tail` に置き換える。
+
+```rust
+let entry = forced == Some("$entry");
+let forced = forced.filter(|name| *name != "$entry");
+// W38, W43: the last statement of a body that names no builder is its value when it is an
+// expression. One written `do expr` is a unit statement.
+let tail = forced.is_none()
+    && body.statements.last().is_some_and(|last| {
+        matches!(last.kind, ComputationStatementKind::Expression(_)) && !last.do_keyword
+    });
+```
+
+`last_value` の本体は W38 の `entry_value` のままである（ヒントの検査、`value_ends_in_do` のときの `unit` の検査、値の枝での `expected` との照合、`unit` の枝の `_` の束縛と `()`）。以下は起票時の設計で、ヒントの考え方と「採らない案」はそのまま当てはまる。
+
+### 起票時の設計
 
 `Checker`（`src/check.rs`）に欄 `last_value_hints: Vec<Type>`（`last_value` が検査中の最後の式のヒントの変数）を足し、`Vec::new()` で初期化する。`src/computation.rs` の `Checker::direct_context` では、`resolve` した期待する型が `Type::Infer` なら、`last_value_hints` のどれかを `resolve` した型と等しいかを返す（今は常に偽）。W38 の `entry_value` は、次の `last_value` に置き換え、`$entry` からも呼ぶ。
 
@@ -142,7 +169,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 ## 前提とする他チケットのインターフェース
 
-- [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value(prefix, value, statement, body, expected)` と、`implicit_root` の `$entry` の扱い（最後の文を除いて `implicit_prefix` に渡す）。W38 が別の形で入ったら、その形に、素の `$implicit` への拡張とヒントの 2 点だけを足す。
+- [W38](W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value(prefix, value, statement, body, expected)` と、`implicit_root` の `$entry` の扱い（最後の文を除いて `implicit_prefix` に渡す）。W38 が別の形で入ったら、その形に、素の `$implicit` への拡張とヒントの 2 点だけを足す。
 - **W38**: このチケットは `entry_value` を `last_value` に置き換え、`$entry` もヒントで検査する。W38 の設計のとおり最後の式を `None` で検査すると、t1（トップレベルの最後の `match` の腕に裸の `do` を含む本体）の腕が `direct_root` でなく素の `$implicit` の経路に進み、IR が変わりうる（s1・s2）。W38 の S1 がそれを捕まえて W38 自身がヒントを入れていれば、それを使う。そうでなければ、このチケットが `$entry` も直す（t1 をテストに入れる）。
 - **W02**: `runs_directly` が `check_implicit` と `implicit_root` の両方で `direct_context` を呼ぶ。このチケットは `direct_context` の中身を変えるので、ヒントは両方に効き、`break`・`continue` の境界の判定と下げ方が食い違わない。変える行は重ならない。
 - **W31**: `direct_controls` は `$entry` だけで、このチケットは広げない（n3 は「対象外」）。W31 と W38 が変えた `if builder.is_none()` の枝をこのチケットも変えるので、テキストは衝突する。推奨の順は W02 → W31 → W38 → W43 である。
@@ -216,10 +243,10 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 ## 対象外
 
-- **最後の文が `if`・`while`・`for` の文の本体**: n3 は、裸の `do` の後の `if c then 1 else 2` が `ComputationStatementKind::If` の文になり、`implicit_prefix` がそこで止まって `E1018` になる（`do` の無い同じラムダは受け入れる）。W31 の `direct_controls` は `$entry` だけで、ラムダに広げるとビルダーの `While` の規則と関わる（W31 の採らない案）。別のチケットの候補。
+- **最後の文が `if`・`while`・`for` の文の本体**: n3 は、裸の `do` の後の `if c then 1 else 2` が `ComputationStatementKind::If` の文になり、`implicit_prefix` がそこで止まって `E1018` になる（`do` の無い同じラムダは受け入れる）。W31 の `direct_controls` は `$entry` だけで、ラムダに広げるとビルダーの `While` の規則と関わる（W31 の採らない案）。[W46](../W46-bare-do-body-ending-in-control-statement.md) に起票した。
 - **型が未定の最後の式**（g2）: 仕様 2 のとおり、今と同じく `unit` を返す。
 - **`do` の無い同じ本体との、入れ子の束縛の違い**: 最後の式の値の位置にある入れ子の本体は直接実行なので（仕様 3）、j2 の腕の `do!` はその場で実行され、j1 の腕の `let! … Maybe` は `E1003` になる。`do` の無い同じラムダでは、腕は期待する型からビルダーを選ぶ計算になる（h2 は `IO<unit>` の値）。今の `unit` の形と同じ規則を保つために残す（テストで固定する）。
-- **数値リテラルの制約の誤りがリテラルを指すこと**（q2 の `3:17`）: [W44](_completed/W44-literal-constraint-error-location.md) が直す。
+- **数値リテラルの制約の誤りがリテラルを指すこと**（q2 の `3:17`）: [W44](W44-literal-constraint-error-location.md) が直す。
 - ビルダーで組み立てる計算の末尾の通常式に、暗黙の `return` を入れること（文書の表が否定している）。
 
 ## 決定事項
@@ -231,3 +258,46 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 | D3 | 最後の式の型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、今と同じ `unit` の文と `()` にする | u1・u2 の IR を変えない（u2・u3 の比較）。g2 の形は残るが、受け入れていたプログラムを壊さない（W38 の D2 と同じ） | 既定案（実装者はこの案に従う） |
 | D4 | 規則 `CTL-0NN`（着手時の次の番号）と、受け入れる形の適合性テスト 1 つを足す | 裸の `do` の意味は文書の規則で、外れたことを CI（`conformance.mjs`）で捕まえるため（D-58 の形式。W38 の D4 と同じ） | 既定案（実装者はこの案に従う） |
 | D5 | n3（最後の文が `if` などの文）と g2 はこのチケットでは直さない | 原因が別（`implicit_prefix` が制御の文で止まる）か、受け入れていたプログラムを変えずには直せない。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-12-03）
+
+### 実装した内容
+
+- 手順 1〜5 をすべて実装した（Phase は 1 つ）。基準は W38 を含む `origin/main` の `4718056f`。
+- `src/computation.rs`: `Checker::entry_value` を `Checker::last_value` に改名した。`Checker::implicit_root` は、ビルダー名が無く（`$entry` か素の `$implicit`）、最後の文が `do` と書いていない式の文であること（`tail`）を先頭で決め、W38 が `$entry` に限っていた 2 か所（`implicit_prefix` に渡す前に最後の文を外す所と、残りが最後の式の文 1 つのときに `last_value` を呼ぶ腕）を `tail` に置き換えた。`last_value` の本体は変えていない。
+- `src/check.rs`: 欄 `last_value_hints` の注釈の名前だけ。
+
+### チケットから外れた判断
+
+- **起票時の設計のうち、欄・`direct_context`・ヒントでの検査は W38 が実装済みだった**（「着手時の再検討」）。このチケットの差分は改名と条件の拡張だけである。
+- **`do expr` と書いた最後の文と、値の位置の本体が `do expr` で終わる最後の式は、`unit` の文のままにする**（W38 のレビューで入った規則。仕様 2 に加わる）。ラムダの本体が `do 42` で終わる形、`let v = { do Debug.print "x"; do 42 }`、値の腕の後の `{ do 42i32 }` は、修正前と同じ `E1003` である。
+- **既存の不具合 1 件を起票した**: 「対象外」の n3（裸の `do` の後の本体が `if`・`while`・`for` の文で終わると `E1018`）は、トップレベルと `unit` で終わる本体（最後が `while`）でも起きることを確かめ、[W46](../W46-bare-do-body-ending-in-control-statement.md) にした。
+- **テストのプロジェクト**: `tests/computations.rs` の `accepts` は利用者のビルダー 5 個（`Flow` は `i64` を作る）を置いたプロジェクトで解析するので、l2（`let f: unit -> i64 = \() -> …`）はそのプロジェクトでは修正前から `Flow` の計算として `E1003` になる。l2 だけ、ビルダーを足さないプロジェクトで検査した。
+
+### テスト
+
+- 追加: `tests/computations.rs` の `last_value_after_bare_do_in_lambdas_and_blocks`。受け入れる 11 形（l1・q2・g3・b1・i1・m1・a1・t3・j2、ラムダの中のラムダ、`IO` の値で終わるラムダ）と、トップレベルのコードの途中のラムダ（入口の結果型 `i32`）。今と同じに受け入れる 8 形（u1・n5・t2・h1・l3、`unit` の `do` で終わる本体、t1、ビルダーを足さないプロジェクトの l2）。今と同じコードで拒否する 7 形（g2・h2・j1 は `E1003`、n3 は `E1018`、`do 42` で終わるラムダ・ブロック・腕は `E1003`）。
+- `tests/computations.mjs` の E2E（q2 は `5`、t3 の形は `3`、i1 の形は `1`、j2 の形は `t`・`1`。`-O0`・`-O3`）、`tests/conformance/CTL/CTL-035-bare-do-keeps-lambda-value.tz`（規則 `CTL-035`）。
+- 手順 2 の確認: 受け入れる形は基準のコンパイラで拒否され（「現状」の表のとおり。`check --json` で確認）、修正後に通る。
+
+### 実行したコマンドと結果
+
+- 手順 1 の基準と S1: `tests/fixtures/*`・`examples/*` の `Main.tz` を持つ 182 件、`tests/conformance/` の 291 件、チケットと W38 の形 50 件の計 523 プログラムについて、`check --json` と `build --emit llvm -O1 --no-cache`（native・`--target wasm32`）を修正の前後で保存し、`diff -rq` で比べた。差が出たのは新たに受け入れる 12 形（l1・q2・g3・b1・i1・m1・a1・t3・j2、ラムダの中のラムダ、`IO` の値で終わるラムダ、トップレベルの途中のラムダ）だけで、残りは 1 byte も変わらない（u1・u2・u3・s1・s2・n5・t2・h1・t1・l2・l3 と、W38 の `$entry` の 19 形を含む）。
+- `tsuzuri run`（native、`-O0`・`-O3`）: q2 は標準出力 `5`、t3 の形は `3`、i1 の形は `1`、j2 の形は `t`・`1`、適合性テストの形は `42`、トップレベルの途中のラムダの形は `5`。どれも終了コード 0。
+- `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo nextest run --locked --workspace`（T2）: 3,951 件すべて通過（4 件 skip）。
+- `node scripts/conformance.mjs target/debug/tsuzuri.exe --area CTL`: 35 件通過（`CTL-035` を含む）。`node scripts/check-spec.mjs --require-markers`: ok（`spec/README.md` の表は `--write` で更新）。`node scripts/gen-docs.mjs --check`: stale 0。`node scripts/check-cli-docs.mjs`: 失敗 0。
+- `Tsuzuri-Reference`: `node scripts/check-docs.mjs docs/expressions/computation-expressions.md`: 通過（新しい `run=42` の例を含む）。
+- この Windows のホストで実行できない `tests/computations.mjs` の全体（ホストの C を `-lm` でリンクする）は実行していない。追加した 4 形は上の `tsuzuri run` で個別に確かめた。CI の Linux の `suites` で確かめる。
+
+### 更新した文書
+
+- `docs/language.md`・`docs/language/04-computation-and-concurrency.md`（「ビルダー名を省略した本体」に、結果の型が決まらない本体の規則。規則の印 `CTL-035`）。
+- `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（`entry_value` を `last_value` に、対象を素の `$implicit` へ）。
+- `spec/rules/CTL.md`（`CTL-035`）、`spec/README.md`（生成の表）。
+- `Tsuzuri-Reference`: `docs/expressions/computation-expressions.md`（「ビルダー名の省略形」に、ラムダ・ブロックでも同じ規則であることと `run=42` の例）。
+- `README.md`: 変更なし。
+
+### 変更したファイル
+
+`src/computation.rs`、`src/check.rs`、`tests/computations.rs`、`tests/computations.mjs`、`tests/conformance/CTL/CTL-035-bare-do-keeps-lambda-value.tz`、`spec/rules/CTL.md`、`spec/README.md`、`docs/language.md`、`docs/language/04-computation-and-concurrency.md`、`docs/architecture.md`、`docs/architecture/02-build-cache-and-platform.md`、`_features/README.md`、`_features/W46-bare-do-body-ending-in-control-statement.md`（新規）、`_features/W45-direct-body-accepts-do-with-value.md`（仕組みの名前）、`_features/_completed/W38-top-level-plain-do-misplaced-e1003.md`・`_features/_completed/W44-literal-constraint-error-location.md`（W43 へのリンク）、このチケット。

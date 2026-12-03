@@ -10,7 +10,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-03（[W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の PR #186 のレビュー 2 往復目の調査で発見。`main` の `42adf7c3` の dev ビルドで確認） |
 | 承認 | **要承認**（今受け入れているプログラムを `E1003` で拒否する変更になる。edition で分けるか、警告を経るかを決める） |
-| 手本にする既存実装 | `src/computation.rs` の `Checker::keep_unit_context`（W38。ヒントを期待する本体が `do expr` の文で終わるとき、本体を `unit` として検査する）、`Checker::implicit_prefix`（式の文を `_: unit` の束縛として検査する） |
+| 手本にする既存実装 | `src/computation.rs` の `value_ends_in_do` と `Checker::last_value`（W38・W43。最後の式の値の位置にある本体が `do expr` の文で終わるとき、最後の式を `unit` として検査する）、`Checker::implicit_prefix`（式の文を `_: unit` の束縛として検査する） |
 | 主な影響ファイル | `src/computation.rs`（`direct_block`・`Checker::direct_root`）、`tests/computations.rs`、`spec/rules/CTL.md`、`tests/conformance/CTL/`、`docs/language/04-computation-and-concurrency.md` |
 
 ## 観測
@@ -29,7 +29,7 @@ m1 は、`do` を外した `42` と同じ扱いになっている。文書（`do
 
 - 構文解析器（`src/parser.rs` の `computation_statement`）は、`do expr` と `expr` をどちらも `ComputationStatementKind::Expression(expr)` にする。W38 が `ComputationStatement::do_keyword` を足すまで、構文木はこの 2 つを区別できなかった。
 - 結果の型がビルダーの型でない本体（`def main :: unit -> i32` の本体など）は、`Checker::direct_context` が直接実行に決め、`Checker::direct_root` が `direct_block(body)` を期待する型で検査する。`direct_block` は最後の `Expression` の文を、`do` と書いたかどうかによらずブロックの値にする。
-- 素の `$implicit` の経路（期待する型が無い・未定）は `implicit_prefix` が式の文を `_: unit` の束縛として検査するので、t1・b1 は `E1003` になる。W38 のヒントの経路は、`Checker::keep_unit_context` が同じ結果を保つ。食い違うのは、期待する型が決まっていて直接実行になる本体だけである。
+- 素の `$implicit` の経路（期待する型が無い・未定）は `implicit_prefix` が式の文を `_: unit` の束縛として検査するので、t1・b1 は `E1003` になる。W38・W43 の最後の式の経路は、`value_ends_in_do` が同じ結果を保つ。食い違うのは、期待する型が決まっていて直接実行になる本体だけである。
 
 ## 進め方
 

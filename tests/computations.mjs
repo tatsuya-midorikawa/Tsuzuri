@@ -279,6 +279,23 @@ int main(int argc, char **argv) {
   assert.equal(doValue.status, 1);
   assert.equal(JSON.parse(doValue.stderr.split("\n")[0]).code, "E1003");
 
+  // W43: a lambda or block without a result type keeps its last expression as its value after bare
+  // `do` statements, and a `do!` in an arm of that expression runs where it is written.
+  const inMain = (body) => `def main :: unit -> i32 = \\() ->\n${body.split("\n").map((line) => `    ${line}`).join("\n")}\n`;
+  for (const [body, expectedStdout] of [
+    ["let f = \\() ->\n    let n = 5\n    do Debug.print \"w43\"\n    n\ndo! IO.writeln (to_string (f ()))\n0", "5\n"],
+    ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\ndo! IO.writeln (to_string (f (Maybe.Some 3)))\n0", "3\n"],
+    ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\ndo! IO.writeln (to_string v)\n0", "1\n"],
+    ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        do! IO.writeln \"t\"\n        1\n    | false -> 0\ndo! IO.writeln (to_string (f true))\n0", "t\n1\n"],
+  ]) {
+    writeFileSync(entryMain, inMain(body));
+    for (const optimization of [0, 3]) {
+      const ran = cli(["run", entryDir, `-O${optimization}`]);
+      assert.equal(ran.stdout.replace(/\r\n/g, "\n"), expectedStdout, body);
+      assert.match(ran.stderr, /w43/, body);
+    }
+  }
+
   const invalid = join(temporary, "invalid");
   mkdirSync(invalid);
   const main = join(invalid, "Main.tz");
