@@ -565,6 +565,23 @@ static void stack_body(int64_t kib) {
     tsuzuri_tz_go(deep_routine, (void *)(intptr_t)depth_for(kib * 1024));
     join(scope);
 }
+#if defined(_WIN32)
+/* TZ16: as on a machine whose exception CONTEXT has the extended state of AMX (11,567 bytes on the
+ * runners that showed it). Every G's fiber then has the guarantee for its overflow: a 64 KiB stack
+ * still runs 24 KiB of frames, and its overflow ends the process as a stack overflow. */
+static void guarantee_routine(void *env) {
+    ULONG guarantee = 0;
+    CHECK(SetThreadStackGuarantee(&guarantee) && guarantee == tzr_guarantee_for_context(11567));
+    deep_routine(env);
+}
+static void guarantee_body(int64_t kib) {
+    tzr_start();
+    tzr_fiber_guarantee = tzr_guarantee_for_context(11567); /* before the first fiber */
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(guarantee_routine, (void *)(intptr_t)depth_for(kib * 1024));
+    join(scope);
+}
+#endif
 #if !defined(_WIN32)
 static int run_child_with(const char *name, const char *stack_kib) {
     fflush(stdout);
@@ -605,6 +622,16 @@ static void test_stack_size(void) {
         s = run_child_with("child-deep-900", invalid[i]); /* each is ignored: the default 1 MiB */
         CHECK_EXITED(s, 0);
     }
+#if defined(_WIN32)
+    /* TZ16: no guarantee while the exception's CONTEXT fits a page (3,247 bytes with AVX-512), and
+     * the CONTEXT and two pages more, in whole pages, when it does not */
+    CHECK(tzr_guarantee_for_context(3247) == 0 && tzr_guarantee_for_context(4096) == 0);
+    CHECK(tzr_guarantee_for_context(4097) == 4 * 4096 && tzr_guarantee_for_context(11567) == 5 * 4096);
+    s = run_child_with("child-guarantee-fits", "64");
+    CHECK_EXITED(s, 0);
+    s = run_child_with("child-guarantee-overflow", "64");
+    CHECK_OVERFLOWED(s);
+#endif
     printf("stack sizes: ok\n");
 }
 
@@ -2727,8 +2754,9 @@ static void test_locked_thread(void) {
 }
 
 /* W28: on Windows, `tsuzuri_tz_lock_thread` ensures a >= 64 KiB stack guarantee on fibers whose
- * reservation is at least 256 KiB, while unlocked fibers keep a zero guarantee and small-stack
- * fibers (`TSUZURI_TZROUTINE_STACK_KIB=64`) are left alone. */
+ * reservation is at least 256 KiB, while unlocked fibers keep the guarantee that every fiber starts
+ * with (TZ16: `tzr_fiber_guarantee`, zero unless the machine's exception CONTEXT is larger than a
+ * page) and small-stack fibers (`TSUZURI_TZROUTINE_STACK_KIB=64`) are left alone. */
 static _Atomic int guarantee_arrived;
 static _Atomic int guarantee_release;
 static _Atomic int guarantee_unlocked_zero;
@@ -2742,7 +2770,7 @@ static void locked_guarantee_worker(void *arg) {
     ULONG before = 0;
     CHECK(SetThreadStackGuarantee(&before));
     if (mode == 0) {
-        if (before == 0) atomic_fetch_add(&guarantee_unlocked_zero, 1);
+        if (before == tzr_fiber_guarantee) atomic_fetch_add(&guarantee_unlocked_zero, 1);
         return;
     }
     uint64_t anchor = mode == 2 ? tzr_anchor_pin_current() : 0;
@@ -2777,7 +2805,7 @@ static void locked_64_worker(void *arg) {
     CHECK(tzr_sched.stack_size < 256 * 1024);
     tsuzuri_tz_lock_thread();
     ULONG guarantee = 0;
-    CHECK(SetThreadStackGuarantee(&guarantee) && guarantee == 0);
+    CHECK(SetThreadStackGuarantee(&guarantee) && guarantee == tzr_fiber_guarantee);
     tsuzuri_tz_unlock_thread();
 }
 static void locked_64_body(void) {
@@ -4685,6 +4713,10 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-deep-100") == 0) { stack_body(100); return 0; }
     if (only && strcmp(only, "child-deep-900") == 0) { stack_body(900); return 0; }
     if (only && strcmp(only, "child-deep-3500") == 0) { stack_body(3500); return 0; }
+#if defined(_WIN32)
+    if (only && strcmp(only, "child-guarantee-fits") == 0) { guarantee_body(24); return 0; }
+    if (only && strcmp(only, "child-guarantee-overflow") == 0) { guarantee_body(100); return 0; }
+#endif
 #if defined(TZR_ASYNC)
     /* before the first spawn, whose sysmon installs the runtime's handler over this one */
     struct sigaction counted;

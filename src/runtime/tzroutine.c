@@ -1534,6 +1534,9 @@ static void tzr_init(void) {
     size_t stack = (size_t)tzr_env("TSUZURI_TZROUTINE_STACK_KIB", 64, 1048576, TZR_DEFAULT_STACK / 1024) * 1024;
     tzr_sched.stack_size = (stack + page - 1) / page * page;
     tzr_sched.nprocs = nprocs;
+#if defined(_WIN32)
+    tzr_fiber_guarantee_init();
+#endif
 #if defined(TZ_STACK_GUARD)
     atomic_store_explicit(&tsuzuri_stack_guard_hook, tsuzuri_tz_stack_guard_hit, memory_order_release);
 #endif
@@ -1895,6 +1898,7 @@ static void tzr_after_exit(tzr_m *m, tzr_g *g) {
  * code and env, and the next TZR_TO_G returns from the TZR_TO_G0 below into the next iteration. */
 static VOID CALLBACK tzr_fiber_start(LPVOID arg) {
     tzr_g *g = arg;
+    tzr_fiber_guarantee_set(); /* TZ16: room for the exception of this stack's overflow */
     for (;;) {
         fesetenv(FE_DFL_ENV); /* each routine starts with the default rounding and exception masks */
 #if defined(_M_X64) || defined(__x86_64__)
