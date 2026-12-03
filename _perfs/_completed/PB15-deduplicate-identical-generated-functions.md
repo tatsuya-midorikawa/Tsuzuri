@@ -147,7 +147,7 @@
 
 1. **統合の基準に「通し番号を除いた名前が同じ」を足した**（PB07 が実際に統合する範囲と同じ）。本文だけで判定する最初の実装は、`Map.locate.$mono.N` と `Set.locate.$mono.M` のように名前の違う具体化も統合した。`--trap-info` のバックトレースは `.$mono.<数>` を外した名前を表示するので、別の関数の名前が出る（停止条件 S3 に当たる）。基準を足した後の削減量が「実装と検証」の値である（`tests/fixtures/` の関数の削減は、本文だけの基準の −15.2% に対して −10.6%）。
 2. **結果の型は `Option<String>`**（チケットは `String`）。重複のないプログラムで数十 MB の IR を複製しないため。
-3. **D1 の適用位置**: driver の emit の直後に統一した。`--emit llvm` が書く IR も統合後のもので、Clang が読む IR と一致する。影響を受けた既存のテストは `tests/size.mjs` の PM02 の節 1 つ（`-O0` の IR が `-O3` と inline 属性以外同一という検査）で、`-O0` の比較を「生成関数の定義を除き、通し番号を持つ名前を同一視したテキストが一致」に改めた。`-Os`・`-Oz` と `-O3` の完全一致の検査はそのまま通る。
+3. **D1 の適用位置**: driver の emit の直後に統一した。`--emit llvm` が書く IR も統合後のもので、Clang が読む IR と一致する。影響を受けた既存のテストは 2 つである。`tests/size.mjs` の PM02 の節（`-O0` の IR が `-O3` と inline 属性以外同一という検査）は、`-O0` の比較を「生成関数の定義を除き、通し番号を持つ名前を同一視したテキストが一致」に改めた。`-Os`・`-Oz` と `-O3` の完全一致の検査はそのまま通る。`tests/computations.mjs` の PR03 の検査（300 本の Maybe の連鎖が特殊化の予算 1,024 を使い切る）は、既定の水準の IR の `tz.specialized.*` の定義を数えていたので、`-O0` の IR で数えるようにした（予算の消費は水準に依らず、基準のコンパイラでも `-O0` と既定で同じ 1,024。変更後の既定の水準は、同一の worker を統合して 268）。
 4. **残す定義は強連結成分の順（callee が先）で最初に現れたもの**。ほとんどの場合テキストで最初の定義だが、保証はしない。結果は入力のテキストだけで決まる。
 5. **アダプタの名前**: 呼び出す関数が統合されたアダプタは、残った関数の名前に `.<index>` を付けた名前にする（残った関数がその index のアダプタを持たないとき、定義の名前も付け替える）。PB07 と同じ規則で、LLDB の整形（`scripts/lldb/tsuzuri_lldb.py`）が名前から関数を引けるようにする。`tests/debugger_static.mjs` は変更していない（`-g` では統合せず、この検査は記述子の形だけを見る）。
 6. **計時の段を足していない**（`TSUZURI_TIME_PASSES` の段の名前はテストと文書が固定している）。パスの時間は `emit` 段に含まれる。計測は一時的な計装で行い、コミットしていない。
@@ -183,13 +183,14 @@ Windows 11 x64（LLVM/Clang 22.1.8）で実行した。基準は `main` の最�
 - `node tests/codegen_units.mjs`・`examples.mjs`・`llvm_handoff.mjs`・`trap_return.mjs`・`domain.mjs`・`prebuilt_runtime.mjs`・`cache.mjs`・`parallel_frontend.mjs`（dev binary）: 通過。
 - `--features fast-backend` の dev binary で `node tests/fast_backend.mjs`（既定・`inventory`・`programs`）: 通過（解析器を共有する `--backend fast` の unit 分割）。
 - `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-links.mjs`、`node scripts/check-guide-lite.mjs`、`node scripts/repo-kb.mjs verify`、`node scripts/check-pr-ready.mjs`: 通過。
+- CI（PR #181、`ci:targets`）: 1 回目の実行で `ci.yml` の `suites` の `Computation expressions` だけが失敗した（上の `tests/computations.mjs` の検査。Windows のホストではその手前のホストの C のリンクで止まるので、手元で見つけられなかった）。`lint`・`build-tests`・`rust` 1/4〜4/4、`docs`、`repo-kb`、`check-spec`、`targets` の 3 ホスト（darwin-arm64・linux-x64・linux-arm64 の `suites`・`fast`・`strings-tools`・`tests-*`）は成功。検査を直した後の結果は PR に記録する。
 - この機械で実行できなかったもの: `tests/control.mjs`・`computations.mjs`・`strings.mjs`・`json.mjs`・`host_imports.mjs`（ホストの C を `-lm`・`-pthread` でリンクする）、`debug_info.mjs`（`llvm-dwarfdump` がない）、`debugger_static.mjs`（`lldb` がない）。基準のコンパイラでも同じ箇所で止まる。CI の Linux の `suites` が確かめる。
 - 計測のコンパイラは release ビルド（基準 `8e7debc0` と変更後）。計測用の環境変数の計装は、計測したバイナリだけにあり、コミットしていない。
 
 ### 更新した文書と変更ファイル
 
 - コンパイラ: `src/llvm_dedup.rs`（新規）、`src/llvm_split.rs`、`src/llvm.rs`、`src/driver.rs`
-- テスト: `src/llvm_dedup.rs` の単体テスト 6 件、`tests/polymorphism.rs`（5 件）、`tests/size.mjs`（PM02 の節の `-O0` の比較、PB15 の節）
+- テスト: `src/llvm_dedup.rs` の単体テスト 6 件、`tests/polymorphism.rs`（5 件）、`tests/size.mjs`（PM02 の節の `-O0` の比較、PB15 の節）、`tests/computations.mjs`（PR03 の予算の検査を `-O0` の IR で数える）
 - 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」）、`docs/language.md`・`docs/language/01-overview-and-declarations.md`（同一生成関数の統合の段落）、`docs/benchmarks.md`（「PB15 同一生成関数の統合」）、`README.md`（`tests/size.mjs` の説明）、`_perfs/README.md`
 - `Tsuzuri-Reference`: 更新なし。フラグ・環境変数・診断・言語の意味は変わらず、同リポジトリのページは生成 IR の関数の集合を記述していない（`docs/compiler/options.md`・`cli.md` を `TSUZURI_CODEGEN_UNITS`・`--lto`・`--emit llvm` で検索して確認）
 - 起票: [G52](../../_features/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](../PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記
