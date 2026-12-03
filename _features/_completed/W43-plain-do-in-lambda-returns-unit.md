@@ -229,11 +229,11 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 ## 受け入れ条件
 
-- [ ] l1・q2・b1・i1・m1・a1・t3・g3・j2 が受け入れられ、E2E の表のとおり動く（`-O0`・`-O3`）。
-- [ ] u1・n5・t2・h1・t1・l2・l3 を今と同じに受け入れ、g2・h2・j1・n3 は今と同じコードで拒否する。
-- [ ] 今受け入れているプログラム（手順 1 の集合）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない。
-- [ ] `tests/computations.rs` の新しいテストと既存の全件、`tests/specs.rs`、`node tests/computations.mjs target/debug/tsuzuri` が通る。
-- [ ] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
+- [x] l1・q2・b1・i1・m1・a1・t3・g3・j2 が受け入れられ、E2E の表のとおり動く（`-O0`・`-O3`）。
+- [x] u1・n5・t2・h1・t1・l2・l3 を今と同じに受け入れ、g2・h2・j1・n3 は今と同じコードで拒否する。
+- [x] 今受け入れているプログラム（手順 1 の集合）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない。
+- [x] `tests/computations.rs` の新しいテストと既存の全件、`tests/specs.rs`、`node tests/computations.mjs target/debug/tsuzuri` が通る。（Rust のテストは T2 の全件で確認。`tests/computations.mjs` の全体は Windows のホストで実行できないので、追加した 4 形を `tsuzuri run` の `-O0`・`-O3` で確かめ、全体は CI の Linux の `suites` で確認する）
+- [x] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
 
 ## 落とし穴
 
@@ -278,6 +278,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 - 追加: `tests/computations.rs` の `last_value_after_bare_do_in_lambdas_and_blocks`。受け入れる 11 形（l1・q2・g3・b1・i1・m1・a1・t3・j2、ラムダの中のラムダ、`IO` の値で終わるラムダ）と、トップレベルのコードの途中のラムダ（入口の結果型 `i32`）。今と同じに受け入れる 8 形（u1・n5・t2・h1・l3、`unit` の `do` で終わる本体、t1、ビルダーを足さないプロジェクトの l2）。今と同じコードで拒否する 7 形（g2・h2・j1 は `E1003`、n3 は `E1018`、`do 42` で終わるラムダ・ブロック・腕は `E1003`）。
 - `tests/computations.mjs` の E2E（q2 は `5`、t3 の形は `3`、i1 の形は `1`、j2 の形は `t`・`1`。`-O0`・`-O3`）、`tests/conformance/CTL/CTL-035-bare-do-keeps-lambda-value.tz`（規則 `CTL-035`）。
+- レビュー対応（PR #189 の 1 往復目）: 受け入れ条件のチェックを付けた（`tests/computations.mjs` の全体は CI で確かめることを項目に注記）。同じ規約（完了する PR で受け入れ条件にチェックを付ける）に合わせ、[W38](W38-top-level-plain-do-misplaced-e1003.md)・[W44](W44-literal-constraint-error-location.md) のチケットに残っていた未チェックも付けた（どちらも PR の CI で全項目を確認済み）。
 - 手順 2 の確認: 受け入れる形は基準のコンパイラで拒否され（「現状」の表のとおり。`check --json` で確認）、修正後に通る。
 
 ### 実行したコマンドと結果

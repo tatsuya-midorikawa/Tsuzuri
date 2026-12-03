@@ -218,11 +218,11 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 
 ## 受け入れ条件
 
-- [ ] a・e・f・g・r が受け入れられ、仕様 4 のとおり表示する（`-O0`・`-O3`）。
-- [ ] c・s・p2・p・d・k を今と同じに受け入れ、b・j は今と同じ `E1003`。
-- [ ] 今受け入れているプログラム（`tests/fixtures`・`examples` のすべての `Main.tz` と c・s・p・p2・t1）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない（手順 1 との比較）。
-- [ ] `tests/computations.rs` の新しいテストと、`tests/computations.rs`・`tests/specs.rs` の既存の全件、`node tests/computations.mjs target/debug/tsuzuri` が通る。
-- [ ] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
+- [x] a・e・f・g・r が受け入れられ、仕様 4 のとおり表示する（`-O0`・`-O3`）。
+- [x] c・s・p2・p・d・k を今と同じに受け入れ、b・j は今と同じ `E1003`。
+- [x] 今受け入れているプログラム（`tests/fixtures`・`examples` のすべての `Main.tz` と c・s・p・p2・t1）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない（手順 1 との比較）。
+- [x] `tests/computations.rs` の新しいテストと、`tests/computations.rs`・`tests/specs.rs` の既存の全件、`node tests/computations.mjs target/debug/tsuzuri` が通る。（`tests/computations.mjs` の全体は PR #186 の CI の `suites` で確認）
+- [x] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
 
 ## 落とし穴
 
