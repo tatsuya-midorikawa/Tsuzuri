@@ -4880,7 +4880,7 @@ fn build_complete_keyed(
         let mut ir = temporary.path.join("module.ll");
         let mut numeric_objects = Vec::new();
         if runtime_objects {
-            let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
+            let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module"]
                 .into_iter()
                 .map(OsString::from)
                 .collect();
