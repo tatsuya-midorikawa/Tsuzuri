@@ -1,0 +1,7 @@
+def main :: unit -> i32 = \() ->
+    let n = 0
+    let u: unit = n
+    0
+
+// rule: TYP-027
+// expect: check-error E1003 line=3

@@ -364,6 +364,45 @@ def twice :: i64 -> i64 = \n -> n + n
 0
 "#;
 
+// W44: an unsuffixed integer literal whose type a later expression decides not to be an integer.
+const LIT1: &str = r#"def main :: unit -> i32 = \() ->
+    let n = 0
+    let u: unit = n
+    0
+"#;
+
+const LIT2: &str = r#"def takes :: string -> i32 = \s -> 0
+
+def main :: unit -> i32 = \() ->
+    let n = 7
+    takes n
+"#;
+
+const LIT3: &str = r#"def main :: unit -> i32 = \() ->
+    let n = 0
+    n
+    0
+"#;
+
+const LIT4: &str = r#"let flag = true
+if flag then 1 else "one"
+"#;
+
+const LIT5: &str = r#"def main :: unit -> i32 = \() ->
+    let f = \x -> x
+    let a = f 42
+    let b = f "hello"
+    0
+"#;
+
+// The operand of an operator is checked under a watermark of the inference, which is committed.
+const LIT6: &str = r#"def takes :: string -> i32 = \s -> 0
+
+def main :: unit -> i32 = \() ->
+    let n = 7
+    takes n + 1
+"#;
+
 fn errors(source: &str) -> Vec<Diagnostic> {
     analyze_all(source).expect_err(source).diagnostics
 }
@@ -1529,4 +1568,56 @@ fn a_deferred_callback_argument_names_its_parameter() {
         "parameter 1 of 'apply' is declared here"
     );
     assert_eq!(diagnostic["related"][0]["span"]["column"], 14);
+}
+
+#[test]
+fn literal_constraint_points_at_the_deciding_use() {
+    // W44: the `Integer` constraint of an unsuffixed literal is checked last, when the literal's
+    // type is already what a later expression made it. The error points at that expression, like
+    // a mismatch between two concrete types, and names the literal as a related location.
+    // (source, line and text of the deciding expression, line and text of the literal, found type)
+    for (source, line, text, literal_line, literal, found) in [
+        (LIT1, 3, "n", 2, "0", "unit"),
+        (LIT2, 5, "n", 4, "7", "string"),
+        (LIT3, 3, "n", 2, "0", "unit"),
+        (LIT4, 2, "\"one\"", 2, "1", "string"),
+        (LIT5, 4, "\"hello\"", 3, "42", "string"),
+        (LIT6, 5, "n", 4, "7", "string"),
+    ] {
+        let diagnostic = first(source, "E1003");
+        assert_eq!(
+            diagnostic.message,
+            format!("expected an integer, found {found}"),
+            "{source}"
+        );
+        assert_eq!(diagnostic.kind, Some("type_mismatch"), "{source}");
+        assert_eq!(text_at(source, diagnostic.span), text, "{source}");
+        assert_eq!(line_of(source, diagnostic.span), line, "{source}");
+        assert_eq!(diagnostic.related.len(), 1, "{source}");
+        let related = &diagnostic.related[0];
+        assert_eq!(related.role, RelatedRole::RequiredBy, "{source}");
+        assert_eq!(related.message, "required by this integer literal");
+        assert_eq!(text_at(source, related.span), literal, "{source}");
+        assert_eq!(line_of(source, related.span), literal_line, "{source}");
+    }
+    // The JSON has the related location and, unlike a mismatch of two concrete types, neither
+    // `expected` nor `found`.
+    let (code, stderr) = check_cli(&[("Main.tz", LIT1)], true);
+    assert_eq!(code, 1);
+    let lines = json_lines(&stderr);
+    assert_eq!(lines.len(), 1, "{stderr}");
+    let line = &lines[0];
+    assert_eq!(line["code"], "E1003");
+    assert_eq!(line["message"], "expected an integer, found unit");
+    assert_eq!(line["span"]["line"], 3);
+    assert_eq!(line["span"]["column"], 19);
+    assert_eq!(line["related"].as_array().unwrap().len(), 1);
+    assert_eq!(line["related"][0]["role"], "required_by");
+    assert_eq!(
+        line["related"][0]["message"],
+        "required by this integer literal"
+    );
+    assert_eq!(line["related"][0]["span"]["line"], 2);
+    assert_eq!(line["related"][0]["span"]["column"], 13);
+    assert!(line.get("expected").is_none() && line.get("found").is_none());
 }
