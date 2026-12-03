@@ -347,7 +347,7 @@ static void *tzr_fiber_create(size_t reserve, LPFIBER_START_ROUTINE start, void 
 #define CONTEXT_XSTATE (CONTEXT_AMD64 | 0x00000040L)
 #endif
 static ULONG tzr_fiber_guarantee; /* written once by tzr_init, before the first fiber */
-static ULONG tzr_guarantee_for_context(DWORD context_bytes) {
+static inline ULONG tzr_guarantee_for_context(DWORD context_bytes) {
     if (context_bytes <= 4096) return 0;
     return (ULONG)((context_bytes + 4096 + 4095) / 4096 * 4096);
 }

@@ -65,8 +65,9 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
 - A failure that follows one CPU model can follow the VM instead. Some `windows-2022` VMs enable AMX
   (`GetEnabledXStateFeatures` gives `0x608e7`, not `0xe7`; 5 of 140 VMs on 2026-12-03: 3 of the 16 on the Xeon Platinum
   8573C and both on the Xeon 6973P-C): an exception's `CONTEXT` takes 11,567 bytes there, and a stack overflow on a
-  thread or fiber without `SetThreadStackGuarantee` ends with `0xC0000005` instead of `0xC00000FD` every time (TZ16). `tests/tzroutine_runtime.c` prints the XState of the
-  machine and the exit code of a child that ended unexpectedly; print both before guessing at a timing problem.
+  thread or fiber without `SetThreadStackGuarantee` ends with `0xC0000005` instead of `0xC00000FD` every time (TZ16).
+  `tests/tzroutine_runtime.c` prints the XState of the machine and the exit code of a child that ended unexpectedly;
+  print both before guessing at a timing problem.
 - A test that waits for a counter of the running scheduler and then reads it again fails now and then on every host
   (TZ16: `donor`, 2% of the Windows x64 runs, 0.5% of the Linux arm64 ThreadSanitizer runs): check the value that ended
   the wait.
