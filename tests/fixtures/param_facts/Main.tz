@@ -14,6 +14,16 @@ fn together left right = deref left + deref right
 export def shared_alias :: own i64 -> i64
 fn shared_alias seed = together (ref seed) (ref seed)
 
+// A reference in a `let mut` keeps a slot and is reloaded from it (an immutable reference is a
+// value, with no reload: PB16); the reload carries the facts of the parameter.
+def kept :: ref i64 -> i64
+fn kept value =
+    let mut slot = value
+    deref slot
+
+export def kept_reference :: own i64 -> i64
+fn kept_reference seed = kept (ref seed) + 1
+
 def copy_elements :: ref mut [i64..] -> ref [i64] -> unit
 fn copy_elements output input =
     for index in 0i64 ..= (input.length - 1) do Array.write index (input[index] + 1) output

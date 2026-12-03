@@ -917,6 +917,7 @@ const suites = {
       ])),
       ...[min, -1n, 0n, 1n, max].flatMap(seed => [
         ["shared_alias", [seed], BigInt.asIntN(64, seed * 2n)],
+        ["kept_reference", [seed], BigInt.asIntN(64, seed + 1n)],
         ["returned_reference", [seed], BigInt.asIntN(64, seed * 2n)],
         ["callback_reference", [seed], seed],
         ["stored_reference", [seed], seed],
@@ -930,9 +931,11 @@ const suites = {
       assert.match(ir, /!alias\.scope !\d+/);
       assert.match(ir, /!noalias !\d+/);
       assert.match(ir, /!tbaa !\d+/);
-      assert.match(ir, /!nonnull !\d+/);
       assert.match(ir, /@tz\.fn\.Main\.accumulate\(ptr noalias nocapture noundef nonnull/);
       const body = name => ir.slice(ir.indexOf(`@tz.fn.Main.${name}(`)).split("\n}\n")[0];
+      // A reference parameter is a value (PB16); only one that a `let mut` keeps in a slot is reloaded.
+      assert.match(body("kept"), /load ptr, ptr %\w+, !nonnull !\d+/);
+      assert.doesNotMatch(body("together"), /load ptr/);
       assert.doesNotMatch(body("atomic_steps"), /!tbaa|!noalias|!alias\.scope/);
       assert.doesNotMatch(body("mutex_steps"), /!tbaa|!noalias|!alias\.scope/);
       assert.doesNotMatch(body("first_pair"), /!noalias|!alias\.scope/);
