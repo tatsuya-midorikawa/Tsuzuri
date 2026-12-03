@@ -6222,7 +6222,7 @@ IR の量で決まる規則は、同じプログラムで動きます。`TSUZURI
 
 ### 実装済みと、測っていないこと
 
-- 実装済み: 上の対象の束縛の SSA 化（native と WebAssembly、`llvm` と `--backend fast`）。`-g` の出力はスロットを保ちます（合成 200 モジュールの `-g` の IR は 18,393,278 → 18,393,155 bytes、`llvm.dbg.declare` は 13,848 のまま）。
+- 実装済み: 上の対象の束縛の SSA 化（native と WebAssembly、`llvm` と `--backend fast`）。`-g` の出力は変えていません（`examples/`・`benchmarks/`・`tests/fixtures/` の 202 project と合成 200 モジュールの `--emit llvm -g` が、前後で byte 単位で同一。合成 200 モジュールは 18,393,278 bytes、`llvm.dbg.declare` 13,848）。
 - 採用しなかったもの: 小さい集成体（タプル・レコード・`r64`）の `extractvalue` 化（試作で `alloca` −3.3%、IR −0.25%。増える project が 3、未対応の経路が 7）と、`-g` の SSA 化（チケットの「Phase 2 の評価と判断」）。
 - 測っていないこと: 静かな専用機での時間、x86-64・Linux・Windows、コンパイラの最大 RSS、`benchmarks/run-control.mjs`・`run-computations.mjs`・`run-apps.mjs` の `-O3` の時間（`-O3` は上の機械語の比較と 16 種目だけ）。
 
