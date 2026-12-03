@@ -1959,8 +1959,9 @@ fn annotated_reference_callbacks_over_number_literals() {
         assert_eq!(error.code, "E1009", "{source}\n{}", error.message);
         assert_eq!(error.span.start, source.find("300").unwrap(), "{source}");
     }
-    // A referent that the literals cannot take keeps reading the value, so the literal reports
-    // what it reported before.
+    // A referent that the literals cannot take keeps reading the value, so the literal's constraint
+    // fails as before. The error is at the annotated pattern, which decided the element type, and
+    // the first literal is its related location (W44).
     for (call, message) in [
         (
             "[1, 2, 3] |> Array.map (\\(x: ref string) -> x.length)",
@@ -1986,7 +1987,21 @@ fn annotated_reference_callbacks_over_number_literals() {
             ("E1003", message),
             "{source}"
         );
-        assert_eq!(error.span.start, source.find('[').unwrap() + 1, "{source}");
+        assert_eq!(
+            error.span.start,
+            pattern_offset(&source, "map (\\"),
+            "{source}"
+        );
+        assert_eq!(error.related.len(), 1, "{source}");
+        assert_eq!(
+            error.related[0].role,
+            tsuzuri::diagnostic::RelatedRole::RequiredBy
+        );
+        assert_eq!(
+            error.related[0].span.start,
+            source.find('[').unwrap() + 1,
+            "{source}"
+        );
     }
     // So does a referent that another constraint on the literals rejects: `Traits.Show` has an
     // instance for `i32` and none for `i64`.

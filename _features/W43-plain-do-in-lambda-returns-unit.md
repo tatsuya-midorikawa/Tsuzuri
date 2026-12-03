@@ -86,7 +86,7 @@ IR の比較（`build --emit llvm`。native の `-O0`・`-O1` と `--target wasm
 
 - `src/computation.rs` の `check_implicit` は、素の `$implicit` を `implicit_root(None, …)` に渡す（`strip_prefix("$implicit.root.")` が `None`）。ラムダは `src/closures.rs` の `Checker::lambda` が、注釈が無ければ本体を新しい推論変数 `Some(&result)` で検査する。`let` の値のブロックは `None` で、`if` の `then` の枝は `if` の期待する型で検査される（`src/check.rs` の `ExprKind::If`）。
 - `Checker::implicit_root`: `direct_context` は期待する型が未定の推論変数なら偽である。`implicit_candidates(expected, true)` からも 1 つのビルダーは決まらない。束縛が無いので `implicit_prefix(body, …)` が最後の文まで取り、`Expression` を `annotation: unit` の `_` の束縛として検査する。残りは空なので、`[] => Unit` の腕が本体の値を `()` にし、期待する型（ラムダの結果の変数）を `unit` に決める。
-- 位置が `5` になるもの（q2）は、数値リテラルの型の変数が `unit` に解かれ、`src/polymorph.rs` の `Checker::finish` がリテラルの位置で制約の誤りを出すためである（[W44](W44-literal-constraint-error-location.md)）。
+- 位置が `5` になるもの（q2）は、数値リテラルの型の変数が `unit` に解かれ、`src/polymorph.rs` の `Checker::finish` がリテラルの位置で制約の誤りを出すためである（[W44](_completed/W44-literal-constraint-error-location.md)）。
 
 ## 仕様
 
@@ -219,7 +219,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 - **最後の文が `if`・`while`・`for` の文の本体**: n3 は、裸の `do` の後の `if c then 1 else 2` が `ComputationStatementKind::If` の文になり、`implicit_prefix` がそこで止まって `E1018` になる（`do` の無い同じラムダは受け入れる）。W31 の `direct_controls` は `$entry` だけで、ラムダに広げるとビルダーの `While` の規則と関わる（W31 の採らない案）。別のチケットの候補。
 - **型が未定の最後の式**（g2）: 仕様 2 のとおり、今と同じく `unit` を返す。
 - **`do` の無い同じ本体との、入れ子の束縛の違い**: 最後の式の値の位置にある入れ子の本体は直接実行なので（仕様 3）、j2 の腕の `do!` はその場で実行され、j1 の腕の `let! … Maybe` は `E1003` になる。`do` の無い同じラムダでは、腕は期待する型からビルダーを選ぶ計算になる（h2 は `IO<unit>` の値）。今の `unit` の形と同じ規則を保つために残す（テストで固定する）。
-- **数値リテラルの制約の誤りがリテラルを指すこと**（q2 の `3:17`）: [W44](W44-literal-constraint-error-location.md) が直す。
+- **数値リテラルの制約の誤りがリテラルを指すこと**（q2 の `3:17`）: [W44](_completed/W44-literal-constraint-error-location.md) が直す。
 - ビルダーで組み立てる計算の末尾の通常式に、暗黙の `return` を入れること（文書の表が否定している）。
 
 ## 決定事項

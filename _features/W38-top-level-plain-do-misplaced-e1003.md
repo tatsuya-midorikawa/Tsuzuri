@@ -208,7 +208,7 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 ## 対象外
 
 - **結果型の無いラムダ・ブロックの、同じ形**: `def main` の中の `let f = \() ->` の本体が `let n = 5` / `do Debug.print "x"` / `n` の形だと、`f` は `unit` を返す。そのため `f () as i32` は `6:5: error[E1005]: no instance for Numeric<unit>` になる。原因は同じ `implicit_root` の枝だが、入口の表示の規則が無く、ラムダの型推論を変えるので、別に決める（[W43](W43-plain-do-in-lambda-returns-unit.md) が直す。W43 は `entry_value` を `last_value` に改め、`$entry` も同じヒントの推論変数で検査する）。
-- **数値リテラルの制約の誤りが、リテラルの位置に出ること**: b の位置（`let mut n = 0` の `0`）は、`Checker::finish` が `Integer` の制約をリテラルの位置で報告するためである。通常のコードでも同じことが起きる（`def main` の中の `let n = 0` / `n` / `0`、`let n = 0` / `let u: unit = n` / `0` は、どちらも `0` を指す `E1003`）。[W44](W44-literal-constraint-error-location.md) が、主の位置を型を決めた単一化の位置にし、リテラルを `related` に回す。W44 の起票時の調べでは、位置の期待値が変わる既存のテストは `tests/parameter_conventions.rs` の 1 件で、CTL-002 は同じ行のままである。このチケットのテストは、b の誤りをコードだけで固定する。
+- **数値リテラルの制約の誤りが、リテラルの位置に出ること**: b の位置（`let mut n = 0` の `0`）は、`Checker::finish` が `Integer` の制約をリテラルの位置で報告するためである。通常のコードでも同じことが起きる（`def main` の中の `let n = 0` / `n` / `0`、`let n = 0` / `let u: unit = n` / `0` は、どちらも `0` を指す `E1003`）。[W44](_completed/W44-literal-constraint-error-location.md) が、主の位置を型を決めた単一化の位置にし、リテラルを `related` に回す。W44 の起票時の調べでは、位置の期待値が変わる既存のテストは `tests/parameter_conventions.rs` の 1 件で、CTL-002 は同じ行のままである。このチケットのテストは、b の誤りをコードだけで固定する。
 - ビルダーで組み立てる計算の末尾の通常式に、暗黙の `return` を入れること（文書の表が否定している）。
 
 ## 決定事項
@@ -219,4 +219,4 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 | D2 | 最後の式の型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、今と同じ `unit` の文と `()` にする | c・s・p2 の IR を 1 byte も変えず、p（`do` の無い同じコードは `E1015`）を受け入れたままにする。p の不一致は、受け入れていたプログラムを壊さないために残す | 既定案（実装者はこの案に従う） |
 | D3 | `implicit_prefix` の署名は変えず、`$entry` では最後の文を除いた複製を渡す | W31 が同じ関数の署名を変えるので、衝突を減らす。束縛があるときの結果は今と同じ | 既定案（実装者はこの案に従う） |
 | D4 | 規則 `CTL-0NN`（着手時の次の番号）と、受け入れる形の適合性テスト 1 つを足す | 裸の `do` の意味は文書の規則で、外れたことを CI（`conformance.mjs`）で捕まえるため（D-58 の形式。W31 の D5 と同じ） | 既定案（実装者はこの案に従う） |
-| D5 | b の位置（数値リテラルの制約）とラムダ・ブロックの同じ形は、このチケットでは直さない | 原因が別か、規則を別に決める必要がある（「対象外」。前者は [W44](W44-literal-constraint-error-location.md)、後者は [W43](W43-plain-do-in-lambda-returns-unit.md)）。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
+| D5 | b の位置（数値リテラルの制約）とラムダ・ブロックの同じ形は、このチケットでは直さない | 原因が別か、規則を別に決める必要がある（「対象外」。前者は [W44](_completed/W44-literal-constraint-error-location.md)、後者は [W43](W43-plain-do-in-lambda-returns-unit.md)）。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
