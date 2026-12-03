@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [G32](G32-repo-kb-and-ticket-brief.md) |
 | 後続 | – |
-| 関連 | [G42](G42-windows-run-results-cleared-early.md), [G43](../G43-reroot-during-recursive-delete.md), [TZ16](../TZ16-runtime-test-flakes.md) |
+| 関連 | [G42](G42-windows-run-results-cleared-early.md), [G43](../G43-reroot-during-recursive-delete.md), [TZ16](TZ16-runtime-test-flakes.md) |
 | 状態 | done |
 | 起票 | 2026-12-02（`G42` 実証実装におけるボトルネック計測に基づく起票、HEAD `46b84be2`） |
 | 承認 | 不要（開発リポジトリ内部の `scripts/repo-kb/` 抽出規則の拡張であり、コンパイラ・標準ライブラリ・CLI の外部仕様を変更しない） |
@@ -20,7 +20,7 @@
 ## 実装者向け早見
 
 - 範囲: `scripts/repo-kb/tickets.mjs` の `ROLES` 定義拡張、`scripts/repo-kb/brief.mjs` の既定ロール列への `current` 追加と `current` 専用の文字数上限列 `CURRENT_CAPS`、および `tests/repo_kb.mjs` への回帰テスト追加（`STAGES` は変更しない。理由は「着手時の再検討」）。
-- 最初に読む: `scripts/repo-kb/tickets.mjs`（7〜25 行）、`scripts/repo-kb/brief.mjs`（8〜50 行）、`_features/G43-reroot-during-recursive-delete.md`、`_features/TZ16-runtime-test-flakes.md`。
+- 最初に読む: `scripts/repo-kb/tickets.mjs`（7〜25 行）、`scripts/repo-kb/brief.mjs`（8〜50 行）、`_features/G43-reroot-during-recursive-delete.md`、`_features/_completed/TZ16-runtime-test-flakes.md`。
 
 ## 目的
 

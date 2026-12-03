@@ -62,6 +62,15 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   that branch only, cache `vsc/toolchain` with `actions/cache` (about 4 minutes per loop once cached), print what the
   failing program does (progress lines, an unhandled-exception filter that prints the code and address), and delete the
   branch, its runs, and its cache afterwards.
+- A failure that follows one CPU model can follow the VM instead. Some `windows-2022` VMs enable AMX
+  (`GetEnabledXStateFeatures` gives `0x608e7`, not `0xe7`; 8 of 204 VMs on 2026-12-03: 6 of the 23 on the Xeon Platinum
+  8573C and both on the Xeon 6973P-C): an exception's `CONTEXT` takes 11,567 bytes there, and a stack overflow on a
+  thread or fiber without `SetThreadStackGuarantee` ends with `0xC0000005` instead of `0xC00000FD` every time (TZ16).
+  `tests/tzroutine_runtime.c` prints the XState of the machine and the exit code of a child that ended unexpectedly;
+  print both before guessing at a timing problem.
+- A test that waits for a counter of the running scheduler and then reads it again fails now and then on every host
+  (TZ16: `donor`, 2% of the Windows x64 runs, 0.5% of the Linux arm64 ThreadSanitizer runs): check the value that ended
+  the wait.
 - A Rust test that runs clang or git must also pass with the MSVC toolchain: there is no `-lm` (LNK1181) and no
   compiler-rt (`__udivti3`; append `src/runtime/wasm.ll` as `windows_abi` does), `link.exe` writes its errors to stdout,
   a trap ends the process with `0xC000001D` instead of a signal, a C stdout is in text mode (CRLF), diagnostics spell
