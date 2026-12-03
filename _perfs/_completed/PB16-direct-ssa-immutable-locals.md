@@ -221,3 +221,16 @@ Phase 2 は「計測して、効果のある範囲だけを実装する」段で
 `-g` なしの `--emit llvm`（と、それを Clang か `--backend fast` に渡した `-O0` の機械語）が、局所変数を持つほぼ全部の関数で変わる。プログラムの結果、診断、トラップの種類と位置、`-g` の IR は変更前と byte 単位で同じである（`examples/`・`benchmarks/`・`tests/fixtures/` の 202 project と合成 200 モジュールの `--emit llvm -g` を前後で比べた）。`-O3` の機械語は、上の 30 project の 1,764 関数のうち 8 関数で命令数が変わる。
 
 IR の量で決まる規則も、同じプログラムで動く。`TSUZURI_CODEGEN_UNITS=auto` は IR が 16 MB 以上のビルドを分けるので、合成 project で分割が始まる大きさは約 388 → 約 454 モジュールになる（1 モジュールあたりの IR が 40.5 → 34.8 KB）。閾値は変えていない。`tests/codegen_units.mjs` の「auto は大きいプログラムを分ける」の検査は、420 モジュール（変更後は 14.8 MB）を 480 モジュール（16.9 MB）にした。
+
+### 実行した検証と結果（`main` の PB15・TZ16 を併合した状態 `fa1ccd24`）
+
+- `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`（併合前は `--features fast-backend` でも）: 差分・警告なし。
+- `cargo nextest run --locked --workspace`: 4,009 件すべて通過（4 件 skip）。併合前の状態では 3,998 件中 3,997 件で、残る 1 件（`alloc_contracts` の wasm32 `-O0` の 3 ケース）は load average 200 超の下での 30 秒の制限時間超過であり、単独の再実行で通った。
+- PB15 との両立: `tests/polymorphism.rs`・`tests/direct_locals.rs`・`tests/tail_recursion.rs`・`tests/stack_frames.rs`・`tests/call_specialization.rs`（88 件）、`src/llvm_dedup.rs` の単体テスト（7 件）、`node tests/size.mjs` が通過。PB15 のテストの期待値は変えていない。
+- 決定性: 合成 200 モジュール・`benchmarks/control`・`benchmarks/computations`・`tests/fixtures/direct_locals` の `--emit llvm` と `--emit object` を `-O0`・`-O3` で 2 回ずつ出し、16 組とも byte 単位で一致。
+- `cargo test -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops`（併合前）: 全件通過。
+- Node suite（併合後。dev binary、`--backend fast` は `--features fast-backend` の release）: `features`（全 suite、28,058 件。新設の `direct_locals` を含む native／WASM × `-O0`／`-O3`）、`control`（711 件）、`size`、`codegen_units`（28 件）、`debug_info`、`fast_backend`（既定）、`fast_backend programs`（`examples/`・`tests/fixtures/` の 38 project の出力と 138 個の export が `llvm -O0` と一致、相違 0）、`fast_backend debug`（4,223 関数の行表が LLVM のものを全部含む。欠け 0）。
+- Node suite（併合前）: `primitives`・`e2e`・`examples`・`computations`・`stack`・`debugger`・`progfuzz` が通過。
+- `node scripts/check-pr-ready.mjs`: 10 検査すべて通過（`repo-kb`、GUIDE-LITE、リンク、fmt、clippy、dev binary、`gen-docs --check`、`check-cli-docs`）。
+- 既存のテストの更新（D3。意味の検査は保った）: `tests/stack_frames.rs`（`-g` の出力と値の番号がずれるので、寿命の印を番号を除いて比べる）、`tests/call_specialization.rs`（スロットのない本体を許す）、`tests/decimal_fast_path.rs`（引数のスロット 2 → 0）、`tests/param_facts.rs` と `tests/features.mjs` の `param_facts`（参照の再読み込みの検査を、`let mut` に置いた参照へ移した）、`tests/codegen_units.mjs`（`auto` の閾値を超える大きさを 420 → 480 モジュールへ）。
+- 未実施: Windows・Linux・x86-64 での実行（CI）、`TSUZURI_STRINGS=compact`・sanitizer の構成での suite、静かな専用機での時間の計測。
