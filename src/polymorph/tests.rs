@@ -223,6 +223,13 @@ mod tests {
             .unwrap();
         assert_eq!(inference.literal_site(&plain), None);
         assert_eq!(inference.literal_site(&float), None);
+        // A literal that no expression decides takes its default, which is no site.
+        let mut inference = Inference::default();
+        let literal = inference.fresh();
+        inference.integer_literal_default(&literal);
+        inference.apply_defaults();
+        assert_eq!(inference.resolve(&literal), Type::I32);
+        assert_eq!(inference.literal_site(&literal), None);
         // A trial that `unifies` undoes leaves no site, and the later use is the one recorded.
         let mut inference = Inference::default();
         let literal = inference.fresh();
@@ -266,6 +273,27 @@ mod tests {
             .unify(&plain, &Type::Unit, &types, second)
             .unwrap();
         assert_eq!(inference.literal_site(&plain), None);
+    }
+
+    /// W44, spec 3: the literal stays the place of its broken constraint when the deciding
+    /// expression is unknown, empty, in another source, or the literal itself.
+    #[test]
+    fn deciding_site_falls_back_to_the_literal() {
+        use super::deciding_site;
+        use crate::diagnostic::Span;
+        let literal = Span::new(10, 11);
+        let later = Span::new(20, 21);
+        assert_eq!(deciding_site(Some(later), literal), Some(later));
+        assert_eq!(deciding_site(None, literal), None);
+        assert_eq!(deciding_site(Some(Span::new(20, 20)), literal), None);
+        assert_eq!(deciding_site(Some(Span::default()), literal), None);
+        assert_eq!(deciding_site(Some(later.in_source(1)), literal), None);
+        assert_eq!(deciding_site(Some(literal), literal), None);
+        // Both in the same other source: the later expression is the place.
+        assert_eq!(
+            deciding_site(Some(later.in_source(1)), literal.in_source(1)),
+            Some(later.in_source(1))
+        );
     }
 
     /// Analyzes each of `programs` on `threads` threads (`Parallelism::eager`: every stage with two

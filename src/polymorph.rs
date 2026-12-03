@@ -1020,6 +1020,13 @@ impl Inference {
     }
 }
 
+/// W44: the place of a broken constraint of the integer literal at `literal`: `site`, the
+/// expression that decided the literal's type, unless it is unknown, empty, in another source or
+/// the literal itself. `None` keeps the literal as the place, with no related location.
+fn deciding_site(site: Option<Span>, literal: Span) -> Option<Span> {
+    site.filter(|site| site.start < site.end && site.source == literal.source && *site != literal)
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Binary(BinaryOp),
@@ -3348,11 +3355,7 @@ impl Checker<'_> {
                     );
                     // W44: the expression that decided the literal's type is the place, like a
                     // mismatch of two concrete types; without one, the literal is, as before.
-                    match self.inference.literal_site(&open).filter(|site| {
-                        site.start < site.end
-                            && site.source == constraint.span.source
-                            && *site != constraint.span
-                    }) {
+                    match deciding_site(self.inference.literal_site(&open), constraint.span) {
                         Some(site) => Diagnostic::of(DiagnosticKind::TypeMismatch, message, site)
                             .related(
                                 crate::diagnostic::RelatedRole::RequiredBy,

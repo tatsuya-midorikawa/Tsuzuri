@@ -243,6 +243,7 @@ k3・k4・k2・k7・d3・ab も、型を決定した式（`n`・`xs`・`"a"`・`
 
 - 追加: `tests/diagnostic_v2.rs` の `literal_constraint_points_at_the_deciding_use`（n1・k6・k8・CTL-002 の形・d1・演算子のオペランドの 6 形と、`check --json` の `related`）、`src/polymorph/tests.rs` の `literal_site_follows_the_bound_variables`（変数のつながりの両方の向き、先につながっていた期待型、浮動小数点のリテラルと通常の変数、`unifies` の戻し、watermark の確定と巻き戻し、巻き戻した番号の使い直し）、`tests/conformance/TYP/TYP-027-literal-conflict-points-at-use.tz`（規則 `TYP-027`）。
 - 期待値を直した既存のテスト: `tests/parameter_conventions.rs` の `annotated_reference_callbacks_over_number_literals` の 4 行。主位置は注釈付きのパターン（`pattern_offset(&source, "map (\\")`）、リテラルの位置（`source.find('[') + 1`）は `related[0]`（`RequiredBy`）として確かめる。
+- レビュー対応（PR #185 の 1 往復目）: 仕様 3 の戻りの条件を `src/polymorph.rs` の `deciding_site` に切り出し、単体テスト `deciding_site_falls_back_to_the_literal`（位置なし・幅 0・`Span::default()`・別のソース・リテラルと同じ位置は `None`、同じ別ソースどうしは後の式）を足した。`literal_site_follows_the_bound_variables` には、どの式も型を決定せず既定の `i32` になったリテラルが位置を持たない場合を足した。診断の出力は変わらない。
 - 手順 2 の確認: 修正前は `cargo test --locked --test suite_frontend literal_constraint` が `running 1 test` で失敗（主位置の字句が `0`）。修正後は通過。
 
 ### 実行したコマンドと結果
