@@ -83,7 +83,7 @@ codegen unit（PB07・PB09・PB12・PB24）は、環境変数 `TSUZURI_CODEGEN_U
 
 依存パッケージ（`Tsuzuri.toml` の `[dependencies]`）を持つプロジェクトの `tsuzuri check` は、解析が成功すると依存パッケージの要約をビルドキャッシュの `frontend/` に記録し、以後の `check` では root パッケージのソースから名前で参照できない依存パッケージの関数の検査を省きます（PB20）。
 診断・警告・その順序・終了コードは要約の有無で変わりません。省いた解析が完全な解析と同じ結果にならない可能性が 1 つでもある場合（エラーがある、root パッケージの宣言が変わった、依存パッケージのソース・edition が変わった、依存パッケージの本文が root パッケージの宣言名を含む、など）は、従来どおり全体を解析します。
-省略が働くのは診断だけを出す `check` です。`build`・`run`・`test`・`doc`・`audit`、言語サーバー、`watch`・`serve`、`--contracts prove`、`--warn` の各種、`--report parallel`、強制された `[capabilities]` のあるプロジェクト、知識グラフを構築する実行（マニフェストのあるプロジェクトの既定。`--no-kg` または `TSUZURI_KG=0` で止まります）は、常に全体を解析します。`TSUZURI_CACHE_DIR=`（空）は要約も使いません。
+省略が働くのは診断だけを出す `check` です。`build`・`run`・`test`・`doc`・`audit`、言語サーバー、`watch`・`serve`、`--contracts prove`、`--warn` の各種、`--report parallel`、権限検査が有効なプロジェクト（root のマニフェストの `[capabilities]`、または依存の項目の `capabilities = [...]` があるもの）、知識グラフを構築する実行（マニフェストのあるプロジェクトの既定。`--no-kg` または `TSUZURI_KG=0` で止まります）は、常に全体を解析します。`TSUZURI_CACHE_DIR=`（空）は要約も使いません。
 
 `tsuzuri watch check|build|test` は、そのコマンドを同じプロセスで実行し、読むファイル（ユーザーのソースとマニフェスト）が変わるたびにもう一度実行します（PB06）。
 各回の診断・警告・IR・終了コードは、同じ引数の単独のコマンドと同じです。変更は `stat`（Unix では状態変更時刻を含みます）で見つけ、

@@ -367,7 +367,7 @@ B08 の `Async`（`std/Async.tc` の継続、`Async.__*` の組み込み、`src/
 ### 依存パッケージの要約（PB20）
 
 `Tsuzuri.toml` の依存パッケージを持つ project の `check` は、依存パッケージの関数のうち、解析に残す本文から名前で参照できないものを除いて解析します（縮小解析。`src/package_summary.rs`、`analyze_inputs_unannotated` と `analyze_reduced`）。成功した完全解析が要約を frontend cache の `s-<project key>.tzs` に記録し、後続の `check` が要約を検証して使います。build・run・test・doc・audit・言語サーバーは常に完全解析です。`.$mono.N` の連番と、実行ファイルに残る名前付き型の集合がすべての本体に依存するので、IR を byte 単位で保つには全体の解析が要ります。
-縮小解析を試すのは、診断だけを出す `check` です（`resident::is_check_only`。`--contracts prove`、`--warn` の各種、`--report parallel`、強制された `[capabilities]`、知識グラフの構築がある実行は対象外）。常駐プロセス（`watch`・`serve`）と frontend cache を使わない実行（`TSUZURI_CACHE_DIR=`）も完全解析です。
+縮小解析を試すのは、診断だけを出す `check` です（`resident::is_check_only`。`--contracts prove`、`--warn` の各種、`--report parallel`、権限検査が有効な project（root の `[capabilities]` か依存の項目の `capabilities`）、知識グラフの構築がある実行は対象外）。常駐プロセス（`watch`・`serve`）と frontend cache を使わない実行（`TSUZURI_CACHE_DIR=`）も完全解析です。
 縮小解析の結果が完全解析と同じ診断になることは、次の規則で保ちます。1 つでも成立しないときは、縮小解析の結果を捨てて完全解析を実行します。
 
 - **key**: compiler の同一性、全ソースの順序・パス・名前空間・edition・パッケージ名、依存パッケージのソースの本文、埋め込みでない std のソースの本文の SHA-256 です。root パッケージのソースの本文は含めません。依存パッケージの本文・edition・ソースの増減は key を変えるので、パス依存の編集の直後は必ず完全解析です。

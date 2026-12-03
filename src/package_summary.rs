@@ -137,13 +137,17 @@ fn within_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
             .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
 }
 
-/// The warnings that leaving functions out of a module can cause: what the functions used is
-/// unused. The declarations of the module decide them, so the full analysis reports one only
-/// when the summary records it.
-const UNUSED_PRIVATE: [DiagnosticKind; 2] = [
-    DiagnosticKind::UnusedPrivateFunction,
-    DiagnosticKind::UnusedPrivateType,
-];
+/// Whether `warning` is one that leaving functions out of a module can cause: what the functions
+/// used is unused. The declarations of the module decide such a warning, so the full analysis
+/// reports one only when the summary records it.
+fn unused_private(warning: &Diagnostic) -> bool {
+    [
+        DiagnosticKind::UnusedPrivateFunction,
+        DiagnosticKind::UnusedPrivateType,
+    ]
+    .iter()
+    .any(|kind| warning.kind == Some(kind.id()))
+}
 
 fn is_dependency(input: &SourceInput<'_>) -> bool {
     input.origin == ModuleOrigin::User && input.package.is_some()
@@ -882,10 +886,7 @@ impl Summary {
             if self.warnings.binary_search(&print).is_ok() {
                 found.push(print);
                 kept.push(warning);
-            } else if !UNUSED_PRIVATE
-                .iter()
-                .any(|kind| warning.kind == Some(kind.id()))
-            {
+            } else if !unused_private(&warning) {
                 // Not one that the reduction alone causes: the edit of the root may have.
                 return None;
             }
@@ -1317,7 +1318,10 @@ mod tests {
         // The recorded warning and the root's warnings pass; an unused private declaration that
         // only the reduction causes is dropped.
         let private = |kind| Diagnostic::of(kind, "unused", Span::new(0, 1).in_source(1));
-        for kind in UNUSED_PRIVATE {
+        for kind in [
+            DiagnosticKind::UnusedPrivateFunction,
+            DiagnosticKind::UnusedPrivateType,
+        ] {
             assert_eq!(
                 summary.accept(
                     &inputs,
