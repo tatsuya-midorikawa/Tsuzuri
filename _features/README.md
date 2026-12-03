@@ -321,6 +321,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G51 | [同梱ツールチェーンの C ランタイムのオブジェクトがステージングディレクトリの乱数名を埋め込み、バンドルの識別子がビルドごとに変わる](G51-bundle-runtime-objects-embed-stage-path.md) | P3 | S | G14 | todo |
 | G52 | [`tests/features.mjs` の全スイート実行が Windows ホストで `debug_output` と `stdlib` の検査で失敗する](G52-features-suite-on-windows-host.md) | P3 | S | – | todo |
 | G53 | [`llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある](G53-llvm-handoff-project-walk-races-with-other-tests.md) | P3 | S | – | todo |
+| G54 | [squash マージのコミット本文に `[skip ci]` が残り、`main` のマージ後ワークフローが起動しない](G54-squash-merge-body-skips-main-workflows.md) | P1 | S | – | todo |
 | G55 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Document has been closed` により落ちることがある](G55-vsc-integration-document-closed-on-windows.md) | P3 | S | G40, G42 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
