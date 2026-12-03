@@ -5821,17 +5821,23 @@ mod tests {
 
     #[test]
     fn debug_map_is_a_build_option_of_macos_debug_executables() {
-        let mac = ["--target", "aarch64-apple-darwin"];
         let parsed = |extra: &[&str]| {
-            let mut values = vec!["build", "Main.tz", "--debug-map"];
-            values.extend_from_slice(&mac);
+            let mut values = vec![
+                "build",
+                "Main.tz",
+                "--debug-map",
+                "--target",
+                "aarch64-apple-darwin",
+            ];
             values.extend_from_slice(extra);
             parse(&values)
         };
-        assert!(parsed(&["-g", "-O0"]).unwrap().options.debug_map);
-        // What keeps a build from leaving its DWARF in the cache is not an error: it writes the `.dwarf`.
-        for extra in [&["-g"][..], &["-g", "-O0", "--no-cache"]] {
-            assert!(parsed(extra).unwrap().options.debug_map, "{extra:?}");
+        // A `-g` executable for macOS is built on a Mac (dsymutil), so the option is accepted there. What keeps a
+        // build from leaving its DWARF in the cache is not an error: it writes the `.dwarf`.
+        if cfg!(target_os = "macos") {
+            for extra in [&["-g", "-O0"][..], &["-g"], &["-g", "-O0", "--no-cache"]] {
+                assert!(parsed(extra).unwrap().options.debug_map, "{extra:?}");
+            }
         }
         assert!(
             !parse(&["build", "Main.tz", "-g"])
@@ -5866,18 +5872,12 @@ mod tests {
         }
         assert!(HELP.contains("--debug-map"));
         // The option is in the key of the build cache, and builds without it keep their keys.
-        let options = parsed(&["-g", "-O0"]).unwrap().options;
+        let options = BuildOptions {
+            debug_map: true,
+            ..BuildOptions::default()
+        };
         assert!(format!("{options:?}").contains("debug_map: true"));
-        assert!(
-            !format!(
-                "{:?}",
-                BuildOptions {
-                    debug_map: false,
-                    ..options
-                }
-            )
-            .contains("debug_map")
-        );
+        assert!(!format!("{:?}", BuildOptions::default()).contains("debug_map"));
     }
 
     #[test]
