@@ -303,6 +303,12 @@ Build options:
                            for the project
     -g, --debug-info        Emit source-level DWARF debug information (Windows links with the
                             MSVC linker also emit CodeView and write OUTPUT.pdb with natvis views)
+    --debug-map            With -g for a macOS executable (build only): build from codegen units and
+                         leave the DWARF in their objects, which the build cache keeps and the
+                         debug map of the executable names, so that dsymutil does not run and no
+                         OUTPUT.dwarf is written. A build that cannot keep every object there (above
+                         -O0, --no-cache, a build that is not cut into units) writes OUTPUT.dwarf
+                         as it does without the option
     --deny-warnings        Fail check/build/run before code generation on warnings
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
     --warn canonical       Report W1007 at spellings that have a canonical form, with their rewrites
@@ -599,6 +605,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut allocator = None;
     let mut freestanding = false;
     let mut strip = false;
+    let mut debug_map = false;
     let mut subsystem = None;
     let mut cet_compat = None;
     let mut cf_guard = None;
@@ -1175,6 +1182,16 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     debug_info = true;
                     continue;
                 }
+                Some("--debug-map") => {
+                    if debug_map {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "debug map specified more than once",
+                        ));
+                    }
+                    debug_map = true;
+                    continue;
+                }
                 Some("-o" | "--output") => {
                     if output.is_some() {
                         return Err(command_line_error(
@@ -1661,6 +1678,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--strip is only valid with build",
         ));
     }
+    if debug_map && action != Action::Build {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--debug-map is only valid with build",
+        ));
+    }
     if subsystem.is_some() && !matches!(action, Action::Build | Action::Run) {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
@@ -1985,6 +2008,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         cf_guard,
         macos_min_version: None,
         lto: lto.unwrap_or_default(),
+        debug_map,
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
     options.validate()?;
@@ -5793,6 +5817,67 @@ mod tests {
         assert!(parse(&["build", "Main.tz", "-Ot"]).is_err());
         assert!(parse(&["build", "Main.tz", "-OS"]).is_err());
         assert!(HELP.contains("-Os, -Oz"));
+    }
+
+    #[test]
+    fn debug_map_is_a_build_option_of_macos_debug_executables() {
+        let mac = ["--target", "aarch64-apple-darwin"];
+        let parsed = |extra: &[&str]| {
+            let mut values = vec!["build", "Main.tz", "--debug-map"];
+            values.extend_from_slice(&mac);
+            values.extend_from_slice(extra);
+            parse(&values)
+        };
+        assert!(parsed(&["-g", "-O0"]).unwrap().options.debug_map);
+        // What keeps a build from leaving its DWARF in the cache is not an error: it writes the `.dwarf`.
+        for extra in [&["-g"][..], &["-g", "-O0", "--no-cache"]] {
+            assert!(parsed(extra).unwrap().options.debug_map, "{extra:?}");
+        }
+        assert!(
+            !parse(&["build", "Main.tz", "-g"])
+                .unwrap()
+                .options
+                .debug_map
+        );
+        let executable = "--debug-map requires a macOS executable (--emit exe); build for aarch64-apple-darwin or on a Mac, or remove it";
+        for (extra, message) in [
+            (
+                &["-g", "--debug-map"][..],
+                "debug map specified more than once",
+            ),
+            (&[], "--debug-map requires --debug-info (-g)"),
+            (&["-g", "--emit", "object"], executable),
+            (&["-g", "--emit", "shared"], executable),
+            (&["-g", "--emit", "app"], executable),
+        ] {
+            assert_eq!(parsed(extra).unwrap_err(), message, "{extra:?}");
+        }
+        for target in ["wasm32", "x86_64-unknown-linux-gnu"] {
+            assert_eq!(
+                parse(&["build", "Main.tz", "-g", "--debug-map", "--target", target]).unwrap_err(),
+                executable
+            );
+        }
+        for action in ["run", "test", "check"] {
+            assert_eq!(
+                parse(&[action, "Main.tz", "--debug-map"]).unwrap_err(),
+                "--debug-map is only valid with build"
+            );
+        }
+        assert!(HELP.contains("--debug-map"));
+        // The option is in the key of the build cache, and builds without it keep their keys.
+        let options = parsed(&["-g", "-O0"]).unwrap().options;
+        assert!(format!("{options:?}").contains("debug_map: true"));
+        assert!(
+            !format!(
+                "{:?}",
+                BuildOptions {
+                    debug_map: false,
+                    ..options
+                }
+            )
+            .contains("debug_map")
+        );
     }
 
     #[test]

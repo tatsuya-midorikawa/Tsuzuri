@@ -6,7 +6,7 @@
 // compiled. The synthetic project of benchmarks/build/generate.mjs and its independent BigInt reference give the values.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expectedOutput, moduleFiles, writeProject } from "../benchmarks/build/generate.mjs";
@@ -624,6 +624,115 @@ test("C10 debug information", () => {
   const rebuilt = edited.build(["-g"], { output: "edited" });
   assert.equal(edited.compiled().units.length, 1);
   assert.equal(run(rebuilt.out, "12345").stdout, expectedOutput(MODULES, "12345", { index: 2, salt: 1 }));
+});
+
+// C19 (PB23): `--debug-map` builds a macOS `-g` executable from units whatever the mode, links their objects from the
+// unit cache, and leaves the DWARF there: the debug map of the executable names the entries, no dsymutil runs and no
+// `.dwarf` is written. The whole-build entry is used only while the entries are the files that the executable names.
+test("C19 --debug-map", () => {
+  const space = workspace();
+  const mapped = (args = [], options = {}) => space.build(["-g", "--debug-map", ...args], { output: "mapped", env: { TSUZURI_CODEGEN_UNITS: "single" }, ...options });
+  if (process.platform !== "darwin") {
+    assert.match(mapped([], { success: false }).result.stderr, /--debug-map requires a macOS executable \(--emit exe\)/);
+    return;
+  }
+  assert.match(space.build(["--debug-map"], { success: false }).result.stderr, /--debug-map requires --debug-info \(-g\)/);
+  const dsymutil = process.env.TSUZURI_DSYMUTIL ?? "dsymutil";
+  // The objects that the debug map of an executable names, as dsymutil prints its symbol table.
+  const objects = (out) => [...execute(dsymutil, ["-s", out]).stdout.matchAll(/\(N_OSO\s*\).*'(.*)'$/gm)].map((match) => match[1]);
+  const entries = () => space.unitEntries().map((entry) => join(realpathSync(entry), "artifact")).sort();
+  const sidecar = (out) => existsSync(`${out}.dwarf`);
+  // Every object that the debug map names is an entry of the unit cache (a unit without functions has no DWARF, and the
+  // linker leaves it out of the map).
+  const kept = (out) => {
+    const all = new Set(entries());
+    const named = objects(out);
+    assert.ok(named.length > MODULES, `${named.length} objects in the debug map`);
+    for (const object of named) assert.ok(all.has(object) && existsSync(object), `${object} is not an entry of the unit cache`);
+    return named.sort();
+  };
+  // The link of the units reads the list of their objects.
+  const relinked = () => space.calls().some((args) => args.some((argument) => argument.endsWith("objects.rsp")));
+  space.compiled();
+  space.calls();
+
+  const first = mapped();
+  assert.ok(space.compiled().units.length > MODULES, "--debug-map is built from units without TSUZURI_CODEGEN_UNITS");
+  assert.ok(!sidecar(first.out), "no .dwarf beside the executable");
+  assert.equal(run(first.out, "12345").stdout, expectedOutput(MODULES, "12345"));
+  const named = kept(first.out);
+
+  // The build with a `.dwarf` reads the same units, and its DWARF is the DWARF of the objects.
+  space.calls();
+  const classic = space.build(["-g"], { output: "classic" });
+  assert.equal(space.compiled().units.length, 0);
+  assert.ok(sidecar(classic.out));
+  if (available(dwarfdump)) {
+    const functions = (files) => {
+      const names = new Set();
+      for (const file of files) {
+        for (const part of execute(dwarfdump, ["--debug-info", file]).stdout.split("DW_TAG_subprogram").slice(1)) {
+          const name = /DW_AT_name\s+\("([^"]*)"\)/.exec(part)?.[1];
+          if (name) names.add(name);
+        }
+      }
+      return [...names].sort();
+    };
+    const names = functions([`${classic.out}.dwarf`]);
+    assert.ok(names.includes("Main.main"), names.join(" "));
+    assert.deepEqual(functions(entries()), names);
+  } else {
+    skip("the DWARF of the unit objects", dwarfdump);
+  }
+
+  // Unchanged, the build is the whole-build entry: nothing is compiled or linked, and the objects are the same files.
+  space.calls();
+  const warm = mapped();
+  assert.ok(!relinked() && space.compiled().units.length === 0, "an unchanged build is read from the cache");
+  assert.ok(!sidecar(warm.out));
+  assert.deepEqual(kept(warm.out), named);
+
+  // A `.dwarf` of an earlier build at the same output would describe another executable: it goes, and comes back
+  // with the build that writes one.
+  const swap = (args) => space.build(["-g", ...args], { output: "swap" });
+  assert.ok(sidecar(swap([]).out));
+  assert.ok(!sidecar(swap(["--debug-map"]).out));
+  assert.ok(sidecar(swap([]).out));
+
+  // An entry that the unit cache lost: the executable in the whole-build cache names a file that is gone, so the
+  // build compiles that unit and links again, and the build after that is read from the cache again.
+  rmSync(join(named[0], ".."), { recursive: true });
+  space.compiled();
+  space.calls();
+  const rebuilt = mapped();
+  assert.equal(space.compiled().units.length, 1, "the lost unit is compiled again");
+  assert.deepEqual(kept(rebuilt.out), named);
+  assert.equal(run(rebuilt.out, "12345").stdout, expectedOutput(MODULES, "12345"));
+  space.calls();
+  mapped();
+  assert.ok(!relinked(), "the build after the repair is read from the cache");
+  // The same object at another time is another file to LLDB, which compares the time in the debug map.
+  utimesSync(named[1], new Date(1_000_000_000_000), new Date(1_000_000_000_000));
+  mapped();
+  assert.ok(relinked(), "an object with another modification time links again");
+  assert.equal(space.compiled().units.length, 0);
+  space.calls();
+  mapped();
+  assert.ok(!relinked());
+
+  // An edit compiles one unit; the other objects stay the files that they were.
+  for (const [name, text] of moduleFiles(2, { salt: 1 })) writeFileSync(join(space.project, name), text);
+  const edited = mapped();
+  assert.equal(space.compiled().units.length, 1);
+  assert.equal(kept(edited.out).filter((object) => !named.includes(object)).length, 1);
+  assert.ok(!sidecar(edited.out));
+  assert.equal(run(edited.out, "12345").stdout, expectedOutput(MODULES, "12345", { index: 2, salt: 1 }));
+
+  // A build that cannot keep every object in the cache writes the `.dwarf`, as without the option.
+  assert.ok(sidecar(mapped(["--no-cache"], { output: "uncached" }).out));
+  const optimized = join(space.directory, "optimized");
+  execute(compiler, ["build", space.project, "-O1", "-g", "--debug-map", "-o", optimized], { env: space.env });
+  assert.ok(sidecar(optimized));
 });
 
 // A wasm32 module with exports in three files: `tz_run` divides in `A` and in `B`, `tz_lam` uses a lambda.

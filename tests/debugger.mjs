@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -11,7 +11,11 @@ const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const fixture = resolve("tests/fixtures/debug_view");
 const formatter = resolve("scripts/lldb/tsuzuri_lldb.py");
 const lldb = process.env.TSUZURI_LLDB ?? "lldb";
-const root = mkdtempSync(join(tmpdir(), "tsuzuri-debugger-"));
+const base = mkdtempSync(join(tmpdir(), "tsuzuri-debugger-"));
+// PB23: on macOS the checks run twice: with the DWARF in the `.dwarf` beside the executable, and with `--debug-map`,
+// which leaves it in the objects that the build cache keeps. LLDB shows the same in both.
+let root = base;
+let debugMap = false;
 let sessions = 0;
 
 function execute(program, args) {
@@ -25,16 +29,18 @@ function execute(program, args) {
 /** Builds `project` with `-g -O0` and runs one LLDB batch of `commands` on it. */
 function session(project, commands) {
   const app = join(root, `app${++sessions}`);
-  execute(compiler, ["build", project, "-g", "-O0", "-o", app]);
-  return debug(app, [], commands);
+  execute(compiler, ["build", project, "-g", "-O0", ...(debugMap ? ["--debug-map"] : []), "-o", app]);
+  if (debugMap) assert.ok(!existsSync(`${app}.dwarf`), `${app}.dwarf: --debug-map writes no .dwarf`);
+  return debug(app, [], commands, !debugMap);
 }
 
 /** Runs one LLDB batch of `commands` on the `-g` executable `app`, started with `args`. */
-function debug(app, args, commands) {
-  // macOS keeps the DWARF in the `.dwarf` file beside the executable; Linux keeps it inside.
+function debug(app, args, commands, sidecar = true) {
+  // macOS keeps the DWARF in the `.dwarf` file beside the executable; Linux keeps it inside. With `--debug-map`
+  // the executable names the objects that hold it, and LLDB reads them without being told.
   const options = ["--no-lldbinit", "-b", "-o", "settings set target.disable-aslr false",
     "-o", `command script import ${JSON.stringify(formatter)}`];
-  if (process.platform === "darwin") options.push("-o", `target symbols add ${JSON.stringify(`${app}.dwarf`)}`);
+  if (process.platform === "darwin" && sidecar) options.push("-o", `target symbols add ${JSON.stringify(`${app}.dwarf`)}`);
   for (const command of commands) options.push("-o", command);
   const output = execute(lldb, [...options, "--", app, ...args]);
   assert.doesNotMatch(output, /Traceback|error:/, output);
@@ -51,7 +57,7 @@ function sections(output) {
   return result;
 }
 
-try {
+function verify() {
   // PM03: the reading of a string of either form, without a session (a session needs a debugserver that can launch programs).
   execute("python3", ["tests/lldb_strings.py"]);
   // PM04: the walk over the chunks of a list, in the same way.
@@ -323,6 +329,9 @@ try {
   assert.match(placed, /\(Main\.Spread\) spread = [\s\S]*?a = (?:1|'\\x01')[\s\S]*?b = 1005[\s\S]*?c = (?:3|'\\x03')[\s\S]*?d = 400[\s\S]*?e = true/);
   assert.match(placed, /\(Main\.Frame\) frame = [\s\S]*?first = true[\s\S]*?inner = [\s\S]*?b = 1005[\s\S]*?d = 400[\s\S]*?last = 7/);
 
+  // `--debug-map` is an option of `build`: the runner of a test keeps its `.dwarf`.
+  if (debugMap) return;
+
   // Phase 2: `test --index N -g -o PATH` builds a runner of test N alone, without running it; a
   // debugger starts it with the printed arguments and stops in the test's body.
   const specs = join(root, "specs");
@@ -390,5 +399,17 @@ try {
   assert.match(stops("run")[0], /stop reason = breakpoint 1\.1\n.*`Main\.test@11:6 at Main\.tz:12:\d+ \[(?:opt|inlined)\]/);
   assert.match(stops("continue")[0], /stop reason = breakpoint 2\.1\n.*`Main\.test@11:6 at Main\.tz:13:\d+ \[(?:opt|inlined)\]/);
   assert.match(stops("continue")[1], /exited with status = 0/);
+}
+
+try {
+  verify();
+  if (process.platform === "darwin") {
+    root = join(base, "debug-map");
+    mkdirSync(root);
+    debugMap = true;
+    // The objects stay in a cache of this run, which goes with it.
+    process.env.TSUZURI_CACHE_DIR = join(root, "cache");
+    verify();
+  }
   console.log("debugger: LLDB formatters, names and stepping verified");
-} finally { rmSync(root, { recursive: true, force: true }); }
+} finally { rmSync(base, { recursive: true, force: true }); }
