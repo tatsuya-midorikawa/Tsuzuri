@@ -1221,6 +1221,145 @@ checked (std::Result.Ok 40) + local.value + std::Owned.call (ref work) () + valu
 }
 
 #[test]
+fn a_bare_union_case_beside_a_module_of_the_unions_name_is_the_own_case_in_any_directory() {
+    // E21: where the module `Tools` has no case `Hammer`, the bare `Tools.Hammer` is the case of
+    // the requester's own `union Tools`, whether the module is in the root or in a subdirectory.
+    let helper = "def helper :: unit -> i64 = \\() -> 1\n";
+    let kind = "union Kind = Hammer | Nail\n";
+    let own = "union Tools = Hammer | Saw\n\n";
+    let accepted = "def pick :: unit -> Tools = \\() -> Tools.Hammer\n\ndef answer :: i64 = \\() ->\n    match pick () with\n    | Tools.Hammer -> Tools.helper ()\n    | Tools.Saw -> 2\n";
+    for (tools, tools_header, user, user_header, qualified) in [
+        // Keys without a `.`: no namespace is declared.
+        ("Tools.tz", "", "Main.tz", "", None),
+        // A namespace declared outside the default one is part of the key, as a directory is.
+        (
+            "Tools.tz",
+            "namespace App\n\n",
+            "Main.tz",
+            "namespace App\n\n",
+            Some("App::Tools"),
+        ),
+        (
+            "Lib/Tools.tz",
+            "namespace Lib\n\n",
+            "Main.tz",
+            "namespace App\nusing Lib\n\n",
+            Some("Lib::Tools"),
+        ),
+        (
+            "Lib/Deep/Tools.tz",
+            "namespace Lib::Deep\n\n",
+            "Main.tz",
+            "namespace App\nusing Lib::Deep\n\n",
+            Some("Lib::Deep::Tools"),
+        ),
+        // The requester is in a subdirectory too.
+        (
+            "Lib/Tools.tz",
+            "namespace Lib\n\n",
+            "Sub/User.tz",
+            "namespace App::Sub\nusing Lib\n\n",
+            Some("Lib::Tools"),
+        ),
+    ] {
+        let check = |declarations: &str, body: &str| {
+            analyze_modules(&[
+                (tools, &format!("{tools_header}{declarations}")),
+                (user, &format!("{user_header}{own}{body}")),
+            ])
+        };
+        let module = check(helper, accepted)
+            .unwrap_or_else(|error| panic!("{tools}: {}: {}", error.code, error.message));
+        llvm::emit(&module, llvm::Entry::Library).unwrap();
+        // The module's own case still comes first, and the other cases stay the own union's.
+        let own_and_module =
+            "def nail :: Tools.Kind = \\() -> Tools.Hammer\ndef saw :: Tools = \\() -> Tools.Saw\n";
+        check(&format!("{kind}{helper}"), own_and_module)
+            .unwrap_or_else(|error| panic!("{tools}: {}: {}", error.code, error.message));
+        // The module's active pattern is found where the own union has no case of the name.
+        let even = "def (|Even|_|) :: i64 -> bool\nfn (|Even|_|) value = value % 2 == 0\n";
+        let recognized = "def parity :: i64 -> i64 = \\n ->\n    match n with\n    | Tools.Even -> 0\n    | _ -> 1\n";
+        check(even, recognized)
+            .unwrap_or_else(|error| panic!("{tools}: {}: {}", error.code, error.message));
+        let qualified =
+            qualified.map(|module| format!("def pick :: Tools = \\() -> {module}.Hammer\n"));
+        for (declarations, body, code, message) in [
+            (
+                format!("{kind}{helper}"),
+                "def pick :: Tools = \\() -> Tools.Hammer\n",
+                "E1003",
+                "",
+            ),
+            (
+                helper.to_owned(),
+                "def pick :: Tools = \\() -> Tools.Missing\n",
+                "E1002",
+                "has no case 'Missing'",
+            ),
+        ]
+        .into_iter()
+        // With its namespace the path names the module only (E20).
+        .chain(qualified.as_deref().map(|body| {
+            (
+                helper.to_owned(),
+                body,
+                "E1002",
+                "has no function or union case 'Hammer'",
+            )
+        })) {
+            let error = check(&declarations, body).expect_err(body);
+            assert_eq!(error.code, code, "{tools}: {body}\n{}", error.message);
+            assert!(
+                error.message.contains(message),
+                "{tools}: {body}\n{}",
+                error.message
+            );
+        }
+    }
+    // The leading segments of a subdirectory module's key are not a module that the bare path
+    // wrote: `Tools.Hammer` is not the case of the `union Tools` of the root module `Lib`.
+    let sources = |main: &str| {
+        [
+            (
+                "Lib.tz".to_owned(),
+                "namespace App\n\nunion Tools = Hammer | Nail\n".to_owned(),
+            ),
+            (
+                "Lib/Tools.tz".to_owned(),
+                format!("namespace Lib\n\n{helper}"),
+            ),
+            (
+                "Main.tz".to_owned(),
+                format!("namespace App\nusing Lib\n\n{main}"),
+            ),
+        ]
+    };
+    let check = |main: &str| {
+        let sources = sources(main);
+        let pairs: Vec<_> = sources
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        analyze_modules(&pairs)
+    };
+    let error = check("def pick :: Lib.Tools = \\() -> Tools.Hammer\n").unwrap_err();
+    assert_eq!(error.code, "E1002", "{}", error.message);
+    assert!(
+        error
+            .message
+            .contains("module 'Tools' has no function or union case 'Hammer'"),
+        "{}",
+        error.message
+    );
+    for main in [
+        "def pick :: Lib.Tools = \\() -> Lib.Tools.Hammer\n".to_owned(),
+        format!("{own}def pick :: Tools = \\() -> Tools.Hammer\n"),
+    ] {
+        check(&main).unwrap_or_else(|error| panic!("{main}\n{}: {}", error.code, error.message));
+    }
+}
+
+#[test]
 fn using_imports_the_modules_of_a_namespace() {
     let features = "namespace Sample::Features\n\ndef scale :: i64 -> i64 = \\x -> x * 2\n";
     let other = "namespace Other\n\ndef scale :: i64 -> i64 = \\x -> x * 3\n";

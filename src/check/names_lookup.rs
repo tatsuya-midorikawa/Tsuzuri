@@ -1422,6 +1422,22 @@ impl Names {
         if qualified.is_some() {
             return Ok(qualified);
         }
+        // The bare `Module.name` whose module has no such case is the requester's own
+        // `Union.Case`, wherever the module's file is: the key of a module in a subdirectory
+        // has a `.` (`Lib.Tools`), whose leading segments are not a module that the path wrote
+        // (E21). `std::DataChannel.bounded` names the std module, whose function or builtin
+        // the caller then finds (E20).
+        let stem = module_stem(prefix);
+        if source.split_once('.') == Some((stem, name)) {
+            if !self.unions.contains_key(&format!("{requester}.{stem}")) {
+                return Ok(None);
+            }
+            return match self.union_case(requester, requester, stem, name, span) {
+                // The own union has no such case, and the module has the active pattern.
+                Err(_) if self.has_active_pattern(requester, path) => Ok(None),
+                case => case,
+            };
+        }
         if let Some((module, union)) = prefix.rsplit_once('.') {
             match source
                 .rsplit_once('.')
@@ -1442,14 +1458,6 @@ impl Names {
                 }
                 _ => self.union_case(requester, module, union, name, span),
             }
-        } else if self.unions.contains_key(&format!("{requester}.{prefix}"))
-            && source
-                .rsplit_once('.')
-                .is_some_and(|(written, _)| written == prefix)
-        {
-            // The requester's own `Union.Case` only as written bare: `std::DataChannel.bounded`
-            // names the std module, whose function or builtin the caller then finds (E20).
-            self.union_case(requester, requester, prefix, name, span)
         } else {
             Ok(None)
         }
