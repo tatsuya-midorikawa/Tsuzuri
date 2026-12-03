@@ -78,8 +78,10 @@ static double seconds(void) { return (double)tzr_nanotime() / 1e9; }
 /* TZ16: the scheduler's state, for a check of it that failed: the counts, every P, and every M with
  * where it waits. The fields of an M and a P belong to their threads, so this reads them as they
  * are at this moment, without ThreadSanitizer's instrumentation; the lists are read under
- * tzr_sched.lock. A build with TZR_ASYNC lists an M once its thread runs, the others from its
- * creation: `mcount` minus the listed ones have not started. */
+ * tzr_sched.lock. It runs only when a check has failed already, just before the test exits: a
+ * value may be one step old, and it follows no pointer that may be freed (an M and a P never are;
+ * a G is, so `curg` is printed as an address). A build with TZR_ASYNC lists an M once its thread
+ * runs, the others from its creation: `mcount` minus the listed ones have not started. */
 static const char *scheduler_p_name(tzr_p *p, char *buffer, size_t size) {
     if (p == NULL) return "-";
     snprintf(buffer, size, "P%d", p->id);
@@ -114,9 +116,9 @@ static void dump_scheduler(const char *when) {
         for (tzr_m *idle = tzr_sched.midle; idle; idle = idle->link) if (idle == m) where = "midle";
         for (tzr_m *waiter = tzr_sched.pwait; waiter; waiter = waiter->link) if (waiter == m) where = "pwait";
         char p[16], nextp[16], oldp[16];
-        fprintf(stderr, "  M %p: spinning=%d p=%s nextp=%s oldp=%s curg=%lld park.set=%d syscall_depth=%d %s\n", (void *)m,
+        fprintf(stderr, "  M %p: spinning=%d p=%s nextp=%s oldp=%s curg=%p park.set=%d syscall_depth=%d %s\n", (void *)m,
                 m->spinning, scheduler_p_name(m->p, p, sizeof p), scheduler_p_name(m->nextp, nextp, sizeof nextp),
-                scheduler_p_name(m->oldp, oldp, sizeof oldp), m->curg ? (long long)m->curg->id : -1LL, m->park.set,
+                scheduler_p_name(m->oldp, oldp, sizeof oldp), (void *)m->curg, m->park.set,
                 m->syscall_depth, where);
         listed++;
     }
