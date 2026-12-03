@@ -8,7 +8,7 @@
 | 規模 | M（`driver.rs` と `llvm.rs` で事後的に行っているテキスト書き換え・スキャンを `EmitOptions` / 生成時の直接出力へ統合する） |
 | 依存 | [PB03](_completed/PB03-llvm-handoff.md), ([PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md)) |
 | 後続 | – |
-| 関連 | [PM02](_completed/PM02-closure-representation.md), [M19](../_features/_completed/M19-macos-trap-report-os-log.md), [PB24](_completed/PB24-windows-host-build-velocity-parity.md) |
+| 関連 | [PM02](_completed/PM02-closure-representation.md), [M19](../_features/_completed/M19-macos-trap-report-os-log.md), [PB24](_completed/PB24-windows-host-build-velocity-parity.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md) |
 | 状態 | todo |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（最終的な LLVM IR 文字列を現行の後処理通過後と **1 byte 単位で完全一致** させる内部リファクタリング・高速化） |
@@ -49,6 +49,7 @@
 
 - [benchmarks.md](../docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) のプロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit` 標本 978 件のうち `with_vector_alignment` だけで 131 件（約 13.4%）、`RuntimeSymbols::collect` が 34 件を占めており、さらにその後 `driver.rs` 側で `-O0` の `without_closure_inlining` や macOS の `darwin_report`、WASM の各種 `with_*` が 112 MB 文字列を複製している。
 - 40〜112 MB の `String` を `replace` / 行再結合で作り直す瞬間には「変換前 112 MB ＋ 変換後 112 MB」が同時に生存するため、コンパイラのピーク RSS をそのまま 100 MB 単位で押し上げている。
+- 2026-12-03 追記（[PB15](_completed/PB15-deduplicate-identical-generated-functions.md)）: `-O1` 以上の `llvm::deduplicate_generated_functions` も、`emit` の直後に IR のテキストを解析する後処理である。同一の生成関数がないプログラムでは、この解析（`llvm_split::parse`）がパスの時間の大半を占め、合成 7.6 MB の IR で `emit` 段の 3% という PB15 の目標に届かなかった（実測値は [benchmarks.md](../docs/benchmarks.md#pb15-同一生成関数の統合)）。emitter が関数ごとの名前・リンケージ・本文の範囲を渡せば解析は不要になるので、出力時の統合の対象に含める。
 
 ## 変えてはいけない意味
 

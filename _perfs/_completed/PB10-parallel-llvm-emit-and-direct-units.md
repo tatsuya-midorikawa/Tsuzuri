@@ -8,7 +8,7 @@
 | 規模 | L（Phase 1 は単一モジュール出力と byte 一致する関数単位並列 `emit`、Phase 2 は 40 MB 文字列結合と再構文解析を省く直接 `Unit` 出力） |
 | 依存 | [PB04](PB04-parallel-frontend.md), [PB07](PB07-incremental-codegen.md) |
 | 後続 | ([PB13](PB13-parallel-thinlto-and-lto-cache.md)) |
-| 関連 | [PB03](PB03-llvm-handoff.md), [PB09](PB09-fast-backend-unit-cache.md), [PB15](../PB15-deduplicate-identical-generated-functions.md) |
+| 関連 | [PB03](PB03-llvm-handoff.md), [PB09](PB09-fast-backend-unit-cache.md), [PB15](PB15-deduplicate-identical-generated-functions.md) |
 | 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（Phase 1 は出力 IR をスレッド数に依らず現行と 1 byte 単位で一致させる純粋な並列化。Phase 2 も分割ビルドの内部受け渡しから中間テキスト結合・再解析を省くのみで、外部仕様・公開シンボル・意味論を変えない） |
