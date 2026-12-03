@@ -386,13 +386,14 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W35 | [Windows の `--trap-mode return`（`trap.c` の移植と `.pdata`）](_completed/W35-windows-trap-mode-return.md) | P2 | L | W07 | done（Phase 1–2: `trap.c` の `SRWLOCK` 化、Windows `tzr_trap_boundary`・`tzr_abandon` と定義なし弱参照、`trap` 単独 COFF オブジェクトの `-mlink-bitcode-file` 結合、DLL・バインディングの `--trap-mode return` 対応、および Windows の `Domain.run` 対応） |
 | W36 | [C レイアウトの record の値渡し（引数と結果。Windows x64・Arm64 から）](_completed/W36-c-layout-by-value.md) | P2 | L | W21 | done（Phase 1–2: Windows x64・Arm64、System V x86-64、AAPCS64。`ref` のない `@c_layout` record は C の値渡し・値返し（S1 は A。互換を破る変更として `docs/stability.md` に記録）。全 target の `declare` を Clang と突き合わせ） |
 | W37 | [同梱の `tsuzuri-clang` が `-O0` の C に UBSan の実行時の参照を入れ、別のリンカーで使えない object になる](W37-bundled-clang-ubsan-objects.md) | P3 | S | – | todo |
-| W38 | [トップレベルの `do`（`!` なし）を含むコードで、最後の式に場違いな `E1003` が出る](W38-top-level-plain-do-misplaced-e1003.md) | P3 | S | – | todo |
+| W38 | [トップレベルの `do`（`!` なし）を含むコードで、最後の式に場違いな `E1003` が出る](_completed/W38-top-level-plain-do-misplaced-e1003.md) | P3 | S | – | done（式で終わるトップレベルのコードで、束縛が無ければ裸の `do` の後の最後の式を入口の値にする。型が `unit`・未定の式は従来どおり `unit` の文。最後の式はヒントの推論変数で検査し、腕・枝の暗黙の本体の直接実行と既存の IR を保つ。規則 CTL-034） |
 | W39 | [Windows で 2 つの Tsuzuri の object を 1 つのホストにリンクできない（弱い定義の既定の名前が object ごとに違う）](_completed/W39-windows-multiple-objects-weak-defaults.md) | P2 | M | – | done（Windows COFF のすべての弱い関数・大域変数を `weak` のまま `comdat any` に入れ、`lld-link`・`link.exe`・MinGW での複数 object リンクに対応） |
 | W40 | [同梱の launcher の `-x ir` の経路が `-Wl,--gc-sections` を IR のコンパイルに渡し、Windows のすべてのビルドで警告が出る](W40-launcher-ir-forwards-linker-flags.md) | P3 | S | – | todo |
 | W41 | [Windows のタイマーのスレッドの待ちがミリ秒に切り上がり、短い `Time.sleep` が大きく延びる](_completed/W41-windows-timer-thread-resolution.md) | P2 | M | W34 | done（高分解能待機タイマーと自動リセットイベントの組 `tzr_hires` で `tzr_timerproc` と `tzr_heap_push` の起床を統合し、1 ms `sleep` p50 `15.27 ms → 1.54 ms`・早期起床 0 回を確認） |
 | W42 | [Windows x64 の `i128`・`i128u` の `/`・`%` が誤った値になり、リンクしたホストの `__int128` の除算も壊す](_completed/W42-windows-i128-division.md) | P1 | M | – | done（Windows x86-64 では `wasm.ll` の 9 個の本体を内部関数に読み替え、Win64 ABI の包み `src/runtime/i128-windows-x64.ll` を添える。Windows Arm64 と WebAssembly の IR は不変） |
 | W43 | [結果の型の注釈がないラムダ・ブロックに `!` のない `do` があると、最後の式ではなく `unit` を返す型になる](W43-plain-do-in-lambda-returns-unit.md) | P2 | S | W38 | todo |
 | W44 | [数のリテラルの制約が破れたときの `E1003` が、単一化した位置ではなくリテラルを指す](_completed/W44-literal-constraint-error-location.md) | P3 | S | – | done（接尾辞のない整数リテラルの `Integer`・`SignedInteger` の制約が破れた `E1003` の主位置を、リテラルの型を決定した式にし、リテラルを関連位置 `required_by`（`required by this integer literal`）に回す。型を決定した式の位置を特定できないときは従来どおりリテラルを指す。文言・コード・kind は不変。規則 `TYP-027`） |
+| W45 | [結果の型が決まった直接実行の本体が、`do expr`（`!` なし）で終わると、そのオペランドを本体の値として受け入れる](W45-direct-body-accepts-do-with-value.md) | P3 | S | W38 | todo |
 
 ### NS. Null 安全性の徹底（D-64）
 

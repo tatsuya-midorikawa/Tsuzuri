@@ -10,7 +10,7 @@
 | 状態 | todo |
 | 起票 | 2026-11-22（D-63。W01〜W41 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（文書の規則「裸の `do expr` は `unit` の通常式です」（`computation-expressions.md` の「所有権」の末尾）に実装を合わせる修正。今拒否しているプログラムの一部を受け入れるだけで、受け入れていたプログラムの意味・IR・診断は変えない。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
-| 手本にする既存実装 | [W38](W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value`（`$entry` の最後の式を値にする補助）、`src/computation.rs` の `Checker::direct_context`・`Checker::direct_root`、`Checker::implicit_root` の `let Some(builder) = builder else` の match |
+| 手本にする既存実装 | [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value`（`$entry` の最後の式を値にする補助）、`src/computation.rs` の `Checker::direct_context`・`Checker::direct_root`、`Checker::implicit_root` の `let Some(builder) = builder else` の match |
 | 主な影響ファイル | `src/computation.rs`（`Checker::implicit_root`・`Checker::direct_context`、W38 の `entry_value` を一般にした `Checker::last_value`）、`src/check.rs`（`Checker` の欄 `last_value_hints` とその初期化）、`tests/computations.rs`、`tests/computations.mjs`、`spec/rules/CTL.md`、`tests/conformance/CTL/`、`_tsuzuri/language-reference/computation-expressions/computation-expressions.md`、`docs/language.md` |
 
 ## 実装者向け早見
@@ -43,7 +43,7 @@ W38 はトップレベルのコードについて同じ食い違いを直す。�
 ### 着手条件
 
 - `node scripts/repo-kb.mjs brief W43`。「現状」の表を HEAD で繰り返し、同じ結果になることを確かめる。食い違えば、このチケットを直してから始める。
-- [W38](W38-top-level-plain-do-misplaced-e1003.md) が `main` に入っている（依存）。入っていなければ始めない。[W02](_completed/W02-break-in-do-function.md) と [W31](_completed/W31-top-level-loop-before-do.md) が入っているかも確かめ、入っていればその上に作る（「前提とする他チケットのインターフェース」）。
+- [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) が `main` に入っている（依存）。入っていなければ始めない。[W02](_completed/W02-break-in-do-function.md) と [W31](_completed/W31-top-level-loop-before-do.md) が入っているかも確かめ、入っていればその上に作る（「前提とする他チケットのインターフェース」）。
 
 ### 停止条件
 
@@ -142,7 +142,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 ## 前提とする他チケットのインターフェース
 
-- [W38](W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value(prefix, value, statement, body, expected)` と、`implicit_root` の `$entry` の扱い（最後の文を除いて `implicit_prefix` に渡す）。W38 が別の形で入ったら、その形に、素の `$implicit` への拡張とヒントの 2 点だけを足す。
+- [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の `Checker::entry_value(prefix, value, statement, body, expected)` と、`implicit_root` の `$entry` の扱い（最後の文を除いて `implicit_prefix` に渡す）。W38 が別の形で入ったら、その形に、素の `$implicit` への拡張とヒントの 2 点だけを足す。
 - **W38**: このチケットは `entry_value` を `last_value` に置き換え、`$entry` もヒントで検査する。W38 の設計のとおり最後の式を `None` で検査すると、t1（トップレベルの最後の `match` の腕に裸の `do` を含む本体）の腕が `direct_root` でなく素の `$implicit` の経路に進み、IR が変わりうる（s1・s2）。W38 の S1 がそれを捕まえて W38 自身がヒントを入れていれば、それを使う。そうでなければ、このチケットが `$entry` も直す（t1 をテストに入れる）。
 - **W02**: `runs_directly` が `check_implicit` と `implicit_root` の両方で `direct_context` を呼ぶ。このチケットは `direct_context` の中身を変えるので、ヒントは両方に効き、`break`・`continue` の境界の判定と下げ方が食い違わない。変える行は重ならない。
 - **W31**: `direct_controls` は `$entry` だけで、このチケットは広げない（n3 は「対象外」）。W31 と W38 が変えた `if builder.is_none()` の枝をこのチケットも変えるので、テキストは衝突する。推奨の順は W02 → W31 → W38 → W43 である。

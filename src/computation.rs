@@ -1376,6 +1376,52 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
     block(bindings, result, body.span)
 }
 
+/// Whether a body in a value position of `expression` ends in a statement written `do expr`
+/// (W38). The value positions are the ones that take the expected type of the expression: the
+/// branches of `if`, the arms of `match`, `select` and `try`, the result of a block, and the
+/// last statement of a computation body.
+fn value_ends_in_do(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Computation(_, body) => body_ends_in_do(body),
+        ExprKind::ComputationBoundary(inner) | ExprKind::Checked(inner) => value_ends_in_do(inner),
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => value_ends_in_do(then_branch) || value_ends_in_do(else_branch),
+        ExprKind::IfLet(branches) => {
+            value_ends_in_do(&branches.then_branch) || value_ends_in_do(&branches.else_branch)
+        }
+        ExprKind::Match { arms, .. } => arms.iter().any(|arm| value_ends_in_do(&arm.body)),
+        ExprKind::Select(arms) => arms.iter().any(|arm| value_ends_in_do(&arm.body)),
+        ExprKind::Try(attempt) => {
+            value_ends_in_do(&attempt.body)
+                || attempt.arms.iter().any(|arm| value_ends_in_do(&arm.body))
+        }
+        ExprKind::Block { result, .. } => value_ends_in_do(result),
+        _ => false,
+    }
+}
+
+/// `value_ends_in_do` for the last statement of a computation body.
+fn body_ends_in_do(body: &ComputationBlock) -> bool {
+    body.statements.last().is_some_and(|last| match &last.kind {
+        ComputationStatementKind::Expression(value) => last.do_keyword || value_ends_in_do(value),
+        ComputationStatementKind::Operation("Return", value) => value_ends_in_do(value),
+        ComputationStatementKind::If(_, yes, no) => {
+            body_ends_in_do(yes) || no.as_ref().is_some_and(body_ends_in_do)
+        }
+        ComputationStatementKind::IfLet(branches) => {
+            body_ends_in_do(&branches.then_branch)
+                || branches.else_branch.as_ref().is_some_and(body_ends_in_do)
+        }
+        ComputationStatementKind::Match(_, arms) => {
+            arms.iter().any(|arm| body_ends_in_do(&arm.body))
+        }
+        _ => false,
+    })
+}
+
 type StagedComputation = (Vec<(Local, TypedExpr)>, Expr);
 
 pub(super) fn check_implicit(
@@ -1390,23 +1436,28 @@ pub(super) fn check_implicit(
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
-        // A built computation is a boundary: its statements end up in the builder's closures.
-        let outer_loop = if checker.runs_directly(forced, expected) {
-            checker.normal_loop_depth
-        } else {
-            std::mem::take(&mut checker.normal_loop_depth)
-        };
-        let outer = checker
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.values())
-            .map(|local| (local.id, local.clone()))
-            .collect();
-        checker.scopes.push(BTreeMap::new());
-        let result = checker.implicit_root(forced, body, expected, &outer);
-        checker.scopes.pop();
-        checker.normal_loop_depth = outer_loop;
-        result
+        checker
+            .keep_unit_context(forced, expected, body.span)
+            .and_then(|()| {
+                // A built computation is a boundary: its statements end up in the builder's
+                // closures.
+                let outer_loop = if checker.runs_directly(forced, expected) {
+                    checker.normal_loop_depth
+                } else {
+                    std::mem::take(&mut checker.normal_loop_depth)
+                };
+                let outer = checker
+                    .scopes
+                    .iter()
+                    .flat_map(|scope| scope.values())
+                    .map(|local| (local.id, local.clone()))
+                    .collect();
+                checker.scopes.push(BTreeMap::new());
+                let result = checker.implicit_root(forced, body, expected, &outer);
+                checker.scopes.pop();
+                checker.normal_loop_depth = outer_loop;
+                result
+            })
     };
     checker.computation_depth -= 4;
     checked
@@ -1422,12 +1473,47 @@ impl Checker<'_> {
 
     /// A body whose known result type no computation builder produces (such as the
     /// `i32` of `def main :: unit -> i32`) runs its IO binds directly instead of building one.
+    /// So does a body in the value position of a last expression that `entry_value` is checking
+    /// (W38): its expected type is that hint, which stands where `unit` stood.
     fn direct_context(&self, expected: Option<&Type>) -> bool {
         let Some(expected) = expected.map(|ty| self.inference.resolve(ty)) else {
             return false;
         };
-        !matches!(expected, Type::Infer(_) | Type::Error)
-            && self.implicit_candidates(&expected, true).is_empty()
+        match expected {
+            Type::Error => false,
+            Type::Infer(_) => self.is_last_value_hint(&expected),
+            _ => self.implicit_candidates(&expected, true).is_empty(),
+        }
+    }
+
+    /// Whether the resolved type `expected` is the open hint of a last expression that
+    /// `entry_value` is checking.
+    fn is_last_value_hint(&self, expected: &Type) -> bool {
+        matches!(expected, Type::Infer(_))
+            && self
+                .last_value_hints
+                .iter()
+                .any(|hint| self.inference.resolve(hint) == *expected)
+    }
+
+    /// W38: a body in the value position of a last expression that `entry_value` is checking was
+    /// checked against `unit` before. When a builder produces `unit`, that builder still
+    /// composes it: the hint takes `unit` here, and the body is checked as it was. Without such
+    /// a builder the hint stays open and the body runs directly, as it did for `unit`.
+    fn keep_unit_context(
+        &mut self,
+        forced: Option<&str>,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if forced.is_none()
+            && let Some(expected) = expected
+            && self.is_last_value_hint(&self.inference.resolve(expected))
+            && !self.implicit_candidates(&Type::Unit, true).is_empty()
+        {
+            self.same(expected, &Type::Unit, span)?;
+        }
+        Ok(())
     }
 
     fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
@@ -1550,6 +1636,51 @@ impl Checker<'_> {
         Ok(typed_block(prefix, result, body.span))
     }
 
+    /// The value of top-level code that ends in an expression and binds nothing (W38): bare `do`s
+    /// are unit statements, so the last expression is the entry's value, unless its type is unit,
+    /// an error or open (no number literal), which keeps the unit statement and `()` of before
+    /// (same IR). The expression is checked against a fresh hint, not against nothing, so that the
+    /// implicit bodies in its value position (the arms of a last `match`) run directly as they
+    /// did when it was checked as a unit statement. When one of those bodies ends in a statement
+    /// written `do expr`, which has no value, the expression is that unit statement still: it is
+    /// checked against `unit`, operands of `do` and sibling arms included. Kept out of
+    /// `implicit_root`'s frame.
+    #[inline(never)]
+    fn entry_value(
+        &mut self,
+        mut prefix: Vec<(Local, TypedExpr)>,
+        value: &Expr,
+        statement: Span,
+        body: Span,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let unit_statement = value_ends_in_do(value);
+        let hint = if unit_statement {
+            Type::Unit
+        } else {
+            self.inference.fresh()
+        };
+        self.last_value_hints.push(hint.clone());
+        let checked = self.expression(value, Some(&hint));
+        self.last_value_hints.pop();
+        let checked = checked?;
+        let ty = self.inference.resolve(&checked.ty);
+        let unit = unit_statement
+            || matches!(ty, Type::Unit | Type::Error)
+            || (matches!(ty, Type::Infer(_)) && !self.inference.is_numeric_literal(&ty));
+        if !unit {
+            if let Some(expected) = expected {
+                self.same(&checked.ty, expected, value.span)?;
+            }
+            return Ok(typed_block(prefix, checked, body));
+        }
+        self.same(&checked.ty, &Type::Unit, statement)?;
+        let local = self.bind(&ident("_", statement), checked.ty.clone(), false);
+        prefix.push((local, checked));
+        let result = self.expression(&make(ExprKind::Unit, body, 1)?, expected)?;
+        Ok(typed_block(prefix, result, body))
+    }
+
     /// Checks and binds what a computation body does before the statement that needs the builder:
     /// ordinary `let`s, expression statements, and `let rec` groups, whose names are bound
     /// together as in a block (B09). Returns how many statements it took; kept out of
@@ -1636,7 +1767,20 @@ impl Checker<'_> {
         let mut remaining = body.clone();
         let mut assumed_direct = false;
         if builder.is_none() {
-            let count = self.implicit_prefix(body, &mut prefix, false)?;
+            // W38: the last statement of top-level code that ends in an expression is the entry's
+            // value, so the prefix stops before it. One written `do expr` is a unit statement.
+            let last = if entry
+                && remaining
+                    .statements
+                    .last()
+                    .is_some_and(|statement| !statement.do_keyword)
+            {
+                remaining.statements.pop()
+            } else {
+                None
+            };
+            let count = self.implicit_prefix(&remaining, &mut prefix, false)?;
+            remaining.statements.extend(last);
             remaining.statements.drain(..count);
             // W31: top-level code that ends in an expression runs directly when its builder is IO,
             // so the `while`, `for` and `if` statements before its first bind are checked as that
@@ -1688,6 +1832,13 @@ impl Checker<'_> {
                         ..
                     },
                 ] => self.expression(value, expected)?,
+                [
+                    ComputationStatement {
+                        kind: ComputationStatementKind::Expression(value),
+                        span,
+                        do_keyword: false,
+                    },
+                ] if entry => return self.entry_value(prefix, value, *span, body.span, expected),
                 _ => return Err(cannot_infer_builder(body.span)),
             };
             return Ok(typed_block(prefix, result, body.span));
@@ -1823,6 +1974,7 @@ impl Checker<'_> {
                     statements: vec![ComputationStatement {
                         kind: ComputationStatementKind::Operation("ReturnFrom", source),
                         span: first.span,
+                        do_keyword: false,
                     }],
                     span: first.span,
                     depth: 2,
@@ -1953,10 +2105,12 @@ impl Checker<'_> {
                             true,
                         ),
                         span: first.span,
+                        do_keyword: false,
                     },
                     ComputationStatement {
                         kind: ComputationStatementKind::Operation("Return", returned),
                         span: first.span,
+                        do_keyword: false,
                     },
                 ],
                 span: first.span,
@@ -2104,10 +2258,12 @@ impl Checker<'_> {
                     ComputationStatement {
                         kind: ComputationStatementKind::LetAnd(handler_sources),
                         span: body.span,
+                        do_keyword: false,
                     },
                     ComputationStatement {
                         kind: ComputationStatementKind::Operation("Return", returned),
                         span: body.span,
+                        do_keyword: false,
                     },
                 ],
                 span: body.span,

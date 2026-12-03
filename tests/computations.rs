@@ -1113,3 +1113,184 @@ fn entry_statements_before_the_first_bind_run_directly() {
         nested_non_io.find("Maybe.Some 1").unwrap()
     );
 }
+
+/// The result type of the entry of top-level code, as the language writes it.
+fn entry_type(source: &str) -> String {
+    let module = analyze_modules(&sources(source))
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let entry = &module.functions[module.entry.expect("top-level code has an entry")];
+    entry.signature.result.display(&module.types())
+}
+
+#[test]
+fn entry_value_after_bare_do_statements() {
+    // W38: bare `do`s are unit statements, so top-level code that binds nothing keeps its last
+    // expression as the entry's value, as the same code without `do` does.
+    for (source, ty) in [
+        ("let mut n = 0\ndo Debug.print \"x\"\nn\n", "i32"),
+        ("let n = 5\ndo Debug.print \"x\"\nn\n", "i32"),
+        ("let n: i64 = 5\ndo Debug.print \"x\"\nn\n", "i64"),
+        ("do Debug.print \"x\"\n\"s\"\n", "string"),
+        ("do Debug.print \"x\"\nIO.writeln \"y\"\n", "IO<unit>"),
+        (
+            "let rec even = \\k -> if k == 0 then true else odd (k - 1)\nand odd = \\k -> if k == 0 then false else even (k - 1)\ndo Debug.print \"x\"\neven 4\n",
+            "bool",
+        ),
+        // A parenthesized last expression is a value like any other.
+        ("let n = 41\ndo Debug.print \"x\"\n(n + 1)\n", "i32"),
+        // A last `match` whose arms are values, one of them a body with a bare `do`.
+        (
+            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    v\n| None -> 0\n",
+            "i32",
+        ),
+    ] {
+        accepts(source);
+        assert_eq!(entry_type(source), ty, "{source}");
+    }
+    // Accepted before and after, with the same entry type: code that ends in unit keeps its unit
+    // statement, and an open last expression such as `unreachable ()` stays a unit statement.
+    for (source, ty) in [
+        ("let mut n = 0\ndo Debug.print \"x\"\n", "unit"),
+        ("do Debug.print \"x\"\ndo Debug.print \"y\"\n", "unit"),
+        (
+            "let xs = [1, 2]\ndo Debug.print \"x\"\nDebug.print \"y\"\n",
+            "unit",
+        ),
+        ("do Debug.print \"x\"\nunreachable ()\n", "unit"),
+        ("let mut n = 0\nDebug.print \"x\"\nn\n", "i32"),
+        ("let mut n = 0\ndo! IO.writeln \"x\"\nn\n", "i32"),
+        (
+            "let n = 0\ndo if n == 0 then Debug.print \"zero\"\ndo Debug.print \"x\"\n",
+            "unit",
+        ),
+        // The arms of a last unit `match` still run where they are written: a `do!` in one is an
+        // IO action that runs in place, not a value of the arm.
+        (
+            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (to_string v)\n| None -> Debug.print \"none\"\n",
+            "unit",
+        ),
+        (
+            "let c = true\ndo Debug.print \"a\"\nmatch c with\n| true -> do! IO.writeln \"t\"\n| false -> ()\n",
+            "unit",
+        ),
+        // Code that ends in `do!` builds its IO computation; the bare `do` before it is a statement.
+        (
+            "let mut n = 0\ndo Debug.print \"x\"\ndo! IO.writeln \"y\"\n",
+            "IO<unit>",
+        ),
+    ] {
+        accepts(source);
+        assert_eq!(entry_type(source), ty, "{source}");
+    }
+    // A computation that a builder composes still ends in a unit expression (no implicit return).
+    rejects(
+        "let mut n = 0\nlet! s = Maybe.Some 0\nlet! x = Maybe.Some n\nx\n",
+        "E1003",
+    );
+    rejects("let n: i64 = 5\nlet! x = Maybe.Some n\nx\n", "E1003");
+    // A last statement written with `do` is a unit statement, not the entry's value: its operand
+    // must be unit, as before.
+    for source in [
+        "do Debug.print \"x\"\ndo 42\n",
+        "do Debug.print \"x\"\ndo IO.writeln \"y\"\n",
+        "do 42\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.rfind("do ").unwrap() + 3,
+            "{source}"
+        );
+    }
+    // So is the last statement of a nested body in the value position: a block or an arm of a last
+    // `match` that ends in `do expr` has no value, and its operand must be unit.
+    for source in [
+        "do Debug.print \"outer\"\n{ do 42i32 }\n",
+        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    do Debug.print \"a\";\n    do 42\n}\n| false -> 0\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.rfind("do ").unwrap() + 3,
+            "{source}"
+        );
+    }
+    // After an arm that is a value, an arm that ends in `do expr` is still no value: the whole
+    // `match` is the unit statement that it was, whatever type the first arm has.
+    for source in [
+        "do Debug.print \"outer\"\nmatch true with\n| true -> 0\n| false -> {\n    do Debug.print \"a\";\n    do 42\n}\n",
+        "do Debug.print \"outer\"\nmatch false with\n| true -> 0i32\n| false -> { do 42i32 }\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.find("-> 0").unwrap() + 3,
+            "{source}"
+        );
+    }
+    // So are the branches of a last `if` statement of a nested body.
+    let branches = "do Debug.print \"outer\"\n{ do Debug.print \"inner\"; if true then do 42i32 else do 0i32 }\n";
+    let error = rejects(branches, "E1003");
+    assert_eq!(error.span.start, branches.find("42i32").unwrap());
+    // A nested body that ends in a unit `do` is a unit statement as before.
+    let nested_unit = "do Debug.print \"outer\"\n{ do Debug.print \"in\" }\n";
+    accepts(nested_unit);
+    assert_eq!(entry_type(nested_unit), "unit");
+    // An arm whose expected type is a builder's type builds that computation, as it does without
+    // the bare `do` before the `match`: its last ordinary expression must be unit. So only the
+    // order in which the body with the bare `do` comes first gives the `IO` value.
+    let block_first = "do Debug.print \"outer\"\nmatch false with\n| false -> {\n    do Debug.print \"arm\";\n    IO.writeln \"b\"\n}\n| true -> IO.writeln \"a\"\n";
+    accepts(block_first);
+    assert_eq!(entry_type(block_first), "IO<unit>");
+    rejects(
+        "do Debug.print \"outer\"\nmatch true with\n| true -> IO.writeln \"a\"\n| false -> {\n    do Debug.print \"arm\";\n    IO.writeln \"b\"\n}\n",
+        "E1003",
+    );
+}
+
+/// Top-level code in a project with one more builder, whose source is `builder`.
+fn with_builder(name: &str, builder: &str, main: &str) -> String {
+    let module = analyze_modules(&[(name, builder), ("Main.tz", main)])
+        .unwrap_or_else(|error| panic!("{main}\n{}: {}", error.code, error.message));
+    let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+    assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
+    llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    ir
+}
+
+#[test]
+fn entry_value_keeps_the_unit_context_of_a_unit_builder() {
+    // W38, review round 1: an arm of a last `match` was checked against `unit`. In a project
+    // where a builder produces `unit`, that builder composed the arm's body and still does: its
+    // `Zero` runs after the arm's statements, and its `Bind` takes the arm's `let!`.
+    let trace = "def Zero :: unit\nfn Zero = Debug.print \"zero\"\n";
+    let ir = with_builder(
+        "Trace.tc",
+        trace,
+        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    do Debug.print \"inner\";\n    ()\n}\n| false -> ()\n",
+    );
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("call ") && line.contains("Trace.Zero")),
+        "the arm's body is a Trace computation"
+    );
+    let step = "def Bind :: i64 -> (i64 -> unit) -> unit\nfn Bind value next = next value\n\ndef Zero :: unit\nfn Zero = Debug.print \"zero\"\n";
+    let ir = with_builder(
+        "Step.tc",
+        step,
+        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    let! v = 41i64;\n    Debug.print (to_string v)\n}\n| false -> ()\n",
+    );
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("call ") && line.contains("Step.Bind")),
+        "the arm's let! is a Step.Bind"
+    );
+    // The value of code without such a body is the entry's value in that project too.
+    let module = analyze_modules(&[
+        ("Trace.tc", trace),
+        ("Main.tz", "let n = 41\ndo Debug.print \"x\"\nn + 1\n"),
+    ])
+    .unwrap();
+    let entry = &module.functions[module.entry.unwrap()];
+    assert_eq!(entry.signature.result.display(&module.types()), "i32");
+}

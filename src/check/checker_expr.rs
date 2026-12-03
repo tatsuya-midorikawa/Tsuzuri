@@ -26,6 +26,7 @@ impl<'a> Checker<'a> {
             next_local: 0,
             normal_loop_depth: 0,
             computation_depth: 0,
+            last_value_hints: Vec::new(),
             undecided_borrows: Vec::new(),
             undecided_compound_targets: Vec::new(),
             undecided_compound_elements: Vec::new(),
