@@ -129,12 +129,15 @@ Linux の `locked_yielders`（`:2090`、`yields_after_queued < 100`）も 3 回�
 - **原因**: Windows は、スタックの溢れの例外を、溢れたスタックのガード領域に `CONTEXT`（プロセッサの拡張状態 XState を含む）を書いて配送します。
   `windows-2022` の Xeon Platinum 8573C の VM の一部は XState に AMX（ビット 17・18）を含み（`GetEnabledXStateFeatures` が `0x608e7`。含まない VM は `0xe7`）、`InitializeContext(CONTEXT_ALL | CONTEXT_XSTATE)` の求める大きさが 3,247 バイトから 11,567 バイトになります。
   `CreateFiberEx` の Fiber の保証（`SetThreadStackGuarantee`）は 0 で、既定のガード領域はこの `CONTEXT` を収められません。そのため、溢れは `STATUS_STACK_OVERFLOW`（`0xC00000FD`）ではなく `STATUS_ACCESS_VIOLATION`（`0xC0000005`）でプロセスを終わらせていました。
-  CPU の型番ではなく VM ごとに決まり、該当する VM では毎回起きます。起票時の「8573C で 9 回中 4 回」は、AMX を有効にした VM に当たった回数です。
-- **再現の記録**（run `47012350589`・`47015065116`。Windows x64 の job は合わせて 40 個）: 8573C の VM は 8 個で、そのうち 3 個が `0x608e7` でした。その 3 個では、修正前のテスト（手順 1 だけのコミット `be120250`）の子が、64 KiB・128 KiB・256 KiB・既定の 1 MiB のどのスタックでも、`TSUZURI_MAXPROCS` 1・2 の各 30 回すべてで `0xC0000005` で終わりました（`stack_size` は 10 回中 10 回失敗。`tests/tzroutine_runtime.mjs` は CI の失敗と同じ `tzroutine-O0.exe stack_size {"TSUZURI_MAXPROCS":"1"}` で失敗）。
-  ほかの 37 個の VM（8573C の `0xe7` が 5 個、AMD EPYC 7763・9V45・9V74 の `0x807`・`0x8e7`）では、すべて `0xC00000FD` でした。
+  CPU の型番ではなく VM ごとに決まり、該当する VM では毎回起きます。起票時の「8573C で 9 回中 4 回」は、AMX を有効にした VM に当たった回数です。8573C に限らず、Xeon 6973P-C の VM でも同じでした。
+- **再現の記録**（run `47010996430`・`47012350589`・`47015065116`・`47016233611`・`47017393526`。Windows x64 の job は合わせて 140 個で、VM も 140 個）: XState が `0x608e7` の VM は 5 個でした（8573C の 16 個のうち 3 個、Xeon 6973P-C の 2 個のうち 2 個。OS はどれも Windows Server 2022 の `10.0.20348.5870`）。
+  その 5 個では、修正前のランタイムのテスト（手順 1 だけのコミット `be120250` など）の子が、64 KiB・128 KiB・256 KiB・既定の 1 MiB のどのスタックでも、`TSUZURI_MAXPROCS` 1・2 の各 30 回すべてで `0xC0000005` で終わりました（`stack_size` は 10 回中 10 回失敗。`tests/tzroutine_runtime.mjs` は CI の失敗と同じ `tzroutine-O0.exe stack_size {"TSUZURI_MAXPROCS":"1"}` で失敗）。
+  子を測ったほかの 77 個の VM（8573C の `0xe7` が 9 個、AMD EPYC 7763・9V45・9V74 の `0x807`・`0x8e7` が 68 個）では、すべて `0xC00000FD` でした。最後の run の残りの 58 個（8573C と Xeon Platinum 8370C の `0xe7`、AMD EPYC の `0x807`・`0x8e7`）は、XState だけを調べて終えています。
   起票時に「8573C で成功した実行では既定の 1 MiB のスタックの子も期待どおりに終わった」と書いた実行は、AMX を含まない VM のものです。該当する VM では 1 MiB のスタックでも同じ結果になります。
-- **Fiber だけの確認**（同じ VM、ランタイムなしの小さいプログラム）: 予約 64 KiB〜1 MiB・commit 4〜64 KiB のどの組み合わせでも、保証 0 と 8 KiB は `0xC0000005`、12 KiB 以上（12・16・20・24・32 KiB）は `0xC00000FD` でした（各 10 回）。commit の大きさは結果を変えません。
+- **Fiber だけの確認**（同じ 5 個の VM、ランタイムなしの小さいプログラム）: 予約 64 KiB〜1 MiB・commit 4〜64 KiB のどの組み合わせでも、保証 0 と 8 KiB は `0xC0000005`、12 KiB 以上（12・16・20・24・32 KiB）は `0xC00000FD` でした（各 10 回。12・20・24 KiB は後の 3 個の VM で測定）。commit の大きさは結果を変えません。
   Fiber にしていない普通のスレッド（予約 256 KiB）も、保証 0 では `0xC0000005`、16 KiB 以上では `0xC00000FD` です。該当しない VM では、保証 0 でも `0xC00000FD` です。
+- **修正後の確認**: `0x608e7` の VM のうち、最後の run の 2 個（6973P-C）では、最終の修正（保証 16 KiB）で、上の子がすべて `0xC00000FD`（各 30 回）、`stack_size` が `-O0`・`-O3` の各 10 回とも成功し、`tests/tzroutine_runtime.mjs` の全体が 3 回ずつ通りました（1 回 540 件）。その前の 1 個（8573C）では、保証を `CONTEXT` + 2 ページ（20 KiB）にした版で同じ結果でした。
+  最終の修正の `tests/tzroutine_runtime.mjs` は、該当しない Windows x64 の 20 個、Windows arm64 の 2 個、Linux arm64 の 2 個（ThreadSanitizer と AddressSanitizer のビルドを含む 806 件）の job でも通りました。
 - **H2（子の別の終わり方）**: 成立しません。子は毎回、溢れの時点で `0xC0000005` で終わります。
 - **修正**（ランタイム。`src/runtime/tzroutine-windows.h`・`src/runtime/tzroutine.c`）: `tzr_init` が x64 で `InitializeContext(CONTEXT_ALL | CONTEXT_XSTATE)` の求める大きさを 1 回調べ、1 ページ（4,096 バイト）を超える機械でだけ、各 G の Fiber が最初の tzroutine の前（`tzr_fiber_start` の先頭）に `SetThreadStackGuarantee` を設定します。
   値は `CONTEXT` + 1 ページをページ単位に切り上げたもので（`tzr_guarantee_for_context`）、上の VM では 16 KiB です（確認できた最小の 12 KiB に 1 ページの余裕）。
@@ -142,7 +145,7 @@ Linux の `locked_yielders`（`:2090`、`yields_after_queued < 100`）も 3 回�
 - **ランタイムの振る舞いの差**: 該当する機械（例外の `CONTEXT` が 1 ページを超える x64 の Windows）でだけ変わります。
   tzroutine のスタックの溢れが、文書どおり `0xC00000FD` で終わるようになります（確かめたのは `tests/tzroutine_runtime.c` のビルドです。生成した実行ファイルの W07 の VEH の報告は、該当する VM では確かめていません）。
   各 tzroutine のスタックの使える部分が保証の分（上の VM で 16 KiB）だけ減ります。64 KiB のスタックで 24 KiB の再帰が動くことと、溢れが `0xC00000FD` になることを、どの Windows の機械でも `child-guarantee-fits`・`child-guarantee-overflow`（`tzr_fiber_guarantee` を AMX の機械の値にして動かす子）で検査します。
-  新しい Fiber の作成と最初の切り替えは、同じ VM の 2,000 個 × 3 回で 4.7 µs から 5.2〜5.6 µs になりました（再利用する Fiber は設定し直しません）。
+  新しい Fiber の作成と最初の切り替えは、該当する 3 個の VM の 2,000 個 × 3 回で、4.0〜4.8 µs から 4.6〜5.6 µs になりました（同じ VM の中の差は +0.5〜0.9 µs。Fiber だけのプログラムで、保証 20 KiB を設定して測った値です。再利用する Fiber は設定し直しません）。
   ほかの機械（保証 0 のまま、設定の呼び出しなし）と、Windows 以外は変わりません。W28 の固定した Fiber の 64 KiB の保証は、この保証より大きいのでそのままです。
   停止条件の「利用者から見える振る舞いが変わる」に当たりますが、2026-12-03 の依頼で設計の判断を委任されているので、この差を記録して進めました。`benchmarks/run-tzroutine.mjs` は Windows の該当する機械でしか差が出ず、その機械では測っていません（上の Fiber の作成の時間が、測った唯一の性能の値です）。
 
@@ -150,9 +153,10 @@ Linux の `locked_yielders`（`:2090`、`yields_after_queued < 100`）も 3 回�
 
 - **原因**: 検査は `while (nmspinning != 0 && 10 秒以内) yield;` の後で `CHECK(nmspinning == 0)` と、数をもう 1 回読んでいました。
   スコープの `join` が戻った後も、その回の最後の G を走らせた M は仕事を探し、数マイクロ秒だけ spinning に数えられます。待ちが 0 を読んだ直後にその M が spinning になると、2 回目の読みが 1 を見ます。ランタイムの数え方と起こし方は正しく、テストの側の競合です。
-- **再現の記録**: 手順 1 の出力は、記録した 53 回の失敗（Windows x64 が 38 回、Linux arm64 が 15 回）のすべてで「待ちは 0.000000〜0.000001 秒で 0 を読んで終わり、直後の読みが 1」でした。数は 40〜129 µs の後に 0 に戻り、そのときの状態は、すべての P が idle、すべての M が `midle`、`spinning=0`、`park.set=0` でした。10 秒の上限に達した実行はありません。
+- **再現の記録**: 手順 1 の出力は、run `47010996430` で記録した 53 回の失敗（Windows x64 が 38 回、Linux arm64 が 15 回。構成ごとに最初の失敗だけを記録）のすべてで「待ちは 0.000000〜0.000001 秒で 0 を読んで終わり、直後の読みが 1」でした。数は 38〜129 µs の後に 0 に戻り、失敗の直後の状態は、すべての P が idle、すべての M が `midle`、`spinning=0`、`park.set=0` でした。10 秒の上限に達した実行はありません。
   - run `47010996430` の Windows x64（20 個の job、各ビルド・各 P の数で 300 回ずつ）: 修正前は 24,000 回中 519 回失敗（`-O0`・2 P が 281、`-O0`・4 P が 128、`-O3`・2 P が 75、`-O3`・4 P が 35）、修正後は 24,000 回中 0 回。
-  - 同じ run の Linux arm64（4 個の job）: 修正前は ThreadSanitizer のビルドが 2,400 回中 13 回、`-O0`・`-O3` が 4,800 回中 10 回失敗。修正後は 7,200 回中 0 回。
+  - 同じ run の Linux arm64（4 個の job）: 修正前は ThreadSanitizer のビルドが 2,400 回中 13 回、`-O0`・`-O3` が 4,800 回中 10 回失敗。修正後は 7,200 回中 0 回。run `47016233611` の 2 個の job の ThreadSanitizer のビルドは、修正前が 600 回中 4 回、修正後が 600 回中 0 回。
+  - 後の run（`47015065116`・`47016233611`・`47017393526`）の Windows の job は、各構成 100 回ずつで、修正後の失敗が 1 回でもあれば job が失敗するようにしてあり、どの job も成功しました。
   - 手元（Apple M1 Max、load average 約 59）: 元のテストの ThreadSanitizer のビルドが 400 回中 2 回失敗。回の数を増やした版では、修正前は 4 つの構成すべてが 24 万〜77 万回の間に 1 回失敗し、修正後は 400 万回で 0 回でした。
 - **H3（数え間違い）・H4（起こした M が起きない）・H5（遅れ）**: 成立しません。数は毎回 0 に戻り、起きていない M も、10 秒に近い待ちもありませんでした。
 - **修正**（テスト。`tests/tzroutine_runtime.c` の `test_donor`）: 待ちを終わらせた値をそのまま判定します（2 回目の読みをやめる）。上限の 10 秒は変えていません。spinning のまま休む M があれば数は 0 に戻らないので、検査が守る性質（休む前に spinning をやめる）は変わりません。
