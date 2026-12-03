@@ -5,11 +5,13 @@
 //!   `tz.fn.Map.put.$mono.3`, `tz.fn.$builtin.Vec.push.7`, `tz.specialized.4`, and their `tz.apply.`/`tz.env.`
 //!   helpers). A function that the user named, a public wrapper, and a function whose address the host receives
 //!   (`tz.callback.`, `tz.objc.`) are never merged.
-//! - Two candidates are the same function when their texts are equal once every name is the canonical one: their own
-//!   name, the names of the functions they call (callees first, a strongly connected component as a whole), the
-//!   constants without a significant address by content, and the attribute groups and metadata nodes by content
+//! - Two candidates are the same function when their names are equal but for the serial numbers, as the units name
+//!   them (`without_serials`), and their texts are equal once every name is the canonical one: their own name, the
+//!   names of the functions they call (callees first, a strongly connected component as a whole), the constants
+//!   without a significant address by content, and the attribute groups and metadata nodes by content
 //!   (`Builder::hash_text`, as the units compare them). Nothing in the language can tell such functions apart: a
-//!   function value cannot be compared.
+//!   function value cannot be compared. The name is a part of it so that a trap backtrace, which prints
+//!   `Set.locate` for `tz.fn.Set.locate.$mono.3`, never names a function of another name.
 //! - The copy that is seen first stays where it is, the definitions of the others are removed, and every reference
 //!   to them names the one that stays. An adapter `tz.apply.<symbol>.<index>` keeps the name of the function
 //!   `tz.fn.<symbol>` that it calls, which is how the debugger finds the function of a function value.
@@ -17,28 +19,16 @@
 //! A text without two equal candidates is returned as it is (`None`), and so is a text that `parse` does not know.
 
 use std::collections::hash_map::Entry;
-use std::hash::Hasher;
 use std::ops::ControlFlow;
 
 use super::{
-    Builder, Class, FastMap, FastSet, Function, Fx, Hashing, Naming, Symbol, adapter_function,
-    classify, function_edges, parse, push_name, scan, strongly_connected,
+    Builder, Class, FastMap, FastSet, Function, Hashing, Naming, Parsed, Symbol, adapter_function,
+    classify, function_edges, parse, push_name, scan, strongly_connected, without_serials,
 };
 use crate::cache::Sha256;
 
 /// The functions whose address a host may keep and compare (D2).
 const HOST_ADDRESSED: [&str; 2] = ["tz.callback.", "tz.objc."];
-
-/// What a name says its function is. Only functions of one family are merged, so that the function that stays for
-/// a `tz.fn.` function is a `tz.fn.` function, which the name of its adapters needs.
-const FAMILIES: [&str; 4] = ["tz.fn.", "tz.apply.", "tz.env.clone.", "tz.env.drop."];
-
-fn family(name: &str) -> &'static str {
-    FAMILIES
-        .into_iter()
-        .find(|prefix| name.starts_with(prefix))
-        .unwrap_or("")
-}
 
 fn candidate(function: &Function<'_>, modules: &FastSet<&str>) -> bool {
     function.linkage.local
@@ -48,35 +38,90 @@ fn candidate(function: &Function<'_>, modules: &FastSet<&str>) -> bool {
         && classify(function.name, modules) == Naming::Unstable
 }
 
-fn mix(hash: &mut Fx, bytes: &[u8]) {
-    let mut words = bytes.chunks_exact(8);
-    for word in &mut words {
-        hash.write_u64(u64::from_le_bytes(
-            word.try_into().expect("a chunk of 8 bytes"),
-        ));
+/// A 64-bit key of the words it is given. Every bit of a word reaches the whole key before the next word is added:
+/// in the hash of the tables (`Fx`), a difference in the last byte of one word and one in the first byte of the next
+/// cancel often, and lambdas that differ in one constant met in one key.
+#[derive(Clone, Copy, Default)]
+struct Key(u64);
+
+impl Key {
+    fn word(&mut self, word: u64) {
+        let mixed = (self.0 ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = mixed ^ (mixed >> 32);
     }
-    let rest = words.remainder();
-    let mut last = [0u8; 8];
-    last[..rest.len()].copy_from_slice(rest);
-    // The length of the rest is in the byte that the rest cannot reach.
-    hash.write_u64(u64::from_le_bytes(last) | ((rest.len() as u64) << 56));
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            self.word(u64::from_le_bytes(
+                word.try_into().expect("a chunk of 8 bytes"),
+            ));
+        }
+        let rest = words.remainder();
+        let mut last = [0u8; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        // The length of the rest is in the byte that the rest cannot reach.
+        self.word(u64::from_le_bytes(last) | ((rest.len() as u64) << 56));
+    }
 }
 
 /// A hash of `text` without the names that two copies of one function spell differently (symbols, attribute
-/// groups, metadata nodes): equal for equal functions, and cheap enough to read every candidate with. Only the
-/// candidates that share it are compared exactly.
-fn skeleton(text: &str) -> u64 {
+/// groups, metadata nodes), from `seed`: equal for equal functions, and cheap enough to read every candidate with.
+fn skeleton(seed: u64, text: &str) -> u64 {
     let bytes = text.as_bytes();
-    let mut hash = Fx::default();
+    let mut key = Key(seed);
     let mut last = 0;
     scan(text, |token| {
         if token.class != Class::Local {
-            mix(&mut hash, &bytes[last..token.start]);
+            key.bytes(&bytes[last..token.start]);
             last = token.end;
         }
     });
-    mix(&mut hash, &bytes[last..]);
-    hash.finish()
+    key.bytes(&bytes[last..]);
+    key.0
+}
+
+/// A hash of the functions that `function` names, in the order of its text, from `seed`: itself, a function that
+/// may be equal to another one by the skeleton they share (`skeletons`), and any other function by its name. Equal
+/// functions name equal functions, so it is equal for them; an adapter of a function that has no equal is alone.
+fn callees(
+    parsed: &Parsed<'_>,
+    function: &Function<'_>,
+    seed: u64,
+    skeletons: &FastMap<usize, u64>,
+) -> u64 {
+    let mut key = Key(seed);
+    scan(function.text, |token| {
+        if token.class != Class::Symbol {
+            return;
+        }
+        let Some(&Symbol::Function(id)) = parsed.symbols.get(token.name) else {
+            return;
+        };
+        if token.name == function.name {
+            key.word(1);
+        } else if let Some(&skeleton) = skeletons.get(&id) {
+            key.word(2);
+            key.word(skeleton);
+        } else {
+            key.word(3);
+            key.bytes(token.name.as_bytes());
+        }
+    });
+    key.0
+}
+
+/// The entries of `ids` whose key another entry has too, with their keys.
+fn shared(ids: &[usize], keys: &[u64]) -> (Vec<usize>, Vec<u64>) {
+    let mut copies: FastMap<u64, u32> = FastMap::default();
+    for &key in keys {
+        *copies.entry(key).or_default() += 1;
+    }
+    ids.iter()
+        .zip(keys)
+        .filter(|&(_, key)| copies[key] > 1)
+        .map(|(&id, &key)| (id, key))
+        .unzip()
 }
 
 /// `produce` for every index, on the workers of the build.
@@ -118,22 +163,41 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
     let parsed = parse(ir).ok()?;
     let count = parsed.functions.len();
     let modules = FastSet::default();
-    let candidates: Vec<usize> = (0..count)
-        .filter(|&id| candidate(&parsed.functions[id], &modules))
-        .collect();
-    let skeletons = in_order(candidates.len(), |index| {
-        skeleton(parsed.functions[candidates[index]].text)
+    // The candidates that may have an equal, by three keys that equal functions share, each read only for the
+    // candidates that the one before left: the name without serial numbers, the text without names, and the
+    // functions that the text names. A program without equal generated functions pays for these alone.
+    let names = in_order(count, |id| {
+        let function = &parsed.functions[id];
+        candidate(function, &modules).then(|| {
+            let mut key = Key::default();
+            key.bytes(without_serials(function.name).as_bytes());
+            key.0
+        })
     });
-    let mut copies: FastMap<u64, u32> = FastMap::default();
-    for &hash in &skeletons {
-        *copies.entry(hash).or_default() += 1;
-    }
-    let compared: Vec<usize> = candidates
+    let (candidates, names): (Vec<usize>, Vec<u64>) = names
         .iter()
-        .zip(&skeletons)
-        .filter(|&(_, hash)| copies[hash] > 1)
-        .map(|(&id, _)| id)
+        .enumerate()
+        .filter_map(|(id, name)| name.map(|name| (id, name)))
+        .unzip();
+    let (named, names) = shared(&candidates, &names);
+    let skeletons = in_order(named.len(), |index| {
+        skeleton(names[index], parsed.functions[named[index]].text)
+    });
+    let (shaped, skeletons) = shared(&named, &skeletons);
+    let classes: FastMap<usize, u64> = shaped
+        .iter()
+        .copied()
+        .zip(skeletons.iter().copied())
         .collect();
+    let refined = in_order(shaped.len(), |index| {
+        callees(
+            &parsed,
+            &parsed.functions[shaped[index]],
+            skeletons[index],
+            &classes,
+        )
+    });
+    let (compared, _) = shared(&shaped, &refined);
     if compared.is_empty() {
         return None;
     }
@@ -162,7 +226,7 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
                 current: member,
             };
             let text = Builder::new(&parsed, &renamed, Some(hashing), None).hash_text(member);
-            hash.update(family(parsed.functions[member].name).as_bytes());
+            hash.update(without_serials(parsed.functions[member].name).as_bytes());
             hash.update(&[0]);
             hash.update(text.as_bytes());
             hash.update(&[0]);
@@ -183,9 +247,9 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
         return None;
     }
 
-    // An adapter that stays is named after the function that stays for the one it calls. The adapter of that
-    // function, when it has one, is equal to it and was merged into it; any other owner of the name is a text that
-    // this pass does not understand, and it is left alone.
+    // An adapter that stays is named after the function that stays for the one it calls, which is a `tz.fn.`
+    // function as the one it replaces is. The adapter of that function, when it has one, is equal to it and was
+    // merged into it; any other owner of the name is a text that this pass does not understand, and it is left alone.
     let mut adapters: FastMap<usize, String> = FastMap::default();
     let mut taken: FastSet<String> = FastSet::default();
     for id in 0..count {
@@ -218,10 +282,10 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
             .map_or(parsed.functions[id].name, String::as_str)
     };
     let mut names: FastMap<&str, &str> = FastMap::default();
-    for id in 0..count {
-        let name = final_name(canonical[id]);
-        if name != parsed.functions[id].name {
-            names.insert(parsed.functions[id].name, name);
+    for (function, &kept) in parsed.functions.iter().zip(&canonical) {
+        let name = final_name(kept);
+        if name != function.name {
+            names.insert(function.name, name);
         }
     }
 
@@ -418,6 +482,35 @@ mod tests {
         ]
         .concat();
         assert_eq!(deduplicate_generated_functions(&input), None);
+    }
+
+    #[test]
+    fn equal_texts_under_other_names_stay_apart() {
+        // A trap backtrace prints `Map.locate` and `Set.locate`: neither may stand for the other.
+        let input = [
+            HEAD,
+            &pair(
+                "internal ",
+                "tz.fn.Map.locate.$mono.1",
+                "tz.fn.Set.locate.$mono.2",
+            ),
+            "attributes #0 = { nounwind }\n",
+        ]
+        .concat();
+        assert_eq!(deduplicate_generated_functions(&input), None);
+        // The same two texts under one name are one function.
+        let input = [
+            HEAD,
+            &pair(
+                "internal ",
+                "tz.fn.Map.locate.$mono.1",
+                "tz.fn.Map.locate.$mono.2",
+            ),
+            "attributes #0 = { nounwind }\n",
+        ]
+        .concat();
+        let merged = deduplicate_generated_functions(&input).expect("two equal instances");
+        assert_eq!(defined(&merged), ["tz.fn.Map.locate.$mono.1"]);
     }
 
     #[test]

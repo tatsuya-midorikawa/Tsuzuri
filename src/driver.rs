@@ -4086,8 +4086,9 @@ fn build_complete_keyed(
         .unwrap_or_default();
     drop(overflow);
     // PB15: one module that Clang optimizes holds one definition of the generated functions that are equal. A
-    // build with debug information keeps every copy, so that each has the lines of its own source (D3); `-O0`
-    // and `--lto thin` are cut into units, which merge the copies themselves.
+    // build with debug information keeps every copy, so that each has the lines of its own source (D3). `-O0` is
+    // not optimized, and the units of `--lto thin` (and of a `-O0` build that is cut into units) merge the copies
+    // themselves.
     if options.optimization != OptLevel::O0
         && !options.debug_info
         && options.lto == LtoMode::Full
