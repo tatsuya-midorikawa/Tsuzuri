@@ -46,11 +46,20 @@ async function runSuite(
 	api: NonNullable<Awaited<ReturnType<typeof activate>>>,
 ): Promise<void> {
 	const original = document.getText();
-	const replace = async (text: string) => {
+	// G55: VS Code closes a document that an extension opened and that no editor shows three minutes after the
+	// `openTextDocument` that loaded it, and `openTextDocument` of a document that is still open returns the same object
+	// without renewing that time. A closed `TextDocument` keeps the text it had, and its `save()` fails with "Document
+	// has been closed": a document held across the steps of this suite fails on a slow host. So the suite keeps URIs, and
+	// takes the document from its URI where it reads, edits or saves it (`document`, which an editor shows, is also read
+	// directly). A document with an unsaved edit is not closed, so `save` after `replaceText` saves that edit.
+	const replaceText = async (target: vscode.Uri, text: string) => {
+		const live = await vscode.workspace.openTextDocument(target);
 		const edit = new vscode.WorkspaceEdit();
-		edit.replace(uri, new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)), text);
+		edit.replace(target, new vscode.Range(live.positionAt(0), live.positionAt(live.getText().length)), text);
 		assert.ok(await vscode.workspace.applyEdit(edit));
 	};
+	const save = async (target: vscode.Uri) => (await vscode.workspace.openTextDocument(target)).save();
+	const replace = (text: string) => replaceText(uri, text);
 	const hover = await waitFor('language server hover', async () => {
 		const values = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri, document.positionAt(original.indexOf('calculate 2')));
 		return values?.length ? values : undefined;
@@ -72,7 +81,8 @@ async function runSuite(
 	}
 	console.log('VS Code: language registration, hover, outline, cross-file and namespace definitions passed.');
 
-	const other = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(process.env.TSUZURI_TEST_OTHER!, 'Main.tz')));
+	const otherUri = vscode.Uri.file(path.join(process.env.TSUZURI_TEST_OTHER!, 'Main.tz'));
+	await vscode.workspace.openTextDocument(otherUri);
 	await waitFor('independent workspace language servers', () => api.clients.size === 2 ? true : undefined);
 
 	// G40: a folder that is not a project, with a package below it. Each file has one client: a file outside the package
@@ -180,7 +190,7 @@ async function runSuite(
 	await replace(invalid);
 	const error = await waitFor('unsaved UTF-16 diagnostic', () => vscode.languages.getDiagnostics(uri).find(item => item.code === 'E1003'));
 	assert.equal(error.range.start.character, invalid.indexOf('true'));
-	assert.equal(vscode.languages.getDiagnostics(other.uri).filter(item => item.severity === vscode.DiagnosticSeverity.Error).length, 0);
+	assert.equal(vscode.languages.getDiagnostics(otherUri).filter(item => item.severity === vscode.DiagnosticSeverity.Error).length, 0);
 	assert.equal(await readFile(uri.fsPath, 'utf8'), original);
 	await replace(original.replace('    let result', '    let unused = 7\n    let result'));
 	await waitFor('unused binding warning', () => vscode.languages.getDiagnostics(uri).find(item => item.severity === vscode.DiagnosticSeverity.Warning));
@@ -249,7 +259,7 @@ async function runSuite(
 	assert.match(document.getText(), /= \\value ->/);
 	await vscode.commands.executeCommand('leaveSnippet');
 	await replace(original);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	console.log('VS Code: unsaved formatting, standard-library completion, and copy inlay hints passed.');
 
 	const tasks = await vscode.tasks.fetchTasks({ type: 'tsuzuri' });
@@ -282,16 +292,16 @@ async function runSuite(
 	await waitFor('language server warning', () => vscode.languages.getDiagnostics(uri).find(item => item.code === 'W1001' && item.source === 'tsuzuri'));
 	assert.equal(await hasMarkers(), true);
 	await replace(original);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	await waitFor('language server warning cleared', () => vscode.languages.getDiagnostics(uri).some(item => item.source === 'tsuzuri') ? undefined : true);
 	assert.equal(await hasMarkers(), false);
 	console.log('VS Code: Check and Run tasks with a warning leave no marker after the fix.');
 	// G39: the test discovery that a save starts reports no diagnostics, so no copy of a fixed error stays behind.
 	await replace(original.replace('calculate 2', 'calculate missing'));
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	await waitFor('failed test discovery after saving an error', () => api.testing.roots.get(root)!.error !== undefined ? true : undefined);
 	await replace(original);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	await waitFor('test discovery after saving the fix', () => api.testing.roots.get(root)!.error === undefined ? true : undefined);
 	assert.deepEqual(vscode.languages.getDiagnostics(uri).filter(item => item.source === 'Tsuzuri').map(item => item.code), []);
 	console.log('VS Code: test discovery after saving an error and its fix leaves no copy of the error.');
@@ -318,14 +328,14 @@ async function runSuite(
 	assert.deepEqual(vscode.languages.getDiagnostics(uri).filter(item => item.source === 'Tsuzuri').map(item => item.code), ['E2006']);
 	console.log('VS Code: a test run shows no copy of a language server warning.');
 	await replace(`${original}\ntest "new" = assert true\n`);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	await waitFor('automatic test discovery after save', () => {
 		const names: string[] = [];
 		api.testing.roots.get(root)!.children.forEach(file => file.children.forEach(item => names.push(item.label)));
 		return names.includes('new') ? true : undefined;
 	});
 	await replace(original);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	await vscode.commands.executeCommand('tsuzuri.restartLanguageServer');
 	await waitFor('language server restart', async () => {
 		const values = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri, document.positionAt(original.indexOf('calculate 2')));
@@ -346,13 +356,8 @@ async function runSuite(
 	const failed = { passed: 0, failed: 0, errored: 1, skipped: 0 };
 	const limited = path.join(packages, 'capabilities');
 	const limitedUri = vscode.Uri.file(path.join(limited, 'Main.tz'));
-	const limitedDocument = await vscode.workspace.openTextDocument(limitedUri);
-	const limitedText = limitedDocument.getText();
-	const editLimited = async (text: string) => {
-		const edit = new vscode.WorkspaceEdit();
-		edit.replace(limitedUri, new vscode.Range(limitedDocument.positionAt(0), limitedDocument.positionAt(limitedDocument.getText().length)), text);
-		assert.ok(await vscode.workspace.applyEdit(edit));
-	};
+	const limitedText = (await vscode.workspace.openTextDocument(limitedUri)).getText();
+	const editLimited = (text: string) => replaceText(limitedUri, text);
 	await waitFor('capabilities project', () => api.testing.roots.get(limited));
 	const saves = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(limited, 'Main.tz'), false, false, true);
 	try {
@@ -401,7 +406,7 @@ async function runSuite(
 	api.workflow.track(edited.root);
 	await api.workflow.publishDiagnostics(edited.root, edited.text, lateStart);
 	assert.equal(copies(edited.uri).length, 0);
-	assert.ok(await lateDocument.save());
+	assert.ok(await save(edited.uri));
 	const untouched = await lateRoot('late-untouched');
 	lateStart = await api.workflow.begin([]);
 	api.workflow.track(untouched.root);
@@ -440,21 +445,13 @@ async function runSuite(
 		await change();
 		return inFlight;
 	};
-	const replaceText = async (target: vscode.TextDocument, text: string) => {
-		const edit = new vscode.WorkspaceEdit();
-		edit.replace(target.uri, new vscode.Range(target.positionAt(0), target.positionAt(target.getText().length)), text);
-		assert.ok(await vscode.workspace.applyEdit(edit));
-	};
-	// An edit of a Tsuzuri document outside the root (other/Main.tz, open since the start) during the run drops a result
-	// that points outside the root. VS Code releases a document that an extension opened and never showed about three
-	// minutes after it was opened, and `other` was opened at the start, so take a live document here: on a slow host
-	// the steps above take longer than that, and `other.save()` then fails with "Document has been closed".
-	const liveOther = await vscode.workspace.openTextDocument(other.uri);
-	const otherText = liveOther.getText();
-	assert.deepEqual(await changedDuringRun(() => replaceText(liveOther, `${otherText}\n`)), passed);
+	// An edit of a Tsuzuri document outside the root (other/Main.tz, opened at the start) during the run drops a result
+	// that points outside the root.
+	const otherText = (await vscode.workspace.openTextDocument(otherUri)).getText();
+	assert.deepEqual(await changedDuringRun(() => replaceText(otherUri, `${otherText}\n`)), passed);
 	assert.deepEqual(copies(calc), []);
-	await replaceText(liveOther, otherText);
-	assert.ok(await liveOther.save());
+	await replaceText(otherUri, otherText);
+	assert.ok(await save(otherUri));
 	assert.deepEqual(await runProject(app), passed);
 	assert.deepEqual(server(), []);
 	assert.equal(copies(calc, 'W1001').length, 1);
@@ -525,9 +522,9 @@ async function runSuite(
 			const transient = path.join(packages, `g42-round-${round}`);
 			await mkdir(transient, { recursive: true });
 			await writeFile(path.join(transient, 'Main.tz'), `def v :: i64 = ${round}\n`);
-			await replaceText(liveOther, `${otherText}${'\n'.repeat(round)}`);
-			await awaitSaveDelivery(`save notification of other/Main.tz in G42 round ${round}`, other.uri.fsPath, async () => {
-				assert.ok(await liveOther.save());
+			await replaceText(otherUri, `${otherText}${'\n'.repeat(round)}`);
+			await awaitSaveDelivery(`save notification of other/Main.tz in G42 round ${round}`, otherUri.fsPath, async () => {
+				assert.ok(await save(otherUri));
 				assert.deepEqual(await runProject(app), passed);
 			});
 			assert.deepEqual(server(), []);
@@ -567,20 +564,20 @@ async function runSuite(
 			assert.equal(copies(calc, 'W1001').length, 1);
 		}
 	} finally {
-		if (liveOther.getText() !== otherText) {
-			await replaceText(liveOther, otherText);
-			await liveOther.save();
+		if ((await vscode.workspace.openTextDocument(otherUri)).getText() !== otherText) {
+			await replaceText(otherUri, otherText);
+			await save(otherUri);
 		}
 	}
 	await replace(original);
-	assert.ok(await document.save());
+	assert.ok(await save(uri));
 	// An edit of any document under the root during the run drops its result: the root's own change number.
-	const notes = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(app, 'notes.txt')));
-	const notesText = notes.getText();
+	const notes = vscode.Uri.file(path.join(app, 'notes.txt'));
+	const notesText = (await vscode.workspace.openTextDocument(notes)).getText();
 	assert.deepEqual(await changedDuringRun(() => replaceText(notes, `${notesText}More.\n`)), passed);
 	assert.deepEqual(copies(calc), []);
 	await replaceText(notes, notesText);
-	assert.ok(await notes.save());
+	assert.ok(await save(notes));
 	// A change on disk clears a result made before it, also when a later run of the root started after the change but
 	// stopped after its discovery without a result (here, a run that excludes every test).
 	const appMain = vscode.Uri.file(path.join(app, 'Main.tz'));
@@ -603,9 +600,8 @@ async function runSuite(
 	await cleared('dependency result cleared by a deleted folder outside the root', calc);
 	assert.deepEqual(await runProject(app), failed);
 	assert.equal(copies(calc, 'E1003').length, 1);
-	const library = await vscode.workspace.openTextDocument(calc);
-	await replaceText(library, 'export def twice :: i64 -> i64 = \\value -> value * 2\n');
-	assert.ok(await library.save());
+	await replaceText(calc, 'export def twice :: i64 -> i64 = \\value -> value * 2\n');
+	assert.ok(await save(calc));
 	await cleared('dependency result cleared by an edit outside the root', calc);
 	console.log('VS Code: a result in a path dependency clears on changes outside the root, and a run changed while it runs shows no result.');
 
@@ -695,8 +691,7 @@ async function runSuite(
 	// G39 / G42: Debug Project reports E1036 of its build across a delayed saveAll notification, then clears on a later edit.
 	await writeFile(manifest, denied);
 	const unsavedBeforeDebug = `${limitedText}\n\n`;
-	const editedDoc = await vscode.workspace.openTextDocument(limitedUri);
-	await replaceText(editedDoc, unsavedBeforeDebug);
+	await replaceText(limitedUri, unsavedBeforeDebug);
 	await awaitSaveDelivery('save notification of limited/Main.tz during Debug Project', limitedUri.fsPath, async () => {
 		assert.equal(await vscode.commands.executeCommand('tsuzuri.debug', limitedUri), false);
 	});
