@@ -471,7 +471,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 call_specialization::binary_operation(expression, module)
             {
                 use BinaryOp::*;
-                return matches!(
+                return (matches!(
                     operator,
                     Add | Subtract
                         | Multiply
@@ -484,7 +484,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         | LessEqual
                         | Greater
                         | GreaterEqual
-                )
+                ) && left.ty.is_integer()
+                    && right.ty.is_integer())
                 .then(|| all(false, [left, right], module, inlined))?;
             }
             match &expression.kind {
