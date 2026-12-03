@@ -1478,7 +1478,7 @@ F16 は、ヒントの効果を測ったうえで、対象を「表引きの整�
 
 - ヒントを全廃すれば警告は原理的に無くなりますが、`match_dispatch` が約 1.6 倍遅くなるので採りませんでした。ヒントは、効果を確かめた表引きのリダクションにだけ残しました。
 - 検証: `tests/control.rs` の `unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll`、`tests/bounds_checks.rs` の `a_loop_that_reads_an_array_has_no_unroll_hint`、`tests/control.mjs`（`while`・自己末尾呼び出し・境界検査の残る `for`・表引きのリダクション・B2 の形・実行ファイルを `-O0`〜`-O3` の native と wasm32 でビルドして、標準エラーに `loop not unrolled` が無い。X3 の形は wasm32 の `--overflow-report` でも無い）。`tsuzuri test --doc std -O3`（1548 passed; 0 failed; 0 ignored）の標準エラーの `loop not unrolled` は、40 行から 0 行になりました。
-- `tests/fixtures`・`examples`・`benchmarks` の `--emit llvm -O1`（native と wasm32）の IR は、変更前後で、ヒントとそのメタデータ、メタデータと文字列定数の番号を除いて同じです。
+- `tests/fixtures`・`examples`・`benchmarks` の `--emit llvm -O1`（native と wasm32）の IR は、変更前後で、ヒントとそのメタデータ、メタデータと番号付きの定数（`@tz.literal.N`・`@tz.match.table.N` など）の番号を除いて同じです（ビルドできる 390 通りが一致）。
 
 再測定のコマンド:
 
