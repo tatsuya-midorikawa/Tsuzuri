@@ -4548,6 +4548,7 @@ impl Parser<'_> {
         self.pending_statement = Some(ComputationStatement {
             span: piped.span,
             kind: ComputationStatementKind::Expression(piped),
+            do_keyword: false,
         });
         Ok(ComputationStatementKind::Let(
             Binding {
@@ -4579,6 +4580,7 @@ impl Parser<'_> {
         Ok(ComputationStatement {
             kind: ComputationStatementKind::Let(binding, false),
             span: start.through(self.tokens[self.position - 1].span),
+            do_keyword: false,
         })
     }
 
@@ -4604,6 +4606,7 @@ impl Parser<'_> {
             return Ok(ComputationStatement {
                 kind: ComputationStatementKind::Let(binding, bind),
                 span: start.through(self.tokens[self.position - 1].span),
+                do_keyword: false,
             });
         }
         if self.at(&TokenKind::If) {
@@ -4620,12 +4623,14 @@ impl Parser<'_> {
         {
             return self.computation_match();
         }
+        let mut do_keyword = false;
         let kind = if self.eat(&TokenKind::Let) {
             self.computation_binding()?
         } else if self.eat(&TokenKind::Do) {
             if self.eat(&TokenKind::Bang) {
                 self.do_statement()?
             } else {
+                do_keyword = true;
                 ComputationStatementKind::Expression(self.expression_inner(0, true, true)?)
             }
         } else if self.at(&TokenKind::Return) || self.at(&TokenKind::Yield) {
@@ -4662,6 +4667,7 @@ impl Parser<'_> {
         Ok(ComputationStatement {
             kind,
             span: start.through(self.tokens[self.position - 1].span),
+            do_keyword,
         })
     }
 
@@ -4817,6 +4823,7 @@ impl Parser<'_> {
         Ok(ComputationStatement {
             kind: ComputationStatementKind::Match(Box::new(value), arms),
             span,
+            do_keyword: false,
         })
     }
 
@@ -4838,6 +4845,7 @@ impl Parser<'_> {
         Ok(ComputationStatement {
             span: start.through(self.tokens[self.position - 1].span),
             kind: ComputationStatementKind::If(condition, yes, no),
+            do_keyword: false,
         })
     }
 
@@ -4867,6 +4875,7 @@ impl Parser<'_> {
                 then_branch,
                 else_branch,
             })),
+            do_keyword: false,
         })
     }
 

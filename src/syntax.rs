@@ -2430,6 +2430,9 @@ pub struct ComputationBlock {
 pub struct ComputationStatement {
     pub kind: ComputationStatementKind,
     pub span: Span,
+    /// Whether an `Expression` statement was written `do expr`: its operand is a unit
+    /// expression, so it is never the value of its body (W38).
+    pub do_keyword: bool,
 }
 
 #[derive(Clone, Debug)]

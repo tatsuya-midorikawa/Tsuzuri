@@ -262,6 +262,22 @@ int main(int argc, char **argv) {
       assert.match(ran.stderr, /w38/, source);
     }
   }
+  // A builder that produces unit still composes the body of an arm of a last unit `match`: its
+  // `Zero` runs after the arm's statements (W38, review round 1).
+  const traceBuilder = join(entryDir, "Trace.tc");
+  writeFileSync(traceBuilder, "def Zero :: unit\nfn Zero = Debug.print \"zero\"\n");
+  writeFileSync(entryMain, "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    do Debug.print \"inner\";\n    ()\n}\n| false -> ()\n");
+  for (const optimization of [0, 3]) {
+    const ran = cli(["run", entryDir, `-O${optimization}`]);
+    assert.equal(ran.stdout, "");
+    assert.match(ran.stderr, /outer\s+inner\s+zero/);
+  }
+  rmSync(traceBuilder);
+  // A last statement written with `do` keeps its unit operand: `do 42` is no entry value.
+  writeFileSync(entryMain, "do Debug.print \"w38\"\ndo 42\n");
+  const doValue = cli(["check", entryDir, "--json"], false);
+  assert.equal(doValue.status, 1);
+  assert.equal(JSON.parse(doValue.stderr.split("\n")[0]).code, "E1003");
 
   const invalid = join(temporary, "invalid");
   mkdirSync(invalid);

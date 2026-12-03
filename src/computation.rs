@@ -1390,23 +1390,28 @@ pub(super) fn check_implicit(
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
-        // A built computation is a boundary: its statements end up in the builder's closures.
-        let outer_loop = if checker.runs_directly(forced, expected) {
-            checker.normal_loop_depth
-        } else {
-            std::mem::take(&mut checker.normal_loop_depth)
-        };
-        let outer = checker
-            .scopes
-            .iter()
-            .flat_map(|scope| scope.values())
-            .map(|local| (local.id, local.clone()))
-            .collect();
-        checker.scopes.push(BTreeMap::new());
-        let result = checker.implicit_root(forced, body, expected, &outer);
-        checker.scopes.pop();
-        checker.normal_loop_depth = outer_loop;
-        result
+        checker
+            .keep_unit_context(forced, expected, body.span)
+            .and_then(|()| {
+                // A built computation is a boundary: its statements end up in the builder's
+                // closures.
+                let outer_loop = if checker.runs_directly(forced, expected) {
+                    checker.normal_loop_depth
+                } else {
+                    std::mem::take(&mut checker.normal_loop_depth)
+                };
+                let outer = checker
+                    .scopes
+                    .iter()
+                    .flat_map(|scope| scope.values())
+                    .map(|local| (local.id, local.clone()))
+                    .collect();
+                checker.scopes.push(BTreeMap::new());
+                let result = checker.implicit_root(forced, body, expected, &outer);
+                checker.scopes.pop();
+                checker.normal_loop_depth = outer_loop;
+                result
+            })
     };
     checker.computation_depth -= 4;
     checked
@@ -1430,12 +1435,39 @@ impl Checker<'_> {
         };
         match expected {
             Type::Error => false,
-            Type::Infer(_) => self
-                .last_value_hints
-                .iter()
-                .any(|hint| self.inference.resolve(hint) == expected),
+            Type::Infer(_) => self.is_last_value_hint(&expected),
             _ => self.implicit_candidates(&expected, true).is_empty(),
         }
+    }
+
+    /// Whether the resolved type `expected` is the open hint of a last expression that
+    /// `entry_value` is checking.
+    fn is_last_value_hint(&self, expected: &Type) -> bool {
+        matches!(expected, Type::Infer(_))
+            && self
+                .last_value_hints
+                .iter()
+                .any(|hint| self.inference.resolve(hint) == *expected)
+    }
+
+    /// W38: a body in the value position of a last expression that `entry_value` is checking was
+    /// checked against `unit` before. When a builder produces `unit`, that builder still
+    /// composes it: the hint takes `unit` here, and the body is checked as it was. Without such
+    /// a builder the hint stays open and the body runs directly, as it did for `unit`.
+    fn keep_unit_context(
+        &mut self,
+        forced: Option<&str>,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if forced.is_none()
+            && let Some(expected) = expected
+            && self.is_last_value_hint(&self.inference.resolve(expected))
+            && !self.implicit_candidates(&Type::Unit, true).is_empty()
+        {
+            self.same(expected, &Type::Unit, span)?;
+        }
+        Ok(())
     }
 
     fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
@@ -1681,8 +1713,13 @@ impl Checker<'_> {
         let mut assumed_direct = false;
         if builder.is_none() {
             // W38: the last statement of top-level code that ends in an expression is the entry's
-            // value, so the prefix stops before it.
-            let last = if entry {
+            // value, so the prefix stops before it. One written `do expr` is a unit statement.
+            let last = if entry
+                && remaining
+                    .statements
+                    .last()
+                    .is_some_and(|statement| !statement.do_keyword)
+            {
                 remaining.statements.pop()
             } else {
                 None
@@ -1744,6 +1781,7 @@ impl Checker<'_> {
                     ComputationStatement {
                         kind: ComputationStatementKind::Expression(value),
                         span,
+                        do_keyword: false,
                     },
                 ] if entry => return self.entry_value(prefix, value, *span, body.span, expected),
                 _ => return Err(cannot_infer_builder(body.span)),
@@ -1881,6 +1919,7 @@ impl Checker<'_> {
                     statements: vec![ComputationStatement {
                         kind: ComputationStatementKind::Operation("ReturnFrom", source),
                         span: first.span,
+                        do_keyword: false,
                     }],
                     span: first.span,
                     depth: 2,
@@ -2011,10 +2050,12 @@ impl Checker<'_> {
                             true,
                         ),
                         span: first.span,
+                        do_keyword: false,
                     },
                     ComputationStatement {
                         kind: ComputationStatementKind::Operation("Return", returned),
                         span: first.span,
+                        do_keyword: false,
                     },
                 ],
                 span: first.span,
@@ -2162,10 +2203,12 @@ impl Checker<'_> {
                     ComputationStatement {
                         kind: ComputationStatementKind::LetAnd(handler_sources),
                         span: body.span,
+                        do_keyword: false,
                     },
                     ComputationStatement {
                         kind: ComputationStatementKind::Operation("Return", returned),
                         span: body.span,
+                        do_keyword: false,
                     },
                 ],
                 span: body.span,

@@ -2938,15 +2938,21 @@ impl Wire for ComputationBlock {
 
 impl Wire for ComputationStatement {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
-        let ComputationStatement { kind, span } = self;
+        let ComputationStatement {
+            kind,
+            span,
+            do_keyword,
+        } = self;
         kind.put(out)?;
-        span.put(out)
+        span.put(out)?;
+        do_keyword.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(ComputationStatement {
             kind: ComputationStatementKind::get(input)?,
             span: Span::get(input)?,
+            do_keyword: bool::get(input)?,
         })
     }
 }

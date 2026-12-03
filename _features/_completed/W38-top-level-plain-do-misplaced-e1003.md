@@ -142,6 +142,12 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 - ヒントが `unit` と同じ経路を保つ理由: `unit` と未定の変数で答えが変わる判定は `direct_context` だけである。`if`・`match`・ブロックは期待する型を下へ渡すので、以前 `unit` を受け取っていた入れ子の本体は、代わりにヒントを受け取って同じく直接実行に進む。IR が同じことは、手順 1 の比較で確かめた（S1）。
 - 最後の式が値になる形でも、腕や枝の暗黙の本体は同じ規則で直接実行になる（最後の `match` の腕が `do Debug.print "some"` / `v` の形は、腕の値 `v` を入口の値にする）。
 
+### レビューで改めた点（PR #186 の 1 往復目）
+
+- **`do expr` と書いた最後の文は値にしない**: 構文解析器は `do expr` と `expr` をどちらも `ComputationStatementKind::Expression` にするので、上の形のままでは `do 42`・`do IO.writeln "y"` で終わるコード（以前は `E1003`）が値として受け入れられた。`ComputationStatement` に欄 `do_keyword: bool` を足し（`src/syntax.rs`・`src/parser.rs`・`src/syntax_codec.rs`、`FRONTEND_FORMAT` は 40 → 41）、`implicit_root` は最後の文が `do_keyword` のとき外さない（`entry_value` の腕のパターンも `do_keyword: false`）。その文は以前と同じく `implicit_prefix` が `unit` の文として検査する。
+- **`unit` を作るビルダーがあるプロジェクトの腕の本体**: 結果が `unit` の操作（`def Zero :: unit` など）を持つ `.tc` があると、`unit` を期待する暗黙の本体は以前そのビルダーが組み立てていた（`implicit_candidates(unit)` が空でない）。ヒントを直接実行にすると、その `Zero` の呼び出しが消え、腕の `let!` が `IO.run` の引数になって拒否された（S1。実測で確認）。`check_implicit` の先頭の `Checker::keep_unit_context` が、ヒントを期待する素の `$implicit` の本体で `implicit_candidates(unit)` が空でないとき、ヒントを `unit` に解く。その後は以前と同じ経路で、IR も一致する。
+- **腕の順序**: 最後の `match` の先の腕が `IO<unit>` などビルダーの型の値だと、後の腕の本体は期待する型からそのビルダーの計算になる（文書の選定規則 1。裸の `do` が無い同じコードでも同じ）。その本体が通常式で終われば `E1003` で、本体を先の腕に書いた順序だけが値になる。修正前はどちらの順序も `E1003` だったので、受け入れていたプログラムは変わらない。値の位置を型によらず直接実行にすると、期待する型でビルダーを選ぶ規則と、`do!` を遅延させる計算の意味が変わるので、このチケットでは変えない（テストで両方の順序を固定した）。
+
 ### 採らない案
 
 - **裸の `do` では計算にしない（`implicit_computation_ahead` で `do!` だけを数える）**: c・s・p2 が通常のブロックになり、IR が変わる（「現状」の IR の比較）。ほかのブロックの裸の `do` の扱いも変わる。
@@ -257,6 +263,7 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 ### テスト
 
 - 追加: `tests/computations.rs` の `entry_value_after_bare_do_statements`（受け入れる 7 形と入口の結果型: a・e・f・g・r、`let rec` の組の後、最後の `match` の腕が値の形。今と同じに受け入れる 10 形と入口の結果型: c・p2・s・p・d・k、`do if` の形、t1、最後の `match` の腕が `do!` の形、`do!` で終わる形。b・j は `E1003`）、`tests/computations.mjs` の E2E（a・g・r を `tsuzuri run` の `-O0`・`-O3`）、`tests/conformance/CTL/CTL-034-bare-do-keeps-entry-value.tz`（規則 `CTL-034`）。
+- レビュー対応で追加: `entry_value_after_bare_do_statements` に、括弧で囲んだ最後の式（値）、`do 42`・`do IO.writeln "y"`・`do 42` だけのコード（`E1003`、位置は `do` のオペランド）、最後の `match` の腕の順序の 2 形（本体が先なら `IO<unit>` の値、後なら `E1003`）。新しいテスト `entry_value_keeps_the_unit_context_of_a_unit_builder`（`def Zero :: unit` を持つ `Trace.tc` のプロジェクトで、腕の本体の IR が `Trace.Zero` を呼ぶ。`Bind` と `Zero` を持つ `Step.tc` のプロジェクトで、腕の `let!` が `Step.Bind` の呼び出しになる。同じプロジェクトでも、そういう本体の無いコードの最後の式は入口の値）。`tests/computations.mjs` に、`Trace.tc` の形の `tsuzuri run`（標準エラーが `outer`・`inner`・`zero` の順）と、`do 42` で終わるコードの `E1003`。
 - W31 との組み合わせ（`while` の後に裸の `do` と最後の式）は、W31 が足した `entry_statements_before_the_first_bind_run_directly` の 8 番目の形が固定している（W31 の経路のまま）。
 
 ### 実行したコマンドと結果
