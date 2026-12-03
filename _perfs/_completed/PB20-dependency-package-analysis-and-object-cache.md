@@ -150,44 +150,43 @@
 - `tests/codegen_units.mjs` の C20（Phase 2）: 別ディレクトリの 2 つの project が同じ依存パッケージを使うとき、2 つ目は unit を 1 つもコンパイルせず、root の本体を編集した後は root の unit だけをコンパイルする。
 - `benchmarks/run-packages.mjs`（新規）: 下の計測。
 
-### 計測結果（Apple M1 Max、macOS 27.2、release ビルド。計測中の load average は 27〜40 で、時間は参考値）
+### 計測結果（Apple M1 Max、macOS 27.2、release ビルド。計測中の load average は 14〜18 で、時間は参考値）
 
-- **条件**: Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21、`cargo build --release` のコンパイラ。変更前は `main` の `28a40cb6`、変更後はブランチの `13b21cbd`。`node benchmarks/run-packages.mjs COMPILER --out DIR`: `benchmarks/build/generate.mjs` のモジュール（各 20 関数）500 個の依存パッケージ `sdk`（パス依存、1.8 MB）と、そのうち 3 モジュール（`Module0`・`Module166`・`Module333`）の `run` を呼ぶ root パッケージ `app`。場面ごとに、root の関数本体の数値リテラルを 1 つ変えてからコマンドを実行する操作を 10 回行い、最初の 1 回（cache と要約を作る）を捨てた 9 回の中央値です。cache は計測ごとに空のディレクトリから始めます。記録は `target/perf/PB20-before/`・`target/perf/PB20-after/`（PX01 の形式）です。
-- **負荷**: ほかの作業と共有した機械で、計測中の 1 分の load average は 27〜40 でした。絶対値は負荷で延びるので、同じ場面の比を読みます。変更前と変更後は続けて 1 回ずつ測りました（順番を入れ替えた反復はしていません）。専用機の測定と、共有 CI の速度の合否閾値はありません。
+- **条件**: Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21、`cargo build --release` のコンパイラ。変更前は `main` の `28a40cb6`、変更後はブランチの `d3e07124`（レビューの指摘を反映した後）。`node benchmarks/run-packages.mjs COMPILER --out DIR`: `benchmarks/build/generate.mjs` のモジュール（各 20 関数）500 個の依存パッケージ `sdk`（パス依存、1.8 MB）と、そのうち 3 モジュール（`Module0`・`Module166`・`Module333`）の `run` を呼ぶ root パッケージ `app`。場面ごとに、root の関数本体の数値リテラルを 1 つ変えてからコマンドを実行する操作を 10 回行い、最初の 1 回（cache と要約を作る）を捨てた 9 回の中央値です。cache は計測ごとに空のディレクトリから始めます。記録は `target/perf/PB20-before/`・`target/perf/PB20-after/`（PX01 の形式）です。
+- **負荷**: ほかの作業と共有した機械で、計測中の 1 分の load average は 14〜18 でした。絶対値は負荷で延びるので、同じ場面の比を読みます。変更前と変更後は続けて 1 回ずつ測りました（順番を入れ替えた反復はしていません）。専用機の測定と、共有 CI の速度の合否閾値はありません。
 
 | 場面 | 指標 | 変更前 | 変更後 | 変更後 ／ 変更前 | 変更後の範囲 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `check`（知識グラフあり。既定） | wall ms | 2,998 | 3,012 | 1.005 | 2,903〜3,517 |
-| `check`（知識グラフあり。既定） | CPU ms（user+sys） | 4,020 | 4,000 | 0.995 | 3,960〜4,040 |
-| `check`（知識グラフあり。既定） | 最大 RSS MB | 689 | 684 | 0.994 | 675〜688 |
-| `check --no-kg` | wall ms | 923 | 200 | **0.217** | 166〜216 |
-| `check --no-kg` | CPU ms（user+sys） | 1,830 | 350 | **0.191** | 330〜360 |
-| `check --no-kg` | 最大 RSS MB | 415 | 88 | **0.212** | 86〜90 |
-| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | wall ms | 919 | 997 | 1.085 | 901〜1,033 |
-| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | CPU ms（user+sys） | 1,920 | 1,960 | 1.021 | 1,890〜1,980 |
-| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | 最大 RSS MB | 405 | 405 | 0.999 | 402〜412 |
-| `build -O0` | wall ms | 3,576 | 3,559 | 0.995 | 3,474〜3,760 |
-| `build -O0` | CPU ms（user+sys） | 4,510 | 4,550 | 1.009 | 4,480〜4,620 |
-| `build -O0` | 最大 RSS MB | 688 | 685 | 0.995 | 678〜689 |
-| `build -O3` | wall ms | 3,810 | 3,886 | 1.020 | 3,749〜4,650 |
-| `build -O3` | CPU ms（user+sys） | 4,730 | 4,780 | 1.011 | 4,660〜4,870 |
-| `build -O3` | 最大 RSS MB | 689 | 676 | 0.980 | 670〜686 |
+| `check`（知識グラフあり。既定） | wall ms | 2,655 | 2,639 | 0.994 | 2,604〜2,732 |
+| `check`（知識グラフあり。既定） | CPU ms（user+sys） | 3,910 | 3,900 | 0.997 | 3,860〜4,050 |
+| `check`（知識グラフあり。既定） | 最大 RSS MB | 687 | 683 | 0.993 | 674〜696 |
+| `check --no-kg` | wall ms | 806 | 175 | **0.217** | 173〜196 |
+| `check --no-kg` | CPU ms（user+sys） | 1,810 | 320 | **0.177** | 320〜340 |
+| `check --no-kg` | 最大 RSS MB | 410 | 89 | **0.216** | 88〜90 |
+| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | wall ms | 815 | 807 | 0.990 | 792〜854 |
+| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | CPU ms（user+sys） | 1,870 | 1,830 | 0.979 | 1,790〜1,890 |
+| `check --no-kg`、`TSUZURI_CACHE_DIR=`（参照） | 最大 RSS MB | 402 | 405 | 1.006 | 401〜407 |
+| `build -O0` | wall ms | 3,188 | 3,241 | 1.017 | 3,128〜3,287 |
+| `build -O0` | CPU ms（user+sys） | 4,440 | 4,440 | 1.000 | 4,410〜4,510 |
+| `build -O0` | 最大 RSS MB | 686 | 680 | 0.990 | 676〜693 |
+| `build -O3` | wall ms | 3,375 | 3,382 | 1.002 | 3,234〜4,326 |
+| `build -O3` | CPU ms（user+sys） | 4,610 | 4,630 | 1.004 | 4,490〜4,780 |
+| `build -O3` | 最大 RSS MB | 689 | 685 | 0.994 | 678〜701 |
 
 | `check --no-kg` の段（ms、中央値） | `load` | `cache` | `parse` | `summary-plan` | `check` | `specialize` | `closures` | `ownership` | total |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 変更前 | 36 | 8 | 17 | – | 550 | 85 | 23 | 119 | 899 |
-| 変更後 | 48 | 10 | – | 22 | 70 | 6 | 0 | 1 | 183 |
+| 変更前 | 49 | 8 | 13 | – | 476 | 72 | 21 | 104 | 779 |
+| 変更後 | 47 | 9 | – | 29 | 53 | 5 | 0 | 1 | 150 |
 
-- 診断だけを出す `check`（`--no-kg`）は、wall が 0.217 倍、CPU 時間が 0.191 倍、最大 RSS が 0.212 倍になりました。`TSUZURI_TIME_PASSES=1` の total は 899 → 183 ms（0.204 倍）です。
-- 縮小解析の残りは、要約では減らない固定費です。`load`（500 個のソースの読み込み。48 ms）、`summary-plan`（要約の復号・key の SHA-256・計画・構文解析の復号。22 ms）、`check`（std と、500 モジュールに残る型・定数・関数以外の宣言。70 ms）。最大 RSS の 88 MB には、std の解析（依存モジュールが 3 個の同じ project で 56 MB）、残る宣言、検査が終わるまで保持する frontend cache のパック（5.2 MB）が入ります。
-- 知識グラフを構築する既定の `check` と `build` は、変更前と同じです（1.0 倍。差は負荷の範囲）。既定の `check` は total 2,987 ms のうち知識グラフの段（`kg-*`）が 1,534 ms、完全解析の段が 1,183 ms です。縮小解析を知識グラフの構築と両立させる作業は PB27、build の解析の省略は PB28 に分けました。
-- `TSUZURI_CACHE_DIR=` の参照（同じ経路）の wall が 1.085 倍なのは、計測間の負荷の差です（CPU 時間は 1.021 倍、段の合計は 897 → 943 ms）。
-- 要約の記録（`summary-record`）は、完全解析 1 回あたり 20〜28 ms（4 回の計測）で、要約ファイルは 701 KB でした。記録するのは、要約がない・依存パッケージが変わった・root の interface が変わった後の最初の `check` だけです。
+- 診断だけを出す `check`（`--no-kg`）は、wall が 0.217 倍、CPU 時間が 0.177 倍、最大 RSS が 0.216 倍になりました。`TSUZURI_TIME_PASSES=1` の total は 779 → 150 ms（0.193 倍）です。
+- 縮小解析の残りは、要約では減らない固定費です。`load`（500 個のソースの読み込み。47 ms）、`summary-plan`（key の SHA-256・要約の読み込みと復号・計画・構文解析の復号。29 ms）、`check`（std と、500 モジュールに残る型・定数・関数以外の宣言。53 ms）。wall には、段の外のプロセスの起動と終了（約 25 ms）が加わります。最大 RSS の 89 MB には、std の解析（依存モジュールが 3 個の同じ project で 56 MB）、残る宣言、検査が終わるまで保持する frontend cache のパック（5.2 MB）が入ります。
+- 知識グラフを構築する既定の `check` と `build` は、変更前と同じです（0.99〜1.02 倍。差は負荷の範囲）。既定の `check` は total 2,618 ms のうち知識グラフの段（`kg-*`）が 1,369 ms、完全解析の段が 1,023 ms です。縮小解析を知識グラフの構築と両立させる作業は PB27、build の解析の省略は PB28 に分けました。
+- 要約の記録（`summary-record`）は、完全解析 1 回あたり 20〜28 ms（別に測った 4 回）で、要約ファイルは 701 KB でした。記録するのは、要約がない・依存パッケージが変わった・root の interface が変わった・縮小解析の結果を採用できなかった後の `check` だけです。
 
 ### 受け入れ条件との照合
 
-- 「2 回目以降の `check` 時間と最大 RSS が変更前の 0.20 倍以下」: **`--no-kg` の `check` で、CPU 時間は 0.191 倍で達成、wall は 0.217 倍、最大 RSS は 0.212 倍で僅かに未達**です。原因は上の固定費（ソースの読み込み、std、残る宣言）で、関数の検査の省略では減りません。知識グラフを構築する既定の `check` は 1.0 倍で、未達です（PB27）。
-- 「cache の有無で、すべての診断・警告・`audit` 出力・生成 IR が一致」: 達成（`tests/package_summary.rs` の 6 件、`benchmarks/run-packages.mjs` の `check` の診断の照合）。`audit`・生成 IR は完全解析の経路のままです。
+- 「2 回目以降の `check` 時間と最大 RSS が変更前の 0.20 倍以下」: **`--no-kg` の `check` で、CPU 時間は 0.177 倍で達成、wall は 0.217 倍、最大 RSS は 0.216 倍で僅かに未達**です。原因は上の固定費（ソースの読み込み、std、残る宣言）で、関数の検査の省略では減りません。知識グラフを構築する既定の `check` は 1.0 倍で、未達です（PB27）。
+- 「cache の有無で、すべての診断・警告・`audit` 出力・生成 IR が一致」: 達成（`tests/package_summary.rs` の 7 件、`benchmarks/run-packages.mjs` の `check` の診断の照合）。`audit`・生成 IR は完全解析の経路のままです。
 - 「T1・T2 がすべて通る」: 下の「実行した検証と結果」。
 - 停止条件 S1（出力の一致）・S2（全 instance でのコヒーレンスの検査。instance は除かない）・S3（パス依存の編集で key が変わる）は成立しています。
 - Phase 2 の確認条件「別ディレクトリの 2 つのアプリが同じ依存パッケージをビルドしたとき、2 つ目のアプリで依存 unit が hit する」: 達成（コードの変更なし。`tests/codegen_units.mjs` の C20）。500 モジュールの依存パッケージで `TSUZURI_CODEGEN_UNITS=split` の `build -O0 --no-kg` を変更前のコンパイラで試した結果: 1 つ目の project で unit 22 個、別ディレクトリの同じ内容の project で新規 0 個、root の本体のリテラルだけを変えた project で新規 1 個、使うモジュールを 1 つ替えた project で新規 5〜10 個（新しいモジュール、root、型の名前で決まる bucket）。ただし unit への分割は opt-in です（`TSUZURI_CODEGEN_UNITS=auto` は IR が 16 MB 以上のときだけ分割し、この project の IR は到達性の剪定の後で小さいので分割されません）。
@@ -203,10 +202,10 @@
 
 ### 実行した検証と結果
 
-ブランチの `13b21cbd` に文書とチケットの更新を足した状態（`main` の `28a40cb6` が基点）で実行しました。
+全体の検証は、ブランチの `13b21cbd` に文書とチケットの更新を足した状態（`main` の `28a40cb6` が基点）で実行しました。レビューの指摘の修正（`2627744a`・`d3e07124`、`main` の `672e8729` を併合）の後は、`cargo clippy --all-targets`、`src/package_summary.rs` の単体テスト、`tests/package_summary.rs`、`tests/time_passes.rs`、`tests/modules.rs`、`node scripts/check-pr-ready.mjs` を再実行し、全体は CI で確かめます。
 
 - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
-- `cargo nextest run --locked --workspace`: 4,037 件が通過、4 件は skip（1,790 秒。共有機の負荷による）。`tests/package_summary.rs` の 6 件と `src/package_summary.rs` の単体テスト 13 件を含みます。
+- `cargo nextest run --locked --workspace`: 4,037 件が通過、4 件は skip（1,790 秒。共有機の負荷による）。`tests/package_summary.rs` の 7 件と `src/package_summary.rs` の単体テスト 14 件（当時は 13 件）を含みます。
 - dev バイナリの Node スイート: `node tests/codegen_units.mjs target/debug/tsuzuri`（30 件。C20 を含む。`llvm-dwarfdump` のない機械なので DWARF の 2 項目は skip）、`node tests/frontend_cache.mjs target/debug/tsuzuri`、`node tests/benchmark_report.mjs`: 通過。
 - `node scripts/gen-docs.mjs --check`（11 blocks、0 stale）、`node scripts/check-cli-docs.mjs`（4 checks、0 failed）、`node scripts/check-pr-ready.mjs`: 通過。
 - 計測スクリプトの中の照合: `benchmarks/run-packages.mjs` は、`check` の 3 つの場面（知識グラフあり・`--no-kg`・cache なし）の診断が全標本で同じであることを確かめます。
