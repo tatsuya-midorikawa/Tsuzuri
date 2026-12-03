@@ -60,6 +60,10 @@ codegen unit（PB07・PB09・PB12・PB24）は、環境変数 `TSUZURI_CODEGEN_U
 1 つのモジュールの本体の編集で Clang がコンパイルし直すのは、そのモジュールの unit だけです。unit 1 つにつき約 8 ms の CPU 時間の Clang のジョブがかかるので、小さいプログラムの初回のビルドは分けないほうが速く、`auto` は大きいプログラムだけを分けます。
 詳細は [コード生成の単位](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)、[unit の object のキャッシュ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) と [性能測定](benchmarks.md#pb07-codegen-unit-による増分ビルド) にあります。
 
+同一生成関数の統合（PB15）: `-O1`〜`-O3`・`-Os`・`-Oz` で `-g` がなく `--lto full`（既定）のビルドは、コンパイラが生成した関数（ラムダ、ジェネリック関数の具体化、特殊化、組み込み関数のラッパーと、それらのアダプタ・環境の複製と解放）のうち、通し番号を除いた名前と LLVM IR の本文が同一のものを 1 つの定義に統合してから最適化します。`--emit llvm` が書く IR も統合後のものです。
+プログラムの意味、診断、トラップ、`--trap-info` の報告、公開 symbol は変わりません（関数値は比較できないので、統合した関数を言語から区別できません）。トラップのバックトレースが表示する関数の名前も変わりません（統合するのは同じ名前の具体化どうしだけです。本文が同一の 2 つのラムダは、残した側の番号 `$lambda.<数>` で表示されます）。利用者が名前を付けた関数、公開の symbol、ホストへ渡すコールバック（`FnPtr`・`extern class export` の実装）は、本文が同一でも統合しません。`-g` のビルドは、ラムダごとの行番号とブレークポイントを保つために統合しません。`--trap-info` では、トラップを持つ関数は報告する位置ごとに別の関数のままです。
+同一の生成関数がないプログラムの IR は変わりません。削減量と時間は [性能測定](benchmarks.md#pb15-同一生成関数の統合) にあります。
+
 ## ソースと宣言
 
 <!-- rule: CTL-029 --> <!-- rule: EDN-006 --> <!-- rule: LEX-001 --> <!-- rule: LEX-005 --> <!-- rule: LEX-006 --> <!-- rule: LEX-007 --> <!-- rule: MOD-005 --> <!-- rule: MOD-006 --> <!-- rule: MOD-007 --> <!-- rule: MOD-008 --> <!-- rule: OWN-011 --> <!-- rule: SYN-003 --> <!-- rule: SYN-007 --> <!-- rule: TYP-013 --> <!-- rule: TYP-019 -->

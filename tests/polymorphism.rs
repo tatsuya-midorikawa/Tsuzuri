@@ -1129,3 +1129,189 @@ fn arithmetic_instances_need_an_operand_type_of_this_program() {
          0",
     );
 }
+
+// PB15: one module holds one definition of the generated functions that are equal.
+
+/// How many functions `ir` defines whose name starts with `prefix` (after the `@`).
+fn definitions(ir: &str, prefix: &str) -> usize {
+    let marker = format!(" @{prefix}");
+    ir.lines()
+        .filter(|line| line.starts_with("define ") && line.contains(&marker))
+        .count()
+}
+
+/// Two lambdas with one body, and `Array.length` over two element types with one layout.
+const EQUAL_GENERATED_FUNCTIONS: &str = "record Meters { value: i64 }\n\
+    record Seconds { value: i64 }\n\
+    \n\
+    def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+    \n\
+    export def run :: i64 -> i64 = \\seed ->\n    \
+        let meters = [Meters { value: seed }]\n    \
+        let seconds = [Seconds { value: seed }]\n    \
+        let one = apply (\\x -> x + 1) seed\n    \
+        let two = apply (\\y -> y + 1) seed\n    \
+        Array.length meters + Array.length seconds + one + two\n";
+
+#[test]
+fn equal_generated_functions_are_merged_into_one_definition() {
+    let module = accepts(EQUAL_GENERATED_FUNCTIONS);
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert_eq!(definitions(&ir, "tz.fn.$lambda."), 2, "{ir}");
+    assert_eq!(definitions(&ir, "tz.fn.Array.length.$mono."), 2, "{ir}");
+
+    let merged = llvm::deduplicate_generated_functions(&ir).expect("equal generated functions");
+    assert_eq!(definitions(&merged, "tz.fn.$lambda."), 1, "{merged}");
+    assert_eq!(
+        definitions(&merged, "tz.fn.Array.length.$mono."),
+        1,
+        "{merged}"
+    );
+    // What the user named and what a host links against stay.
+    assert_eq!(definitions(&merged, "tz.fn.Main.apply("), 1, "{merged}");
+    assert_eq!(definitions(&merged, "tz_run("), 1, "{merged}");
+    // No name is left without its definition: every function that the text calls or stores is defined or declared.
+    let known: std::collections::BTreeSet<&str> = merged
+        .lines()
+        .filter(|line| line.starts_with("define ") || line.starts_with("declare "))
+        .filter_map(|line| {
+            let name = &line[line.find('@')? + 1..];
+            Some(&name[..name.find('(')?])
+        })
+        .collect();
+    for line in merged.lines() {
+        let mut rest = line;
+        while let Some(at) = rest.find("@tz.") {
+            let name = &rest[at + 1..];
+            let end = name
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "._$-".contains(c)))
+                .unwrap_or(name.len());
+            let name = &name[..end];
+            if ["tz.fn.", "tz.apply.", "tz.env.", "tz.specialized."]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                assert!(known.contains(name), "@{name} has no definition:\n{merged}");
+            }
+            rest = &rest[at + 1 + end..];
+        }
+    }
+    // The result depends on the text alone, and nothing equal is left.
+    assert_eq!(
+        llvm::deduplicate_generated_functions(&ir).as_deref(),
+        Some(merged.as_str())
+    );
+    assert_eq!(llvm::deduplicate_generated_functions(&merged), None);
+}
+
+#[test]
+fn a_program_without_equal_generated_functions_keeps_its_text() {
+    let module = accepts(
+        "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+         \n\
+         export def run :: i64 -> i64 = \\seed ->\n    \
+             apply (\\x -> x + 1) seed + apply (\\y -> y * 3) seed\n",
+    );
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert_eq!(definitions(&ir, "tz.fn.$lambda."), 2, "{ir}");
+    assert_eq!(llvm::deduplicate_generated_functions(&ir), None);
+}
+
+#[test]
+fn equal_lambdas_with_trap_sites_of_their_own_are_not_merged() {
+    let source = "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+        \n\
+        export def run :: i64 -> i64 = \\seed ->\n    \
+            apply (\\x -> 100 / x) seed + apply (\\y -> 100 / y) seed\n";
+    let module = accepts(source);
+    // Without `--trap-info` the two divisions trap alike, and the lambdas are one function.
+    let plain = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert_eq!(definitions(&plain, "tz.fn.$lambda."), 2, "{plain}");
+    let merged = llvm::deduplicate_generated_functions(&plain).expect("equal lambdas");
+    assert_eq!(definitions(&merged, "tz.fn.$lambda."), 1, "{merged}");
+    // With it each division reports the line and column of its own lambda.
+    let sources = [tsuzuri::trap::TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let options = llvm::EmitOptions {
+        entry: llvm::Entry::Library,
+        wasm: false,
+        debug_output: false,
+        runtime_objects: false,
+        wasm_simd128: false,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let located = llvm::emit_with_trap_info(&module, options, &sources)
+        .unwrap()
+        .ir;
+    assert_eq!(definitions(&located, "tz.fn.$lambda."), 2, "{located}");
+    let after = llvm::deduplicate_generated_functions(&located).unwrap_or(located);
+    assert_eq!(definitions(&after, "tz.fn.$lambda."), 2, "{after}");
+}
+
+#[test]
+fn callbacks_of_equal_functions_keep_an_address_each() {
+    let module = accepts(
+        "@trusted\n\
+         extern \"host_ptr\" def host_ptr :: FnPtr<(i64 -> i64)> -> unit\n\
+         \n\
+         def step :: i64 -> i64 = \\x -> x + 1\n\
+         def other :: i64 -> i64 = \\x -> x + 1\n\
+         \n\
+         def main :: unit -> i32 = \\() ->\n    \
+             host_ptr (FnPtr.of step)\n    \
+             host_ptr (FnPtr.of other)\n    \
+             0\n",
+    );
+    let ir = llvm::emit_target(&module, llvm::Entry::Console, false).unwrap();
+    let merged = llvm::deduplicate_generated_functions(&ir).unwrap_or(ir);
+    for name in [
+        "tz.callback.Main.step(",
+        "tz.callback.Main.other(",
+        "tz.fn.Main.step(",
+        "tz.fn.Main.other(",
+    ] {
+        assert_eq!(definitions(&merged, name), 1, "{name}\n{merged}");
+    }
+}
+
+#[test]
+fn the_build_merges_equal_generated_functions_only_where_one_module_is_optimized() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsuzuri-pb15-merge-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("Main.tz"), EQUAL_GENERATED_FUNCTIONS).unwrap();
+    let lambdas = |arguments: &[&str]| {
+        let output = directory.join("out.ll");
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&directory)
+            .args(["--emit", "llvm", "--no-cache"])
+            .args(arguments)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{arguments:?}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        definitions(&std::fs::read_to_string(&output).unwrap(), "tz.fn.$lambda.")
+    };
+    // `-O3` is the default; the size levels hand Clang one module too.
+    for arguments in [&[][..], &["-O1"], &["-O2"], &["-O3"], &["-Os"], &["-Oz"]] {
+        assert_eq!(lambdas(arguments), 1, "{arguments:?}");
+    }
+    // `-O0` is not optimized, and a build with debug information keeps the lines of each lambda (D3).
+    for arguments in [&["-O0"][..], &["-g"], &["-g", "-O1"]] {
+        assert_eq!(lambdas(arguments), 2, "{arguments:?}");
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}

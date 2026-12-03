@@ -45,6 +45,7 @@ mod return_slot;
 pub mod split;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
 use frame::Frame;
+pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
 pub(crate) use layout::{
     Niche, UnionLayout, drop_flag, layout_bound, storage_layout, union_layout,

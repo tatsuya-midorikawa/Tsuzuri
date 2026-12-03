@@ -6,12 +6,12 @@
 | 分類 | ビルド速度・成果物サイズ（`-O1`〜`-O3`・`-Os`・`-Oz` の Clang 最適化時間とコードサイズ削減） |
 | 優先度 | P2 |
 | 規模 | M（`llvm_split.rs` が既に持つ生成関数の SCC 正規化ハッシュ統合を、単一モジュール IR にも適用する） |
-| 依存 | [PM02](_completed/PM02-closure-representation.md), [PB07](_completed/PB07-incremental-codegen.md), [PM08](_completed/PM08-binary-size.md) |
+| 依存 | [PM02](PM02-closure-representation.md), [PB07](PB07-incremental-codegen.md), [PM08](PM08-binary-size.md) |
 | 後続 | – |
-| 関連 | [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md), [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md) |
-| 状態 | todo |
+| 関連 | [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md) |
+| 状態 | done（2026-12-03。全手順。下の「実装と検証」） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
-| 承認 | 要承認: D1（既定の `-O1`〜`-O3` / `-Os` / `-Oz` の生成 IR から重複する生成関数定義が統合され、生成 IR と成果物の関数数が減る。言語の意味論・公開シンボル・デバッグ体験は変わらない） |
+| 承認 | 承認済み（2026-12-03 の利用者の依頼「全フェーズを完了させ、設計判断は最善の選択肢を自律的に採用してよい」による）: D1（既定の `-O1`〜`-O3` / `-Os` / `-Oz` の生成 IR から重複する生成関数定義が統合され、生成 IR と成果物の関数数が減る。言語の意味論・公開シンボル・デバッグ体験は変わらない） |
 | 改善する劣位 | 単相化（`$mono.<N>`）・ラムダリフト（`$lambda.<N>`）・既知呼び出し特殊化（`tz.specialized.<N>`）・組み込みラッパー（`$builtin...`）は、異なる名目型（異なるポインタ型、`newtype` 的な単一フィールド record、同じ表現幅のハンドルや関数値など）に対して **LLVM IR レベルでは 1 文字も違わない同一シグネチャ・同一本文の関数** を多数生成する。PB07 は `-O0` の unit 分割時だけこれらを 1 関数に統合しているが、最も最適化コストが高い `-O3` の単一モジュール経路では重複したまま Clang に渡され、同じ関数の最適化・インライン解析・機械語生成を何十回も繰り返している |
 | 手本にする既存実装 | 生成関数の SCC 順（callee 先行）正規化ハッシュと重複関数統合、およびアダプタ `tz.apply.<symbol>.<index>` の対応付け: `src/llvm_split.rs`（PB07 D6）。成果物サイズ計測: `benchmarks/metrics.mjs size`（PM08）。LLDB フォーマッタのシンボル解決: `scripts/lldb/tsuzuri_lldb.py` |
 | 主な影響ファイル | `src/llvm_split.rs`（または共通モジュール `src/llvm_dedup.rs`）, `src/llvm.rs`, `src/driver.rs`, `tests/polymorphism.rs`, `tests/size.mjs`, `tests/debugger_static.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
@@ -50,7 +50,7 @@
 
 - `CheckedModule` の単相化は言語レベルの型 `Type` ごとに別の `$mono.<N>` を生成する。例えば `Maybe<ref A>` と `Maybe<ref B>`（どちらも niche 表現 `{ ptr }`）、`[ref A]` と `[ref B]`（どちらも要素幅 8 byte の `%tz.array`）、捕獲なしラムダ `\x -> x + 1` の複数箇所での出現、ハンドル型 `H1`・`H2`（どちらも `ptr`）に対するコレクション操作などは、生成される LLVM IR 本文が完全に一致する。
 - PB07（`src/llvm_split.rs`）は `-O0` 分割時のみこれらを統合しているが、既定の `build`（`-O3`、単一モジュール）では統合されない。
-- G17 Phase 3 の計測（[benchmarks.md](../docs/benchmarks.md#規模の上限phase-3)）では、256 モジュール × 256 ジェネリック関数（65,536 特殊化）で `--emit llvm` だけでも 4.56 s・RSS 1.38 GiB に達しており、これを `-O3` にかけると重複特殊化の数だけ LLVM の最適化コストが比例増大する。
+- G17 Phase 3 の計測（[benchmarks.md](../../docs/benchmarks.md#規模の上限phase-3)）では、256 モジュール × 256 ジェネリック関数（65,536 特殊化）で `--emit llvm` だけでも 4.56 s・RSS 1.38 GiB に達しており、これを `-O3` にかけると重複特殊化の数だけ LLVM の最適化コストが比例増大する。
 
 ## 変えてはいけない意味
 
@@ -132,3 +132,65 @@
 - **D1（要承認）**: `-O1`〜`-O3`・`-Os`・`-Oz` のビルドにおいて、同一本文の生成関数を初出シンボルへ統合する（重複がない入力は無変更）。
 - **D2（既定案）**: ホストへ渡す C 関数ポインタラッパー（`@tz.callback.*`・`@tz.objc.*`）およびユーザー定義の非生成関数は統合対象から除外する。
 - **D3（既定案）**: `-g`（`--debug-info`）有効時はブレークポイントと行番号の 1 対 1 対応を保つため統合を行わない。
+
+## 実装と検証（2026-12-03）
+
+### 実装した範囲
+
+実装手順 1〜5 のすべて（チケットに Phase の区分はない）。
+
+- `src/llvm_dedup.rs`（新規。`src/llvm_split.rs` の子モジュール）: `llvm::deduplicate_generated_functions(ir: &str) -> Option<String>`。PB07 の解析器（`parse`）・強連結成分・正規化（`Builder::hash_text`）を再利用する。同一の生成関数がなければ `None`（入力をそのまま使う）。
+- `src/driver.rs`: `build_complete` の emit の直後に適用する。条件は `-O0` 以外、`-g` なし、`--lto full`、`--emit header` と kernel 以外。
+- `src/llvm_split.rs`: `parse_function` が関数本体の終端を `}` の探索で見つける。`first_symbol` は最初の symbol で走査を止める（どちらも結果は同じ。PB07 の分割も速くなる）。
+
+### チケットから外れた判断
+
+1. **統合の基準に「通し番号を除いた名前が同じ」を足した**（PB07 が実際に統合する範囲と同じ）。本文だけで判定する最初の実装は、`Map.locate.$mono.N` と `Set.locate.$mono.M` のように名前の違う具体化も統合した。`--trap-info` のバックトレースは `.$mono.<数>` を外した名前を表示するので、別の関数の名前が出る（停止条件 S3 に当たる）。基準を足した後の削減量が「実装と検証」の値である（`tests/fixtures/` の関数の削減は、本文だけの基準の −15.2% に対して −10.6%）。
+2. **結果の型は `Option<String>`**（チケットは `String`）。重複のないプログラムで数十 MB の IR を複製しないため。
+3. **D1 の適用位置**: driver の emit の直後に統一した。`--emit llvm` が書く IR も統合後のもので、Clang が読む IR と一致する。影響を受けた既存のテストは 2 つである。`tests/size.mjs` の PM02 の節（`-O0` の IR が `-O3` と inline 属性以外同一という検査）は、`-O0` の比較を「生成関数の定義を除き、通し番号を持つ名前を同一視したテキストが一致」に改めた。`-Os`・`-Oz` と `-O3` の完全一致の検査はそのまま通る。`tests/computations.mjs` の PR03 の検査（300 本の Maybe の連鎖が特殊化の予算 1,024 を使い切る）は、既定の水準の IR の `tz.specialized.*` の定義を数えていたので、`-O0` の IR で数えるようにした（予算の消費は水準に依らず、基準のコンパイラでも `-O0` と既定で同じ 1,024。変更後の既定の水準は、同一の worker を統合して 268）。
+4. **残す定義は強連結成分の順（callee が先）で最初に現れたもの**。ほとんどの場合テキストで最初の定義だが、保証はしない。結果は入力のテキストだけで決まる。
+5. **アダプタの名前**: 呼び出す関数が統合されたアダプタは、残った関数の名前に `.<index>` を付けた名前にする（残った関数がその index のアダプタを持たないとき、定義の名前も付け替える）。PB07 と同じ規則で、LLDB の整形（`scripts/lldb/tsuzuri_lldb.py`）が名前から関数を引けるようにする。`tests/debugger_static.mjs` は変更していない（`-g` では統合せず、この検査は記述子の形だけを見る）。
+6. **計時の段を足していない**（`TSUZURI_TIME_PASSES` の段の名前はテストと文書が固定している）。パスの時間は `emit` 段に含まれる。計測は一時的な計装で行い、コミットしていない。
+7. **事前の絞り込みを 3 段にした**（名前、名前を除いたテキストの hash、名指す関数の列の hash）。重複のないプログラムで、アダプタ（本文は呼び出し先の名前だけが違う）を正規化と SHA-256 の前に外す。鍵の混合は、表の hash（`Fx`）では語の境界をまたぐ 2 byte の違いが打ち消し合って定数の違うラムダが同じ鍵になったので、語ごとに全ビットへ広げる混合にした。
+
+### 受け入れ条件の結果
+
+| 条件 | 結果 |
+| --- | --- |
+| ジェネリック多用プロジェクトで、Clang に渡る関数数・`-O3` コンパイル時間・コードサイズが明確に減る | 関数数と時間は達成（特殊化 64 × 64: 関数 20,875 → 589、`tool.clang` 5,545 → 1,893 ms、全体 7,519 → 3,702 ms。最小〜最大が前後で重ならない）。コードサイズは、inline されない具体化を持つプロジェクトの wasm32 で達成（`CODE` 123,854 → 27,085 byte）。Windows の native の `.text` は不変（`lld-link` の ICF が以前から畳んでいた）。macOS・Linux の `__text`・`.text` は未計測 |
+| 重複のないプログラムで、パスが `emit` 段の 3% 以下で、IR が 1 byte も変わらない | IR は byte 単位で同一（達成）。**時間は未達**: 7.6 MB の IR で 15.2 ms（`emit` 段 330〜364 ms の 4.2〜4.6%、`-O3` のビルド全体の 0.3%）。大半は IR のテキストの解析で、[PB22](../PB22-single-pass-ir-emission-without-post-scans.md) に追記した |
+| `benchmarks/` の全実行速度ベンチマークで退行がない | 達成。21 プロジェクトのうち 10 は IR が不変、11 は `-O3` の機械語が関数単位で同一（`control` は重複していたアダプタ 2 個がなくなるだけ）。実行時間の計測は、runner が Windows のホストで動かないので行っていない |
+| T1・T2 がすべて通る | 下の「実行した検証」 |
+
+停止条件: S1（全体が速くならない）は当たらない（重複のないプログラムの増分は 15 ms、ビルド全体の 0.3%）。S2（inline の判断の悪化）は当たらない（上の表）。S3（LLDB の整形・スタックトレース）は、判断 1 と 5 で避けた。
+
+### 計測
+
+機械は Windows 11 x64（AMD Ryzen AI 7 PRO 350、16 論理コア）、LLVM/Clang 22.1.8、release ビルド、基準は `main` の `8e7debc0`。表と条件は [docs/benchmarks.md](../../docs/benchmarks.md#pb15-同一生成関数の統合)。
+
+- 手順 1（削減量）: `examples/` 9 プロジェクトで関数 1,046 → 1,044、`benchmarks/` 21 で 6,520 → 6,105（−6.4%）、`tests/fixtures/` 171 で 101,329 → 90,623（−10.6%、IR −3.1%）、PX03 合成 200 で 11,980 → 10,781（−10.0%）、合成 1,000 で 56,201 → 51,690（−8.0%）、特殊化 64 × 64 で 20,875 → 589（IR 13.8 → 2.8 MB）。
+- 手順 3（時間）: 特殊化 64 × 64 は Clang 0.34 倍・全体 0.49 倍、大きい具体化 8 × 16 は Clang 0.50 倍・全体 0.60 倍。PX03 合成 200・1,000 は中央値で Clang 0.98 倍・0.82 倍だが、最小〜最大の幅が前後で重なり、速くなったとは読めない。
+- G17 Phase 3 の `m × n` の生成器はリポジトリにないので、同じ規則（`Shared.tz` の `n` 個のジェネリック関数を `m` 個のモジュールの record で呼ぶ）で作った。配列の長さだけを読む本体なので、統合の効果が最も大きく出る形である。
+
+### 実行した検証
+
+Windows 11 x64（LLVM/Clang 22.1.8）で実行した。基準は `main` の最新の `ci.yml`（成功）。
+
+- `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 差分・警告 0 件。
+- `cargo nextest run --locked --workspace`: 3,932 件が通過（4 件は skip）。`llvm::split` の単体テスト 38 件（統合パスの 6 件と、解析器を変えた分割の既存のテスト）と `suite_types` の `polymorphism::` 41 件（PB15 の 5 件）を含む。
+- `node tests/features.mjs target/debug/tsuzuri <スイート>` を 98 スイートについて 1 つずつ: 96 が通過（native／WASM、`-O0`／`-O3`）。`debug_output` と `stdlib` は Windows のホストでのテストの問題で、基準のコンパイラでも同じ箇所で失敗する（[G52](../../_features/G52-features-suite-on-windows-host.md)）。`sync_types` は 1 回、検査の後の一時ディレクトリの削除で `EPERM` になり、再実行の 2 回は通過した（G52 に記録）。
+- `node tests/size.mjs target/debug/tsuzuri.exe`: 20 節が通過（PB15 の節: `-O0`・`-g` は全定義、`-O1`〜`-O3`・`-Os`・`-Oz` は 1 定義、native の 6 水準と wasm32 の実行結果が参照値と一致）。
+- `node tests/codegen_units.mjs`・`examples.mjs`・`llvm_handoff.mjs`・`trap_return.mjs`・`domain.mjs`・`prebuilt_runtime.mjs`・`cache.mjs`・`parallel_frontend.mjs`（dev binary）: 通過。
+- `--features fast-backend` の dev binary で `node tests/fast_backend.mjs`（既定・`inventory`・`programs`）: 通過（解析器を共有する `--backend fast` の unit 分割）。
+- `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-links.mjs`、`node scripts/check-guide-lite.mjs`、`node scripts/repo-kb.mjs verify`、`node scripts/check-pr-ready.mjs`: 通過。
+- CI（PR #181、`ci:targets`）: 1 回目の実行で `ci.yml` の `suites` の `Computation expressions` だけが失敗した（上の `tests/computations.mjs` の検査。Windows のホストではその手前のホストの C のリンクで止まるので、手元で見つけられなかった）。`lint`・`build-tests`・`rust` 1/4〜4/4、`docs`、`repo-kb`、`check-spec`、`targets` の 3 ホスト（darwin-arm64・linux-x64・linux-arm64 の `suites`・`fast`・`strings-tools`・`tests-*`）は成功。検査を直した後の結果は PR に記録する。
+- この機械で実行できなかったもの: `tests/control.mjs`・`computations.mjs`・`strings.mjs`・`json.mjs`・`host_imports.mjs`（ホストの C を `-lm`・`-pthread` でリンクする）、`debug_info.mjs`（`llvm-dwarfdump` がない）、`debugger_static.mjs`（`lldb` がない）。基準のコンパイラでも同じ箇所で止まる。CI の Linux の `suites` が確かめる。
+- 計測のコンパイラは release ビルド（基準 `8e7debc0` と変更後）。計測用の環境変数の計装は、計測したバイナリだけにあり、コミットしていない。
+
+### 更新した文書と変更ファイル
+
+- コンパイラ: `src/llvm_dedup.rs`（新規）、`src/llvm_split.rs`、`src/llvm.rs`、`src/driver.rs`
+- テスト: `src/llvm_dedup.rs` の単体テスト 6 件、`tests/polymorphism.rs`（5 件）、`tests/size.mjs`（PM02 の節の `-O0` の比較、PB15 の節）、`tests/computations.mjs`（PR03 の予算の検査を `-O0` の IR で数える）
+- 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」）、`docs/language.md`・`docs/language/01-overview-and-declarations.md`（同一生成関数の統合の段落）、`docs/benchmarks.md`（「PB15 同一生成関数の統合」）、`README.md`（`tests/size.mjs` の説明）、`_perfs/README.md`
+- `Tsuzuri-Reference`: 更新なし。フラグ・環境変数・診断・言語の意味は変わらず、同リポジトリのページは生成 IR の関数の集合を記述していない（`docs/compiler/options.md`・`cli.md` を `TSUZURI_CODEGEN_UNITS`・`--lto`・`--emit llvm` で検索して確認）
+- 起票: [G52](../../_features/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](../PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記

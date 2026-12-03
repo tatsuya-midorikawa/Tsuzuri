@@ -33,6 +33,10 @@ use std::sync::OnceLock;
 
 use crate::cache::Sha256;
 
+#[path = "llvm_dedup.rs"]
+mod dedup;
+pub use dedup::deduplicate_generated_functions;
+
 /// A fast, fixed hash for the tables of names: the text is hashed once per token, millions of times.
 #[derive(Default, Clone, Copy)]
 struct Fx(u64);
@@ -537,16 +541,49 @@ fn entity_end(ir: &str, start: usize) -> Option<usize> {
     }
 }
 
+/// The first symbol that [`scan`] finds in `text`, without reading what follows it.
 fn first_symbol(text: &str) -> Option<Token<'_>> {
-    let mut found = None;
-    let mut done = false;
-    scan(text, |token| {
-        if !done && token.class == Class::Symbol {
-            found = Some(token);
-            done = true;
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        match CLASSES[bytes[cursor] as usize] {
+            QUOTE => cursor = string_end(bytes, cursor),
+            COMMENT => {
+                while cursor < bytes.len() && bytes[cursor] != b'\n' {
+                    cursor += 1;
+                }
+            }
+            AT => {
+                let start = cursor;
+                cursor += 1;
+                if bytes.get(cursor) == Some(&b'"') {
+                    let end = string_end(bytes, cursor);
+                    let inner_end = if end > cursor + 1 && bytes[end - 1] == b'"' {
+                        end - 1
+                    } else {
+                        end
+                    };
+                    return Some(Token {
+                        class: Class::Symbol,
+                        start,
+                        end,
+                        name: &text[cursor + 1..inner_end],
+                    });
+                }
+                let end = identifier_end(bytes, cursor);
+                if end > cursor {
+                    return Some(Token {
+                        class: Class::Symbol,
+                        start,
+                        end,
+                        name: &text[cursor..end],
+                    });
+                }
+            }
+            _ => cursor += 1,
         }
-    });
-    found
+    }
+    None
 }
 
 /// The linkage words of a definition, from `from`, up to the first word that is not one. A linkage that a unit
@@ -735,16 +772,20 @@ fn parse_function<'a>(
         what: "function name",
     })?;
     let (linkage, _, _, _) = linkage_words(head, "define ".len(), line, false)?;
-    let mut cursor = next_line(ir, start);
+    // The body ends at the first `}` that starts a line. A `}` inside a line closes a type or a constant, and there
+    // are an order of magnitude fewer of them than lines, so the braces are searched for, not the lines (PB15).
+    let mut cursor = head_end;
     loop {
-        if cursor >= ir.len() {
+        let Some(offset) = ir[cursor..].find('}') else {
             return Err(SplitError::Malformed {
                 line,
                 what: "function without a closing brace",
             });
-        }
-        if ir.as_bytes()[cursor] == b'}' {
-            let end = cursor + 1;
+        };
+        // The head ends in a line break or at the end of the text, so a brace found from there has a byte before it.
+        let brace = cursor + offset;
+        if ir.as_bytes()[brace - 1] == b'\n' {
+            let end = brace + 1;
             let function = Function {
                 name: name.name,
                 text: &ir[start..end],
@@ -754,7 +795,7 @@ fn parse_function<'a>(
             };
             return Ok((function, end));
         }
-        cursor = next_line(ir, cursor);
+        cursor = brace + 1;
     }
 }
 
