@@ -202,9 +202,10 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB20 | [依存パッケージ（`Tsuzuri.toml` `[dependencies]`）の事前解析要約・オブジェクトキャッシュ](PB20-dependency-package-analysis-and-object-cache.md) | P2 | XL | E04, G17, PB07, (PB11) | todo |
 | PB21 | [単相化本体生成（`polymorph::specialize`）の並列化と単発 CLI 終了時の `CheckedModule` 個別解放省略](_completed/PB21-parallel-monomorphization-and-cli-fast-exit.md) | P2 | M | PB02, PB04, PB06 | done（Phase 1–2: 単発 CLI 終了時の AST・テンプレート・`CheckedModule`・`Project` 一括退避と `polymorph::specialize_saving` の世代単位並列具体化。8 スレッド時の `specialize` 段は合成 1,000 mod で 883.7 → 190.2 ms、256×256 = 65,536 特殊化で 1,836.3 → 508.3 ms（1 スレッド比 0.321 倍）、`check` 壁時計時間は 1,000 mod で 2,633.0 → 1,818.0 ms・65,536 特殊化で 4,467.7 → 3,029.3 ms） |
 | PB22 | [巨大 LLVM IR 文字列に対する多重後処理スキャンの出力時統合](PB22-single-pass-ir-emission-without-post-scans.md) | P3 | M | PB03, (PB10) | todo |
-| PB23 | [macOS ローカル `-g` デバッグビルドにおける debug map（`LC_OSO`）活用と `dsymutil` の遅延・省略](PB23-macos-debug-map-lazy-dwarf.md) | P2 | M | G16, PB07 | todo |
+| PB23 | [macOS ローカル `-g` デバッグビルドにおける debug map（`LC_OSO`）活用と `dsymutil` の遅延・省略](_completed/PB23-macos-debug-map-lazy-dwarf.md) | P2 | M | G16, PB07 | done（Phase なし。`build` の opt-in の `--debug-map`: codegen unit の object を `<cache>/units/` から直接リンクし、`dsymutil` と `.dwarf` を省く。1 モジュール編集後の `-O0 -g` の再ビルドで `tool.dsymutil` は 200 mod 644 → 0 ms・1,000 mod 4,229 → 0 ms、total はオプションなしの分割ビルドの 0.79 倍・0.70 倍（負荷のある共有機の参考値）。既定の `.dwarf` の出力は不変） |
 | PB24 | [Windows ホストの開発速度パリティ（CGU 分割・Named Pipe `serve`・`--backend fast` COFF 対応）](_completed/PB24-windows-host-build-velocity-parity.md) | P1 | XL | PB05, PB06, PB07, (PB09) | done（Phase 1–3: Windows CGU 分割・ループバック TCP `serve`・x86-64 COFF `--backend fast` 解禁。200 mod `check` 760.5 → 124.1 ms、`-O0` `fast` 3,113.4 → 1,864.7 ms） |
 | PB25 | [リリース配布 `tsuzuri` コンパイラバイナリ自身の PGO（および Linux BOLT）最適化](PB25-compiler-binary-pgo-and-bolt.md) | P3 | M | PX03, PB05 | todo |
+| PB26 | [`--debug-map`（PB23）の適用範囲の拡張（VS Code のデバッグ起動、`test --index N -g -o`、`run -g` の `dsymutil` の遅延）](PB26-debug-map-for-vscode-test-runner-and-run.md) | P3 | M | PB23, G16, PB12 | todo |
 
 ## `_features` との関係
 
@@ -537,7 +538,7 @@ Go・Zig は計測用のローカルなツールとして扱い、既定の名�
 | 3. 表現と実行基盤 | 値の表現・確保・並列実行を改善する | PM01、PM05、PR03、PB03、PB04、PR06、PM08、PR02 |
 | 4. 大型の施策 | 既定の表現や生成方式を変える | PB05、PB06、PM02、PM03、PM04、PR07、PR08 |
 | 5. 長期 | 研究開発を伴う施策（2026-10-20 に全フェーズを実装。PB07 の分割は opt-in） | PB07、PM09 |
-| 6. デバッグ再ビルド・リリースビルド律速の解消（2026-11-30 追加） | 無変更時の即時ヒット、大規模時の WASM `-O3` 爆発・単一 IR `-O3` 直列最適化・フロントエンド／`emit` 全体再実行の解消、パッケージ・OS 別パリティの確立 | ① 即効・承認不要基盤: PB18 → PB17、PB19、PB14、PB09、PB10、PB22 → ② テスト・単発・リリース並列化: PB12、PB21、PB15、PB13、PB23 → ③ 大型基盤・OS 横断・配布最適化: PB24、PB16、PB11、PB20、PB25 |
+| 6. デバッグ再ビルド・リリースビルド律速の解消（2026-11-30 追加） | 無変更時の即時ヒット、大規模時の WASM `-O3` 爆発・単一 IR `-O3` 直列最適化・フロントエンド／`emit` 全体再実行の解消、パッケージ・OS 別パリティの確立 | ① 即効・承認不要基盤: PB18 → PB17、PB19、PB14、PB09、PB10、PB22 → ② テスト・単発・リリース並列化: PB12、PB21、PB15、PB13、PB23 → ③ 大型基盤・OS 横断・配布最適化: PB24、PB16、PB11、PB20、PB25、PB26（PB23 の後続） |
 
 ## 依存関係図
 
@@ -602,6 +603,9 @@ graph LR
   PB07 --> PB24
   PB09 -.-> PB24
   PX03 --> PB25
+  PB23 --> PB26
+  G16 --> PB26
+  PB12 --> PB26
   PB05 --> PB25
   PB01 --> PM08
   PB01 -.-> PR07
@@ -677,9 +681,10 @@ graph LR
 | PB16 | なし（D1（既定の生成 LLVM IR における不変・非借用 Copy ローカル変数の直接 SSA 化）は、2026-12-03 の依頼による委任で承認済み） |
 | PB17・PB18・PB19・PB21・PB22 | なし（意味論・公開仕様・生成物を変えない内部最適化） |
 | PB20 | D1（`<cache>/packages/` の要約キャッシュ形式と依存パッケージ未到達関数の本体検査省略規則） |
-| PB23 | D1（macOS `-g` ビルドにおける `<output>.dwarf` 生成範囲と debug map 利用条件） |
+| PB23 | なし（D1 は 2026-12-03 の委任による決定で、既定の `.dwarf` を保ち、`build` の opt-in の `--debug-map` を足す案に決定・実装済み） |
 | PB24 | Phase 1・2 はなし（Unix で出荷済みの仕様の Windows 展開）。Phase 3 は Windows 実機 CI 検証を条件とする |
 | PB25 | Phase 1 はなし。D2（Phase 2: リリース配布 CI ワークフローへの PGO 組み込み） |
+| PB26 | Phase 1 はなし。D1（Phase 2: `test --index N -g -o` の `--debug-map`）、D2（Phase 3: `run -g` の `dsymutil` をトラップ時まで遅延） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 
