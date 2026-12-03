@@ -253,7 +253,9 @@ k3・k4・k2・k7・d3・ab も、型を決定した式（`n`・`xs`・`"a"`・`
 - `node scripts/conformance.mjs target/debug/tsuzuri.exe --area TYP`: 28 件通過（`TYP-027` を含む）。`--area CTL`: 33 件通過（`CTL-002` は `line=2` のまま）。
 - `node scripts/check-spec.mjs --require-markers`: ok（274 active、279 tests。`spec/README.md` の表は `--write` で更新）。`node scripts/gen-docs.mjs --check`: 11 ブロック、stale 0。`node scripts/check-cli-docs.mjs`: 4 検査、失敗 0。`node scripts/check-guide-lite.mjs`: 87 件、失敗 0。`node scripts/repo-kb.mjs build`: warnings 0。
 - `Tsuzuri-Reference`: `node scripts/check-docs.mjs docs/types/type-inference.md docs/compiler/diagnostics.md`: 2 ページ、19 リンク、5 例、native 10 run、生成ブロック 1、すべて通過。
-NEXTEST_PLACEHOLDER
+- `node scripts/slot.mjs -- cargo nextest run --locked --workspace`（T2）: 3,934 件を実行し、3,922 件通過、12 件失敗、4 件 skip。失敗の 12 件はすべて `tests/reference_operands.rs` で、`tsuzuri test` の 1 件あたり 30 秒の制限時間切れ（`failure: timed out after 30000ms`。別の worktree のビルドと重なり、各テストが 184〜201 秒かかった）。負荷が下がった後の `cargo nextest run --locked --test suite_ownership -E 'test(/reference_operands::/)'` は 16 件すべて通過（34 秒）。
+- `node scripts/check-pr-ready.mjs`: 10 検査すべて通過。
+- この Windows のホストで実行できない Node のスイート（`tests/control.mjs`・`computations.mjs`・`strings.mjs`・`json.mjs`・`host_imports.mjs`・`debug_info.mjs`・`debugger_static.mjs`）は実行していない。この変更は診断の位置だけを変え、これらのスイートに `expected an integer` を検査する箇所は無い（`grep -rn "expected an integer" tests/*.mjs` は 0 件）。CI の Linux の `suites` で確かめる。
 
 ### 更新した文書
 
