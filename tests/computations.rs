@@ -1113,3 +1113,77 @@ fn entry_statements_before_the_first_bind_run_directly() {
         nested_non_io.find("Maybe.Some 1").unwrap()
     );
 }
+
+/// The result type of the entry of top-level code, as the language writes it.
+fn entry_type(source: &str) -> String {
+    let module = analyze_modules(&sources(source))
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let entry = &module.functions[module.entry.expect("top-level code has an entry")];
+    entry.signature.result.display(&module.types())
+}
+
+#[test]
+fn entry_value_after_bare_do_statements() {
+    // W38: bare `do`s are unit statements, so top-level code that binds nothing keeps its last
+    // expression as the entry's value, as the same code without `do` does.
+    for (source, ty) in [
+        ("let mut n = 0\ndo Debug.print \"x\"\nn\n", "i32"),
+        ("let n = 5\ndo Debug.print \"x\"\nn\n", "i32"),
+        ("let n: i64 = 5\ndo Debug.print \"x\"\nn\n", "i64"),
+        ("do Debug.print \"x\"\n\"s\"\n", "string"),
+        ("do Debug.print \"x\"\nIO.writeln \"y\"\n", "IO<unit>"),
+        (
+            "let rec even = \\k -> if k == 0 then true else odd (k - 1)\nand odd = \\k -> if k == 0 then false else even (k - 1)\ndo Debug.print \"x\"\neven 4\n",
+            "bool",
+        ),
+        // A last `match` whose arms are values, one of them a body with a bare `do`.
+        (
+            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    v\n| None -> 0\n",
+            "i32",
+        ),
+    ] {
+        accepts(source);
+        assert_eq!(entry_type(source), ty, "{source}");
+    }
+    // Accepted before and after, with the same entry type: code that ends in unit keeps its unit
+    // statement, and an open last expression such as `unreachable ()` stays a unit statement.
+    for (source, ty) in [
+        ("let mut n = 0\ndo Debug.print \"x\"\n", "unit"),
+        ("do Debug.print \"x\"\ndo Debug.print \"y\"\n", "unit"),
+        (
+            "let xs = [1, 2]\ndo Debug.print \"x\"\nDebug.print \"y\"\n",
+            "unit",
+        ),
+        ("do Debug.print \"x\"\nunreachable ()\n", "unit"),
+        ("let mut n = 0\nDebug.print \"x\"\nn\n", "i32"),
+        ("let mut n = 0\ndo! IO.writeln \"x\"\nn\n", "i32"),
+        (
+            "let n = 0\ndo if n == 0 then Debug.print \"zero\"\ndo Debug.print \"x\"\n",
+            "unit",
+        ),
+        // The arms of a last unit `match` still run where they are written: a `do!` in one is an
+        // IO action that runs in place, not a value of the arm.
+        (
+            "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (to_string v)\n| None -> Debug.print \"none\"\n",
+            "unit",
+        ),
+        (
+            "let c = true\ndo Debug.print \"a\"\nmatch c with\n| true -> do! IO.writeln \"t\"\n| false -> ()\n",
+            "unit",
+        ),
+        // Code that ends in `do!` builds its IO computation; the bare `do` before it is a statement.
+        (
+            "let mut n = 0\ndo Debug.print \"x\"\ndo! IO.writeln \"y\"\n",
+            "IO<unit>",
+        ),
+    ] {
+        accepts(source);
+        assert_eq!(entry_type(source), ty, "{source}");
+    }
+    // A computation that a builder composes still ends in a unit expression (no implicit return).
+    rejects(
+        "let mut n = 0\nlet! s = Maybe.Some 0\nlet! x = Maybe.Some n\nx\n",
+        "E1003",
+    );
+    rejects("let n: i64 = 5\nlet! x = Maybe.Some n\nx\n", "E1003");
+}

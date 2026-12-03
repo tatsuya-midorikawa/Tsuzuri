@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [W43](W43-plain-do-in-lambda-returns-unit.md)（このチケットの `entry_value` を `last_value` に改め、結果の型の注釈がないラムダ・ブロックに同じ規則を広げる） |
-| 状態 | todo |
+| 状態 | done（2026-12-03） |
 | 起票 | 2026-11-22（D-63。W01〜W37 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（文書の規則「裸の `do expr` は `unit` の通常式です」（`computation-expressions.md` の「所有権」の末尾）と「最後の式が表示されます」（`io.md` の「終了コードとトップレベルの表示」）に実装を合わせる修正。今 `E1003` で拒否しているプログラムの一部を受け入れるだけで、受け入れていたプログラムの意味・IR・診断は変えない。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
 | 手本にする既存実装 | `src/computation.rs` の `Checker::implicit_root` の `let Some(builder) = builder else` の `[Return]` の腕（ビルダーの無い本体の最後の値を `expected` で検査する）、`Checker::direct_root`・`Checker::implicit_prefix`（`#[inline(never)]` で `implicit_root` のフレームから出す補助） |
@@ -39,7 +39,7 @@ n
 ### 着手条件
 
 - `node scripts/repo-kb.mjs brief W38`。「現状」の表を HEAD で繰り返し、同じ結果になることを確かめる。食い違えば、このチケットを直してから始める。
-- [W31](_completed/W31-top-level-loop-before-do.md) と [W02](_completed/W02-break-in-do-function.md) が `main` に入っているかを確かめる（「W31・W02 との関係」）。入っていれば、その上に作る。
+- [W31](W31-top-level-loop-before-do.md) と [W02](W02-break-in-do-function.md) が `main` に入っているかを確かめる（「W31・W02 との関係」）。入っていれば、その上に作る。
 
 ### 停止条件
 
@@ -84,33 +84,49 @@ n
 
 ## 設計
 
-`src/computation.rs` の `Checker::implicit_root` の `if builder.is_none()` の枝:
+### 着手時の再検討（2026-12-03、HEAD `42adf7c3`）
+
+「現状」の表は HEAD でも同じ結果だった。起票時（`fa40eede`）の設計との食い違いは 2 点で、次のとおり改めた。
+
+- **W31 は `main` に入っている**: `implicit_prefix` は第 3 引数 `direct_controls` を持つ。1 回目の呼び出しは `false` のまま呼ぶ。
+- **最後の式を期待する型なし（`None`）で検査する起票時の設計は、S1 に当たる**（実測）: 「落とし穴」の t1（最後の `match` の腕が裸の `do` を含む `unit` の本体）の IR が native と wasm32 の両方で変わり、
+  腕が `do! IO.writeln "t"` の形（今は受け入れる）が `E1003` で拒否に変わった。腕の暗黙の本体が `unit` を期待されなくなり、直接実行（`direct_root`）から素の `$implicit` の経路へ移るためである。
+  そこで、[W43](W43-plain-do-in-lambda-returns-unit.md) の設計にあったヒントの推論変数をこのチケットで入れた（W43 の「前提とする他チケットのインターフェース」が想定していた形）。
+  最後の式は新しい推論変数（ヒント）を期待する型にして検査し、`direct_context` はヒントを期待する入れ子の暗黙の本体を直接実行にする。影響ファイルに `src/check.rs`・`src/check/checker_expr.rs`（欄 `last_value_hints` と初期化）が加わる。
+
+### 実装した形
+
+`Checker`（`src/check.rs`）に欄 `last_value_hints: Vec<Type>`（`entry_value` が検査中の最後の式のヒント）を足す。`src/computation.rs` の `Checker::direct_context` は、`resolve` した期待する型が `Type::Infer` のとき、`last_value_hints` のどれかを `resolve` した型と等しいかを返す（以前は常に偽）。
+
+`Checker::implicit_root` の `if builder.is_none()` の枝（`remaining` はすでに `body` の複製なので、複製は増やさない）:
 
 ```rust
-// W38: the last statement of top-level code that ends in an expression is the entry's value.
-let count = if entry {
-    let mut head = body.clone();
-    head.statements.pop();
-    self.implicit_prefix(&head, &mut prefix)?
-} else {
-    self.implicit_prefix(body, &mut prefix)?
-};
+// W38: the last statement of top-level code that ends in an expression is the entry's
+// value, so the prefix stops before it.
+let last = if entry { remaining.statements.pop() } else { None };
+let count = self.implicit_prefix(&remaining, &mut prefix, false)?;
+remaining.statements.extend(last);
 remaining.statements.drain(..count);
 ```
 
 `let Some(builder) = builder else` の match の `[Return]` の腕の後に、`[ComputationStatement { kind: ComputationStatementKind::Expression(value), span }] if entry => return self.entry_value(prefix, value, *span, body.span, expected)` の腕を足す。
 
 ```rust
-/// The value of top-level code that ends in an expression and binds nothing (W38): bare `do`s are unit
-/// statements, so the last expression is the value, unless it is unit or open (kept as before: same IR).
 #[inline(never)]
 fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, statement: Span,
                body: Span, expected: Option<&Type>) -> Result<TypedExpr, Diagnostic> {
-    let checked = self.expression(value, None)?;
+    let hint = self.inference.fresh();
+    self.last_value_hints.push(hint.clone());
+    let checked = self.expression(value, Some(&hint));
+    self.last_value_hints.pop();
+    let checked = checked?;
     let ty = self.inference.resolve(&checked.ty);
     let unit = matches!(ty, Type::Unit | Type::Error)
         || (matches!(ty, Type::Infer(_)) && !self.inference.is_numeric_literal(&ty));
     if !unit {
+        if let Some(expected) = expected {
+            self.same(&checked.ty, expected, value.span)?;
+        }
         return Ok(typed_block(prefix, checked, body));
     }
     self.same(&checked.ty, &Type::Unit, statement)?;
@@ -121,8 +137,10 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 }
 ```
 
-- `implicit_prefix` の署名は変えない（W31 と重ねないため。`head` の複製は `$entry` のときだけ）。束縛があれば `implicit_prefix` は最後の文より前で止まるので、`head` でも今と同じ数を返す。新しい腕に届くのは残りが最後の式の文 1 つのときだけで、仕様 1 の形と一致する。
-- `unit` の形の手順（式の検査 → `_` の束縛 → `()` の検査）は、今の `implicit_prefix` の最後の 1 回と `[]` の腕と同じ順である。違いは 2 つだけ。(a) 式を `Some(&Type::Unit)` ではなく `None` で検査し、後で `same` で `unit` にそろえる。(b) `annotation(unit)` を呼ばない（`unit` の注釈は制約も局所の番号も作らない）。IR が同じことは、手順 1 の比較で確かめる（S1）。
+- `implicit_prefix` の署名は変えない。束縛があれば `implicit_prefix` は最後の文より前で止まるので、最後の文を外しても今と同じ数を返す。新しい腕に届くのは残りが最後の式の文 1 つのときだけで、仕様 1 の形と一致する。
+- `unit` の形の手順（式の検査 → `_` の束縛 → `()` の検査）は、以前の `implicit_prefix` の最後の 1 回と `[]` の腕と同じ順である。違いは 2 つだけ。(a) 式を `Some(&Type::Unit)` ではなくヒントで検査し、後で `same` で `unit` にそろえる。(b) `annotation(unit)` を呼ばない（`unit` の注釈は制約も局所の番号も作らない）。
+- ヒントが `unit` と同じ経路を保つ理由: `unit` と未定の変数で答えが変わる判定は `direct_context` だけである。`if`・`match`・ブロックは期待する型を下へ渡すので、以前 `unit` を受け取っていた入れ子の本体は、代わりにヒントを受け取って同じく直接実行に進む。IR が同じことは、手順 1 の比較で確かめた（S1）。
+- 最後の式が値になる形でも、腕や枝の暗黙の本体は同じ規則で直接実行になる（最後の `match` の腕が `do Debug.print "some"` / `v` の形は、腕の値 `v` を入口の値にする）。
 
 ### 採らない案
 
@@ -136,8 +154,8 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 
 ### W31・W02 との関係
 
-- [W02](_completed/W02-break-in-do-function.md) が変えるのは、`check_implicit` と `implicit_root` の先頭の判定（`runs_directly`）である。このチケットの行とは重ならず、意味も独立している（`$entry` の `normal_loop_depth` は 0 のまま）。
-- [W31](_completed/W31-top-level-loop-before-do.md) は、`implicit_prefix` に `direct_controls` を足し、`if builder.is_none()` の枝に 2 回目の呼び出しと `assumed_direct` を足す。このチケットは同じ枝の 1 回目の呼び出しを変えるので、テキストは衝突する。
+- [W02](W02-break-in-do-function.md) が変えるのは、`check_implicit` と `implicit_root` の先頭の判定（`runs_directly`）である。このチケットの行とは重ならず、意味も独立している（`$entry` の `normal_loop_depth` は 0 のまま）。
+- [W31](W31-top-level-loop-before-do.md) は、`implicit_prefix` に `direct_controls` を足し、`if builder.is_none()` の枝に 2 回目の呼び出しと `assumed_direct` を足す。このチケットは同じ枝の 1 回目の呼び出しを変えるので、テキストは衝突する。
 - 意味の上の関係: W31 の `direct_controls` の規則 (b)「最後の文は取らない」と、このチケットの `head` は、同じ規則（`$entry` の最後の文は入口の値）を別の呼び出しに当てる。両方が入った後は、`while` などの制御の文の後に裸の `do` と最後の式がある形は W31 の D4（`direct_root`）、制御の文の無い形はこのチケットの `entry_value` に進む。
 - 推奨の順: W02 → W31 → W38（優先度の順）。後から入る方の PR が、組み合わせの形（`let mut n = 0` / `while n < 3 do n = n + 1` / `do Debug.print "x"` / `n` は W31 の経路、a はこのチケットの経路）をテストに足す。W31 の「対象外」の行（「素の `do` を含み束縛の無いトップレベルの計算の、最後の式」）と落とし穴の HEAD の注記は、このチケットを指す。
 
@@ -220,3 +238,45 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 | D3 | `implicit_prefix` の署名は変えず、`$entry` では最後の文を除いた複製を渡す | W31 が同じ関数の署名を変えるので、衝突を減らす。束縛があるときの結果は今と同じ | 既定案（実装者はこの案に従う） |
 | D4 | 規則 `CTL-0NN`（着手時の次の番号）と、受け入れる形の適合性テスト 1 つを足す | 裸の `do` の意味は文書の規則で、外れたことを CI（`conformance.mjs`）で捕まえるため（D-58 の形式。W31 の D5 と同じ） | 既定案（実装者はこの案に従う） |
 | D5 | b の位置（数値リテラルの制約）とラムダ・ブロックの同じ形は、このチケットでは直さない | 原因が別か、規則を別に決める必要がある（「対象外」。前者は [W44](W44-literal-constraint-error-location.md)、後者は [W43](W43-plain-do-in-lambda-returns-unit.md)）。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-12-03）
+
+### 実装した内容
+
+- 手順 1〜5 をすべて実装した（Phase は 1 つ）。基準は `origin/main` の `42adf7c3`。
+- `src/computation.rs`: `Checker::implicit_root` は `$entry` の最後の文を `implicit_prefix` に渡さず、束縛が無く残りが最後の式の文 1 つのとき、新しい `Checker::entry_value` を呼ぶ。`entry_value` は最後の式をヒントの推論変数で検査し、型が `unit`・`Type::Error`・数値リテラルでない未定の型なら従来の「`_: unit` の束縛と `()`」、それ以外なら入口の値にする。`Checker::direct_context` は、ヒントを期待する入れ子の暗黙の本体を直接実行にする。
+- `src/check.rs`・`src/check/checker_expr.rs`: `Checker` の欄 `last_value_hints` と初期化。
+
+### チケットから外れた判断
+
+- **ヒントの推論変数をこのチケットで入れた**（「設計」の「着手時の再検討」）。起票時の設計（最後の式を `None` で検査）をビルドして手順 1 の基準と比べると、t1 の IR が native・wasm32 とも変わり、最後の `match` の腕が `do! IO.writeln "t"` の形が `E1003` で拒否に変わった（S1）。W43 の D2 のヒントを前倒しして解決し、影響ファイルに `src/check.rs`・`src/check/checker_expr.rs` が加わった。W43 は `entry_value` を素の `$implicit` へ広げるだけになる。
+- **`entry_value` は値の枝でも `expected` と照合する**（`$entry` の `expected` は常に `None` だが、引数を黙って無視しないため。W43 の設計の `last_value` と同じ形）。
+- **`head` の複製を作らない**: `remaining`（すでに `body` の複製）から最後の文を外して `implicit_prefix` に渡し、戻す。
+- **文書の置き場**: 利用者向けの言語リファレンスは別リポジトリ `Tsuzuri-Reference` に移っているので、チケットの `_tsuzuri/language-reference/...` の 2 ページは `docs/expressions/computation-expressions.md`・`docs/stdlib/sys/io.md` に読み替えた。`docs/language.md` は `docs/language/04-computation-and-concurrency.md` から `gen-docs.mjs` が結合する。
+
+### テスト
+
+- 追加: `tests/computations.rs` の `entry_value_after_bare_do_statements`（受け入れる 7 形と入口の結果型: a・e・f・g・r、`let rec` の組の後、最後の `match` の腕が値の形。今と同じに受け入れる 10 形と入口の結果型: c・p2・s・p・d・k、`do if` の形、t1、最後の `match` の腕が `do!` の形、`do!` で終わる形。b・j は `E1003`）、`tests/computations.mjs` の E2E（a・g・r を `tsuzuri run` の `-O0`・`-O3`）、`tests/conformance/CTL/CTL-034-bare-do-keeps-entry-value.tz`（規則 `CTL-034`）。
+- W31 との組み合わせ（`while` の後に裸の `do` と最後の式）は、W31 が足した `entry_statements_before_the_first_bind_run_directly` の 8 番目の形が固定している（W31 の経路のまま）。
+
+### 実行したコマンドと結果
+
+- 手順 1 の基準と S1: `tests/fixtures/*`・`examples/*` の `Main.tz` を持つ 182 件、`tests/conformance/` の 288 件、チケットの形 22 件の計 492 プログラムについて、`check --json` と `build --emit llvm -O1 --no-cache`（native・`--target wasm32`）を修正の前後で保存し、`diff -rq` で比べた。差が出たのは新たに受け入れる 7 形（a・e・f・g・r・`let rec` の形・最後の `match` の腕が値の形）だけで、残り 485 プログラムは 1 byte も変わらない（c・s・p・p2・t1 を含む）。
+- `tsuzuri run`（native、`-O0`・`-O3`）: a は標準出力 `0`、g は `s`、r は `y`、適合性テストの形は `42`。どれも `Debug.print` の文字列を標準エラーに出し、終了コード 0。
+- `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+- `cargo nextest run --locked --test suite_frontend computations::`: 32 件通過（新しいテストを含む）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --workspace`（T2）: 3,933 件を実行し、3,929 件通過、4 件失敗、4 件 skip。失敗の 4 件は `suite_numeric` の `tensor_stats`（2 件）と `tensor_codec`（2 件）で、別のセッションの負荷でディスクが飽和していた間の実行である（各 65〜82 秒）。負荷が下がった後の 4 件だけの再実行は、すべて通過した（20 秒）。このチケットの変更（暗黙の計算の検査）とは関係しない。
+- `node scripts/conformance.mjs target/debug/tsuzuri.exe --area CTL`: 34 件通過（`CTL-034` を含む）。`node scripts/check-spec.mjs --require-markers`: ok（274 active、279 tests。`spec/README.md` の表は `--write` で更新）。`node scripts/gen-docs.mjs --check`: 11 ブロック、stale 0。`node scripts/check-cli-docs.mjs`: 4 検査、失敗 0。
+- `Tsuzuri-Reference`: `node scripts/check-docs.mjs docs/expressions/computation-expressions.md docs/stdlib/sys/io.md`: 2 ページ、32 リンク、11 例、native 20 run、すべて通過。
+- この Windows のホストで実行できない `tests/computations.mjs` の全体（ホストの C を `-lm` でリンクする）は実行していない。追加した 3 形は上の `tsuzuri run` で個別に確かめた。CI の Linux の `suites` で確かめる。
+
+### 更新した文書
+
+- `docs/language.md`・`docs/language/04-computation-and-concurrency.md`（「ビルダー名を省略した本体」に、裸の `do` の後の最後の式の扱い。規則の印 `CTL-034`）。
+- `spec/rules/CTL.md`（`CTL-034`）、`spec/README.md`（生成の表）。
+- `Tsuzuri-Reference`: `docs/expressions/computation-expressions.md`（「ビルダー名の省略形」に裸の `do` の規則と `run=42` の例）、`docs/stdlib/sys/io.md`（「終了コードとトップレベル式の評価」の箇条）。
+- `README.md`・`docs/architecture.md`: 変更なし（記述が誤りになる箇所は無い）。
+
+### 変更したファイル
+
+`src/computation.rs`、`src/check.rs`、`src/check/checker_expr.rs`、`tests/computations.rs`、`tests/computations.mjs`、`tests/conformance/CTL/CTL-034-bare-do-keeps-entry-value.tz`、`spec/rules/CTL.md`、`spec/README.md`、`docs/language.md`、`docs/language/04-computation-and-concurrency.md`、`_features/README.md`、`_features/W43-plain-do-in-lambda-returns-unit.md`・`_features/W44-literal-constraint-error-location.md`（W38 へのリンク）、このチケット。

@@ -1422,12 +1422,20 @@ impl Checker<'_> {
 
     /// A body whose known result type no computation builder produces (such as the
     /// `i32` of `def main :: unit -> i32`) runs its IO binds directly instead of building one.
+    /// So does a body in the value position of a last expression that `entry_value` is checking
+    /// (W38): its expected type is that hint, which stands where `unit` stood.
     fn direct_context(&self, expected: Option<&Type>) -> bool {
         let Some(expected) = expected.map(|ty| self.inference.resolve(ty)) else {
             return false;
         };
-        !matches!(expected, Type::Infer(_) | Type::Error)
-            && self.implicit_candidates(&expected, true).is_empty()
+        match expected {
+            Type::Error => false,
+            Type::Infer(_) => self
+                .last_value_hints
+                .iter()
+                .any(|hint| self.inference.resolve(hint) == expected),
+            _ => self.implicit_candidates(&expected, true).is_empty(),
+        }
     }
 
     fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
@@ -1550,6 +1558,42 @@ impl Checker<'_> {
         Ok(typed_block(prefix, result, body.span))
     }
 
+    /// The value of top-level code that ends in an expression and binds nothing (W38): bare `do`s
+    /// are unit statements, so the last expression is the entry's value, unless its type is unit,
+    /// an error or open (no number literal), which keeps the unit statement and `()` of before
+    /// (same IR). The expression is checked against a fresh hint, not against nothing, so that the
+    /// implicit bodies in its value position (the arms of a last `match`) run directly as they
+    /// did when it was checked as a unit statement. Kept out of `implicit_root`'s frame.
+    #[inline(never)]
+    fn entry_value(
+        &mut self,
+        mut prefix: Vec<(Local, TypedExpr)>,
+        value: &Expr,
+        statement: Span,
+        body: Span,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let hint = self.inference.fresh();
+        self.last_value_hints.push(hint.clone());
+        let checked = self.expression(value, Some(&hint));
+        self.last_value_hints.pop();
+        let checked = checked?;
+        let ty = self.inference.resolve(&checked.ty);
+        let unit = matches!(ty, Type::Unit | Type::Error)
+            || (matches!(ty, Type::Infer(_)) && !self.inference.is_numeric_literal(&ty));
+        if !unit {
+            if let Some(expected) = expected {
+                self.same(&checked.ty, expected, value.span)?;
+            }
+            return Ok(typed_block(prefix, checked, body));
+        }
+        self.same(&checked.ty, &Type::Unit, statement)?;
+        let local = self.bind(&ident("_", statement), checked.ty.clone(), false);
+        prefix.push((local, checked));
+        let result = self.expression(&make(ExprKind::Unit, body, 1)?, expected)?;
+        Ok(typed_block(prefix, result, body))
+    }
+
     /// Checks and binds what a computation body does before the statement that needs the builder:
     /// ordinary `let`s, expression statements, and `let rec` groups, whose names are bound
     /// together as in a block (B09). Returns how many statements it took; kept out of
@@ -1636,7 +1680,15 @@ impl Checker<'_> {
         let mut remaining = body.clone();
         let mut assumed_direct = false;
         if builder.is_none() {
-            let count = self.implicit_prefix(body, &mut prefix, false)?;
+            // W38: the last statement of top-level code that ends in an expression is the entry's
+            // value, so the prefix stops before it.
+            let last = if entry {
+                remaining.statements.pop()
+            } else {
+                None
+            };
+            let count = self.implicit_prefix(&remaining, &mut prefix, false)?;
+            remaining.statements.extend(last);
             remaining.statements.drain(..count);
             // W31: top-level code that ends in an expression runs directly when its builder is IO,
             // so the `while`, `for` and `if` statements before its first bind are checked as that
@@ -1688,6 +1740,12 @@ impl Checker<'_> {
                         ..
                     },
                 ] => self.expression(value, expected)?,
+                [
+                    ComputationStatement {
+                        kind: ComputationStatementKind::Expression(value),
+                        span,
+                    },
+                ] if entry => return self.entry_value(prefix, value, *span, body.span, expected),
                 _ => return Err(cannot_infer_builder(body.span)),
             };
             return Ok(typed_block(prefix, result, body.span));

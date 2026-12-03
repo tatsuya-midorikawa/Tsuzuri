@@ -10870,6 +10870,9 @@ struct Checker<'a> {
     next_local: usize,
     normal_loop_depth: usize,
     computation_depth: usize,
+    /// W38: the expected types of the last expressions that `entry_value` is checking. An implicit
+    /// body that takes one of them runs directly, as it does for the `unit` it stood for before.
+    last_value_hints: Vec<Type>,
     /// Operands of keyword `ref` whose type was still unknown; `finish` rejects any that became references.
     undecided_borrows: Vec<(Type, Span)>,
     /// NC20: targets of `op=` whose type was still `Infer` when checked; `finish` rejects non-builtin types.

@@ -248,6 +248,21 @@ int main(int argc, char **argv) {
   cli(["build", entryDir, "--target", "wasm32", "-O3", "-o", entryWasmB]);
   assert.deepEqual(readFileSync(entryWasmA), readFileSync(entryWasmB));
 
+  // W38: bare `do` statements before the last expression of top-level code that binds nothing keep
+  // that expression as the entry's value (an `IO` value runs once), as the same code without `do`.
+  for (const [source, expectedStdout] of [
+    ["let mut n = 0\ndo Debug.print \"w38\"\nn\n", "0\n"],
+    ["do Debug.print \"w38\"\n\"s\"\n", "s\n"],
+    ["do Debug.print \"w38\"\nIO.writeln \"y\"\n", "y\n"],
+  ]) {
+    writeFileSync(entryMain, source);
+    for (const optimization of [0, 3]) {
+      const ran = cli(["run", entryDir, `-O${optimization}`]);
+      assert.equal(ran.stdout.replace(/\r\n/g, "\n"), expectedStdout, source);
+      assert.match(ran.stderr, /w38/, source);
+    }
+  }
+
   const invalid = join(temporary, "invalid");
   mkdirSync(invalid);
   const main = join(invalid, "Main.tz");

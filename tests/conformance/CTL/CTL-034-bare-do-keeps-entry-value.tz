@@ -1,0 +1,6 @@
+let n = 41
+do Debug.print "x"
+n + 1
+
+// rule: CTL-034
+// expect: stdout "42\n"
