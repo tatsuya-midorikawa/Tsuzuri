@@ -323,6 +323,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G53 | [`llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある](G53-llvm-handoff-project-walk-races-with-other-tests.md) | P3 | S | – | todo |
 | G54 | [squash マージのコミット本文に `[skip ci]` が残り、`main` のマージ後ワークフローが起動しない](_completed/G54-squash-merge-body-skips-main-workflows.md) | P1 | S | – | done（`AGENTS.md` の CI 節に手順 5。リポジトリ設定の変更は要承認のまま） |
 | G55 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Document has been closed` により落ちることがある](G55-vsc-integration-document-closed-on-windows.md) | P3 | S | G40, G42 | todo |
+| G56 | [`tests/fast_backend.mjs wasm` の一致検査が、`fixtures/overflow_report` の `tz_tail32` の 5 秒の上限で落ちることがある](G56-fast-wasm-parity-export-timeout.md) | P3 | S | PB05 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
