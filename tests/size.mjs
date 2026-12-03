@@ -45,6 +45,14 @@ const wasmInstance = (file) => {
   return new WebAssembly.Instance(module).exports;
 };
 
+// PB15: a function that the compiler generated has a serial number in its name (`tz.fn.$lambda.12`,
+// `tz.apply.Map.put.$mono.3.0`). The text without the definitions of those functions, and with every name that has
+// a serial number written alike, is what two builds share when one of them merged the equal copies.
+const serial = (name) => name.replaceAll('"', "").split(".").some((part) => /^\d+$/.test(part));
+const withoutGenerated = (ir) => ir
+  .replace(/^define [^\n@]*@("[^"\n]+"|[^\s("]+)\([^\n]*\n(?:(?!\})[^\n]*\n)*\}\n\n?/gm, (block, name) => (serial(name) ? "" : block))
+  .replace(/@("[^"\n]+"|[A-Za-z$._][\w$.-]*)/g, (token, name) => (serial(name) ? "@generated" : token));
+
 const LEVELS = ["-O3", "-Os", "-Oz"];
 const PROJECTS = ["hello", "point", "tzroutines"];
 
@@ -90,16 +98,83 @@ section("the level changes only the inline attribute of the closure functions of
   for (const level of ["-O1", "-O2"]) assert.equal(emit(level), speed, `${level} emits what -O3 emits`);
   // -O0 and the size levels leave the inlining of closures to the compiler.
   const plain = speed.replace(closureDefine, (line) => line.replace(" alwaysinline", ""));
-  for (const level of ["-O0", "-Os", "-Oz"]) {
+  for (const level of ["-Os", "-Oz"]) {
     const ir = emit(level);
     assert.equal(forced(ir).length, 0, `${level} leaves the inlining of closures to the compiler`);
     assert.equal(ir, plain, `${level}: nothing else differs from -O3`);
   }
-  // WebAssembly never has the attribute, so its IR is the same at every level.
+  // PB15: -O1 and above keep one definition of the generated functions that are equal, and -O0 keeps every copy.
+  const unoptimized = emit("-O0");
+  assert.equal(forced(unoptimized).length, 0, "-O0 leaves the inlining of closures to the compiler");
+  assert.equal(withoutGenerated(unoptimized), withoutGenerated(plain), "-O0: nothing but the copies of generated functions differs from -O3");
+  // WebAssembly never has the attribute, so its IR is the same at every level but for those copies.
   const wasm = ["--target", "wasm32"];
   const reference = emit("-O3", wasm);
   assert.equal(forced(reference).length, 0, "WebAssembly never forces closures inline");
-  for (const level of ["-O0", "-Os", "-Oz"]) assert.equal(emit(level, wasm), reference, `wasm32 ${level}`);
+  for (const level of ["-Os", "-Oz"]) assert.equal(emit(level, wasm), reference, `wasm32 ${level}`);
+  assert.equal(withoutGenerated(emit("-O0", wasm)), withoutGenerated(reference), "wasm32 -O0");
+});
+
+section("-O1 and above keep one definition of equal generated functions, and every level prints the same (PB15)", () => {
+  // Two pairs of lambdas with one body each (one pair captures), and `Array.length` over two records of one layout.
+  const library = [
+    "record Meters { value: i64 }",
+    "record Seconds { value: i64 }",
+    "",
+    "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x",
+    "",
+    "export def run :: i64 -> i64 = \\seed ->",
+    "    let meters = [Meters { value: seed }, Meters { value: seed + 1 }]",
+    "    let seconds = [Seconds { value: seed }]",
+    "    let offset = seed % 7",
+    "    let one = apply (\\x -> x + 1) seed",
+    "    let two = apply (\\y -> y + 1) one",
+    "    let three = apply (\\x -> x * 3 + offset) two",
+    "    let four = apply (\\y -> y * 3 + offset) three",
+    "    Array.length meters * 1000 + Array.length seconds * 100 + four",
+    "",
+  ].join("\n");
+  // The library is the WebAssembly module, which imports nothing; the program prints `run 5`.
+  const project = join(directory, "merged");
+  const program = join(directory, "merged-main");
+  for (const [root, source] of [[project, library], [program, `${library}\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (run 5))\n    0\n`]]) {
+    mkdirSync(root);
+    writeFileSync(join(root, "Main.tz"), source);
+  }
+  const reference = (seed) => {
+    const offset = seed % 7n;
+    const two = seed + 1n + 1n;
+    const four = (two * 3n + offset) * 3n + offset;
+    return 2n * 1000n + 1n * 100n + four;
+  };
+  const emit = (...args) => {
+    const output = join(directory, `ir${counter++}.ll`);
+    tsuzuri(["build", project, ...args, "--emit", "llvm", "-o", output]);
+    return readFileSync(output, "utf8");
+  };
+  const lambdas = (ir) => (ir.match(/^define internal [^\n@]*@tz\.fn\.\$lambda\.\d+\(/gm) ?? []).length;
+  const lengths = (ir) => (ir.match(/^define internal [^\n@]*@tz\.fn\.Array\.length\.\$mono\.\d+\(/gm) ?? []).length;
+  // `-O0` is not optimized and keeps every copy; so does `-g`, for the lines of each lambda.
+  for (const target of [[], ["--target", "wasm32"]]) {
+    const every = emit("-O0", ...target);
+    assert.equal(lengths(every), 2, `${target.join(" ")} -O0 has an instance for each record`);
+    if (target.length === 0) {
+      const debug = emit("-g");
+      assert.deepEqual([lambdas(debug), lengths(debug)], [lambdas(every), lengths(every)], "-g keeps every copy");
+    }
+    // One lambda of each of the two pairs and one of the two instances are gone.
+    for (const level of ["-O1", "-O2", "-O3", "-Os", "-Oz"]) {
+      const ir = emit(level, ...target);
+      assert.deepEqual([lambdas(every) - lambdas(ir), lengths(ir)], [2, 1], `${target.join(" ")} ${level} keeps one definition of each`);
+      assert.equal(emit(level, ...target), ir, `${target.join(" ")} ${level} is deterministic`);
+    }
+  }
+  for (const level of ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"]) {
+    const native = execute(build(program, [level]));
+    assert.deepEqual([native.status, native.stdout], [0, `${reference(5n)}\n`], `native ${level}`);
+    const exports = wasmInstance(build(project, ["--target", "wasm32", level], ".wasm"));
+    for (const seed of [0n, 5n, 13n, 1000003n]) assert.equal(exports.tz_run(seed), reference(seed), `wasm32 ${level} run(${seed})`);
+  }
 });
 
 section("size builds are deterministic and the cache keeps the levels apart", () => {

@@ -4085,6 +4085,18 @@ fn build_complete_keyed(
         .map(crate::overflow::Scope::sites)
         .unwrap_or_default();
     drop(overflow);
+    // PB15: one module that Clang optimizes holds one definition of the generated functions that are equal. A
+    // build with debug information keeps every copy, so that each has the lines of its own source (D3). `-O0` is
+    // not optimized, and the units of `--lto thin` (and of a `-O0` build that is cut into units) merge the copies
+    // themselves.
+    if options.optimization != OptLevel::O0
+        && !options.debug_info
+        && options.lto == LtoMode::Full
+        && !(options.emit == Emit::Header || options.emit.is_kernel())
+        && let Some(merged) = llvm::deduplicate_generated_functions(&text)
+    {
+        text = merged;
+    }
     // The attribute that forces known closures to inline (PM02) is for `-O1` to `-O3`; the other levels
     // leave the inlining to the compiler.
     if want_suppress_closure_inlining && !closure_inlining_suppressed {
