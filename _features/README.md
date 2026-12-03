@@ -262,7 +262,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F13 | [アロケーターの差し替え・確保統計・freestanding 出力](_completed/F13-custom-allocators.md) | P2 | L | (F11), (E12), (E14) | done |
 | F14 | [構造的な性能表明（確保数のテスト用 API と `bench` の確保数）](_completed/F14-structural-performance-assertions.md) | P1 | L | F13, G18 | done（Phase 1・2・3） |
 | F15 | [逐次と同一の結果を保証するデータ並列（`Monoid` の還元・純粋性・提案だけの自動化）](_completed/F15-sequential-equivalent-data-parallel.md) | P3 | L | (A19), (G22), (G26) | done（全 Phase。`--report parallel` と KG の facts の `parallel`） |
-| F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | todo |
+| F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | done（計測の結果、ヒントを表引きの整数リダクションの `for` にだけ残した（D1 の (b)）。`while`・自己末尾呼び出し・配列を読む本体・算術だけのリダクションには付けない。LLVM が展開しない構成（`--overflow-report`、PGO、`--lto thin`、bitcode）でも付けず、インライン化の後にしか分からない残りにだけ Clang の `-Wno-pass-failed` を渡す。`match_dispatch` の時間は変わらない） |
 
 ### G. ツール・開発体験
 
@@ -1426,12 +1426,12 @@ NC09・NC10・NC11 の実装中（PR #153）に見つけ、その PR では書�
 | チケット | 種別 | 概要 |
 | --- | --- | --- |
 | [G46](_completed/G46-formatter-elif-after-else-less-if.md) | 不具合 | `if`／`elif` の枝の最後の文が `else` のない `if`（`if let` を含む）で、その直後が外側の `elif` だと、`tsuzuri fmt` が `E2000`（`formatter would change program semantics`）でファイル全体を拒否する。直後が `else` なら通る。`else`・`elif` の持ち主の決め方（`Hints::else_owners`）を直す（done） |
-| [F16](F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | 不具合 | 代入が 1 つの `while`、自己末尾呼び出しの reduction、境界検査の残る添字の `for` に `llvm.loop.unroll.enable` が付き、LLVM が展開できないと Clang が `loop not unrolled` を標準エラーへ出す（既定の `-O3` の `build`・`run`。`tsuzuri test --doc std -O3` では 40 行）。先にヒントの効果を測り、効果が無ければヒントをやめる |
+| [F16](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | 不具合 | 代入が 1 つの `while`、自己末尾呼び出しの reduction、境界検査の残る添字の `for` に `llvm.loop.unroll.enable` が付き、LLVM が展開できないと Clang が `loop not unrolled` を標準エラーへ出す（既定の `-O3` の `build`・`run`。`tsuzuri test --doc std -O3` では 40 行）。ヒントの効果を測り、表引きの整数リダクションにだけ残した（done） |
 
 ### 進め方
 
 - G46 と F16 は互いに独立で、順を問わない。
-- F16 は計測（手順 1）が先で、その結果でヒントをやめるか条件を狭めるかが決まる。`benchmarks/` の 19 個のうち 9 個のプログラムがヒントを持つ。
+- F16 は計測（手順 1）が先で、その結果でヒントをやめるか条件を狭めるかが決まる（計測の結果、条件を狭めて残した。記録は F16 の「実装記録」と [docs/benchmarks.md](../docs/benchmarks.md#展開ヒントの対象f16)）。
 - 同じ作業で見つけたもののうち、Tsuzuri-Reference の網羅検査の未同期（`Linalg` のページ、`Tensor` の 140 関数、`ExternAddr`、`ZUtf8String`、`W1011`、`--framework`・`--rpath`）は、`_features/` のチケットではなく Tsuzuri-Reference の側の作業なので起票していません（Tsuzuri-Reference の PR #5 の説明に一覧があります）。
 
 ## 追加チケット（2026-11-29。単一結果の並行ジョブハンドル `Job<'a>`：案 C + `Job<'a>`）

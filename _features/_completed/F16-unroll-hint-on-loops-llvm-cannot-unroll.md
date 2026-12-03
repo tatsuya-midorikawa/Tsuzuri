@@ -6,13 +6,13 @@
 | 優先度 | P3（修正。ビルドは成功し、プログラムの結果も変わらない。ただし、該当するループを 1 つ持つだけで、既定の `-O3` の `build`・`run`・`test` の標準エラーへ Clang の警告が出る。該当するのは、代入が 1 つの `while`、自己末尾呼び出しの reduction、境界検査の残る添字の `for` で、どれもふつうに書く形である。利用者は自分の誤りと区別できず、位置も `<unknown>:0:0` で原因の行が分からない。std の中にも該当するループがあり、`tsuzuri test --doc std -O3` は 40 行の警告を出す） |
 | 規模 | M（先にヒントの効果を測る。その結果で、ヒントをやめるか、付ける条件を狭めて残りの警告を止めるかが決まる。`src/llvm/emitter_expr.rs` の `hint_loop`、場合により `src/driver.rs` の Clang の引数、Rust のテスト、生成コードの比較、文書 2〜3 か所） |
 | 依存 | – |
-| 後続 | [PR09](../../_perfs/PR09-table-lookup-reduction-unroll-without-forced-hint.md)（`match_dispatch` を強制ヒントなしで展開させる） |
-| 状態 | done（2026-12-03。D1 は (a): ヒントを廃止した。計測と判断は「実装記録」） |
+| 後続 | – |
+| 状態 | done（2026-12-03。D1 は (b): ヒントを表引きの整数リダクションの `for` にだけ残した。計測と判断は「決定事項」と「実装記録」） |
 | 起票 | 2026-11-28（[NC09](NC09-fft-and-polynomial.md) と [NC11](NC11-tensor-codec-and-io.md) の実装中に、std の新しいループで当たり、その PR（#153）ではループの書き方を変えて避けた。利用者の依頼「作業中に見つけた既存の不具合 2 件は `_features/` にチケットを起票」で起票。`main` の `7252006b` で再現） |
 | 承認 | 不要（LLVM が実行できない変換の要求をやめる修正。言語の意味・診断・プログラムの結果は変えない。ヒントをやめるか条件を狭めるかは、手順 1 の計測で決める（D1）。遅くなる種目が残る場合は停止条件 S1） |
 | 改善する劣位 | 不具合: 正しいプログラムのビルドが、利用者に直せない Clang の警告を出す。std と利用者のコードが、警告を避けるためだけにループを書き換えている（`std/Fft.tz` の `doubled_to`、`std/TensorCodec.tz`） |
 | 手本にする既存実装 | `src/llvm/emitter_expr.rs` の `FunctionEmitter::hint_loop`（条件: 小さい本体・代入が 1 つ・整数の reduction・チャンネルを待たない・境界検査が消えていない）、その呼び出し元（`src/llvm_control.rs` の `while_loop` と 3 つの `for` の形、`src/llvm/emitter_expr.rs` の自己末尾呼び出しの 2 か所）、`tests/control.rs` の `control_lowering_is_direct_and_tail_calls_stay_loops`、`tests/bounds_checks.rs` の `unroll_hint_is_dropped_only_where_a_guard_was_removed`（F12） |
-| 主な影響ファイル | `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `src/driver.rs`・`src/test_runner.rs`（設計の (b) を採ったときだけ）, `tests/control.rs`, `tests/bounds_checks.rs`, `tests/control.mjs`, `tests/tensor_io.mjs`（警告の検査のコメント）, `docs/architecture.md`（`hint_loop` の 2 か所の記述）, `docs/benchmarks.md`, `std/Fft.tz`（コメント）, `_features/README.md`, `_perfs/README.md`（PR09 の起票） |
+| 主な影響ファイル | `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `src/driver.rs`・`src/test_runner.rs`（設計の (b) を採ったときだけ）, `tests/control.rs`, `tests/bounds_checks.rs`, `tests/control.mjs`, `tests/tensor_io.mjs`（警告の検査のコメント）, `docs/architecture.md`（`hint_loop` の 2 か所の記述）, `docs/benchmarks.md`, `std/Fft.tz`（コメント）, `_features/README.md` |
 
 ## 実装者向け早見
 
@@ -146,6 +146,11 @@ warning: <unknown>:0:0: loop not unrolled: the optimizer was unable to perform t
 
 ## 決定事項
 
-- **D1（既定案）**: まず測り、ヒントの効果が「差なし」ならヒントをやめる（設計の (a)）。効果のある種目があるときだけ、LLVM が展開できる形に条件を狭めて残す（(b)）。今の記録には、ヒントで速くなった種目の値が無い。
-- **D2（既定案）**: `-Wno-pass-failed` だけで警告を隠さない。展開できないと分かっているループ（`while`・自己末尾呼び出し・検査の分岐を持つ本体）のヒントは消す。フラグは、(b) を採ったときに、インライン化の後にしか分からない残りに対してだけ足す。
-- **D3（既定案）**: `std/Fft.tz`・`std/TensorCodec.tz` の回避の書き方は戻さない。戻しても結果は同じで、検査をやり直す費用だけがかかる。
+- **D1（決定: (b)。2026-12-03）**: 起票時の既定案は「まず測り、ヒントの効果が『差なし』ならヒントをやめる（設計の (a)）。効果のある種目があるときだけ、LLVM が展開できる形に条件を狭めて残す（(b)）」。計測（「実装記録」の表）で、ヒントは `control` の `match_dispatch` を約 1.6 倍速くしていた（ヒントなしは C・C++ の参照実装と同じ時間、ヒントありは Rust と同じ時間）。ほかの 15 種目は差なしだった。したがって (b) を採り、ヒントを `match_dispatch` の形（i64 の刻み ±1 の範囲 `for`、本体が小さい、代入が 1 つの整数リダクション、本体と直接の呼び出し先がトラップもループもしない整数の節だけ、整数の `match` を 1 つ以上含む）にだけ残した。`while`、自己末尾呼び出し、刻みが ±1 でない `for`、狭いカウンター、配列の読み取りや除算を含む本体には付けない。算術だけのリダクションは、ヒントがベクトル化を妨げて 1.3〜4.0 倍遅くしていたので、対象から外した。
+  - 条件を満たすループでも LLVM が必ず展開に失敗する構成が 2 種類あり、その構成ではヒントを付けない（フラグで隠さない。D2）。① 整数オーバーフローの報告（`--overflow-report`。`tsuzuri test` の既定）: wasm32 で、計装した表引きのループが展開されない（再現: 「実装記録」の X3 を `build --overflow-report --target wasm32 --emit object -O3`。`tsuzuri test --target wasm32 -O1`〜`-O3` も同じ）。emitter は `overflow::Scope` の有無で判断する。② プロファイル（`--profile-generate`・`--profile-use`）: Clang が足すカウンターを持つループは native でも wasm32 でも展開されない（再現: X3 を `build --profile-generate DIR -O3`。PR07 の記録でも、PGO のビルドの `match_dispatch` は展開されていない）。driver が `llvm::NoUnrollHints` の scope に入る。
+  - ヒントを全廃する案（(a)）も実装して測った。警告は原理的に出なくなるが、`match_dispatch` が 0.625 倍（時間は約 1.6 倍）に悪化するので採らない（停止条件 S1 には当たらない: 上の条件で `match_dispatch` のループを残せた）。
+- **D2（決定。2026-12-03）**: 起票時の既定案のとおり、`-Wno-pass-failed` だけで警告を隠さない。展開できないと分かっているループ（`while`・自己末尾呼び出し・検査の分岐を持つ本体）と、展開されないと分かっている構成（D1 の ①・②）のヒントは消した。そのうえで、インライン化の後にしか分からない残り（例: 表引きの関数が 40 通りの式を返すと、インライン化後の本体が大きくなり、LLVM は native でも wasm32 でも展開しない。「実装記録」の B2）に対してだけ、プログラムの IR をコンパイルする Clang に `-Wno-pass-failed` を渡す（`driver::UNROLL_REPORT_OFF`。`src/driver.rs` の 3 か所と `src/test_runner.rs` の最適化する 3 か所）。
+  - このフラグは、thin LTO のリンク時とホスト側でリンクする bitcode の報告には届かない（再現: 修正前のコンパイラで「目的」のプログラムを `build --lto thin -O3`。Clang に `-Wno-pass-failed` を足しても 1 行出る）。そのため、`--lto thin` と `--emit bitcode` のビルドではヒントを付けない（driver が `llvm::NoUnrollHints` に入る）。この 2 つのビルドでは、`match_dispatch` の形のループはヒントなしの時間になる。
+- **D3（決定。既定案のとおり）**: `std/Fft.tz`・`std/TensorCodec.tz` の回避の書き方は戻さない。戻しても結果は同じで、検査をやり直す費用だけがかかる。`std/Fft.tz` の `doubled_to` のコメントから、古くなった理由（「コンパイラが代入 1 つのループに展開を求める」）だけを消した。
+
+@@RECORD@@
