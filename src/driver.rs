@@ -3515,9 +3515,8 @@ pub fn finish_pre_analysis_build(
     match &dwarf_sidecar {
         // PB23: a `.dwarf` of an earlier build is no output of this one.
         Some(stale) if debug_map => {
-            let staging = temporary.path.clone();
-            debug_map::publish_without_sidecar(stale, &staging, || {
-                publish_outputs(project, &artifact, output, &sidecars, &mut temporary)
+            debug_map::publish_without_sidecar(stale, &mut temporary, |temporary| {
+                publish_outputs(project, &artifact, output, &sidecars, temporary)
             })?;
         }
         _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
@@ -6226,9 +6225,8 @@ fn build_complete_keyed(
     match &dwarf_sidecar {
         // PB23: a `.dwarf` of an earlier build is no output of this one.
         Some(stale) if debug_map => {
-            let staging = temporary.path.clone();
-            debug_map::publish_without_sidecar(stale, &staging, || {
-                publish_outputs(project, &artifact, output, &sidecars, &mut temporary)
+            debug_map::publish_without_sidecar(stale, &mut temporary, |temporary| {
+                publish_outputs(project, &artifact, output, &sidecars, temporary)
             })?;
         }
         _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,

@@ -16,9 +16,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use super::io_error;
+use super::{TemporaryDirectory, driver_error_of, io_error};
 use crate::cache::CachedArtifact;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
 
 /// The name of the record in an entry of the whole-build cache, in the place of `dwarf`.
 pub(super) const OBJECTS: &str = "objects";
@@ -86,14 +86,15 @@ pub(super) fn usable<'a>(cached: &CachedArtifact, expected: impl Iterator<Item =
 
 /// Runs `publish` without the `.dwarf` that an earlier build without `--debug-map` left beside the output: it
 /// describes another executable, and a debugger that is told to read it (`target symbols add`) refuses it. The file
-/// waits in `staging` (the temporary directory of the build, beside the output, which goes with the build) and
-/// returns when the publication fails, so that the outputs of the earlier build stay as they were.
+/// waits in the temporary directory of the build (beside the output, and gone with the build) and returns when the
+/// publication fails, so that the outputs of the earlier build stay as they were. When it cannot return either, the
+/// temporary directory stays and the error names it, as `publish_outputs` does for the sidecars that it restores.
 pub(super) fn publish_without_sidecar(
     sidecar: &Path,
-    staging: &Path,
-    publish: impl FnOnce() -> Result<(), Diagnostic>,
+    temporary: &mut TemporaryDirectory,
+    publish: impl FnOnce(&mut TemporaryDirectory) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
-    let aside = staging.join("stale-sidecar");
+    let aside = temporary.path.join("stale-sidecar");
     let moved = match fs::symlink_metadata(sidecar) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(io_error("inspect stale debug sidecar", sidecar, error)),
@@ -111,11 +112,21 @@ pub(super) fn publish_without_sidecar(
             true
         }
     };
-    let published = publish();
-    if published.is_err() && moved {
-        let _ = fs::rename(&aside, sidecar);
+    let Err(error) = publish(temporary) else {
+        return Ok(());
+    };
+    if moved && let Err(restore_error) = fs::rename(&aside, sidecar) {
+        temporary.keep();
+        return Err(driver_error_of(
+            DiagnosticKind::OutputPublicationFailed,
+            format!(
+                "output publication failed ({}) and the debug sidecar of the earlier build could not be restored ({restore_error}); recovery files remain in '{}'",
+                error.message,
+                temporary.path.display()
+            ),
+        ));
     }
-    published
+    Err(error)
 }
 
 #[cfg(test)]
@@ -143,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_record_dies_when_an_object_is_removed_or_written_again() {
-        let directory = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let directory = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
         let objects = [directory.path.join("a"), directory.path.join("b")];
         for object in &objects {
             fs::write(object, b"object").unwrap();
@@ -187,25 +198,24 @@ mod tests {
 
     #[test]
     fn a_stale_sidecar_goes_with_the_publication_and_returns_when_it_fails() {
-        let directory = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
-        let staging = directory.path.join("staging");
-        fs::create_dir(&staging).unwrap();
+        let directory = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let mut staging = TemporaryDirectory::new(&directory.path).unwrap();
         let sidecar = directory.path.join("app.dwarf");
-        let failure = || {
-            Err(crate::driver::driver_error_of(
-                crate::diagnostic::DiagnosticKind::ExternalToolFailed,
+        let failure = |_: &mut TemporaryDirectory| {
+            Err(driver_error_of(
+                DiagnosticKind::ExternalToolFailed,
                 "the publication failed",
             ))
         };
         // Nothing to take away.
-        publish_without_sidecar(&sidecar, &staging, || Ok(())).unwrap();
-        assert!(publish_without_sidecar(&sidecar, &staging, failure).is_err());
+        publish_without_sidecar(&sidecar, &mut staging, |_| Ok(())).unwrap();
+        assert!(publish_without_sidecar(&sidecar, &mut staging, failure).is_err());
         assert!(!sidecar.exists());
 
         fs::write(&sidecar, b"earlier").unwrap();
-        assert!(publish_without_sidecar(&sidecar, &staging, failure).is_err());
+        assert!(publish_without_sidecar(&sidecar, &mut staging, failure).is_err());
         assert_eq!(fs::read(&sidecar).unwrap(), b"earlier");
-        publish_without_sidecar(&sidecar, &staging, || {
+        publish_without_sidecar(&sidecar, &mut staging, |_| {
             assert!(!sidecar.exists());
             Ok(())
         })
@@ -216,13 +226,34 @@ mod tests {
         fs::create_dir(&sidecar).unwrap();
         let mut published = false;
         assert!(
-            publish_without_sidecar(&sidecar, &staging, || {
+            publish_without_sidecar(&sidecar, &mut staging, |_| {
                 published = true;
                 Ok(())
             })
             .is_err()
         );
         assert!(!published && sidecar.is_dir());
+        fs::remove_dir(&sidecar).unwrap();
+
+        // The publication fails and the sidecar cannot return (something that is not empty took its place): the
+        // file stays in the temporary directory, which stays, and the error says where.
+        fs::write(&sidecar, b"earlier").unwrap();
+        let error = publish_without_sidecar(&sidecar, &mut staging, |staging| {
+            fs::create_dir(&sidecar).unwrap();
+            fs::write(sidecar.join("occupied"), b"").unwrap();
+            failure(staging)
+        })
+        .unwrap_err();
+        assert!(
+            error.message.contains("the publication failed")
+                && error.message.contains("could not be restored")
+                && error.message.contains(&staging.path.display().to_string()),
+            "{}",
+            error.message
+        );
+        let kept = staging.path.join("stale-sidecar");
+        drop(staging);
+        assert_eq!(fs::read(&kept).unwrap(), b"earlier");
         directory.close().unwrap();
     }
 }
