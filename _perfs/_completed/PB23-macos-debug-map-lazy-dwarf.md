@@ -117,6 +117,68 @@ macOS 上でのデバッグ情報付きビルド（`-g`）から毎回の全量 
 - LLDB デバッグ機能（ブレークポイント・行移動・型／値フォーマッタ）に一切の劣化がないこと。
 - T1・T2 がすべて通ること。
 
+## 実装結果（2026-12-03）
+
+### 実装した内容
+
+- `tsuzuri build <入力> -g -O0 --debug-map`（macOS の `--emit exe`）: `TSUZURI_CODEGEN_UNITS` の値によらず codegen unit に分割し（`build_complete` の `codegen_mode`）、全 unit が unit の cache にあるとき（`units::Built::cached`。検証して読んだ項目と、このビルドが書いた項目）、`<cache>/units/<鍵>/artifact` を `objects.rsp` に書いてリンクする。`dsymutil` を実行せず、`.dwarf` を公開しない。同じ出力先の以前の `.dwarf` は削除する。
+- whole-build cache の項目は `dwarf` の代わりに `objects`（object ごとの `mtime` とパス。`src/driver/debug_map.rs`）を持ち、`build_complete` と `lookup_pre_analysis_cache`（PB17）は、全 object が記録どおりの間だけ使う。そうでない項目は `BuildCache::remove` で外してビルドし直す。
+- 全 unit を cache に持てないビルド（`-O0` 以外、`--no-cache`、cache を開けない、codegen unit の対象外、警告や競合で cache に入らなかった unit）は、従来どおり `dsymutil` と `.dwarf`。
+- `-g` なし・`--emit exe` 以外・Mach-O 以外は `E2000`（`option_requires_build`）、`build` 以外は `E2000`（`option_invalid_for_command`）。`BuildOptions::debug_map` は偽のとき `Debug` に現れないので、オプションなしのビルドの鍵は変わらない。
+- Mach-O 以外の `-g`、オプションなしの macOS の `-g`、`--emit app`・`shared`、`run`・`test` の出力と経路は変えていない。
+
+### 計測（参考値。負荷のある共有機）
+
+Apple M1 Max、`cargo build --release` のコンパイラ、合成プロジェクトの `build -O0 -g --no-kg`、project ごとに空の cache、`TSUZURI_TIME_PASSES=1`（ms）。load は 1 分の load average。記録は `target/perf/PB23-before/release.json`・`target/perf/PB23-after/interleaved.json`（追跡外）、表と条件は [docs/benchmarks.md](../../docs/benchmarks.md#macos-の--g-ビルドの-debug-mappb232026-12-03)。
+
+手順 1（変更前のコンパイラ。初回と、1 モジュールの本体の編集後の 5 回の中央値）:
+
+| モジュール | `TSUZURI_CODEGEN_UNITS` | 初回 total | うち `tool.dsymutil` | 編集後 total | うち `tool.dsymutil` | 編集後の割合 | load |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 分割しない（既定） | 883 | 34 | 497 | 35 | 7.1% | 38 |
+| 10 | `split` | 1,292 | 91 | 512 | 87 | 17.1% | 38 |
+| 200 | 分割しない（既定） | 3,393 | 103 | 2,950 | 100 | 3.4% | 34 |
+| 200 | `split` | 4,467 | 416 | 2,336 | 505 | 21.6% | 34 |
+| 1,000 | 分割しない（既定） | 18,094 | 377 | 16,454 | 389 | 2.4% | 54 |
+| 1,000 | `split` | 17,633 | 1,617 | 10,203 | 1,507 | 14.8% | 47 |
+
+前後比較（1 モジュールの本体の編集後。3 つのビルドを 1 サンプルの中で順に実行した 7 回の中央値）:
+
+| モジュール | ビルド | total | `tool.dsymutil` | `tool.clang` | `units` | `cache` | 実行ファイル | `.dwarf` | load |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 変更前・`split` | 525 | 103 | 112 | 42 | 93 | 257,304 | 138,552 | 202 |
+| 10 | 変更後・`split`（オプションなし） | 735 | 136 | 136 | 47 | 94 | 257,272 | 138,552 | 202 |
+| 10 | 変更後・`--debug-map` | 502 | 0 | 118 | 40 | 79 | 258,648 | なし | 202 |
+| 200 | 変更前・`split` | 3,022 | 645 | 161 | 344 | 233 | 2,623,016 | 2,119,064 | 151 |
+| 200 | 変更後・`split`（オプションなし） | 2,987 | 644 | 142 | 338 | 244 | 2,622,808 | 2,119,064 | 154 |
+| 200 | 変更後・`--debug-map` | 2,360 | 0 | 170 | 444 | 266 | 2,634,072 | なし | 154 |
+| 1,000 | 変更前・`split` | 15,079 | 3,525 | 214 | 1,203 | 760 | 12,316,824 | 9,948,135 | 106 |
+| 1,000 | 変更後・`split`（オプションなし） | 15,655 | 4,229 | 257 | 1,003 | 817 | 12,315,816 | 9,948,135 | 101 |
+| 1,000 | 変更後・`--debug-map` | 10,971 | 0 | 216 | 931 | 685 | 12,368,200 | なし | 89 |
+
+| モジュール | 変更後・`split` ／ 変更前・`split` | `--debug-map` ／ 変更後・`split` | 初回: 変更後・`split` | 初回: `--debug-map` |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 1.399 | 0.683 | 1,390 | 1,292 |
+| 200 | 0.988 | 0.790 | 5,104 | 4,009 |
+| 1,000 | 1.038 | 0.701 | 22,258 | 19,413 |
+
+- 受け入れ条件「1,000 モジュールの 1 モジュール編集後の再ビルドで `dsymutil` の時間が消え、再ビルドが短くなる」: `tool.dsymutil` は 4,229 → 0 ms、total はオプションなしの分割ビルドの 0.70 倍（200 モジュールは 0.79 倍）。10 モジュールは差を読めない（同じコードの比が 1.40）。
+- 早見の「リンク数十 ms のみ」「`-g` なしと同等」には届かない。残りはフロントエンド（`emit`・`check`）と unit の cache の読み書きである。hit した unit を一時ディレクトリへ複写する処理は残した（`--debug-map` では使わない。除くには `compile_split_units` の引数を増やす必要があり、今回の差分に入れていない）。
+- 測っていないもの: 静かな機械での値、x86-64 の Mac、`--backend fast` との組み合わせ、LLDB がブレークポイントで止まるまでの時間。
+
+### 検証
+
+- S1: `node tests/debugger.mjs`（macOS では全検査を `.dwarf` と `--debug-map` の 2 回実行する。ブレークポイント、ステップ実行、`tsuzuri_lldb.py` の record・union・niche・list・`Vec`・`Map`・`Set`・関数値・匿名共用体の表示）が通った。`--debug-map` の回は `target symbols add` を使わない。
+- S2・テスト計画: `node tests/codegen_units.mjs` の C19（debug map の object が unit の cache の項目であること、DWARF の関数の一覧が `.dwarf` のビルドと一致すること（`llvm-dwarfdump`）、無変更の再ビルドが cache から復元されること、unit の項目を消した後・`mtime` を変えた後・編集の後の再リンクとその後の復元、以前の `.dwarf` の削除、`--trap-info`、`--no-cache` と `-O1` で `.dwarf` に戻ること、Mach-O 以外での `E2000`）を含む 29 件が通った。
+- Rust: `src/driver/debug_map.rs`（記録と生存確認）、`src/cache.rs`（`objects` の項目、`artifact_path` の `mtime` の不変、`remove`）、`src/main.rs`（旗の解析と誤り、鍵の不変）の単体テスト。
+- T2 の結果は PR の説明に記録する。
+
+### 変更したファイル
+
+- 実装: `src/driver.rs`, `src/driver/debug_map.rs`（新規）, `src/driver/units.rs`, `src/cache.rs`, `src/main.rs`
+- テスト: `tests/codegen_units.mjs`, `tests/debugger.mjs`
+- 文書: `docs/language.md`, `docs/language/01-overview-and-declarations.md`, `docs/architecture.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/benchmarks.md`, `README.md`, `_features/GUIDE.md`（D-55）, `_perfs/README.md`, `_perfs/PB26-debug-map-for-vscode-test-runner-and-run.md`（起票）。`Tsuzuri-Reference` は `docs/compiler/debugging.md`・`options.md`・`cli.md`。
+
 ## 落とし穴
 
 - **Apple `ld` のオブジェクト mtime 検証**: Apple `ld` は `N_OSO` に `.o` のパスだけでなく **リンク時点の `.o` の `mtime`** も記録し、LLDB は `.o` の現在の `mtime` が記録値と一致しないと「object file time mismatch」警告を出して DWARF を無視する！したがって **unit キャッシュの使用時刻更新（`UNIT_TOUCH_MS`）で `.o` ファイル自体の `mtime` を書き換えてはならない**（使用時刻はメタデータ JSON 側だけで管理し、`.o` 本体ファイルの `mtime` は生成時から不変に保つこと！現在の `BuildCache` が `meta.json` を更新しているか `.o` を touch しているか必ず確認する）。
