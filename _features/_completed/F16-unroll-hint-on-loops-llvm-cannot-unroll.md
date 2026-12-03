@@ -215,6 +215,6 @@ B2 は、X3 の `weight` を 2 引数にして 40 通りの式（`| k -> n * (7k
 
 - 「現状」の u1・u2・u5・u6・x: 修正後は、`--emit llvm -O3` の IR にヒントが無く、`build -O0`〜`-O3`、wasm32 の `-O3`、x の `run -O3`・`build --lto thin -O3`（native と wasm32）で 0 行。u7・u8（算術だけのリダクション）もヒントが無くなった。
 - `tsuzuri test --doc std -O3`: 1548 passed; 0 failed; 0 ignored。標準エラーの `loop not unrolled` は 40 行から 0 行。
-- `tests/fixtures`・`examples`・`benchmarks` の `--emit llvm -O1`（native と wasm32）: 修正前後の差は、ヒントとそのメタデータ、メタデータと番号付きの定数（`@tz.literal.N`・`@tz.match.table.N` など）の番号だけ（ビルドできる 390 通りが一致。どちらのコンパイラでもビルドできない 100 通りは、単体でビルドする形でない fixture と、wasm32 が対象外のプログラム）。
-- 追加・変更したテスト: `tests/control.rs` の `unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll`（ヒントが付く 4 形、付かない 15 形、`NoUnrollHints` の scope）、`tests/bounds_checks.rs` の `a_loop_that_reads_an_array_has_no_unroll_hint`、`tests/control.mjs`（7 つのプログラムを `-O0`〜`-O3` の native と wasm32 でビルドして警告が無いこと、IR のヒントの有無、wasm32 のオーバーフローの報告）。修正前のコンパイラでは `tests/control.mjs` が `While -O1` で失敗する。
+- `tests/fixtures`・`examples`・`benchmarks` の `--emit llvm -O1`（native と wasm32）: 修正前後の差は、ヒントとそのメタデータ、メタデータと番号付きの定数（`@tz.literal.N`・`@tz.match.table.N` など）の番号だけ（ビルドできる 390 通りが一致。どちらのコンパイラでもビルドが失敗する 100 通りは比べていない）。
+- 追加・変更したテスト: `tests/control.rs` の `unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll`（ヒントが付く 4 形、付かない 16 形、`NoUnrollHints` の scope）、`tests/bounds_checks.rs` の `a_loop_that_reads_an_array_has_no_unroll_hint`、`tests/control.mjs`（7 つのプログラムを `-O0`〜`-O3` の native と wasm32 でビルドして警告が無いこと、IR のヒントの有無、wasm32 のオーバーフローの報告）。修正前のコンパイラでは `tests/control.mjs` が `While -O1` で失敗する。
 - Tsuzuri-Reference: 展開ヒントと `loop not unrolled` の記述は無く、同期は不要（`grep -rnE "unroll|展開ヒント|loop not" docs/` が 0 件）。`docs/language.md` にも該当する記述は無い。

@@ -494,16 +494,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     lookups(value, module, inlined)
                 }
                 Assign(..) | Block { .. } => all(false, expression.children(), module, inlined),
-                Match { value, arms, .. } if value.ty.is_integer() => {
-                    let arms = arms
-                        .iter()
-                        .flat_map(|arm| arm.guard.iter().chain(std::iter::once(&arm.body)));
-                    all(
-                        true,
-                        std::iter::once(value.as_ref()).chain(arms),
-                        module,
-                        inlined,
-                    )
+                // The children include what the patterns evaluate: an active recognizer is a call.
+                Match { value, .. } if value.ty.is_integer() => {
+                    all(true, expression.children(), module, inlined)
                 }
                 Call(function, arguments) if !inlined => {
                     let Function(FunctionRef::User(id)) = function.kind else {

@@ -1261,6 +1261,11 @@ fn unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll() {
             "builtin",
             "{ let mut total = seed; for i in 0 ..< n do total = total + weight (Int.min i 3); total }",
         ),
+        // A pattern can call too: the recognizer divides.
+        (
+            "active recognizer",
+            "{ let mut total = seed; for i in 0 ..< n do total = total + (match i with | Divisible seed -> 1 | _ -> 0); total }",
+        ),
         // The vectorizer takes these, and does better than the unroller.
         (
             "arithmetic",
@@ -1285,7 +1290,7 @@ fn unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll() {
         ),
     ] {
         let source = format!(
-            "{WEIGHT}def rem :: own i64 -> own i64 -> i64\nfn rem x y = x % y\ndef mix :: own i64 -> own i64 -> i64\nfn mix x seed = (x ^ seed) * 31 & 255\ndef f :: own i64 -> own i64 -> i64\nfn f n seed = {body}"
+            "{WEIGHT}def (|Divisible|_|) :: own i64 -> own i64 -> Maybe<unit>\nfn (|Divisible|_|) d n = if n % d == 0 then Some () else None\ndef rem :: own i64 -> own i64 -> i64\nfn rem x y = x % y\ndef mix :: own i64 -> own i64 -> i64\nfn mix x seed = (x ^ seed) * 31 & 255\ndef f :: own i64 -> own i64 -> i64\nfn f n seed = {body}"
         );
         assert!(!accepts(&source).contains(HINT), "{reason}");
     }
