@@ -38,6 +38,9 @@ pub mod lto;
 /// Native executables built from codegen units (PB07 / PB09 / PB12).
 pub(crate) mod units;
 
+/// macOS debug executables whose DWARF stays in the cached objects of their units (`--debug-map`, PB23).
+mod debug_map;
+
 /// The environment variable that chooses between one module and codegen units for a native `-O0` executable (PB07).
 pub(crate) const CODEGEN_UNITS_VARIABLE: &str = "TSUZURI_CODEGEN_UNITS";
 
@@ -964,6 +967,9 @@ pub struct BuildOptions {
     pub macos_min_version: Option<crate::target::MacosVersion>,
     /// `--lto full|thin` (PB13): omitted from `Debug` when `Full` so existing cache keys do not change.
     pub lto: LtoMode,
+    /// `--debug-map` (PB23): a macOS `-g` executable leaves its DWARF in the objects of its codegen units, which
+    /// the build cache keeps, and gets no `<output>.dwarf`. Omitted from `Debug` when unset, like `lto`.
+    pub debug_map: bool,
 }
 
 impl std::fmt::Debug for BuildOptions {
@@ -1000,6 +1006,9 @@ impl std::fmt::Debug for BuildOptions {
             .field("macos_min_version", &self.macos_min_version);
         if self.lto != LtoMode::Full {
             s.field("lto", &self.lto);
+        }
+        if self.debug_map {
+            s.field("debug_map", &self.debug_map);
         }
         s.finish()
     }
@@ -1038,6 +1047,7 @@ impl Default for BuildOptions {
             cf_guard: None,
             macos_min_version: None,
             lto: LtoMode::Full,
+            debug_map: false,
         }
     }
 }
@@ -1066,6 +1076,24 @@ impl BuildOptions {
     }
 
     pub fn validate(self) -> Result<(), Diagnostic> {
+        // PB23: before the bundle, whose dSYM is made of the `.dwarf` of the executable inside.
+        if self.debug_map {
+            if self.target != Target::Native
+                || self.emit != Emit::Executable
+                || !self.platform().mach_o()
+            {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionRequiresBuild,
+                    "--debug-map requires a macOS executable (--emit exe); build for aarch64-apple-darwin or on a Mac, or remove it",
+                ));
+            }
+            if !self.debug_info {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionRequiresBuild,
+                    "--debug-map requires --debug-info (-g)",
+                ));
+            }
+        }
         if self.emit == Emit::App {
             self.validate_app(cfg!(target_os = "macos"))?;
             // Every other rule is the rule of the executable inside the bundle.
@@ -1445,6 +1473,7 @@ impl BuildOptions {
             cf_guard,
             macos_min_version: _,
             lto,
+            debug_map: _,
         } = self;
         if lto == LtoMode::Thin {
             return Err(driver_error_of(
@@ -3285,9 +3314,15 @@ pub fn lookup_pre_analysis_cache(
         return PreAnalysisLookup::Miss { input_key: None };
     };
     let expected = expected_cache_keys(options, platform);
+    // PB23: the entry of a `--debug-map` executable counts while the objects that it names are still there.
     if let Some(memo) = crate::cache::load_input_memo(&input_key)
         && let Ok(Some(cached)) = cache.load(&memo.artifact_key)
-        && cached.files.keys().map(String::as_str).eq(expected)
+        && (cached
+            .files
+            .keys()
+            .map(String::as_str)
+            .eq(expected.iter().copied())
+            || (options.debug_map && debug_map::usable(&cached, expected.iter().copied())))
     {
         return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
             warnings_text: memo.warnings_text,
@@ -3417,14 +3452,21 @@ pub fn finish_pre_analysis_build(
     let staged_overflow = temporary.path.join("overflow.json");
     let staged_dwarf = temporary.path.join("symbols.dwarf");
     let staged_pdb = temporary.path.join("artifact.pdb");
+    // PB23: a `--debug-map` executable comes with the record of its objects, which stays in the cache, and has
+    // no `.dwarf`.
+    let staged_objects = temporary.path.join("debug-objects.json");
+    let debug_map = hit.cached.files.contains_key(debug_map::OBJECTS);
     let mut cache_paths = std::collections::BTreeMap::from([("artifact", &artifact)]);
+    if debug_map {
+        cache_paths.insert(debug_map::OBJECTS, &staged_objects);
+    }
     if sidecar.is_some() {
         cache_paths.insert("traps", &staged_sidecar);
     }
     if overflow_sidecar.is_some() {
         cache_paths.insert("overflow", &staged_overflow);
     }
-    if dwarf_sidecar.is_some() {
+    if dwarf_sidecar.is_some() && !debug_map {
         cache_paths.insert("dwarf", &staged_dwarf);
     }
     if import_library.is_some() {
@@ -3461,11 +3503,24 @@ pub fn finish_pre_analysis_build(
                 .as_ref()
                 .map(|path| (&staged_overflow, path)),
         )
-        .chain(dwarf_sidecar.as_ref().map(|path| (&staged_dwarf, path)))
+        .chain(
+            dwarf_sidecar
+                .as_ref()
+                .filter(|_| !debug_map)
+                .map(|path| (&staged_dwarf, path)),
+        )
         .chain(import_library.as_ref().map(|path| (&staged_import, path)))
         .chain(pdb.as_ref().map(|path| (&staged_pdb, path)))
         .collect();
-    publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?;
+    match &dwarf_sidecar {
+        // PB23: a `.dwarf` of an earlier build is no output of this one.
+        Some(stale) if debug_map => {
+            debug_map::publish_without_sidecar(stale, &mut temporary, |temporary| {
+                publish_outputs(project, &artifact, output, &sidecars, temporary)
+            })?;
+        }
+        _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
+    }
     temporary.close()?;
     Ok(messages)
 }
@@ -3682,8 +3737,12 @@ fn build_complete_keyed(
     options.validate()?;
     profile.validate(options)?;
     profile.require_llvm_clang()?;
-    // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below.
-    let codegen_mode = units::mode()?;
+    // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
+    // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
+    let codegen_mode = match units::mode()? {
+        _ if options.debug_map => units::Mode::Split,
+        mode => mode,
+    };
     let platform = options.platform();
     let fma = fma_for(options.backend, platform, options.target, options.cpu);
     // The IR of a native build follows the target, not the machine the compiler runs on.
@@ -4627,6 +4686,9 @@ fn build_complete_keyed(
     let staged_sidecar = temporary.path.join("sites.json");
     let staged_overflow = temporary.path.join("overflow.json");
     let staged_dwarf = temporary.path.join("symbols.dwarf");
+    // PB23: the record of the unit objects that a `--debug-map` executable names, and whether this build is one.
+    let staged_objects = temporary.path.join("debug-objects.json");
+    let mut debug_map = false;
     let staged_pdb = temporary.path.join("artifact.pdb");
     let staged_writer = temporary.path.join("profile.mjs");
     if let (Profile::Generate(directory), Some(_)) = (profile, &profile_writer) {
@@ -4752,6 +4814,24 @@ fn build_complete_keyed(
         match cache.load(key) {
             Ok(Some(artifact)) if artifact.files.keys().eq(cache_paths.keys()) => {
                 cached = Some(artifact)
+            }
+            // PB23: the executable of this entry names objects of the unit cache. While they are the files that it
+            // was linked from, the entry is this build; after that it is removed, so that the build stores its own.
+            Ok(Some(artifact))
+                if options.debug_map
+                    && debug_map::holds_record(
+                        &artifact,
+                        cache_paths.keys().map(String::as_str),
+                    ) =>
+            {
+                if debug_map::alive(&artifact.files[debug_map::OBJECTS].bytes) {
+                    cache_paths.remove("dwarf");
+                    cache_paths.insert(debug_map::OBJECTS.to_owned(), staged_objects.clone());
+                    debug_map = true;
+                    cached = Some(artifact);
+                } else if let Err(error) = cache.remove(key) {
+                    messages.push(format!("build cache cleanup failed: {error}"));
+                }
             }
             Ok(_) => {}
             Err(error) => messages.push(format!("build cache read failed; rebuilding: {error}")),
@@ -4937,7 +5017,18 @@ fn build_complete_keyed(
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
-                    unit_objects = Some(built.objects);
+                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                    // write the `.dwarf`.
+                    debug_map = options.debug_map
+                        && can_split_units
+                        && links.is_empty()
+                        && built.cached.is_some();
+                    unit_objects = Some(match built.cached {
+                        Some(cached) if debug_map => cached,
+                        _ => built.objects,
+                    });
                 }
             }
             if unit_objects.is_none() {
@@ -5020,7 +5111,18 @@ fn build_complete_keyed(
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
-                    unit_objects = Some(built.objects);
+                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                    // write the `.dwarf`.
+                    debug_map = options.debug_map
+                        && can_split_units
+                        && links.is_empty()
+                        && built.cached.is_some();
+                    unit_objects = Some(match built.cached {
+                        Some(cached) if debug_map => cached,
+                        _ => built.objects,
+                    });
                 }
             }
             if unit_objects.is_none() {
@@ -5794,6 +5896,13 @@ fn build_complete_keyed(
                 )?,
             );
         } else if dwarf_sidecar.is_some() {
+            // PB23: the times of the objects are read before the link. Should another build replace an object
+            // meanwhile, the debug map has the later time and the record the earlier one, so the record is dead
+            // and the next build links again; read after the link, the record would agree with a file that the
+            // debug map does not name.
+            let record = debug_map
+                .then(|| debug_map::record(unit_objects.as_deref().unwrap_or_default()).ok())
+                .flatten();
             let clang_prog = tool("TSUZURI_CLANG", "clang");
             let mut linker = Command::new(if relative_thinlto_units {
                 units::anchored(&clang_prog)
@@ -5861,19 +5970,29 @@ fn build_complete_keyed(
                     None => linked,
                 },
             );
-            let mut symbols = Command::new(tool("TSUZURI_DSYMUTIL", "dsymutil"));
-            symbols
-                .arg("--flat")
-                .arg(&artifact)
-                .arg("-o")
-                .arg(&staged_dwarf);
-            collect_message(
-                &mut messages,
-                run_tool(
-                    &mut symbols,
-                    "macOS debug executables require dsymutil; set TSUZURI_DSYMUTIL",
-                )?,
-            );
+            // PB23: the debug map of the executable names the objects of the units in the cache, with the times
+            // that the record keeps; no dsymutil runs and no `.dwarf` is written.
+            if let Some(record) = record {
+                fs::write(&staged_objects, record)
+                    .map_err(|error| io_error("write debug map record", &staged_objects, error))?;
+                cache_paths.remove("dwarf");
+                cache_paths.insert(debug_map::OBJECTS.to_owned(), staged_objects.clone());
+            } else {
+                debug_map = false;
+                let mut symbols = Command::new(tool("TSUZURI_DSYMUTIL", "dsymutil"));
+                symbols
+                    .arg("--flat")
+                    .arg(&artifact)
+                    .arg("-o")
+                    .arg(&staged_dwarf);
+                collect_message(
+                    &mut messages,
+                    run_tool(
+                        &mut symbols,
+                        "macOS debug executables require dsymutil; set TSUZURI_DSYMUTIL",
+                    )?,
+                );
+            }
         }
         if (native_runtime || unit_objects.is_some())
             && options.emit == Emit::Object
@@ -6101,7 +6220,12 @@ fn build_complete_keyed(
                 .as_ref()
                 .map(|path| (&staged_overflow, path)),
         )
-        .chain(dwarf_sidecar.as_ref().map(|path| (&staged_dwarf, path)))
+        .chain(
+            dwarf_sidecar
+                .as_ref()
+                .filter(|_| !debug_map)
+                .map(|path| (&staged_dwarf, path)),
+        )
         .chain(import_library.as_ref().map(|path| (&staged_import, path)))
         .chain(pdb.as_ref().map(|path| (&staged_pdb, path)))
         .chain(profile_writer.as_ref().map(|path| (&staged_writer, path)))
@@ -6114,7 +6238,15 @@ fn build_complete_keyed(
             Err(error) => messages.push(format!("build cache write failed: {error}")),
         }
     }
-    publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?;
+    match &dwarf_sidecar {
+        // PB23: a `.dwarf` of an earlier build is no output of this one.
+        Some(stale) if debug_map => {
+            debug_map::publish_without_sidecar(stale, &mut temporary, |temporary| {
+                publish_outputs(project, &artifact, output, &sidecars, temporary)
+            })?;
+        }
+        _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
+    }
     if stored_in_cache && let Some((_, key)) = &cache {
         LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = Some(key.clone()));
     }
