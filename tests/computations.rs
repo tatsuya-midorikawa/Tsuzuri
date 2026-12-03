@@ -1215,11 +1215,23 @@ fn entry_value_after_bare_do_statements() {
             "{source}"
         );
     }
-    // After an arm that is a value, an arm that ends in `do expr` is still no value.
-    rejects(
+    // After an arm that is a value, an arm that ends in `do expr` is still no value: the whole
+    // `match` is the unit statement that it was, whatever type the first arm has.
+    for source in [
         "do Debug.print \"outer\"\nmatch true with\n| true -> 0\n| false -> {\n    do Debug.print \"a\";\n    do 42\n}\n",
-        "E1003",
-    );
+        "do Debug.print \"outer\"\nmatch false with\n| true -> 0i32\n| false -> { do 42i32 }\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.find("-> 0").unwrap() + 3,
+            "{source}"
+        );
+    }
+    // So are the branches of a last `if` statement of a nested body.
+    let branches = "do Debug.print \"outer\"\n{ do Debug.print \"inner\"; if true then do 42i32 else do 0i32 }\n";
+    let error = rejects(branches, "E1003");
+    assert_eq!(error.span.start, branches.find("42i32").unwrap());
     // A nested body that ends in a unit `do` is a unit statement as before.
     let nested_unit = "do Debug.print \"outer\"\n{ do Debug.print \"in\" }\n";
     accepts(nested_unit);

@@ -1376,6 +1376,52 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
     block(bindings, result, body.span)
 }
 
+/// Whether a body in a value position of `expression` ends in a statement written `do expr`
+/// (W38). The value positions are the ones that take the expected type of the expression: the
+/// branches of `if`, the arms of `match`, `select` and `try`, the result of a block, and the
+/// last statement of a computation body.
+fn value_ends_in_do(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Computation(_, body) => body_ends_in_do(body),
+        ExprKind::ComputationBoundary(inner) | ExprKind::Checked(inner) => value_ends_in_do(inner),
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => value_ends_in_do(then_branch) || value_ends_in_do(else_branch),
+        ExprKind::IfLet(branches) => {
+            value_ends_in_do(&branches.then_branch) || value_ends_in_do(&branches.else_branch)
+        }
+        ExprKind::Match { arms, .. } => arms.iter().any(|arm| value_ends_in_do(&arm.body)),
+        ExprKind::Select(arms) => arms.iter().any(|arm| value_ends_in_do(&arm.body)),
+        ExprKind::Try(attempt) => {
+            value_ends_in_do(&attempt.body)
+                || attempt.arms.iter().any(|arm| value_ends_in_do(&arm.body))
+        }
+        ExprKind::Block { result, .. } => value_ends_in_do(result),
+        _ => false,
+    }
+}
+
+/// `value_ends_in_do` for the last statement of a computation body.
+fn body_ends_in_do(body: &ComputationBlock) -> bool {
+    body.statements.last().is_some_and(|last| match &last.kind {
+        ComputationStatementKind::Expression(value) => last.do_keyword || value_ends_in_do(value),
+        ComputationStatementKind::Operation("Return", value) => value_ends_in_do(value),
+        ComputationStatementKind::If(_, yes, no) => {
+            body_ends_in_do(yes) || no.as_ref().is_some_and(body_ends_in_do)
+        }
+        ComputationStatementKind::IfLet(branches) => {
+            body_ends_in_do(&branches.then_branch)
+                || branches.else_branch.as_ref().is_some_and(body_ends_in_do)
+        }
+        ComputationStatementKind::Match(_, arms) => {
+            arms.iter().any(|arm| body_ends_in_do(&arm.body))
+        }
+        _ => false,
+    })
+}
+
 type StagedComputation = (Vec<(Local, TypedExpr)>, Expr);
 
 pub(super) fn check_implicit(
@@ -1391,7 +1437,7 @@ pub(super) fn check_implicit(
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
         checker
-            .keep_unit_context(forced, expected, body)
+            .keep_unit_context(forced, expected, body.span)
             .and_then(|()| {
                 // A built computation is a boundary: its statements end up in the builder's
                 // closures.
@@ -1451,26 +1497,21 @@ impl Checker<'_> {
     }
 
     /// W38: a body in the value position of a last expression that `entry_value` is checking was
-    /// checked against `unit` before, and in two cases it still is: the hint takes `unit` here.
-    /// A body that ends in a statement written `do expr` has no value, so that operand is checked
-    /// against `unit`. When a builder produces `unit`, that builder still composes the body.
-    /// Otherwise the hint stays open and the body runs directly, as it did for `unit`.
+    /// checked against `unit` before. When a builder produces `unit`, that builder still
+    /// composes it: the hint takes `unit` here, and the body is checked as it was. Without such
+    /// a builder the hint stays open and the body runs directly, as it did for `unit`.
     fn keep_unit_context(
         &mut self,
         forced: Option<&str>,
         expected: Option<&Type>,
-        body: &ComputationBlock,
+        span: Span,
     ) -> Result<(), Diagnostic> {
         if forced.is_none()
             && let Some(expected) = expected
             && self.is_last_value_hint(&self.inference.resolve(expected))
+            && !self.implicit_candidates(&Type::Unit, true).is_empty()
         {
-            let ends_in_do = body.statements.last().filter(|last| last.do_keyword);
-            if let Some(last) = ends_in_do {
-                self.same(expected, &Type::Unit, last.span)?;
-            } else if !self.implicit_candidates(&Type::Unit, true).is_empty() {
-                self.same(expected, &Type::Unit, body.span)?;
-            }
+            self.same(expected, &Type::Unit, span)?;
         }
         Ok(())
     }
@@ -1600,7 +1641,10 @@ impl Checker<'_> {
     /// an error or open (no number literal), which keeps the unit statement and `()` of before
     /// (same IR). The expression is checked against a fresh hint, not against nothing, so that the
     /// implicit bodies in its value position (the arms of a last `match`) run directly as they
-    /// did when it was checked as a unit statement. Kept out of `implicit_root`'s frame.
+    /// did when it was checked as a unit statement. When one of those bodies ends in a statement
+    /// written `do expr`, which has no value, the expression is that unit statement still: it is
+    /// checked against `unit`, operands of `do` and sibling arms included. Kept out of
+    /// `implicit_root`'s frame.
     #[inline(never)]
     fn entry_value(
         &mut self,
@@ -1610,13 +1654,19 @@ impl Checker<'_> {
         body: Span,
         expected: Option<&Type>,
     ) -> Result<TypedExpr, Diagnostic> {
-        let hint = self.inference.fresh();
+        let unit_statement = value_ends_in_do(value);
+        let hint = if unit_statement {
+            Type::Unit
+        } else {
+            self.inference.fresh()
+        };
         self.last_value_hints.push(hint.clone());
         let checked = self.expression(value, Some(&hint));
         self.last_value_hints.pop();
         let checked = checked?;
         let ty = self.inference.resolve(&checked.ty);
-        let unit = matches!(ty, Type::Unit | Type::Error)
+        let unit = unit_statement
+            || matches!(ty, Type::Unit | Type::Error)
             || (matches!(ty, Type::Infer(_)) && !self.inference.is_numeric_literal(&ty));
         if !unit {
             if let Some(expected) = expected {
