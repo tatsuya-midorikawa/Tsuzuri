@@ -241,7 +241,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E18 | [`E1040` の旧名の検出を std モジュールへの解決にそろえる（`Channel`・`Net`・`Task`・`Async`）](_completed/E18-removed-names-resolve-std-modules.md) | P3 | S | E17 | done（書いたモジュールが std のモジュールに解決するときだけ `E1040`、プロジェクトのモジュールにない名前は `E1002`・`E1004`。`std::` 付きも `E1040` で、メッセージと修正案は `std::` を保つ。置き換えのモジュールがプロジェクトのものなら `std::` を付ける。確かな改名の回復は関数を毒にしない） |
 | E19 | [`DataChannel` の端に使った `Channel.send`・`Channel.recv` の書き換えも、置き換えの名前を確かめる](_completed/E19-data-channel-call-rewrite-spelling.md) | P3 | S | E18 | done（検査器が呼び出しの位置から `DataChannel` と `std::DataChannel` が std のモジュールを指すかを `detail.data_channel` に書き、`hints.rs` の書き換えはそれで裸・`std::`・修正案なしを選ぶ） |
 | E20 | [利用者の共用体と同じ名前の std の組み込みモジュールの関数を、`std::` を付けて書いても共用体のケースとして探す](_completed/E20-std-qualified-builtin-beside-user-union.md) | P3 | S〜M | E19 | done（`case_path` が参照元の同名の共用体へ戻るのを裸の名前だけにし、`std::M.f` は std の組み込み関数に解決する。裸の名前の `E1002` に `std::` の案内、E18 D2・E19 の修正案は自前の共用体の隣で `std::` を付ける） |
-| E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | todo |
+| E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](_completed/E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | done（`case_path` が、無修飾の `Module.name` かどうかをモジュールのキーの形より先に判定する。キーに `.` を含むモジュール（サブディレクトリ、既定の外の名前空間）の隣でも、モジュールのケース、自分の同名の共用体のケースの順序で解決し、キーの先頭部分をモジュールとして読まない。自分の共用体にないケースの名前がモジュールのアクティブパターンなら、そのパターンに届く） |
 
 ### F. 並列・性能バックエンド
 
@@ -321,7 +321,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G51 | [同梱ツールチェーンの C ランタイムのオブジェクトがステージングディレクトリの乱数名を埋め込み、バンドルの識別子がビルドごとに変わる](G51-bundle-runtime-objects-embed-stage-path.md) | P3 | S | G14 | todo |
 | G52 | [`tests/features.mjs` の全スイート実行が Windows ホストで `debug_output` と `stdlib` の検査で失敗する](G52-features-suite-on-windows-host.md) | P3 | S | – | todo |
 | G53 | [`llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある](G53-llvm-handoff-project-walk-races-with-other-tests.md) | P3 | S | – | todo |
+| G54 | [squash マージのコミット本文に `[skip ci]` が残り、`main` のマージ後ワークフローが起動しない](_completed/G54-squash-merge-body-skips-main-workflows.md) | P1 | S | – | done（リポジトリ設定を `PR_TITLE`・`PR_BODY` に変更。`AGENTS.md` の CI 節に手順 5） |
 | G55 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Document has been closed` により落ちることがある](G55-vsc-integration-document-closed-on-windows.md) | P3 | S | G40, G42 | todo |
+| G56 | [`tests/fast_backend.mjs wasm` の一致検査が、`fixtures/overflow_report` の `tz_tail32` の 5 秒の上限で落ちることがある](G56-fast-wasm-parity-export-timeout.md) | P3 | S | PB05 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
