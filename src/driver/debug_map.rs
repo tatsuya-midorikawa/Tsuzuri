@@ -35,8 +35,9 @@ fn modified(path: &Path) -> io::Result<(u64, u32)> {
     Ok((time.as_secs(), time.subsec_nanos()))
 }
 
-/// The record of the objects that an executable was linked from: the modification time and the path of each, as
-/// JSON. The times are read after the link, which does not write the objects.
+/// The record of the objects that an executable is linked from: the modification time and the path of each, as
+/// JSON. The caller reads the times before the link, so that an object replaced during the link leaves a record
+/// that is dead rather than one that agrees with a file the debug map does not name.
 pub(super) fn record(objects: &[PathBuf]) -> io::Result<Vec<u8>> {
     let entries = objects
         .iter()

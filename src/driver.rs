@@ -5884,6 +5884,13 @@ fn build_complete_keyed(
                 )?,
             );
         } else if dwarf_sidecar.is_some() {
+            // PB23: the times of the objects are read before the link. Should another build replace an object
+            // meanwhile, the debug map has the later time and the record the earlier one, so the record is dead
+            // and the next build links again; read after the link, the record would agree with a file that the
+            // debug map does not name.
+            let record = debug_map
+                .then(|| debug_map::record(unit_objects.as_deref().unwrap_or_default()).ok())
+                .flatten();
             let clang_prog = tool("TSUZURI_CLANG", "clang");
             let mut linker = Command::new(if relative_thinlto_units {
                 units::anchored(&clang_prog)
@@ -5953,9 +5960,6 @@ fn build_complete_keyed(
             );
             // PB23: the debug map of the executable names the objects of the units in the cache, with the times
             // that the record keeps; no dsymutil runs and no `.dwarf` is written.
-            let record = debug_map
-                .then(|| debug_map::record(unit_objects.as_deref().unwrap_or_default()).ok())
-                .flatten();
             if let Some(record) = record {
                 fs::write(&staged_objects, record)
                     .map_err(|error| io_error("write debug map record", &staged_objects, error))?;
