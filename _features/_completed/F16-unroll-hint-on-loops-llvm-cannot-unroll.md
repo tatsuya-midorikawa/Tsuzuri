@@ -146,11 +146,75 @@ warning: <unknown>:0:0: loop not unrolled: the optimizer was unable to perform t
 
 ## 決定事項
 
-- **D1（決定: (b)。2026-12-03）**: 起票時の既定案は「まず測り、ヒントの効果が『差なし』ならヒントをやめる（設計の (a)）。効果のある種目があるときだけ、LLVM が展開できる形に条件を狭めて残す（(b)）」。計測（「実装記録」の表）で、ヒントは `control` の `match_dispatch` を約 1.6 倍速くしていた（ヒントなしは C・C++ の参照実装と同じ時間、ヒントありは Rust と同じ時間）。ほかの 15 種目は差なしだった。したがって (b) を採り、ヒントを `match_dispatch` の形（i64 の刻み ±1 の範囲 `for`、本体が小さい、代入が 1 つの整数リダクション、本体と直接の呼び出し先がトラップもループもしない整数の節だけ、整数の `match` を 1 つ以上含む）にだけ残した。`while`、自己末尾呼び出し、刻みが ±1 でない `for`、狭いカウンター、配列の読み取りや除算を含む本体には付けない。算術だけのリダクションは、ヒントがベクトル化を妨げて 1.3〜4.0 倍遅くしていたので、対象から外した。
+- **D1（決定: (b)。2026-12-03）**: 起票時の既定案は「まず測り、ヒントの効果が『差なし』ならヒントをやめる（設計の (a)）。効果のある種目があるときだけ、LLVM が展開できる形に条件を狭めて残す（(b)）」。計測（「実装記録」の表）で、ヒントは `control` の `match_dispatch` を約 1.6 倍速くしていた（ヒントなしは C・C++ の参照実装と同じ時間、ヒントありは Rust と同じ時間）。ほかの 15 種目は差なしだった。したがって (b) を採り、ヒントを `match_dispatch` の形（i64 の刻み ±1 の範囲 `for`、本体が小さい、代入が 1 つの整数リダクション、本体と直接の呼び出し先がトラップもループもしない整数の節だけ、整数の `match` を 1 つ以上含む）にだけ残した。`while`、自己末尾呼び出し、刻みが ±1 でない `for`、狭いカウンター、配列の読み取りや除算を含む本体には付けない。算術だけのリダクションは、ヒントがベクトル化を妨げて 1.3〜3.8 倍遅くしていたので、対象から外した。
   - 条件を満たすループでも LLVM が必ず展開に失敗する構成が 2 種類あり、その構成ではヒントを付けない（フラグで隠さない。D2）。① 整数オーバーフローの報告（`--overflow-report`。`tsuzuri test` の既定）: wasm32 で、計装した表引きのループが展開されない（再現: 「実装記録」の X3 を `build --overflow-report --target wasm32 --emit object -O3`。`tsuzuri test --target wasm32 -O1`〜`-O3` も同じ）。emitter は `overflow::Scope` の有無で判断する。② プロファイル（`--profile-generate`・`--profile-use`）: Clang が足すカウンターを持つループは native でも wasm32 でも展開されない（再現: X3 を `build --profile-generate DIR -O3`。PR07 の記録でも、PGO のビルドの `match_dispatch` は展開されていない）。driver が `llvm::NoUnrollHints` の scope に入る。
   - ヒントを全廃する案（(a)）も実装して測った。警告は原理的に出なくなるが、`match_dispatch` が 0.625 倍（時間は約 1.6 倍）に悪化するので採らない（停止条件 S1 には当たらない: 上の条件で `match_dispatch` のループを残せた）。
 - **D2（決定。2026-12-03）**: 起票時の既定案のとおり、`-Wno-pass-failed` だけで警告を隠さない。展開できないと分かっているループ（`while`・自己末尾呼び出し・検査の分岐を持つ本体）と、展開されないと分かっている構成（D1 の ①・②）のヒントは消した。そのうえで、インライン化の後にしか分からない残り（例: 表引きの関数が 40 通りの式を返すと、インライン化後の本体が大きくなり、LLVM は native でも wasm32 でも展開しない。「実装記録」の B2）に対してだけ、プログラムの IR をコンパイルする Clang に `-Wno-pass-failed` を渡す（`driver::UNROLL_REPORT_OFF`。`src/driver.rs` の 3 か所と `src/test_runner.rs` の最適化する 3 か所）。
   - このフラグは、thin LTO のリンク時とホスト側でリンクする bitcode の報告には届かない（再現: 修正前のコンパイラで「目的」のプログラムを `build --lto thin -O3`。Clang に `-Wno-pass-failed` を足しても 1 行出る）。そのため、`--lto thin` と `--emit bitcode` のビルドではヒントを付けない（driver が `llvm::NoUnrollHints` に入る）。この 2 つのビルドでは、`match_dispatch` の形のループはヒントなしの時間になる。
 - **D3（決定。既定案のとおり）**: `std/Fft.tz`・`std/TensorCodec.tz` の回避の書き方は戻さない。戻しても結果は同じで、検査をやり直す費用だけがかかる。`std/Fft.tz` の `doubled_to` のコメントから、古くなった理由（「コンパイラが代入 1 つのループに展開を求める」）だけを消した。
 
-@@RECORD@@
+## 実装記録（2026-12-03）
+
+### 起票時の記述と実装の差（着手時に `28a40cb6` で確かめて直した点）
+
+- `hint_loop` と自己末尾呼び出しの 2 つの呼び出しは `src/llvm/emitter_expr.rs` にある（起票時の記述は `src/llvm.rs`）。
+- 6 つの呼び出し元は、`while_loop`、範囲の `for` の 2 つの形（刻み ±1 と、あふれを検査する形）、狭い整数の範囲の `for`（`narrow_range_loop`）、自己末尾呼び出しの 2 か所である。配列などを直接回る `for` は `hint_loop` を呼ばない。
+- ヒントを持つプログラムは、`benchmarks/` の直下の 21 個のうち 11 個と、`benchmarks/cpp/Kernels.tz`・`benchmarks/utf/Kernels.tz`、`examples/control` である。
+- `tests/control.rs` と `tests/bounds_checks.rs` は統合スイート `suite_frontend`・`suite_numeric` の中にあり、`cargo test --test control` では動かない。
+- 「現状」の表は、`28a40cb6` の release ビルドで同じ結果になった（u1・u2・u5・u6 が `-O1`〜`-O3` と wasm32 の `-O3` で警告を出し、u6 は `-O2`・`-O3` で 2 行。u7・u8 はヒントがあって警告なし。u3・u9 はヒントなし。x は `build -O1`〜`-O3`、`run -O3`、wasm32 の `-O3` で 1 行）。加えて、x は `build --lto thin -O3`（native と wasm32）でも 1 行出し、この報告は Clang に `-Wno-pass-failed` を足しても消えなかった（リンク時に出る）。
+
+### 手順 1 の計測と判断
+
+計測の表・環境・コンパイラの SHA-256 は [docs/benchmarks.md の「展開ヒントの対象（F16）」](../../docs/benchmarks.md#展開ヒントの対象f16) にある。要点:
+
+- ヒントを全廃したコンパイラと修正前の比較（`run-control.mjs` を 3 回）: `match_dispatch` だけが悪化（改善倍率 0.625、3 回の範囲 0.615〜0.631）。全廃後の時間は C の参照実装と同じで、ヒントありの時間は Rust と同じ。ほかの 15 種目は差なし。
+- ヒントが妨げになっていた形: 算術だけのリダクション（合成 T2・T8v・T10 と `range_flags` の `k_diff`）は、ヒントを外すと 1.3〜3.8 倍速い（ヒント付きのループはベクトル化より前に展開される）。
+- したがって D1 は (b)。ヒントを `match_dispatch` の形にだけ残した。修正後と修正前の比較（同じ手順を 3 回）では 16 種目とも差なしで、`match_dispatch` は 2.619 ms が 2.591 ms（改善倍率 1.000、3 回の範囲 0.993〜1.011）。
+- 測定は共有機でほかの作業と並行して行った（1 分の load average は 30〜150）。5% 以内の差は判定に使っていない。
+
+### 条件を絞っただけでは残った警告と、その対処
+
+対象を絞っただけのコンパイラ（コミット `36e9f308` に当たる状態）で、次の構成に `loop not unrolled` が残った。プログラムは 2 つ。
+
+X3（表引きのリダクション。ヒントが付く）:
+
+```tsuzuri
+def weight :: own i64 -> i64
+fn weight n =
+    match n with
+    | 0 -> 17
+    | 1 -> 3
+    | 2 -> 29
+    | _ -> 7
+
+def sum :: own i64 -> own i64 -> i64
+fn sum n seed =
+    let mut total = seed
+    for i in 0 ..< n do
+        total = total + weight ((seed + i) & 3) * (i + 1)
+    total
+
+let! line = IO.readln ()
+match line with
+| Maybe.Some text -> IO.writeln (sum text.length 7)
+| Maybe.None -> IO.writeln "?"
+```
+
+B2 は、X3 の `weight` を 2 引数にして 40 通りの式（`| k -> n * (7k + 3) + x * (k + 2) - k * k`）を返す形にし、`sum` を `export` にしたライブラリである（`tests/control.mjs` の `Wide`）。
+
+| 構成 | 行数 | 対処 |
+| --- | ---: | --- |
+| X3、`build --overflow-report --target wasm32 -O3`。X3 の `sum` に `test` を足した `tsuzuri test --target wasm32 -O1`〜`-O3` も同じ | 1 | D1 の ①: オーバーフローの報告の計装があるときはヒントを付けない |
+| X3、`build --profile-generate DIR -O3`（native と wasm32） | 1 | D1 の ②: プロファイルのビルドではヒントを付けない |
+| X3、`build --overflow-report --lto thin --target wasm32 -O3` | 1（`-Wno-pass-failed` を足しても 1） | D1 の ① と、D2 の `--lto thin`・`--emit bitcode` の除外 |
+| B2、`build --emit object -O1`〜`-O3`・`-Os`・`-Oz`（native と wasm32） | 1 | D2: Clang に `-Wno-pass-failed` を渡す（インライン化後の大きさは IR を出す時点で分からない） |
+
+修正後は、上のどの構成でも 0 行である（`--lto thin` と `--profile-generate` は手で確かめた。`tests/control.mjs` は、ツールチェーンに依らない構成だけを検査する）。
+
+### 検証
+
+- 「現状」の u1・u2・u5・u6・x: 修正後は、`--emit llvm -O3` の IR にヒントが無く、`build -O0`〜`-O3`、wasm32 の `-O3`、x の `run -O3`・`build --lto thin -O3`（native と wasm32）で 0 行。u7・u8（算術だけのリダクション）もヒントが無くなった。
+- `tsuzuri test --doc std -O3`: 1548 passed; 0 failed; 0 ignored。標準エラーの `loop not unrolled` は 40 行から 0 行。
+- `tests/fixtures`・`examples`・`benchmarks` の `--emit llvm -O1`（native と wasm32）: 修正前後の差は、ヒントとそのメタデータ、メタデータと文字列定数の番号だけ（@@IRDIFF@@）。
+- 追加・変更したテスト: `tests/control.rs` の `unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll`（ヒントが付く 4 形、付かない 15 形、`NoUnrollHints` の scope）、`tests/bounds_checks.rs` の `a_loop_that_reads_an_array_has_no_unroll_hint`、`tests/control.mjs`（7 つのプログラムを `-O0`〜`-O3` の native と wasm32 でビルドして警告が無いこと、IR のヒントの有無、wasm32 のオーバーフローの報告）。修正前のコンパイラでは `tests/control.mjs` が `While -O1` で失敗する。
+- Tsuzuri-Reference: 展開ヒントと `loop not unrolled` の記述は無く、同期は不要（`grep -rnE "unroll|展開ヒント|loop not" docs/` が 0 件）。`docs/language.md` にも該当する記述は無い。
