@@ -28,6 +28,8 @@ static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns);
 /* TZ10: a test pauses sysmon's kick between its read of the gate and its signal. */
 static void urgent_kick_pause(void) __attribute__((unused));
 #define TZR_KICK_PAUSE() urgent_kick_pause()
+/* TZ16: every build lists its Ms (tzr_sched.allm), so that a failed check can print them. */
+#define TZR_TEST_INTROSPECTION 1
 #include "../src/runtime/tzroutine.c"
 
 #include <assert.h>
@@ -46,7 +48,82 @@ static void urgent_kick_pause(void) __attribute__((unused));
         }                                                                        \
     } while (0)
 
+/* A check of how a child ended, which prints how it did end (TZ16): the exit code alone tells an
+ * overflow from another crash and from an exit. `status` is evaluated once. */
+static int overflowed(int status);
+static int exited_with(int status, int code);
+static void print_status(int status);
+#define CHECK_STATUS(passes, text, status)                                         \
+    do {                                                                         \
+        if (!(passes)) {                                                         \
+            fprintf(stderr, "%s:%d: check failed: %s: the child ended with ", __FILE__, __LINE__, text); \
+            print_status(status);                                                \
+            fprintf(stderr, "\n");                                               \
+            exit(1);                                                             \
+        }                                                                        \
+    } while (0)
+#define CHECK_OVERFLOWED(status)                                                 \
+    do {                                                                         \
+        int child_status = (status);                                             \
+        CHECK_STATUS(overflowed(child_status), "overflowed(" #status ")", child_status); \
+    } while (0)
+#define CHECK_EXITED(status, code)                                               \
+    do {                                                                         \
+        int child_status = (status);                                             \
+        CHECK_STATUS(exited_with(child_status, (code)), "exited_with(" #status ", " #code ")", child_status); \
+    } while (0)
+
 static double seconds(void) { return (double)tzr_nanotime() / 1e9; }
+
+/* TZ16: the scheduler's state, for a check of it that failed: the counts, every P, and every M with
+ * where it waits. The fields of an M and a P belong to their threads, so this reads them as they
+ * are at this moment, without ThreadSanitizer's instrumentation; the lists are read under
+ * tzr_sched.lock. A build with TZR_ASYNC lists an M once its thread runs, the others from its
+ * creation: `mcount` minus the listed ones have not started. */
+static const char *scheduler_p_name(tzr_p *p, char *buffer, size_t size) {
+    if (p == NULL) return "-";
+    snprintf(buffer, size, "P%d", p->id);
+    return buffer;
+}
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((no_sanitize("thread")))
+#endif
+static void dump_scheduler(const char *when) {
+    static const char *const status[] = {"running", "syscall", "idle"};
+    fprintf(stderr, "scheduler %s: nmspinning=%d npidle=%d npwait=%d npwait_urgent=%d nmsys=%d runq_size=%lld ngoroutines=%lld nprocs=%d\n",
+            when, atomic_load(&tzr_sched.nmspinning), atomic_load(&tzr_sched.npidle), atomic_load(&tzr_sched.npwait),
+            atomic_load(&tzr_sched.npwait_urgent), atomic_load(&tzr_sched.nmsys), (long long)atomic_load(&tzr_sched.runq_size),
+            (long long)atomic_load(&tzr_sched.ngoroutines), tzr_sched.nprocs);
+    fflush(stderr); /* before the lock: a scheduler that holds it for ever still shows the counts */
+    tzr_mutex_lock(&tzr_sched.lock);
+    fprintf(stderr, "  mcount=%d nmidle=%d nmlocked=%d npseudo_running=%d npseudo_parked=%d\n", tzr_sched.mcount,
+            tzr_sched.nmidle, tzr_sched.nmlocked, tzr_sched.npseudo_running, tzr_sched.npseudo_parked);
+    for (int i = 0; i < tzr_sched.nprocs; i++) {
+        tzr_p *p = tzr_sched.allp[i];
+        int state = atomic_load(&p->status), listed = 0;
+        for (tzr_p *idle = tzr_sched.pidle; idle; idle = idle->link) listed |= idle == p;
+        fprintf(stderr, "  P%d: status=%s%s runq=%u runnext=%d runm=%p schedtick=%u syscall_tick=%u preempt=%d\n", p->id,
+                state >= 0 && state < 3 ? status[state] : "?", listed ? " (in pidle)" : "",
+                (unsigned)(atomic_load(&p->tail) - atomic_load(&p->head)), atomic_load(&p->runnext) != NULL,
+                (void *)atomic_load(&p->runm), (unsigned)atomic_load(&p->schedtick), (unsigned)atomic_load(&p->syscall_tick),
+                atomic_load(&p->preempt));
+    }
+    int listed = 0;
+    for (tzr_m *m = atomic_load(&tzr_sched.allm); m; m = atomic_load(&m->all_next)) {
+        const char *where = "no list";
+        for (tzr_m *idle = tzr_sched.midle; idle; idle = idle->link) if (idle == m) where = "midle";
+        for (tzr_m *waiter = tzr_sched.pwait; waiter; waiter = waiter->link) if (waiter == m) where = "pwait";
+        char p[16], nextp[16], oldp[16];
+        fprintf(stderr, "  M %p: spinning=%d p=%s nextp=%s oldp=%s curg=%lld park.set=%d syscall_depth=%d %s\n", (void *)m,
+                m->spinning, scheduler_p_name(m->p, p, sizeof p), scheduler_p_name(m->nextp, nextp, sizeof nextp),
+                scheduler_p_name(m->oldp, oldp, sizeof oldp), m->curg ? (long long)m->curg->id : -1LL, m->park.set,
+                m->syscall_depth, where);
+        listed++;
+    }
+    fprintf(stderr, "  Ms listed: %d of mcount %d\n", listed, tzr_sched.mcount);
+    tzr_mutex_unlock(&tzr_sched.lock);
+    fflush(stderr);
+}
 
 static tzr_chan *chan_make(int64_t elem, int64_t cap) {
     tzr_chan *c = calloc(1, sizeof(tzr_chan) + (size_t)(elem * cap));
@@ -411,6 +488,8 @@ static const char *self_path;
  * stack.c is Unix only); any other crash is not an overflow. */
 static int overflowed(int status) { return (DWORD)status == (DWORD)STATUS_STACK_OVERFLOW; }
 static int exited_with(int status, int code) { return status == code; }
+/* The process exit code: an NTSTATUS for a child that an exception ended (TZ16). */
+static void print_status(int status) { fprintf(stderr, "exit code 0x%08lX", (unsigned long)(DWORD)status); }
 /* A fresh process with TSUZURI_TZROUTINE_STACK_KIB set to stack_kib (NULL: inherited). */
 static int run_child_with(const char *name, const char *stack_kib) {
     fflush(stdout);
@@ -440,6 +519,11 @@ static int overflowed(int status) {
     return WIFSIGNALED(status) && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS || WTERMSIG(status) == SIGABRT);
 }
 static int exited_with(int status, int code) { return WIFEXITED(status) && WEXITSTATUS(status) == code; }
+static void print_status(int status) {
+    if (WIFSIGNALED(status)) fprintf(stderr, "signal %d", WTERMSIG(status));
+    else if (WIFEXITED(status)) fprintf(stderr, "exit code %d", WEXITSTATUS(status));
+    else fprintf(stderr, "wait status 0x%x", (unsigned)status);
+}
 /* A fresh process (fork would copy a process whose scheduler threads do not exist in the child). */
 static int run_child(const char *name) {
     fflush(stdout);
@@ -495,28 +579,42 @@ static int run_child_with(const char *name, const char *stack_kib) {
     return status;
 }
 #endif
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+/* TZ16: what the OS puts on a tzroutine's stack to deliver an exception depends on the processor's
+ * extended state, so the log of a run says which state the machine has and how large a CONTEXT with
+ * it is (the call fails with the size that it needs). */
+static void print_xstate(void) {
+    DWORD length = 0;
+    (void)InitializeContext(NULL, CONTEXT_ALL | CONTEXT_XSTATE, NULL, &length);
+    printf("stack sizes: XState features 0x%llx, a CONTEXT with them takes %lu bytes\n",
+           (unsigned long long)GetEnabledXStateFeatures(), (unsigned long)length);
+}
+#else
+static void print_xstate(void) {}
+#endif
 static void test_stack_size(void) {
+    print_xstate();
     int s = run_child_with("child-deep-100", "64"); /* 100 KiB of frames on a 64 KiB stack */
-    CHECK(overflowed(s));
+    CHECK_OVERFLOWED(s);
     s = run_child_with("child-deep-3500", "4096"); /* 3.5 MiB on a 4 MiB stack */
-    CHECK(exited_with(s, 0));
+    CHECK_EXITED(s, 0);
     s = run_child_with("child-deep-3500", NULL); /* the default 1 MiB is too small for it */
-    CHECK(overflowed(s));
+    CHECK_OVERFLOWED(s);
     const char *invalid[] = {"0", "abc", "2000000", "64k", ""};
     for (int i = 0; i < 5; i++) {
         s = run_child_with("child-deep-900", invalid[i]); /* each is ignored: the default 1 MiB */
-        CHECK(exited_with(s, 0));
+        CHECK_EXITED(s, 0);
     }
     printf("stack sizes: ok\n");
 }
 
 static void test_failures(void) {
     int s = run_child("child-deadlock");
-    CHECK(exited_with(s, 42));
+    CHECK_EXITED(s, 42);
     s = run_child("child-deadlock-scope");
-    CHECK(exited_with(s, 43));
+    CHECK_EXITED(s, 43);
     s = run_child("child-overflow");
-    CHECK(overflowed(s));
+    CHECK_OVERFLOWED(s);
     printf("deadlock and overflow: ok\n");
 }
 
@@ -550,7 +648,7 @@ static void report_body(void) {
     _exit(47);
 }
 static void test_report(void) {
-    CHECK(exited_with(run_child("child-report"), 47));
+    CHECK_EXITED(run_child("child-report"), 47);
     printf("report: ok\n");
 }
 
@@ -830,15 +928,15 @@ static void recover_body(void) {
 }
 static void test_detector(void) {
     int s = run_child("child-exit-deadlock");
-    CHECK(exited_with(s, 44));
+    CHECK_EXITED(s, 44);
     for (int i = 0; i < 4; i++) {
         s = run_child("child-timer-deadlock");
-        CHECK(exited_with(s, 45));
+        CHECK_EXITED(s, 45);
     }
     s = run_child("child-recover");
-    CHECK(exited_with(s, 46));
+    CHECK_EXITED(s, 46);
     s = run_child_with("child-big-select", "64"); /* 64 KiB stacks */
-    CHECK(exited_with(s, 0));
+    CHECK_EXITED(s, 0);
     printf("detector and large select: ok\n");
 }
 
@@ -983,8 +1081,20 @@ static void test_donor(void) {
          * M for a while (the windows.yml run of #88 waited longer than 2 s once), and the bound is only
          * for a spinner that never parks */
         double t = seconds();
-        while (atomic_load(&tzr_sched.nmspinning) != 0 && seconds() - t < 10.0) tzr_os_yield();
-        CHECK(atomic_load(&tzr_sched.nmspinning) == 0);
+        int spinning;
+        while ((spinning = atomic_load(&tzr_sched.nmspinning)) != 0 && seconds() - t < 10.0) tzr_os_yield();
+        double waited = seconds() - t;
+        int again = atomic_load(&tzr_sched.nmspinning); /* TZ16 step 1: the second read of the check as it was */
+        if (spinning != 0 || again != 0) {
+            fprintf(stderr, "%s:%d: check failed: nmspinning == 0 in round %d: the wait of %.6f s ended with %d, and the read after it gave %d\n",
+                    __FILE__, __LINE__, round, waited, spinning, again);
+            dump_scheduler("at the failure");
+            /* whether the count comes back at all tells a late M from a lost one */
+            while (atomic_load(&tzr_sched.nmspinning) != 0 && seconds() - t < 30.0) tzr_os_yield();
+            fprintf(stderr, "nmspinning is %d %.6f s after the round\n", atomic_load(&tzr_sched.nmspinning), seconds() - t);
+            dump_scheduler("after the longer wait");
+            exit(1);
+        }
     }
 }
 
@@ -1393,7 +1503,7 @@ static void test_timer_hires(void) {
         printf("timer hires: fallback, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
         return;
     }
-    CHECK(exited_with(run_child("child-hires-faults"), 56));
+    CHECK_EXITED(run_child("child-hires-faults"), 56);
     printf("timer hires: hires %d, mean=%.3f ms min=%.3f ms\n", hires, mean_ms, stats.min_ms);
 #else
     printf("timer hires: posix, mean=%.3f ms min=%.3f ms\n", mean_ms, stats.min_ms);
@@ -2695,7 +2805,7 @@ static void test_locked_guarantee(void) {
     CHECK(atomic_load(&guarantee_unlocked_zero) >= 1);
 #if defined(_WIN32)
     int small = run_child_with("child-locked-64", "64");
-    CHECK(exited_with(small, 0));
+    CHECK_EXITED(small, 0);
 #endif
     printf("locked guarantee: ok\n");
 }
@@ -3385,7 +3495,7 @@ static void dchan_deadlock_body(void) {
 static void test_dchan_deadlock(void) {
 #if !defined(_WIN32)
     int s = run_child("child-dchan-deadlock");
-    CHECK(exited_with(s, 48));
+    CHECK_EXITED(s, 48);
 #endif
     printf("DataChannel deadlock: ok\n");
 }
@@ -3937,23 +4047,23 @@ static void urgent_nodefer_body(void) {
 
 static void test_preempt_async_edges(void) {
     if (async_skipped("preempt async edges")) return;
-    CHECK(exited_with(run_child("child-urgent-window"), 50));
+    CHECK_EXITED(run_child("child-urgent-window"), 50);
 #if !defined(__APPLE__)
-    CHECK(exited_with(run_child("child-urgent-oneshot"), 51));
+    CHECK_EXITED(run_child("child-urgent-oneshot"), 51);
 #endif
-    CHECK(exited_with(run_child("child-urgent-syscall"), 52));
-    CHECK(exited_with(run_child("child-urgent-paused"), 53));
-    CHECK(exited_with(run_child("child-urgent-nodefer"), 54));
+    CHECK_EXITED(run_child("child-urgent-syscall"), 52);
+    CHECK_EXITED(run_child("child-urgent-paused"), 53);
+    CHECK_EXITED(run_child("child-urgent-nodefer"), 54);
     printf("preempt async edges: ok\n");
 }
 static void test_preempt_async_forward(void) {
     if (async_skipped("preempt async forward")) return;
-    CHECK(exited_with(run_child("child-urgent-forward"), 49));
+    CHECK_EXITED(run_child("child-urgent-forward"), 49);
     printf("preempt async forward: ok\n");
 }
 static void test_preempt_async_ignored(void) {
     if (async_skipped("preempt async ignored")) return;
-    CHECK(exited_with(run_child("child-urgent-ignored"), 48));
+    CHECK_EXITED(run_child("child-urgent-ignored"), 48);
     printf("preempt async ignored: ok\n");
 }
 #else
@@ -4067,7 +4177,7 @@ static void pseudo_outside_body(void) {
     _exit(status == TZR_DEADLOCK ? 55 : 4);
 }
 static void test_pseudo_outside_detector(void) {
-    CHECK(exited_with(run_child("child-pseudo-outside"), 55));
+    CHECK_EXITED(run_child("child-pseudo-outside"), 55);
     printf("pseudo outside detector: ok\n");
 }
 
