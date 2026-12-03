@@ -695,8 +695,10 @@ impl FunctionEmitter<'_, '_> {
             if switch.is_none() {
                 let ready = self.label();
                 // The block of an only alternative is the one way to the body, so its bindings name
-                // their storage there; several alternatives meet through a slot per binding.
-                let single = arm.alternatives.len() == 1;
+                // their storage there; several alternatives meet through a slot per binding. With
+                // debug information an only alternative goes through the slots too: their stores
+                // are the code that the line of the `match` has in a `--backend fast` line table.
+                let single = arm.alternatives.len() == 1 && self.globals.debug.is_none();
                 let pointers: BTreeMap<_, _> = bindings
                     .iter()
                     .filter(|_| !single)

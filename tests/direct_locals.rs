@@ -276,4 +276,28 @@ fn debug_information_keeps_every_slot() {
             assert_eq!(body.matches("@llvm.dbg.declare(").count(), 3, "{body}");
         }
     }
+    // An arm with one alternative binds through its pointer slot under `-g`: the store of the
+    // pointer is located at the `match`, which keeps that line in the line table.
+    let source =
+        "def g :: i64 -> i64\nfn g x = { match x with | n when n > 4 -> n * 2 | n -> n + 1 }";
+    let module = analyze(source).unwrap();
+    let sources = [TrapSource {
+        path: "sources/Main.tz",
+        text: source,
+    }];
+    let options = llvm::EmitOptions {
+        entry: llvm::Entry::Library,
+        wasm: false,
+        debug_output: false,
+        runtime_objects: false,
+        wasm_simd128: false,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let plain = llvm::emit_with_options(&module, options).unwrap();
+    assert!(slots(body_of(&plain, "g")).is_empty(), "{plain}");
+    let debugged = llvm::emit_with_debug_info(&module, options, &sources, false, false).unwrap();
+    let body = body_of(&debugged.ir, "g");
+    assert_eq!(slots(body).iter().filter(|ty| **ty == "ptr").count(), 2);
+    assert_eq!(body.matches("store ptr ").count(), 2, "{body}");
 }
