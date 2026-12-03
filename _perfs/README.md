@@ -195,7 +195,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB13 | [リリースビルドの codegen unit 分割と並列 ThinLTO・ThinLTO キャッシュ](_completed/PB13-parallel-thinlto-and-lto-cache.md) | P1 | XL | PB07, PR08, (PB10) | done（Phase 1–2: `--lto full\|thin`、64 バケット並列 ThinLTO・`<cache>/thinlto/`・同梱 Distributed ThinLTO。1,000 mod `-O3` 初回 94.2 → 20.3 s、1 mod 編集バックエンド 1.34 s・`--no-kg` 11.4 s、実行速度比 0.9999） |
 | PB14 | [大規模 WASM `-O3` ビルドの非線形最適化爆発の解消と到達性剪定](_completed/PB14-large-wasm-o3-compile-time.md) | P1 | M | PX03, PB03, (PB13) | done（Phase 1–2: `WebAssemblyFixIrreducibleControlFlow` 超線形爆発解消と `Emit::Wasm` 到達性剪定。200 mod WASM `-O3` 103.4 → 12.1 s、`--lto thin` 併用 6.6 s、1,000 mod 完走） |
 | PB15 | [単一モジュール（`-O1`〜`-O3`）経路における同一本文の生成関数の統合](PB15-deduplicate-identical-generated-functions.md) | P2 | M | PM02, PB07, PM08 | todo |
-| PB16 | [非借用・不変 Copy 束縛の直接 SSA 出力による冗長な entry `alloca` の削減](PB16-direct-ssa-immutable-locals.md) | P2 | L | PB05, PM06, PM09 | todo |
+| PB16 | [非借用・不変 Copy 束縛の直接 SSA 出力による冗長な entry `alloca` の削減](_completed/PB16-direct-ssa-immutable-locals.md) | P2 | L | PB05, PM06, PM09 | done（Phase 1–2: `-g` なしの出力で、不変・非借用の単一レジスター型の束縛・引数・範囲 `for` のカウンター・`match` の束縛をスロットなしの SSA 値で保持。合成 1,000 mod の `alloca` 102,125 → 29,048（−71.6%）、IR 40.78 → 34.69 MB（−14.9%。受け入れ条件の 20% には未達）、`-O0` 実行ファイル −8.1%、`-O3` の機械語は不変。Phase 2 の集成体の `extractvalue` 化と `-g` の SSA 化は計測のうえ不採用） |
 | PB17 | [Whole-build cache の入力キーによる前段ショートサーキット（無変更時の解析・IR 生成省略）](_completed/PB17-pre-analysis-build-cache-short-circuit.md) | P1 | M | G11, G17, PB03, PB18 | done（Phase 1–2: `<cache>/inputs/` 前段入力キー判定と警告再生・`--link` 通常ファイルダイジェスト包含。`build -O0` warm は hello 236.3 → 29.3 ms・200 mod 1,137.1 → 81.8 ms・1,000 mod 7,153.3 → 417.0 ms） |
 | PB18 | [システムツール識別・自身ダイジェストのディスクメモ化と SHA-256 の共有・並列化](_completed/PB18-tool-identity-memo-and-parallel-sha256.md) | P1 | M | G11, PB03, PB06 | done（Phase 1–2: `<cache>/tools/` stat 署名メモ化、SHA-256 圧縮ループ展開、ソース群並列ハッシュ化） |
 | PB19 | [`Project::load` の並列ファイル読み込みと UTF-8 検査](_completed/PB19-parallel-project-source-loading.md) | P2 | S | PB04, PB06 | done（`read_sources_batch` 並列 I/O・UTF-8 検証と `SourceMemo` 統合。1,000 mod `load` 132.1 → 40.5 ms） |
@@ -674,7 +674,7 @@ graph LR
 | PB10・PB11・PB12・PB14 | なし（意味論・公開仕様・既定の単一モジュール出力を変えない） |
 | PB13 | D1（CLI `--lto full|thin` の公開フラグ名）、D5（Phase 2 以降: 大規模時の既定切り替えの可否） |
 | PB15 | D1（既定の `-O1`〜`-O3` / `-Os` / `-Oz` における同一本文の生成関数統合による生成 IR の変更） |
-| PB16 | D1（既定の生成 LLVM IR における不変・非借用 Copy ローカル変数の直接 SSA 化） |
+| PB16 | なし（D1（既定の生成 LLVM IR における不変・非借用 Copy ローカル変数の直接 SSA 化）は、2026-12-03 の依頼による委任で承認済み） |
 | PB17・PB18・PB19・PB21・PB22 | なし（意味論・公開仕様・生成物を変えない内部最適化） |
 | PB20 | D1（`<cache>/packages/` の要約キャッシュ形式と依存パッケージ未到達関数の本体検査省略規則） |
 | PB23 | D1（macOS `-g` ビルドにおける `<output>.dwarf` 生成範囲と debug map 利用条件） |

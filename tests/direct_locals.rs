@@ -124,6 +124,20 @@ fn bindings_that_need_an_address_keep_their_slot() {
         body.contains(&format!("call i64 @tz.fn.Main.read(ptr {slot})")),
         "{body}"
     );
+    // Captured: each closure reads the capture from its slot, which keeps the two branches of the
+    // `if` apart for LLVM (`escape::addressed_locals`).
+    // (The native body: a WebAssembly closure keeps a 64-bit capture in an environment of its own.)
+    let source = "def f :: i64 -> i64 -> i64\nfn f a b = { let offset = a * 2; let g: i64 -> i64 = if b == 0 then \\x -> x + offset else \\x -> x - offset; g b }";
+    emit(source, true);
+    let native = emit(source, false);
+    let body = body_of(&native, "f");
+    assert_eq!(slots(body), ["i64", "%tz.closure"], "{body}");
+    let slot = defined(body, " = alloca i64");
+    assert_eq!(
+        body.matches(&format!("load i64, ptr {slot}")).count(),
+        2,
+        "{body}"
+    );
     // Owning: a string is dropped through its slot.
     let body = function_ir(
         "def f :: i64 -> i64\nfn f a = { let text = to_string a; String.length text }",

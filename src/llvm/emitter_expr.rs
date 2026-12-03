@@ -519,8 +519,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     /// Whether a binding of `local` is its SSA value, with no slot (PB16): the local is immutable,
-    /// the body never names its storage, and its type is one register that owns nothing, so no
-    /// store, move or drop ever needs its address.
+    /// the body never names its storage and no closure captures it (`escape::addressed_locals`),
+    /// and its type is one register that owns nothing, so no store, move or drop ever needs its
+    /// address.
     pub(in crate::llvm) fn holds_value(&self, local: &Local) -> bool {
         !local.mutable
             && self
