@@ -6,12 +6,12 @@
 | 分類 | ビルド速度（macOS 上の `-g` デバッグビルド・テストランナー生成の高速化） |
 | 優先度 | P2 |
 | 規模 | M（オブジェクト永続配置時の debug map 直接デバッグ経路と、配布／明示時のみの `dsymutil` 実行の分離） |
-| 依存 | [G16](../_features/_completed/G16-debugger-experience.md), [PB07](_completed/PB07-incremental-codegen.md) |
-| 後続 | – |
-| 関連 | [M15](../_features/_completed/M15-macos-app-bundle.md), [PB09](_completed/PB09-fast-backend-unit-cache.md), [PB12](_completed/PB12-test-bench-runner-incremental-cache.md) |
-| 状態 | todo |
+| 依存 | [G16](../../_features/_completed/G16-debugger-experience.md), [PB07](PB07-incremental-codegen.md) |
+| 後続 | [PB26](../PB26-debug-map-for-vscode-test-runner-and-run.md)（VS Code のデバッグ起動、`test --index N -g -o`、`run -g`） |
+| 関連 | [M15](../../_features/_completed/M15-macos-app-bundle.md), [PB09](PB09-fast-backend-unit-cache.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
+| 状態 | done（2026-12-03。`build` の opt-in の `--debug-map` を実装。既定の `.dwarf` の出力は変えていない。計測と検証は「実装結果（2026-12-03）」） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
-| 承認 | 要承認: D1（macOS の `-g` ビルドで `<output>.dwarf` サイドカーを常に毎回生成するか、ローカル開発向けオプション／`run -g`／`test -g` で debug map 方式を許すかの利用者向け仕様。D-55 への登録有無を含む） |
+| 承認 | D1 は委任による決定で承認済み（2026-12-03。利用者の「設計判断は最善の選択肢を自律的に採用してよい」という依頼による。案 A を、環境変数ではなく `build` の旗 `--debug-map` として採用した。理由は決定事項の D1）。起票時の記載: 要承認: D1（macOS の `-g` ビルドで `<output>.dwarf` サイドカーを常に毎回生成するか、ローカル開発向けオプション／`run -g`／`test -g` で debug map 方式を許すかの利用者向け仕様。D-55 への登録有無を含む） |
 | 改善する劣位 | `src/driver.rs:6400-6476` において、macOS の `-g`（`--debug-info`）ビルドは毎回リンク後に外部ツール `dsymutil --flat` を起動し、全オブジェクトの全 DWARF セクションを解析・重複除去・再リンクして単一の `<output>.dwarf` を書き出している。PB07 / PB09 でコード生成とリンク（Apple `ld` で約 80 ms）を高速化しても、大規模プロジェクトの `-g` 周回では **`dsymutil` が毎回全 unit の DWARF を読み直す処理が数秒かかり、リンク段階の新たな支配要因** になる |
 | 手本にする既存実装 | macOS の DWARF sidecar 生成と LLDB 検証: `src/driver.rs`（`dwarf_sidecar`・`staged_dwarf`）、`tests/debug_info.mjs`、`tests/debugger.mjs`（`scripts/lldb/tsuzuri_lldb.py`）。macOS `.app` バンドルの dSYM 扱い: `src/app_bundle.rs`（M15）。unit キャッシュ: `src/driver/units.rs`（PB07） |
 | 主な影響ファイル | `src/driver.rs`, `src/driver/units.rs`, `src/cache.rs`, `src/main.rs`, `tests/debug_info.mjs`, `tests/debugger.mjs`, `docs/language.md`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
@@ -27,6 +27,18 @@
   - オブジェクトを消えないキャッシュ領域（`<cache>/units/` または単一モジュール用の `<cache>/debug-objects/`）の固定パスからリンクすれば、`dsymutil` を 1 度も走らせなくても LLDB（および VS Code の CodeLLDB / lldb-dap + `tsuzuri_lldb.py`）がそのまま完全な型・変数・行情報でデバッグできる！
   - 一方、他マシンへバイナリを持ち出す配布ビルドや `--emit app`、あるいは `<output>.dwarf` を明示的に求める用途では従来どおり `dsymutil` が必要になるため、モード選択（D1）を明確に設計する。
 - 最初に読む: ① `src/driver.rs:5312-5345`・`6400-6476`（`dwarf_sidecar` と `dsymutil` 呼び出し） ② `src/app_bundle.rs`（`.app` バンドルと dSYM） ③ `tests/debugger.mjs`・`scripts/lldb/tsuzuri_lldb.py`。
+
+## 着手時の再検討（2026-12-03）
+
+`main` の `8b1be958` のコードと実測で照合し、次の食い違いと事実を確認して、仕様を下の「決定事項」のとおりに改めた。
+
+1. **行番号**: 早見と「現状と計測」の `src/driver.rs:5312-5345`・`6400-6476`・`6414-6475` は古い。現行の `dwarf_sidecar` は `build_complete`（`src/driver.rs` の 4533 行付近）と PB17 の `finish_pre_analysis_build`（3346 行付近）にあり、`dsymutil --flat` の実行は 5770〜5865 行付近（共有ライブラリと実行ファイルの 2 か所）にある。
+2. **DWARF を持つ object は unit の object だけ**: C ランタイム（`runtime.o`）、スタックガード、backtrace、報告先（`oslog-darwin.c`）、数値ランタイムの object は、`-g` のビルドでもデバッグ情報なしでコンパイルされる（G16。`src/driver.rs` の「The runtime has no debug information」）。Apple のリンカーは DWARF のない object を debug map（`N_OSO`）に載せないので、消えない場所に置く必要があるのは、プログラムの IR から作る object だけである。
+3. **unit の object の置き場と D2**: `<cache>/units/<鍵>/artifact` は項目を書くとき（`BuildCache::store_files`）の 1 回だけ書かれる。最終使用時刻の更新（`UNIT_TOUCH_MS`、`BuildCache::touch`）は `metadata.json` を rename で置き換えるだけで、`artifact` の `mtime` は変えない。掃除（`evict`）は項目のディレクトリを rename して消す。よって D2（`.o` の `mtime` を変えない）は現行のコードで成り立っていて、変更は要らない。ただし、掃除された unit は同じ鍵で書き直されると `mtime` が変わるので、whole-build cache の実行ファイルを復元する前の生存確認には、パスだけでなく `mtime` の一致が要る。
+4. **現行は hit した unit の object を一時ディレクトリへ複写してからリンクしている**（`compile_split_units` の `restored`）。debug map にはその一時パスが入るので、`dsymutil` がビルドの中で必須になっている（早見の説明どおり）。
+5. **`.dwarf` を読む側が 3 つある**: ① 公開済みの VS Code 拡張（`vsc/src/core.ts` の `lldbLaunch` が macOS で `target symbols add <program>.dwarf` を無条件に足し、`testRunnerFiles` が `<runner>.dwarf` を数える）。② `tsuzuri run`（トラップの呼び出し履歴を `llvm-symbolizer --obj=<実行ファイル>.dwarf` で解決する。`docs/language.md` の記載どおり）。③ `--emit app`（`src/app_bundle.rs` が `.dwarf` から `Name.app.dSYM` を作る）。既定を変える案 B は、①〜③ をすべて同時に直さないと壊れ、①は公開済みの版には届かない。
+6. **計測（手順 1。S3 の判定）**: 下の「実装結果」の表のとおり、`dsymutil` が全体の 10% を超えるのは codegen unit に分割したビルドだけである（1 モジュール編集後の再ビルドで 200 モジュール 21.6%、1,000 モジュール 14.8%）。分割しないビルド（既定の `TSUZURI_CODEGEN_UNITS=single`）は、Clang が全モジュールをコンパイルし直す時間が支配し、`dsymutil` は 2.4〜7.1% で、S3 に当たる。したがって、分割しないビルドの object を消えない場所へ置く経路（早見の `<cache>/debug-objects/`）は作らず、対象を「unit の cache にある object からリンクするビルド」に絞った。
+7. **`--no-cache` のテスト計画**: `--debug-map --no-cache` は、キャッシュを使えないほかの場合（キャッシュのディレクトリを開けない、警告のある unit など）と同じく、従来の `dsymutil` と `.dwarf` に戻る（S2）。誤りにはしない。
 
 ## 目的
 
@@ -115,5 +127,12 @@ macOS 上でのデバッグ情報付きビルド（`-g`）から毎回の全量 
 
 ## 決定事項
 
-- **D1（要承認）**: 手順 1 の計測結果に基づき、既存の `build -g` の `.dwarf` 出力互換を保ちつつローカル周回で省略するフラグ／既定範囲を決定する。
-- **D2（既定案）**: キャッシュ内の `.o` ファイル本体の `mtime` は初回書き込み以降変更せず、Apple `ld` / LLDB の `N_OSO` タイムスタンプ照合を常に満たすようにする。
+- **D1（委任による決定で承認済み。2026-12-03）**: 案 A（既定は `.dwarf` のまま、明示したときだけ debug map）を、`build` の旗 **`--debug-map`** として採用した（[GUIDE D-55](../../_features/GUIDE.md) に登録）。
+  - 既定を変えない理由: 「着手時の再検討」の 5 のとおり、公開済みの VS Code 拡張・`run` のトラップの解決・`--emit app` が `.dwarf` を読む。既定で省くと、コンパイラだけを更新した利用者のデバッグ起動が壊れる。`_perfs/README.md` の原則「既定の出力は、チケットが承認を得て変える場合を除いて変えない」にも合う。
+  - 環境変数（`TSUZURI_MACOS_DSYM` など）ではなく旗にした理由: このオプションは成果物の集合（`.dwarf` の有無）を変える。環境変数は、`.dwarf` を前提にするコマンド（`run`・`test --index`）や、引数を自分で決める道具（VS Code 拡張）のビルドにも届いてしまう。旗なら、呼び出す側が `.dwarf` を読まないと決めたビルドにだけ付く。`TSUZURI_CODEGEN_UNITS` のような「同じ成果物の作り方」を選ぶ変数とは性質が違う。
+  - 旗は codegen unit への分割を含意する（`TSUZURI_CODEGEN_UNITS` の値によらない）。消えない場所にある object は unit の cache の項目だけで、再検討の 6 のとおり分割しないビルドには利得がないためである。
+  - 満たせないときは誤りにせず `.dwarf` に戻る（S2）。対象は、`-O0` 以外、`--no-cache`、キャッシュを開けない環境、codegen unit の対象外の構成、cache に入らなかった unit（Clang の警告、ほかのプロセスとの競合、書き込みの失敗）を含むビルド。どちらになったかは `.dwarf` の有無で分かる。意味を成さない指定（`-g` なし、`--emit exe` 以外、Mach-O 以外のターゲット、`build` 以外のコマンド）だけを `E2000` にする（AGENTS.md の「明示的に要求された使えない経路は誤りにする」）。
+  - 同じ出力先に残った以前の `.dwarf` は、debug map のビルドが出力を公開した後で削除する（別の実行ファイルの DWARF で、`target symbols add` が UUID の不一致で拒否するため）。
+- **D2（既定案。変更なしで成立）**: キャッシュ内の `artifact` の `mtime` は初回の書き込みの後に変わらない（再検討の 3）。`BuildCache::artifact_path` の文書コメントと `cache::tests::sidecars_round_trip_and_unknown_names_are_refused` に、この性質への依存を記録した。
+- **D3（実装で決めた）**: whole-build cache の項目は、`dwarf` の代わりに `objects`（リンクした object ごとの `mtime`（秒とナノ秒）とパスの JSON）を持つ。`build_complete` と PB17 の `lookup_pre_analysis_cache` は、全 object が記録どおりである間だけその項目を使う。そうでなくなった項目は `build_complete` が `BuildCache::remove` で外してからビルドし直す（外さないと `store_files` が「既にある」として新しい項目を書かず、無変更のビルドが毎回リンクし直しになる）。実行ファイルの `N_OSO` を読む案は、Mach-O のシンボル表の解析が要るので採らなかった。
+- **D4（対象外にした）**: `run -g`・`test --index N -g -o`・VS Code 拡張のデバッグ起動は変えていない（[PB26](../PB26-debug-map-for-vscode-test-runner-and-run.md) に起票）。`--backend fast` との組み合わせは、同じ経路（unit の cache）を通るが、この機械の開発用ビルドに fast backend がなく、実機の検査は行っていない。
