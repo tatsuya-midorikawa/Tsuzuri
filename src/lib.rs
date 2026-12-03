@@ -53,6 +53,7 @@ pub(crate) mod objc_encoding;
 pub mod overflow;
 pub mod ownership;
 pub mod package;
+pub(crate) mod package_summary;
 #[doc(hidden)]
 pub mod parallel;
 pub mod parallel_report;
@@ -522,6 +523,35 @@ fn analyze_inputs_unannotated(
     contracts: check::contracts::ContractMode,
     editor: Option<&mut check::EditorCheck>,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
+    // PB20: a `check` that only prints diagnostics analyzes the program without the functions of
+    // the dependency packages that the project's summary lets it leave out, and records the
+    // summary after a full analysis that passed.
+    let mut recording = None;
+    if let Some(cache) = cache.as_deref_mut().filter(|_| {
+        semantic.is_none()
+            && capture.is_none()
+            && editor.is_none()
+            && contracts == check::contracts::ContractMode::Check
+            && resident::is_check_only()
+            && !resident::is_active()
+            && package_summary::applies(inputs)
+    }) {
+        let key = package_summary::dependency_key(cache.identity(), inputs);
+        let stored = cache.read_summary();
+        let reduced = stored
+            .as_deref()
+            .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key))
+            .map(|summary| analyze_reduced(inputs, cache, &summary, parallelism));
+        match reduced {
+            Some(Reduced::Passed(module)) => return Ok(*module),
+            // The summary is the one that a full analysis would record again.
+            Some(Reduced::NoPlan) => {}
+            Some(Reduced::Failed) | None => {
+                package_summary::reset_counts();
+                recording = Some((key, stored));
+            }
+        }
+    }
     let mut programs = Vec::new();
     let mut diagnostics = Diagnostics::new(0);
     let mut lookups = Vec::new();
@@ -569,26 +599,9 @@ fn analyze_inputs_unannotated(
     if !diagnostics.is_empty() {
         return Err(diagnostics.finish());
     }
-    if let Some(cache) = cache {
+    if let Some(cache) = cache.as_deref_mut() {
         let _cache_time = timings::Phase::start("cache");
-        let records: Vec<_> = programs
-            .iter()
-            .zip(inputs)
-            .filter_map(|(((name, namespace, entry), program, hashes), input)| {
-                let (source, interface) = (*hashes)?;
-                Some(frontend_cache::ModuleRecord {
-                    name,
-                    path: input.path,
-                    origin: input.origin,
-                    kind: program.source_kind,
-                    namespace,
-                    entry: *entry,
-                    source,
-                    interface,
-                })
-            })
-            .collect();
-        cache.finish(&records);
+        cache.finish(&module_records(&programs, inputs));
     }
     // A21 Phase 3: `--contracts test` turns the contract lines of the user's functions into
     // property tests.
@@ -600,37 +613,9 @@ fn analyze_inputs_unannotated(
             }
         }
     }
-    let modules: Vec<_> = programs
-        .iter()
-        .zip(inputs)
-        .map(
-            |(((name, namespace, entry), program, _), input)| ModuleInput {
-                name,
-                program,
-                origin: input.origin,
-                namespace,
-                entry: *entry,
-                edition: input.edition,
-                package: input.package,
-            },
-        )
-        .collect();
-    let first_std = inputs
-        .iter()
-        .position(|input| input.origin == ModuleOrigin::Std);
-    let embedded_std_from = first_std.filter(|&start| {
-        contracts != check::contracts::ContractMode::Test
-            && inputs[..start]
-                .iter()
-                .all(|input| input.origin == ModuleOrigin::User)
-            && inputs[start..].iter().all(|input| {
-                input.origin == ModuleOrigin::Std
-                    && input.edition == syntax::Edition::LATEST
-                    && input.namespace.is_empty()
-                    && input.package.is_none()
-                    && stdlib::is_embedded_source(input.path, input.text)
-            })
-    });
+    let embedded_std_from =
+        embedded_std_start(inputs).filter(|_| contracts != check::contracts::ContractMode::Test);
+    let modules = module_inputs(&programs, inputs);
     // A21: `off` emits no contract checks, but checks the woven lines once first, so that the
     // checks after specialization (ownership, purity, effects) do not depend on the mode.
     if contracts == check::contracts::ContractMode::Off
@@ -674,6 +659,30 @@ fn analyze_inputs_unannotated(
         ),
     };
     drop(modules);
+    if let (Some((key, stored)), Some(cache), Ok(module)) = (recording, cache, &checked)
+        && let Some(world) = package_summary::root_world(
+            inputs,
+            programs
+                .iter()
+                .map(|(_, _, hashes)| hashes.map(|(_, interface)| interface)),
+        )
+    {
+        let _summary_time = timings::Phase::start("summary.record");
+        let summary = package_summary::Summary::build(
+            inputs,
+            programs
+                .iter()
+                .map(|((name, _, _), program, _)| (name.as_str(), program)),
+            &module.warnings,
+            world,
+            package_summary::counts(),
+        );
+        if let Some(bytes) = summary.map(|summary| summary.encode(cache.identity(), &key))
+            && stored.as_deref() != Some(bytes.as_slice())
+        {
+            cache.write_summary(&bytes);
+        }
+    }
     if resident::is_check_only() {
         resident::park_for_fast_exit(programs);
     }
@@ -681,6 +690,191 @@ fn analyze_inputs_unannotated(
         module.warnings.extend(skipped);
         module
     })
+}
+
+/// The modules that the checker reads, from the parsed programs of `inputs`.
+fn module_inputs<'a>(
+    programs: &'a [ParsedInput],
+    inputs: &'a [SourceInput<'a>],
+) -> Vec<ModuleInput<'a>> {
+    programs
+        .iter()
+        .zip(inputs)
+        .map(
+            |(((name, namespace, entry), program, _), input)| ModuleInput {
+                name,
+                program,
+                origin: input.origin,
+                namespace,
+                entry: *entry,
+                edition: input.edition,
+                package: input.package,
+            },
+        )
+        .collect()
+}
+
+/// What the frontend cache records of the parsed programs of `inputs`.
+fn module_records<'a>(
+    programs: &'a [ParsedInput],
+    inputs: &'a [SourceInput<'a>],
+) -> Vec<frontend_cache::ModuleRecord<'a>> {
+    programs
+        .iter()
+        .zip(inputs)
+        .filter_map(|(((name, namespace, entry), program, hashes), input)| {
+            let (source, interface) = (*hashes)?;
+            Some(frontend_cache::ModuleRecord {
+                name,
+                path: input.path,
+                origin: input.origin,
+                kind: program.source_kind,
+                namespace,
+                entry: *entry,
+                source,
+                interface,
+            })
+        })
+        .collect()
+}
+
+/// Where the embedded standard library starts in `inputs`, when the sources after the user's are
+/// exactly embedded std sources: the checker then takes them from its checked template (PB11).
+fn embedded_std_start(inputs: &[SourceInput<'_>]) -> Option<usize> {
+    let start = inputs
+        .iter()
+        .position(|input| input.origin == ModuleOrigin::Std)?;
+    (inputs[..start]
+        .iter()
+        .all(|input| input.origin == ModuleOrigin::User)
+        && inputs[start..].iter().all(|input| {
+            input.origin == ModuleOrigin::Std
+                && input.edition == syntax::Edition::LATEST
+                && input.namespace.is_empty()
+                && input.package.is_none()
+                && stdlib::is_embedded_source(input.path, input.text)
+        }))
+    .then_some(start)
+}
+
+/// What the analysis without the functions that a summary leaves out came to.
+enum Reduced {
+    /// It stands for the full analysis.
+    Passed(Box<check::CheckedModule>),
+    /// The summary is the one of these sources, and it leaves nothing out of them.
+    NoPlan,
+    /// The whole program must be analyzed, and a full analysis that passes records a summary.
+    Failed,
+}
+
+/// The analysis of `inputs` without the functions that `summary` lets it leave out (PB20). It
+/// stands for the full analysis when the root interfaces are the recorded ones, it passed, and
+/// its warnings and counts are those that `Summary::accept` takes; the frontend cache then
+/// records the sources as after a full analysis. Otherwise the cache is as it was, and the
+/// caller analyzes the whole program.
+fn analyze_reduced(
+    inputs: &[SourceInput<'_>],
+    cache: &mut frontend_cache::FrontendCache,
+    summary: &package_summary::Summary,
+    parallelism: parallel::Parallelism,
+) -> Reduced {
+    let summary_time = timings::Phase::start("summary.plan");
+    // The root sources first: they decide whether the summary applies and what stays.
+    let shared = &*cache;
+    let Some(roots) = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| package_summary::is_root(input))
+        .map(|(id, input)| Some((id, parse_input(id, input, Some(shared), None).0.ok()?)))
+        .collect::<Option<Vec<(usize, ParsedInput)>>>()
+    else {
+        return Reduced::Failed;
+    };
+    let mut interfaces = vec![None; inputs.len()];
+    for (id, (_, _, hashes)) in &roots {
+        interfaces[*id] = hashes.map(|(_, interface)| interface);
+    }
+    if !package_summary::root_world(inputs, interfaces)
+        .is_some_and(|world| summary.matches_root(&world))
+    {
+        return Reduced::Failed;
+    }
+    let Some(plan) = summary.plan(
+        inputs,
+        roots
+            .iter()
+            .map(|(_, ((name, _, _), program, _))| (name.as_str(), program)),
+    ) else {
+        return Reduced::NoPlan;
+    };
+    drop(roots);
+    // Every source, as the full analysis parses them; a worker drops the functions that the plan
+    // leaves out of its source, so that they are never all in memory.
+    let mut programs = Vec::with_capacity(inputs.len());
+    let mut lookups = Vec::with_capacity(inputs.len());
+    let (workers, claim) = parse_plan(inputs, parallelism);
+    parallel::ordered_for_each(
+        inputs.len(),
+        workers,
+        1,
+        claim.as_deref(),
+        |id| {
+            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(shared), None);
+            let parsed = parsed
+                .ok()
+                .and_then(|mut parsed| match plan.removed[id].as_deref() {
+                    Some(removed) => {
+                        package_summary::elide(&mut parsed.1, removed).then_some(parsed)
+                    }
+                    None => Some(parsed),
+                });
+            (parsed, lookup)
+        },
+        |_, outcome| {
+            let (parsed, lookup) = outcome.get();
+            lookups.extend(lookup);
+            match parsed {
+                Some(program) => {
+                    programs.push(program);
+                    ControlFlow::Continue(())
+                }
+                None => ControlFlow::Break(()),
+            }
+        },
+    );
+    if programs.len() != inputs.len() {
+        return Reduced::Failed;
+    }
+    drop(summary_time);
+    package_summary::reset_counts();
+    let Ok(mut module) = check::check_modules_with_capture_std(
+        &module_inputs(&programs, inputs),
+        None,
+        None,
+        parallelism,
+        check::contracts::ContractMode::Check,
+        None,
+        embedded_std_start(inputs),
+    ) else {
+        return Reduced::Failed;
+    };
+    let Some(warnings) = summary.accept(
+        inputs,
+        std::mem::take(&mut module.warnings),
+        &package_summary::counts(),
+    ) else {
+        return Reduced::Failed;
+    };
+    module.warnings = warnings;
+    for lookup in lookups {
+        cache.commit(lookup);
+    }
+    {
+        let _cache_time = timings::Phase::start("cache");
+        cache.finish(&module_records(&programs, inputs));
+    }
+    resident::park_for_fast_exit(programs);
+    Reduced::Passed(Box::new(module))
 }
 
 /// Checks `inputs` and fills `index`, keeping only references spelled in the sources.

@@ -297,6 +297,11 @@ const LIMITS: Limits = Limits {
     nodes: 2_097_152,
 };
 
+/// The limits of one validation of a whole module, which a dependency summary adds its recorded
+/// counts to (PB20).
+pub(crate) const FUNCTION_LIMIT: usize = LIMITS.functions;
+pub(crate) const NODE_LIMIT: usize = LIMITS.nodes;
+
 #[derive(Debug)]
 pub(crate) struct LimitExceeded;
 
@@ -1156,6 +1161,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
         })
         .map(|(id, function)| (id, function.span))
         .collect();
+    let value_nodes;
     {
         let mut nodes = 0;
         for function in module.functions.iter().filter(|function| {
@@ -1250,6 +1256,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
                 pending.extend(expression.children());
             }
         }
+        value_nodes = nodes;
     }
     for (id, span) in roots {
         let function = &module.functions[id];
@@ -1305,6 +1312,20 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
             }
         }
     }
+    // PB20: what this validation counted against its limits over the whole module.
+    let (functions, nodes) = if templates {
+        (
+            crate::package_summary::Counter::PureTemplateFunctions,
+            crate::package_summary::Counter::PureTemplateNodes,
+        )
+    } else {
+        (
+            crate::package_summary::Counter::PureFunctions,
+            crate::package_summary::Counter::PureNodes,
+        )
+    };
+    crate::package_summary::note(functions, scanner.scanned.len());
+    crate::package_summary::note(nodes, value_nodes + scanner.nodes);
     diagnostics
 }
 

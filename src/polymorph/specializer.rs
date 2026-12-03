@@ -614,6 +614,14 @@ pub(in crate::check) fn specialize_saving(
         );
     }
     recursion::check_specialized_graph(&specializer.functions, &call_graph, &requires_rec)?;
+    // PB20: what `E1017` compares with the limit of all specializations.
+    crate::package_summary::note(
+        crate::package_summary::Counter::Specializations,
+        specializer
+            .requests
+            .len()
+            .saturating_sub(specializer.base_count),
+    );
     if let Some(slot) = save {
         *slot = Some(SavedSpecializer {
             templates: specializer.templates,

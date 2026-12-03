@@ -44,6 +44,12 @@ pub(crate) mod kg_capture;
 #[path = "polymorph.rs"]
 mod polymorph;
 pub(crate) use polymorph::builtin_instance_by_type;
+
+/// The most specializations of generic functions in one program, which a dependency summary adds
+/// its recorded count to (PB20).
+pub(crate) fn specialization_limit() -> usize {
+    polymorph::specialization_limits().total
+}
 #[path = "contracts.rs"]
 pub mod contracts;
 #[path = "effects.rs"]
