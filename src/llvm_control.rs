@@ -62,10 +62,8 @@ impl FunctionEmitter<'_, '_> {
         let condition = self.expression(condition);
         self.branch(&condition, &work, &exit);
         self.begin(&work);
-        let reads = self.proven_reads;
         self.loop_body(body, &exit, &test);
         self.jump(&test);
-        self.hint_loop(body, reads);
         self.begin(&exit);
     }
 
@@ -238,7 +236,6 @@ impl FunctionEmitter<'_, '_> {
                 "{current} = phi {ty} [ {first}, %{entry} ], [ {next}, %{step} ]"
             ));
             self.set_counter(local, &current);
-            let reads = self.proven_reads;
             self.loop_body(body, &exit, &latch);
             self.jump(&latch);
             self.begin(&latch);
@@ -264,7 +261,9 @@ impl FunctionEmitter<'_, '_> {
                 "{next} = {operation} {words}{ty} {current}, {stride}"
             ));
             self.jump(&work);
-            self.hint_loop(body, reads);
+            if bits == 64 {
+                self.hint_loop(body);
+            }
         } else {
             let nonzero = self.value(format!("icmp ne {ty} {stride}, 0"));
             self.guard(&nonzero, TrapKind::RangeStepZero);
@@ -292,7 +291,6 @@ impl FunctionEmitter<'_, '_> {
             self.branch(&within, &work, &exit);
             self.begin(&work);
             self.set_counter(local, &current);
-            let reads = self.proven_reads;
             self.loop_body(body, &exit, &advance);
             self.jump(&advance);
             self.begin(&advance);
@@ -308,7 +306,6 @@ impl FunctionEmitter<'_, '_> {
             self.instruction(format!("{next} = extractvalue {{ {ty}, i1 }} {sum}, 0"));
             let overflow = self.value(format!("extractvalue {{ {ty}, i1 }} {sum}, 1"));
             self.branch(&overflow, &exit, &test);
-            self.hint_loop(body, reads);
         }
         self.begin(&exit);
     }
@@ -367,7 +364,6 @@ impl FunctionEmitter<'_, '_> {
             .insert("declare void @llvm.assume(i1)".into());
         self.instruction(format!("call void @llvm.assume(i1 {in_range})"));
         self.set_counter(local, &narrowed);
-        let reads = self.proven_reads;
         self.loop_body(body, &exit, &advance);
         self.jump(&advance);
         self.begin(&advance);
@@ -384,7 +380,6 @@ impl FunctionEmitter<'_, '_> {
         let words = self.flag_text(flags);
         self.instruction(format!("{next} = add {words}i64 {current}, {stride}"));
         self.jump(&test);
-        self.hint_loop(body, reads);
         self.begin(&exit);
     }
 

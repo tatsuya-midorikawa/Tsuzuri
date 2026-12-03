@@ -308,14 +308,20 @@ fn range_proofs_add_no_llvm_facts() {
 }
 
 #[test]
-fn unroll_hint_is_dropped_only_where_a_guard_was_removed() {
-    // A reduction loop without its bounds guard is vectorized best when LLVM is not asked to unroll it first.
-    const COUNTING: &str = r"export def shape :: i64 -> i64
+fn a_loop_that_reads_an_array_has_no_unroll_hint() {
+    // A reduction loop without its bounds guard is vectorized best when LLVM is not asked to unroll
+    // it first (F12), and LLVM cannot unroll one that keeps its guard: the trap is a second exit
+    // (F16). `tests/control.rs` has the loops that get the hint.
+    const LOOKUP: &str = r"def weight :: own i64 -> i64
+fn weight n = match n with | 0 -> 17 | 1 -> 3 | _ -> 13
+
+export def shape :: i64 -> i64
 fn shape count =
     assert (count >= 0)
+    let values = new [i64](count, \i -> i & 3)
     let mut total = 0
-    for i in 0 .. count - 1 do
-        total = total + i * 3
+    for i in 0 .. values.length - 1 do
+        total = total + weight values[i]
     total
 ";
     const HINT: &str = "llvm.loop.unroll.enable";
@@ -333,6 +339,9 @@ fn shape count =
         emit_with_options(&module, options).unwrap()
     };
     assert!(!ir(FORWARD).contains(HINT), "proven reads");
-    assert!(ir(PAST_END).contains(HINT), "guard kept");
-    assert!(ir(COUNTING).contains(HINT), "no array reads");
+    assert!(!ir(PAST_END).contains(HINT), "guard kept");
+    assert!(
+        !ir(LOOKUP).contains(HINT),
+        "proven reads under a table lookup"
+    );
 }

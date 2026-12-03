@@ -43,6 +43,9 @@ mod debug_map;
 
 /// The environment variable that chooses between one module and codegen units for a native `-O0` executable (PB07).
 pub(crate) const CODEGEN_UNITS_VARIABLE: &str = "TSUZURI_CODEGEN_UNITS";
+/// F16: the Clang flag for the program's IR that drops "loop not unrolled". LLVM reports an unroll hint that it does
+/// not honor, and whether it honors one depends on what it inlines into the loop, which the emitter cannot know.
+pub(crate) const UNROLL_REPORT_OFF: &str = "-Wno-pass-failed";
 
 /// The most link inputs the command line and the manifest may give together.
 pub const MAX_LINK_INPUTS: usize = 256;
@@ -3752,6 +3755,12 @@ fn build_complete_keyed(
     let overflow = options
         .overflow_report
         .then(|| crate::overflow::Scope::enter(project.overflow_sources()));
+    // F16: LLVM does not unroll a hinted loop that carries the counters of a profile, and it reports a hint that it
+    // cannot honor; in the linker (`--lto thin`, the host's link of a bitcode file) no Clang flag silences the report.
+    let _unroll_hints = (!matches!(profile, Profile::None)
+        || options.lto == LtoMode::Thin
+        || options.emit == Emit::Bitcode)
+        .then(llvm::NoUnrollHints::enter);
     // A bad TSUZURI_LINKER fails before any work, not when the link starts.
     if options.target == Target::Native && matches!(options.emit, Emit::Executable | Emit::Shared) {
         final_link_args(platform)?;
@@ -5044,10 +5053,11 @@ fn build_complete_keyed(
         } else {
             // A program with failure domains is instrumented like `--trap-mode return`, which is one module.
             if can_split_units || can_split_thinlto {
-                let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module"]
-                    .into_iter()
-                    .map(OsString::from)
-                    .collect();
+                let mut args: Vec<OsString> =
+                    ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
+                        .into_iter()
+                        .map(OsString::from)
+                        .collect();
                 args.push(options.optimization.flag().into());
                 if can_split_thinlto {
                     args.push("-flto=thin".into());
@@ -5662,6 +5672,7 @@ fn build_complete_keyed(
                 .arg("-x")
                 .arg("ir")
                 .arg("-Wno-override-module")
+                .arg(UNROLL_REPORT_OFF)
                 .arg(options.optimization.flag());
         }
         if let Some(staged) = &staged_profile {
