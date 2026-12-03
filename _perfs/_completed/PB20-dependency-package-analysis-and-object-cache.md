@@ -209,7 +209,15 @@
 - dev バイナリの Node スイート: `node tests/codegen_units.mjs target/debug/tsuzuri`（30 件。C20 を含む。`llvm-dwarfdump` のない機械なので DWARF の 2 項目は skip）、`node tests/frontend_cache.mjs target/debug/tsuzuri`、`node tests/benchmark_report.mjs`: 通過。
 - `node scripts/gen-docs.mjs --check`（11 blocks、0 stale）、`node scripts/check-cli-docs.mjs`（4 checks、0 failed）、`node scripts/check-pr-ready.mjs`: 通過。
 - 計測スクリプトの中の照合: `benchmarks/run-packages.mjs` は、`check` の 3 つの場面（知識グラフあり・`--no-kg`・cache なし）の診断が全標本で同じであることを確かめます。
-- 実行していない検証: Linux・Windows での実行（CI）、`llvm-dwarfdump` を要する `codegen_units.mjs` の項目、release バイナリでの Node スイート全体。
+- 実行していない検証（手元）: `llvm-dwarfdump` を要する `codegen_units.mjs` の項目、release バイナリでの Node スイート全体。
+
+### CI の結果と観測（PR #193）
+
+- 1 回目（先頭 `fc183af3`。ラベル `ci:targets`・`ci:windows`）: `Tsuzuri CI`（`lint`・`build-tests`・`rust` 1/4〜4/4・`suites`）、`docs`、`check-spec`、`Windows MSVC` の全 job、`targets` の 13 job のうち 11 job が成功。失敗は 3 種類。
+  - `repo-kb`（Node 20・24）: `tests/repo_kb.mjs` の「every kind site is inside a function」。`DiagnosticKind` をモジュール直下の定数に書いたため。関数の中へ移して修正（`b523f50e`）。`scripts/check-pr-ready.mjs` はこの検査を実行しない。
+  - `targets (linux-x64, fast)`: `DIFFER fixtures/overflow_report: tz_tail32 … fast {"timeout":true}`。既知の [G56](../../_features/G56-fast-wasm-parity-export-timeout.md) で、PB20 の変更とは無関係。2 回目は再実行なしで成功。
+  - `targets (darwin-arm64, tests-1)`（run 47144445448）: `tsuzuri tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` が 3.9 秒で SIGABRT（標準エラーは空）。手元（macOS arm64、同じブランチ）で、`cargo nextest run --lib` の該当 2 件を 6 回、テストバイナリを直接 20 回（4 並列、標準エラーを保存）、`--lib --profile ci -j 3` の全 804 件を 1 回実行し、再現しなかった。2 回目の CI の同じ job は成功。この検査は cache なしの解析で、PB20 の縮小解析の経路を通らない（通るのは計数の記録だけ）。原因は特定できていない。1 回だけ起きた abort として記録する（同じ検査の 1 件の失敗の記録は A31 のチケットにもある）。
+- 2 回目（先頭 `b523f50e`。ラベル `ci:targets`。`Windows MSVC` は 1 回目で成功済みのため外した）: `Tsuzuri CI`・`docs`・`check-spec`・`repo-kb`・`targets` の全 job が成功。
 
 
 ## 起票時の決定事項（参考）
