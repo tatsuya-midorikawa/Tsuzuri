@@ -667,7 +667,7 @@ fn analyze_inputs_unannotated(
                 .map(|(_, _, hashes)| hashes.map(|(_, interface)| interface)),
         )
     {
-        let _summary_time = timings::Phase::start("summary.record");
+        let _summary_time = timings::Phase::start("summary-record");
         let summary = package_summary::Summary::build(
             inputs,
             programs
@@ -778,7 +778,7 @@ fn analyze_reduced(
     summary: &package_summary::Summary,
     parallelism: parallel::Parallelism,
 ) -> Reduced {
-    let summary_time = timings::Phase::start("summary.plan");
+    let summary_time = timings::Phase::start("summary-plan");
     // The root sources first: they decide whether the summary applies and what stays.
     let shared = &*cache;
     let Some(roots) = inputs

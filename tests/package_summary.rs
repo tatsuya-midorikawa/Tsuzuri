@@ -4,7 +4,7 @@
 //! packages that nothing it keeps can name. Every case compares the command with the cache and
 //! without it (`TSUZURI_CACHE_DIR=`): the exit status, standard output and standard error are the
 //! same bytes. The phases of `TSUZURI_TIME_PASSES=1` tell which analysis ran: the full one has a
-//! `parse` phase, and the reduced one only `summary.plan`.
+//! `parse` phase, and the reduced one only `summary-plan`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,7 +112,7 @@ impl Scratch {
         let (cached, phases) = self.run(arguments, true);
         assert_eq!(cached, reference, "{arguments:?}");
         let has = |name: &str| phases.iter().any(|phase| phase == name);
-        let ran = match (has("summary.plan"), has("parse")) {
+        let ran = match (has("summary-plan"), has("parse")) {
             (true, false) => Ran::Reduced,
             (true, true) => Ran::FullAfterSummary,
             (false, _) => Ran::Full,

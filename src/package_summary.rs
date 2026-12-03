@@ -235,23 +235,24 @@ fn removable(
     for function in &program.functions {
         *counts.entry(function.name.text.as_str()).or_default() += 1;
     }
-    // A name that another declaration of the module also carries or refers to by a field stays.
+    // A name that another declaration or an attribute of the module also carries stays.
     let mut named: BTreeSet<&str> = BTreeSet::new();
-    named.extend(
-        program
-            .cpu_attributes
-            .iter()
-            .map(|a| a.function.text.as_str()),
-    );
-    named.extend(
-        program
-            .effect_attributes
-            .iter()
-            .map(|a| a.function.text.as_str()),
-    );
+    let attributes = program
+        .cpu_attributes
+        .iter()
+        .map(|attribute| &attribute.function)
+        .chain(program.effect_attributes.iter().map(|a| &a.function))
+        .chain(program.trusted.iter().map(|a| &a.target))
+        .chain(program.extern_counts.iter().map(|a| &a.target))
+        .chain(program.c_layouts.iter().map(|a| &a.target))
+        .chain(program.links.iter().map(|a| &a.target))
+        .chain(program.weaks.iter().map(|a| &a.target))
+        .chain(program.last_error.iter().map(|a| &a.target))
+        .chain(program.returns_retained.iter().map(|a| &a.target))
+        .chain(program.externs.iter().map(|declared| &declared.name))
+        .chain(program.constants.iter().map(|declared| &declared.name));
+    named.extend(attributes.map(|name| name.text.as_str()));
     named.extend(program.active_patterns.iter().map(|a| a.function.as_str()));
-    named.extend(program.externs.iter().map(|e| e.name.text.as_str()));
-    named.extend(program.constants.iter().map(|c| c.name.text.as_str()));
     let starts = &program.declaration_starts;
     let mut found = Vec::new();
     for (index, function) in program.functions.iter().enumerate() {
