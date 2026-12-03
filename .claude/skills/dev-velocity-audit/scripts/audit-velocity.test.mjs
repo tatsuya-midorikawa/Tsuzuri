@@ -305,6 +305,59 @@ test('GitHub partial failures and label warnings are surfaced in both JSON and M
   }
 });
 
+test('Copilot review rounds per merged PR are counted, watched above 3 and triggered above 5', () => {
+  if (process.platform === 'win32') return;
+  const root = makeHealthyFixture();
+  try {
+    const review = login => `{"author":{"login":"${login}"},"state":"COMMENTED"}`;
+    const audit = (name, roundsByPr) => {
+      const gh = path.join(root, `${name}-gh.sh`);
+      const prs = Object.keys(roundsByPr)
+        .map(n => `{"number":${n},"title":"t","createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T00:20:00Z","labels":[]}`);
+      writeFileSync(
+        gh,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "run" ]; then echo "[]"; exit 0; fi',
+          `if [ "$2" = "list" ]; then echo '[${prs.join(',')}]'; exit 0; fi`,
+          'case "$3" in',
+          ...Object.entries(roundsByPr).map(([n, rounds]) => rounds === null
+            ? `  ${n}) echo "gh pr view failed" >&2; exit 1 ;;`
+            : `  ${n}) echo '{"reviews":[${[...Array(rounds).fill(review('copilot-pull-request-reviewer')), review('author'), review('author')].join(',')}]}' ;;`),
+          'esac',
+        ].join('\n'),
+      );
+      chmodSync(gh, 0o755);
+      return auditRepository(root, { skipScripts: true, withGitHub: true, ghOptions: { ghCmd: gh } });
+    };
+
+    const healthy = audit('healthy', { 1: 1, 2: 3, 3: 0, 4: 2 });
+    assert.deepEqual(healthy.github.recentPrs.map(pr => pr.reviewRounds), [1, 3, 0, 2]);
+    assert.deepEqual(healthy.github.prReviewRounds, { reviewedPrs: 3, median: 2, max: 3 });
+    assert.ok(![...healthy.triggers, ...healthy.watches].some(item => item.id.startsWith('pr_review_rounds')));
+    assert.match(renderMarkdownReport(healthy), /Copilot review rounds per merged PR: median 2, max 3 \(3 reviewed PRs\)/);
+
+    const watched = audit('watched', { 1: 4, 2: 4, 3: 25 });
+    assert.deepEqual(watched.watches.filter(w => w.id === 'pr_review_rounds_watch').map(w => [w.value, w.threshold]), [[4, THRESHOLDS.prReviewRoundsWatch]]);
+    assert.ok(!watched.triggers.some(t => t.id === 'pr_review_rounds_exceeded'));
+
+    const fired = audit('fired', { 1: 6, 2: 13, 3: 25 });
+    assert.deepEqual(fired.triggers.filter(t => t.id === 'pr_review_rounds_exceeded').map(t => [t.value, t.threshold]), [[13, THRESHOLDS.prReviewRoundsTrigger]]);
+    assert.ok(!fired.watches.some(w => w.id === 'pr_review_rounds_watch'));
+    assert.match(renderMarkdownReport(fired), /\[TRIGGER\] pr_review_rounds_exceeded: \.github\/copilot-instructions\.md \(13 > 5\)/);
+
+    const unreviewed = audit('unreviewed', { 1: 0, 2: 0 });
+    assert.equal(unreviewed.github.prReviewRounds, null);
+
+    const failed = audit('failed', { 1: 2, 2: null });
+    assert.equal(failed.github.prReviewRounds, null);
+    assert.equal(failed.github.available, true);
+    assert.ok(failed.incompleteChecks.some(c => c.id === 'github_pr_reviews_unavailable'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('CLI rejects unknown flags and succeeds in --json mode on the live repository', () => {
   const bad = spawnSync(process.execPath, [scriptPath, '--invalid-flag'], { encoding: 'utf8', timeout: 15_000 });
   assert.equal(bad.status, 1);
