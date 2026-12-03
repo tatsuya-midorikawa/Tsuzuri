@@ -1077,21 +1077,20 @@ static void test_donor(void) {
         atomic_store(&donor_leave, 1);
         join(scope);
         CHECK(atomic_load(&donor_hits) == 101);
-        /* the Ms that looked for work park within microseconds; a loaded runner may not run a woken
+        /* The Ms that looked for work park within microseconds; a loaded runner may not run a woken
          * M for a while (the windows.yml run of #88 waited longer than 2 s once), and the bound is only
-         * for a spinner that never parks */
+         * for a spinner that never parks. The value that ends the wait is the one that counts (TZ16):
+         * an M that ran the round's last G begins to look for work, and spins for microseconds, after
+         * the scope's join returned, so a second read after a read of 0 may see it. */
         double t = seconds();
         int spinning;
         while ((spinning = atomic_load(&tzr_sched.nmspinning)) != 0 && seconds() - t < 10.0) tzr_os_yield();
-        double waited = seconds() - t;
-        int again = atomic_load(&tzr_sched.nmspinning); /* TZ16 step 1: the second read of the check as it was */
-        if (spinning != 0 || again != 0) {
-            fprintf(stderr, "%s:%d: check failed: nmspinning == 0 in round %d: the wait of %.6f s ended with %d, and the read after it gave %d\n",
-                    __FILE__, __LINE__, round, waited, spinning, again);
+        if (spinning != 0) {
+            fprintf(stderr, "%s:%d: check failed: nmspinning == 0 within 10 s of round %d: it is %d\n", __FILE__, __LINE__, round, spinning);
             dump_scheduler("at the failure");
             /* whether the count comes back at all tells a late M from a lost one */
             while (atomic_load(&tzr_sched.nmspinning) != 0 && seconds() - t < 30.0) tzr_os_yield();
-            fprintf(stderr, "nmspinning is %d %.6f s after the round\n", atomic_load(&tzr_sched.nmspinning), seconds() - t);
+            fprintf(stderr, "nmspinning is %d %.3f s after the round\n", atomic_load(&tzr_sched.nmspinning), seconds() - t);
             dump_scheduler("after the longer wait");
             exit(1);
         }
