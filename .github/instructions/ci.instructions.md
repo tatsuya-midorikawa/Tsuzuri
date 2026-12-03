@@ -12,7 +12,7 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
 - Which workflow runs when: `ci.yml` (fast gate) on every pull request that touches code, tests or what the tests embed or
   read (`benchmarks/`, `guide/`, `docs/`), `docs.yml` on documentation and drift checks (the user language reference lives in `Tsuzuri-Reference`); `targets.yml`, `windows.yml` and `vscode.yml` on every push to
   `main` that changes what they build or read (their `paths`) and, on a pull request, with the workflow-specific label (`ci:targets`, `ci:windows`, `ci:vscode`) or the umbrella label `ci:full`.
-  Prefer the narrowest `ci:*` label matching the host/subsystem changed, use `[skip ci]` commits while iterating on PR review comments before triggering CI, and never push minor commits that cancel an active long-running gate before all jobs report. Watch the first post-merge run of the full gates on `main`.
+  Prefer the narrowest `ci:*` label matching the host/subsystem changed, use `[skip ci]` commits while iterating on PR review comments before triggering CI, and never push minor commits that cancel an active long-running gate before all jobs report. Watch the first post-merge run of the full gates on `main`: a squash commit whose message contains `[skip ci]` starts no `push` workflow, so merge with a message you write and check `gh run list --commit <sha>` (`AGENTS.md`, CI, step 5).
 - Of the workflow files, only `.github/workflows/ci.yml` is in the `paths` of `ci.yml`: a pull request that edits another
   workflow does not start the Rust tests. `vscode.yml`, `targets.yml` and `windows.yml` are checked with their scope
   label, `docs.yml` by its own `paths`, and `tests/platforms.mjs` (which reads the host matrices) also runs in `vscode.yml`.
