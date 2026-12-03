@@ -1202,6 +1202,28 @@ fn entry_value_after_bare_do_statements() {
             "{source}"
         );
     }
+    // So is the last statement of a nested body in the value position: a block or an arm of a last
+    // `match` that ends in `do expr` has no value, and its operand must be unit.
+    for source in [
+        "do Debug.print \"outer\"\n{ do 42i32 }\n",
+        "do Debug.print \"outer\"\nmatch true with\n| true -> {\n    do Debug.print \"a\";\n    do 42\n}\n| false -> 0\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.rfind("do ").unwrap() + 3,
+            "{source}"
+        );
+    }
+    // After an arm that is a value, an arm that ends in `do expr` is still no value.
+    rejects(
+        "do Debug.print \"outer\"\nmatch true with\n| true -> 0\n| false -> {\n    do Debug.print \"a\";\n    do 42\n}\n",
+        "E1003",
+    );
+    // A nested body that ends in a unit `do` is a unit statement as before.
+    let nested_unit = "do Debug.print \"outer\"\n{ do Debug.print \"in\" }\n";
+    accepts(nested_unit);
+    assert_eq!(entry_type(nested_unit), "unit");
     // An arm whose expected type is a builder's type builds that computation, as it does without
     // the bare `do` before the `match`: its last ordinary expression must be unit. So only the
     // order in which the body with the bare `do` comes first gives the `IO` value.

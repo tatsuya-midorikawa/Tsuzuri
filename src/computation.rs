@@ -1391,7 +1391,7 @@ pub(super) fn check_implicit(
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
         checker
-            .keep_unit_context(forced, expected, body.span)
+            .keep_unit_context(forced, expected, body)
             .and_then(|()| {
                 // A built computation is a boundary: its statements end up in the builder's
                 // closures.
@@ -1451,21 +1451,26 @@ impl Checker<'_> {
     }
 
     /// W38: a body in the value position of a last expression that `entry_value` is checking was
-    /// checked against `unit` before. When a builder produces `unit`, that builder still
-    /// composes it: the hint takes `unit` here, and the body is checked as it was. Without such
-    /// a builder the hint stays open and the body runs directly, as it did for `unit`.
+    /// checked against `unit` before, and in two cases it still is: the hint takes `unit` here.
+    /// A body that ends in a statement written `do expr` has no value, so that operand is checked
+    /// against `unit`. When a builder produces `unit`, that builder still composes the body.
+    /// Otherwise the hint stays open and the body runs directly, as it did for `unit`.
     fn keep_unit_context(
         &mut self,
         forced: Option<&str>,
         expected: Option<&Type>,
-        span: Span,
+        body: &ComputationBlock,
     ) -> Result<(), Diagnostic> {
         if forced.is_none()
             && let Some(expected) = expected
             && self.is_last_value_hint(&self.inference.resolve(expected))
-            && !self.implicit_candidates(&Type::Unit, true).is_empty()
         {
-            self.same(expected, &Type::Unit, span)?;
+            let ends_in_do = body.statements.last().filter(|last| last.do_keyword);
+            if let Some(last) = ends_in_do {
+                self.same(expected, &Type::Unit, last.span)?;
+            } else if !self.implicit_candidates(&Type::Unit, true).is_empty() {
+                self.same(expected, &Type::Unit, body.span)?;
+            }
         }
         Ok(())
     }
