@@ -123,7 +123,7 @@ macOS 上でのデバッグ情報付きビルド（`-g`）から毎回の全量 
 
 - `tsuzuri build <入力> -g -O0 --debug-map`（macOS の `--emit exe`）: `TSUZURI_CODEGEN_UNITS` の値によらず codegen unit に分割し（`build_complete` の `codegen_mode`）、全 unit が unit の cache にあるとき（`units::Built::cached`。検証して読んだ項目と、このビルドが書いた項目）、`<cache>/units/<鍵>/artifact` を `objects.rsp` に書いてリンクする。`dsymutil` を実行せず、`.dwarf` を公開しない。同じ出力先の以前の `.dwarf` は削除する。
 - whole-build cache の項目は `dwarf` の代わりに `objects`（object ごとの `mtime` とパス。`src/driver/debug_map.rs`）を持ち、`build_complete` と `lookup_pre_analysis_cache`（PB17）は、全 object が記録どおりの間だけ使う。そうでない項目は `BuildCache::remove` で外してビルドし直す。
-- 全 unit を cache に持てないビルド（`-O0` 以外、`--no-cache`、cache を開けない、codegen unit の対象外、警告や競合で cache に入らなかった unit）は、従来どおり `dsymutil` と `.dwarf`。
+- 全 unit を cache に持てないビルド（`-O0` 以外、`--no-cache`、cache を開けない、リンク入力がある、codegen unit の対象外、警告や競合で cache に入らなかった unit）は、従来どおり `dsymutil` と `.dwarf`。
 - `-g` なし・`--emit exe` 以外・Mach-O 以外は `E2000`（`option_requires_build`）、`build` 以外は `E2000`（`option_invalid_for_command`）。`BuildOptions::debug_map` は偽のとき `Debug` に現れないので、オプションなしのビルドの鍵は変わらない。
 - Mach-O 以外の `-g`、オプションなしの macOS の `-g`、`--emit app`・`shared`、`run`・`test` の出力と経路は変えていない。
 
@@ -193,8 +193,8 @@ Apple M1 Max、`cargo build --release` のコンパイラ、合成プロジェ�
   - 既定を変えない理由: 「着手時の再検討」の 5 のとおり、公開済みの VS Code 拡張・`run` のトラップの解決・`--emit app` が `.dwarf` を読む。既定で省くと、コンパイラだけを更新した利用者のデバッグ起動が壊れる。`_perfs/README.md` の原則「既定の出力は、チケットが承認を得て変える場合を除いて変えない」にも合う。
   - 環境変数（`TSUZURI_MACOS_DSYM` など）ではなく旗にした理由: このオプションは成果物の集合（`.dwarf` の有無）を変える。環境変数は、`.dwarf` を前提にするコマンド（`run`・`test --index`）や、引数を自分で決める道具（VS Code 拡張）のビルドにも届いてしまう。旗なら、呼び出す側が `.dwarf` を読まないと決めたビルドにだけ付く。`TSUZURI_CODEGEN_UNITS` のような「同じ成果物の作り方」を選ぶ変数とは性質が違う。
   - 旗は codegen unit への分割を含意する（`TSUZURI_CODEGEN_UNITS` の値によらない）。消えない場所にある object は unit の cache の項目だけで、再検討の 6 のとおり分割しないビルドには利得がないためである。
-  - 満たせないときは誤りにせず `.dwarf` に戻る（S2）。対象は、`-O0` 以外、`--no-cache`、キャッシュを開けない環境、codegen unit の対象外の構成、cache に入らなかった unit（Clang の警告、ほかのプロセスとの競合、書き込みの失敗）を含むビルド。どちらになったかは `.dwarf` の有無で分かる。意味を成さない指定（`-g` なし、`--emit exe` 以外、Mach-O 以外のターゲット、`build` 以外のコマンド）だけを `E2000` にする（AGENTS.md の「明示的に要求された使えない経路は誤りにする」）。
-  - 同じ出力先に残った以前の `.dwarf` は、debug map のビルドが出力を公開した後で削除する（別の実行ファイルの DWARF で、`target symbols add` が UUID の不一致で拒否するため）。
+  - 満たせないときは誤りにせず `.dwarf` に戻る（S2）。対象は、`-O0` 以外（`--lto thin` の bitcode の unit を含む）、`--no-cache`、キャッシュを開けない環境、リンク入力のあるビルド（入力の object の DWARF は記録の対象外。レビューで追加）、codegen unit の対象外の構成、cache に入らなかった unit（Clang の警告、ほかのプロセスとの競合、書き込みの失敗、このビルドの掃除が消した項目）を含むビルド。どちらになったかは `.dwarf` の有無で分かる。意味を成さない指定（`-g` なし、`--emit exe` 以外、Mach-O 以外のターゲット、`build` 以外のコマンド）だけを `E2000` にする（AGENTS.md の「明示的に要求された使えない経路は誤りにする」）。
+  - 同じ出力先に残った以前の `.dwarf` は、debug map のビルドが出力の公開の前に一時ディレクトリへ退避し、公開が失敗したら戻す（別の実行ファイルの DWARF で、`target symbols add` が UUID の不一致で拒否するため。公開の後で削除する形は、削除の失敗が公開の巻き戻しの外になるので、レビューで改めた）。
 - **D2（既定案。変更なしで成立）**: キャッシュ内の `artifact` の `mtime` は初回の書き込みの後に変わらない（再検討の 3）。`BuildCache::artifact_path` の文書コメントと `cache::tests::sidecars_round_trip_and_unknown_names_are_refused` に、この性質への依存を記録した。
 - **D3（実装で決めた）**: whole-build cache の項目は、`dwarf` の代わりに `objects`（リンクした object ごとの `mtime`（秒とナノ秒）とパスの JSON）を持つ。`build_complete` と PB17 の `lookup_pre_analysis_cache` は、全 object が記録どおりである間だけその項目を使う。そうでなくなった項目は `build_complete` が `BuildCache::remove` で外してからビルドし直す（外さないと `store_files` が「既にある」として新しい項目を書かず、無変更のビルドが毎回リンクし直しになる）。実行ファイルの `N_OSO` を読む案は、Mach-O のシンボル表の解析が要るので採らなかった。
 - **D4（対象外にした）**: `run -g`・`test --index N -g -o`・VS Code 拡張のデバッグ起動は変えていない（[PB26](../PB26-debug-map-for-vscode-test-runner-and-run.md) に起票）。`--backend fast` との組み合わせは、同じ経路（unit の cache）を通るが、この機械の開発用ビルドに fast backend がなく、実機の検査は行っていない。

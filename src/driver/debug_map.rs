@@ -16,7 +16,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use super::io_error;
 use crate::cache::CachedArtifact;
+use crate::diagnostic::Diagnostic;
 
 /// The name of the record in an entry of the whole-build cache, in the place of `dwarf`.
 pub(super) const OBJECTS: &str = "objects";
@@ -82,13 +84,38 @@ pub(super) fn usable<'a>(cached: &CachedArtifact, expected: impl Iterator<Item =
             .is_some_and(|record| alive(&record.bytes))
 }
 
-/// Removes the `.dwarf` that an earlier build without `--debug-map` left beside the output: it describes another
-/// executable, and a debugger that is told to read it (`target symbols add`) refuses it.
-pub(super) fn remove_stale_sidecar(sidecar: &Path) -> io::Result<()> {
-    match fs::remove_file(sidecar) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+/// Runs `publish` without the `.dwarf` that an earlier build without `--debug-map` left beside the output: it
+/// describes another executable, and a debugger that is told to read it (`target symbols add`) refuses it. The file
+/// waits in `staging` (the temporary directory of the build, beside the output, which goes with the build) and
+/// returns when the publication fails, so that the outputs of the earlier build stay as they were.
+pub(super) fn publish_without_sidecar(
+    sidecar: &Path,
+    staging: &Path,
+    publish: impl FnOnce() -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let aside = staging.join("stale-sidecar");
+    let moved = match fs::symlink_metadata(sidecar) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(io_error("inspect stale debug sidecar", sidecar, error)),
+        // A directory is not a sidecar of an earlier build, and the cleanup of the build would delete its contents.
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(io_error(
+                "remove stale debug sidecar",
+                sidecar,
+                io::Error::other("it is a directory"),
+            ));
+        }
+        Ok(_) => {
+            fs::rename(sidecar, &aside)
+                .map_err(|error| io_error("remove stale debug sidecar", sidecar, error))?;
+            true
+        }
+    };
+    let published = publish();
+    if published.is_err() && moved {
+        let _ = fs::rename(&aside, sidecar);
     }
+    published
 }
 
 #[cfg(test)]
@@ -155,9 +182,47 @@ mod tests {
 
         assert!(!alive(b"[]"));
         assert!(!alive(b"not json"));
-        remove_stale_sidecar(&objects[0]).unwrap();
-        remove_stale_sidecar(&objects[1]).unwrap();
-        assert!(!objects[1].exists());
+        directory.close().unwrap();
+    }
+
+    #[test]
+    fn a_stale_sidecar_goes_with_the_publication_and_returns_when_it_fails() {
+        let directory = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let staging = directory.path.join("staging");
+        fs::create_dir(&staging).unwrap();
+        let sidecar = directory.path.join("app.dwarf");
+        let failure = || {
+            Err(crate::driver::driver_error_of(
+                crate::diagnostic::DiagnosticKind::ExternalToolFailed,
+                "the publication failed",
+            ))
+        };
+        // Nothing to take away.
+        publish_without_sidecar(&sidecar, &staging, || Ok(())).unwrap();
+        assert!(publish_without_sidecar(&sidecar, &staging, failure).is_err());
+        assert!(!sidecar.exists());
+
+        fs::write(&sidecar, b"earlier").unwrap();
+        assert!(publish_without_sidecar(&sidecar, &staging, failure).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), b"earlier");
+        publish_without_sidecar(&sidecar, &staging, || {
+            assert!(!sidecar.exists());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!sidecar.exists());
+
+        // A directory is refused before anything is published.
+        fs::create_dir(&sidecar).unwrap();
+        let mut published = false;
+        assert!(
+            publish_without_sidecar(&sidecar, &staging, || {
+                published = true;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(!published && sidecar.is_dir());
         directory.close().unwrap();
     }
 }

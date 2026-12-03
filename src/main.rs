@@ -307,8 +307,8 @@ Build options:
                          leave the DWARF in their objects, which the build cache keeps and the
                          debug map of the executable names, so that dsymutil does not run and no
                          OUTPUT.dwarf is written. A build that cannot keep every object there (above
-                         -O0, --no-cache, a build that is not cut into units) writes OUTPUT.dwarf
-                         as it does without the option
+                         -O0, --no-cache, link inputs, a build that is not cut into units) writes
+                         OUTPUT.dwarf as it does without the option
     --deny-warnings        Fail check/build/run before code generation on warnings
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
     --warn canonical       Report W1007 at spellings that have a canonical form, with their rewrites

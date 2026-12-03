@@ -735,9 +735,18 @@ test("C19 --debug-map", () => {
 
   // A build that cannot keep every object in the cache writes the `.dwarf`, as without the option.
   assert.ok(sidecar(mapped(["--no-cache"], { output: "uncached" }).out));
-  const optimized = join(space.directory, "optimized");
-  execute(compiler, ["build", space.project, "-O1", "-g", "--debug-map", "-o", optimized], { env: space.env });
-  assert.ok(sidecar(optimized));
+  // Above -O0 as well, also from the bitcode units of `--lto thin`, whose native objects the linker makes and drops.
+  for (const [name, args] of [["optimized", ["-O1"]], ["thin", ["-O1", "--lto", "thin"]]]) {
+    const out = join(space.directory, name);
+    execute(compiler, ["build", space.project, ...args, "-g", "--debug-map", "-o", out], { env: space.env });
+    assert.ok(sidecar(out), `${args.join(" ")} writes the .dwarf`);
+  }
+  // A link input may hold DWARF of its own, which the cache neither keeps nor watches.
+  const source = join(space.directory, "extra.c");
+  writeFileSync(source, "int tsuzuri_test_extra(int value) { return value + 1; }\n");
+  const extra = join(space.directory, "extra.o");
+  execute(realClang, ["-c", "-g", source, "-o", extra]);
+  assert.ok(sidecar(mapped(["--link", extra], { output: "linked" }).out), "--link writes the .dwarf");
 });
 
 // A wasm32 module with exports in three files: `tz_run` divides in `A` and in `B`, `tz_lam` uses a lambda.

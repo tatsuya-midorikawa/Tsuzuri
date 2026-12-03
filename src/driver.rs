@@ -3512,10 +3512,15 @@ pub fn finish_pre_analysis_build(
         .chain(import_library.as_ref().map(|path| (&staged_import, path)))
         .chain(pdb.as_ref().map(|path| (&staged_pdb, path)))
         .collect();
-    publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?;
-    if let (true, Some(sidecar)) = (debug_map, &dwarf_sidecar) {
-        debug_map::remove_stale_sidecar(sidecar)
-            .map_err(|error| io_error("remove stale debug sidecar", sidecar, error))?;
+    match &dwarf_sidecar {
+        // PB23: a `.dwarf` of an earlier build is no output of this one.
+        Some(stale) if debug_map => {
+            let staging = temporary.path.clone();
+            debug_map::publish_without_sidecar(stale, &staging, || {
+                publish_outputs(project, &artifact, output, &sidecars, &mut temporary)
+            })?;
+        }
+        _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
     }
     temporary.close()?;
     Ok(messages)
@@ -5001,8 +5006,14 @@ fn build_complete_keyed(
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
-                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them.
-                    debug_map = options.debug_map && built.cached.is_some();
+                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                    // write the `.dwarf`.
+                    debug_map = options.debug_map
+                        && can_split_units
+                        && links.is_empty()
+                        && built.cached.is_some();
                     unit_objects = Some(match built.cached {
                         Some(cached) if debug_map => cached,
                         _ => built.objects,
@@ -5089,8 +5100,14 @@ fn build_complete_keyed(
                 };
                 if let Some(built) = built {
                     unit_symbols = built.localize;
-                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them.
-                    debug_map = options.debug_map && built.cached.is_some();
+                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                    // write the `.dwarf`.
+                    debug_map = options.debug_map
+                        && can_split_units
+                        && links.is_empty()
+                        && built.cached.is_some();
                     unit_objects = Some(match built.cached {
                         Some(cached) if debug_map => cached,
                         _ => built.objects,
@@ -6206,10 +6223,15 @@ fn build_complete_keyed(
             Err(error) => messages.push(format!("build cache write failed: {error}")),
         }
     }
-    publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?;
-    if let (true, Some(sidecar)) = (debug_map, &dwarf_sidecar) {
-        debug_map::remove_stale_sidecar(sidecar)
-            .map_err(|error| io_error("remove stale debug sidecar", sidecar, error))?;
+    match &dwarf_sidecar {
+        // PB23: a `.dwarf` of an earlier build is no output of this one.
+        Some(stale) if debug_map => {
+            let staging = temporary.path.clone();
+            debug_map::publish_without_sidecar(stale, &staging, || {
+                publish_outputs(project, &artifact, output, &sidecars, &mut temporary)
+            })?;
+        }
+        _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
     }
     if stored_in_cache && let Some((_, key)) = &cache {
         LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = Some(key.clone()));
