@@ -728,6 +728,11 @@ test("C19 --debug-map", () => {
   assert.ok(!sidecar(edited.out));
   assert.equal(run(edited.out, "12345").stdout, expectedOutput(MODULES, "12345", { index: 2, salt: 1 }));
 
+  // `--trap-info` numbers the sites as a build from units does, so its executable has a debug map as well.
+  const traps = mapped(["--trap-info"], { output: "traps" });
+  assert.ok(!sidecar(traps.out) && existsSync(`${traps.out}.trap.json`));
+  kept(traps.out);
+
   // A build that cannot keep every object in the cache writes the `.dwarf`, as without the option.
   assert.ok(sidecar(mapped(["--no-cache"], { output: "uncached" }).out));
   const optimized = join(space.directory, "optimized");

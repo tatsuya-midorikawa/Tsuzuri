@@ -3733,8 +3733,12 @@ fn build_complete_keyed(
     options.validate()?;
     profile.validate(options)?;
     profile.require_llvm_clang()?;
-    // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below.
-    let codegen_mode = units::mode()?;
+    // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
+    // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
+    let codegen_mode = match units::mode()? {
+        _ if options.debug_map => units::Mode::Split,
+        mode => mode,
+    };
     let platform = options.platform();
     let fma = fma_for(options.backend, platform, options.target, options.cpu);
     // The IR of a native build follows the target, not the machine the compiler runs on.
@@ -4953,10 +4957,9 @@ fn build_complete_keyed(
         let effective_ir_len = direct_sections
             .as_ref()
             .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
-        // PB23: `--debug-map` builds from units whatever the mode, because their objects are the ones that stay.
         let can_split_units = !domain
             && units::eligible(options, platform, profile, split_facts)
-            && (options.debug_map || units::wanted(codegen_mode, effective_ir_len));
+            && units::wanted(codegen_mode, effective_ir_len);
         let can_split_thinlto =
             !domain && units::thinlto_eligible(options, platform, profile, split_facts);
         if fast {
