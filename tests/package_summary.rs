@@ -379,6 +379,51 @@ fn instances_of_the_root_and_the_dependency_are_checked_together() {
     );
 }
 
+/// What the bodies of the whole program decide together is what the full analysis decides.
+#[test]
+fn warnings_and_decisions_of_the_whole_program_are_those_of_the_full_analysis() {
+    let scratch = project("whole-program");
+    // An effect attribute of a generic function is checked for each instantiation, and `W1008`
+    // says that there is none: a body of the root decides a warning in the dependency.
+    scratch.write(
+        "sdk/Lean.tz",
+        "@no_alloc\ndef keep :: Add<'a> -> 'a = \\value -> value + value\n",
+    );
+    scratch.write("app/Main.tz", &main_with("Sdk::Lean.keep 1 |> ignore"));
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    scratch.write("app/Main.tz", MAIN);
+    let (outcome, ran) = scratch.same(&["check", "."]);
+    assert!(
+        outcome.stderr.contains("warning[W1008]"),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(ran, Ran::FullAfterSummary);
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    scratch.write("app/Main.tz", &main_with("Sdk::Lean.keep 1 |> ignore"));
+    let (outcome, ran) = scratch.same(&["check", "."]);
+    assert!(
+        !outcome.stderr.contains("warning[W1008]"),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(ran, Ran::FullAfterSummary);
+    // A body that builds a device backend retargets every device call of the program, so a
+    // dependency that has one is analyzed whole.
+    scratch.write(
+        "sdk/Device.tz",
+        "def device :: unit -> Gpu.Backend = \\() -> Gpu.WebGpu\n",
+    );
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    scratch.write(
+        "app/Main.tz",
+        &format!(
+            "pure def ask :: unit -> i64 = \\() ->\n    let _device = Gpu.request Gpu.CpuReference\n    0\n\n{MAIN}"
+        ),
+    );
+    assert_eq!(scratch.fails("E1029"), Ran::FullAfterSummary);
+}
+
 /// A text of the dependency that spells a name of the root package could mean it.
 #[test]
 fn a_dependency_that_spells_a_name_of_the_root_is_analyzed_whole() {

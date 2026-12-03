@@ -785,13 +785,16 @@ fn analyze_reduced(
         .iter()
         .enumerate()
         .filter(|(_, input)| package_summary::is_root(input))
-        .map(|(id, input)| Some((id, parse_input(id, input, Some(shared), None).0.ok()?)))
-        .collect::<Option<Vec<(usize, ParsedInput)>>>()
+        .map(|(id, input)| {
+            let (parsed, lookup, _) = parse_input(id, input, Some(shared), None);
+            Some((id, parsed.ok()?, lookup))
+        })
+        .collect::<Option<Vec<_>>>()
     else {
         return Reduced::Failed;
     };
     let mut interfaces = vec![None; inputs.len()];
-    for (id, (_, _, hashes)) in &roots {
+    for (id, (_, _, hashes), _) in &roots {
         interfaces[*id] = hashes.map(|(_, interface)| interface);
     }
     if !package_summary::root_world(inputs, interfaces)
@@ -803,13 +806,19 @@ fn analyze_reduced(
         inputs,
         roots
             .iter()
-            .map(|(_, ((name, _, _), program, _))| (name.as_str(), program)),
+            .map(|(_, ((name, _, _), program, _), _)| (name.as_str(), program)),
     ) else {
         return Reduced::NoPlan;
     };
-    drop(roots);
-    // Every source, as the full analysis parses them; a worker drops the functions that the plan
-    // leaves out of its source, so that they are never all in memory.
+    if plan.removed.iter().flatten().all(Vec::is_empty) {
+        return Reduced::NoPlan;
+    }
+    // Every other source, as the full analysis parses them; a worker drops the functions that
+    // the plan leaves out of its source, so that they are never all in memory.
+    let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
+    for (id, parsed, lookup) in roots {
+        parsed_roots[id] = Some(std::sync::Mutex::new(Some((parsed, lookup))));
+    }
     let mut programs = Vec::with_capacity(inputs.len());
     let mut lookups = Vec::with_capacity(inputs.len());
     let (workers, claim) = parse_plan(inputs, parallelism);
@@ -819,6 +828,13 @@ fn analyze_reduced(
         1,
         claim.as_deref(),
         |id| {
+            if let Some(root) = &parsed_roots[id] {
+                let taken = root.lock().ok().and_then(|mut root| root.take());
+                return match taken {
+                    Some((parsed, lookup)) => (Some(parsed), lookup),
+                    None => (None, None),
+                };
+            }
             let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(shared), None);
             let parsed = parsed
                 .ok()
@@ -847,7 +863,10 @@ fn analyze_reduced(
     }
     drop(summary_time);
     package_summary::reset_counts();
-    let Ok(mut module) = check::check_modules_with_capture_std(
+    // The checker parks its state for the exit of the process; an attempt that is not used must
+    // not keep it alive while the whole program is analyzed.
+    let parked = resident::parked();
+    let accepted = check::check_modules_with_capture_std(
         &module_inputs(&programs, inputs),
         None,
         None,
@@ -855,17 +874,20 @@ fn analyze_reduced(
         check::contracts::ContractMode::Check,
         None,
         embedded_std_start(inputs),
-    ) else {
+    )
+    .ok()
+    .and_then(|mut module| {
+        module.warnings = summary.accept(
+            inputs,
+            std::mem::take(&mut module.warnings),
+            &package_summary::counts(),
+        )?;
+        Some(module)
+    });
+    let Some(module) = accepted else {
+        resident::drop_parked_after(parked);
         return Reduced::Failed;
     };
-    let Some(warnings) = summary.accept(
-        inputs,
-        std::mem::take(&mut module.warnings),
-        &package_summary::counts(),
-    ) else {
-        return Reduced::Failed;
-    };
-    module.warnings = warnings;
     for lookup in lookups {
         cache.commit(lookup);
     }

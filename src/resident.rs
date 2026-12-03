@@ -405,6 +405,22 @@ pub fn park_for_fast_exit<T: 'static>(value: T) {
     });
 }
 
+/// How many values the fast-exit scope holds now, for [`drop_parked_after`].
+pub(crate) fn parked() -> usize {
+    FAST_EXIT_SINK.with(|sink| sink.borrow().as_ref().map_or(0, Vec::len))
+}
+
+/// Drops the values that were parked after the scope held `count` of them: an analysis whose
+/// result is not used must not keep its state alive while the analysis runs again (PB20).
+pub(crate) fn drop_parked_after(count: usize) {
+    let dropped = FAST_EXIT_SINK.with(|sink| {
+        sink.borrow_mut()
+            .as_mut()
+            .map(|items| items.split_off(count.min(items.len())))
+    });
+    drop(dropped);
+}
+
 /// Wrapper that dereferences transparently to `T` and hands `T` to [`park_for_fast_exit`] on drop.
 pub struct DeferDrop<T: 'static>(Option<T>);
 

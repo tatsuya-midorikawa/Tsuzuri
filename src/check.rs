@@ -50,6 +50,11 @@ pub(crate) use polymorph::builtin_instance_by_type;
 pub(crate) fn specialization_limit() -> usize {
     polymorph::specialization_limits().total
 }
+
+/// The most static data that the constants and literals of one program hold (PB20).
+pub(crate) fn static_data_limit() -> usize {
+    constants::MAX_STATIC_BYTES
+}
 #[path = "contracts.rs"]
 pub mod contracts;
 #[path = "effects.rs"]

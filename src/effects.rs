@@ -1078,12 +1078,17 @@ pub(crate) struct Limits {
     pub nodes: usize,
 }
 
+impl Limits {
+    /// The limits of every summary of a compilation.
+    pub(crate) const DEFAULT: Limits = Limits {
+        functions: 4_096,
+        nodes: 2_097_152,
+    };
+}
+
 impl Default for Limits {
     fn default() -> Self {
-        Limits {
-            functions: 4_096,
-            nodes: 2_097_152,
-        }
+        Limits::DEFAULT
     }
 }
 
@@ -3012,6 +3017,12 @@ fn summarize_roots(
         }
         locals.insert(id, local);
     }
+    // PB20: what the limits above bound, over the whole program when the scope is `All`.
+    crate::package_summary::note(
+        crate::package_summary::Counter::EffectFunctions,
+        locals.len(),
+    );
+    crate::package_summary::note(crate::package_summary::Counter::EffectNodes, state.nodes);
     let graph: BTreeMap<usize, Vec<usize>> = locals
         .iter()
         .map(|(&id, local)| {

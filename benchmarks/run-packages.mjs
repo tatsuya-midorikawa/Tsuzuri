@@ -27,7 +27,8 @@ if (quick) modules = Math.min(modules, 20);
 assert.ok(Number.isSafeInteger(modules) && modules > 0 && modules <= 1000);
 assert.ok(Number.isSafeInteger(used) && used > 0 && used <= modules);
 assert.ok(["darwin", "linux"].includes(platform()), "RSS measurement requires macOS or Linux");
-assert.ok(!existsSync(join(out, "packages.jsonl")), `EEXIST: ${out}`);
+// A directory that an earlier run wrote to holds its projects and its cache.
+for (const name of ["packages.jsonl", "projects", "cache"]) assert.ok(!existsSync(join(out, name)), `EEXIST: ${join(out, name)}`);
 mkdirSync(out, { recursive: true });
 const context = captureRun(out, { compiler, mode: quick ? "quick" : "benchmark" });
 
@@ -58,6 +59,8 @@ def main :: unit -> i32 = \\() ->
 `);
 }
 
+// The knowledge graph is the project's default (in its own directory), whatever the shell sets.
+const { TSUZURI_KG: _kg, TSUZURI_KG_DIR: _kgDirectory, ...environment } = process.env;
 const cache = join(out, "cache");
 const executable = join(out, "app.out");
 const variants = [
@@ -82,7 +85,7 @@ for (const [variant, command, cacheDirectory, opt] of variants) {
     const child = spawnSync("/usr/bin/time", [platform() === "darwin" ? "-l" : "-v", "-o", report, compiler, ...command], {
       cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 256 * 1024 * 1024,
       detached: true,
-      env: { ...process.env, LC_ALL: "C", TSUZURI_CACHE_DIR: cacheDirectory, TSUZURI_TIME_PASSES: "1" },
+      env: { ...environment, LC_ALL: "C", TSUZURI_CACHE_DIR: cacheDirectory, TSUZURI_TIME_PASSES: "1" },
     });
     const wall = Number(process.hrtime.bigint() - start) / 1e6;
     if (child.error && child.pid) {

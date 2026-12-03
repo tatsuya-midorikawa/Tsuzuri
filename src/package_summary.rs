@@ -26,10 +26,14 @@
 //! - An error of the reduced analysis is never reported: its hints name candidates of the whole
 //!   program. The full analysis runs instead.
 //! - The warnings in dependency sources are those of the full analysis: the reduced analysis
-//!   must report exactly the recorded ones (a function that holds one is never left out), and a
-//!   warning that only the reduction causes (a private function whose callers are gone) is dropped.
-//! - The limits that count over the whole program (`Counter`) are checked against the sum of the
-//!   reduced count and the recorded full count.
+//!   must report exactly the recorded ones (a function that holds one is never left out). An
+//!   unused private declaration (`W1002`) that is not recorded is dropped: the declarations of a
+//!   module that use it decide it, and the reduction left them out. Any other warning that is
+//!   not recorded may follow from the edit of the root, so the full analysis runs.
+//! - What an analysis counts or decides over the bodies of the whole program (`Counter`: the
+//!   limits of specialization, of the purity and effect scans and of the static data, and the
+//!   device backends that a body names) is checked against the sum of the reduced count and the
+//!   recorded full count. A pass that adds such a count or decision must add a `Counter`.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -37,11 +41,11 @@ use std::collections::{BTreeSet, HashMap};
 use crate::SourceInput;
 use crate::cache::Sha256;
 use crate::check::ModuleOrigin;
-use crate::diagnostic::{Diagnostic, Span};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
-pub(crate) const SUMMARY_FORMAT: u32 = 1;
+pub(crate) const SUMMARY_FORMAT: u32 = 2;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
@@ -60,9 +64,18 @@ pub(crate) enum Counter {
     /// The same after specialization (`pure_rules::validate`).
     PureFunctions,
     PureNodes,
+    /// The functions and the expression nodes of the effect summaries (`effects::summarize`),
+    /// which cover every function when the program has a thread-bound handle (`E1017`).
+    EffectFunctions,
+    EffectNodes,
+    /// The bytes of static data of the constants and literals that bodies read in place (`E1026`).
+    StaticBytes,
+    /// Whether a body builds a device backend, which retargets every device call of the program
+    /// (`gpu_devices::retarget_calls`). Its limit is 1: neither analysis may have one.
+    DeviceBackends,
 }
 
-pub(crate) const COUNTERS: usize = 5;
+pub(crate) const COUNTERS: usize = 9;
 
 thread_local! {
     static COUNTS: Cell<[u64; COUNTERS]> = const { Cell::new([0; COUNTERS]) };
@@ -91,12 +104,17 @@ pub(crate) fn counts() -> [u64; COUNTERS] {
 /// The limit of each counter, in the order of `Counter`.
 fn limits() -> [u64; COUNTERS] {
     use crate::check::pure_rules::{FUNCTION_LIMIT, NODE_LIMIT};
+    let effects = crate::check::effects::Limits::DEFAULT;
     [
         crate::check::specialization_limit() as u64,
         FUNCTION_LIMIT as u64,
         NODE_LIMIT as u64,
         FUNCTION_LIMIT as u64,
         NODE_LIMIT as u64,
+        effects.functions as u64,
+        effects.nodes as u64,
+        crate::check::static_data_limit() as u64,
+        1,
     ]
 }
 
@@ -109,6 +127,14 @@ fn within_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
         .zip(reduced.iter().zip(full))
         .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
 }
+
+/// The warnings that leaving functions out of a module can cause: what the functions used is
+/// unused. The declarations of the module decide them, so the full analysis reports one only
+/// when the summary records it.
+const UNUSED_PRIVATE: [DiagnosticKind; 2] = [
+    DiagnosticKind::UnusedPrivateFunction,
+    DiagnosticKind::UnusedPrivateType,
+];
 
 fn is_dependency(input: &SourceInput<'_>) -> bool {
     input.origin == ModuleOrigin::User && input.package.is_some()
@@ -183,7 +209,8 @@ pub(crate) fn fingerprint(diagnostic: &Diagnostic) -> [u8; 32] {
     hash.finalize()
 }
 
-/// Calls `each` with every identifier-shaped word of `text` and whether `#` comes right before it.
+/// Calls `each` with every identifier-shaped word of `text` and whether `#` comes before it, with
+/// nothing but blanks between them (`# name` is a member constraint too).
 /// A word is a maximal run of ASCII letters, digits and `_` that does not start with a digit: an
 /// identifier token of the lexer is always one. Comments and strings are read as code.
 fn words(text: &str, mut each: impl FnMut(&str, bool)) {
@@ -200,7 +227,11 @@ fn words(text: &str, mut each: impl FnMut(&str, bool)) {
             at += 1;
         }
         if !byte.is_ascii_digit() {
-            each(&text[start..at], start > 0 && bytes[start - 1] == b'#');
+            let before = bytes[..start]
+                .iter()
+                .rev()
+                .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+            each(&text[start..at], before == Some(&b'#'));
         }
     }
 }
@@ -266,12 +297,10 @@ fn removable(
         {
             continue;
         }
-        // From the start of the declaration (a doc comment included) to the end of the body.
-        let Some(&start) = starts
-            .iter()
-            .filter(|start| **start <= function.name.span.start)
-            .max()
-        else {
+        // From the start of the declaration (a doc comment included) to the end of the body. The
+        // starts are in source order.
+        let next = starts.partition_point(|start| *start <= function.name.span.start);
+        let Some(&start) = next.checked_sub(1).and_then(|at| starts.get(at)) else {
             continue;
         };
         let end = function.body.span.end;
@@ -285,12 +314,7 @@ fn removable(
         }
         // `def f :: T` followed by `fn f x = ..` is two declarations; anything else between the
         // name and the body is another declaration, and the function stays.
-        if starts
-            .iter()
-            .filter(|other| start < **other && **other < end)
-            .count()
-            > 1
-        {
+        if starts.get(next + 1).is_some_and(|other| *other < end) {
             continue;
         }
         if warned
@@ -635,7 +659,9 @@ impl Summary {
         let dependencies: Vec<usize> = (0..inputs.len())
             .filter(|index| is_dependency(&inputs[*index]))
             .collect();
-        if dependencies.len() != self.sources.len() {
+        // Counts that reach a limit by themselves leave no room for any reduced analysis.
+        if dependencies.len() != self.sources.len() || !within_limits(&[0; COUNTERS], &self.counts)
+        {
             return None;
         }
         let ids: HashMap<&str, u32> = self
@@ -732,7 +758,8 @@ impl Summary {
     /// The warnings of the full analysis, given those of the reduced analysis of `inputs` that
     /// counted `reduced`: the warnings in dependency sources are kept only when the summary
     /// records them. `None` when the reduced analysis cannot stand for the full one: a recorded
-    /// warning is missing, or the full analysis could reach a whole-program limit.
+    /// warning is missing, a warning that is not recorded is not an unused private declaration,
+    /// or the full analysis could reach a whole-program limit.
     pub(crate) fn accept(
         &self,
         inputs: &[SourceInput<'_>],
@@ -755,6 +782,12 @@ impl Summary {
             if self.warnings.binary_search(&print).is_ok() {
                 found.push(print);
                 kept.push(warning);
+            } else if !UNUSED_PRIVATE
+                .iter()
+                .any(|kind| warning.kind == Some(kind.id()))
+            {
+                // Not one that the reduction alone causes: the edit of the root may have.
+                return None;
             }
         }
         found.sort_unstable();
@@ -955,6 +988,22 @@ mod tests {
                 ("_y", false),
                 ("s", false),
                 ("z", false),
+            ]
+            .map(|(word, member)| (word.to_owned(), member))
+        );
+    }
+
+    #[test]
+    fn a_member_constraint_may_have_blanks_after_the_mark() {
+        assert_eq!(
+            collect("(# distance: 'T) #\n\tscale #+ area a#b"),
+            [
+                ("distance", true),
+                ("T", false),
+                ("scale", true),
+                ("area", false),
+                ("a", false),
+                ("b", true),
             ]
             .map(|(word, member)| (word.to_owned(), member))
         );
@@ -1165,11 +1214,24 @@ mod tests {
         assert_eq!(fixture.removed(&summary), [vec!["one", "two", "three"]]);
         let inputs = fixture.inputs();
         let zero = [0; COUNTERS];
-        // The recorded warning and the root's warnings pass; one that only the reduction causes is dropped.
+        // The recorded warning and the root's warnings pass; an unused private declaration that
+        // only the reduction causes is dropped.
+        let private = |kind| Diagnostic::of(kind, "unused", Span::new(0, 1).in_source(1));
+        for kind in UNUSED_PRIVATE {
+            assert_eq!(
+                summary.accept(
+                    &inputs,
+                    vec![root.clone(), private(kind), warning.clone()],
+                    &zero
+                ),
+                Some(vec![root.clone(), warning.clone()])
+            );
+        }
+        // Another warning that is not recorded may follow from the edit of the root.
         let other = unused(Span::new(0, 1).in_source(1));
         assert_eq!(
             summary.accept(&inputs, vec![root.clone(), other, warning.clone()], &zero),
-            Some(vec![root.clone(), warning.clone()])
+            None
         );
         // A recorded warning that the reduced analysis does not report rejects it.
         assert_eq!(summary.accept(&inputs, vec![root.clone()], &zero), None);
@@ -1185,12 +1247,31 @@ mod tests {
     #[test]
     fn the_full_count_is_added_to_the_reduced_one() {
         let limits = limits();
-        assert!(within_limits(&[0; COUNTERS], &[0; COUNTERS]));
+        let zero = [0; COUNTERS];
+        let only = |counter: Counter, count: u64| {
+            let mut counts = zero;
+            counts[counter as usize] = count;
+            counts
+        };
+        assert!(within_limits(&zero, &zero));
         let half = limits[0] / 2;
-        assert!(within_limits(&[half - 1, 0, 0, 0, 0], &[half, 0, 0, 0, 0]));
-        assert!(!within_limits(&[half, 0, 0, 0, 0], &[half, 0, 0, 0, 0]));
-        assert!(!within_limits(&[0, 0, 1, 0, 0], &[0, 0, limits[2], 0, 0]));
-        assert!(!within_limits(&[0, 0, 0, limits[3], 0], &[0; COUNTERS]));
+        let first = Counter::Specializations;
+        assert!(within_limits(&only(first, half - 1), &only(first, half)));
+        assert!(!within_limits(&only(first, half), &only(first, half)));
+        for counter in [
+            Counter::PureTemplateNodes,
+            Counter::EffectFunctions,
+            Counter::StaticBytes,
+        ] {
+            let limit = limits[counter as usize];
+            assert!(!within_limits(&only(counter, 1), &only(counter, limit)));
+            assert!(!within_limits(&only(counter, limit), &zero));
+            assert!(within_limits(&only(counter, 1), &only(counter, limit - 2)));
+        }
+        // A device backend in either analysis decides how the other checks its device calls.
+        let devices = Counter::DeviceBackends;
+        assert!(!within_limits(&only(devices, 1), &zero));
+        assert!(!within_limits(&zero, &only(devices, 1)));
     }
 
     #[test]
