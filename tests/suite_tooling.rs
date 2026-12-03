@@ -39,6 +39,8 @@ mod lsp;
 mod mcp;
 #[path = "mcp_knowledge.rs"]
 mod mcp_knowledge;
+#[path = "package_summary.rs"]
+mod package_summary;
 #[path = "packages.rs"]
 mod packages;
 #[path = "test_runner.rs"]

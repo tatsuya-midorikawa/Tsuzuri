@@ -31,6 +31,7 @@ node scripts/repo-kb.mjs build
 段は wall-clock で、合計は total を超えません。
 
 - `load`: CLI のプロジェクト読み込み。`parse`: ソースの構文解析と frontend cache からの復号。
+- `summary-plan`・`summary-record`（PB20）: 依存パッケージを持つ project の `check` だけの段です。`summary-plan` は、要約が見つかった実行の key の計算・要約の読み込みと復号・検証、除く関数の計画、縮小解析の構文解析（`parse` の代わり）で、縮小解析が成立しなかった実行ではその後に `parse` が続きます。`summary-record` は完全解析の後の要約の作成と保存です。
 - `check`: 展開、名前・型の検査、抽象の所有権と Copy の推論。`specialize`・`closures`・`ownership`: 単相化、
   閉包の lowering、具体化後の所有権検査。
 - `emit`: LLVM IR、header、GPU カーネルの生成と target ごとの IR 変換。Windows ABI・CodeView・no-red-zone、

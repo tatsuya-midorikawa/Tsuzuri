@@ -457,6 +457,35 @@ impl FrontendCache {
             .join(format!("m-{}.json", hex(&self.project.hash)))
     }
 
+    /// The compiler that the cache belongs to.
+    pub(crate) fn identity(&self) -> &[u8; 32] {
+        &self.identity
+    }
+
+    fn summary_path(&self) -> PathBuf {
+        self.directory
+            .join(format!("s-{}.tzs", hex(&self.project.hash)))
+    }
+
+    /// The file of the project's dependency summary (PB20), if there is one.
+    pub(crate) fn read_summary(&self) -> Option<Vec<u8>> {
+        read_regular(
+            &self.summary_path(),
+            crate::package_summary::MAX_SUMMARY_BYTES,
+        )
+        .ok()
+    }
+
+    /// Replaces the project's dependency summary. A summary that cannot be written is one that
+    /// the next analysis does not find.
+    pub(crate) fn write_summary(&self, bytes: &[u8]) {
+        if bytes.len() as u64 <= crate::package_summary::MAX_SUMMARY_BYTES
+            && self.write(&self.summary_path(), bytes).is_ok()
+        {
+            let _ = self.evict();
+        }
+    }
+
     /// Parses `text` as source `source` of `edition`, or decodes its entry from the project's
     /// pack. The program and the diagnostics are those of `parser::parse_with_source_all`.
     /// The cache is not changed: the sources of an analysis can be looked up on several threads
@@ -697,7 +726,7 @@ impl FrontendCache {
         self.evict_with(MAX_TOTAL_BYTES, MAX_AGE_MS, now_ms())
     }
 
-    /// Removes the oldest packs and manifests (by modification time) while `frontend/` is over
+    /// Removes the oldest packs, manifests and summaries (by modification time) while `frontend/` is over
     /// `max_total` bytes or they are older than `max_age_ms`, and stale temporary files. Other
     /// names are left alone.
     fn evict_with(&self, max_total: u64, max_age_ms: u64, now: u64) -> io::Result<()> {
@@ -753,15 +782,11 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `p-<64 hex>.tzp` or `m-<64 hex>.json`.
+/// `p-<64 hex>.tzp`, `m-<64 hex>.json` or `s-<64 hex>.tzs`.
 fn owned_name(name: &str) -> bool {
-    let key = name
-        .strip_prefix("p-")
-        .and_then(|rest| rest.strip_suffix(".tzp"))
-        .or_else(|| {
-            name.strip_prefix("m-")
-                .and_then(|rest| rest.strip_suffix(".json"))
-        });
+    let key = [("p-", ".tzp"), ("m-", ".json"), ("s-", ".tzs")]
+        .into_iter()
+        .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix));
     key.is_some_and(|key| {
         key.len() == 64
             && key

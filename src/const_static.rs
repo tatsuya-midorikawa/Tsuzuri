@@ -10,7 +10,7 @@ use super::*;
 
 /// The most bytes of static data that one program may keep, summed over its constants. A program
 /// above it is an error, not a silent fallback to copies.
-pub(super) const MAX_STATIC_BYTES: usize = 4 << 20;
+pub(in super::super) const MAX_STATIC_BYTES: usize = 4 << 20;
 
 /// Whether the constant of type `ty` is kept as static data where it is read in place or borrowed:
 /// its value is plain data with nothing to drop. A heap array counts only as the whole constant.

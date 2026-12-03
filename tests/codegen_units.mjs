@@ -1325,6 +1325,53 @@ test("C18 wasm32 tail-call across units", () => {
 });
 
 // The phases of TSUZURI_TIME_PASSES: the cut, the units, and the wait for Clang, which do not overlap.
+// C20 (PB20): the object of a unit is keyed by the text of the unit and by the compile, never by the project. Two projects
+// in different directories that use the same dependency package share the objects of its modules: the second project
+// compiles no unit when its sources are the same, and the unit of its own module alone after an edit of that module.
+test("C20 dependency units across projects", () => {
+  const manifest = (path) => `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "${path}" }\n`;
+  const main = (start) => `using Sdk
+
+private def total :: i64u -> i64u = \\seed ->
+    let mut sum = ${start}i64u
+    sum = sum + Module0.run seed
+    sum = sum + Module2.run seed
+    sum
+
+def main :: unit -> i32 = \\() ->
+    let! line = IO.readln ()
+    let text = Maybe.default_value "" line
+    do! IO.writeln (to_string (total (String.length text as i64u)))
+    0
+`;
+  const space = workspace(0, { "Tsuzuri.toml": manifest("../sdk"), "Main.tz": main(0) });
+  const sdk = join(space.directory, "sdk");
+  mkdirSync(sdk);
+  writeFileSync(join(sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
+  for (let index = 0; index < 4; index++) for (const [name, text] of moduleFiles(index)) writeFileSync(join(sdk, name), text);
+  const first = space.build([], { output: "first" });
+  const total = space.compiled().units.length;
+  assert.ok(total > 2, `the root and two modules of the dependency are more than 2 units: ${total}`);
+  // The same root package, deeper in another directory.
+  const second = join(space.directory, "other", "second");
+  mkdirSync(second, { recursive: true });
+  writeFileSync(join(second, "Tsuzuri.toml"), manifest("../../sdk"));
+  writeFileSync(join(second, "Main.tz"), main(0));
+  const build = (output) => {
+    const out = join(space.directory, `${output}${exeExt}`);
+    execute(compiler, ["build", second, "-O0", "-o", out], { env: space.env });
+    return out;
+  };
+  const same = build("second");
+  assert.deepEqual(space.compiled().units, [], "the same sources in another directory compile no unit");
+  const sum = BigInt(run(first.out, "12345").stdout.trim());
+  assert.equal(BigInt(run(same, "12345").stdout.trim()), sum);
+  writeFileSync(join(second, "Main.tz"), main(5));
+  const edited = build("edited");
+  assert.equal(space.compiled().units.length, 1, `of ${total} units for an edit of the root`);
+  assert.equal(BigInt(run(edited, "12345").stdout.trim()), BigInt.asUintN(64, sum + 5n));
+});
+
 test("time passes", () => {
   const space = workspace(3);
   const report = (env) => {

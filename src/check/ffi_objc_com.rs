@@ -323,6 +323,7 @@ pub(in crate::check) fn lower_zstring_literals(
         .len()
         .max(statics.keys().next_back().map_or(0, |last| last + 1));
     let mut total_bytes = constants::total_static_bytes(statics, types);
+    let before = total_bytes;
     let mut dedup: BTreeMap<Vec<u16>, usize> = BTreeMap::new();
     for function in functions.iter_mut() {
         rewrite(
@@ -334,6 +335,11 @@ pub(in crate::check) fn lower_zstring_literals(
             &mut total_bytes,
         )?;
     }
+    // PB20: the literals of the bodies of the whole program share the ceiling of the static data.
+    crate::package_summary::note(
+        crate::package_summary::Counter::StaticBytes,
+        total_bytes - before,
+    );
     Ok(())
 }
 
@@ -465,6 +471,7 @@ pub(in crate::check) fn lower_zutf8string_literals(
         .len()
         .max(statics.keys().next_back().map_or(0, |last| last + 1));
     let mut total_bytes = constants::total_static_bytes(statics, types);
+    let before = total_bytes;
     let mut dedup: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
     for function in functions.iter_mut() {
         rewrite(
@@ -476,6 +483,11 @@ pub(in crate::check) fn lower_zutf8string_literals(
             &mut total_bytes,
         )?;
     }
+    // PB20: the literals of the bodies of the whole program share the ceiling of the static data.
+    crate::package_summary::note(
+        crate::package_summary::Counter::StaticBytes,
+        total_bytes - before,
+    );
     Ok(())
 }
 

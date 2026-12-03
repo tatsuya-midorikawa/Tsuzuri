@@ -9,7 +9,9 @@ mod machine;
 mod rules;
 #[path = "const_static.rs"]
 mod statics;
-pub(super) use statics::{intern_zstring, intern_zutf8string, total_static_bytes};
+pub(super) use statics::{
+    MAX_STATIC_BYTES, intern_zstring, intern_zutf8string, total_static_bytes,
+};
 
 use machine::{Machine, Value};
 pub(super) use rules::check_signature;
@@ -293,6 +295,11 @@ pub(super) fn fold_saving(
     }
     let out = statics::collect(&used, &values, types)
         .map_err(|id| statics::too_big(functions[id].span))?;
+    // PB20: the static data of the constants that the bodies of the whole program read in place.
+    crate::package_summary::note(
+        crate::package_summary::Counter::StaticBytes,
+        statics::total_static_bytes(&out, types),
+    );
     if let Some(slot) = save {
         *slot = Some(SavedConstants { values, eligible });
     }

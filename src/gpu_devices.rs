@@ -166,6 +166,8 @@ pub(crate) fn retarget_calls(module: &mut CheckedModule) {
     if !uses_devices(module) {
         return;
     }
+    // PB20: a body anywhere in the program decides how every device call is checked.
+    crate::package_summary::note(crate::package_summary::Counter::DeviceBackends, 1);
     let find = |name| std_gpu_function(module, name);
     let (Some(request), Some(request_on), Some(init_on), Some(map_on)) = (
         find("request"),

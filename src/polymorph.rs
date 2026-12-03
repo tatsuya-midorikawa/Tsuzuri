@@ -81,7 +81,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn specialization_limits() -> SpecializationLimits {
+pub(super) fn specialization_limits() -> SpecializationLimits {
     #[cfg(test)]
     if let Some(limits) = TEST_LIMITS.get() {
         return limits;
