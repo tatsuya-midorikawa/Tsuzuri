@@ -1633,7 +1633,14 @@ impl BuildCache {
             for (name, fields) in files {
                 if !matches!(
                     name.as_str(),
-                    "artifact" | "traps" | "overflow" | "dwarf" | "pdb" | "profile" | "import"
+                    "artifact"
+                        | "traps"
+                        | "overflow"
+                        | "dwarf"
+                        | "objects"
+                        | "pdb"
+                        | "profile"
+                        | "import"
                 ) {
                     return Err(invalid("invalid cache artifact name"));
                 }
@@ -1691,6 +1698,25 @@ impl BuildCache {
         let due = (self.touch_ms == 0 || now_ms().saturating_sub(used) >= self.touch_ms)
             .then_some(metadata);
         Ok(Some((artifact, due)))
+    }
+
+    /// Where the cache keeps the `artifact` of the entry `key`. The file is written once, when the entry is stored,
+    /// and its modification time never changes after that ([`touch`](Self::touch) replaces the metadata alone), which
+    /// a debug map that names the file depends on (PB23).
+    pub(crate) fn artifact_path(&self, key: &str) -> PathBuf {
+        self.root.join(key).join("artifact")
+    }
+
+    /// Takes the entry `key` out of the cache, so that the next [`store`](Self::store) of the key writes it again.
+    pub(crate) fn remove(&self, key: &str) -> io::Result<()> {
+        if !key_name(key) {
+            return Err(invalid("invalid build cache key"));
+        }
+        let temporary = stage(&self.root)?;
+        match fs::rename(self.root.join(key), temporary.path.join("removed")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Writes the time of use into the metadata that [`read`](Self::read) returned.
@@ -1760,7 +1786,14 @@ impl BuildCache {
         for (name, file) in files {
             if !matches!(
                 name.as_str(),
-                "artifact" | "traps" | "overflow" | "dwarf" | "pdb" | "profile" | "import"
+                "artifact"
+                    | "traps"
+                    | "overflow"
+                    | "dwarf"
+                    | "objects"
+                    | "pdb"
+                    | "profile"
+                    | "import"
             ) {
                 return Err(invalid("invalid cache artifact name"));
             }
@@ -2197,6 +2230,8 @@ mod tests {
             &["traps", "import", "pdb"],
             &["traps", "profile"],
             &["traps", "overflow", "profile"],
+            // PB23: a macOS `--debug-map` executable caches the record of its objects in the place of the DWARF.
+            &["traps", "objects"],
         ] {
             let mut hash = Sha256::new();
             hash.field("sidecars", sidecars.join(",").as_bytes());
@@ -2211,7 +2246,19 @@ mod tests {
             for &name in sidecars {
                 assert_eq!(loaded.files[name].bytes, name.as_bytes());
             }
+            // The artifact of an entry stays the file that it was stored as, and a removed entry is stored again.
+            let artifact = cache.artifact_path(&key);
+            assert_eq!(fs::read(&artifact).unwrap(), b"artifact");
+            let stored = fs::metadata(&artifact).unwrap().modified().unwrap();
+            assert!(!cache.store_entry(&key, &paths, &[]).unwrap());
+            cache.load(&key).unwrap().unwrap();
+            assert_eq!(fs::metadata(&artifact).unwrap().modified().unwrap(), stored);
+            cache.remove(&key).unwrap();
+            assert!(cache.load(&key).unwrap().is_none());
+            cache.remove(&key).unwrap();
+            assert!(cache.store_entry(&key, &paths, &[]).unwrap());
         }
+        assert!(cache.remove("other").is_err());
         let paths = BTreeMap::from([
             ("artifact".to_owned(), file("artifact")),
             ("other".to_owned(), file("other")),

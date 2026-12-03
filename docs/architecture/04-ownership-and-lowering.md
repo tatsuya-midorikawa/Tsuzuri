@@ -358,8 +358,8 @@ region 契約を読む前に宣言の引数型にも同じ表面上の補完を�
 `Infer` のうち数値リテラルの型（`Inference::is_numeric_literal`）は、`Integer`・`SignedInteger`・`Float` の制約が参照では成り立たず、
 利用者はこれらの instance を足せないので、参照になりえません。そのときは `closures::annotated_literal_takes` が、注釈の参照先が整数か浮動小数点の型で、
 その変数を含む class 制約のすべてが参照先へ置き換えても成り立ち（ほかの未決の変数を含まない）、変数そのものの制約が 1 つ以上あり、member 制約が
-その変数を含まないことを確かめたときだけ束縛します（`[1, 2, 3] |> Array.map (\(x: ref i64) -> …)`）。満たさない注釈は view のままで、リテラルの
-`E1003`（`expected an integer, found ref string`）は変わりません。
+その変数を含まないことを確かめたときだけ束縛します（`[1, 2, 3] |> Array.map (\(x: ref i64) -> …)`）。満たさない注釈は view のままで、リテラルの制約の
+`E1003`（`expected an integer, found ref string`）になります。主位置は注釈付きのパターン（`Inference::literal_site` が返す、リテラルの型を変数でない型に決定した `unify` の位置）で、リテラルは関連位置（`required_by`）です。
 参照先の型の内側の未決の変数（`[[1, 2], [3]]` の要素 `[?]`）は、`Inference::unifies` の試しが解いたままの間に、その変数を含む class 制約のすべてが
 閉じて成り立つ（`Inference::open_variables`、member 制約はその変数を含まない）ときだけ束縛します。成り立たない注釈は view のままで、パターンの `E1003` は変わりません。
 試しの解でも閉じない制約（`(p, q) == (p, q)` の後の `[[p]]` の `Eq (?p * ?q)`）は成り立つと数えないので、その形は `let` で束縛したラムダと違って view のままです（保守的な選択で、型エラーになるだけです）。

@@ -333,9 +333,40 @@ static void *tzr_fiber_create(size_t reserve, LPFIBER_START_ROUTINE start, void 
     return CreateFiberEx(commit, reserve, FIBER_FLAG_FLOAT_SWITCH, start, g);
 }
 
+/* TZ16: the OS delivers a stack overflow on the stack that overflowed, in what its guard region
+ * holds: the exception's CONTEXT with the processor's extended state, and the frames of the
+ * dispatch. Where that state includes AMX (XState features 0x608e7: some VMs of Windows Server 2022
+ * on a Xeon Platinum 8573C or a Xeon 6973P-C) the CONTEXT takes 11,567 bytes instead of 3,247, the
+ * default guard region of a fiber no longer holds it, and the overflow of a tzroutine ended the
+ * process with STATUS_ACCESS_VIOLATION instead of STATUS_STACK_OVERFLOW, whatever the size of the
+ * stack. So on a machine whose CONTEXT is larger than a page, every G's fiber guarantees the CONTEXT
+ * and one page more, in whole pages, for its overflow (16 KiB there; 12 KiB was the smallest
+ * guarantee that worked, 8 KiB did not). The other machines keep the OS's default (a guarantee of
+ * 0), and with it the usable part of their stacks. */
+#ifndef CONTEXT_XSTATE
+#define CONTEXT_XSTATE (CONTEXT_AMD64 | 0x00000040L)
+#endif
+static ULONG tzr_fiber_guarantee; /* written once by tzr_init, before the first fiber */
+static inline ULONG tzr_guarantee_for_context(DWORD context_bytes) {
+    if (context_bytes <= 4096) return 0;
+    return (ULONG)((context_bytes + 4096 + 4095) / 4096 * 4096);
+}
+static void tzr_fiber_guarantee_init(void) {
+#if defined(_M_X64) || defined(__x86_64__)
+    DWORD context_bytes = 0;
+    (void)InitializeContext(NULL, CONTEXT_ALL | CONTEXT_XSTATE, NULL, &context_bytes); /* fails with the size it needs */
+    tzr_fiber_guarantee = tzr_guarantee_for_context(context_bytes);
+#endif
+}
+/* On the fiber, once, before its first tzroutine. A stack too small for the guarantee keeps the default. */
+static inline void tzr_fiber_guarantee_set(void) {
+    ULONG guarantee = tzr_fiber_guarantee;
+    if (guarantee != 0) (void)SetThreadStackGuarantee(&guarantee);
+}
+
 /* W28: ensures a 64 KiB stack guarantee on a fiber pinned with `Routine.with_locked_thread` (when
  * its reservation is at least 256 KiB) so W07's first-chance VEH has room to report a stack overflow
- * even inside deep Win32 / shell frames. Unlocked fibers keep a zero guarantee. */
+ * even inside deep Win32 / shell frames. Unlocked fibers keep the guarantee above (0 on most machines). */
 static inline void tzr_lock_stack_guarantee(size_t reserve) {
     if (reserve < 256 * 1024) return;
     ULONG guarantee = 0;

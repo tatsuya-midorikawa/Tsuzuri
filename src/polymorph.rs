@@ -502,6 +502,11 @@ pub(super) struct Inference {
     /// drops the error of each one that does not unify, so it writes none of their types (PB08
     /// O3). The code and the span stay, and with them every decision that `unify` makes.
     quiet: bool,
+    /// W44: the open types of unsuffixed integer literals and the variables that they were bound
+    /// to, so that `literal_sites` is kept for them alone.
+    literal_roots: BTreeSet<usize>,
+    /// W44: where `unify` gave a variable of `literal_roots` a type that is no variable.
+    literal_sites: BTreeMap<usize, Span>,
 }
 
 #[cfg(test)]
@@ -717,6 +722,16 @@ impl Inference {
                 if let Some(solved) = &mut self.trial {
                     solved.push(*id);
                 }
+                if self.literal_roots.contains(id) {
+                    match ty {
+                        Type::Infer(next) => {
+                            self.literal_roots.insert(*next);
+                        }
+                        _ => {
+                            self.literal_sites.insert(*id, span);
+                        }
+                    }
+                }
                 return Ok(());
             }
             (Type::Array(a), Type::Array(b))
@@ -840,6 +855,7 @@ impl Inference {
         let accepted = unified && check(self);
         for id in solved {
             self.solutions[id] = None;
+            self.literal_sites.remove(&id);
         }
         accepted
     }
@@ -873,10 +889,14 @@ impl Inference {
         for id in solved {
             if id < mark.solutions_len {
                 self.solutions[id] = None;
+                self.literal_sites.remove(&id);
             }
         }
         self.solutions.truncate(mark.solutions_len);
         self.defaults.retain(|&id, _| id < mark.solutions_len);
+        // The variables after the mark give their numbers to the next ones.
+        self.literal_roots.retain(|&id| id < mark.solutions_len);
+        self.literal_sites.retain(|&id, _| id < mark.solutions_len);
         self.quiet = mark.was_quiet;
     }
 
@@ -894,6 +914,30 @@ impl Inference {
         if let Type::Infer(id) = ty {
             self.defaults.entry(*id).or_insert(default);
         }
+    }
+
+    /// `default_numeric` with `i32` for the open type of an unsuffixed integer literal, which also
+    /// starts to record where that type is decided (W44). The type may be an expected type that is
+    /// already bound to an open variable, and `unify` solves that one.
+    pub(super) fn integer_literal_default(&mut self, ty: &Type) {
+        self.default_numeric(ty, Type::I32);
+        if let Type::Infer(root) = self.resolve(ty) {
+            self.literal_roots.insert(root);
+        }
+    }
+
+    /// The span of the `unify` that gave the open type `ty` of an integer literal, or the variable
+    /// that it was bound to, a type that is no variable (W44): the expression that decided the
+    /// literal's type. `None` when the type is open, or when no `unify` decided it (a default).
+    pub(super) fn literal_site(&self, ty: &Type) -> Option<Span> {
+        let mut ty = ty;
+        while let Type::Infer(id) = ty {
+            match self.solutions[*id].as_ref()? {
+                next @ Type::Infer(_) => ty = next,
+                _ => return self.literal_sites.get(id).copied(),
+            }
+        }
+        None
     }
 
     /// Whether `ty` is still the open type of a number literal, which takes a
@@ -974,6 +1018,13 @@ impl Inference {
             }
         }
     }
+}
+
+/// W44: the place of a broken constraint of the integer literal at `literal`: `site`, the
+/// expression that decided the literal's type, unless it is unknown, empty, in another source or
+/// the literal itself. `None` keeps the literal as the place, with no related location.
+fn deciding_site(site: Option<Span>, literal: Span) -> Option<Span> {
+    site.filter(|site| site.start < site.end && site.source == literal.source && *site != literal)
 }
 
 #[derive(Clone, Copy)]
@@ -3285,7 +3336,8 @@ impl Checker<'_> {
         }
         let mut constraints = std::mem::take(&mut self.constraints);
         for constraint in &mut constraints {
-            constraint.ty = self.inference.resolve(&constraint.ty);
+            let resolved = self.inference.resolve(&constraint.ty);
+            let open = std::mem::replace(&mut constraint.ty, resolved);
             if let Err(error) = self.classes.validate(constraint, &self.types) {
                 let error = if self.use_bindings.contains(&constraint.span)
                     && self.classes.declarations[constraint.class].name == "Drop"
@@ -3297,14 +3349,23 @@ impl Checker<'_> {
                         "Integer" | "SignedInteger"
                     )
                 {
-                    Diagnostic::of(
-                        DiagnosticKind::TypeMismatch,
-                        format!(
-                            "expected an integer, found {}",
-                            constraint.ty.display(&self.types)
-                        ),
-                        constraint.span,
-                    )
+                    let message = format!(
+                        "expected an integer, found {}",
+                        constraint.ty.display(&self.types)
+                    );
+                    // W44: the expression that decided the literal's type is the place, like a
+                    // mismatch of two concrete types; without one, the literal is, as before.
+                    match deciding_site(self.inference.literal_site(&open), constraint.span) {
+                        Some(site) => Diagnostic::of(DiagnosticKind::TypeMismatch, message, site)
+                            .related(
+                                crate::diagnostic::RelatedRole::RequiredBy,
+                                "required by this integer literal",
+                                constraint.span,
+                            ),
+                        None => {
+                            Diagnostic::of(DiagnosticKind::TypeMismatch, message, constraint.span)
+                        }
+                    }
                 } else {
                     error
                 };

@@ -789,7 +789,11 @@ struct tzr_m {
 #if defined(TZR_ASYNC)
     pthread_t thread;               /* where sysmon sends its signal (TZ10 Phase 2) */
     _Atomic(void *) async_resume;   /* the frame that this M's G resumes from, while it does */
-    _Atomic(tzr_m *) all_next;      /* every M, for the signal handler */
+#endif
+#if defined(TZR_ASYNC) || defined(TZR_TEST_INTROSPECTION)
+    _Atomic(tzr_m *) all_next;      /* every M, for the signal handler (and a test's report, TZ16) */
+#endif
+#if defined(TZR_ASYNC)
     _Atomic int async_kicks;        /* sysmon's SIGURGs to this M that its handler has not taken */
     _Atomic int async_ready;        /* its alternate signal stack is in place: sysmon may signal it */
     _Atomic int async_gate;         /* 1 in a blocking call: sysmon sends it nothing */
@@ -829,8 +833,12 @@ static struct {
     tzr_lock gfree_lock;
     size_t stack_size;
     int deadlocked;
-#if defined(TZR_ASYNC)
-    _Atomic(tzr_m *) allm;         /* every M (never freed), newest first (TZ10 Phase 2) */
+#if defined(TZR_ASYNC) || defined(TZR_TEST_INTROSPECTION)
+    /* Every M (never freed), newest first. With TZR_ASYNC an M is listed once its thread is known
+     * (TZ10 Phase 2). TZR_TEST_INTROSPECTION, which only tests/tzroutine_runtime.c defines, gives the
+     * builds without TZR_ASYNC (Windows, ThreadSanitizer) the list too, from the M's creation, so
+     * that a failed check can print every M (TZ16); no build has two lists. */
+    _Atomic(tzr_m *) allm;
 #endif
 } tzr_sched = {.lock = TZR_MUTEX_INIT, .once = TZR_ONCE_INIT};
 
@@ -1145,6 +1153,10 @@ static void tzr_startm(tzr_p *p, int spinning) {
     m->spinning = spinning;
     m->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)m;
     tzr_sched.mcount++;
+#if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
+    atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&tzr_sched.allm, m, memory_order_release); /* tzr_sched.lock is held */
+#endif
     tzr_mutex_unlock(&tzr_sched.lock);
     tzr_thread_start(tzr_mstart, m, TZR_G0_STACK, "cannot start a scheduler thread");
 }
@@ -1522,6 +1534,9 @@ static void tzr_init(void) {
     size_t stack = (size_t)tzr_env("TSUZURI_TZROUTINE_STACK_KIB", 64, 1048576, TZR_DEFAULT_STACK / 1024) * 1024;
     tzr_sched.stack_size = (stack + page - 1) / page * page;
     tzr_sched.nprocs = nprocs;
+#if defined(_WIN32)
+    tzr_fiber_guarantee_init();
+#endif
 #if defined(TZ_STACK_GUARD)
     atomic_store_explicit(&tsuzuri_stack_guard_hook, tsuzuri_tz_stack_guard_hit, memory_order_release);
 #endif
@@ -1883,6 +1898,7 @@ static void tzr_after_exit(tzr_m *m, tzr_g *g) {
  * code and env, and the next TZR_TO_G returns from the TZR_TO_G0 below into the next iteration. */
 static VOID CALLBACK tzr_fiber_start(LPVOID arg) {
     tzr_g *g = arg;
+    tzr_fiber_guarantee_set(); /* TZ16: room for the exception of this stack's overflow */
     for (;;) {
         fesetenv(FE_DFL_ENV); /* each routine starts with the default rounding and exception masks */
 #if defined(_M_X64) || defined(__x86_64__)

@@ -221,6 +221,8 @@ struct Lookup {
     hit: bool,
     /// The metadata of the entry when its time of use is to be written.
     touch: Option<serde_json::Value>,
+    /// The cache holds the object of the unit: it was read from there, or this build stored it.
+    kept: bool,
     message: Option<String>,
 }
 
@@ -316,6 +318,9 @@ fn bundles(units: &[Unit], misses: &[usize], count: usize) -> Vec<Vec<usize>> {
 pub(crate) struct Built {
     pub objects: Vec<PathBuf>,
     pub localize: Vec<String>,
+    /// The same objects where the unit cache keeps them (`<cache>/units/<key>/artifact`), when it holds every one
+    /// at the end of the build: files that outlive the build, which a macOS debug map can name (PB23).
+    pub cached: Option<Vec<PathBuf>>,
 }
 
 /// `program` as a child that starts in another directory finds it. A name with a directory part (`./clang`,
@@ -482,7 +487,7 @@ fn compile_split_units(
         let lookup = &mut lookups[index];
         lookup.object = None;
         match result {
-            Ok(()) => lookup.hit = true,
+            Ok(()) => (lookup.hit, lookup.kept) = (true, true),
             Err(error) => {
                 lookup.touch = None;
                 lookup.message = Some(format!("unit cache read failed; rebuilding: {error}"));
@@ -632,6 +637,9 @@ fn compile_split_units(
                             )]);
                             unit_cache.store_files(key, &files, &[])
                         });
+                        for ((index, _), result) in pairs.iter().zip(&stored) {
+                            lookups[*index].kept = matches!(result, Ok(true));
+                        }
                         let stored_any = stored.iter().any(|r| matches!(r, Ok(true)));
                         if let Some(Err(error)) = stored.into_iter().find(Result::is_err) {
                             messages.push(format!("unit cache write failed: {error}"));
@@ -675,6 +683,9 @@ fn compile_split_units(
                         Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
                     }
                 });
+                for ((index, _), result) in prepared.iter().zip(&results) {
+                    lookups[*index].kept = matches!(result, Ok(true));
+                }
                 let stored_any = results.iter().any(|result| matches!(result, Ok(true)));
                 if let Some(Err(error)) = results.into_iter().find(Result::is_err) {
                     messages.push(format!("unit cache write failed: {error}"));
@@ -713,7 +724,25 @@ fn compile_split_units(
         .collect();
     localize.sort_unstable();
     localize.dedup();
-    Ok(Some(Built { objects, localize }))
+    // The cleanup after the stores of this build runs before the time of use of the entries that were read is
+    // written, so it may have taken an entry that this build read: the files are looked at once more.
+    let cached = cache.as_ref().and_then(|(unit_cache, _)| {
+        lookups
+            .iter()
+            .map(|lookup| {
+                lookup
+                    .kept
+                    .then(|| Some(unit_cache.artifact_path(lookup.key.as_deref()?)))
+                    .flatten()
+                    .filter(|path| path.is_file())
+            })
+            .collect()
+    });
+    Ok(Some(Built {
+        objects,
+        localize,
+        cached,
+    }))
 }
 
 /// The program that makes global symbols local in a relocatable object: Xcode's `nmedit` on macOS, an `objcopy` (GNU

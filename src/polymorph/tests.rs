@@ -178,6 +178,124 @@ mod tests {
         assert!(unified >= 5 && failed >= 10, "{unified} {failed}");
     }
 
+    #[test]
+    fn literal_site_follows_the_bound_variables() {
+        use super::Inference;
+        use crate::check::Type;
+        use crate::diagnostic::Span;
+        let module = crate::analyze("0").unwrap();
+        let types = module.types();
+        let (first, second, third) = (Span::new(10, 11), Span::new(20, 21), Span::new(30, 31));
+        // The literal's variable is bound to another variable, which takes a type afterwards.
+        let mut inference = Inference::default();
+        let (literal, other) = (inference.fresh(), inference.fresh());
+        inference.integer_literal_default(&literal);
+        assert_eq!(inference.literal_site(&literal), None);
+        inference.unify(&literal, &other, &types, first).unwrap();
+        assert_eq!(inference.literal_site(&literal), None);
+        inference
+            .unify(&other, &Type::Unit, &types, second)
+            .unwrap();
+        assert_eq!(inference.literal_site(&literal), Some(second));
+        // So is the other way round: another variable is bound to the literal's.
+        let mut inference = Inference::default();
+        let (other, literal) = (inference.fresh(), inference.fresh());
+        inference.integer_literal_default(&literal);
+        inference.unify(&other, &literal, &types, first).unwrap();
+        inference
+            .unify(&other, &Type::String, &types, third)
+            .unwrap();
+        assert_eq!(inference.literal_site(&literal), Some(third));
+        // The literal's type is an expected type that was already bound to an open variable.
+        let mut inference = Inference::default();
+        let (expected, root) = (inference.fresh(), inference.fresh());
+        inference.unify(&expected, &root, &types, first).unwrap();
+        inference.integer_literal_default(&expected);
+        inference.unify(&root, &Type::Bool, &types, second).unwrap();
+        assert_eq!(inference.literal_site(&expected), Some(second));
+        // A variable that is no integer literal keeps no site, and neither does a float literal.
+        let mut inference = Inference::default();
+        let (plain, float) = (inference.fresh(), inference.fresh());
+        inference.default_numeric(&float, Type::F64);
+        inference.unify(&plain, &Type::Unit, &types, first).unwrap();
+        inference
+            .unify(&float, &Type::Unit, &types, second)
+            .unwrap();
+        assert_eq!(inference.literal_site(&plain), None);
+        assert_eq!(inference.literal_site(&float), None);
+        // A literal that no expression decides takes its default, which is no site.
+        let mut inference = Inference::default();
+        let literal = inference.fresh();
+        inference.integer_literal_default(&literal);
+        inference.apply_defaults();
+        assert_eq!(inference.resolve(&literal), Type::I32);
+        assert_eq!(inference.literal_site(&literal), None);
+        // A trial that `unifies` undoes leaves no site, and the later use is the one recorded.
+        let mut inference = Inference::default();
+        let literal = inference.fresh();
+        inference.integer_literal_default(&literal);
+        assert!(inference.unifies(&literal, &Type::Unit, &types, |_| true));
+        assert_eq!(inference.literal_site(&literal), None);
+        inference
+            .unify(&literal, &Type::Unit, &types, third)
+            .unwrap();
+        assert_eq!(inference.literal_site(&literal), Some(third));
+        // A watermark that is rolled back forgets the site with the solution; a committed one
+        // keeps it.
+        let mut inference = Inference::default();
+        let literal = inference.fresh();
+        inference.integer_literal_default(&literal);
+        let mark = inference.begin_watermark();
+        inference
+            .unify(&literal, &Type::Unit, &types, first)
+            .unwrap();
+        inference.rollback_watermark(mark);
+        assert_eq!(inference.literal_site(&literal), None);
+        let mark = inference.begin_watermark();
+        inference
+            .unify(&literal, &Type::Bool, &types, second)
+            .unwrap();
+        inference.commit_watermark(mark);
+        assert_eq!(inference.literal_site(&literal), Some(second));
+        // A variable made inside a rolled-back watermark leaves nothing for the variable that takes
+        // its number next.
+        let mut inference = Inference::default();
+        let mark = inference.begin_watermark();
+        let literal = inference.fresh();
+        inference.integer_literal_default(&literal);
+        inference
+            .unify(&literal, &Type::Unit, &types, first)
+            .unwrap();
+        inference.rollback_watermark(mark);
+        let plain = inference.fresh();
+        assert_eq!(plain, literal);
+        inference
+            .unify(&plain, &Type::Unit, &types, second)
+            .unwrap();
+        assert_eq!(inference.literal_site(&plain), None);
+    }
+
+    /// W44, spec 3: the literal stays the place of its broken constraint when the deciding
+    /// expression is unknown, empty, in another source, or the literal itself.
+    #[test]
+    fn deciding_site_falls_back_to_the_literal() {
+        use super::deciding_site;
+        use crate::diagnostic::Span;
+        let literal = Span::new(10, 11);
+        let later = Span::new(20, 21);
+        assert_eq!(deciding_site(Some(later), literal), Some(later));
+        assert_eq!(deciding_site(None, literal), None);
+        assert_eq!(deciding_site(Some(Span::new(20, 20)), literal), None);
+        assert_eq!(deciding_site(Some(Span::default()), literal), None);
+        assert_eq!(deciding_site(Some(later.in_source(1)), literal), None);
+        assert_eq!(deciding_site(Some(literal), literal), None);
+        // Both in the same other source: the later expression is the place.
+        assert_eq!(
+            deciding_site(Some(later.in_source(1)), literal.in_source(1)),
+            Some(later.in_source(1))
+        );
+    }
+
     /// Analyzes each of `programs` on `threads` threads (`Parallelism::eager`: every stage with two
     /// items or more runs on workers) while `matching_instance` compares its trials, and returns how
     /// many trials it compared and how many of them the index narrowed. Every program must check.

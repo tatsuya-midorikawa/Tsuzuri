@@ -9957,7 +9957,7 @@ impl<'a> Checker<'a> {
                     ty.clone(),
                     span,
                 )?;
-                self.inference.default_numeric(&ty, Type::I32);
+                self.inference.integer_literal_default(&ty);
                 self.integer_literals.push(span);
             }
             return Ok((TypedExprKind::GenericInteger(value, negative), ty));

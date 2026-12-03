@@ -7,9 +7,9 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-22（D-63。W01〜W41 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
-| 承認 | 不要（コード `E1003`、kind `type_mismatch`、メッセージの文言は変えない。主の位置を、具体的な型どうしの不一致（「現状」の k5）と同じく、型を決めた単一化の位置にそろえる修正である。`docs/stability.md` は診断の「コードと位置の意味は保ちます」と定め、位置の意味（型の合わない式を指す）はこの修正でほかの `E1003` と同じになる。GUIDE-LITE §6「位置は問題の本体（名前・式）の `Span`」にも合う。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30) と D-51） |
+| 承認 | 不要（コード `E1003`、kind `type_mismatch`、メッセージの文言は変えない。主の位置を、具体的な型どうしの不一致（「現状」の k5）と同じく、型を決めた単一化の位置にそろえる修正である。`docs/stability.md` は診断の「コードと位置の意味は保ちます」と定め、位置の意味（型の合わない式を指す）はこの修正でほかの `E1003` と同じになる。GUIDE-LITE §6「位置は問題の本体（名前・式）の `Span`」にも合う。台帳は [GUIDE D-63](../GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30) と D-51） |
 | 手本にする既存実装 | `src/polymorph.rs` の `Checker::finish` の `use_bindings` の枝（破れた制約を別の診断に作り直す）、`Inference::unifies` の `trial`（`unify` が解いた変数を記録して戻す）、`src/effects.rs` の `RelatedRole::RequiredBy` の注記（`required by this attribute`） |
 | 主な影響ファイル | `src/polymorph.rs`（`Inference`・`Inference::unify`・新しい `Inference::integer_literal_default`・新しい `Inference::literal_site`・`Checker::finish`）、`src/check.rs`（整数リテラルの検査の `default_numeric` の呼び出し）、`tests/diagnostic_v2.rs`、`tests/parameter_conventions.rs`、`spec/rules/TYP.md`、`tests/conformance/TYP/`、`_tsuzuri/language-reference/types-and-type-inference/type-inference.md`、`values-and-functions/lambda-expressions.md`、`compiler/diagnostics.md`、`docs/language.md`、`docs/architecture.md` |
 
@@ -77,6 +77,14 @@ def main :: unit -> i32 = \() ->
 - `src/polymorph.rs` の `Checker::finish`: 制約を解決した型で `classes.validate` し、破れたら `integer_literals.contains(&constraint.span)` の枝で `expected an integer, found …` を `constraint.span` に作る。最初に破れた制約で戻る。
 - 診断を検査した `tests/` の中で、この文言を引くのは `tests/anonymous_unions.rs` の `no_injection_without_expected_type`（文言だけ）と、`tests/parameter_conventions.rs` の `annotated_reference_callbacks_over_number_literals`（4 行の表で `error.span.start == source.find('[') + 1`、つまりリテラルの位置を固定する）だけである。`tests/diagnostic_baseline/baseline.jsonl` には無い。`check-error E1003 line=N` を書いた適合性テストを開発版で検査し、この文言になるのは CTL-002 だけだった（位置は同じ行のまま動く）。`src/hints.rs` の 40 個の `bad` の例にも、この経路に当たるものは無かった。
 
+### 着手時の再検討（2026-12-03。HEAD `42adf7c3`）
+
+「現状」の表を HEAD のコンパイラで繰り返し、15 行すべてが同じ結果でした（k6 は `def takes` を 1 行目に置いた形で `3:13`）。次の 3 点はコードと文書の配置が起票時から変わっているので、下の「設計」「ドキュメント」をこのとおり読み替えます。
+
+- **整数リテラルの検査の位置**: `src/check.rs` ではなく `src/check/checker_expr.rs` の `Checker::integer` にあります（`self.inference.default_numeric(&ty, Type::I32)` の 1 行）。
+- **`Inference::trial` は試しだけのものではなくなった**: 起票の後に入った A40 の `Inference::begin_watermark`・`commit_watermark`・`rollback_watermark` が、演算子の式などを検査する間 `trial` を `Some` にし、多くは `commit_watermark` で確定します。設計の「`self.trial.is_some()` の間は記録しない」のままでは、演算子の式の中で決まった型（`(takes n) + 1` の `n` など）の位置が残りません。そこで、`unify` は `trial` に関係なく記録し、解を戻す 2 か所（`unifies` の戻しと `rollback_watermark`）で `literal_sites` の記録も消します。`rollback_watermark` は、目印より後の変数の番号を次の変数が使い直すので、その番号の `literal_roots`・`literal_sites` も消します（`defaults` と同じ扱い）。戻した試しの中で `literal_roots` に足した既存の変数は残りますが、`literal_site` はリテラルの変数からつながりをたどるので、結果には現れません。
+- **文書の配置**: 利用者向けの言語リファレンスは別リポジトリ `Tsuzuri-Reference` にあり、ページは `docs/types/type-inference.md`・`docs/compiler/diagnostics.md` です。`lambda-expressions.md` にあたる `docs/expressions/lambdas.md` は、リテラルの位置の記述を持たなくなっています。`docs/language.md`・`docs/architecture.md` は、同じ内容の分割ページ（`docs/language/*.md`・`docs/architecture/*.md`）も一緒に直します。規則の印は、節の見出しの直後にまとめて置く今の形に従います。
+
 ## 仕様
 
 1. 接尾辞のない整数リテラルの `Integer`・`SignedInteger` の制約が `finish` で破れたとき、主の位置は、そのリテラルの型（の推論変数）を変数でない型に決めた単一化の位置にする。リテラルの位置は `related` に、role `required_by`、文言 `required by this integer literal` で置く。
@@ -98,7 +106,7 @@ literal_sites: BTreeMap<usize, Span>,
 ```
 
 - `src/check.rs` の整数リテラルの検査の `self.inference.default_numeric(&ty, Type::I32)` を、新しい `Inference::integer_literal_default(&ty)` に置き換える。これは `default_numeric(ty, Type::I32)` を行い、その変数を解決した根（`resolve` した結果の `Type::Infer(root)`）を `literal_roots` に入れる。`default_numeric` そのものは浮動小数点のリテラル（`Type::F64`）からも呼ばれるので、その中では入れない（2 つの欄を整数リテラルの分だけにする。S3）。リテラルの型は、期待する型が未定なら `expected.cloned()` で、すでに別の変数へつながった変数のことがある（`polymorph::is_unknown` は解決せずに `Type::Infer` を見るだけ）。`unify` は解決した根だけを解くので、元の変数だけを入れると記録が残らない。
-- `unify` の `(Type::Infer(id), ty)` の腕で、`solutions` に入れた直後に次を行う。試しの単一化（`self.trial.is_some()`）は戻されるので記録しない。
+- `unify` の `(Type::Infer(id), ty)` の腕で、`solutions` に入れた直後に次を行う。試しの単一化（`self.trial.is_some()`）は戻されるので記録しない（「着手時の再検討」のとおり改めた。`trial` に関係なく記録し、解を戻す所で記録も消す）。
 
 ```rust
 if self.trial.is_none() && self.literal_roots.contains(id) {
@@ -126,7 +134,7 @@ if self.trial.is_none() && self.literal_roots.contains(id) {
 
 ### W38・W43 との関係
 
-- [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md) の「対象外」の行（数値リテラルの制約の誤りがリテラルの位置に出ること）と、[W43](W43-plain-do-in-lambda-returns-unit.md) の q2（`3:17`）は、このチケットを指す。両チケットのテストは、リテラルの位置に出る誤りをコードだけで固定する。どちらが先に入ってもよく、変えるファイルも重ならない。
+- [W38](W38-top-level-plain-do-misplaced-e1003.md) の「対象外」の行（数値リテラルの制約の誤りがリテラルの位置に出ること）と、[W43](../W43-plain-do-in-lambda-returns-unit.md) の q2（`3:17`）は、このチケットを指す。両チケットのテストは、リテラルの位置に出る誤りをコードだけで固定する。どちらが先に入ってもよく、変えるファイルも重ならない。
 
 ## 他チケットへ提供するインターフェース
 
@@ -203,3 +211,60 @@ if self.trial.is_none() && self.literal_roots.contains(id) {
 | D3 | メッセージの文言・コード・kind は変えず、`expected`・`found` も足さない | 変更を位置だけにし、文言を固定したテストと文書の記述を保つ。向きの情報は記録に無い | 既定案（実装者はこの案に従う） |
 | D4 | 位置が分からないときは今の形（リテラルを指す）に戻す | 生成した式や試しの単一化で span が無い場合にも、誤りの位置を失わない | 既定案（実装者はこの案に従う） |
 | D5 | 規則 `TYP-0NN`（着手時の次の番号）と適合性テスト 1 つを足す | 位置の規則を CI（`conformance.mjs`）で捕まえるため（D-58 の形式） | 既定案（実装者はこの案に従う） |
+
+## 実装と検証（2026-12-03）
+
+### 実装した内容
+
+- 手順 1〜4 をすべて実装した（Phase は 1 つ）。基準は `origin/main` の `42adf7c3`。
+- `src/polymorph.rs`: `Inference` に `literal_roots`・`literal_sites` を足し、`Inference::integer_literal_default`・`Inference::literal_site` を追加。`unify` の `(Type::Infer(id), ty)` の腕が、`literal_roots` の変数を別の変数へ解いたときは行き先を `literal_roots` に足し、変数でない型へ解いたときは `span` を `literal_sites` に記録する。`unifies` の戻しと `rollback_watermark` は、戻した変数の記録を消す。`Checker::finish` は、解決する前の制約の型から `literal_site` を引き、仕様 3 の条件を満たす位置があれば主位置にして、リテラルを `RelatedRole::RequiredBy`（`required by this integer literal`）に回す。
+- `src/check/checker_expr.rs`: `Checker::integer` の `default_numeric(&ty, Type::I32)` を `integer_literal_default(&ty)` に置換（1 行）。
+
+### チケットから外れた判断
+
+- **試しの間も記録し、戻す所で消す**（「着手時の再検討」）。設計の `self.trial.is_none()` の条件は採らなかった。A40 の watermark が演算子の式の検査の間 `trial` を `Some` にするので、条件を残すと `takes n + 1` の `n` のような位置が残らない（`tests/diagnostic_v2.rs` の `LIT6` と、単体テストの `commit_watermark` の場合が固定する）。
+- **規則の印の位置**: 文の直前ではなく、ほかの規則と同じく節「数値仕様」の見出しの直後の行に `<!-- rule: TYP-027 -->` を足した。
+- **`Tsuzuri-Reference` の生成ブロック**: `docs/compiler/diagnostics.md` の `diagnostic-kinds` が `main` より古く（W25・W30・D16 の kind が未同期）、変更したページの `check-docs` が通らなかったので、同じコミットで `gen-docs.mjs` から再生成した（手では編集していない）。
+
+### 仕様 5 の位置（`target/debug/tsuzuri check` で確認。列は手で数えた値と一致）
+
+| # | 主位置 | 関連位置（`required by this integer literal`） |
+| --- | --- | --- |
+| n1 | `3:19`（`let u: unit = n` の `n`） | `2:13`（`0`） |
+| k8 | `3:5`（式の文の `n`） | `2:13`（`0`） |
+| k6 | `takes n` の `n` | `let n = 7` の `7` |
+| CTL-002 | `2:21`（`"one"`） | `2:14`（`1`） |
+| d1 | `4:15`（`"hello"`） | `3:15`（`42`） |
+| d4 | `1:64`（注釈付きのパターン `(x: ref string)`） | `1:40`（最初の要素 `1`） |
+
+k3・k4・k2・k7・d3・ab も、型を決定した式（`n`・`xs`・`"a"`・`abs n` の `n`）を主位置にし、リテラルを関連位置に持つ。k5・k1・e1 は変わらない。
+
+### テスト
+
+- 追加: `tests/diagnostic_v2.rs` の `literal_constraint_points_at_the_deciding_use`（n1・k6・k8・CTL-002 の形・d1・演算子のオペランドの 6 形と、`check --json` の `related`）、`src/polymorph/tests.rs` の `literal_site_follows_the_bound_variables`（変数のつながりの両方の向き、先につながっていた期待型、浮動小数点のリテラルと通常の変数、`unifies` の戻し、watermark の確定と巻き戻し、巻き戻した番号の使い直し）、`tests/conformance/TYP/TYP-027-literal-conflict-points-at-use.tz`（規則 `TYP-027`）。
+- 期待値を直した既存のテスト: `tests/parameter_conventions.rs` の `annotated_reference_callbacks_over_number_literals` の 4 行。主位置は注釈付きのパターン（`pattern_offset(&source, "map (\\")`）、リテラルの位置（`source.find('[') + 1`）は `related[0]`（`RequiredBy`）として確かめる。
+- レビュー対応（PR #185 の 1 往復目）: 仕様 3 の戻りの条件を `src/polymorph.rs` の `deciding_site` に切り出し、単体テスト `deciding_site_falls_back_to_the_literal`（位置なし・幅 0・`Span::default()`・別のソース・リテラルと同じ位置は `None`、同じ別ソースどうしは後の式）を足した。`literal_site_follows_the_bound_variables` には、どの式も型を決定せず既定の `i32` になったリテラルが位置を持たない場合を足した。診断の出力は変わらない。
+- 手順 2 の確認: 修正前は `cargo test --locked --test suite_frontend literal_constraint` が `running 1 test` で失敗（主位置の字句が `0`）。修正後は通過。
+
+### 実行したコマンドと結果
+
+- 基準との比較（S1・S2）: `tests/fixtures/*`・`examples/*`・`tests/diagnostic_baseline/*/` の 257 プロジェクトの `check --json`（終了コードを含む）を修正の前後で保存し、`diff -r` で全件一致。
+- `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+- `cargo nextest run --locked --test suite_ownership --test suite_frontend --test suite_types`（`parameter_conventions::annotated_reference`・`diagnostic_v2::`・`hints::`・`anonymous_unions::`・`specs::`・`diagnostic_kinds::`）: 263 件通過。
+- `node scripts/conformance.mjs target/debug/tsuzuri.exe --area TYP`: 28 件通過（`TYP-027` を含む）。`--area CTL`: 33 件通過（`CTL-002` は `line=2` のまま）。
+- `node scripts/check-spec.mjs --require-markers`: ok（274 active、279 tests。`spec/README.md` の表は `--write` で更新）。`node scripts/gen-docs.mjs --check`: 11 ブロック、stale 0。`node scripts/check-cli-docs.mjs`: 4 検査、失敗 0。`node scripts/check-guide-lite.mjs`: 87 件、失敗 0。`node scripts/repo-kb.mjs build`: warnings 0。
+- `Tsuzuri-Reference`: `node scripts/check-docs.mjs docs/types/type-inference.md docs/compiler/diagnostics.md`: 2 ページ、19 リンク、5 例、native 10 run、生成ブロック 1、すべて通過。
+- `node scripts/slot.mjs -- cargo nextest run --locked --workspace`（T2）: 3,934 件を実行し、3,922 件通過、12 件失敗、4 件 skip。失敗の 12 件はすべて `tests/reference_operands.rs` で、`tsuzuri test` の 1 件あたり 30 秒の制限時間切れ（`failure: timed out after 30000ms`。別の worktree のビルドと重なり、各テストが 184〜201 秒かかった）。負荷が下がった後の `cargo nextest run --locked --test suite_ownership -E 'test(/reference_operands::/)'` は 16 件すべて通過（34 秒）。
+- `node scripts/check-pr-ready.mjs`: 10 検査すべて通過。
+- この Windows のホストで実行できない Node のスイート（`tests/control.mjs`・`computations.mjs`・`strings.mjs`・`json.mjs`・`host_imports.mjs`・`debug_info.mjs`・`debugger_static.mjs`）は実行していない。この変更は診断の位置だけを変え、これらのスイートに `expected an integer` を検査する箇所は無い（`grep -rn "expected an integer" tests/*.mjs` は 0 件）。CI の Linux の `suites` で確かめる。
+
+### 更新した文書
+
+- `docs/language.md`・`docs/language/06-numerics-recursion-abi.md`（接尾辞のない整数リテラルの段落に、主位置と関連位置の規則。規則の印 `TYP-027`）、`docs/language.md`・`docs/language/03-types-and-memory.md`（参照の注釈を持つコールバックの段落の「リテラルの位置の `E1003`」）、`docs/architecture.md`・`docs/architecture/04-ownership-and-lowering.md`（同じ記述と `Inference::literal_site`）。
+- `spec/rules/TYP.md`（`TYP-027`）、`spec/README.md`（生成の表）。
+- `Tsuzuri-Reference`: `docs/types/type-inference.md`（後続の式が型を決定したときの `E1003` の位置と出力例、単相性の例の文言）、`docs/compiler/diagnostics.md`（`E1003` の説明、生成ブロックの再生成）。`docs/expressions/lambdas.md` は該当する記述が無く、変更なし。
+- `README.md`: 変更なし（クイックスタート・機能一覧・CLI・検証コマンドは変わらない）。
+
+### 変更したファイル
+
+`src/polymorph.rs`、`src/polymorph/tests.rs`、`src/check/checker_expr.rs`、`tests/diagnostic_v2.rs`、`tests/parameter_conventions.rs`、`tests/conformance/TYP/TYP-027-literal-conflict-points-at-use.tz`、`spec/rules/TYP.md`、`spec/README.md`、`docs/language.md`、`docs/language/03-types-and-memory.md`、`docs/language/06-numerics-recursion-abi.md`、`docs/architecture.md`、`docs/architecture/04-ownership-and-lowering.md`、`_features/README.md`、`_features/W38-top-level-plain-do-misplaced-e1003.md`・`_features/W43-plain-do-in-lambda-returns-unit.md`（W44 へのリンク）、このチケット。
