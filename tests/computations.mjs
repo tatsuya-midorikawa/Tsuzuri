@@ -350,7 +350,9 @@ chains 5
 `;
   writeFileSync(join(chainsProject, "Main.tz"), chainSource);
   const chainsIr = join(temporary, "chains.ll");
-  cli(["build", chainsProject, "--emit", "llvm", "-o", chainsIr]);
+  // The workers are counted in the `-O0` text: `-O1` and above keep one definition of the workers that are equal
+  // (PB15), and the budget is spent before that.
+  cli(["build", chainsProject, "--emit", "llvm", "-O0", "-o", chainsIr]);
   assert.equal(readFileSync(chainsIr, "utf8").match(/^define internal .*@tz\.specialized\./gm).length, 1024, "the chains use the whole worker budget");
   // The reference follows the source: a missing `pick` result makes the whole chain -1.
   const chainTotal = (state) => {

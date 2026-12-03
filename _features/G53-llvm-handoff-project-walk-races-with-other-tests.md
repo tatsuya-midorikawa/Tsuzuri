@@ -1,8 +1,8 @@
-# G52: `llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある
+# G53: `llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある
 
 | 項目 | 内容 |
 | --- | --- |
-| ID | G52 |
+| ID | G53 |
 | 優先度 | P3（テストの不安定さ。コンパイラの出力には関係しない。全体の `cargo nextest run --locked --workspace` が 1 件の失敗で終わり、流し直しになる） |
 | 規模 | S（`tests/llvm_handoff.rs` の走査、または走査される場所に一時ディレクトリを作るテストの側） |
 | 依存 | – |

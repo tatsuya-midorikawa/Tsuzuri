@@ -319,7 +319,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G49 | [VS Code 拡張機能専用変更における CI ツールチェーンキャッシュとワークフロートリガーの最適化](_completed/G49-vscode-ci-toolchain-cache-and-fastpath.md) | P2 | M | G14 | done（`vscode.yml` が、ホスト・Rust ツールチェーン・ビルドの全入力のハッシュが完全に一致するキャッシュから release のコンパイラとランチャーを復元し、`TSUZURI_PREBUILT_TOOLCHAIN_BINS` で `npm run toolchain` に渡して `cargo build --release` とランチャーの `rustc` を省く（`restore-keys` なし。ハンドブック・ライセンス・同梱ランタイム・検証・全テストは毎回実行し、`vsc-v*` のタグは常にビルドする）。`ci.yml` のワークフローのパスは `.github/workflows/ci.yml` だけにした） |
 | G50 | [Copilot PR レビュー反復の収束統制と PR 作成前ローカル静的検査ゲートの整備](_completed/G50-pr-review-convergence-and-local-gate.md) | P1 | S | – | done（`.github/copilot-instructions.md` にレビューで報告する不具合の種別と報告しない指摘を定め、`node scripts/check-pr-ready.mjs` が変更ファイルから選んだ静的検査を一括で実行し、`audit-velocity.mjs --with-github` が PR ごとの Copilot レビュー往復回数を数えて中央値 `> 3` を Watch、`> 5` を Trigger にする。`AGENTS.md` に PR 前のゲートと最大 3 往復の収束規則を足した） |
 | G51 | [同梱ツールチェーンの C ランタイムのオブジェクトがステージングディレクトリの乱数名を埋め込み、バンドルの識別子がビルドごとに変わる](G51-bundle-runtime-objects-embed-stage-path.md) | P3 | S | G14 | todo |
-| G52 | [`llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある](G52-llvm-handoff-project-walk-races-with-other-tests.md) | P3 | S | – | todo |
+| G52 | [`tests/features.mjs` の全スイート実行が Windows ホストで `debug_output` と `stdlib` の検査で失敗する](G52-features-suite-on-windows-host.md) | P3 | S | – | todo |
+| G53 | [`llvm_handoff::pruning_keeps_the_ir_of_every_project_valid` が、プロジェクトのディレクトリの走査中に消えたディレクトリで落ちることがある](G53-llvm-handoff-project-walk-races-with-other-tests.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

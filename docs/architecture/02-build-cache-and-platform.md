@@ -41,6 +41,19 @@ macOS の `-g` は、リンクのあとに `dsymutil` が同じ object を読む
 出力は決定的です。unit のテキスト、鍵、object、リンクの順は、`BTreeMap`・`BTreeSet` だけで決まり、同じ入力から同じ object になります（macOS のリンカーが実行ファイルに入れる UUID と、`-g` のときのデバッグマップの object のパスは、1 つのモジュールのビルドでもビルドごとに変わります）。
 `tests/codegen_units.mjs`（`TSUZURI_CODEGEN_UNITS=split` で、単一との差分、決定性、cache からの組み立て、編集で変わる unit の数、破損した項目、適用条件、公開 symbol、並行ビルド、`--trap-info`・`-g`・`--debug-map`・wasm32・object、`examples/`）と、`src/llvm_split.rs`・`src/driver/units.rs` の単体テスト（`examples/`・`benchmarks/`・`tests/fixtures/` のプログラムの分割を含む）が確かめます。
 
+### 単一モジュールでの同一生成関数の統合（PB15）
+
+`-O1`〜`-O3`・`-Os`・`-Oz` で `-g` がなく `--lto full`（既定）のビルドは、emitter が出力した LLVM IR のテキストから、本文が同一の生成関数を 1 つの定義に統合します（`src/llvm_dedup.rs` の `llvm::deduplicate_generated_functions`）。`build_complete` が emit の直後、`without_closure_inlining`・`windows_abi`・wasm の `with_*` より前に適用するので、`--emit llvm`・`object`・`shared`・`bitcode`・`wasm` と実行ファイルのどれも、Clang が最適化するのは統合後の IR です。PB07 の unit 分割が `-O0` で行う統合と同じ判定を、分割しないビルドに適用するものです。
+
+- 候補は、`internal`・`private` で名前に通し番号を含む関数です（`tz.fn.$lambda.12`、`tz.fn.Map.put.$mono.3`、`tz.fn.$builtin.Vec.push.7`、`tz.specialized.4` と、それらの `tz.apply.`・`tz.env.clone.`・`tz.env.drop.`）。利用者が名前を付けた関数（`tz.fn.<module>.<name>`）、公開の symbol（`tz_<name>`・`main`）、ホストが番地を受け取る関数（`tz.callback.*`・`tz.objc.*`）は、本文が同一でも統合しません。
+- 同一の判定は PB07 と同じ正規化（`Builder::hash_text`）の SHA-256 です。自身の名前は固定の名前に、呼び出し先は統合後の名前に（強連結成分の順、callee が先。成分の中の関数は成分内の位置の名前に）、番地の意味を持たない定数は内容に、属性グループとメタデータの節は内容に置き換えたテキストを比べます。相互再帰する関数の組は、成分ごとにまとめて比べます。通し番号を除いた名前（PB07 が付け替える名前の基になる `without_serials`）が違う関数は、本文が同一でも統合しません。`--trap-info` のバックトレースは `tz.fn.Set.locate.$mono.3` を `Set.locate` と表示するので、別の名前の関数（`Map.locate`）で代表させないためです。関数値は比べられないので、統合した関数を言語から区別する方法はありません。
+- 正規化の前に、同一の関数なら必ず一致する 3 つの鍵で候補を順に絞り込み、鍵を共有する候補だけを次の段へ進めます。通し番号を除いた名前、symbol・属性グループ・メタデータの番号を除いたテキストの hash、テキストが名指す関数の列（自身、同じ hash を共有する候補はその hash、それ以外は名前）の hash です。3 段目は、同一のものがないラムダのアダプタ（本文は呼び出し先の名前だけが違う）を正規化の前に外します。重複のないプログラムの負担は、テキストの解析とこれらの鍵の計算です。解析器は、関数本体の終端を行ごとではなく `}` の探索で見つけます（`}` は改行より 1 桁少ない。PB07 の分割も同じ解析器を使います）。
+- 成分の順で最初に現れた定義をその位置に残し、ほかの定義を削除して、全参照を残した定義の名前に書き換えます。アダプタ `tz.apply.<symbol>.<index>` は、LLDB の整形が名前から関数を引くため、呼び出す関数が統合されたら、残った関数の名前に `.<index>` を付けた名前にします。
+- 同一の生成関数の組がないテキストは、1 byte も変えずにそのまま使います。最上位に解析器の知らない形（`appending` の `@llvm.global_ctors`・`@llvm.compiler.used` など。PB07 の `SplitError`）があるテキストも、統合せずにそのまま使います。結果は入力のテキストだけで決まります。
+- `-g` のビルドは統合しません。別の位置にある 2 つのラムダの行番号とブレークポイントを 1 対 1 に保つためです。`-O0` と `--lto thin` は、unit に分けるときに分割器が統合します（分けない `-O0` は統合しません）。`--trap-info` では site の番号が本文に入るので、トラップを持つ関数は位置ごとに別の関数のままです。
+
+`src/llvm_dedup.rs` の単体テスト（合成した IR での統合、相互再帰、アダプタの名前、統合しない形）と `tests/polymorphism.rs`（emitter の IR での統合、`--trap-info`、コールバック、最適化水準と `-g` ごとの適用）が確かめます。削減量と時間は[性能測定](benchmarks.md#pb15-同一生成関数の統合)にあります。
+
 ### 事前ビルドしたランタイム（PB01）
 
 通常の native 実行ファイル（Windows を含む）と wasm32 モジュールは、
