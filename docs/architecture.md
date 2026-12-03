@@ -611,12 +611,12 @@ LLVM 上の定義は具体化の組み合わせごとに 1 回だけ、`@tz.buil
 ライブラリ出力モードでは、コンソール用ラッパーやトップレベルコードの自動実行コードは追加されません。
 トップレベル式の評価値は、数値、`bool`、文字、文字列であればそのまま標準出力へ表示され、それ以外の型は `Display` インスタンスが存在する場合に `to_string` を経由して表示され、インスタンスがなければ破棄されます（`entry_result`）。
 IO の `let!` や `do!` の後に通常の式が続くトップレベルコード（`$implicit.root.$entry`）、およびビルダーを持たない既知の戻り値型（`def main :: unit -> i32` の本体の `i32` など）の本体は、IO の bind 処理を std の非公開関数 `IO.run` で順次直接実行します（direct style。直接実行が許可されているビルダーは IO のみです）。
-束縛の無い `$entry` の最後の式の文は、`Checker::entry_value` が入口の値にします（W38）。最後の式は新しい推論変数（`Checker::last_value_hints` のヒント）を期待する型にして検査し、
+ビルダー名の無い本体（`$entry` と、結果の型が決まらず `direct_context` もビルダーも決まらない素の `$implicit`）に束縛が無いとき、`do` と書いていない最後の式の文は、`Checker::last_value` が本体の値にします（W38 が `$entry`、W43 がラムダ・ブロックなどの素の `$implicit`）。最後の式は新しい推論変数（`Checker::last_value_hints` のヒント）を期待する型にして検査し、
 型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、従来と同じ「`_: unit` の束縛と `()`」の形にします（受理していたプログラムの型付きの木と IR を保つため）。
 `direct_context` は、未解決のヒントを期待する入れ子の暗黙の本体（最後の `match` の腕など）を、`unit` を期待していたときと同じく直接実行にします。
 結果が `unit` の操作を持つビルダーがあるときは、`keep_unit_context` がヒントを `unit` に解き、その本体は従来どおりそのビルダーが組み立てます。
-最後の式の値の位置（`if` の枝、`match`・`select`・`try` の腕、ブロックの結果、計算の本体の最後の文）にある本体が `do expr` と書いた文で終わるときは、`value_ends_in_do` が構文から判定し、`entry_value` はヒントを使わずに最後の式を `unit` で検査します（従来と同じ `unit` の文。`do` のオペランドの検査を保ちます）。
-`do expr` と書いた式の文は `ComputationStatement::do_keyword` が真で（codec の欄を足し、`FRONTEND_FORMAT` は 41）、最後の文でも入口の値にしません。
+最後の式の値の位置（`if` の枝、`match`・`select`・`try` の腕、ブロックの結果、計算の本体の最後の文）にある本体が `do expr` と書いた文で終わるときは、`value_ends_in_do` が構文から判定し、`last_value` はヒントを使わずに最後の式を `unit` で検査します（従来と同じ `unit` の文。`do` のオペランドの検査を保ちます）。
+`do expr` と書いた式の文は `ComputationStatement::do_keyword` が真で（codec の欄を足し、`FRONTEND_FORMAT` は 41）、最後の文でも本体の値にしません。
 
 ### 標準入出力
 

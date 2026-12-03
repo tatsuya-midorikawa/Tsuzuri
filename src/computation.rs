@@ -1473,7 +1473,7 @@ impl Checker<'_> {
 
     /// A body whose known result type no computation builder produces (such as the
     /// `i32` of `def main :: unit -> i32`) runs its IO binds directly instead of building one.
-    /// So does a body in the value position of a last expression that `entry_value` is checking
+    /// So does a body in the value position of a last expression that `last_value` is checking
     /// (W38): its expected type is that hint, which stands where `unit` stood.
     fn direct_context(&self, expected: Option<&Type>) -> bool {
         let Some(expected) = expected.map(|ty| self.inference.resolve(ty)) else {
@@ -1487,7 +1487,7 @@ impl Checker<'_> {
     }
 
     /// Whether the resolved type `expected` is the open hint of a last expression that
-    /// `entry_value` is checking.
+    /// `last_value` is checking.
     fn is_last_value_hint(&self, expected: &Type) -> bool {
         matches!(expected, Type::Infer(_))
             && self
@@ -1496,7 +1496,7 @@ impl Checker<'_> {
                 .any(|hint| self.inference.resolve(hint) == *expected)
     }
 
-    /// W38: a body in the value position of a last expression that `entry_value` is checking was
+    /// W38: a body in the value position of a last expression that `last_value` is checking was
     /// checked against `unit` before. When a builder produces `unit`, that builder still
     /// composes it: the hint takes `unit` here, and the body is checked as it was. Without such
     /// a builder the hint stays open and the body runs directly, as it did for `unit`.
@@ -1636,17 +1636,18 @@ impl Checker<'_> {
         Ok(typed_block(prefix, result, body.span))
     }
 
-    /// The value of top-level code that ends in an expression and binds nothing (W38): bare `do`s
-    /// are unit statements, so the last expression is the entry's value, unless its type is unit,
-    /// an error or open (no number literal), which keeps the unit statement and `()` of before
-    /// (same IR). The expression is checked against a fresh hint, not against nothing, so that the
+    /// The value of a body that names no builder, binds nothing and ends in an expression:
+    /// top-level code (W38), and a lambda or block without a result type (W43). Bare `do`s are
+    /// unit statements, so the last expression is the body's value, unless its type is unit, an
+    /// error or open (no number literal), which keeps the unit statement and `()` of before (same
+    /// IR). The expression is checked against a fresh hint, not against nothing, so that the
     /// implicit bodies in its value position (the arms of a last `match`) run directly as they
     /// did when it was checked as a unit statement. When one of those bodies ends in a statement
     /// written `do expr`, which has no value, the expression is that unit statement still: it is
     /// checked against `unit`, operands of `do` and sibling arms included. Kept out of
     /// `implicit_root`'s frame.
     #[inline(never)]
-    fn entry_value(
+    fn last_value(
         &mut self,
         mut prefix: Vec<(Local, TypedExpr)>,
         value: &Expr,
@@ -1759,6 +1760,12 @@ impl Checker<'_> {
         }
         let entry = forced == Some("$entry");
         let forced = forced.filter(|name| *name != "$entry");
+        // W38, W43: the last statement of a body that names no builder is its value when it is an
+        // expression. One written `do expr` is a unit statement.
+        let tail = forced.is_none()
+            && body.statements.last().is_some_and(|last| {
+                matches!(last.kind, ComputationStatementKind::Expression(_)) && !last.do_keyword
+            });
         let mut builder = forced.map(str::to_owned).or_else(|| {
             let candidates = self.implicit_candidates(expected?, true);
             (candidates.len() == 1).then(|| candidates[0].clone())
@@ -1767,14 +1774,8 @@ impl Checker<'_> {
         let mut remaining = body.clone();
         let mut assumed_direct = false;
         if builder.is_none() {
-            // W38: the last statement of top-level code that ends in an expression is the entry's
-            // value, so the prefix stops before it. One written `do expr` is a unit statement.
-            let last = if entry
-                && remaining
-                    .statements
-                    .last()
-                    .is_some_and(|statement| !statement.do_keyword)
-            {
+            // The prefix stops before the statement that is the body's value.
+            let last = if tail {
                 remaining.statements.pop()
             } else {
                 None
@@ -1838,7 +1839,7 @@ impl Checker<'_> {
                         span,
                         do_keyword: false,
                     },
-                ] if entry => return self.entry_value(prefix, value, *span, body.span, expected),
+                ] if tail => return self.last_value(prefix, value, *span, body.span, expected),
                 _ => return Err(cannot_infer_builder(body.span)),
             };
             return Ok(typed_block(prefix, result, body.span));

@@ -134,7 +134,7 @@ if self.trial.is_none() && self.literal_roots.contains(id) {
 
 ### W38・W43 との関係
 
-- [W38](W38-top-level-plain-do-misplaced-e1003.md) の「対象外」の行（数値リテラルの制約の誤りがリテラルの位置に出ること）と、[W43](../W43-plain-do-in-lambda-returns-unit.md) の q2（`3:17`）は、このチケットを指す。両チケットのテストは、リテラルの位置に出る誤りをコードだけで固定する。どちらが先に入ってもよく、変えるファイルも重ならない。
+- [W38](W38-top-level-plain-do-misplaced-e1003.md) の「対象外」の行（数値リテラルの制約の誤りがリテラルの位置に出ること）と、[W43](W43-plain-do-in-lambda-returns-unit.md) の q2（`3:17`）は、このチケットを指す。両チケットのテストは、リテラルの位置に出る誤りをコードだけで固定する。どちらが先に入ってもよく、変えるファイルも重ならない。
 
 ## 他チケットへ提供するインターフェース
 
@@ -181,11 +181,11 @@ if self.trial.is_none() && self.literal_roots.contains(id) {
 
 ## 受け入れ条件
 
-- [ ] n1・k8・k6・CTL-002 の形・d1 が、仕様 5 の位置を主の位置にし、リテラルを `required_by` の `related` に持つ。文言・コード・kind は今と同じ。
-- [ ] 単一化の位置が分からない場合は今と同じ形になる（単体テスト）。
-- [ ] この文言以外の診断と、受け入れていたプログラムの IR が変わらない（手順 1 との比較、`tests/diagnostic_baseline`）。
-- [ ] `tests/diagnostic_v2.rs` の新しいテスト、直した `tests/parameter_conventions.rs`、T1 の全件が通る。
-- [ ] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
+- [x] n1・k8・k6・CTL-002 の形・d1 が、仕様 5 の位置を主の位置にし、リテラルを `required_by` の `related` に持つ。文言・コード・kind は今と同じ。
+- [x] 単一化の位置が分からない場合は今と同じ形になる（単体テスト）。
+- [x] この文言以外の診断と、受け入れていたプログラムの IR が変わらない（手順 1 との比較、`tests/diagnostic_baseline`）。
+- [x] `tests/diagnostic_v2.rs` の新しいテスト、直した `tests/parameter_conventions.rs`、T1 の全件が通る。
+- [x] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
 
 ## 落とし穴
 

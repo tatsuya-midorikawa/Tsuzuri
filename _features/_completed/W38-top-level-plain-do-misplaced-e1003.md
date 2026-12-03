@@ -6,7 +6,7 @@
 | 優先度 | P3（回避策はある: 裸の `do` を外して `Debug.print "x"` と書く。スクリプトの形で、途中の表示に `do Debug.print ...` を書き、最後に値を置くと当たる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [W43](../W43-plain-do-in-lambda-returns-unit.md)（このチケットの `entry_value` を `last_value` に改め、結果の型の注釈がないラムダ・ブロックに同じ規則を広げる） |
+| 後続 | [W43](W43-plain-do-in-lambda-returns-unit.md)（このチケットの `entry_value` を `last_value` に改め、結果の型の注釈がないラムダ・ブロックに同じ規則を広げる） |
 | 状態 | done（2026-12-03） |
 | 起票 | 2026-11-22（D-63。W01〜W37 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（文書の規則「裸の `do expr` は `unit` の通常式です」（`computation-expressions.md` の「所有権」の末尾）と「最後の式が表示されます」（`io.md` の「終了コードとトップレベルの表示」）に実装を合わせる修正。今 `E1003` で拒否しているプログラムの一部を受け入れるだけで、受け入れていたプログラムの意味・IR・診断は変えない。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
@@ -43,7 +43,7 @@ n
 
 ### 停止条件
 
-- **S1** 修正の後、今受け入れているプログラムのどれかで IR か診断が 1 byte でも変わる。対象は `tests/fixtures`・`examples`・`tests/conformance`・std の例と、「現状」の c・s・p・p2、[W43](../W43-plain-do-in-lambda-returns-unit.md) の「現状」の t1 である。とくに、最後の式を期待する型なしで検査することで、`unit` で終わる形の型付きの木が変わる場合。
+- **S1** 修正の後、今受け入れているプログラムのどれかで IR か診断が 1 byte でも変わる。対象は `tests/fixtures`・`examples`・`tests/conformance`・std の例と、「現状」の c・s・p・p2、[W43](W43-plain-do-in-lambda-returns-unit.md) の「現状」の t1 である。とくに、最後の式を期待する型なしで検査することで、`unit` で終わる形の型付きの木が変わる場合。
 - **S2** ビルダーで組み立てる計算（「現状」の b・j）の診断の文・kind・位置が変わる。
 - **S3** GUIDE-LITE §9 の共通の条件。
 
@@ -91,7 +91,7 @@ n
 - **W31 は `main` に入っている**: `implicit_prefix` は第 3 引数 `direct_controls` を持つ。1 回目の呼び出しは `false` のまま呼ぶ。
 - **最後の式を期待する型なし（`None`）で検査する起票時の設計は、S1 に当たる**（実測）: 「落とし穴」の t1（最後の `match` の腕が裸の `do` を含む `unit` の本体）の IR が native と wasm32 の両方で変わり、
   腕が `do! IO.writeln "t"` の形（今は受け入れる）が `E1003` で拒否に変わった。腕の暗黙の本体が `unit` を期待されなくなり、直接実行（`direct_root`）から素の `$implicit` の経路へ移るためである。
-  そこで、[W43](../W43-plain-do-in-lambda-returns-unit.md) の設計にあったヒントの推論変数をこのチケットで入れた（W43 の「前提とする他チケットのインターフェース」が想定していた形）。
+  そこで、[W43](W43-plain-do-in-lambda-returns-unit.md) の設計にあったヒントの推論変数をこのチケットで入れた（W43 の「前提とする他チケットのインターフェース」が想定していた形）。
   最後の式は新しい推論変数（ヒント）を期待する型にして検査し、`direct_context` はヒントを期待する入れ子の暗黙の本体を直接実行にする。影響ファイルに `src/check.rs`・`src/check/checker_expr.rs`（欄 `last_value_hints` と初期化）が加わる。
 
 ### 実装した形
@@ -218,22 +218,22 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 
 ## 受け入れ条件
 
-- [ ] a・e・f・g・r が受け入れられ、仕様 4 のとおり表示する（`-O0`・`-O3`）。
-- [ ] c・s・p2・p・d・k を今と同じに受け入れ、b・j は今と同じ `E1003`。
-- [ ] 今受け入れているプログラム（`tests/fixtures`・`examples` のすべての `Main.tz` と c・s・p・p2・t1）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない（手順 1 との比較）。
-- [ ] `tests/computations.rs` の新しいテストと、`tests/computations.rs`・`tests/specs.rs` の既存の全件、`node tests/computations.mjs target/debug/tsuzuri` が通る。
-- [ ] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
+- [x] a・e・f・g・r が受け入れられ、仕様 4 のとおり表示する（`-O0`・`-O3`）。
+- [x] c・s・p2・p・d・k を今と同じに受け入れ、b・j は今と同じ `E1003`。
+- [x] 今受け入れているプログラム（`tests/fixtures`・`examples` のすべての `Main.tz` と c・s・p・p2・t1）の IR と `check --json` が、native と wasm32 で 1 byte も変わらない（手順 1 との比較）。
+- [x] `tests/computations.rs` の新しいテストと、`tests/computations.rs`・`tests/specs.rs` の既存の全件、`node tests/computations.mjs target/debug/tsuzuri` が通る。（`tests/computations.mjs` の全体は PR #186 の CI の `suites` で確認）
+- [x] 適合性テスト、`check-spec --require-markers`、変更した全ページの `check-docs`、T2 が通る。
 
 ## 落とし穴
 
 - **`unit` の形と開いた型**: 型が `unit` なら必ず `_` の束縛と `()` にする（ブロックの値にすると c・s・p2 の IR が変わる）。`unreachable ()` のような開いた型を値にすると p が `E1015` になるが、数値リテラル（`is_numeric_literal`）は値にしないと a・e が直らない。
 - **2 回検査しない**: 最後の式は 1 回だけ検査する（`Checker` は複製できない）。型を見てから形を選ぶ。
-- **最後の `match` の腕の裸の `do`**: トップレベルの `let c = Maybe.Some 3` / `do Debug.print "x"` / `match c with`（腕が裸の `do` を含む `unit` の本体。[W43](../W43-plain-do-in-lambda-returns-unit.md) の「現状」の t1）は今受け入れられ、`match` を `unit` で検査するので腕は `direct_root` に進む。最後の式を期待する型なしで検査すると腕が素の `$implicit` の経路に進み、IR が変わりうる（W43 の s1・s2 の比較）。手順 1 の集合と S1 の対象に t1 を入れてあるので、変わるなら止めて報告する（W43 の D2 のヒントの推論変数が直し方の案）。
-- **`$entry` だけ**: `head` は `$entry` のときだけ使う。結果型の無いラムダやブロックの暗黙の計算に広げない（「対象外」。[W43](../W43-plain-do-in-lambda-returns-unit.md) が広げる）。
+- **最後の `match` の腕の裸の `do`**: トップレベルの `let c = Maybe.Some 3` / `do Debug.print "x"` / `match c with`（腕が裸の `do` を含む `unit` の本体。[W43](W43-plain-do-in-lambda-returns-unit.md) の「現状」の t1）は今受け入れられ、`match` を `unit` で検査するので腕は `direct_root` に進む。最後の式を期待する型なしで検査すると腕が素の `$implicit` の経路に進み、IR が変わりうる（W43 の s1・s2 の比較）。手順 1 の集合と S1 の対象に t1 を入れてあるので、変わるなら止めて報告する（W43 の D2 のヒントの推論変数が直し方の案）。
+- **`$entry` だけ**: `head` は `$entry` のときだけ使う。結果型の無いラムダやブロックの暗黙の計算に広げない（「対象外」。[W43](W43-plain-do-in-lambda-returns-unit.md) が広げる）。
 
 ## 対象外
 
-- **結果型の無いラムダ・ブロックの、同じ形**: `def main` の中の `let f = \() ->` の本体が `let n = 5` / `do Debug.print "x"` / `n` の形だと、`f` は `unit` を返す。そのため `f () as i32` は `6:5: error[E1005]: no instance for Numeric<unit>` になる。原因は同じ `implicit_root` の枝だが、入口の表示の規則が無く、ラムダの型推論を変えるので、別に決める（[W43](../W43-plain-do-in-lambda-returns-unit.md) が直す。W43 は `entry_value` を `last_value` に改め、`$entry` も同じヒントの推論変数で検査する）。
+- **結果型の無いラムダ・ブロックの、同じ形**: `def main` の中の `let f = \() ->` の本体が `let n = 5` / `do Debug.print "x"` / `n` の形だと、`f` は `unit` を返す。そのため `f () as i32` は `6:5: error[E1005]: no instance for Numeric<unit>` になる。原因は同じ `implicit_root` の枝だが、入口の表示の規則が無く、ラムダの型推論を変えるので、別に決める（[W43](W43-plain-do-in-lambda-returns-unit.md) が直す。W43 は `entry_value` を `last_value` に改め、`$entry` も同じヒントの推論変数で検査する）。
 - **数値リテラルの制約の誤りが、リテラルの位置に出ること**: b の位置（`let mut n = 0` の `0`）は、`Checker::finish` が `Integer` の制約をリテラルの位置で報告するためである。通常のコードでも同じことが起きる（`def main` の中の `let n = 0` / `n` / `0`、`let n = 0` / `let u: unit = n` / `0` は、どちらも `0` を指す `E1003`）。[W44](W44-literal-constraint-error-location.md) が、主の位置を型を決めた単一化の位置にし、リテラルを `related` に回す。W44 の起票時の調べでは、位置の期待値が変わる既存のテストは `tests/parameter_conventions.rs` の 1 件で、CTL-002 は同じ行のままである。このチケットのテストは、b の誤りをコードだけで固定する。
 - ビルダーで組み立てる計算の末尾の通常式に、暗黙の `return` を入れること（文書の表が否定している）。
 
@@ -245,7 +245,7 @@ fn entry_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, sta
 | D2 | 最後の式の型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、今と同じ `unit` の文と `()` にする | c・s・p2 の IR を 1 byte も変えず、p（`do` の無い同じコードは `E1015`）を受け入れたままにする。p の不一致は、受け入れていたプログラムを壊さないために残す | 既定案（実装者はこの案に従う） |
 | D3 | `implicit_prefix` の署名は変えず、`$entry` では最後の文を除いた複製を渡す | W31 が同じ関数の署名を変えるので、衝突を減らす。束縛があるときの結果は今と同じ | 既定案（実装者はこの案に従う） |
 | D4 | 規則 `CTL-0NN`（着手時の次の番号）と、受け入れる形の適合性テスト 1 つを足す | 裸の `do` の意味は文書の規則で、外れたことを CI（`conformance.mjs`）で捕まえるため（D-58 の形式。W31 の D5 と同じ） | 既定案（実装者はこの案に従う） |
-| D5 | b の位置（数値リテラルの制約）とラムダ・ブロックの同じ形は、このチケットでは直さない | 原因が別か、規則を別に決める必要がある（「対象外」。前者は [W44](W44-literal-constraint-error-location.md)、後者は [W43](../W43-plain-do-in-lambda-returns-unit.md)）。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
+| D5 | b の位置（数値リテラルの制約）とラムダ・ブロックの同じ形は、このチケットでは直さない | 原因が別か、規則を別に決める必要がある（「対象外」。前者は [W44](W44-literal-constraint-error-location.md)、後者は [W43](W43-plain-do-in-lambda-returns-unit.md)）。小さな修正の範囲を保つ | 既定案（実装者はこの案に従う） |
 
 ## 実装と検証（2026-12-03）
 

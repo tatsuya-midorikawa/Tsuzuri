@@ -1248,6 +1248,107 @@ fn entry_value_after_bare_do_statements() {
     );
 }
 
+#[test]
+fn last_value_after_bare_do_in_lambdas_and_blocks() {
+    // W43: a lambda or block without a result type follows the rule of top-level code (W38). Its
+    // bare `do`s are unit statements, so when it binds nothing its last expression is its value.
+    for source in [
+        // l1
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    f () as i32\n",
+        // q2
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    do! IO.writeln (to_string (f ()))\n    0\n",
+        // g3
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(x: i32) ->\n        do Debug.print \"x\"\n        x\n    f 5\n",
+        // b1
+        "def main :: unit -> i32 = \\() ->\n    let v = {\n        let n = 5\n        do Debug.print \"x\"\n        n\n    }\n    v as i32\n",
+        // i1
+        "def main :: unit -> i32 = \\() ->\n    let c = true\n    let v =\n        if c then\n            do Debug.print \"x\"\n            1\n        else\n            0\n    v\n",
+        // m1
+        "def main :: unit -> i32 = \\() ->\n    let c = true\n    let v =\n        match c with\n        | true ->\n            do Debug.print \"x\"\n            1\n        | false -> 0\n    v\n",
+        // a1
+        "def main :: unit -> i32 = \\() ->\n    let xs = [1, 2]\n    let ys = Array.map (\\x ->\n        do Debug.print \"x\"\n        x + 1) xs\n    ys[0] as i32\n",
+        // t3
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: Maybe<i64>) ->\n        do Debug.print \"x\"\n        match c with\n        | Some v ->\n            do Debug.print \"some\"\n            v\n        | None -> 0\n    f (Maybe.Some 3) as i32\n",
+        // j2
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            do! IO.writeln \"t\"\n            1\n        | false -> 0\n    f true\n",
+        // a lambda in a lambda
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let g = \\() ->\n            do Debug.print \"g\"\n            2\n        do Debug.print \"f\"\n        g () + 1\n    f ()\n",
+        // an IO value
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        IO.writeln \"y\"\n    do! f ()\n    0\n",
+    ] {
+        accepts(source);
+    }
+    // Top-level code, where the lambda is a statement before the last expression.
+    let top = "do Debug.print \"outer\"\nlet f = \\() ->\n    do Debug.print \"x\"\n    5\nf ()\n";
+    accepts(top);
+    assert_eq!(entry_type(top), "i32");
+    // Accepted before and after: bodies that end in unit, that have a result type, or have no `do`.
+    for source in [
+        // u1
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n    f ()\n    0\n",
+        // n5
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> Debug.print \"t\"\n        | false -> Debug.print \"f\"\n    f true\n    0\n",
+        // t2
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: Maybe<i64>) ->\n        do Debug.print \"x\"\n        match c with\n        | Some v ->\n            do Debug.print \"some\"\n            Debug.print (to_string v)\n        | None -> Debug.print \"none\"\n    f (Maybe.Some 3)\n    0\n",
+        // h1
+        "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> do! IO.writeln \"t\"\n        | false -> ()\n    f true\n    0\n",
+        // l3
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let n = 5\n        Debug.print \"x\"\n        n\n    f () as i32\n",
+        // a body that ends in a unit do
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        do Debug.print \"y\"\n    f ()\n    0\n",
+        // t1: the arms of a last unit `match` of top-level code.
+        "let c = Maybe.Some 3\ndo Debug.print \"x\"\nmatch c with\n| Some v ->\n    do Debug.print \"some\"\n    Debug.print (to_string v)\n| None -> Debug.print \"none\"\n",
+    ] {
+        accepts(source);
+    }
+    // l2: a body whose result type is annotated was a value before. It is checked in a project
+    // without the fixture builders, because `Flow` produces `i64` and so composes an `i64` body.
+    let annotated = "def main :: unit -> i32 = \\() ->\n    let f: unit -> i64 = \\() ->\n        let n = 5\n        do Debug.print \"x\"\n        n\n    f () as i32\n";
+    let module = analyze_modules(&[("Main.tz", annotated)])
+        .unwrap_or_else(|error| panic!("{annotated}\n{}: {}", error.code, error.message));
+    llvm::emit(&module, llvm::Entry::Console).unwrap();
+    // Rejected before and after, with the same code.
+    for (source, code) in [
+        // g2: an open last expression is a unit statement
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\x ->\n        do Debug.print \"x\"\n        x\n    f 5\n",
+            "E1003",
+        ),
+        // h2
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        match c with\n        | true -> do! IO.writeln \"t\"\n        | false -> ()\n    f true\n    0\n",
+            "E1003",
+        ),
+        // j1
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            let! x = Maybe.Some 1\n            Debug.print (to_string x)\n        | false -> ()\n    f true\n    0\n",
+            "E1003",
+        ),
+        // n3: a last if statement needs a builder
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then 1 else 2\n    f true\n",
+            "E1018",
+        ),
+        // a last statement written do
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        do 42\n    f ()\n    0\n",
+            "E1003",
+        ),
+        // a block that ends in do
+        (
+            "def main :: unit -> i32 = \\() ->\n    let v = { do Debug.print \"x\"; do 42 }\n    0\n",
+            "E1003",
+        ),
+        // an arm that ends in do
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true -> 0i32\n        | false -> { do 42i32 }\n    f true\n",
+            "E1003",
+        ),
+    ] {
+        rejects(source, code);
+    }
+}
+
 /// Top-level code in a project with one more builder, whose source is `builder`.
 fn with_builder(name: &str, builder: &str, main: &str) -> String {
     let module = analyze_modules(&[(name, builder), ("Main.tz", main)])
