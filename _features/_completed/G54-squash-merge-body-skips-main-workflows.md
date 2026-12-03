@@ -4,11 +4,11 @@
 | --- | --- |
 | ID | G54 |
 | 優先度 | P1（`main` の基準となる CI 結果が欠落する。`windows.yml`・`targets.yml`・`vscode.yml` は PR ではラベルなしで実行されないため、マージ後の実行が唯一の検証である） |
-| 規模 | S（`AGENTS.md` の手順 1 項目と `.github/instructions/ci.instructions.md` の 1 文） |
+| 規模 | S（リポジトリ設定 2 項目、`AGENTS.md` の手順 1 項目と `.github/instructions/ci.instructions.md` の 1 文） |
 | 依存 | – |
 | 後続 | – |
 | 関連 | [G50](G50-pr-review-convergence-and-local-gate.md)（`[skip ci]` 付きコミットでレビューを収束させる手順を導入した） |
-| 状態 | done（2026-12-03。`AGENTS.md` の CI 節に手順 5 を追加。リポジトリ設定の変更は要承認のまま） |
+| 状態 | done（2026-12-03。リポジトリ設定を `PR_TITLE`・`PR_BODY` に変更し、`AGENTS.md` の CI 節に手順 5 を追加） |
 | 起票 | 2026-12-03（PB15 の PR #181 のマージ後、`main` のワークフローを監視して検出） |
 | 主な影響ファイル | `AGENTS.md`、`.github/instructions/ci.instructions.md` |
 
@@ -35,7 +35,7 @@
 
 ## 原因
 
-- リポジトリ設定の `squash_merge_commit_message` が `COMMIT_MESSAGES` である（`gh api repos/tatsuya-midorikawa/Tsuzuri --jq .squash_merge_commit_message`）。squash コミットの本文は、PR の各コミットのメッセージを連結したものになる。
+- リポジトリ設定の `squash_merge_commit_message` が `COMMIT_MESSAGES` であった（2026-12-03 に変更。「実装と検証」を参照。`gh api repos/tatsuya-midorikawa/Tsuzuri --jq .squash_merge_commit_message`）。squash コミットの本文は、PR の各コミットのメッセージを連結したものになる。
 - `AGENTS.md` の CI 節（G50）は、レビュー収束までのコミットに `[skip ci]` を付けることを定める。この文字列が squash コミットの本文に入る。
 - GitHub Actions は、push の HEAD コミットのメッセージに `[skip ci]` があると、`push` と `pull_request` を契機とするワークフローを起動しない。本文中の位置は問わない。
 - 起動した 4 件は、マージ時に本文を置換していた。手順に規定がなく、マージする者に依存していた。
@@ -52,19 +52,20 @@
 
 ## 実装と検証（2026-12-03）
 
-- 候補 2 を採用した。
-  - `AGENTS.md` の CI 節に手順 5 を追加した。`gh pr merge <番号> --squash --subject "<題名> (#<番号>)" --body "<要約>"` でメッセージを明示する。マージ後に `gh run list --commit <sha>` を読み、起動していなければ、`paths` に該当するワークフローを `gh workflow run <file> --ref main` で起動する。
-  - `.github/instructions/ci.instructions.md` の「Which workflow runs when」の項に、同じ規則への参照を追加した。
-- 候補 1 は実施していない。リポジトリ設定の変更は所有者の操作を要する（要承認）。実施する場合の命令は次のとおりである。実施後も手順 5 は有効であり、撤回は不要である。
+- 候補 1 と候補 2 の両方を実施した。
+- 候補 2（PR #187）: `AGENTS.md` の CI 節に手順 5 を追加し、`.github/instructions/ci.instructions.md` の「Which workflow runs when」の項に参照を追加した。#187 の時点の手順 5 は、`--subject`・`--body` でメッセージを明示する内容であった。
+- 候補 1（PR #187 のマージ後）: リポジトリの所有者が設定を変更した。
 
   ```
   gh api -X PATCH repos/tatsuya-midorikawa/Tsuzuri -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY
   ```
 
+  `gh api repos/tatsuya-midorikawa/Tsuzuri --jq '[.squash_merge_commit_title,.squash_merge_commit_message]'` は `PR_TITLE`・`PR_BODY` を返す。squash コミットのメッセージは PR の題名と説明文になり、コミットのメッセージの `[skip ci]` は `main` に入らない。
+- 設定の変更に合わせて、手順 5 を改めた（PR #192）。`gh pr merge <番号> --squash` でマージし、PR の題名と説明文、および `--subject`・`--body` で渡すメッセージに `[skip ci]` を書かない。マージ後の `gh run list --commit <sha>` による起動確認と、起動していない場合の `gh workflow run <file> --ref main` は変えていない。
 - 検査スクリプトは追加していない。`scripts/check-pr-ready.mjs` は PR 作成前の検査であり、マージ時のメッセージを読めない。マージ後の確認は手順 5 の `gh run list --commit <sha>` の 1 命令である。
 
 ## 受け入れ条件
 
-- [x] `[skip ci]` 付きコミットを含む PR を、定めた手順で squash マージし、`main` のコミットの本文に `[skip ci]` が残らない。#189（`[skip ci]` 付きコミット 2 件）は本文を明示してマージされ、`28a40cb6` のメッセージに `[skip ci]` はない。この PR（#187）も手順 5 でマージする。
+- [x] `[skip ci]` 付きコミットを含む PR を、定めた手順で squash マージし、`main` のコミットの本文に `[skip ci]` が残らない。#189（`[skip ci]` 付きコミット 2 件）は本文を明示してマージされ、`28a40cb6` のメッセージに `[skip ci]` はない。#187 も本文を明示してマージし、`85534f79` のメッセージに `[skip ci]` はない。設定の変更後は、#192（`[skip ci]` 付きコミット 1 件）を `gh pr merge 192 --squash` だけでマージして確認する。
 - [x] そのマージで、`paths` に該当するワークフローが `main` で起動する。`gh run list --commit 28a40cb6` は push の実行 4 本（`ci.yml`・`windows.yml`・`targets.yml`・`vscode.yml`）を返す。
 - [x] `AGENTS.md` の CI 節と `.github/instructions/ci.instructions.md` が、マージ時の本文の扱いとマージ後の起動確認を定める。
