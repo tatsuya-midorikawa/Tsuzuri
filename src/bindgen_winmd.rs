@@ -2486,12 +2486,11 @@ fn map_com_interface_methods(
 
         let effective_count = if drop_last { nparams - 1 } else { nparams };
         let mut params_out = Vec::new();
-        for idx in 0..effective_count {
+        for (idx, pty) in sig.params.iter().enumerate().take(effective_count) {
             if refiid_param == Some(idx) {
                 params_out.push("Com.Iid<Com.IUnknown>".to_owned());
                 continue;
             }
-            let pty = &sig.params[idx];
             let pmeta = param_meta.get(&(idx + 1));
             match map_com_param(index, pty, pmeta, caller_segs, type_plans, all_modules)? {
                 Ok(s) => params_out.push(s),
