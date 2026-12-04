@@ -1239,23 +1239,7 @@ pub fn emit_with_options(
     module: &CheckedModule,
     options: EmitOptions,
 ) -> Result<String, Diagnostic> {
-    emit_with_closure_inlining(module, options, false)
-}
-
-pub(crate) fn emit_with_closure_inlining(
-    module: &CheckedModule,
-    options: EmitOptions,
-    suppress_closure_inlining: bool,
-) -> Result<String, Diagnostic> {
-    emit_finished(
-        module,
-        options,
-        Finish {
-            suppress_closure_inlining,
-            ..Finish::default()
-        },
-    )
-    .map(|(ir, _)| ir)
+    emit_finished(module, options, Finish::default()).map(|(ir, _)| ir)
 }
 
 /// [`emit_with_options`] for the driver, with what `finish` asks, and the names of the text.
@@ -2484,8 +2468,8 @@ fn emit_program_tracked(
     } else {
         output
     };
-    // The passes above that run for every program change attributes, alignments and repeated declarations, not
-    // names.
+    // The probes of a program that spawns and the waits of blocking externs call the runtime; the other passes here
+    // change attributes, alignments and repeated declarations, not names.
     let symbols = symbols.filter(|_| !spawning && !blocking);
     Ok((
         simd::with_vector_alignment(unique_declarations(output)),

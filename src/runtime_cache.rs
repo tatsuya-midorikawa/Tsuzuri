@@ -26,7 +26,7 @@ const PREBUILT_ENVIRONMENT: &[&str] = &[
 /// The names that the IR text of a build writes after `@` outside comments and string constants: the runtime parts it
 /// needs and the libraries it links. `llvm::emit_*` builds the set while it emits the text and the driver keeps it up to
 /// date through its passes, so that the text of a large program is not read again for it (PB22).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuntimeSymbols(BTreeSet<String>);
 
 impl RuntimeSymbols {

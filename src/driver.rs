@@ -4230,17 +4230,13 @@ fn build_complete_keyed(
         // The GPU runtime functions are JSPI imports under `--wasm-feature webgpu` and report
         // "unavailable" without it, so the default module has no import (F09 Phase 2).
         llvm::with_wasm_gpu_host_in_place(&mut text, options.wasm_webgpu, runtime_symbols.as_mut());
-        for runtime in [
-            Some(include_str!("runtime/wasm.ll")),
-            jspi_tzroutines.then_some(include_str!("runtime/tzroutine-jspi.ll")),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            match runtime_symbols.as_mut() {
-                Some(symbols) => symbols.append(&mut text, runtime),
-                None => text.push_str(runtime),
-            }
+        let mut append = |runtime: &str| match runtime_symbols.as_mut() {
+            Some(symbols) => symbols.append(&mut text, runtime),
+            None => text.push_str(runtime),
+        };
+        append(include_str!("runtime/wasm.ll"));
+        if jspi_tzroutines {
+            append(include_str!("runtime/tzroutine-jspi.ll"));
         }
     }
     // `llvm::emit_*` keeps one `declare` per symbol, so a repeat here comes from a pass above (D12).
