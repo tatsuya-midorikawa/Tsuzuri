@@ -640,3 +640,30 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_lines_of_wide_vectors_are_read() {
+        // PB22: the search for the vector types gives the text that the pass over every line gives.
+        for ir in [
+            "define void @f(ptr %p) {\n  %v = load <16 x i16>, ptr %p, align 2\n  store <16 x i16> %v, ptr %p, align 2\n  ret void\n}\n",
+            "  %v = load <8 x i32>, ptr %p\n  store <4 x double> %w, ptr %p, align 32\n  %u = load <4 x i32>, ptr %p\n",
+            "%T = type { <8 x float>, i64 }\n%U = type { %T }\n  %t = load %U, ptr %p, align 32\n  store %T %t, ptr %q\n  %v = load <8 x float>, ptr %p, align 4",
+            "  %v = load <32 x i8>, ptr %p, !nontemporal !1\n  %w = load <4 x i64>, ptr %p, align 8, !nontemporal !1\nno vectors\n",
+            "  %s = shufflevector <16 x i8> %a, <16 x i8> %b, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>\n",
+            "an array [4 x i8] and no vector\n",
+        ] {
+            assert_eq!(
+                with_vector_alignment(ir.to_owned()),
+                with_vector_alignment_by_lines(ir.to_owned()),
+                "{ir}"
+            );
+        }
+        let runtime = include_str!("runtime/string_v128.ll");
+        assert!(has_wide_vectors(runtime));
+        assert_eq!(with_vector_alignment(runtime.to_owned()), runtime);
+    }
+}
