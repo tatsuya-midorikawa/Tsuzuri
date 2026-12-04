@@ -7484,7 +7484,7 @@ fn run_process(
         &output,
         BuildOptions {
             trap_info: true,
-            debug_map: options.debug_map || deferred_dwarf,
+            debug_map: deferred_dwarf,
             ..options
         },
         links,
