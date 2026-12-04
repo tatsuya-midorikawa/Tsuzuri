@@ -471,6 +471,7 @@ pub fn scalar_record(ty: &Type, types: &TypeContext<'_>) -> bool {
         // `ExternAddr` is an opaque verified non-zero address wrapper, not a plain C struct (NS07).
         if types.records[*id].user_drop
             || types.records[*id].c_layout.is_some()
+            || types.records[*id].com_methods_for.is_some()
             || extern_addr(ty, types)
             || any_tensor(ty, types)
         {
@@ -1113,6 +1114,12 @@ pub fn com_extern_signature(
         if !reaches_com(parameter, types) {
             continue;
         }
+        // W26: callbacks and `FnPtr` values may carry borrowed COM interfaces and COM out-results.
+        if (matches!(parameter, Type::Function(..)) && callback(parameter, types))
+            || (matches!(parameter, Type::FnPtr(_)) && fnptr(parameter, types))
+        {
+            continue;
+        }
         let payload = std_maybe_payload(parameter, types).unwrap_or(parameter);
         if matches!(payload, Type::Reference(inner, false) if inner.is_com_interface()) {
             continue;
@@ -1332,7 +1339,11 @@ pub fn objc_c_arguments(parameters: &[Type], types: &TypeContext<'_>) -> usize {
         .iter()
         .map(|parameter| match parameter {
             Type::Unit => 0,
-            _ if extern_buffer_parameter(parameter, types).is_some() => 2,
+            _ if extern_buffer_parameter(parameter, types).is_some()
+                || c_layout_array_buffer(parameter, types).is_some() =>
+            {
+                2
+            }
             _ => 1,
         })
         .sum()
@@ -1454,8 +1465,27 @@ pub fn extern_buffer_parameter(ty: &Type, types: &TypeContext<'_>) -> Option<(Bu
     }
 }
 
-/// W13 / W20 / M06 / NC12: whether an `extern` uses native-only `ref mut`, a buffer that is not
-/// portable (`Buffer::portable`), `ref ZString`, `ref ZUtf8String`, or `@count`.
+/// W26 Phase 3: whether `ty` is a shared or mutable array/slice of a bidirectional `@c_layout`
+/// record (`ref [R]` / `ref mut [R]`), such as `TS_RUNINFO *` in `ITextStoreACP::GetText`.
+pub fn c_layout_array_buffer<'a>(
+    ty: &'a Type,
+    types: &TypeContext<'_>,
+) -> Option<(&'a Type, bool)> {
+    let Type::Reference(inner, mutable) = ty else {
+        return None;
+    };
+    let element = match inner.as_ref() {
+        Type::Array(elem) => elem.as_ref(),
+        Type::ArrayView(elem) if *mutable => elem.as_ref(),
+        _ => return None,
+    };
+    (c_layout_record(element, types) && !c_layout_input_only(element, types))
+        .then_some((element, *mutable))
+}
+
+/// W13 / W20 / W26 / M06 / NC12: whether an `extern` uses native-only `ref mut`, a buffer that is
+/// not portable (`Buffer::portable`), `ref ZString`, `ref ZUtf8String`, `@c_layout` array buffers,
+/// W26 native-only callback forms, or `@count`.
 pub fn uses_w13_native_only(
     parameters: &[Type],
     counts: &[(usize, crate::syntax::CountLength)],
@@ -1467,7 +1497,10 @@ pub fn uses_w13_native_only(
             Type::Reference(inner, false) => {
                 any_zstring(inner, types)
                     || Buffer::of_extern(inner, types).is_some_and(|buffer| !buffer.portable())
+                    || c_layout_array_buffer(ty, types).is_some()
             }
+            Type::Function(..) => callback_uses_native_only(ty, types),
+            Type::FnPtr(inner) => callback_uses_native_only(inner, types),
             _ => false,
         })
 }
@@ -1492,6 +1525,7 @@ pub fn extern_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
             Type::Reference(inner, false) if any_zstring(inner, types) || inner.is_objc_block(types)
         )
         || extern_buffer_parameter(ty, types).is_some()
+        || c_layout_array_buffer(ty, types).is_some()
         || matches!(
             ty,
             Type::Reference(inner, true)
@@ -1530,7 +1564,7 @@ pub fn has_invalid_extern_maybe(
     let bad_param = parameters.iter().any(|param| match param {
         Type::Function(cb_params, cb_result) => {
             cb_params.iter().any(|p| {
-                (std_maybe_payload(p, types).is_some() && !extern_scalar(p, types))
+                (std_maybe_payload(p, types).is_some() && !callback_parameter(p, types))
                     || ref_to_maybe(p)
             }) || std_maybe_payload(cb_result, types).is_some()
                 || ref_to_maybe(cb_result)
@@ -1572,16 +1606,107 @@ pub fn uses_nullable_abi(parameters: &[Type], result: &Type, types: &TypeContext
     }) || nullable(result, types).is_some()
 }
 
-/// A function type the host can call as a C function pointer: its parameters
-/// are scalars or handles (a lone `unit` is left out of the C signature) and
-/// its result a scalar or `unit`. Buffers, records and nested functions are not.
+/// W26: whether `ty` is a valid C callback parameter type (Phases 1–3).
+pub fn callback_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    // Reject owned COM interfaces (`J` and `Maybe<J>`): callbacks do not AddRef incoming arguments,
+    // so consuming an owned interface parameter would prematurely Release a host-owned reference.
+    if ty.is_com_interface()
+        || matches!(
+            nullable(ty, types),
+            Some(Nullable::Handle(h)) if h.is_com_interface()
+        )
+    {
+        return false;
+    }
+    if extern_scalar(ty, types) {
+        return true;
+    }
+    // Phase 1: borrowed COM interface `ref J`, `Maybe<ref J>`, and mutable scalar / copy handle `ref mut T`.
+    if matches!(ty, Type::Reference(inner, false) if inner.is_com_interface()) {
+        return true;
+    }
+    if matches!(
+        nullable(ty, types),
+        Some(Nullable::BorrowedHandle(h)) if h.is_com_interface()
+    ) {
+        return true;
+    }
+    if matches!(ty, Type::Reference(inner, true) if mutable_extern_scalar(inner)) {
+        return true;
+    }
+    // Phase 2: `ref R` and `ref mut R` for bidirectional `@c_layout` records.
+    if matches!(
+        ty,
+        Type::Reference(inner, _)
+            if c_layout_record(inner, types) && !c_layout_input_only(inner, types)
+    ) {
+        return true;
+    }
+    // Phase 3: by-value `@c_layout` record `R`, and scalar / `@c_layout` array buffers (`ref [T]`,
+    // `ref mut [T]`, `ref [R]`, `ref mut [R]`). Exclusive slices (`ArrayView`, `ref mut [T..]`)
+    // are rejected because callback wrappers spill mutable array parameters as owned `Array` slots.
+    if c_layout_record(ty, types) && !c_layout_input_only(ty, types) {
+        return true;
+    }
+    if matches!(
+        ty,
+        Type::Reference(inner, false)
+            if matches!(inner.as_ref(), Type::Array(_))
+                && Buffer::of_extern(inner, types).is_some()
+    ) {
+        return true;
+    }
+    if matches!(
+        ty,
+        Type::Reference(inner, true)
+            if matches!(inner.as_ref(), Type::Array(_))
+                && Buffer::of_extern_mutable(inner, types).is_some()
+    ) {
+        return true;
+    }
+    matches!(ty, Type::Reference(inner, _) if matches!(inner.as_ref(), Type::Array(_)))
+        && c_layout_array_buffer(ty, types).is_some()
+}
+
+/// W26: whether `ty` is a valid C callback result type (Phases 1–3).
+pub fn callback_result(ty: &Type, types: &TypeContext<'_>) -> bool {
+    ty.exportable()
+        || *ty == Type::Unit
+        || matches!(
+            com_out_result(ty, types),
+            Some((
+                crate::com::ComOutKind::Interface | crate::com::ComOutKind::NullableInterface,
+                _
+            ))
+        )
+        || (c_layout_record(ty, types) && !c_layout_input_only(ty, types))
+}
+
+/// W26: whether callback type `ty` uses any W26 native-only extension (COM interfaces, `ref mut`,
+/// `@c_layout` records, or array buffers) beyond the portable scalar/handle callback subset.
+pub fn callback_uses_native_only(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let Type::Function(parameters, result) = ty else {
+        return false;
+    };
+    let param_native = !matches!(parameters.as_slice(), [Type::Unit])
+        && parameters.iter().any(|p| !extern_scalar(p, types));
+    let result_native = !(result.exportable() || **result == Type::Unit);
+    param_native || result_native
+}
+
+/// A function type the host can call as a C function pointer (E12, W22, W26 Phases 1–3).
 pub fn callback(ty: &Type, types: &TypeContext<'_>) -> bool {
     let Type::Function(parameters, result) = ty else {
         return false;
     };
+    if parameters.pure {
+        return false;
+    }
     (matches!(parameters.as_slice(), [Type::Unit])
-        || parameters.iter().all(|param| extern_scalar(param, types)))
-        && (result.exportable() || **result == Type::Unit)
+        || parameters
+            .iter()
+            .all(|param| callback_parameter(param, types)))
+        && callback_result(result, types)
 }
 
 pub fn out_result(ty: &Type) -> bool {
@@ -1842,7 +1967,9 @@ pub fn c_signature(
             lowered.push(CType::Ptr);
             continue;
         }
-        if extern_buffer_parameter(parameter, types).is_some() {
+        if extern_buffer_parameter(parameter, types).is_some()
+            || c_layout_array_buffer(parameter, types).is_some()
+        {
             lowered.push(CType::Ptr);
             match counts
                 .iter()

@@ -28,7 +28,7 @@ use super::{
 use crate::cache::Sha256;
 
 /// The functions whose address a host may keep and compare (D2).
-const HOST_ADDRESSED: [&str; 2] = ["tz.callback.", "tz.objc."];
+const HOST_ADDRESSED: [&str; 3] = ["tz.callback.", "tz.objc.", "tz.com."];
 
 fn candidate(function: &Function<'_>, modules: &FastSet<&str>) -> bool {
     function.linkage.local

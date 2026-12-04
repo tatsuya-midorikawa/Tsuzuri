@@ -370,10 +370,19 @@ impl FunctionEmitter<'_, '_> {
                 slot: String,
                 place: String,
             },
+            RecordArray {
+                c_buf: String,
+                tz_data: String,
+                len: String,
+                elem_ty: Type,
+                c_size: usize,
+            },
         }
         let mut copy_outs: Vec<CopyOut> = Vec::new();
-        // The widened copies of Latin-1 strings, with the length words that say which are copies.
-        let mut copies: Vec<(String, String)> = Vec::new();
+        // Temporary allocations released after the call (and after any Objective-C exception join):
+        // `(ptr, Some(length_word))` for conditional Latin-1 string copies, `(ptr, None)` for
+        // unconditional temporary buffers such as `@c_layout` record-array copies (W26).
+        let mut copies: Vec<(String, Option<String>)> = Vec::new();
         let mut deferred_nullable_records: Vec<(usize, Type, String)> = Vec::new();
         let mut operands = Vec::new();
         for (arg_index, argument) in arguments.iter().enumerate() {
@@ -443,6 +452,97 @@ impl FunctionEmitter<'_, '_> {
                 let ptr = self.value(format!("extractvalue %tz.array {arr}, 0"));
                 types.push("ptr".into());
                 values.push(format!("ptr {ptr}"));
+                continue;
+            }
+            if let Some((elem_ty, mutable)) =
+                crate::abi::c_layout_array_buffer(&argument.ty, &self.module.types())
+            {
+                let elem_ty = elem_ty.clone();
+                let Type::Reference(inner, _) = &argument.ty else {
+                    unreachable!("c_layout array buffer is a reference");
+                };
+                let count_len = import.count_at(arg_index);
+                let descriptor = match (inner.as_ref(), mutable) {
+                    (Type::Array(_), false) | (Type::ArrayView(_), true) => value,
+                    (Type::Array(_), true) => self.value(format!("load %tz.array, ptr {value}")),
+                    _ => unreachable!(),
+                };
+                let tz_data = self.value(format!("extractvalue %tz.array {descriptor}, 0"));
+                let length = self.value(format!("extractvalue %tz.array {descriptor}, 1"));
+                let (c_size, _) = host_abi::record_layout(&elem_ty, self.module);
+                self.intrinsics
+                    .insert("declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)".into());
+                let mul = self.value(format!(
+                    "call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {length}, i64 {c_size})"
+                ));
+                let c_bytes = self.value(format!("extractvalue {{ i64, i1 }} {mul}, 0"));
+                let ov = self.value(format!("extractvalue {{ i64, i1 }} {mul}, 1"));
+                let neg = self.value(format!("icmp slt i64 {c_bytes}, 0"));
+                let bad = self.value(format!("or i1 {ov}, {neg}"));
+                let ok = self.value(format!("xor i1 {bad}, true"));
+                self.guard(&ok, TrapKind::AllocationSize);
+                let zero = self.value(format!("icmp eq i64 {c_bytes}, 0"));
+                let alloc_bytes = self.value(format!("select i1 {zero}, i64 1, i64 {c_bytes}"));
+                let c_buf = self.value(format!("call ptr @tz.alloc(i64 {alloc_bytes})"));
+                let tz_elem_llvm = self.ty(&elem_ty);
+                let idx_slot = self.fresh();
+                self.allocas
+                    .push(format!("{idx_slot} = alloca i64, align 8"));
+                self.instruction(format!("store i64 0, ptr {idx_slot}, align 8"));
+                let cond_lbl = self.label();
+                let body_lbl = self.label();
+                let done_lbl = self.label();
+                self.jump(&cond_lbl);
+                self.begin(&cond_lbl);
+                let cur_i = self.value(format!("load i64, ptr {idx_slot}, align 8"));
+                let more = self.value(format!("icmp slt i64 {cur_i}, {length}"));
+                self.branch(&more, &body_lbl, &done_lbl);
+                self.begin(&body_lbl);
+                let tz_ptr = self.value(format!(
+                    "getelementptr inbounds {tz_elem_llvm}, ptr {tz_data}, i64 {cur_i}"
+                ));
+                let rec_val = self.value(format!("load {tz_elem_llvm}, ptr {tz_ptr}"));
+                let c_off = self.value(format!("mul i64 {cur_i}, {c_size}"));
+                let c_ptr = self.value(format!(
+                    "getelementptr inbounds i8, ptr {c_buf}, i64 {c_off}"
+                ));
+                self.write_host_record(&elem_ty, &rec_val, &c_ptr);
+                let next_i = self.value(format!("add i64 {cur_i}, 1"));
+                self.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
+                self.jump(&cond_lbl);
+                self.begin(&done_lbl);
+                types.push("ptr".into());
+                values.push(format!("ptr {c_buf}"));
+                match count_len {
+                    Some(crate::syntax::CountLength::None) => {}
+                    Some(
+                        kind @ (crate::syntax::CountLength::I32 | crate::syntax::CountLength::I32U),
+                    ) => {
+                        let slot = values.len();
+                        types.push("i32".into());
+                        values.push(String::new());
+                        count_checks.push((
+                            Some(slot),
+                            length.clone(),
+                            kind.max_length().expect("32-bit count has limit"),
+                        ));
+                    }
+                    Some(crate::syntax::CountLength::I64 | crate::syntax::CountLength::I64U)
+                    | Option::None => {
+                        types.push("i64".into());
+                        values.push(format!("i64 {length}"));
+                    }
+                }
+                copies.push((c_buf.clone(), None));
+                if mutable {
+                    copy_outs.push(CopyOut::RecordArray {
+                        c_buf,
+                        tz_data,
+                        len: length,
+                        elem_ty,
+                        c_size,
+                    });
+                }
                 continue;
             }
             if let Some((_, mutable)) =
@@ -715,7 +815,7 @@ impl FunctionEmitter<'_, '_> {
                     values[position + 1] = format!("i64 {length}");
                 }
             }
-            copies.push((copy, word));
+            copies.push((copy, Some(word)));
         }
         for (position, ty, value) in deferred_nullable_records {
             let converted = self.nullable_to_c(&ty, &value);
@@ -1066,6 +1166,43 @@ impl FunctionEmitter<'_, '_> {
                         let object = emitter.value(format!("load ptr, ptr {slot}"));
                         emitter.objc_store_strong(place, &object);
                     }
+                    CopyOut::RecordArray {
+                        c_buf,
+                        tz_data,
+                        len,
+                        elem_ty,
+                        c_size,
+                    } => {
+                        let tz_elem_llvm = emitter.ty(elem_ty);
+                        let idx_slot = emitter.fresh();
+                        emitter
+                            .allocas
+                            .push(format!("{idx_slot} = alloca i64, align 8"));
+                        emitter.instruction(format!("store i64 0, ptr {idx_slot}, align 8"));
+                        let cond_lbl = emitter.label();
+                        let body_lbl = emitter.label();
+                        let done_lbl = emitter.label();
+                        emitter.jump(&cond_lbl);
+                        emitter.begin(&cond_lbl);
+                        let cur_i = emitter.value(format!("load i64, ptr {idx_slot}, align 8"));
+                        let more = emitter.value(format!("icmp slt i64 {cur_i}, {len}"));
+                        emitter.branch(&more, &body_lbl, &done_lbl);
+                        emitter.begin(&body_lbl);
+                        let c_off = emitter.value(format!("mul i64 {cur_i}, {c_size}"));
+                        let c_ptr = emitter.value(format!(
+                            "getelementptr inbounds i8, ptr {c_buf}, i64 {c_off}"
+                        ));
+                        let rec_val = emitter.read_host_record(elem_ty, &c_ptr);
+                        let tz_ptr = emitter.value(format!(
+                            "getelementptr inbounds {tz_elem_llvm}, ptr {tz_data}, i64 {cur_i}"
+                        ));
+                        emitter
+                            .instruction(format!("store {tz_elem_llvm} {rec_val}, ptr {tz_ptr}"));
+                        let next_i = emitter.value(format!("add i64 {cur_i}, 1"));
+                        emitter.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
+                        emitter.jump(&cond_lbl);
+                        emitter.begin(&done_lbl);
+                    }
                 }
             }
         };
@@ -1295,13 +1432,18 @@ impl FunctionEmitter<'_, '_> {
         pack_last_error(self, output, captured)
     }
 
-    /// Frees the widened copies that `host_call` made of Latin-1 strings: a string that was UTF-16 is
-    /// the original, and its buffer stays.
-    fn free_copies(&mut self, copies: &[(String, String)]) {
+    /// Frees temporary copies that `host_call` allocated: conditional widened copies of Latin-1
+    /// strings (`Some(word)`), and unconditional temporary buffers such as `@c_layout` record
+    /// arrays (`None`, freed on both normal and Objective-C exception paths).
+    fn free_copies(&mut self, copies: &[(String, Option<String>)]) {
         for (copy, word) in copies {
-            let latin1 = self.string_is_latin1(word);
-            let target = self.value(format!("select i1 {latin1}, ptr {copy}, ptr null"));
-            self.instruction(format!("call void @tz.free(ptr {target})"));
+            if let Some(word) = word {
+                let latin1 = self.string_is_latin1(word);
+                let target = self.value(format!("select i1 {latin1}, ptr {copy}, ptr null"));
+                self.instruction(format!("call void @tz.free(ptr {target})"));
+            } else {
+                self.instruction(format!("call void @tz.free(ptr {copy})"));
+            }
         }
     }
 

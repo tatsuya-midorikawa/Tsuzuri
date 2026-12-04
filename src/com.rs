@@ -11,6 +11,8 @@ use crate::diagnostic::Span;
 pub const MAX_INTERFACE_DEPTH: usize = 32;
 /// Maximum total methods across an interface's flattened vtable chain (excluding `IUnknown`'s 3 slots).
 pub const MAX_INTERFACE_METHODS: usize = 1024;
+/// Maximum number of interfaces implemented by one `Com.object` (W26 Phase 2 spec 7).
+pub const MAX_COM_OBJECT_INTERFACES: usize = 8;
 
 /// The 16-byte COM IID of `IUnknown` (`00000000-0000-0000-c000-000000000046`), in COM binary layout.
 pub const IID_IUNKNOWN: [u8; 16] = [
@@ -84,6 +86,17 @@ pub struct InterfaceSlot {
     pub module: String,
     pub span: Span,
     pub declaration: crate::syntax::InterfaceMethod,
+    /// W26: resolved explicit method parameter types (excluding implicit `ref Self` / `i64` token;
+    /// empty when the method was declared `m :: unit -> R`).
+    pub param_types: Vec<crate::check::Type>,
+    /// W26: resolved method return type.
+    pub result_type: crate::check::Type,
+    /// W26: whether the method takes no arguments (`m :: unit -> R`).
+    pub takes_nothing: bool,
+    /// W26: COM `[out]` return kind when `result_type` is `Result<J, i32>` / `Result<Maybe<J>, i32>` / `Result<ZString, i32>`.
+    pub com_out: Option<ComOutKind>,
+    /// W26 Phase 3: validated `@count` parameter annotations `(1-based method param index, length type)`.
+    pub counts: Vec<(usize, crate::syntax::CountLength)>,
 }
 
 /// Resolved metadata for a declared `extern interface` (W25).
@@ -166,5 +179,20 @@ impl ComInterfaces {
             .slots
             .iter()
             .find(|slot| slot.name == member)
+    }
+
+    /// W26: returns `qualified` followed by all ancestor interfaces up to (not including) `Com.IUnknown`.
+    pub fn ancestors(&self, qualified: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut current = Some(qualified.to_owned());
+        while let Some(name) = current {
+            let next = self
+                .interfaces
+                .get(&name)
+                .and_then(|info| info.base.clone());
+            chain.push(name);
+            current = next;
+        }
+        chain
     }
 }

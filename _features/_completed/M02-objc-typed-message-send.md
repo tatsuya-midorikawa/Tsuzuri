@@ -156,7 +156,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-  実行は `a=true b=false v0=false v7=true`、IR は `%v4 = alloca i32, align 4`・`call void @probe_flip(ptr %v4)`・`declare i32 @probe_is_visible(i64)`。動くのは、リトルエンディアンで下位の 1 バイトが C の `bool` に重なり、上位の 3 バイトが呼ぶ前の `zext` で 0 だからで、C の型は `int32_t *` のまま `BOOL *`（1 バイト）と違う。逆向き（[W26](../W26-com-objects-in-tsuzuri.md) の Phase 1 の後に、コールバックが受けた `BOOL *` へ同じ下げ方で 4 バイトを書く場合）は隣の 3 バイトを壊す（ABI からの推論。今のコールバックは `ref mut bool` を受けられず、`extern "probe_each" def each :: (ref mut bool -> unit) -> unit` は `error[E1008]: extern callback parameters support functions over scalar, unit and extern handle types; buffers, records and nested functions are not supported`）。
+  実行は `a=true b=false v0=false v7=true`、IR は `%v4 = alloca i32, align 4`・`call void @probe_flip(ptr %v4)`・`declare i32 @probe_is_visible(i64)`。動くのは、リトルエンディアンで下位の 1 バイトが C の `bool` に重なり、上位の 3 バイトが呼ぶ前の `zext` で 0 だからで、C の型は `int32_t *` のまま `BOOL *`（1 バイト）と違う。逆向き（[W26](W26-com-objects-in-tsuzuri.md) の Phase 1 の後に、コールバックが受けた `BOOL *` へ同じ下げ方で 4 バイトを書く場合）は隣の 3 バイトを壊す（ABI からの推論。今のコールバックは `ref mut bool` を受けられず、`extern "probe_each" def each :: (ref mut bool -> unit) -> unit` は `error[E1008]: extern callback parameters support functions over scalar, unit and extern handle types; buffers, records and nested functions are not supported`）。
 - `c_signature`（`src/abi.rs:806-868`）は record の結果を先頭の out ポインターに（814 行）、ref の無い record の引数をポインターに下げる（853 行）。`@c_layout` も同じ。`rect`:
 
 ```tsuzuri

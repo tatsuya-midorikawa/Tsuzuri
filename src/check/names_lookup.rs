@@ -866,6 +866,12 @@ impl Names {
         span: Span,
     ) -> Result<(), Diagnostic> {
         if name.contains(['.', ':']) {
+            if let Some(owner) = name.strip_suffix(".Methods")
+                && !self.com.is_empty()
+                && self.com_interface(module, owner, span).is_some()
+            {
+                return Ok(());
+            }
             self.check_path(module, name, span)?;
             return self.check_module_type(module, name, span);
         }
@@ -963,6 +969,34 @@ impl Names {
         }
         if let Some(info) = self.handles.get(&own) {
             return Choice::Found(NamedType::Handle(info), 0);
+        }
+        // W26: `I.Methods` / `Module.I.Methods` resolves with the same visibility as `I.method`.
+        if let Some(owner) = name.strip_suffix(".Methods")
+            && !self.com.is_empty()
+        {
+            match self.type_choice(module, owner) {
+                Choice::Found(NamedType::Handle(info), rank)
+                    if self.com.interfaces.contains_key(&info.name) =>
+                {
+                    let methods_key = format!("{}.Methods", info.name);
+                    if let Some(rec) = self.records.get(&methods_key) {
+                        return if info.visible_from(module) {
+                            Choice::Found(NamedType::Record(rec), rank)
+                        } else {
+                            Choice::Hidden(NamedType::Record(rec))
+                        };
+                    }
+                }
+                Choice::Hidden(NamedType::Handle(info))
+                    if self.com.interfaces.contains_key(&info.name) =>
+                {
+                    let methods_key = format!("{}.Methods", info.name);
+                    if let Some(rec) = self.records.get(&methods_key) {
+                        return Choice::Hidden(NamedType::Record(rec));
+                    }
+                }
+                _ => {}
+            }
         }
         let exact = |qualified: &str| {
             self.records

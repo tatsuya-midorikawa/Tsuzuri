@@ -250,8 +250,10 @@ fn rejections_keep_the_closed_set_of_elements() {
             "{source}"
         );
     }
-    // A callback takes no buffer.
-    let source = format!("extern \"f\" def f :: (ref [f32] -> unit) -> unit\n{MAIN}");
+    // W26 D10 allows native numeric buffers in callbacks; non-numeric / unsupported element buffers stay refused.
+    let source = format!("extern \"f\" def f :: (ref [bool] -> unit) -> unit\n{MAIN}");
+    assert_eq!(analyze(&source).expect_err(&source).code, "E1008");
+    let source = format!("extern \"f\" def f :: (ref [f16] -> unit) -> unit\n{MAIN}");
     assert_eq!(analyze(&source).expect_err(&source).code, "E1008");
 
     let export_cases = [

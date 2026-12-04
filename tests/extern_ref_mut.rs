@@ -228,7 +228,8 @@ fn rejections_cover_all_w13_rules() {
             Some(DiagnosticKind::UnsupportedExportSignature),
         ),
         (
-            "extern \"f\" def f :: (ref mut i32 -> unit) -> unit\ndef main :: unit -> i32 = \\() -> 0i32\n",
+            // W26 D6 allows scalar `ref mut T` in callbacks; non-scalar `ref mut string` stays refused.
+            "extern \"f\" def f :: (ref mut string -> unit) -> unit\ndef main :: unit -> i32 = \\() -> 0i32\n",
             "E1008",
             Some(DiagnosticKind::UnsupportedExternSignature),
         ),

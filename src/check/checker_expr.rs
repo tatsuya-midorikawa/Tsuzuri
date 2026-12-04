@@ -1336,6 +1336,28 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::ComObject
+            && arguments.len() == 2
+        {
+            let methods_ty = self.inference.resolve(&instance.types[0]);
+            let inferred_iface = match &methods_ty {
+                Type::Record(id, args) if args.is_empty() => {
+                    self.types.records[*id].com_methods_for.clone()
+                }
+                Type::Tuple(elems) if !elems.is_empty() => match &elems[0] {
+                    Type::Record(id, args) if args.is_empty() => {
+                        self.types.records[*id].com_methods_for.clone()
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(iface_name) = inferred_iface {
+                let iface_ty = Type::Handle(iface_name.into(), HandleKind::Interface);
+                self.same(&instance.types[1], &iface_ty, expression.span)?;
+            }
+        }
         let value = self.finish_expression_with_soft(
             Self::call_kind(callee, arguments),
             result,

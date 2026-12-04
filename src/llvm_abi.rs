@@ -160,17 +160,46 @@ pub(crate) fn record_name(ty: &Type, module: &CheckedModule) -> String {
 }
 
 fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
-    fn visit(ty: &Type, module: &CheckedModule, seen: &mut BTreeSet<Type>, result: &mut Vec<Type>) {
+    fn visit(
+        ty: &Type,
+        module: &CheckedModule,
+        include_views: bool,
+        seen: &mut BTreeSet<Type>,
+        result: &mut Vec<Type>,
+    ) {
         let viewed = crate::abi::c_view(ty, &module.types());
         let ty = if let Type::Reference(inner, _) = viewed.as_ref() {
             inner.as_ref()
         } else {
             viewed.as_ref()
         };
+        if let Type::Array(elem) | Type::ArrayView(elem) = ty {
+            if crate::abi::c_layout_record(elem, &module.types()) {
+                visit(elem, module, include_views, seen, result);
+            }
+            return;
+        }
+        if include_views {
+            match ty {
+                Type::Function(params, res) => {
+                    for p in params.iter() {
+                        visit(p, module, include_views, seen, result);
+                    }
+                    visit(res, module, include_views, seen, result);
+                    return;
+                }
+                Type::FnPtr(inner) => {
+                    visit(inner, module, include_views, seen, result);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Type::Record(id, arguments) = ty
             && !crate::abi::any_zstring(ty, &module.types())
             && !crate::abi::extern_addr(ty, &module.types())
             && !crate::abi::any_tensor(ty, &module.types())
+            && module.records[*id].com_methods_for.is_none()
             && !(module.records[*id].origin == ModuleOrigin::Std
                 && matches!(
                     module.records[*id].name.as_str(),
@@ -183,7 +212,7 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
                 return;
             }
             for field in module.types().record_fields(*id, arguments) {
-                visit(&field, module, seen, result);
+                visit(&field, module, include_views, seen, result);
             }
             result.push(ty.clone());
         }
@@ -201,7 +230,38 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
             .iter()
             .chain([function_c_result(function)])
         {
-            visit(ty, module, &mut seen, &mut result);
+            visit(ty, module, include_views, &mut seen, &mut result);
+        }
+    }
+    // W26: `@c_layout` records used in `FnPtr.of` callbacks also need their C-layout LLVM struct types.
+    if include_views {
+        let mut cb_ids = BTreeSet::new();
+        for function in &module.functions {
+            let mut stack = vec![&function.body];
+            while let Some(expr) = stack.pop() {
+                if let TypedExprKind::Call(callee, args) = &expr.kind
+                    && matches!(
+                        &callee.kind,
+                        TypedExprKind::Function(FunctionRef::Builtin(instance))
+                            if instance.builtin == crate::check::Builtin::FnPtrOf
+                    )
+                    && let Some(mut arg) = args.first()
+                {
+                    while let TypedExprKind::Cast(inner) = &arg.kind {
+                        arg = inner;
+                    }
+                    if let TypedExprKind::Function(FunctionRef::User(id)) = &arg.kind {
+                        cb_ids.insert(*id);
+                    }
+                }
+                stack.extend(expr.children());
+            }
+        }
+        for id in cb_ids {
+            let cb = &module.functions[id];
+            for ty in cb.signature.parameters.iter().chain([&cb.signature.result]) {
+                visit(ty, module, include_views, &mut seen, &mut result);
+            }
         }
     }
     result
@@ -350,14 +410,12 @@ fn c_layout_c_field(ty: &Type, name: &str, module: &CheckedModule) -> String {
 }
 
 pub(super) fn type_definitions(module: &CheckedModule) -> String {
-    let has_views = module.functions.iter().any(
-        |f| matches!(&f.body.kind, TypedExprKind::HostCall(import, _) if import.lowers_inline()),
-    );
-    if !uses_host_abi(module) && !has_views {
+    let types = record_types_for(module, true);
+    if types.is_empty() {
         return String::new();
     }
     let mut output = String::new();
-    for ty in record_types_for(module, true) {
+    for ty in types {
         let Type::Record(id, arguments) = &ty else {
             unreachable!()
         };
@@ -741,6 +799,20 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
         if let Some((buffer, mutable)) = crate::abi::extern_buffer_parameter(ty, &types) {
             let qual = if mutable { "" } else { "const " };
             parameters.push(format!("{qual}{} *arg{index}_ptr", buffer.c_element()));
+            let count_len = import.and_then(|imp| imp.count_at(index));
+            if let Some(len_c_ty) =
+                count_len.map_or(Some("int64_t"), crate::syntax::CountLength::c_type)
+            {
+                parameters.push(format!("{len_c_ty} arg{index}_len"));
+            }
+            continue;
+        }
+        if let Some((elem_ty, mutable)) = crate::abi::c_layout_array_buffer(ty, &types) {
+            let qual = if mutable { "" } else { "const " };
+            parameters.push(format!(
+                "{qual}{} *arg{index}_ptr",
+                record_name(elem_ty, module)
+            ));
             let count_len = import.and_then(|imp| imp.count_at(index));
             if let Some(len_c_ty) =
                 count_len.map_or(Some("int64_t"), crate::syntax::CountLength::c_type)
@@ -1141,8 +1213,22 @@ pub(super) fn wrapper(
         );
     }
     let result = &function.signature.result;
+    let is_callback = matches!(kind, WrapperKind::Callback);
+    let types_ctx = module.types();
+    let platform = crate::target::current_platform();
+    let com_out = is_callback
+        .then(|| crate::abi::com_out_result(result, &types_ctx))
+        .flatten();
+    let cb_by_value_result = is_callback && crate::abi::c_layout_record(result, &types_ctx);
+    let cb_result_layout = cb_by_value_result.then(|| emitter.by_value_layout(result));
+    let cb_result_class = cb_result_layout.as_ref().map(|layout| {
+        byvalue::classify(layout, platform, true)
+            .expect("byvalue::validate checked callback by-value records")
+    });
     let mut parameters = Vec::new();
-    if out_result(result) {
+    if let (Some(layout), Some(byvalue::ByValue::Memory)) = (&cb_result_layout, &cb_result_class) {
+        parameters.push(format!("{} %out", byvalue::ByValue::sret_parameter(layout)));
+    } else if !cb_by_value_result && com_out.is_none() && out_result(result) {
         parameters.push("ptr %out".into());
         let (size, align) = if crate::abi::tensor_owned(result, &module.types()).is_some() {
             (32, 8)
@@ -1153,7 +1239,106 @@ pub(super) fn wrapper(
         };
         emitter.host_pointer("%out", &size.to_string(), align, false);
     }
+    enum CallbackCopyBack {
+        Scalar {
+            slot: String,
+            dest: String,
+            c_ty: &'static str,
+            align: usize,
+            is_bool: bool,
+        },
+        Record {
+            slot: String,
+            dest: String,
+            ty: Type,
+        },
+        ScalarBuffer {
+            slot: String,
+            dest_ptr: String,
+            orig_len: String,
+            elem_width: usize,
+            array_ty: Type,
+        },
+        RecordBuffer {
+            slot: String,
+            dest_ptr: String,
+            orig_len: String,
+            elem_ty: Type,
+            c_size: usize,
+            array_ty: Type,
+        },
+        DropSharedArray {
+            descriptor: String,
+            array_ty: Type,
+        },
+    }
+    let mut copy_backs: Vec<CallbackCopyBack> = Vec::new();
     let mut values = Vec::new();
+    // W26 Phase 3: whole-signature System V / AAPCS64 / Win64 by-value classification across all
+    // callback parameters (accounting for prior integer/SSE register usage and `sret`).
+    let mut cb_by_value_layouts: BTreeMap<usize, byvalue::CLayoutLeaves> = BTreeMap::new();
+    let mut cb_by_value_classes: BTreeMap<usize, byvalue::ByValue> = BTreeMap::new();
+    if is_callback {
+        for (index, ty) in function.signature.parameters.iter().enumerate() {
+            if crate::abi::c_layout_record(ty, &types_ctx) {
+                cb_by_value_layouts.insert(index, emitter.by_value_layout(ty));
+            }
+        }
+        if !cb_by_value_layouts.is_empty() {
+            let mut cb_positions: Vec<byvalue::Position<'_>> = Vec::new();
+            let mut record_indices: Vec<usize> = Vec::new();
+            for (index, ty) in function.signature.parameters.iter().enumerate() {
+                if *ty == Type::Unit {
+                    continue;
+                }
+                if crate::abi::tensor_view(ty, &module.types()).is_some() {
+                    cb_positions.push(byvalue::Position::Integer);
+                } else if crate::abi::c_layout_array_buffer(ty, &types_ctx).is_some()
+                    || matches!(
+                        ty,
+                        Type::Reference(inner, true)
+                            if Buffer::of_extern_mutable(inner, &types_ctx).is_some()
+                    )
+                    || matches!(
+                        ty,
+                        Type::Reference(inner, false)
+                            if matches!(inner.as_ref(), Type::Array(_))
+                                && Buffer::of_extern(inner, &types_ctx).is_some()
+                    )
+                {
+                    cb_positions.push(byvalue::Position::Integer);
+                    cb_positions.push(byvalue::Position::Integer);
+                } else if let Some(layout) = cb_by_value_layouts.get(&index) {
+                    cb_positions.push(byvalue::Position::Record(layout));
+                    record_indices.push(index);
+                } else if matches!(ty, Type::Binary(32 | 64)) {
+                    cb_positions.push(byvalue::Position::Sse);
+                } else {
+                    cb_positions.push(byvalue::Position::Integer);
+                }
+            }
+            if com_out.is_some() {
+                cb_positions.push(byvalue::Position::Integer);
+            }
+            let classes =
+                byvalue::classify_call(&cb_positions, cb_result_layout.as_ref(), platform)
+                    .expect("byvalue::validate checked callback by-value records");
+            for (index, class) in record_indices.into_iter().zip(classes) {
+                cb_by_value_classes.insert(index, class);
+            }
+        }
+    }
+    if com_out.is_some() {
+        let out_null = emitter.value("icmp eq ptr %com_out, null");
+        let null_lbl = emitter.label();
+        let ok_lbl = emitter.label();
+        emitter.branch(&out_null, &null_lbl, &ok_lbl);
+        emitter.begin(&null_lbl);
+        // `E_POINTER` (`0x80004003` as signed i32). Check before allocating any copy-in buffers.
+        emitter.instruction("ret i32 -2147467261");
+        emitter.begin(&ok_lbl);
+        emitter.instruction("store ptr null, ptr %com_out, align 8");
+    }
     for (index, ty) in function.signature.parameters.iter().enumerate() {
         // A callback over `unit` has no C parameter.
         if *ty == Type::Unit {
@@ -1170,12 +1355,258 @@ pub(super) fn wrapper(
             values.push(format!("ptr {slot}"));
             continue;
         }
+        // W26 Phase 3: `@c_layout` array buffers (`ref [R]` and `ref mut [R]`) in callbacks.
+        if is_callback
+            && let Some((elem_ty, mutable)) = crate::abi::c_layout_array_buffer(ty, &types_ctx)
+        {
+            let Type::Reference(inner, _) = ty else {
+                unreachable!();
+            };
+            let pointer = format!("%arg{index}_ptr");
+            let length = format!("%arg{index}_len");
+            parameters.extend([format!("ptr {pointer}"), format!("i64 {length}")]);
+            let (c_size, c_align) = record_layout(elem_ty, module);
+            let max_len = if c_size == 0 {
+                i64::MAX as u64
+            } else {
+                i64::MAX as u64 / c_size as u64
+            };
+            let valid = emitter.value(format!("icmp ule i64 {length}, {max_len}"));
+            emitter.guard(&valid, TrapKind::AllocationSize);
+            let bytes = emitter.value(format!("mul i64 {length}, {c_size}"));
+            emitter.host_pointer(&pointer, &bytes, c_align, true);
+            let tz_elem_llvm = emitter.ty(elem_ty);
+            let tz_stride =
+                format!("ptrtoint (ptr getelementptr ({tz_elem_llvm}, ptr null, i32 1) to i64)");
+            emitter
+                .intrinsics
+                .insert("declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)".into());
+            let tz_mul = emitter.value(format!(
+                "call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {length}, i64 {tz_stride})"
+            ));
+            let tz_bytes = emitter.value(format!("extractvalue {{ i64, i1 }} {tz_mul}, 0"));
+            let tz_ov = emitter.value(format!("extractvalue {{ i64, i1 }} {tz_mul}, 1"));
+            let tz_neg = emitter.value(format!("icmp slt i64 {tz_bytes}, 0"));
+            let tz_bad = emitter.value(format!("or i1 {tz_ov}, {tz_neg}"));
+            let tz_ok = emitter.value(format!("xor i1 {tz_bad}, true"));
+            emitter.guard(&tz_ok, TrapKind::AllocationSize);
+            let zero_alloc = emitter.value(format!("icmp eq i64 {tz_bytes}, 0"));
+            let alloc_bytes =
+                emitter.value(format!("select i1 {zero_alloc}, i64 1, i64 {tz_bytes}"));
+            let tmp_data = emitter.value(format!("call ptr @tz.alloc(i64 {alloc_bytes})"));
+            let idx_slot = emitter.fresh();
+            emitter
+                .allocas
+                .push(format!("{idx_slot} = alloca i64, align 8"));
+            emitter.instruction(format!("store i64 0, ptr {idx_slot}, align 8"));
+            let cond_lbl = emitter.label();
+            let body_lbl = emitter.label();
+            let done_lbl = emitter.label();
+            emitter.jump(&cond_lbl);
+            emitter.begin(&cond_lbl);
+            let cur_i = emitter.value(format!("load i64, ptr {idx_slot}, align 8"));
+            let more = emitter.value(format!("icmp slt i64 {cur_i}, {length}"));
+            emitter.branch(&more, &body_lbl, &done_lbl);
+            emitter.begin(&body_lbl);
+            let c_off = emitter.value(format!("mul i64 {cur_i}, {c_size}"));
+            let c_elem_ptr = emitter.value(format!(
+                "getelementptr inbounds i8, ptr {pointer}, i64 {c_off}"
+            ));
+            let rec_val = emitter.read_host_record(elem_ty, &c_elem_ptr);
+            let tz_elem_ptr = emitter.value(format!(
+                "getelementptr inbounds {tz_elem_llvm}, ptr {tmp_data}, i64 {cur_i}"
+            ));
+            emitter.instruction(format!("store {tz_elem_llvm} {rec_val}, ptr {tz_elem_ptr}"));
+            let next_i = emitter.value(format!("add i64 {cur_i}, 1"));
+            emitter.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
+            emitter.jump(&cond_lbl);
+            emitter.begin(&done_lbl);
+            let arr_ty = Type::Array(Box::new(elem_ty.clone()));
+            let descriptor = emitter.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {tmp_data}, 0"
+            ));
+            let descriptor = emitter.value(format!(
+                "insertvalue %tz.array {descriptor}, i64 {length}, 1"
+            ));
+            if mutable {
+                let slot = emitter.spill(inner, &descriptor);
+                values.push(format!("ptr {slot}"));
+                copy_backs.push(CallbackCopyBack::RecordBuffer {
+                    slot,
+                    dest_ptr: pointer,
+                    orig_len: length,
+                    elem_ty: elem_ty.clone(),
+                    c_size,
+                    array_ty: arr_ty,
+                });
+            } else {
+                values.push(format!("{} {descriptor}", emitter.ty(ty)));
+                copy_backs.push(CallbackCopyBack::DropSharedArray {
+                    descriptor,
+                    array_ty: arr_ty,
+                });
+            }
+            continue;
+        }
+        // W26 Phase 3: mutable scalar/Complex array buffers (`ref mut [T]`) in callbacks.
+        if is_callback
+            && let Type::Reference(inner, true) = ty
+            && let Some(buffer) = Buffer::of_extern_mutable(inner, &types_ctx)
+        {
+            let pointer = format!("%arg{index}_ptr");
+            let length = format!("%arg{index}_len");
+            parameters.extend([format!("ptr {pointer}"), format!("i64 {length}")]);
+            let width = buffer.width();
+            let valid = emitter.value(format!(
+                "icmp ule i64 {length}, {}",
+                i64::MAX as u64 / width as u64
+            ));
+            emitter.guard(&valid, TrapKind::AllocationSize);
+            let bytes = emitter.value(format!("mul i64 {length}, {width}"));
+            emitter.host_pointer(&pointer, &bytes, buffer.align(), true);
+            let zero_alloc = emitter.value(format!("icmp eq i64 {bytes}, 0"));
+            let alloc_bytes = emitter.value(format!("select i1 {zero_alloc}, i64 1, i64 {bytes}"));
+            let tmp_data = emitter.value(format!("call ptr @tz.alloc(i64 {alloc_bytes})"));
+            let copy_lbl = emitter.label();
+            let after_copy_lbl = emitter.label();
+            let nonzero = emitter.value(format!("icmp ne i64 {bytes}, 0"));
+            emitter.branch(&nonzero, &copy_lbl, &after_copy_lbl);
+            emitter.begin(&copy_lbl);
+            emitter.intrinsics.insert(
+                "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)".into(),
+            );
+            emitter.instruction(format!(
+                "call void @llvm.memcpy.p0.p0.i64(ptr {tmp_data}, ptr {pointer}, i64 {bytes}, i1 false)"
+            ));
+            emitter.jump(&after_copy_lbl);
+            emitter.begin(&after_copy_lbl);
+            let descriptor = emitter.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {tmp_data}, 0"
+            ));
+            let descriptor = emitter.value(format!(
+                "insertvalue %tz.array {descriptor}, i64 {length}, 1"
+            ));
+            let slot = emitter.spill(inner, &descriptor);
+            values.push(format!("ptr {slot}"));
+            let arr_ty = match inner.as_ref() {
+                Type::ArrayView(el) => Type::Array(el.clone()),
+                other => other.clone(),
+            };
+            copy_backs.push(CallbackCopyBack::ScalarBuffer {
+                slot,
+                dest_ptr: pointer,
+                orig_len: length,
+                elem_width: width,
+                array_ty: arr_ty,
+            });
+            continue;
+        }
+        // W26 Phase 2: mutable `@c_layout` record (`ref mut R`) in callbacks.
+        if is_callback
+            && let Type::Reference(inner, true) = ty
+            && crate::abi::c_layout_record(inner, &types_ctx)
+        {
+            let arg = format!("%arg{index}");
+            parameters.push(format!("ptr {arg}"));
+            let (size, align) = record_layout(inner, module);
+            emitter.host_pointer(&arg, &size.to_string(), align, false);
+            let val = emitter.read_host_record(inner, &arg);
+            let slot = emitter.spill(inner, &val);
+            values.push(format!("ptr {slot}"));
+            copy_backs.push(CallbackCopyBack::Record {
+                slot,
+                dest: arg,
+                ty: (**inner).clone(),
+            });
+            continue;
+        }
+        // W26 Phase 1: mutable scalar or `copy` handle (`ref mut T`) in callbacks.
+        if is_callback
+            && let Type::Reference(inner, true) = ty
+            && crate::abi::mutable_extern_scalar(inner)
+        {
+            let arg = format!("%arg{index}");
+            parameters.push(format!("ptr {arg}"));
+            let (c_ty, size, align, is_bool, is_handle) = match inner.as_ref() {
+                Type::Bool => ("i32", 4usize, 4usize, true, false),
+                Type::Integer(8, _) => ("i8", 1, 1, false, false),
+                Type::Integer(16, _) => ("i16", 2, 2, false, false),
+                Type::Integer(32, _) => ("i32", 4, 4, false, false),
+                Type::Integer(64, _) => ("i64", 8, 8, false, false),
+                Type::Binary(32) => ("float", 4, 4, false, false),
+                Type::Binary(64) => ("double", 8, 8, false, false),
+                Type::Handle(..) => ("ptr", 8, 8, false, true),
+                _ => unreachable!("validated mutable callback scalar: {inner:?}"),
+            };
+            emitter.host_pointer(&arg, &size.to_string(), align, false);
+            let raw = emitter.value(format!("load {c_ty}, ptr {arg}, align {align}"));
+            if is_handle {
+                let valid = emitter.value(format!("icmp ne ptr {raw}, null"));
+                emitter.guard(&valid, TrapKind::NullHandle);
+            }
+            let val = if is_bool {
+                emitter.value(format!("icmp ne i32 {raw}, 0"))
+            } else {
+                raw
+            };
+            let slot = emitter.spill(inner, &val);
+            values.push(format!("ptr {slot}"));
+            copy_backs.push(CallbackCopyBack::Scalar {
+                slot,
+                dest: arg,
+                c_ty,
+                align,
+                is_bool,
+            });
+            continue;
+        }
+        // W26 Phase 3: by-value `@c_layout` record (`R`) in callbacks (W36 whole-signature ABI classification).
+        if is_callback && crate::abi::c_layout_record(ty, &types_ctx) {
+            let layout = &cb_by_value_layouts[&index];
+            let class = &cb_by_value_classes[&index];
+            let rec = if *class == byvalue::ByValue::Memory {
+                let pname = format!("%arg{index}");
+                let mem_ty = &class.argument_types(layout, platform)[0];
+                parameters.push(format!("{mem_ty} {pname}"));
+                emitter.read_host_record(ty, &pname)
+            } else {
+                let arg_tys = class.argument_types(layout, platform);
+                let mut parts = Vec::new();
+                for (pidx, arg_ty) in arg_tys.iter().enumerate() {
+                    let pname = if arg_tys.len() == 1 {
+                        format!("%arg{index}")
+                    } else {
+                        format!("%arg{index}_{pidx}")
+                    };
+                    let plain = arg_ty.split(" alignstack").next().unwrap_or(arg_ty);
+                    parameters.push(format!("{arg_ty} {pname}"));
+                    parts.push((plain.to_owned(), pname));
+                }
+                let slot = emitter.by_value_slot(layout, class);
+                emitter.by_value_from_abi(class, &parts, &slot);
+                emitter.read_host_record(ty, &slot)
+            };
+            if function.read_by_default.get(index).copied() == Some(true) {
+                let spilled = emitter.spill(ty, &rec);
+                values.push(format!("ptr {spilled}"));
+            } else {
+                values.push(format!("{} {rec}", emitter.ty(ty)));
+            }
+            continue;
+        }
         let inner = if let Type::Reference(inner, false) = ty {
             inner.as_ref()
         } else {
             ty
         };
-        if let Some(buffer) = Buffer::of_export_parameter(inner) {
+        let shared_buffer = if is_callback {
+            matches!(inner, Type::Array(_))
+                .then(|| Buffer::of_extern(inner, &types_ctx))
+                .flatten()
+        } else {
+            Buffer::of_export_parameter(inner)
+        };
+        if let Some(buffer) = shared_buffer {
             let pointer = format!("%arg{index}_ptr");
             let length = format!("%arg{index}_len");
             parameters.extend([format!("ptr {pointer}"), format!("i64 {length}")]);
@@ -1243,71 +1674,226 @@ pub(super) fn wrapper(
             values.push(format!("{} {value}", emitter.ty(ty)));
         }
     }
+    if com_out.is_some() {
+        parameters.push("ptr %com_out".into());
+    }
     let value = emitter.value(format!(
         "call {} @tz.fn.{}({})",
         emitter.ty(result),
         function.qualified_name(),
         values.join(", ")
     ));
-    if Buffer::of(result).is_some() {
-        // The host reads UTF-16 units: the buffer of a Latin-1 string is widened, and the host takes it.
-        let value = if *result == Type::String && emitter.globals.strings == StringForm::Compact {
-            emitter.value(format!(
-                "call %tz.string @tz.string.to_utf16(%tz.string {value})"
-            ))
-        } else {
-            value
-        };
-        let data = emitter.value(format!("extractvalue {} {value}, 0", emitter.ty(result)));
-        let length = emitter.value(format!("extractvalue {} {value}, 1", emitter.ty(result)));
-        emitter.instruction(format!("store ptr {data}, ptr %out"));
-        let pointer =
-            emitter.value("getelementptr inbounds %tz.abi.buffer, ptr %out, i32 0, i32 1");
-        emitter.instruction(format!("store i64 {length}, ptr {pointer}"));
-        emitter.instruction("ret void");
-    } else if crate::abi::tensor_owned(result, &module.types()).is_some() {
-        let shape_slot = emitter.field_slot(result, 0);
-        let data_slot = emitter.field_slot(result, 1);
-        let shape_arr = emitter.value(format!(
-            "extractvalue {} {value}, {shape_slot}",
-            emitter.ty(result)
-        ));
-        let data_arr = emitter.value(format!(
-            "extractvalue {} {value}, {data_slot}",
-            emitter.ty(result)
-        ));
-        let data_ptr = emitter.value(format!("extractvalue %tz.array {data_arr}, 0"));
-        let data_len = emitter.value(format!("extractvalue %tz.array {data_arr}, 1"));
-        let shape_ptr = emitter.value(format!("extractvalue %tz.array {shape_arr}, 0"));
-        let rank = emitter.value(format!("extractvalue %tz.array {shape_arr}, 1"));
-        emitter.instruction(format!("store ptr {data_ptr}, ptr %out, align 8"));
-        let len_out =
-            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 1");
-        emitter.instruction(format!("store i64 {data_len}, ptr {len_out}, align 8"));
-        let rank_out =
-            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 2");
-        emitter.instruction(format!("store i64 {rank}, ptr {rank_out}, align 8"));
-        let shape_out =
-            emitter.value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 3");
-        emitter.instruction(format!("store ptr {shape_ptr}, ptr {shape_out}, align 8"));
-        emitter.instruction("ret void");
-    } else if matches!(result, Type::Record(..)) {
-        emitter.write_host_record(result, &value, "%out");
-        emitter.instruction("ret void");
-    } else if *result == Type::Unit {
-        emitter.instruction("ret void");
-    } else if crate::abi::nullable(result, &module.types()).is_some() {
-        let c_ptr = emitter.nullable_to_c(result, &value);
-        emitter.instruction(format!("ret ptr {c_ptr}"));
-    } else {
-        let value = emitter.encode_host_scalar(result, &value);
-        emitter.instruction(format!("ret {} {value}", abi_type(result)));
+    for back in copy_backs {
+        match back {
+            CallbackCopyBack::Scalar {
+                slot,
+                dest,
+                c_ty,
+                align,
+                is_bool,
+            } => {
+                if is_bool {
+                    let updated = emitter.value(format!("load i1, ptr {slot}"));
+                    let out_word = emitter.value(format!("zext i1 {updated} to {c_ty}"));
+                    emitter.instruction(format!(
+                        "store {c_ty} {out_word}, ptr {dest}, align {align}"
+                    ));
+                } else {
+                    let updated = emitter.value(format!("load {c_ty}, ptr {slot}"));
+                    emitter
+                        .instruction(format!("store {c_ty} {updated}, ptr {dest}, align {align}"));
+                }
+            }
+            CallbackCopyBack::Record { slot, dest, ty } => {
+                let updated = emitter.value(format!("load {}, ptr {slot}", emitter.ty(&ty)));
+                emitter.write_host_record(&ty, &updated, &dest);
+            }
+            CallbackCopyBack::ScalarBuffer {
+                slot,
+                dest_ptr,
+                orig_len,
+                elem_width,
+                array_ty,
+            } => {
+                let after = emitter.value(format!("load %tz.array, ptr {slot}"));
+                let after_data = emitter.value(format!("extractvalue %tz.array {after}, 0"));
+                let after_len = emitter.value(format!("extractvalue %tz.array {after}, 1"));
+                let shorter = emitter.value(format!("icmp slt i64 {after_len}, {orig_len}"));
+                let copy_len = emitter.value(format!(
+                    "select i1 {shorter}, i64 {after_len}, i64 {orig_len}"
+                ));
+                let copy_bytes = emitter.value(format!("mul i64 {copy_len}, {elem_width}"));
+                let copy_lbl = emitter.label();
+                let done_lbl = emitter.label();
+                let nonzero = emitter.value(format!("icmp sgt i64 {copy_bytes}, 0"));
+                emitter.branch(&nonzero, &copy_lbl, &done_lbl);
+                emitter.begin(&copy_lbl);
+                emitter.instruction(format!(
+                    "call void @llvm.memcpy.p0.p0.i64(ptr {dest_ptr}, ptr {after_data}, i64 {copy_bytes}, i1 false)"
+                ));
+                emitter.jump(&done_lbl);
+                emitter.begin(&done_lbl);
+                emitter.drop_value(&array_ty, &after);
+            }
+            CallbackCopyBack::RecordBuffer {
+                slot,
+                dest_ptr,
+                orig_len,
+                elem_ty,
+                c_size,
+                array_ty,
+            } => {
+                let after = emitter.value(format!("load %tz.array, ptr {slot}"));
+                let after_data = emitter.value(format!("extractvalue %tz.array {after}, 0"));
+                let after_len = emitter.value(format!("extractvalue %tz.array {after}, 1"));
+                let shorter = emitter.value(format!("icmp slt i64 {after_len}, {orig_len}"));
+                let copy_len = emitter.value(format!(
+                    "select i1 {shorter}, i64 {after_len}, i64 {orig_len}"
+                ));
+                let tz_elem_llvm = emitter.ty(&elem_ty);
+                let idx_slot = emitter.fresh();
+                emitter
+                    .allocas
+                    .push(format!("{idx_slot} = alloca i64, align 8"));
+                emitter.instruction(format!("store i64 0, ptr {idx_slot}, align 8"));
+                let cond_lbl = emitter.label();
+                let body_lbl = emitter.label();
+                let done_lbl = emitter.label();
+                emitter.jump(&cond_lbl);
+                emitter.begin(&cond_lbl);
+                let cur_i = emitter.value(format!("load i64, ptr {idx_slot}, align 8"));
+                let more = emitter.value(format!("icmp slt i64 {cur_i}, {copy_len}"));
+                emitter.branch(&more, &body_lbl, &done_lbl);
+                emitter.begin(&body_lbl);
+                let tz_elem_ptr = emitter.value(format!(
+                    "getelementptr inbounds {tz_elem_llvm}, ptr {after_data}, i64 {cur_i}"
+                ));
+                let rec_val = emitter.value(format!("load {tz_elem_llvm}, ptr {tz_elem_ptr}"));
+                let c_off = emitter.value(format!("mul i64 {cur_i}, {c_size}"));
+                let c_elem_ptr = emitter.value(format!(
+                    "getelementptr inbounds i8, ptr {dest_ptr}, i64 {c_off}"
+                ));
+                emitter.write_host_record(&elem_ty, &rec_val, &c_elem_ptr);
+                let next_i = emitter.value(format!("add i64 {cur_i}, 1"));
+                emitter.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
+                emitter.jump(&cond_lbl);
+                emitter.begin(&done_lbl);
+                emitter.drop_value(&array_ty, &after);
+            }
+            CallbackCopyBack::DropSharedArray {
+                descriptor,
+                array_ty,
+            } => {
+                emitter.drop_value(&array_ty, &descriptor);
+            }
+        }
     }
-    let viewed_result = crate::abi::c_view(result, &module.types());
-    let result = if out_result(&viewed_result) {
-        "void".to_owned()
+    let result_llvm_ret = if let Some((out_kind, _)) = com_out {
+        let Type::Union(union_id, union_args) = result else {
+            unreachable!("COM out callback returns Result<..., i32>");
+        };
+        let ok_case = module.unions[*union_id]
+            .cases
+            .iter()
+            .position(|(name, _)| name == "Ok")
+            .expect("Result has Ok");
+        let ok_ty = &union_args[0];
+        let tag = emitter.tag_value(result, &value);
+        let is_ok = emitter.value(format!("icmp eq i32 {tag}, {ok_case}"));
+        let ok_lbl = emitter.label();
+        let err_lbl = emitter.label();
+        emitter.branch(&is_ok, &ok_lbl, &err_lbl);
+        emitter.begin(&ok_lbl);
+        let ok_payload = emitter.payload_value(result, &value, ok_ty);
+        let c_ptr = match out_kind {
+            crate::com::ComOutKind::Interface => ok_payload,
+            crate::com::ComOutKind::NullableInterface => emitter.nullable_to_c(ok_ty, &ok_payload),
+            crate::com::ComOutKind::ZString => unreachable!("ZString out not in callbacks"),
+        };
+        emitter.instruction(format!("store ptr {c_ptr}, ptr %com_out, align 8"));
+        emitter.instruction("ret i32 0");
+        emitter.begin(&err_lbl);
+        let hr = emitter.payload_value(result, &value, &Type::I32);
+        emitter.instruction("store ptr null, ptr %com_out, align 8");
+        emitter.instruction(format!("ret i32 {hr}"));
+        "i32".to_owned()
+    } else if let (Some(layout), Some(class)) = (&cb_result_layout, &cb_result_class) {
+        if *class == byvalue::ByValue::Memory {
+            emitter.write_host_record(result, &value, "%out");
+            emitter.instruction("ret void");
+            "void".to_owned()
+        } else {
+            let slot = emitter.by_value_slot(layout, class);
+            emitter.write_host_record(result, &value, &slot);
+            let [(ret_ty, ret_val)] = emitter
+                .by_value_to_abi(class, true, &slot, layout)
+                .try_into()
+                .expect("non-Memory result produces one ABI return value");
+            emitter.instruction(format!("ret {ret_ty} {ret_val}"));
+            ret_ty
+        }
     } else {
-        abi_type(&viewed_result)
+        if Buffer::of(result).is_some() {
+            // The host reads UTF-16 units: the buffer of a Latin-1 string is widened, and the host takes it.
+            let value = if *result == Type::String && emitter.globals.strings == StringForm::Compact
+            {
+                emitter.value(format!(
+                    "call %tz.string @tz.string.to_utf16(%tz.string {value})"
+                ))
+            } else {
+                value
+            };
+            let data = emitter.value(format!("extractvalue {} {value}, 0", emitter.ty(result)));
+            let length = emitter.value(format!("extractvalue {} {value}, 1", emitter.ty(result)));
+            emitter.instruction(format!("store ptr {data}, ptr %out"));
+            let pointer =
+                emitter.value("getelementptr inbounds %tz.abi.buffer, ptr %out, i32 0, i32 1");
+            emitter.instruction(format!("store i64 {length}, ptr {pointer}"));
+            emitter.instruction("ret void");
+        } else if crate::abi::tensor_owned(result, &module.types()).is_some() {
+            let shape_slot = emitter.field_slot(result, 0);
+            let data_slot = emitter.field_slot(result, 1);
+            let shape_arr = emitter.value(format!(
+                "extractvalue {} {value}, {shape_slot}",
+                emitter.ty(result)
+            ));
+            let data_arr = emitter.value(format!(
+                "extractvalue {} {value}, {data_slot}",
+                emitter.ty(result)
+            ));
+            let data_ptr = emitter.value(format!("extractvalue %tz.array {data_arr}, 0"));
+            let data_len = emitter.value(format!("extractvalue %tz.array {data_arr}, 1"));
+            let shape_ptr = emitter.value(format!("extractvalue %tz.array {shape_arr}, 0"));
+            let rank = emitter.value(format!("extractvalue %tz.array {shape_arr}, 1"));
+            emitter.instruction(format!("store ptr {data_ptr}, ptr %out, align 8"));
+            let len_out = emitter
+                .value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 1");
+            emitter.instruction(format!("store i64 {data_len}, ptr {len_out}, align 8"));
+            let rank_out = emitter
+                .value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 2");
+            emitter.instruction(format!("store i64 {rank}, ptr {rank_out}, align 8"));
+            let shape_out = emitter
+                .value("getelementptr inbounds { ptr, i64, i64, ptr }, ptr %out, i32 0, i32 3");
+            emitter.instruction(format!("store ptr {shape_ptr}, ptr {shape_out}, align 8"));
+            emitter.instruction("ret void");
+        } else if matches!(result, Type::Record(..)) {
+            emitter.write_host_record(result, &value, "%out");
+            emitter.instruction("ret void");
+        } else if *result == Type::Unit {
+            emitter.instruction("ret void");
+        } else if crate::abi::nullable(result, &module.types()).is_some() {
+            let c_ptr = emitter.nullable_to_c(result, &value);
+            emitter.instruction(format!("ret ptr {c_ptr}"));
+        } else {
+            let value = emitter.encode_host_scalar(result, &value);
+            emitter.instruction(format!("ret {} {value}", abi_type(result)));
+        }
+        let viewed_result = crate::abi::c_view(result, &module.types());
+        if out_result(&viewed_result) {
+            "void".to_owned()
+        } else {
+            abi_type(&viewed_result)
+        }
     };
     let name = match kind {
         WrapperKind::Export => format!("tz_{}", function.name),
@@ -1316,7 +1902,10 @@ pub(super) fn wrapper(
             unreachable!("handled above")
         }
     };
-    let definition = emitter.auxiliary(&format!("{result} @{name}({})", parameters.join(", ")));
+    let definition = emitter.auxiliary(&format!(
+        "{result_llvm_ret} @{name}({})",
+        parameters.join(", ")
+    ));
     match kind {
         WrapperKind::Export => definition.replacen("define internal ", "define ", 1),
         WrapperKind::Callback => definition,

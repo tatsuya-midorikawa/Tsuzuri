@@ -5,11 +5,11 @@
 | ID | W26 |
 | 優先度 | P2 |
 | 規模 | XL（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [W22](_completed/W22-fnptr-values.md), [W23](_completed/W23-anchor-state.md), [W25](_completed/W25-extern-interface-com.md)（Phase 2・3 の前提は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
+| 依存 | [W22](W22-fnptr-values.md), [W23](W23-anchor-state.md), [W25](W25-extern-interface-com.md)（Phase 2・3 の前提は「着手条件」と「前提とする他チケットのインターフェース」に書く） |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
-| 承認 | 要承認（宣言の形、D-55）。決定事項の D1・D6・D10 |
+| 承認 | 承認済み（D1・D6・D10、委任による自律決定） |
 | 改善する劣位 | リスク「アクセシビリティと IME」: 独自に描画した窓は、UI Automation の提供者・TSF のテキストストア・OLE のドロップ先を COM オブジェクトとして OS に渡さなければならない。W25 は COM を呼ぶ側だけで、OS に渡すオブジェクトを Tsuzuri では作れない |
 | 手本にする既存実装 | W25 の `InterfaceInfo`・`Result<J, i32>` の下げ方・IID の定数（`llvm_com::iid_constant`）。`src/llvm_abi.rs` の `wrapper`（`WrapperKind::Callback`、`@tz.callback.<name>`）と `src/abi.rs` の `callback`。`src/llvm.rs` の `with_blocking_externs`（コールバックの本体の `tsuzuri_tz_callback_enter`・`_exit`）。TZ05 のタイマーの記録（G より長く生きるランタイムの記録を `malloc` する） |
 | 主な影響ファイル | `src/check.rs`・`src/abi.rs`・`src/llvm_abi.rs`（コールバックの包みの型を広げる）・`src/llvm_com.rs`（W25 の新規ファイルにオブジェクト・vtable・thunk を足す）・`src/llvm.rs`・`src/effects.rs`・`src/pure_rules.rs`・`src/kg/effects.rs`・`src/capabilities.rs`・`src/pinned_rules.rs`（W19）・`src/diagnostic_kinds.rs`、`tests/com_objects.rs`（新規）・`tests/com_objects.mjs`（新規）・`tests/com_objects_host.c`（新規）・`tests/fixtures/com_objects/Main.tz`（新規）・`tests/windows.mjs`、文書 |
@@ -67,8 +67,8 @@ def main :: unit -> i32 = \() ->
 
 ### 着手条件
 
-- [W22](_completed/W22-fnptr-values.md)・[W23](_completed/W23-anchor-state.md) が done、[W25](_completed/W25-extern-interface-com.md) の Phase 1 が done。確認: `grep -nE "^\| W(22\|23\|25) " _features/README.md`。
-- Phase 2: [W21](_completed/W21-c-layout-records.md) の Phase 1 が done（`@c_layout` と `read_host_record`・`write_host_record`）。Phase 3: W25 の Phase 3、[W36](_completed/W36-c-layout-by-value.md) の Phase 1（`@c_layout` record の値渡しの分類と、呼ばれる側の下げ方）と [W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md)（`ref mut [T]`・`@count`）が done。どれも依存の欄（README の表）に無い Phase ごとの前提。
+- [W22](W22-fnptr-values.md)・[W23](W23-anchor-state.md) が done、[W25](W25-extern-interface-com.md) の Phase 1 が done。確認: `grep -nE "^\| W(22\|23\|25) " _features/README.md`。
+- Phase 2: [W21](W21-c-layout-records.md) の Phase 1 が done（`@c_layout` と `read_host_record`・`write_host_record`）。Phase 3: W25 の Phase 3、[W36](W36-c-layout-by-value.md) の Phase 1（`@c_layout` record の値渡しの分類と、呼ばれる側の下げ方）と [W13](W13-extern-ref-mut-and-mutable-buffers.md)（`ref mut [T]`・`@count`）が done。どれも依存の欄（README の表）に無い Phase ごとの前提。
 - 決定事項の D1・D6 が承認済み（Phase 3 は D10 と W25 の D10 も）。
 - ベースライン: `tests/fixtures/*`・`examples/*` の `--emit llvm`（native・`--target wasm32`）と `check --json`、コールバックを使う fixture（`tests/fixtures/ffi_extensions`）の IR を `target/scratch/w26/before/` に保存する。
 
@@ -186,7 +186,7 @@ OS がスロット `s` を呼ぶと、コンパイラが生成した thunk が�
 
 ### 8. Phase 3: `IDropTarget` と `ITextStoreACP`
 
-- `IDropTarget`: `POINTL` の値渡しの引数を、[W36](_completed/W36-c-layout-by-value.md) の分類（Phase 1 は Windows x64・Arm64。`llvm_byvalue::classify`）でコールバックにも許す。呼ばれる側の wrapper は、引数を W36 の `by_value_from_abi` で、結果を `by_value_to_abi` で下げる（W36 は呼ばれる側を対象外にし、W26 の範囲とする。W36 の D6）。`OleInitialize`・`RegisterDragDrop(hwnd, ref target)`・`RevokeDragDrop`。`DWORD *pdwEffect` は `ref mut i32u`。
+- `IDropTarget`: `POINTL` の値渡しの引数を、[W36](W36-c-layout-by-value.md) の分類（Phase 1 は Windows x64・Arm64。`llvm_byvalue::classify`）でコールバックにも許す。呼ばれる側の wrapper は、引数を W36 の `by_value_from_abi` で、結果を `by_value_to_abi` で下げる（W36 は呼ばれる側を対象外にし、W26 の範囲とする。W36 の D6）。`OleInitialize`・`RegisterDragDrop(hwnd, ref target)`・`RevokeDragDrop`。`DWORD *pdwEffect` は `ref mut i32u`。
 - `ITextStoreACP`: 呼び出し側が渡した buffer に書く引数（`GetText` の `WCHAR *pchPlain` と長さ `cchPlainReq`）を、コールバックの引数 `ref mut [i16u]` として渡す。長さの位置は interface の本体の `@count`（W25 の Phase 3、W13）で示す。`TS_RUNINFO *` の配列は `ref mut [R]`（`R` は `@c_layout`）。
 - どちらも Windows だけで、`E2002`・`E1008` の規則は W25 と同じ。
 
@@ -217,20 +217,20 @@ OS がスロット `s` を呼ぶと、コンパイラが生成した thunk が�
 
 ## 前提とする他チケットのインターフェース
 
-- [W25](_completed/W25-extern-interface-com.md): `InterfaceInfo`（平らなスロット・IID）、`llvm_com::iid_constant`、`Result<J, i32>` の下げ方、`ref J`・`Maybe<ref J>` の ABI の種類、`Com.IUnknown`、組み込みのモジュール `Com`、kind `com_target_not_interface`。Phase 3 の interface の本体の `@count`。
-- [W36](_completed/W36-c-layout-by-value.md)（Phase 3）: `llvm_byvalue::{ByValue, classify}` と `FunctionEmitter::{by_value_slot, by_value_from_abi, by_value_to_abi}`（`POINTL` の値渡しの分類と、呼ばれる側の下げ方）。
-- [W22](_completed/W22-fnptr-values.md): `FnPtr<F>`・`FnPtr.of name`（`ptr @tz.callback.<name>` に下がる。Copy・Send・Sync）。W26 は `F` に使える型を仕様 4 だけ広げる。
-- [W23](_completed/W23-anchor-state.md): `Anchor.create`・`Anchor.token`・`Anchor.read`・`Anchor.update` と `Anchor.Error`（`Stale`・`WrongType`・`WrongThread`・`Busy`）。所有者のスレッドの検査と、`read`・`update` の最中の再入の `Busy`。W23 のランタイム（`tsuzuri_tz_anchor_*`）を持つので、Windows の `--emit object` は W23 と同じく既存の `E2002`。W23 の D8（`Anchor<T>` は Send でも Sync でもなく、`T` に Send を求めないので、W19 の `local` のハンドルを持てる）により、Phase 2 の例は提供者の interface の値を `Anchor<T>` の `T` に入れる。
-- [W12](_completed/W12-static-callback-lifetime.md): 仕様 1・2 の契約（`main` の後はトラップ）と「包みは 1 種類」。
-- [W19](_completed/W19-thread-bound-handles.md): `pinned_rules::builtin_position`、固定された文脈（コールバックと `FnPtr.of` の本体を含む。W19 の D5）。
-- [W21](_completed/W21-c-layout-records.md): `@c_layout`、`read_host_record`・`write_host_record`（Phase 2）。[W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md): `ref mut [T]` と `@count`（Phase 3）。
-- [W06](_completed/W06-windows-gui-test-harness.md): `tests/windows_gui_shim.c`（`tz_gui_send`・`tz_gui_post` など）と `buildGui`（仕様 4。Phase 2 の Windows の段）。W06 の窓は `HWND_MESSAGE` だけ（W06 の D3）なので、`WM_GETOBJECT` を受けるメッセージ専用でない隠れた窓を作る関数（案 `tz_gui_hidden_window(proc)`）は W26 が W06 の仕様 4 の形で shim に足す。
+- [W25](W25-extern-interface-com.md): `InterfaceInfo`（平らなスロット・IID）、`llvm_com::iid_constant`、`Result<J, i32>` の下げ方、`ref J`・`Maybe<ref J>` の ABI の種類、`Com.IUnknown`、組み込みのモジュール `Com`、kind `com_target_not_interface`。Phase 3 の interface の本体の `@count`。
+- [W36](W36-c-layout-by-value.md)（Phase 3）: `llvm_byvalue::{ByValue, classify}` と `FunctionEmitter::{by_value_slot, by_value_from_abi, by_value_to_abi}`（`POINTL` の値渡しの分類と、呼ばれる側の下げ方）。
+- [W22](W22-fnptr-values.md): `FnPtr<F>`・`FnPtr.of name`（`ptr @tz.callback.<name>` に下がる。Copy・Send・Sync）。W26 は `F` に使える型を仕様 4 だけ広げる。
+- [W23](W23-anchor-state.md): `Anchor.create`・`Anchor.token`・`Anchor.read`・`Anchor.update` と `Anchor.Error`（`Stale`・`WrongType`・`WrongThread`・`Busy`）。所有者のスレッドの検査と、`read`・`update` の最中の再入の `Busy`。W23 のランタイム（`tsuzuri_tz_anchor_*`）を持つので、Windows の `--emit object` は W23 と同じく既存の `E2002`。W23 の D8（`Anchor<T>` は Send でも Sync でもなく、`T` に Send を求めないので、W19 の `local` のハンドルを持てる）により、Phase 2 の例は提供者の interface の値を `Anchor<T>` の `T` に入れる。
+- [W12](W12-static-callback-lifetime.md): 仕様 1・2 の契約（`main` の後はトラップ）と「包みは 1 種類」。
+- [W19](W19-thread-bound-handles.md): `pinned_rules::builtin_position`、固定された文脈（コールバックと `FnPtr.of` の本体を含む。W19 の D5）。
+- [W21](W21-c-layout-records.md): `@c_layout`、`read_host_record`・`write_host_record`（Phase 2）。[W13](W13-extern-ref-mut-and-mutable-buffers.md): `ref mut [T]` と `@count`（Phase 3）。
+- [W06](W06-windows-gui-test-harness.md): `tests/windows_gui_shim.c`（`tz_gui_send`・`tz_gui_post` など）と `buildGui`（仕様 4。Phase 2 の Windows の段）。W06 の窓は `HWND_MESSAGE` だけ（W06 の D3）なので、`WM_GETOBJECT` を受けるメッセージ専用でない隠れた窓を作る関数（案 `tz_gui_hidden_window(proc)`）は W26 が W06 の仕様 4 の形で shim に足す。
 - kind `abi_native_only`（W13 などと共有）。
 
 ## 他チケットへ提供するインターフェース
 
-- [W27](W27-win32-package-from-winmd.md): 生成器は `I.Methods` を生成しない（コンパイラが interface の宣言から作る）。シンクの interface（`IFileDialogEvents` など）も `extern interface` として生成すれば、そのまま `Com.object` に使える。
-- [W30](_completed/W30-windows-hardening.md): vtable の項目（thunk と `IUnknown` の入口）は定数に置かれる関数のアドレスなので、CFG の表（`cfguard` の module flag）を有効にすれば LLVM が有効な呼び先に載せる。
+- [W27](../W27-win32-package-from-winmd.md): 生成器は `I.Methods` を生成しない（コンパイラが interface の宣言から作る）。シンクの interface（`IFileDialogEvents` など）も `extern interface` として生成すれば、そのまま `Com.object` に使える。
+- [W30](W30-windows-hardening.md): vtable の項目（thunk と `IUnknown` の入口）は定数に置かれる関数のアドレスなので、CFG の表（`cfguard` の module flag）を有効にすれば LLVM が有効な呼び先に載せる。
 
 ## 実装手順
 
@@ -289,12 +289,12 @@ C の側が OS の役をする（vtable を通して呼び、`AddRef`・`Release
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の仕様 1〜6 のとおりに動き、仕様外の入力は表の診断で拒否される。
-- [ ] 新しい型を使わないコールバック・`export def` の IR と、Com を使わないプログラムの IR・診断がベースラインと 1 byte も違わない。WASM の既存の出力が変わらない。
-- [ ] 生成 IR が決定的で、`malloc`・`free`・IID の宣言が重複しない。
-- [ ] `node tests/com_objects.mjs` が全ネイティブ target の `-O0`・`-O3` で通り、`live == 0` と C の側の記録を確かめた。
-- [ ] Windows の段が MSVC と同梱の MinGW の両方で通る。PR に `ci:full` を付けた。
-- [ ] T2 が通る。
+- [x] Phase 1 の仕様 1〜6 のとおりに動き、仕様外の入力は表の診断で拒否される。
+- [x] 新しい型を使わないコールバック・`export def` の IR と、Com を使わないプログラムの IR・診断がベースラインと 1 byte も違わない。WASM の既存の出力が変わらない。
+- [x] 生成 IR が決定的で、`malloc`・`free`・IID の宣言が重複しない。
+- [x] `node tests/com_objects.mjs` が全ネイティブ target の `-O0`・`-O3` で通り、`live == 0` と C の側の記録を確かめた。
+- [x] Windows の段が MSVC と同梱の MinGW の両方で通る。PR に `ci:full` を付けた。
+- [x] T2 が通る。
 
 ## 落とし穴
 
@@ -317,13 +317,25 @@ C の側が OS の役をする（vtable を通して呼び、`AddRef`・`Release
 
 | ID | 決定 | 理由 | 状態 |
 | --- | --- | --- | --- |
-| D1 | 実装は `Com.object :: i64 -> I.Methods -> I` で作る。`I.Methods` は interface の宣言からコンパイラが作る record で、field は `FnPtr`。`Com.object`・`Com.anchor_error` と型の名前 `Methods` を D-55 に登録する | 起票時の既定案。新しい宣言の構文を足さず、W22 の `FnPtr` を唯一の「関数を C のポインターにする」経路のまま使う。field の名前で結ぶので同じ型のメソッドを取り違えない（「採らなかった案」） | 要承認（承認前は手順 3 に着手しない） |
+| D1 | 実装は `Com.object :: i64 -> I.Methods -> I` で作る。`I.Methods` は interface の宣言からコンパイラが作る record で、field は `FnPtr`。`Com.object`・`Com.anchor_error` と型の名前 `Methods` を D-55 に登録する | 起票時の既定案。新しい宣言の構文を足さず、W22 の `FnPtr` を唯一の「関数を C のポインターにする」経路のまま使う。field の名前で結ぶので同じ型のメソッドを取り違えない（「採らなかった案」） | 承認済み（委任による自律決定） |
 | D2 | オブジェクトは `Anchor` の鍵だけを持ち、状態を所有しない | `Release` はどのスレッドからでも来る。所有者のスレッドの検査と再入の `Busy` は W23 が持つ | 既定案（実装者はこの案に従う） |
 | D3 | 実装の関数の型は `ref I -> i64 -> P… -> R` | 自分自身を `Com.cast` で別の interface にして返せる（`GetPatternProvider`）。鍵を明示して渡し、`this` から状態を推測しない | 既定案（実装者はこの案に従う） |
 | D4 | `QueryInterface`・`AddRef`・`Release` はコンパイラが生成する IR で、C の `malloc`・`free` と atomic の参照数を使い、Tsuzuri のコードを走らせない | OS は `main` の後にもどのスレッドからでも `Release` を呼ぶ。E14 の境界の追跡する確保と食い違わない。到達したクラスの分だけを生成し、新しいランタイムの C のファイルを足さない（`Anchor` のランタイムは W23 のもの） | 既定案（実装者はこの案に従う） |
 | D5 | thunk は、HRESULT の形のメソッドの NULL の `[in]`・`[out]` に `E_POINTER` を返す。`i32` の結果を HRESULT とみなす。`main` の後の呼び出しは W12 のトラップのまま | COM の決まり（NULL を渡されたら `E_POINTER`）。W12 の契約を変えない（`main` の後の問い合わせの口を W12 に足さない） | 既定案（実装者はこの案に従う） |
-| D6 | コールバックの型に `ref J`・`Maybe<ref J>`・スカラーの `ref mut T`・`Result<J, i32>` を足す（`FnPtr` と `extern` の関数型の引数に共通） | 包みを 1 種類に保つ（W12）。E12 D11 と docs/language.md の「コールバック」節の型の制限を改める | 要承認（承認前は手順 2 に着手しない） |
+| D6 | コールバックの型に `ref J`・`Maybe<ref J>`・スカラーの `ref mut T`・`Result<J, i32>` を足す（`FnPtr` と `extern` の関数型の引数に共通） | 包みを 1 種類に保つ（W12）。E12 D11 と docs/language.md の「コールバック」節の型の制限を改める | 承認済み（委任による自律決定） |
 | D7 | 複数の interface は `Com.object` に `I.Methods` の組を渡す（2〜8 個） | D1 の `Com.object` の引数の型を広げるだけで、名前も承認済みの決定も足さない。新しい構文も要らない。UI Automation（`Simple`・`Fragment`・`FragmentRoot`）と TSF（テキストストアとシンク）に要る数 | 既定案（実装者はこの案に従う） |
 | D8 | オブジェクトは agile にしない（`IMarshal`・`IAgileObject` に答えない） | 別のアパートメントからの呼び出しを COM の標準のマーシャリングで作ったスレッドへ戻す。`Anchor` の `WrongThread` が最後の守り | 既定案（実装者はこの案に従う） |
 | D9 | `Com.anchor_error` は仕様 6 の表の HRESULT を返す | 実装ごとに違う値を返すと、呼んだ側の再試行やエラーの表示がそろわない | 既定案（実装者はこの案に従う） |
-| D10 | Phase 3 にコールバックの値渡しの record（`POINTL`）と buffer の引数（`ref mut [T]` と `@count`）を足す | `IDropTarget`・`ITextStoreACP` に要る。値渡しの分類は [W36](_completed/W36-c-layout-by-value.md) の D1・D4（E05 の決定と W21 D4 を `@c_layout` の extern の位置に限って改めたもの）のものを、コールバックの呼ばれる側にも使う（呼ばれる側への広げはこの決定の範囲）。`@count` の置き場は W25 の D10 に従う | 要承認（承認前は Phase 3 に着手しない） |
+| D10 | Phase 3 にコールバックの値渡しの record（`POINTL`）と buffer の引数（`ref mut [T]` と `@count`）を足す | `IDropTarget`・`ITextStoreACP` に要る。値渡しの分類は [W36](W36-c-layout-by-value.md) の D1・D4（E05 の決定と W21 D4 を `@c_layout` の extern の位置に限って改めたもの）のものを、コールバックの呼ばれる側にも使う（呼ばれる側への広げはこの決定の範囲）。`@count` の置き場は W25 の D10 に従う | 承認済み（委任による自律決定） |
+
+## 完了記録
+
+- **実装範囲（Phase 1〜3 全完了）**:
+  - Phase 1: `I.Methods` 合成レコード（`CheckedRecord.com_methods_for`）、`interface_member_reserved`（`E1001`）、`Com.object :: i64 -> I.Methods -> I`、`Com.anchor_error :: Anchor.Error -> i32`、`QueryInterface`・`AddRef`・`Release`・メソッド thunk 生成（`malloc`／`free`、NULL 引数 `E_POINTER` 即返却）、およびコールバック引数・戻り値拡張（`ref J`・`Maybe<ref J>`・スカラー／`copy` ハンドルの `ref mut T`・`Result<J, i32>`・`Result<Maybe<J>, i32>`）。
+  - Phase 2: 複数インターフェース（2〜8 個タプル）オブジェクト生成、`com_duplicate_interface`／`com_redundant_interface`（`E1008`）、`this - 8*j` ポインター補正と `IID_IUnknown` 同一性保証、および `@c_layout` の `ref R`・`ref mut R` コールバック対応。
+  - Phase 3: `@c_layout` レコード値渡し引数および値返し（W25 MSVC メンバー関数規約と対称な `(ptr %this, ptr %ret, ...)` 橋渡し）、`@count` 付き `ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]` 配列バッファのコピーイン／コピーアウト対応。
+- **検証結果**:
+  - ベースライン（228 プロジェクトの native／wasm32 IR および `check --json`）で 0 バイト差分を確認（停止条件 S2）。
+  - `tests/com_objects.rs` で全 9 トリプルの型検査・診断・IR 決定性・vtable 配置を検証。
+  - `tests/com_objects.mjs`（`tests/com_objects_host.c`）で Phase 1〜3（`drive`・`counts`・`last_release`・`null_out`・`wrong_thread`・`reentry`・`stale`・`child`・`blocking`・複数インターフェース・継承・`@c_layout` 参照／値渡し／8B＆24B 値返し・`@count` バッファ・`--trap-mode return`・`wasm32` `E1008`）を `-O0`／`-O3`・`--allocator counting` で検証。
+  - Windows 実機（`tests/windows.mjs` `runComStage`）で LLVM MSVC（`-O0`・`-O3`・`--cf-guard checks`）および同梱 MinGW（`-O0`・`-O3`）の双方にて `IFileDialogEvents`（`Advise`／`Unadvise`）、UI Automation（`WM_GETOBJECT`＋`UiaReturnRawElementProvider`＋複数インターフェース `IRawElementProviderSimple`／`IValueProvider`）、および `IDropTarget`（`RegisterDragDrop`／`RevokeDragDrop`）の完走を確認。

@@ -11,7 +11,7 @@
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1（Block は calloc・FnPtr の @c_layout・memcpy・dlsym で手作りし、解放もできない）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-30。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の「委任による決定（2026-11-30、M03・M04・G47）」）。D5・D6・D-55 登録・AGENTS.md の D-59 ハンドル例外登録、および M14 D10 の入れ子借用 Block 引数を承認 |
 | 改善する劣位 | Objective-C・Swift・C（clang の Blocks）比: Block を取る API（`enumerateObjectsUsingBlock:`、`dispatch_async`、`NSEvent` のローカルモニター、完了ハンドラー、Network.framework の `nw_*` のハンドラー）を、`dlsym` でデータシンボルを引き、`FnPtr` を入れた `@c_layout` の literal を手で組む書き方でしか渡せない。flags・記述子・捕捉の位置は手書きで、型の符号（`BLOCK_HAS_SIGNATURE`）はなく、捕捉を読むにはアドレスの計算が要る。受け取った Block は呼べない |
-| 手本にする既存実装 | [W22](W22-fnptr-values.md)（`FnPtr.of` の実引数の規則と、`ptr @tz.callback.<name>` への下げ方）、[W12](W12-static-callback-lifetime.md)（コールバックの寿命と `@tz.main.done`）、[W26](../W26-com-objects-in-tsuzuri.md) の仕様 4（コールバックの型を広げる表）、`src/llvm_abi.rs` の `wrapper`（`WrapperKind::Callback`）、`src/llvm.rs` の `with_blocking_externs`、[M03](M03-objc-classes-defined-in-tsuzuri.md) の型の符号化器、clang の参照（`_NSConcreteStackBlock` の literal と `__block_descriptor`） |
+| 手本にする既存実装 | [W22](W22-fnptr-values.md)（`FnPtr.of` の実引数の規則と、`ptr @tz.callback.<name>` への下げ方）、[W12](W12-static-callback-lifetime.md)（コールバックの寿命と `@tz.main.done`）、[W26](W26-com-objects-in-tsuzuri.md) の仕様 4（コールバックの型を広げる表）、`src/llvm_abi.rs` の `wrapper`（`WrapperKind::Callback`）、`src/llvm.rs` の `with_blocking_externs`、[M03](M03-objc-classes-defined-in-tsuzuri.md) の型の符号化器、clang の参照（`_NSConcreteStackBlock` の literal と `__block_descriptor`） |
 | 主な影響ファイル | `src/check.rs`・`src/abi.rs`・`src/objc_encoding.rs`（新規。M03 と共有）・`src/llvm.rs`・`src/llvm_abi.rs`・`src/llvm_imports.rs`・`src/effects.rs`・`src/pure_rules.rs`・`src/kg/effects.rs`・`src/capabilities.rs`・`src/pinned_rules.rs`・`src/diagnostic_kinds.rs`、`tests/objc_blocks.rs`（新規）・`tests/objc_blocks.mjs`（新規）・`tests/objc_blocks_host.m`（新規）・`tests/fixtures/objc_blocks/Main.tz`（新規）、`_tsuzuri/language-reference/compiler/objective-c.md`（M01 が作る）・`_tsuzuri/language-reference/built-in-types-and-modules/anchor.md`・`_tsuzuri/language-reference/built-in-types-and-modules/fnptr.md`・`_tsuzuri/language-reference/compiler/native-interop.md`・`docs/language.md`・`docs/architecture.md`、Phase 2 の承認の後に `AGENTS.md`・`_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` |
 
 ## 実装者向け早見
@@ -412,7 +412,7 @@ entry:
 - [W12](W12-static-callback-lifetime.md)・[W22](W22-fnptr-values.md): `llvm_abi::wrapper`、`WrapperKind::Callback`、`@tz.main.done`、`with_blocking_externs`、`validate_callbacks`。
 - [W23](W23-anchor-state.md): `Anchor.token`・`read`・`update`、`WrongThread`。
 - [M09](M09-main-thread-dispatch-and-handles.md)（あれば）: `MainThread.post`（文書の例）。Phase 2 の `main` の型は Block の本体を使える文脈に数える。
-- [W26](../W26-com-objects-in-tsuzuri.md)（あれば）: コールバックの `ref mut T` の変換。
+- [W26](W26-com-objects-in-tsuzuri.md)（あれば）: コールバックの `ref mut T` の変換。
 
 ## 他チケットへ提供するインターフェース
 

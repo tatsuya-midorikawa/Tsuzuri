@@ -2704,7 +2704,9 @@ fn emit_program_in_sections(
             let Type::Record(id, _) = ty else {
                 unreachable!()
             };
-            module.records[*id].origin == ModuleOrigin::User || named.contains(ty)
+            (module.records[*id].origin == ModuleOrigin::User
+                && module.records[*id].com_methods_for.is_none())
+                || named.contains(ty)
         })
         .chain(
             named

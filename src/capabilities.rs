@@ -760,6 +760,7 @@ pub fn analyze_with_limits(
                             crate::check::Builtin::ComClone
                                 | crate::check::Builtin::ComCast
                                 | crate::check::Builtin::ComCreate
+                                | crate::check::Builtin::ComObject
                         )
                         .then_some(instance.builtin.name());
                         let mut named = false;

@@ -137,7 +137,7 @@ pub(crate) enum Eightbyte {
 }
 
 impl Eightbyte {
-    fn ty(self) -> String {
+    pub(crate) fn ty(self) -> String {
         match self {
             Self::Integer(bits) => format!("i{bits}"),
             Self::Double => "double".into(),
@@ -596,6 +596,84 @@ pub(crate) fn validate(
                     ),
                 });
             }
+        }
+    }
+    // W26 Phase 3: validate `@c_layout` by-value parameters/results on reachable `FnPtr.of` /
+    // callback targets and COM object methods.
+    let mut cb_targets: std::collections::BTreeMap<usize, Span> = std::collections::BTreeMap::new();
+    for &id in reachable {
+        let function = &module.functions[id];
+        let mut stack = vec![&function.body];
+        while let Some(expr) = stack.pop() {
+            if let TypedExprKind::Call(callee, args) = &expr.kind
+                && matches!(
+                    &callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == crate::check::Builtin::FnPtrOf
+                )
+                && let Some(mut arg) = args.first()
+            {
+                while let TypedExprKind::Cast(inner) = &arg.kind {
+                    arg = inner;
+                }
+                if let TypedExprKind::Function(FunctionRef::User(target_id)) = &arg.kind {
+                    cb_targets.entry(*target_id).or_insert(expr.span);
+                }
+            } else if let TypedExprKind::HostCall(import, args) = &expr.kind
+                && import.callbacks
+            {
+                for mut arg in args {
+                    while let TypedExprKind::Cast(inner) = &arg.kind {
+                        arg = inner;
+                    }
+                    if let TypedExprKind::Function(FunctionRef::User(target_id)) = &arg.kind {
+                        cb_targets.entry(*target_id).or_insert(arg.span);
+                    }
+                }
+            }
+            stack.extend(expr.children());
+        }
+    }
+    for (cb_id, use_span) in cb_targets {
+        let cb = &module.functions[cb_id];
+        let refused = cb
+            .signature
+            .parameters
+            .iter()
+            .map(|ty| (ty, false))
+            .chain([(&cb.signature.result, true)])
+            .filter(|(ty, _)| crate::abi::c_layout_record(ty, &types))
+            .find_map(|(ty, result)| {
+                let reason = if wasm {
+                    Some(Unsupported::Wasm)
+                } else {
+                    CLayoutLeaves::of(ty, module)
+                        .and_then(|layout| classify(&layout, platform, result).err())
+                };
+                reason.map(|reason| (ty, result, reason))
+            });
+        if let Some((ty, result, reason)) = refused {
+            let qualified = ty.display(&types);
+            let record = qualified.rsplit('.').next().unwrap_or(&qualified);
+            let verb = if result { "returns" } else { "takes" };
+            return Err(match reason {
+                Unsupported::Wasm => Diagnostic::of(
+                    DiagnosticKind::AbiNativeOnly,
+                    format!(
+                        "callback '{}' {verb} the '@c_layout' record '{record}' by value, which only native targets support; build for a native target",
+                        cb.name
+                    ),
+                    use_span,
+                ),
+                Unsupported::Target => Diagnostic::of(
+                    DiagnosticKind::AbiRecordByValueTarget,
+                    format!(
+                        "callback '{}' {verb} the '@c_layout' record '{record}' by value, which requires records aligned to at most 8 bytes",
+                        cb.name
+                    ),
+                    use_span,
+                ),
+            });
         }
     }
     Ok(())

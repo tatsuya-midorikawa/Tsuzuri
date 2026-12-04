@@ -816,7 +816,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             None,
         ),
         ComCast | ComCreate => facts(Some(Effect::Extern), false, true, false, false, false, None),
-        ComIid => facts(None, false, false, false, false, false, None),
+        ComObject => facts(Some(Effect::Extern), true, true, false, false, false, None),
+        ComIid | ComAnchorError => facts(None, false, false, false, false, false, None),
         // W23: `Anchor` stores and borrows values in the runtime's anchor table.
         AnchorCreate | AnchorCreateShared => {
             facts(Some(Effect::Atomic), true, true, false, false, false, None)

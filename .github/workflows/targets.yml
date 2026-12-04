@@ -242,6 +242,7 @@ jobs:
           node tests/c_layout.mjs target/release/tsuzuri
           node tests/c_layout_by_value.mjs target/release/tsuzuri
           node tests/com_interfaces.mjs target/release/tsuzuri
+          node tests/com_objects.mjs target/release/tsuzuri
       - name: Language conformance suite
         if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |

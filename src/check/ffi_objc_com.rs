@@ -610,7 +610,9 @@ pub(in crate::check) fn validate_callbacks(module: &CheckedModule) -> Result<(),
                 if crate::abi::reaches_objc(&expression.ty, &types) {
                     return Err(objc_position(expression.span));
                 }
-                if crate::abi::reaches_com(&expression.ty, &types) {
+                if crate::abi::reaches_com(&expression.ty, &types)
+                    && !crate::abi::fnptr(&expression.ty, &types)
+                {
                     return Err(com_position(expression.span));
                 }
                 if !crate::abi::fnptr(&expression.ty, &types) {
@@ -2690,9 +2692,10 @@ pub(in crate::check) fn validate_objc_member(
                 check.selector_span,
             ));
         }
-        let buffers = parameters
-            .iter()
-            .any(|parameter| crate::abi::extern_buffer_parameter(parameter, types).is_some());
+        let buffers = parameters.iter().any(|parameter| {
+            crate::abi::extern_buffer_parameter(parameter, types).is_some()
+                || crate::abi::c_layout_array_buffer(parameter, types).is_some()
+        });
         return Err(Diagnostic::of(
             DiagnosticKind::ObjcSelectorArity,
             format!(
@@ -2842,14 +2845,18 @@ pub(in crate::check) fn com_iid_misuse(
     Ok(None)
 }
 
-/// W25: validates `Com.clone`, `Com.cast`, `Com.create` and `Com.iid` call sites and type arguments.
+/// W25/W26: validates `Com.clone`, `Com.cast`, `Com.create`, `Com.iid`, and `Com.object` call sites
+/// and type arguments.
 pub(in crate::check) fn validate_com_builtins(
     functions: &[CheckedFunction],
+    com: &crate::com::ComInterfaces,
     statics: &BTreeMap<usize, StaticData>,
     types: &TypeContext<'_>,
 ) -> Result<(), Diagnostic> {
     let com_builtin = |expr: &TypedExpr| match &expr.kind {
-        TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin.is_com() => {
+        TypedExprKind::Function(FunctionRef::Builtin(instance))
+            if instance.builtin.is_com() && instance.builtin != Builtin::ComAnchorError =>
+        {
             Some(instance.clone())
         }
         _ => None,
@@ -2868,6 +2875,25 @@ pub(in crate::check) fn validate_com_builtins(
                 span,
             ))
         }
+    };
+    let methods_record_iface = |ty: &Type, span: Span| -> Result<String, Diagnostic> {
+        match ty {
+            Type::Record(id, args) if args.is_empty() => {
+                if let Some(iface) = &types.records[*id].com_methods_for {
+                    return Ok(iface.clone());
+                }
+            }
+            _ => {}
+        }
+        Err(Diagnostic::of(
+            DiagnosticKind::ComTargetNotInterface,
+            format!(
+                "'Com.object' requires an 'I.Methods' table (or a tuple of 2 to {} 'I.Methods' tables); {} is not one",
+                crate::com::MAX_COM_OBJECT_INTERFACES,
+                ty.display(types)
+            ),
+            span,
+        ))
     };
     for function in functions {
         let mut pending = vec![&function.body];
@@ -2920,6 +2946,107 @@ pub(in crate::check) fn validate_com_builtins(
                     Builtin::ComIid => {
                         iface_of(&instance.types[0], builtin, expr.span)?;
                     }
+                    Builtin::ComObject => {
+                        let methods_ty = &instance.types[0];
+                        let result_ty = &instance.types[1];
+                        if !methods_ty.contains_unknown() && !result_ty.contains_unknown() {
+                            let mut ifaces: Vec<String> = Vec::new();
+                            let mut method_records: Vec<usize> = Vec::new();
+                            match methods_ty {
+                                Type::Tuple(elems) => {
+                                    if elems.len() > crate::com::MAX_COM_OBJECT_INTERFACES {
+                                        return Err(Diagnostic::of(
+                                            DiagnosticKind::InterfaceLimit,
+                                            format!(
+                                                "'Com.object' supports at most {} interfaces, found {}",
+                                                crate::com::MAX_COM_OBJECT_INTERFACES,
+                                                elems.len()
+                                            ),
+                                            arguments[1].span,
+                                        ));
+                                    }
+                                    if elems.len() < 2 {
+                                        let _ =
+                                            methods_record_iface(methods_ty, arguments[1].span)?;
+                                    }
+                                    for elem in elems {
+                                        let iface = methods_record_iface(elem, arguments[1].span)?;
+                                        let Type::Record(id, _) = elem else {
+                                            unreachable!()
+                                        };
+                                        ifaces.push(iface);
+                                        method_records.push(*id);
+                                    }
+                                }
+                                _ => {
+                                    let iface =
+                                        methods_record_iface(methods_ty, arguments[1].span)?;
+                                    let Type::Record(id, _) = methods_ty else {
+                                        unreachable!()
+                                    };
+                                    ifaces.push(iface);
+                                    method_records.push(*id);
+                                }
+                            }
+                            let mut seen = BTreeSet::new();
+                            for iface in &ifaces {
+                                if !seen.insert(iface.as_str()) {
+                                    return Err(Diagnostic::of(
+                                        DiagnosticKind::ComDuplicateInterface,
+                                        format!("duplicate interface '{iface}' in 'Com.object'"),
+                                        arguments[1].span,
+                                    ));
+                                }
+                            }
+                            for (i, left) in ifaces.iter().enumerate() {
+                                let ancestors = com.ancestors(left);
+                                for (j, right) in ifaces.iter().enumerate() {
+                                    if i != j && ancestors.iter().any(|anc| anc == right) {
+                                        return Err(Diagnostic::of(
+                                            DiagnosticKind::ComRedundantInterface,
+                                            format!(
+                                                "redundant interface '{right}' in 'Com.object': '{left}' already inherits from '{right}'"
+                                            ),
+                                            arguments[1].span,
+                                        ));
+                                    }
+                                }
+                            }
+                            iface_of(result_ty, builtin, expr.span)?;
+                            let expected_iface = Type::Handle(
+                                ifaces[0].clone().into(),
+                                crate::syntax::HandleKind::Interface,
+                            );
+                            if *result_ty != expected_iface {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::TypeMismatch,
+                                    format!(
+                                        "'Com.object' result type '{}' does not match first methods table interface '{}'",
+                                        result_ty.display(types),
+                                        expected_iface.display(types)
+                                    ),
+                                    expr.span,
+                                ));
+                            }
+                            for rec_id in method_records {
+                                for (field_name, field_ty) in &types.records[rec_id].fields {
+                                    if !crate::abi::fnptr(field_ty, types) {
+                                        return Err(Diagnostic::of(
+                                            DiagnosticKind::FnptrSignature,
+                                            format!(
+                                                "method '{field_name}' of '{}' has signature {}, which cannot be implemented as a C callback",
+                                                types.records[rec_id].name,
+                                                field_ty.display(types)
+                                            ),
+                                            arguments[1].span,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        pending.push(&arguments[0]);
+                        pending.push(&arguments[1]);
+                    }
                     _ => unreachable!("is_com lists the built-ins of Com"),
                 }
                 continue;
@@ -2941,6 +3068,149 @@ pub(in crate::check) fn validate_com_builtins(
         }
     }
     Ok(())
+}
+
+/// W26: reserves record IDs and `names.records` entries for each `extern interface`'s synthesized
+/// `I.Methods` record type so declarations can name `I.Methods` in type positions.
+pub(in crate::check) fn register_com_methods_names(base_record_count: usize, names: &mut Names) {
+    if names.com.is_empty() {
+        return;
+    }
+    let entries: Vec<(String, String, Visibility)> = names
+        .com
+        .interfaces
+        .iter()
+        .map(|(qualified, info)| {
+            let module = qualified.rsplit_once('.').map_or("", |(m, _)| m).to_owned();
+            let visibility = if info.public {
+                Visibility::Public
+            } else {
+                Visibility::Private
+            };
+            (qualified.clone(), module, visibility)
+        })
+        .collect();
+    for (offset, (qualified, module, visibility)) in entries.into_iter().enumerate() {
+        let methods_name = format!("{qualified}.Methods");
+        let id = base_record_count + offset;
+        names.records.insert(
+            methods_name.clone(),
+            NameInfo {
+                id,
+                name: methods_name.clone(),
+                module,
+                visibility,
+            },
+        );
+        names.record_arities.push(0);
+        names.record_names.push(methods_name);
+        names.record_lengths.push(Box::default());
+    }
+}
+
+/// W26: resolves every `InterfaceSlot`'s parameter/result types and synthesizes each `I.Methods`
+/// `CheckedRecord` in exact `BTreeMap` order matching `register_com_methods_names`.
+pub(in crate::check) fn synthesize_com_methods_records(
+    names: &mut Names,
+    records: &mut Vec<CheckedRecord>,
+    unions: &[CheckedUnion],
+) {
+    if names.com.is_empty() {
+        return;
+    }
+    let keys: Vec<String> = names.com.interfaces.keys().cloned().collect();
+    // Pass 1: push every synthesized `I.Methods` record shell first so `records.len()` matches
+    // `names.record_names.len()` before Pass 2 inspects method result types (e.g. `Result<I.Methods, i32>`).
+    let mut rec_ids: Vec<(String, usize)> = Vec::with_capacity(keys.len());
+    for qualified in &keys {
+        let info = &names.com.interfaces[qualified];
+        let module = qualified.rsplit_once('.').map_or("", |(m, _)| m);
+        let visibility = if info.public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        };
+        let origin = names.origin(module);
+        let rec_id = records.len();
+        records.push(CheckedRecord {
+            name: format!("{qualified}.Methods"),
+            visibility,
+            origin,
+            parameters: Vec::new(),
+            fields: Vec::new(),
+            span: info.span,
+            user_drop: false,
+            c_layout: None,
+            com_methods_for: Some(qualified.clone()),
+            region_count: 0,
+            field_regions: Vec::new(),
+            exclusive_regions: 0,
+            region_targets: Vec::new(),
+            field_targets: Vec::new(),
+            size: None,
+            recursive: Default::default(),
+        });
+        rec_ids.push((qualified.clone(), rec_id));
+    }
+    // Pass 2: resolve slot signatures and populate each synthesized `I.Methods` record's fields.
+    for (qualified, rec_id) in rec_ids {
+        let info = names.com.interfaces[&qualified].clone();
+        let self_ref = Type::Reference(
+            Box::new(Type::Handle(
+                qualified.clone().into(),
+                crate::syntax::HandleKind::Interface,
+            )),
+            false,
+        );
+        let mut fields = Vec::with_capacity(info.slots.len());
+        let mut resolved_slots = info.slots.clone();
+        {
+            let types = TypeContext { records, unions };
+            for slot in &mut resolved_slots {
+                let takes_nothing = slot.declaration.parameters.len() == 1
+                    && matches!(
+                        slot.declaration.parameters[0].kind,
+                        TypeExprKind::Named(ref name) if name == "unit"
+                    );
+                let param_types: Vec<Type> = if takes_nothing {
+                    Vec::new()
+                } else {
+                    slot.declaration
+                        .parameters
+                        .iter()
+                        .map(|p| resolve_type(p, &slot.module, names).unwrap_or(Type::Error))
+                        .collect()
+                };
+                let result_type = resolve_type(&slot.declaration.result, &slot.module, names)
+                    .unwrap_or(Type::Error);
+                let com_out = crate::abi::com_out_result(&result_type, &types).map(|(k, _)| k);
+                let mut counts: Vec<(usize, CountLength)> = slot
+                    .declaration
+                    .counts
+                    .iter()
+                    .filter_map(|&(pos, len, _)| {
+                        let idx = pos as usize;
+                        (idx >= 1 && idx <= param_types.len()).then_some((idx, len))
+                    })
+                    .collect();
+                counts.sort_by_key(|&(idx, _)| idx);
+                let mut fn_params = Vec::with_capacity(2 + param_types.len());
+                fn_params.push(self_ref.clone());
+                fn_params.push(Type::I64);
+                fn_params.extend(param_types.iter().cloned());
+                let fn_ty =
+                    Type::normalize_fnptr_inner(Type::function(fn_params, result_type.clone()));
+                fields.push((slot.name.clone(), Type::FnPtr(Box::new(fn_ty))));
+                slot.param_types = param_types;
+                slot.result_type = result_type;
+                slot.takes_nothing = takes_nothing;
+                slot.com_out = com_out;
+                slot.counts = counts;
+            }
+        }
+        names.com.interfaces.get_mut(&qualified).unwrap().slots = resolved_slots;
+        records[rec_id].fields = fields;
+    }
 }
 
 /// W25: resolves `extern interface` declarations, checking base chains, cycles, depth/method
@@ -3080,6 +3350,20 @@ pub(in crate::check) fn resolve_com_interfaces(
             let &(anc_mod, anc_decl, _) = &raw[ancestor];
             let is_self = ancestor == &qualified;
             for method in &anc_decl.methods {
+                if method.name.text == "Methods" {
+                    if is_self {
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::InterfaceMemberReserved,
+                            format!(
+                                "method name 'Methods' in extern interface '{}' is reserved for the generated '{}.Methods' table",
+                                iface.name.text, iface.name.text
+                            ),
+                            method.name.span,
+                        ));
+                    }
+                    bad = true;
+                    continue;
+                }
                 if let Some(&first_span) = seen_methods.get(&method.name.text) {
                     if is_self {
                         diagnostics.push(
@@ -3109,6 +3393,11 @@ pub(in crate::check) fn resolve_com_interfaces(
                     module: anc_mod.to_owned(),
                     span: method.name.span,
                     declaration: method.clone(),
+                    param_types: Vec::new(),
+                    result_type: Type::Unit,
+                    takes_nothing: false,
+                    com_out: None,
+                    counts: Vec::new(),
                 };
                 next_slot += 1;
                 if is_self {
@@ -3405,7 +3694,9 @@ pub(in crate::check) fn validate_com_method(
             ));
         }
         let param_ty = &declared_params[p - 1];
-        if crate::abi::extern_buffer_parameter(param_ty, types).is_none() {
+        if crate::abi::extern_buffer_parameter(param_ty, types).is_none()
+            && crate::abi::c_layout_array_buffer(param_ty, types).is_none()
+        {
             return Err(Diagnostic::of(
                 DiagnosticKind::CountNotBuffer,
                 format!(

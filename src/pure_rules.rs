@@ -1340,10 +1340,12 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            200
+            201
         );
         assert!(builtin_impure(Builtin::ObjcWithAutoreleasePool));
         assert!(builtin_impure(Builtin::ObjcLoadWeak));
+        assert!(builtin_impure(Builtin::ComObject));
+        assert!(!builtin_impure(Builtin::ComAnchorError));
         assert!(!builtin_impure(Builtin::ArrayUpdate));
         assert!(!builtin_impure(Builtin::ZUtf8StringLiteral));
         assert!(builtin_impure(Builtin::OsVersion));
