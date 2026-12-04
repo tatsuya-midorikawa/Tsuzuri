@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [G32](G32-repo-kb-and-ticket-brief.md) |
 | 後続 | – |
-| 関連 | [G42](G42-windows-run-results-cleared-early.md), [G43](../G43-reroot-during-recursive-delete.md), [TZ16](TZ16-runtime-test-flakes.md) |
+| 関連 | [G42](G42-windows-run-results-cleared-early.md), [G43](G43-reroot-during-recursive-delete.md), [TZ16](TZ16-runtime-test-flakes.md) |
 | 状態 | done |
 | 起票 | 2026-12-02（`G42` 実証実装におけるボトルネック計測に基づく起票、HEAD `46b84be2`） |
 | 承認 | 不要（開発リポジトリ内部の `scripts/repo-kb/` 抽出規則の拡張であり、コンパイラ・標準ライブラリ・CLI の外部仕様を変更しない） |

@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath as fsRealpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath as fsRealpath, rm, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
@@ -107,7 +107,7 @@ async function host() {
 	const output: string[] = [];
 	const disposable = { dispose() {} };
 	const opened: ((document: Document) => unknown)[] = [];
-	const watchers: { pattern: unknown; changed: ((uri: Uri) => unknown)[] }[] = [];
+	const watchers: { pattern: unknown; changed: ((uri: Uri) => unknown)[]; deleted: ((uri: Uri) => unknown)[] }[] = [];
 	const commands = new Map<string, (...args: unknown[]) => any>();
 	const token = () => ({ isCancellationRequested: false, onCancellationRequested: () => disposable });
 	const controller = {
@@ -134,12 +134,13 @@ async function host() {
 			getConfiguration: () => ({ get: () => undefined }),
 			findFiles: async () => [],
 			saveAll: async () => true,
-			getWorkspaceFolder: () => undefined,
+			// `top` is the workspace folder of the files in it; `workspaceFolders` stays unset, so it gives no root itself.
+			getWorkspaceFolder: (resource: Uri) => core.inRoot(top, resource.fsPath) ? { uri: uri(top) } : undefined,
 			createFileSystemWatcher(pattern: unknown) {
-				const watcher = { pattern, changed: [] as ((uri: Uri) => unknown)[] };
+				const watcher = { pattern, changed: [] as ((uri: Uri) => unknown)[], deleted: [] as ((uri: Uri) => unknown)[] };
 				watchers.push(watcher);
-				const listen = (listener: (uri: Uri) => unknown) => { watcher.changed.push(listener); return disposable; };
-				return { onDidCreate: () => disposable, onDidChange: listen, onDidDelete: () => disposable, dispose() {} };
+				const listen = (listeners: ((uri: Uri) => unknown)[]) => (listener: (uri: Uri) => unknown) => { listeners.push(listener); return disposable; };
+				return { onDidCreate: () => disposable, onDidChange: listen(watcher.changed), onDidDelete: listen(watcher.deleted), dispose() {} };
 			},
 			onDidOpenTextDocument: (listener: (document: Document) => unknown) => { opened.push(listener); return disposable; },
 			onDidChangeWorkspaceFolders: () => disposable,
@@ -238,6 +239,26 @@ async function host() {
 		open(added: Document) {
 			documents.push(added);
 			opened.forEach(listener => listener(added));
+		},
+		/**
+		 * Deletes `removed` (a file, or a folder with what is left in it) and reports it as VS Code does: to the watcher of
+		 * every creation and deletion (`extension.ts`), and to the Test Explorer support's watcher when it is a source.
+		 */
+		async remove(removed: string) {
+			await rm(removed, { recursive: true });
+			for (const watcher of watchers) {
+				if (watcher.pattern === '**' || (watcher.pattern === '**/*.{tz,tt,tc,toml}' && /\.(?:tz|tt|tc|toml)$/.test(removed))) {
+					watcher.deleted.forEach(listener => listener(uri(removed)));
+				}
+			}
+		},
+		/** Runs the timers that are waiting, each once: the pause after the last change of the files has passed. */
+		runTimers() {
+			for (let index = 0; index < timers.length; index++) {
+				const run = timers[index];
+				timers[index] = () => undefined;
+				run();
+			}
 		},
 		/**
 		 * Deletes the package and re-roots the Test Explorer support as the extension does (`reroot` in `extension.ts`):
@@ -498,6 +519,58 @@ test('a clean saved document whose file is unlinked before its folder is removed
 		assert.equal(summary, undefined);
 		const api = await stubbed.activate(testing);
 		assert.deepEqual([...api.clients.keys()], []);
+	} finally { await stubbed.dispose(); }
+});
+
+test('a folder deleted from its contents up, with a clean saved document open in it, gets no client or test root above it at any step (G43)', async () => {
+	const stubbed = await host();
+	const { app, documents, file, files } = stubbed;
+	try {
+		await writeFile(file, 'def x :: i64 = 1\n');
+		Object.assign(documents[0], { isDirty: false, isUntitled: false });
+		const testing = await stubbed.testing();
+		let rerooted = 0;
+		const api = await stubbed.activate({ ...testing, async reroot() { await testing.reroot(); rerooted++; } });
+		assert.deepEqual([...testing.roots.keys()], [app]);
+		assert.deepEqual([...api.clients.keys()], [app]);
+		// `rm -r top/a` unlinks X.tz first. Until the folder goes too, the walk up from the open document ends at top, and
+		// the roots are decided again 300 ms after the deletion: top/a is no root any more, and top does not become one.
+		files.package = false;
+		await stubbed.remove(file);
+		stubbed.runTimers();
+		await until(() => rerooted === 1, 'the roots are decided again after the file was unlinked');
+		assert.deepEqual([...testing.roots.keys()], []);
+		assert.deepEqual([...api.clients.keys()], []);
+		// Then the folder goes: nothing comes back.
+		await stubbed.remove(app);
+		stubbed.runTimers();
+		await until(() => rerooted === 2, 'the roots are decided again after the folder was removed');
+		assert.deepEqual([...testing.roots.keys()], []);
+		assert.deepEqual([...api.clients.keys()], []);
+		assert.deepEqual(stubbed.languageClients.map(client => [client.root, client.stopped]), [[app, true]]);
+		assert.deepEqual(stubbed.output, []);
+	} finally { await stubbed.dispose(); }
+});
+
+test('the test root of a project whose document was closed stays when an unrelated file is deleted (G40 specification 5)', async () => {
+	const stubbed = await host();
+	const { app, top, documents, file } = stubbed;
+	try {
+		await writeFile(file, 'def x :: i64 = 1\n');
+		const unrelated = path.join(top, 'b', 'notes.txt');
+		await writeFile(unrelated, 'Not a source.\n');
+		const testing = await stubbed.testing();
+		let rerooted = 0;
+		await stubbed.activate({ ...testing, async reroot() { await testing.reroot(); rerooted++; } });
+		assert.deepEqual([...testing.roots.keys()], [app]);
+		// The document is closed, so nothing gives the root top/a any more; it still holds a source and is still the root of
+		// the files directly in it.
+		documents.length = 0;
+		await stubbed.remove(unrelated);
+		stubbed.runTimers();
+		await until(() => rerooted === 1, 'the roots are decided again after the unrelated file was deleted');
+		assert.deepEqual([...testing.roots.keys()], [app]);
+		assert.deepEqual(stubbed.output, []);
 	} finally { await stubbed.dispose(); }
 });
 
