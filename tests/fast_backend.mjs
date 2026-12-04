@@ -619,9 +619,18 @@ def main :: unit -> i32 = \\() ->
       assert.deepEqual(wasmCompare(negative, negative, short), neither);
       // The attempts that ended before the one that does not are still compared, by result and by what they wrote:
       // the fifth is the number 0.
-      const fifth = (outcome, wrote) => JSON.stringify({ outcome, wrote });
+      const fifth = (outcome, wrote) => JSON.stringify({ outcome, wrote, stub: false });
       assert.equal(wasmCompare(negative, negativeOther, short).differ, `tz_probe: attempt 5: llvm ${fifth("0", ["write 1 "])} fast ${fifth("1", ["write 1 "])}`);
       assert.equal(wasmCompare(negative, negativeWrites, short).differ, `tz_probe: attempt 5: llvm ${fifth("0", ["write 1 "])} fast ${fifth("0", ["write 1 \u0000\u0000"])}`);
+      // A module that is cut off does not say whether the call it was in reached a stubbed import: with a ratio
+      // that leaves every cut-off undecided, an export that ended beside one that did not is no difference for that.
+      const [stubbed, stubbedNegative] = [probe("stubbed", "never", 0, 0, "env"), probe("stubbed-negative", "negative", 0, 0, "env")];
+      assert.deepEqual(wasmCompare(stubbed, stubbed), { ...agree, stub: true });
+      const beside = wasmCompare(stubbed, stubbedNegative, { ...short, ratio: Infinity });
+      assert.equal(beside.differ, undefined);
+      assert.match(beside.undecided[0], /^tz_probe: fast does not finish within 3000 ms and llvm needed \d+ ms/);
+      assert.equal(beside.stub, true);
+      assert.match(wasmCompare(stubbed, probe("stubbed-other", "never", 0, 0, "tsuzuri_io")).differ, /^tz_probe: llvm /);
     });
 
     step("a wasm32 object and the Clang object that does 128-bit arithmetic agree on the compiler runtime", () => {
@@ -1102,9 +1111,11 @@ function wasmWorker() {
   const started = performance.now();
   for (const make of [(n) => BigInt(n), (n) => n]) {
     for (const seed of [0, 1, 7, -3]) {
-      const written = log.length;
+      const [written, stubbed] = [log.length, stub];
+      stub = false;
       attempts.push(outcome(() => value(...Array.from({ length: value.length }, (_, index) => make(seed + index)))));
-      parentPort.postMessage({ call: { outcome: attempts.at(-1), wrote: log.slice(written) } });
+      parentPort.postMessage({ call: { outcome: attempts.at(-1), wrote: log.slice(written), stub } });
+      stub ||= stubbed;
     }
   }
   parentPort.postMessage({ attempts, log, stub, ms: Math.round(performance.now() - started) });
@@ -1152,7 +1163,8 @@ const wasmSplit = ({ stub, ms, calls = [], ...result }) => ({ result, stub: Bool
 
 // `node tests/fast_backend.mjs __wasmrun FILE.wasm [LIMIT]`: calls every exported function (the entry first, the
 // rest by name) in a fresh instance with a few inputs, and prints what happened as JSON: `results` and `stub`,
-// which the two backends' modules must agree on, and `ms`, the time of each export that ended within LIMIT.
+// which the two backends' modules must agree on, and for each export that ended within LIMIT its time (`ms`) and
+// whether it reached a stubbed host import (`stubbed`).
 async function wasmRun(file, limit = WASM_LIMITS.first) {
   const module = new WebAssembly.Module(readFileSync(file));
   const names = WebAssembly.Module.exports(module)
@@ -1161,14 +1173,15 @@ async function wasmRun(file, limit = WASM_LIMITS.first) {
     .sort((a, b) => Number(b === "tsuzuri_main") - Number(a === "tsuzuri_main"));
   const results = {};
   const ms = {};
+  const stubbed = {};
   let stub = false;
   for (const name of names) {
     const call = wasmSplit(await wasmCall(file, name, limit));
     results[name] = call.result;
     stub ||= call.stub;
-    if (call.ms !== undefined) ms[name] = call.ms;
+    if (call.ms !== undefined) [ms[name], stubbed[name]] = [call.ms, call.stub];
   }
-  console.log(JSON.stringify({ results, stub, ms }));
+  console.log(JSON.stringify({ results, stub, ms, stubbed }));
 }
 
 // `node tests/fast_backend.mjs __wasmpair LLVM.wasm FAST.wasm EXPORT LIMIT`: one export in the two modules at the
@@ -1204,7 +1217,9 @@ function wasmCutOff(llvm, fast, { long, ratio }) {
 
 // G56: compares what two modules with the same exports do. `{ differ }` holds the first difference. Otherwise
 // `undecided` lists the exports that at least one module did not finish, `slow` those that took over a second in
-// either module, and `stub` says whether a host import was stubbed.
+// either module, and `stub` says whether a host import was stubbed. Whether an export reached a stubbed import is
+// compared like its result: for an export that both modules ended, and call by call for one that was cut off,
+// since a module that is cut off does not say what the call it was in had reached.
 function wasmCompare(llvmFile, fastFile, limits = WASM_LIMITS) {
   const llvm = wasmDescribe(llvmFile, limits.first);
   const fast = wasmDescribe(fastFile, limits.first);
@@ -1215,8 +1230,9 @@ function wasmCompare(llvmFile, fastFile, limits = WASM_LIMITS) {
   }
   const undecided = [];
   const slow = [];
+  let stub = false;
   for (const name of new Set([...Object.keys(llvm.results), ...Object.keys(fast.results)])) {
-    let [a, b] = [{ result: llvm.results[name], ms: llvm.ms[name] }, { result: fast.results[name], ms: fast.ms[name] }];
+    let [a, b] = [llvm, fast].map((side) => ({ result: side.results[name], ms: side.ms[name], stub: Boolean(side.stubbed[name]) }));
     if (a.result?.timeout || b.result?.timeout) {
       const pair = spawnSync(process.execPath, [self, "__wasmpair", llvmFile, fastFile, name, String(limits.long)], {
         encoding: "utf8", timeout: limits.long + 60_000, maxBuffer: 1 << 26,
@@ -1224,9 +1240,8 @@ function wasmCompare(llvmFile, fastFile, limits = WASM_LIMITS) {
       if (pair.status !== 0 || !pair.stdout) return { differ: `${name}: the long run failed: ${pair.error?.code ?? pair.status} ${pair.stderr.trim().split("\n")[0]}` };
       const again = JSON.parse(pair.stdout);
       [a, b] = [wasmSplit(again.llvm), wasmSplit(again.fast)];
-      llvm.stub ||= a.stub;
-      fast.stub ||= b.stub;
     }
+    stub ||= a.stub || b.stub;
     if (a.result?.timeout || b.result?.timeout) {
       // The attempts that both modules ended are compared, by result and by what they wrote, whatever happens to
       // the one that did not end.
@@ -1241,16 +1256,17 @@ function wasmCompare(llvmFile, fastFile, limits = WASM_LIMITS) {
     }
     const [expected, actual] = [JSON.stringify(a.result), JSON.stringify(b.result)];
     if (expected !== actual) return { differ: `${name}: llvm ${String(expected).slice(0, 200)} fast ${String(actual).slice(0, 200)}` };
+    if (a.stub !== b.stub) return { differ: `${name}: reached a stubbed host import: llvm ${a.stub} fast ${b.stub}` };
     if (Math.max(a.ms ?? 0, b.ms ?? 0) > 1_000) slow.push(`${name}: llvm ${a.ms} ms, fast ${b.ms} ms`);
   }
-  if (llvm.stub !== fast.stub) return { differ: `host imports stubbed: llvm ${llvm.stub} fast ${fast.stub}` };
-  return { undecided, slow, stub: llvm.stub };
+  return { undecided, slow, stub };
 }
 
 // G56: a module with the one export `tz_probe :: i32 -> i32` for the checks of the comparison itself. The export
 // writes `length` bytes of its memory to the host, runs a loop that never ends when `hang` is "always", or
-// "negative" and the argument is below zero, and returns its argument plus `bias`.
-function wasmProbe(hang, bias = 0, length = 0) {
+// "negative" and the argument is below zero, and returns its argument plus `bias`. With another `host` than
+// `tsuzuri_io`, the write is an import that the worker stubs.
+function wasmProbe(hang, bias = 0, length = 0, host = "tsuzuri_io") {
   assert.ok(bias >= 0 && bias < 64 && length >= 0 && length < 64, "the constants are one-byte LEB128");
   const spin = [0x03, 0x40, 0x0c, 0x00, 0x0b]; // loop: br 0
   const body = [
@@ -1264,7 +1280,7 @@ function wasmProbe(hang, bias = 0, length = 0) {
   return Buffer.from([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
     ...section(1, [0x02, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f]),
-    ...section(2, [0x01, ...name("tsuzuri_io"), ...name("write"), 0x00, 0x00]),
+    ...section(2, [0x01, ...name(host), ...name("write"), 0x00, 0x00]),
     ...section(3, [0x01, 0x01]),
     ...section(5, [0x01, 0x00, 0x01]),
     ...section(7, [0x02, ...name("memory"), 0x02, 0x00, ...name("tz_probe"), 0x00, 0x01]),
