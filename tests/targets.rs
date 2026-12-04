@@ -598,6 +598,12 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
     let nosan_rsp = write_rsp("nosan.rsp", "-fno-sanitize=undefined\n");
     let compile_rsp = write_rsp("compile.rsp", "-c\n");
     let outflag_rsp = write_rsp("outflag.rsp", "-o\n");
+    let embedded_debug_rsp = write_rsp(
+        "embedded_debug.rsp",
+        "-O2 -DMSG=\"hello -O0 world\" -c a.c\n",
+    );
+    let embedded_release_rsp = write_rsp("embedded_release.rsp", "-c a.c -DMSG=\"x -O2 y\"\n");
+    let empty_operand_rsp = write_rsp("empty_operand.rsp", "-c -D \"\" -O2 a.c\n");
     let _inner_rsp = write_rsp("inner.rsp", "-O2\n");
     let outer_rsp = write_rsp("outer.rsp", "@inner.rsp\n");
     let cycle_rsp = write_rsp("cycle.rsp", "@cycle.rsp @cycle.rsp @cycle.rsp @cycle.rsp\n");
@@ -649,6 +655,9 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         outflag_rsp,
         OsString::from("-O2"),
     ]));
+    assert!(!shim::ubsan_trap(&[embedded_debug_rsp]));
+    assert!(shim::ubsan_trap(&[embedded_release_rsp]));
+    assert!(!shim::ubsan_trap(&[empty_operand_rsp]));
     assert!(!shim::ubsan_trap(&[
         OsString::from("-c"),
         OsString::from("a.c"),

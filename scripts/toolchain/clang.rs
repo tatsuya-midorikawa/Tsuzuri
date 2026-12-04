@@ -567,32 +567,31 @@ fn parse_rsp_tokens(text: &str) -> Vec<OsString> {
             continue;
         }
         let mut item = String::new();
-        if ch == '"' {
-            chars.next();
-            while let Some(c) = chars.next() {
-                if c == '"' {
-                    break;
-                }
-                if c == '\\'
+        let mut quote: Option<char> = None;
+        while let Some(&c) = chars.peek() {
+            if let Some(q) = quote {
+                chars.next();
+                if c == q {
+                    quote = None;
+                } else if c == '\\'
+                    && q == '"'
                     && let Some(&next) = chars.peek()
                     && (next == '"' || next == '\\')
                 {
                     item.push(chars.next().unwrap());
-                    continue;
+                } else {
+                    item.push(c);
                 }
-                item.push(c);
-            }
-        } else {
-            while let Some(&c) = chars.peek() {
-                if c.is_whitespace() {
-                    break;
-                }
+            } else if c.is_whitespace() {
+                break;
+            } else if c == '"' || c == '\'' {
+                chars.next();
+                quote = Some(c);
+            } else {
                 item.push(chars.next().unwrap());
             }
         }
-        if !item.is_empty() {
-            out.push(OsString::from(item));
-        }
+        out.push(OsString::from(item));
     }
     out
 }
