@@ -832,6 +832,34 @@ fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis()
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
 }
 
+/// The operations of a computation builder are generic functions that a block calls without
+/// spelling their names (`Sdk::Identity { return 1 }` calls `Identity.Return`): a dependency
+/// with such a builder records no rows, and the graph is built from the full analysis.
+#[test]
+fn a_dependency_with_a_generic_builder_records_no_rows_of_the_graph() {
+    let scratch = project("graph-builder");
+    scratch.write(
+        "sdk/Identity.tc",
+        "def Return :: 'a -> 'a\nfn Return value = value\n\ndef Bind :: 'a -> ('a -> 'b) -> 'b\nfn Bind value next = next value\n",
+    );
+    let block = |value: &str| {
+        PLAIN.replace(
+            "    0\n",
+            &format!(
+                "    let built = Sdk::Identity {{ return {value} }}\n    do! IO.writeln (to_string built)\n    0\n"
+            ),
+        )
+    };
+    scratch.write("app/Main.tz", &block("1"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 0);
+    // Another instance of `Return`, whose name no text of the root spells.
+    scratch.write("app/Main.tz", &block("1.5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // The diagnostics alone do not follow the instances: the summary still serves them.
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+}
+
 /// A function of the dependency that spells a name of the root stays in the reduced analysis
 /// (Phase 3), and its facts follow what it reaches in the root: the graph is built from the full
 /// analysis, while the diagnostics alone still leave the other functions out.

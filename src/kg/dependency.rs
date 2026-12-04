@@ -24,8 +24,10 @@
 //!   calls, in turn. A generic function has the instances that its callers ask for, so a body of
 //!   the root package must not be able to ask for one, neither in the recorded analysis nor in
 //!   the reduced one: no text of the root package may name a generic function of a dependency,
-//!   no member constraint may have its name, and the dependencies declare no generic type, no
-//!   generic instance and no class with default methods (`generics`, `Summary::root_names`).
+//!   no member constraint may have its name, no generic function of a dependency is called by
+//!   syntax that does not spell its name (a builder operation, an operator), and the
+//!   dependencies declare no generic type, no generic instance and no class with default methods
+//!   (`generics`, `Summary::root_names`).
 //!   Otherwise nothing is recorded, or the recorded rows are not used, and the whole program is
 //!   analyzed.
 //! - No function of a dependency may reach a body of the root package: a function that stays in
@@ -142,8 +144,9 @@ fn closed(program: &Program) -> bool {
 /// dependency sources could depend on the root package in a way that the names of functions do
 /// not show: a dependency declares a generic type (the layouts of its instances follow the types
 /// that the root package builds), a generic instance or a class with default methods (their
-/// methods are reached by dispatch), or a generic declaration that is not a function of its
-/// module.
+/// methods are reached by dispatch), a generic function that syntax calls without spelling its
+/// name (an operation of a computation builder, an operator), or a generic declaration that is
+/// not a function of its module.
 pub(crate) fn generics<'p>(
     inputs: &[SourceInput<'_>],
     programs: impl IntoIterator<Item = (&'p str, &'p Program)>,
@@ -175,6 +178,12 @@ pub(crate) fn generics<'p>(
         }
         // `module.name`: the name of a function has no `.`.
         let (owner, name) = generic.qualified_name.rsplit_once('.')?;
+        // The operations of a computation builder (`Return`, `Bind`...) are called by the
+        // syntax of a block, through the name of the builder, an alias or an inferred builder,
+        // and an operator by its symbol: no text spells such a name (`Summary::root_names`).
+        if !crate::package_summary::plain_name(name) {
+            return None;
+        }
         if !declared
             .get(owner)
             .is_some_and(|functions| functions.contains(&name))

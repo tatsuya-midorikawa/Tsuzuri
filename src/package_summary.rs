@@ -285,7 +285,7 @@ fn words<'t>(text: &'t str, mut each: impl FnMut(&'t str, bool)) {
 /// Whether a function of this name may be left out: a plain lowercase identifier. `main` is the
 /// entry, and other spellings (operators, capitalised builder operations) are named by syntax
 /// that does not spell them.
-fn plain_name(name: &str) -> bool {
+pub(crate) fn plain_name(name: &str) -> bool {
     name != "main"
         && name != "_"
         && name

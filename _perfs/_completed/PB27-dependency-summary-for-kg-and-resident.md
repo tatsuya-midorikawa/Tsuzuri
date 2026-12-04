@@ -65,7 +65,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 ## 決定事項
 
 - **D1（Phase 1。知識グラフの形式は変えない）**: 依存パッケージのソースの行（位置が依存パッケージのソースにある node・edge の行と、依存パッケージのモジュールの `facts`・`layout` のファイル。test・bench の行は、縮小解析もすべて持ち、番号がプログラム全体の順序で決まるので、記録せずに縮小解析のものを使う）を、完全解析のグラフを書くときに frontend cache の `g-<project key>.tzg` へ保存する（key と root の interface の hash は要約と同じ。compiler の同一性と SHA-256 で検証）。縮小解析のグラフは、root の行を自分の解析から作り、依存パッケージの行を記録で置き換えて併合する。brief カード・図・件数・manifest は、併合したファイルから従来のコードで作る。採らない案: グラフのディレクトリを依存パッケージごとに分ける（D-60 の改訂と読み手の変更が要る）、前のグラフのディレクトリを記録として読む（利用者が消せる場所で、行の所有の判定に JSON の解析が要る）。
-- **D2（Phase 1。記録を使える条件）**: 依存パッケージの行が root の本体に依存しないことを、総称宣言に root が届かないことで保証する。依存パッケージが総称型・総称 instance・既定メソッドを持つ class・関数でない総称の宣言を持つときは記録しない。root のソースが依存パッケージの総称関数の名前とモジュール名の最後の区切りを書いているか、その名前のメンバー関数制約があるときは、記録しない（記録する完全解析の root）か、記録を使わずに完全解析を実行する（使う縮小解析の root）。root の宣言名を書くために残した依存関数（D6、`Plan::reaches_root`）があるときも、その関数は root の関数を呼ぶか root の型の値を作れるので、記録を使わずに完全解析を実行する（知識グラフを書かない `check` は縮小解析のまま）。採らない案: 具体化の集合の同一性を照合して総称関数の行も使う（同じ node の具体化の間で効果の根拠が並ぶとき、今の集計は関数の番号の小さいほうを採るので、具体化の順序まで一致させる証明が要る。PB29 の Phase 2）。
+- **D2（Phase 1。記録を使える条件）**: 依存パッケージの行が root の本体に依存しないことを、総称宣言に root が届かないことで保証する。依存パッケージが総称型・総称 instance・既定メソッドを持つ class・関数でない総称の宣言・名前を書かない構文が呼ぶ総称関数（計算式の builder の演算 `Return`・`Bind` など、演算子）を持つときは記録しない。root のソースが依存パッケージの総称関数の名前とモジュール名の最後の区切りを書いているか、その名前のメンバー関数制約があるときは、記録しない（記録する完全解析の root）か、記録を使わずに完全解析を実行する（使う縮小解析の root）。root の宣言名を書くために残した依存関数（D6、`Plan::reaches_root`）があるときも、その関数は root の関数を呼ぶか root の型の値を作れるので、記録を使わずに完全解析を実行する（知識グラフを書かない `check` は縮小解析のまま）。採らない案: 具体化の集合の同一性を照合して総称関数の行も使う（同じ node の具体化の間で効果の根拠が並ぶとき、今の集計は関数の番号の小さいほうを採るので、具体化の順序まで一致させる証明が要る。PB29 の Phase 2）。
 - **D3（Phase 1。走査の予算）**: グラフ全体で予算（`VIEW_NODES`）を共有する 3 つの走査の訪問数を記録し、縮小解析の訪問数との和が予算に届くときは、グラフを作った後でも完全解析をやり直す（`kg::build::analyze` が縮小解析のグラフを先に作って判定する）。
 - **D4（Phase 2。常駐プロセスの順序）**: プロセスが解析を保持しているとき、PB11 の増分検査、縮小解析、完全解析の順に試す。保持していないとき（起動直後）は、単発の `check` と同じく縮小解析、完全解析の順。縮小解析は snapshot を読まず、置き換えない。採らない案: 縮小解析の snapshot を計画ごとに持つ（再検討 4）。
 - **D5（Phase 2。言語サーバー）**: 言語サーバーは完全解析のままにする（再検討 5）。利用者が 2026-12-04 に承認した D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）の実装は PB29 の Phase 3 に移した。未決だった「依存パッケージのファイルを開いたときの扱い」は、PB29 の仕様に「開いているときは完全解析」として写した。
@@ -82,7 +82,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 - **Phase 3（名前の重なり）**: `Summary::plan` は、root の宣言名を書く依存関数と、その関数を名前で参照できる関数を残します（`RootNames::spelled`・`Summary::reaching`）。
 - **Phase 4（エラー）**: `Summary::accept_errors` が成立するとき、縮小解析のエラーをそのまま返します（`Reduced::Errors`）。計数 `EffectChecks` と `find::with_function_suggestions` を足し、要約の形式番号を 3 にしました。
 - **既存の不具合の修正**: `src/syntax_codec.rs` の `Mode::Interface` が、構文解析器の付けた引数の名前から位置の数字を除きます（決定事項 D8）。
-- **検査**: `tests/package_summary.rs` に 5 件を足し、1 件を細分化後の期待値へ改めました（`a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it`、`errors_of_the_root_are_those_of_the_full_analysis`、`an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis`、`the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis`、`a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis`、`a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis`。知識グラフの検査は、cache の有無で、マーカーを除く全ファイルが byte 単位で一致することを確かめます）。`tests/server.mjs` に、依存パッケージを持つ project の 10 の状態で、常駐サーバーと単発のコマンドの出力と知識グラフが一致する検査を足しました。単体テストは `src/package_summary.rs`（逆向きの閉包）、`src/kg/dependency.rs`（符号の往復と破損の拒否、総称宣言の判定）、`src/kg/model.rs`（併合の順序、予算の判定）、`src/syntax_codec.rs`（パターン引数の位置）です。
+- **検査**: `tests/package_summary.rs` に 6 件を足し、1 件を細分化後の期待値へ改めました（`a_dependency_with_a_generic_builder_records_no_rows_of_the_graph`、`a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it`、`errors_of_the_root_are_those_of_the_full_analysis`、`an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis`、`the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis`、`a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis`、`a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis`。知識グラフの検査は、cache の有無で、マーカーを除く全ファイルが byte 単位で一致することを確かめます）。`tests/server.mjs` に、依存パッケージを持つ project の 10 の状態で、常駐サーバーと単発のコマンドの出力と知識グラフが一致する検査を足しました。単体テストは `src/package_summary.rs`（逆向きの閉包）、`src/kg/dependency.rs`（符号の往復と破損の拒否、総称宣言の判定）、`src/kg/model.rs`（併合の順序、予算の判定）、`src/syntax_codec.rs`（パターン引数の位置）です。
 
 ### 計測結果（Apple M1 Max、macOS 27.2.1、release ビルド。共有機の参考値）
 
@@ -129,12 +129,12 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 ### 受け入れ条件との照合
 
 - 「Phase 1: `check`（知識グラフあり）が、PB20 の後の `check-no-kg` の 1.5 倍以内」: **未達です**。変更後の既定の `check` は 1,488 ms で、`check --no-kg`（207 ms）の 7.2 倍です（変更前は 14.1 倍）。解析とグラフの行の作成は 1,595 → 106 ms になりましたが、グラフの全ファイルの書き出し（636 ms）、brief カード（179 ms）、記録の読み込み（約 130 ms）が残ります。書き出しとカードを前のグラフから引き継ぐ作業を PB29 の Phase 1 に分け、この条件を引き継ぎました。
-- 「各 Phase で、診断・警告・終了コード・知識グラフのファイルが、縮小解析の有無で byte 単位で一致する」: 達成（`tests/package_summary.rs` の 12 件、`tests/server.mjs` の 10 状態、計測の project（500 モジュール、1,767 ファイル）での手元の照合）。
+- 「各 Phase で、診断・警告・終了コード・知識グラフのファイルが、縮小解析の有無で byte 単位で一致する」: 達成（`tests/package_summary.rs` の 13 件、`tests/server.mjs` の 10 状態、計測の project（500 モジュール、1,767 ファイル）での手元の照合）。
 - 「PB20 の停止条件 S1〜S3 を保つ」: 成立しています。S1: 出力の一致は上の検査。S2: instance は除かず、コヒーレンスは全 instance で検査します。S3: 記録は要約と同じ key（依存パッケージのソースの本文を含む）に結び付きます。
 
 ### 既知の制約
 
-- 知識グラフを書く `check` の縮小解析は、依存パッケージが総称型・総称 instance・既定メソッドを持つ class を宣言している project、root のソースが依存パッケージの総称関数の名前とそのモジュール名の最後の区切りの両方を書いている project（その名前のメンバー関数制約がある場合を含む）、依存パッケージの本文が root の宣言名を書いていてその関数を残す project（Phase 3）では働きません（完全解析のまま。診断だけの `check` には影響しません）。
+- 知識グラフを書く `check` の縮小解析は、依存パッケージが総称型・総称 instance・既定メソッドを持つ class・総称の builder の演算や演算子を宣言している project、root のソースが依存パッケージの総称関数の名前とそのモジュール名の最後の区切りの両方を書いている project（その名前のメンバー関数制約がある場合を含む）、依存パッケージの本文が root の宣言名を書いていてその関数を残す project（Phase 3）では働きません（完全解析のまま。診断だけの `check` には影響しません）。
 - 知識グラフを書かない `check` が別の root の interface の要約を記録した後の最初の知識グラフは、完全解析から作ります（記録が interface の hash に結び付くため）。
 - 依存パッケージの行の記録は、project と解析の種類ごとに 1 ファイルで、依存パッケージの行の大きさに比例します（500 モジュールで 19.7 MB）。frontend cache の上限（合計 1 GiB、30 日）で掃除されます。
 - 言語サーバーは完全解析のままです。常駐プロセスは、PB11 の増分検査が成立しなかった後、snapshot を作り直しません（上の注）。
@@ -167,3 +167,7 @@ Copilot のレビューで直した点（1 往復目。どれも手元で、修�
 - root が依存パッケージの総称関数を名前で参照できる完全解析では、行を記録しないようにしました。root だけが求める具体化（`Sdk::Shapes.twice 1.5`）の特殊化の数が記録に入り、その呼び出しを消した後の縮小解析が古い行を使っていました。
 - root の宣言名を書くために残した依存関数があるとき（`Plan::reaches_root`）は、知識グラフを書く `check` が記録を使わずに完全解析を実行するようにしました。残した関数が root の関数を呼ぶ場合、その関数の facts は root の本体に従うのに、記録の行で置き換えていました。
 - 3 件とも `tests/package_summary.rs` に回帰の段階を足しました（依存パッケージの test の前に root の test を足す段階、root だけの具体化を求める状態から記録を始める段階、新しい検査 `a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis`）。文書（`docs/architecture.md`・`docs/language.md` と分割コピー、D1・D2、PB29 の劣位 ②）も改めました。
+
+Copilot のレビューで直した点（2 往復目）:
+
+- 依存パッケージが、名前を書かない構文が呼ぶ総称関数（計算式の builder の演算 `Return`・`Bind` など、演算子）を持つときは、行を記録しないようにしました。`Sdk::Identity { return 1.5 }` は `Identity.Return` を呼びますが、root のソースは `Return` を書かないので `Summary::root_names` が見落とし、新しい具体化を含まない記録の行を使っていました（手元で再現を確かめました）。判定は、縮小解析で除けない名前の規則（`package_summary::plain_name`）と同じです。検査 `a_dependency_with_a_generic_builder_records_no_rows_of_the_graph` を足しました。
