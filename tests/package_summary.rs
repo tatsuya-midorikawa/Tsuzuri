@@ -833,10 +833,11 @@ fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis()
 }
 
 /// The operations of a computation builder are generic functions that a block calls without
-/// spelling their names (`Sdk::Identity { return 1 }` calls `Identity.Return`): a dependency
-/// with such a builder records no rows, and the graph is built from the full analysis.
+/// spelling their names (`Sdk::Identity { return 1 }` calls `Identity.Return`), and so is an
+/// active recognizer for a pattern: a dependency with a generic one records no rows, and the
+/// graph is built from the full analysis.
 #[test]
-fn a_dependency_with_a_generic_builder_records_no_rows_of_the_graph() {
+fn a_dependency_with_a_generic_builder_or_recognizer_records_no_rows_of_the_graph() {
     let scratch = project("graph-builder");
     scratch.write(
         "sdk/Identity.tc",
@@ -858,6 +859,28 @@ fn a_dependency_with_a_generic_builder_records_no_rows_of_the_graph() {
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     // The diagnostics alone do not follow the instances: the summary still serves them.
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // A generic active recognizer is a generated function that a pattern calls by its case.
+    fs::remove_file(scratch.path("sdk/Identity.tc")).unwrap();
+    scratch.write(
+        "sdk/Present.tz",
+        "def (|Present|_|) :: 'a -> Maybe<'a> = \\value -> Some value\n",
+    );
+    let matched = |extra: &str| {
+        PLAIN.replace(
+            "    0\n",
+            &format!(
+                "    let shown = match 1 with\n        | Sdk::Present.Present value -> value\n        | _ -> 0\n{extra}    do! IO.writeln (to_string shown)\n    0\n"
+            ),
+        )
+    };
+    scratch.write("app/Main.tz", &matched(""));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 0);
+    scratch.write(
+        "app/Main.tz",
+        &matched("    let flag = match true with\n        | Sdk::Present.Present value -> value\n        | _ -> false\n"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
 }
 
 /// A function of the dependency that spells a name of the root stays in the reduced analysis

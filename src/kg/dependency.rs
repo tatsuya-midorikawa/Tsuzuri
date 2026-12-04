@@ -25,11 +25,10 @@
 //!   the root package must not be able to ask for one, neither in the recorded analysis nor in
 //!   the reduced one: no text of the root package may name a generic function of a dependency,
 //!   no member constraint may have its name, no generic function of a dependency is called by
-//!   syntax that does not spell its name (a builder operation, an operator), and the
-//!   dependencies declare no generic type, no generic instance and no class with default methods
-//!   (`generics`, `Summary::root_names`).
-//!   Otherwise nothing is recorded, or the recorded rows are not used, and the whole program is
-//!   analyzed.
+//!   syntax that does not spell its name (a builder operation, an operator, an active
+//!   recognizer), and the dependencies declare no generic type, no generic instance and no class
+//!   with default methods (`generics`, `Summary::root_names`). Otherwise nothing is recorded, or
+//!   the recorded rows are not used, and the whole program is analyzed.
 //! - No function of a dependency may reach a body of the root package: a function that stays in
 //!   the reduced analysis because its text spells a name of the root (`Plan::reaches_root`, PB27
 //!   Phase 3) can call a function of the root or build a value of one of its types, and its facts
@@ -116,8 +115,10 @@ fn open(ty: &TypeExpr) -> bool {
     }
 }
 
-/// Whether `program` declares no generic type, no generic instance and no class with default
-/// methods.
+/// Whether `program` declares no generic type, no generic instance, no class with default
+/// methods and no generic active recognizer. A recognizer is a generated function (so it is not
+/// among the generic declarations of the checked module) that a pattern calls by the names of
+/// its cases.
 fn closed(program: &Program) -> bool {
     program
         .records
@@ -136,6 +137,17 @@ fn closed(program: &Program) -> bool {
                 && !open(&instance.ty)
                 && !instance.extra_args.iter().any(open)
         })
+        && program.functions.iter().all(|function| {
+            !program
+                .active_patterns
+                .iter()
+                .any(|active| active.function == function.name.text)
+                || !(function
+                    .parameters
+                    .iter()
+                    .any(|parameter| open(&parameter.ty))
+                    || open(&function.result))
+        })
 }
 
 /// The generic functions of the dependency sources of an analysis that passed, by the last
@@ -144,9 +156,9 @@ fn closed(program: &Program) -> bool {
 /// dependency sources could depend on the root package in a way that the names of functions do
 /// not show: a dependency declares a generic type (the layouts of its instances follow the types
 /// that the root package builds), a generic instance or a class with default methods (their
-/// methods are reached by dispatch), a generic function that syntax calls without spelling its
-/// name (an operation of a computation builder, an operator), or a generic declaration that is
-/// not a function of its module.
+/// methods are reached by dispatch), a generic active recognizer (a pattern calls it), a generic
+/// function that syntax calls without spelling its name (an operation of a computation builder,
+/// an operator), or a generic declaration that is not a function of its module.
 pub(crate) fn generics<'p>(
     inputs: &[SourceInput<'_>],
     programs: impl IntoIterator<Item = (&'p str, &'p Program)>,
@@ -448,10 +460,12 @@ mod tests {
             "record Pair { left: i64 }\n\nunion Tone = Low | High of i64\n",
             "record Pair { left: i64 }\n\ninstance Display<Pair> {\n    fn display pair = \"p\"\n}\n",
             "def twice :: Add<'a> -> 'a = \\value -> value + value\n",
+            "def (|Even|_|) :: i64 -> bool = \\value -> value % 2 == 0\n",
         ] {
             assert!(closed(&parse(text)), "{text}");
         }
         for text in [
+            "def (|Present|_|) :: 'a -> Maybe<'a> = \\value -> Some value\n",
             "record Crate<'a> { value: 'a }\n",
             "union Choice<'a> = Nothing | Just of 'a\n",
             "instance Eq<'a> => Eq<Maybe<'a>> {\n    fn eq left right = true\n}\n",
