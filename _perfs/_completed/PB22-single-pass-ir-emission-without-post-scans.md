@@ -142,8 +142,8 @@
 | 3,000 モジュール、`--emit llvm -O0`（IR 105 MB） | 5,544.9 ms | 5,156.0 ms | −7.0% | 2,080.3 → 2,020.0 MiB |
 | 3,000 モジュール、実行ファイル `-O0` | 6,031.5 ms | 5,716.7 ms | −5.2% | 2,099.1 → 2,022.5 MiB |
 
-- 条件: Apple M1 Max（10 コア）、macOS 27.2.1、Apple Clang 21.0.0、release のコンパイラ（前は `main` の `385b46f5`、後はこのブランチ）。PX03 の合成プロジェクト（`benchmarks/build/generate.mjs`）を `--no-cache --no-kg` でビルドし、2 つのコンパイラを交互に 1,000 モジュールは 5 回ずつ、3,000 モジュールは 3 回ずつ走らせた中央値。`emit` は `TSUZURI_TIME_PASSES=1` の段の時間、最大 RSS は `/usr/bin/time -l` の値（Clang・wasm-ld の子プロセスを含む）。機械は他の作業と共有で、1 分の load average は計測の開始時 37、終了時 14 だった。前後の最小〜最大は、wasm32 の WASM を除いて重ならなかった。共有 CI に速度の合否の閾値は置かない。
-- 縮んだ主な部分は、文字列を使う native のプログラムと `simd128` の wasm32 で毎回 IR の全行を作り直していた `with_vector_alignment` と、ドライバーの `RuntimeSymbols::collect` である。既定の wasm32 の WASM は、文字列ランタイムが 256-bit ベクトルを持たず（`string_scalar.ll`）、全文の複写がもともと無かったので、差は揺れの範囲である。
+- 条件: Apple M1 Max（10 コア）、macOS 27.2.1、Apple Clang 21.0.0、release のコンパイラ（前は `main` の `385b46f5`、後は PB22 のブランチ）。PX03 の合成プロジェクト（`benchmarks/build/generate.mjs`）を `--no-cache --no-kg` でビルドし、2 つのコンパイラを交互に 1,000 モジュールは 5 回ずつ、3,000 モジュールは 3 回ずつ走らせた中央値。`emit` は `TSUZURI_TIME_PASSES=1` の段の時間、最大 RSS は `/usr/bin/time -l` の値（Clang・wasm-ld の子プロセスを含む）。機械は他の作業と共有で、1 分の load average は計測の開始時 37、終了時 14 だった。共有 CI に速度の合否の閾値は置かない。
+- 縮んだのは、文字列を使う native のプログラムと `simd128` の wasm32 で毎回 IR の全行を作り直していた `with_vector_alignment` と、ドライバーの `RuntimeSymbols::collect` の分と見ている（段の中の内訳は測っていない）。既定の wasm32 の WASM は、文字列ランタイムが 256-bit ベクトルを持たず（`string_scalar.ll`）、全文の複写がもともと無かったので、差は揺れの範囲である。
 - 最大 RSS は、フロントエンドの段（検査・特殊化）が決めるので、`emit` の IR の複写が 1 つ減っても 1,000 モジュールでは揺れの範囲だった。3,000 モジュール（IR 105 MB）では 60〜77 MiB 小さくなった。
 - 知識グラフを書くビルド（`--no-kg` なし）では、2 つのコンパイラを交互に走らせると、コンパイラの識別が変わるたびに知識グラフを作り直し、最大 RSS と全体の時間がそれに支配された（`emit` 以外の差）。上の表はそれを除くために `--no-kg` で測った。
 
