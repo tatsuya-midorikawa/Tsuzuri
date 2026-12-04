@@ -168,6 +168,148 @@ fn is_dropped(argument: &str) -> bool {
     argument == "-fuse-ld=lld" || argument == "-Werror=incompatible-sysroot"
 }
 
+/// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
+pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
+
+fn strip_response_file_prefix(argument: &OsString) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let bytes = argument.as_bytes();
+        (bytes.len() > 1 && bytes[0] == b'@')
+            .then(|| PathBuf::from(OsString::from_vec(bytes[1..].to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = argument.encode_wide().collect();
+        (wide.len() > 1 && wide[0] == u16::from(b'@'))
+            .then(|| PathBuf::from(OsString::from_wide(&wide[1..])))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        argument
+            .to_str()
+            .and_then(|text| text.strip_prefix('@'))
+            .filter(|rsp| !rsp.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+fn takes_separate_operand(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-o" | "-I"
+            | "-isystem"
+            | "-iquote"
+            | "-include"
+            | "-imacros"
+            | "-idirafter"
+            | "-MF"
+            | "-MT"
+            | "-MQ"
+            | "-D"
+            | "-U"
+            | "-L"
+            | "-l"
+            | "-F"
+            | "-framework"
+            | "-x"
+            | "-target"
+            | "-Xclang"
+            | "-Xlinker"
+    )
+}
+
+fn scan_ubsan_args(
+    arguments: &[OsString],
+    base_dir: Option<&std::path::Path>,
+    active: &mut Vec<PathBuf>,
+    skip_next: &mut bool,
+    compile_only: &mut bool,
+    last_opt: &mut Option<String>,
+) -> bool {
+    for argument in arguments {
+        if let Some(rsp_path) = strip_response_file_prefix(argument)
+            && active.len() < 16
+        {
+            let resolved = if rsp_path.is_relative() {
+                base_dir
+                    .map(|dir| dir.join(&rsp_path))
+                    .filter(|candidate| candidate.is_file())
+                    .unwrap_or(rsp_path)
+            } else {
+                rsp_path
+            };
+            let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+            if active.contains(&canonical) {
+                continue;
+            }
+            if let Ok(contents) = fs::read_to_string(&resolved) {
+                active.push(canonical);
+                let tokens = parse_rsp_tokens(&contents);
+                let ok = scan_ubsan_args(
+                    &tokens,
+                    resolved.parent(),
+                    active,
+                    skip_next,
+                    compile_only,
+                    last_opt,
+                );
+                active.pop();
+                if !ok {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if *skip_next {
+            *skip_next = false;
+            continue;
+        }
+        let Some(text) = argument.to_str() else {
+            continue;
+        };
+        if takes_separate_operand(text) {
+            *skip_next = true;
+            continue;
+        }
+        if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
+            return false;
+        }
+        if text == "-c" || text == "-S" {
+            *compile_only = true;
+        } else if text.starts_with("-O") {
+            *last_opt = Some(text.to_owned());
+        }
+    }
+    true
+}
+
+/// W37: whether a `zig cc` run with these arguments compiles C with the UBSan that Zig turns on at
+/// its Debug level (no `-O`, or a last `-O` that is `-O0`, `-Og` or `-O`) and the command names no
+/// sanitizer. Its handlers live in Zig's UBSan runtime, which only a Debug link by Zig adds, so
+/// such an object fails in a release link, in wasm-ld, and in every other linker. A link run keeps
+/// Zig's default: adding `UBSAN_TRAP` there stops Zig from adding the runtime that the objects of a
+/// Debug link may still call.
+pub fn ubsan_trap(arguments: &[OsString]) -> bool {
+    let mut active = Vec::new();
+    let mut skip_next = false;
+    let mut compile_only = false;
+    let mut last_opt = None;
+    if !scan_ubsan_args(
+        arguments,
+        None,
+        &mut active,
+        &mut skip_next,
+        &mut compile_only,
+        &mut last_opt,
+    ) {
+        return false;
+    }
+    compile_only && matches!(last_opt.as_deref(), None | Some("-O0" | "-Og" | "-O"))
+}
+
 fn main() -> ExitCode {
     let executable = env::current_exe().expect("cannot locate the bundled Clang launcher");
     let root = executable.parent().unwrap().parent().unwrap();
@@ -391,6 +533,9 @@ fn main() -> ExitCode {
     } else {
         let mut command = Command::new(zig);
         command.args(["cc", "-target", &zig_target]);
+        if ubsan_trap(&arguments) {
+            command.args(UBSAN_TRAP);
+        }
         command
     };
     let result = execute(command.args(arguments));
@@ -422,32 +567,31 @@ fn parse_rsp_tokens(text: &str) -> Vec<OsString> {
             continue;
         }
         let mut item = String::new();
-        if ch == '"' {
-            chars.next();
-            while let Some(c) = chars.next() {
-                if c == '"' {
-                    break;
-                }
-                if c == '\\'
+        let mut quote: Option<char> = None;
+        while let Some(&c) = chars.peek() {
+            if let Some(q) = quote {
+                chars.next();
+                if c == q {
+                    quote = None;
+                } else if c == '\\'
+                    && q == '"'
                     && let Some(&next) = chars.peek()
                     && (next == '"' || next == '\\')
                 {
                     item.push(chars.next().unwrap());
-                    continue;
+                } else {
+                    item.push(c);
                 }
-                item.push(c);
-            }
-        } else {
-            while let Some(&c) = chars.peek() {
-                if c.is_whitespace() {
-                    break;
-                }
+            } else if c.is_whitespace() {
+                break;
+            } else if c == '"' || c == '\'' {
+                chars.next();
+                quote = Some(c);
+            } else {
                 item.push(chars.next().unwrap());
             }
         }
-        if !item.is_empty() {
-            out.push(OsString::from(item));
-        }
+        out.push(OsString::from(item));
     }
     out
 }

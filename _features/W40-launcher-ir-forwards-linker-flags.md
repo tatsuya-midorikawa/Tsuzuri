@@ -10,7 +10,7 @@
 | 状態 | todo |
 | 起票 | 2026-11-22（D-63。W01〜W37 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 不要（Tsuzuri の言語の意味、生成 IR、object、診断、フラグ、環境変数は変えない。同梱の launcher が IR のコンパイルに渡す引数から、リンカーと前処理器への引数を除くだけで、リンクの実行の引数は今と同じ。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
-| 手本にする既存実装 | `scripts/toolchain/clang.rs` の `is_dropped`（Zig と Clang の違いに合わせて引数を選ぶ小さな関数）と `resolve`（`tests/targets.rs` が `#[path = "../scripts/toolchain/clang.rs"] mod shim` で単体テストする純粋関数）、[W37](W37-bundled-clang-ubsan-objects.md) の `ubsan_trap`（同じ形の計画中の関数） |
+| 手本にする既存実装 | `scripts/toolchain/clang.rs` の `is_dropped`（Zig と Clang の違いに合わせて引数を選ぶ小さな関数）と `resolve`（`tests/targets.rs` が `#[path = "../scripts/toolchain/clang.rs"] mod shim` で単体テストする純粋関数）、[W37](_completed/W37-bundled-clang-ubsan-objects.md) の `ubsan_trap`（同じ形の実装済み関数） |
 | 主な影響ファイル | `scripts/toolchain/clang.rs`、`tests/targets.rs`、`scripts/toolchain/smoke.mjs`、`docs/architecture.md` |
 
 ## 実装者向け早見
@@ -41,7 +41,7 @@ IR のコンパイルにはコンパイルの引数だけを渡し、リンカ�
 
 - `node scripts/repo-kb.mjs brief W40`。`scripts/toolchain/` を変えるので、AGENTS.md に従って `.github/instructions/ci.instructions.md` を読む。
 - 「現状」の再現を、HEAD の同梱ツールチェーン（VS Code の拡張の 0.1.6、または `node scripts/toolchain/bundle.mjs` で作ったもの）で繰り返す。結果が違えば、このチケットを直してから始める。
-- [W37](W37-bundled-clang-ubsan-objects.md) が `main` に入っているかを `grep -n "ubsan_trap" scripts/toolchain/clang.rs` で確かめる（「W37 との関係」）。
+- [W37](_completed/W37-bundled-clang-ubsan-objects.md) が `main` に入っているかを `grep -n "ubsan_trap" scripts/toolchain/clang.rs` で確かめる（「W37 との関係」）。
 
 ### 停止条件
 
@@ -129,7 +129,7 @@ pub fn compiles_ir(text: &str) -> bool {
 
 ### W37 との関係
 
-- この不具合は、[W37](W37-bundled-clang-ubsan-objects.md) の「対象外」の行（`-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡す）から起票した。その行は、このチケットを指す。
+- この不具合は、[W37](_completed/W37-bundled-clang-ubsan-objects.md) の「対象外」の行（`-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡す）から起票した。その行は、このチケットを指す。
 - 同じ `scripts/toolchain/clang.rs` と `tests/targets.rs` を触る。W37 は `zig cc` の枝と新しい `ubsan_trap`・`UBSAN_TRAP` を、このチケットは `-x ir` の枝の選別と新しい `compiles_ir` を変える。行は重ならないが、どちらも `is_dropped` の近くに `pub fn` を足し、`tests/targets.rs` の末尾にテストを足すので、後から入る方が rebase で確かめる。
 - 意味は独立している。W37 は、IR のコンパイルの後に残る `arguments` で判定する（W37 の仕様 2）。このチケットは `arguments` を変えない。W37 は「`-x ir` の経路を触らない」としているので、W37 の前後でこのチケットの選別は同じである。
 - どちらも launcher の SHA-256 を変える。そのため配布物のランタイム object とキャッシュは、どちらの PR の後でも 1 度作り直される（`src/runtime_cache.rs` の `prebuilt`、`src/cache.rs` の `tool-binary`）。両方を続けて入れれば作り直しは 1 回で済むが、順はどちらでもよい。

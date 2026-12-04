@@ -79,7 +79,7 @@ TSUZURI_CLANG=$T/bin/tsuzuri-clang.exe ../../debug/tsuzuri.exe build repro -o re
 
 ### 一時値の種類ごとの結果
 
-コールバック `inc :: i64 -> i64` を取る extern に、次の実引数を渡した（`target/scratch/w-w01w02/` で確認し、確認後に消した）。ホストは C で書き、`TSUZURI_CLANG=$T/bin/tsuzuri-clang.exe` で `build --link host.o` した。ホストの C は `$T/bin/tsuzuri-clang.exe -O2 -fno-sanitize=undefined -c host.c` でコンパイルした（同梱の `tsuzuri-clang`（`zig cc`）は、`-O` なし・`-O0`・`-Og`・引数のない `-O` の C に UBSan の参照を入れ、その object は既定の `-O3` の `build --link` で `lld-link: error: undefined symbol: __ubsan_handle_type_mismatch_v1` などになる。`-O2` では参照は入らないので、`-O2` を付けていれば `-fno-sanitize=undefined` は効果がない（[W37](../W37-bundled-clang-ubsan-objects.md) の「現状」A1・A2）。W01 とは別の問題で、W37 が直す）。
+コールバック `inc :: i64 -> i64` を取る extern に、次の実引数を渡した（`target/scratch/w-w01w02/` で確認し、確認後に消した）。ホストは C で書き、`TSUZURI_CLANG=$T/bin/tsuzuri-clang.exe` で `build --link host.o` した。ホストの C は `$T/bin/tsuzuri-clang.exe -O2 -fno-sanitize=undefined -c host.c` でコンパイルした（同梱の `tsuzuri-clang`（`zig cc`）は、`-O` なし・`-O0`・`-Og`・引数のない `-O` の C に UBSan の参照を入れ、その object は既定の `-O3` の `build --link` で `lld-link: error: undefined symbol: __ubsan_handle_type_mismatch_v1` などになる。`-O2` では参照は入らないので、`-O2` を付けていれば `-fno-sanitize=undefined` は効果がない（[W37](W37-bundled-clang-ubsan-objects.md) の「現状」A1・A2）。W01 とは別の問題で、W37 が直す）。
 
 | 実引数 | extern の引数の型 | `check` | 生成コード |
 | --- | --- | --- | --- |
@@ -275,7 +275,7 @@ const NAME: string = "abcd"
 
 - コールバックを取らない extern の生成を、包み（`@tz.fn.<extern>`）を通さない直接の `host_call` に変えること（IR が変わる。性能の差は計測していない。必要なら別のチケット）。
 - `comparison_call` が `call` のほかの特殊化（恒等関数、`Add.add` の命令化など）を通らないこと（一時値を `ref` で受ける関数には当たらない。気づいたことの記録だけ）。
-- 同梱の `tsuzuri-clang` が `-O` なし・`-O0` の C に UBSan の参照を入れるため、その C のホストが既定の `-O3` のリンクやほかのリンカーでリンクできないこと（[W37](../W37-bundled-clang-ubsan-objects.md) が直す）。
+- 同梱の `tsuzuri-clang` が `-O` なし・`-O0` の C に UBSan の参照を入れるため、その C のホストが既定の `-O3` のリンクやほかのリンカーでリンクできないこと（[W37](W37-bundled-clang-ubsan-objects.md) が直す）。
 - コールバックの寿命の契約（W12）。
 
 ## 決定事項
