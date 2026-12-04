@@ -15,6 +15,21 @@ async function waitFor<Value>(description: string, value: () => Value | undefine
 	throw new Error(`Timed out: ${description}`);
 }
 
+/**
+ * Creates the folder `directory` and returns once the workspace's watcher reported it. On Linux, VS Code's watcher
+ * (inotify) starts to watch a created folder when it handles the folder's creation, without listing the folder: a folder
+ * created inside it before that is never watched, and no change below that folder is reported (G61).
+ */
+async function createWatched(directory: string): Promise<void> {
+	let reported = false;
+	const watcher = vscode.workspace.createFileSystemWatcher('**', false, true, true);
+	watcher.onDidCreate(uri => { reported ||= uri.fsPath === directory; });
+	try {
+		await mkdir(directory);
+		await waitFor(`the watcher's creation event of ${directory}`, () => reported || undefined);
+	} finally { watcher.dispose(); }
+}
+
 export async function run(): Promise<void> {
 	// Match VS Code's fsPath form, which lowercases Windows drive letters.
 	const root = vscode.Uri.file(process.env.TSUZURI_TEST_PROJECT!).fsPath;
@@ -162,7 +177,9 @@ async function runSuite(
 	const extra = path.join(loose, 'extra');
 	const demo = path.join(extra, 'demo');
 	const gone = path.join(loose, 'gone');
-	await mkdir(demo, { recursive: true });
+	// G43 below needs the deletion event of demo/Main.tz, which comes only from a watched demo (createWatched).
+	await createWatched(extra);
+	await createWatched(demo);
 	await mkdir(gone);
 	await writeFile(path.join(demo, 'Main.tz'), 'def main :: unit -> i32 = \\() -> 0\n');
 	await writeFile(path.join(gone, 'Other.tz'), 'fn o() -> i64 { 1 }\n');

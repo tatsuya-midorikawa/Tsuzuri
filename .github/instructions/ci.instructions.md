@@ -76,6 +76,11 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   of the document while it is open does not renew that time, and `save()` of the closed object fails with
   `Document has been closed` (G55: `windows-2022` is the only host that takes three minutes to get there). Keep the URI and
   take the document from it at each use (`replaceText` and `save` in `vsc/src/test/extension.test.ts`).
+- A VS Code integration test that waits for an event below a folder it creates inside another new folder must create
+  each level after the watcher reported the one above (`createWatched` in `vsc/src/test/extension.test.ts`). On Linux the
+  watcher (`@parcel/watcher`, inotify) starts watching a new folder when it handles that folder's creation event, and it
+  does not list the folder's contents, so a folder created inside it before that is never watched (G61:
+  `mkdir -p extra/demo` missed the deletion of `demo/Main.tz` in a third of the runs under load).
 - A Rust test that runs clang or git must also pass with the MSVC toolchain: there is no `-lm` (LNK1181) and no
   compiler-rt (`__udivti3`; append `src/runtime/wasm.ll` as `windows_abi` does), `link.exe` writes its errors to stdout,
   a trap ends the process with `0xC000001D` instead of a signal, a C stdout is in text mode (CRLF), diagnostics spell
