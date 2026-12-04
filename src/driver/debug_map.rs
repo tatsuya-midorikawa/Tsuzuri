@@ -52,6 +52,42 @@ pub(super) fn record(objects: &[PathBuf]) -> io::Result<Vec<u8>> {
     Ok(serde_json::to_vec(&entries)?)
 }
 
+/// The objects of the unit cache (`<cache>/units/<key>/artifact`) under names that end in `.o`, for the link of a debug
+/// map executable: a hard link `artifact.o` beside each, made by the first build that needs it (the same file, so the
+/// same modification time, and gone with the entry). A linker that tells an object by its extension takes them, as
+/// `zig cc` of the bundled toolchain does (PB26); `None` when a link cannot be made, and the build writes the `.dwarf`.
+pub(super) fn linkable(objects: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    objects
+        .iter()
+        .map(|artifact| {
+            let object = artifact.with_extension("o");
+            match fs::hard_link(artifact, &object) {
+                Ok(()) => Some(object),
+                // The link of an earlier build, unless the name holds another file.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    same_file(artifact, &object).then_some(object)
+                }
+                Err(_) => None,
+            }
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(left), fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+/// A debug map is built on a Mac only (`BuildOptions::validate`).
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
+}
+
 /// Whether every object of a [`record`] is still the file that it names, with the modification time that the debug
 /// map holds. A unit that the cache evicted, or evicted and stored again, makes the record dead.
 pub(super) fn alive(record: &[u8]) -> bool {
@@ -194,6 +230,48 @@ mod tests {
 
         assert!(!alive(b"[]"));
         assert!(!alive(b"not json"));
+        directory.close().unwrap();
+    }
+
+    // A debug map is built on a Mac only; elsewhere `same_file` refuses every existing link.
+    #[cfg(unix)]
+    #[test]
+    fn linkable_objects_are_hard_links_with_the_time_of_the_artifact() {
+        let directory = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let artifacts = [
+            directory.path.join("a").join("artifact"),
+            directory.path.join("b").join("artifact"),
+        ];
+        for artifact in &artifacts {
+            fs::create_dir(artifact.parent().unwrap()).unwrap();
+            fs::write(artifact, b"object").unwrap();
+        }
+        let linked = linkable(&artifacts).unwrap();
+        assert_eq!(
+            linked,
+            artifacts
+                .iter()
+                .map(|artifact| artifact.with_extension("o"))
+                .collect::<Vec<_>>()
+        );
+        // A later build finds the links that an earlier one made, and the record of the links follows the artifacts.
+        assert_eq!(linkable(&artifacts).unwrap(), linked);
+        for (link, artifact) in linked.iter().zip(&artifacts) {
+            assert_eq!(modified(link).unwrap(), modified(artifact).unwrap());
+        }
+        let text = record(&linked).unwrap();
+        assert!(alive(&text));
+        assert_eq!(fs::read(&linked[0]).unwrap(), b"object");
+        // Another file under the name of the link is not the artifact that the cache checked.
+        fs::remove_file(&linked[0]).unwrap();
+        fs::write(&linked[0], b"other").unwrap();
+        assert!(linkable(&artifacts).is_none());
+        fs::remove_file(&linked[0]).unwrap();
+        assert_eq!(linkable(&artifacts).unwrap(), linked);
+        // An entry that the cache removed has no artifact to link.
+        fs::remove_dir_all(artifacts[1].parent().unwrap()).unwrap();
+        assert!(!alive(&text));
+        assert!(linkable(&artifacts).is_none());
         directory.close().unwrap();
     }
 

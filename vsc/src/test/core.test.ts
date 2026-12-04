@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -77,15 +77,30 @@ test('compiler arguments keep paths literal and debug builds unoptimized', () =>
 });
 
 test('debug launches load the LLDB formatters first and add macOS DWARF', () => {
-	const launch = lldbLaunch('/p/.tsuzuri/debug/Main', '/ext/resources/lldb/tsuzuri_lldb.py', { initCommands: ['settings set a b'], preRunCommands: ['c'] }, 'darwin');
+	const launch = lldbLaunch('/p/.tsuzuri/debug/Main', '/ext/resources/lldb/tsuzuri_lldb.py', true, { initCommands: ['settings set a b'], preRunCommands: ['c'] }, 'darwin');
 	assert.deepEqual(launch.initCommands, ['command script import "/ext/resources/lldb/tsuzuri_lldb.py"', 'settings set a b']);
 	assert.deepEqual(launch.preRunCommands, ['c', 'target symbols add "/p/.tsuzuri/debug/Main.dwarf"']);
 	assert.equal(launch.type, 'lldb');
 	assert.equal(launch.terminal, 'integrated');
-	const windows = lldbLaunch('C:\\p\\Main.exe', 'C:\\Program Files\\ext\\resources\\lldb\\tsuzuri_lldb.py', {}, 'win32');
+	// PB26: a `--debug-map` build has no `.dwarf`; LLDB reads the objects that its debug map names.
+	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', false, { preRunCommands: ['c'] }, 'darwin').preRunCommands, ['c']);
+	const windows = lldbLaunch('C:\\p\\Main.exe', 'C:\\Program Files\\ext\\resources\\lldb\\tsuzuri_lldb.py', true, {}, 'win32');
 	assert.deepEqual(windows.initCommands, ['command script import "C:/Program Files/ext/resources/lldb/tsuzuri_lldb.py"']);
 	assert.deepEqual(windows.preRunCommands, []);
-	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', {}, 'linux').preRunCommands, []);
+	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', true, {}, 'linux').preRunCommands, []);
+});
+
+test('debug builds use --debug-map only with a compiler whose help lists it', () => {
+	const before = '    -g, --debug-info        Emit source-level DWARF debug information\n    --deny-warnings        Fail\n';
+	const after = `${before}    --debug-map            With -g for a macOS executable (build only): build from codegen units and\n                         leave the DWARF in their objects\n`;
+	assert.equal(debugMapSupport(''), false);
+	assert.equal(debugMapSupport(before), false);
+	assert.equal(debugMapSupport(after), true);
+	assert.equal(debugMapSupport(after.replaceAll('\n', '\r\n')), true);
+	// A mention of the option in another option's text is not the option.
+	assert.equal(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), false);
+	// Another option that starts with the same words is not the option.
+	assert.equal(debugMapSupport('    --debug-map-format     Another option\n'), false);
 });
 
 test('debugging a test builds that test alone with debug information at a runner path of its own', () => {

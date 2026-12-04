@@ -5071,14 +5071,13 @@ fn build_complete_keyed(
                     // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
                     // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
                     // write the `.dwarf`.
-                    debug_map = options.debug_map
-                        && can_split_units
-                        && links.is_empty()
-                        && built.cached.is_some();
-                    unit_objects = Some(match built.cached {
-                        Some(cached) if debug_map => cached,
-                        _ => built.objects,
-                    });
+                    let linkable = built
+                        .cached
+                        .as_deref()
+                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                        .and_then(debug_map::linkable);
+                    debug_map = linkable.is_some();
+                    unit_objects = Some(linkable.unwrap_or(built.objects));
                 }
             }
             if unit_objects.is_none() {
@@ -5166,14 +5165,13 @@ fn build_complete_keyed(
                     // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
                     // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
                     // write the `.dwarf`.
-                    debug_map = options.debug_map
-                        && can_split_units
-                        && links.is_empty()
-                        && built.cached.is_some();
-                    unit_objects = Some(match built.cached {
-                        Some(cached) if debug_map => cached,
-                        _ => built.objects,
-                    });
+                    let linkable = built
+                        .cached
+                        .as_deref()
+                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                        .and_then(debug_map::linkable);
+                    debug_map = linkable.is_some();
+                    unit_objects = Some(linkable.unwrap_or(built.objects));
                 }
             }
             if unit_objects.is_none() {
@@ -7512,12 +7510,20 @@ fn run_process(
     } else {
         "program"
     });
+    // PB26: the DWARF of a macOS `-O0 -g` program stays in the objects of its codegen units, which the unit cache
+    // keeps (`--debug-map`, PB23), so dsymutil runs only for the frames of a trap. A build that cannot keep every
+    // object there writes the `.dwarf`, as before; above -O0 nothing is built from units, and the build is as before.
+    let deferred_dwarf = platform.mach_o()
+        && options.debug_info
+        && options.optimization == OptLevel::O0
+        && options.backend == Backend::Llvm;
     let (mut messages, sites, overflow_sites) = build_complete(
         module,
         project,
         &output,
         BuildOptions {
             trap_info: true,
+            debug_map: deferred_dwarf,
             ..options
         },
         links,
@@ -7565,6 +7571,9 @@ fn run_process(
         let mut binary = output.clone().into_os_string();
         if platform.mach_o() && options.debug_info {
             binary.push(".dwarf");
+            if deferred_dwarf && !raw.addresses.is_empty() && !Path::new(&binary).exists() {
+                binary = deferred_symbols(&output, binary);
+            }
         }
         symbolize(Path::new(&binary), raw, module)
     });
@@ -7695,6 +7704,18 @@ fn trap_report(
         resolved,
         truncated,
     })
+}
+
+/// PB26: the `.dwarf` of a `run -g` program that was linked from the unit cache, made after it trapped from the objects
+/// that its debug map names (`llvm-symbolizer` does not read a debug map). When dsymutil cannot make it, the
+/// frames are named from the symbol table of the program, as without `-g`.
+fn deferred_symbols(program: &Path, dwarf: OsString) -> OsString {
+    let mut symbols = Command::new(tool("TSUZURI_DSYMUTIL", "dsymutil"));
+    symbols.arg("--flat").arg(program).arg("-o").arg(&dwarf);
+    match run_tool(&mut symbols, "") {
+        Ok(_) if Path::new(&dwarf).is_file() => dwarf,
+        _ => program.as_os_str().to_owned(),
+    }
 }
 
 /// Names the frames of a crash report with `llvm-symbolizer` (`TSUZURI_LLVM_SYMBOLIZER`), run once for all of them;

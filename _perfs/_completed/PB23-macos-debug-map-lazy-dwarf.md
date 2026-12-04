@@ -7,7 +7,7 @@
 | 優先度 | P2 |
 | 規模 | M（オブジェクト永続配置時の debug map 直接デバッグ経路と、配布／明示時のみの `dsymutil` 実行の分離） |
 | 依存 | [G16](../../_features/_completed/G16-debugger-experience.md), [PB07](PB07-incremental-codegen.md) |
-| 後続 | [PB26](../PB26-debug-map-for-vscode-test-runner-and-run.md)（VS Code のデバッグ起動、`test --index N -g -o`、`run -g`） |
+| 後続 | [PB26](PB26-debug-map-for-vscode-test-runner-and-run.md)（VS Code のデバッグ起動、`test --index N -g -o`、`run -g`） |
 | 関連 | [M15](../../_features/_completed/M15-macos-app-bundle.md), [PB09](PB09-fast-backend-unit-cache.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
 | 状態 | done（2026-12-03。`build` の opt-in の `--debug-map` を実装。既定の `.dwarf` の出力は変えていない。計測と検証は「実装結果（2026-12-03）」） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
@@ -197,4 +197,4 @@ Apple M1 Max、`cargo build --release` のコンパイラ、合成プロジェ�
   - 同じ出力先に残った以前の `.dwarf` は、debug map のビルドが出力の公開の前に一時ディレクトリへ退避し、公開が失敗したら戻す（別の実行ファイルの DWARF で、`target symbols add` が UUID の不一致で拒否するため。公開の後で削除する形は、削除の失敗が公開の巻き戻しの外になるので、レビューで改めた）。
 - **D2（既定案。変更なしで成立）**: キャッシュ内の `artifact` の `mtime` は初回の書き込みの後に変わらない（再検討の 3）。`BuildCache::artifact_path` の文書コメントと `cache::tests::sidecars_round_trip_and_unknown_names_are_refused` に、この性質への依存を記録した。
 - **D3（実装で決めた）**: whole-build cache の項目は、`dwarf` の代わりに `objects`（リンクした object ごとの `mtime`（秒とナノ秒）とパスの JSON）を持つ。`build_complete` と PB17 の `lookup_pre_analysis_cache` は、全 object が記録どおりである間だけその項目を使う。そうでなくなった項目は `build_complete` が `BuildCache::remove` で外してからビルドし直す（外さないと `store_files` が「既にある」として新しい項目を書かず、無変更のビルドが毎回リンクし直しになる）。実行ファイルの `N_OSO` を読む案は、Mach-O のシンボル表の解析が要るので採らなかった。
-- **D4（対象外にした）**: `run -g`・`test --index N -g -o`・VS Code 拡張のデバッグ起動は変えていない（[PB26](../PB26-debug-map-for-vscode-test-runner-and-run.md) に起票）。`--backend fast` との組み合わせは、同じ経路（unit の cache）を通るが、この機械の開発用ビルドに fast backend がなく、実機の検査は行っていない。
+- **D4（対象外にした）**: `run -g`・`test --index N -g -o`・VS Code 拡張のデバッグ起動は変えていない（[PB26](PB26-debug-map-for-vscode-test-runner-and-run.md) に起票）。`--backend fast` との組み合わせは、同じ経路（unit の cache）を通るが、この機械の開発用ビルドに fast backend がなく、実機の検査は行っていない。

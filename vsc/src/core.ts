@@ -866,6 +866,15 @@ export function testDebugArguments(root: string, index: number, run: string, pla
 	return ['test', root, '--index', String(index), '-g', '-o', testRunnerPath(root, run, platform), '--json'];
 }
 
+/**
+ * Whether the compiler whose `tsuzuri --help` is `help` builds with `--debug-map` (PB23): a macOS `-g` build that
+ * leaves its DWARF in the objects of the build cache, so that no `dsymutil` runs (PB26). An older compiler lists no
+ * such option, and its builds keep the `.dwarf`.
+ */
+export function debugMapSupport(help: string): boolean {
+	return help.split(/\r?\n/).some(text => /^\s*--debug-map(?:\s|$)/.test(text));
+}
+
 export function outputPath(root: string, action: Action): string {
 	return path.join(root, '.tsuzuri', action === 'debug' ? 'debug' : 'bin',
 		`Main${action === 'wasm' ? '.wasm' : process.platform === 'win32' ? '.exe' : ''}`);
@@ -879,16 +888,18 @@ export interface LaunchOptions {
 
 /**
  * The CodeLLDB launch of the `-g` build `program`. The Tsuzuri LLDB formatters at `formatters` load before
- * the user's init commands, and on macOS the DWARF that the build keeps beside the executable is added.
+ * the user's init commands, and on macOS the DWARF that the build keeps beside the executable is added when
+ * there is one (`dwarf`). A `--debug-map` build has none: LLDB reads the DWARF from the objects that the debug
+ * map of the executable names (PB26).
  */
-export function lldbLaunch(program: string, formatters: string, configuration: LaunchOptions & Record<string, unknown> = {}, platform: string = process.platform) {
+export function lldbLaunch(program: string, formatters: string, dwarf: boolean, configuration: LaunchOptions & Record<string, unknown> = {}, platform: string = process.platform) {
 	// LLDB reads backslashes in a quoted argument as escapes; Windows accepts forward slashes.
 	return {
 		type: 'lldb', request: 'launch', program, sourceLanguages: ['c'],
 		terminal: configuration.terminal ?? 'integrated',
 		initCommands: [`command script import ${JSON.stringify(formatters.replaceAll('\\', '/'))}`, ...(configuration.initCommands ?? [])],
 		preRunCommands: [...(configuration.preRunCommands ?? []),
-			...(platform === 'darwin' ? [`target symbols add ${JSON.stringify(`${program}.dwarf`)}`] : [])],
+			...(platform === 'darwin' && dwarf ? [`target symbols add ${JSON.stringify(`${program}.dwarf`)}`] : [])],
 	};
 }
 

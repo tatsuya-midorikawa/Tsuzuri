@@ -385,7 +385,8 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				throw new Error(result.stderr || 'The test debug build failed.');
 			}
 			const configuration = {
-				...lldbLaunch(built.program, formatters(context)), name: `Debug Test: ${item.label}`,
+				// The runner of a test keeps its DWARF in `<runner>.dwarf` on macOS.
+				...lldbLaunch(built.program, formatters(context), true), name: `Debug Test: ${item.label}`,
 				args: built.arguments.map(String), cwd: root,
 			};
 			const exitCode = await debugSession(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)), configuration, execution, token);

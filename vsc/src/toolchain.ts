@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { assertSupportedHost, exists, runProcess, ProcessOptions } from './core';
+import { assertSupportedHost, debugMapSupport, exists, runProcess, ProcessOptions } from './core';
 
 export interface Toolchain {
 	compiler: string;
@@ -57,4 +57,25 @@ export async function toolchain(context: vscode.ExtensionContext, resource?: vsc
 export async function runCompiler(context: vscode.ExtensionContext, root: string, args: string[], options: ProcessOptions = {}) {
 	const tools = await toolchain(context, vscode.Uri.file(root));
 	return runProcess(tools.compiler, args, { ...options, cwd: root, env: tools.env });
+}
+
+/** The `tsuzuri --help` of each compiler file (its path, time, and size), read once by this extension host. */
+const helps = new Map<string, Promise<string>>();
+
+/**
+ * Whether the compiler that `root` uses takes `--debug-map` (`debugMapSupport`), which only a macOS build uses. A
+ * compiler whose help cannot be read is taken for one without the option, whose debug builds keep the `.dwarf`.
+ */
+export async function compilerDebugMap(context: vscode.ExtensionContext, root: string): Promise<boolean> {
+	if (process.platform !== 'darwin') { return false; }
+	const tools = await toolchain(context, vscode.Uri.file(root));
+	const file = await stat(tools.compiler);
+	const key = `${tools.compiler}\0${file.mtimeMs}\0${file.size}`;
+	let help = helps.get(key);
+	if (!help) {
+		help = runProcess(tools.compiler, ['--help'], { cwd: root, env: tools.env, timeout: 30000 })
+			.then(result => result.code === 0 ? result.stdout : '', () => '');
+		helps.set(key, help);
+	}
+	return debugMapSupport(await help);
 }
