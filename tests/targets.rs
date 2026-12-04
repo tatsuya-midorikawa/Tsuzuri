@@ -687,6 +687,44 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
 }
 
 #[test]
+fn the_bundled_launcher_keeps_linker_arguments_out_of_the_ir_compile() {
+    let cases: &[(&str, bool)] = &[
+        ("-O0", true),
+        ("-O3", true),
+        ("-Os", true),
+        ("-Wno-override-module", true),
+        ("-Wa,--noexecstack", true),
+        ("-march=x86-64-v3", true),
+        ("-mf16c", true),
+        ("-mbulk-memory", true),
+        ("-g", true),
+        ("-fPIC", true),
+        ("-flto=thin", true),
+        ("-ffunction-sections", true),
+        ("-fdata-sections", true),
+        ("-Wl,--gc-sections", false),
+        ("-Wl,-dead_strip", false),
+        ("-Wl,-u,tz_answer", false),
+        ("-Wl,-x", false),
+        ("-Wl,--subsystem,windows", false),
+        ("-Wp,-DX", false),
+        ("-c", false),
+        ("-o", false),
+        ("-x", false),
+        ("none", false),
+        ("-lws2_32", false),
+        ("-pthread", false),
+        ("-std=c11", false),
+        ("-Xlinker", false),
+        ("/PDB:a.pdb", false),
+        ("a.ll", false),
+    ];
+    for &(argument, expected) in cases {
+        assert_eq!(shim::compiles_ir(argument), expected, "{argument}");
+    }
+}
+
+#[test]
 fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     use std::ffi::OsString;
     let clang_bin = std::env::var_os("TSUZURI_CLANG")

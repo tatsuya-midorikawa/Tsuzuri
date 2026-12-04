@@ -249,10 +249,12 @@ try {
   run(compiler, ['new', created, '--namespace', 'Acme::Smoke']);
   assert.match(await readFile(path.join(created, 'Tsuzuri.toml'), 'utf8'), /^namespace = "Acme::Smoke"$/m);
   const greeting = path.join(directory, `greeting${suffix}`);
-  run(compiler, ['build', created, '--no-cache', '-o', greeting]);
+  const greetingBuild = run(compiler, ['build', created, '--no-cache', '-o', greeting]);
+  assert.doesNotMatch(greetingBuild.stderr, /-Wunused-command-line-argument/);
   assert.equal(run(greeting, []).stdout, 'Hello, Tsuzuri!\n');
   const small = path.join(directory, `small${suffix}`);
-  run(compiler, ['build', created, '-Oz', '--strip', '--no-cache', '-o', small]);
+  const smallBuild = run(compiler, ['build', created, '-Oz', '--strip', '--no-cache', '-o', small]);
+  assert.doesNotMatch(smallBuild.stderr, /-Wunused-command-line-argument/);
   assert.equal(run(small, []).stdout, 'Hello, Tsuzuri!\n');
   console.log('Bundled native -Oz --strip: linked and executed.');
   await mkdir(path.join(created, 'Shapes'));

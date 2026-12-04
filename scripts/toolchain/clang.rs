@@ -168,6 +168,24 @@ fn is_dropped(argument: &str) -> bool {
     argument == "-fuse-ld=lld" || argument == "-Werror=incompatible-sysroot"
 }
 
+/// W40: whether an argument of a `-x ir` run also goes to the compile of the IR, which reads
+/// compile options only. Linker (`-Wl,`) and preprocessor (`-Wp,`) arguments go to the link run
+/// alone: a compile warns that they are unused, and the link run still receives every argument.
+pub fn compiles_ir(text: &str) -> bool {
+    if text.starts_with("-Wl,") || text.starts_with("-Wp,") {
+        return false;
+    }
+    text.starts_with("-O")
+        || text.starts_with("-W")
+        || text.starts_with("-m")
+        || text == "-g"
+        || text == "-fPIC"
+        // `-flto=thin` makes this compile write bitcode with the ThinLTO summary (PR08).
+        || text.starts_with("-flto")
+        || text == "-ffunction-sections"
+        || text == "-fdata-sections"
+}
+
 /// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
 pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
 
@@ -415,16 +433,7 @@ fn main() -> ExitCode {
                     index += 2;
                     continue;
                 }
-            } else if text.starts_with("-O")
-                || text.starts_with("-W")
-                || text.starts_with("-m")
-                || text == "-g"
-                || text == "-fPIC"
-                // `-flto=thin` makes this compile write bitcode with the ThinLTO summary (PR08).
-                || text.starts_with("-flto")
-                || text == "-ffunction-sections"
-                || text == "-fdata-sections"
-            {
+            } else if compiles_ir(&text) {
                 compilation.arg(argument);
             }
             index += 1;
