@@ -49,9 +49,10 @@
   - `.` で始まる名前と `target` を一覧から除く。`target` を除くのは `tests/copy_inventory.rs`・`tests/effects_alloc_conservative.rs`・`tests/mcp_knowledge.rs` の走査と同じで、`.` で始まる名前を除くのは `tests/copy_inventory.rs` とコンパイラのモジュールの探索と同じである。
 - 消えたディレクトリを読み飛ばす形（`NotFound` の無視）にはしていない。走査が読むのは、リポジトリが管理するパスだけになった。それが消えるのは異常なので、パスを添えて失敗する。
 - プロジェクトの集合は変わらない。`git ls-files examples tests/fixtures benchmarks` に、`.` で始まる名前か `target` を経路に含むファイルは 0 件である。変更の前後で、3 つのスライスの出力は同じだった（137・134・123 個のプログラム、411・401・367 回のビルド）。
+- 回帰テスト `llvm_handoff::the_sources_of_a_project_leave_out_generated_directories` を足した（Copilot のレビューの指摘）。一時ディレクトリのプロジェクトに `Main.tz`・`Geometry/Point.tz` と、`target/tz/kg/`・`target/tz/.tsuzuri-1-0/next/`・`.tsuzuri-1-1/` の下のソースを置き、`project_sources` が前の 2 つだけを返すことを確かめる。除外を外すと 5 つを返して失敗する（確認済み）。時刻の重なりに依らない。
 - 再現試験: 4 つのプロセスが `examples/hello`・`examples/control`・`examples/point`・`tests/fixtures/kg_basic`・`tests/fixtures/unions`・`benchmarks/control`・`benchmarks/apps` に `tsuzuri kg build <dir> --force` を繰り返す間に、`cargo nextest run --locked --test suite_codegen llvm_handoff::pruning_keeps` を繰り返した（macOS arm64、M1 Max。ほかの 2 つの worktree のビルドとテストが同時に動いていた）。
   - 変更前（パスの表示だけを足した状態）: 6 回のうち 1 回が、上の文面で失敗した。
   - 変更後: 20 回のうち 20 回が成功した。
-- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` が成功。全体の `cargo nextest run --locked --workspace` は 1 回実行し、4,041 件が成功した（4 件は skip）。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` が成功。全体の `cargo nextest run --locked --workspace` は 1 回実行し、4,041 件が成功した（4 件は skip。回帰テストを足す前の状態）。回帰テストを足した後は、`cargo nextest run --locked --test suite_codegen llvm_handoff::` の 16 件が成功した。
 - コンパイラ・生成コード・診断は変えていない。`docs/language.md` と言語リファレンス（Tsuzuri-Reference）に、更新するページはない。
 - 変更したファイル: `tests/llvm_handoff.rs`、このチケット、`_features/README.md`。

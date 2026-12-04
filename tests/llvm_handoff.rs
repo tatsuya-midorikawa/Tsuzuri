@@ -535,6 +535,28 @@ fn project_sources(directory: &Path) -> Vec<(String, String)> {
     found
 }
 
+#[test]
+fn the_sources_of_a_project_leave_out_generated_directories() {
+    let root = std::env::temp_dir().join(format!("tsuzuri-handoff-sources-{}", std::process::id()));
+    for file in [
+        "Main.tz",
+        "Geometry/Point.tz",
+        "target/tz/kg/Stale.tz",
+        "target/tz/.tsuzuri-1-0/next/Stale.tz",
+        ".tsuzuri-1-1/Stale.tz",
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "1\n").unwrap();
+    }
+    let names: Vec<String> = project_sources(&root)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(names, ["Geometry/Point.tz", "Main.tz"]);
+}
+
 /// `export def` as a plain public function, which only an entry can reach in an executable.
 fn without_exports(text: &str) -> String {
     text.split_inclusive('\n')
