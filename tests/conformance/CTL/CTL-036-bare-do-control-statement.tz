@@ -1,0 +1,15 @@
+def main :: unit -> i32 = \() ->
+    let f = \c ->
+        do Debug.print "a"
+        if c then 1 else 2
+    let g = \() ->
+        let mut n = 0
+        do Debug.print "b"
+        while n < 3 do
+            n = n + 1
+    g ()
+    do! IO.writeln (to_string (f true) + "," + to_string (f false))
+    0
+
+// rule: CTL-036
+// expect: stdout "1,2\n"

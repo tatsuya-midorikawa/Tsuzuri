@@ -400,7 +400,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W43 | [結果の型の注釈がないラムダ・ブロックに `!` のない `do` があると、最後の式ではなく `unit` を返す型になる](_completed/W43-plain-do-in-lambda-returns-unit.md) | P2 | S | W38 | done（結果の型が決まらない本体（注釈のないラムダ・`let` の値のブロック・期待する型の無い `if` の枝や `match` の腕）で、束縛が無ければ裸の `do` の後の最後の式を本体の値にする。W38 の `entry_value` を `last_value` に改め、条件を `$entry` からビルダー名の無い本体に広げた。型が `unit`・未定の式、`do expr` と書いた最後の文は従来どおり `unit` の文。規則 CTL-035） |
 | W44 | [数のリテラルの制約が破れたときの `E1003` が、単一化した位置ではなくリテラルを指す](_completed/W44-literal-constraint-error-location.md) | P3 | S | – | done（接尾辞のない整数リテラルの `Integer`・`SignedInteger` の制約が破れた `E1003` の主位置を、リテラルの型を決定した式にし、リテラルを関連位置 `required_by`（`required by this integer literal`）に回す。型を決定した式の位置を特定できないときは従来どおりリテラルを指す。文言・コード・kind は不変。規則 `TYP-027`） |
 | W45 | [結果の型が決まった直接実行の本体が、`do expr`（`!` なし）で終わると、そのオペランドを本体の値として受け入れる](W45-direct-body-accepts-do-with-value.md) | P3 | S | W38 | todo |
-| W46 | [裸の `do` を含み束縛の無い本体が `if`・`while`・`for` の文で終わると、ビルダーを推論できない `E1018` になる](W46-bare-do-body-ending-in-control-statement.md) | P3 | S | W43 | todo |
+| W46 | [裸の `do` を含み束縛の無い本体が `if`・`while`・`for` の文で終わると、ビルダーを推論できない `E1018` になる](_completed/W46-bare-do-body-ending-in-control-statement.md) | P3 | S | W43 | done（`src/computation.rs` に `is_plain_direct_block`・`plain_direct_root` を追加し、裸の `do` を含み制御文内部を含めて束縛・ビルダー操作が無い本体を直接実行。`body_ends_in_do` の `unit` 検査と `normal_loop_depth` を保持。規則 `CTL-036`） |
 
 ### NS. Null 安全性の徹底（D-64）
 
