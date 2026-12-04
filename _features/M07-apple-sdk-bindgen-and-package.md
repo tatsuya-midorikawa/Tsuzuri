@@ -468,7 +468,7 @@ extern class NSWindow : NSResponder {
 4. **変更**: `src/bindgen_objc.rs`。**内容**: 名前（仕様 4。D2）、写像（仕様 5・6）、`// skipped`（仕様 7。プロトコルは D14）。**確認**: `maps_a_class_with_members` から `selector_names_and_collisions` まで（テスト計画）。期待はすべて手で書く（生成器の出力を写さない）。
 5. **変更**: `src/bindgen_objc.rs`。**内容**: 書き出し（仕様 4・8）。**確認**: `generated_modules_type_check`・`generation_is_deterministic`。
 6. **変更**: `src/bindgen_driver.rs`・`src/main.rs`・`src/diagnostic_kinds.rs`。**内容**: 仕様 1・8・9（D9。この手順の PR で GUIDE D-55 の表に `tsuzuri bindgen --objc` と引数を、`src/diagnostic_kinds.rs` に kind を登録する）。**確認**: `protects_hand_written_files`・`rejects_bad_arguments`、`tests/bindgen.rs` の `parses_bindgen_arguments`（C の経路の引数と文が変わらない）、macOS でないホストの `E2002`（`cfg` で分けた単体の検査）。`tests/bindgen.rs` と `node tests/bindgen.mjs target/debug/tsuzuri` が変わらず通る。
-7. **変更**: `tests/fixtures/bindgen_objc/`・`tests/bindgen_objc.mjs`・`.github/workflows/targets.yml`。**内容**: macOS で `Fixture.h` から生成して期待と比べ（`// sdk:` と `// clang:` の行は置き換える）、完了の見分け方の一覧から生成して `check`・`build`・headless の実行（`perl -e 'alarm 15; exec @ARGV'`、終了コード 0、残ったプロセスなし）を確かめる。Linux では `skipped: needs macOS` を出して 0 で終わる。`targets.yml` の macOS のジョブに `if [ "$RUNNER_OS" = macOS ]; then node tests/bindgen_objc.mjs target/release/tsuzuri; fi` を足す（231 行の `debugger_static.mjs` と同じ形。workflow を変える前に `.github/instructions/ci.instructions.md` を読む）。**確認**: 手元で実行し、SDK の版と生成・省略の数をこのチケットに記録する。
+7. **変更**: `tests/fixtures/bindgen_objc/`・`tests/bindgen_objc.mjs`・`.github/workflows/targets.yml`。**内容**: macOS で `Fixture.h` から生成して期待と比べ（`// sdk:` と `// clang:` の行は置き換える）、完了の見分け方の一覧から生成して `check`・`build`・headless の実行（`perl -e 'alarm 15; exec @ARGV'`、終了コード 0、残ったプロセスなし）を確かめる。本物の SDK の struct はこの生成物の中で確かめる（NSWindow の `frame` などの `NSRect` の値返しが、`@c_layout` record の `CGRect` で出る）。生成物は `target/scratch/` の下に作って消す。Linux では `skipped: needs macOS` を出して 0 で終わる。`targets.yml` の macOS のジョブに `if [ "$RUNNER_OS" = macOS ]; then node tests/bindgen_objc.mjs target/release/tsuzuri; fi` を足す（231 行の `debugger_static.mjs` と同じ形。workflow を変える前に `.github/instructions/ci.instructions.md` を読む）。**確認**: 手元で実行し、SDK の版と生成・省略の数をこのチケットに記録する。
 8. **変更**: 文書。**確認**: T2、`node scripts/check-docs.mjs <変更したページ>`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`。PR に `ci:full` を付ける。
 
 ## テスト計画
@@ -493,10 +493,10 @@ extern class NSWindow : NSResponder {
 | `selector_names_and_collisions` | 頭字語、`+description` と `-description`、本体のある基底と本体のない基底の宣言し直し、予約語のセレクター（`class`）、一覧の違う 2 回の生成 | D2 どおり、一覧に依らず同じ名前 |
 | `generated_modules_type_check`・`generation_is_deterministic` | 生成物の `check`（`tests/bindgen.rs` の `generated_modules_check_and_consume_moves_the_handle` と同じ形）、2 回の生成と一覧の入れ替え | 成功、同じバイト列 |
 | `protects_hand_written_files`・`rejects_bad_arguments` | `MARKER` のないファイル、引数の誤り | `E2003`・`E2000` |
-| `tests/bindgen_objc.mjs`（macOS） | 本物の SDK、`Fixture.h`、完了の見分け方 | 期待と一致、headless で 0、プロセスなし |
+| `tests/bindgen_objc.mjs`（macOS） | 本物の SDK、`Fixture.h`、完了の見分け方 | 期待と一致、完了の見分け方の生成物で `NSRect` が `@c_layout` record で出る、headless で 0、プロセスなし |
 
 - Rust の検査は `tests/bindgen.rs` と同じく手で書いた JSON の AST と symbol graph を使い、clang を起動しない（どの OS でも動く）。
-- `Fixture.h` は Foundation を取り込み、`NS_SWIFT_UI_ACTOR` の基底と派生、`NS_SWIFT_SENDABLE`、カテゴリー、`@optional` のあるプロトコル、`API_AVAILABLE`、`NS_RETURNS_RETAINED`、可変長、Block、`const char *`、`NSRect`、`NSError **` と `__strong` を明示した物体の出力引数、`NS_ENUM`、`extern NSString * const` を含む。期待は手で書く。物体の出力引数の期待は M23 の Phase 1 の有無で分ける: あれば `NSError **` は `ref mut Maybe<NSError>`、`__strong` のものは `// skipped`（`strong object out-parameter`）。無ければどちらも `// skipped`（`pointer to an object pointer`）。`api.txt` は `Fixture.h` の宣言だけを書き、SDK の版で期待が変わらないようにする（閉包の Foundation のクラスは本体なしで出る）。
+- `Fixture.h` は Foundation を取り込み、`NS_SWIFT_UI_ACTOR` の基底と派生、`NS_SWIFT_SENDABLE`、カテゴリー、`@optional` のあるプロトコル、`API_AVAILABLE`、`NS_RETURNS_RETAINED`、可変長、Block、`const char *`、値渡しの struct（`NSRect` と同じ形の自前の `TzRect`。`CGRect` と同じく typedef と入れ子の struct を持つ。SDK の struct は署名に使わない）、`NSError **` と `__strong` を明示した物体の出力引数、`NS_ENUM`、`extern NSString * const` を含む。期待は手で書く。物体の出力引数の期待は M23 の Phase 1 の有無で分ける: あれば `NSError **` は `ref mut Maybe<NSError>`、`__strong` のものは `// skipped`（`strong object out-parameter`）。無ければどちらも `// skipped`（`pointer to an object pointer`）。`api.txt` は `Fixture.h` の宣言だけを書き、SDK の版で期待が変わらないようにする（閉包に入る SDK の型は、本体のないクラス・プロトコルの宣言と、`NS_ENUM` の基底型のようなスカラーの typedef だけになる。D8）。本物の SDK の struct（`NSRect`）は、生成物を残さない `tests/bindgen_objc.mjs` の完了の見分け方の生成で確かめる。
 - 既存への影響: `tests/bindgen.rs`・`tests/bindgen.mjs` は変わらない。生成の時間とメモリーは手順 1・7 で記録する（閾値は入れない）。
 
 ## ドキュメント
@@ -510,7 +510,7 @@ extern class NSWindow : NSResponder {
 - [ ] Phase 1 の仕様 1〜9 のとおりに動き、`tests/bindgen_objc.rs` が通る（`running N tests` を確かめた）。
 - [ ] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。生成が決定的で、手書きのファイルを上書きしない。
 - [ ] 生成物が `check` を通り、完了の見分け方のアプリが macOS で headless で 0 を返し、プロセスが残らない。SDK の版と生成・省略の数を記録した。
-- [ ] このリポジトリに Apple の SDK のヘッダー、SDK を読んだ clang の出力、SDK から生成したモジュールを入れていない（D8）。`tests/fixtures/bindgen_objc/` は手で書いた `Fixture.h`・`api.txt`・期待の出力だけで、期待の出力の SDK の型は、閉包が参照する本体のない宣言（名前と基底の連鎖）に限る。`tests/bindgen_objc.mjs` の生成物は `target/scratch/` の下に作って消す。
+- [ ] このリポジトリに Apple の SDK のヘッダー、SDK を読んだ clang の出力、SDK から生成したモジュールを入れていない（D8）。`tests/fixtures/bindgen_objc/` は手で書いた `Fixture.h`・`api.txt`・期待の出力だけで、期待の出力に入る SDK の型は、閉包が参照する本体のないクラス・プロトコルの宣言（名前と基底の連鎖）と、スカラーの typedef（`NSInteger` など。閉包に入ったときだけ）に限り、SDK の struct・enum・関数・メンバーの定義は入れない（`Fixture.h` は SDK の struct を署名に使わない。本物の `NSRect` は `tests/bindgen_objc.mjs` の完了の見分け方の生成で確かめる）。`tests/bindgen_objc.mjs` の生成物は `target/scratch/` の下に作って消す。
 - [ ] 生成した宣言に `@trusted` が無く、各ファイルに `TRUSTED_NOTE` がある（D6）。
 - [ ] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs target/debug/tsuzuri`）。
 - [ ] 生成器を使わないプログラムの IR・object・header・診断・既定の `.wasm` が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。
