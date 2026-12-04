@@ -320,6 +320,18 @@ namespace Windows.Win32.System.Com
         [SupportedArchitecture(Architecture.X64)]
         HRESULT X64OnlyMethod();
     }
+
+    [Guid(0x44444444, 0x5555, 0x6666, 0x77, 0x77, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88)]
+    public interface IInOutMethod : IUnknown
+    {
+        HRESULT Exchange([In, Out] ref ISample item);
+    }
+
+    [Guid(0x55555555, 0x6666, 0x7777, 0x88, 0x88, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99)]
+    public interface IDcReader : IUnknown
+    {
+        HRESULT Probe([In] Windows.Win32.Graphics.Gdi.HDC hdc);
+    }
 }
 
 namespace Other
@@ -333,6 +345,7 @@ namespace Windows.Win32.EdgeCases
 {
     using Windows.Win32.Foundation;
     using Windows.Win32.Foundation.Metadata;
+    using Windows.Win32.Graphics.Gdi;
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     public delegate HWND HANDLE_RET_CB([In] int value);
@@ -341,6 +354,17 @@ namespace Windows.Win32.EdgeCases
     public struct EXPLICIT_SIZE_STRUCT
     {
         public int value;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 32)]
+    public struct PACK32_STRUCT
+    {
+        public int value;
+    }
+
+    public unsafe struct HUGE_ARRAY_STRUCT
+    {
+        public fixed ushort items[1025];
     }
 
     public static unsafe class Apis
@@ -356,6 +380,21 @@ namespace Windows.Win32.EdgeCases
 
         [DllImport("user32\"\n@trusted\n.dll", ExactSpelling = true)]
         public static extern int InjectedLinkLib([In] int value);
+
+        [DllImport("USER32.dll", EntryPoint = "malloc", ExactSpelling = true)]
+        public static extern int ReservedEntryApi([In] int value);
+
+        [DllImport("USER32.dll", EntryPoint = "__HiddenEntry", ExactSpelling = true)]
+        public static extern int PrefixEntryApi([In] int value);
+
+        [DllImport("GDI32.dll", ExactSpelling = true)]
+        public static extern int GetDeviceCaps([In] HDC hdc, [In] int index);
+
+        [DllImport("USER32.dll", ExactSpelling = true)]
+        public static extern int ReleaseDC([In][Optional] HWND hwnd, [In] HDC hdc);
+
+        [DllImport("GDI32.dll", ExactSpelling = true)]
+        public static extern int DeleteDC([In] HDC hdc);
     }
 }
 

@@ -13,7 +13,7 @@ use tsuzuri::winmd::{AttrParent, IUNKNOWN_IID, Metadata, SigType};
 
 const FIXTURE_WINMD: &[u8] = include_bytes!("fixtures/winmd/Fixture.winmd");
 const FIXTURE_API: &str = include_str!("fixtures/winmd/api.txt");
-const FIXTURE_SHA256: &str = "6db1dd921f90d8e83b114ff5756da2f404fb89a53860085e176f002a7ef6e82a";
+const FIXTURE_SHA256: &str = "abe05064e236e0bc91615f09b4bfdec65300455db0890f856f1f27599af273fb";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -42,13 +42,13 @@ fn reads_the_fixture_tables() {
 
     let md = Metadata::read(FIXTURE_WINMD).expect("valid Fixture.winmd");
     // Independent counts verified against System.Reflection.Metadata on Fixture.winmd.
-    assert_eq!(md.type_defs.len(), 50);
-    assert_eq!(md.method_defs.len(), 53);
-    assert_eq!(md.fields.len(), 54);
-    assert_eq!(md.params.len(), 79);
-    assert_eq!(md.impl_maps.len(), 22);
-    assert_eq!(md.class_layouts.len(), 4);
-    assert_eq!(md.interface_impls.len(), 5);
+    assert_eq!(md.type_defs.len(), 55);
+    assert_eq!(md.method_defs.len(), 60);
+    assert_eq!(md.fields.len(), 57);
+    assert_eq!(md.params.len(), 88);
+    assert_eq!(md.impl_maps.len(), 27);
+    assert_eq!(md.class_layouts.len(), 6);
+    assert_eq!(md.interface_impls.len(), 7);
 }
 
 #[test]
@@ -220,6 +220,15 @@ fn rejects_truncated_and_corrupted_input() {
     assert!(
         generate_winmd(&bad_md, "ARCH_ONLY\n", &header_info()).is_err(),
         "truncated SupportedArchitectureAttribute blob must return an error"
+    );
+
+    // Unoptimized `#-` metadata stream (which permits FieldPtr/MethodPtr/ParamPtr indirection)
+    // must be rejected cleanly instead of silently ignoring indirection tables.
+    let mut unopt = FIXTURE_WINMD.to_vec();
+    unopt[tilde_name_pos + 1] = b'-';
+    assert!(
+        Metadata::read(&unopt).is_err(),
+        "unoptimized #- metadata stream must be rejected"
     );
 }
 
@@ -583,18 +592,30 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
     }
 
     let md = Metadata::read(FIXTURE_WINMD).unwrap();
-    // Foreign attribute namespace (`Other.ConstAttribute`), explicit ClassSize, unhandled
-    // NativeArrayInfo (`CountConst`), COM array parameters, COM method-level SupportedArchitecture,
-    // handle-returning callbacks, and invalid @link library names must all be skipped safely.
+    // Foreign attribute namespace (`Other.ConstAttribute`), explicit ClassSize, unsupported
+    // packing size (>16), overlong fixed buffer (>1024), unhandled NativeArrayInfo (`CountConst`),
+    // COM array parameters, COM method-level SupportedArchitecture, COM [In, Out] parameters,
+    // handle-returning callbacks, reserved/prefixed entry points, and invalid @link library names
+    // must all be skipped safely; thread-local handles borrow on non-consuming calls and consume
+    // on release calls.
     let edge_api = concat!(
         "ForeignConstPwstr\n",
         "FixedCountArrayApi\n",
         "EXPLICIT_SIZE_STRUCT\n",
+        "PACK32_STRUCT\n",
+        "HUGE_ARRAY_STRUCT\n",
         "IArrayMethod\n",
         "IArchMethod\n",
+        "IInOutMethod\n",
+        "IDcReader\n",
         "HANDLE_RET_CB\n",
         "UseHandleRetCb\n",
         "InjectedLinkLib\n",
+        "ReservedEntryApi\n",
+        "PrefixEntryApi\n",
+        "GetDeviceCaps\n",
+        "ReleaseDC\n",
+        "DeleteDC\n",
     );
     let generated = generate_winmd(&md, edge_api, &header_info()).expect("generate edge cases");
     let skipped: BTreeMap<&str, &str> = generated
@@ -614,6 +635,16 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
         skipped.get("EXPLICIT_SIZE_STRUCT").copied(),
         Some("explicit class size layout is not supported")
     );
+    assert_eq!(
+        skipped.get("PACK32_STRUCT").copied(),
+        Some("unsupported struct packing size")
+    );
+    assert!(
+        skipped
+            .get("HUGE_ARRAY_STRUCT")
+            .is_some_and(|r| r.contains("1024")),
+        "expected HUGE_ARRAY_STRUCT to be skipped, got {skipped:?}"
+    );
     assert!(
         skipped
             .get("IArrayMethod")
@@ -626,6 +657,10 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
             .is_some_and(|r| r.contains("architecture-specific layout")),
         "expected IArchMethod to be skipped, got {skipped:?}"
     );
+    assert!(
+        skipped.contains_key("IInOutMethod"),
+        "expected IInOutMethod ([In, Out] ref ISample) to be skipped, got {skipped:?}"
+    );
     assert_eq!(
         skipped.get("HANDLE_RET_CB").copied(),
         Some("handle return in callback is not supported")
@@ -634,19 +669,79 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
         skipped.get("InjectedLinkLib").copied(),
         Some("invalid import library name")
     );
+    assert_eq!(
+        skipped.get("ReservedEntryApi").copied(),
+        Some("symbol is reserved by the Tsuzuri runtime")
+    );
+    assert_eq!(
+        skipped.get("PrefixEntryApi").copied(),
+        Some("symbol uses the reserved tz_, tsuzuri, or __ prefix")
+    );
     for text in generated.files.values() {
         assert!(!text.contains("def foreign_const_pwstr"));
         assert!(!text.contains("def fixed_count_array_api"));
         assert!(!text.contains("record EXPLICITSIZESTRUCT"));
+        assert!(!text.contains("record PACK32STRUCT"));
+        assert!(!text.contains("record HUGEARRAYSTRUCT"));
         assert!(!text.contains("extern interface IArrayMethod"));
         assert!(!text.contains("extern interface IArchMethod"));
+        assert!(!text.contains("extern interface IInOutMethod"));
         assert!(!text.contains("type HANDLE_RET_CB"));
         assert!(!text.contains("def use_handle_ret_cb"));
         assert!(!text.contains("def injected_link_lib"));
+        assert!(!text.contains("def reserved_entry_api"));
+        assert!(!text.contains("def prefix_entry_api"));
         assert!(
             text.lines()
                 .filter(|line| !line.starts_with("//"))
-                .all(|line| !line.contains("@trusted") && !line.contains("user32\""))
+                .all(|line| !line.contains("@trusted") && !line.contains(".dll"))
+        );
+    }
+
+    // Thread-local handles borrow (`ref Graphics::Gdi.HDC`) on non-consuming APIs and COM
+    // methods, and consume (`Graphics::Gdi.HDC`) on release APIs (`ReleaseDC`, `DeleteDC`).
+    let edge_mod = &generated.files["EdgeCases.tz"];
+    assert!(
+        edge_mod.contains(
+            "extern \"GetDeviceCaps\" def get_device_caps :: ref Graphics::Gdi.HDC -> i32 -> i32"
+        ),
+        "expected borrowed HDC in GetDeviceCaps:\n{edge_mod}"
+    );
+    assert!(
+        edge_mod.contains("extern \"ReleaseDC\" def release_dc :: Maybe<Foundation.HWND> -> Graphics::Gdi.HDC -> i32"),
+        "expected consuming HDC in ReleaseDC:\n{edge_mod}"
+    );
+    assert!(
+        edge_mod.contains("extern \"DeleteDC\" def delete_dc :: Graphics::Gdi.HDC -> i32"),
+        "expected consuming HDC in DeleteDC:\n{edge_mod}"
+    );
+    let com_mod = &generated.files["System/Com_.tz"];
+    assert!(
+        com_mod.contains("    probe :: ref Graphics::Gdi.HDC -> i32"),
+        "expected borrowed HDC in COM method IDcReader.probe:\n{com_mod}"
+    );
+
+    // Every emitted edge-case module must type-check together, including calling GetDeviceCaps
+    // twice on a borrowed `HDC` before consuming it via `ReleaseDC`.
+    let project_dir = scratch_dir("edge_typecheck");
+    let win32_dir = project_dir.join("Win32");
+    for (rel, text) in &generated.files {
+        let path = win32_dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+    }
+    fs::write(
+        project_dir.join("Main.tz"),
+        "def use_dc :: Win32::Graphics::Gdi.HDC -> i32 = \\hdc ->\n    let a = Win32::EdgeCases.get_device_caps (ref hdc) 8i32\n    let b = Win32::EdgeCases.get_device_caps (ref hdc) 12i32\n    let _ = Win32::EdgeCases.release_dc Maybe.None hdc\n    a + b\n\ndef main :: unit -> i32 = \\() -> 0i32\n",
+    )
+    .unwrap();
+    let project = tsuzuri::driver::Project::load(&project_dir).expect("load edge project");
+    let result = project.analyze();
+    let _ = fs::remove_dir_all(&project_dir);
+    if let Err(err) = result {
+        panic!(
+            "edge-case Win32 modules failed type check: [{}] {}",
+            err.code, err.message
         );
     }
 

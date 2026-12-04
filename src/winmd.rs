@@ -1034,7 +1034,12 @@ impl Metadata {
                 .get(offset..end)
                 .ok_or_else(|| WinmdError::new(format!("stream '{name}' extends past metadata")))?;
             match name {
-                "#~" | "#-" => tables_stream = Some(data),
+                "#~" => tables_stream = Some(data),
+                "#-" => {
+                    return Err(WinmdError::new(
+                        "unoptimized #- metadata stream is not supported",
+                    ));
+                }
                 "#Strings" => strings_stream = Some(data),
                 "#Blob" => blobs_stream = Some(data),
                 "#GUID" => guids_stream = Some(data),

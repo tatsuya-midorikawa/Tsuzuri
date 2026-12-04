@@ -701,12 +701,17 @@ impl<'a> Index<'a> {
             return Ok(TypeKind::Skipped("empty struct".to_owned()));
         }
 
-        if let Some(layout) = self.md.class_layout_for_type(row)
-            && layout.class_size > 0
-        {
-            return Ok(TypeKind::Skipped(
-                "explicit class size layout is not supported".to_owned(),
-            ));
+        if let Some(layout) = self.md.class_layout_for_type(row) {
+            if layout.class_size > 0 {
+                return Ok(TypeKind::Skipped(
+                    "explicit class size layout is not supported".to_owned(),
+                ));
+            }
+            if !matches!(layout.packing_size, 0 | 1 | 2 | 4 | 8 | 16) {
+                return Ok(TypeKind::Skipped(
+                    "unsupported struct packing size".to_owned(),
+                ));
+            }
         }
         let pack = self
             .md
@@ -2090,7 +2095,7 @@ fn map_callback_value_type(
             match index.type_kind(&tns, &tname) {
                 Some(TypeKind::ScalarAlias(s)) => Ok(Ok((*s).to_owned())),
                 Some(TypeKind::Enum { underlying, .. }) => Ok(Ok((*underlying).to_owned())),
-                Some(TypeKind::Handle { .. }) => {
+                Some(TypeKind::Handle { local, .. }) => {
                     if !allow_handle {
                         return Ok(Err("handle return in callback is not supported".to_owned()));
                     }
@@ -2098,10 +2103,11 @@ fn map_callback_value_type(
                         return Ok(Err("unresolved handle type".to_owned()));
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
+                    let inner = if *local { format!("ref {q}") } else { q };
                     if optional {
-                        Ok(Ok(format!("Maybe<{q}>")))
+                        Ok(Ok(format!("Maybe<{inner}>")))
                     } else {
-                        Ok(Ok(q))
+                        Ok(Ok(inner))
                     }
                 }
                 _ => Ok(Err(format!("unsupported callback parameter type {tname}"))),
@@ -2147,7 +2153,18 @@ fn map_struct_fields(
             });
             let len = fb.fixed.get(1).and_then(|v| v.as_i64());
             match (elem_name.and_then(scalar_from_clr_type_name), len) {
-                (Some(scalar), Some(n)) if n > 0 => format!("[{scalar}; {n}]"),
+                (Some(scalar), Some(n))
+                    if n > 0
+                        && u64::try_from(n).ok() <= Some(crate::check::MAX_FIXED_ARRAY_LENGTH) =>
+                {
+                    format!("[{scalar}; {n}]")
+                }
+                (Some(_), Some(n)) if n > 0 => {
+                    return Ok(Err(format!(
+                        "fixed-length array exceeds {} elements",
+                        crate::check::MAX_FIXED_ARRAY_LENGTH
+                    )));
+                }
                 _ => return Ok(Err("unsupported fixed buffer field".to_owned())),
             }
         } else {
@@ -2213,6 +2230,12 @@ fn map_struct_field_type(
                 return Ok(Err(
                     "unsupported multi-dimensional or empty array field".to_owned()
                 ));
+            }
+            if u64::from(sizes[0]) > crate::check::MAX_FIXED_ARRAY_LENGTH {
+                return Ok(Err(format!(
+                    "fixed-length array exceeds {} elements",
+                    crate::check::MAX_FIXED_ARRAY_LENGTH
+                )));
             }
             let Some(elem_scalar) = scalar_from_sig(element) else {
                 return Ok(Err(
@@ -2406,7 +2429,10 @@ fn map_com_interface_methods(
             let last_idx = nparams - 1;
             let last_ty = &sig.params[last_idx];
             let last_meta = param_meta.get(&(last_idx + 1));
-            let last_out = last_meta.is_some_and(|p| p.flags & PARAM_ATTR_OUT != 0);
+            // Out-parameter to `Result<...>` conversion null-initializes the out slot, so only
+            // pure `[Out]` parameters (without `[In]`) may be converted.
+            let last_out = last_meta
+                .is_some_and(|p| p.flags & PARAM_ATTR_OUT != 0 && p.flags & PARAM_ATTR_IN == 0);
             let last_opt = last_meta.is_some_and(|p| p.flags & PARAM_ATTR_OPTIONAL != 0);
             let last_com_out =
                 last_meta.is_some_and(|p| has_win32_attr(&p.attrs, "ComOutPtrAttribute"));
@@ -2553,13 +2579,18 @@ fn map_com_param(
                     }
                 }
                 Some(TypeKind::Pstr) => Ok(Err("ANSI variant; use the W function".to_owned())),
-                Some(TypeKind::Handle { .. }) => {
+                Some(TypeKind::Handle { local, .. }) => {
                     let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
                     else {
                         return Ok(Err(format!("unresolved handle {tname}")));
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
-                    Ok(Ok(if is_opt { format!("Maybe<{q}>") } else { q }))
+                    let inner = if *local { format!("ref {q}") } else { q };
+                    Ok(Ok(if is_opt {
+                        format!("Maybe<{inner}>")
+                    } else {
+                        inner
+                    }))
                 }
                 Some(TypeKind::Struct { .. }) => {
                     let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
@@ -2713,6 +2744,20 @@ fn map_api_function(
     if !ascii_identifier(entry_point) {
         return Ok(Err("non-identifier entry point name".to_owned()));
     }
+    if crate::abi::RESERVED_SYMBOL_PREFIXES
+        .iter()
+        .any(|prefix| entry_point.starts_with(prefix))
+    {
+        return Ok(Err(
+            "symbol uses the reserved tz_, tsuzuri, or __ prefix".to_owned()
+        ));
+    }
+    if crate::abi::RESERVED_HOST_SYMBOLS.contains(&entry_point) {
+        return Ok(Err("symbol is reserved by the Tsuzuri runtime".to_owned()));
+    }
+    if entry_point.len() > 255 {
+        return Ok(Err("symbol is longer than 255 bytes".to_owned()));
+    }
     let supports_last_error = impl_map.mapping_flags & PINVOKE_SUPPORTS_LAST_ERROR != 0;
 
     let sig: MethodSig = index.md.decode_method_sig(md.signature)?;
@@ -2825,6 +2870,7 @@ fn map_api_function(
 
         let mapped = map_api_param(
             index,
+            mname,
             pty,
             is_in,
             is_out,
@@ -2881,9 +2927,23 @@ fn map_api_function(
     }))
 }
 
+fn is_local_handle_release(fn_name: &str, handle_name: &str, raii_free: Option<&str>) -> bool {
+    if raii_free == Some(fn_name) {
+        return true;
+    }
+    matches!(
+        (handle_name, fn_name),
+        ("HDC", "DeleteDC" | "ReleaseDC")
+            | ("HGLRC", "wglDeleteContext")
+            | ("HDESK", "CloseDesktop")
+            | ("HWINSTA", "CloseWindowStation")
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_api_param(
     index: &Index<'_>,
+    fn_name: &str,
     ty: &SigType,
     is_in: bool,
     is_out: bool,
@@ -2913,13 +2973,26 @@ fn map_api_param(
                 })),
                 Some(TypeKind::Pwstr) => Ok(Err("pointer without a length".to_owned())),
                 Some(TypeKind::Pstr) => Ok(Err("ANSI variant; use the W function".to_owned())),
-                Some(TypeKind::Handle { .. }) => {
+                Some(TypeKind::Handle {
+                    local, raii_free, ..
+                }) => {
                     let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
                     else {
                         return Ok(Err(format!("unresolved handle {tname}")));
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
-                    Ok(Ok(if is_opt { format!("Maybe<{q}>") } else { q }))
+                    let inner = if *local
+                        && !is_local_handle_release(fn_name, &tname, raii_free.as_deref())
+                    {
+                        format!("ref {q}")
+                    } else {
+                        q
+                    };
+                    Ok(Ok(if is_opt {
+                        format!("Maybe<{inner}>")
+                    } else {
+                        inner
+                    }))
                 }
                 Some(TypeKind::Struct { .. }) => {
                     // W36: by-value `@c_layout` record argument.
