@@ -173,14 +173,14 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
         } else {
             viewed.as_ref()
         };
+        if let Type::Array(elem) | Type::ArrayView(elem) = ty {
+            if crate::abi::c_layout_record(elem, &module.types()) {
+                visit(elem, module, include_views, seen, result);
+            }
+            return;
+        }
         if include_views {
             match ty {
-                Type::Array(elem) | Type::ArrayView(elem) => {
-                    if crate::abi::c_layout_record(elem, &module.types()) {
-                        visit(elem, module, include_views, seen, result);
-                    }
-                    return;
-                }
                 Type::Function(params, res) => {
                     for p in params.iter() {
                         visit(p, module, include_views, seen, result);
@@ -799,6 +799,20 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
         if let Some((buffer, mutable)) = crate::abi::extern_buffer_parameter(ty, &types) {
             let qual = if mutable { "" } else { "const " };
             parameters.push(format!("{qual}{} *arg{index}_ptr", buffer.c_element()));
+            let count_len = import.and_then(|imp| imp.count_at(index));
+            if let Some(len_c_ty) =
+                count_len.map_or(Some("int64_t"), crate::syntax::CountLength::c_type)
+            {
+                parameters.push(format!("{len_c_ty} arg{index}_len"));
+            }
+            continue;
+        }
+        if let Some((elem_ty, mutable)) = crate::abi::c_layout_array_buffer(ty, &types) {
+            let qual = if mutable { "" } else { "const " };
+            parameters.push(format!(
+                "{qual}{} *arg{index}_ptr",
+                record_name(elem_ty, module)
+            ));
             let count_len = import.and_then(|imp| imp.count_at(index));
             if let Some(len_c_ty) =
                 count_len.map_or(Some("int64_t"), crate::syntax::CountLength::c_type)

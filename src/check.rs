@@ -6899,6 +6899,11 @@ fn check_modules_collect(
                                 &types,
                             )
                             .is_none()
+                                && crate::abi::c_layout_array_buffer(
+                                    &signature.parameters[index],
+                                    &types,
+                                )
+                                .is_none()
                             {
                                 return Err(Diagnostic::of(
                                     DiagnosticKind::CountNotBuffer,

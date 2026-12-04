@@ -2692,9 +2692,10 @@ pub(in crate::check) fn validate_objc_member(
                 check.selector_span,
             ));
         }
-        let buffers = parameters
-            .iter()
-            .any(|parameter| crate::abi::extern_buffer_parameter(parameter, types).is_some());
+        let buffers = parameters.iter().any(|parameter| {
+            crate::abi::extern_buffer_parameter(parameter, types).is_some()
+                || crate::abi::c_layout_array_buffer(parameter, types).is_some()
+        });
         return Err(Diagnostic::of(
             DiagnosticKind::ObjcSelectorArity,
             format!(

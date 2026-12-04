@@ -616,4 +616,40 @@ def main :: unit -> i32 = \() ->
         thunk_five_hdr.contains("ptr byval([16 x i8]) align 8"),
         "expected byval on five_then_pair thunk: {thunk_five_hdr}"
     );
+
+    // Objective-C selector arity counts `@c_layout` record-array buffers as 2 C arguments (ptr + len).
+    let objc_bad_arity = analyze_err(
+        r#"
+@c_layout
+record Item { x: i32, y: i32 }
+
+extern class MyReceiver : ObjC.Object {
+    "consume:tag:" consume :: ref [Item] -> i64 -> unit
+}
+def main :: unit -> i32 = \() -> 0
+"#,
+    );
+    assert_eq!(objc_bad_arity.code, "E1008");
+    assert_eq!(objc_bad_arity.kind, Some("objc_selector_arity"));
+    assert!(
+        objc_bad_arity.message.contains("3 C argument(s)"),
+        "{}",
+        objc_bad_arity.message
+    );
+
+    // Three colons match `(ptr, len, tag)`, and `@count` works on `extern def` with `ref [Item]`.
+    let objc_ok = analyze_ok(
+        r#"
+@c_layout
+record Item { x: i32, y: i32 }
+
+extern class MyReceiver : ObjC.Object {
+    "consume:count:tag:" consume :: ref [Item] -> i64 -> unit
+}
+@count(1, i32u)
+extern "c_take_items" def c_take_items :: ref [Item] -> i32
+def main :: unit -> i32 = \() -> 0
+"#,
+    );
+    assert!(objc_ok.com.is_empty());
 }

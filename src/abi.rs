@@ -1339,7 +1339,11 @@ pub fn objc_c_arguments(parameters: &[Type], types: &TypeContext<'_>) -> usize {
         .iter()
         .map(|parameter| match parameter {
             Type::Unit => 0,
-            _ if extern_buffer_parameter(parameter, types).is_some() => 2,
+            _ if extern_buffer_parameter(parameter, types).is_some()
+                || c_layout_array_buffer(parameter, types).is_some() =>
+            {
+                2
+            }
             _ => 1,
         })
         .sum()
