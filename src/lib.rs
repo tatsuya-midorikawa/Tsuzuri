@@ -768,7 +768,7 @@ fn analyze_inputs_unannotated(
         }
         // PB27: the graph of this analysis records the rows of the dependency sources, unless
         // the project has them for these sources already.
-        if let Some(capture) = capture.as_deref_mut().filter(|_| recorded)
+        if let Some(capture) = capture.filter(|_| recorded)
             && !cache.read_graph().is_some_and(|bytes| {
                 kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), &key, &world)
                     .is_some()

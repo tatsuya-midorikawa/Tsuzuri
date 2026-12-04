@@ -164,9 +164,7 @@ pub(crate) fn generics<'p>(
     }
     let mut found = Vec::new();
     for generic in &module.generic_declarations {
-        let Some(input) = generic.span.source.and_then(|source| inputs.get(source)) else {
-            return None;
-        };
+        let input = generic.span.source.and_then(|source| inputs.get(source))?;
         if !dependency(input) {
             continue;
         }
