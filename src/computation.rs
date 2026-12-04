@@ -1471,15 +1471,13 @@ pub(super) fn check_implicit(
             .keep_unit_context(forced, expected, body.span)
             .and_then(|()| {
                 // A built computation is a boundary: its statements end up in the builder's
-                // closures. A plain bare-`do` body with no binds runs directly as ordinary code.
+                // closures. A plain bare-`do` body with no binds runs directly as ordinary code
+                // whenever no unique builder is selected from `expected`.
                 let preserve_loop = checker.runs_directly(forced, expected)
                     || (forced.is_none()
                         && is_plain_direct_block(body)
-                        && expected.is_none_or(|ty| {
-                            let ty = checker.inference.resolve(ty);
-                            matches!(ty, Type::Infer(_) | Type::Error)
-                                || checker.implicit_candidates(&ty, true).len() != 1
-                        }));
+                        && expected
+                            .is_none_or(|ty| checker.implicit_candidates(ty, true).len() != 1));
                 let outer_loop = if preserve_loop {
                     checker.normal_loop_depth
                 } else {
@@ -1694,6 +1692,93 @@ impl Checker<'_> {
         self.direct_root(prefix, remaining, expected)
     }
 
+    /// W46: checks a plain bare-`do` body that ends in an ordinary non-`do` expression by checking
+    /// all preceding plain statements directly and delegating the final expression to `last_value`
+    /// so CTL-035's unresolved-tail and `value_ends_in_do` rules still apply.
+    #[inline(never)]
+    fn plain_direct_with_last_value(
+        &mut self,
+        mut prefix: Vec<(Local, TypedExpr)>,
+        remaining: &ComputationBlock,
+        body_span: Span,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Some((last, head)) = remaining.statements.split_last() else {
+            unreachable!("plain_direct_with_last_value requires a trailing expression")
+        };
+        let ComputationStatementKind::Expression(last_expr) = &last.kind else {
+            unreachable!("plain_direct_with_last_value requires an expression tail")
+        };
+        let mut bindings = Vec::with_capacity(head.len());
+        for statement in head {
+            let span = statement.span;
+            bindings.push(match &statement.kind {
+                ComputationStatementKind::Let(binding, false) => binding.clone(),
+                ComputationStatementKind::Expression(value) => Binding {
+                    name: ident("_", span),
+                    pattern: None,
+                    mutable: false,
+                    using: false,
+                    recursion: Recursion::None,
+                    annotation: Some(annotation("unit", span)),
+                    value: value.clone(),
+                },
+                ComputationStatementKind::If(..)
+                | ComputationStatementKind::IfLet(..)
+                | ComputationStatementKind::For(..)
+                | ComputationStatementKind::While(..) => Binding {
+                    name: ident("_", span),
+                    pattern: None,
+                    mutable: false,
+                    using: false,
+                    recursion: Recursion::None,
+                    annotation: Some(annotation("unit", span)),
+                    value: direct_control(statement)?.unwrap(),
+                },
+                _ => unreachable!("is_plain_direct_block verified plain statements"),
+            });
+        }
+        if let Some(split) = bindings.iter().position(|b| b.pattern.is_some()) {
+            let head_checked = self.block_bindings(&bindings[..split])?;
+            prefix.extend(head_checked);
+            let mut tail_stmts = Vec::with_capacity(head.len() - split);
+            tail_stmts.extend(head[split + 1..].iter().cloned());
+            tail_stmts.push(last.clone());
+            let tail_span = last.span;
+            let tail_depth = remaining.depth;
+            let tail_block = ComputationBlock {
+                statements: tail_stmts,
+                span: tail_span,
+                depth: tail_depth,
+            };
+            let rest = make(
+                ExprKind::Computation(ident("$implicit", tail_span), Box::new(tail_block)),
+                tail_span,
+                tail_depth + 1,
+            )?;
+            let binding = &bindings[split];
+            let (pattern, origin) = binding.pattern.as_ref().unwrap().as_ref();
+            let annotation = self.binding_annotation(binding)?;
+            let value = self.expression(&binding.value, annotation.as_ref())?;
+            let matched = self.match_value_with_soft(
+                value,
+                &[MatchArm {
+                    pattern: pattern.clone(),
+                    guard: None,
+                    body: rest,
+                    span: pattern.span,
+                }],
+                expected,
+                pattern.span,
+                Some(*origin),
+                None,
+            )?;
+            return Ok(typed_block(prefix, matched, body_span));
+        }
+        prefix.extend(self.block_bindings(&bindings)?);
+        self.last_value(prefix, last_expr, last.span, body_span, expected)
+    }
+
     /// The value of a body that names no builder, binds nothing and ends in an expression:
     /// top-level code (W38), and a lambda or block without a result type (W43). Bare `do`s are
     /// unit statements, so the last expression is the body's value, unless its type is unit, an
@@ -1899,6 +1984,10 @@ impl Checker<'_> {
                     },
                 ] if tail => return self.last_value(prefix, value, *span, body.span, expected),
                 _ if forced.is_none() && is_plain_direct_block(&remaining) => {
+                    if tail {
+                        return self
+                            .plain_direct_with_last_value(prefix, &remaining, body.span, expected);
+                    }
                     return self.plain_direct_root(prefix, &remaining, body.span, expected);
                 }
                 _ => return Err(cannot_infer_builder(body.span)),

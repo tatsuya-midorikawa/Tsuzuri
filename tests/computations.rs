@@ -1436,6 +1436,15 @@ fn control_statements_after_bare_do_without_binds() {
             "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"a\"\n        let (x, y) = (20, 22)\n        if x < y then x + y else 0\n    f ()\n",
             "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        Debug.print \"a\"\n        let (x, y) = (20, 22)\n        if x < y then x + y else 0\n    f ()\n",
         ),
+        // concrete trailing expression after `while` and after destructuring `let`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n        n\n    f ()\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n        n\n    f ()\n",
+        ),
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"a\"\n        let (x, y) = (20, 22)\n        x + y\n    f ()\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        Debug.print \"a\"\n        let (x, y) = (20, 22)\n        x + y\n    f ()\n",
+        ),
     ] {
         accepts(with_do);
         accepts(without_do);
@@ -1465,16 +1474,32 @@ fn control_statements_after_bare_do_without_binds() {
         assert_eq!(entry_type(source), ty, "{source}");
     }
 
-    // A branch or tail written `do expr` keeps its `unit` operand requirement (E1003).
+    // A branch or tail written `do expr` keeps its `unit` operand requirement (E1003), and an
+    // unresolved trailing expression after preceding controls keeps CTL-035's `unit` rule (g2).
     for source in [
         "do Debug.print \"x\"\nif true then do 42 else do 0\n",
         "do Debug.print \"x\"\nif true then do 42 else 0\n",
         "do Debug.print \"x\"\nif true then 0 else do 42\n",
         "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\ndo 42\n",
         "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            do 42\n        else\n            0\n    f true\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\x ->\n        do ()\n        while false do ()\n        x\n    f 5\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\x ->\n        do ()\n        let (a, b) = (1, 2)\n        x\n    f 5\n",
     ] {
         rejects(source, "E1003");
     }
+
+    // With a builder that produces `unit`, a plain bare-`do` block checked against `unit` inside a
+    // loop is composed by that builder, so `break` inside it is still rejected with E1023.
+    let trace = "def Zero :: unit\nfn Zero = Debug.print \"zero\"\n";
+    let err = analyze_modules(&[
+        ("Trace.tc", trace),
+        (
+            "Main.tz",
+            "def main :: unit -> i32 = \\() ->\n    while true do\n        if true then\n            do Debug.print \"a\"\n            break\n        else\n            ()\n    0\n",
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, "E1023");
 
     // Bodies containing binds or builder operations inside or after control statements remain E1018
     // (preserving W31 and preventing builder-intended computations from silently running directly).
