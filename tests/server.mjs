@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync as nodeRealpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync as nodeRealpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -848,6 +848,62 @@ int wmain(void) {
     }
 
     console.log("Server: runs equal the commands alone for every state of the sources and the memory that changes under them, refusals (env, cwd, compiler, root, unsupported, protocol), concurrent clients, impostors, stale sockets, private directories, idle and replaced compiler, time-pass reports, the form of the strings (TSUZURI_STRINGS), a standard error that nobody reads and usage errors passed");
+  }
+
+  // PB27: a project with a dependency package. The server answers an edit of bodies from the analysis that it keeps (PB11), the
+  // summary of the dependency (PB20) serves an edit that the kept analysis cannot answer, and the whole program is analyzed
+  // otherwise. Whichever it is, the server prints what the command alone prints, and writes the same knowledge graph.
+  {
+    const pack = join(root, "p"), sdk = join(pack, "sdk"), dep = join(pack, "app");
+    mkdirSync(sdk, { recursive: true });
+    mkdirSync(dep);
+    writeFileSync(join(sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
+    writeFileSync(join(sdk, "Shapes.tz"), "record Pair { left: i64, right: i64 }\n\ndef swap :: Pair -> Pair = \\pair -> Pair { left: pair.right, right: pair.left }\n\ndef spare :: i64 -> i64 = \\x ->\n    let unused = 3\n    x\n\ndef other :: i64 -> i64 = \\x -> spare x + 1\n");
+    writeFileSync(join(dep, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../sdk" }\n`);
+    const local = "\nrecord Local { value: i64 }\n";
+    const shown = `${local}\ninstance Display<Local> {\n    fn display local = $"{local.value}"\n}\n`;
+    const source = (value, extra = "") => `def total :: i64 -> i64 = \\x ->\n    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: x, right: ${value} })\n    pair.left\n${extra}\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (total 1))\n    0\n`;
+    const states = [
+      ["the first analysis", source(2)],
+      ["a body, with the same length and with another", source(3)],
+      ["a body again", source(31000)],
+      ["an interface of the root", source(31000, local)],
+      ["a body after it", source(4, local)],
+      ["an error in a body", source('"four"', local)],
+      ["an unresolved name", source("Sdk::Shapes.othr 1", local)],
+      ["a module with an instance, whose edit of a body the kept analysis does not answer", source(5, shown)],
+      ["a body of that module", source(60, shown)],
+      ["a function of the dependency that nothing named before", source("Sdk::Shapes.other 7", shown)],
+    ];
+    const graphOf = (directory) => {
+      const files = [];
+      const walk = (at, prefix) => {
+        for (const name of readdirSync(at).sort()) {
+          if (name === ".tsuzuri-kg") continue;
+          const path = join(at, name);
+          if (statSync(path).isDirectory()) walk(path, `${prefix}${name}/`);
+          else files.push([`${prefix}${name}`, readFileSync(path, "utf8")]);
+        }
+      };
+      if (existsSync(directory)) walk(directory, "");
+      return files;
+    };
+    const server = startServer([dep]);
+    await ready(server, dep);
+    for (const [what, text] of states) {
+      writeFileSync(join(dep, "Main.tz"), text);
+      for (const [name, extra] of [["diagnostics", ["--no-kg"]], ["graph", []]]) {
+        const before = status(dep);
+        const served = run(["check", dep, ...extra, ...(extra.length ? [] : ["--kg-dir", join(root, "kg-served")])]);
+        assert.equal(status(dep).served - before.served, 1, `${what} (${name}): the server ran it\n${server.log}`);
+        const alone = run(["check", dep, ...extra, ...(extra.length ? [] : ["--kg-dir", join(root, "kg-alone")]), "--no-server"]);
+        assert.deepEqual(served, alone, `${what} (${name})`);
+        if (!extra.length) assert.deepEqual(graphOf(join(root, "kg-served")), graphOf(join(root, "kg-alone")), `${what}: the graph`);
+      }
+    }
+    assert.ok(graphOf(join(root, "kg-alone")).length > 3, "the last state has a complete graph");
+    await stop(server, dep);
+    console.log(`Server: a project with a dependency package prints and writes the same in ${states.length} states of its root passed`);
   }
 } finally {
   for (const child of servers) child.kill("SIGKILL");
