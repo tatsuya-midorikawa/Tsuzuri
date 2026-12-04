@@ -233,6 +233,8 @@ mod tests {
         directory.close().unwrap();
     }
 
+    // A debug map is built on a Mac only; elsewhere `same_file` refuses every existing link.
+    #[cfg(unix)]
     #[test]
     fn linkable_objects_are_hard_links_with_the_time_of_the_artifact() {
         let directory = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
