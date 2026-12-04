@@ -7,7 +7,7 @@
 | 規模 | S（`vsc/src/test/extension.test.ts` の G40 D4 の段の、フォルダーを作る 1 行） |
 | 依存 | G43（done） |
 | 後続 | – |
-| 関連 | [G43](G43-reroot-during-recursive-delete.md)（落ちる段を足したチケット）, [G60](../G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md)（同じ段の前の待ちが macOS で落ちる別の事象）, [G55](G55-vsc-integration-document-closed-on-windows.md)（統合テストの別の不安定さ） |
+| 関連 | [G43](G43-reroot-during-recursive-delete.md)（落ちる段を足したチケット）, [G60](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md)（同じ段の前の待ちが macOS で落ちる別の事象）, [G55](G55-vsc-integration-document-closed-on-windows.md)（統合テストの別の不安定さ） |
 | 状態 | done（2026-12-04。統合テストは、入れ子のフォルダーを 1 段ずつ、監視が上の段の作成を報告してから作る） |
 | 起票 | 2026-12-04（PB27 の pull request #205 の `vscode.yml` の run 47297039737 で、`package (ubuntu-24.04, linux-x64)` の手順 `Installed VSIX integration on Linux` が落ちた。PB27 は `vsc/` を変えていない） |
 | 承認 | 不要（テストの直し。拡張の振る舞いは変えない） |
@@ -67,4 +67,4 @@ Linux の VS Code は、workspace folder を `@parcel/watcher` の inotify の b
 ## 対象外
 
 - 利用者が Linux で入れ子のフォルダーを一度に作った場合（`mkdir -p` の直後に中へファイルを作るなど）に、拡張が内側のフォルダーの変化で根を決め直さないこと。VS Code の監視（`@parcel/watcher`）の制約であり、VS Code のすべての拡張に共通する。根は、Restart Language Server か、監視されているフォルダーでの次の作成・削除で決め直される。
-- `Timed out: the roots after the marker was deleted`（[G60](../G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md)）。
+- `Timed out: the roots after the marker was deleted`（[G60](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md)）。
