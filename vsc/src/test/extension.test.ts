@@ -668,6 +668,9 @@ async function runSuite(
 	try {
 		assert.ok(await vscode.commands.executeCommand('tsuzuri.debug', uri));
 		const pause = await waitFor('source breakpoint', () => stopped, 180000);
+		// PB26: on macOS the debug build leaves its DWARF in the objects of the build cache, which LLDB reads through
+		// the debug map of the executable: no `.dwarf` is written, and the launch adds none.
+		if (process.platform === 'darwin') { await assert.rejects(stat(path.join(root, '.tsuzuri', 'debug', 'Main.dwarf'))); }
 		const stack = await pause.session.customRequest('stackTrace', { threadId: pause.threadId });
 		assert.equal(stack.stackFrames[0].source.path, uri.fsPath);
 		assert.match(stack.stackFrames[0].name, /calculate/);
