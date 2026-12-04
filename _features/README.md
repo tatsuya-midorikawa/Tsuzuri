@@ -310,7 +310,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G40 | [VS Code でプロジェクトでないフォルダーを開くと、その根のクライアントが中のパッケージのファイルまで受け持つ（消えない偽のエラー、診断・ホバーの重複、このリポジトリでの `E1017`）](_completed/G40-fallback-root-client.md) | P2 | M | G14, G16, (G39) | done |
 | G41 | [VS Code で Tsuzuri 拡張機能が「Mac Silicon プラットフォームの Visual Studio Code では使用できません」となりインストールできない（Marketplace に残った 0.1.0・0.1.1 の `darwin-x64` が `IncludeLatestVersionOnly` に残り続け、クールダウン付きギャラリーで `allTargetPlatforms` が `["darwin-x64"]` だけになる）](_completed/G41-marketplace-orphaned-darwin-x64.md) | P1 | S | G14 | done（Marketplace から旧版 `0.1.0`・`0.1.1` を削除して孤立した `darwin-x64` を除去し、`verify-release.mjs` で全公開バージョンの `targetPlatform` と `IncludeLatestVersionOnly` の応答を検査するようにした） |
 | G42 | [Windows x64 の VS Code で、テストの実行の結果が表示の直後に消えることがある（拡張の統合テストが Windows x64 でだけ時々落ちる）](_completed/G42-windows-run-results-cleared-early.md) | P2 | S〜M | G39, G40 | done（2026-12-02。ボリューム別ファイルシステムクロック同期・`win32` の `mtimeMs` 比較・実行開始境界スナップショットと遅延保存／削除通知の調停・`affectsPackage` 統一フィルタ・`TSUZURI_TRACE_WORKFLOW=1` トレースを実装し、全 5 ホストおよび Windows x64 連続 10 回通過を確認） |
-| G43 | [VS Code で、開いているファイルのあるプロジェクトのフォルダーを中身から順に消すと、その上のフォルダーが Testing ビューの根として残ることがある](G43-reroot-during-recursive-delete.md) | P3 | S | G40 | todo |
+| G43 | [VS Code で、開いているファイルのあるプロジェクトのフォルダーを中身から順に消すと、その上のフォルダーが Testing ビューの根として残ることがある](_completed/G43-reroot-during-recursive-delete.md) | P3 | S | G40 | done（直しの本体は PR #168 で `main` に入っていた: 未保存の変更がなくファイルがディスクにない文書はプロジェクトを持たず、使われず印もソースも持たない根は外す。このチケットで、決め直しの順序の単体テスト、削除の途中の状態を作る統合テスト、文書を足した） |
 | G44 | [複数ケースのアクティブパターン（`-> 'T`）の本体が、最初のエラーしか報告しない](_completed/G44-active-pattern-body-recovery.md) | P3 | S | – | done（`infer_active_result` を回復ありで検査し、本体の型のエラーをすべて 1 回で報告する。毒の認識器の節の `E1002` の連鎖は G45、edition 2027 の誤った拒否は A36） |
 | G45 | [毒になった認識器を使う節で、ペイロードの名前が `E1002` の連鎖になる](_completed/G45-poisoned-recognizer-payload-cascade.md) | P3 | S〜M | G44 | done（宣言の引数の数と、部分パターンの結果が `bool` かから決めたペイロードのパターンの名前を、字句から集めてエラー型の値に束縛する。`pattern_alternatives` は通さない） |
 | G46 | [`tsuzuri fmt` が、`if`・`elif` の枝の最後が `else` のない `if` で、その後に `elif` が続くファイルを `E2000` で拒否する](_completed/G46-formatter-elif-after-else-less-if.md) | P2 | S | – | done（実在する `else`／`elif` を持つ `ExprKind::If`・`IfLet` のみを `else_owners` に登録し、コーパス全 423 ファイルの整形結果 0 byte 差分を維持したまま修正） |
@@ -326,6 +326,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G56 | [`tests/fast_backend.mjs wasm` の一致検査が、`fixtures/overflow_report` の `tz_tail32` の 5 秒の上限で落ちることがある](_completed/G56-fast-wasm-parity-export-timeout.md) | P2 | S | PB05 | done（どちらか一方でも最初の上限内に終わらないエクスポートを、2 つのモジュールで同時に長い上限で測り直してから比べる。片方だけが終わらないときは、終わった側が 5 秒（上限の 6 分の 1）以内なら `DIFFER`、それより上限に近いときと、どちらも終わらないときは、一致に数えず `UNDECIDED` として出力する。終わった試行は、打ち切られたエクスポートでも結果と書き出しを比べる） |
 | G57 | [`tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` が、macOS arm64 の runner で標準エラーを残さずに SIGABRT で終了することがある](G57-analysis-determinism-test-aborts-without-stderr.md) | P3 | S | – | todo |
 | G58 | [VS Code 拡張の統合テストが、Linux arm64 の runner で `Timed out: create notification of g42-delayed-1` により落ちることがある](G58-vsc-integration-create-notification-timeout-on-linux-arm64.md) | P3 | S | G42 | todo |
+| G59 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Test discovery failed.`（標準エラーが空のテスト発見の失敗）により落ちることがある](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) | P3 | S | – | todo |
+| G60 | [VS Code 拡張の統合テストが、手元の macOS arm64 で `Timed out: the roots after the marker was deleted` により落ちることがある](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -398,7 +400,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W43 | [結果の型の注釈がないラムダ・ブロックに `!` のない `do` があると、最後の式ではなく `unit` を返す型になる](_completed/W43-plain-do-in-lambda-returns-unit.md) | P2 | S | W38 | done（結果の型が決まらない本体（注釈のないラムダ・`let` の値のブロック・期待する型の無い `if` の枝や `match` の腕）で、束縛が無ければ裸の `do` の後の最後の式を本体の値にする。W38 の `entry_value` を `last_value` に改め、条件を `$entry` からビルダー名の無い本体に広げた。型が `unit`・未定の式、`do expr` と書いた最後の文は従来どおり `unit` の文。規則 CTL-035） |
 | W44 | [数のリテラルの制約が破れたときの `E1003` が、単一化した位置ではなくリテラルを指す](_completed/W44-literal-constraint-error-location.md) | P3 | S | – | done（接尾辞のない整数リテラルの `Integer`・`SignedInteger` の制約が破れた `E1003` の主位置を、リテラルの型を決定した式にし、リテラルを関連位置 `required_by`（`required by this integer literal`）に回す。型を決定した式の位置を特定できないときは従来どおりリテラルを指す。文言・コード・kind は不変。規則 `TYP-027`） |
 | W45 | [結果の型が決まった直接実行の本体が、`do expr`（`!` なし）で終わると、そのオペランドを本体の値として受け入れる](W45-direct-body-accepts-do-with-value.md) | P3 | S | W38 | todo |
-| W46 | [裸の `do` を含み束縛の無い本体が `if`・`while`・`for` の文で終わると、ビルダーを推論できない `E1018` になる](W46-bare-do-body-ending-in-control-statement.md) | P3 | S | W43 | todo |
+| W46 | [裸の `do` を含み束縛の無い本体が `if`・`while`・`for` の文で終わると、ビルダーを推論できない `E1018` になる](_completed/W46-bare-do-body-ending-in-control-statement.md) | P3 | S | W43 | done（`src/computation.rs` に `is_plain_direct_block`・`plain_direct_root` を追加し、裸の `do` を含み制御文内部を含めて束縛・ビルダー操作が無い本体を直接実行。`body_ends_in_do` の `unit` 検査と `normal_loop_depth` を保持。規則 `CTL-036`） |
 
 ### NS. Null 安全性の徹底（D-64）
 

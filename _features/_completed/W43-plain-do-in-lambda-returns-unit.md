@@ -243,7 +243,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 ## 対象外
 
-- **最後の文が `if`・`while`・`for` の文の本体**: n3 は、裸の `do` の後の `if c then 1 else 2` が `ComputationStatementKind::If` の文になり、`implicit_prefix` がそこで止まって `E1018` になる（`do` の無い同じラムダは受け入れる）。W31 の `direct_controls` は `$entry` だけで、ラムダに広げるとビルダーの `While` の規則と関わる（W31 の採らない案）。[W46](../W46-bare-do-body-ending-in-control-statement.md) に起票した。
+- **最後の文が `if`・`while`・`for` の文の本体**: n3 は、裸の `do` の後の `if c then 1 else 2` が `ComputationStatementKind::If` の文になり、`implicit_prefix` がそこで止まって `E1018` になる（`do` の無い同じラムダは受け入れる）。W31 の `direct_controls` は `$entry` だけで、ラムダに広げるとビルダーの `While` の規則と関わる（W31 の採らない案）。[W46](W46-bare-do-body-ending-in-control-statement.md) に起票した。
 - **型が未定の最後の式**（g2）: 仕様 2 のとおり、今と同じく `unit` を返す。
 - **`do` の無い同じ本体との、入れ子の束縛の違い**: 最後の式の値の位置にある入れ子の本体は直接実行なので（仕様 3）、j2 の腕の `do!` はその場で実行され、j1 の腕の `let! … Maybe` は `E1003` になる。`do` の無い同じラムダでは、腕は期待する型からビルダーを選ぶ計算になる（h2 は `IO<unit>` の値）。今の `unit` の形と同じ規則を保つために残す（テストで固定する）。
 - **数値リテラルの制約の誤りがリテラルを指すこと**（q2 の `3:17`）: [W44](W44-literal-constraint-error-location.md) が直す。
@@ -271,7 +271,7 @@ fn last_value(&mut self, mut prefix: Vec<(Local, TypedExpr)>, value: &Expr, stat
 
 - **起票時の設計のうち、欄・`direct_context`・ヒントでの検査は W38 が実装済みだった**（「着手時の再検討」）。このチケットの差分は改名と条件の拡張だけである。
 - **`do expr` と書いた最後の文と、値の位置の本体が `do expr` で終わる最後の式は、`unit` の文のままにする**（W38 のレビューで入った規則。仕様 2 に加わる）。ラムダの本体が `do 42` で終わる形、`let v = { do Debug.print "x"; do 42 }`、値の腕の後の `{ do 42i32 }` は、修正前と同じ `E1003` である。
-- **既存の不具合 1 件を起票した**: 「対象外」の n3（裸の `do` の後の本体が `if`・`while`・`for` の文で終わると `E1018`）は、トップレベルと `unit` で終わる本体（最後が `while`）でも起きることを確かめ、[W46](../W46-bare-do-body-ending-in-control-statement.md) にした。
+- **既存の不具合 1 件を起票した**: 「対象外」の n3（裸の `do` の後の本体が `if`・`while`・`for` の文で終わると `E1018`）は、トップレベルと `unit` で終わる本体（最後が `while`）でも起きることを確かめ、[W46](W46-bare-do-body-ending-in-control-statement.md) にした。
 - **テストのプロジェクト**: `tests/computations.rs` の `accepts` は利用者のビルダー 5 個（`Flow` は `i64` を作る）を置いたプロジェクトで解析するので、l2（`let f: unit -> i64 = \() -> …`）はそのプロジェクトでは修正前から `Flow` の計算として `E1003` になる。l2 だけ、ビルダーを足さないプロジェクトで検査した。
 
 ### テスト

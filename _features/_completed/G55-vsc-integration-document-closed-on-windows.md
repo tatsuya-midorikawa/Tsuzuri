@@ -104,5 +104,5 @@ Windows x64 だけで起きている理由は確かめていない（統合テ�
 
 ## 対象外
 
-- 削除の途中のフォルダーがテストの根として残る問題（[G43](../G43-reroot-during-recursive-delete.md)）。
+- 削除の途中のフォルダーがテストの根として残る問題（[G43](G43-reroot-during-recursive-delete.md)）。
 - 統合テストの分割や所要時間の短縮。

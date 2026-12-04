@@ -287,12 +287,27 @@ int main(int argc, char **argv) {
     ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\ndo! IO.writeln (to_string (f (Maybe.Some 3)))\n0", "3\n"],
     ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\ndo! IO.writeln (to_string v)\n0", "1\n"],
     ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        do! IO.writeln \"t\"\n        1\n    | false -> 0\ndo! IO.writeln (to_string (f true))\n0", "t\n1\n"],
+    // W46: bare `do` without binds ending in `if` or `while` runs directly.
+    ["let f = \\c ->\n    do Debug.print \"w43\"\n    if c then 1 else 2\ndo! IO.writeln (to_string (f true) + \",\" + to_string (f false))\n0", "1,2\n"],
+    ["let f = \\() ->\n    let mut n = 0\n    do Debug.print \"w43\"\n    while n < 3 do\n        n = n + 1\n        Debug.print (to_string n)\nf ()\ndo! IO.writeln \"ok\"\n0", "ok\n"],
   ]) {
     writeFileSync(entryMain, inMain(body));
     for (const optimization of [0, 3]) {
       const ran = cli(["run", entryDir, `-O${optimization}`]);
       assert.equal(ran.stdout.replace(/\r\n/g, "\n"), expectedStdout, body);
       assert.match(ran.stderr, /w43/, body);
+    }
+  }
+  // W46: top-level bare `do` without binds ending in `if` or `while`.
+  for (const [source, expectedStdout, stderrPattern] of [
+    ["do Debug.print \"w46\"\nif true then 1 else 2\n", "1\n", /w46/],
+    ["let mut n = 0\ndo Debug.print \"w46\"\nwhile n < 3 do\n    n = n + 1\n    Debug.print (to_string n)\n", "", /w46[\s\S]*1[\s\S]*2[\s\S]*3/],
+  ]) {
+    writeFileSync(entryMain, source);
+    for (const optimization of [0, 3]) {
+      const ran = cli(["run", entryDir, `-O${optimization}`]);
+      assert.equal(ran.stdout.replace(/\r\n/g, "\n"), expectedStdout, source);
+      assert.match(ran.stderr, stderrPattern, source);
     }
   }
 
