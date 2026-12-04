@@ -31,6 +31,9 @@ pub struct EmitOutput {
     pub trap_sites: Vec<TrapSite>,
     /// Whether the sites have a stable numbering (`TrapNumbering::Stable`), which a build from codegen units needs.
     pub stable_sites: bool,
+    /// The names of `ir` when the emitter knows them (PB22); `None` after a pass that added names, such as the trap
+    /// instrumentation, whose text the driver reads for them instead.
+    pub(crate) runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols>,
 }
 
 pub(super) struct Callable<'a> {
@@ -880,6 +883,7 @@ pub(super) fn instrument_with(
         ir: output,
         trap_sites,
         stable_sites: stable && !raise,
+        runtime_symbols: None,
     })
 }
 

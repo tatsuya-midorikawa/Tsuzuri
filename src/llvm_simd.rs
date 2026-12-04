@@ -18,10 +18,55 @@ pub(super) fn has_wide_vectors(ir: &str) -> bool {
     ir.contains(" x ") && WIDE_VECTORS.iter().any(|vector| ir.contains(vector))
 }
 
+/// The text is searched for the six vector types, and only the lines of the hits are looked at (PB22): the string
+/// runtime of every native program has such vectors, and its accesses state their alignment already, so a program's
+/// text comes back without being copied. A named type that holds a wide vector is defined on the line of a hit; then
+/// every access of the type is a candidate, and all lines are looked at.
 pub(super) fn with_vector_alignment(ir: String) -> String {
-    if !ir.contains(" x ") || !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
+    if !ir.contains(" x ") {
         return ir;
     }
+    let mut hits: Vec<usize> = WIDE_VECTORS
+        .iter()
+        .flat_map(|vector| ir.match_indices(vector).map(|(at, _)| at))
+        .collect();
+    if hits.is_empty() {
+        return ir;
+    }
+    hits.sort_unstable();
+    let mut edits = Vec::new();
+    let mut previous = None;
+    for at in hits {
+        let start = ir[..at].rfind('\n').map_or(0, |line| line + 1);
+        if previous == Some(start) {
+            continue;
+        }
+        previous = Some(start);
+        let end = ir[at..].find('\n').map_or(ir.len(), |line| at + line + 1);
+        let line = &ir[start..end];
+        if line.starts_with('%') && line.contains(" = type ") {
+            return with_vector_alignment_by_lines(ir);
+        }
+        if let Some(aligned) = aligned_access(line, &BTreeSet::new()) {
+            edits.push((start..end, aligned));
+        }
+    }
+    if edits.is_empty() {
+        return ir;
+    }
+    let mut output = String::with_capacity(ir.len() + 16 * edits.len());
+    let mut copied = 0;
+    for (range, aligned) in edits {
+        output.push_str(&ir[copied..range.start]);
+        output.push_str(&aligned);
+        copied = range.end;
+    }
+    output.push_str(&ir[copied..]);
+    output
+}
+
+/// [`with_vector_alignment`] over every line, for a text that names a type holding a wide vector.
+fn with_vector_alignment_by_lines(ir: String) -> String {
     let wide = wide_types(&ir);
     let mut output = String::with_capacity(ir.len());
     for line in ir.split_inclusive('\n') {
