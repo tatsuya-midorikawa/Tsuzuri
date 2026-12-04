@@ -67,7 +67,7 @@
   - 統合テストの `opened` は、`vscode.open` でファイルを開いてから `openTextDocument` を呼ぶ。引数が URI だけの `vscode.open` は、`_workbench.open` から opener を通って `openCodeEditor` を呼ぶ。このとき起点として渡すのは、キーボードのフォーカスを持つコードエディター（`getFocusedCodeEditor()`）である。
   - `openCodeEditor` は、`workbench.editor.enablePreviewFromCodeNavigation` が既定の `false` で、起点のエディターがあれば、そのグループのアクティブなエディター（直前のプレビュー）を固定（pin）してから開く。起点がなければ固定しないので、新しいプレビューが直前のプレビューを置き換える。
   - 置き換えられたエディターの文書は、ほかに参照がなければ閉じる。`opened` の `openTextDocument` は、拡張ホストが既に知っている文書をそのまま返し、参照を作らない（[G55](G55-vsc-integration-document-closed-on-windows.md) で確かめた仕組み）。
-  - したがって、`loose/App/Main.tz` を開く時点でフォーカスを持つエディターがないと、`scratch/Try.tz` のプレビューが置き換えられ、その文書が閉じる。ウィンドウが背面にあるときがこれに当たる。印の削除の後の決め直しは、開いている文書から `scratch` を根にしないので、この待ちが上限に達する。起票時に観測した失敗は、利用者がほかのアプリケーションを操作していた時間に集まっていた。`vscode.yml` の runner では、統合テストのウィンドウが前面にあるので起きない。
+  - したがって、`loose/App/Main.tz` を開く時点でフォーカスを持つエディターがないと、`scratch/Try.tz` のプレビューが置き換えられ、その文書が閉じる。ウィンドウが背面にあるときがこれに当たる。印の削除の後の決め直しは、開いている文書から `scratch` を根にしないので、この待ちが上限に達する。起票時に観測した失敗は、利用者がほかのアプリケーションを操作していた時間に集まっていた。`vscode.yml` の runner では、この理由の失敗を観測していない（runner には統合テストの VS Code のほかに操作されるアプリケーションがなく、エディターがフォーカスを保つためと考えられる。確かめていない）。
 - 再現（直す前のテストに、一時的な記録を足した形）: `opened` の前に `workbench.action.focusActivityBar` でフォーカスをエディターの外へ移して、背面のウィンドウと同じ状態を作った。移したのは `loose/App/Main.tz` を開く前だけである。
   - 10 回とも、起票時と同じ `Timed out: the roots after the marker was deleted` で落ちた。上限の時点の状態も起票時と同じだった（clients が `project # [one]`・`other`・`loose/App`・`loose2`・`loose2/App`・`loose`、roots が `project # [one]`・`other`・`loose`・`loose2`・`loose/App`・`loose2/App`）。`Tsuzuri` の文書の一覧に `scratch/Try.tz` はなかった。
   - どの回でも、`scratch/Try.tz` のプレビューのタブが閉じた 7〜9 ms 後に文書が閉じた。`openTextDocument` が参照を作っていれば、文書は 3 分のあいだ残るはずである。起票時の推定のうち「拡張ホストが文書を知る前に `openTextDocument` が届けば参照が作られる」は、この 10 回では一度も起きなかった。
@@ -76,22 +76,26 @@
 
 ## 実装と検証（2026-12-05）
 
-- `vsc/src/test/extension.test.ts` の `opened` を `vscode.window.showTextDocument(target, { preview: false })` にした。G40 の段で開く各ファイルは、それぞれのエディターで、統合テストの終わりまで開いたままになる。進め方 2 の 1 つ目の案で、委任で決定した。理由は 2 つある。①印の作成と削除の待ちは `loose/Notes.tz` の文書にもよるので、待ちの前に `scratch/Try.tz` だけを開き直す案では足りない。② この案は、フォーカスにも時間の前後にもよらない。拡張は変えない。
+- `vsc/src/test/extension.test.ts` の `opened` を `vscode.window.showTextDocument(target, { preview: false })` にした。G40 の段で開く各ファイルは、それぞれのエディターで、統合テストの終わりまで開いたままになる。進め方 2 の 1 つ目の案で、委任で決定した。理由は 2 つある。① 印の作成と削除の待ちは `loose/Notes.tz` の文書にもよるので、待ちの前に `scratch/Try.tz` だけを開き直す案では足りない。② この案は、フォーカスにも時間の前後にもよらない。拡張は変えない。
 - [G43](G43-reroot-during-recursive-delete.md) は、`demo/Main.tz` だけをプレビューでないエディターで開き直していた。`opened` が同じことをするようになったので、その行は外した。
 - [G55](G55-vsc-integration-document-closed-on-windows.md) は、`showTextDocument` で表示して文書が閉じるのを防ぐ方法を採らなかった。理由は「拡張はタブと表示中のエディターを読み、検査の条件が変わる」だった。今の拡張が読むのは `activeTextEditor` だけである（`extension.ts`・`testing.ts`・`workflow.ts`）。`vscode.open` も `showTextDocument` も開いたファイルをアクティブにするので、検査の条件は変わらない。G55 の直し（段をまたいで `TextDocument` を保持せず、URI から取り直す）は、そのまま残す。
 - `.github/instructions/ci.instructions.md` の VS Code の統合テストの教訓に、開いたままにする文書はプレビューでないエディターで開くことを足した。
-- 検証（macOS arm64、Apple M1 Max、VS Code 1.103.2、Node.js 20.19.6。共有機で、ほかの worktree のリリースビルドと計測が同時に動き、1 分の load average は 70〜100。各回は `node scripts/slot.mjs` の枠の中で実行した）:
+- 検証（macOS arm64、Apple M1 Max、VS Code 1.103.2、Node.js 20.19.6。共有機で、ほかの worktree のリリースビルドと計測が同時に動き、1 分の load average は 40〜150。各回は `node scripts/slot.mjs` の枠の中で実行した）:
 
 | 形 | フォーカス | 回数 | `the roots after the marker was deleted` の上限 |
 | --- | --- | ---: | ---: |
 | 直す前 | `loose/App/Main.tz` を開く前に外へ移す | 10 | 10 |
 | 直す前 | すべての `opened` の前に外へ移す | 5 | 0（3 回は 1 つ前の待ちで落ちた） |
 | 直す前 | 移さない | 3 | 0 |
-| 直した後 | `loose/App/Main.tz` を開く前に外へ移す | AFTER_APP_RUNS | AFTER_APP_FAIL |
-| 直した後 | すべての `opened` の前に外へ移す | AFTER_ALL_RUNS | AFTER_ALL_FAIL |
-| 直した後 | 移さない | AFTER_FOCUSED_RUNS | AFTER_FOCUSED_FAIL |
+| 直した後 | `loose/App/Main.tz` を開く前に外へ移す | 60 | 0 |
+| 直した後 | すべての `opened` の前に外へ移す | 5 | 0（1 つ前の待ちも 0） |
+| 直した後 | 移さない | 5 | 0 |
 
-- 直した後の通常の `npm test`（全体）: FULL_RESULT
+- 直した後の通常の `npm test`（全体）: 1 回実行して通過した（17 の `VS Code:` 行と `All Tsuzuri VS Code integration checks passed.`、終了コード 0）。
+- 直した後の回では、どの回でも `scratch/Try.tz` の文書は閉じず、タブは初めからプレビューでなかった。
+- 統合テストが終わった後に、VS Code の主プロセスがすぐに終わらない回があった（拡張ホストは終了コード 0 で終わっていた）。この変更とは関係しない。根拠は、直す前にも起きていたことと、標準エラーに `ptyHost was unable to resolve shell environment` が出た回があることである。負荷の高い時間（1 分の load average が 100 を超えた）に集中していた。
+  - 直す前は 18 回のうち 7 回が 90 秒の見張りで止まった（通過した 5 回のうち 1 回、落ちた 13 回のうち 6 回）。
+  - 直した後は、フォーカスを `loose/App/Main.tz` の前に移した 60 回のうち 14 回が 90 秒の見張りで止まった。ほかの 2 つの形の 10 回は、結果の行から 15 秒たっても終わらなければ止める形で実行し、9 回を止めた。
 - 「関連する観測」の停止（整形・補完・inlay hint の段）と遅い回は、上の繰り返しと全体の実行では再現しなかった。進め方 4 のとおり、再現した場合に扱う。
 
 ## 受け入れ条件
