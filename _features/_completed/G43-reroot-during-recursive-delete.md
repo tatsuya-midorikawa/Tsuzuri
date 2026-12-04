@@ -80,7 +80,7 @@ run 44784514826 の macOS の job の統合テストは、`loose/extra/demo/Main
 - `vsc/Development.md`: 決め直しで言語サーバーを止める条件とテストの root を外す条件（印もソースも下に持たなくなった root）、削除の途中のフォルダーの文書の扱い。
 - `vsc/CHANGELOG.md`: `## Unreleased` に、利用者に見える変更（0.1.9 の後に `main` に入った上の 1・2）を書いた。版は上げていない。
 - [G59](../G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) を起票した（上の失敗の内訳の `Test discovery failed.`。このチケットとは別の事象）。
-- [G60](../G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) を起票した（手元の統合テストの繰り返しで見つけた、足した段より前の待ちの `Timed out` と、別の段での 1 回の停止。このチケットとは別の事象）。
+- [G60](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) を起票した（手元の統合テストの繰り返しで見つけた、足した段より前の待ちの `Timed out` と、別の段での 1 回の停止。このチケットとは別の事象）。
 
 ### 直しの前に失敗することの確認
 
@@ -99,7 +99,7 @@ macOS arm64（Apple M1 Max）、Node.js 20.19.6、共有機（1 分の load aver
 | `node tests/platforms.mjs` | 通過 |
 | `node scripts/check-pr-ready.mjs` | 8 件の検査が通過（repo-kb の build・warnings・verify、GUIDE-LITE の参照、リンク、`vsc` の型検査・lint・単体テスト） |
 | `(cd vsc) npm test`（統合テスト。VS Code 1.103.2、`LLVM_PREFIX` を LLVM 21 にして作った同梱ツールチェーン）: `origin/main` と同じ形 | 1 回実行して通過（`All Tsuzuri VS Code integration checks passed.`） |
-| 同上: 足した段を含む形 | 2 回実行。2 回とも、足した段を含む G40 D4 の段を通過した。1 回は全体が通過。1 回は、その後の整形・補完・inlay hint の段で、出力も上限の例外も出さずに止まった（[G60](../G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) の「関連する観測」。足した段とは別の箇所で、その箇所を通った以後の 58 回（全体の 2 回と、下の繰り返しの 56 回）では止まっていない） |
+| 同上: 足した段を含む形 | 2 回実行。2 回とも、足した段を含む G40 D4 の段を通過した。1 回は全体が通過。1 回は、その後の整形・補完・inlay hint の段で、出力も上限の例外も出さずに止まった（[G60](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) の「関連する観測」。足した段とは別の箇所で、その箇所を通った以後の 58 回（全体の 2 回と、下の繰り返しの 56 回）では止まっていない） |
 | 同上を 6 つ目の段の直後で終わるように一時的に変えた繰り返し | 足した段を含む形 29 回: 23 回が通過、5 回が足した段より前の待ちで `Timed out: the roots after the marker was deleted`、1 回は全体が通常の 10 倍以上遅く、繰り返しの側の 200 秒の見張りが足した段の実行中に止めた（上限には達していない）。`origin/main` と同じ形 34 回: 33 回が通過、1 回が同じ `Timed out`。足した段の待ちが上限に達した回と、足した検査が落ちた回は無い。この `Timed out` は、足した段より前で起き、`origin/main` と同じ形でも起きる既存の事象として G60 に起票した |
 | 同上: レビューの指摘を直した形（文書をプレビューでないエディターで保持） | 2 回実行。2 回とも、足した段を含む G40 D4 の段を通過した。1 回は全体が通過。1 回は、その後の段の `Timed out: VS Code build task`（`project` の `build` のタスクの終了を 180 秒待つ箇所で、`demo`・`extra` とは関係しない）で終了した。そのときの 1 分の load average は 256 で、ほかの worktree の全体のテストが同時に動いていた |
 

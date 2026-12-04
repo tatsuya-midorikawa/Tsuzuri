@@ -327,7 +327,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G57 | [`tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` が、macOS arm64 の runner で標準エラーを残さずに SIGABRT で終了することがある](G57-analysis-determinism-test-aborts-without-stderr.md) | P3 | S | – | todo |
 | G58 | [VS Code 拡張の統合テストが、Linux arm64 の runner で `Timed out: create notification of g42-delayed-1` により落ちることがある](G58-vsc-integration-create-notification-timeout-on-linux-arm64.md) | P3 | S | G42 | todo |
 | G59 | [VS Code 拡張の統合テストが、Windows x64 の runner で `Test discovery failed.`（標準エラーが空のテスト発見の失敗）により落ちることがある](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) | P3 | S | – | todo |
-| G60 | [VS Code 拡張の統合テストが、手元の macOS arm64 で `Timed out: the roots after the marker was deleted` により落ちることがある](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) | P3 | S | – | todo |
+| G60 | [VS Code 拡張の統合テストが、手元の macOS arm64 で `Timed out: the roots after the marker was deleted` により落ちることがある](_completed/G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) | P3 | S | – | done（キーボードのフォーカスを持つエディターがないとき、VS Code は次に開いたファイルでプレビューのエディターを置き換え、`scratch/Try.tz` の文書が閉じていた。統合テストの `opened` は、ファイルをプレビューでないエディターで開く） |
 | G61 | [VS Code 拡張の統合テストが、Linux の runner で `Timed out: the roots after the open file of a folder was deleted before the folder` により落ちることがある](_completed/G61-vsc-integration-nested-folder-watch-race-on-linux.md) | P3 | S | G43 | done（Linux の監視（`@parcel/watcher`、inotify）は、新しいフォルダーの中に先に作られたフォルダーを監視しない。統合テストは、入れ子のフォルダーを 1 段ずつ、監視が上の段の作成を報告してから作る） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）

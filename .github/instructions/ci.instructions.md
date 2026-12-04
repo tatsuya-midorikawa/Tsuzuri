@@ -81,6 +81,12 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   watcher (`@parcel/watcher`, inotify) starts watching a new folder when it handles that folder's creation event, and it
   does not list the folder's contents, so a folder created inside it before that is never watched (G61:
   `mkdir -p extra/demo` missed the deletion of `demo/Main.tz` in a third of the runs under load).
+- A VS Code integration test that needs a document to stay open (the extension takes the roots of its language servers
+  and tests from the open documents) must show it in an editor that is not a preview (`opened` in
+  `vsc/src/test/extension.test.ts`). `vscode.open` opens a preview, and VS Code keeps it when the next file opens only if
+  a code editor has the keyboard focus; otherwise the next file replaces it, and the document closes at once when the
+  extension host already knew it, because `openTextDocument` then takes no reference of its own (G60: a window in the
+  background on a developer's Mac).
 - A Rust test that runs clang or git must also pass with the MSVC toolchain: there is no `-lm` (LNK1181) and no
   compiler-rt (`__udivti3`; append `src/runtime/wasm.ll` as `windows_abi` does), `link.exe` writes its errors to stdout,
   a trap ends the process with `0xC000001D` instead of a signal, a C stdout is in text mode (CRLF), diagnostics spell
