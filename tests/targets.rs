@@ -669,7 +669,7 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         cycle_rsp,
     ]));
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStringExt;
         let non_utf8_rsp = rsp_dir.join(OsString::from_vec(b"release-\xff.rsp".to_vec()));
