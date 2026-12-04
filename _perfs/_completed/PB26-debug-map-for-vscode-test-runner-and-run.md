@@ -101,7 +101,7 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 通過。
 - `cargo nextest run --locked --workspace`（`TSUZURI_LLVM_SYMBOLIZER` に Homebrew の LLVM 21 の `llvm-symbolizer`）: 4,065 件のうち 4,064 件が通過。残る 1 件（`alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3`）は、負荷の高い共有機で wasm32 `-O3` の 1 件ずつの 30 秒の上限を超えたもので、単独の再実行で通過した（PB26 は wasm32 の経路を変えていない）。
-- `tests/trap_backtrace.rs` の `run_debug_without_a_dwarf_reports_the_same_frames`（新規）: unit の cache からリンクした `run -g -O0` のトラップの報告が、`--no-cache`（`.dwarf` を書く）と、人の読む形でバイト単位、JSON でアドレスを除いて一致（初回と whole-build cache の復元の 2 回）。
+- `tests/trap_backtrace.rs` の `run_debug_without_a_dwarf_reports_the_same_frames`（新規）: unit の cache からリンクした `run -g -O0` のトラップの報告が、`--no-cache`（`.dwarf` を書く）と、人の読む形でバイト単位、JSON でアドレスを除いて一致（unit をコンパイルした初回と、unit の object を unit の cache から読む 2 回目。macOS の `-g` のビルドは出力のパスを鍵に含み、`run` の出力は毎回の一時ディレクトリなので、whole-build cache は当たらず、毎回リンクする）。`run_debug_names_frames_when_dsymutil_fails_after_the_trap`（新規）: トラップの後の `dsymutil` が失敗すると、関数名だけの呼び出し履歴で `E2005` を報告する。
 - `src/driver/debug_map.rs` の `linkable_objects_are_hard_links_with_the_time_of_the_artifact`（新規）。
 - `TSUZURI_UNITS_ONLY='C19|C21' node tests/codegen_units.mjs target/debug/tsuzuri`: 2 件通過（C19 は debug map が `artifact.o` を名指すことに更新、C21 は新規）。
 - `node tests/debugger.mjs target/debug/tsuzuri`: 通過（`.dwarf` と `--debug-map` の両方）。

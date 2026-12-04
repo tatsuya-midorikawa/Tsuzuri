@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { expectedOutput, moduleFiles, writeProject } from "../benchmarks/build/generate.mjs";
 import { artifactFingerprint } from "../benchmarks/metrics.mjs";
 
@@ -1436,10 +1436,13 @@ test("PB13 --lto thin", () => {
 
 // C21 (PB26): `run -g -O0` builds the program from units and links their objects from the unit cache, as `build
 // --debug-map` does (C19), so dsymutil runs only for the frames of a trap (tests/trap_backtrace.rs compares those frames
-// with the ones of a `.dwarf`): none for a program that does not trap, built or read from the whole-build cache. Without
-// the cache the build writes the `.dwarf`, as before.
+// with the ones of a `.dwarf`): none for a program that does not trap, with its units compiled or read from the unit cache
+// (the temporary path of the program is in the key of a macOS `-g` build, so each run links again). Without the cache the
+// build writes the `.dwarf`, as before.
 test("C21 run -g links from the unit cache", () => {
   const space = workspace();
+  // `run_tool` names the phase after the file stem of the tool.
+  const dsymutil = `tool.${basename(process.env.TSUZURI_DSYMUTIL ?? "dsymutil").replace(/\.[^.]*$/, "")}`;
   const ran = (args = []) => {
     const result = execute(compiler, ["run", space.project, "-O0", "-g", ...args], { env: { ...space.env, TSUZURI_CODEGEN_UNITS: "single", TSUZURI_TIME_PASSES: "1" }, input: "12345\n" });
     const report = JSON.parse(result.stderr.split(/\r?\n/).find((line) => line.startsWith('{"time_passes"')));
@@ -1447,13 +1450,13 @@ test("C21 run -g links from the unit cache", () => {
     return report.phases.map((phase) => phase.name);
   };
   if (process.platform !== "darwin") {
-    assert.ok(!ran().includes("tool.dsymutil"));
+    assert.ok(!ran().includes(dsymutil));
     return;
   }
   space.compiled();
-  for (const round of ["built", "cached"]) assert.ok(!ran().includes("tool.dsymutil"), `${round}: dsymutil ran`);
+  for (const round of ["compiled", "from the unit cache"]) assert.ok(!ran().includes(dsymutil), `${round}: dsymutil ran`);
   assert.ok(space.compiled().units.length > MODULES, "the program is built from units without TSUZURI_CODEGEN_UNITS");
-  assert.ok(ran(["--no-cache"]).includes("tool.dsymutil"));
+  assert.ok(ran(["--no-cache"]).includes(dsymutil));
 });
 
 let passed = 0;

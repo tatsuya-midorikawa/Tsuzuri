@@ -415,6 +415,8 @@ mod native {
     /// PB26: with the build cache, `run -g -O0` on macOS links the program from the objects of the unit cache, so it
     /// has no `.dwarf` until it traps; then dsymutil makes one from those objects. The report is the one of a build
     /// that writes the `.dwarf` (`--no-cache`), byte for byte in the human form and but for the addresses in JSON.
+    /// (The temporary path of the program is in the key of a macOS `-g` build, so each run links again; the second
+    /// one reads every unit object from the cache.)
     #[test]
     fn run_debug_without_a_dwarf_reports_the_same_frames() {
         if !cfg!(target_os = "macos") || !symbolizer() {
@@ -445,7 +447,7 @@ mod native {
         };
         let expected = trap(run(&["--no-cache", "--json"]));
         assert_eq!(expected["trap"]["frames"][1]["line"], 5);
-        // Built, then read from the whole-build cache.
+        // With the unit objects compiled, then read from the unit cache.
         for _ in 0..2 {
             assert_eq!(trap(run(&["--json"])), expected);
         }
@@ -455,6 +457,55 @@ mod native {
             String::from_utf8(human.stderr).unwrap()
         );
         fs::remove_dir_all(cache).unwrap();
+    }
+
+    /// PB26: when dsymutil cannot make the `.dwarf` after the trap, the frames are named from the symbol table of
+    /// the program, without source positions, and the trap is still reported.
+    #[test]
+    fn run_debug_names_frames_when_dsymutil_fails_after_the_trap() {
+        if !cfg!(target_os = "macos") || !symbolizer() {
+            eprintln!("skipped: needs macOS and llvm-symbolizer");
+            return;
+        }
+        let root = scratch("dsymutil");
+        let calls = root.join("calls.log");
+        let stub = root.join("dsymutil");
+        fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'LLVM version 21.0.0'; exit 0; fi\necho \"$@\" >> '{}'\nexit 1\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", CHAIN, "-O0", "-g", "--json"])
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .env("TSUZURI_DSYMUTIL", &stub)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1));
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("\"code\":\"E2005\""))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+        let trap = &diagnostic["trap"];
+        assert_eq!(
+            functions(trap),
+            ["Main.level3", "Main.level2", "Main.level1", "Main.main"]
+        );
+        for frame in trap["frames"].as_array().unwrap() {
+            assert!(frame.get("path").is_none(), "{frame}");
+        }
+        assert!(fs::read_to_string(&calls).unwrap().contains("--flat"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
