@@ -74,12 +74,28 @@ impl Scratch {
     /// Runs the compiler in `app/`, with this directory's cache or without any, and returns what
     /// it printed without the line of the phases, and the names of the phases.
     fn run(&self, arguments: &[&str], cached: bool) -> (Outcome, Vec<String>) {
+        self.run_with(arguments, cached, None)
+    }
+
+    /// `run`, writing the knowledge graph of the project to the directory `graph` of this
+    /// scratch directory when one is given.
+    fn run_with(
+        &self,
+        arguments: &[&str],
+        cached: bool,
+        graph: Option<&str>,
+    ) -> (Outcome, Vec<String>) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
         command
             .args(arguments)
             .current_dir(self.path("app"))
-            .env("TSUZURI_TIME_PASSES", "1")
-            .env("TSUZURI_KG", "0");
+            .env("TSUZURI_TIME_PASSES", "1");
+        match graph {
+            Some(graph) => command
+                .env("TSUZURI_KG", "1")
+                .env("TSUZURI_KG_DIR", self.path(graph)),
+            None => command.env("TSUZURI_KG", "0"),
+        };
         if cached {
             command.env("TSUZURI_CACHE_DIR", self.path("cache"));
         } else {
@@ -118,6 +134,76 @@ impl Scratch {
             (false, _) => Ran::Full,
         };
         (reference, ran)
+    }
+
+    /// The files of the knowledge graph in `directory`, by their path, without the marker (which
+    /// holds a token of the publication).
+    fn graph(&self, directory: &str) -> Vec<(String, Vec<u8>)> {
+        let root = self.path(directory);
+        let mut files = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(at) = pending.pop() {
+            for entry in fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.file_name().is_some_and(|name| name != ".tsuzuri-kg") {
+                    let relative = path.strip_prefix(&root).unwrap();
+                    files.push((
+                        relative.to_string_lossy().replace('\\', "/"),
+                        fs::read(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// `check .` writing the knowledge graph, without the cache and with it: the same result and
+    /// the same files of the graph. Returns the status and the analysis of the cached command.
+    #[track_caller]
+    fn graphs(&self) -> (Option<i32>, Ran) {
+        let (reference, _) = self.run_with(&["check", "."], false, Some("kg-plain"));
+        let (cached, phases) = self.run_with(&["check", "."], true, Some("kg-cached"));
+        assert_eq!(cached, reference);
+        let (plain, kept) = (self.graph("kg-plain"), self.graph("kg-cached"));
+        assert!(!plain.is_empty());
+        let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+            files.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(names(&kept), names(&plain));
+        for ((name, kept), (_, plain)) in kept.iter().zip(&plain) {
+            assert!(
+                kept == plain,
+                "{name}:\n{}\n---\n{}",
+                String::from_utf8_lossy(kept),
+                String::from_utf8_lossy(plain)
+            );
+        }
+        let has = |name: &str| phases.iter().any(|phase| phase == name);
+        let ran = match (has("summary-plan"), has("parse")) {
+            (true, false) => Ran::Reduced,
+            (true, true) => Ran::FullAfterSummary,
+            (false, _) => Ran::Full,
+        };
+        (reference.status, ran)
+    }
+
+    /// The files of the rows that the graph of a full analysis recorded for the dependencies.
+    fn recorded_graphs(&self) -> usize {
+        fs::read_dir(self.path("cache/frontend")).map_or(0, |entries| {
+            entries
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "tzg")
+                })
+                .count()
+        })
     }
 
     /// `same` for `check .`, which must pass, twice: the analysis of each command.
@@ -591,4 +677,107 @@ fn a_summary_that_is_not_the_recorded_one_is_not_read() {
     alone.write("app/Main.tz", "def main :: unit -> i32 = \\() -> 0\n");
     assert_eq!(alone.checks(), (Ran::Full, Ran::Full));
     assert!(alone.summaries().is_empty());
+}
+
+/// `MAIN` without the call of the generic function `Shapes.twice`.
+const PLAIN: &str = "\
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 1, right: 2 })
+    let handle = Sdk::Held.open (Sdk::Extra.old 1)
+    do! IO.writeln (to_string (pair.left + handle.id))
+    do! IO.writeln (Display.display pair)
+    0
+";
+
+/// PB27 Phase 1: a `check` that writes the knowledge graph analyzes the program without the
+/// functions that the summary leaves out, and its graph has the rows that the graph of the full
+/// analysis recorded for the sources of the dependencies: the same files as without the cache.
+#[test]
+fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
+    let scratch = project("graph");
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(
+        (scratch.summaries().len(), scratch.recorded_graphs()),
+        (1, 1)
+    );
+    // A body of the root: a literal, a call of a function of the dependency that nothing named
+    // before (whose effects the facts of the root follow), a function and a type of the root.
+    let plain_with = |line: &str| PLAIN.replace("    0\n", &format!("    {line}\n    0\n"));
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    scratch.write("app/Main.tz", &plain_with("Sdk::Extra.reach 1 |> ignore"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    scratch.write(
+        "app/Main.tz",
+        &plain_with("do! IO.writeln (to_string (Sdk::Extra.inside (Sdk::Held.held 2)))"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // The graph of sources with an error has only the diagnostics.
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: \"one\""));
+    assert_eq!(scratch.graphs(), (Some(1), Ran::Reduced));
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A new interface of the root is a full analysis, which records the rows again.
+    scratch.write(
+        "app/Main.tz",
+        &format!(
+            "{PLAIN}\nrecord Mine {{ value: i64 }}\n\ninstance Display<Mine> {{\n    fn display mine = $\"{{mine.value}}\"\n}}\n\ndef shown :: i64 -> string = \\value ->\n    let mine = Mine {{ value: value }}\n    Display.display mine\n"
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    let edited = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
+    scratch.write("app/Main.tz", &edited.replace("left: 1", "left: 3"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A check without the graph records the summary of other root interfaces, and the rows of
+    // the dependencies are recorded with the interfaces of the graph that had them: the next
+    // graph is the one of a full analysis.
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 7"));
+    assert_eq!(scratch.checks(), (Ran::FullAfterSummary, Ran::Reduced));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 8"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    assert_eq!(
+        (scratch.summaries().len(), scratch.recorded_graphs()),
+        (1, 1)
+    );
+}
+
+/// The rows of a generic declaration of a dependency collect the instances that the bodies of
+/// the root ask for, so a root that can name one, and a dependency with a generic type or
+/// instance, are analyzed whole when the graph is written.
+#[test]
+fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis() {
+    let scratch = project("graph-generics");
+    // `MAIN` calls the generic function `Shapes.twice` of the dependency.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
+    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // The diagnostics alone do not follow the instances: the summary still serves them.
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // Another instance of the generic function changes the row of the dependency.
+    scratch.write(
+        "app/Main.tz",
+        &main_with("do! IO.writeln (to_string (Sdk::Shapes.twice 1.5))"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A generic type of a dependency: its layouts follow the types that the root builds.
+    scratch.write("sdk/Boxed.tz", "record Crate<'a> { value: 'a }\n");
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace(
+            "    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.writeln (to_string (String.length boxed.value))\n    0\n",
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    let edited = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
+    scratch.write("app/Main.tz", &edited.replace("\"text\"", "\"texts\""));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // A graph that is up to date is not written: the check then only prints diagnostics.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
 }

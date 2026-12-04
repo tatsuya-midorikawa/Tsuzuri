@@ -109,6 +109,28 @@ fn open(ty: &TypeExpr) -> bool {
     }
 }
 
+/// Whether `program` declares no generic type, no generic instance and no class with default
+/// methods.
+fn closed(program: &Program) -> bool {
+    program
+        .records
+        .iter()
+        .all(|record| record.parameters.is_empty() && record.regions.is_empty())
+        && program
+            .unions
+            .iter()
+            .all(|union| union.parameters.is_empty())
+        && program
+            .classes
+            .iter()
+            .all(|class| class.defaults.is_empty())
+        && program.instances.iter().all(|instance| {
+            instance.constraints.is_empty()
+                && !open(&instance.ty)
+                && !instance.extra_args.iter().any(open)
+        })
+}
+
 /// The generic functions of the dependency sources of an analysis that passed, by the last
 /// segment of their module's name and their name: `programs` holds the module name and the
 /// program of each input, and `module` is the checked program. `None` when the rows of the
@@ -130,24 +152,7 @@ pub(crate) fn generics<'p>(
         if !dependency(input) {
             continue;
         }
-        let closed = program
-            .records
-            .iter()
-            .all(|record| record.parameters.is_empty() && record.regions.is_empty())
-            && program
-                .unions
-                .iter()
-                .all(|union| union.parameters.is_empty())
-            && program
-                .classes
-                .iter()
-                .all(|class| class.defaults.is_empty())
-            && program.instances.iter().all(|instance| {
-                instance.constraints.is_empty()
-                    && !open(&instance.ty)
-                    && !instance.extra_args.iter().any(open)
-            });
-        if !closed {
+        if !closed(program) {
             return None;
         }
         declared.entry(name).or_default().extend(
@@ -423,6 +428,28 @@ mod tests {
                 None,
                 "{at}"
             );
+        }
+    }
+
+    #[test]
+    fn a_program_with_a_generic_type_or_instance_is_not_closed() {
+        let parse = |text: &str| {
+            crate::parser::parse_with_source_all(text, 0, crate::syntax::Edition::LATEST).unwrap()
+        };
+        for text in [
+            "record Pair { left: i64 }\n\nunion Tone = Low | High of i64\n",
+            "record Pair { left: i64 }\n\ninstance Display<Pair> {\n    fn display pair = \"p\"\n}\n",
+            "def twice :: Add<'a> -> 'a = \\value -> value + value\n",
+        ] {
+            assert!(closed(&parse(text)), "{text}");
+        }
+        for text in [
+            "record Crate<'a> { value: 'a }\n",
+            "union Choice<'a> = Nothing | Just of 'a\n",
+            "instance Eq<'a> => Eq<Maybe<'a>> {\n    fn eq left right = true\n}\n",
+            "instance Display<['a]> {\n    fn display values = \"list\"\n}\n",
+        ] {
+            assert!(!closed(&parse(text)), "{text}");
         }
     }
 
