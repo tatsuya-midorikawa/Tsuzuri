@@ -6,7 +6,7 @@
 | 優先度 | P1 |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [W19](../W19-thread-bound-handles.md)（`extern type local`）、[W21](../W21-c-layout-records.md)（`@c_layout` の field の `copy` ハンドル）、[W27](../W27-win32-package-from-winmd.md)（解放関数のないハンドルを `copy` に写す） |
+| 後続 | [W19](../W19-thread-bound-handles.md)（`extern type local`）、[W21](../W21-c-layout-records.md)（`@c_layout` の field の `copy` ハンドル）、[W27](W27-win32-package-from-winmd.md)（解放関数のないハンドルを `copy` に写す） |
 | 状態 | done |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
 | 承認 | 要承認（E12 D3、`check.rs` の Sync の理由、D-55）。台帳は [GUIDE D-63](../GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30) |

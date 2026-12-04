@@ -26,7 +26,7 @@ pub use test_runner::{
 
 #[path = "bindgen_driver.rs"]
 mod bindgen_driver;
-pub use bindgen_driver::bindgen;
+pub use bindgen_driver::{bindgen, bindgen_winmd};
 
 #[path = "profile.rs"]
 mod profile;

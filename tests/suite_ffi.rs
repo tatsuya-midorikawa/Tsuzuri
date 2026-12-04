@@ -5,6 +5,8 @@ mod abi_nullable;
 mod anchor;
 #[path = "bindgen.rs"]
 mod bindgen;
+#[path = "bindgen_winmd.rs"]
+mod bindgen_winmd;
 #[path = "bindings.rs"]
 mod bindings;
 #[path = "c_layout.rs"]

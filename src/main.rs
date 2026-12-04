@@ -101,6 +101,7 @@ Usage:
   tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] input
   tsuzuri bindgen header.h -o Module.tz [--include-dir DIR]... [--buffer F:P:L]...
                     [--consume F:P]... [--nonnull F:T]... [--json]
+  tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
   tsuzuri toolchain info
 
 Each source file is one module named after its filename:
@@ -203,7 +204,9 @@ whose ABI matches exactly (64-bit Linux and macOS, with TSUZURI_CLANG); it repor
 other declaration as W2002 and a '// skipped' line. --buffer FUNC:PTR:LEN makes a
 pointer and the length after it one 'ref [T]' parameter; --consume FUNC:PARAM moves an
 opaque handle into the call instead of borrowing it; --nonnull FUNC:TARGET marks a
-parameter or 'return' non-null instead of Maybe.
+parameter or 'return' non-null instead of Maybe. With --winmd FILE --api LIST -o DIR,
+bindgen reads Win32 ECMA-335 metadata directly without Clang and emits one module per
+namespace for the listed APIs and their type closure.
 `tsuzuri repl` reads declarations, top-level lets, and expressions from stdin one at a
 time and prints each new let's type and each expression's type and value. Every input
 is checked and run as a new program after the accepted ones (default -O0; --timeout 10
@@ -4142,15 +4145,15 @@ fn fix_edition_command(
     }
 }
 
-/// `tsuzuri bindgen header.h -o Module.tz`: writes the module and reports each
-/// skipped declaration as a W2002 warning at the header.
+/// `tsuzuri bindgen header.h -o Module.tz` or `tsuzuri bindgen --winmd FILE --api LIST -o DIR`:
+/// writes generated module(s) and reports each skipped declaration as a W2002 warning.
 fn bindgen_command(arguments: &[OsString]) -> ExitCode {
     let json = arguments
         .iter()
         .take_while(|argument| *argument != "--")
         .any(|argument| argument == "--json");
-    let arguments = match tsuzuri::bindgen::parse_arguments(arguments) {
-        Ok(arguments) => arguments,
+    let command = match tsuzuri::bindgen::parse_command(arguments) {
+        Ok(command) => command,
         Err(message) => {
             print_diagnostic(
                 &command_line_error(DiagnosticKind::BindgenArgumentError, message),
@@ -4161,14 +4164,18 @@ fn bindgen_command(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match driver::bindgen(&arguments) {
+    let (warning_path, result) = match &command {
+        tsuzuri::bindgen::BindgenCommand::Header(args) => (&args.header, driver::bindgen(args)),
+        tsuzuri::bindgen::BindgenCommand::Winmd(args) => (&args.api, driver::bindgen_winmd(args)),
+    };
+    match result {
         Ok((source, warnings)) => {
             let warnings = tsuzuri::diagnostic::DiagnosticSet::from_diagnostics(warnings, 0);
             for (index, warning) in warnings.diagnostics.iter().enumerate() {
                 if index != 0 && !json {
                     eprintln!();
                 }
-                print_diagnostic(warning, &arguments.header, &source, json);
+                print_diagnostic(warning, warning_path, &source, json);
             }
             if let Some(note) = warnings.omission_note() {
                 if json {
