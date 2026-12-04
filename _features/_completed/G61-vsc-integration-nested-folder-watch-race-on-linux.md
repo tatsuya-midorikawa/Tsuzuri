@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | G61 |
-| 優先度 | P2（G43 が足した段が、`main` と pull request の `vscode.yml` の Linux の job を時々落とす。拡張の振る舞いの誤りではない） |
+| 優先度 | P3（G43 が足した段が、`main` と pull request の `vscode.yml` の Linux の job を時々落とす。拡張の振る舞いの誤りではない） |
 | 規模 | S（`vsc/src/test/extension.test.ts` の G40 D4 の段の、フォルダーを作る 1 行） |
 | 依存 | G43（done） |
 | 後続 | – |
