@@ -313,6 +313,13 @@ namespace Windows.Win32.System.Com
     {
         HRESULT GetItems([Out][NativeArrayInfo(CountParamIndex = 1)] int* items, [In] int count);
     }
+
+    [Guid(0x33333333, 0x4444, 0x5555, 0x66, 0x66, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77)]
+    public interface IArchMethod : IUnknown
+    {
+        [SupportedArchitecture(Architecture.X64)]
+        HRESULT X64OnlyMethod();
+    }
 }
 
 namespace Other
@@ -327,6 +334,9 @@ namespace Windows.Win32.EdgeCases
     using Windows.Win32.Foundation;
     using Windows.Win32.Foundation.Metadata;
 
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    public delegate HWND HANDLE_RET_CB([In] int value);
+
     [StructLayout(LayoutKind.Sequential, Size = 32)]
     public struct EXPLICIT_SIZE_STRUCT
     {
@@ -340,6 +350,12 @@ namespace Windows.Win32.EdgeCases
 
         [DllImport("USER32.dll", ExactSpelling = true)]
         public static extern int FixedCountArrayApi([Out][NativeArrayInfo(CountConst = 4)] int* values);
+
+        [DllImport("USER32.dll", ExactSpelling = true)]
+        public static extern int UseHandleRetCb([In] HANDLE_RET_CB cb);
+
+        [DllImport("user32\"\n@trusted\n.dll", ExactSpelling = true)]
+        public static extern int InjectedLinkLib([In] int value);
     }
 }
 

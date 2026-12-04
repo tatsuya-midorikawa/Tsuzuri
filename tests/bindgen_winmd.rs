@@ -13,7 +13,7 @@ use tsuzuri::winmd::{AttrParent, IUNKNOWN_IID, Metadata, SigType};
 
 const FIXTURE_WINMD: &[u8] = include_bytes!("fixtures/winmd/Fixture.winmd");
 const FIXTURE_API: &str = include_str!("fixtures/winmd/api.txt");
-const FIXTURE_SHA256: &str = "ab9f3e5998be727ac9641f7b84d2f5fbd6008aa070e8d42cdd8cd5b3bcdb5720";
+const FIXTURE_SHA256: &str = "6db1dd921f90d8e83b114ff5756da2f404fb89a53860085e176f002a7ef6e82a";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -42,13 +42,13 @@ fn reads_the_fixture_tables() {
 
     let md = Metadata::read(FIXTURE_WINMD).expect("valid Fixture.winmd");
     // Independent counts verified against System.Reflection.Metadata on Fixture.winmd.
-    assert_eq!(md.type_defs.len(), 48);
-    assert_eq!(md.method_defs.len(), 46);
+    assert_eq!(md.type_defs.len(), 50);
+    assert_eq!(md.method_defs.len(), 53);
     assert_eq!(md.fields.len(), 54);
-    assert_eq!(md.params.len(), 70);
-    assert_eq!(md.impl_maps.len(), 20);
+    assert_eq!(md.params.len(), 79);
+    assert_eq!(md.impl_maps.len(), 22);
     assert_eq!(md.class_layouts.len(), 4);
-    assert_eq!(md.interface_impls.len(), 4);
+    assert_eq!(md.interface_impls.len(), 5);
 }
 
 #[test]
@@ -189,6 +189,38 @@ fn rejects_truncated_and_corrupted_input() {
             "corrupted row count 0x{corrupt_count:x} must be rejected"
         );
     }
+
+    // Corrupt a `SupportedArchitectureAttribute` custom-attribute blob (length 8 -> length 3,
+    // truncating its fixed `Architecture` argument) and confirm the reader returns `Err` instead
+    // of silently dropping the attribute.
+    let blob_name_pos = FIXTURE_WINMD[bsjb_pos..]
+        .windows(6)
+        .position(|w| w == b"#Blob\0")
+        .expect("#Blob stream header")
+        + bsjb_pos;
+    let blob_rel_offset = u32::from_le_bytes(
+        FIXTURE_WINMD[blob_name_pos - 8..blob_name_pos - 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let blob_size = u32::from_le_bytes(
+        FIXTURE_WINMD[blob_name_pos - 4..blob_name_pos]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let blob_start = bsjb_pos + blob_rel_offset;
+    let arch_blob = [0x08u8, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let rel_hit = FIXTURE_WINMD[blob_start..blob_start + blob_size]
+        .windows(arch_blob.len())
+        .position(|w| w == arch_blob)
+        .expect("SupportedArchitecture(X64) blob in #Blob");
+    let mut bad_attr = FIXTURE_WINMD.to_vec();
+    bad_attr[blob_start + rel_hit] = 0x03; // prolog + 1 truncated byte
+    let bad_md = Metadata::read(&bad_attr).expect("metadata tables still parse");
+    assert!(
+        generate_winmd(&bad_md, "ARCH_ONLY\n", &header_info()).is_err(),
+        "truncated SupportedArchitectureAttribute blob must return an error"
+    );
 }
 
 #[test]
@@ -552,8 +584,18 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
 
     let md = Metadata::read(FIXTURE_WINMD).unwrap();
     // Foreign attribute namespace (`Other.ConstAttribute`), explicit ClassSize, unhandled
-    // NativeArrayInfo (`CountConst`), and COM array parameters must all be skipped safely.
-    let edge_api = "ForeignConstPwstr\nFixedCountArrayApi\nEXPLICIT_SIZE_STRUCT\nIArrayMethod\n";
+    // NativeArrayInfo (`CountConst`), COM array parameters, COM method-level SupportedArchitecture,
+    // handle-returning callbacks, and invalid @link library names must all be skipped safely.
+    let edge_api = concat!(
+        "ForeignConstPwstr\n",
+        "FixedCountArrayApi\n",
+        "EXPLICIT_SIZE_STRUCT\n",
+        "IArrayMethod\n",
+        "IArchMethod\n",
+        "HANDLE_RET_CB\n",
+        "UseHandleRetCb\n",
+        "InjectedLinkLib\n",
+    );
     let generated = generate_winmd(&md, edge_api, &header_info()).expect("generate edge cases");
     let skipped: BTreeMap<&str, &str> = generated
         .skipped
@@ -578,11 +620,34 @@ fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
             .is_some_and(|r| r.contains("array parameter")),
         "expected IArrayMethod to be skipped, got {skipped:?}"
     );
+    assert!(
+        skipped
+            .get("IArchMethod")
+            .is_some_and(|r| r.contains("architecture-specific layout")),
+        "expected IArchMethod to be skipped, got {skipped:?}"
+    );
+    assert_eq!(
+        skipped.get("HANDLE_RET_CB").copied(),
+        Some("handle return in callback is not supported")
+    );
+    assert_eq!(
+        skipped.get("InjectedLinkLib").copied(),
+        Some("invalid import library name")
+    );
     for text in generated.files.values() {
         assert!(!text.contains("def foreign_const_pwstr"));
         assert!(!text.contains("def fixed_count_array_api"));
         assert!(!text.contains("record EXPLICITSIZESTRUCT"));
         assert!(!text.contains("extern interface IArrayMethod"));
+        assert!(!text.contains("extern interface IArchMethod"));
+        assert!(!text.contains("type HANDLE_RET_CB"));
+        assert!(!text.contains("def use_handle_ret_cb"));
+        assert!(!text.contains("def injected_link_lib"));
+        assert!(
+            text.lines()
+                .filter(|line| !line.starts_with("//"))
+                .all(|line| !line.contains("@trusted") && !line.contains("user32\""))
+        );
     }
 
     // Distinct namespaces normalizing to the same module path (`FooBar` vs `Foo_Bar`) are rejected.

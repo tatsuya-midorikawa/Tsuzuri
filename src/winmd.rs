@@ -501,7 +501,15 @@ impl DecodedAttr {
         if self.fixed.len() == 1
             && let Some(text) = self.fixed[0].as_str()
         {
-            return Some(text.to_ascii_lowercase());
+            let lower = text.to_ascii_lowercase();
+            let valid_uuid = lower.len() == 36
+                && lower.bytes().enumerate().all(|(i, b)| match i {
+                    8 | 13 | 18 | 23 => b == b'-',
+                    _ => b.is_ascii_hexdigit(),
+                });
+            if valid_uuid {
+                return Some(lower);
+            }
         }
         None
     }
@@ -2116,6 +2124,11 @@ impl Metadata {
             let sig = self.decode_method_sig(sig_blob)?;
             let blob = self.blob(row.value)?;
             if blob.is_empty() {
+                if !sig.params.is_empty() {
+                    return Err(WinmdError::new(
+                        "empty custom attribute blob for constructor with parameters",
+                    ));
+                }
                 out.push(DecodedAttr {
                     namespace: ns.to_owned(),
                     name: name.to_owned(),
@@ -2132,35 +2145,27 @@ impl Metadata {
                 )));
             }
             let mut fixed = Vec::with_capacity(sig.params.len());
-            let mut decode_ok = true;
             for param_ty in &sig.params {
-                match self.decode_attr_value(param_ty, &mut cur) {
-                    Ok(v) => fixed.push(v),
-                    Err(_) => {
-                        decode_ok = false;
-                        break;
-                    }
-                }
+                fixed.push(self.decode_attr_value(param_ty, &mut cur)?);
             }
-            let mut named = Vec::new();
-            if decode_ok && cur.remaining() >= 2 {
-                let num_named = usize::from(cur.u16()?);
-                for _ in 0..num_named {
-                    let kind = cur.u8()?;
-                    if kind != 0x53 && kind != 0x54 {
-                        break;
-                    }
-                    let Ok(arg_ty) = self.decode_named_attr_type(&mut cur) else {
-                        break;
-                    };
-                    let Ok(Some(arg_name)) = cur.ser_string() else {
-                        break;
-                    };
-                    let Ok(val) = self.decode_attr_value(&arg_ty, &mut cur) else {
-                        break;
-                    };
-                    named.push((arg_name, val));
+            let num_named = usize::from(cur.u16()?);
+            let mut named = Vec::with_capacity(num_named.min(64));
+            for _ in 0..num_named {
+                let kind = cur.u8()?;
+                if kind != 0x53 && kind != 0x54 {
+                    return Err(WinmdError::new(format!(
+                        "invalid custom attribute named argument tag 0x{kind:02x}"
+                    )));
                 }
+                let arg_ty = self.decode_named_attr_type(&mut cur)?;
+                let arg_name = cur
+                    .ser_string()?
+                    .ok_or_else(|| WinmdError::new("null custom attribute named argument name"))?;
+                let val = self.decode_attr_value(&arg_ty, &mut cur)?;
+                named.push((arg_name, val));
+            }
+            if cur.remaining() != 0 {
+                return Err(WinmdError::new("trailing bytes in custom attribute blob"));
             }
             out.push(DecodedAttr {
                 namespace: ns.to_owned(),

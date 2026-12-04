@@ -247,6 +247,10 @@ fn namespace_to_segments(namespace: &str) -> Result<Option<Vec<String>>, WinmdGe
     Ok(Some(segments))
 }
 
+fn skipped_comment(name: &str, reason: &str) -> String {
+    format!("// skipped {}: {}", sanitize(name), sanitize(reason))
+}
+
 fn segments_to_rel_path(segments: &[String]) -> String {
     format!("{}.tz", segments.join("/"))
 }
@@ -446,6 +450,9 @@ impl<'a> Index<'a> {
     }
 
     fn classify_type(&self, ns: &str, name: &str) -> Result<TypeKind, WinmdGenError> {
+        if !ascii_identifier(name) {
+            return Ok(TypeKind::Skipped("non-identifier type name".to_owned()));
+        }
         let Some(rows) = self.type_rows.get(&(ns.to_owned(), name.to_owned())) else {
             return Ok(TypeKind::Skipped(format!("unresolved type {ns}.{name}")));
         };
@@ -1606,10 +1613,10 @@ pub fn generate_winmd(
                 match emit_api_constant(&index, frow, &fname, mnames)? {
                     Ok(line) => const_lines.push(line),
                     Err(reason) => {
-                        const_lines.push(format!("// skipped {fname}: {reason}"));
+                        const_lines.push(skipped_comment(&fname, &reason));
                         skipped.push(WinmdSkipped {
-                            name: fname,
-                            reason,
+                            name: sanitize(&fname),
+                            reason: sanitize(&reason),
                         });
                     }
                 }
@@ -1620,6 +1627,14 @@ pub fn generate_winmd(
             sorted.sort();
             for tname in sorted {
                 if let Some(TypeKind::Coclass { iid }) = index.type_kind(ns, &tname) {
+                    if !ascii_identifier(&tname) {
+                        const_lines.push(skipped_comment(&tname, "non-identifier coclass name"));
+                        skipped.push(WinmdSkipped {
+                            name: sanitize(&tname),
+                            reason: "non-identifier coclass name".to_owned(),
+                        });
+                        continue;
+                    }
                     let cname = mnames.alloc_value(format!("CLSID_{tname}"));
                     const_lines.push(format!("const {cname}: string = \"{iid}\""));
                 }
@@ -1642,6 +1657,15 @@ pub fn generate_winmd(
                             continue;
                         }
                         let ename = index.md.string(f.name)?;
+                        if !ascii_identifier(ename) {
+                            enum_lines
+                                .push(skipped_comment(ename, "non-identifier enum constant name"));
+                            skipped.push(WinmdSkipped {
+                                name: sanitize(ename),
+                                reason: "non-identifier enum constant name".to_owned(),
+                            });
+                            continue;
+                        }
                         if let Some(cval) = index.md.constant_for_field(frow)?
                             && let Some(lit) = format_constant_for_scalar(underlying, &cval)
                         {
@@ -1750,20 +1774,20 @@ pub fn generate_winmd(
                                 }
                             }
                             Some(Err(reason)) => {
-                                struct_lines.push(format!("// skipped {tname}: {reason}"));
+                                struct_lines.push(skipped_comment(&tname, reason));
                                 skipped.push(WinmdSkipped {
-                                    name: tname,
-                                    reason: reason.clone(),
+                                    name: sanitize(&tname),
+                                    reason: sanitize(reason),
                                 });
                             }
                             None => {}
                         }
                     }
                     Some(TypeKind::Skipped(reason)) => {
-                        struct_lines.push(format!("// skipped {tname}: {reason}"));
+                        struct_lines.push(skipped_comment(&tname, reason));
                         skipped.push(WinmdSkipped {
-                            name: tname,
-                            reason: reason.clone(),
+                            name: sanitize(&tname),
+                            reason: sanitize(reason),
                         });
                     }
                     _ => {}
@@ -1788,10 +1812,10 @@ pub fn generate_winmd(
                             delegate_lines.push(format!("type {} = {sig_text}", plan.tsuzuri_name));
                         }
                         Some(Err(reason)) => {
-                            delegate_lines.push(format!("// skipped {tname}: {reason}"));
+                            delegate_lines.push(skipped_comment(&tname, reason));
                             skipped.push(WinmdSkipped {
-                                name: tname,
-                                reason: reason.clone(),
+                                name: sanitize(&tname),
+                                reason: sanitize(reason),
                             });
                         }
                         None => {}
@@ -1837,10 +1861,10 @@ pub fn generate_winmd(
                             }
                         }
                         Some(Err(reason)) => {
-                            iface_lines.push(format!("// skipped {tname}: {reason}"));
+                            iface_lines.push(skipped_comment(&tname, reason));
                             skipped.push(WinmdSkipped {
-                                name: tname,
-                                reason: reason.clone(),
+                                name: sanitize(&tname),
+                                reason: sanitize(reason),
                             });
                         }
                         _ => {}
@@ -1862,10 +1886,10 @@ pub fn generate_winmd(
                 match &fplan.lines {
                     Ok(lines) => fn_lines.extend(lines.iter().cloned()),
                     Err(reason) => {
-                        fn_lines.push(format!("// skipped {}: {reason}", fplan.win32_name));
+                        fn_lines.push(skipped_comment(&fplan.win32_name, reason));
                         skipped.push(WinmdSkipped {
-                            name: fplan.win32_name.clone(),
-                            reason: reason.clone(),
+                            name: sanitize(&fplan.win32_name),
+                            reason: sanitize(reason),
                         });
                     }
                 }
@@ -1907,6 +1931,9 @@ fn emit_api_constant(
     fname: &str,
     mnames: &mut ModuleNames,
 ) -> Result<Result<String, String>, WinmdGenError> {
+    if !ascii_identifier(fname) {
+        return Ok(Err("non-identifier constant name".to_owned()));
+    }
     let f = index.md.field(frow)?;
     let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
     // GUID constant?
@@ -2005,8 +2032,15 @@ fn map_callback_sig(
     for (idx, pty) in sig.params.iter().enumerate() {
         let pmeta = param_rows.get(&(idx + 1));
         let optional = pmeta.is_some_and(|p| p.flags & PARAM_ATTR_OPTIONAL != 0);
-        let mapped =
-            map_callback_value_type(index, pty, optional, caller_segs, type_plans, all_modules)?;
+        let mapped = map_callback_value_type(
+            index,
+            pty,
+            optional,
+            true,
+            caller_segs,
+            type_plans,
+            all_modules,
+        )?;
         match mapped {
             Ok(s) => param_types.push(s),
             Err(reason) => return Ok(Err(reason)),
@@ -2020,6 +2054,7 @@ fn map_callback_sig(
         other => match map_callback_value_type(
             index,
             other,
+            false,
             false,
             caller_segs,
             type_plans,
@@ -2037,6 +2072,7 @@ fn map_callback_value_type(
     index: &Index<'_>,
     ty: &SigType,
     optional: bool,
+    allow_handle: bool,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
     all_modules: &BTreeSet<Vec<String>>,
@@ -2055,6 +2091,9 @@ fn map_callback_value_type(
                 Some(TypeKind::ScalarAlias(s)) => Ok(Ok((*s).to_owned())),
                 Some(TypeKind::Enum { underlying, .. }) => Ok(Ok((*underlying).to_owned())),
                 Some(TypeKind::Handle { .. }) => {
+                    if !allow_handle {
+                        return Ok(Err("handle return in callback is not supported".to_owned()));
+                    }
                     let Some(plan) = type_plans.get(&(tns, tname)).filter(|p| p.emitted) else {
                         return Ok(Err("unresolved handle type".to_owned()));
                     };
@@ -2090,6 +2129,9 @@ fn map_struct_fields(
             continue;
         }
         let raw_name = index.md.string(f.name)?;
+        if !ascii_identifier(raw_name) {
+            return Ok(Err("non-identifier field name".to_owned()));
+        }
         let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
         let is_const = has_win32_attr(&fattrs, "ConstAttribute");
 
@@ -2320,6 +2362,17 @@ fn map_com_interface_methods(
     for mrow in index.md.type_def_method_range(type_row)? {
         let md = index.md.method_def(mrow)?;
         let raw_name = index.md.string(md.name)?;
+        if !ascii_identifier(raw_name) {
+            return Ok(Err("non-identifier COM method name".to_owned()));
+        }
+        let mattrs = index
+            .md
+            .custom_attributes_for(AttrParent::method_def(mrow))?;
+        if !supports_x64_and_arm64(&mattrs) {
+            return Ok(Err(format!(
+                "COM method {raw_name}: architecture-specific layout"
+            )));
+        }
         let sig = index.md.decode_method_sig(md.signature)?;
         if sig.vararg {
             return Ok(Err(format!("variadic COM method {raw_name}")));
@@ -2645,6 +2698,12 @@ fn map_api_function(
         .md
         .string(index.md.module_ref(impl_map.import_scope)?.name)?;
     let link_lib = map_import_library(module_name);
+    if crate::driver::library_name_error(&link_lib).is_some() {
+        return Ok(Err("invalid import library name".to_owned()));
+    }
+    if !ascii_identifier(mname) {
+        return Ok(Err("non-identifier function name".to_owned()));
+    }
     let entry_raw = index.md.string(impl_map.import_name)?;
     let entry_point = if entry_raw.is_empty() {
         mname
