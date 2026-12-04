@@ -345,7 +345,7 @@ command
 
 - Zig のリンクの実行の既定（`-O0` のリンクが Zig の UBSan のランタイムを入れること、1 回の実行でコンパイルとリンクをする C がメッセージを出して終了コード 3 で終わること）。`-O0` の実行ファイルから Zig の UBSan のランタイムを外すこと（E5 の破壊を避ける別の設計が要る）。
 - `-O1` 以上の C に検査を入れること、システムの Clang の既定を変えること。
-- `-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡すので、Windows の同梱ツールチェーンのビルドで `clang: warning: -Wl,--gc-sections: 'linker' input unused [-Wunused-command-line-argument]` が出ること（`clang.rs` の `-x ir` の枝の `text.starts_with("-W")`。`src/driver.rs` の `dead_strip_args` が同梱の launcher に `-Wl,--gc-sections` を渡す。B1・C6 のどの実行にも出た。別の小さな修正: [W40](../W40-launcher-ir-forwards-linker-flags.md)。同じ `clang.rs` と `tests/targets.rs` を触るが行は重ならず、どちらが先に入ってもよい（W40 の「W37 との関係」））。
+- `-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡すので、Windows の同梱ツールチェーンのビルドで `clang: warning: -Wl,--gc-sections: 'linker' input unused [-Wunused-command-line-argument]` が出ること（`clang.rs` の `-x ir` の枝の `text.starts_with("-W")`。`src/driver.rs` の `dead_strip_args` が同梱の launcher に `-Wl,--gc-sections` を渡す。B1・C6 のどの実行にも出た。別の小さな修正: [W40](W40-launcher-ir-forwards-linker-flags.md)。同じ `clang.rs` と `tests/targets.rs` を触るが行は重ならず、どちらが先に入ってもよい（W40 の「W37 との関係」））。
 - Zig が `-O1` から `NDEBUG` を定義すること（`ci.instructions.md` に記録済み）。
 - C のソースをリンク入力として正式に受けること（W03 D3、E12 D6）。
 - `--emit bitcode` のランタイム入りの経路を、`llvm-link` のある Linux・macOS で確かめること（C7。この修正で `-S` の実行にも足すので直るはずだが、確かめるのは実装者の手元か `targets.yml`）。
