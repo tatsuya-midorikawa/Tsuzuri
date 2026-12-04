@@ -3972,10 +3972,11 @@ fn build_complete_keyed(
             tail_call: options.target.is_wasm() && options.wasm_tail_call,
         },
     };
-    // PB15 merges the equal generated functions of a module that Clang optimizes. It compares the `alwaysinline` that
-    // `limit_worker_inlining` leaves on a lambda's worker, so the paths whose emitter kept the attribute before PB22
-    // (`--trap-info` outside a native executable or object, `--trap-mode return`, `Domain.run`) still take it off
-    // after the merge there.
+    // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
+    // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,
+    // which `without_closure_inlining` leaves alone. PB15 merges the equal generated functions of a module that Clang
+    // optimizes and compares the `alwaysinline` that `limit_worker_inlining` leaves on a lambda's worker, so
+    // `--trap-info` outside a native executable or object keeps the attribute until after the merge there too.
     let merges_generated_functions = options.optimization != OptLevel::O0
         && !options.debug_info
         && options.lto == LtoMode::Full
@@ -4040,7 +4041,7 @@ fn build_complete_keyed(
         };
         if options.trap_return {
             let output = project.with_trap_sources(|sources| {
-                llvm::emit_trap_return_finished(
+                llvm::emit_trap_return(
                     module,
                     emission,
                     sources,
@@ -4048,10 +4049,9 @@ fn build_complete_keyed(
                         .debug_info
                         .then_some(options.optimization != OptLevel::O0),
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
-                    suppress_before_merge,
                 )
             })?;
-            closure_inlining_suppressed = suppress_before_merge;
+            closure_inlining_suppressed = false;
             if output.ir.contains("@tz.callback.")
                 || output.ir.contains("@tz.objc.register_classes")
             {
@@ -4071,7 +4071,7 @@ fn build_complete_keyed(
             && !options.freestanding
         {
             if domain {
-                closure_inlining_suppressed = suppress_before_merge;
+                closure_inlining_suppressed = false;
             }
             let try_direct_sections = codegen_mode != units::Mode::Single
                 && !platform.windows()

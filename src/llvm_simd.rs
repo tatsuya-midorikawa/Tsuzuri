@@ -35,14 +35,15 @@ pub(super) fn with_vector_alignment(ir: String) -> String {
     }
     hits.sort_unstable();
     let mut edits = Vec::new();
-    let mut previous = None;
+    // The end of the line of the hit before: a line with many hits (a long constant) is read once.
+    let mut read = 0;
     for at in hits {
-        let start = ir[..at].rfind('\n').map_or(0, |line| line + 1);
-        if previous == Some(start) {
+        if at < read {
             continue;
         }
-        previous = Some(start);
+        let start = ir[..at].rfind('\n').map_or(0, |line| line + 1);
         let end = ir[at..].find('\n').map_or(ir.len(), |line| at + line + 1);
+        read = end;
         let line = &ir[start..end];
         if line.starts_with('%') && line.contains(" = type ") {
             return with_vector_alignment_by_lines(ir);
@@ -662,6 +663,15 @@ mod tests {
                 "{ir}"
             );
         }
+        // A long constant with many hits on its one line, which is read once.
+        let constant = format!(
+            "@c = constant [9000 x i8] c\"{}\"\n  %v = load <8 x i32>, ptr @c\n",
+            "<8 x i32>".repeat(1000)
+        );
+        assert_eq!(
+            with_vector_alignment(constant.clone()),
+            with_vector_alignment_by_lines(constant)
+        );
         let runtime = include_str!("runtime/string_v128.ll");
         assert!(has_wide_vectors(runtime));
         assert_eq!(with_vector_alignment(runtime.to_owned()), runtime);

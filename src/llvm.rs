@@ -1617,7 +1617,6 @@ fn emit_native_inner(
                 wrappers: false,
                 executable_roots,
                 backtrace,
-                suppress_closure_inlining,
             },
         )?;
         domain_without_callbacks(module, &output.ir)?;
@@ -1695,18 +1694,6 @@ pub fn emit_trap_return(
     debug: Option<bool>,
     cpu_dispatch: bool,
 ) -> Result<EmitOutput, Diagnostic> {
-    emit_trap_return_finished(module, options, sources, debug, cpu_dispatch, false)
-}
-
-/// [`emit_trap_return`] for the driver, with [`Finish::suppress_closure_inlining`].
-pub(crate) fn emit_trap_return_finished(
-    module: &CheckedModule,
-    options: EmitOptions,
-    sources: &[TrapSource<'_>],
-    debug: Option<bool>,
-    cpu_dispatch: bool,
-    suppress_closure_inlining: bool,
-) -> Result<EmitOutput, Diagnostic> {
     emit_trap_mode(
         module,
         options,
@@ -1718,7 +1705,6 @@ pub(crate) fn emit_trap_return_finished(
             wrappers: true,
             executable_roots: false,
             backtrace: false,
-            suppress_closure_inlining,
         },
     )
 }
@@ -1733,8 +1719,6 @@ struct TrapMode {
     executable_roots: bool,
     /// The crash report of a `--trap-info` executable (B10 Phase 1).
     backtrace: bool,
-    /// [`Finish::suppress_closure_inlining`].
-    suppress_closure_inlining: bool,
 }
 
 /// The build of `--trap-mode return` (E14) and of a program with `Domain.run` (B10): the heap is the trap
@@ -1775,7 +1759,6 @@ fn emit_trap_mode(
             f16: options.f16,
             multiversion: cpu_dispatch,
             executable_roots: mode.executable_roots,
-            suppress_closure_inlining: mode.suppress_closure_inlining,
             ..Instrumentation::default()
         },
     )?;

@@ -1870,32 +1870,6 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             traps(suppress),
             without_closure_inlining(traps(Finish::default()))
         );
-        let export = "export def pick :: i64 -> i64 = \\x ->\n    let add = \\value -> value + x\n    add (add 1)\n";
-        let library = checked(export);
-        let export_sources = [TrapSource {
-            path: "Main.tz",
-            text: export,
-        }];
-        let trap_return = |suppress| {
-            emit_trap_return_finished(
-                &library,
-                EmitOptions {
-                    entry: Entry::Library,
-                    ..native
-                },
-                &export_sources,
-                None,
-                false,
-                suppress,
-            )
-            .unwrap()
-            .ir
-        };
-        assert!(trap_return(false).contains(" alwaysinline"));
-        assert_eq!(
-            trap_return(true),
-            without_closure_inlining(trap_return(false))
-        );
         // The notes of a WebAssembly build open the text, the one of simd128 first.
         let wasm = EmitOptions {
             wasm: true,
