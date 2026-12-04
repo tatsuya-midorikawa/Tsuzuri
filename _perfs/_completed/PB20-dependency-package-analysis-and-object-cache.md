@@ -215,7 +215,7 @@
 
 - 1 回目（先頭 `fc183af3`。ラベル `ci:targets`・`ci:windows`）: `Tsuzuri CI`（`lint`・`build-tests`・`rust` 1/4〜4/4・`suites`）、`docs`、`check-spec`、`Windows MSVC` の全 job、`targets` の 13 job のうち 11 job が成功。失敗は 3 種類。
   - `repo-kb`（Node 20・24）: `tests/repo_kb.mjs` の「every kind site is inside a function」。`DiagnosticKind` をモジュール直下の定数に書いたため。関数の中へ移して修正（`b523f50e`）。`scripts/check-pr-ready.mjs` はこの検査を実行しない。
-  - `targets (linux-x64, fast)`: `DIFFER fixtures/overflow_report: tz_tail32 … fast {"timeout":true}`。既知の [G56](../../_features/G56-fast-wasm-parity-export-timeout.md) で、PB20 の変更とは無関係。2 回目は再実行なしで成功。
+  - `targets (linux-x64, fast)`: `DIFFER fixtures/overflow_report: tz_tail32 … fast {"timeout":true}`。既知の [G56](../../_features/_completed/G56-fast-wasm-parity-export-timeout.md) で、PB20 の変更とは無関係。2 回目は再実行なしで成功。
   - `targets (darwin-arm64, tests-1)`（run 47144445448）: `tsuzuri tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` が 3.9 秒で SIGABRT（標準エラーは空）。手元（macOS arm64、同じブランチ）で、`cargo nextest run --lib` の該当 2 件を 6 回、テストバイナリを直接 20 回（4 並列、標準エラーを保存）、`--lib --profile ci -j 3` の全 804 件を 1 回実行し、再現しなかった。2 回目の CI の同じ job は成功。この検査は cache なしの解析で、PB20 の縮小解析の経路を通らない（通るのは計数の記録だけ）。原因は特定できていない。1 回だけ起きた abort として記録する（同じ検査の 1 件の失敗の記録は A31 のチケットにもある）。
 - 2 回目（先頭 `b523f50e`。ラベル `ci:targets`。`Windows MSVC` は 1 回目で成功済みのため外した）: `Tsuzuri CI`・`docs`・`check-spec`・`repo-kb`・`targets` の全 job が成功。
 
