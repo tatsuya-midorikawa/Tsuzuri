@@ -46,9 +46,9 @@
 
 ## 受け入れ条件
 
-- [ ] 各 Phase で、1,000 モジュールの 1 モジュール編集後に `tool.dsymutil` が実行されない（Phase 3 はトラップしない実行）。
-- [ ] LLDB の検査（`tests/debugger.mjs`、`vsc` の統合テスト）と、`run` のトラップの診断（`tests/trap_backtrace.rs`）が変更前と同じ結果になる。
-- [ ] macOS 以外と、`--debug-map` のないビルドの出力は変わらない。
+- [x] 各 Phase で、1,000 モジュールの 1 モジュール編集後に `tool.dsymutil` が実行されない（Phase 3 はトラップしない実行）。Phase 1・3 で満たした。Phase 2 は見送り（D1）。
+- [x] LLDB の検査（`tests/debugger.mjs`、`vsc` の統合テスト）と、`run` のトラップの診断（`tests/trap_backtrace.rs`）が変更前と同じ結果になる。
+- [x] macOS 以外と、`--debug-map` のないビルドの出力は変わらない（`run -g -O0` は macOS で `--debug-map` の形になる。D2）。
 
 ## 対象外
 
@@ -99,7 +99,15 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 
 ### 検証
 
-<<VERIFY>>
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 通過。
+- `cargo nextest run --locked --workspace`（`TSUZURI_LLVM_SYMBOLIZER` に Homebrew の LLVM 21 の `llvm-symbolizer`）: 4,065 件のうち 4,064 件が通過。残る 1 件（`alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3`）は、負荷の高い共有機で wasm32 `-O3` の 1 件ずつの 30 秒の上限を超えたもので、単独の再実行で通過した（PB26 は wasm32 の経路を変えていない）。
+- `tests/trap_backtrace.rs` の `run_debug_without_a_dwarf_reports_the_same_frames`（新規）: unit の cache からリンクした `run -g -O0` のトラップの報告が、`--no-cache`（`.dwarf` を書く）と、人の読む形でバイト単位、JSON でアドレスを除いて一致（初回と whole-build cache の復元の 2 回）。
+- `src/driver/debug_map.rs` の `linkable_objects_are_hard_links_with_the_time_of_the_artifact`（新規）。
+- `TSUZURI_UNITS_ONLY='C19|C21' node tests/codegen_units.mjs target/debug/tsuzuri`: 2 件通過（C19 は debug map が `artifact.o` を名指すことに更新、C21 は新規）。
+- `node tests/debugger.mjs target/debug/tsuzuri`: 通過（`.dwarf` と `--debug-map` の両方）。
+- `vsc`: `npm run check-types`・`npm run lint`・`npm run test:unit`（47 件）通過。`npm test`（統合テスト、同梱ツールチェーンを作り直して macOS arm64 で実行）: 通過。Debug Project が `--debug-map` でビルドし、`.dwarf` が無く、CodeLLDB が breakpoint・呼び出し履歴・フォーマッターの変数・ステップ実行を示した。修正前は、同梱ツールチェーンの `zig cc` が `artifact` を拒否してビルドが失敗した。1 回目の再実行は、PB26 と無関係の段（保存前の整形と補完）で 15 分止まったので打ち切り、2 回目で通過した。
+- `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`・`node tests/repo_kb.mjs`: 通過。`check-cli-docs.mjs --reference-dir` は、Reference の `main` にもある `--cet-compat`・`--cf-guard`・`--lto`・`Job` の欠けだけを報告した（PB26 と無関係）。
+- Tsuzuri-Reference の `node scripts/check-docs.mjs docs/compiler/debugging.md docs/compiler/options.md docs/compiler/cli.md`: 通過。
 
 ### 変更したファイル
 
