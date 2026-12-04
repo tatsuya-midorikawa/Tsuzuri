@@ -4840,6 +4840,34 @@ pub(crate) fn check_modules_with_capture_std(
     }
 }
 
+/// The module of `modules` from the analysis that the process keeps of them, after an edit of
+/// bodies only (PB11), with `capture` filled as `check_modules_with_capture_std` fills it. `None`
+/// when the process keeps no analysis of these modules or the edit is another one: the caller
+/// then checks the modules (PB27 tries the dependency summary first).
+pub(crate) fn check_modules_resident(
+    modules: &[ModuleInput<'_>],
+    capture: Option<&mut kg_capture::Capture>,
+    parallelism: Parallelism,
+    embedded_std_from: Option<usize>,
+) -> Option<CheckedModule> {
+    if !crate::resident::is_active() || !warnings::deprecations(modules).is_empty() {
+        return None;
+    }
+    let _check_time = crate::timings::Phase::start("check");
+    incremental::try_reuse_or_update(
+        modules,
+        warnings::WarningOptions::default(),
+        false,
+        capture,
+        false,
+        false,
+        contracts::ContractMode::Check,
+        embedded_std_from,
+        parallelism,
+    )
+    .map(|fast| fast.module)
+}
+
 fn build_std_template_inner(
     modules: &[ModuleInput<'_>],
     parallelism: Parallelism,
@@ -4891,10 +4919,13 @@ fn check_modules_collect(
     let opt_in_candidates = editor
         .as_ref()
         .is_some_and(|editor| editor.opt_in_candidates);
+    // PB27: an analysis without the functions that a dependency summary leaves out neither reads
+    // nor replaces the analysis that the process keeps of the whole program.
     let resident_eligible = std_template_out.is_none()
         && !resolve_api
         && deprecations.is_empty()
-        && crate::resident::is_active();
+        && crate::resident::is_active()
+        && !crate::resident::is_reduced();
     let indexing = std_template_out.is_some()
         || resident_eligible
         || semantic.is_some()
@@ -8046,6 +8077,9 @@ fn check_modules_collect(
     }
     // B10: each call of `Domain.run` passes a pure closure of plain data.
     diagnostics.extend(domain_rules::validate(&module));
+    // PB27: the passes from here on decide the effect summaries of every function
+    // (`pinned_rules`); an analysis that fails before them decides none.
+    crate::package_summary::note(crate::package_summary::Counter::EffectChecks, 1);
     // W19: functions that touch `extern type local` handles stay confined to their OS thread.
     diagnostics.extend(pinned_rules::validate(&module));
     // A20: the effect attributes are checked against the inferred summaries; a program without

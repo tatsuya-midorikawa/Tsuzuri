@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
+use super::dependency::{DependencyGraph, DependencyRows, EdgeKey};
 use super::json::{self, Object};
 use crate::SourceInput;
 use crate::check::CheckedModule;
@@ -208,6 +209,17 @@ impl EdgeRow {
             &self.from,
             &self.to,
             &self.span.path,
+            self.span.start,
+            self.span.end,
+        )
+    }
+
+    fn owned_key(&self) -> EdgeKey {
+        (
+            self.rel.to_owned(),
+            self.from.clone(),
+            self.to.clone(),
+            self.span.path.clone(),
             self.span.start,
             self.span.end,
         )
@@ -547,6 +559,18 @@ pub struct KgModel {
     tests: Vec<TestRow>,
     facts: BTreeMap<String, Vec<FactsRow>>,
     layouts: BTreeMap<String, Vec<LayoutRow>>,
+    /// The paths of the sources of the dependency packages, as the spans of the rows write them.
+    dependency_paths: BTreeSet<String>,
+    /// The nodes that the traversals with a budget over the whole graph visited
+    /// (`DependencyGraph::visited`).
+    visited: [u64; 3],
+    /// PB27: the rows of the dependency sources that a full analysis recorded, when the analysis
+    /// of this graph left functions of the dependencies out. The nodes, edges, facts and layouts
+    /// above are then those of the other sources only, and the files hold both.
+    dependency: Option<DependencyRows>,
+    /// Whether a traversal with a budget could stop elsewhere in the graph of the whole program
+    /// than it did in the two analyses that `dependency` joins.
+    overflows: bool,
 }
 
 fn write_lines(
@@ -560,14 +584,36 @@ fn write_lines(
     Ok(())
 }
 
+/// Writes the lines of two sequences that are each in the order of their keys, in that order.
+fn write_merged<'a, K: Ord>(
+    out: &mut impl Write,
+    first: impl IntoIterator<Item = (K, &'a str)>,
+    second: impl IntoIterator<Item = (K, &'a str)>,
+) -> std::io::Result<()> {
+    let (mut first, mut second) = (first.into_iter().peekable(), second.into_iter().peekable());
+    loop {
+        let next = match (first.peek(), second.peek()) {
+            (Some((left, _)), Some((right, _))) if right < left => second.next(),
+            (Some(_), _) => first.next(),
+            (None, _) => second.next(),
+        };
+        let Some((_, line)) = next else {
+            return Ok(());
+        };
+        out.write_all(line.as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+}
+
 impl KgModel {
     /// The graph of the analysis whose final module is `module` and whose declaration view the
     /// checker captured in `capture`, with locations from `inputs`.
     pub(crate) fn build(
         inputs: &[SourceInput<'_>],
         module: &CheckedModule,
-        capture: Capture,
+        mut capture: Capture,
     ) -> Self {
+        let recorded = capture.spliced.take();
         let table = SpanTable::new(inputs);
         let mut modules: Vec<ModuleInfo> = capture
             .modules
@@ -652,7 +698,8 @@ impl KgModel {
             .iter()
             .map(|node| (node.id.as_str(), node.module.as_str()))
             .collect();
-        for (id, row) in super::facts::build(module, &capture, &table) {
+        let (rows, scanned) = super::facts::build(module, &capture, &table);
+        for (id, row) in rows {
             if let Some(key) = module_of
                 .get(id.as_str())
                 .and_then(|module| keys.get(module))
@@ -661,14 +708,106 @@ impl KgModel {
             }
         }
         let layouts = super::layout::build(module, &capture);
-        Self {
+        let dependency_paths = modules
+            .iter()
+            .filter(|module| module.origin.starts_with("dependency:"))
+            .filter_map(|module| inputs.get(module.source))
+            .map(|input| input.path.replace('\\', "/"))
+            .collect();
+        let mut model = Self {
             modules,
             nodes,
             edges,
             tests,
             facts,
             layouts,
+            dependency_paths,
+            visited: [capture.visited as u64, scanned[0], scanned[1]],
+            dependency: None,
+            overflows: false,
+        };
+        if let Some(recorded) = recorded {
+            model.splice(*recorded);
         }
+        model
+    }
+
+    /// The keys of the modules of the dependency packages.
+    fn dependency_modules(&self) -> impl Iterator<Item = &str> {
+        self.modules
+            .iter()
+            .filter(|module| module.origin.starts_with("dependency:"))
+            .map(|module| module.key.as_str())
+    }
+
+    /// The rows of the dependency sources of this graph, which must be the graph of a full
+    /// analysis (PB27): the nodes and edges whose span is in such a source, and the facts and
+    /// layouts of the modules of the dependencies. The tests are not among them: a reduced
+    /// analysis keeps every test, and their indices count over the whole program.
+    pub(crate) fn dependency_graph(&self, generics: Vec<(String, String)>) -> DependencyGraph {
+        debug_assert!(self.dependency.is_none());
+        let owned = |span: &Location| self.dependency_paths.contains(&span.path);
+        let file = |write: &dyn Fn(&mut Vec<u8>) -> std::io::Result<()>| {
+            let mut bytes = Vec::new();
+            // Writing to a vector does not fail.
+            let _ = write(&mut bytes);
+            bytes
+        };
+        let mut rows = DependencyRows {
+            nodes: self
+                .nodes
+                .iter()
+                .filter(|node| owned(&node.span))
+                .map(|node| (node.id.clone(), node.json()))
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .filter(|edge| owned(&edge.span))
+                .map(|edge| (edge.owned_key(), edge.json()))
+                .collect(),
+            ..DependencyRows::default()
+        };
+        for key in self.dependency_modules() {
+            if !self.facts(key).is_empty() {
+                rows.facts
+                    .insert(key.to_owned(), file(&|out| self.write_facts(key, out)));
+            }
+            if !self.layouts(key).is_empty() {
+                rows.layouts
+                    .insert(key.to_owned(), file(&|out| self.write_layout(key, out)));
+            }
+        }
+        DependencyGraph {
+            generics,
+            visited: self.visited,
+            rows,
+        }
+    }
+
+    /// Replaces the rows of the dependency sources, which the analysis of this graph did not
+    /// compute for the functions that it left out, with the ones that a full analysis recorded.
+    /// The tests stay: the analysis of this graph has all of them, with their indices.
+    fn splice(&mut self, recorded: DependencyGraph) {
+        let limit = crate::check::kg_capture::VIEW_NODES as u64;
+        self.overflows = self
+            .visited
+            .iter()
+            .zip(&recorded.visited)
+            .any(|(own, full)| own.saturating_add(*full) >= limit);
+        let paths = &self.dependency_paths;
+        self.nodes.retain(|node| !paths.contains(&node.span.path));
+        self.edges.retain(|edge| !paths.contains(&edge.span.path));
+        let keys: BTreeSet<String> = self.dependency_modules().map(str::to_owned).collect();
+        self.facts.retain(|key, _| !keys.contains(key));
+        self.layouts.retain(|key, _| !keys.contains(key));
+        self.dependency = Some(recorded.rows);
+    }
+
+    /// Whether the graph joins two analyses whose traversals could have run out of their budget
+    /// over the whole program: its rows may then differ from those of one full analysis.
+    pub(crate) fn overflows(&self) -> bool {
+        self.overflows
     }
 
     /// The modules of the graph by ID.
@@ -698,11 +837,47 @@ impl KgModel {
     }
 
     pub fn write_nodes(&self, out: &mut impl Write) -> std::io::Result<()> {
-        write_lines(out, self.nodes.iter().map(NodeRow::json))
+        let Some(recorded) = &self.dependency else {
+            return write_lines(out, self.nodes.iter().map(NodeRow::json));
+        };
+        let lines: Vec<String> = self.nodes.iter().map(NodeRow::json).collect();
+        write_merged(
+            out,
+            self.nodes
+                .iter()
+                .zip(&lines)
+                .map(|(node, line)| (node.id.as_str(), line.as_str())),
+            recorded
+                .nodes
+                .iter()
+                .map(|(id, line)| (id.as_str(), line.as_str())),
+        )
     }
 
     pub fn write_edges(&self, out: &mut impl Write) -> std::io::Result<()> {
-        write_lines(out, self.edges.iter().map(EdgeRow::json))
+        let Some(recorded) = &self.dependency else {
+            return write_lines(out, self.edges.iter().map(EdgeRow::json));
+        };
+        let lines: Vec<String> = self.edges.iter().map(EdgeRow::json).collect();
+        write_merged(
+            out,
+            self.edges
+                .iter()
+                .zip(&lines)
+                .map(|(edge, line)| ((edge.key(), line.as_str()), line.as_str())),
+            recorded.edges.iter().map(|(key, line)| {
+                let (rel, from, to, path, start, end) = key;
+                let key = (
+                    rel.as_str(),
+                    from.as_str(),
+                    to.as_str(),
+                    path.as_str(),
+                    *start,
+                    *end,
+                );
+                ((key, line.as_str()), line.as_str())
+            }),
+        )
     }
 
     pub fn write_tests(&self, out: &mut impl Write) -> std::io::Result<()> {
@@ -711,28 +886,54 @@ impl KgModel {
 
     /// The keys of the modules that have facts rows, ascending.
     pub fn fact_modules(&self) -> Vec<&str> {
-        self.facts
+        let recorded = self.dependency.iter().flat_map(|rows| rows.facts.keys());
+        let mut keys: Vec<&str> = self
+            .facts
             .iter()
             .filter(|(_, rows)| !rows.is_empty())
-            .map(|(key, _)| key.as_str())
-            .collect()
+            .map(|(key, _)| key)
+            .chain(recorded)
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
     }
 
     pub fn write_facts(&self, module: &str, out: &mut impl Write) -> std::io::Result<()> {
-        write_lines(out, self.facts(module).iter().map(FactsRow::json))
+        match self
+            .dependency
+            .as_ref()
+            .and_then(|rows| rows.facts.get(module))
+        {
+            Some(recorded) => out.write_all(recorded),
+            None => write_lines(out, self.facts(module).iter().map(FactsRow::json)),
+        }
     }
 
     /// The keys of the modules that have layout rows, ascending.
     pub fn layout_modules(&self) -> Vec<&str> {
-        self.layouts
+        let recorded = self.dependency.iter().flat_map(|rows| rows.layouts.keys());
+        let mut keys: Vec<&str> = self
+            .layouts
             .iter()
             .filter(|(_, rows)| !rows.is_empty())
-            .map(|(key, _)| key.as_str())
-            .collect()
+            .map(|(key, _)| key)
+            .chain(recorded)
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
     }
 
     pub fn write_layout(&self, module: &str, out: &mut impl Write) -> std::io::Result<()> {
-        write_lines(out, self.layouts(module).iter().map(LayoutRow::json))
+        match self
+            .dependency
+            .as_ref()
+            .and_then(|rows| rows.layouts.get(module))
+        {
+            Some(recorded) => out.write_all(recorded),
+            None => write_lines(out, self.layouts(module).iter().map(LayoutRow::json)),
+        }
     }
 
     /// The keys of the facts rows that this build writes, in their order.
@@ -743,5 +944,50 @@ impl KgModel {
     /// The IDs of every node, for the structural checks of the graph.
     pub fn node_ids(&self) -> BTreeSet<&str> {
         self.nodes.iter().map(|node| node.id.as_str()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merged_lines_are_in_the_order_of_their_keys() {
+        let mut out = Vec::new();
+        write_merged(
+            &mut out,
+            [("a", "1"), ("c", "3"), ("c", "4")],
+            [("b", "2"), ("c", "5"), ("d", "6")],
+        )
+        .unwrap();
+        // At equal keys the lines of the first sequence come first.
+        assert_eq!(String::from_utf8(out).unwrap(), "1\n2\n3\n4\n5\n6\n");
+    }
+
+    #[test]
+    fn a_spliced_graph_overflows_when_the_two_analyses_reach_a_budget() {
+        let limit = crate::check::kg_capture::VIEW_NODES as u64;
+        let spliced = |recorded: [u64; 3]| {
+            let mut model = crate::kg::collect_sources(&[(
+                "Main.tz",
+                "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"text\"\n    0\n",
+            )])
+            .unwrap();
+            model.splice(DependencyGraph {
+                visited: recorded,
+                ..DependencyGraph::default()
+            });
+            model
+        };
+        let visited = spliced([0; 3]).visited;
+        assert!(!spliced([0; 3]).overflows());
+        for slot in 0..3 {
+            assert!(visited[slot] > 0, "{visited:?}");
+            let mut recorded = [0; 3];
+            recorded[slot] = limit - visited[slot];
+            assert!(spliced(recorded).overflows(), "{slot}");
+            recorded[slot] -= 1;
+            assert!(!spliced(recorded).overflows(), "{slot}");
+        }
     }
 }

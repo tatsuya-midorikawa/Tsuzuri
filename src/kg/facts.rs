@@ -141,12 +141,13 @@ fn limit<T: Ord>(mut values: Vec<T>, key: &str, truncated: &mut BTreeMap<String,
     values
 }
 
-/// The facts rows of the function-like nodes, by node ID.
+/// The facts rows of the function-like nodes, by node ID, and the nodes that the scan of the
+/// effects and the scan of the sites visited, each of its budget over all functions.
 pub(crate) fn build(
     module: &CheckedModule,
     capture: &Capture,
     table: &SpanTable,
-) -> BTreeMap<String, FactsRow> {
+) -> (BTreeMap<String, FactsRow>, [u64; 2]) {
     let types = module.types();
     let roots = roots(module, capture);
     let names = chain_names(module, capture);
@@ -364,5 +365,6 @@ pub(crate) fn build(
         };
         rows.insert(node.id.clone(), row);
     }
-    rows
+    let scanned = [VIEW_NODES - budget, VIEW_NODES - site_budget];
+    (rows, scanned.map(|nodes| nodes as u64))
 }

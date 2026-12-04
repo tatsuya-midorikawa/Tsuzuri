@@ -1190,7 +1190,25 @@ impl Wire for FunctionDecl {
         exported.put(out)?;
         constant.put(out)?;
         pure.put(out)?;
-        parameters.put(out)?;
+        if out.full() {
+            parameters.put(out)?;
+        } else {
+            // The name of a pattern parameter holds the position of its pattern (`$lambda149`
+            // for `\() -> ..`, `parse_control`). Like a span, the position is not part of the
+            // interface: an edit of a body above the function does not change it.
+            let named: Vec<Parameter> = parameters
+                .iter()
+                .map(|parameter| {
+                    let mut parameter = parameter.clone();
+                    if parameter.name.provenance == Provenance::Generated {
+                        let name = &mut parameter.name.text;
+                        name.truncate(name.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+                    }
+                    parameter
+                })
+                .collect();
+            named.put(out)?;
+        }
         result.put(out)?;
         constraints.put(out)?;
         if out.full() {
@@ -3666,6 +3684,27 @@ add_one 41
     fn edited(from: &str, to: &str) -> String {
         assert_eq!(BASE.matches(from).count(), 1, "{from}");
         BASE.replacen(from, to, 1)
+    }
+
+    /// A pattern parameter is named after the position of its pattern, which an edit of a body
+    /// above it moves (PB27: the root interfaces of a dependency summary must not follow it).
+    #[test]
+    fn interface_ignores_the_position_of_a_pattern_parameter() {
+        let text = "def first :: i64 -> i64 = \\x -> x + 1\n\ndef main :: unit -> i32 = \\() -> 0\n\ndef pair :: i64 * i64 -> i64 = \\(left, right) -> left + right\n";
+        let base = interface(text);
+        for edited in [
+            text.replace("x + 1", "x + 1000000"),
+            text.replace("\\x -> x + 1", "\\x ->\n    // a comment\n    x + 1"),
+        ] {
+            assert_ne!(edited, text);
+            assert_eq!(interface(&edited), base, "{edited}");
+        }
+        // Whether a parameter is a pattern, and its type, stay part of the interface.
+        assert_ne!(interface(&text.replace("\\() -> 0", "\\_unit -> 0")), base);
+        assert_ne!(
+            interface(&text.replace("def main :: unit -> i32", "def main :: unit -> i64")),
+            base
+        );
     }
 
     #[test]

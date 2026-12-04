@@ -74,12 +74,28 @@ impl Scratch {
     /// Runs the compiler in `app/`, with this directory's cache or without any, and returns what
     /// it printed without the line of the phases, and the names of the phases.
     fn run(&self, arguments: &[&str], cached: bool) -> (Outcome, Vec<String>) {
+        self.run_with(arguments, cached, None)
+    }
+
+    /// `run`, writing the knowledge graph of the project to the directory `graph` of this
+    /// scratch directory when one is given.
+    fn run_with(
+        &self,
+        arguments: &[&str],
+        cached: bool,
+        graph: Option<&str>,
+    ) -> (Outcome, Vec<String>) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
         command
             .args(arguments)
             .current_dir(self.path("app"))
-            .env("TSUZURI_TIME_PASSES", "1")
-            .env("TSUZURI_KG", "0");
+            .env("TSUZURI_TIME_PASSES", "1");
+        match graph {
+            Some(graph) => command
+                .env("TSUZURI_KG", "1")
+                .env("TSUZURI_KG_DIR", self.path(graph)),
+            None => command.env("TSUZURI_KG", "0"),
+        };
         if cached {
             command.env("TSUZURI_CACHE_DIR", self.path("cache"));
         } else {
@@ -118,6 +134,76 @@ impl Scratch {
             (false, _) => Ran::Full,
         };
         (reference, ran)
+    }
+
+    /// The files of the knowledge graph in `directory`, by their path, without the marker (which
+    /// holds a token of the publication).
+    fn graph(&self, directory: &str) -> Vec<(String, Vec<u8>)> {
+        let root = self.path(directory);
+        let mut files = Vec::new();
+        let mut pending = vec![root.clone()];
+        while let Some(at) = pending.pop() {
+            for entry in fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.file_name().is_some_and(|name| name != ".tsuzuri-kg") {
+                    let relative = path.strip_prefix(&root).unwrap();
+                    files.push((
+                        relative.to_string_lossy().replace('\\', "/"),
+                        fs::read(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// `check .` writing the knowledge graph, without the cache and with it: the same result and
+    /// the same files of the graph. Returns the status and the analysis of the cached command.
+    #[track_caller]
+    fn graphs(&self) -> (Option<i32>, Ran) {
+        let (reference, _) = self.run_with(&["check", "."], false, Some("kg-plain"));
+        let (cached, phases) = self.run_with(&["check", "."], true, Some("kg-cached"));
+        assert_eq!(cached, reference);
+        let (plain, kept) = (self.graph("kg-plain"), self.graph("kg-cached"));
+        assert!(!plain.is_empty());
+        let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+            files.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(names(&kept), names(&plain));
+        for ((name, kept), (_, plain)) in kept.iter().zip(&plain) {
+            assert!(
+                kept == plain,
+                "{name}:\n{}\n---\n{}",
+                String::from_utf8_lossy(kept),
+                String::from_utf8_lossy(plain)
+            );
+        }
+        let has = |name: &str| phases.iter().any(|phase| phase == name);
+        let ran = match (has("summary-plan"), has("parse")) {
+            (true, false) => Ran::Reduced,
+            (true, true) => Ran::FullAfterSummary,
+            (false, _) => Ran::Full,
+        };
+        (reference.status, ran)
+    }
+
+    /// The files of the rows that the graph of a full analysis recorded for the dependencies.
+    fn recorded_graphs(&self) -> usize {
+        fs::read_dir(self.path("cache/frontend")).map_or(0, |entries| {
+            entries
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "tzg")
+                })
+                .count()
+        })
     }
 
     /// `same` for `check .`, which must pass, twice: the analysis of each command.
@@ -275,11 +361,10 @@ fn a_check_after_an_edit_of_the_root_reuses_the_summary() {
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     scratch.write("app/Main.tz", &main_with("Sdk::Extra.reach 1 |> ignore"));
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
-    // An error is the one of the full analysis: its hints name candidates of the whole program.
+    // An error of an unresolved name is the one of the full analysis: its candidates are
+    // functions of the whole program. So is an error of the syntax.
     scratch.write("app/Main.tz", &MAIN.replace("Shapes.twice", "Shapes.twise"));
     assert_eq!(scratch.fails("E1002"), Ran::FullAfterSummary);
-    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: \"one\""));
-    assert_eq!(scratch.fails("E1003"), Ran::FullAfterSummary);
     scratch.write("app/Main.tz", &MAIN.replace("    0\n", "    0 +\n"));
     let (syntax, ran) = scratch.same(&["check", "."]);
     assert_eq!((syntax.status, ran), (Some(1), Ran::FullAfterSummary));
@@ -424,12 +509,14 @@ fn warnings_and_decisions_of_the_whole_program_are_those_of_the_full_analysis() 
     assert_eq!(scratch.fails("E1029"), Ran::FullAfterSummary);
 }
 
-/// A text of the dependency that spells a name of the root package could mean it.
+/// A text of the dependency that spells a name of the root package could mean it: a function
+/// that does stays with the functions that can name it, and a declaration outside the functions
+/// that does leaves nothing out (PB27 Phase 3).
 #[test]
-fn a_dependency_that_spells_a_name_of_the_root_is_analyzed_whole() {
+fn a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it() {
     let scratch = project("names");
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // A type of the root with the name of one of the dependency.
+    // A type of the root with the name of one that the dependency declares.
     scratch.write(
         "app/Main.tz",
         &format!("{MAIN}\nrecord Pair {{ one: i64 }}\n"),
@@ -438,12 +525,109 @@ fn a_dependency_that_spells_a_name_of_the_root_is_analyzed_whole() {
         scratch.checks(),
         (Ran::FullAfterSummary, Ran::FullAfterSummary)
     );
-    // A module of the root with the name of one of the dependency.
+    // A module of the root with the name of one of the dependency: only the body of
+    // `Extra.reach` spells it, and nothing names `reach`.
     scratch.write("app/Main.tz", MAIN);
     scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x\n");
-    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A body of the root decides what the function that spells the name means: an edit of it
+    // is still analyzed without the other functions.
+    scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x + 1\n");
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     fs::remove_file(scratch.path("app/Shapes.tz")).unwrap();
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A type of the root that the bodies of two functions of the dependency spell, in a string
+    // and in a comment: they stay, with `chain`, which can name one of them.
+    scratch.write(
+        "sdk/Words.tz",
+        "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + to_string x\n\ndef chain :: i64 -> string = \\x -> label x\n\ndef noted :: i64 -> i64 = \\x ->\n    // Marker\n    x\n\ndef apart :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        &format!("{MAIN}\nrecord Marker {{ value: i64 }}\n"),
+    );
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A constant of the dependency that can name such a function is read by functions that do
+    // not name the function: nothing is left out.
+    scratch.write(
+        "sdk/Words.tz",
+        "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + to_string x\n\nconst Width: i64 = 3\n\ninstance Display<Wrapped> {\n    fn display wrapped = label wrapped.value\n}\n\nrecord Wrapped { value: i64 }\n",
+    );
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+}
+
+/// PB27 Phase 4: an error in a source of the root package is reported from the analysis without
+/// the functions that the summary leaves out, unless its candidates come from the functions of
+/// the whole program.
+#[test]
+fn errors_of_the_root_are_those_of_the_full_analysis() {
+    let scratch = project("errors");
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A type error in a body of the root, as text and as JSON.
+    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: \"one\""));
+    assert_eq!(scratch.fails("E1003"), Ran::Reduced);
+    let (json, ran) = scratch.same(&["check", ".", "--json"]);
+    assert_eq!((json.status, ran), (Some(1), Ran::Reduced));
+    // Several errors at once, one of them of the ownership check.
+    scratch.write(
+        "app/Main.tz",
+        &main_with("let first = Sdk::Held.open 1\n    let second = first\n    let third = first\n    let wrong: string = 1"),
+    );
+    let (several, ran) = scratch.same(&["check", "."]);
+    assert_eq!((several.status, ran), (Some(1), Ran::Reduced));
+    // The summary is still the one of the dependency: the corrected root is analyzed with it.
+    scratch.write("app/Main.tz", MAIN);
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // An unresolved value, an unresolved member of a module and a typed hole name candidates
+    // among the functions of the whole program, whether the reduced analysis finds one or not.
+    for (line, code) in [
+        ("lonly 1 |> ignore", "E1002"),
+        ("Sdk::Extra.lonly 1 |> ignore", "E1002"),
+        ("let hole: i64 = ?", "E1030"),
+    ] {
+        scratch.write("app/Main.tz", &main_with(line));
+        assert_eq!(scratch.fails(code), Ran::FullAfterSummary, "{line}");
+    }
+    // An error with one of them is reported whole by the full analysis.
+    scratch.write(
+        "app/Main.tz",
+        &main_with("let wrong: string = 1\n    lonly 1 |> ignore"),
+    );
+    assert_eq!(scratch.fails("E1003"), Ran::FullAfterSummary);
+}
+
+/// PB27 Phase 4: a body that names `ObjC.Object` makes the passes after specialization summarize
+/// the effects of every function (`pinned_rules`). A function of the dependency that nothing
+/// names does here, so only the full analysis has those summaries: an error that lets the
+/// analysis come to those passes is reported by the full analysis, and an error that stops it
+/// before them by the reduced one.
+#[test]
+fn an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis() {
+    let scratch = Scratch::new("effect-summaries");
+    let main = |work: &str, line: &str| {
+        format!(
+            "def main :: unit -> i32 = \\() ->\n    let handle = Sdk::Held.open 1\n    let done = Domain.run (\\() -> {work})\n{line}    do! IO.writeln (to_string handle.id)\n    0\n"
+        )
+    };
+    scratch.files(&[
+        ("app/Tsuzuri.toml", APP),
+        ("app/Main.tz", &main("1", "")),
+        ("sdk/Tsuzuri.toml", SDK),
+        ("sdk/Held.tz", HELD),
+        (
+            "sdk/Bound.tz",
+            "def lone :: Maybe<ObjC.Object> -> i64 = \\_value -> 0\n",
+        ),
+    ]);
+    // A reduced analysis that passed never has the summaries of the full one.
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    // A type error stops both analyses before those passes.
+    scratch.write("app/Main.tz", &main("1", "    let wrong: string = 1\n"));
+    assert_eq!(scratch.fails("E1003"), Ran::Reduced);
+    // The rules of `Domain.run` report their error before those passes, and do not stop the
+    // analysis.
+    scratch.write("app/Main.tz", &main("{ Debug.print \"x\"; 1 }", ""));
+    assert_eq!(scratch.fails("E1038"), Ran::FullAfterSummary);
 }
 
 /// The commands that read more than the diagnostics analyze the whole program, with the same
@@ -527,4 +711,203 @@ fn a_summary_that_is_not_the_recorded_one_is_not_read() {
     alone.write("app/Main.tz", "def main :: unit -> i32 = \\() -> 0\n");
     assert_eq!(alone.checks(), (Ran::Full, Ran::Full));
     assert!(alone.summaries().is_empty());
+}
+
+/// `MAIN` without the call of the generic function `Shapes.twice`.
+const PLAIN: &str = "\
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 1, right: 2 })
+    let handle = Sdk::Held.open (Sdk::Extra.old 1)
+    do! IO.writeln (to_string (pair.left + handle.id))
+    do! IO.writeln (Display.display pair)
+    0
+";
+
+/// PB27 Phase 1: a `check` that writes the knowledge graph analyzes the program without the
+/// functions that the summary leaves out, and its graph has the rows that the graph of the full
+/// analysis recorded for the sources of the dependencies: the same files as without the cache.
+#[test]
+fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
+    let scratch = project("graph");
+    scratch.write("app/Main.tz", PLAIN);
+    scratch.write(
+        "sdk/Checks.tz",
+        "def triple :: i64 -> i64 = \\x -> x * 3\n\ntest \"triple\" =\n    assert (triple 2 == 6)\n",
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(
+        (scratch.summaries().len(), scratch.recorded_graphs()),
+        (1, 1)
+    );
+    // A body of the root: a literal, a call of a function of the dependency that nothing named
+    // before (whose effects the facts of the root follow), a function and a type of the root.
+    let plain_with = |line: &str| PLAIN.replace("    0\n", &format!("    {line}\n    0\n"));
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    scratch.write("app/Main.tz", &plain_with("Sdk::Extra.reach 1 |> ignore"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    scratch.write(
+        "app/Main.tz",
+        &plain_with("do! IO.writeln (to_string (Sdk::Extra.inside (Sdk::Held.held 2)))"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A test of the root comes before the test of the dependency, whose index it moves.
+    scratch.write(
+        "app/Main.tz",
+        &format!("{PLAIN}\ntest \"root first\" =\n    assert (1 == 1)\n"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // The graph of sources with an error has only the diagnostics.
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: \"one\""));
+    assert_eq!(scratch.graphs(), (Some(1), Ran::Reduced));
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A new interface of the root is a full analysis, which records the rows again.
+    scratch.write(
+        "app/Main.tz",
+        &format!(
+            "{PLAIN}\nrecord Mine {{ value: i64 }}\n\ninstance Display<Mine> {{\n    fn display mine = $\"{{mine.value}}\"\n}}\n\ndef shown :: i64 -> string = \\value ->\n    let mine = Mine {{ value: value }}\n    Display.display mine\n"
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    let edited = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
+    scratch.write("app/Main.tz", &edited.replace("left: 1", "left: 3"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A check without the graph records the summary of other root interfaces, and the rows of
+    // the dependencies are recorded with the interfaces of the graph that had them: the next
+    // graph is the one of a full analysis.
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 7"));
+    assert_eq!(scratch.checks(), (Ran::FullAfterSummary, Ran::Reduced));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 8"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    assert_eq!(
+        (scratch.summaries().len(), scratch.recorded_graphs()),
+        (1, 1)
+    );
+}
+
+/// The rows of a generic declaration of a dependency collect the instances that the bodies of
+/// the root ask for, so a root that can name one, and a dependency with a generic type or
+/// instance, are analyzed whole when the graph is written.
+#[test]
+fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis() {
+    let scratch = project("graph-generics");
+    // `MAIN` calls the generic function `Shapes.twice` of the dependency, here also with an
+    // instance that nothing else asks for: the graph of this analysis records no rows.
+    let instance = main_with("do! IO.writeln (to_string (Sdk::Shapes.twice 1.5))");
+    scratch.write("app/Main.tz", &instance);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 0);
+    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // The diagnostics alone do not follow the instances: the summary still serves them.
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // Without the call, a full analysis records the rows, and the next graph takes them.
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.recorded_graphs(), 1);
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // An instance of the generic function changes the row of the dependency.
+    scratch.write("app/Main.tz", &instance);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A generic type of a dependency: its layouts follow the types that the root builds.
+    scratch.write("sdk/Boxed.tz", "record Crate<'a> { value: 'a }\n");
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace(
+            "    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.writeln (to_string (String.length boxed.value))\n    0\n",
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    let edited = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
+    scratch.write("app/Main.tz", &edited.replace("\"text\"", "\"texts\""));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // A graph that is up to date is not written: the check then only prints diagnostics.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+}
+
+/// The operations of a computation builder are generic functions that a block calls without
+/// spelling their names (`Sdk::Identity { return 1 }` calls `Identity.Return`), and so is an
+/// active recognizer for a pattern: a dependency with a generic one records no rows, and the
+/// graph is built from the full analysis.
+#[test]
+fn a_dependency_with_a_generic_builder_or_recognizer_records_no_rows_of_the_graph() {
+    let scratch = project("graph-builder");
+    scratch.write(
+        "sdk/Identity.tc",
+        "def Return :: 'a -> 'a\nfn Return value = value\n\ndef Bind :: 'a -> ('a -> 'b) -> 'b\nfn Bind value next = next value\n",
+    );
+    let block = |value: &str| {
+        PLAIN.replace(
+            "    0\n",
+            &format!(
+                "    let built = Sdk::Identity {{ return {value} }}\n    do! IO.writeln (to_string built)\n    0\n"
+            ),
+        )
+    };
+    scratch.write("app/Main.tz", &block("1"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 0);
+    // Another instance of `Return`, whose name no text of the root spells.
+    scratch.write("app/Main.tz", &block("1.5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    // The diagnostics alone do not follow the instances: the summary still serves them.
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // A generic active recognizer is a generated function that a pattern calls by its case.
+    fs::remove_file(scratch.path("sdk/Identity.tc")).unwrap();
+    scratch.write(
+        "sdk/Present.tz",
+        "def (|Present|_|) :: 'a -> Maybe<'a> = \\value -> Some value\n",
+    );
+    let matched = |extra: &str| {
+        PLAIN.replace(
+            "    0\n",
+            &format!(
+                "    let shown = match 1 with\n        | Sdk::Present.Present value -> value\n        | _ -> 0\n{extra}    do! IO.writeln (to_string shown)\n    0\n"
+            ),
+        )
+    };
+    scratch.write("app/Main.tz", &matched(""));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 0);
+    scratch.write(
+        "app/Main.tz",
+        &matched("    let flag = match true with\n        | Sdk::Present.Present value -> value\n        | _ -> false\n"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+}
+
+/// A function of the dependency that spells a name of the root stays in the reduced analysis
+/// (Phase 3), and its facts follow what it reaches in the root: the graph is built from the full
+/// analysis, while the diagnostics alone still leave the other functions out.
+#[test]
+fn a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis() {
+    let scratch = project("graph-reaching");
+    scratch.write(
+        "sdk/Near.tz",
+        "def near :: i64 -> i64 = \\x -> x + Tools.helper ()\n",
+    );
+    scratch.write("app/Tools.tz", "def helper :: unit -> i64 = \\() -> 1\n");
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace(
+            "    0\n",
+            "    do! IO.writeln (to_string (Sdk::Near.near 1))\n    0\n",
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // The body of the root that `near` calls adds an effect and an allocation to its facts.
+    scratch.write(
+        "app/Tools.tz",
+        "def helper :: unit -> i64 = \\() ->\n    let values = [1, 2, 3]\n    Debug.print \"helper\"\n    values[0]\n",
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
 }

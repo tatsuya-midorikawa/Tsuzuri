@@ -35,11 +35,18 @@ pub enum Plan {
     Build(Target),
 }
 
+/// The declaration view of a checked analysis: what the checker captured, or the graph that was
+/// built of it already (`analyze`).
+pub(crate) enum View {
+    Capture(Box<Capture>),
+    Model(Box<KgModel>),
+}
+
 /// The analysis that `finish` writes the graph of.
 pub(crate) enum Analysis<'a> {
     Checked {
         module: &'a CheckedModule,
-        capture: Box<Capture>,
+        view: View,
         warnings: &'a DiagnosticSet,
     },
     Failed {
@@ -387,12 +394,22 @@ pub(crate) fn files_of(
     match analysis {
         Analysis::Checked {
             module,
-            capture,
+            view,
             warnings,
         } => {
-            let model_time = crate::timings::Phase::start("kg-model");
-            let model = KgModel::build(&project.inputs(), module, *capture);
-            drop(model_time);
+            let model = match view {
+                View::Capture(mut capture) => {
+                    let record = capture.record.take();
+                    let model_time = crate::timings::Phase::start("kg-model");
+                    let model = KgModel::build(&project.inputs(), module, *capture);
+                    drop(model_time);
+                    if let Some(ticket) = record {
+                        record_dependencies(&model, *ticket);
+                    }
+                    model
+                }
+                View::Model(model) => *model,
+            };
             let (mut files, counts) = checked_files(project, &model, warnings)?;
             let manifest = manifest_for(project, target_hash, Some(&model), &files, counts, true);
             files.put(MANIFEST, manifest.render().into_bytes());
@@ -410,6 +427,21 @@ pub(crate) fn files_of(
             files.put(MANIFEST, manifest.render().into_bytes());
             Ok((files, false, None))
         }
+    }
+}
+
+/// Records the rows of the dependency sources of `model`, the graph of a full analysis, for the
+/// analyses that leave functions of the dependencies out (PB27). A graph whose traversals ran out
+/// of their budget is not recorded: no later graph could take its rows.
+fn record_dependencies(model: &KgModel, ticket: super::dependency::Ticket) {
+    let _record_time = crate::timings::Phase::start("summary-record");
+    let graph = model.dependency_graph(ticket.generics);
+    let limit = crate::check::kg_capture::VIEW_NODES as u64;
+    if graph.visited.iter().all(|visited| *visited < limit) {
+        crate::frontend_cache::write_graph(
+            &ticket.path,
+            &graph.encode(&ticket.identity, &ticket.key, &ticket.root_world),
+        );
     }
 }
 
@@ -440,7 +472,7 @@ pub fn memory(project: &Project) -> Result<KgData, Unbuilt> {
         project,
         Analysis::Checked {
             module: &module,
-            capture: Box::new(capture),
+            view: View::Capture(Box::new(capture)),
             warnings: &warnings,
         },
     )
@@ -481,28 +513,55 @@ pub(crate) fn finish(
     })
 }
 
-/// A graph to write after the analysis: where, and the declaration view that the analysis fills.
+/// A graph to write after the analysis: where, and the declaration view that the analysis filled.
 pub struct Pending {
     target: Target,
-    capture: Capture,
+    view: View,
 }
 
 /// Runs the analysis of a command (`check`, `build`, `run`, `test`) once: with a capture when
 /// `plan` writes the graph, and as `analyze_cached` otherwise. The project first gets the std
 /// modules that `contracts` uses (`Project::prepare_contracts`).
+///
+/// `diagnostics_only` says that the command reads nothing of the module but its diagnostics (a
+/// plain `check`): the analysis may then leave out functions of the dependency packages, and the
+/// graph takes the rows of their sources from the last full analysis (PB27,
+/// `kg::dependency`). The module is then not the one of the whole program.
 pub fn analyze(
     project: &mut Project,
     cache: bool,
     kind: crate::driver::AnalysisKind,
     plan: Plan,
     contracts: crate::check::contracts::ContractMode,
+    diagnostics_only: bool,
 ) -> (Result<CheckedModule, DiagnosticSet>, Option<Pending>) {
     project.prepare_contracts(contracts);
     match plan {
         Plan::Build(target) => {
-            let mut capture = Capture::default();
-            let result = project.analyze_cached_captured(cache, kind, &mut capture, contracts);
-            (result, Some(Pending { target, capture }))
+            let mut capture = Capture {
+                reducible: diagnostics_only,
+                ..Capture::default()
+            };
+            let mut result = project.analyze_cached_captured(cache, kind, &mut capture, contracts);
+            let view = match &result {
+                // The graph of an analysis that left functions out is built now: only the
+                // traversals tell whether the recorded rows stand for those of this program.
+                Ok(module) if capture.spliced.is_some() => {
+                    let model_time = crate::timings::Phase::start("kg-model");
+                    let model = KgModel::build(&project.inputs(), module, capture);
+                    drop(model_time);
+                    if model.overflows() {
+                        let mut capture = Capture::default();
+                        result =
+                            project.analyze_cached_captured(cache, kind, &mut capture, contracts);
+                        View::Capture(Box::new(capture))
+                    } else {
+                        View::Model(Box::new(model))
+                    }
+                }
+                _ => View::Capture(Box::new(capture)),
+            };
+            (result, Some(Pending { target, view }))
         }
         Plan::Off | Plan::Fresh => (
             project.analyze_cached_with_contracts(cache, kind, contracts),
@@ -527,7 +586,7 @@ pub fn complete(
                 project,
                 Analysis::Checked {
                     module,
-                    capture: Box::new(pending.capture),
+                    view: pending.view,
                     warnings: &warnings,
                 },
             )

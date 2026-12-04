@@ -85,7 +85,7 @@ pub fn open_project(
                             project,
                             Analysis::Checked {
                                 module,
-                                capture: Box::new(capture),
+                                view: build::View::Capture(Box::new(capture)),
                                 warnings: &warnings,
                             },
                         )?;

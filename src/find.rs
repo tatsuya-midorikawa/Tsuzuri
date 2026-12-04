@@ -977,6 +977,19 @@ pub(super) fn with_suggestions(
     }
 }
 
+/// `with_suggestions` for a pool that holds functions of the program. An analysis that leaves
+/// functions of the dependencies out (PB20) has fewer of them in the pool, so it never reports a
+/// diagnostic of such a kind (`package_summary::searches_functions`).
+pub(super) fn with_function_suggestions(
+    diagnostic: Diagnostic,
+    target: &str,
+    replace: Span,
+    pool: &[Pooled],
+) -> Diagnostic {
+    debug_assert!(crate::package_summary::searches_functions(&diagnostic));
+    with_suggestions(diagnostic, target, replace, pool)
+}
+
 /// The word of a function's candidate signature.
 fn function_word(names: &Names, id: usize) -> &'static str {
     if names.constants.contains(&id) {

@@ -525,34 +525,74 @@ fn analyze_inputs_unannotated(
 ) -> Result<check::CheckedModule, DiagnosticSet> {
     // PB20: a `check` that only prints diagnostics analyzes the program without the functions of
     // the dependency packages that the project's summary lets it leave out, and records the
-    // summary after a full analysis that passed.
+    // summary after a full analysis that passed. PB27: so does a `check` that writes the
+    // knowledge graph (`Capture::reducible`), with the rows that the graph of a full analysis
+    // recorded for the dependency sources, and a `check` of a process that stays.
+    let mut capture = capture;
+    let reducible = match &capture {
+        Some(capture) => capture.reducible,
+        None => resident::is_check_only(),
+    };
     let mut recording = None;
+    let mut deferred = None;
     if let Some(cache) = cache.as_deref_mut().filter(|_| {
         semantic.is_none()
-            && capture.is_none()
             && editor.is_none()
             && contracts == check::contracts::ContractMode::Check
-            && resident::is_check_only()
-            && !resident::is_active()
+            && reducible
             && package_summary::applies(inputs)
     }) {
         // The phase of a summary that was found begins with its key and its decoding.
         let started = timings::start();
         let key = package_summary::dependency_key(cache.identity(), inputs);
         let stored = cache.read_summary();
-        let reduced = stored
+        let summary = stored
             .as_deref()
-            .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key))
-            .map(|summary| analyze_reduced(inputs, cache, &summary, parallelism, started));
-        match reduced {
-            Some(Reduced::Passed(module)) => return Ok(*module),
-            // The summary is the one that a full analysis would record again.
-            Some(Reduced::NoPlan) => {}
-            // A summary that was tried is compared with the next one, so that an equal one is
-            // not written again; other bytes are not kept through the analysis.
-            tried => {
-                package_summary::reset_counts();
-                recording = Some((key, stored.filter(|_| tried.is_some())));
+            .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key));
+        if resident::holds_analysis_snapshot() {
+            // A process that stays answers an edit of bodies from the analysis that it keeps
+            // (PB11), which needs every source parsed: the summary is tried after that.
+            deferred = Some((key, stored, summary));
+        } else {
+            let reduced = summary.map(|summary| {
+                let plan_time = PlanTime(started);
+                let graph = capture.is_some();
+                let reduced = parse_reduced(inputs, cache, &key, &summary, graph, parallelism)
+                    .and_then(|(programs, lookups, graph)| {
+                        drop(plan_time);
+                        let judged = judge_reduced(
+                            inputs,
+                            &programs,
+                            &summary,
+                            capture.as_deref_mut(),
+                            graph,
+                            parallelism,
+                        )?;
+                        // The sources parsed, so the cache records them as after a full
+                        // analysis, whether the check passed or not.
+                        for lookup in lookups {
+                            cache.commit(lookup);
+                        }
+                        {
+                            let _cache_time = timings::Phase::start("cache");
+                            cache.finish(&module_records(&programs, inputs));
+                        }
+                        resident::park_for_fast_exit(programs);
+                        Ok(judged)
+                    });
+                reduced.unwrap_or_else(|unused| unused)
+            });
+            match reduced {
+                Some(Reduced::Passed(module)) => return Ok(*module),
+                Some(Reduced::Errors(errors)) => return Err(*errors),
+                // The summary is the one that a full analysis would record again.
+                Some(Reduced::NoPlan) => {}
+                // A summary that was tried is compared with the next one, so that an equal one is
+                // not written again; other bytes are not kept through the analysis.
+                tried => {
+                    package_summary::reset_counts();
+                    recording = Some((key, stored.filter(|_| tried.is_some())));
+                }
             }
         }
     }
@@ -642,20 +682,56 @@ fn analyze_inputs_unannotated(
             embedded_std_from,
         )?;
     }
-    let checked = match capture {
-        Some(capture) => check::check_modules_with_capture_std(
+    // PB27: the analysis that a process keeps answers first. When it cannot (the edit is not one
+    // of bodies only), the summary of the dependencies is tried before the whole program is
+    // analyzed again.
+    let mut answered = None;
+    if let (Some((key, stored, summary)), Some(cache)) = (deferred, cache.as_deref()) {
+        answered = check::check_modules_resident(
             &modules,
-            None,
-            Some(capture),
+            capture.as_deref_mut(),
             parallelism,
-            contracts,
-            editor,
             embedded_std_from,
-        ),
+        )
+        .map(Ok);
+        if answered.is_none() {
+            let reduced = summary.map(|summary| {
+                let started = timings::start();
+                let plan_time = PlanTime(started);
+                let reduced =
+                    elide_parsed(inputs, &programs, cache, &key, &summary, capture.is_some())
+                        .and_then(|(elided, graph)| {
+                            drop(plan_time);
+                            judge_reduced(
+                                inputs,
+                                &elided,
+                                &summary,
+                                capture.as_deref_mut(),
+                                graph,
+                                parallelism,
+                            )
+                        });
+                reduced.unwrap_or_else(|unused| unused)
+            });
+            match reduced {
+                Some(Reduced::Passed(module)) => answered = Some(Ok(*module)),
+                Some(Reduced::Errors(errors)) => answered = Some(Err(*errors)),
+                Some(Reduced::NoPlan) => {}
+                // The snapshot did not answer, so the analysis below is one of the whole
+                // program, with all its counts.
+                tried => {
+                    package_summary::reset_counts();
+                    recording = Some((key, stored.filter(|_| tried.is_some())));
+                }
+            }
+        }
+    }
+    let checked = match answered {
+        Some(answer) => answer,
         None => check::check_modules_with_capture_std(
             &modules,
-            semantic,
-            None,
+            if capture.is_some() { None } else { semantic },
+            capture.as_deref_mut(),
             parallelism,
             contracts,
             editor,
@@ -663,7 +739,7 @@ fn analyze_inputs_unannotated(
         ),
     };
     drop(modules);
-    if let (Some((key, stored)), Some(cache), Ok(module)) = (recording, cache, &checked)
+    if let (Some((key, stored)), Some(cache), Ok(module)) = (recording, cache.as_deref(), &checked)
         && let Some(world) = package_summary::root_world(
             inputs,
             programs
@@ -672,19 +748,43 @@ fn analyze_inputs_unannotated(
         )
     {
         let _summary_time = timings::Phase::start("summary-record");
-        let summary = package_summary::Summary::build(
-            inputs,
+        let named = || {
             programs
                 .iter()
-                .map(|((name, _, _), program, _)| (name.as_str(), program)),
+                .map(|((name, _, _), program, _)| (name.as_str(), program))
+        };
+        let summary = package_summary::Summary::build(
+            inputs,
+            named(),
             &module.warnings,
             world,
             package_summary::counts(),
         );
-        if let Some(bytes) = summary.map(|summary| summary.encode(cache.identity(), &key))
+        if let Some(bytes) = summary
+            .as_ref()
+            .map(|summary| summary.encode(cache.identity(), &key))
             && stored.as_deref() != Some(bytes.as_slice())
         {
             cache.write_summary(&bytes);
+        }
+        // PB27: the graph of this analysis records the rows of the dependency sources, unless
+        // they follow the bodies of the root (a body of the root can ask for an instance of a
+        // generic function of a dependency) or the project has them for these sources already.
+        if let (Some(summary), Some(capture)) = (&summary, capture)
+            && let Some(generics) = kg::dependency::generics(inputs, named(), module)
+            && !summary.root_names(inputs, &generics)
+            && !cache.read_graph().is_some_and(|bytes| {
+                kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), &key, &world)
+                    .is_some()
+            })
+        {
+            capture.record = Some(Box::new(kg::dependency::Ticket {
+                path: cache.graph_path(),
+                identity: *cache.identity(),
+                key,
+                root_world: world,
+                generics,
+            }));
         }
     }
     if resident::is_check_only() {
@@ -765,69 +865,123 @@ fn embedded_std_start(inputs: &[SourceInput<'_>]) -> Option<usize> {
 enum Reduced {
     /// It stands for the full analysis.
     Passed(Box<check::CheckedModule>),
-    /// The summary is the one of these sources, and it leaves nothing out of them.
+    /// It failed with the errors of the full analysis (`Summary::accept_errors`, PB27 Phase 4).
+    Errors(Box<DiagnosticSet>),
+    /// The summary is the one of these sources, and it leaves nothing out of them, or nothing
+    /// that this kind of analysis can leave out: the whole program is analyzed, and nothing is
+    /// recorded.
     NoPlan,
     /// The whole program must be analyzed, and a full analysis that passes records a summary.
     Failed,
 }
 
-/// The analysis of `inputs` without the functions that `summary` lets it leave out (PB20). It
-/// stands for the full analysis when the root interfaces are the recorded ones, it passed, and
-/// its warnings and counts are those that `Summary::accept` takes; the frontend cache then
-/// records the sources as after a full analysis. Otherwise the cache is as it was, and the
-/// caller analyzes the whole program.
-fn analyze_reduced(
-    inputs: &[SourceInput<'_>],
-    cache: &mut frontend_cache::FrontendCache,
-    summary: &package_summary::Summary,
-    parallelism: parallel::Parallelism,
-    started: Option<std::time::Instant>,
-) -> Reduced {
-    /// The phase `summary-plan`, from `started` until it is dropped.
-    struct PlanTime(Option<std::time::Instant>);
-    impl Drop for PlanTime {
-        fn drop(&mut self) {
-            timings::finish("summary-plan", self.0);
-        }
+/// The phase `summary-plan`, from its start until it is dropped.
+struct PlanTime(Option<std::time::Instant>);
+
+impl Drop for PlanTime {
+    fn drop(&mut self) {
+        timings::finish("summary-plan", self.0);
     }
-    let summary_time = PlanTime(started);
+}
+
+/// What `summary` lets an analysis of `inputs` leave out, given the programs and the interface
+/// hashes of the sources of the root package (`None` for other sources), and, for an analysis
+/// that writes the knowledge graph (`graph`), the rows that the project recorded for the
+/// dependency sources (PB27). `Err` with what the caller does instead: the summary is not the
+/// one of these root interfaces, a full analysis would be at a limit, nothing is left out, the
+/// rows of the dependency sources could follow the bodies of the root (`NoPlan` for these
+/// interfaces), or the graph has no recorded rows that stand for these sources.
+fn plan_reduced<'p>(
+    inputs: &[SourceInput<'_>],
+    roots: impl IntoIterator<Item = (&'p str, &'p syntax::Program)>,
+    interfaces: impl IntoIterator<Item = Option<[u8; 32]>>,
+    cache: &frontend_cache::FrontendCache,
+    key: &[u8; 32],
+    summary: &package_summary::Summary,
+    graph: bool,
+) -> Result<
+    (
+        package_summary::Plan,
+        Option<Box<kg::dependency::DependencyGraph>>,
+    ),
+    Reduced,
+> {
+    let world = package_summary::root_world(inputs, interfaces)
+        .filter(|world| summary.matches_root(world))
+        .ok_or(Reduced::Failed)?;
+    if summary.at_a_limit() {
+        return Err(Reduced::Failed);
+    }
+    let plan = summary.plan(inputs, roots).ok_or(Reduced::NoPlan)?;
+    if plan.removed.iter().flatten().all(Vec::is_empty) {
+        return Err(Reduced::NoPlan);
+    }
+    if !graph {
+        return Ok((plan, None));
+    }
+    // The rows of the dependency sources are those of the last full analysis only while no
+    // function of a dependency can reach a body of the root package (one that spells a name of
+    // the root may call a function of it or build one of its types)...
+    if plan.reaches_root {
+        return Err(Reduced::NoPlan);
+    }
+    // ...and no body of the root package can ask for an instance of a generic function of a
+    // dependency.
+    let recorded = cache
+        .read_graph()
+        .and_then(|bytes| {
+            kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), key, &world)
+        })
+        .filter(|recorded| !summary.root_names(inputs, &recorded.generics))
+        .ok_or(Reduced::Failed)?;
+    Ok((plan, Some(Box::new(recorded))))
+}
+
+/// The sources of `inputs` parsed without the functions that `summary` lets an analysis leave
+/// out (PB20), with what the frontend cache records of them and the recorded rows of the
+/// dependency sources for the knowledge graph (`plan_reduced`). The cache is not changed.
+#[allow(clippy::type_complexity)]
+fn parse_reduced(
+    inputs: &[SourceInput<'_>],
+    cache: &frontend_cache::FrontendCache,
+    key: &[u8; 32],
+    summary: &package_summary::Summary,
+    graph: bool,
+    parallelism: parallel::Parallelism,
+) -> Result<
+    (
+        Vec<ParsedInput>,
+        Vec<frontend_cache::Lookup>,
+        Option<Box<kg::dependency::DependencyGraph>>,
+    ),
+    Reduced,
+> {
     // The root sources first: they decide whether the summary applies and what stays.
-    let shared = &*cache;
-    let Some(roots) = inputs
+    let roots = inputs
         .iter()
         .enumerate()
         .filter(|(_, input)| package_summary::is_root(input))
         .map(|(id, input)| {
-            let (parsed, lookup, _) = parse_input(id, input, Some(shared), None);
+            let (parsed, lookup, _) = parse_input(id, input, Some(cache), None);
             Some((id, parsed.ok()?, lookup))
         })
         .collect::<Option<Vec<_>>>()
-    else {
-        return Reduced::Failed;
-    };
+        .ok_or(Reduced::Failed)?;
     let mut interfaces = vec![None; inputs.len()];
     for (id, (_, _, hashes), _) in &roots {
         interfaces[*id] = hashes.map(|(_, interface)| interface);
     }
-    if !package_summary::root_world(inputs, interfaces)
-        .is_some_and(|world| summary.matches_root(&world))
-    {
-        return Reduced::Failed;
-    }
-    if summary.at_a_limit() {
-        return Reduced::Failed;
-    }
-    let Some(plan) = summary.plan(
+    let (plan, recorded) = plan_reduced(
         inputs,
         roots
             .iter()
             .map(|(_, ((name, _, _), program, _), _)| (name.as_str(), program)),
-    ) else {
-        return Reduced::NoPlan;
-    };
-    if plan.removed.iter().flatten().all(Vec::is_empty) {
-        return Reduced::NoPlan;
-    }
+        interfaces,
+        cache,
+        key,
+        summary,
+        graph,
+    )?;
     // Every other source, as the full analysis parses them; a worker drops the functions that
     // the plan leaves out of its source, so that they are never all in memory.
     let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
@@ -850,7 +1004,7 @@ fn analyze_reduced(
                     None => (None, None),
                 };
             }
-            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(shared), None);
+            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(cache), None);
             let parsed = parsed
                 .ok()
                 .and_then(|mut parsed| match plan.removed[id].as_deref() {
@@ -874,44 +1028,116 @@ fn analyze_reduced(
         },
     );
     if programs.len() != inputs.len() {
-        return Reduced::Failed;
+        return Err(Reduced::Failed);
     }
-    drop(summary_time);
+    Ok((programs, lookups, recorded))
+}
+
+/// `parse_reduced` from the parsed `programs` of every source of `inputs`, which stay whole: the
+/// programs of the dependency sources are copied without the functions that are left out.
+fn elide_parsed(
+    inputs: &[SourceInput<'_>],
+    programs: &[ParsedInput],
+    cache: &frontend_cache::FrontendCache,
+    key: &[u8; 32],
+    summary: &package_summary::Summary,
+    graph: bool,
+) -> Result<
+    (
+        Vec<ParsedInput>,
+        Option<Box<kg::dependency::DependencyGraph>>,
+    ),
+    Reduced,
+> {
+    let (plan, recorded) = plan_reduced(
+        inputs,
+        inputs
+            .iter()
+            .zip(programs)
+            .filter(|(input, _)| package_summary::is_root(input))
+            .map(|(_, ((name, _, _), program, _))| (name.as_str(), program)),
+        programs
+            .iter()
+            .map(|(_, _, hashes)| hashes.map(|(_, interface)| interface)),
+        cache,
+        key,
+        summary,
+        graph,
+    )?;
+    let mut elided = Vec::with_capacity(programs.len());
+    for (parsed, removed) in programs.iter().zip(&plan.removed) {
+        let mut parsed = parsed.clone();
+        if let Some(removed) = removed
+            && !package_summary::elide(&mut parsed.1, removed)
+        {
+            return Err(Reduced::Failed);
+        }
+        elided.push(parsed);
+    }
+    Ok((elided, recorded))
+}
+
+/// The analysis of `programs`, the sources of `inputs` without the functions that `summary` lets
+/// it leave out (PB20). It stands for the full analysis when it passed with the warnings and
+/// counts that `Summary::accept` takes, or failed with errors that `Summary::accept_errors`
+/// takes (PB27). `recorded` holds the rows of the dependency sources for the knowledge graph
+/// that `capture` is for: the capture then says that its graph takes them.
+fn judge_reduced(
+    inputs: &[SourceInput<'_>],
+    programs: &[ParsedInput],
+    summary: &package_summary::Summary,
+    mut capture: Option<&mut check::kg_capture::Capture>,
+    recorded: Option<Box<kg::dependency::DependencyGraph>>,
+    parallelism: parallel::Parallelism,
+) -> Result<Reduced, Reduced> {
     package_summary::reset_counts();
     // The checker parks its state for the exit of the process; an attempt that is not used must
-    // not keep it alive while the whole program is analyzed.
+    // not keep it alive while the whole program is analyzed. Nor does it read or replace the
+    // analysis that a process keeps of the whole program.
     let parked = resident::parked();
-    let accepted = check::check_modules_with_capture_std(
-        &module_inputs(&programs, inputs),
+    let reduced = resident::ReducedScope::enter();
+    let checked = check::check_modules_with_capture_std(
+        &module_inputs(programs, inputs),
         None,
-        None,
+        capture.as_deref_mut(),
         parallelism,
         check::contracts::ContractMode::Check,
         None,
         embedded_std_start(inputs),
-    )
-    .ok()
-    .and_then(|mut module| {
-        module.warnings = summary.accept(
-            inputs,
-            std::mem::take(&mut module.warnings),
-            &package_summary::counts(),
-        )?;
-        Some(module)
-    });
-    let Some(module) = accepted else {
-        resident::drop_parked_after(parked);
-        return Reduced::Failed;
+    );
+    drop(reduced);
+    let counts = package_summary::counts();
+    let accepted = match checked {
+        Ok(mut module) => summary
+            .accept(inputs, std::mem::take(&mut module.warnings), &counts)
+            .map(|warnings| {
+                module.warnings = warnings;
+                Reduced::Passed(Box::new(module))
+            }),
+        Err(errors) => summary
+            .accept_errors(inputs, &errors, &counts)
+            .then(|| Reduced::Errors(Box::new(errors))),
     };
-    for lookup in lookups {
-        cache.commit(lookup);
+    match (accepted, capture) {
+        (Some(accepted), capture) => {
+            if let (Reduced::Passed(_), Some(capture)) = (&accepted, capture) {
+                capture.spliced = recorded;
+            }
+            Ok(accepted)
+        }
+        (None, capture) => {
+            // The capture of an attempt that is not used is not the one of the full analysis.
+            if let Some(capture) = capture {
+                *capture = check::kg_capture::Capture {
+                    reducible: capture.reducible,
+                    include_std: capture.include_std,
+                    ..Default::default()
+                };
+            }
+            resident::drop_parked_after(parked);
+            Err(Reduced::Failed)
+        }
     }
-    {
-        let _cache_time = timings::Phase::start("cache");
-        cache.finish(&module_records(&programs, inputs));
-    }
-    resident::park_for_fast_exit(programs);
-    Reduced::Passed(Box::new(module))
 }
 
 /// Checks `inputs` and fills `index`, keeping only references spelled in the sources.

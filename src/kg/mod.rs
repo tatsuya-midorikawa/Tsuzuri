@@ -11,6 +11,7 @@
 pub mod algo;
 pub mod brief;
 pub mod build;
+pub(crate) mod dependency;
 pub(crate) mod effects;
 pub mod emit;
 mod facts;

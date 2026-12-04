@@ -206,8 +206,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB24 | [Windows ホストの開発速度パリティ（CGU 分割・Named Pipe `serve`・`--backend fast` COFF 対応）](_completed/PB24-windows-host-build-velocity-parity.md) | P1 | XL | PB05, PB06, PB07, (PB09) | done（Phase 1–3: Windows CGU 分割・ループバック TCP `serve`・x86-64 COFF `--backend fast` 解禁。200 mod `check` 760.5 → 124.1 ms、`-O0` `fast` 3,113.4 → 1,864.7 ms） |
 | PB25 | [リリース配布 `tsuzuri` コンパイラバイナリ自身の PGO（および Linux BOLT）最適化](PB25-compiler-binary-pgo-and-bolt.md) | P3 | M | PX03, PB05 | todo |
 | PB26 | [`--debug-map`（PB23）の適用範囲の拡張（VS Code のデバッグ起動、`test --index N -g -o`、`run -g` の `dsymutil` の遅延）](PB26-debug-map-for-vscode-test-runner-and-run.md) | P3 | M | PB23, G16, PB12 | todo |
-| PB27 | [依存パッケージの要約（PB20）の適用範囲の拡張（知識グラフを構築する `check`・常駐プロセス・言語サーバー・名前の衝突・エラーのある実行）](PB27-dependency-summary-for-kg-and-resident.md) | P2 | L | PB20, G27, PB11 | todo |
+| PB27 | [依存パッケージの要約（PB20）の適用範囲の拡張（知識グラフを構築する `check`・常駐プロセス・言語サーバー・名前の衝突・エラーのある実行）](_completed/PB27-dependency-summary-for-kg-and-resident.md) | P2 | L | PB20, G27, PB11 | done（Phase 1: 知識グラフを書く `check` が縮小解析を使い、依存パッケージのソースの行を完全解析の記録（`<cache>/frontend/g-<project key>.tzg`）から継ぐ。500 モジュールの依存パッケージの 3 モジュールを使う root の本体編集後の既定の `check` は wall 2,835 → 1,488 ms（0.525 倍）、CPU 時間 0.398 倍、最大 RSS 684 → 352 MB。受け入れ条件（`check --no-kg` の 1.5 倍以内）は 7.2 倍で未達（残りは知識グラフの書き出しと brief カードで、PB29 へ分離）。総称宣言に root が届く project は完全解析のまま。Phase 2: `watch check`・`serve` は PB11 の増分検査が答えられない編集に縮小解析を使う（`serve` 経由の `check --no-kg`: 長さの変わる本体編集 1,511 → 139 ms、instance を持つモジュールの本体編集 1,369 → 128 ms、長さの変わらない本体編集は snapshot を失った後 95 → 140 ms）。言語サーバーは未実装で PB29 へ分離。Phase 3: root の宣言名を書く依存関数とそれを名指せる関数だけを残す。Phase 4: root のソースだけのエラーを縮小解析から報告。あわせて、interface の符号がパターン引数の位置に依存していた不具合を修正） |
 | PB28 | [build・run・test における依存パッケージの未到達関数の検査とコード生成前処理の省略（PB20 の build 側）](PB28-dependency-body-skipping-in-builds.md) | P3 | XL | PB20, PB03, PB07 | todo |
+| PB29 | [依存パッケージの要約（PB20・PB27）の残りの適用範囲（言語サーバー、総称宣言を持つ依存パッケージの知識グラフ、常駐プロセスの縮小解析の snapshot、知識グラフの書き出しの固定費）](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) | P3 | L | PB27, PB20, G27, PB11 | todo |
 
 ## `_features` との関係
 
@@ -222,7 +223,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
-| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27、build 側の省略は PB28 |
+| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28 |
 | [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01 |
 | [E12](../_features/_completed/E12-ffi-extensions.md) FFI の拡張 | `extern` の構文とリンク指定は E12、bitcode 出力と言語間 LTO は PR08 |
 | [D07](../_features/_completed/D07-string-interpolation.md) 文字列補間 | 書式指定で `numeric.ll` に関数を足すのは D07（要承認）、数値の表示・解析の高速化は PR04 |
@@ -611,6 +612,10 @@ graph LR
   G27 --> PB27
   PB11 --> PB27
   PB20 --> PB28
+  PB27 --> PB29
+  PB20 --> PB29
+  G27 --> PB29
+  PB11 --> PB29
   PB03 --> PB28
   PB07 --> PB28
   PB12 --> PB26
@@ -693,8 +698,9 @@ graph LR
 | PB24 | Phase 1・2 はなし（Unix で出荷済みの仕様の Windows 展開）。Phase 3 は Windows 実機 CI 検証を条件とする |
 | PB25 | Phase 1 はなし。D2（Phase 2: リリース配布 CI ワークフローへの PGO 組み込み） |
 | PB26 | Phase 1 はなし。D1（Phase 2: `test --index N -g -o` の `--debug-map`）、D2（Phase 3: `run -g` の `dsymutil` をトラップ時まで遅延） |
-| PB27 | なし（Phase 1・3・4 はもともと不要。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認済み。依存パッケージのファイルを開いたときの診断・補完の扱いは、着手時に決めて記録する） |
+| PB27 | なし（Phase 1・3・4 はもともと不要。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認済みで、その実装は PB29 の Phase 3 に移した） |
 | PB28 | D1（Phase 1: 既定の生成 LLVM IR の特殊化関数の名前と名前付き型の出力順の変更） |
+| PB29 | Phase 1・2・4 はなし。Phase 3 は PB27 の D1（承認済み）の範囲。Phase 2 で効果の根拠の選び方（知識グラフの出力）を変える場合は D-60 の改訂として諮る |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 

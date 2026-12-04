@@ -4784,14 +4784,17 @@ fn cli(
         }
     }
     // check, test and doc do not take --no-cache; TSUZURI_CACHE_DIR= disables every cache.
-    let check_only = arguments.action == Action::Check
+    // A `check` that reads nothing of the module but its diagnostics. Without a graph to write it
+    // keeps no bodies (PB21); with one, the graph is what the analysis is for (PB27).
+    let diagnostics_only = arguments.action == Action::Check
         && arguments.contract_mode() != ContractMode::Prove
         && !arguments.warn_implicit_copy
         && !arguments.warn_canonical
         && !arguments.warn_untrusted_extern
         && !arguments.warn_unwrap
         && !arguments.report_parallel
-        && !project.has_enforced_capabilities()
+        && !project.has_enforced_capabilities();
+    let check_only = diagnostics_only
         && matches!(
             plan,
             tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
@@ -4803,6 +4806,7 @@ fn cli(
         kind,
         plan,
         arguments.contract_mode(),
+        diagnostics_only,
     );
     drop(_check_only);
     let module = match analysis {
