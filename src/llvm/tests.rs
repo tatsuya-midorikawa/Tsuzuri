@@ -1950,7 +1950,10 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             }
         }
         assert_eq!(lines_holding("a x\nb\nx x\n", "x"), [0..4, 6..10]);
-        assert_eq!(lines_holding("x", "x"), [0..1]);
+        assert_eq!(
+            lines_holding("x", "x"),
+            vec![std::ops::Range { start: 0, end: 1 }]
+        );
     }
 
     #[test]
