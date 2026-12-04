@@ -7,8 +7,8 @@
 | 規模 | S（`tests/features.mjs` の 2 か所） |
 | 依存 | – |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-12-03（[PB15](../_perfs/_completed/PB15-deduplicate-identical-generated-functions.md) のローカル検証で発見。Windows 11 x64、LLVM/Clang 22.1.8、`lld-link`。基準コンパイラ（`main` の `8e7debc0` の dev ビルド）でも同じ 2 か所で失敗し、生成 IR は PB15 の前後で byte 単位で同一なので、PB15 とは無関係） |
+| 状態 | done（2026-12-04） |
+| 起票 | 2026-12-03（[PB15](../../_perfs/_completed/PB15-deduplicate-identical-generated-functions.md) のローカル検証で発見。Windows 11 x64、LLVM/Clang 22.1.8、`lld-link`。基準コンパイラ（`main` の `8e7debc0` の dev ビルド）でも同じ 2 か所で失敗し、生成 IR は PB15 の前後で byte 単位で同一なので、PB15 とは無関係） |
 | 承認 | 不要（テストの移植性の修正。コンパイラ・生成コード・診断は変えない） |
 | 改善する劣位 | 開発速度: Windows ホストで `tests/features.mjs` の全スイートを 1 回の実行で確かめられない |
 | 手本にする既存実装 | `tests/features.mjs` の `executableSuffix`（`process.platform === "win32" ? ".exe" : ""`）と、それを使うほかの native 実行の検査 |
@@ -40,9 +40,17 @@ Windows 11 x64 で `node tests/features.mjs target/debug/tsuzuri <スイート�
 
 ## 受け入れ条件
 
-- [ ] Windows x64 のホストで `node tests/features.mjs target/debug/tsuzuri debug_output` と `… stdlib` が通る。
-- [ ] Windows x64 のホストで引数なしの `node tests/features.mjs target/debug/tsuzuri` が最後まで通る。
-- [ ] macOS・Linux の結果が変わらない（`ci.yml` の `suites`）。
+- [x] Windows x64 のホストで `node tests/features.mjs target/debug/tsuzuri debug_output` と `… stdlib` が通る。
+- [x] Windows x64 のホストで引数なしの `node tests/features.mjs target/debug/tsuzuri` が最後まで通る。
+- [x] macOS・Linux の結果が変わらない（`ci.yml` の `suites`）。
+
+## 実装と検証（2026-12-04）
+
+- `tests/features.mjs`:
+  - `debugOutputChecks` の 3 つの native 出力パス（`debug-*`・`parallel-*`・`short-*`）に `executableSuffix` を付与。
+  - `stdlib` の `inspect` における `unreachable` 検査正規表現を `noreturn nounwind(?: uwtable)? \{` へ変更。
+  - 一時ディレクトリ削除を `removeDirectory`（`rmSync(..., { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })`）へ統一。
+- Windows x64 ホストで `node tests/features.mjs target/debug/tsuzuri debug_output`・`stdlib` および引数なしの全スイート実行が最後まで通過（`features: 28058 cases passed`）することを確認。
 
 ## 対象外
 
