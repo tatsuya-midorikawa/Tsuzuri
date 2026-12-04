@@ -392,6 +392,23 @@ void w25_gui_close_later(int32_t delay_ms) {
     (void)SetTimer(NULL, 0, elapse, tz_close_later_timer_proc);
 }
 
+/* W26 Phase 2/3: hidden non-message-only top-level window (required for WM_GETOBJECT / RegisterDragDrop). */
+int64_t w26_gui_hidden_window(w12_wndproc_t proc) {
+    if (w12_gui_register_class(proc) == 0) return 0;
+    HWND hwnd = CreateWindowExW(
+        0,
+        g_w12_class_name,
+        L"w26-hidden",
+        WS_POPUP,
+        0, 0, 16, 16,
+        NULL,
+        NULL,
+        GetModuleHandleW(NULL),
+        NULL
+    );
+    return (int64_t)(intptr_t)hwnd;
+}
+
 
 
 

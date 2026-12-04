@@ -581,7 +581,7 @@ C 言語 ABI においてハンドル型を配置できる場所は、extern 関
 
 #### コールバック
 
-`extern def` の引数には、高階関数と同様に関数型を指定することが可能です（例: `extern "apply_twice" def apply_twice :: (i64 -> i64) -> i64 -> i64`）。コールバック関数の引数として許容される型はスカラー型、ハンドル型、ハンドルの共有借用 `ref H`、およびネイティブ環境での `Maybe<H>`・`Maybe<ref H>` です（`unit` は唯一の引数としてのみ指定可能であり、C 側では引数なしとして扱われます）。戻り値型はスカラー型または `unit` のみとなります。バッファ型、レコード型、入れ子の関数型、および可変借用 `ref mut` をコールバックのシグネチャに含めることは `E1008` エラーとなります。
+`extern def` の引数には、高階関数と同様に関数型を指定することが可能です（例: `extern "apply_twice" def apply_twice :: (i64 -> i64) -> i64 -> i64`）。コールバック関数の引数として許容される型はスカラー型、ハンドル型、ハンドルの共有借用 `ref H`、およびネイティブ環境での `Maybe<H>`・`Maybe<ref H>`・インターフェースの借用（`ref J`・`Maybe<ref J>`）・スカラーまたは `copy` ハンドルの可変借用 `ref mut T`・`@c_layout` レコードの参照（`ref R`・`ref mut R`）および値渡し `R`・配列スライス（`ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]`、`R` は `@c_layout` レコード）です（`unit` は唯一の引数としてのみ指定可能であり、C 側では引数なしとして扱われます）。戻り値型はスカラー型・`unit`・ネイティブ環境での `Result<J, i32>`・`Result<Maybe<J>, i32>`（末尾出力ポインター `void **` と `HRESULT` 返却）・`@c_layout` レコードの値返し `R` です。W26 で拡張されたネイティブ専用の型（`ref J`・`Maybe<ref J>`・`ref mut`・`Result`・`@c_layout` レコード・配列バッファ）を含むコールバックに WebAssembly ターゲットで到達した場合は `E1008`（`abi_native_only`）となります。未対応のバッファ型、`@c_layout` でないレコード型、入れ子の関数型、および所有インターフェース値 `J` の引数や非対応の可変借用をコールバックのシグネチャに含めることは `E1008` エラーとなります。
 コールバックを受け取る extern 関数は、すべての引数を指定した直接呼び出しでのみ使用可能であり、extern 関数自体を関数値として扱ったり部分適用したりすることはできません（`E1008`）。コールバック以外の共有借用引数には、通常の `extern` と同様に一時値（文字列リテラル、`$"..."`、関数呼び出しの結果、定数、レコード・配列リテラルなど）を直接渡すことができ、呼び出しの間だけ一時領域に置いて借用し、呼び出し完了後に解放されます。また、コールバック引数の位置に渡せる実引数は、型パラメーターを持たないトップレベルのユーザー定義関数の名前に厳格に限定されます。ラムダ式、部分適用された関数、ローカル束縛変数、変数を捕捉した関数、標準ライブラリ関数、組み込み関数、および別の extern 関数をコールバックとして渡すことは `E1008` エラーとなります。
 実引数として渡されるのは実行時に評価される値オブジェクトではなく静的な関数シンボル名であるため、関数呼び出し時に副作用や動的メモリ確保が発生することはありません。ホスト側は、関数ごとに生成される内部用 C ABI ラッパー関数への関数ポインタを受け取ります。クロージャ変数の捕捉を持たないため、寿命やコンテキストの複雑な契約オーバーヘッドは生じません。
 wasm32 環境では、ラッパー関数が関数テーブル（`__indirect_function_table`）のインデックス（数値）としてホストへ渡され、コールバックを使用するプログラムにおいてのみこのテーブルがエクスポートされます。
@@ -783,6 +783,25 @@ Objective-C / Apple C の Block（M04 Phase 1・Phase 2）:
   - `Com.create :: string -> i32u -> Result<I, i32>`: コンパイル時 UUID 文字列リテラルの CLSID と `dwClsContext` から `ole32` の `CoCreateInstance` を呼び出します（非リテラル CLSID は `E1008` `com_clsid_not_literal`、不正 UUID は `E1008` `com_invalid_clsid`）。
   - `Com.Iid<I>` と定数値 `Com.iid`: `std/Com.tz` の不透明レコード `Com.Iid<'i>` は `extern def` 引数位置で `REFIID`（`const GUID *`）として渡され、`Com.iid` が型推論されたインターフェース `I` の 16 バイト `GUID` 定数アドレスを供給します（非インターフェース型引数は `E1005` `com_target_not_interface`）。
 - **ターゲット・リンク・監査**: vtable 呼び出し・`Release`・`Com.clone`・`Com.cast`・`Com.iid` は OS 固有 API に依存せず全ネイティブターゲットで動作し、WebAssembly では `E1008` `abi_native_only` となります。`Com.create` または `Result<ZString, i32>` に到達したプログラムは Windows ターゲットで `-lole32` を自動付与し、非 Windows ターゲットでは `E2002` `platform_unsupported_api` を報告します。`extern interface` は `ffi` 権限および `--warn untrusted-extern` / `tsuzuri audit` の `W1010` の検査対象です（公開 C ABI 用の `--emit header` には出力されません）。
+
+#### COM オブジェクトの実装（W26）
+
+Tsuzuri 側で COM インターフェースを実装したネイティブオブジェクトを生成し、OS や C ホストへ渡すための機能です（標準コントロール・IMM32・`DragAcceptFiles` で要件を満たせる場合は COM オブジェクト実装は不要です）。UI Automation（`IRawElementProviderSimple` 等）、TSF（`ITfContextOwnerCompositionSink`・`ITextStoreACP`）、ドラッグ＆ドロップ（`IDropTarget`）、ファイルダイアログイベント（`IFileDialogEvents`）の実装に利用します。
+
+- **メソッドテーブル型 `I.Methods`（Phase 1）**: 各 `extern interface I` に対し、コンパイラが同名の修飾レコード型 `I.Methods`（別モジュールからは `Module.I.Methods`）を合成します。インターフェースのメソッド名に `Methods` は使用できません（`E1001` `interface_member_reserved`）。`I.Methods` の各フィールドは `Com.IUnknown` の 3 メソッドを除く継承連鎖の全メソッド名に対応し、型は `FnPtr<ref I -> i64 -> P1 -> ... -> Pn -> R>`（引数なしの `m :: unit -> R` は `FnPtr<ref I -> i64 -> R>`）となります。第 1 引数は呼び出されたオブジェクト自身の借用 `ref I`、第 2 引数は `Com.object` に渡したトークン `i64` です。`I.Methods` は `Copy` ですが ABI 境界には配置できません（`E1008`）。
+- **生成組み込み関数 `Com.object`（Phase 1〜2）**:
+  - 単一インターフェース: `Com.object :: i64 -> I.Methods -> I`（参照カウント 1 のオブジェクトを生成し、所有参照 `I` を返却します）。
+  - 複数インターフェース（Phase 2）: `Com.object :: i64 -> (I0.Methods, I1.Methods, ..., I_{k-1}.Methods) -> I0`（`2 <= k <= 8`）。返却型は先頭インターフェース `I0` であり、他のインターフェースは `QueryInterface`（または `Com.cast`）で取得します。同一インターフェースの重複は `E1008` `com_duplicate_interface`、一方の継承祖先が他方に含まれる冗長指定は `E1008` `com_redundant_interface`、9 個以上のタプル指定や `I.Methods` 以外の型は `E1005` / `E1008` となります。
+  - `Com.object` の期待型がインターフェース型でない場合、または先頭 `I0.Methods` と一致しない場合は `E1005` `com_target_not_interface` となります。WebAssembly ターゲットから到達した場合は `E1008` `abi_native_only` です。
+- **`IUnknown` 生成と参照カウント**:
+  - `AddRef`・`Release` は 32-bit 符号なし参照カウントをアトミック操作で増減します（`AddRef` は `monotonic` かつオーバーフロー時トラップ、`Release` は `acq_rel` で 0 到達時にオブジェクト領域を解放）。
+  - `QueryInterface` は `ppv == NULL` または `riid == NULL` のとき `E_POINTER`（`-2147467261i32`、`ppv` 非 NULL なら先に `*ppv = NULL` を設定）を返し、実装インターフェースおよびその全継承祖先に対して `AddRef` のうえ該当 vtable ポインターを格納して `S_OK`（`0`）を返します。`IID_IUnknown` に対してはどのインターフェースポインター経由でも常に先頭インターフェース 0 のアドレスを返し、COM 同一性規約を満たします。未対応の IID は `E_NOINTERFACE`（`-2147467262i32`）を返します。
+- **呼び出し時の NULL 検査と型変換（Phase 1〜3）**:
+  - `HRESULT` を返すメソッドでは、非 `Maybe` のポインター引数（`ref J`・`ref mut T`・`ref R`・`ref mut R`・出力ポインター `Result<J, i32>` / `Result<Maybe<J>, i32>`）が `NULL` の場合、および `@count` 付き配列バッファで要素数 `> 0` かつポインター `NULL`（または負長）の場合、ユーザー実装関数を呼び出さずに即座に `E_POINTER` を返却します。`Maybe<ref J>` の `NULL` は `None`、要素数 `0` かつ `NULL` の `@count` 配列バッファは空スライスとして許可されます。
+  - Phase 3 では `@c_layout` レコードの値渡し引数（`IDropTarget` の `PointL` 等）および値返し（W25 の MSVC メンバー関数返却規約と対称な `(this, ret, ...)` 形式）、ならびに `@count` 付き `ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]`（`ITextStoreACP::GetText` 等）のコピーイン／コピーアウトをサポートします。
+- **状態アクセスとスレッド安全性（`Com.anchor_error`）**:
+  - COM オブジェクトは Tsuzuri の可変状態を所有せず、`Anchor.token` の `i64` トークンを保持します。メソッド実装内から `Anchor.read` / `Anchor.update` を呼び、失敗時は `Com.anchor_error :: Anchor.Error -> i32` で標準 `HRESULT` へ変換します（`Stale` → `RPC_E_DISCONNECTED` `-2147417848`、`WrongType` → `E_UNEXPECTED` `-2147418113`、`WrongThread` → `RPC_E_WRONG_THREAD` `-2147417842`、`Busy` → `E_ILLEGAL_METHOD_CALL` `-2147483634`）。
+  - COM オブジェクトは agile（フリースレッド）ではありません。`Anchor` は生成元スレッド以外からのアクセスを `WrongThread` で拒否するため、STA スレッドで利用し、登録したイベントシンクやドロップターゲットは必ず `main` 終了前に解除（`Unadvise`・`RevokeDragDrop`・ウィンドウ破棄等）してください。`main` 終了後に OS がメソッドを呼び出した場合は W12 のコールバック境界規則により即座にトラップします（ただし `Release` のみはランタイム状態を参照しないため `main` 終了後も安全に解放されます）。
 
 ### コンパイル時定数
 

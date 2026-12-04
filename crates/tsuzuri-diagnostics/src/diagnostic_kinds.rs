@@ -236,6 +236,7 @@ diagnostic_kinds! {
         (DuplicateObjcMember, "duplicate_objc_member", "E1001"),
         (DuplicateObjcRuntimeName, "duplicate_objc_runtime_name", "E1001"),
         (DuplicateObjcSelector, "duplicate_objc_selector", "E1001"),
+        (InterfaceMemberReserved, "interface_member_reserved", "E1001"),
         (ObjcMemberReserved, "objc_member_reserved", "E1001"),
         // E1002
         (ClassHasNoMethod, "class_has_no_method", "E1002"),
@@ -363,6 +364,7 @@ diagnostic_kinds! {
         (CLayoutOwnedHandleField, "c_layout_owned_handle_field", "E1008"),
         (ComBuiltinNotCalled, "com_builtin_not_called", "E1008"),
         (ComClsidNotConstant, "com_clsid_not_constant", "E1008"),
+        (ComDuplicateInterface, "com_duplicate_interface", "E1008"),
         (ComIidMismatch, "com_iid_mismatch", "E1008"),
         (ComInterfaceBaseCycle, "com_interface_base_cycle", "E1008"),
         (ComInterfaceField, "com_interface_field", "E1008"),
@@ -373,6 +375,7 @@ diagnostic_kinds! {
         (ComMethodNotCalled, "com_method_not_called", "E1008"),
         (ComOwnedInterfaceArgument, "com_owned_interface_argument", "E1008"),
         (ComRecordResult, "com_record_result", "E1008"),
+        (ComRedundantInterface, "com_redundant_interface", "E1008"),
         (ConflictingExternDeclaration, "conflicting_extern_declaration", "E1008"),
         (CountNotBuffer, "count_not_buffer", "E1008"),
         (CountPositionOutOfRange, "count_position_out_of_range", "E1008"),

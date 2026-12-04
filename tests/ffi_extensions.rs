@@ -878,7 +878,8 @@ fn ident value = value
         "extern \"e12_b\" def bad :: (i64 -> [i64]) -> i64",
         "extern \"e12_c\" def bad :: ((i64 -> i64) -> i64) -> i64",
         "extern \"e12_d\" def bad :: (i128 -> i64) -> i64",
-        "extern \"e12_e\" def bad :: (ref mut i64 -> i64) -> i64",
+        // W26 D6 allows scalar `ref mut T` in callbacks; non-scalar `ref mut string` stays refused.
+        "extern \"e12_e\" def bad :: (ref mut string -> i64) -> i64",
         "record P { x: i64 }\nextern \"e12_f\" def bad :: (P -> i64) -> i64",
     ] {
         let error = analyze(&format!("{declaration}\n1")).unwrap_err();

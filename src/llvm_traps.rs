@@ -615,6 +615,8 @@ pub(super) fn instrument_with(
                 && !name.starts_with("@tz.anchor.drop.")
                 // E12/NS01: host C and WASM callers invoke `@tz.callback.*` directly without `%tz.context`.
                 && !name.starts_with("@tz.callback.")
+                // W26: COM vtable thunks and IUnknown helpers are invoked by OS/C hosts without `%tz.context`.
+                && !name.starts_with("@tz.com.")
                 // M03: dyld invokes `@tz.objc.register_classes` via `@llvm.global_ctors` without `%tz.context`.
                 && name.as_str() != "@tz.objc.register_classes"
                 && !(alloc_handed && name.as_str() == "@tz.alloc")

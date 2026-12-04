@@ -382,6 +382,7 @@ const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "after", "Channel"),
     ("Time", "tick", "Channel"),
     ("Time", "after_func", "Timer"),
+    ("Com", "anchor_error", "Anchor"),
 ];
 
 /// Opt-in modules loaded only when a pair of other opt-in modules are both named (NC04):

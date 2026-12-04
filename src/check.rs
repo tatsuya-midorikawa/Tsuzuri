@@ -2095,6 +2095,11 @@ pub enum Builtin {
     ComCreate,
     /// `Com.iid :: Com.Iid<I>` (W25 Phase 2): type-checked `REFIID` constant for interface `I`.
     ComIid,
+    /// `Com.object :: i64 -> M -> I` (W26): allocates a COM object from an Anchor token and `I.Methods`
+    /// (or a tuple of 2..=8 `Ij.Methods` in Phase 2).
+    ComObject,
+    /// `Com.anchor_error :: Anchor.Error -> i32` (W26): maps `Anchor.Error` to its standard COM `HRESULT`.
+    ComAnchorError,
     ListCons,
     ListTail,
     ArrayConcat,
@@ -2902,6 +2907,9 @@ pub struct CheckedRecord {
     pub user_drop: bool,
     /// Explicit C struct layout from `@c_layout` / `@c_layout(pack = N)` (W21).
     pub c_layout: Option<crate::syntax::CLayout>,
+    /// W26: when this record is the compiler-synthesized `I.Methods` table for an `extern interface`,
+    /// holds the qualified interface name `Module.I`.
+    pub com_methods_for: Option<String>,
     /// Declared region count. 0 and 1 both mean one shared region (A09).
     pub(crate) region_count: usize,
     /// Only when `region_count >= 2`: per field in declaration order, the record-region mask of
@@ -5917,6 +5925,7 @@ fn check_modules_collect(
     names.flush_renamed(diagnostics).check()?;
     resolve_objc_classes(modules, &mut names, diagnostics);
     resolve_com_interfaces(modules, &mut names, diagnostics);
+    register_com_methods_names(record_declarations.len(), &mut names);
     names.flush_renamed(diagnostics).check()?;
     let mut c_layout_by_name: BTreeMap<String, crate::syntax::CLayout> = BTreeMap::new();
     for module in modules {
@@ -6012,6 +6021,7 @@ fn check_modules_collect(
             }
             Ok(CheckedRecord {
                 c_layout: c_layout_by_name.get(&qualified).copied(),
+                com_methods_for: None,
                 name: qualified,
                 visibility: record.visibility,
                 origin: names.origin(module),
@@ -6044,6 +6054,7 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    synthesize_com_methods_records(&mut names, &mut records, &unions);
     mark_exclusive_regions(&mut records);
     // Generic declarations are measured with their own parameters as opaque
     // leaves, which rejects every recursive layout before any instance exists.
@@ -7730,7 +7741,7 @@ fn check_modules_collect(
     )?;
     // M01: after the constants are folded, so that `ObjC.sel` sees a `const` string as a literal.
     validate_objc_builtins(&functions, &names.objc, &statics, &types)?;
-    validate_com_builtins(&functions, &statics, &types)?;
+    validate_com_builtins(&functions, &names.com, &statics, &types)?;
     if let Some(zstring_id) = zstring_record_id {
         lower_zstring_literals(&mut functions, zstring_id, &mut statics, &types)?;
     }
@@ -8012,7 +8023,12 @@ fn check_modules_collect(
     );
     drop(specialize_time);
     let module = module?;
-    validate_com_builtins(&module.functions, &module.statics, &module.types())?;
+    validate_com_builtins(
+        &module.functions,
+        &module.com,
+        &module.statics,
+        &module.types(),
+    )?;
     let mut saved_closures = None;
     let closures_time = std_template_out
         .is_none()
@@ -10717,7 +10733,8 @@ impl Validation<'_> {
                     if cb_params.iter().any(is_block_form) || is_block_form(cb_result) {
                         return Err(objc_position(span));
                     }
-                    if crate::abi::reaches_com(inner, types) {
+                    if crate::abi::reaches_com(inner, types) && !crate::abi::callback(inner, types)
+                    {
                         return Err(com_position(span));
                     }
                 }

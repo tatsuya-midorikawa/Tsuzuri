@@ -264,6 +264,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ComCast
         | Builtin::ComCreate
         | Builtin::ComIid
+        | Builtin::ComObject
+        | Builtin::ComAnchorError
         | Builtin::ListCons
         | Builtin::ListTail
         | Builtin::ArrayConcat

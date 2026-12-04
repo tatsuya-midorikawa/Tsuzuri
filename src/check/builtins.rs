@@ -262,6 +262,8 @@ impl Builtin {
         Self::ComCast,
         Self::ComCreate,
         Self::ComIid,
+        Self::ComObject,
+        Self::ComAnchorError,
         Self::ListCons,
         Self::ListTail,
         Self::ArrayConcat,
@@ -736,6 +738,8 @@ impl Builtin {
             Self::ComCast => "Com.cast",
             Self::ComCreate => "Com.create",
             Self::ComIid => "Com.iid",
+            Self::ComObject => "Com.object",
+            Self::ComAnchorError => "Com.anchor_error",
             Self::ListCons => "List.cons",
             Self::ListTail => "List.tail",
             Self::ArrayConcat => "Array.concat",
@@ -1867,6 +1871,16 @@ impl Builtin {
                 },
                 Vec::new(),
             ),
+            Self::ComObject => (vec![Concrete(Type::I64), a()], Var("b"), Vec::new()),
+            Self::ComAnchorError => (
+                vec![BuiltinType::Std {
+                    module: "Anchor",
+                    name: "Error",
+                    args: Vec::new(),
+                }],
+                Concrete(Type::I32),
+                Vec::new(),
+            ),
             Self::ZStringLiteral => (
                 vec![Concrete(Type::String)],
                 Reference(
@@ -2821,11 +2835,16 @@ impl Builtin {
             )
     }
 
-    /// Whether this is a built-in of `Com`, lowered inline in `llvm_com.rs` (W25).
+    /// Whether this is a built-in of `Com`, lowered inline in `llvm_com.rs` (W25/W26).
     pub(crate) fn is_com(self) -> bool {
         matches!(
             self,
-            Self::ComClone | Self::ComCast | Self::ComCreate | Self::ComIid
+            Self::ComClone
+                | Self::ComCast
+                | Self::ComCreate
+                | Self::ComIid
+                | Self::ComObject
+                | Self::ComAnchorError
         )
     }
 

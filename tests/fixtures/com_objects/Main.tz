@@ -1,0 +1,366 @@
+@c_layout
+record Variant {
+    vt: i16u,
+    reserved1: i16u,
+    reserved2: i16u,
+    reserved3: i16u,
+    data: i64,
+    extra: i64,
+}
+
+@c_layout
+record PointL {
+    x: i32,
+    y: i32,
+}
+
+@c_layout
+record TsRunInfo {
+    count: i32u,
+    kind: i32,
+}
+
+@trusted
+extern interface ITicker : Com.IUnknown "1c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e03" {
+    tick :: i32 -> i32
+    last :: ref mut i32 -> i32
+    make_child :: i32 -> Result<ITicker, i32>
+    maybe_child :: i32 -> Result<Maybe<ITicker>, i32>
+}
+
+@trusted
+extern interface IExtra : Com.IUnknown "2c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e04" {
+    transform_variant :: ref Variant -> ref mut Variant -> i32
+    tag :: ref mut i32 -> i32
+}
+
+@trusted
+extern interface IExtended : ITicker "5c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e07" {
+    bonus :: i32 -> i32
+}
+
+@trusted
+extern interface IDropLike : Com.IUnknown "3c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e05" {
+    drag_enter :: ref ITicker -> i32u -> PointL -> ref mut i32u -> i32
+    offset_point :: PointL -> i32 -> i32 -> PointL
+    make_variant :: i16u -> i64 -> Variant
+    drag_maybe :: Maybe<ref ITicker> -> i32
+}
+
+@trusted
+extern interface ITextLike : Com.IUnknown "4c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e06" {
+    @count(3, i32u)
+    @count(5, i32u)
+    get_text :: i32 -> i32 -> ref mut [i16u] -> ref mut i32u -> ref mut [TsRunInfo] -> ref mut i32u -> i32
+    @count(1, i32u)
+    @count(2, i32u)
+    sum_text :: ref [i16u] -> ref [TsRunInfo] -> ref mut i32 -> i32
+}
+
+@trusted
+extern "tzobj_drive" def host_drive :: ref ITicker -> i32 -> i32
+@trusted
+extern "tzobj_counts" def host_counts :: ref ITicker -> i32
+@trusted
+extern "tzobj_hold" def host_hold :: ref ITicker -> i32
+@trusted
+extern "tzobj_call_held_tick" def host_call_held_tick :: i32 -> i32
+@trusted
+extern "tzobj_release_held" def host_release_held :: unit -> i32
+@trusted
+extern "tzobj_null_out" def host_null_out :: ref ITicker -> i32
+@trusted
+extern "tzobj_wrong_thread" def host_wrong_thread :: ref ITicker -> i32
+@trusted
+extern "tzobj_reenter" def host_reenter :: ref ITicker -> i32
+@trusted
+extern "tzobj_test_child" def host_test_child :: ref ITicker -> i32
+@trusted
+extern "tzobj_test_multi" def host_test_multi :: ref ITicker -> i32
+@trusted
+extern "tzobj_hold_extra" def host_hold_extra :: ref ITicker -> i32
+@trusted
+extern "tzobj_release_held_extra" def host_release_held_extra :: unit -> i32
+@trusted
+extern "tzobj_test_drop" def host_test_drop :: ref IDropLike -> ref ITicker -> i32
+@trusted
+extern "tzobj_test_text" def host_test_text :: ref ITextLike -> i32
+@trusted
+extern "tzobj_test_inherited" def host_test_inherited :: ref IExtended -> i32
+
+def on_tick :: ref ITicker -> i64 -> i32 -> i32 = \_self tok step ->
+    match Anchor.update (\(n: i64) -> n + (step as i64)) tok with
+    | Ok _ -> 0
+    | Error e -> Com.anchor_error e
+
+def on_tick_reenter :: ref ITicker -> i64 -> i32 -> i32 = \self tok step ->
+    match Anchor.update (\(n: i64) ->
+        if step == 1 then
+            let inner_hr = host_reenter self
+            if inner_hr == -2147483634 then n + 100 else n - 1000
+        else
+            n + (step as i64)
+    ) tok with
+    | Ok _ -> 0
+    | Error e -> Com.anchor_error e
+
+def on_last :: ref ITicker -> i64 -> ref mut i32 -> i32 = \_self tok out ->
+    match Anchor.read (\(n: ref i64) -> deref n) tok with
+    | Ok n ->
+        deref out = n as i32
+        0
+    | Error e -> Com.anchor_error e
+
+def rec on_make_child :: ref ITicker -> i64 -> i32 -> Result<ITicker, i32> = \_self tok seed ->
+    match Anchor.update (\(_n: i64) -> seed as i64) tok with
+    | Ok _ ->
+        let m = ITicker.Methods {
+            tick: FnPtr.of on_tick,
+            last: FnPtr.of on_last,
+            make_child: FnPtr.of on_make_child,
+            maybe_child: FnPtr.of on_maybe_child,
+        }
+        Ok (Com.object tok m)
+    | Error e -> Error (Com.anchor_error e)
+
+def on_maybe_child :: ref ITicker -> i64 -> i32 -> Result<Maybe<ITicker>, i32> = \self _tok want ->
+    if want == 0 then
+        Ok None
+    else
+        Ok (Some (Com.clone self))
+
+def on_transform_variant :: ref IExtra -> i64 -> ref Variant -> ref mut Variant -> i32 = \_self _tok input out ->
+    let v = deref input
+    deref out = Variant {
+        vt: v.vt,
+        reserved1: v.reserved1,
+        reserved2: v.reserved2,
+        reserved3: v.reserved3,
+        data: v.data + 42,
+        extra: v.extra,
+    }
+    0
+
+def on_tag :: ref IExtra -> i64 -> ref mut i32 -> i32 = \_self _tok out ->
+    deref out = 77
+    0
+
+def on_drag_enter :: ref IDropLike -> i64 -> ref ITicker -> i32u -> PointL -> ref mut i32u -> i32 = \_self _tok _data_obj key_state pt effect ->
+    deref effect = ((pt.x + pt.y) as i32u) + key_state
+    0
+
+def on_offset_point :: ref IDropLike -> i64 -> PointL -> i32 -> i32 -> PointL = \_self _tok pt dx dy ->
+    PointL { x: pt.x + dx, y: pt.y + dy }
+
+def on_make_variant :: ref IDropLike -> i64 -> i16u -> i64 -> Variant = \_self _tok vt data ->
+    Variant { vt: vt, reserved1: 1i16u, reserved2: 0i16u, reserved3: 0i16u, data: data, extra: data + 1 }
+
+def on_drag_maybe :: ref IDropLike -> i64 -> Maybe<ref ITicker> -> i32 = \_self _tok opt ->
+    match opt with
+    | Maybe.None -> 0
+    | Maybe.Some _ -> 1
+
+def on_ext_tick :: ref IExtended -> i64 -> i32 -> i32 = \_self tok step ->
+    match Anchor.update (\(n: i64) -> n + (step as i64)) tok with
+    | Ok _ -> 0
+    | Error e -> Com.anchor_error e
+
+def on_ext_last :: ref IExtended -> i64 -> ref mut i32 -> i32 = \_self tok out ->
+    match Anchor.read (\(n: ref i64) -> deref n) tok with
+    | Ok n ->
+        deref out = n as i32
+        0
+    | Error e -> Com.anchor_error e
+
+def on_ext_make_child :: ref IExtended -> i64 -> i32 -> Result<ITicker, i32> = \_self _tok _seed ->
+    Error (-2147467263)
+
+def on_ext_maybe_child :: ref IExtended -> i64 -> i32 -> Result<Maybe<ITicker>, i32> = \_self _tok _want ->
+    Ok None
+
+def on_ext_bonus :: ref IExtended -> i64 -> i32 -> i32 = \_self tok amount ->
+    match Anchor.update (\(n: i64) -> n + (amount as i64)) tok with
+    | Ok _ -> 0
+    | Error e -> Com.anchor_error e
+
+def on_sum_text :: ref ITextLike -> i64 -> ref [i16u] -> ref [TsRunInfo] -> ref mut i32 -> i32 = \_self _tok plain runs out ->
+    let mut total: i32 = 0
+    let mut i: i64 = 0
+    while i < plain.length do
+        total = total + (plain[i] as i32)
+        i = i + 1
+    let mut j: i64 = 0
+    while j < runs.length do
+        total = total + (runs[j].count as i32) + runs[j].kind
+        j = j + 1
+    deref out = total
+    0
+
+def on_get_text :: ref ITextLike -> i64 -> i32 -> i32 -> ref mut [i16u] -> ref mut i32u -> ref mut [TsRunInfo] -> ref mut i32u -> i32 = \_self _tok _start _end plain plain_ret runs runs_ret ->
+    if plain.length >= 4 then
+        Array.write 0 84i16u plain
+        Array.write 1 122i16u plain
+        Array.write 2 79i16u plain
+        Array.write 3 75i16u plain
+        deref plain_ret = 4i32u
+    else
+        deref plain_ret = 0i32u
+    if runs.length >= 2 then
+        Array.write 0 (TsRunInfo { count: 2i32u, kind: 1 }) runs
+        Array.write 1 (TsRunInfo { count: 2i32u, kind: 2 }) runs
+        deref runs_ret = 2i32u
+    else
+        deref runs_ret = 0i32u
+    0
+
+def ticker_methods :: unit -> ITicker.Methods = \() ->
+    ITicker.Methods {
+        tick: FnPtr.of on_tick,
+        last: FnPtr.of on_last,
+        make_child: FnPtr.of on_make_child,
+        maybe_child: FnPtr.of on_maybe_child,
+    }
+
+def run_all :: unit -> i32 = \() ->
+    let bg: Channel<i32> = Channel.make 1
+    let bg_send = Channel.share bg
+    tzroutine {
+        let _ = Channel.send bg_send 100
+        ()
+    }
+    let zero: i64 = 0
+    let state = Anchor.create zero
+    let tok = Anchor.token (ref state)
+    let ticker: ITicker = Com.object tok (ticker_methods ())
+    let mut err: i32 = 0
+
+    // 1. drive + blocking with tzroutine (TSUZURI_MAXPROCS=1)
+    if host_drive (ref ticker) 5 != 15 then
+        err = 1
+    let bg_val =
+        match Channel.recv bg with
+        | Maybe.Some v -> v
+        | Maybe.None -> 0
+    if err == 0 && bg_val != 100 then
+        err = 2
+
+    // 2. counts (AddRef / QI / Release / unknown IID / NULL ppv / NULL riid)
+    if err == 0 && host_counts (ref ticker) != 0 then
+        err = 3
+
+    // 3. null_out (E_POINTER, state unchanged at 15)
+    if err == 0 && host_null_out (ref ticker) != 0 then
+        err = 4
+    let after_null =
+        match Anchor.read (\(n: ref i64) -> deref n) tok with
+        | Ok v -> v
+        | Error _ -> -1
+    if err == 0 && after_null != 15 then
+        err = 5
+
+    // 4. wrong_thread (RPC_E_WRONG_THREAD, state unchanged at 15)
+    if err == 0 && host_wrong_thread (ref ticker) != -2147417842 then
+        err = 6
+    let after_wt =
+        match Anchor.read (\(n: ref i64) -> deref n) tok with
+        | Ok v -> v
+        | Error _ -> -1
+    if err == 0 && after_wt != 15 then
+        err = 7
+
+    // 5. reentry (E_ILLEGAL_METHOD_CALL inside Anchor.update)
+    let re_state = Anchor.create zero
+    let re_tok = Anchor.token (ref re_state)
+    let re_methods = ITicker.Methods {
+        tick: FnPtr.of on_tick_reenter,
+        last: FnPtr.of on_last,
+        make_child: FnPtr.of on_make_child,
+        maybe_child: FnPtr.of on_maybe_child,
+    }
+    let re_ticker: ITicker = Com.object re_tok re_methods
+    if err == 0 && host_drive (ref re_ticker) 1 != 100 then
+        err = 8
+
+    // 6. child (Result<ITicker, i32> & Result<Maybe<ITicker>, i32>)
+    let child_state = Anchor.create zero
+    let child_tok = Anchor.token (ref child_state)
+    let child_parent: ITicker = Com.object child_tok (ticker_methods ())
+    if err == 0 && host_test_child (ref child_parent) != 0 then
+        err = 9
+
+    // 7. last_release + stale (drop Tsuzuri owner & anchor, call held object -> RPC_E_DISCONNECTED, then Release -> 0)
+    let held_rc = {
+        let ephemeral = Anchor.create zero;
+        let e_tok = Anchor.token (ref ephemeral);
+        let e_obj: ITicker = Com.object e_tok (ticker_methods ());
+        host_hold (ref e_obj)
+    }
+    if err == 0 && held_rc != 2 then
+        err = 10
+    if err == 0 && host_call_held_tick 1 != -2147417848 then
+        err = 11
+    if err == 0 && host_release_held () != 0 then
+        err = 12
+
+    // 8. Phase 2: multi-interface object (ITicker + IExtra) + @c_layout ref/ref mut Variant + release via iface 1
+    let extra_methods = IExtra.Methods {
+        transform_variant: FnPtr.of on_transform_variant,
+        tag: FnPtr.of on_tag,
+    }
+    let multi: ITicker = Com.object tok (ticker_methods (), extra_methods)
+    if err == 0 && host_test_multi (ref multi) != 0 then
+        err = 13
+    let held_extra_ok = {
+        let m2: ITicker = Com.object tok (ticker_methods (), extra_methods);
+        host_hold_extra (ref m2)
+    }
+    if err == 0 && held_extra_ok != 0 then
+        err = 14
+    if err == 0 && host_release_held_extra () != 0 then
+        err = 15
+
+    // 9. Phase 3: IDropLike (by-value PointL param & return, 24-byte Variant sret return, Maybe<ref J>, ref mut i32u)
+    let drop_methods = IDropLike.Methods {
+        drag_enter: FnPtr.of on_drag_enter,
+        offset_point: FnPtr.of on_offset_point,
+        make_variant: FnPtr.of on_make_variant,
+        drag_maybe: FnPtr.of on_drag_maybe,
+    }
+    let drop_obj: IDropLike = Com.object tok drop_methods
+    if err == 0 && host_test_drop (ref drop_obj) (ref ticker) != 0 then
+        err = 16
+    // Direct W25 COM caller -> W26 COM object round-trip for both 8-byte (PointL) and 24-byte (Variant) struct returns
+    let direct_pt = IDropLike.offset_point (ref drop_obj) (PointL { x: 1, y: 2 }) 3 4
+    let direct_var = IDropLike.make_variant (ref drop_obj) 7i16u 55
+    if err == 0 && (direct_pt.x != 4 || direct_pt.y != 6 || direct_var.vt != 7i16u || direct_var.data != 55 || direct_var.extra != 56) then
+        err = 19
+
+    // 10. Phase 3: ITextLike (@count(3, i32u) ref mut [i16u] + @count(5, i32u) ref mut [TsRunInfo] + read-only @count)
+    let text_methods = ITextLike.Methods {
+        get_text: FnPtr.of on_get_text,
+        sum_text: FnPtr.of on_sum_text,
+    }
+    let text_obj: ITextLike = Com.object tok text_methods
+    if err == 0 && host_test_text (ref text_obj) != 0 then
+        err = 17
+
+    // 11. Phase 2: inherited interface (IExtended : ITicker) + IExtra multi-interface QI
+    let ext_state = Anchor.create zero
+    let ext_tok = Anchor.token (ref ext_state)
+    let ext_methods = IExtended.Methods {
+        tick: FnPtr.of on_ext_tick,
+        last: FnPtr.of on_ext_last,
+        make_child: FnPtr.of on_ext_make_child,
+        maybe_child: FnPtr.of on_ext_maybe_child,
+        bonus: FnPtr.of on_ext_bonus,
+    }
+    let ext_obj: IExtended = Com.object ext_tok (ext_methods, extra_methods)
+    if err == 0 && host_test_inherited (ref ext_obj) != 0 then
+        err = 18
+
+    if err == 0 then 42 else err
+
+def main :: unit -> i32 = \() -> run_all ()
+
+test "com objects phases 1 to 3" =
+    assert (run_all () == 42)

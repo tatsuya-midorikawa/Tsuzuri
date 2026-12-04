@@ -13,6 +13,8 @@ mod c_layout;
 mod c_layout_by_value;
 #[path = "com_interfaces.rs"]
 mod com_interfaces;
+#[path = "com_objects.rs"]
+mod com_objects;
 #[path = "data_symbols.rs"]
 mod data_symbols;
 #[path = "extern_ref_mut.rs"]

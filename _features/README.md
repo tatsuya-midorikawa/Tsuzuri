@@ -380,7 +380,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W23 | [コールバックから届くアプリの状態 `Anchor`](_completed/W23-anchor-state.md) | P1 | L | W12 | done |
 | W24 | [`extern view`（ホストが渡したアドレスと C レイアウトの record の型付きの複写）](_completed/W24-extern-view.md) | P1 | M | W15（Phase 2: W21） | done（Phase 1–2: `extern view def` の構文・型検査・インライン NULL/アライメント検証付きロード/ストア・`@c_layout` レコード対応・パディング非破壊・効果解析・`tsuzuri audit` 表示） |
 | W25 | [`extern interface`（COM の vtable のスロット呼び出し）](_completed/W25-extern-interface-com.md) | P2 | XL | W19, W21, W24 | done（2026-11-30。Phase 1〜3 完遂。`@trusted extern interface`・`Com.IUnknown`／`clone`／`cast`／`create`／`iid`・`Com.Iid<I>`・`Result<ZString, i32>`（`CoTaskMemFree`）・MSVC C++ メンバー構造体戻り値・`@count`・Windows SDK COM 実機テストを確認） |
-| W26 | [COM オブジェクトを Tsuzuri で実装する（UI Automation・TSF・ドラッグ＆ドロップのため）](W26-com-objects-in-tsuzuri.md) | P2 | XL | W22, W23, W25 | todo |
+| W26 | [COM オブジェクトを Tsuzuri で実装する（UI Automation・TSF・ドラッグ＆ドロップのため）](_completed/W26-com-objects-in-tsuzuri.md) | P2 | XL | W22, W23, W25 | done |
 | W27 | [win32metadata（`.winmd`）からの生成器と公式の `win32` パッケージ](W27-win32-package-from-winmd.md) | P2 | XL | W01, W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25 | todo |
 | W28 | [UI を固定した tzroutine（ファイバー）の上で動かすときのスタックと検証](_completed/W28-ui-on-fibers.md) | P2 | M | W06 | done（`tests/windows_ui_fiber.c` の 7 場面 `p`・`a`〜`f` を `main` と `Routine.with_locked_thread` で検証し最大 `84.0 KiB`（予約 1 MiB の 8.2%）、固定ファイバーに `SetThreadStackGuarantee(64 KiB)` を設定） |
 | W29 | [コールバックの P の取り戻しの遅延を計測して短い経路を速くする](_completed/W29-callback-latency.md) | P2 | M | W12 | done（`benchmarks/run-callbacks.mjs` による計測と優先 P 再取得 `tzr_acquirep_for(m, 1)`・`npwait_urgent`・`tzr_sysmon_nudge` 導入、`locked-busy` p99 `9.06 ms → 0.038 ms`・`modal` p99 `3.77 ms → 0.137 ms`） |
