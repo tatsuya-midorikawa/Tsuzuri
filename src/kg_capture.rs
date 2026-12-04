@@ -41,6 +41,18 @@ pub(crate) struct Capture {
     pub(crate) events: BTreeMap<String, Vec<CapturedEvent>>,
     /// The nodes whose declaration-view traversal stopped at the node limit.
     pub(crate) truncated: BTreeSet<String>,
+    /// The nodes that the traversal of the calls visited, of its budget `VIEW_NODES`.
+    pub(crate) visited: usize,
+    /// PB27: the capture is for the graph of a `check` that only prints diagnostics, so the
+    /// analysis may leave out the functions of the dependencies that a summary lets it
+    /// (`package_summary`) and take the rows of their sources from `spliced`.
+    pub(crate) reducible: bool,
+    /// The rows of the dependency sources that a full analysis recorded, when this capture is of
+    /// an analysis that left functions of the dependencies out.
+    pub(crate) spliced: Option<Box<crate::kg::dependency::DependencyGraph>>,
+    /// Where the graph of this analysis, of the whole program, records the rows of the dependency
+    /// sources for later analyses.
+    pub(crate) record: Option<Box<crate::kg::dependency::Ticket>>,
 }
 
 pub(crate) struct CapturedModule {
@@ -318,6 +330,7 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
     contains_edges(&mut builder);
     let mut budget = VIEW_NODES;
     function_edges(&mut builder, &mut budget);
+    builder.capture.visited = VIEW_NODES - budget;
     declared_edges(&mut builder);
     uses_type_edges(&mut builder);
     tested_by_edges(&mut builder);

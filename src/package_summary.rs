@@ -19,10 +19,13 @@
 //!   name of its module, or after `#` (a member constraint) anywhere. The words are those of the
 //!   lexer (`[A-Za-z_][A-Za-z0-9_]*`), read from the raw text, comments and strings included.
 //! - A function that is left out must not reach the code of the root package, whose bodies change
-//!   without changing the key. No text of a dependency may spell a name that the root package
-//!   declares for other modules (a module, a type, a class, a case, an active pattern, a builder
-//!   alias), and every instance of the root package must be for a class or a type that the root
-//!   package declares itself (`RootNames`). Otherwise there is no plan.
+//!   without changing the key. A function of a dependency whose text spells a name that the root
+//!   package declares for other modules (a module, a type, a class, a case, an active pattern, a
+//!   builder alias) stays, and so does every function whose text can name one that stays for
+//!   this reason (`Summary::reaching`, PB27). A text outside the functions that spells such a
+//!   name or can name one of these functions, a member constraint with the name of one, and an
+//!   instance of the root package that is not for a class or a type that the root package
+//!   declares itself (`RootNames`) leave no plan.
 //! - An error of the reduced analysis is never reported: its hints name candidates of the whole
 //!   program. The full analysis runs instead.
 //! - The warnings in dependency sources are those of the full analysis: the reduced analysis
@@ -45,7 +48,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
-pub(crate) const SUMMARY_FORMAT: u32 = 2;
+pub(crate) const SUMMARY_FORMAT: u32 = 3;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
@@ -75,11 +78,15 @@ pub(crate) enum Counter {
     DeviceBackends,
     /// The effect summaries that cover every function (`effects::Scope::All`). A program has them
     /// when a declaration or a body names a thread-bound handle, so both analyses must have them
-    /// or neither (`within_limits`); the number has no limit.
+    /// or neither (`same_summaries`); the number has no limit.
     WholeEffectSummaries,
+    /// How often the analysis came to the check of the effect attributes, which decides the
+    /// summaries above. An analysis that failed before it says nothing about them
+    /// (`Summary::accept_errors`); the number has no limit.
+    EffectChecks,
 }
 
-pub(crate) const COUNTERS: usize = 10;
+pub(crate) const COUNTERS: usize = 11;
 
 thread_local! {
     static COUNTS: Cell<[u64; COUNTERS]> = const { Cell::new([0; COUNTERS]) };
@@ -120,21 +127,31 @@ fn limits() -> [u64; COUNTERS] {
         crate::check::static_data_limit() as u64,
         1,
         u64::MAX,
+        u64::MAX,
     ]
 }
 
 /// Whether the full analysis stays under every whole-program limit when the reduced analysis
 /// counted `reduced` and the recorded full analysis counted `full`: what the reduction left out
-/// counts at most what the whole recorded program did. The summaries of every function must be
-/// in both analyses or in neither: a body that only one of them reads can be what turns them on,
-/// and then the recorded count says nothing about the functions that were left out.
-fn within_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
+/// counts at most what the whole recorded program did.
+fn under_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
+    limits()
+        .iter()
+        .zip(reduced.iter().zip(full))
+        .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
+}
+
+/// Whether the summaries of every function are in both analyses or in neither: a body that only
+/// one of them reads can be what turns them on, and then the recorded count says nothing about
+/// the functions that were left out.
+fn same_summaries(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
     let whole = Counter::WholeEffectSummaries as usize;
     (reduced[whole] == 0) == (full[whole] == 0)
-        && limits()
-            .iter()
-            .zip(reduced.iter().zip(full))
-            .all(|(limit, (reduced, full))| reduced.saturating_add(*full) < *limit)
+}
+
+/// What a reduced analysis that passed must count to stand for the full one.
+fn within_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
+    same_summaries(reduced, full) && under_limits(reduced, full)
 }
 
 /// Whether `warning` is one that leaving functions out of a module can cause: what the functions
@@ -147,6 +164,21 @@ fn unused_private(warning: &Diagnostic) -> bool {
     ]
     .iter()
     .any(|kind| warning.kind == Some(kind.id()))
+}
+
+/// Whether `diagnostic` is of a kind that `find` gives candidates from the functions of the whole
+/// program: an unresolved value, function or module member, and a typed hole. An analysis
+/// without some functions finds other candidates, or none where the full analysis finds some,
+/// so the kind decides, not the candidates that the diagnostic has.
+pub(crate) fn searches_functions(diagnostic: &Diagnostic) -> bool {
+    [
+        DiagnosticKind::UnknownValue,
+        DiagnosticKind::UnknownFunction,
+        DiagnosticKind::UnknownModuleMember,
+        DiagnosticKind::TypedHole,
+    ]
+    .iter()
+    .any(|kind| diagnostic.kind == Some(kind.id()))
 }
 
 fn is_dependency(input: &SourceInput<'_>) -> bool {
@@ -226,7 +258,7 @@ pub(crate) fn fingerprint(diagnostic: &Diagnostic) -> [u8; 32] {
 /// nothing but blanks between them (`# name` is a member constraint too).
 /// A word is a maximal run of ASCII letters, digits and `_` that does not start with a digit: an
 /// identifier token of the lexer is always one. Comments and strings are read as code.
-fn words(text: &str, mut each: impl FnMut(&str, bool)) {
+fn words<'t>(text: &'t str, mut each: impl FnMut(&'t str, bool)) {
     let bytes = text.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
@@ -526,14 +558,20 @@ impl<'p> RootNames<'p> {
             })
     }
 
-    /// Whether no text made of `words` can reach the code of the root package.
-    fn apart_from(&self, words: &HashMap<&str, u32>) -> bool {
-        let word = |name: &str| {
-            // A name that is not a word (an operator) is not spelled by one.
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        };
-        [
+    /// The words among `words` that are names of the root package: a text that spells one of them
+    /// could reach the code of the root package. `None` when a text could reach it without
+    /// spelling a word (a name of the root is an operator) or by an instance of the root for a
+    /// class and a type that other packages can mean.
+    fn spelled(&self, words: &HashMap<&str, u32>) -> Option<BTreeSet<u32>> {
+        if !self
+            .instances
+            .iter()
+            .all(|(class, ty)| self.owns(class, *ty))
+        {
+            return None;
+        }
+        let mut spelled = BTreeSet::new();
+        for name in [
             &self.modules,
             &self.types,
             &self.classes,
@@ -542,11 +580,17 @@ impl<'p> RootNames<'p> {
         ]
         .into_iter()
         .flatten()
-        .all(|name| word(name) && !words.contains_key(name))
-            && self
-                .instances
-                .iter()
-                .all(|(class, ty)| self.owns(class, *ty))
+        {
+            // A name that is not a word (an operator) is not spelled by one.
+            if !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return None;
+            }
+            spelled.extend(words.get(name));
+        }
+        Some(spelled)
     }
 }
 
@@ -766,9 +810,7 @@ impl Summary {
         for (name, program) in roots {
             root.add(name, program);
         }
-        if !root.apart_from(&ids) {
-            return None;
-        }
+        let spelled = root.spelled(&ids)?;
         // The functions by their name alone (a member constraint names any of them), by their
         // source (a bare name is a function of its own module), and by the name of their module.
         let mut by_name: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
@@ -818,6 +860,9 @@ impl Summary {
                 keep(self, source, function, &mut kept, &mut pending);
             }
         }
+        for (source, function) in self.reaching(&spelled, &globals)? {
+            keep(self, source, function, &mut kept, &mut pending);
+        }
         while let Some((own, unit)) = pending.pop() {
             let spelled: Vec<u32> = unit
                 .iter()
@@ -859,6 +904,127 @@ impl Summary {
         Some(Plan { removed })
     }
 
+    /// Whether a body of the root package of `inputs` could name one of `functions` of the
+    /// dependencies, each given by the last segment of its module's name and its name: a text of
+    /// the root package spells both (as `plan` reads a qualified name), or a member constraint
+    /// anywhere has the name.
+    pub(crate) fn root_names(
+        &self,
+        inputs: &[SourceInput<'_>],
+        functions: &[(String, String)],
+    ) -> bool {
+        if functions.is_empty() {
+            return false;
+        }
+        let mut members: BTreeSet<&str> = self
+            .globals
+            .iter()
+            .filter_map(|word| self.words.get(*word as usize))
+            .map(String::as_str)
+            .collect();
+        let mut texts = Vec::new();
+        for input in inputs.iter().filter(|input| is_root(input)) {
+            let mut spelled = BTreeSet::new();
+            words(input.text, |word, member| {
+                spelled.insert(word);
+                if member {
+                    members.insert(word);
+                }
+            });
+            texts.push(spelled);
+        }
+        functions.iter().any(|(stem, name)| {
+            members.contains(name.as_str())
+                || texts
+                    .iter()
+                    .any(|text| text.contains(stem.as_str()) && text.contains(name.as_str()))
+        })
+    }
+
+    /// The functions whose check could depend on the bodies of the root package, when the texts of
+    /// the dependencies spell the names `spelled` of the root: a function whose text spells one,
+    /// and every function whose text can name such a function, in turn (PB27 Phase 3). They stay
+    /// in the analysis, so that a function that is left out reaches none of them by a name.
+    /// `None` when a function could reach one without naming it: a text outside the functions
+    /// that may be left out spells a name of the root or can name one of these functions (the
+    /// body of an instance method or a constant is reached by dispatch or by a type), or a member
+    /// constraint (`globals`) has the name of one of them.
+    fn reaching(
+        &self,
+        spelled: &BTreeSet<u32>,
+        globals: &BTreeSet<u32>,
+    ) -> Option<Vec<(usize, usize)>> {
+        let has = |words: &[u32], word: u32| words.binary_search(&word).is_ok();
+        let touches = |words: &[u32]| spelled.iter().any(|word| has(words, *word));
+        if spelled.is_empty() {
+            return Some(Vec::new());
+        }
+        if self.sources.iter().any(|source| touches(&source.remainder)) {
+            return None;
+        }
+        let mut reached: Vec<Vec<bool>> = self
+            .sources
+            .iter()
+            .map(|source| vec![false; source.functions.len()])
+            .collect();
+        let mut found = Vec::new();
+        for (source, summary) in self.sources.iter().enumerate() {
+            for (function, entry) in summary.functions.iter().enumerate() {
+                if touches(&entry.words) {
+                    reached[source][function] = true;
+                    found.push((source, function));
+                }
+            }
+        }
+        if found.is_empty() {
+            return Some(found);
+        }
+        // The functions by the names of functions that their texts spell.
+        let names: BTreeSet<u32> = self
+            .sources
+            .iter()
+            .flat_map(|source| source.functions.iter().map(|function| function.name))
+            .collect();
+        let mut spellers: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+        for (source, summary) in self.sources.iter().enumerate() {
+            for (function, entry) in summary.functions.iter().enumerate() {
+                for word in entry.words.iter().filter(|word| names.contains(word)) {
+                    spellers.entry(*word).or_default().push((source, function));
+                }
+            }
+        }
+        let mut next = 0;
+        while let Some(&(source, function)) = found.get(next) {
+            next += 1;
+            let name = self.sources[source].functions[function].name;
+            let stem = self.sources[source].stem;
+            if globals.contains(&name) {
+                return None;
+            }
+            // Bare in its own module, or in a text that also spells the module's name (`plan`).
+            let names_it = |other: usize, words: &[u32]| {
+                has(words, name) && (other == source || has(words, stem))
+            };
+            if self
+                .sources
+                .iter()
+                .enumerate()
+                .any(|(other, summary)| names_it(other, &summary.remainder))
+            {
+                return None;
+            }
+            for &(other, caller) in spellers.get(&name).into_iter().flatten() {
+                if !reached[other][caller]
+                    && names_it(other, &self.sources[other].functions[caller].words)
+                {
+                    reached[other][caller] = true;
+                    found.push((other, caller));
+                }
+            }
+        }
+        Some(found)
+    }
+
     /// The warnings of the full analysis, given those of the reduced analysis of `inputs` that
     /// counted `reduced`: the warnings in dependency sources are kept only when the summary
     /// records them. `None` when the reduced analysis cannot stand for the full one: a recorded
@@ -893,6 +1059,34 @@ impl Summary {
         }
         found.sort_unstable();
         (found == self.warnings).then_some(kept)
+    }
+
+    /// Whether the errors of the reduced analysis of `inputs`, which counted `reduced`, are those
+    /// of the full analysis (PB27 Phase 4). The functions that were left out passed the recorded
+    /// analysis and do not depend on the bodies of the root, so the full analysis reports the
+    /// same errors when every one of them is in a source of the root package, none of them comes
+    /// with a search of the functions of the program (`searches_functions`: the reduced analysis
+    /// searches fewer), all of them were collected, and the full analysis stays under the
+    /// whole-program limits. The summaries of every function are compared only when the reduced
+    /// analysis came to the check that decides them: the full analysis fails where it failed.
+    pub(crate) fn accept_errors(
+        &self,
+        inputs: &[SourceInput<'_>],
+        errors: &crate::diagnostic::DiagnosticSet,
+        reduced: &[u64; COUNTERS],
+    ) -> bool {
+        !errors.omitted_is_lower_bound
+            && under_limits(reduced, &self.counts)
+            && (reduced[Counter::EffectChecks as usize] == 0
+                || same_summaries(reduced, &self.counts))
+            && errors.diagnostics.iter().all(|error| {
+                !searches_functions(error)
+                    && error
+                        .span
+                        .source
+                        .and_then(|source| inputs.get(source))
+                        .is_some_and(is_root)
+            })
     }
 
     /// The file of the summary for `key` written by the compiler `identity`.
@@ -1491,6 +1685,48 @@ mod tests {
             &[("Main.tz", main), ("Kinds.tz", named)],
             "// Mine\ndef f :: i64 -> i64 = \\x -> x\n"
         ));
+    }
+
+    #[test]
+    fn a_function_that_spells_a_name_of_the_root_stays_with_what_can_name_it() {
+        let main = "def main :: unit -> i32 = \\() -> 0\n";
+        // `near` spells `Tools`, a module of the root; `caller` and `top` can name `near`, and
+        // `B.cross` can name `A.caller`. `B.bare` spells `caller` without the module of it.
+        let a = "def near :: i64 -> string = \\x ->\n    let label = \"Tools\"\n    describe (helper x) label\n\ndef caller :: i64 -> string = \\x -> near x\n\ndef top :: i64 -> string = \\x -> caller x\n\ndef helper :: i64 -> i64 = \\x -> x\n\ndef far :: i64 -> i64 = \\x -> x\n";
+        let b = "def cross :: i64 -> string = \\x -> A.caller x\n\ndef bare :: i64 -> string = \\x -> caller x\n";
+        let removed = |main: &str, a: &str| {
+            let fixture = Fixture::new(&[
+                ("Main.tz", main, false),
+                ("Tools.tz", B, false),
+                ("Sdk/A.tz", a, true),
+                ("Sdk/B.tz", b, true),
+            ]);
+            fixture.plan(&fixture.summary(&[])).map(|plan| {
+                plan.removed
+                    .into_iter()
+                    .flatten()
+                    .map(|functions| {
+                        functions
+                            .into_iter()
+                            .map(|function| function.name)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            removed(main, a),
+            Some(vec![vec!["far".to_owned()], vec!["bare".to_owned()]])
+        );
+        // A declaration outside the functions that can name one of them is reached by dispatch
+        // or by a type, from functions that do not name it.
+        let constant = format!("{a}\nconst Limit: string = top 1\n");
+        assert_eq!(removed(main, &constant), None);
+        let spelling = format!("{a}\nconst Limit: string = \"Tools\"\n");
+        assert_eq!(removed(main, &spelling), None);
+        // A member constraint names every function of the name.
+        let member = "def total :: 'T -> string\n    @'T : #caller\nfn total value = 'T.caller value\n\ndef main :: unit -> i32 = \\() -> 0\n";
+        assert_eq!(removed(member, a), None);
     }
 
     #[test]

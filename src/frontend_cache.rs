@@ -486,6 +486,17 @@ impl FrontendCache {
         }
     }
 
+    /// The file of the rows of the project's dependency sources in its knowledge graph (PB27).
+    pub(crate) fn graph_path(&self) -> PathBuf {
+        self.directory
+            .join(format!("g-{}.tzg", hex(&self.project.hash)))
+    }
+
+    /// The file at `graph_path`, if there is one.
+    pub(crate) fn read_graph(&self) -> Option<Vec<u8>> {
+        read_regular(&self.graph_path(), crate::kg::dependency::MAX_GRAPH_BYTES).ok()
+    }
+
     /// Parses `text` as source `source` of `edition`, or decodes its entry from the project's
     /// pack. The program and the diagnostics are those of `parser::parse_with_source_all`.
     /// The cache is not changed: the sources of an analysis can be looked up on several threads
@@ -702,24 +713,7 @@ impl FrontendCache {
     /// Writes `bytes` to a temporary file and renames it over `path`, so readers see the old
     /// or the new file and never a partial one.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let temporary = self.directory.join(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = (|| {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?
-                .write_all(bytes)?;
-            // `fs::rename` replaces an existing `path` on Windows too (`MoveFileExW` with
-            // `MOVEFILE_REPLACE_EXISTING`). If another process holds `path` open, the old file
-            // stays: a miss for the changed sources, never a wrong hit (entries carry their key).
-            fs::rename(&temporary, path)
-        })();
-        let _ = fs::remove_file(&temporary);
-        result
+        write_in(&self.directory, path, bytes)
     }
 
     pub(crate) fn evict(&self) -> io::Result<()> {
@@ -782,11 +776,50 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `p-<64 hex>.tzp`, `m-<64 hex>.json` or `s-<64 hex>.tzs`.
+/// Writes `bytes` to a temporary file of `directory` and renames it to `path`, a file of the
+/// same directory.
+fn write_in(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = directory.join(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?
+            .write_all(bytes)?;
+        // `fs::rename` replaces an existing `path` on Windows too (`MoveFileExW` with
+        // `MOVEFILE_REPLACE_EXISTING`). If another process holds `path` open, the old file
+        // stays: a miss for the changed sources, never a wrong hit (entries carry their key).
+        fs::rename(&temporary, path)
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+/// Replaces the file of a project's dependency graph at `path` (`FrontendCache::graph_path`,
+/// PB27), after the analysis that had the cache open. A file that cannot be written is one that
+/// the next analysis does not find; the next write of the cache counts it in its eviction.
+pub(crate) fn write_graph(path: &Path, bytes: &[u8]) {
+    if bytes.len() as u64 <= crate::kg::dependency::MAX_GRAPH_BYTES
+        && let Some(directory) = path.parent()
+    {
+        let _ = write_in(directory, path, bytes);
+    }
+}
+
+/// `p-<64 hex>.tzp`, `m-<64 hex>.json`, `s-<64 hex>.tzs` or `g-<64 hex>.tzg`.
 fn owned_name(name: &str) -> bool {
-    let key = [("p-", ".tzp"), ("m-", ".json"), ("s-", ".tzs")]
-        .into_iter()
-        .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix));
+    let key = [
+        ("p-", ".tzp"),
+        ("m-", ".json"),
+        ("s-", ".tzs"),
+        ("g-", ".tzg"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix));
     key.is_some_and(|key| {
         key.len() == 64
             && key

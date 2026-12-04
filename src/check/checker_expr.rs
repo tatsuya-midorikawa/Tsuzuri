@@ -2381,7 +2381,7 @@ impl<'a> Checker<'a> {
                 let unknown =
                     Diagnostic::of(DiagnosticKind::UnknownModuleMember, message, field.span);
                 return Err(if member {
-                    find::with_suggestions(
+                    find::with_function_suggestions(
                         unknown,
                         &field.text,
                         field.span,
@@ -10130,7 +10130,7 @@ impl<'a> Checker<'a> {
             format!("unknown function '{}'{hint}", name.text),
             name.span,
         );
-        Err(find::with_suggestions(
+        Err(find::with_function_suggestions(
             unknown,
             &name.text,
             name.span,
@@ -10192,7 +10192,12 @@ impl<'a> Checker<'a> {
         )
         .with_help(help)
         .with_scope(scope);
-        find::with_suggestions(unknown, &name.text, name.span, &self.value_pool(&name.text))
+        find::with_function_suggestions(
+            unknown,
+            &name.text,
+            name.span,
+            &self.value_pool(&name.text),
+        )
     }
 
     /// A case used as a value: a nullary case is a union value, and a case

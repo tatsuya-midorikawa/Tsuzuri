@@ -316,6 +316,31 @@ pub(crate) fn is_check_only() -> bool {
 }
 
 thread_local! {
+    static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, the analyses of this thread are analyses without the functions that a
+/// dependency summary leaves out (PB27): they are apart from the analysis that the process keeps
+/// of the whole program (`is_reduced`).
+pub(crate) struct ReducedScope(bool);
+
+impl ReducedScope {
+    pub(crate) fn enter() -> Self {
+        Self(REDUCED.with(|cell| cell.replace(true)))
+    }
+}
+
+impl Drop for ReducedScope {
+    fn drop(&mut self) {
+        REDUCED.with(|cell| cell.set(self.0));
+    }
+}
+
+pub(crate) fn is_reduced() -> bool {
+    REDUCED.with(std::cell::Cell::get)
+}
+
+thread_local! {
     /// Pure in-memory AST/IR structures parked by a single-shot CLI process right before exit so
     /// the OS reclaims their pages in bulk instead of running millions of recursive `free()` calls
     /// (PB21 Phase 1). `None` in every library call, test, debug build (unless `TSUZURI_FAST_EXIT=1`),
@@ -473,6 +498,12 @@ pub(crate) fn commit_parsed_program(
         }
         state.parsed_program_bytes += new_len;
     });
+}
+
+/// Whether the process keeps an analysis that can answer a later one of the same sources
+/// (PB11). False in a process that does not stay.
+pub(crate) fn holds_analysis_snapshot() -> bool {
+    with(|state| !state.analysis_snapshots.is_empty()).unwrap_or(false)
 }
 
 pub(crate) fn take_analysis_snapshot<T: 'static>(key: &[u8; 32]) -> Option<Box<T>> {

@@ -275,11 +275,10 @@ fn a_check_after_an_edit_of_the_root_reuses_the_summary() {
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     scratch.write("app/Main.tz", &main_with("Sdk::Extra.reach 1 |> ignore"));
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
-    // An error is the one of the full analysis: its hints name candidates of the whole program.
+    // An error of an unresolved name is the one of the full analysis: its candidates are
+    // functions of the whole program. So is an error of the syntax.
     scratch.write("app/Main.tz", &MAIN.replace("Shapes.twice", "Shapes.twise"));
     assert_eq!(scratch.fails("E1002"), Ran::FullAfterSummary);
-    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: \"one\""));
-    assert_eq!(scratch.fails("E1003"), Ran::FullAfterSummary);
     scratch.write("app/Main.tz", &MAIN.replace("    0\n", "    0 +\n"));
     let (syntax, ran) = scratch.same(&["check", "."]);
     assert_eq!((syntax.status, ran), (Some(1), Ran::FullAfterSummary));
@@ -424,12 +423,14 @@ fn warnings_and_decisions_of_the_whole_program_are_those_of_the_full_analysis() 
     assert_eq!(scratch.fails("E1029"), Ran::FullAfterSummary);
 }
 
-/// A text of the dependency that spells a name of the root package could mean it.
+/// A text of the dependency that spells a name of the root package could mean it: a function
+/// that does stays with the functions that can name it, and a declaration outside the functions
+/// that does leaves nothing out (PB27 Phase 3).
 #[test]
-fn a_dependency_that_spells_a_name_of_the_root_is_analyzed_whole() {
+fn a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it() {
     let scratch = project("names");
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // A type of the root with the name of one of the dependency.
+    // A type of the root with the name of one that the dependency declares.
     scratch.write(
         "app/Main.tz",
         &format!("{MAIN}\nrecord Pair {{ one: i64 }}\n"),
@@ -438,12 +439,75 @@ fn a_dependency_that_spells_a_name_of_the_root_is_analyzed_whole() {
         scratch.checks(),
         (Ran::FullAfterSummary, Ran::FullAfterSummary)
     );
-    // A module of the root with the name of one of the dependency.
+    // A module of the root with the name of one of the dependency: only the body of
+    // `Extra.reach` spells it, and nothing names `reach`.
     scratch.write("app/Main.tz", MAIN);
     scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x\n");
-    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A body of the root decides what the function that spells the name means: an edit of it
+    // is still analyzed without the other functions.
+    scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x + 1\n");
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     fs::remove_file(scratch.path("app/Shapes.tz")).unwrap();
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A type of the root that the bodies of two functions of the dependency spell, in a string
+    // and in a comment: they stay, with `chain`, which can name one of them.
+    scratch.write(
+        "sdk/Words.tz",
+        "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + to_string x\n\ndef chain :: i64 -> string = \\x -> label x\n\ndef noted :: i64 -> i64 = \\x ->\n    // Marker\n    x\n\ndef apart :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        &format!("{MAIN}\nrecord Marker {{ value: i64 }}\n"),
+    );
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A constant of the dependency that can name such a function is read by functions that do
+    // not name the function: nothing is left out.
+    scratch.write(
+        "sdk/Words.tz",
+        "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + to_string x\n\nconst Width: i64 = 3\n\ninstance Display<Wrapped> {\n    fn display wrapped = label wrapped.value\n}\n\nrecord Wrapped { value: i64 }\n",
+    );
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+}
+
+/// PB27 Phase 4: an error in a source of the root package is reported from the analysis without
+/// the functions that the summary leaves out, unless its candidates come from the functions of
+/// the whole program.
+#[test]
+fn errors_of_the_root_are_those_of_the_full_analysis() {
+    let scratch = project("errors");
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    // A type error in a body of the root, as text and as JSON.
+    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: \"one\""));
+    assert_eq!(scratch.fails("E1003"), Ran::Reduced);
+    let (json, ran) = scratch.same(&["check", ".", "--json"]);
+    assert_eq!((json.status, ran), (Some(1), Ran::Reduced));
+    // Several errors at once, one of them of the ownership check.
+    scratch.write(
+        "app/Main.tz",
+        &main_with("let first = Sdk::Held.open 1\n    let second = first\n    let third = first\n    let wrong: string = 1"),
+    );
+    let (several, ran) = scratch.same(&["check", "."]);
+    assert_eq!((several.status, ran), (Some(1), Ran::Reduced));
+    // The summary is still the one of the dependency: the corrected root is analyzed with it.
+    scratch.write("app/Main.tz", MAIN);
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // An unresolved value, an unresolved member of a module and a typed hole name candidates
+    // among the functions of the whole program, whether the reduced analysis finds one or not.
+    for (line, code) in [
+        ("lonly 1 |> ignore", "E1002"),
+        ("Sdk::Extra.lonly 1 |> ignore", "E1002"),
+        ("let hole: i64 = ?", "E1030"),
+    ] {
+        scratch.write("app/Main.tz", &main_with(line));
+        assert_eq!(scratch.fails(code), Ran::FullAfterSummary, "{line}");
+    }
+    // An error with one of them is reported whole by the full analysis.
+    scratch.write(
+        "app/Main.tz",
+        &main_with("let wrong: string = 1\n    lonly 1 |> ignore"),
+    );
+    assert_eq!(scratch.fails("E1003"), Ran::FullAfterSummary);
 }
 
 /// The commands that read more than the diagnostics analyze the whole program, with the same

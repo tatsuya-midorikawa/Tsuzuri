@@ -375,6 +375,7 @@ fn kg_build(arguments: &KgArguments) -> Result<u8, Diagnostic> {
                 driver::AnalysisKind::Tests,
                 plan,
                 tsuzuri::check::contracts::ContractMode::Check,
+                false,
             );
             let pending = pending.expect("a build plan captures");
             match analysis {
