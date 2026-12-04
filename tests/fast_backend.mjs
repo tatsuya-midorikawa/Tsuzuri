@@ -813,8 +813,8 @@ function projects() {
 // (docs/language.md, 構造体の値渡しと値返し: `--backend llvm` builds them). The projects below hold such externs. Their
 // fast build must either succeed like any other project or be E2002 for exactly this reason; any other failure, and
 // this failure in any other project, is still a difference.
-const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value"]);
-const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a byval or sret (?:argument of a call|parameter) of an external function)|merge the Windows trap\/domain C runtime into a single COFF object)/;
+const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value", "fixtures/com_objects"]);
+const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a (?:byval or sret (?:argument of a call|parameter) of an external function|call through a pointer with a byval or sret argument))|merge the Windows trap\/domain C runtime into a single COFF object)/;
 const refusedByValue = (name, stderr) =>
   (BY_VALUE_RECORDS.has(name) || (windows && stderr.includes("merge the Windows trap/domain C runtime")))
   && BY_VALUE_REFUSAL.test(stderr.trim().split("\n")[0]);
