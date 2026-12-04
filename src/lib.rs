@@ -13,6 +13,7 @@ pub mod app_bundle;
 #[cfg(feature = "fast-backend")]
 pub mod backend;
 pub mod bindgen;
+pub mod bindgen_winmd;
 pub mod bindings;
 mod bundle_identity;
 pub mod cache;
@@ -73,6 +74,7 @@ pub mod target;
 pub mod timings;
 pub mod trap;
 pub mod watch;
+pub mod winmd;
 #[doc(hidden)]
 pub mod winres;
 

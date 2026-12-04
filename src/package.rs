@@ -292,6 +292,9 @@ pub struct Dependency {
     pub span: Span,
     /// `native = true`: the root package lets this dependency's `[native]` link inputs into the build.
     pub native: bool,
+    /// `trusted = true` (W27 Phase 3): the root package trusts this direct dependency's `extern`
+    /// declarations in `tsuzuri audit` (suppressing `W1010` for it).
+    pub trusted: bool,
     /// `capabilities = [...]`: what the declaring package lets this dependency use (E15).
     pub capabilities: Option<CapabilitySet>,
 }
@@ -1116,15 +1119,15 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 namespace(&key, key_span)?;
                 cursor.expect("{")?;
                 let (form, form_span) = cursor.key()?;
-                let (source, native, granted) = match form.as_str() {
+                let (source, native, trusted, granted) = match form.as_str() {
                     "path" => cursor.path_dependency()?,
                     "git" => {
-                        let (source, granted) = cursor.git_dependency()?;
-                        (source, false, granted)
+                        let (source, trusted, granted) = cursor.git_dependency()?;
+                        (source, false, trusted, granted)
                     }
                     "version" => {
-                        let (source, granted) = cursor.registry_dependency()?;
-                        (source, false, granted)
+                        let (source, trusted, granted) = cursor.registry_dependency()?;
+                        (source, false, trusted, granted)
                     }
                     "rev" | "branch" | "tag" => {
                         return Err(Diagnostic::of(
@@ -1148,6 +1151,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                             source,
                             span: cursor.since(key_span.start),
                             native,
+                            trusted,
                             capabilities: granted,
                         },
                     )
@@ -1921,12 +1925,23 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// The rest of `{ path = "...", native = true, capabilities = [...] }` after `path`, through `}`.
+    fn dependency_bool(&mut self, kind: DiagnosticKind, message: &str) -> Result<bool, Diagnostic> {
+        self.expect("=")?;
+        if self.take("true") {
+            Ok(true)
+        } else if self.take("false") {
+            Ok(false)
+        } else {
+            Err(self.error(kind, message))
+        }
+    }
+
+    /// The rest of `{ path = "...", native = true, trusted = true, capabilities = [...] }` after `path`, through `}`.
     fn path_dependency(
         &mut self,
-    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
+    ) -> Result<(DependencySource, bool, bool, Option<CapabilitySet>), Diagnostic> {
         const KEYS: &str =
-            "only the path, native, and capabilities keys are supported in a dependency";
+            "only the path, native, trusted, and capabilities keys are supported in a dependency";
         self.expect("=")?;
         let (path, path_span) = self.string()?;
         // Windows treats `/dir` and `C:dir` as non-absolute, but both escape the package root.
@@ -1942,46 +1957,48 @@ impl<'a> Line<'a> {
                 path_span,
             ));
         }
-        let mut native = false;
-        let mut capabilities = None;
-        if self.take(",") {
+        let mut native: Option<bool> = None;
+        let mut trusted: Option<bool> = None;
+        let mut capabilities: Option<CapabilitySet> = None;
+        while capabilities.is_none() && self.take(",") {
             let (key, key_span) = self.key()?;
             match key.as_str() {
                 "native" => {
-                    self.expect("=")?;
-                    native = if self.take("true") {
-                        true
-                    } else if self.take("false") {
-                        false
-                    } else {
-                        return Err(self.error(
-                            DiagnosticKind::InvalidDependencyNativeFlag,
-                            "native must be true or false",
+                    if native.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'native' in a dependency",
+                            key_span,
                         ));
-                    };
-                    // Only `capabilities` may follow `native`.
-                    if self.take(",") {
-                        let (key, key_span) = self.key()?;
-                        match key.as_str() {
-                            "capabilities" => capabilities = self.dependency_capabilities()?,
-                            "native" => {
-                                return Err(Diagnostic::of(
-                                    DiagnosticKind::DuplicateManifestKey,
-                                    "duplicate key 'native' in a dependency",
-                                    key_span,
-                                ));
-                            }
-                            _ => {
-                                return Err(Diagnostic::of(
-                                    DiagnosticKind::UnknownManifestKey,
-                                    KEYS,
-                                    key_span,
-                                ));
-                            }
-                        }
                     }
+                    native = Some(self.dependency_bool(
+                        DiagnosticKind::InvalidDependencyNativeFlag,
+                        "native must be true or false",
+                    )?);
                 }
-                "capabilities" => capabilities = self.dependency_capabilities()?,
+                "trusted" => {
+                    if trusted.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'trusted' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    trusted = Some(self.dependency_bool(
+                        DiagnosticKind::InvalidDependencyTrustedFlag,
+                        "trusted must be true or false",
+                    )?);
+                }
+                "capabilities" => {
+                    if capabilities.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'capabilities' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    capabilities = self.dependency_capabilities()?;
+                }
                 _ => {
                     return Err(Diagnostic::of(
                         DiagnosticKind::UnknownManifestKey,
@@ -1992,13 +2009,18 @@ impl<'a> Line<'a> {
             }
         }
         self.expect("}")?;
-        Ok((DependencySource::Path(path.into()), native, capabilities))
+        Ok((
+            DependencySource::Path(path.into()),
+            native.unwrap_or(false),
+            trusted.unwrap_or(false),
+            capabilities,
+        ))
     }
 
-    /// The rest of `{ version = "1.2.3", capabilities = [...] }` after `version`, through `}`.
+    /// The rest of `{ version = "1.2.3", trusted = true, capabilities = [...] }` after `version`, through `}`.
     fn registry_dependency(
         &mut self,
-    ) -> Result<(DependencySource, Option<CapabilitySet>), Diagnostic> {
+    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
         if !self.take("=") {
             return Err(self.error(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM));
         }
@@ -2010,33 +2032,62 @@ impl<'a> Line<'a> {
                 span,
             )
         })?;
-        let capabilities =
-            self.trailing_capabilities(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM)?;
+        let (trusted, capabilities) =
+            self.trailing_remote_options(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM)?;
         if !self.take("}") {
             return Err(self.error(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM));
         }
-        Ok((DependencySource::Registry(version), capabilities))
+        Ok((DependencySource::Registry(version), trusted, capabilities))
     }
 
-    /// The optional `, capabilities = [...]` of a git or registry dependency; any other key is
-    /// the dependency form's error.
-    fn trailing_capabilities(
+    /// Optional `, capabilities = [...]` and `, trusted = true|false` on a git or registry
+    /// dependency; any other key is the dependency form's error.
+    fn trailing_remote_options(
         &mut self,
         kind: DiagnosticKind,
         form: &str,
-    ) -> Result<Option<CapabilitySet>, Diagnostic> {
-        if !self.take(",") {
-            return Ok(None);
+    ) -> Result<(bool, Option<CapabilitySet>), Diagnostic> {
+        let mut trusted: Option<bool> = None;
+        let mut capabilities: Option<CapabilitySet> = None;
+        while capabilities.is_none() && self.take(",") {
+            let (key, key_span) = match self.key() {
+                Ok(pair) => pair,
+                Err(_) => return Err(self.error(kind, form)),
+            };
+            match key.as_str() {
+                "capabilities" => {
+                    if capabilities.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'capabilities' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    capabilities = self.dependency_capabilities()?;
+                }
+                "trusted" => {
+                    if trusted.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'trusted' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    trusted = Some(self.dependency_bool(
+                        DiagnosticKind::InvalidDependencyTrustedFlag,
+                        "trusted must be true or false",
+                    )?);
+                }
+                _ => return Err(Diagnostic::of(kind, form, key_span)),
+            }
         }
-        match self.key() {
-            Ok((key, _)) if key == "capabilities" => self.dependency_capabilities(),
-            Ok((_, span)) => Err(Diagnostic::of(kind, form, span)),
-            Err(_) => Err(self.error(kind, form)),
-        }
+        Ok((trusted.unwrap_or(false), capabilities))
     }
 
-    /// The rest of `{ git = "<url>", rev = "<commit>", capabilities = [...] }` after `git`, through `}`.
-    fn git_dependency(&mut self) -> Result<(DependencySource, Option<CapabilitySet>), Diagnostic> {
+    /// The rest of `{ git = "<url>", rev = "<commit>", trusted = true, capabilities = [...] }` after `git`, through `}`.
+    fn git_dependency(
+        &mut self,
+    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
         let kind = DiagnosticKind::InvalidGitDependency;
         if !self.take("=") {
             return Err(self.error(kind, GIT_FORM));
@@ -2060,11 +2111,11 @@ impl<'a> Line<'a> {
         if !valid_rev(&rev) {
             return Err(Diagnostic::of(kind, GIT_REV_RULE, rev_span));
         }
-        let capabilities = self.trailing_capabilities(kind, GIT_FORM)?;
+        let (trusted, capabilities) = self.trailing_remote_options(kind, GIT_FORM)?;
         if !self.take("}") {
             return Err(self.error(kind, GIT_FORM));
         }
-        Ok((DependencySource::Git { url, rev }, capabilities))
+        Ok((DependencySource::Git { url, rev }, trusted, capabilities))
     }
 }
 
@@ -2626,7 +2677,7 @@ mod tests {
             ("a = { path = \"a\", native }", "expected '='"),
             (
                 "a = { path = \"a\", link = true }",
-                "only the path, native, and capabilities keys are supported in a dependency",
+                "only the path, native, trusted, and capabilities keys are supported in a dependency",
             ),
             ("a = { path = \"a\", native = true", "expected '}'"),
             (
@@ -2635,7 +2686,7 @@ mod tests {
             ),
             (
                 "a = { path = \"a\", native = true, capabilities_extra = [\"ffi\"] }",
-                "only the path, native, and capabilities keys are supported in a dependency",
+                "only the path, native, trusted, and capabilities keys are supported in a dependency",
             ),
         ] {
             let error =

@@ -145,7 +145,7 @@
 
 ## 対象外
 
-- `INVALID_HANDLE_VALUE`（`-1`）など `NULL` 以外のセンチネル値（API ごとに異なるため [W27](../W27-win32-package-from-winmd.md) で扱う）。
+- `INVALID_HANDLE_VALUE`（`-1`）など `NULL` 以外のセンチネル値（API ごとに異なるため [W27](W27-win32-package-from-winmd.md) で扱う）。
 - `export def` での `Maybe<H>` 対応（[NS02](../NS02-export-and-bindings-nullable.md)）。
 
 ## 決定事項

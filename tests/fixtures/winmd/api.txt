@@ -1,0 +1,23 @@
+# Synthetic Win32 API allowlist for tests/fixtures/winmd/Fixture.winmd (W27).
+RegisterClassExW
+CreateWindowExW
+GetWindowTextW
+GetWindowTextA
+CreateFileW
+GetModuleHandleW
+PtInRect
+RawPtrApi
+AliasedCall
+SetCallback
+ShowWindow
+ReadPacked
+TouchNmhdr
+UseUnion
+UseArchOnly
+SumSlice
+HDC
+MINI_FONT
+ISampleChild
+SampleCoclass
+WM_*
+SAMPLE_TEXT

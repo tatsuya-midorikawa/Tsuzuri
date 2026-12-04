@@ -229,7 +229,7 @@ OS がスロット `s` を呼ぶと、コンパイラが生成した thunk が�
 
 ## 他チケットへ提供するインターフェース
 
-- [W27](../W27-win32-package-from-winmd.md): 生成器は `I.Methods` を生成しない（コンパイラが interface の宣言から作る）。シンクの interface（`IFileDialogEvents` など）も `extern interface` として生成すれば、そのまま `Com.object` に使える。
+- [W27](W27-win32-package-from-winmd.md): 生成器は `I.Methods` を生成しない（コンパイラが interface の宣言から作る）。シンクの interface（`IFileDialogEvents` など）も `extern interface` として生成すれば、そのまま `Com.object` に使える。
 - [W30](W30-windows-hardening.md): vtable の項目（thunk と `IUnknown` の入口）は定数に置かれる関数のアドレスなので、CFG の表（`cfguard` の module flag）を有効にすれば LLVM が有効な呼び先に載せる。
 
 ## 実装手順

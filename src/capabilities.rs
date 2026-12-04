@@ -160,6 +160,8 @@ pub struct Policy {
     pub edges: Vec<Edge>,
     /// The root is `None`. Every package has `ALL` when the policy is not enforced.
     pub effective: BTreeMap<Option<PackageId>, CapabilitySet>,
+    /// Direct dependencies that the root manifest marked `trusted = true` (W27 Phase 3).
+    pub trusted_dependencies: BTreeSet<PackageId>,
 }
 
 /// The first limit that leaves a capability out of a package.
@@ -269,11 +271,23 @@ impl Policy {
         infos.sort_by(|left, right| {
             (!left.root, &left.name, &left.owner).cmp(&(!right.root, &right.name, &right.owner))
         });
+        let mut trusted_dependencies = BTreeSet::new();
+        for (name, child_root) in &root_package.dependency_roots {
+            if manifest
+                .dependencies
+                .get(name)
+                .is_some_and(|dependency| dependency.trusted)
+                && let Some(child) = by_root.get(child_root.as_path())
+            {
+                trusted_dependencies.insert(child.id.clone());
+            }
+        }
         Some(Policy {
             enforced,
             packages: infos,
             edges,
             effective,
+            trusted_dependencies,
         })
     }
 
@@ -1561,11 +1575,28 @@ pub fn denied(analysis: &Analysis, policy: &Policy) -> Vec<Diagnostic> {
 /// `W1010` at each extern function without `@trusted` that a function which is not extern
 /// names; `root_only` keeps those that the root package declares.
 pub fn untrusted_externs(analysis: &Analysis, root_only: bool) -> Vec<Diagnostic> {
+    untrusted_externs_with_policy(analysis, None, root_only)
+}
+
+/// Like [`untrusted_externs`], skipping `W1010` for externs owned by a direct dependency that
+/// the root manifest marked `trusted = true` (W27 Phase 3).
+pub fn untrusted_externs_with_policy(
+    analysis: &Analysis,
+    policy: Option<&Policy>,
+    root_only: bool,
+) -> Vec<Diagnostic> {
     analysis
         .externs
         .iter()
         .filter(|extern_use| {
+            let dependency_trusted = policy.is_some_and(|policy| {
+                extern_use
+                    .package
+                    .as_ref()
+                    .is_some_and(|id| policy.trusted_dependencies.contains(id))
+            });
             extern_use.trusted.is_none()
+                && !dependency_trusted
                 && !extern_use.uses.is_empty()
                 && (!root_only || extern_use.package.is_none())
         })
@@ -1634,6 +1665,9 @@ pub struct ExternReport {
     pub line: usize,
     pub column: usize,
     pub trusted: Option<u8>,
+    /// True when the declaration has no `@trusted` attribute of its own but its owning package is
+    /// a direct dependency marked `trusted = true` in the root manifest (W27 Phase 3).
+    pub dependency_trusted: bool,
     pub link: Option<String>,
     pub framework: Option<String>,
     pub weak: bool,
@@ -1767,11 +1801,18 @@ impl Report {
             (None, Some(policy)) => policy.name(&None),
             (None, None) => root.to_owned(),
         };
-        let externs = analysis
+        let externs: Vec<ExternReport> = analysis
             .externs
             .iter()
             .map(|extern_use| {
                 let (path, line, column) = place(extern_use.span);
+                let dependency_trusted = extern_use.trusted.is_none()
+                    && policy.is_some_and(|policy| {
+                        extern_use
+                            .package
+                            .as_ref()
+                            .is_some_and(|id| policy.trusted_dependencies.contains(id))
+                    });
                 ExternReport {
                     owner: extern_use.package.clone(),
                     package: name_of(&extern_use.package),
@@ -1783,6 +1824,7 @@ impl Report {
                     line,
                     column,
                     trusted: extern_use.trusted,
+                    dependency_trusted,
                     link: extern_use.link.clone(),
                     framework: extern_use.framework.clone(),
                     weak: extern_use.weak,
@@ -1790,10 +1832,13 @@ impl Report {
                 }
             })
             .collect();
-        let untrusted_externs = analysis
-            .externs
+        let untrusted_externs = externs
             .iter()
-            .filter(|extern_use| extern_use.trusted.is_none() && !extern_use.uses.is_empty())
+            .filter(|extern_report| {
+                extern_report.trusted.is_none()
+                    && !extern_report.dependency_trusted
+                    && extern_report.used > 0
+            })
             .count();
         let (root, version) = packages
             .first()
@@ -1903,19 +1948,22 @@ impl Report {
             } else {
                 let trusted = externs
                     .iter()
-                    .filter(|extern_report| extern_report.trusted.is_some())
+                    .filter(|extern_report| {
+                        extern_report.trusted.is_some() || extern_report.dependency_trusted
+                    })
                     .count();
                 out.push_str(&format!(
                     "  externs: {} ({trusted} trusted)\n",
                     externs.len()
                 ));
                 for extern_report in externs {
-                    let trust = match extern_report.trusted {
-                        None => "untrusted".to_owned(),
-                        Some(bits) => std::iter::once("trusted")
+                    let trust = match (extern_report.trusted, extern_report.dependency_trusted) {
+                        (Some(bits), _) => std::iter::once("trusted")
                             .chain(properties(bits))
                             .collect::<Vec<_>>()
                             .join(" "),
+                        (None, true) => "trusted (dependency)".to_owned(),
+                        (None, false) => "untrusted".to_owned(),
                     };
                     let target = match (extern_report.data, extern_report.view) {
                         (Some(access), _) => {
@@ -2056,14 +2104,18 @@ impl Report {
             } else {
                 ""
             };
+            let trusted_json = match (extern_report.trusted, extern_report.dependency_trusted) {
+                (Some(_), _) => "true",
+                (None, true) => "\"dependency\"",
+                (None, false) => "false",
+            };
             out.push_str(&format!(
-                "{{\"type\":\"extern\",\"package\":{},\"name\":{},\"symbol\":{symbol_and_view},\"path\":{},\"line\":{},\"column\":{},\"trusted\":{},\"properties\":{},\"used\":{}{link_json}{weak_json}}}\n",
+                "{{\"type\":\"extern\",\"package\":{},\"name\":{},\"symbol\":{symbol_and_view},\"path\":{},\"line\":{},\"column\":{},\"trusted\":{trusted_json},\"properties\":{},\"used\":{}{link_json}{weak_json}}}\n",
                 json_string(&extern_report.package),
                 json_string(&extern_report.name),
                 json_string(&extern_report.path),
                 extern_report.line,
                 extern_report.column,
-                extern_report.trusted.is_some(),
                 strings(properties(extern_report.trusted.unwrap_or(0)).collect()),
                 extern_report.used
             ));
