@@ -4138,7 +4138,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 						const cancel = progressToken.onCancellationRequested(() => controller.abort());
 						try {
 							// PB26: on macOS the build leaves its DWARF in the objects of the build cache, so no dsymutil runs.
-							const debugMap = (await compilerDebugMap(context, root)).build ? ['--debug-map'] : [];
+							const debugMap = await compilerDebugMap(context, root) ? ['--debug-map'] : [];
 							return await runCompiler(context, root, [...commandArguments('debug', root), ...debugMap, '--json'], {
 								signal: controller.signal, onOutput: text => output.append(text),
 							});

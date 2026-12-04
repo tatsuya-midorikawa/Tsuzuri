@@ -1434,52 +1434,25 @@ test("PB13 --lto thin", () => {
   }
 });
 
-// C21 (PB26): `test --index N -g -o PATH --debug-map` builds the runner of the test from units and links their objects from
-// the unit cache, as `build --debug-map` does (C19). `run -g -O0` builds the program that way by itself, so dsymutil runs
-// only for the frames of a trap (tests/trap_backtrace.rs compares those frames with the ones of a `.dwarf`).
-test("C21 debug map of test runners and run -g", () => {
+// C21 (PB26): `run -g -O0` builds the program from units and links their objects from the unit cache, as `build
+// --debug-map` does (C19), so dsymutil runs only for the frames of a trap (tests/trap_backtrace.rs compares those frames
+// with the ones of a `.dwarf`): none for a program that does not trap, built or read from the whole-build cache. Without
+// the cache the build writes the `.dwarf`, as before.
+test("C21 run -g links from the unit cache", () => {
   const space = workspace();
-  const main = join(space.project, "Main.tz");
-  writeFileSync(main, `${readFileSync(main, "utf8")}\ntest "every module" =\n    let value = total 7\n    assert (value == value)\n`);
-  const runner = (args, { output = "runner", env = {}, success = true } = {}) => {
-    const out = join(space.directory, output);
-    const result = execute(compiler, ["test", space.project, "--index", "0", "-g", ...args, "-o", out, "--json"], { env: { ...space.env, ...env }, success });
-    return { result, out };
-  };
-  if (process.platform !== "darwin") {
-    assert.match(runner(["--debug-map"], { success: false }).result.stderr, /--debug-map requires a macOS executable \(--emit exe\)/);
-    return;
-  }
-  const dsymutil = process.env.TSUZURI_DSYMUTIL ?? "dsymutil";
-  const objects = (out) => [...execute(dsymutil, ["-s", out]).stdout.matchAll(/\(N_OSO\s*\).*'(.*)'$/gm)].map((match) => match[1]);
-  const sidecar = (out) => existsSync(`${out}.dwarf`);
-  space.compiled();
-  // Without TSUZURI_CODEGEN_UNITS the runner is built from units, and its debug map names entries of the unit cache.
-  const first = runner(["--debug-map"], { env: { TSUZURI_CODEGEN_UNITS: "single" } });
-  assert.ok(space.compiled().units.length > MODULES, "the runner is built from units");
-  assert.ok(!sidecar(first.out), "no .dwarf beside the runner");
-  const entries = new Set(space.unitEntries().map((entry) => join(realpathSync(entry), "artifact.o")));
-  const named = objects(first.out);
-  assert.ok(named.length > MODULES, `${named.length} objects in the debug map`);
-  for (const object of named) assert.ok(entries.has(object), `${object} is not an entry of the unit cache`);
-  assert.equal(execute(first.out, ["0"]).status, 0);
-  // A `.dwarf` of an earlier runner at the same path describes another executable: it goes. The units come from the cache.
-  assert.ok(sidecar(runner([]).out));
-  space.compiled();
-  assert.ok(!sidecar(runner(["--debug-map"]).out));
-  assert.equal(space.compiled().units.length, 0, "the units of the runner come from the cache");
-  // Above -O0 nothing is built from units: the runner writes the `.dwarf`, as without the option.
-  assert.ok(sidecar(runner(["-O1", "--debug-map"], { output: "optimized" }).out));
-
-  // `run -g -O0` links the program from the unit cache: no dsymutil for a program that does not trap, built or read
-  // from the whole-build cache. Without the cache the build writes the `.dwarf`, as before.
   const ran = (args = []) => {
-    const result = execute(compiler, ["run", space.project, "-O0", "-g", ...args], { env: { ...space.env, TSUZURI_TIME_PASSES: "1" }, input: "12345\n" });
+    const result = execute(compiler, ["run", space.project, "-O0", "-g", ...args], { env: { ...space.env, TSUZURI_CODEGEN_UNITS: "single", TSUZURI_TIME_PASSES: "1" }, input: "12345\n" });
     const report = JSON.parse(result.stderr.split(/\r?\n/).find((line) => line.startsWith('{"time_passes"')));
     assert.equal(result.stdout, expectedOutput(MODULES, "12345"));
     return report.phases.map((phase) => phase.name);
   };
+  if (process.platform !== "darwin") {
+    assert.ok(!ran().includes("tool.dsymutil"));
+    return;
+  }
+  space.compiled();
   for (const round of ["built", "cached"]) assert.ok(!ran().includes("tool.dsymutil"), `${round}: dsymutil ran`);
+  assert.ok(space.compiled().units.length > MODULES, "the program is built from units without TSUZURI_CODEGEN_UNITS");
   assert.ok(ran(["--no-cache"]).includes("tool.dsymutil"));
 });
 

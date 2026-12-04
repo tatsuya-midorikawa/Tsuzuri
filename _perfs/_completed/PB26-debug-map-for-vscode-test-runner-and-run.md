@@ -9,9 +9,9 @@
 | 依存 | [PB23](PB23-macos-debug-map-lazy-dwarf.md), [G16](../../_features/_completed/G16-debugger-experience.md), [PB12](PB12-test-bench-runner-incremental-cache.md) |
 | 後続 | – |
 | 関連 | [PB07](PB07-incremental-codegen.md) |
-| 状態 | done（Phase 1・2・3。2026-12-05） |
+| 状態 | done（Phase 1・3。Phase 2 は計測と実機の確認で見送り。2026-12-05） |
 | 起票 | 2026-12-03（PB23 の実装中に範囲を確認した。PB23 は `build` の `--debug-map` だけを実装し、既定の `.dwarf` の出力を変えていない） |
-| 承認 | Phase 1 は不要（拡張が自分で起動するビルドに PB23 の opt-in を使うだけで、利用者が見る成果物は `.tsuzuri/debug/` の中にある）。Phase 2 の D1（`test --index N -g -o` に `--debug-map` を受け付ける。D-55 の登録は PB23 の行に足す）と Phase 3 の D2（`run -g` がトラップしなかった実行で `dsymutil` を実行しない。出力は変わらない）は、利用者の常設の委任により 2026-12-04 に決定した（「決定事項」） |
+| 承認 | Phase 1 は不要（拡張が自分で起動するビルドに PB23 の opt-in を使うだけで、利用者が見る成果物は `.tsuzuri/debug/` の中にある）。Phase 2 の D1（`test --index N -g -o` に `--debug-map` を受け付ける。D-55 の登録は PB23 の行に足す）と Phase 3 の D2（`run -g` がトラップしなかった実行で `dsymutil` を実行しない。出力は変わらない）は、利用者の常設の委任により決定した（D1 は見送り、D2 は採用。「決定事項」） |
 | 改善する劣位 | PB23 の後も、macOS の次の経路は毎回 `dsymutil --flat` を実行する。① VS Code 拡張のデバッグ起動（`vsc/src/core.ts` の `lldbLaunch` が `target symbols add <program>.dwarf` を無条件に足すので、`--debug-map` のビルドを起動できない）。② `tsuzuri test --index N -g -o PATH`（`src/test_runner.rs` の `build_debug_runner`。`tests.dwarf` を書く）。③ `tsuzuri run -g`（一時ディレクトリに作った実行ファイルの `.dwarf` は、トラップの呼び出し履歴を `llvm-symbolizer` で解決するときにだけ読む。トラップしない実行では捨てる） |
 | 主な影響ファイル | `vsc/src/core.ts`, `vsc/src/workflow.ts`, `vsc/src/test/`, `src/test_runner.rs`, `src/driver.rs`, `src/main.rs`, `tests/debugger.mjs`, `tests/test_runner.rs`, `docs/language.md`, `docs/architecture.md`, `docs/benchmarks.md` |
 | 計測対象 | macOS の合成 200・1,000 モジュール（`benchmarks/build/generate.mjs`）と `examples/` で、① 拡張が起動する `build -g -O0` の 1 モジュール編集後の時間、② `test --index N -g -o` の時間、③ `run -g -O0` の時間。それぞれ `TSUZURI_TIME_PASSES=1` の `tool.dsymutil` と全体 |
@@ -27,7 +27,7 @@
 
 - 「現状」の 2・3 項（`lldbLaunch` が macOS で `target symbols add <program>.dwarf` を無条件に足す、`testRunnerFiles` が `<runner>.dwarf` を数える、`run -g` の `.dwarf` を読むのはトラップの後の `symbolize` だけ）は現在のコードと一致した。入力キャッシュの `run`（`diagnose_failed_cached_run`）は、`src/main.rs` の `can_use_input_cache` が macOS の `-g` を除くので、Phase 3 の対象にならない。
 - 未確認だった `llvm-symbolizer` の挙動を実機で確かめた（Homebrew の LLVM 21 の `llvm-symbolizer`、`build -O0 -g --debug-map --trap-info` の実行ファイル）。`--obj=<実行ファイル>` では、関数名はシンボル表から出るが、`FileName` は空、`Line` は 0 だった。同じ実行ファイルに `dsymutil --flat` を実行した `.dwarf` を渡すと、ファイルと列が出た。**`llvm-symbolizer` は debug map を読まない**ので、Phase 3 はトラップの後に `dsymutil` を実行する案（仕様の案）にした。
-- 仕様の Phase 2 は「PB12 の `<cache>/units/` の object から直接リンク」と書くが、`build_debug_runner` は codegen unit を使っていなかった（PB12 の unit の分割は、デバッグ用でないランナーが `TSUZURI_CODEGEN_UNITS` を指定されたときだけ）。そこで `--debug-map` のランナーは、`build --debug-map` と同じく自分で unit に分ける（引数に `-g`）。
+- 仕様の Phase 2 は「PB12 の `<cache>/units/` の object から直接リンク」と書くが、`build_debug_runner` は codegen unit を使っていなかった（PB12 の unit の分割は、デバッグ用でないランナーが `TSUZURI_CODEGEN_UNITS` を指定されたときだけ）。Phase 2 は自分で unit に分ける形で試作し、計測と確認の結果で見送った（D1）。
 - 進め方の 1 の基準（`tool.dsymutil` が 10% 未満の経路は実装しない）は、PB23 の S3 と同じく、`--debug-map` が含意する unit に分割した経路で判定した。分割しない既定の経路の割合は、Clang が全モジュールをコンパイルし直す時間が支配するので小さい（PB23 の表で 2.4〜7.1%）。下の「計測」の表に両方を載せた。
 
 ## 仕様
@@ -59,11 +59,12 @@
 
 ### 実装した内容
 
-- **Phase 1（VS Code 拡張）**: `vsc/src/core.ts` の `debugMapSupport` が `tsuzuri --help` の `--debug-map` の行を読み、旗の有無（`build`）と、その行に `test` の語があるか（`test`）を返す。`vsc/src/toolchain.ts` の `compilerDebugMap` は、macOS でだけ、コンパイラーのファイル（パス・更新時刻・大きさ）ごとに 1 回 `--help` を実行して結果を覚える。Debug Project（`debugConfiguration`）はビルドの引数に `--debug-map` を足し、テストのデバッグは `testDebugArguments` の引数 `debugMap` で足す。`lldbLaunch` は引数 `dwarf`（呼び出し側が `exists` で調べる `<program>.dwarf` の有無）が真のときだけ `target symbols add` を足す純粋な関数のまま。旗を知らない古いコンパイラーと、キャッシュに object を保持できず `.dwarf` を書いたビルドは、今までどおり `.dwarf` を読む。タスクの `tsuzuri: debug`（`commandArguments('debug')`）は変えていない（利用者の launch.json が `.dwarf` を読むことがあるため）。
-- **Phase 2（`test --index N -g -o PATH --debug-map`）**: `src/main.rs` が `test` にも旗を受け付け（誤りの文は `--debug-map is only valid with build or test`）、`BuildOptions::validate` の既存の検査（`-g`・macOS の実行ファイル）がそのまま働く。`build_debug_runner` の引数 `debug_map` が真で、macOS・`-O0`・`--backend llvm`・リンク入力なし・`Domain.run` なしのランナーは、`units::build_with_backend`（引数に `-g`）で unit に分け、`units::Built::cached` があればキャッシュの object でリンクして `dsymutil` を実行せず、同じパスの以前の `.dwarf` を `debug_map::publish_without_sidecar` で退避する。キャッシュに保持できない unit があれば一時ディレクトリの object でリンクして `dsymutil` を実行する。条件を満たさないランナーは従来と同じ 1 モジュールのビルド。
+- **Phase 1（VS Code 拡張）**: `vsc/src/core.ts` の `debugMapSupport` が `tsuzuri --help` に `--debug-map` の行があるかを返す。`vsc/src/toolchain.ts` の `compilerDebugMap` は、macOS でだけ、コンパイラーのファイル（パス・更新時刻・大きさ）ごとに 1 回 `--help` を実行して結果を覚える。Debug Project（`debugConfiguration`）はビルドの引数に `--debug-map` を足す。テストのデバッグは変えていない（Phase 2 を見送ったので、ランナーは `.dwarf` を書く）。`lldbLaunch` は引数 `dwarf`（呼び出し側が `exists` で調べる `<program>.dwarf` の有無）が真のときだけ `target symbols add` を足す純粋な関数のまま。旗を知らない古いコンパイラーと、キャッシュに object を保持できず `.dwarf` を書いたビルドは、今までどおり `.dwarf` を読む。タスクの `tsuzuri: debug`（`commandArguments('debug')`）は変えていない（利用者の launch.json が `.dwarf` を読むことがあるため）。
+- **Phase 2（`test --index N -g -o PATH`）は見送った**（D1）。試作（ランナーを unit に分けて unit の cache の object からリンクする）は編集後の時間を 0.52〜0.55 倍にしたが、その利得は unit への分割によるもので、`dsymutil` の割合は分割しない変更前のランナーで 2.5〜4.9%（進め方の 1 の 10% 未満）だった。分割すると、テストを呼ぶ `tsuzuri_test_run`（テストの宣言の行と列に呼び出しの位置を持つ）がテストの本体と別の compile unit に入り、1 行で書いたテストの行に列を指定した breakpoint（VS Code の統合テストが置くもの）を、LLDB は `tsuzuri_test_run` の側に置いて本体で止まらない（`.dwarf` を作った分割のランナーでも同じで、debug map の問題ではない）。CodeLLDB の LLDB 22 で確かめ、`target.inline-breakpoint-strategy always` でも変わらなかった。分割の置き場を直すチケットを [G62](../../_features/G62-split-debug-units-separate-entry-call-site.md) に起票し、Phase 2 はその後に見直す。
 - **Phase 3（`run -g`）**: `run_process` は、macOS の `-O0 -g` で `--backend llvm` の実行の `build_complete` に `debug_map` を渡す（旗は足さない）。トラップの報告を読んで呼び出し履歴を解決するときに `<実行ファイル>.dwarf` がなければ、`deferred_symbols` が `dsymutil --flat` で作ってから `llvm-symbolizer` に渡し、失敗すれば実行ファイル自体を渡す（関数名だけになる）。トラップしない実行は `dsymutil` を実行しない。全 unit をキャッシュに保持できない実行（`--no-cache` など）は、PB23 と同じくビルドの中で `dsymutil` を実行する。`-O1` 以上と `--backend fast` は `debug_map` を渡さないので、ビルドと鍵は変わらない。
 - **同梱ツールチェーンでの PB23 の不具合の修正**: PB23 の `--debug-map` は unit の cache の `<cache>/units/<鍵>/artifact`（拡張子なし）をリンクに渡していた。Apple の Clang は内容で object を見分けるので通るが、同梱ツールチェーンの `tsuzuri-clang` はリンクを `zig cc` に渡し、`zig cc` は拡張子のない入力を `unrecognized file extension` で拒否する。PB26 で VS Code 拡張（同梱ツールチェーンを使う）が旗を付けると Debug Project のビルドが失敗することを、手元の統合テストで見つけた。`BuildCache::object_path` が項目の中に `artifact` のハードリンク `artifact.o` を作り（最初の呼び出しが作る。同じ inode なので内容と更新時刻は `artifact` と同じ）、`units::Built::cached` はそのパスを返す。debug map は `artifact.o` を名指し、項目が掃除されれば一緒に消える。ハードリンクを作れない環境では、その unit はキャッシュにないものとして扱われ、`.dwarf` を書く従来の経路になる。同梱ツールチェーン（zig のリンカー）の実行ファイルも debug map（`N_OSO`）を書くことを確かめた。
-- 変えていないもの: 既定の `build -g` の `.dwarf`、Mach-O 以外の `-g`、`--debug-map` のない `test --index N -g -o`、`-O1` 以上の `run -g`、`--emit app`・`shared`。
+- **既知の制約（PB23 から）**: codegen unit に分けた `-g` のビルドでは、入口の C の `main` が `main` 関数を呼ぶ位置（`def main` の行と列）と `main` の本体が別の compile unit に入る。本体を同じ行に書いた `main` の行に列を指定した breakpoint は、LLDB では入口に置かれる（`build --debug-map` で `main + 8 at Main.tz:3:5`、分けないビルドでは `Main.main + 36 at Main.tz:3:34`。CodeLLDB の LLDB で確かめた）。行だけの breakpoint は変わらない。Phase 1 で拡張の Debug Project がこの形になるので、`docs/language.md`・Reference・`vsc/CHANGELOG.md` に書き、修正は G62 に起票した。
+- 変えていないもの: 既定の `build -g` の `.dwarf`、Mach-O 以外の `-g`、`test --index N -g -o`、`-O1` 以上の `run -g`、`--emit app`・`shared`。
 
 ### 計測
 
@@ -88,7 +89,7 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 | 1,000 | ③ 変更前・`TSUZURI_CODEGEN_UNITS=split` | 23,833 | 2,042 | 13,713 | 836 | 6.1% | 0.62 |
 | 1,000 | ③ 変更後 | 21,121 | 0 | 13,119 | 0 | – | 0.59 |
 
-- 受け入れ条件の「1,000 モジュールの 1 モジュール編集後に `tool.dsymutil` が実行されない」は 3 経路とも満たした（③ はトラップしない実行）。
+- ② は見送った Phase 2 の試作の値である（出荷していない）。受け入れ条件の「1,000 モジュールの 1 モジュール編集後に `tool.dsymutil` が実行されない」は、出荷した ① と ③ で満たした（③ はトラップしない実行）。
 - 編集後の total は、今の経路（拡張とランナーと `run` が既定で使う、分割しないビルド）の 0.52〜0.63 倍になった。利得の大半は unit への分割と unit の cache の再利用（編集したモジュールの unit だけを Clang がコンパイルする）で、`dsymutil` を省いた分はその残りである。分割した変更前の経路と比べると、① は 0.77〜0.82 倍、③ は 0.95〜0.96 倍だった。③ は `run` が分割したビルドでも whole-build cache の外れる編集のたびに `dsymutil` を実行していたが、この負荷では `dsymutil` が短く（1,000 モジュールで 836 ms）、差は揺れの範囲に近い。
 - 分割しない変更前の経路の `dsymutil` の割合は 1.9〜4.9% で、進め方の 1 の 10% に届かない。分割した経路では 13.8〜15.0%（1,000 モジュールの ③ は 6.1%）だった。D4 のとおり、`--debug-map` は分割を含意するので、分割した経路で判定した。② には分割した変更前の経路がない（ランナーは codegen unit を使っていなかった）が、編集後の total は 0.52〜0.55 倍になった。
 - 初回のビルドは、unit をすべてコンパイルするので、どの経路もほぼ同じだった（② の 200 モジュールは変更後が 1.09 倍で、unit の Clang のジョブの固定費による）。
@@ -102,14 +103,14 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 
 ### 変更したファイル
 
-- 実装: `src/main.rs`, `src/test_runner.rs`, `src/driver.rs`, `src/cache.rs`, `src/driver/units.rs`, `vsc/src/core.ts`, `vsc/src/toolchain.ts`, `vsc/src/workflow.ts`, `vsc/src/testing.ts`
-- テスト: `tests/codegen_units.mjs`（C21）, `tests/debugger.mjs`, `tests/trap_backtrace.rs`, `vsc/src/test/core.test.ts`, `vsc/src/test/extension.test.ts`
-- 文書: `docs/language.md`, `docs/language/01-overview-and-declarations.md`, `docs/architecture.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/03-frontend-and-types.md`, `docs/benchmarks.md`, `README.md`, `_features/GUIDE.md`（D-55）, `_perfs/README.md`, `vsc/CHANGELOG.md`, `vsc/Development.md`。`Tsuzuri-Reference` は `docs/compiler/debugging.md`・`options.md`・`cli.md`。
+- 実装: `src/driver.rs`, `src/cache.rs`, `src/driver/units.rs`, `vsc/src/core.ts`, `vsc/src/toolchain.ts`, `vsc/src/workflow.ts`, `vsc/src/testing.ts`
+- テスト: `tests/codegen_units.mjs`（C19 の名前、C21）, `tests/trap_backtrace.rs`, `src/cache.rs` の単体テスト, `vsc/src/test/core.test.ts`, `vsc/src/test/extension.test.ts`
+- 文書: `docs/language.md`, `docs/language/01-overview-and-declarations.md`, `docs/architecture.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/03-frontend-and-types.md`, `docs/benchmarks.md`, `README.md`, `_features/GUIDE.md`（D-55）, `_perfs/README.md`, `_features/README.md` と `_features/G62-split-debug-units-separate-entry-call-site.md`（起票）, `vsc/CHANGELOG.md`, `vsc/Development.md`。`Tsuzuri-Reference` は `docs/compiler/debugging.md`・`options.md`・`cli.md`。
 
 ## 決定事項
 
-- **D1（Phase 2。委任で決定、2026-12-04）**: `test --index N -g -o PATH` に `--debug-map` を受け付ける。環境変数でなく旗にした理由は PB23 の D1 と同じ（成果物の集合が変わるので、`.dwarf` を読まないと決めた呼び出し側だけが付ける）。誤りの文と kind は `build` と共有し（`-g` なし・macOS 以外は `option_requires_build`、`build`・`test` 以外は `option_invalid_for_command`）、新しい診断コードは足さない。デバッグ用のランナーには whole-build cache がないので、`objects` の記録は持たない（毎回リンクし、unit の object だけを再利用する）。
+- **D1（Phase 2。委任で決定、2026-12-05）**: `test --index N -g -o PATH` に `--debug-map` を受け付ける案は見送った。分割しないランナーでは `dsymutil` の割合が 10% に届かず（進め方の 1）、分割すると 1 行のテストの列の breakpoint が本体に置かれなくなる（「実装した内容」）。G62 で `tsuzuri_test_run` を本体と同じ unit に置けるようになった後に見直す。
 - **D2（Phase 3。委任で決定、2026-12-04）**: `run -g` は旗を足さず、macOS の `-O0` で `--backend llvm` の実行を `--debug-map` と同じ形にビルドし、`dsymutil` をトラップの後へ遅らせる。`run` の `.dwarf` は一時ディレクトリにあり、読むのはトラップの後の `symbolize` だけなので、利用者から見える成果物は変わらない。`E2005` の診断と呼び出し履歴の出力は `.dwarf` のビルドと同じ（`tests/trap_backtrace.rs` で、人の読む形はバイト単位、JSON はアドレスを除いて比べた）。変わるのは、(a) この形の実行のビルドキャッシュの鍵（`debug_map` を含む。更新の後の初回だけ外れる）と、(b) `dsymutil` が使えない環境でのトラップの報告（従来はビルドが `dsymutil` の誤りで止まった。今は実行され、呼び出し履歴は関数名だけになる）。`--backend fast` は、DWARF を持つ unit の object の検証がないので対象にしなかった。
-- **D3（Phase 1。実装で決定）**: 拡張の旗の判定は `tsuzuri --help` の `--debug-map` の行で行い、ランナーへの対応はその行の `test` の語で見分ける（PB23 のコンパイラーは `build` にしか旗を受け付けない）。コンパイラーの版の比較は、`compilerPath` に任意の開発用のコンパイラーを指定できるので使わない。
+- **D3（Phase 1。実装で決定）**: 拡張の旗の判定は `tsuzuri --help` の `--debug-map` の行で行う。コンパイラーの版の比較は、`compilerPath` に任意の開発用のコンパイラーを指定できるので使わない。
 - **D5（同梱ツールチェーンへの対応。実装で決定）**: unit の cache の項目の名前（`artifact`）とキャッシュの形式は変えず、リンクに渡す名前だけを `.o` のハードリンクにした。シンボリックリンクにしなかったのは、パスを `lstat` で読む道具が更新時刻を取り違えないようにするため。PB23 の不具合の修正は、この PR の検証（VS Code の統合テスト）に必須で、変更が `src/cache.rs` と `src/driver/units.rs` の数行に収まるので、同じ PR に入れた。
-- **D4（計測の基準。実装で決定）**: 進め方の 1 の 10% の基準は、PB23 の S3 と同じく unit に分割した経路で判定した（「着手前のレビュー」）。
+- **D4（計測の基準。実装で決定）**: 進め方の 1 の 10% の基準は、PB23 の S3 と同じく、`--debug-map` が含意する unit に分割した経路で判定した（「着手前のレビュー」）。① と ③ には分割した変更前の経路があり 13.8〜15.0%（1,000 モジュールの ③ は 6.1%）、② には無い（ランナーは分割していなかった）ので、分割しない経路の 2.5〜4.9% で判定して見送った。

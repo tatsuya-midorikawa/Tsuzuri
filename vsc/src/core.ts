@@ -861,20 +861,18 @@ export function testRunnerFiles(runner: string): string[] {
 	return files;
 }
 
-/** The compiler arguments that build test `index` of `root` for a debugger without running it. With `debugMap`
- * (PB26), a macOS runner leaves its DWARF in the objects that the build cache keeps, and no `.dwarf` is written. */
-export function testDebugArguments(root: string, index: number, run: string, debugMap: boolean, platform: string = process.platform): string[] {
-	return ['test', root, '--index', String(index), '-g', ...(debugMap ? ['--debug-map'] : []), '-o', testRunnerPath(root, run, platform), '--json'];
+/** The compiler arguments that build test `index` of `root` for a debugger without running it. */
+export function testDebugArguments(root: string, index: number, run: string, platform: string = process.platform): string[] {
+	return ['test', root, '--index', String(index), '-g', '-o', testRunnerPath(root, run, platform), '--json'];
 }
 
 /**
  * Whether the compiler whose `tsuzuri --help` is `help` builds with `--debug-map` (PB23): a macOS `-g` build that
- * leaves its DWARF in the objects of the build cache, so that no `dsymutil` runs. `test` says whether the runner of
- * a test takes it too (PB26). An older compiler lists no such option, and its builds keep the `.dwarf`.
+ * leaves its DWARF in the objects of the build cache, so that no `dsymutil` runs (PB26). An older compiler lists no
+ * such option, and its builds keep the `.dwarf`.
  */
-export function debugMapSupport(help: string): { build: boolean; test: boolean } {
-	const line = help.split(/\r?\n/).find(text => /^\s*--debug-map\b/.test(text));
-	return { build: line !== undefined, test: line !== undefined && /\btest\b/.test(line) };
+export function debugMapSupport(help: string): boolean {
+	return help.split(/\r?\n/).some(text => /^\s*--debug-map\b/.test(text));
 }
 
 export function outputPath(root: string, action: Action): string {

@@ -303,12 +303,12 @@ Build options:
                            for the project
     -g, --debug-info        Emit source-level DWARF debug information (Windows links with the
                             MSVC linker also emit CodeView and write OUTPUT.pdb with natvis views)
-    --debug-map            With -g for a macOS executable (build) or test runner (test --index N -g -o):
-                         build from codegen units and leave the DWARF in their objects, which the
-                         build cache keeps and the debug map of the executable names, so that
-                         dsymutil does not run and no OUTPUT.dwarf is written. A build that cannot
-                         keep every object there (above -O0, --no-cache, link inputs, a build that is
-                         not cut into units) writes OUTPUT.dwarf as it does without the option
+    --debug-map            With -g for a macOS executable (build only): build from codegen units and
+                         leave the DWARF in their objects, which the build cache keeps and the
+                         debug map of the executable names, so that dsymutil does not run and no
+                         OUTPUT.dwarf is written. A build that cannot keep every object there (above
+                         -O0, --no-cache, link inputs, a build that is not cut into units) writes
+                         OUTPUT.dwarf as it does without the option
     --deny-warnings        Fail check/build/run before code generation on warnings
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
     --warn canonical       Report W1007 at spellings that have a canonical form, with their rewrites
@@ -1678,10 +1678,10 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--strip is only valid with build",
         ));
     }
-    if debug_map && !matches!(action, Action::Build | Action::Test) {
+    if debug_map && action != Action::Build {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
-            "--debug-map is only valid with build or test",
+            "--debug-map is only valid with build",
         ));
     }
     if subsystem.is_some() && !matches!(action, Action::Build | Action::Run) {
@@ -2838,14 +2838,7 @@ fn debug_test(
         .output
         .as_ref()
         .expect("debugging a test requires output");
-    let runner = match driver::build_debug_runner(
-        module,
-        project,
-        options,
-        links,
-        output,
-        arguments.options.debug_map,
-    ) {
+    let runner = match driver::build_debug_runner(module, project, options, links, output) {
         Ok(runner) => runner,
         Err(error) => {
             let source = project.source_for(&error);
@@ -5875,50 +5868,13 @@ mod tests {
                 executable
             );
         }
-        for action in ["run", "check", "bench"] {
+        for action in ["run", "test", "check"] {
             assert_eq!(
                 parse(&[action, "Main.tz", "--debug-map"]).unwrap_err(),
-                "--debug-map is only valid with build or test"
+                "--debug-map is only valid with build"
             );
         }
-        // PB26: the runner of one test for a debugger (`test --index N -g -o PATH`) takes it as a build does.
-        let runner = |extra: &[&str]| {
-            let mut values = vec!["test", "Main.tz", "--debug-map"];
-            values.extend_from_slice(extra);
-            parse(&values)
-        };
-        if cfg!(target_os = "macos") {
-            assert!(
-                runner(&["--index", "0", "-g", "-o", "runner"])
-                    .unwrap()
-                    .options
-                    .debug_map
-            );
-            assert_eq!(
-                runner(&["-g"]).unwrap_err(),
-                "debugging a test needs both -g and -o with the runner's path"
-            );
-        } else {
-            assert_eq!(
-                runner(&["--index", "0", "-g", "-o", "runner"]).unwrap_err(),
-                executable
-            );
-        }
-        assert_eq!(
-            runner(&[]).unwrap_err(),
-            if cfg!(target_os = "macos") {
-                "--debug-map requires --debug-info (-g)"
-            } else {
-                executable
-            }
-        );
         assert!(HELP.contains("--debug-map"));
-        // The extension takes the option for a test runner from the line of the option (vsc `debugMapSupport`).
-        let line = HELP
-            .lines()
-            .find(|line| line.trim_start().starts_with("--debug-map"))
-            .unwrap();
-        assert!(line.contains("test"), "{line}");
         // The option is in the key of the build cache, and builds without it keep their keys.
         let options = BuildOptions {
             debug_map: true,

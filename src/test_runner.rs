@@ -443,17 +443,12 @@ pub struct DebugRunner {
 /// selects, with debug information, at `output`; on macOS the DWARF goes to `<output>.dwarf`, as
 /// for `build -g`. The runner holds only that test, so its argument is `0`. Like the C runtime,
 /// the runner's entry has no debug information, so stepping stays in Tsuzuri code.
-///
-/// With `debug_map` (`--debug-map`, PB26) a macOS `-O0` runner is built from codegen units and,
-/// when the unit cache keeps every object, linked from there, as `build --debug-map` does (PB23):
-/// its debug map names the objects, no dsymutil runs, and no `<output>.dwarf` is written.
 pub fn build_debug_runner(
     module: &CheckedModule,
     project: &Project,
     options: &TestOptions,
     links: &LinkInputs,
     output: &Path,
-    debug_map: bool,
 ) -> Result<DebugRunner, Diagnostic> {
     let [index] = options.indices[..] else {
         return Err(driver_error_of(
@@ -585,56 +580,9 @@ pub fn build_debug_runner(
     });
     let mut messages = Vec::new();
     let optimization = format!("-O{}", options.optimization);
-    let debug_clang_id = crate::cache::default_root()
-        .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
-    // PB26: the objects of codegen units, as `build --debug-map` links them (PB23). The units of a runner that the
-    // unit cache keeps (`cached`) are linked from there, and its debug map names them; others are linked from the
-    // temporary directory, and dsymutil writes the `.dwarf`. A runner with failure domains is one module, as a
-    // build with them is, and a link input may hold DWARF of its own that nothing keeps.
-    let units = if debug_map
-        && platform.mach_o()
-        && options.optimization == 0
-        && options.backend == Backend::Llvm
-        && links.is_empty()
-        && !text.contains(TRAP_RUNTIME_DECLARATION)
-    {
-        let names: std::collections::BTreeSet<&str> = module
-            .functions
-            .iter()
-            .map(|function| function.module.as_str())
-            .filter(|name| !name.starts_with('$'))
-            .collect();
-        let names: Vec<&str> = names.into_iter().collect();
-        let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", "-g", "-O0"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        args.push(crate::driver::UNROLL_REPORT_OFF.into());
-        args.extend(compile_args(platform, macos_choice));
-        args.extend(no_sdk_args(platform));
-        crate::driver::units::build_with_backend(
-            &text,
-            &names,
-            &temporary.path,
-            crate::driver::units::CompileBackend::Clang {
-                clang: tool("TSUZURI_CLANG", "clang"),
-                args,
-                hint: cross_hint(platform, "tests require LLVM/Clang 17+ or TSUZURI_CLANG"),
-                identity: debug_clang_id.as_ref(),
-            },
-            &mut messages,
-        )?
-    } else {
-        None
-    };
-    let linked_from_cache = units.as_ref().is_some_and(|built| built.cached.is_some());
-    let module_input = if let Some(built) = &units {
-        let objects = built.cached.as_ref().unwrap_or(&built.objects);
-        crate::driver::units::response_file(objects, &temporary.path)?
-    } else if options.backend == Backend::Fast {
+    if options.backend == Backend::Fast {
         // The runner's IR is translated in memory; only the C runtimes and the link run Clang.
         crate::driver::translate_fast(&text, platform, &object)?;
-        object.clone().into_os_string()
     } else {
         fs::write(&ir, text).map_err(|error| io_error("write test IR", &ir, error))?;
         let mut compile = Command::new(tool("TSUZURI_CLANG", "clang"));
@@ -654,8 +602,7 @@ pub fn build_debug_runner(
                 &cross_hint(platform, "tests require LLVM/Clang 17+ or TSUZURI_CLANG"),
             )?,
         );
-        object.clone().into_os_string()
-    };
+    }
     // The entry and the runtime have no debug information; `-g` only makes the link keep the
     // program's (and on Windows write the PDB).
     let mut link = Command::new(tool("TSUZURI_CLANG", "clang"));
@@ -673,6 +620,8 @@ pub fn build_debug_runner(
     let has_os = sources.iter().any(|(name, _)| *name == "os.c");
     let has_net = sources.iter().any(|(name, _)| *name == "net.c");
     let has_gpu = sources.iter().any(|(name, _)| *name == "gpu.c");
+    let debug_clang_id = crate::cache::default_root()
+        .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
     for (name, source) in sources {
         let stem = name.strip_suffix(".c").unwrap_or(name);
         let mut c_args: Vec<OsString> = ["-x", "c", "-std=c11", &optimization]
@@ -713,7 +662,7 @@ pub fn build_debug_runner(
         )?;
         link.arg(runtime);
     }
-    link.arg(&module_input).arg("-o").arg(&artifact);
+    link.arg(&object).arg("-o").arg(&artifact);
     if !platform.windows() {
         link.args(["-lm", "-pthread"]);
         // gpu.c loads a WebGPU or Vulkan library with dlopen, which older glibc keeps in libdl.
@@ -741,9 +690,7 @@ pub fn build_debug_runner(
         )?,
     );
     let staged = temporary.path.join("tests.dwarf");
-    // PB26: the debug map of a runner linked from the unit cache names the objects that hold its DWARF.
-    let dwarf_published = dwarf.as_ref().filter(|_| !linked_from_cache);
-    if dwarf_published.is_some() {
+    if dwarf.is_some() {
         let mut symbols = Command::new(tool("TSUZURI_DSYMUTIL", "dsymutil"));
         symbols.arg("--flat").arg(&artifact).arg("-o").arg(&staged);
         collect_message(
@@ -754,21 +701,12 @@ pub fn build_debug_runner(
             )?,
         );
     }
-    let sidecars: Vec<_> = dwarf_published
+    let sidecars: Vec<_> = dwarf
         .iter()
-        .map(|path| (&staged, *path))
+        .map(|path| (&staged, path))
         .chain(pdb.iter().map(|path| (&staged_pdb, path)))
         .collect();
-    match &dwarf {
-        // A `.dwarf` of an earlier runner at the same path describes another executable.
-        Some(stale) if linked_from_cache => {
-            debug_map::publish_without_sidecar(stale, &mut temporary, |temporary| {
-                publish_outputs(project, &artifact, output, &sidecars, temporary)
-            })?;
-        }
-        _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
-    }
-    crate::driver::units::remove_files(&temporary.path.join("units"));
+    publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?;
     temporary.close()?;
     let program = crate::cache::real_path(output)
         .map_err(|error| io_error("resolve test runner", output, error))?;

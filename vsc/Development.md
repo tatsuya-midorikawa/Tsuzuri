@@ -68,7 +68,7 @@ WASM のホスト実行・ブラウザーデバッグ、CLI の `test --target w
 
 F5 または **Tsuzuri: Debug Project** は `-O0 -g --trap-info` でビルドして CodeLLDB を起動します。
 ブレークポイント、ステップ、呼び出しスタック、ローカル変数、Watch、Debug Console、統合ターミナルが利用できます。
-macOS では、`tsuzuri --help` に `--debug-map` の行があるコンパイラーなら、デバッグのビルドとテストのデバッグのビルドに `--debug-map` を足し（PB26。`test` のランナーへの対応は、その行に `test` の語があるかで判定します）、`dsymutil` を実行しません。CodeLLDB は実行ファイルの debug map が名指すビルドキャッシュの object から DWARF を読みます。`.dwarf` があるとき（古いコンパイラー、またはキャッシュに object を保持できないビルド）だけ `target symbols add` で読み込みます。現状は DWARF に記録された低水準の型表示で、Tsuzuri 専用 pretty printer や完全な Tsuzuri 式評価はありません。
+macOS では、`tsuzuri --help` に `--debug-map` の行があるコンパイラーなら、デバッグのビルドに `--debug-map` を足し（PB26）、`dsymutil` を実行しません（テストのデバッグは `.dwarf` のまま）。CodeLLDB は実行ファイルの debug map が名指すビルドキャッシュの object から DWARF を読みます。`.dwarf` があるとき（古いコンパイラー、キャッシュに object を保持できないビルド、テストのランナー）だけ `target symbols add` で読み込みます。1 行で書いた `main` の行のインラインの breakpoint は、`main` を呼ぶ入口の位置に止まります（G62）。現状は DWARF に記録された低水準の型表示で、Tsuzuri 専用 pretty printer や完全な Tsuzuri 式評価はありません。
 テスト単体のソースデバッグは未対応です。Windows ARM64 はデバッグ開始時に非対応を説明し、通常の実行・テストは利用できます。
 必要な場合だけ launch.json で `type: "tsuzuri"`、`request: "launch"`、`project`、`args`、`env`、`stopOnEntry` を指定します。
 

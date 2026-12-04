@@ -91,23 +91,20 @@ test('debug launches load the LLDB formatters first and add macOS DWARF', () => 
 });
 
 test('debug builds use --debug-map only with a compiler whose help lists it', () => {
-	// The help of the compilers before PB23, of PB23 (build only), and of PB26 (build and test).
 	const before = '    -g, --debug-info        Emit source-level DWARF debug information\n    --deny-warnings        Fail\n';
-	const build = `${before}    --debug-map            With -g for a macOS executable (build only): build from codegen units and\n                         leave the DWARF in their objects\n`;
-	const both = `${before}    --debug-map            With -g for a macOS executable (build) or test runner (test --index N -g -o):\n                         build from codegen units\n`;
-	assert.deepEqual(debugMapSupport(''), { build: false, test: false });
-	assert.deepEqual(debugMapSupport(before), { build: false, test: false });
-	assert.deepEqual(debugMapSupport(build), { build: true, test: false });
-	assert.deepEqual(debugMapSupport(both.replaceAll('\n', '\r\n')), { build: true, test: true });
+	const after = `${before}    --debug-map            With -g for a macOS executable (build only): build from codegen units and\n                         leave the DWARF in their objects\n`;
+	assert.equal(debugMapSupport(''), false);
+	assert.equal(debugMapSupport(before), false);
+	assert.equal(debugMapSupport(after), true);
+	assert.equal(debugMapSupport(after.replaceAll('\n', '\r\n')), true);
 	// A mention of the option in another option's text is not the option.
-	assert.deepEqual(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), { build: false, test: false });
+	assert.equal(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), false);
 });
 
 test('debugging a test builds that test alone with debug information at a runner path of its own', () => {
 	const root = path.join(os.tmpdir(), 'space & quote\' project');
-	assert.deepEqual(testDebugArguments(root, 3, '42-1', false, 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
-	assert.equal(testDebugArguments(root, 0, '42-2', false, 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
-	assert.deepEqual(testDebugArguments(root, 3, '42-3', true, 'darwin'), ['test', root, '--index', '3', '-g', '--debug-map', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-3'), '--json']);
+	assert.deepEqual(testDebugArguments(root, 3, '42-1', 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
+	assert.equal(testDebugArguments(root, 0, '42-2', 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
 	// Concurrent debug runs never share a runner, and each run removes its runner and debug information.
 	assert.notEqual(testRunnerPath(root, '42-1', 'linux'), testRunnerPath(root, '42-2', 'linux'));
 	const linux = testRunnerPath(root, '42-1', 'linux');
