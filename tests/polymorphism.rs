@@ -1315,3 +1315,54 @@ fn the_build_merges_equal_generated_functions_only_where_one_module_is_optimized
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn the_size_levels_keep_the_worker_attribute_until_after_the_merge() {
+    // PB22: a lambda's worker that two calls name loses `alwaysinline` (`limit_worker_inlining`) and the one that a
+    // single call names keeps it until the merge has compared them, so the two workers of equal bodies stay apart in
+    // the paths whose emitter kept the attribute before PB22.
+    let directory = std::env::temp_dir().join(format!(
+        "tsuzuri-pb22-merge-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("Main.tz"),
+        "export def run :: i64 -> i64 = \\seed ->\n    \
+             let twice = \\x -> x\n    \
+             let once = \\y -> y\n    \
+             twice seed + twice (seed - 1) + once (seed - 2)\n",
+    )
+    .unwrap();
+    let lambdas = |arguments: &[&str]| {
+        let output = directory.join("out.ll");
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&directory)
+            .args(["--emit", "llvm", "--no-cache", "--no-kg"])
+            .args(arguments)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{arguments:?}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ir = std::fs::read_to_string(&output).unwrap();
+        assert!(!ir.contains(" alwaysinline"), "{arguments:?}\n{ir}");
+        definitions(&ir, "tz.fn.$lambda.")
+    };
+    for arguments in [
+        &["--trap-info", "-Os"][..],
+        &["--trap-info", "-Oz"],
+        &["--trap-mode", "return", "-Os"],
+        &["--trap-mode", "return", "-Oz"],
+    ] {
+        assert_eq!(lambdas(arguments), 2, "{arguments:?}");
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}

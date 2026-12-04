@@ -3957,16 +3957,36 @@ fn build_complete_keyed(
     // drop the unused ones; Mach-O subsections already allow it.
     let gc_sections =
         options.emit == Emit::Executable && options.target == Target::Native && !options.debug_info;
-    let want_suppress_closure_inlining = options.target == Target::Native
-        && !(options.emit == Emit::Header || options.emit.is_kernel())
-        && !matches!(
-            options.optimization,
-            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
-        );
-    let mut closure_inlining_suppressed = false;
+    // PB22: the emitter writes the text as the build hands it on. The attribute that forces known closures to
+    // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
+    // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
+    let finish = llvm::Finish {
+        suppress_closure_inlining: options.target == Target::Native
+            && !(options.emit == Emit::Header || options.emit.is_kernel())
+            && !matches!(
+                options.optimization,
+                OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+            ),
+        notes: llvm::WasmNotes {
+            simd128: options.target.is_wasm() && options.wasm_simd,
+            tail_call: options.target.is_wasm() && options.wasm_tail_call,
+        },
+    };
+    // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
+    // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,
+    // which `without_closure_inlining` leaves alone. PB15 merges the equal generated functions of a module that Clang
+    // optimizes and compares the `alwaysinline` that `limit_worker_inlining` leaves on a lambda's worker, so
+    // `--trap-info` outside a native executable or object keeps the attribute until after the merge there too.
+    let merges_generated_functions = options.optimization != OptLevel::O0
+        && !options.debug_info
+        && options.lto == LtoMode::Full
+        && !(options.emit == Emit::Header || options.emit.is_kernel());
+    let suppress_before_merge = finish.suppress_closure_inlining && !merges_generated_functions;
+    let mut closure_inlining_suppressed = finish.suppress_closure_inlining;
     let mut spirv = None;
     let mut direct_sections: Option<Vec<String>> = None;
-    let mut precomputed_runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols> = None;
+    // The names of the text when the emitter knows them; the passes below keep them up to date or drop them (PB22).
+    let mut runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols> = None;
     let emit_time = crate::timings::Phase::start("emit");
     let mut text = if options.emit == Emit::Header {
         if options.trap_return {
@@ -4031,6 +4051,7 @@ fn build_complete_keyed(
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
                 )
             })?;
+            closure_inlining_suppressed = false;
             if output.ir.contains("@tz.callback.")
                 || output.ir.contains("@tz.objc.register_classes")
             {
@@ -4049,8 +4070,9 @@ fn build_complete_keyed(
             // A freestanding object has no CPU dispatch: its runtime reads the CPU through the C library.
             && !options.freestanding
         {
-            closure_inlining_suppressed =
-                want_suppress_closure_inlining && crate::check::domain_calls(module).is_empty();
+            if domain {
+                closure_inlining_suppressed = false;
+            }
             let try_direct_sections = codegen_mode != units::Mode::Single
                 && !platform.windows()
                 && !(platform.mach_o() && options.emit == Emit::Executable)
@@ -4071,9 +4093,9 @@ fn build_complete_keyed(
                 })?
             {
                 let total_len: usize = secs.iter().map(String::len).sum();
+                runtime_symbols = Some(syms);
                 if units::wanted(codegen_mode, total_len) {
                     direct_sections = Some(secs);
-                    precomputed_runtime_symbols = Some(syms);
                     String::new()
                 } else {
                     secs.concat()
@@ -4092,8 +4114,10 @@ fn build_complete_keyed(
                         &numbering,
                     )
                 })?;
+                let (output, symbols) = output;
                 trap_sites = output.trap_sites;
                 stable_traps = output.stable_sites;
+                runtime_symbols = symbols;
                 output.ir
             }
         } else if options.emit == Emit::Wasm
@@ -4117,35 +4141,47 @@ fn build_complete_keyed(
                     options.wasm_tail_call,
                     options.emit == Emit::Wasm,
                     &numbering,
+                    finish.notes,
                 )
             })?;
+            let (output, symbols) = output;
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
+            runtime_symbols = symbols;
             output.ir
         } else if options.debug_info {
             let output = project.with_trap_sources(|sources| {
-                llvm::emit_with_debug_info_numbered(
+                llvm::emit_with_debug_info_finished(
                     module,
                     emission,
                     sources,
                     options.optimization != OptLevel::O0,
                     options.trap_info,
                     &numbering,
+                    finish,
                 )
             })?;
+            let (output, symbols) = output;
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
+            runtime_symbols = symbols;
             output.ir
         } else if options.trap_info {
+            closure_inlining_suppressed = suppress_before_merge;
+            let finish = llvm::Finish {
+                suppress_closure_inlining: suppress_before_merge,
+                ..finish
+            };
             let output = project.with_trap_sources(|sources| {
-                llvm::emit_with_trap_info_numbered(module, emission, sources, &numbering)
+                llvm::emit_with_trap_info_finished(module, emission, sources, &numbering, finish)
             })?;
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
             output.ir
         } else {
-            closure_inlining_suppressed = want_suppress_closure_inlining;
-            llvm::emit_with_closure_inlining(module, emission, closure_inlining_suppressed)?
+            let (ir, symbols) = llvm::emit_finished(module, emission, finish)?;
+            runtime_symbols = symbols;
+            ir
         }
     };
     let overflow_sites = overflow
@@ -4157,23 +4193,21 @@ fn build_complete_keyed(
     // build with debug information keeps every copy, so that each has the lines of its own source (D3). `-O0` is
     // not optimized, and the units of `--lto thin` (and of a `-O0` build that is cut into units) merge the copies
     // themselves.
-    if options.optimization != OptLevel::O0
-        && !options.debug_info
-        && options.lto == LtoMode::Full
-        && !(options.emit == Emit::Header || options.emit.is_kernel())
-        && let Some(merged) = llvm::deduplicate_generated_functions(&text)
+    if merges_generated_functions && let Some(merged) = llvm::deduplicate_generated_functions(&text)
     {
+        // The definitions of the copies, and their names, are gone.
         text = merged;
+        runtime_symbols = None;
     }
-    // The attribute that forces known closures to inline (PM02) is for `-O1` to `-O3`; the other levels
-    // leave the inlining to the compiler.
-    if want_suppress_closure_inlining && !closure_inlining_suppressed {
+    // Attributes only: the names stay.
+    if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
     if platform.windows()
         && options.target == Target::Native
         && !(options.emit == Emit::Header || options.emit.is_kernel())
     {
+        runtime_symbols = None;
         if options.emit == Emit::Shared {
             text = llvm::with_exported_allocator(text);
         }
@@ -4199,53 +4233,60 @@ fn build_complete_keyed(
     // libraries and the IR that `--emit llvm` writes are left alone: their host owns its standard error.
     let report_to_os_log =
         platform.mach_o() && options.target == Target::Native && options.emit == Emit::Executable;
+    // PB22: the passes below edit the declarations and the runtime parts near the end of the text in place.
     if report_to_os_log {
-        text = llvm::darwin_report(text);
+        llvm::darwin_report_in_place(&mut text, runtime_symbols.as_mut());
     }
     if options.target.is_wasm() && options.emit != Emit::Header {
-        text = llvm::with_wasm_heap_limit(text, max_memory);
+        llvm::with_wasm_heap_limit_in_place(&mut text, max_memory);
         if options.wasm_host == Some(WasmHost::Wasi) {
-            text = llvm::with_wasi_host(&text);
+            llvm::with_wasi_host_in_place(&mut text);
         }
         if options.wasm_net {
-            text = if jspi_tzroutines {
-                llvm::with_switching_net_imports(&text)
+            if jspi_tzroutines {
+                llvm::with_switching_net_imports_in_place(&mut text, runtime_symbols.as_mut());
             } else {
-                llvm::with_net_imports(&text)
-            };
-        }
-        // The notes tell whoever compiles the IR by hand which flags its instructions need.
-        if options.wasm_tail_call {
-            text.insert_str(
-                0,
-                "; wasm-feature: tail-call; compile this IR with -mtail-call\n",
-            );
-        }
-        if options.wasm_simd {
-            text.insert_str(
-                0,
-                "; wasm-feature: simd128; compile this IR with -msimd128\n",
-            );
+                llvm::with_net_imports_in_place(&mut text);
+            }
         }
         // The GPU runtime functions are JSPI imports under `--wasm-feature webgpu` and report
         // "unavailable" without it, so the default module has no import (F09 Phase 2).
-        text = llvm::with_wasm_gpu_host(text, options.wasm_webgpu);
-        text.push_str(include_str!("runtime/wasm.ll"));
+        llvm::with_wasm_gpu_host_in_place(&mut text, options.wasm_webgpu, runtime_symbols.as_mut());
+        let mut append = |runtime: &str| match runtime_symbols.as_mut() {
+            Some(symbols) => symbols.append(&mut text, runtime),
+            None => text.push_str(runtime),
+        };
+        append(include_str!("runtime/wasm.ll"));
         if jspi_tzroutines {
-            text.push_str(include_str!("runtime/tzroutine-jspi.ll"));
+            append(include_str!("runtime/tzroutine-jspi.ll"));
         }
     }
     // `llvm::emit_*` keeps one `declare` per symbol, so a repeat here comes from a pass above (D12).
-    debug_assert!(
-        options.emit == Emit::Header
-            || options.emit.is_kernel()
-            || direct_sections.is_some()
-            || llvm::duplicate_declarations(&text).is_empty(),
-        "the IR declares {:?} more than once",
-        llvm::duplicate_declarations(&text)
-    );
-    let runtime_symbols = match precomputed_runtime_symbols {
-        Some(syms) => syms,
+    #[cfg(debug_assertions)]
+    if !(options.emit == Emit::Header || options.emit.is_kernel() || direct_sections.is_some()) {
+        let repeated = llvm::duplicate_declarations(&text);
+        assert!(
+            repeated.is_empty(),
+            "the IR declares {repeated:?} more than once"
+        );
+    }
+    let runtime_symbols = match runtime_symbols {
+        Some(symbols) => {
+            #[cfg(debug_assertions)]
+            {
+                let read = match &direct_sections {
+                    Some(sections) => {
+                        crate::runtime_cache::RuntimeSymbols::collect_sections(sections, "")
+                    }
+                    None => crate::runtime_cache::RuntimeSymbols::collect(&text),
+                };
+                assert_eq!(
+                    symbols, read,
+                    "the names that the emitter and the passes kept differ from the text's"
+                );
+            }
+            symbols
+        }
         None => crate::runtime_cache::RuntimeSymbols::collect(&text),
     };
     let os_version_runtime = runtime_symbols.contains("tsuzuri_os_version");

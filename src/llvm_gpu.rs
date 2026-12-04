@@ -516,6 +516,24 @@ fn escape(bytes: &[u8]) -> String {
 /// (F09 Phase 3) is always a local function that chooses the CPU reference: no WASM host has a
 /// measured cost rule, so `Gpu.Auto` never leaves the CPU there, and no import is added for it.
 pub(crate) fn with_wasm_gpu_host(ir: String, webgpu: bool) -> String {
+    let mut ir = ir;
+    with_wasm_gpu_host_in_place(&mut ir, webgpu, None);
+    ir
+}
+
+/// [`with_wasm_gpu_host`] on the text in place (PB22). With `symbols`, the names of the text, a text that names no GPU
+/// function is not searched, and the names of the replacements join them.
+pub(crate) fn with_wasm_gpu_host_in_place(
+    ir: &mut String,
+    webgpu: bool,
+    mut symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
+    if symbols
+        .as_ref()
+        .is_some_and(|symbols| !symbols.prefix("tsuzuri_gpu_"))
+    {
+        return;
+    }
     if !ir.contains(OPEN_DECLARATION)
         && !ir.contains(RUN_DECLARATION)
         && !ir.contains(SELECT_DECLARATION)
@@ -524,7 +542,7 @@ pub(crate) fn with_wasm_gpu_host(ir: String, webgpu: bool) -> String {
         && !ir.contains(RUN_REDUCE_DECLARATION)
         && !ir.contains(RUN_MATMUL_DECLARATION)
     {
-        return ir;
+        return;
     }
     let (open, run, run_map2, run_reduce, run_matmul) = if webgpu {
         (
@@ -560,13 +578,27 @@ pub(crate) fn with_wasm_gpu_host(ir: String, webgpu: bool) -> String {
     };
     let select = "define internal i32 @tsuzuri_gpu_select(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %count) nounwind {\nentry:\n  ret i32 0\n}";
     let select_op = "define internal i32 @tsuzuri_gpu_select_op(i32 %mode, i32 %lanes, i32 %features, ptr %spirv, i32 %spirv_length, i32 %weight, i64 %work, i64 %elements) nounwind {\nentry:\n  ret i32 0\n}";
-    ir.replace(OPEN_DECLARATION, &open)
-        .replace(RUN_DECLARATION, &run)
-        .replace(SELECT_DECLARATION, select)
-        .replace(SELECT_OP_DECLARATION, select_op)
-        .replace(RUN_MAP2_DECLARATION, &run_map2)
-        .replace(RUN_REDUCE_DECLARATION, &run_reduce)
-        .replace(RUN_MATMUL_DECLARATION, &run_matmul)
+    for (declaration, replacement) in [
+        (OPEN_DECLARATION, open.as_str()),
+        (RUN_DECLARATION, &run),
+        (SELECT_DECLARATION, select),
+        (SELECT_OP_DECLARATION, select_op),
+        (RUN_MAP2_DECLARATION, &run_map2),
+        (RUN_REDUCE_DECLARATION, &run_reduce),
+        (RUN_MATMUL_DECLARATION, &run_matmul),
+    ] {
+        // As `ir.replace(declaration, replacement)`, one declaration after another, in place.
+        let found: Vec<usize> = ir.match_indices(declaration).map(|(at, _)| at).collect();
+        if found.is_empty() {
+            continue;
+        }
+        for at in found.into_iter().rev() {
+            ir.replace_range(at..at + declaration.len(), replacement);
+        }
+        if let Some(symbols) = symbols.as_mut() {
+            symbols.extend(replacement);
+        }
+    }
 }
 
 /// The C source of the native GPU runtime of a program (F09 Phases 2 and 3): the WebGPU backend,

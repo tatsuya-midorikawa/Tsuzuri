@@ -937,8 +937,10 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             false,
             false,
             &|_| TrapNumbering::Dense,
+            WasmNotes::default(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         // The wrappers of the threads runtime and the unlocked heap define each entry point once.
         for name in [
             "tz.alloc",
@@ -1411,6 +1413,15 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
                 restored = restored.replacen(&format!("{declaration}\n"), "", 1);
             }
             assert_eq!(restored, base);
+            // PB22: the driver's form keeps the names of the text, and reads the same text without them.
+            let mut tracked = base.clone();
+            let mut symbols = crate::runtime_cache::RuntimeSymbols::collect(&base);
+            darwin_report_in_place(&mut tracked, Some(&mut symbols));
+            assert_eq!(tracked, darwin);
+            assert_eq!(
+                symbols,
+                crate::runtime_cache::RuntimeSymbols::collect(&darwin)
+            );
         };
         let source = "def divide :: i64 -> i64\nfn divide x = 10 / x\ndivide 0\n";
         let module = analyze(source).unwrap();
@@ -1723,8 +1734,10 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             false,
             true,
             &|_| TrapNumbering::Dense,
+            WasmNotes::default(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(standalone.ir.contains("@tz.fn.Lib.used("));
         assert!(standalone.ir.contains("@tz_exported("));
         assert!(!standalone.ir.contains("@tz.fn.Lib.unused("));
@@ -1785,5 +1798,255 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             !small_line.contains(" noinline"),
             "small helpers stay inlineable: {small_line}"
         );
+    }
+
+    /// A program with lambdas and strings, for the tests of PB22.
+    const PB22_SOURCE: &str = "def run :: i64u -> i64u = \\seed ->\n    let offset = seed % 7\n    let add = \\value -> value + offset\n    add (add seed)\n\ndef main :: unit -> i32 = \\() ->\n    let text = \"n\" + to_string (run 5i64u)\n    do! IO.writeln text\n    0\n";
+
+    fn names(ir: &str) -> Option<crate::runtime_cache::RuntimeSymbols> {
+        Some(crate::runtime_cache::RuntimeSymbols::collect(ir))
+    }
+
+    #[test]
+    fn finished_emission_matches_the_passes_it_replaces() {
+        // PB22: what the driver did to the whole text afterwards, the emitter does as it writes the text, and the
+        // names that it returns are the names of that text.
+        let module = checked(PB22_SOURCE);
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: PB22_SOURCE,
+        }];
+        let native = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let suppress = Finish {
+            suppress_closure_inlining: true,
+            ..Finish::default()
+        };
+        let (plain, symbols) = emit_finished(&module, native, Finish::default()).unwrap();
+        assert!(plain.contains(" alwaysinline"));
+        assert_eq!(symbols, names(&plain));
+        let (stripped, symbols) = emit_finished(&module, native, suppress).unwrap();
+        assert_eq!(stripped, without_closure_inlining(plain));
+        assert_eq!(symbols, names(&stripped));
+        for optimized in [false, true] {
+            let debug = |finish| {
+                emit_with_debug_info_finished(
+                    &module,
+                    native,
+                    &sources,
+                    optimized,
+                    false,
+                    &|_| TrapNumbering::Dense,
+                    finish,
+                )
+                .unwrap()
+            };
+            let (output, symbols) = debug(suppress);
+            assert_eq!(
+                output.ir,
+                without_closure_inlining(debug(Finish::default()).0.ir)
+            );
+            assert_eq!(symbols, names(&output.ir));
+        }
+        let traps = |finish| {
+            emit_with_trap_info_finished(
+                &module,
+                native,
+                &sources,
+                &|_| TrapNumbering::Dense,
+                finish,
+            )
+            .unwrap()
+            .ir
+        };
+        assert_eq!(
+            traps(suppress),
+            without_closure_inlining(traps(Finish::default()))
+        );
+        // The notes of a WebAssembly build open the text, the one of simd128 first.
+        let wasm = EmitOptions {
+            wasm: true,
+            ..native
+        };
+        let (bare, _) = emit_finished(&module, wasm, Finish::default()).unwrap();
+        let simd128 = "; wasm-feature: simd128; compile this IR with -msimd128\n";
+        let tail_call = "; wasm-feature: tail-call; compile this IR with -mtail-call\n";
+        for (notes, text) in [
+            (
+                WasmNotes {
+                    simd128: true,
+                    tail_call: false,
+                },
+                simd128.to_owned(),
+            ),
+            (
+                WasmNotes {
+                    simd128: false,
+                    tail_call: true,
+                },
+                tail_call.to_owned(),
+            ),
+            (
+                WasmNotes {
+                    simd128: true,
+                    tail_call: true,
+                },
+                format!("{simd128}{tail_call}"),
+            ),
+        ] {
+            let finish = Finish {
+                notes,
+                ..Finish::default()
+            };
+            let (noted, symbols) = emit_finished(&module, wasm, finish).unwrap();
+            assert_eq!(noted, format!("{text}{bare}"));
+            assert_eq!(symbols, names(&noted));
+            // The size that chooses the numbering of the trap sites leaves the notes out, as before PB22, when the
+            // driver added them after the instrumentation.
+            let sizes = std::cell::RefCell::new(Vec::new());
+            let numbering = |bytes: usize| {
+                sizes.borrow_mut().push(bytes);
+                TrapNumbering::Dense
+            };
+            for finish in [Finish::default(), finish] {
+                let traced =
+                    emit_with_trap_info_finished(&module, wasm, &sources, &numbering, finish)
+                        .unwrap();
+                assert_eq!(traced.ir.starts_with(&text), finish.notes == notes);
+                emit_with_debug_info_finished(
+                    &module, wasm, &sources, false, true, &numbering, finish,
+                )
+                .unwrap();
+                emit_wasm_build(
+                    &module,
+                    wasm,
+                    &sources,
+                    None,
+                    true,
+                    false,
+                    false,
+                    false,
+                    notes.tail_call,
+                    false,
+                    &numbering,
+                    finish.notes,
+                )
+                .unwrap();
+            }
+            let sizes = sizes.into_inner();
+            assert_eq!(sizes.len(), 6);
+            assert_eq!(sizes[..3], sizes[3..], "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn line_searches_agree_with_lines() {
+        for text in [
+            "", "a", "a\n", "b\nab\n", "ab\nb", "b\r\nx", "xb\nbx\n", "b\rb\n", "a\nb\r",
+            "a\n\nb\n",
+        ] {
+            for line in ["a", "b", "ab", "x"] {
+                assert_eq!(
+                    has_line(text, line),
+                    text.lines().any(|candidate| candidate == line),
+                    "{text:?} {line:?}"
+                );
+            }
+        }
+        assert_eq!(lines_holding("a x\nb\nx x\n", "x"), [0..4, 6..10]);
+        assert_eq!(
+            lines_holding("x", "x"),
+            vec![std::ops::Range { start: 0, end: 1 }]
+        );
+    }
+
+    #[test]
+    fn repeated_declarations_leave_once() {
+        // The lines of the text, without a `declare` line whose symbol a line above declares, as before PB22.
+        let reference = |ir: &str| {
+            let mut declarations = BTreeSet::new();
+            let mut output = ir
+                .lines()
+                .filter(|line| {
+                    !line.starts_with("declare ")
+                        || declarations.insert(
+                            line.split_once('@')
+                                .unwrap()
+                                .1
+                                .split('(')
+                                .next()
+                                .unwrap()
+                                .to_owned(),
+                        )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            output.push('\n');
+            output
+        };
+        for text in [
+            "declare i64 @f(i64)\ndefine i64 @g() {\n  ret i64 0\n}\ndeclare i64 @f(i64)\ndeclare void @h()\n",
+            "declare i64 @f(i64)\r\ndeclare i64 @f(i64)\r\n",
+            "x\ndeclare i64 @f(i64)\ndeclare i64 @f(i64)",
+            "no declarations\n",
+            " declare i64 @f(i64)\ndeclare i64 @f(i64)\ndeclare i64 @f(i64)\n",
+            "declare i64 @f\ndeclare i64 @f(i64)\n",
+        ] {
+            assert_eq!(
+                without_repeated_declarations(text.to_owned()),
+                reference(text),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_net_imports_keep_the_names_of_the_text() {
+        let ir = "declare i64 @tsuzuri_net_open(ptr, i32)\ndeclare void @tsuzuri_net_close(i64)\n\
+                  define i64 @f() {\n  %r = call i64 @tsuzuri_net_open(ptr null, i32 0)\n  ret i64 %r\n}";
+        let mut text = ir.to_owned();
+        let mut symbols = names(ir).unwrap();
+        with_switching_net_imports_in_place(&mut text, Some(&mut symbols));
+        assert_eq!(Some(symbols), names(&text));
+        assert!(text.starts_with(
+            "declare i64 @tz.jspi.net.open(ptr, i32) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"open\"\n\
+             declare void @tz.jspi.net.close(i64) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"close\"\n\
+             define i64 @f() {\n"
+        ));
+        // The wrappers follow the text, which gets a line end first.
+        assert!(text.contains("  ret i64 %r\n}\ndefine hidden i64 @tsuzuri_net_open(ptr %a0, i32 %a1) noinline nounwind {\n"));
+        assert!(
+            text.contains("define hidden void @tsuzuri_net_close(i64 %a0) noinline nounwind {\n")
+        );
+        assert!(text.ends_with("  ret void\n}\n"));
+    }
+
+    #[test]
+    fn gpu_host_edits_the_declarations_in_place() {
+        let ir = "declare i32 @tsuzuri_gpu_open(i32, i32)\ndefine i32 @f() {\n  %r = call i32 @tsuzuri_gpu_open(i32 0, i32 0)\n  ret i32 %r\n}\n";
+        for webgpu in [false, true] {
+            let mut text = ir.to_owned();
+            let mut symbols = names(ir).unwrap();
+            with_wasm_gpu_host_in_place(&mut text, webgpu, Some(&mut symbols));
+            assert_eq!(text, with_wasm_gpu_host(ir.to_owned(), webgpu));
+            assert_eq!(Some(symbols), names(&text));
+            assert_eq!(text.contains("\"wasm-import-name\"=\"open\""), webgpu);
+            assert_eq!(
+                text.contains("define internal i32 @tsuzuri_gpu_open("),
+                !webgpu
+            );
+        }
+        // A text that names no GPU function is not searched.
+        let plain = "declare i32 @other(i32, i32)\n";
+        let mut text = plain.to_owned();
+        with_wasm_gpu_host_in_place(&mut text, true, names(plain).as_mut());
+        assert_eq!(text, plain);
     }
 }

@@ -158,7 +158,7 @@
 | 条件 | 結果 |
 | --- | --- |
 | ジェネリック多用プロジェクトで、Clang に渡る関数数・`-O3` コンパイル時間・コードサイズが明確に減る | 関数数と時間は達成（特殊化 64 × 64: 関数 20,875 → 589、`tool.clang` 5,545 → 1,893 ms、全体 7,519 → 3,702 ms。最小〜最大が前後で重ならない）。コードサイズは、inline されない具体化を持つプロジェクトの wasm32 で達成（`CODE` 123,854 → 27,085 byte）。Windows の native の `.text` は不変（`lld-link` の ICF が以前から畳んでいた）。macOS・Linux の `__text`・`.text` は未計測 |
-| 重複のないプログラムで、パスが `emit` 段の 3% 以下で、IR が 1 byte も変わらない | IR は byte 単位で同一（達成）。**時間は未達**: 7.6 MB の IR で 15.2 ms（`emit` 段 330〜364 ms の 4.2〜4.6%、`-O3` のビルド全体の 0.3%）。大半は IR のテキストの解析で、[PB22](../PB22-single-pass-ir-emission-without-post-scans.md) に追記した |
+| 重複のないプログラムで、パスが `emit` 段の 3% 以下で、IR が 1 byte も変わらない | IR は byte 単位で同一（達成）。**時間は未達**: 7.6 MB の IR で 15.2 ms（`emit` 段 330〜364 ms の 4.2〜4.6%、`-O3` のビルド全体の 0.3%）。大半は IR のテキストの解析で、[PB22](PB22-single-pass-ir-emission-without-post-scans.md) に追記した |
 | `benchmarks/` の全実行速度ベンチマークで退行がない | 達成。21 プロジェクトのうち 10 は IR が不変、11 は `-O3` の機械語が関数単位で同一（`control` は重複していたアダプタ 2 個がなくなるだけ）。実行時間の計測は、runner が Windows のホストで動かないので行っていない |
 | T1・T2 がすべて通る | 下の「実行した検証」 |
 
@@ -193,4 +193,4 @@ Windows 11 x64（LLVM/Clang 22.1.8）で実行した。基準は `main` の最�
 - テスト: `src/llvm_dedup.rs` の単体テスト 6 件、`tests/polymorphism.rs`（5 件）、`tests/size.mjs`（PM02 の節の `-O0` の比較、PB15 の節）、`tests/computations.mjs`（PR03 の予算の検査を `-O0` の IR で数える）
 - 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」）、`docs/language.md`・`docs/language/01-overview-and-declarations.md`（同一生成関数の統合の段落）、`docs/benchmarks.md`（「PB15 同一生成関数の統合」）、`README.md`（`tests/size.mjs` の説明）、`_perfs/README.md`
 - `Tsuzuri-Reference`: 更新なし。フラグ・環境変数・診断・言語の意味は変わらず、同リポジトリのページは生成 IR の関数の集合を記述していない（`docs/compiler/options.md`・`cli.md` を `TSUZURI_CODEGEN_UNITS`・`--lto`・`--emit llvm` で検索して確認）
-- 起票: [G52](../../_features/_completed/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](../PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記
+- 起票: [G52](../../_features/_completed/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記
