@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix a project folder that is deleted from its contents up (as `rm -r` does) while one of its files is open. Between the deletion of the file and the deletion of its folder, the folder above could get a language server and a project in the Testing view, and that project stayed after the deletion, also after **Refresh Tests**. An open file without unsaved changes that no longer exists on disk now gets neither, and **Test Project** reports that the file does not exist. A project that no workspace folder or open file gives and that no longer holds `Main.tz`, `Tsuzuri.toml`, or a Tsuzuri source leaves the Testing view, and its language server stops.
+
 ## 0.1.9 - 2026-11-21
 
 - Fix a workspace folder that is not a project (no `Main.tz` or `Tsuzuri.toml` at its top) with a package below it. The folder's language server also analyzed the package's files without the package's `Tsuzuri.toml`: false errors stayed in them after every fix, diagnostics, hovers, symbols, and completions showed twice, the hover, definitions, and symbols of the other files of the folder came back empty, and a large folder failed with `E1017` on a directory. A file without a marker now belongs to the highest directory up to the workspace folder that holds no other project and that the compiler can read at once (at most 1024 directories and 4096 sources, no directory 16 levels down, and no source or directory symbolic links). A file directly beside a package still reads the folder with the package, as `tsuzuri check` does, but that language server now serves only the files directly in the folder and leaves the package's files to the package's language server.

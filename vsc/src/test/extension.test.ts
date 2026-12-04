@@ -171,6 +171,19 @@ async function runSuite(
 	assert.ok(api.clients.has(demo) && api.clients.has(gone));
 	await api.testing.discover(demo);
 	await api.testing.discover(gone);
+	// G43: a recursive deletion unlinks the contents before the folder. The marker of demo goes first here, and the roots
+	// are decided again while the folder remains: the walk up from the open, unchanged document now ends at extra, which
+	// gets neither a client nor a test root, at this step as after the folder's deletion below. The document stays in an
+	// editor of its own: VS Code can close one whose preview editor the next opened file replaced, and without an open
+	// document nothing would give extra as a root, with or without the fix.
+	const demoMain = vscode.Uri.file(path.join(demo, 'Main.tz'));
+	await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(demoMain), { preview: false });
+	await rm(demoMain.fsPath);
+	await waitFor('the roots after the open file of a folder was deleted before the folder', () => !api.clients.has(demo) && !api.testing.roots.has(demo) ? true : undefined);
+	const unlinked = vscode.workspace.textDocuments.find(item => item.uri.fsPath === demoMain.fsPath);
+	assert.ok(unlinked && !unlinked.isDirty && !unlinked.isClosed, 'the document of the deleted file is still open and unchanged');
+	assert.ok(!api.clients.has(extra), 'no client for the folder above a folder that is being deleted');
+	assert.ok(!api.testing.roots.has(extra), 'no test root for the folder above a folder that is being deleted');
 	// A short-lived compiler run in the folder (a test discovery) can hold it on Windows for a moment; a language server
 	// would hold it for good, which the retries do not outlast.
 	await rm(demo, { recursive: true, maxRetries: 10, retryDelay: 100 });
