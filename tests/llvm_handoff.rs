@@ -470,10 +470,19 @@ fn is_source(name: &str) -> bool {
         .any(|extension| name.ends_with(extension))
 }
 
+/// The entries of a directory of the repository's sources, without the names that start with `.` and without
+/// `target`. A command that another test runs on a project in place writes the project's knowledge graph to
+/// `target/tz/kg` through a staging directory `.tsuzuri-<pid>-<n>` next to it, and both go away while this test walks
+/// (G53). Module discovery reads neither: it skips the names that start with `.` and a directory that holds the
+/// marker of a graph (`collect_sources` in src/driver/project.rs).
 fn sorted_entries(directory: &Path) -> Vec<std::fs::DirEntry> {
     let mut entries: Vec<_> = std::fs::read_dir(directory)
-        .unwrap()
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
         .map(Result::unwrap)
+        .filter(|entry| {
+            let name = entry.file_name();
+            name != "target" && !name.to_string_lossy().starts_with('.')
+        })
         .collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     entries
@@ -524,6 +533,28 @@ fn project_sources(directory: &Path) -> Vec<(String, String)> {
     let mut found = Vec::new();
     visit(directory, "", &mut found);
     found
+}
+
+#[test]
+fn the_sources_of_a_project_leave_out_generated_directories() {
+    let root = std::env::temp_dir().join(format!("tsuzuri-handoff-sources-{}", std::process::id()));
+    for file in [
+        "Main.tz",
+        "Geometry/Point.tz",
+        "target/tz/kg/Stale.tz",
+        "target/tz/.tsuzuri-1-0/next/Stale.tz",
+        ".tsuzuri-1-1/Stale.tz",
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "1\n").unwrap();
+    }
+    let names: Vec<String> = project_sources(&root)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(names, ["Geometry/Point.tz", "Main.tz"]);
 }
 
 /// `export def` as a plain public function, which only an entry can reach in an executable.
