@@ -51,6 +51,17 @@
 - 40〜112 MB の `String` を `replace` / 行再結合で作り直す瞬間には「変換前 112 MB ＋ 変換後 112 MB」が同時に生存するため、コンパイラのピーク RSS をそのまま 100 MB 単位で押し上げている。
 - 2026-12-03 追記（[PB15](_completed/PB15-deduplicate-identical-generated-functions.md)）: `-O1` 以上の `llvm::deduplicate_generated_functions` も、`emit` の直後に IR のテキストを解析する後処理である。同一の生成関数がないプログラムでは、この解析（`llvm_split::parse`）がパスの時間の大半を占め、合成 7.6 MB の IR で `emit` 段の 3% という PB15 の目標に届かなかった（実測値は [benchmarks.md](../docs/benchmarks.md#pb15-同一生成関数の統合)）。emitter が関数ごとの名前・リンケージ・本文の範囲を渡せば解析は不要になるので、出力時の統合の対象に含める。
 
+### 着手前のレビュー（2026-12-05、`main` の `385b46f5`）
+
+上の記述は起票時（2026-11-30）のもので、次の点が今のコードと違った。実装はこの確認に基づく。
+
+- 後処理の並びは `src/driver.rs` の `build_complete` の 4152〜4250 行にある（起票時の 4940〜5035 行ではない）。
+- `without_closure_inlining` は、PB10 の後、通常の経路（`emit_with_closure_inlining`）と native の実行ファイル・object の経路（`emit_native_build_with_inlining`）では emitter が属性を書かない形になっていた。後処理が残るのは、`-g`・`--trap-info` の `--emit llvm`、`--trap-mode return`、`Domain.run` を持つプログラムの `-O0`・`-Os`・`-Oz` だけだった。
+- `with_vector_alignment` が全行を作り直すのは、埋め込みの `numeric.ll` ではなく文字列ランタイム `string_v128.ll`（`<16 x i16>`・`<8 x i32>`）のためで、文字列を使う native のプログラムはすべて該当する。その load／store は `align 2` を明示済みなので、作り直しは毎回同じテキストを複写していた（合成 1,000 モジュールの `--emit llvm -O0` で 35 MB）。
+- `RuntimeSymbols::collect` は、`emit_program_in_sections` がランタイムの断片を選ぶために 1 回、ドライバーがリンクの判断のために 1 回、どちらもほぼ全文に対して走っていた。`add_objc_libraries` は `collect` ではなく、`llvm::uses_objc` の 1 つの文字列の検索（module flag）である。
+- `darwin_report` は複写せず `replace_range` で書き換えていたが、`matches().count()` と宣言ごとの `lines().any()` で全文を 3 回読んでいた。`with_wasi_host` は全文を 3 回、`with_wasm_gpu_host` は GPU を使うとき最大 7 回、`with_net_imports`・`with_switching_net_imports`・既定でない `with_wasm_heap_limit` は 1 回複写していた。
+- チケットに挙がっていない全文の作り直しが 1 つあった。`tz_math_` の関数を使うプログラムで、`emit_program_in_sections` が重複する `declare` を除くために全行を `lines().join()` していた。
+
 ## 変えてはいけない意味
 
 - すべてのターゲット・最適化レベル・`--emit` モードにおける最終 IR 文字列（byte 単位で 100% 同一）。
@@ -114,3 +125,9 @@
 ## 決定事項
 
 - **D1（既定案）**: 出力 IR の 1 byte 完全一致を維持する。既存の単体テストが直接呼ぶ変換関数（`llvm::with_wasm_heap_limit` 等）は関数として残し、driver のパイプラインでは小さなランタイム断片または初期生成時に適用する。
+- **D2（委任で決定、2026-12-05）**: `darwin_report` と wasm の後処理（heap の上限、WASI、Net の import、JSPI の Net、GPU host）は、emitter に移さず、ドライバーの後処理のまま「書き換える行を検索で見つけて、その場で書き換える」形にする（`*_in_place`）。理由: 書き換える行は emitter の複数の場所（宣言の集合、ランタイムの断片、trap の計装、テストランナー）から出て、JSPI の Net は最終テキストの末尾に wrapper を足すので、emitter に移すと出力の位置を保つための受け渡しが増える。書き換える宣言とランタイムの断片はテキストの末尾近くにあり、`replace_range` を後ろから行えば動くのはその後ろだけになる。全文の複写はなくなり、残る読み取りは有効な後処理ごとの 1 回の文字列検索（memchr 相当）である。
+- **D3（委任で決定、2026-12-05）**: WebAssembly の注記の行と closure の `alwaysinline` の省略は、`EmitOptions` の欄ではなく、ドライバーだけが渡す `llvm::Finish`（`suppress_closure_inlining` と `WasmNotes`）で emitter に伝える。理由: `EmitOptions` は 90 か所で組み立てる公開の型で、ライブラリの入口（`emit`・`emit_with_options` など）の出力を変えないことが S2 の条件だから。既存の公開関数は `Finish::default()` で新しい `*_finished` 関数を呼ぶ。
+- **D4（委任で決定、2026-12-05）**: `RuntimeSymbols` は、emitter が `emit_program_in_sections` で集めた集合を、後から足すランタイムの断片と宣言の名前で更新して返す（`EmitOutput::runtime_symbols`、`emit_finished`）。名前を足す・消す処理（trap の計装、`@cpu` の版、wasm のスタック検査、tzroutine を起動するプログラムの probe と blocking extern、PB15 の統合、Windows の変換）を通ったテキストは `None` にして、ドライバーが従来どおりテキストから集める。デバッグビルドのコンパイラは、持ち越した集合がテキストから集めた集合と一致することを毎回 `assert_eq!` で検査する（設計 5 の `debug_assert_eq!`）。
+- **D5（委任で決定、2026-12-05）**: 2026-12-03 の追記にある PB15 の統合の解析（`llvm_split::parse`）は、このチケットでは扱わず [PB30](../PB30-dedup-without-reparsing-the-ir.md) に分ける。理由: 統合の入力は `emit_program` の後処理を通った後のテキストで、`limit_worker_inlining` が本文を変えるため emitter が書いた本文や位置は使えず、`Parsed` は関数の範囲のほかに大域変数・定数・属性グループ・メタデータを要する。出力を変えずに解析を省くには後処理の構成から変える必要があり、規模が M を超える。
+- **D6（委任で決定、2026-12-05）**: `add_objc_libraries`（`uses_objc`）と `add_com_libraries`（`uses_com_ole32`）の文字列の検索は残す。どちらも 1 つの文字列を探すだけで複写はなく、名前の集合で置き換えると注釈や文字列定数の中の一致の扱いが変わる。
+- **D7（既定案）**: `windows_abi`・`with_codeview`・`with_cfguard`・`with_exported_allocator` は変えない（対象外の記載のとおり）。Windows の経路では名前の集合を持ち越さない。
