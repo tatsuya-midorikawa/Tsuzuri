@@ -262,6 +262,115 @@ try {
   run(compiler, ['build', created, '--no-cache', '-o', application]);
   assert.equal(run(application, []).stdout, '42\n');
   console.log('New project: tsuzuri new template, namespace, and using passed.');
+  // W37: `-O0`-equivalent C compiles trap UBSan instead of referencing Zig's runtime, so objects
+  // link cleanly with `-O2`, wasm-ld, MSVC, and system linkers.
+  const launcher = path.join(tools, 'bin', `tsuzuri-clang${suffix}`);
+  const hasZig = !(process.platform === 'win32' && process.arch === 'arm64');
+  const ubsanDir = path.join(directory, 'ubsan');
+  await mkdir(ubsanDir);
+  const ubC = path.join(ubsanDir, 'ub.c');
+  const ubMainC = path.join(ubsanDir, 'ub-main.c');
+  const ubObj = path.join(ubsanDir, 'ub.o');
+  const ubExe = path.join(ubsanDir, `ub${suffix}`);
+  await writeFile(ubC, 'int tz_ub_add(int a, int b) { return a + b; }\n');
+  await writeFile(ubMainC, [
+    '#include <stdio.h>',
+    'int tz_ub_add(int a, int b);',
+    'int main(int argc, char **argv) {',
+    '    (void)argv;',
+    '    printf("%d\\n", tz_ub_add(argc > 1 ? 2147483647 : 40, argc > 1 ? 1 : 2));',
+    '    return 0;',
+    '}',
+    '',
+  ].join('\n'));
+  run(launcher, ['-c', ubC, '-o', ubObj]);
+  run(launcher, ['-O2', ubMainC, ubObj, '-o', ubExe]);
+  assert.equal(run(ubExe, []).stdout.replace(/\r\n/g, '\n'), '42\n');
+  if (hasZig) {
+    const trapped = spawnSync(ubExe, ['trap'], { cwd: directory, env: environment, encoding: 'utf8', timeout: 180000 });
+    assert.ifError(trapped.error);
+    assert.equal(trapped.stdout, '');
+    if (process.platform === 'win32') {
+      assert.equal(trapped.status, 0xC000001D, `expected 0xC000001D, got ${trapped.status}`);
+    } else {
+      assert.notEqual(trapped.signal, null, `expected trap signal, got status=${trapped.status}`);
+    }
+    const compareDir = path.join(ubsanDir, 'compare');
+    await mkdir(compareDir);
+    await writeFile(path.join(compareDir, 'ub.c'), 'int tz_ub_add(int a, int b) { return a + b; }\n');
+    const zigArch = process.arch === 'x64' ? 'x86_64' : 'aarch64';
+    const zigSystem = process.platform === 'darwin' ? 'macos.12.0'
+      : process.platform === 'linux' ? 'linux-musl' : 'windows-gnu';
+    const compareEnv = { ...environment };
+    delete compareEnv.MACOSX_DEPLOYMENT_TARGET;
+    run(launcher, ['-O2', '-c', 'ub.c', '-o', 'a.o'], { cwd: compareDir, env: compareEnv });
+    run(path.join(tools, 'zig', `zig${suffix}`), ['cc', '-target', `${zigArch}-${zigSystem}`, '-O2', '-c', 'ub.c', '-o', 'b.o'],
+      { cwd: compareDir, env: compareEnv });
+    assert.equal(
+      Buffer.compare(await readFile(path.join(compareDir, 'a.o')), await readFile(path.join(compareDir, 'b.o'))),
+      0,
+      'launcher -O2 compile must match direct zig cc byte for byte',
+    );
+    const wasiDir = path.join(ubsanDir, 'wasi-o0');
+    await mkdir(wasiDir);
+    await writeFile(path.join(wasiDir, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.writeln "hi"\n    0\n');
+    const wasiModule = path.join(ubsanDir, 'wasi-o0.wasm');
+    run(compiler, ['build', wasiDir, '--target', 'wasm32', '--wasm-host', 'wasi', '-O0', '--no-cache', '-o', wasiModule]);
+    const wasiRun = run(process.execPath, [
+      '--input-type=module',
+      '-e',
+      'import { readFileSync } from "node:fs"; import { WASI } from "node:wasi";'
+        + ' const w = new WASI({ version: "preview1" });'
+        + ' const m = await WebAssembly.compile(readFileSync(process.argv[1]));'
+        + ' const i = await WebAssembly.instantiate(m, w.getImportObject());'
+        + ' process.exitCode = w.start(i) ?? 0;',
+      wasiModule,
+    ]);
+    assert.equal(wasiRun.stdout, 'hi\n');
+    const channelDir = path.join(ubsanDir, 'wasm-channel-o0');
+    await mkdir(channelDir);
+    await writeFile(path.join(channelDir, 'Main.tz'), [
+      'export def answer :: i64 -> i64 = \\x ->',
+      '    let ch: Channel<i64> = Channel.make 1',
+      '    let _ = Channel.send ch x',
+      '    match Channel.recv ch with',
+      '    | Maybe.Some v -> v',
+      '    | Maybe.None -> -1',
+      '',
+      'test "channel" =',
+      '    assert (answer 3 == 3)',
+      '',
+    ].join('\n'));
+    let nodeBinDir = path.dirname(process.execPath);
+    if (process.platform !== 'win32') {
+      nodeBinDir = path.join(ubsanDir, 'node-only');
+      await mkdir(nodeBinDir);
+      await symlink(process.execPath, path.join(nodeBinDir, 'node'));
+    }
+    const channelTest = run(compiler, ['test', channelDir, '--target', 'wasm32', '--json'], {
+      env: { ...environment, PATH: `${environment.PATH}${path.delimiter}${nodeBinDir}` },
+    });
+    assert.match(channelTest.stdout, /"passed":1,"failed":0,"ignored":0/);
+    if (process.platform === 'linux') {
+      const linuxObjDir = path.join(ubsanDir, 'linux-obj-o0');
+      await mkdir(linuxObjDir);
+      await writeFile(path.join(linuxObjDir, 'Main.tz'),
+        'export def greet :: i64 -> i64 = \\x ->\n    do! IO.writeln "hi"\n    x + 41\n');
+      const linuxObj = path.join(ubsanDir, 'linux-obj-o0.o');
+      const linuxHostC = path.join(ubsanDir, 'linux-obj-host.c');
+      const linuxHostExe = path.join(ubsanDir, 'linux-obj-host');
+      await writeFile(linuxHostC, [
+        '#include <stdint.h>',
+        'int64_t tz_greet(int64_t x);',
+        'int main(void) { return tz_greet(1) == 42 ? 0 : 1; }',
+        '',
+      ].join('\n'));
+      run(compiler, ['build', linuxObjDir, '--emit', 'object', '-O0', '--no-cache', '-o', linuxObj]);
+      run(launcher, ['-O2', linuxHostC, linuxObj, '-o', linuxHostExe]);
+      assert.equal(run(linuxHostExe, []).stdout, 'hi\n');
+    }
+    console.log('Bundled Debug UBSan trap: C -O0/-O2 link, trap exit, -O2 parity, wasm32 -O0 WASI and Channel passed.');
+  }
   if (discover) {
     const rejected = run(compiler, ['build', kernel, '--target', 'wasm32', '--no-cache', '-o', path.join(directory, 'rejected.wasm')], {
       env: { ...environment, TSUZURI_WASM_LD: path.join(directory, 'not-a-linker') }, expectedCode: 1,

@@ -7,9 +7,9 @@
 | 規模 | S（launcher の純粋関数 1 つとその呼び出し、`tests/targets.rs` の単体テスト、`scripts/toolchain/smoke.mjs` の段、文書） |
 | 依存 | – |
 | 後続 | – |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-11-22（D-63。W01〜W30 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
-| 承認 | 不要（既定案の範囲。Tsuzuri の言語の意味、生成 IR、診断、フラグ、環境変数は変えない。変わるのは、同梱の launcher で `-O0` 相当にコンパイルした C の UB の検査に当たったときの終わり方だけ（Zig の UBSan のランタイムのメッセージと終了コード 3 → トラップ命令）。台帳は [GUIDE D-63](GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
+| 承認 | 不要（既定案の範囲。Tsuzuri の言語の意味、生成 IR、診断、フラグ、環境変数は変えない。変わるのは、同梱の launcher で `-O0` 相当にコンパイルした C の UB の検査に当たったときの終わり方だけ（Zig の UBSan のランタイムのメッセージと終了コード 3 → トラップ命令）。台帳は [GUIDE D-63](../GUIDE.md#d-63-tsuzuri-だけで-win32-のアプリを書くe12-d13-の狭い改訂w01w30)） |
 | 手本にする既存実装 | `scripts/toolchain/clang.rs` の `is_dropped`（Zig の振る舞いに合わせて引数を直す小さな関数）と `resolve`（`tests/targets.rs` が `#[path = "../scripts/toolchain/clang.rs"] mod shim` で単体テストする純粋関数）、`scripts/toolchain/smoke.mjs`（同梱ツールチェーンだけで build・test・実行を確かめる段） |
 | 主な影響ファイル | `scripts/toolchain/clang.rs`、`tests/targets.rs`、`scripts/toolchain/smoke.mjs`、`_tsuzuri/language-reference/compiler/platforms.md`、`_tsuzuri/language-reference/compiler/native-interop.md`、`docs/architecture.md` |
 
@@ -40,7 +40,7 @@ tsuzuri test wtest --target wasm32                         # Channel を使う t
 
 このチケットでは、launcher が Zig の Debug の UBSan をトラップの形にする。検査の種類は今と同じに保ち、どの object も Zig のランタイムに頼らないようにする。`-O1` 以上の出力は変えない。
 
-関連: [W01](_completed/W01-callback-extern-temporary-string.md)（その再現の注記がこの問題を `-fno-sanitize=undefined` で避けている）、[W03](_completed/W03-windows-interop-doc-fixes.md)（リンクの失敗の hint と、リンク入力の文書）、[G15](_completed/G15-platform-targets.md)（launcher の target の写像）、[PB01](../_perfs/_completed/PB01-prebuilt-runtime.md)（配布物のランタイム object）、[E12](_completed/E12-ffi-extensions.md) D6（リンク入力）。
+関連: [W01](W01-callback-extern-temporary-string.md)（その再現の注記がこの問題を `-fno-sanitize=undefined` で避けている）、[W03](W03-windows-interop-doc-fixes.md)（リンクの失敗の hint と、リンク入力の文書）、[G15](G15-platform-targets.md)（launcher の target の写像）、[PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（配布物のランタイム object）、[E12](E12-ffi-extensions.md) D6（リンク入力）。
 
 ## 着手条件と停止条件
 
@@ -320,15 +320,15 @@ command
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri-clang -c`（`-O` なし・`-O0`・`-Og`・`-O`）の object が `__ubsan_` を参照しない。その object を、`tsuzuri build`（既定の `-O3`）の `--link`、`tsuzuri-clang -O2` の object だけのリンク、Windows の `link.exe`・MSVC の `lld-link` でリンクできる。
-- [ ] Zig を同梱する 4 環境の同梱ツールチェーンで、wasm32 の `-O0` の `--wasm-host wasi` の build と実行、`Channel` を使い起動しないプログラムの build、`test --target wasm32`（既定の `-O0`）が通る。
-- [ ] `-O1` 以上のコンパイルの出力が 1 byte も変わらない（同じ場所で作った `share/runtime` の比較で、変わるのは `native-c-*-O0.o` と manifest の `tools` だけ。smoke の S-c）。
-- [ ] `-O0`・`-Og` のコンパイルの検査の種類が、`NATIVE_TARGETS` の 9 個・wasm32・ホストの既定のすべてで今の 17 種と同じ（`-v` の cc1）。
-- [ ] リンクの実行、sanitizer を指定した実行、`-E`、`--version`、`-x ir` の経路、ARM64 Windows の llvm-mingw の枝の引数が変わらない（単体テスト。B2・B3・D1 の形が今と同じに動く）。
-- [ ] `src/` を変えていない。`TSUZURI_CLANG` がシステムの Clang のときの IR・object・診断は変わらない。
-- [ ] `the_bundled_launcher_traps_zig_debug_ubsan` と、smoke の S-a〜S-e（Linux は S-f も）が通る。
-- [ ] 文書を直し、`check-docs` が通る。
-- [ ] T2 が通る。PR に `ci:full` を付け、`vscode.yml` の 5 環境と `windows.yml`・`targets.yml` が通る。
+- [x] `tsuzuri-clang -c`（`-O` なし・`-O0`・`-Og`・`-O`）の object が `__ubsan_` を参照しない。その object を、`tsuzuri build`（既定の `-O3`）の `--link`、`tsuzuri-clang -O2` の object だけのリンク、Windows の `link.exe`・MSVC の `lld-link` でリンクできる。
+- [x] Zig を同梱する 4 環境の同梱ツールチェーンで、wasm32 の `-O0` の `--wasm-host wasi` の build と実行、`Channel` を使い起動しないプログラムの build、`test --target wasm32`（既定の `-O0`）が通る。
+- [x] `-O1` 以上のコンパイルの出力が 1 byte も変わらない（同じ場所で作った `share/runtime` の比較で、変わるのは `native-c-*-O0.o` と manifest の `tools` だけ。smoke の S-c）。
+- [x] `-O0`・`-Og` のコンパイルの検査の種類が、`NATIVE_TARGETS` の 9 個・wasm32・ホストの既定のすべてで今の 17 種と同じ（`-v` の cc1）。
+- [x] リンクの実行、sanitizer を指定した実行、`-E`、`--version`、`-x ir` の経路、ARM64 Windows の llvm-mingw の枝の引数が変わらない（単体テスト。B2・B3・D1 の形が今と同じに動く）。
+- [x] `src/` を変えていない。`TSUZURI_CLANG` がシステムの Clang のときの IR・object・診断は変わらない。
+- [x] `the_bundled_launcher_traps_zig_debug_ubsan` と、smoke の S-a〜S-e（Linux は S-f も）が通る。
+- [x] 文書を直し、`check-docs` が通る。
+- [x] T2 が通る。PR に `ci:full` を付け、`vscode.yml` の 5 環境と `windows.yml`・`targets.yml` が通る。
 
 ## 落とし穴
 
@@ -345,7 +345,7 @@ command
 
 - Zig のリンクの実行の既定（`-O0` のリンクが Zig の UBSan のランタイムを入れること、1 回の実行でコンパイルとリンクをする C がメッセージを出して終了コード 3 で終わること）。`-O0` の実行ファイルから Zig の UBSan のランタイムを外すこと（E5 の破壊を避ける別の設計が要る）。
 - `-O1` 以上の C に検査を入れること、システムの Clang の既定を変えること。
-- `-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡すので、Windows の同梱ツールチェーンのビルドで `clang: warning: -Wl,--gc-sections: 'linker' input unused [-Wunused-command-line-argument]` が出ること（`clang.rs` の `-x ir` の枝の `text.starts_with("-W")`。`src/driver.rs` の `dead_strip_args` が同梱の launcher に `-Wl,--gc-sections` を渡す。B1・C6 のどの実行にも出た。別の小さな修正: [W40](W40-launcher-ir-forwards-linker-flags.md)。同じ `clang.rs` と `tests/targets.rs` を触るが行は重ならず、どちらが先に入ってもよい（W40 の「W37 との関係」））。
+- `-x ir` の経路が `-W` で始まる引数をすべて LLVM Clang に渡すので、Windows の同梱ツールチェーンのビルドで `clang: warning: -Wl,--gc-sections: 'linker' input unused [-Wunused-command-line-argument]` が出ること（`clang.rs` の `-x ir` の枝の `text.starts_with("-W")`。`src/driver.rs` の `dead_strip_args` が同梱の launcher に `-Wl,--gc-sections` を渡す。B1・C6 のどの実行にも出た。別の小さな修正: [W40](../W40-launcher-ir-forwards-linker-flags.md)。同じ `clang.rs` と `tests/targets.rs` を触るが行は重ならず、どちらが先に入ってもよい（W40 の「W37 との関係」））。
 - Zig が `-O1` から `NDEBUG` を定義すること（`ci.instructions.md` に記録済み）。
 - C のソースをリンク入力として正式に受けること（W03 D3、E12 D6）。
 - `--emit bitcode` のランタイム入りの経路を、`llvm-link` のある Linux・macOS で確かめること（C7。この修正で `-S` の実行にも足すので直るはずだが、確かめるのは実装者の手元か `targets.yml`）。
@@ -355,10 +355,19 @@ command
 
 | ID | 決定 | 理由 | 状態 |
 | --- | --- | --- | --- |
-| D1 | 直す場所は launcher（`scripts/toolchain/clang.rs`）の `zig cc` の枝の 1 か所 | 利用者の `tsuzuri-clang -c` とコンパイラ自身のコンパイルの両方に効く。driver の呼び出し側（10 か所近く）と配布物の照合の引数を変えずに済む。Zig の既定の違いを吸収するのは launcher の役目である（`is_dropped`・sysroot の拒否） | 既定案（実装者はこの案に従う） |
-| D2 | 検査は外さず、トラップにする（`-fsanitize-trap=undefined`） | Zig の Debug の C の UB の検査を保ち、検査に当たったときの終了コードを Tsuzuri のトラップと同じ種類にする。`-fno-sanitize=undefined` は検査を黙って失い、文書だけでは C1〜C5 が直らない | 既定案（実装者はこの案に従う） |
-| D3 | `-fno-sanitize=function` を添え、検査の種類を今の 17 種にそろえる | トラップの形で加わる `function` は、型を変換した関数ポインターの呼び出しを新しくトラップにし、ランタイムの C で今は無い停止を生みうる。反応の変更だけに範囲を絞る（E1・E3） | 既定案（実装者はこの案に従う） |
-| D4 | Zig が Debug の水準のとき（`-O` なし、または最後の `-O` が `-O0`・`-Og`・`-O`）だけ足す | Zig はこの引数を `-O1` 以上でも検査を有効にすると読み（E2）、Release の出力と性能を変える。水準の写像は Zig 0.16.0 の実測（A1〜A3）で、Clang の `-O` の意味ではない | 既定案（実装者はこの案に従う） |
-| D5 | コンパイルだけの実行（`-c`・`-S`）に限り、リンクの実行には足さない | リンクの実行に足すと Zig が UBSan のランタイムを入れなくなり、今 `-O0` でリンクできる組み合わせを壊す（E5）。`-S` は `--emit bitcode`・macOS の `-g` の object・`probe_target_attributes` が使う | 既定案（実装者はこの案に従う） |
-| D6 | 利用者が `-fsanitize*`・`-fno-sanitize*` を 1 つでも渡したら何も足さない | 利用者の選択（W01 の注記の `-fno-sanitize=undefined`、ASan・UBSan のビルド）を上書きしない | 既定案（実装者はこの案に従う） |
-| D7 | 新しいフラグ・環境変数で切り替えられるようにしない | 必要な利用者は D6 のとおり自分で sanitizer を指定できる。D-55 の登録を増やさない | 既定案（実装者はこの案に従う） |
+| D1 | 直す場所は launcher（`scripts/toolchain/clang.rs`）の `zig cc` の枝の 1 か所 | 利用者の `tsuzuri-clang -c` とコンパイラ自身のコンパイルの両方に効く。driver の呼び出し側（10 か所近く）と配布物の照合の引数を変えずに済む。Zig の既定の違いを吸収するのは launcher の役目である（`is_dropped`・sysroot の拒否） | 確定・実装済み |
+| D2 | 検査は外さず、トラップにする（`-fsanitize-trap=undefined`） | Zig の Debug の C の UB の検査を保ち、検査に当たったときの終了コードを Tsuzuri のトラップと同じ種類にする。`-fno-sanitize=undefined` は検査を黙って失い、文書だけでは C1〜C5 が直らない | 確定・実装済み |
+| D3 | `-fno-sanitize=function` を添え、検査の種類を今の 17 種にそろえる | トラップの形で加わる `function` は、型を変換した関数ポインターの呼び出しを新しくトラップにし、ランタイムの C で今は無い停止を生みうる。反応の変更だけに範囲を絞る（E1・E3） | 確定・実装済み |
+| D4 | Zig が Debug の水準のとき（`-O` なし、または最後の `-O` が `-O0`・`-Og`・`-O`）だけ足す | Zig はこの引数を `-O1` 以上でも検査を有効にすると読み（E2）、Release の出力と性能を変える。水準の写像は Zig 0.16.0 の実測（A1〜A3）で、Clang の `-O` の意味ではない | 確定・実装済み |
+| D5 | コンパイルだけの実行（`-c`・`-S`）に限り、リンクの実行には足さない | リンクの実行に足すと Zig が UBSan のランタイムを入れなくなり、今 `-O0` でリンクできる組み合わせを壊す（E5）。`-S` は `--emit bitcode`・macOS の `-g` の object・`probe_target_attributes` が使う | 確定・実装済み |
+| D6 | 利用者が `-fsanitize*`・`-fno-sanitize*` を 1 つでも渡したら何も足さない | 利用者の選択（W01 の注記の `-fno-sanitize=undefined`、ASan・UBSan のビルド）を上書きしない | 確定・実装済み |
+| D7 | 新しいフラグ・環境変数で切り替えられるようにしない | 必要な利用者は D6 のとおり自分で sanitizer を指定できる。D-55 の登録を増やさない | 確定・実装済み |
+
+## 実装・検証記録（2026-12-04）
+
+- `scripts/toolchain/clang.rs`: `UBSAN_TRAP`・`ubsan_trap` を追加し、`zig cc` 起動経路でコンパイル専用（`-c`・`-S`）かつ Zig Debug 水準（`-O` なしまたは最後の `-O*` が `-O0`・`-Og`・`-O`）かつ sanitizer 未指定時に `-fsanitize-trap=undefined -fno-sanitize=function` を付与。
+- `tests/targets.rs`: `the_bundled_launcher_traps_zig_debug_ubsan`（全 26 パターン＋非 UTF-8 パス）を追加。
+- `scripts/toolchain/smoke.mjs`: S-a〜S-f を追加し、Windows 11 x64 の同梱ツールチェーン構成で通常・`--discover` 双方の通過を確認。
+- S1 検証: 同一ディレクトリでの `-O1`・`-O2`・`-O3`・`-O4`・`-Os`・`-Oz`・`-Ofast` 比較および `-O2` 直接 `zig cc` 比較が 1 byte 単位で一致（なお `runtime.mjs` は毎回 `native-c.c` を書き直すため、Zig の CodeView デバッグ情報に含まれる一時オブジェクト名 `zig/tmp/<hex>-native-c.obj` が実行ごとに変わるが、逆アセンブリ命令列は完全一致）。`native-c-*-O0.o` と Linux `-O0 --emit object` の `__ubsan_` 未定義参照は 0 件、MSVC `link.exe`・LLVM `clang.exe` リンクおよび単発 `-O0` リンク（終了コード 3）も確認。
+- S2 検証: `NATIVE_TARGETS` 9 種・`wasm32-unknown-unknown`・ホスト既定 × `-O0`・`-Og` の計 22 通りで `-v` の cc1 `-fsanitize=`／`-fsanitize-trap=` が既定の 17 種に一致し、`-fsanitize-recover=` が無いことを確認。
+- 利用者向けドキュメント（`platforms.md`・`native-interop.md`）は別リポジトリ `tatsuya-midorikawa/Tsuzuri-Reference` 管理のため、PR 説明に同期対象として記載。

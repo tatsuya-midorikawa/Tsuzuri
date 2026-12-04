@@ -178,7 +178,7 @@ pub fn windows_i128_helpers(aarch64: bool) -> String
 ## テスト計画
 
 1. **IR**（`tests/windows.rs` の `windows_x64_i128_helpers_follow_the_win64_abi`、すべてのホスト）: `PlatformScope::enter(Platform::new(Triple::parse("x86_64-pc-windows-msvc")))`（と `-gnu`）の中で `emit_with_export_style(…, Dllexport)` を呼ぶ。IR に 9 つの `define weak hidden <2 x i64> @__…(ptr` があり、`define weak hidden i128 @__` がなく、`define internal i128 @tz.runtime.` が 9 つあり、2 回の出力が同じであることを確かめる。`aarch64-pc-windows-msvc` の scope では、末尾が `wasm.ll` と byte 単位で同じであることを確かめる。加えて、`wasm.ll` と `i128-windows-x64.ll` の弱い定義の名前の集合が同じであることを確かめる（`wasm.ll` に補助を足したら包みも要る）。
-2. **参照**（`tests/windows.mjs`、x64 と Arm64 のホスト）: `answer` の library を `-O0`・`-O3` の `--emit object` にし、`__int128` の `/`・`%`・`*`・`<<`・`>>` と、`__udivmodti4` の直接の呼び出し（剰余のポインターありとなし）を行う C のハーネスとリンクする。ハーネスは組を標準入力から読む。`tests/e2e.mjs` の `runtimeChecks` と同じ 7 つの端の組と 100 の擬似乱数の組に負の値を足し、node の BigInt と比べる。符号付きの `MIN / -1` と 0 除算は除く。C の参照の計算に符号付きのシフトを使わない（同梱の clang は `-O0` で UBSan を入れる。[W37](../W37-bundled-clang-ubsan-objects.md)）。
+2. **参照**（`tests/windows.mjs`、x64 と Arm64 のホスト）: `answer` の library を `-O0`・`-O3` の `--emit object` にし、`__int128` の `/`・`%`・`*`・`<<`・`>>` と、`__udivmodti4` の直接の呼び出し（剰余のポインターありとなし）を行う C のハーネスとリンクする。ハーネスは組を標準入力から読む。`tests/e2e.mjs` の `runtimeChecks` と同じ 7 つの端の組と 100 の擬似乱数の組に負の値を足し、node の BigInt と比べる。符号付きの `MIN / -1` と 0 除算は除く。C の参照の計算に符号付きのシフトを使わない（同梱の clang は `-O0` で UBSan を入れる。[W37](W37-bundled-clang-ubsan-objects.md)）。
 3. **E2E**（`tests/windows.mjs`）: 「現状」の `b` を `-O0`・`-O3` で `run` して標準入力を渡す（`execute` に入力の引数を足す）。`c` とその C のホストも同じく確かめる。期待値は `33 1 33 1`、`-14 -2 …` のように正確に書く（誤った値は `0` とは限らない）。
 4. **既存**: `tests/e2e.mjs`（wasm32 の補助）、`tests/windows.mjs` の全段、`tests/trap_locations.rs`、`tests/integer_format.mjs`、`tests/prebuilt_runtime.rs`。
 

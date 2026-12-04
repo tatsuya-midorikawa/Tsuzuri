@@ -516,6 +516,65 @@ fn the_bundled_launcher_rejects_intel_macos_hosts_and_targets() {
 }
 
 #[test]
+fn the_bundled_launcher_traps_zig_debug_ubsan() {
+    use std::ffi::OsString;
+
+    assert_eq!(
+        shim::UBSAN_TRAP,
+        ["-fsanitize-trap=undefined", "-fno-sanitize=function"]
+    );
+
+    let cases: &[(&[&str], bool)] = &[
+        (&["-c", "a.c"], true),
+        (&["-O0", "-c", "a.c"], true),
+        (&["-Og", "-c", "a.c"], true),
+        (&["-O", "-c", "a.c"], true),
+        (&["-S", "-emit-llvm", "a.c"], true),
+        (&["-O1", "-c", "a.c"], false),
+        (&["-O2", "-c", "a.c"], false),
+        (&["-O3", "-c", "a.c"], false),
+        (&["-O4", "-c", "a.c"], false),
+        (&["-Os", "-c", "a.c"], false),
+        (&["-Oz", "-c", "a.c"], false),
+        (&["-Ofast", "-c", "a.c"], false),
+        (&["-O2", "-O0", "-c", "a.c"], true),
+        (&["-O2", "-Og", "-c", "a.c"], true),
+        (&["-O0", "-O2", "-c", "a.c"], false),
+        (&["-c", "a.c", "-Wl,-O1"], true),
+        (&["-O0", "a.o", "-o", "a.exe"], false),
+        (&["-O0", "a.c", "-o", "a.exe"], false),
+        (&["-O0", "-E", "a.c"], false),
+        (&["--version"], false),
+        (&["-dM", "-E", "-x", "c", "-"], false),
+        (&["-O0", "-c", "a.c", "-fsanitize=address"], false),
+        (&["-O0", "-c", "a.c", "-fno-sanitize=undefined"], false),
+        (&["-O0", "-c", "a.c", "-fsanitize-trap=undefined"], false),
+        (&["-O0", "-c", "a.c", "-fsanitize-recover=all"], false),
+        (&["-O0", "-c", "a.c", "-fno-sanitize-trap=undefined"], false),
+    ];
+    for (arguments, expected) in cases {
+        let os_args: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        assert_eq!(shim::ubsan_trap(&os_args), *expected, "{arguments:?}");
+    }
+
+    #[cfg(unix)]
+    let non_utf8 = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![b'a', 0xff, b'.', b'c'])
+    };
+    #[cfg(windows)]
+    let non_utf8 = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[b'a' as u16, 0xD800, b'.' as u16, b'c' as u16])
+    };
+    assert!(shim::ubsan_trap(&[
+        OsString::from("-O0"),
+        OsString::from("-c"),
+        non_utf8,
+    ]));
+}
+
+#[test]
 fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     use std::ffi::OsString;
     let clang_bin = std::env::var_os("TSUZURI_CLANG")

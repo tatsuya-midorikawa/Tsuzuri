@@ -168,6 +168,31 @@ fn is_dropped(argument: &str) -> bool {
     argument == "-fuse-ld=lld" || argument == "-Werror=incompatible-sysroot"
 }
 
+/// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
+pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
+
+/// W37: whether a `zig cc` run with these arguments compiles C with the UBSan that Zig turns on at
+/// its Debug level (no `-O`, or a last `-O` that is `-O0`, `-Og` or `-O`) and the command names no
+/// sanitizer. Its handlers live in Zig's UBSan runtime, which only a Debug link by Zig adds, so
+/// such an object fails in a release link, in wasm-ld, and in every other linker. A link run keeps
+/// Zig's default: adding `UBSAN_TRAP` there stops Zig from adding the runtime that the objects of a
+/// Debug link may still call.
+pub fn ubsan_trap(arguments: &[OsString]) -> bool {
+    let mut compile_only = false;
+    let mut last_opt = None;
+    for text in arguments.iter().filter_map(|argument| argument.to_str()) {
+        if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
+            return false;
+        }
+        if text == "-c" || text == "-S" {
+            compile_only = true;
+        } else if text.starts_with("-O") {
+            last_opt = Some(text);
+        }
+    }
+    compile_only && matches!(last_opt, None | Some("-O0" | "-Og" | "-O"))
+}
+
 fn main() -> ExitCode {
     let executable = env::current_exe().expect("cannot locate the bundled Clang launcher");
     let root = executable.parent().unwrap().parent().unwrap();
@@ -391,6 +416,9 @@ fn main() -> ExitCode {
     } else {
         let mut command = Command::new(zig);
         command.args(["cc", "-target", &zig_target]);
+        if ubsan_trap(&arguments) {
+            command.args(UBSAN_TRAP);
+        }
         command
     };
     let result = execute(command.args(arguments));
