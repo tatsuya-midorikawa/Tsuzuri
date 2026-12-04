@@ -1324,11 +1324,6 @@ fn last_value_after_bare_do_in_lambdas_and_blocks() {
             "def main :: unit -> i32 = \\() ->\n    let f = \\(c: bool) ->\n        do Debug.print \"a\"\n        match c with\n        | true ->\n            let! x = Maybe.Some 1\n            Debug.print (to_string x)\n        | false -> ()\n    f true\n    0\n",
             "E1003",
         ),
-        // n3: a last if statement needs a builder
-        (
-            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then 1 else 2\n    f true\n",
-            "E1018",
-        ),
         // a last statement written do
         (
             "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"x\"\n        do 42\n    f ()\n    0\n",
@@ -1394,4 +1389,105 @@ fn entry_value_keeps_the_unit_context_of_a_unit_builder() {
     .unwrap();
     let entry = &module.functions[module.entry.unwrap()];
     assert_eq!(entry.signature.result.display(&module.types()), "i32");
+}
+
+#[test]
+fn control_statements_after_bare_do_without_binds() {
+    // W46: a bare-`do` body with no binds runs directly when it contains or ends in `if`,
+    // `if let`, `while`, or `for`, matching the same body without `do`.
+    for (with_do, without_do) in [
+        // n3: unannotated lambda ending in `if`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then 1 else 2\n    f true\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        Debug.print \"a\"\n        if c then 1 else 2\n    f true\n",
+        ),
+        // w1: unannotated lambda ending in `while`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n    f ()\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n    f ()\n    0\n",
+        ),
+        // lambda ending in `for`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut sum = 0\n        do Debug.print \"a\"\n        for i in 1 ..= 3 do\n            sum = sum + i\n    f ()\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut sum = 0\n        Debug.print \"a\"\n        for i in 1 ..= 3 do\n            sum = sum + i\n    f ()\n    0\n",
+        ),
+        // lambda ending in `if let`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\opt ->\n        do Debug.print \"a\"\n        if let Maybe.Some v = opt then v else 0\n    f (Maybe.Some 42)\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\opt ->\n        Debug.print \"a\"\n        if let Maybe.Some v = opt then v else 0\n    f (Maybe.Some 42)\n",
+        ),
+        // lambda ending in `if` without `else`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then Debug.print \"b\"\n    f true\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        Debug.print \"a\"\n        if c then Debug.print \"b\"\n    f true\n    0\n",
+        ),
+        // nested bare `do` inside `if` branch and `while` before final expression
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n        if c then\n            do Debug.print \"b\"\n            n\n        else\n            0\n    f true\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        let mut n = 0\n        Debug.print \"a\"\n        while n < 3 do\n            n = n + 1\n        if c then\n            Debug.print \"b\"\n            n\n        else\n            0\n    f true\n",
+        ),
+        // `break` inside loop in bare-`do` body and inside bare-`do` block nested in outer loop
+        (
+            "def main :: unit -> i32 = \\() ->\n    let mut total = 0\n    for i in 1 ..= 4 do\n        let _ = {\n            do Debug.print \"a\"\n            if i == 3 then break\n        }\n        total = total + i\n    total\n",
+            "def main :: unit -> i32 = \\() ->\n    let mut total = 0\n    for i in 1 ..= 4 do\n        let _ = {\n            Debug.print \"a\"\n            if i == 3 then break\n        }\n        total = total + i\n    total\n",
+        ),
+        // destructuring `let` after bare `do`
+        (
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        do Debug.print \"a\"\n        let (x, y) = (20, 22)\n        if x < y then x + y else 0\n    f ()\n",
+            "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        Debug.print \"a\"\n        let (x, y) = (20, 22)\n        if x < y then x + y else 0\n    f ()\n",
+        ),
+    ] {
+        accepts(with_do);
+        accepts(without_do);
+    }
+
+    // Top-level e1, e2, for, and if-let match the entry type of the same code without `do`.
+    for (source, ty) in [
+        ("do Debug.print \"x\"\nif true then 1 else 2\n", "i32"),
+        (
+            "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\n",
+            "unit",
+        ),
+        (
+            "let mut sum = 0\ndo Debug.print \"x\"\nfor i in 1 ..= 3 do\n    sum = sum + i\n",
+            "unit",
+        ),
+        (
+            "let x = Maybe.Some 7\ndo Debug.print \"x\"\nif let Maybe.Some v = x then v else 0\n",
+            "i32",
+        ),
+        (
+            "do Debug.print \"x\"\nif true then\n    do Debug.print \"t\"\nelse\n    ()\n",
+            "unit",
+        ),
+    ] {
+        accepts(source);
+        assert_eq!(entry_type(source), ty, "{source}");
+    }
+
+    // A branch or tail written `do expr` keeps its `unit` operand requirement (E1003).
+    for source in [
+        "do Debug.print \"x\"\nif true then do 42 else do 0\n",
+        "do Debug.print \"x\"\nif true then do 42 else 0\n",
+        "do Debug.print \"x\"\nif true then 0 else do 42\n",
+        "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\ndo 42\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            do 42\n        else\n            0\n    f true\n    0\n",
+    ] {
+        rejects(source, "E1003");
+    }
+
+    // Bodies containing binds or builder operations inside or after control statements remain E1018
+    // (preserving W31 and preventing builder-intended computations from silently running directly).
+    for source in [
+        // W31: bind after control statement when not top-level expression entry
+        "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\ndo! IO.writeln $\"n={n}\"\n",
+        "let mut n = 0\ndo Debug.print \"x\"\nwhile n < 3 do\n    n = n + 1\nlet! x = Maybe.Some n\nx\n",
+        // builder operations inside control statement
+        "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            yield 1\n        else\n            yield 2\n    let _ = f\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        do Debug.print \"a\"\n        if c then\n            return 1\n        else\n            return 2\n    let _ = f\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let f = \\() ->\n        let mut n = 0\n        do Debug.print \"a\"\n        while n < 3 do\n            do! IO.writeln \"tick\"\n            n = n + 1\n    let _ = f\n    0\n",
+    ] {
+        let error = rejects(source, "E1018");
+        assert_eq!(error.kind, Some("cannot_infer_builder"), "{source}");
+    }
 }

@@ -1422,6 +1422,37 @@ fn body_ends_in_do(body: &ComputationBlock) -> bool {
     })
 }
 
+/// W46: whether `body` contains no computation binds or builder operations (`let!`, `and!`,
+/// `do!`, `match!`, `return`, `return!`, `yield`, `yield!`), recursively through control
+/// statements. Such a body entered implicit computation parsing only because of a bare `do`
+/// statement and can run directly as an ordinary block.
+fn is_plain_direct_block(body: &ComputationBlock) -> bool {
+    body.statements
+        .iter()
+        .all(|statement| match &statement.kind {
+            ComputationStatementKind::Let(_, false) | ComputationStatementKind::Expression(_) => {
+                true
+            }
+            ComputationStatementKind::If(_, yes, no) => {
+                is_plain_direct_block(yes) && no.as_ref().is_none_or(is_plain_direct_block)
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                is_plain_direct_block(&if_let.then_branch)
+                    && if_let
+                        .else_branch
+                        .as_ref()
+                        .is_none_or(is_plain_direct_block)
+            }
+            ComputationStatementKind::For(_, _, body)
+            | ComputationStatementKind::While(_, body) => is_plain_direct_block(body),
+            ComputationStatementKind::Let(_, true)
+            | ComputationStatementKind::LetAnd(_)
+            | ComputationStatementKind::Do(_)
+            | ComputationStatementKind::Match(..)
+            | ComputationStatementKind::Operation(..) => false,
+        })
+}
+
 type StagedComputation = (Vec<(Local, TypedExpr)>, Expr);
 
 pub(super) fn check_implicit(
@@ -1440,8 +1471,16 @@ pub(super) fn check_implicit(
             .keep_unit_context(forced, expected, body.span)
             .and_then(|()| {
                 // A built computation is a boundary: its statements end up in the builder's
-                // closures.
-                let outer_loop = if checker.runs_directly(forced, expected) {
+                // closures. A plain bare-`do` body with no binds runs directly as ordinary code.
+                let preserve_loop = checker.runs_directly(forced, expected)
+                    || (forced.is_none()
+                        && is_plain_direct_block(body)
+                        && expected.is_none_or(|ty| {
+                            let ty = checker.inference.resolve(ty);
+                            matches!(ty, Type::Infer(_) | Type::Error)
+                                || checker.implicit_candidates(&ty, true).len() != 1
+                        }));
+                let outer_loop = if preserve_loop {
                     checker.normal_loop_depth
                 } else {
                     std::mem::take(&mut checker.normal_loop_depth)
@@ -1636,6 +1675,25 @@ impl Checker<'_> {
         Ok(typed_block(prefix, result, body.span))
     }
 
+    /// W46: runs `remaining` directly while preserving the `unit` operand check when a branch or
+    /// tail ends in a statement written `do expr`.
+    fn plain_direct_root(
+        &mut self,
+        prefix: Vec<(Local, TypedExpr)>,
+        remaining: &ComputationBlock,
+        body_span: Span,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if body_ends_in_do(remaining) {
+            let checked = self.direct_root(prefix, remaining, Some(&Type::Unit))?;
+            if let Some(expected) = expected {
+                self.same(&checked.ty, expected, body_span)?;
+            }
+            return Ok(checked);
+        }
+        self.direct_root(prefix, remaining, expected)
+    }
+
     /// The value of a body that names no builder, binds nothing and ends in an expression:
     /// top-level code (W38), and a lambda or block without a result type (W43). Bare `do`s are
     /// unit statements, so the last expression is the body's value, unless its type is unit, an
@@ -1821,7 +1879,7 @@ impl Checker<'_> {
                 }
             }
             if assumed_direct && builder.is_none() {
-                return self.direct_root(prefix, &remaining, expected);
+                return self.plain_direct_root(prefix, &remaining, body.span, expected);
             }
         }
         let Some(builder) = builder else {
@@ -1840,6 +1898,9 @@ impl Checker<'_> {
                         do_keyword: false,
                     },
                 ] if tail => return self.last_value(prefix, value, *span, body.span, expected),
+                _ if forced.is_none() && is_plain_direct_block(&remaining) => {
+                    return self.plain_direct_root(prefix, &remaining, body.span, expected);
+                }
                 _ => return Err(cannot_infer_builder(body.span)),
             };
             return Ok(typed_block(prefix, result, body.span));

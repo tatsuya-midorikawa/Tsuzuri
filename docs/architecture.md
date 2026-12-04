@@ -634,6 +634,7 @@ IO の `let!` や `do!` の後に通常の式が続くトップレベルコー�
 `direct_context` は、未解決のヒントを期待する入れ子の暗黙の本体（最後の `match` の腕など）を、`unit` を期待していたときと同じく直接実行にします。
 結果が `unit` の操作を持つビルダーがあるときは、`keep_unit_context` がヒントを `unit` に解き、その本体は従来どおりそのビルダーが組み立てます。
 最後の式の値の位置（`if` の枝、`match`・`select`・`try` の腕、ブロックの結果、計算の本体の最後の文）にある本体が `do expr` と書いた文で終わるときは、`value_ends_in_do` が構文から判定し、`last_value` はヒントを使わずに最後の式を `unit` で検査します（従来と同じ `unit` の文。`do` のオペランドの検査を保ちます）。
+また、ビルダーが決まらず `forced` が無い本体で、残余の文に制御文の内部を含めて束縛・ビルダー操作が一切無い場合（`is_plain_direct_block`、W46）は、`Checker::implicit_root` が `direct_root` へフォールバックして通常のブロックとして検査します（`body_ends_in_do` が真なら `unit` を期待型とし、`check_implicit` でもループ深度 `normal_loop_depth` を保持します）。
 `do expr` と書いた式の文は `ComputationStatement::do_keyword` が真で（codec の欄を足し、`FRONTEND_FORMAT` は 41）、最後の文でも本体の値にしません。
 
 ### 標準入出力
