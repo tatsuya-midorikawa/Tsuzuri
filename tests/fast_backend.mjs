@@ -1130,7 +1130,7 @@ function wasmWorker() {
 // finishes, the export is undecided, which is not agreement. `first` only chooses what runs again. Measured on
 // tests/fixtures (2026-12-04, G56): one export needs about 5 to 11 seconds (a 2^32-step loop), fifteen never end
 // for a negative i64 argument, the rest take about a second or less, and the slower module of an export took at
-// most 3.5 times as long as the other. Every export that never ends costs `long` once in each run of the suite.
+// most 4.2 times as long as the other. Every export that never ends costs `long` once in each run of the suite.
 const WASM_LIMITS = { first: 2_000, long: 30_000, ratio: 6 };
 
 // One export of a module in a fresh worker: what the worker reported at the end, or `{ timeout: true }` when it does
