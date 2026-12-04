@@ -466,13 +466,13 @@ mod tests {
             "'a",
             "['a]",
             "Maybe<'a>",
-            "(i64, 'a)",
+            "i64 * 'a",
             "ref 'a",
             "('a -> i64)",
         ] {
             assert!(open(&parse(text)), "{text}");
         }
-        for text in ["i64", "[i64]", "Maybe<string>", "(i64, bool)", "ref string"] {
+        for text in ["i64", "[i64]", "Maybe<string>", "i64 * bool", "ref string"] {
             assert!(!open(&parse(text)), "{text}");
         }
     }
