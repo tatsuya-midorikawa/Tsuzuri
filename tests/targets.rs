@@ -572,6 +572,69 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         OsString::from("-c"),
         non_utf8,
     ]));
+
+    let rsp_dir = scratch("ubsan_rsp");
+    let write_rsp = |name: &str, body: &str| {
+        let path = rsp_dir.join(name);
+        fs::write(&path, body).unwrap();
+        let mut arg = OsString::from("@");
+        arg.push(&path);
+        arg
+    };
+    let release_rsp = write_rsp("release.rsp", "-O2\n");
+    let debug_rsp = write_rsp("debug.rsp", "-O0\n");
+    let san_rsp = write_rsp("san.rsp", "-fsanitize=address\n");
+    let nosan_rsp = write_rsp("nosan.rsp", "-fno-sanitize=undefined\n");
+    let compile_rsp = write_rsp("compile.rsp", "-c\n");
+    let _inner_rsp = write_rsp("inner.rsp", "-O2\n");
+    let outer_rsp = write_rsp("outer.rsp", "@inner.rsp\n");
+    let cycle_rsp = write_rsp("cycle.rsp", "@cycle.rsp\n");
+
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        release_rsp.clone(),
+    ]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("-O0"),
+        OsString::from("a.c"),
+        release_rsp.clone(),
+    ]));
+    assert!(shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("-O2"),
+        OsString::from("a.c"),
+        debug_rsp,
+    ]));
+    assert!(shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        release_rsp,
+        OsString::from("-O0"),
+    ]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        san_rsp,
+    ]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        nosan_rsp,
+    ]));
+    assert!(shim::ubsan_trap(&[compile_rsp, OsString::from("a.c")]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        outer_rsp,
+    ]));
+    assert!(shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        cycle_rsp,
+    ]));
+    fs::remove_dir_all(rsp_dir).unwrap();
 }
 
 #[test]

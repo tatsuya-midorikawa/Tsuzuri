@@ -171,6 +171,53 @@ fn is_dropped(argument: &str) -> bool {
 /// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
 pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
 
+fn scan_ubsan_args(
+    arguments: &[OsString],
+    base_dir: Option<&std::path::Path>,
+    depth: usize,
+    compile_only: &mut bool,
+    last_opt: &mut Option<String>,
+) -> bool {
+    for text in arguments.iter().filter_map(|argument| argument.to_str()) {
+        if let Some(rsp) = text.strip_prefix('@')
+            && !rsp.is_empty()
+            && depth < 16
+        {
+            let rsp_path = PathBuf::from(rsp);
+            let resolved = if rsp_path.is_relative() {
+                base_dir
+                    .map(|dir| dir.join(&rsp_path))
+                    .filter(|candidate| candidate.is_file())
+                    .unwrap_or(rsp_path)
+            } else {
+                rsp_path
+            };
+            if let Ok(contents) = fs::read_to_string(&resolved) {
+                let tokens = parse_rsp_tokens(&contents);
+                if !scan_ubsan_args(
+                    &tokens,
+                    resolved.parent(),
+                    depth + 1,
+                    compile_only,
+                    last_opt,
+                ) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
+            return false;
+        }
+        if text == "-c" || text == "-S" {
+            *compile_only = true;
+        } else if text.starts_with("-O") {
+            *last_opt = Some(text.to_owned());
+        }
+    }
+    true
+}
+
 /// W37: whether a `zig cc` run with these arguments compiles C with the UBSan that Zig turns on at
 /// its Debug level (no `-O`, or a last `-O` that is `-O0`, `-Og` or `-O`) and the command names no
 /// sanitizer. Its handlers live in Zig's UBSan runtime, which only a Debug link by Zig adds, so
@@ -180,17 +227,10 @@ pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=f
 pub fn ubsan_trap(arguments: &[OsString]) -> bool {
     let mut compile_only = false;
     let mut last_opt = None;
-    for text in arguments.iter().filter_map(|argument| argument.to_str()) {
-        if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
-            return false;
-        }
-        if text == "-c" || text == "-S" {
-            compile_only = true;
-        } else if text.starts_with("-O") {
-            last_opt = Some(text);
-        }
+    if !scan_ubsan_args(arguments, None, 0, &mut compile_only, &mut last_opt) {
+        return false;
     }
-    compile_only && matches!(last_opt, None | Some("-O0" | "-Og" | "-O"))
+    compile_only && matches!(last_opt.as_deref(), None | Some("-O0" | "-Og" | "-O"))
 }
 
 fn main() -> ExitCode {
