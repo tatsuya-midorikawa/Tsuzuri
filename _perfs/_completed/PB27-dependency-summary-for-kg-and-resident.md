@@ -142,13 +142,13 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 
 ### 実行した検証と結果
 
-最終の変更（下のセルフレビューの修正を含む）に対して、2026-12-04 に Apple M1 Max（macOS 27.2.1）の dev ビルドで実行しました。
+最終の変更（下のセルフレビューと Copilot のレビュー 3 往復の修正を含む `ec1cc5b3`。この記録の更新だけが後に続きます）に対して、2026-12-04 に Apple M1 Max（macOS 27.2.1）の dev ビルドで実行しました。セルフレビューの修正の後の 1 回目（4,053 件）も、同じ表のとおりすべて通っています。
 
 | 検証 | 結果 |
 | --- | --- |
 | `cargo fmt --all -- --check` | 通過 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通過（警告 0 件） |
-| `cargo nextest run --locked --workspace` | 4,053 件すべて通過。skip 4 件は `#[ignore]` の計測・調査用の検査です（`llvm::split::tests::split_corpus`、`copy_inventory::inventory_of_implicit_copies`、`kg::dump_kg_for_inspection`、`kg::measure_kg_cost_for_shipped_projects`） |
+| `cargo nextest run --locked --workspace` | 4,055 件すべて通過。skip 4 件は `#[ignore]` の計測・調査用の検査です（`llvm::split::tests::split_corpus`、`copy_inventory::inventory_of_implicit_copies`、`kg::dump_kg_for_inspection`、`kg::measure_kg_cost_for_shipped_projects`） |
 | `node tests/server.mjs target/debug/tsuzuri` | 通過（依存パッケージを持つ project の 10 状態を含む。`--backend fast` の 2 項目は、fast backend を含まないビルドのため対象外と表示） |
 | `node tests/repo_kb.mjs` | 88 件通過 |
 | `node tests/frontend_cache.mjs`・`cache.mjs`・`packages.mjs`・`watch.mjs`・`lsp_sessions.mjs`（`target/debug/tsuzuri`） | すべて通過 |
