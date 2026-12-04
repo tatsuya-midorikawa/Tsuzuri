@@ -939,7 +939,8 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             &|_| TrapNumbering::Dense,
             WasmNotes::default(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         // The wrappers of the threads runtime and the unlocked heap define each entry point once.
         for name in [
             "tz.alloc",
@@ -1735,7 +1736,8 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             &|_| TrapNumbering::Dense,
             WasmNotes::default(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert!(standalone.ir.contains("@tz.fn.Lib.used("));
         assert!(standalone.ir.contains("@tz_exported("));
         assert!(!standalone.ir.contains("@tz.fn.Lib.unused("));
@@ -1846,12 +1848,12 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
                 )
                 .unwrap()
             };
-            let output = debug(suppress);
+            let (output, symbols) = debug(suppress);
             assert_eq!(
                 output.ir,
-                without_closure_inlining(debug(Finish::default()).ir)
+                without_closure_inlining(debug(Finish::default()).0.ir)
             );
-            assert_eq!(output.runtime_symbols, names(&output.ir));
+            assert_eq!(symbols, names(&output.ir));
         }
         let traps = |finish| {
             emit_with_trap_info_finished(
@@ -1932,6 +1934,41 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             let (noted, symbols) = emit_finished(&module, wasm, finish).unwrap();
             assert_eq!(noted, format!("{text}{bare}"));
             assert_eq!(symbols, names(&noted));
+            // The size that chooses the numbering of the trap sites leaves the notes out, as before PB22, when the
+            // driver added them after the instrumentation.
+            let sizes = std::cell::RefCell::new(Vec::new());
+            let numbering = |bytes: usize| {
+                sizes.borrow_mut().push(bytes);
+                TrapNumbering::Dense
+            };
+            for finish in [Finish::default(), finish] {
+                let traced =
+                    emit_with_trap_info_finished(&module, wasm, &sources, &numbering, finish)
+                        .unwrap();
+                assert_eq!(traced.ir.starts_with(&text), finish.notes == notes);
+                emit_with_debug_info_finished(
+                    &module, wasm, &sources, false, true, &numbering, finish,
+                )
+                .unwrap();
+                emit_wasm_build(
+                    &module,
+                    wasm,
+                    &sources,
+                    None,
+                    true,
+                    false,
+                    false,
+                    false,
+                    notes.tail_call,
+                    false,
+                    &numbering,
+                    finish.notes,
+                )
+                .unwrap();
+            }
+            let sizes = sizes.into_inner();
+            assert_eq!(sizes.len(), 6);
+            assert_eq!(sizes[..3], sizes[3..], "{notes:?}");
         }
     }
 

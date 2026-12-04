@@ -1365,7 +1365,8 @@ pub(crate) fn emit_with_trap_info_finished(
             ..Instrumentation::default()
         },
     )?;
-    let numbering = numbering(ir.len());
+    // The notes stay out of the size that chooses the numbering, as before PB22 when the driver added them afterwards.
+    let numbering = numbering(ir.len() - finish.notes.len());
     traps::instrument_numbered(
         ir,
         module,
@@ -1407,6 +1408,7 @@ pub fn emit_with_debug_info_numbered(
         numbering,
         Finish::default(),
     )
+    .map(|(output, _)| output)
 }
 
 /// [`emit_with_debug_info_numbered`] for the driver, with what `finish` asks.
@@ -1418,7 +1420,7 @@ pub(crate) fn emit_with_debug_info_finished(
     trap_info: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
     finish: Finish,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     if sources.is_empty() {
         return Err(Diagnostic::of(
             DiagnosticKind::DebugInfoWithoutSourceMap,
@@ -1446,15 +1448,18 @@ pub(crate) fn emit_with_debug_info_finished(
         },
     )?;
     if let Some(marks) = marks {
-        let numbering = numbering(ir.len());
+        let numbering = numbering(ir.len() - finish.notes.len());
         traps::instrument_numbered(ir, module, marks, sources, options.wasm, false, numbering)
+            .map(|output| (output, None))
     } else {
-        Ok(EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
-            runtime_symbols: symbols,
-        })
+        Ok((
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
+            symbols,
+        ))
     }
 }
 
@@ -1484,6 +1489,7 @@ pub fn emit_native_build_numbered(
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     emit_native_build_with_inlining(module, options, sources, debug, trap_info, false, numbering)
+        .map(|(output, _)| output)
 }
 
 pub(crate) fn emit_native_sections_with_inlining(
@@ -1535,7 +1541,7 @@ pub(crate) fn emit_native_build_with_inlining(
     trap_info: bool,
     suppress_closure_inlining: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     emit_native_inner(
         module,
         options,
@@ -1571,6 +1577,7 @@ pub fn emit_native_build_for(
         false,
         &|_| TrapNumbering::Dense,
     )
+    .map(|(output, _)| output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1584,7 +1591,7 @@ fn emit_native_inner(
     executable_roots: bool,
     suppress_closure_inlining: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     if options.wasm {
         return Err(Diagnostic::of(
             DiagnosticKind::OptionRequiresBuild,
@@ -1614,7 +1621,7 @@ fn emit_native_inner(
             },
         )?;
         domain_without_callbacks(module, &output.ir)?;
-        return Ok(output);
+        return Ok((output, None));
     }
     let trusted_array = sources.iter().any(|source| {
         source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
@@ -1639,9 +1646,9 @@ fn emit_native_inner(
             ..Instrumentation::default()
         },
     )?;
-    let mut output = if let Some(marks) = marks {
+    let (mut output, mut symbols) = if let Some(marks) = marks {
         let numbering = numbering(ir.len());
-        traps::instrument_with(
+        let output = traps::instrument_with(
             ir,
             module,
             marks,
@@ -1652,14 +1659,17 @@ fn emit_native_inner(
                 backtrace,
             },
             numbering,
-        )?
+        )?;
+        (output, None)
     } else {
-        EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
-            runtime_symbols: symbols,
-        }
+        (
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
+            symbols,
+        )
     };
     // Only a `@cpu` function carries the mark that `cpu::multiversion` replaces with versions of new names.
     if module
@@ -1667,13 +1677,13 @@ fn emit_native_inner(
         .iter()
         .any(|function| function.origin.cpu != 0)
     {
-        output.runtime_symbols = None;
+        symbols = None;
     }
     output.ir = cpu::multiversion(output.ir, module, levels, options.f16)?;
     if backtrace {
         output.ir = traps::with_frame_pointers(&output.ir);
     }
-    Ok(output)
+    Ok((output, symbols))
 }
 
 /// Emits a native build whose exports also come as `tsuzuri_try_<name>`: a trap inside one returns
@@ -1912,7 +1922,7 @@ pub(crate) fn emit_wasm_build(
     executable_roots: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
     notes: WasmNotes,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     let (ir, marks, symbols) = emit_program_tracked(
         module,
         options.entry,
@@ -1957,16 +1967,19 @@ pub(crate) fn emit_wasm_build(
         ir
     };
     if let Some(marks) = marks {
-        let numbering = numbering(ir.len());
+        let numbering = numbering(ir.len() - notes.len());
         traps::instrument_numbered(ir, module, marks, sources, true, false, numbering)
+            .map(|output| (output, None))
     } else {
-        Ok(EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
+        Ok((
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
             // The stack checks name the bounds of the stack.
-            runtime_symbols: symbols.filter(|_| !stack_checks),
-        })
+            symbols.filter(|_| !stack_checks),
+        ))
     }
 }
 
@@ -2282,14 +2295,23 @@ pub(crate) struct WasmNotes {
 }
 
 impl WasmNotes {
+    const SIMD128: &str = "; wasm-feature: simd128; compile this IR with -msimd128\n";
+    const TAIL_CALL: &str = "; wasm-feature: tail-call; compile this IR with -mtail-call\n";
+
     /// Writes the lines, the one of simd128 first.
     fn write(self, output: &mut String) {
         if self.simd128 {
-            output.push_str("; wasm-feature: simd128; compile this IR with -msimd128\n");
+            output.push_str(Self::SIMD128);
         }
         if self.tail_call {
-            output.push_str("; wasm-feature: tail-call; compile this IR with -mtail-call\n");
+            output.push_str(Self::TAIL_CALL);
         }
+    }
+
+    /// The bytes of the lines.
+    fn len(self) -> usize {
+        usize::from(self.simd128) * Self::SIMD128.len()
+            + usize::from(self.tail_call) * Self::TAIL_CALL.len()
     }
 }
 
@@ -2356,6 +2378,10 @@ impl ConcurrencyTraits {
         traits
     }
 }
+
+/// The output of a driver's emission with the names of its text when they are known (PB22): `None` after a pass that
+/// added names, such as the trap instrumentation, whose text the driver reads for them instead.
+pub(crate) type Tracked = (EmitOutput, Option<crate::runtime_cache::RuntimeSymbols>);
 
 /// The text of a program, the trap sites that its instrumentation marked, and the names of the text when they are
 /// known (PB22).

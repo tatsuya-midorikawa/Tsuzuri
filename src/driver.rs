@@ -3972,6 +3972,16 @@ fn build_complete_keyed(
             tail_call: options.target.is_wasm() && options.wasm_tail_call,
         },
     };
+    // PB15 merges the equal generated functions of a module that Clang optimizes. It compares the `alwaysinline` that
+    // `limit_worker_inlining` leaves on a lambda's worker, so the paths whose emitter kept the attribute before PB22
+    // (`--trap-info` outside a native executable or object, `--trap-mode return`, `Domain.run`) still take it off
+    // after the merge there.
+    let merges_generated_functions = options.optimization != OptLevel::O0
+        && !options.debug_info
+        && options.lto == LtoMode::Full
+        && !(options.emit == Emit::Header || options.emit.is_kernel());
+    let suppress_before_merge = finish.suppress_closure_inlining && !merges_generated_functions;
+    let mut closure_inlining_suppressed = finish.suppress_closure_inlining;
     let mut spirv = None;
     let mut direct_sections: Option<Vec<String>> = None;
     // The names of the text when the emitter knows them; the passes below keep them up to date or drop them (PB22).
@@ -4038,9 +4048,10 @@ fn build_complete_keyed(
                         .debug_info
                         .then_some(options.optimization != OptLevel::O0),
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
-                    finish.suppress_closure_inlining,
+                    suppress_before_merge,
                 )
             })?;
+            closure_inlining_suppressed = suppress_before_merge;
             if output.ir.contains("@tz.callback.")
                 || output.ir.contains("@tz.objc.register_classes")
             {
@@ -4059,6 +4070,9 @@ fn build_complete_keyed(
             // A freestanding object has no CPU dispatch: its runtime reads the CPU through the C library.
             && !options.freestanding
         {
+            if domain {
+                closure_inlining_suppressed = suppress_before_merge;
+            }
             let try_direct_sections = codegen_mode != units::Mode::Single
                 && !platform.windows()
                 && !(platform.mach_o() && options.emit == Emit::Executable)
@@ -4074,7 +4088,7 @@ fn build_complete_keyed(
                         module,
                         emission,
                         sources,
-                        finish.suppress_closure_inlining,
+                        closure_inlining_suppressed,
                     )
                 })?
             {
@@ -4096,13 +4110,14 @@ fn build_complete_keyed(
                             .debug_info
                             .then_some(options.optimization != OptLevel::O0),
                         options.trap_info,
-                        finish.suppress_closure_inlining,
+                        closure_inlining_suppressed,
                         &numbering,
                     )
                 })?;
+                let (output, symbols) = output;
                 trap_sites = output.trap_sites;
                 stable_traps = output.stable_sites;
-                runtime_symbols = output.runtime_symbols;
+                runtime_symbols = symbols;
                 output.ir
             }
         } else if options.emit == Emit::Wasm
@@ -4129,9 +4144,10 @@ fn build_complete_keyed(
                     finish.notes,
                 )
             })?;
+            let (output, symbols) = output;
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
-            runtime_symbols = output.runtime_symbols;
+            runtime_symbols = symbols;
             output.ir
         } else if options.debug_info {
             let output = project.with_trap_sources(|sources| {
@@ -4145,11 +4161,17 @@ fn build_complete_keyed(
                     finish,
                 )
             })?;
+            let (output, symbols) = output;
             trap_sites = output.trap_sites;
             stable_traps = output.stable_sites;
-            runtime_symbols = output.runtime_symbols;
+            runtime_symbols = symbols;
             output.ir
         } else if options.trap_info {
+            closure_inlining_suppressed = suppress_before_merge;
+            let finish = llvm::Finish {
+                suppress_closure_inlining: suppress_before_merge,
+                ..finish
+            };
             let output = project.with_trap_sources(|sources| {
                 llvm::emit_with_trap_info_finished(module, emission, sources, &numbering, finish)
             })?;
@@ -4171,15 +4193,15 @@ fn build_complete_keyed(
     // build with debug information keeps every copy, so that each has the lines of its own source (D3). `-O0` is
     // not optimized, and the units of `--lto thin` (and of a `-O0` build that is cut into units) merge the copies
     // themselves.
-    if options.optimization != OptLevel::O0
-        && !options.debug_info
-        && options.lto == LtoMode::Full
-        && !(options.emit == Emit::Header || options.emit.is_kernel())
-        && let Some(merged) = llvm::deduplicate_generated_functions(&text)
+    if merges_generated_functions && let Some(merged) = llvm::deduplicate_generated_functions(&text)
     {
         // The definitions of the copies, and their names, are gone.
         text = merged;
         runtime_symbols = None;
+    }
+    // Attributes only: the names stay.
+    if finish.suppress_closure_inlining && !closure_inlining_suppressed {
+        text = llvm::without_closure_inlining(text);
     }
     if platform.windows()
         && options.target == Target::Native
