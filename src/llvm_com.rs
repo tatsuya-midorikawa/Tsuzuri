@@ -390,6 +390,73 @@ fn emit_com_object_classes(
                 let mut call_args: Vec<String> = Vec::new();
                 let mut null_checks: Vec<(String, Option<String>)> = Vec::new();
                 let mut prep_ir = String::new();
+                let mut marshal_ir = String::new();
+
+                // Whole-signature by-value classification for BOTH the COM thunk signature
+                // `(this, [ret], params..., [com_out])` and the `@tz.callback.*` wrapper signature
+                // `([sret], this, token, params..., [com_out])` so System V register exhaustion is
+                // handled accurately on each side and converted in the thunk when they differ.
+                let mut param_layouts: BTreeMap<usize, byvalue::CLayoutLeaves> = BTreeMap::new();
+                for (pidx, pty) in slot.param_types.iter().enumerate() {
+                    if crate::abi::c_layout_record(pty, &types_ctx) {
+                        param_layouts.insert(
+                            pidx,
+                            byvalue::CLayoutLeaves::of(pty, module)
+                                .expect("COM by-value parameter has C layout"),
+                        );
+                    }
+                }
+                let mut thunk_bv_classes: BTreeMap<usize, byvalue::ByValue> = BTreeMap::new();
+                let mut wrapper_bv_classes: BTreeMap<usize, byvalue::ByValue> = BTreeMap::new();
+                if !param_layouts.is_empty() {
+                    let mut thunk_positions: Vec<byvalue::Position<'_>> =
+                        vec![byvalue::Position::Integer];
+                    if com_record_result {
+                        thunk_positions.push(byvalue::Position::Integer);
+                    }
+                    let mut wrapper_positions: Vec<byvalue::Position<'_>> =
+                        vec![byvalue::Position::Integer, byvalue::Position::Integer];
+                    let mut bv_indices: Vec<usize> = Vec::new();
+                    for (pidx, pty) in slot.param_types.iter().enumerate() {
+                        let count_kind = slot
+                            .counts
+                            .iter()
+                            .find_map(|(pos, len)| (*pos == pidx + 1).then_some(*len));
+                        let is_buf = crate::abi::extern_buffer_parameter(pty, &types_ctx).is_some()
+                            || crate::abi::c_layout_array_buffer(pty, &types_ctx).is_some();
+                        if is_buf {
+                            thunk_positions.push(byvalue::Position::Integer);
+                            if count_kind != Some(crate::syntax::CountLength::None) {
+                                thunk_positions.push(byvalue::Position::Integer);
+                            }
+                            wrapper_positions.push(byvalue::Position::Integer);
+                            wrapper_positions.push(byvalue::Position::Integer);
+                        } else if let Some(layout) = param_layouts.get(&pidx) {
+                            thunk_positions.push(byvalue::Position::Record(layout));
+                            wrapper_positions.push(byvalue::Position::Record(layout));
+                            bv_indices.push(pidx);
+                        } else if matches!(pty, Type::Binary(32 | 64)) {
+                            thunk_positions.push(byvalue::Position::Sse);
+                            wrapper_positions.push(byvalue::Position::Sse);
+                        } else {
+                            thunk_positions.push(byvalue::Position::Integer);
+                            wrapper_positions.push(byvalue::Position::Integer);
+                        }
+                    }
+                    if slot.com_out.is_some() {
+                        thunk_positions.push(byvalue::Position::Integer);
+                        wrapper_positions.push(byvalue::Position::Integer);
+                    }
+                    let t_classes = byvalue::classify_call(&thunk_positions, None, platform)
+                        .expect("COM thunk by-value parameters classified");
+                    let w_classes =
+                        byvalue::classify_call(&wrapper_positions, res_layout.as_ref(), platform)
+                            .expect("COM callback wrapper by-value parameters classified");
+                    for ((pidx, tc), wc) in bv_indices.into_iter().zip(t_classes).zip(w_classes) {
+                        thunk_bv_classes.insert(pidx, tc);
+                        wrapper_bv_classes.insert(pidx, wc);
+                    }
+                }
 
                 if com_record_result {
                     thunk_params.push("ptr %this".into());
@@ -453,28 +520,144 @@ fn emit_com_object_classes(
                         continue;
                     }
                     if crate::abi::c_layout_record(pty, &types_ctx) {
-                        let layout = byvalue::CLayoutLeaves::of(pty, module)
-                            .expect("COM by-value parameter has C layout");
-                        let class = byvalue::classify(&layout, platform, false)
-                            .expect("COM by-value parameter classified");
-                        if class == byvalue::ByValue::Memory {
-                            let pname = format!("%p{pidx}");
-                            let mem_ty = &class.argument_types(&layout, platform)[0];
-                            thunk_params.push(format!("{mem_ty} {pname}"));
-                            if is_hresult && mem_ty == "ptr" {
+                        let layout = &param_layouts[&pidx];
+                        let t_class = &thunk_bv_classes[&pidx];
+                        let w_class = &wrapper_bv_classes[&pidx];
+                        let t_arg_tys = t_class.argument_types(layout, platform);
+                        let mut t_names = Vec::with_capacity(t_arg_tys.len());
+                        for (sub_idx, arg_ty) in t_arg_tys.iter().enumerate() {
+                            let pname = if t_arg_tys.len() == 1 {
+                                format!("%p{pidx}")
+                            } else {
+                                format!("%p{pidx}_{sub_idx}")
+                            };
+                            thunk_params.push(format!("{arg_ty} {pname}"));
+                            if *t_class == byvalue::ByValue::Memory && is_hresult && arg_ty == "ptr"
+                            {
                                 null_checks.push((pname.clone(), None));
                             }
-                            call_args.push(format!("{mem_ty} {pname}"));
-                        } else {
-                            let arg_tys = class.argument_types(&layout, platform);
-                            for (sub_idx, arg_ty) in arg_tys.iter().enumerate() {
-                                let pname = if arg_tys.len() == 1 {
-                                    format!("%p{pidx}")
-                                } else {
-                                    format!("%p{pidx}_{sub_idx}")
-                                };
-                                thunk_params.push(format!("{arg_ty} {pname}"));
+                            t_names.push(pname);
+                        }
+                        if t_class == w_class {
+                            for (arg_ty, pname) in t_arg_tys.iter().zip(&t_names) {
                                 call_args.push(format!("{arg_ty} {pname}"));
+                            }
+                        } else {
+                            // Thunk and wrapper classify this record differently (e.g. System V
+                            // register exhaustion shifted by the wrapper's extra `i64 %token`):
+                            // materialize into a local buffer and re-encode for the wrapper.
+                            let storage = t_class.storage(layout).max(w_class.storage(layout));
+                            let buf = format!("%rebuf_{pidx}");
+                            let _ =
+                                writeln!(prep_ir, "  {buf} = alloca [{storage} x i8], align 16");
+                            match t_class {
+                                byvalue::ByValue::Memory => {
+                                    needs_memcpy = true;
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  call void @llvm.memcpy.p0.p0.i64(ptr {buf}, ptr {}, i64 {}, i1 false)",
+                                        t_names[0], layout.size
+                                    );
+                                }
+                                byvalue::ByValue::Integer(bits) => {
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  store i{bits} {}, ptr {buf}, align 8",
+                                        t_names[0]
+                                    );
+                                }
+                                byvalue::ByValue::IntegerPair => {
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  store [2 x i64] {}, ptr {buf}, align 8",
+                                        t_names[0]
+                                    );
+                                }
+                                byvalue::ByValue::Floats { double, count, .. } => {
+                                    let elem = if *double { "double" } else { "float" };
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  store [{count} x {elem}] {}, ptr {buf}, align 8",
+                                        t_names[0]
+                                    );
+                                }
+                                byvalue::ByValue::Eightbytes(parts) => {
+                                    for (k, (part, pname)) in parts.iter().zip(&t_names).enumerate()
+                                    {
+                                        let dst = if k == 0 {
+                                            buf.clone()
+                                        } else {
+                                            let d = format!("%rd_{pidx}_{k}");
+                                            let _ = writeln!(
+                                                marshal_ir,
+                                                "  {d} = getelementptr inbounds i8, ptr {buf}, i64 {}",
+                                                k * 8
+                                            );
+                                            d
+                                        };
+                                        let _ = writeln!(
+                                            marshal_ir,
+                                            "  store {} {pname}, ptr {dst}, align 8",
+                                            part.ty()
+                                        );
+                                    }
+                                }
+                            }
+                            let w_arg_tys = w_class.argument_types(layout, platform);
+                            match w_class {
+                                byvalue::ByValue::Memory => {
+                                    call_args.push(format!("{} {buf}", w_arg_tys[0]));
+                                }
+                                byvalue::ByValue::Integer(bits) => {
+                                    let rv = format!("%rv_{pidx}");
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  {rv} = load i{bits}, ptr {buf}, align 8"
+                                    );
+                                    call_args.push(format!("i{bits} {rv}"));
+                                }
+                                byvalue::ByValue::IntegerPair => {
+                                    let rv = format!("%rv_{pidx}");
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  {rv} = load [2 x i64], ptr {buf}, align 8"
+                                    );
+                                    call_args.push(format!("[2 x i64] {rv}"));
+                                }
+                                byvalue::ByValue::Floats { .. } => {
+                                    let plain = w_arg_tys[0]
+                                        .split(" alignstack")
+                                        .next()
+                                        .unwrap_or(&w_arg_tys[0]);
+                                    let rv = format!("%rv_{pidx}");
+                                    let _ = writeln!(
+                                        marshal_ir,
+                                        "  {rv} = load {plain}, ptr {buf}, align 8"
+                                    );
+                                    call_args.push(format!("{} {rv}", w_arg_tys[0]));
+                                }
+                                byvalue::ByValue::Eightbytes(parts) => {
+                                    for (k, part) in parts.iter().enumerate() {
+                                        let src = if k == 0 {
+                                            buf.clone()
+                                        } else {
+                                            let s = format!("%rs_{pidx}_{k}");
+                                            let _ = writeln!(
+                                                marshal_ir,
+                                                "  {s} = getelementptr inbounds i8, ptr {buf}, i64 {}",
+                                                k * 8
+                                            );
+                                            s
+                                        };
+                                        let rv = format!("%rv_{pidx}_{k}");
+                                        let pty_str = part.ty();
+                                        let _ = writeln!(
+                                            marshal_ir,
+                                            "  {rv} = load {pty_str}, ptr {src}, align 8"
+                                        );
+                                        call_args.push(format!("{pty_str} {rv}"));
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -558,6 +741,7 @@ fn emit_com_object_classes(
                 let _ = write!(
                     classes_ir,
                     "{adjust_ir}\
+                     {marshal_ir}\
                        %tok_ptr = getelementptr inbounds i8, ptr {base_expr}, i64 {token_off}\n\
                        %token = load i64, ptr %tok_ptr, align 8\n\
                        %fn_slot = getelementptr inbounds i8, ptr {base_expr}, i64 {fn_off}\n\

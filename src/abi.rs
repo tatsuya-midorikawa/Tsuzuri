@@ -1604,6 +1604,16 @@ pub fn uses_nullable_abi(parameters: &[Type], result: &Type, types: &TypeContext
 
 /// W26: whether `ty` is a valid C callback parameter type (Phases 1–3).
 pub fn callback_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
+    // Reject owned COM interfaces (`J` and `Maybe<J>`): callbacks do not AddRef incoming arguments,
+    // so consuming an owned interface parameter would prematurely Release a host-owned reference.
+    if ty.is_com_interface()
+        || matches!(
+            nullable(ty, types),
+            Some(Nullable::Handle(h)) if h.is_com_interface()
+        )
+    {
+        return false;
+    }
     if extern_scalar(ty, types) {
         return true;
     }
@@ -1629,7 +1639,8 @@ pub fn callback_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
         return true;
     }
     // Phase 3: by-value `@c_layout` record `R`, and scalar / `@c_layout` array buffers (`ref [T]`,
-    // `ref mut [T]`, `ref [R]`, `ref mut [R]`).
+    // `ref mut [T]`, `ref [R]`, `ref mut [R]`). Exclusive slices (`ArrayView`, `ref mut [T..]`)
+    // are rejected because callback wrappers spill mutable array parameters as owned `Array` slots.
     if c_layout_record(ty, types) && !c_layout_input_only(ty, types) {
         return true;
     }
@@ -1643,11 +1654,14 @@ pub fn callback_parameter(ty: &Type, types: &TypeContext<'_>) -> bool {
     }
     if matches!(
         ty,
-        Type::Reference(inner, true) if Buffer::of_extern_mutable(inner, types).is_some()
+        Type::Reference(inner, true)
+            if matches!(inner.as_ref(), Type::Array(_))
+                && Buffer::of_extern_mutable(inner, types).is_some()
     ) {
         return true;
     }
-    c_layout_array_buffer(ty, types).is_some()
+    matches!(ty, Type::Reference(inner, _) if matches!(inner.as_ref(), Type::Array(_)))
+        && c_layout_array_buffer(ty, types).is_some()
 }
 
 /// W26: whether `ty` is a valid C callback result type (Phases 1–3).

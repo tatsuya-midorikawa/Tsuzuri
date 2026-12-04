@@ -1260,6 +1260,60 @@ pub(super) fn wrapper(
     }
     let mut copy_backs: Vec<CallbackCopyBack> = Vec::new();
     let mut values = Vec::new();
+    // W26 Phase 3: whole-signature System V / AAPCS64 / Win64 by-value classification across all
+    // callback parameters (accounting for prior integer/SSE register usage and `sret`).
+    let mut cb_by_value_layouts: BTreeMap<usize, byvalue::CLayoutLeaves> = BTreeMap::new();
+    let mut cb_by_value_classes: BTreeMap<usize, byvalue::ByValue> = BTreeMap::new();
+    if is_callback {
+        for (index, ty) in function.signature.parameters.iter().enumerate() {
+            if crate::abi::c_layout_record(ty, &types_ctx) {
+                cb_by_value_layouts.insert(index, emitter.by_value_layout(ty));
+            }
+        }
+        if !cb_by_value_layouts.is_empty() {
+            let mut cb_positions: Vec<byvalue::Position<'_>> = Vec::new();
+            let mut record_indices: Vec<usize> = Vec::new();
+            for (index, ty) in function.signature.parameters.iter().enumerate() {
+                if *ty == Type::Unit {
+                    continue;
+                }
+                if crate::abi::tensor_view(ty, &module.types()).is_some() {
+                    cb_positions.push(byvalue::Position::Integer);
+                } else if crate::abi::c_layout_array_buffer(ty, &types_ctx).is_some()
+                    || matches!(
+                        ty,
+                        Type::Reference(inner, true)
+                            if Buffer::of_extern_mutable(inner, &types_ctx).is_some()
+                    )
+                    || matches!(
+                        ty,
+                        Type::Reference(inner, false)
+                            if matches!(inner.as_ref(), Type::Array(_))
+                                && Buffer::of_extern(inner, &types_ctx).is_some()
+                    )
+                {
+                    cb_positions.push(byvalue::Position::Integer);
+                    cb_positions.push(byvalue::Position::Integer);
+                } else if let Some(layout) = cb_by_value_layouts.get(&index) {
+                    cb_positions.push(byvalue::Position::Record(layout));
+                    record_indices.push(index);
+                } else if matches!(ty, Type::Binary(32 | 64)) {
+                    cb_positions.push(byvalue::Position::Sse);
+                } else {
+                    cb_positions.push(byvalue::Position::Integer);
+                }
+            }
+            if com_out.is_some() {
+                cb_positions.push(byvalue::Position::Integer);
+            }
+            let classes =
+                byvalue::classify_call(&cb_positions, cb_result_layout.as_ref(), platform)
+                    .expect("byvalue::validate checked callback by-value records");
+            for (index, class) in record_indices.into_iter().zip(classes) {
+                cb_by_value_classes.insert(index, class);
+            }
+        }
+    }
     if com_out.is_some() {
         let out_null = emitter.value("icmp eq ptr %com_out, null");
         let null_lbl = emitter.label();
@@ -1492,18 +1546,17 @@ pub(super) fn wrapper(
             });
             continue;
         }
-        // W26 Phase 3: by-value `@c_layout` record (`R`) in callbacks (W36 ABI classification).
+        // W26 Phase 3: by-value `@c_layout` record (`R`) in callbacks (W36 whole-signature ABI classification).
         if is_callback && crate::abi::c_layout_record(ty, &types_ctx) {
-            let layout = emitter.by_value_layout(ty);
-            let class = byvalue::classify(&layout, platform, false)
-                .expect("byvalue::validate checked callback by-value records");
-            let rec = if class == byvalue::ByValue::Memory {
+            let layout = &cb_by_value_layouts[&index];
+            let class = &cb_by_value_classes[&index];
+            let rec = if *class == byvalue::ByValue::Memory {
                 let pname = format!("%arg{index}");
-                let mem_ty = &class.argument_types(&layout, platform)[0];
+                let mem_ty = &class.argument_types(layout, platform)[0];
                 parameters.push(format!("{mem_ty} {pname}"));
                 emitter.read_host_record(ty, &pname)
             } else {
-                let arg_tys = class.argument_types(&layout, platform);
+                let arg_tys = class.argument_types(layout, platform);
                 let mut parts = Vec::new();
                 for (pidx, arg_ty) in arg_tys.iter().enumerate() {
                     let pname = if arg_tys.len() == 1 {
@@ -1515,8 +1568,8 @@ pub(super) fn wrapper(
                     parameters.push(format!("{arg_ty} {pname}"));
                     parts.push((plain.to_owned(), pname));
                 }
-                let slot = emitter.by_value_slot(&layout, &class);
-                emitter.by_value_from_abi(&class, &parts, &slot);
+                let slot = emitter.by_value_slot(layout, class);
+                emitter.by_value_from_abi(class, &parts, &slot);
                 emitter.read_host_record(ty, &slot)
             };
             if function.read_by_default.get(index).copied() == Some(true) {

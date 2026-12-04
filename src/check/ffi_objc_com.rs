@@ -3118,8 +3118,11 @@ pub(in crate::check) fn synthesize_com_methods_records(
         return;
     }
     let keys: Vec<String> = names.com.interfaces.keys().cloned().collect();
-    for qualified in keys {
-        let info = names.com.interfaces[&qualified].clone();
+    // Pass 1: push every synthesized `I.Methods` record shell first so `records.len()` matches
+    // `names.record_names.len()` before Pass 2 inspects method result types (e.g. `Result<I.Methods, i32>`).
+    let mut rec_ids: Vec<(String, usize)> = Vec::with_capacity(keys.len());
+    for qualified in &keys {
+        let info = &names.com.interfaces[qualified];
         let module = qualified.rsplit_once('.').map_or("", |(m, _)| m);
         let visibility = if info.public {
             Visibility::Public
@@ -3127,6 +3130,30 @@ pub(in crate::check) fn synthesize_com_methods_records(
             Visibility::Private
         };
         let origin = names.origin(module);
+        let rec_id = records.len();
+        records.push(CheckedRecord {
+            name: format!("{qualified}.Methods"),
+            visibility,
+            origin,
+            parameters: Vec::new(),
+            fields: Vec::new(),
+            span: info.span,
+            user_drop: false,
+            c_layout: None,
+            com_methods_for: Some(qualified.clone()),
+            region_count: 0,
+            field_regions: Vec::new(),
+            exclusive_regions: 0,
+            region_targets: Vec::new(),
+            field_targets: Vec::new(),
+            size: None,
+            recursive: Default::default(),
+        });
+        rec_ids.push((qualified.clone(), rec_id));
+    }
+    // Pass 2: resolve slot signatures and populate each synthesized `I.Methods` record's fields.
+    for (qualified, rec_id) in rec_ids {
+        let info = names.com.interfaces[&qualified].clone();
         let self_ref = Type::Reference(
             Box::new(Type::Handle(
                 qualified.clone().into(),
@@ -3181,24 +3208,7 @@ pub(in crate::check) fn synthesize_com_methods_records(
             }
         }
         names.com.interfaces.get_mut(&qualified).unwrap().slots = resolved_slots;
-        records.push(CheckedRecord {
-            name: format!("{qualified}.Methods"),
-            visibility,
-            origin,
-            parameters: Vec::new(),
-            fields,
-            span: info.span,
-            user_drop: false,
-            c_layout: None,
-            com_methods_for: Some(qualified),
-            region_count: 0,
-            field_regions: Vec::new(),
-            exclusive_regions: 0,
-            region_targets: Vec::new(),
-            field_targets: Vec::new(),
-            size: None,
-            recursive: Default::default(),
-        });
+        records[rec_id].fields = fields;
     }
 }
 

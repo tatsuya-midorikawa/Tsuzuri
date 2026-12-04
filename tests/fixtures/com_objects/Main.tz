@@ -15,6 +15,12 @@ record PointL {
 }
 
 @c_layout
+record Pair64 {
+    a: i64,
+    b: i64,
+}
+
+@c_layout
 record TsRunInfo {
     count: i32u,
     kind: i32,
@@ -45,6 +51,8 @@ extern interface IDropLike : Com.IUnknown "3c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e05"
     offset_point :: PointL -> i32 -> i32 -> PointL
     make_variant :: i16u -> i64 -> Variant
     drag_maybe :: Maybe<ref ITicker> -> i32
+    four_then_pair :: i64 -> i64 -> i64 -> Pair64 -> i64
+    five_then_pair :: i64 -> i64 -> i64 -> i64 -> Pair64 -> i64
 }
 
 @trusted
@@ -87,6 +95,8 @@ extern "tzobj_test_drop" def host_test_drop :: ref IDropLike -> ref ITicker -> i
 extern "tzobj_test_text" def host_test_text :: ref ITextLike -> i32
 @trusted
 extern "tzobj_test_inherited" def host_test_inherited :: ref IExtended -> i32
+@trusted
+extern "tzobj_call_reg_cb" def host_call_reg_cb :: FnPtr<(i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64)> -> i64
 
 def on_tick :: ref ITicker -> i64 -> i32 -> i32 = \_self tok step ->
     match Anchor.update (\(n: i64) -> n + (step as i64)) tok with
@@ -159,6 +169,15 @@ def on_drag_maybe :: ref IDropLike -> i64 -> Maybe<ref ITicker> -> i32 = \_self 
     match opt with
     | Maybe.None -> 0
     | Maybe.Some _ -> 1
+
+def on_four_then_pair :: ref IDropLike -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \_self _tok a b c p ->
+    a + b + c + p.a + p.b
+
+def on_five_then_pair :: ref IDropLike -> i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \_self _tok a b c d p ->
+    a + b + c + d + p.a + p.b
+
+def on_reg_exhaust_cb :: i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \a b c d e p ->
+    a + b + c + d + e + p.a + p.b
 
 def on_ext_tick :: ref IExtended -> i64 -> i32 -> i32 = \_self tok step ->
     match Anchor.update (\(n: i64) -> n + (step as i64)) tok with
@@ -325,10 +344,14 @@ def run_all :: unit -> i32 = \() ->
         offset_point: FnPtr.of on_offset_point,
         make_variant: FnPtr.of on_make_variant,
         drag_maybe: FnPtr.of on_drag_maybe,
+        four_then_pair: FnPtr.of on_four_then_pair,
+        five_then_pair: FnPtr.of on_five_then_pair,
     }
     let drop_obj: IDropLike = Com.object tok drop_methods
     if err == 0 && host_test_drop (ref drop_obj) (ref ticker) != 0 then
         err = 16
+    if err == 0 && host_call_reg_cb (FnPtr.of on_reg_exhaust_cb) != 21015 then
+        err = 20
     // Direct W25 COM caller -> W26 COM object round-trip for both 8-byte (PointL) and 24-byte (Variant) struct returns
     let direct_pt = IDropLike.offset_point (ref drop_obj) (PointL { x: 1, y: 2 }) 3 4
     let direct_var = IDropLike.make_variant (ref drop_obj) 7i16u 55
@@ -360,7 +383,22 @@ def run_all :: unit -> i32 = \() ->
 
     if err == 0 then 42 else err
 
+def run_text_scoped :: unit -> i32 = \() ->
+    let zero: i64 = 0
+    let state = Anchor.create zero
+    let tok = Anchor.token (ref state)
+    let text_methods = ITextLike.Methods {
+        get_text: FnPtr.of on_get_text,
+        sum_text: FnPtr.of on_sum_text,
+    }
+    let text_obj: ITextLike = Com.object tok text_methods
+    host_test_text (ref text_obj)
+
 def main :: unit -> i32 = \() -> run_all ()
 
 test "com objects phases 1 to 3" =
     assert (run_all () == 42)
+    let before = Alloc.snapshot ()
+    let r = run_text_scoped ()
+    let diff = Alloc.since before
+    assert (r == 0 && diff.allocs > 0 && diff.allocs == diff.frees)

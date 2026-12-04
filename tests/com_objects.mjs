@@ -36,8 +36,11 @@ const root = mkdtempSync(join(tmpdir(), "tsuzuri-com-objects-"));
 try {
   const fixture = join(repository, "tests/fixtures/com_objects");
   const hostSource = join(repository, "tests/com_objects_host.c");
-  const hostObj = join(root, process.platform === "win32" ? "host.obj" : "host.o");
+  const objExt = process.platform === "win32" ? "obj" : "o";
+  const hostObj = join(root, `host.${objExt}`);
+  const hostCountingObj = join(root, `host-counting.${objExt}`);
   execute(clang, [...hostCompileFlags(), "-O1", "-c", hostSource, "-o", hostObj]);
+  execute(clang, [...hostCompileFlags(), "-O1", "-DTZOBJ_COUNTING", "-c", hostSource, "-o", hostCountingObj]);
 
   const exeSuffix = process.platform === "win32" ? ".exe" : "";
   for (const opt of ["-O0", "-O3"]) {
@@ -46,6 +49,7 @@ try {
     const res = execute(exe, [], false, { TSUZURI_MAXPROCS: "1" });
     assert.equal(res.status, 42, `${opt} expected exit 42:\n${res.stdout}\n${res.stderr}`);
 
+    // Counting build links `hostCountingObj`, whose atexit handler asserts `live == 0` and `allocs == frees > 0`.
     const countingExe = join(root, `com-obj-counting${opt}${exeSuffix}`);
     execute(compiler, [
       "build",
@@ -55,13 +59,13 @@ try {
       "--allocator",
       "counting",
       "--link",
-      hostObj,
+      hostCountingObj,
       "-o",
       countingExe,
     ]);
     const countRes = execute(countingExe, [], false, { TSUZURI_MAXPROCS: "1" });
     assert.equal(countRes.status, 42, `counting ${opt} expected exit 42:\n${countRes.stdout}\n${countRes.stderr}`);
-    console.log(`com objects (Phases 1-3): native ${opt} + counting passed`);
+    console.log(`com objects (Phases 1-3): native ${opt} + counting (live == 0) passed`);
   }
 
   // `--trap-mode return` must keep COM vtable entries free of hidden `%tz.context` parameters.
@@ -101,9 +105,11 @@ try {
     assert.ok(!line.includes("%tz.context"), `COM vtable entry must not take %tz.context: ${line}`);
   }
 
-  execute(compiler, ["test", fixture, "--link", hostObj], true, {
-    TSUZURI_MAXPROCS: "1",
-  });
+  for (const opt of ["-O0", "-O3"]) {
+    execute(compiler, ["test", fixture, opt, "--link", hostObj], true, {
+      TSUZURI_MAXPROCS: "1",
+    });
+  }
 
   // WASM target reaching `Com.object` is rejected with `E1008` (`abi_native_only`).
   const wasmOut = join(root, "com-obj.wasm");

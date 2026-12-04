@@ -71,9 +71,28 @@ typedef struct {
 } TzPointL;
 
 typedef struct {
+    int64_t a;
+    int64_t b;
+} TzPair64;
+
+typedef struct {
     uint32_t count;
     int32_t kind;
 } TzRunInfo;
+
+#ifdef TZOBJ_COUNTING
+extern void tsuzuri_alloc_stats(int64_t *out);
+static int g_leak_check_registered = 0;
+static void tzobj_atexit_check_live(void) {
+    int64_t stats[4] = { 0, 0, -1, 0 };
+    tsuzuri_alloc_stats(stats);
+    if (stats[0] <= 0 || stats[0] != stats[1] || stats[2] != 0) {
+        fprintf(stderr, "W26 counting leak: allocs=%lld frees=%lld live=%lld peak=%lld\n",
+            (long long)stats[0], (long long)stats[1], (long long)stats[2], (long long)stats[3]);
+        _Exit(99);
+    }
+}
+#endif
 
 typedef struct IExtra IExtra;
 typedef struct IExtraVtbl {
@@ -107,6 +126,8 @@ typedef struct IDropLikeVtbl {
     TzPointL *(*offset_point)(IDropLike *self, TzPointL *ret, TzPointL pt, int32_t dx, int32_t dy);
     TzVariant *(*make_variant)(IDropLike *self, TzVariant *ret, uint16_t vt, int64_t data);
     int32_t (*drag_maybe)(IDropLike *self, ITicker *opt_obj);
+    int64_t (*four_then_pair)(IDropLike *self, int64_t a, int64_t b, int64_t c, TzPair64 p);
+    int64_t (*five_then_pair)(IDropLike *self, int64_t a, int64_t b, int64_t c, int64_t d, TzPair64 p);
 } IDropLikeVtbl;
 struct IDropLike { const IDropLikeVtbl *lpVtbl; };
 
@@ -139,6 +160,12 @@ struct ITextLike { const ITextLikeVtbl *lpVtbl; };
 
 /* Phase 1: drive (1..5 -> 15) */
 int32_t tzobj_drive(ITicker *t, int32_t n) {
+#ifdef TZOBJ_COUNTING
+    if (!g_leak_check_registered) {
+        g_leak_check_registered = 1;
+        atexit(tzobj_atexit_check_live);
+    }
+#endif
     for (int32_t i = 1; i <= n; i++) {
         int32_t hr = t->lpVtbl->tick(t, i);
         if (hr != 0) return -100 - hr;
@@ -353,7 +380,17 @@ int32_t tzobj_test_drop(IDropLike *drop, ITicker *ticker) {
     /* Maybe<ref ITicker>: NULL -> None (returns 0), non-NULL -> Some (returns 1) */
     if (drop->lpVtbl->drag_maybe(drop, NULL) != 0) return 5;
     if (drop->lpVtbl->drag_maybe(drop, ticker) != 1) return 6;
+    /* System V register-exhaustion regression: 16-byte Pair64 after 3 and 4 i64 args */
+    TzPair64 pair = { 1000, 20000 };
+    if (drop->lpVtbl->four_then_pair(drop, 1, 2, 3, pair) != 21006) return 7;
+    if (drop->lpVtbl->five_then_pair(drop, 1, 2, 3, 4, pair) != 21010) return 8;
     return 0;
+}
+
+typedef int64_t (*tzobj_reg_cb_t)(int64_t, int64_t, int64_t, int64_t, int64_t, TzPair64);
+int64_t tzobj_call_reg_cb(tzobj_reg_cb_t cb) {
+    TzPair64 pair = { 1000, 20000 };
+    return cb(1, 2, 3, 4, 5, pair);
 }
 
 /* Phase 3: ITextStoreACP-shaped @count(3, i32u) ref mut [i16u] + @count(5, i32u) ref mut [TsRunInfo] + read-only @count */

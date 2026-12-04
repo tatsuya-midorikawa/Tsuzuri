@@ -471,4 +471,149 @@ export def take_cb :: i64 =
     let wasm_cb_err = llvm::emit_target(&wasm_cb, Entry::Library, true).unwrap_err();
     assert_eq!(wasm_cb_err.code, "E1008");
     assert_eq!(wasm_cb_err.kind, Some("abi_native_only"));
+
+    // Owned COM interfaces (`J` and `Maybe<J>`) are rejected in callbacks / `FnPtr` (only `ref J` / `Maybe<ref J>` are valid).
+    for bad_cb in [
+        r#"
+@trusted
+extern interface IJ : Com.IUnknown "11111111-1111-1111-1111-111111111111" {}
+def take_owned :: IJ -> i32 = \_j -> 0
+def main :: unit -> i32 = \() ->
+    let _fp: FnPtr<(IJ -> i32)> = FnPtr.of take_owned
+    0
+"#,
+        r#"
+@trusted
+extern interface IJ : Com.IUnknown "11111111-1111-1111-1111-111111111111" {}
+def take_maybe_owned :: Maybe<IJ> -> i32 = \_j -> 0
+def main :: unit -> i32 = \() ->
+    let _fp: FnPtr<(Maybe<IJ> -> i32)> = FnPtr.of take_maybe_owned
+    0
+"#,
+        r#"
+@trusted
+extern interface IJ : Com.IUnknown "11111111-1111-1111-1111-111111111111" {}
+extern "c_cb" def c_cb :: (IJ -> i32) -> i32
+def main :: unit -> i32 = \() -> 0
+"#,
+    ] {
+        let err = analyze_err(bad_cb);
+        assert_eq!(err.code, "E1008", "{bad_cb}\n{err:?}");
+    }
+
+    // Exclusive slices (`ref mut [T..]` and `ref mut [R..]`) are rejected in callbacks / `FnPtr`.
+    for bad_slice in [
+        r#"
+def bad_scalar_slice :: ref mut [i32..] -> i32 = \_s -> 0
+def main :: unit -> i32 = \() ->
+    let _fp: FnPtr<(ref mut [i32..] -> i32)> = FnPtr.of bad_scalar_slice
+    0
+"#,
+        r#"
+@c_layout
+record PointL { x: i32, y: i32 }
+def bad_rec_slice :: ref mut [PointL..] -> i32 = \_s -> 0
+def main :: unit -> i32 = \() ->
+    let _fp: FnPtr<(ref mut [PointL..] -> i32)> = FnPtr.of bad_rec_slice
+    0
+"#,
+        r#"
+extern "c_cb" def c_cb :: (ref mut [i32..] -> i32) -> i32
+def main :: unit -> i32 = \() -> 0
+"#,
+    ] {
+        let err = analyze_err(bad_slice);
+        assert_eq!(err.code, "E1008", "{bad_slice}\n{err:?}");
+    }
+
+    // `Result<I.Methods, i32>` as an interface method return reports E1008 cleanly (must not panic).
+    let methods_in_result = analyze_err(
+        r#"
+@trusted
+extern interface ISelfMethods : Com.IUnknown "22222222-2222-2222-2222-222222222222" {
+    f :: unit -> Result<ISelfMethods.Methods, i32>
+}
+def main :: unit -> i32 = \() -> 0
+"#,
+    );
+    assert_eq!(methods_in_result.code, "E1008");
+}
+
+#[test]
+fn sysv_whole_signature_register_exhaustion_in_callbacks_and_thunks() {
+    let source = r#"
+@c_layout
+record Pair64 { a: i64, b: i64 }
+
+@trusted
+extern interface IRegExhaust : Com.IUnknown "33333333-3333-3333-3333-333333333333" {
+    // Thunk has (this, a1, a2, a3, pair) = 4 int regs before pair -> Eightbytes([i64, i64]).
+    // Wrapper has (this, tok, a1, a2, a3, pair) = 5 int regs before pair -> Memory (`byval([16 x i8])`).
+    four_then_pair :: i64 -> i64 -> i64 -> Pair64 -> i64
+    // Both thunk (5 int regs) and wrapper (6 int regs) exhaust regs -> `byval([16 x i8])` on both.
+    five_then_pair :: i64 -> i64 -> i64 -> i64 -> Pair64 -> i64
+}
+
+def on_four :: ref IRegExhaust -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \_s _t a b c p ->
+    a + b + c + p.a + p.b
+
+def on_five :: ref IRegExhaust -> i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \_s _t a b c d p ->
+    a + b + c + d + p.a + p.b
+
+def direct_cb :: i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64 = \a b c d e p ->
+    a + b + c + d + e + p.a + p.b
+
+@trusted
+extern "host_reg_exhaust" def host_reg_exhaust :: ref IRegExhaust -> FnPtr<(i64 -> i64 -> i64 -> i64 -> i64 -> Pair64 -> i64)> -> i64
+
+def main :: unit -> i32 = \() ->
+    let s = Anchor.create 0
+    let tok = Anchor.token (ref s)
+    let m = IRegExhaust.Methods {
+        four_then_pair: FnPtr.of on_four,
+        five_then_pair: FnPtr.of on_five,
+    }
+    let o: IRegExhaust = Com.object tok m
+    (host_reg_exhaust (ref o) (FnPtr.of direct_cb)) as i32
+"#;
+    let module = analyze_ok(source);
+    let linux_ir = {
+        let _guard = PlatformScope::enter(Platform::new(Some(Triple::X86_64LinuxGnu)));
+        llvm::emit_target(&module, Entry::Console, false).expect("linux x64 IR")
+    };
+    // Direct callback with 5 i64s before Pair64 must take `ptr byval([16 x i8]) align 8`.
+    let direct_hdr = linux_ir
+        .lines()
+        .find(|l| l.contains("@tz.callback.Main.direct_cb("))
+        .expect("direct_cb wrapper");
+    assert!(
+        direct_hdr.contains("ptr byval([16 x i8]) align 8"),
+        "expected byval on direct_cb: {direct_hdr}"
+    );
+    // `on_four` wrapper (this + tok + 3 i64s = 5 int regs) must take `byval([16 x i8])`.
+    let on_four_hdr = linux_ir
+        .lines()
+        .find(|l| l.contains("@tz.callback.Main.on_four("))
+        .expect("on_four wrapper");
+    assert!(
+        on_four_hdr.contains("ptr byval([16 x i8]) align 8"),
+        "expected byval on on_four wrapper: {on_four_hdr}"
+    );
+    // `four_then_pair` thunk (this + 3 i64s = 4 int regs) receives `i64, i64` and re-marshals to `byval`.
+    let thunk_four_hdr = linux_ir
+        .lines()
+        .find(|l| l.contains(".0.four_then_pair("))
+        .expect("four_then_pair thunk");
+    assert!(
+        !thunk_four_hdr.contains("byval"),
+        "expected register pair on four_then_pair thunk: {thunk_four_hdr}"
+    );
+    let thunk_five_hdr = linux_ir
+        .lines()
+        .find(|l| l.contains(".0.five_then_pair("))
+        .expect("five_then_pair thunk");
+    assert!(
+        thunk_five_hdr.contains("ptr byval([16 x i8]) align 8"),
+        "expected byval on five_then_pair thunk: {thunk_five_hdr}"
+    );
 }
