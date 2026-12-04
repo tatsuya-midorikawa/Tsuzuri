@@ -1233,7 +1233,7 @@ cargo build --release --locked --features fast-backend
 node tests/fast_backend.mjs target/release/tsuzuri   # option の表（E2000）、hello・trap・--trap-info・run、thread 数の決定性、export する symbol、cache の鍵、test、-g の行表、旗なしの IR の不変
 node tests/fast_backend.mjs programs target/release/tsuzuri   # examples と fixtures を llvm と fast の両方で動かして出力と終了状態を比べる（library は export する symbol）。FAST_DEBUG=1 で -g も付ける
 node tests/fast_backend.mjs debug target/release/tsuzuri   # 同じ projects を -g で作り、fast の DWARF を llvm-dwarfdump --verify で検証し、関数ごとの行を llvm のものと比べる
-node tests/fast_backend.mjs wasm target/release/tsuzuri   # wasm32: 同じ projects を llvm と fast で作り、fast の module が validate を通ること、import・export が同じことを確かめ、すべての export を同じ入力で Node から呼んで結果を比べる。FAST_WASM_ARGS="--allocator small" などで option を足せる
+node tests/fast_backend.mjs wasm target/release/tsuzuri   # wasm32: 同じ projects を llvm と fast で作り、fast の module が validate を通ること、import・export が同じことを確かめ、すべての export を同じ入力で Node から呼んで結果を比べる。片方でも 2 秒以内に終わらない export は両方の module を同時に 30 秒まで実行して比べ、それでも終わらないものは一致に数えず `UNDECIDED` として出力する（終了コードは変えない）。FAST_WASM_ARGS="--allocator small" などで option を足せる
 node tests/fast_backend.mjs parity e2e strings tasks features   # 既存の suite を、tsuzuri と clang の wrapper の下で fast に流す（wasm32 の build も）。翻訳した件数と fall back の理由を suite ごとに表示。FAST_FORCE=1 で最適化つきの build も -O0 の fast にする。clang しか使わない suite は wasm_heap=wasm32 のように引数を渡す
 node benchmarks/run-backend.mjs --out target/perf/backend   # llvm と fast の build 時間・CPU 時間・メモリ（合成 200・1,000 モジュール。docs/benchmarks.md の PB05）。--target wasm32 で wasm32
 node benchmarks/run-backend-kernels.mjs --out target/perf/kernels   # benchmarks/control の 16 種目を、llvm の -O0、fast の -O0、llvm の -O3 で作って実行時間を比べる（checksum が同じことも確かめる）。--target wasm32 で Node の中で動かす
