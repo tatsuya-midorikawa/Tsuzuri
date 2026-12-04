@@ -1707,6 +1707,18 @@ impl BuildCache {
         self.root.join(key).join("artifact")
     }
 
+    /// The [`artifact_path`](Self::artifact_path) of the entry `key` under a name that ends in `.o`: a hard link in the
+    /// entry, made by the first caller. A linker that takes an object by its extension (`zig cc` of the bundled
+    /// toolchain) links it, and the debug map that names it gives the file and the time of the `artifact` (PB26).
+    pub(crate) fn object_path(&self, key: &str) -> io::Result<PathBuf> {
+        let artifact = self.artifact_path(key);
+        let object = artifact.with_extension("o");
+        match fs::hard_link(&artifact, &object) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(object),
+        }
+    }
+
     /// Takes the entry `key` out of the cache, so that the next [`store`](Self::store) of the key writes it again.
     pub(crate) fn remove(&self, key: &str) -> io::Result<()> {
         if !key_name(key) {
@@ -2253,6 +2265,21 @@ mod tests {
             assert!(!cache.store_entry(&key, &paths, &[]).unwrap());
             cache.load(&key).unwrap().unwrap();
             assert_eq!(fs::metadata(&artifact).unwrap().modified().unwrap(), stored);
+            // PB26: the `.o` name of the artifact is the same file, made once, and the entry still loads.
+            let object = cache.object_path(&key).unwrap();
+            assert_eq!(object, artifact.with_extension("o"));
+            assert_eq!(cache.object_path(&key).unwrap(), object);
+            assert_eq!(fs::read(&object).unwrap(), b"artifact");
+            assert_eq!(fs::metadata(&object).unwrap().modified().unwrap(), stored);
+            assert!(
+                cache
+                    .load(&key)
+                    .unwrap()
+                    .unwrap()
+                    .files
+                    .keys()
+                    .eq(paths.keys())
+            );
             cache.remove(&key).unwrap();
             assert!(cache.load(&key).unwrap().is_none());
             cache.remove(&key).unwrap();

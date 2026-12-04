@@ -318,8 +318,9 @@ fn bundles(units: &[Unit], misses: &[usize], count: usize) -> Vec<Vec<usize>> {
 pub(crate) struct Built {
     pub objects: Vec<PathBuf>,
     pub localize: Vec<String>,
-    /// The same objects where the unit cache keeps them (`<cache>/units/<key>/artifact`), when it holds every one
-    /// at the end of the build: files that outlive the build, which a macOS debug map can name (PB23).
+    /// The same objects where the unit cache keeps them (`<cache>/units/<key>/artifact.o`, a hard link of the
+    /// `artifact`), when it holds every one at the end of the build: files that outlive the build, which a macOS debug
+    /// map can name (PB23, PB26).
     pub cached: Option<Vec<PathBuf>>,
 }
 
@@ -732,7 +733,7 @@ fn compile_split_units(
             .map(|lookup| {
                 lookup
                     .kept
-                    .then(|| Some(unit_cache.artifact_path(lookup.key.as_deref()?)))
+                    .then(|| unit_cache.object_path(lookup.key.as_deref()?).ok())
                     .flatten()
                     .filter(|path| path.is_file())
             })

@@ -641,7 +641,8 @@ test("C19 --debug-map", () => {
   const dsymutil = process.env.TSUZURI_DSYMUTIL ?? "dsymutil";
   // The objects that the debug map of an executable names, as dsymutil prints its symbol table.
   const objects = (out) => [...execute(dsymutil, ["-s", out]).stdout.matchAll(/\(N_OSO\s*\).*'(.*)'$/gm)].map((match) => match[1]);
-  const entries = () => space.unitEntries().map((entry) => join(realpathSync(entry), "artifact")).sort();
+  // The debug map names the `.o` hard link of each artifact (PB26), which a linker that tells objects by their extension takes.
+  const entries = () => space.unitEntries().map((entry) => join(realpathSync(entry), "artifact.o")).sort();
   const sidecar = (out) => existsSync(`${out}.dwarf`);
   // Every object that the debug map names is an entry of the unit cache (a unit without functions has no DWARF, and the
   // linker leaves it out of the map).
@@ -1457,7 +1458,7 @@ test("C21 debug map of test runners and run -g", () => {
   const first = runner(["--debug-map"], { env: { TSUZURI_CODEGEN_UNITS: "single" } });
   assert.ok(space.compiled().units.length > MODULES, "the runner is built from units");
   assert.ok(!sidecar(first.out), "no .dwarf beside the runner");
-  const entries = new Set(space.unitEntries().map((entry) => join(realpathSync(entry), "artifact")));
+  const entries = new Set(space.unitEntries().map((entry) => join(realpathSync(entry), "artifact.o")));
   const named = objects(first.out);
   assert.ok(named.length > MODULES, `${named.length} objects in the debug map`);
   for (const object of named) assert.ok(entries.has(object), `${object} is not an entry of the unit cache`);
