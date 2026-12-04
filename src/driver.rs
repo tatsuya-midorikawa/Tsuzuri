@@ -5030,14 +5030,13 @@ fn build_complete_keyed(
                     // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
                     // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
                     // write the `.dwarf`.
-                    debug_map = options.debug_map
-                        && can_split_units
-                        && links.is_empty()
-                        && built.cached.is_some();
-                    unit_objects = Some(match built.cached {
-                        Some(cached) if debug_map => cached,
-                        _ => built.objects,
-                    });
+                    let linkable = built
+                        .cached
+                        .as_deref()
+                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                        .and_then(debug_map::linkable);
+                    debug_map = linkable.is_some();
+                    unit_objects = Some(linkable.unwrap_or(built.objects));
                 }
             }
             if unit_objects.is_none() {
@@ -5125,14 +5124,13 @@ fn build_complete_keyed(
                     // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
                     // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
                     // write the `.dwarf`.
-                    debug_map = options.debug_map
-                        && can_split_units
-                        && links.is_empty()
-                        && built.cached.is_some();
-                    unit_objects = Some(match built.cached {
-                        Some(cached) if debug_map => cached,
-                        _ => built.objects,
-                    });
+                    let linkable = built
+                        .cached
+                        .as_deref()
+                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                        .and_then(debug_map::linkable);
+                    debug_map = linkable.is_some();
+                    unit_objects = Some(linkable.unwrap_or(built.objects));
                 }
             }
             if unit_objects.is_none() {
