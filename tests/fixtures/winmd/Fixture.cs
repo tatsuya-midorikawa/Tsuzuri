@@ -307,4 +307,54 @@ namespace Windows.Win32.System.Com
 
     [Guid(0x99999999, 0x8888, 0x7777, 0x66, 0x66, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55)]
     public struct SampleCoclass { }
+
+    [Guid(0x22222222, 0x3333, 0x4444, 0x55, 0x55, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66)]
+    public unsafe interface IArrayMethod : IUnknown
+    {
+        HRESULT GetItems([Out][NativeArrayInfo(CountParamIndex = 1)] int* items, [In] int count);
+    }
+}
+
+namespace Other
+{
+    using System;
+    [AttributeUsage(AttributeTargets.Parameter)]
+    public sealed class ConstAttribute : Attribute { }
+}
+
+namespace Windows.Win32.EdgeCases
+{
+    using Windows.Win32.Foundation;
+    using Windows.Win32.Foundation.Metadata;
+
+    [StructLayout(LayoutKind.Sequential, Size = 32)]
+    public struct EXPLICIT_SIZE_STRUCT
+    {
+        public int value;
+    }
+
+    public static unsafe class Apis
+    {
+        [DllImport("USER32.dll", ExactSpelling = true)]
+        public static extern int ForeignConstPwstr([In][Other.Const] PWSTR text);
+
+        [DllImport("USER32.dll", ExactSpelling = true)]
+        public static extern int FixedCountArrayApi([Out][NativeArrayInfo(CountConst = 4)] int* values);
+    }
+}
+
+namespace Windows.Win32.FooBar
+{
+    public static class Apis
+    {
+        public const uint COLLIDE_A = 1;
+    }
+}
+
+namespace Windows.Win32.Foo_Bar
+{
+    public static class Apis
+    {
+        public const uint COLLIDE_B = 2;
+    }
 }

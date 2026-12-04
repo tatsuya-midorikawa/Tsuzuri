@@ -272,7 +272,7 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 
 - [x] 着手条件のライセンスの記録がこのチケットにある。
 - [x] 生成器を使わないプログラムの IR・object・header・診断が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。Phase 3 では、`trusted = true` を書かないプロジェクトの `tsuzuri audit` の text と JSON が着手前と 1 byte も違わない。
-- [x] Phase 1 の仕様 1〜7 のとおりに動き、`tests/bindgen_winmd.rs` が通る（`running 9 tests` を確かめた）。
+- [x] Phase 1 の仕様 1〜7 のとおりに動き、`tests/bindgen_winmd.rs` が通る（`running 10 tests` を確かめた）。
 - [x] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。
 - [x] 生成が決定的で、手書きのファイルを上書きしない。
 - [x] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs`）。
@@ -334,5 +334,5 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
   - `tsuzuri check` および Windows 実機での GUI ウィンドウ生成・`SetTimer`（20 ms）・`GetMessageW`・`DispatchMessageW`・`PostQuitMessage`・`DestroyWindow` が終了コード `0` で完走。
   - 追加確認（`PtInRect`, `LOGFONTW`, `NMHDR`, `MINMAXINFO`, `IShellItem`, `FileOpenDialog`）でも `extern view def read_nmhdr :: ExternAddr -> NMHDR`・`CLSID_FileOpenDialog`・値渡し `PtInRect`・固定長配列 `LOGFONTW` が生成され、`tsuzuri check` が終了コード `0` で通過。
 - **テストとゲート**:
-  - `cargo test --locked --test suite_ffi bindgen_winmd::`: 9 passed（`Fixture.winmd` SHA-256 `240bf60e2d6856a12b5ff4881c04b2f35042f8a4df48110cf9b3a035605c4174` のテーブル照合、署名・属性解読、全バイト長切り詰め耐性、4 モジュール生成と型検査通過、決定性、閉包、`E2003` 保護と不要ファイル削除、不正引数拒否、Phase 3 `trusted = true` の `audit` text/JSON・`W1010` 抑制・非ルート拒否 `E2000`）。
+  - `cargo test --locked --test suite_ffi bindgen_winmd::`: 10 passed（`Fixture.winmd` SHA-256 `ab9f3e5998be727ac9641f7b84d2f5fbd6008aa070e8d42cdd8cd5b3bcdb5720` のテーブル照合、署名・属性解読、全バイト長切り詰めおよび `#~` 実ストリーム行数改ざん耐性、4 モジュール生成と型検査通過、決定性、閉包、`E2003` 保護・ケース無視ファイルシステム別名保持と不要ファイル削除、不正引数・不正名前空間・衝突・明示 ClassSize・未対応 NativeArrayInfo 拒否、Phase 3 `trusted = true` の `audit` text/JSON・`W1010` 抑制・非ルート拒否 `E2000`）。
   - `cargo test --locked --test suite_ffi bindgen::`: 32 passed、`cargo test --locked --test suite_types audit::`: 7 passed。

@@ -5,13 +5,15 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tsuzuri::bindgen::{BindgenCommand, MARKER, parse_command};
-use tsuzuri::bindgen_winmd::{WinmdGenError, WinmdHeaderInfo, generate_winmd};
+use tsuzuri::bindgen_winmd::{
+    WinmdGenError, WinmdHeaderInfo, generate_winmd, validate_namespace_segments,
+};
 use tsuzuri::cache::Sha256;
 use tsuzuri::winmd::{AttrParent, IUNKNOWN_IID, Metadata, SigType};
 
 const FIXTURE_WINMD: &[u8] = include_bytes!("fixtures/winmd/Fixture.winmd");
 const FIXTURE_API: &str = include_str!("fixtures/winmd/api.txt");
-const FIXTURE_SHA256: &str = "240bf60e2d6856a12b5ff4881c04b2f35042f8a4df48110cf9b3a035605c4174";
+const FIXTURE_SHA256: &str = "ab9f3e5998be727ac9641f7b84d2f5fbd6008aa070e8d42cdd8cd5b3bcdb5720";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -40,13 +42,13 @@ fn reads_the_fixture_tables() {
 
     let md = Metadata::read(FIXTURE_WINMD).expect("valid Fixture.winmd");
     // Independent counts verified against System.Reflection.Metadata on Fixture.winmd.
-    assert_eq!(md.type_defs.len(), 42);
-    assert_eq!(md.method_defs.len(), 42);
-    assert_eq!(md.fields.len(), 51);
-    assert_eq!(md.params.len(), 66);
-    assert_eq!(md.impl_maps.len(), 18);
-    assert_eq!(md.class_layouts.len(), 3);
-    assert_eq!(md.interface_impls.len(), 3);
+    assert_eq!(md.type_defs.len(), 48);
+    assert_eq!(md.method_defs.len(), 46);
+    assert_eq!(md.fields.len(), 54);
+    assert_eq!(md.params.len(), 70);
+    assert_eq!(md.impl_maps.len(), 20);
+    assert_eq!(md.class_layouts.len(), 4);
+    assert_eq!(md.interface_impls.len(), 4);
 }
 
 #[test]
@@ -159,15 +161,33 @@ fn rejects_truncated_and_corrupted_input() {
     bad_bsjb[bsjb_pos] = b'X';
     assert!(Metadata::read(&bad_bsjb).is_err());
 
-    // Corrupt a table row count to an absurd value.
-    let mut bad_rows = FIXTURE_WINMD.to_vec();
-    let tilde_pos = bad_rows
-        .windows(2)
-        .position(|w| w == b"#~")
-        .expect("#~ stream");
-    if tilde_pos + 32 < bad_rows.len() {
-        bad_rows[tilde_pos + 24..tilde_pos + 28].copy_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
-        let _ = Metadata::read(&bad_rows);
+    // Resolve the actual `#~` table stream offset from the BSJB metadata root and stream header,
+    // then corrupt real row counts (`0x7FFF_FFFF` and `u32::MAX`) and assert clean Err rejection
+    // without OOM or integer overflow.
+    let bsjb_pos = FIXTURE_WINMD
+        .windows(4)
+        .position(|w| w == b"BSJB")
+        .expect("BSJB marker");
+    let tilde_name_pos = FIXTURE_WINMD[bsjb_pos..]
+        .windows(4)
+        .position(|w| w == b"#~\0\0")
+        .expect("#~ stream header")
+        + bsjb_pos;
+    let stream_rel_offset = u32::from_le_bytes(
+        FIXTURE_WINMD[tilde_name_pos - 8..tilde_name_pos - 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let tilde_stream_pos = bsjb_pos + stream_rel_offset;
+    for corrupt_count in [0x7FFF_FFFFu32, u32::MAX] {
+        let mut bad_rows = FIXTURE_WINMD.to_vec();
+        // `#~` table row counts begin 24 bytes after the stream start (after Valid + Sorted u64s).
+        bad_rows[tilde_stream_pos + 24..tilde_stream_pos + 28]
+            .copy_from_slice(&corrupt_count.to_le_bytes());
+        assert!(
+            Metadata::read(&bad_rows).is_err(),
+            "corrupted row count 0x{corrupt_count:x} must be rejected"
+        );
     }
 }
 
@@ -481,7 +501,96 @@ fn cli_protects_hand_written_files_and_prunes_stale_generated_files() {
     assert!(!out_dir.join("System").join("Com_.tz").exists());
     assert!(helper.is_file());
 
+    // 4. Case-insensitive alias preservation: an existing marked lowercase `foundation.tz` must
+    //    survive regeneration on case-insensitive filesystems (Windows / macOS) without being pruned.
+    let ci_dir = dir.join("Win32Case");
+    fs::create_dir_all(&ci_dir).unwrap();
+    let lower_file = ci_dir.join("foundation.tz");
+    fs::write(&lower_file, format!("{MARKER}\n// stale copy\n")).unwrap();
+    let ci_run = Command::new(exe)
+        .args([
+            "bindgen",
+            "--winmd",
+            winmd_path.to_str().unwrap(),
+            "--api",
+            api_path.to_str().unwrap(),
+            "-o",
+            ci_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ci_run.status.success(),
+        "case-alias bindgen failed:\n{}",
+        String::from_utf8_lossy(&ci_run.stderr)
+    );
+    assert!(
+        ci_dir.join("Foundation.tz").is_file(),
+        "Foundation.tz must exist after updating a lowercase alias"
+    );
+
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rejects_unsafe_namespaces_collisions_explicit_sizes_and_unmapped_arrays() {
+    // Path traversal / Windows drive injection in metadata namespaces is rejected.
+    for bad in [
+        "Windows.Win32.C:\\victim\\Injected",
+        "Windows.Win32...Escape",
+        "Windows.Win32.A/B",
+        "Windows.Win32.A:B",
+    ] {
+        assert!(
+            matches!(
+                validate_namespace_segments(bad),
+                Err(WinmdGenError::Unreadable(_))
+            ),
+            "expected Unreadable for namespace '{bad}'"
+        );
+    }
+
+    let md = Metadata::read(FIXTURE_WINMD).unwrap();
+    // Foreign attribute namespace (`Other.ConstAttribute`), explicit ClassSize, unhandled
+    // NativeArrayInfo (`CountConst`), and COM array parameters must all be skipped safely.
+    let edge_api = "ForeignConstPwstr\nFixedCountArrayApi\nEXPLICIT_SIZE_STRUCT\nIArrayMethod\n";
+    let generated = generate_winmd(&md, edge_api, &header_info()).expect("generate edge cases");
+    let skipped: BTreeMap<&str, &str> = generated
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped.get("ForeignConstPwstr").copied(),
+        Some("pointer without a length")
+    );
+    assert_eq!(
+        skipped.get("FixedCountArrayApi").copied(),
+        Some("unsupported NativeArrayInfo array parameter")
+    );
+    assert_eq!(
+        skipped.get("EXPLICIT_SIZE_STRUCT").copied(),
+        Some("explicit class size layout is not supported")
+    );
+    assert!(
+        skipped
+            .get("IArrayMethod")
+            .is_some_and(|r| r.contains("array parameter")),
+        "expected IArrayMethod to be skipped, got {skipped:?}"
+    );
+    for text in generated.files.values() {
+        assert!(!text.contains("def foreign_const_pwstr"));
+        assert!(!text.contains("def fixed_count_array_api"));
+        assert!(!text.contains("record EXPLICITSIZESTRUCT"));
+        assert!(!text.contains("extern interface IArrayMethod"));
+    }
+
+    // Distinct namespaces normalizing to the same module path (`FooBar` vs `Foo_Bar`) are rejected.
+    let collide = generate_winmd(&md, "COLLIDE_A\nCOLLIDE_B\n", &header_info()).unwrap_err();
+    assert!(
+        matches!(collide, WinmdGenError::AmbiguousModule(_)),
+        "expected AmbiguousModule, got {collide:?}"
+    );
 }
 
 #[test]

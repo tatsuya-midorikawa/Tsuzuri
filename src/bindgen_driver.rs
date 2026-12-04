@@ -467,8 +467,23 @@ fn publish_winmd_directory(
         Err(error) => return Err(io_error("inspect output directory", output_dir, error)),
     }
 
-    // Verify every intermediate directory and target path before writing or removing anything.
+    // Verify every relative target path (strictly normal components, no drive/root/traversal),
+    // every intermediate directory, and every existing target file before writing or removing anything.
     for rel in files.keys() {
+        let rel_path = Path::new(rel);
+        if rel.is_empty()
+            || rel.contains('\\')
+            || rel.contains(':')
+            || rel_path.has_root()
+            || !rel_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(driver_error_of(
+                DiagnosticKind::WinmdUnreadable,
+                format!("refusing to write invalid relative module path '{rel}'"),
+            ));
+        }
         let mut prefix = output_dir.to_path_buf();
         let parts: Vec<&str> = rel.split('/').collect();
         for dir_part in &parts[..parts.len().saturating_sub(1)] {
@@ -496,6 +511,7 @@ fn publish_winmd_directory(
     fs::create_dir_all(output_dir)
         .map_err(|error| io_error("create output directory", output_dir, error))?;
 
+    let mut kept_canonical = std::collections::BTreeSet::new();
     for (rel, text) in files {
         let target = output_dir.join(rel);
         if let Some(parent) = target.parent() {
@@ -505,10 +521,15 @@ fn publish_winmd_directory(
         check_existing_generated_file(&target)?;
         fs::write(&target, text)
             .map_err(|error| io_error("write bindgen output", &target, error))?;
+        if let Ok(canon) = fs::canonicalize(&target) {
+            kept_canonical.insert(canon);
+        }
     }
 
     // Remove stale `.tz` files under `output_dir` that start with `MARKER` and are no longer generated.
-    prune_stale_generated(output_dir, output_dir, files)?;
+    // Match retained files by canonical filesystem identity as well so case-insensitive filesystems
+    // never delete a file updated through a differently cased alias.
+    prune_stale_generated(output_dir, output_dir, files, &kept_canonical)?;
     Ok(())
 }
 
@@ -516,6 +537,7 @@ fn prune_stale_generated(
     root: &Path,
     dir: &Path,
     kept: &std::collections::BTreeMap<String, String>,
+    kept_canonical: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<bool, Diagnostic> {
     let entries =
         fs::read_dir(dir).map_err(|error| io_error("read output directory", dir, error))?;
@@ -530,7 +552,7 @@ fn prune_stale_generated(
             continue;
         }
         if meta.is_dir() {
-            let child_has = prune_stale_generated(root, &path, kept)?;
+            let child_has = prune_stale_generated(root, &path, kept, kept_canonical)?;
             if !child_has {
                 let _ = fs::remove_dir(&path);
             } else {
@@ -543,7 +565,9 @@ fn prune_stale_generated(
                 .strip_prefix(root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            if !kept.contains_key(&rel) && file_starts_with_marker(&path)? {
+            let is_kept = kept.contains_key(&rel)
+                || fs::canonicalize(&path).is_ok_and(|canon| kept_canonical.contains(&canon));
+            if !is_kept && file_starts_with_marker(&path)? {
                 fs::remove_file(&path)
                     .map_err(|error| io_error("remove stale bindgen output", &path, error))?;
                 continue;

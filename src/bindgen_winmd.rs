@@ -213,34 +213,38 @@ fn parse_api_list(text: &str) -> Result<Vec<ApiPattern>, WinmdGenError> {
 
 /// Converts a winmd namespace (for example `Windows.Win32.System.Com`) into module segments
 /// (`["System", "Com_"]`), appending `_` to the module name if it collides with `RESERVED_MODULES`.
-fn namespace_to_segments(namespace: &str) -> Option<Vec<String>> {
+/// Rejects metadata namespaces containing non-identifier segments (path separators, drive letters,
+/// `..`, etc.) with `WinmdGenError::Unreadable`.
+fn namespace_to_segments(namespace: &str) -> Result<Option<Vec<String>>, WinmdGenError> {
     let rest = namespace
         .strip_prefix("Windows.Win32.")
         .or_else(|| (namespace == "Windows.Win32").then_some("Win32"))
         .unwrap_or(namespace);
     if rest.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let mut segments: Vec<String> = rest
-        .split('.')
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let mut name = pascal_case(s);
-            if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-                name.insert(0, 'M');
-            }
-            name
-        })
-        .collect();
+    let mut segments: Vec<String> = Vec::new();
+    for raw in rest.split('.') {
+        if raw.is_empty() || !ascii_identifier(raw) {
+            return Err(WinmdGenError::Unreadable(format!(
+                "invalid metadata namespace segment '{raw}' in '{namespace}'"
+            )));
+        }
+        let mut name = pascal_case(raw);
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            name.insert(0, 'M');
+        }
+        segments.push(name);
+    }
     if segments.is_empty() {
-        return None;
+        return Ok(None);
     }
     if let Some(last) = segments.last_mut()
         && crate::stdlib::is_reserved_module(last)
     {
         last.push('_');
     }
-    Some(segments)
+    Ok(Some(segments))
 }
 
 fn segments_to_rel_path(segments: &[String]) -> String {
@@ -313,13 +317,21 @@ struct Index<'a> {
     kinds: BTreeMap<(String, String), TypeKind>,
 }
 
-fn attr_matches(attr: &DecodedAttr, short_name: &str) -> bool {
-    attr.name == short_name
+const WIN32_META_NS: &str = "Windows.Win32.Foundation.Metadata";
+const INTEROP_NS: &str = "System.Runtime.InteropServices";
+const COMPILER_NS: &str = "System.Runtime.CompilerServices";
+
+fn attr_is(attr: &DecodedAttr, namespace: &str, name: &str) -> bool {
+    attr.namespace == namespace && attr.name == name
+}
+
+fn is_win32_attr(attr: &DecodedAttr, name: &str) -> bool {
+    attr_is(attr, WIN32_META_NS, name)
 }
 
 fn supported_arch_mask(attrs: &[DecodedAttr]) -> Option<i64> {
     for attr in attrs {
-        if attr_matches(attr, "SupportedArchitectureAttribute")
+        if is_win32_attr(attr, "SupportedArchitectureAttribute")
             && let Some(first) = attr.fixed.first()
             && let Some(val) = first.as_i64()
         {
@@ -477,7 +489,7 @@ impl<'a> Index<'a> {
         if (td.flags & TYPE_ATTR_CLASS_SEMANTICS_MASK) == TYPE_ATTR_INTERFACE {
             let guid = attrs
                 .iter()
-                .find(|a| attr_matches(a, "GuidAttribute"))
+                .find(|a| is_win32_attr(a, "GuidAttribute"))
                 .and_then(DecodedAttr::guid_string);
             if guid.as_deref() == Some(IUNKNOWN_IID) {
                 return Ok(TypeKind::IUnknown);
@@ -514,7 +526,7 @@ impl<'a> Index<'a> {
         if base == ("System", "MulticastDelegate") || base == ("System", "Delegate") {
             let has_unmanaged = attrs
                 .iter()
-                .any(|a| attr_matches(a, "UnmanagedFunctionPointerAttribute"));
+                .any(|a| attr_is(a, INTEROP_NS, "UnmanagedFunctionPointerAttribute"));
             if !has_unmanaged {
                 return Ok(TypeKind::Skipped(
                     "delegate without UnmanagedFunctionPointer".to_owned(),
@@ -538,7 +550,7 @@ impl<'a> Index<'a> {
         if field_range.is_empty() && method_range.is_empty() {
             if let Some(iid) = attrs
                 .iter()
-                .find(|a| attr_matches(a, "GuidAttribute"))
+                .find(|a| is_win32_attr(a, "GuidAttribute"))
                 .and_then(DecodedAttr::guid_string)
             {
                 return Ok(TypeKind::Coclass { iid });
@@ -549,7 +561,7 @@ impl<'a> Index<'a> {
         // `[NativeTypedef]` handle or scalar alias?
         if attrs
             .iter()
-            .any(|a| attr_matches(a, "NativeTypedefAttribute"))
+            .any(|a| is_win32_attr(a, "NativeTypedefAttribute"))
         {
             let instance_fields: Vec<u32> = field_range
                 .filter(|&frow| {
@@ -568,7 +580,7 @@ impl<'a> Index<'a> {
                         let mut invalid_minus_one = false;
                         let mut raii_free = None;
                         for attr in &attrs {
-                            if attr_matches(attr, "InvalidHandleValueAttribute")
+                            if is_win32_attr(attr, "InvalidHandleValueAttribute")
                                 && let Some(v) = attr.fixed.first().and_then(|v| v.as_i64())
                             {
                                 if v == 0 {
@@ -576,7 +588,7 @@ impl<'a> Index<'a> {
                                 } else if v == -1 {
                                     invalid_minus_one = true;
                                 }
-                            } else if attr_matches(attr, "RAIIFreeAttribute")
+                            } else if is_win32_attr(attr, "RAIIFreeAttribute")
                                 && let Some(s) = attr.fixed.first().and_then(|v| v.as_str())
                             {
                                 raii_free = Some(s.to_owned());
@@ -601,15 +613,15 @@ impl<'a> Index<'a> {
                             // `IntPtr`/`UIntPtr` NativeTypedef with `InvalidHandleValue` or `RAIIFree` is a handle.
                             if matches!(other, SigType::IntPtr | SigType::UIntPtr)
                                 && attrs.iter().any(|a| {
-                                    attr_matches(a, "InvalidHandleValueAttribute")
-                                        || attr_matches(a, "RAIIFreeAttribute")
+                                    is_win32_attr(a, "InvalidHandleValueAttribute")
+                                        || is_win32_attr(a, "RAIIFreeAttribute")
                                 })
                             {
                                 let mut invalid_zero = false;
                                 let mut invalid_minus_one = false;
                                 let mut raii_free = None;
                                 for attr in &attrs {
-                                    if attr_matches(attr, "InvalidHandleValueAttribute")
+                                    if is_win32_attr(attr, "InvalidHandleValueAttribute")
                                         && let Some(v) = attr.fixed.first().and_then(|v| v.as_i64())
                                     {
                                         if v == 0 {
@@ -617,7 +629,7 @@ impl<'a> Index<'a> {
                                         } else if v == -1 {
                                             invalid_minus_one = true;
                                         }
-                                    } else if attr_matches(attr, "RAIIFreeAttribute")
+                                    } else if is_win32_attr(attr, "RAIIFreeAttribute")
                                         && let Some(s) = attr.fixed.first().and_then(|v| v.as_str())
                                     {
                                         raii_free = Some(s.to_owned());
@@ -663,7 +675,7 @@ impl<'a> Index<'a> {
             let fattrs = self.md.custom_attributes_for(AttrParent::field(frow))?;
             if fattrs
                 .iter()
-                .any(|a| attr_matches(a, "NativeBitfieldAttribute"))
+                .any(|a| is_win32_attr(a, "NativeBitfieldAttribute"))
             {
                 return Ok(TypeKind::Skipped(
                     "bitfield layout is not supported".to_owned(),
@@ -671,7 +683,7 @@ impl<'a> Index<'a> {
             }
             if fattrs
                 .iter()
-                .any(|a| attr_matches(a, "FlexibleArrayAttribute"))
+                .any(|a| is_win32_attr(a, "FlexibleArrayAttribute"))
             {
                 return Ok(TypeKind::Skipped(
                     "flexible array member is not supported".to_owned(),
@@ -682,6 +694,13 @@ impl<'a> Index<'a> {
             return Ok(TypeKind::Skipped("empty struct".to_owned()));
         }
 
+        if let Some(layout) = self.md.class_layout_for_type(row)
+            && layout.class_size > 0
+        {
+            return Ok(TypeKind::Skipped(
+                "explicit class size layout is not supported".to_owned(),
+            ));
+        }
         let pack = self
             .md
             .class_layout_for_type(row)
@@ -878,7 +897,7 @@ fn collect_closure(
                         let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
                         if fattrs
                             .iter()
-                            .any(|a| attr_matches(a, "FixedBufferAttribute"))
+                            .any(|a| attr_is(a, COMPILER_NS, "FixedBufferAttribute"))
                         {
                             continue;
                         }
@@ -1091,7 +1110,7 @@ fn as_pointer(ty: &SigType) -> Option<&SigType> {
 /// Extracts `NativeArrayInfoAttribute.CountParamIndex` (0-based parameter index).
 fn native_array_count_param(attrs: &[DecodedAttr]) -> Option<usize> {
     for attr in attrs {
-        if attr_matches(attr, "NativeArrayInfoAttribute")
+        if is_win32_attr(attr, "NativeArrayInfoAttribute")
             && let Some(val) = attr.named_arg("CountParamIndex").and_then(|v| v.as_i64())
             && val >= 0
         {
@@ -1101,8 +1120,8 @@ fn native_array_count_param(attrs: &[DecodedAttr]) -> Option<usize> {
     None
 }
 
-fn has_attr(attrs: &[DecodedAttr], short: &str) -> bool {
-    attrs.iter().any(|a| attr_matches(a, short))
+fn has_win32_attr(attrs: &[DecodedAttr], short: &str) -> bool {
+    attrs.iter().any(|a| is_win32_attr(a, short))
 }
 
 /// Allowed element types for Tsuzuri `@count` / `ref [T]` / `ref mut [T]` buffers (W13).
@@ -1116,6 +1135,11 @@ fn buffer_element_scalar(ty: &str) -> bool {
 /// Allowed `@count(pos, len_type)` length types (W13).
 fn count_length_type(ty: &str) -> bool {
     matches!(ty, "i32" | "i32u" | "i64" | "i64u")
+}
+
+/// Public test helper exposing [`namespace_to_segments`] validation.
+pub fn validate_namespace_segments(namespace: &str) -> Result<Option<Vec<String>>, WinmdGenError> {
+    namespace_to_segments(namespace)
 }
 
 /// Generates Tsuzuri modules from `md` according to `api_list_text`.
@@ -1185,13 +1209,22 @@ pub fn generate_winmd(
         }
     }
 
-    // Map each namespace to its module segments and collect the set of all generated modules.
+    // Map each namespace to its module segments and collect the set of all generated modules,
+    // rejecting distinct namespaces that normalize to colliding (including case-insensitive) paths.
     let mut ns_segments: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut all_modules: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut seen_paths_ci: BTreeMap<String, String> = BTreeMap::new();
     for ns in &namespaces {
-        let Some(segs) = namespace_to_segments(ns) else {
+        let Some(segs) = namespace_to_segments(ns)? else {
             continue;
         };
+        let rel = segments_to_rel_path(&segs);
+        let key_ci = rel.to_ascii_lowercase();
+        if let Some(previous_ns) = seen_paths_ci.insert(key_ci, ns.clone()) {
+            return Err(WinmdGenError::AmbiguousModule(format!(
+                "namespaces '{previous_ns}' and '{ns}' both normalize to module path '{rel}'"
+            )));
+        }
         ns_segments.insert(ns.clone(), segs.clone());
         all_modules.insert(segs);
     }
@@ -1879,7 +1912,7 @@ fn emit_api_constant(
     // GUID constant?
     if let Some(guid) = fattrs
         .iter()
-        .find(|a| attr_matches(a, "GuidAttribute"))
+        .find(|a| is_win32_attr(a, "GuidAttribute"))
         .and_then(DecodedAttr::guid_string)
     {
         let cname = mnames.alloc_value(fname.to_owned());
@@ -1916,7 +1949,7 @@ fn emit_api_constant(
     // `[ConstantAttribute("123")]` on typed Win32 constants (for example `HRESULT` / `COLORREF`)
     if let Some(text) = fattrs
         .iter()
-        .find(|a| attr_matches(a, "ConstantAttribute"))
+        .find(|a| is_win32_attr(a, "ConstantAttribute"))
         .and_then(|a| a.fixed.first())
         .and_then(|v| v.as_str())
     {
@@ -2058,12 +2091,12 @@ fn map_struct_fields(
         }
         let raw_name = index.md.string(f.name)?;
         let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
-        let is_const = has_attr(&fattrs, "ConstAttribute");
+        let is_const = has_win32_attr(&fattrs, "ConstAttribute");
 
         // C# `fixed T name[N]` compiles to `[FixedBufferAttribute(typeof(T), N)]`.
         let field_ty = if let Some(fb) = fattrs
             .iter()
-            .find(|a| attr_matches(a, "FixedBufferAttribute"))
+            .find(|a| attr_is(a, COMPILER_NS, "FixedBufferAttribute"))
         {
             let elem_name = fb.fixed.first().and_then(|v| match v {
                 crate::winmd::AttrValue::Type(Some(s))
@@ -2292,6 +2325,19 @@ fn map_com_interface_methods(
             return Ok(Err(format!("variadic COM method {raw_name}")));
         }
         let param_meta = collect_param_meta(index.md, mrow)?;
+        // Reject any COM method carrying `NativeArrayInfoAttribute` before both out-to-result
+        // conversion and ordinary parameter mapping so an array pointer is never mapped to a
+        // scalar temporary (`ref mut T`).
+        for idx in 0..sig.params.len() {
+            if param_meta
+                .get(&(idx + 1))
+                .is_some_and(|p| has_win32_attr(&p.attrs, "NativeArrayInfoAttribute"))
+            {
+                return Ok(Err(format!(
+                    "COM method {raw_name}: array parameter is not supported"
+                )));
+            }
+        }
         let nparams = sig.params.len();
         let is_hr = is_hresult_sig(index, &sig.ret)?;
 
@@ -2309,7 +2355,8 @@ fn map_com_interface_methods(
             let last_meta = param_meta.get(&(last_idx + 1));
             let last_out = last_meta.is_some_and(|p| p.flags & PARAM_ATTR_OUT != 0);
             let last_opt = last_meta.is_some_and(|p| p.flags & PARAM_ATTR_OPTIONAL != 0);
-            let last_com_out = last_meta.is_some_and(|p| has_attr(&p.attrs, "ComOutPtrAttribute"));
+            let last_com_out =
+                last_meta.is_some_and(|p| has_win32_attr(&p.attrs, "ComOutPtrAttribute"));
 
             if last_out
                 && last_com_out
@@ -2346,7 +2393,8 @@ fn map_com_interface_methods(
                     SigType::ValueType(tdr) => {
                         if let Some((tns, tname)) = index.resolve_tdr(*tdr)?
                             && matches!(index.type_kind(&tns, &tname), Some(TypeKind::Pwstr))
-                            && !last_meta.is_some_and(|p| has_attr(&p.attrs, "ConstAttribute"))
+                            && !last_meta
+                                .is_some_and(|p| has_win32_attr(&p.attrs, "ConstAttribute"))
                         {
                             drop_last = true;
                             ret_override = Some("Result<ZString, i32>".to_owned());
@@ -2402,9 +2450,12 @@ fn map_com_param(
     let is_out = flags & PARAM_ATTR_OUT != 0;
     let is_in = flags & PARAM_ATTR_IN != 0;
     let is_opt = flags & PARAM_ATTR_OPTIONAL != 0;
-    let is_const = has_attr(attrs, "ConstAttribute");
+    let is_const = has_win32_attr(attrs, "ConstAttribute");
 
-    if has_attr(attrs, "MemorySizeAttribute") || has_attr(attrs, "NullNullTerminatedAttribute") {
+    if has_win32_attr(attrs, "MemorySizeAttribute")
+        || has_win32_attr(attrs, "NullNullTerminatedAttribute")
+        || has_win32_attr(attrs, "NativeArrayInfoAttribute")
+    {
         return Ok(Err("pointer without a length".to_owned()));
     }
     if let Some(s) = scalar_from_sig(ty) {
@@ -2584,7 +2635,7 @@ fn map_api_function(
     if !supports_x64_and_arm64(&mattrs) {
         return Ok(Err("architecture-specific layout".to_owned()));
     }
-    if has_attr(&mattrs, "AnsiAttribute") {
+    if has_win32_attr(&mattrs, "AnsiAttribute") {
         return Ok(Err("ANSI variant; use the W function".to_owned()));
     }
     let Some(impl_map) = index.md.impl_map_for_method(mrow) else {
@@ -2637,9 +2688,10 @@ fn map_api_function(
         let is_out = flags & PARAM_ATTR_OUT != 0;
         let is_in = flags & PARAM_ATTR_IN != 0;
         let is_opt = flags & PARAM_ATTR_OPTIONAL != 0;
-        let is_const = has_attr(attrs, "ConstAttribute");
+        let is_const = has_win32_attr(attrs, "ConstAttribute");
 
-        if has_attr(attrs, "MemorySizeAttribute") || has_attr(attrs, "NullNullTerminatedAttribute")
+        if has_win32_attr(attrs, "MemorySizeAttribute")
+            || has_win32_attr(attrs, "NullNullTerminatedAttribute")
         {
             return Ok(Err("pointer without a length".to_owned()));
         }
@@ -2694,6 +2746,13 @@ fn map_api_function(
                 ts_params.push(format!("ref [{elem_scalar}]"));
             }
             continue;
+        }
+
+        // Never fall back to a scalar pointer (`ref mut T`) when a parameter carries
+        // `NativeArrayInfoAttribute` (for example `CountConst = 4` or an unsupported element type),
+        // which would let native code write past a single-element temporary.
+        if has_win32_attr(attrs, "NativeArrayInfoAttribute") {
+            return Ok(Err("unsupported NativeArrayInfo array parameter".to_owned()));
         }
 
         // Track single-handle parameter for RAIIFree wrapper synthesis.

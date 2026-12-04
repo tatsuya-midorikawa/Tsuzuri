@@ -883,7 +883,7 @@ fn check_row(row: u32, count: u32, what: &str) -> Result<u32, WinmdError> {
 }
 
 fn check_list_start(start: u32, count: u32, what: &str) -> Result<u32, WinmdError> {
-    if start == 0 || start > count + 1 {
+    if start == 0 || start - 1 > count {
         return Err(WinmdError::new(format!(
             "{what} list start {start} out of bounds"
         )));
@@ -1987,6 +1987,8 @@ impl Metadata {
 
     /// Resolves an enum underlying primitive type when a CustomAttribute constructor or named
     /// argument has an enum `VALUETYPE` (for example `CallingConvention` or `Architecture`).
+    /// Accepts only primitive integer / char / bool types so a corrupt self-referential `value__`
+    /// field cannot cause unbounded recursion.
     fn enum_underlying_type(&self, tdr: TypeDefOrRef) -> Option<SigType> {
         let TypeDefOrRef::TypeDef(row) = tdr else {
             // Known BCL / Win32 metadata enums referenced by TypeRef are 32-bit ints.
@@ -1996,10 +1998,24 @@ impl Metadata {
         for field_row in range {
             let f = self.field(field_row).ok()?;
             if f.flags & FIELD_ATTR_STATIC == 0 && self.string(f.name).ok() == Some("value__") {
-                return self.decode_field_sig(f.signature).ok();
+                let sig = self.decode_field_sig(f.signature).ok()?;
+                return matches!(
+                    sig,
+                    SigType::Bool
+                        | SigType::Char
+                        | SigType::I1
+                        | SigType::U1
+                        | SigType::I2
+                        | SigType::U2
+                        | SigType::I4
+                        | SigType::U4
+                        | SigType::I8
+                        | SigType::U8
+                )
+                .then_some(sig);
             }
         }
-        Some(SigType::I4)
+        None
     }
 
     fn decode_attr_value(
@@ -2029,7 +2045,9 @@ impl Metadata {
                 }
             }
             SigType::ValueType(tdr) => {
-                let underlying = self.enum_underlying_type(*tdr).unwrap_or(SigType::I4);
+                let underlying = self.enum_underlying_type(*tdr).ok_or_else(|| {
+                    WinmdError::new("invalid enum underlying type in custom attribute")
+                })?;
                 self.decode_attr_value(&underlying, cur)
             }
             _ => Err(WinmdError::new(
