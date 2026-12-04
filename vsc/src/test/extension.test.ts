@@ -104,10 +104,11 @@ async function runSuite(
 	// takes the highest directory that holds no other project, and a file beside the package takes a remaining root,
 	// whose client serves only the files directly in the folder.
 	const tsuzuri = (target: vscode.Uri, code?: string) => vscode.languages.getDiagnostics(target).filter(item => item.source === 'tsuzuri' && (!code || item.code === code));
-	const opened = async (target: vscode.Uri) => {
-		await vscode.commands.executeCommand('vscode.open', target);
-		return vscode.workspace.openTextDocument(target);
-	};
+	// The roots below come from the open documents, so each file stays open in an editor of its own until the suite ends.
+	// A preview editor (`vscode.open`) stays when the next file opens only if a code editor has the keyboard focus, which a
+	// window in the background lacks; otherwise the next file replaces it, and the document closes at once when the
+	// extension host already knew it, as `openTextDocument` then takes no reference of its own (G60).
+	const opened = async (target: vscode.Uri) => (await vscode.window.showTextDocument(target, { preview: false })).document;
 	const hovers = async (target: vscode.TextDocument, needle: string) =>
 		await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', target.uri, target.positionAt(target.getText().indexOf(needle))) ?? [];
 	const outline = async (target: vscode.TextDocument) =>
@@ -190,11 +191,9 @@ async function runSuite(
 	await api.testing.discover(gone);
 	// G43: a recursive deletion unlinks the contents before the folder. The marker of demo goes first here, and the roots
 	// are decided again while the folder remains: the walk up from the open, unchanged document now ends at extra, which
-	// gets neither a client nor a test root, at this step as after the folder's deletion below. The document stays in an
-	// editor of its own: VS Code can close one whose preview editor the next opened file replaced, and without an open
-	// document nothing would give extra as a root, with or without the fix.
+	// gets neither a client nor a test root, at this step as after the folder's deletion below. The document stays open in
+	// its editor (`opened`): without an open document nothing would give extra as a root, with or without the fix.
 	const demoMain = vscode.Uri.file(path.join(demo, 'Main.tz'));
-	await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(demoMain), { preview: false });
 	await rm(demoMain.fsPath);
 	await waitFor('the roots after the open file of a folder was deleted before the folder', () => !api.clients.has(demo) && !api.testing.roots.has(demo) ? true : undefined);
 	const unlinked = vscode.workspace.textDocuments.find(item => item.uri.fsPath === demoMain.fsPath);
