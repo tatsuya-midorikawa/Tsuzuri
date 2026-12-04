@@ -565,8 +565,8 @@ pub struct KgModel {
     /// (`DependencyGraph::visited`).
     visited: [u64; 3],
     /// PB27: the rows of the dependency sources that a full analysis recorded, when the analysis
-    /// of this graph left functions of the dependencies out. The typed rows above are then those
-    /// of the other sources only, and the files hold both.
+    /// of this graph left functions of the dependencies out. The nodes, edges, facts and layouts
+    /// above are then those of the other sources only, and the files hold both.
     dependency: Option<DependencyRows>,
     /// Whether a traversal with a budget could stop elsewhere in the graph of the whole program
     /// than it did in the two analyses that `dependency` joins.
@@ -741,8 +741,9 @@ impl KgModel {
     }
 
     /// The rows of the dependency sources of this graph, which must be the graph of a full
-    /// analysis (PB27): the nodes, edges and tests whose span is in such a source, and the facts
-    /// and layouts of the modules of the dependencies.
+    /// analysis (PB27): the nodes and edges whose span is in such a source, and the facts and
+    /// layouts of the modules of the dependencies. The tests are not among them: a reduced
+    /// analysis keeps every test, and their indices count over the whole program.
     pub(crate) fn dependency_graph(&self, generics: Vec<(String, String)>) -> DependencyGraph {
         debug_assert!(self.dependency.is_none());
         let owned = |span: &Location| self.dependency_paths.contains(&span.path);
@@ -765,12 +766,6 @@ impl KgModel {
                 .filter(|edge| owned(&edge.span))
                 .map(|edge| (edge.owned_key(), edge.json()))
                 .collect(),
-            tests: self
-                .tests
-                .iter()
-                .filter(|test| owned(&test.span))
-                .map(|test| (test.id.clone(), test.json()))
-                .collect(),
             ..DependencyRows::default()
         };
         for key in self.dependency_modules() {
@@ -792,6 +787,7 @@ impl KgModel {
 
     /// Replaces the rows of the dependency sources, which the analysis of this graph did not
     /// compute for the functions that it left out, with the ones that a full analysis recorded.
+    /// The tests stay: the analysis of this graph has all of them, with their indices.
     fn splice(&mut self, recorded: DependencyGraph) {
         let limit = crate::check::kg_capture::VIEW_NODES as u64;
         self.overflows = self
@@ -802,7 +798,6 @@ impl KgModel {
         let paths = &self.dependency_paths;
         self.nodes.retain(|node| !paths.contains(&node.span.path));
         self.edges.retain(|edge| !paths.contains(&edge.span.path));
-        self.tests.retain(|test| !paths.contains(&test.span.path));
         let keys: BTreeSet<String> = self.dependency_modules().map(str::to_owned).collect();
         self.facts.retain(|key, _| !keys.contains(key));
         self.layouts.retain(|key, _| !keys.contains(key));
@@ -886,21 +881,7 @@ impl KgModel {
     }
 
     pub fn write_tests(&self, out: &mut impl Write) -> std::io::Result<()> {
-        let Some(recorded) = &self.dependency else {
-            return write_lines(out, self.tests.iter().map(TestRow::json));
-        };
-        let lines: Vec<String> = self.tests.iter().map(TestRow::json).collect();
-        write_merged(
-            out,
-            self.tests
-                .iter()
-                .zip(&lines)
-                .map(|(test, line)| (test.id.as_str(), line.as_str())),
-            recorded
-                .tests
-                .iter()
-                .map(|(id, line)| (id.as_str(), line.as_str())),
-        )
+        write_lines(out, self.tests.iter().map(TestRow::json))
     }
 
     /// The keys of the modules that have facts rows, ascending.

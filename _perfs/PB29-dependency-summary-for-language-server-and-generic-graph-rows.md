@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-04（PB27 の実装中に範囲を確認した。PB27 は、知識グラフを書く `check` の縮小解析、常駐プロセスでの縮小解析、名前の重なりの細分化、エラーのある実行を実装した） |
 | 承認 | Phase 1・2・4 は不要（出力を変えない内部最適化）。Phase 3 は PB27 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く。2026-12-04 に利用者が承認）の範囲で、補完・参照の検索・ワークスペースのシンボルを変えない形に限る |
-| 改善する劣位 | PB27 の後も次が残る。① 知識グラフを書く `check` は、縮小解析が成立しても、グラフの全ファイルの書き出し（`kg-publish`）と brief カードの作成（`kg-brief`）を毎回行う。500 モジュールの依存パッケージの計測では、この 2 つが縮小解析後の時間の大半を占め、PB27 の Phase 1 の受け入れ条件（`check-no-kg` の 1.5 倍以内）に届かなかった。② 依存パッケージが総称型・総称 instance・既定メソッドを持つ class を宣言している project と、root が依存パッケージの総称関数を名前で参照する project は、知識グラフを書く `check` が完全解析のままである。③ 言語サーバーは完全解析のままである。④ 常駐プロセスの縮小解析は、PB11 の増分検査が答えられない編集のたびに、縮小したプログラムの全体を検査し直す |
+| 改善する劣位 | PB27 の後も次が残る。① 知識グラフを書く `check` は、縮小解析が成立しても、グラフの全ファイルの書き出し（`kg-publish`）と brief カードの作成（`kg-brief`）を毎回行う。500 モジュールの依存パッケージの計測では、この 2 つが縮小解析後の時間の大半を占め、PB27 の Phase 1 の受け入れ条件（`check-no-kg` の 1.5 倍以内）に届かなかった。② 依存パッケージが総称型・総称 instance・既定メソッドを持つ class を宣言している project、root が依存パッケージの総称関数を名前で参照する project、依存パッケージの本文が root の宣言名を書いていてその関数を残す project（PB27 の Phase 3。残した関数の行は root の本体に従う）は、知識グラフを書く `check` が完全解析のままである。③ 言語サーバーは完全解析のままである。④ 常駐プロセスの縮小解析は、PB11 の増分検査が答えられない編集のたびに、縮小したプログラムの全体を検査し直す |
 | 主な影響ファイル | `src/kg/write.rs`, `src/kg/build.rs`, `src/kg/brief.rs`, `src/kg/dependency.rs`, `src/kg/facts.rs`, `src/package_summary.rs`, `src/lib.rs`, `src/lsp.rs`, `src/semantic.rs`, `src/check_incremental.rs`, `tests/package_summary.rs`, `tests/kg.rs`, `benchmarks/run-packages.mjs`, `benchmarks/run-lsp.mjs`, `docs/architecture.md`, `docs/benchmarks.md` |
 | 計測対象 | `benchmarks/run-packages.mjs` の `check`（知識グラフあり）の `kg-publish`・`kg-brief` と total、言語サーバーの `didChange` から診断までの時間（`benchmarks/run-lsp.mjs` に依存パッケージを持つ project を足す）、`serve` 経由の `check` の再実行 |
 

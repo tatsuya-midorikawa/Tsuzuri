@@ -4,10 +4,12 @@
 //! A `check` that writes the graph after an edit of the root package analyzes the program
 //! without the functions of the dependencies that the summary leaves out (`package_summary`,
 //! PB20), so it has no facts of those functions. The graph of the last full analysis recorded
-//! the rows whose position is in a source of a dependency (`DependencyRows`): the nodes, the
-//! edges and the tests by the source of their span, and the facts and the layouts by their
-//! module. The reduced analysis gives the rows of the root package, and the two are written as
-//! one graph (`KgModel::splice`).
+//! the rows whose position is in a source of a dependency (`DependencyRows`): the nodes and the
+//! edges by the source of their span, and the facts and the layouts by their module. The reduced
+//! analysis gives the rows of the root package, and the two are written as one graph
+//! (`KgModel::splice`). The rows of the tests and benchmarks are not recorded: the reduced
+//! analysis leaves none out, and their indices count over the whole program, so a test that the
+//! root package adds before them moves them.
 //!
 //! The recorded rows are those of the full analysis of the edited program when they do not
 //! depend on the bodies of the root package:
@@ -20,11 +22,16 @@
 //!   specializations, the layout of a type) collects every instance of a declaration. A function
 //!   that is not generic has one instance, whose facts follow from its body and the instances it
 //!   calls, in turn. A generic function has the instances that its callers ask for, so a body of
-//!   the root package must not be able to ask for one: no text of the root package may name a
-//!   generic function of a dependency, no member constraint may have its name, and the
-//!   dependencies declare no generic type, no generic instance and no class with default
-//!   methods (`generics`, `Summary::root_names`). Otherwise nothing is recorded, or the recorded
-//!   rows are not used, and the whole program is analyzed.
+//!   the root package must not be able to ask for one, neither in the recorded analysis nor in
+//!   the reduced one: no text of the root package may name a generic function of a dependency,
+//!   no member constraint may have its name, and the dependencies declare no generic type, no
+//!   generic instance and no class with default methods (`generics`, `Summary::root_names`).
+//!   Otherwise nothing is recorded, or the recorded rows are not used, and the whole program is
+//!   analyzed.
+//! - No function of a dependency may reach a body of the root package: a function that stays in
+//!   the reduced analysis because its text spells a name of the root (`Plan::reaches_root`, PB27
+//!   Phase 3) can call a function of the root or build a value of one of its types, and its facts
+//!   follow those bodies. The recorded rows are then not used.
 //! - The traversals of the graph that share one budget of nodes over all functions
 //!   (`VIEW_NODES`) stop at the same node only when the budget does not run out: the nodes that
 //!   the recorded analysis and the reduced analysis visited must stay under it together
@@ -56,8 +63,6 @@ pub(crate) struct DependencyRows {
     pub(crate) nodes: Vec<(String, String)>,
     /// The key and the line of each edge, in the order of the file.
     pub(crate) edges: Vec<(EdgeKey, String)>,
-    /// The ID and the line of each test, by ID.
-    pub(crate) tests: Vec<(String, String)>,
     /// The facts file of each module that has one, by module key.
     pub(crate) facts: BTreeMap<String, Vec<u8>>,
     /// The layout file of each module that has one, by module key.
@@ -286,7 +291,6 @@ impl DependencyGraph {
             number(&mut out, *start);
             number(&mut out, *end);
         }
-        pairs(&mut out, &self.rows.tests);
         files(&mut out, &self.rows.facts);
         files(&mut out, &self.rows.layouts);
         let mut hash = Sha256::new();
@@ -345,7 +349,6 @@ impl DependencyGraph {
                 line,
             ));
         }
-        let tests = reader.pairs()?;
         let facts = reader.files()?;
         let layouts = reader.files()?;
         reader.bytes.is_empty().then_some(Self {
@@ -354,7 +357,6 @@ impl DependencyGraph {
             rows: DependencyRows {
                 nodes,
                 edges,
-                tests,
                 facts,
                 layouts,
             },
@@ -383,7 +385,6 @@ mod tests {
                     ),
                     "{\"rel\":\"calls\"}".into(),
                 )],
-                tests: vec![("Sdk::A#t".into(), "{}".into())],
                 facts: BTreeMap::from([("Sdk.A".to_owned(), b"{}\n".to_vec())]),
                 layouts: BTreeMap::from([("Sdk.A".to_owned(), Vec::new())]),
             },

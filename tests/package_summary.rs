@@ -730,6 +730,10 @@ def main :: unit -> i32 = \\() ->
 fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
     let scratch = project("graph");
     scratch.write("app/Main.tz", PLAIN);
+    scratch.write(
+        "sdk/Checks.tz",
+        "def triple :: i64 -> i64 = \\x -> x * 3\n\ntest \"triple\" =\n    assert (triple 2 == 6)\n",
+    );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
     assert_eq!(
         (scratch.summaries().len(), scratch.recorded_graphs()),
@@ -745,6 +749,12 @@ fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
     scratch.write(
         "app/Main.tz",
         &plain_with("do! IO.writeln (to_string (Sdk::Extra.inside (Sdk::Held.held 2)))"),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // A test of the root comes before the test of the dependency, whose index it moves.
+    scratch.write(
+        "app/Main.tz",
+        &format!("{PLAIN}\ntest \"root first\" =\n    assert (1 == 1)\n"),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     // The graph of sources with an error has only the diagnostics.
@@ -783,18 +793,24 @@ fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
 #[test]
 fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis() {
     let scratch = project("graph-generics");
-    // `MAIN` calls the generic function `Shapes.twice` of the dependency.
+    // `MAIN` calls the generic function `Shapes.twice` of the dependency, here also with an
+    // instance that nothing else asks for: the graph of this analysis records no rows.
+    let instance = main_with("do! IO.writeln (to_string (Sdk::Shapes.twice 1.5))");
+    scratch.write("app/Main.tz", &instance);
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
-    assert_eq!(scratch.recorded_graphs(), 1);
+    assert_eq!(scratch.recorded_graphs(), 0);
     scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: 5"));
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     // The diagnostics alone do not follow the instances: the summary still serves them.
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
-    // Another instance of the generic function changes the row of the dependency.
-    scratch.write(
-        "app/Main.tz",
-        &main_with("do! IO.writeln (to_string (Sdk::Shapes.twice 1.5))"),
-    );
+    // Without the call, a full analysis records the rows, and the next graph takes them.
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.recorded_graphs(), 1);
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // An instance of the generic function changes the row of the dependency.
+    scratch.write("app/Main.tz", &instance);
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     scratch.write("app/Main.tz", PLAIN);
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
@@ -814,4 +830,33 @@ fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis()
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     // A graph that is up to date is not written: the check then only prints diagnostics.
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+}
+
+/// A function of the dependency that spells a name of the root stays in the reduced analysis
+/// (Phase 3), and its facts follow what it reaches in the root: the graph is built from the full
+/// analysis, while the diagnostics alone still leave the other functions out.
+#[test]
+fn a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis() {
+    let scratch = project("graph-reaching");
+    scratch.write(
+        "sdk/Near.tz",
+        "def near :: i64 -> i64 = \\x -> x + Tools.helper ()\n",
+    );
+    scratch.write("app/Tools.tz", "def helper :: unit -> i64 = \\() -> 1\n");
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace(
+            "    0\n",
+            "    do! IO.writeln (to_string (Sdk::Near.near 1))\n    0\n",
+        ),
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    // The body of the root that `near` calls adds an effect and an allocation to its facts.
+    scratch.write(
+        "app/Tools.tz",
+        "def helper :: unit -> i64 = \\() ->\n    let values = [1, 2, 3]\n    Debug.print \"helper\"\n    values[0]\n",
+    );
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
 }

@@ -412,6 +412,10 @@ pub(crate) struct Removed {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) removed: Vec<Option<Vec<Removed>>>,
+    /// Whether functions of the dependencies stay because their texts spell names of the root
+    /// package (`Summary::reaching`, PB27): what their analysis finds can follow the bodies of
+    /// the root.
+    pub(crate) reaches_root: bool,
 }
 
 /// Leaves the functions `removed` out of `program`. False when the program is not the one that
@@ -861,7 +865,9 @@ impl Summary {
                 keep(self, source, function, &mut kept, &mut pending);
             }
         }
-        for (source, function) in self.reaching(&spelled, &globals)? {
+        let reaching = self.reaching(&spelled, &globals)?;
+        let reaches_root = !reaching.is_empty();
+        for (source, function) in reaching {
             keep(self, source, function, &mut kept, &mut pending);
         }
         while let Some((own, unit)) = pending.pop() {
@@ -902,7 +908,10 @@ impl Summary {
                     .collect::<Option<Vec<_>>>()?,
             );
         }
-        Some(Plan { removed })
+        Some(Plan {
+            removed,
+            reaches_root,
+        })
     }
 
     /// Whether a body of the root package of `inputs` could name one of `functions` of the

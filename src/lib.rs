@@ -760,20 +760,23 @@ fn analyze_inputs_unannotated(
             world,
             package_summary::counts(),
         );
-        let recorded = summary.is_some();
-        if let Some(bytes) = summary.map(|summary| summary.encode(cache.identity(), &key))
+        if let Some(bytes) = summary
+            .as_ref()
+            .map(|summary| summary.encode(cache.identity(), &key))
             && stored.as_deref() != Some(bytes.as_slice())
         {
             cache.write_summary(&bytes);
         }
         // PB27: the graph of this analysis records the rows of the dependency sources, unless
-        // the project has them for these sources already.
-        if let Some(capture) = capture.filter(|_| recorded)
+        // they follow the bodies of the root (a body of the root can ask for an instance of a
+        // generic function of a dependency) or the project has them for these sources already.
+        if let (Some(summary), Some(capture)) = (&summary, capture)
+            && let Some(generics) = kg::dependency::generics(inputs, named(), module)
+            && !summary.root_names(inputs, &generics)
             && !cache.read_graph().is_some_and(|bytes| {
                 kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), &key, &world)
                     .is_some()
             })
-            && let Some(generics) = kg::dependency::generics(inputs, named(), module)
         {
             capture.record = Some(Box::new(kg::dependency::Ticket {
                 path: cache.graph_path(),
@@ -864,8 +867,9 @@ enum Reduced {
     Passed(Box<check::CheckedModule>),
     /// It failed with the errors of the full analysis (`Summary::accept_errors`, PB27 Phase 4).
     Errors(Box<DiagnosticSet>),
-    /// The summary is the one of these sources, and it leaves nothing out of them: the whole
-    /// program is analyzed, and nothing is recorded.
+    /// The summary is the one of these sources, and it leaves nothing out of them, or nothing
+    /// that this kind of analysis can leave out: the whole program is analyzed, and nothing is
+    /// recorded.
     NoPlan,
     /// The whole program must be analyzed, and a full analysis that passes records a summary.
     Failed,
@@ -884,8 +888,9 @@ impl Drop for PlanTime {
 /// hashes of the sources of the root package (`None` for other sources), and, for an analysis
 /// that writes the knowledge graph (`graph`), the rows that the project recorded for the
 /// dependency sources (PB27). `Err` with what the caller does instead: the summary is not the
-/// one of these root interfaces, a full analysis would be at a limit, nothing is left out, or
-/// the graph has no recorded rows that stand for these sources.
+/// one of these root interfaces, a full analysis would be at a limit, nothing is left out, the
+/// rows of the dependency sources could follow the bodies of the root (`NoPlan` for these
+/// interfaces), or the graph has no recorded rows that stand for these sources.
 fn plan_reduced<'p>(
     inputs: &[SourceInput<'_>],
     roots: impl IntoIterator<Item = (&'p str, &'p syntax::Program)>,
@@ -914,8 +919,14 @@ fn plan_reduced<'p>(
     if !graph {
         return Ok((plan, None));
     }
-    // The rows of the dependency sources are those of the last full analysis only while no body
-    // of the root package can ask for an instance of a generic function of a dependency.
+    // The rows of the dependency sources are those of the last full analysis only while no
+    // function of a dependency can reach a body of the root package (one that spells a name of
+    // the root may call a function of it or build one of its types)...
+    if plan.reaches_root {
+        return Err(Reduced::NoPlan);
+    }
+    // ...and no body of the root package can ask for an instance of a generic function of a
+    // dependency.
     let recorded = cache
         .read_graph()
         .and_then(|bytes| {
