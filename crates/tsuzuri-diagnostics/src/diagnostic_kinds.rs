@@ -119,6 +119,7 @@ diagnostic_kinds! {
         (InvalidDependencyForm, "invalid_dependency_form", "E0002"),
         (InvalidDependencyNativeFlag, "invalid_dependency_native_flag", "E0002"),
         (InvalidDependencyPath, "invalid_dependency_path", "E0002"),
+        (InvalidDependencyTrustedFlag, "invalid_dependency_trusted_flag", "E0002"),
         (InvalidFixedArrayLength, "invalid_fixed_array_length", "E0002"),
         (InvalidGitDependency, "invalid_git_dependency", "E0002"),
         (InvalidInterfaceIid, "invalid_interface_iid", "E0002"),
@@ -613,6 +614,7 @@ diagnostic_kinds! {
         // E1017
         (AndGroupTooLarge, "and_group_too_large", "E1017"),
         (AnonymousUnionMemberLimit, "anonymous_union_member_limit", "E1017"),
+        (BindgenApiLimit, "bindgen_api_limit", "E1017"),
         (CapabilityAnalysisLimit, "capability_analysis_limit", "E1017"),
         (ClassConstraintLimit, "class_constraint_limit", "E1017"),
         (ContractLineLimit, "contract_line_limit", "E1017"),
@@ -876,8 +878,10 @@ diagnostic_kinds! {
         (AuditUsage, "audit_usage", "E2000"),
         (BindgenAnnotationError, "bindgen_annotation_error", "E2000"),
         (BindgenArgumentError, "bindgen_argument_error", "E2000"),
+        (BindgenUnknownApi, "bindgen_unknown_api", "E2000"),
         (CannotDeriveNamespace, "cannot_derive_namespace", "E2000"),
         (DebugInfoWithoutSourceMap, "debug_info_without_source_map", "E2000"),
+        (DependencyTrustedNotRoot, "dependency_trusted_not_root", "E2000"),
         (DiagramBadOption, "diagram_bad_option", "E2000"),
         (DiagramFormatUnsupported, "diagram_format_unsupported", "E2000"),
         (DiagramNeedsId, "diagram_needs_id", "E2000"),
@@ -978,6 +982,7 @@ diagnostic_kinds! {
         (TempDirectoryFailed, "temp_directory_failed", "E2001"),
         (WindowsResourceInvalid, "windows_resource_invalid", "E2001"),
         // E2002
+        (BindgenAmbiguousModule, "bindgen_ambiguous_module", "E2002"),
         (BindgenUnreadableAst, "bindgen_unreadable_ast", "E2002"),
         (BindgenUnsupportedTarget, "bindgen_unsupported_target", "E2002"),
         (BitcodeSymbolNotKept, "bitcode_symbol_not_kept", "E2002"),
@@ -995,6 +1000,7 @@ diagnostic_kinds! {
         (TargetAttributesNotApplicable, "target_attributes_not_applicable", "E2002"),
         (TargetAttributesUnreadable, "target_attributes_unreadable", "E2002"),
         (ToolchainMissingFeature, "toolchain_missing_feature", "E2002"),
+        (WinmdUnreadable, "winmd_unreadable", "E2002"),
         // E2003
         (AppOutputNotOwned, "app_output_not_owned", "E2003"),
         (BindgenOutputNotGenerated, "bindgen_output_not_generated", "E2003"),

@@ -986,6 +986,7 @@ tsuzuri fix --edition YEAR [--from YEAR] [--dry-run] [--json] source.tz|director
 tsuzuri explain TARGET [--json]
 tsuzuri explain --catalog [--json]
 tsuzuri bindgen header.h -o Module.tz [--include-dir DIR]... [--buffer F:P:L]... [--consume F:P]... [--nonnull F:T]... [--json]
+tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 tsuzuri toolchain info
 tsuzuri lsp
 tsuzuri mcp [--root DIR] [--kg-dir DIR]

@@ -1238,6 +1238,22 @@ impl Project {
         // The root's inputs come first, then each trusted dependency's in package order.
         let mut ordered: Vec<_> = packages.iter().collect();
         ordered.sort_by_key(|package| package.id.root != directory);
+        for package in &ordered {
+            if package.id.root != directory {
+                for dependency in package.manifest.dependencies.values() {
+                    if dependency.trusted {
+                        return Err(SourceError::new(
+                            &package.id.root.join("Tsuzuri.toml"),
+                            Diagnostic::of(
+                                DiagnosticKind::DependencyTrustedNotRoot,
+                                "only the root package may mark a dependency with trusted = true",
+                                dependency.span,
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         for package in ordered {
             let Some((inputs, span)) = &package.manifest.native else {
                 continue;
@@ -1839,7 +1855,11 @@ impl Project {
             Some(policy) if policy.enforced => crate::capabilities::denied(&analysis, policy),
             _ => Vec::new(),
         };
-        diagnostics.extend(crate::capabilities::untrusted_externs(&analysis, false));
+        diagnostics.extend(crate::capabilities::untrusted_externs_with_policy(
+            &analysis,
+            self.capabilities.as_ref(),
+            false,
+        ));
         Ok((report, diagnostics))
     }
 

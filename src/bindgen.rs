@@ -154,6 +154,87 @@ fn annotation(
     Ok((parts[0].to_owned(), parameters))
 }
 
+/// Parsed `tsuzuri bindgen` command: either C header mode or Win32 metadata (`.winmd`) mode (W27).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BindgenCommand {
+    Header(Arguments),
+    Winmd(crate::bindgen_winmd::WinmdArguments),
+}
+
+const WINMD_OPTIONS: &str = "bindgen --winmd accepts only --winmd, --api, -o/--output, and --json";
+
+/// Parses `tsuzuri bindgen` arguments for either C header mode or `--winmd` mode.
+pub fn parse_command(arguments: &[OsString]) -> Result<BindgenCommand, String> {
+    let mut has_winmd = false;
+    let mut has_api = false;
+    for argument in arguments.iter().take_while(|arg| *arg != "--") {
+        match argument.to_str() {
+            Some("--winmd") => has_winmd = true,
+            Some("--api") => has_api = true,
+            _ => {}
+        }
+    }
+    if !has_winmd {
+        if has_api {
+            return Err("--api can only be used with --winmd".into());
+        }
+        return parse_arguments(arguments).map(BindgenCommand::Header);
+    }
+
+    let mut winmd: Option<PathBuf> = None;
+    let mut api: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut json = false;
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match argument.to_str() {
+            Some("--json") => json = true,
+            Some("--winmd") => {
+                if winmd.is_some() {
+                    return Err("--winmd specified more than once".into());
+                }
+                winmd = Some(PathBuf::from(rest.next().ok_or("--winmd needs a value")?));
+            }
+            Some("--api") => {
+                if api.is_some() {
+                    return Err("--api specified more than once".into());
+                }
+                api = Some(PathBuf::from(rest.next().ok_or("--api needs a value")?));
+            }
+            Some("-o" | "--output") => {
+                if output.is_some() {
+                    return Err("output specified more than once".into());
+                }
+                output = Some(PathBuf::from(rest.next().ok_or("--output needs a value")?));
+            }
+            Some("--include-dir" | "--buffer" | "--consume" | "--nonnull") => {
+                return Err(format!(
+                    "{} cannot be used with --winmd",
+                    argument.to_string_lossy()
+                ));
+            }
+            Some("--") => {
+                if rest.next().is_some() {
+                    return Err("cannot pass a C header path with --winmd".into());
+                }
+            }
+            Some(value) if value.starts_with('-') => return Err(WINMD_OPTIONS.into()),
+            _ => return Err("cannot pass a C header path with --winmd".into()),
+        }
+    }
+    let winmd = winmd.ok_or("bindgen --winmd requires a .winmd file path")?;
+    let api = api.ok_or("bindgen --winmd requires --api LIST")?;
+    let output = output.ok_or("bindgen --winmd requires -o DIR")?;
+    Ok(BindgenCommand::Winmd(
+        crate::bindgen_winmd::WinmdArguments {
+            winmd,
+            api,
+            output,
+            json,
+        },
+    ))
+}
+
 /// Parses the arguments after `bindgen`. The error is an `E2000` message.
 pub fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, String> {
     let mut headers = Vec::new();
@@ -1761,7 +1842,7 @@ fn convert(value: i128, target: &str) -> Option<i128> {
 // ---------------------------------------------------------------------------
 // Names
 
-fn ascii_identifier(name: &str) -> bool {
+pub(crate) fn ascii_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
@@ -1771,7 +1852,7 @@ fn ascii_identifier(name: &str) -> bool {
 
 /// `glClearColor` → `gl_clear_color`: an underscore before each uppercase letter that
 /// follows a lowercase letter or a digit, then ASCII lowercase.
-fn snake_case(name: &str) -> String {
+pub(crate) fn snake_case(name: &str) -> String {
     let mut result = String::with_capacity(name.len() + 4);
     let mut previous: Option<char> = None;
     for character in name.chars() {
@@ -1789,7 +1870,7 @@ fn snake_case(name: &str) -> String {
 
 /// `point_t` → `PointT`, `SDL_Rect` → `SDLRect`; a `C` prefix when the result would
 /// not start with an uppercase letter.
-fn pascal_case(name: &str) -> String {
+pub(crate) fn pascal_case(name: &str) -> String {
     let mut result: String = name
         .split('_')
         .filter(|part| !part.is_empty())
@@ -1819,7 +1900,7 @@ fn plain_identifier(name: &str) -> bool {
 
 /// A function or constant name the checker accepts: keywords, `_`, and the
 /// unqualified builtins (`sqrt`, `abs`, ...) get a trailing `_`.
-fn value_name(name: String) -> String {
+pub(crate) fn value_name(name: String) -> String {
     if !plain_identifier(&name)
         || name == "_"
         || crate::check::Builtin::ALL
@@ -1833,7 +1914,7 @@ fn value_name(name: String) -> String {
 }
 
 /// A record, alias, or extern type name the checker accepts.
-fn type_name(name: String) -> String {
+pub(crate) fn type_name(name: String) -> String {
     if !plain_identifier(&name) || crate::check::reserved_type_name(&name) {
         name + "_"
     } else {
@@ -1841,13 +1922,13 @@ fn type_name(name: String) -> String {
     }
 }
 
-fn field_name(name: &str) -> String {
+pub(crate) fn field_name(name: &str) -> String {
     value_name(snake_case(name))
 }
 
 /// Comment text with every character outside 0x20–0x7E replaced by `?`, so a file name,
 /// a type, or a version cannot start a new line of generated code.
-fn sanitize(text: &str) -> String {
+pub(crate) fn sanitize(text: &str) -> String {
     text.chars()
         .map(|character| {
             if (' '..='~').contains(&character) {

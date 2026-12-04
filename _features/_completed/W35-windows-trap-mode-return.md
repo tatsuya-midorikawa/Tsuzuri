@@ -197,7 +197,7 @@ typedef pthread_mutex_t tz_lock;
 
 ## 他チケットへ提供するインターフェース
 
-- 保証: Windows のホストから `tsuzuri_try_<name>` を呼ぶと、トラップは状態 1 で返る（POSIX と同じ）。[W26](W26-com-objects-in-tsuzuri.md) と [W27](../W27-win32-package-from-winmd.md) が C++ のホストへ Tsuzuri の部品を配るときの土台。
+- 保証: Windows のホストから `tsuzuri_try_<name>` を呼ぶと、トラップは状態 1 で返る（POSIX と同じ）。[W26](W26-com-objects-in-tsuzuri.md) と [W27](W27-win32-package-from-winmd.md) が C++ のホストへ Tsuzuri の部品を配るときの土台。
 - ドライバーの `windows_trap_object` の経路（ランタイムを bitcode にして `-mlink-bitcode-file` で連結する）。ほかのランタイムを埋め込む Windows の object の `E2002`（G10 D8）を将来外すときの材料（`.CRT$XLB` が残ることは確かめた）。
 - `tzroutine.c` の Windows の `tzr_trap_boundary` と `abandon`（Phase 2 の `Domain.run`、W28 の固定した tzroutine の検証）。
 

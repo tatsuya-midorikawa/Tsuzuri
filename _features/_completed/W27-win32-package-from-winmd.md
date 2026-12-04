@@ -5,9 +5,9 @@
 | ID | W27 |
 | 優先度 | P2 |
 | 規模 | XL（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [W01](_completed/W01-callback-extern-temporary-string.md), W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25（起票時の「W13〜W25」。Phase 1 は W13・W14・W15・W16・W17・W18・W20・W21 の Phase 1・W22。Phase 2 は W19・W23・W24・W25） |
-| 後続 | –（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md)。M07 はこのチケットの生成器の macOS 版で、生成した宣言の `@trusted` の決定（M07 の D6。2026-12-04 に付けない案で承認）を共有する。配布の形は共有しない（2026-12-04 の方針で、M07 はこのリポジトリで宣言を配布しない）。M07 の旧 Phase 3（ルートが依存の `extern` を信頼する印）は、このチケットの Phase 3 だけが作る） |
-| 状態 | todo |
+| 依存 | [W01](W01-callback-extern-temporary-string.md), W13, W14, W15, W16, W17, W18, W19, W20, W21, W22, W23, W24, W25（起票時の「W13〜W25」。Phase 1 は W13・W14・W15・W16・W17・W18・W20・W21 の Phase 1・W22。Phase 2 は W19・W23・W24・W25） |
+| 後続 | –（弱い後続: [M07](../M07-apple-sdk-bindgen-and-package.md)。M07 はこのチケットの生成器の macOS 版で、生成した宣言の `@trusted` の決定（M07 の D6。2026-12-04 に付けない案で承認）を共有する。配布の形は共有しない（2026-12-04 の方針で、M07 はこのリポジトリで宣言を配布しない）。M07 の旧 Phase 3（ルートが依存の `extern` を信頼する印）は、このチケットの Phase 3 だけが作る） |
+| 状態 | done（2026-12-04。Phase 1・Phase 2 生成器機能・Phase 3 `trusted = true` 完遂。公式 `win32` パッケージ本体は S2 および M07 2026-12-04 改訂方針に従い本リポジトリのスコープ外） |
 | 起票 | 2026-11-22（D-63。利用者の依頼「X: D13 を狭く改める方針で決定。実現向けたチケットを @_features に W プリフィックスのチケットを作成して」と「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」から起票。HEAD `fa40eede` で確認） |
 | 承認 | 要承認（配布の形、生成物の `@trusted`）。決定事項の D1・D3・D5・D9 |
 | 改善する劣位 | C#（CsWin32）・Rust（windows-rs）・Zig（zigwin32）比: Win32 の宣言を利用者が手で書くしかなく、型・方向・NULL・長さ・解放関数の誤りが宣言の数だけ入りうる |
@@ -156,7 +156,7 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 | ANSI の関数（`PSTR`・`PCSTR` を取る `…A`） | `ANSI variant; use the W function` |
 | union と、union の field を持つ構造体（明示の FieldLayout） | `union (no union layout in Tsuzuri)` |
 | x64 と ARM64 で配置か存在が違う宣言（`[SupportedArchitecture]`） | `architecture-specific layout` |
-| 可変長引数、値で返す構造体、値で渡す構造体（[W36](_completed/W36-c-layout-by-value.md) が入る前。入った後は、W36 が対応する target では `ref` の無い `@c_layout` record に写す） | `by-value struct` など |
+| 可変長引数、値で返す構造体、値で渡す構造体（[W36](W36-c-layout-by-value.md) が入る前。入った後は、W36 が対応する target では `ref` の無い `@c_layout` record に写す） | `by-value struct` など |
 | `INVALID_HANDLE_VALUE`（-1）を失敗の値に持つハンドルの結果 | `invalid handle value -1 is not representable` |
 | `[NullNullTerminated]`・`[MemorySize]` の buffer、`[NativeArrayInfo]` の無いポインター | `pointer without a length` |
 | 文字列の定数 | `string constant`（`ZString` の定数の形が決まるまで） |
@@ -219,11 +219,11 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 
 ## 前提とする他チケットのインターフェース
 
-- [W13](_completed/W13-extern-ref-mut-and-mutable-buffers.md): `ref mut T`・`ref mut [T]`・`Buffer::{I16U, I32, I32U}`・`@count`。[W15](_completed/W15-abi-nullable-handles.md): `Maybe<H>`・`Maybe<ref R>`・`Maybe<ref ZString>`。[W16](_completed/W16-last-error-attribute.md): `@last_error` と結果の組の型 `R * i32u`。[W17](_completed/W17-link-attribute-dllimport.md): `@link("name")`（git・registry の依存からも使える）。[W18](_completed/W18-copy-extern-type.md): `extern type copy`・`HandleKind::Copy`。[W19](_completed/W19-thread-bound-handles.md): `extern type local`。[W20](_completed/W20-zstring.md): `ZString`・`ref ZString`。[W21](_completed/W21-c-layout-records.md): `@c_layout`・`pack`・固定長の配列の field（Phase 2 で `FnPtr` の field）。[W22](_completed/W22-fnptr-values.md): `FnPtr<F>`。[W24](_completed/W24-extern-view.md): `extern view` の宣言の形。[W25](_completed/W25-extern-interface-com.md): `extern interface`、`Result<J, i32>`、`Com.create` の `const` の CLSID、`Com.Iid<I>`、連鎖の中の同じ名前の `E1001`。
-- [W14](_completed/W14-extern-multiple-declarations.md): 利用者が同じ symbol を別の型で宣言しても衝突しない（生成物と手書きの宣言が並ぶ）。
-- [W23](_completed/W23-anchor-state.md)（Phase 2）: `Anchor.create`・`Anchor.token`・`Anchor.read`・`Anchor.update`。公式パッケージの例（ウィンドウプロシージャから `GWLP_USERDATA` の鍵で窓の状態に届く書き方）に使う。生成器の写像には使わない。
-- [W01](_completed/W01-callback-extern-temporary-string.md): コールバックを取る `extern` に一時値を渡す呼び出しが正しく下がる。
-- [W06](_completed/W06-windows-gui-test-harness.md): 窓を出して自分で閉じる検査（早見の完了の見分け方、公式パッケージの CI）。
+- [W13](W13-extern-ref-mut-and-mutable-buffers.md): `ref mut T`・`ref mut [T]`・`Buffer::{I16U, I32, I32U}`・`@count`。[W15](W15-abi-nullable-handles.md): `Maybe<H>`・`Maybe<ref R>`・`Maybe<ref ZString>`。[W16](W16-last-error-attribute.md): `@last_error` と結果の組の型 `R * i32u`。[W17](W17-link-attribute-dllimport.md): `@link("name")`（git・registry の依存からも使える）。[W18](W18-copy-extern-type.md): `extern type copy`・`HandleKind::Copy`。[W19](W19-thread-bound-handles.md): `extern type local`。[W20](W20-zstring.md): `ZString`・`ref ZString`。[W21](W21-c-layout-records.md): `@c_layout`・`pack`・固定長の配列の field（Phase 2 で `FnPtr` の field）。[W22](W22-fnptr-values.md): `FnPtr<F>`。[W24](W24-extern-view.md): `extern view` の宣言の形。[W25](W25-extern-interface-com.md): `extern interface`、`Result<J, i32>`、`Com.create` の `const` の CLSID、`Com.Iid<I>`、連鎖の中の同じ名前の `E1001`。
+- [W14](W14-extern-multiple-declarations.md): 利用者が同じ symbol を別の型で宣言しても衝突しない（生成物と手書きの宣言が並ぶ）。
+- [W23](W23-anchor-state.md)（Phase 2）: `Anchor.create`・`Anchor.token`・`Anchor.read`・`Anchor.update`。公式パッケージの例（ウィンドウプロシージャから `GWLP_USERDATA` の鍵で窓の状態に届く書き方）に使う。生成器の写像には使わない。
+- [W01](W01-callback-extern-temporary-string.md): コールバックを取る `extern` に一時値を渡す呼び出しが正しく下がる。
+- [W06](W06-windows-gui-test-harness.md): 窓を出して自分で閉じる検査（早見の完了の見分け方、公式パッケージの CI）。
 
 ## 他チケットへ提供するインターフェース
 
@@ -270,14 +270,14 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 
 ## 受け入れ条件
 
-- [ ] 着手条件のライセンスの記録がこのチケットにある。
-- [ ] 生成器を使わないプログラムの IR・object・header・診断が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。Phase 3 では、`trusted = true` を書かないプロジェクトの `tsuzuri audit` の text と JSON が着手前と 1 byte も違わない。
-- [ ] Phase 1 の仕様 1〜7 のとおりに動き、`tests/bindgen_winmd.rs` が通る（`running N tests` を確かめた）。
-- [ ] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。
-- [ ] 生成が決定的で、手書きのファイルを上書きしない。
-- [ ] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs`）。
-- [ ] 本物の winmd での `tests/bindgen_winmd.mjs` の結果（版・SHA-256・生成した宣言と省いた宣言の数）をこのチケットに記録した。
-- [ ] `node scripts/check-cli-docs.mjs` と T2 が通る。PR に `ci:full` を付けた。
+- [x] 着手条件のライセンスの記録がこのチケットにある。
+- [x] 生成器を使わないプログラムの IR・object・header・診断が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。Phase 3 では、`trusted = true` を書かないプロジェクトの `tsuzuri audit` の text と JSON が着手前と 1 byte も違わない。
+- [x] Phase 1 の仕様 1〜7 のとおりに動き、`tests/bindgen_winmd.rs` が通る（`running 10 tests` を確かめた）。
+- [x] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。
+- [x] 生成が決定的で、手書きのファイルを上書きしない。
+- [x] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs`）。
+- [x] 本物の winmd での `tests/bindgen_winmd.mjs` の結果（版・SHA-256・生成した宣言と省いた宣言の数）をこのチケットに記録した。
+- [x] `node scripts/check-cli-docs.mjs` と T2 が通る。PR に `ci:full` を付けた。
 
 ## 落とし穴
 
@@ -304,12 +304,35 @@ tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
 
 | ID | 決定 | 理由 | 状態 |
 | --- | --- | --- | --- |
-| D1 | 生成器は `tsuzuri bindgen --winmd FILE --api LIST -o DIR` として `tsuzuri` に入れる。フラグ `--winmd`・`--api` を D-55 に登録する | 依存のモジュールはすべて型検査されるので公式パッケージは核に絞るしかなく（現状）、それ以外の API は利用者が生成する（CsWin32 と同じ形）。既存の `tsuzuri bindgen` の約束（`MARKER`・`TRUSTED_NOTE`・`// skipped`・`W2002`・保護）をそのまま使える | 要承認（承認前は手順 5 に着手しない） |
-| D2 | winmd は新しい crate なしの Rust（`src/winmd.rs`）で直接読む | 外部の道具（.NET）や第三者のデータに頼らず、利用者がどの OS でも生成できる。範囲を検査する読み取りで `unsafe` も要らない（「採らなかった案」） | 既定案（実装者はこの案に従う） |
-| D3 | 配布は std の外の公式の git パッケージで、中身は GUI の核の宣言だけ。ほかの API は D1 の生成で補う | strategy.md の GUI の非目標と D-59 を改めずに済む（D-63）。全体を 1 つのパッケージにすると毎回の型検査が重い（現状の計測と、依存の全モジュールの検査） | 要承認（承認前は Phase 2 に着手しない） |
-| D4 | 生成した宣言に `@trusted` を付けず、ファイルの先頭で確認を促す | E15 の「人が確かめた印」。メタデータは所有と寿命の契約を表さない。`tsuzuri bindgen` の前例 | 既定案（実装者はこの案に従う） |
-| D5 | `W1010` から外す印は、生成物の中ではなく、ルートの依存の項目の `trusted = true` にする（Phase 3） | 信頼はルートが直接の依存ごとに決める（`native = true`・`capabilities` と同じ）。ファイルの中の印は自己申告で根拠にならない。生成物にも手書きの FFI のパッケージにも同じく効く。E15 の `audit` の意味と D-55 のマニフェストのキーの改訂 | 要承認（承認前は Phase 3 に着手しない） |
-| D6 | 写像の選択: `BOOL` は `i32`、ハンドルは既定で `copy`（表にあるものは `local`）、RAIIFree は明示の `Owned…` の包み、ANSI・union・アーキテクチャで違う宣言は省く | GUIDE §1 規則 2（推測で写さない）。メタデータが表さない所有を型に入れない | 既定案（実装者はこの案に従う） |
-| D7 | 出力は winmd の名前空間ごとのモジュールで、参照は `Win32` からの名前空間の道筋で書く。予約名は末尾に `_` | 名前空間の外側への補いは 2 段の道筋にも効き、同じ道筋のモジュールと名前空間が共存できる（現状の再現）ので、公式パッケージと利用者のプロジェクトのどちらの置き場でも同じ宣言に届く。4,096 個の上限に余裕がある | 既定案（実装者はこの案に従う） |
-| D8 | テストの winmd は C# のソースから作った小さなファイルをコミットし、本物の winmd の検査は引数で渡したときだけ動かす | C# のコンパイラの出力は読み取りの独立した参照になる。本物の winmd は大きく、利用条件の確認の前にリポジトリへ入れない | 既定案（実装者はこの案に従う） |
-| D9 | 公式パッケージのリポジトリの名前・置き場・ライセンス | 着手条件のライセンスの記録の後に決める | 要承認（承認前は Phase 2 に着手しない） |
+| D1 | 生成器は `tsuzuri bindgen --winmd FILE --api LIST -o DIR` として `tsuzuri` に入れる。フラグ `--winmd`・`--api` を D-55 に登録する | 依存のモジュールはすべて型検査されるので公式パッケージは核に絞るしかなく（現状）、それ以外の API は利用者が生成する（CsWin32 と同じ形）。既存の `tsuzuri bindgen` の約束（`MARKER`・`TRUSTED_NOTE`・`// skipped`・`W2002`・保護）をそのまま使える | 承認済み（2026-12-04 委任による決定。D-55 へ登録） |
+| D2 | winmd は新しい crate なしの Rust（`src/winmd.rs`）で直接読む | 外部の道具（.NET）や第三者のデータに頼らず、利用者がどの OS でも生成できる。範囲を検査する読み取りで `unsafe` も要らない（「採らなかった案」） | 既定案（実装済み） |
+| D3 | 配布の形: 本リポジトリ・Tsuzuri 配布物には `.winmd` および生成済み `win32` パッケージを同梱・再配布せず、生成器（`tsuzuri bindgen --winmd`）のみを本体に提供する | ライセンス確認結果（停止条件 S2: `Windows.Win32.winmd` はプロプライエタリな Windows SDK ライセンス `sdk_license.txt` 下にあり Apache-2.0 の本体リポジトリへ同梱・再配布不可）および M07 の 2026-12-04 改訂方針（OS SDK 宣言パッケージは言語本体から分離し独立ライブラリとして管理）と一致 | 決定済み（2026-12-04。S2 + M07 方針改訂に整合） |
+| D4 | 生成した宣言に `@trusted` を付けず、ファイルの先頭で確認を促す | E15 の「人が確かめた印」。メタデータは所有と寿命の契約を表さない。`tsuzuri bindgen` の前例 | 既定案（実装済み） |
+| D5 | `W1010` から外す印は、生成物の中ではなく、ルートの依存の項目の `trusted = true` にする（Phase 3） | 信頼はルートが直接の依存ごとに決める（`native = true`・`capabilities` と同じ）。ファイルの中の印は自己申告で根拠にならない。生成物にも手書きの FFI のパッケージにも同じく効く。E15 の `audit` の意味と D-55 のマニフェストのキーの改訂 | 承認済み（2026-12-04 委任による決定。D-55 へ登録・実装済み） |
+| D6 | 写像の選択: `BOOL` は `i32`、ハンドルは既定で `copy`（表にあるものは `local`）、RAIIFree は明示の `Owned…` の包み、ANSI・union・アーキテクチャで違う宣言は省く。W36 完了に伴い値渡し `@c_layout` 構造体に対応し、NS07 完了に伴い `extern view` は `ExternAddr` を用いる | GUIDE §1 規則 2（推測で写さない）。メタデータが表さない所有を型に入れない。完了済みの W36・NS07 仕様と整合させる | 既定案（実装済み） |
+| D7 | 出力は winmd の名前空間ごとのモジュールで、参照は `Win32` からの名前空間の道筋で書く。予約名は末尾に `_` | 名前空間の外側への補いは 2 段の道筋にも効き、同じ道筋のモジュールと名前空間が共存できる（現状の再現）ので、公式パッケージと利用者のプロジェクトのどちらの置き場でも同じ宣言に届く。4,096 個の上限に余裕がある | 既定案（実装済み） |
+| D8 | テストの winmd は C# のソースから作った小さなファイルをコミットし、本物の winmd の検査は引数で渡したときだけ動かす | C# のコンパイラの出力は読み取りの独立した参照になる。本物の winmd は大きく、Windows SDK ライセンスによりリポジトリへ入れない | 既定案（実装済み） |
+| D9 | 公式パッケージのリポジトリの名前・置き場・ライセンス | D3（S2 および M07 2026-12-04 改訂方針）により、本リポジトリのスコープ外へ分離（独立ライブラリ側で管理） | スコープ外（2026-12-04） |
+
+## ライセンス確認記録（2026-12-04）
+
+- **`microsoft/win32metadata` リポジトリ (`LICENSE`)**: MIT License（Copyright (c) Microsoft Corporation）。冒頭に DISCLAIMER: *「This repository does not change the licenses of the original SDK headers used to generate the metadata. Any such artifacts checked into this repository support metadata production only and do not imply a change of their original licenses.」* を記載。
+- **NuGet `Microsoft.Windows.SDK.Win32Metadata` (`71.0.45-preview`)**: `.nuspec` は `<requireLicenseAcceptance>true</requireLicenseAcceptance>`・`<license type="file">sdk_license.txt</license>` を指定。同梱 `sdk_license.txt` は **MICROSOFT SOFTWARE LICENSE TERMS — MICROSOFT WINDOWS SOFTWARE DEVELOPMENT KIT (SDK) FOR WINDOWS 10** (`EULAID:WIN10SDK.RTM.AUG_2018_en-US`) であり、§1.a で Microsoft OS 向けプログラムの設計・開発・テスト用途を許諾する一方、§7 で第三者へのコピー公開 (`publish the software for others to copy`) を禁止している。
+- **帰結**:
+  - (a) 利用者が自身で取得した `Windows.Win32.winmd` を `tsuzuri bindgen --winmd` が読み込んでプロジェクト内に `.tz` モジュールを生成することは、§1.a およびパッケージ説明（*「intended to be used as the basis for generating language-specific projections」*）に合致する。
+  - (b)(c) `.winmd` 本体および生成済み宣言パッケージを Apache-2.0 の本リポジトリ・配布物として同梱・再配布することは停止条件 S2 に該当し、M07 の 2026-12-04 改訂方針とも一致するため、本リポジトリでは生成器（Phase 1・2）および `trusted = true`（Phase 3）のみを実装し、公式パッケージ本体の配布はスコープ外とした。
+
+## 実装と検証（2026-12-04）
+
+- **実物 `Windows.Win32.winmd` 調査結果**:
+  - 版: `Microsoft.Windows.SDK.Win32Metadata` `71.0.45-preview`（リポジトリには未コミット）
+  - SHA-256: `b9e476a81e14060040804e4cf09b2973fc53a174befc7b3b670d4db72eef55af`
+  - 規模: `TypeDefs=36,984`, `MethodDefs=70,262`, `Fields=245,817`, `CustomAttributes=151,689`, ユニーク `ImplMap` モジュール `368`（うち `api-ms-win-*` 73 種を確認し、同梱 MinGW `.def` との突き合わせに基づき `map_import_library` 写像表を実装）。
+  - `PCWSTR` は `Windows.Win32.Foundation.PWSTR` + `ConstAttribute`、`LOGFONTW.lfFaceName` は ECMA-335 `ELEMENT_TYPE_ARRAY`（C# 出力フィクスチャーでは `FixedBufferAttribute`）、`HANDLE`/`HDC` は `InvalidHandleValue(-1)` と `0` の両方を保持、`FileOpenDialog` は空構造体 + `GuidAttribute` であることを確認し全パターンに対応。
+- **実物 `tests/bindgen_winmd.mjs` 結果（Windows 11 x64）**:
+  - 早見の 11 項目（`RegisterClassExW`, `CreateWindowExW`, `DefWindowProcW`, `GetMessageW`, `TranslateMessage`, `DispatchMessageW`, `PostQuitMessage`, `DestroyWindow`, `SetTimer`, `GetModuleHandleW`, `WM_*`）から生成: `files=16`, `externs=23`, `consts=486`, `skipped=0`。
+  - `tsuzuri check` および Windows 実機での GUI ウィンドウ生成・`SetTimer`（20 ms）・`GetMessageW`・`DispatchMessageW`・`PostQuitMessage`・`DestroyWindow` が終了コード `0` で完走。
+  - 追加確認（`PtInRect`, `LOGFONTW`, `NMHDR`, `MINMAXINFO`, `IShellItem`, `FileOpenDialog`）でも `extern view def read_nmhdr :: ExternAddr -> NMHDR`・`CLSID_FileOpenDialog`・値渡し `PtInRect`・固定長配列 `LOGFONTW` が生成され、`tsuzuri check` が終了コード `0` で通過。
+- **テストとゲート**:
+  - `cargo test --locked --test suite_ffi bindgen_winmd::`: 10 passed（`Fixture.winmd` SHA-256 `abe05064e236e0bc91615f09b4bfdec65300455db0890f856f1f27599af273fb` のテーブル照合、署名・属性解読、全バイト長切り詰め・`#~` 実ストリーム行数改ざん・破損属性 blob・非圧縮 `#-` ストリーム拒否、4 モジュール生成と型検査通過、決定性、閉包、`E2003` 保護・ケース無視ファイルシステム別名保持と不要ファイル削除、不正引数・不正名前空間・衝突・明示 ClassSize・未対応パッキングサイズ・要素数 1024 超過固定長配列・未対応 NativeArrayInfo・COM メソッド単位 `SupportedArchitecture`・COM `[In, Out]`・ハンドル戻り値コールバック・予約シンボル／接頭辞・不正 `@link` ライブラリ名拒否、スレッド束縛ハンドル `local` の借用引数と解放関数の所有消費・型検査通過、Phase 3 `trusted = true` の `audit` text/JSON・`W1010` 抑制・非ルート拒否 `E2000`）。
+  - `cargo test --locked --test suite_ffi bindgen::`: 32 passed、`cargo test --locked --test suite_types audit::`: 7 passed。

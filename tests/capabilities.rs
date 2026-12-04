@@ -888,8 +888,9 @@ fn a_dependency_key_after_native_must_be_capabilities() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(
-        stderr
-            .contains("only the path, native, and capabilities keys are supported in a dependency"),
+        stderr.contains(
+            "only the path, native, trusted, and capabilities keys are supported in a dependency"
+        ),
         "{stderr}"
     );
     let _ = std::fs::remove_dir_all(root);
