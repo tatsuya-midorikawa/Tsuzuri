@@ -8,7 +8,7 @@
 | 規模 | XL（Phase 1 は生成物の名前と型の集合を未到達の本体から独立にする変更、Phase 2 は縮小解析の build への適用） |
 | 依存 | [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), [PB03](_completed/PB03-llvm-handoff.md), [PB07](_completed/PB07-incremental-codegen.md) |
 | 後続 | – |
-| 関連 | [PB22](PB22-single-pass-ir-emission-without-post-scans.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB27](PB27-dependency-summary-for-kg-and-resident.md) |
+| 関連 | [PB22](PB22-single-pass-ir-emission-without-post-scans.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md) |
 | 状態 | todo |
 | 起票 | 2026-12-03（PB20 の実装中に範囲を確認した。PB20 は `check` の縮小解析だけを実装し、build の解析を変えていない） |
 | 承認 | 要承認: D1（Phase 1: 既定の生成 LLVM IR の中の特殊化関数の名前（`.$mono.N`）と名前付き型の出力順を変える。意味論と実行結果は変えない） |

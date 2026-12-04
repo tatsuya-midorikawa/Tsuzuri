@@ -965,3 +965,48 @@ impl KgModel {
         self.nodes.iter().map(|node| node.id.as_str()).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merged_lines_are_in_the_order_of_their_keys() {
+        let mut out = Vec::new();
+        write_merged(
+            &mut out,
+            [("a", "1"), ("c", "3"), ("c", "4")],
+            [("b", "2"), ("c", "5"), ("d", "6")],
+        )
+        .unwrap();
+        // At equal keys the lines of the first sequence come first.
+        assert_eq!(String::from_utf8(out).unwrap(), "1\n2\n3\n4\n5\n6\n");
+    }
+
+    #[test]
+    fn a_spliced_graph_overflows_when_the_two_analyses_reach_a_budget() {
+        let limit = crate::check::kg_capture::VIEW_NODES as u64;
+        let spliced = |recorded: [u64; 3]| {
+            let mut model = crate::kg::collect_sources(&[(
+                "Main.tz",
+                "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"text\"\n    0\n",
+            )])
+            .unwrap();
+            model.splice(DependencyGraph {
+                visited: recorded,
+                ..DependencyGraph::default()
+            });
+            model
+        };
+        let visited = spliced([0; 3]).visited;
+        assert!(!spliced([0; 3]).overflows());
+        for slot in 0..3 {
+            assert!(visited[slot] > 0, "{visited:?}");
+            let mut recorded = [0; 3];
+            recorded[slot] = limit - visited[slot];
+            assert!(spliced(recorded).overflows(), "{slot}");
+            recorded[slot] -= 1;
+            assert!(!spliced(recorded).overflows(), "{slot}");
+        }
+    }
+}

@@ -7,9 +7,9 @@
 | 優先度 | P2 |
 | 規模 | XL（Phase 1 は依存パッケージ単位のフロントエンド署名・型要約キャッシュ、Phase 2 は依存パッケージ内の非ジェネリック関数のオブジェクト事前ビルド共有） |
 | 依存 | [E04](../../_features/_completed/E04-packages.md), [G17](../../_features/_completed/G17-incremental-compilation.md), [PB07](PB07-incremental-codegen.md), (PB11) |
-| 後続 | [PB27](../PB27-dependency-summary-for-kg-and-resident.md), [PB28](../PB28-dependency-body-skipping-in-builds.md) |
+| 後続 | [PB27](PB27-dependency-summary-for-kg-and-resident.md), [PB28](../PB28-dependency-body-skipping-in-builds.md) |
 | 関連 | [M07](../../_features/M07-apple-sdk-bindgen-and-package.md), [M13](../../_features/M13-desktop-os-services-package.md), [M14](../../_features/M14-tls-http-packages.md), [W27](../../_features/W27-win32-package-from-winmd.md), [PB09](PB09-fast-backend-unit-cache.md) |
-| 状態 | done（Phase 1: `check` の縮小解析と要約 `<cache>/frontend/s-<project key>.tzs`。Phase 2: unit の object の project 横断の共有は PB07 の鍵で成立済みで、検査 C20 を追加。build・run・test の解析の省略は [PB28](../PB28-dependency-body-skipping-in-builds.md)、知識グラフを構築する `check`・常駐プロセス・言語サーバーは [PB27](../PB27-dependency-summary-for-kg-and-resident.md) へ分離） |
+| 状態 | done（Phase 1: `check` の縮小解析と要約 `<cache>/frontend/s-<project key>.tzs`。Phase 2: unit の object の project 横断の共有は PB07 の鍵で成立済みで、検査 C20 を追加。build・run・test の解析の省略は [PB28](../PB28-dependency-body-skipping-in-builds.md)、知識グラフを構築する `check`・常駐プロセス・言語サーバーは [PB27](PB27-dependency-summary-for-kg-and-resident.md) へ分離） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | D1 は 2026-12-03 の依頼（全フェーズの実装と設計判断の委任）で承認済み。起票時の内容: D1（`<cache>/packages/` のキャッシュ形式と、依存パッケージの非公開・内部検査の再実行省略規則。ルートパッケージから見える診断・警告 `W1005`・権限検査 `E1036`・生成コードの意味論は一切変えない） |
 | 改善する劣位 | 現在 `Project::load` は `Tsuzuri.toml` の `[dependencies]` にある全依存パッケージの `.tz` / `.tt` / `.tc` ファイルをルートパッケージのソースと同じ配列に並べて毎回 `check_modules_collect`（全関数の本体検査・所有権検査・単相化・IR 生成）にかけている。今後 `M07`（Apple SDK バインディング）・`W27`（Win32 メタデータ生成パッケージ）・`M13`・`M14`（デスクトップ／TLS／HTTP）のような **数万〜数十万行の外部パッケージ** を依存に追加すると、ユーザー自身のコードが 50 行でも毎回 SDK パッケージ全体をコンパイルし直すことになる |
