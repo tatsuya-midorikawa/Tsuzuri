@@ -26,6 +26,7 @@ const only = process.argv[3];
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const nativeLibraries = process.platform === "win32" ? [] : ["-lm"];
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
+const removeDirectory = (directory) => rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 const sanitizerKind = process.env.TSUZURI_TSAN === "1" ? "thread" : process.env.TSUZURI_ASAN === "1" ? "address" : null;
 const sanitizer = sanitizerKind ? [`-fsanitize=${sanitizerKind}`] : [];
 const nativeOptions = process.env.TSUZURI_TEST_CPU === "native" ? [process.arch === "arm64" ? "-mcpu=native" : "-march=native"] : [];
@@ -2976,7 +2977,7 @@ const suites = {
       for (const [pattern, definition] of [
         [/^define internal (?:noundef )?double @tz\.fn\.Math\.zero\(/gm, "Math.zero"],
         [/^define internal (?:noundef )?double @tz\.fn\.Math\.identity_f64\(/gm, "Math.identity_f64"],
-        [/^define internal i64 @tz\.builtin\.unreachable\.i64\(i8 %unit\) noreturn nounwind \{/gm, "unreachable"],
+        [/^define internal i64 @tz\.builtin\.unreachable\.i64\(i8 %unit\) noreturn nounwind(?: uwtable)? \{/gm, "unreachable"],
       ]) {
         assert.equal([...ir.matchAll(pattern)].length, 1, `${definition} is defined once`);
       }
@@ -4398,7 +4399,7 @@ int main(int argc, char **argv) {
     }
     return suite.cases.length + bounded.length;
   } finally {
-    rmSync(temporary, { recursive: true, force: true });
+    removeDirectory(temporary);
   }
 }
 
@@ -4407,7 +4408,7 @@ function debugOutputChecks() {
   const fixture = join(root, "tests/fixtures/debug_output");
   try {
     for (const optimization of [0, 3]) {
-      const native = join(directory, `debug-${optimization}`);
+      const native = join(directory, `debug-${optimization}${executableSuffix}`);
       cli(["build", fixture, `-O${optimization}`, "-o", native]);
       const result = execute(native, []);
       assert.equal(result.stdout, "42\n");
@@ -4435,7 +4436,7 @@ function debugOutputChecks() {
     // Sixteen tzroutines of one scope trace at once, on several Ps.
     writeFileSync(parallelSource, "let unit_value = 0i64\nlet results = Routine.scope (ref unit_value) 16 (\\_shared index -> Debug.trace index)\nArray.sum (ref results)");
     for (const optimization of [0, 3]) {
-      const native = join(directory, `parallel-${optimization}`);
+      const native = join(directory, `parallel-${optimization}${executableSuffix}`);
       cli(["build", parallelSource, `-O${optimization}`, "-o", native]);
       const result = execute(native, []);
       assert.equal(result.stdout, "120\n");
@@ -4447,7 +4448,7 @@ function debugOutputChecks() {
     writeFileSync(ir, `%tz.utf8string = type { ptr, i64 }\ndeclare void @llvm.trap()\ndeclare void @mock_free(ptr)\n@input = private constant [6 x i8] c"ab\\00cde"\n${runtime}\ndefine void @probe() { call void @tz.debug.write(%tz.utf8string { ptr @input, i64 6 }) ret void }\n`);
     writeFileSync(host, `#include <assert.h>\n#include <stdint.h>\n#include <string.h>\nstatic char output[7]; static uint64_t length; static int mode, freed;\nextern void probe(void);\nint64_t mock_write(int fd, const char *text, uint64_t size) { assert(fd == 2); if(mode == 1) return 0; if(mode == 2) return -1; uint64_t count = size > 2 ? 2 : size; assert(length + count <= 7); memcpy(output + length, text, count); length += count; return count; }\nvoid mock_free(void *pointer) { assert(pointer); ++freed; }\nint main(int argc, char **argv) { mode = argc > 1 ? argv[1][0] - '0' : 0; probe(); assert(length == 7 && memcmp(output, "ab\\0cde\\n", 7) == 0 && freed == 1); return 0; }\n`);
     for (const optimization of [0, 3]) {
-      const native = join(directory, `short-${optimization}`);
+      const native = join(directory, `short-${optimization}${executableSuffix}`);
       execute(clang, [`-O${optimization}`, "-Wno-override-module", ir, host, "-o", native]);
       execute(native, []);
       for (const mode of ["1", "2"]) {
@@ -4456,7 +4457,7 @@ function debugOutputChecks() {
         assert.notEqual(result.error?.code, "ETIMEDOUT");
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
 }
 
 function characterConsoleChecks() {
@@ -4475,7 +4476,7 @@ function characterConsoleChecks() {
         assert.equal(result.stdout, "");
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
 }
 
 function wasmReallocationChecks() {
@@ -4534,7 +4535,7 @@ define void @release(ptr %value) { call void @tz.free(ptr %value) ret void }
         assert.throws(() => api.resize(0, 0n, 16777185n), WebAssembly.RuntimeError);
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
   console.log("WASM realloc: split, absorb, fallback, null, zero and coalescing passed at O0/O3");
 }
 
@@ -4565,7 +4566,7 @@ async function constStaticsWasmThreadsChecks() {
         await pool.close();
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
   console.log("const_statics: static data on WASM threads at O0/O3 passed");
 }
 
@@ -4591,7 +4592,7 @@ async function rcWasmThreadsChecks() {
         await pool.close();
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
   console.log("rc: Arc on WASM threads at O0/O3 passed");
 }
 
@@ -4619,7 +4620,7 @@ async function matrixWasmThreadsChecks() {
         await pool.close();
       }
     }
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeDirectory(directory); }
   console.log("matrix: mul_parallel on WASM threads at O0/O3 passed");
 }
 
