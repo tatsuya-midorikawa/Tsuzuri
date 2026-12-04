@@ -70,7 +70,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 - **D4（Phase 2。常駐プロセスの順序）**: プロセスが解析を保持しているとき、PB11 の増分検査、縮小解析、完全解析の順に試す。保持していないとき（起動直後）は、単発の `check` と同じく縮小解析、完全解析の順。縮小解析は snapshot を読まず、置き換えない。採らない案: 縮小解析の snapshot を計画ごとに持つ（再検討 4）。
 - **D5（Phase 2。言語サーバー）**: 言語サーバーは完全解析のままにする（再検討 5）。利用者が 2026-12-04 に承認した D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）の実装は PB29 の Phase 3 に移した。未決だった「依存パッケージのファイルを開いたときの扱い」は、PB29 の仕様に「開いているときは完全解析」として写した。
 - **D6（Phase 3。細分化の範囲）**: root の宣言名を書く依存関数と、その関数を名前で参照できる関数（`plan` の (1)・(2) の規則の逆向きの閉包）を残す。除ける関数の外の本文が root の宣言名を書くか、残した関数を名前で参照できる場合と、残した関数の名前を持つメンバー関数制約がある場合は、何も除かない（instance のメソッドと定数は、名前を書かない関数から到達されるため）。
-- **D7（Phase 4。エラーの判定）**: 候補の提示の有無は、診断の種類で判定する（`unknown_value`・`unknown_function`・`unknown_module_member`・`typed_hole`）。縮小解析で候補が見つからなくても、完全解析では見つかりうるため。関数を含む候補の集合を使う箇所は `find::with_function_suggestions` に集め、種類の一覧と debug assertion で結び付けた。効果の要約の有無の照合のために計数 `EffectChecks` を足し、要約の形式番号を 3 にした。
+- **D7（Phase 4。エラーの判定）**: 候補の提示の有無は、診断の種類で判定する（`unknown_value`・`unknown_function`・`unknown_module_member`・`typed_hole`）。縮小解析で候補が見つからなくても、完全解析では見つかりうるため。関数を含む候補の集合を使う箇所は `find::with_function_suggestions` に集め、種類の一覧と debug assertion で結び付けた。効果の要約の有無の照合のために計数 `EffectChecks`（全関数の効果の要約を決める `pinned_rules` の検査の直前で数える。具体化の後の検査のエラーは解析を止めないので、そこまで進んだ縮小解析は、要約の有無が完全解析と同じときだけエラーを採用する）を足し、要約の形式番号を 3 にした。
 - **D8（既存の不具合の修正）**: `Mode::Interface` の符号で、構文解析器が付けた引数の名前（`Provenance::Generated`）から末尾の位置の数字を除く（再検討 6）。この PR の検証（長さの変わる編集の後の縮小解析）に必須で、変更は `src/syntax_codec.rs` の 1 か所と検査です。
 
 ## 実装と検証（2026-12-04）
@@ -82,7 +82,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 - **Phase 3（名前の重なり）**: `Summary::plan` は、root の宣言名を書く依存関数と、その関数を名前で参照できる関数を残します（`RootNames::spelled`・`Summary::reaching`）。
 - **Phase 4（エラー）**: `Summary::accept_errors` が成立するとき、縮小解析のエラーをそのまま返します（`Reduced::Errors`）。計数 `EffectChecks` と `find::with_function_suggestions` を足し、要約の形式番号を 3 にしました。
 - **既存の不具合の修正**: `src/syntax_codec.rs` の `Mode::Interface` が、構文解析器の付けた引数の名前から位置の数字を除きます（決定事項 D8）。
-- **検査**: `tests/package_summary.rs` に 3 件を足し、1 件を細分化後の期待値へ改めました（`a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it`、`errors_of_the_root_are_those_of_the_full_analysis`、`the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis`、`a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis`。知識グラフの検査は、cache の有無で、マーカーを除く全ファイルが byte 単位で一致することを確かめます）。`tests/server.mjs` に、依存パッケージを持つ project の 10 の状態で、常駐サーバーと単発のコマンドの出力と知識グラフが一致する検査を足しました。単体テストは `src/package_summary.rs`（逆向きの閉包）、`src/kg/dependency.rs`（符号の往復と破損の拒否、総称宣言の判定）、`src/kg/model.rs`（併合の順序、予算の判定）、`src/syntax_codec.rs`（パターン引数の位置）です。
+- **検査**: `tests/package_summary.rs` に 4 件を足し、1 件を細分化後の期待値へ改めました（`a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it`、`errors_of_the_root_are_those_of_the_full_analysis`、`an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis`、`the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis`、`a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis`。知識グラフの検査は、cache の有無で、マーカーを除く全ファイルが byte 単位で一致することを確かめます）。`tests/server.mjs` に、依存パッケージを持つ project の 10 の状態で、常駐サーバーと単発のコマンドの出力と知識グラフが一致する検査を足しました。単体テストは `src/package_summary.rs`（逆向きの閉包）、`src/kg/dependency.rs`（符号の往復と破損の拒否、総称宣言の判定）、`src/kg/model.rs`（併合の順序、予算の判定）、`src/syntax_codec.rs`（パターン引数の位置）です。
 
 ### 計測結果（Apple M1 Max、macOS 27.2.1、release ビルド。共有機の参考値）
 
@@ -129,7 +129,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 ### 受け入れ条件との照合
 
 - 「Phase 1: `check`（知識グラフあり）が、PB20 の後の `check-no-kg` の 1.5 倍以内」: **未達です**。変更後の既定の `check` は 1,488 ms で、`check --no-kg`（207 ms）の 7.2 倍です（変更前は 14.1 倍）。解析とグラフの行の作成は 1,595 → 106 ms になりましたが、グラフの全ファイルの書き出し（636 ms）、brief カード（179 ms）、記録の読み込み（約 130 ms）が残ります。書き出しとカードを前のグラフから引き継ぐ作業を PB29 の Phase 1 に分け、この条件を引き継ぎました。
-- 「各 Phase で、診断・警告・終了コード・知識グラフのファイルが、縮小解析の有無で byte 単位で一致する」: 達成（`tests/package_summary.rs` の 10 件、`tests/server.mjs` の 10 状態、計測の project（500 モジュール、1,767 ファイル）での手元の照合）。
+- 「各 Phase で、診断・警告・終了コード・知識グラフのファイルが、縮小解析の有無で byte 単位で一致する」: 達成（`tests/package_summary.rs` の 11 件、`tests/server.mjs` の 10 状態、計測の project（500 モジュール、1,767 ファイル）での手元の照合）。
 - 「PB20 の停止条件 S1〜S3 を保つ」: 成立しています。S1: 出力の一致は上の検査。S2: instance は除かず、コヒーレンスは全 instance で検査します。S3: 記録は要約と同じ key（依存パッケージのソースの本文を含む）に結び付きます。
 
 ### 既知の制約
@@ -142,4 +142,21 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 
 ### 実行した検証と結果
 
-@@VERIFY@@
+最終の変更（下のセルフレビューの修正を含む）に対して、2026-12-04 に Apple M1 Max（macOS 27.2.1）の dev ビルドで実行しました。
+
+| 検証 | 結果 |
+| --- | --- |
+| `cargo fmt --all -- --check` | 通過 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通過（警告 0 件） |
+| `cargo nextest run --locked --workspace` | 4,053 件すべて通過。skip 4 件は `#[ignore]` の計測・調査用の検査です（`llvm::split::tests::split_corpus`、`copy_inventory::inventory_of_implicit_copies`、`kg::dump_kg_for_inspection`、`kg::measure_kg_cost_for_shipped_projects`） |
+| `node tests/server.mjs target/debug/tsuzuri` | 通過（依存パッケージを持つ project の 10 状態を含む。`--backend fast` の 2 項目は、fast backend を含まないビルドのため対象外と表示） |
+| `node tests/repo_kb.mjs` | 88 件通過 |
+| `node tests/frontend_cache.mjs`・`cache.mjs`・`packages.mjs`・`watch.mjs`・`lsp_sessions.mjs`（`target/debug/tsuzuri`） | すべて通過 |
+| `node scripts/gen-docs.mjs --check` | 11 ブロックを検査し、古いもの 0 件 |
+| `node scripts/check-cli-docs.mjs` | 4 検査、失敗 0 件 |
+| `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-pr-ready.mjs` | 9 検査すべて通過（`TSUZURI_BIN` を与えたので、dev バイナリの構築の検査は含みません） |
+
+セルフレビューで直した点:
+
+- `Counter::EffectChecks` を数える位置を、効果の属性の検査の中から、全関数の効果の要約を作る `pinned_rules::validate` の直前へ移しました。効果の属性の検査は `Scope::Reachable` の要約を作り、全関数の要約（`WholeEffectSummaries`）を決めるのは `pinned_rules` です。前の位置では、効果の属性を持たない program で計数が 0 のままになり、具体化の後の検査（`Domain.run` の規則など。エラーを出しても解析を止めません）がエラーを出した縮小解析を、要約の有無を照合せずに採用していました。除いた依存関数だけが `ObjC.Object` を書く project では、完全解析だけが全関数の要約を作るので、その上限の判定が縮小解析と食い違いえます（手元で、修正前のコンパイラがこの project の `E1038` を縮小解析から報告することを確かめました）。検査 `an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis` を足し、`docs/architecture.md`（と分割コピー）と D7 の記述を改めました。
+- `src/package_summary.rs` の冒頭の説明に残っていた PB20 の記述（縮小解析のエラーは報告しない）を、Phase 4 の条件に改めました。

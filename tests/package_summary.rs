@@ -596,6 +596,40 @@ fn errors_of_the_root_are_those_of_the_full_analysis() {
     assert_eq!(scratch.fails("E1003"), Ran::FullAfterSummary);
 }
 
+/// PB27 Phase 4: a body that names `ObjC.Object` makes the passes after specialization summarize
+/// the effects of every function (`pinned_rules`). A function of the dependency that nothing
+/// names does here, so only the full analysis has those summaries: an error that lets the
+/// analysis come to those passes is reported by the full analysis, and an error that stops it
+/// before them by the reduced one.
+#[test]
+fn an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis() {
+    let scratch = Scratch::new("effect-summaries");
+    let main = |work: &str, line: &str| {
+        format!(
+            "def main :: unit -> i32 = \\() ->\n    let handle = Sdk::Held.open 1\n    let done = Domain.run (\\() -> {work})\n{line}    do! IO.writeln (to_string handle.id)\n    0\n"
+        )
+    };
+    scratch.files(&[
+        ("app/Tsuzuri.toml", APP),
+        ("app/Main.tz", &main("1", "")),
+        ("sdk/Tsuzuri.toml", SDK),
+        ("sdk/Held.tz", HELD),
+        (
+            "sdk/Bound.tz",
+            "def lone :: Maybe<ObjC.Object> -> i64 = \\_value -> 0\n",
+        ),
+    ]);
+    // A reduced analysis that passed never has the summaries of the full one.
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    // A type error stops both analyses before those passes.
+    scratch.write("app/Main.tz", &main("1", "    let wrong: string = 1\n"));
+    assert_eq!(scratch.fails("E1003"), Ran::Reduced);
+    // The rules of `Domain.run` report their error before those passes, and do not stop the
+    // analysis.
+    scratch.write("app/Main.tz", &main("{ Debug.print \"x\"; 1 }", ""));
+    assert_eq!(scratch.fails("E1038"), Ran::FullAfterSummary);
+}
+
 /// The commands that read more than the diagnostics analyze the whole program, with the same
 /// output as without the cache (S1).
 #[test]

@@ -8077,14 +8077,15 @@ fn check_modules_collect(
     }
     // B10: each call of `Domain.run` passes a pure closure of plain data.
     diagnostics.extend(domain_rules::validate(&module));
+    // PB27: the passes from here on decide the effect summaries of every function
+    // (`pinned_rules`); an analysis that fails before them decides none.
+    crate::package_summary::note(crate::package_summary::Counter::EffectChecks, 1);
     // W19: functions that touch `extern type local` handles stay confined to their OS thread.
     diagnostics.extend(pinned_rules::validate(&module));
     // A20: the effect attributes are checked against the inferred summaries; a program without
     // them computes nothing.
     if !declared_attributes.is_empty() {
         let _effects_time = crate::timings::Phase::start("effects");
-        // PB27: an analysis that fails before this check decides no effect summaries.
-        crate::package_summary::note(crate::package_summary::Counter::EffectChecks, 1);
         let summary = if effects::needed(&module) {
             match effects::summarize(&module, effects::Options::checking(&module)) {
                 Ok(summary) => Some(summary),

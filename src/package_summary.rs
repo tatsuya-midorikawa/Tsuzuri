@@ -26,8 +26,9 @@
 //!   name or can name one of these functions, a member constraint with the name of one, and an
 //!   instance of the root package that is not for a class or a type that the root package
 //!   declares itself (`RootNames`) leave no plan.
-//! - An error of the reduced analysis is never reported: its hints name candidates of the whole
-//!   program. The full analysis runs instead.
+//! - An error of the reduced analysis is reported only when every error is in a source of the
+//!   root package and none is of a kind whose hints name candidates among the functions of the
+//!   whole program (`Summary::accept_errors`, PB27). The full analysis runs otherwise.
 //! - The warnings in dependency sources are those of the full analysis: the reduced analysis
 //!   must report exactly the recorded ones (a function that holds one is never left out). An
 //!   unused private declaration (`W1002`) that is not recorded is dropped: the declarations of a
@@ -80,8 +81,8 @@ pub(crate) enum Counter {
     /// when a declaration or a body names a thread-bound handle, so both analyses must have them
     /// or neither (`same_summaries`); the number has no limit.
     WholeEffectSummaries,
-    /// How often the analysis came to the check of the effect attributes, which decides the
-    /// summaries above. An analysis that failed before it says nothing about them
+    /// How often the analysis came to the passes after specialization that decide the summaries
+    /// above (`pinned_rules`). An analysis that failed before them says nothing about them
     /// (`Summary::accept_errors`); the number has no limit.
     EffectChecks,
 }
@@ -1068,7 +1069,8 @@ impl Summary {
     /// with a search of the functions of the program (`searches_functions`: the reduced analysis
     /// searches fewer), all of them were collected, and the full analysis stays under the
     /// whole-program limits. The summaries of every function are compared only when the reduced
-    /// analysis came to the check that decides them: the full analysis fails where it failed.
+    /// analysis came to the passes that decide them (`Counter::EffectChecks`): one that failed
+    /// before them stands for a full analysis that fails at the same point.
     pub(crate) fn accept_errors(
         &self,
         inputs: &[SourceInput<'_>],
