@@ -23,7 +23,10 @@ const PREBUILT_ENVIRONMENT: &[&str] = &[
     "TSUZURI_LLVM_CLANG",
 ];
 
-#[derive(Default)]
+/// The names that the IR text of a build writes after `@` outside comments and string constants: the runtime parts it
+/// needs and the libraries it links. `llvm::emit_*` builds the set while it emits the text and the driver keeps it up to
+/// date through its passes, so that the text of a large program is not read again for it (PB22).
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuntimeSymbols(BTreeSet<String>);
 
 impl RuntimeSymbols {
@@ -110,7 +113,8 @@ impl RuntimeSymbols {
         symbols
     }
 
-    fn extend(&mut self, source: &str) {
+    /// Adds the names of `source`, text that the IR gains.
+    pub(crate) fn extend(&mut self, source: &str) {
         let bytes = source.as_bytes();
         let mut index = 0;
         while index < bytes.len() {

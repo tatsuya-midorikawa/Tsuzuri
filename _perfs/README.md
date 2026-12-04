@@ -201,7 +201,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB19 | [`Project::load` の並列ファイル読み込みと UTF-8 検査](_completed/PB19-parallel-project-source-loading.md) | P2 | S | PB04, PB06 | done（`read_sources_batch` 並列 I/O・UTF-8 検証と `SourceMemo` 統合。1,000 mod `load` 132.1 → 40.5 ms） |
 | PB20 | [依存パッケージ（`Tsuzuri.toml` `[dependencies]`）の事前解析要約・オブジェクトキャッシュ](_completed/PB20-dependency-package-analysis-and-object-cache.md) | P2 | XL | E04, G17, PB07, (PB11) | done（Phase 1: 診断だけを出す `check` が、依存パッケージの要約（`<cache>/frontend/s-<project key>.tzs`）を検証して、root から名前で参照できない依存関数の検査を省く。500 モジュールの依存パッケージの 3 モジュールを使う root の本体編集後の `check --no-kg` は wall 806 → 175 ms（0.217 倍）、CPU 時間 0.177 倍、最大 RSS 410 → 89 MB（0.216 倍。受け入れ条件の 0.20 倍には wall と RSS が僅かに未達）。知識グラフを構築する既定の `check` と build は 1.0 倍のまま（PB27・PB28 へ分離）。Phase 2: unit の object の project 横断の共有は PB07 の鍵で成立済みで、検査 C20 を追加） |
 | PB21 | [単相化本体生成（`polymorph::specialize`）の並列化と単発 CLI 終了時の `CheckedModule` 個別解放省略](_completed/PB21-parallel-monomorphization-and-cli-fast-exit.md) | P2 | M | PB02, PB04, PB06 | done（Phase 1–2: 単発 CLI 終了時の AST・テンプレート・`CheckedModule`・`Project` 一括退避と `polymorph::specialize_saving` の世代単位並列具体化。8 スレッド時の `specialize` 段は合成 1,000 mod で 883.7 → 190.2 ms、256×256 = 65,536 特殊化で 1,836.3 → 508.3 ms（1 スレッド比 0.321 倍）、`check` 壁時計時間は 1,000 mod で 2,633.0 → 1,818.0 ms・65,536 特殊化で 4,467.7 → 3,029.3 ms） |
-| PB22 | [巨大 LLVM IR 文字列に対する多重後処理スキャンの出力時統合](PB22-single-pass-ir-emission-without-post-scans.md) | P3 | M | PB03, (PB10) | todo |
+| PB22 | [巨大 LLVM IR 文字列に対する多重後処理スキャンの出力時統合](_completed/PB22-single-pass-ir-emission-without-post-scans.md) | P3 | M | PB03, (PB10) | done（emit の後の全文の複写を 0 回にした。closure の `alwaysinline` の省略と wasm の注記は emitter が書き（`llvm::Finish`）、`darwin_report` と wasm の後処理はその場の編集、`with_vector_alignment` は該当行だけを読み、`RuntimeSymbols` は emitter から持ち越す。IR は 262 プロジェクト × 43 構成で byte 単位で同一。合成 1,000 モジュールの `emit` は native `-O0` 2,074.6 → 1,947.6 ms（−6.1%）、`--emit llvm -O0` −7.2%、3,000 モジュール −7.0%・最大 RSS −60 MiB。PB15 の統合の解析は PB30 へ分離） |
 | PB23 | [macOS ローカル `-g` デバッグビルドにおける debug map（`LC_OSO`）活用と `dsymutil` の遅延・省略](_completed/PB23-macos-debug-map-lazy-dwarf.md) | P2 | M | G16, PB07 | done（Phase なし。`build` の opt-in の `--debug-map`: codegen unit の object を `<cache>/units/` から直接リンクし、`dsymutil` と `.dwarf` を省く。1 モジュール編集後の `-O0 -g` の再ビルドで `tool.dsymutil` は 200 mod 644 → 0 ms・1,000 mod 4,229 → 0 ms、total はオプションなしの分割ビルドの 0.79 倍・0.70 倍（負荷のある共有機の参考値）。既定の `.dwarf` の出力は不変） |
 | PB24 | [Windows ホストの開発速度パリティ（CGU 分割・Named Pipe `serve`・`--backend fast` COFF 対応）](_completed/PB24-windows-host-build-velocity-parity.md) | P1 | XL | PB05, PB06, PB07, (PB09) | done（Phase 1–3: Windows CGU 分割・ループバック TCP `serve`・x86-64 COFF `--backend fast` 解禁。200 mod `check` 760.5 → 124.1 ms、`-O0` `fast` 3,113.4 → 1,864.7 ms） |
 | PB25 | [リリース配布 `tsuzuri` コンパイラバイナリ自身の PGO（および Linux BOLT）最適化](PB25-compiler-binary-pgo-and-bolt.md) | P3 | M | PX03, PB05 | todo |
@@ -209,6 +209,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB27 | [依存パッケージの要約（PB20）の適用範囲の拡張（知識グラフを構築する `check`・常駐プロセス・言語サーバー・名前の衝突・エラーのある実行）](_completed/PB27-dependency-summary-for-kg-and-resident.md) | P2 | L | PB20, G27, PB11 | done（Phase 1: 知識グラフを書く `check` が縮小解析を使い、依存パッケージのソースの行を完全解析の記録（`<cache>/frontend/g-<project key>.tzg`）から継ぐ。500 モジュールの依存パッケージの 3 モジュールを使う root の本体編集後の既定の `check` は wall 2,835 → 1,488 ms（0.525 倍）、CPU 時間 0.398 倍、最大 RSS 684 → 352 MB。受け入れ条件（`check --no-kg` の 1.5 倍以内）は 7.2 倍で未達（残りは知識グラフの書き出しと brief カードで、PB29 へ分離）。総称宣言に root が届く project は完全解析のまま。Phase 2: `watch check`・`serve` は PB11 の増分検査が答えられない編集に縮小解析を使う（`serve` 経由の `check --no-kg`: 長さの変わる本体編集 1,511 → 139 ms、instance を持つモジュールの本体編集 1,369 → 128 ms、長さの変わらない本体編集は snapshot を失った後 95 → 140 ms）。言語サーバーは未実装で PB29 へ分離。Phase 3: root の宣言名を書く依存関数とそれを名指せる関数だけを残す。Phase 4: root のソースだけのエラーを縮小解析から報告。あわせて、interface の符号がパターン引数の位置に依存していた不具合を修正） |
 | PB28 | [build・run・test における依存パッケージの未到達関数の検査とコード生成前処理の省略（PB20 の build 側）](PB28-dependency-body-skipping-in-builds.md) | P3 | XL | PB20, PB03, PB07 | todo |
 | PB29 | [依存パッケージの要約（PB20・PB27）の残りの適用範囲（言語サーバー、総称宣言を持つ依存パッケージの知識グラフ、常駐プロセスの縮小解析の snapshot、知識グラフの書き出しの固定費）](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) | P3 | L | PB27, PB20, G27, PB11 | todo |
+| PB30 | [PB15 の同一生成関数の統合が IR のテキストを解析し直す時間の削減](PB30-dedup-without-reparsing-the-ir.md) | P3 | M | PB15, PB22 | todo |
 
 ## `_features` との関係
 
@@ -616,6 +617,8 @@ graph LR
   PB20 --> PB29
   G27 --> PB29
   PB11 --> PB29
+  PB15 --> PB30
+  PB22 --> PB30
   PB03 --> PB28
   PB07 --> PB28
   PB12 --> PB26
@@ -701,6 +704,7 @@ graph LR
 | PB27 | なし（Phase 1・3・4 はもともと不要。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認済みで、その実装は PB29 の Phase 3 に移した） |
 | PB28 | D1（Phase 1: 既定の生成 LLVM IR の特殊化関数の名前と名前付き型の出力順の変更） |
 | PB29 | Phase 1・2・4 はなし。Phase 3 は PB27 の D1（承認済み）の範囲。Phase 2 で効果の根拠の選び方（知識グラフの出力）を変える場合は D-60 の改訂として諮る |
+| PB30 | なし（出力の IR を変えない内部最適化） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 

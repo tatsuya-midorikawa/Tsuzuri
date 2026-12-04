@@ -18,10 +18,56 @@ pub(super) fn has_wide_vectors(ir: &str) -> bool {
     ir.contains(" x ") && WIDE_VECTORS.iter().any(|vector| ir.contains(vector))
 }
 
+/// The text is searched for the six vector types, and only the lines of the hits are looked at (PB22): the string
+/// runtime of every native program has such vectors, and its accesses state their alignment already, so a program's
+/// text comes back without being copied. A named type that holds a wide vector is defined on the line of a hit; then
+/// every access of the type is a candidate, and all lines are looked at.
 pub(super) fn with_vector_alignment(ir: String) -> String {
-    if !ir.contains(" x ") || !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
+    if !ir.contains(" x ") {
         return ir;
     }
+    let mut hits: Vec<usize> = WIDE_VECTORS
+        .iter()
+        .flat_map(|vector| ir.match_indices(vector).map(|(at, _)| at))
+        .collect();
+    if hits.is_empty() {
+        return ir;
+    }
+    hits.sort_unstable();
+    let mut edits = Vec::new();
+    // The end of the line of the hit before: a line with many hits (a long constant) is read once.
+    let mut read = 0;
+    for at in hits {
+        if at < read {
+            continue;
+        }
+        let start = ir[..at].rfind('\n').map_or(0, |line| line + 1);
+        let end = ir[at..].find('\n').map_or(ir.len(), |line| at + line + 1);
+        read = end;
+        let line = &ir[start..end];
+        if line.starts_with('%') && line.contains(" = type ") {
+            return with_vector_alignment_by_lines(ir);
+        }
+        if let Some(aligned) = aligned_access(line, &BTreeSet::new()) {
+            edits.push((start..end, aligned));
+        }
+    }
+    if edits.is_empty() {
+        return ir;
+    }
+    let mut output = String::with_capacity(ir.len() + 16 * edits.len());
+    let mut copied = 0;
+    for (range, aligned) in edits {
+        output.push_str(&ir[copied..range.start]);
+        output.push_str(&aligned);
+        copied = range.end;
+    }
+    output.push_str(&ir[copied..]);
+    output
+}
+
+/// [`with_vector_alignment`] over every line, for a text that names a type holding a wide vector.
+fn with_vector_alignment_by_lines(ir: String) -> String {
     let wide = wide_types(&ir);
     let mut output = String::with_capacity(ir.len());
     for line in ir.split_inclusive('\n') {
@@ -593,5 +639,41 @@ impl FunctionEmitter<'_, '_> {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_lines_of_wide_vectors_are_read() {
+        // PB22: the search for the vector types gives the text that the pass over every line gives.
+        for ir in [
+            "define void @f(ptr %p) {\n  %v = load <16 x i16>, ptr %p, align 2\n  store <16 x i16> %v, ptr %p, align 2\n  ret void\n}\n",
+            "  %v = load <8 x i32>, ptr %p\n  store <4 x double> %w, ptr %p, align 32\n  %u = load <4 x i32>, ptr %p\n",
+            "%T = type { <8 x float>, i64 }\n%U = type { %T }\n  %t = load %U, ptr %p, align 32\n  store %T %t, ptr %q\n  %v = load <8 x float>, ptr %p, align 4",
+            "  %v = load <32 x i8>, ptr %p, !nontemporal !1\n  %w = load <4 x i64>, ptr %p, align 8, !nontemporal !1\nno vectors\n",
+            "  %s = shufflevector <16 x i8> %a, <16 x i8> %b, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>\n",
+            "an array [4 x i8] and no vector\n",
+        ] {
+            assert_eq!(
+                with_vector_alignment(ir.to_owned()),
+                with_vector_alignment_by_lines(ir.to_owned()),
+                "{ir}"
+            );
+        }
+        // A long constant with many hits on its one line, which is read once.
+        let constant = format!(
+            "@c = constant [9000 x i8] c\"{}\"\n  %v = load <8 x i32>, ptr @c\n",
+            "<8 x i32>".repeat(1000)
+        );
+        assert_eq!(
+            with_vector_alignment(constant.clone()),
+            with_vector_alignment_by_lines(constant)
+        );
+        let runtime = include_str!("runtime/string_v128.ll");
+        assert!(has_wide_vectors(runtime));
+        assert_eq!(with_vector_alignment(runtime.to_owned()), runtime);
     }
 }

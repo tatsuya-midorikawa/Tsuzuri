@@ -235,43 +235,120 @@ fn replace_windows_debug_write(mut ir: String) -> (String, bool) {
     (out, true)
 }
 
+/// [`darwin_report_in_place`] on an owned text, for the tests.
+#[cfg(test)]
+pub(crate) fn darwin_report(ir: String) -> String {
+    let mut ir = ir;
+    darwin_report_in_place(&mut ir, None);
+    ir
+}
+
 /// M19: the IR of an executable for an Apple target. The function that writes a trap's message, the report
 /// of a callback called after `main` and the report of a missing weak symbol (`@tz.trap.write`) asks the
 /// runtime where the report goes, so that a process whose standard error is closed or `/dev/null` (one
 /// started from Finder, the Dock, `open` or launchd) leaves it in unified logging. IR without the writer
-/// comes back byte for byte, and so does IR that already went through here.
-pub(crate) fn darwin_report(ir: String) -> String {
+/// stays byte for byte, and so does IR that already went through here.
+///
+/// The text is edited in place (PB22). With `symbols`, the names of the text, a text that names no writer is not
+/// searched, a declaration whose symbol the text does not name is not searched for, and the names of the new body
+/// join them.
+pub(crate) fn darwin_report_in_place(
+    ir: &mut String,
+    mut symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
     const DEFINITION: &str = "define internal void @tz.trap.write(";
+    if symbols
+        .as_ref()
+        .is_some_and(|symbols| !symbols.contains("tz.trap.write"))
+    {
+        return;
+    }
     let Some(start) = ir.find(DEFINITION) else {
-        return ir;
+        return;
     };
     // The line of the definition may have got attributes since (the frame pointers of a build that writes
     // the chain of frames, B10), so what is compared and replaced is the body after it.
     let body_of = |writer: &'static str| &writer[writer.find('\n').expect("writer header") + 1..];
     let body = start + ir[start..].find('\n').expect("writer header") + 1;
     if ir[body..].starts_with(body_of(traps::TRAP_WRITE_DARWIN)) {
-        return ir;
+        return;
     }
     let original = body_of(traps::TRAP_WRITE);
     assert!(
-        ir.matches(DEFINITION).count() == 1 && ir[body..].starts_with(original),
+        !ir[start + DEFINITION.len()..].contains(DEFINITION) && ir[body..].starts_with(original),
         "unexpected @tz.trap.write definition in Apple IR"
     );
-    let mut ir = ir;
-    ir.replace_range(
-        body..body + original.len(),
-        body_of(traps::TRAP_WRITE_DARWIN),
-    );
-    for declaration in traps::DARWIN_REPORT_DECLARATIONS {
-        if !ir.lines().any(|line| line == declaration) {
+    // Neither body has a line of its own that declares a function, so the text has the declarations that it had
+    // before the body changes.
+    let present = traps::DARWIN_REPORT_DECLARATIONS.map(|declaration| {
+        symbols.as_ref().is_none_or(|symbols| {
+            symbols.contains(declared_symbol(declaration).unwrap_or_default())
+        }) && has_line(ir, declaration)
+    });
+    let replacement = body_of(traps::TRAP_WRITE_DARWIN);
+    ir.replace_range(body..body + original.len(), replacement);
+    if let Some(symbols) = symbols.as_mut() {
+        symbols.extend(replacement);
+    }
+    for (declaration, present) in traps::DARWIN_REPORT_DECLARATIONS.into_iter().zip(present) {
+        if !present {
             if !ir.ends_with('\n') {
                 ir.push('\n');
             }
             ir.push_str(declaration);
             ir.push('\n');
+            if let Some(symbols) = symbols.as_mut() {
+                symbols.extend(declaration);
+            }
         }
     }
-    ir
+}
+
+/// Whether a line of `text` is `line`, as `text.lines().any(|candidate| candidate == line)` tells, which ends a line at
+/// `\n` or `\r\n`. The text is searched for `line`, which holds no line end.
+fn has_line(text: &str, line: &str) -> bool {
+    text.match_indices(line).any(|(at, _)| {
+        let rest = &text[at + line.len()..];
+        (at == 0 || text.as_bytes()[at - 1] == b'\n')
+            && (rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n"))
+    })
+}
+
+/// The range of the line of `text` that holds the byte `at`, with its line end.
+fn line_around(text: &str, at: usize) -> std::ops::Range<usize> {
+    let start = text[..at].rfind('\n').map_or(0, |line| line + 1);
+    let end = text[at..]
+        .find('\n')
+        .map_or(text.len(), |line| at + line + 1);
+    start..end
+}
+
+/// The ranges of the lines of `text` that hold `needle`, each once, in the order of the text.
+fn lines_holding(text: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+    let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, _) in text.match_indices(needle) {
+        if lines.last().is_some_and(|line| line.contains(&at)) {
+            continue;
+        }
+        lines.push(line_around(text, at));
+    }
+    lines
+}
+
+/// Replaces `edits`, ranges of `text` in order that do not overlap, from the last one: each moves only the text after
+/// it, and the passes that use this edit the declarations and the runtime parts near the end of a program (PB22).
+fn replace_ranges(text: &mut String, edits: Vec<(std::ops::Range<usize>, String)>) {
+    for (range, replacement) in edits.into_iter().rev() {
+        text.replace_range(range, &replacement);
+    }
+}
+
+/// Removes every `needle` from `text` in place, as `text.replace(needle, "")` does.
+fn remove_all(text: &mut String, needle: &str) {
+    let found: Vec<usize> = text.match_indices(needle).map(|(at, _)| at).collect();
+    for at in found.into_iter().rev() {
+        text.replace_range(at..at + needle.len(), "");
+    }
 }
 
 pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) -> String {
@@ -691,42 +768,45 @@ pub(crate) fn strip_coff_comdats(ir: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Lowers the standard IO to the WASI host: its `declare`s lose the `tsuzuri_io` import attributes,
-/// so `src/runtime/os-wasi.c` defines the functions instead of the embedder.
-pub(crate) fn with_wasi_host(ir: &str) -> String {
-    let mut output = ir.to_owned();
+/// so `src/runtime/os-wasi.c` defines the functions instead of the embedder. The text is edited in place (PB22).
+pub(crate) fn with_wasi_host_in_place(ir: &mut String) {
     for name in ["read_line", "write"] {
-        output = output.replace(
+        remove_all(
+            ir,
             &format!(" \"wasm-import-module\"=\"tsuzuri_io\" \"wasm-import-name\"=\"{name}\""),
-            "",
         );
     }
+}
+
+/// [`with_net_imports_in_place`] on a copy of the text, for the tests.
+#[cfg(test)]
+pub(crate) fn with_net_imports(ir: &str) -> String {
+    let mut output = ir.to_owned();
+    with_net_imports_in_place(&mut output);
     output
 }
 
 /// Makes the declarations of the Net primitives imports of `tsuzuri_net` (`--wasm-feature net`, E09 Phase 3): only the
 /// functions that the program reaches are declared, so only those are imported. The generated JavaScript bindings
-/// implement them.
-pub(crate) fn with_net_imports(ir: &str) -> String {
-    let mut output = String::with_capacity(ir.len() + 256);
-    for line in ir.split_inclusive('\n') {
+/// implement them. The text is edited in place, and only the lines that name a Net primitive are looked at (PB22).
+pub(crate) fn with_net_imports_in_place(ir: &mut String) {
+    let mut edits = Vec::new();
+    for range in lines_holding(ir, " @tsuzuri_net_") {
+        let line = &ir[range.clone()];
         let body = line.trim_end_matches(['\r', '\n']);
-        match body
+        if let Some((_, rest)) = body
             .strip_prefix("declare ")
             .and_then(|declaration| declaration.split_once(" @tsuzuri_net_"))
             .filter(|_| body.ends_with(')'))
         {
-            Some((_, rest)) => {
-                let name = rest.split('(').next().unwrap_or(rest);
-                output.push_str(body);
-                output.push_str(&format!(
-                    " \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"{name}\"{}",
-                    &line[body.len()..]
-                ));
-            }
-            None => output.push_str(line),
+            let name = rest.split('(').next().unwrap_or(rest);
+            edits.push((
+                range.start + body.len()..range.start + body.len(),
+                format!(" \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"{name}\""),
+            ));
         }
     }
-    output
+    replace_ranges(ir, edits);
 }
 
 /// TZ09: the Net imports of a wasm32 module that spawns (`--wasm-feature jspi`), which suspend the G
@@ -735,11 +815,16 @@ pub(crate) fn with_net_imports(ir: &str) -> String {
 /// across the call, with the scheduler's stack in place meanwhile (`src/runtime/tzroutine-jspi.ll`,
 /// which the driver appends): the Gs that run while it is suspended change them, and JSPI keeps only
 /// the engine's stack. The function is `noinline`, so that the caller's stack checks never see the
-/// scheduler's bounds.
-pub(crate) fn with_switching_net_imports(ir: &str) -> String {
-    let mut output = String::with_capacity(ir.len() + 1024);
+/// scheduler's bounds. The text is edited in place, only the lines that name a Net primitive are looked at, and the
+/// names of the new lines join `symbols` (PB22).
+pub(crate) fn with_switching_net_imports_in_place(
+    ir: &mut String,
+    mut symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
+    let mut edits = Vec::new();
     let mut wrappers = String::new();
-    for line in ir.split_inclusive('\n') {
+    for range in lines_holding(ir, " @tsuzuri_net_") {
+        let line = &ir[range.clone()];
         let body = line.trim_end_matches(['\r', '\n']);
         let declaration = body
             .strip_prefix("declare ")
@@ -750,13 +835,14 @@ pub(crate) fn with_switching_net_imports(ir: &str) -> String {
                 Some((result, name, parameters.strip_suffix(')')?))
             });
         let Some((result, name, parameters)) = declaration else {
-            output.push_str(line);
             continue;
         };
-        let _ = writeln!(
-            output,
-            "declare {result} @tz.jspi.net.{name}({parameters}) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"{name}\""
-        );
+        edits.push((
+            range,
+            format!(
+                "declare {result} @tz.jspi.net.{name}({parameters}) \"wasm-import-module\"=\"tsuzuri_net\" \"wasm-import-name\"=\"{name}\"\n"
+            ),
+        ));
         let types: Vec<&str> = parameters.split(", ").filter(|ty| !ty.is_empty()).collect();
         let formals = types
             .iter()
@@ -785,50 +871,69 @@ pub(crate) fn with_switching_net_imports(ir: &str) -> String {
              \x20 {ret}\n}}\n"
         );
     }
-    if !wrappers.is_empty() {
-        if !output.ends_with('\n') {
-            output.push('\n');
+    if let Some(symbols) = symbols.as_mut() {
+        for (_, declaration) in &edits {
+            symbols.extend(declaration);
         }
-        output.push_str(&wrappers);
+        symbols.extend(&wrappers);
     }
-    output
+    replace_ranges(ir, edits);
+    if !wrappers.is_empty() {
+        if !ir.ends_with('\n') {
+            ir.push('\n');
+        }
+        ir.push_str(&wrappers);
+    }
 }
 
 /// Sets the WASM heap limit in the heap runtime's three comparisons, and in the one of
 /// `@tz.string.latin1_fits` (PM03: the same limit on the UTF-16 size of a Latin-1 string). Only whole
 /// lines match, so string constants containing the same text stay unchanged.
 pub(crate) fn with_wasm_heap_limit(ir: String, limit: u64) -> String {
+    let mut ir = ir;
+    with_wasm_heap_limit_in_place(&mut ir, limit);
+    ir
+}
+
+/// [`with_wasm_heap_limit`] on the text in place: only the lines with the default limit are looked at (PB22).
+pub(crate) fn with_wasm_heap_limit_in_place(ir: &mut String, limit: u64) {
     if limit == crate::driver::DEFAULT_WASM_MAX_MEMORY {
-        return ir;
+        return;
     }
-    let mut output = String::with_capacity(ir.len());
-    for line in ir.split_inclusive('\n') {
+    // Each line below holds the default limit or the limit less the header of a block.
+    let mut lines = lines_holding(ir, "16777184");
+    lines.extend(lines_holding(ir, "16777216"));
+    lines.sort_by_key(|line| line.start);
+    lines.dedup();
+    let mut edits = Vec::new();
+    for range in lines {
+        let line = &ir[range.clone()];
         let body = line.trim_end_matches(['\r', '\n']);
         let ending = &line[body.len()..];
-        let _ = match body {
+        let replacement = match body {
             "  %fits = icmp ule i64 %size, 16777184"
             | "  %fits = icmp ule i64 %new_size, 16777184"
             | "  %latin1_fits = icmp ule i64 %size, 16777184" => {
                 let (prefix, _) = body
                     .rsplit_once(' ')
                     .expect("heap limit lines end with a constant");
-                write!(output, "{prefix} {}{ending}", limit - 32)
+                format!("{prefix} {}{ending}", limit - 32)
             }
             "  %within = icmp ule i64 %end, 16777216" => {
-                write!(output, "  %within = icmp ule i64 %end, {limit}{ending}")
+                format!("  %within = icmp ule i64 %end, {limit}{ending}")
             }
             // Above 2 GiB `%begin + %needed` can wrap in i32; `%begin` never exceeds the limit.
-            "  %within = icmp ule i32 %end, 16777216" if limit > 1 << 31 => write!(
-                output,
+            "  %within = icmp ule i32 %end, 16777216" if limit > 1 << 31 => format!(
                 "  %room = sub i32 {limit}, %begin{ending}  %within = icmp ule i32 %needed, %room{ending}"
             ),
             "  %within = icmp ule i32 %end, 16777216" => {
-                write!(output, "  %within = icmp ule i32 %end, {limit}{ending}")
+                format!("  %within = icmp ule i32 %end, {limit}{ending}")
             }
-            _ => write!(output, "{line}"),
+            _ => continue,
         };
+        edits.push((range, replacement));
     }
-    output
+    replace_ranges(ir, edits);
 }
 
 /// Bytes kept below every checked frame for unchecked code: the threads runtime
@@ -1016,7 +1121,9 @@ mod sync;
 mod timer;
 #[path = "llvm_wait.rs"]
 mod wait;
-pub(crate) use gpu_host::{runtime_source as gpu_runtime_source, with_wasm_gpu_host};
+pub(crate) use gpu_host::{
+    runtime_source as gpu_runtime_source, with_wasm_gpu_host, with_wasm_gpu_host_in_place,
+};
 pub(crate) use host_abi::uses_host_abi;
 
 pub fn emit(module: &CheckedModule, entry: Entry) -> Result<String, Diagnostic> {
@@ -1132,16 +1239,17 @@ pub fn emit_with_options(
     module: &CheckedModule,
     options: EmitOptions,
 ) -> Result<String, Diagnostic> {
-    emit_with_closure_inlining(module, options, false)
+    emit_finished(module, options, Finish::default()).map(|(ir, _)| ir)
 }
 
-pub(crate) fn emit_with_closure_inlining(
+/// [`emit_with_options`] for the driver, with what `finish` asks, and the names of the text.
+pub(crate) fn emit_finished(
     module: &CheckedModule,
     options: EmitOptions,
-    suppress_closure_inlining: bool,
-) -> Result<String, Diagnostic> {
+    finish: Finish,
+) -> Result<(String, Option<crate::runtime_cache::RuntimeSymbols>), Diagnostic> {
     let tests = runner_selection(module, options.entry);
-    emit_program(
+    emit_program_tracked(
         module,
         options.entry,
         options.wasm,
@@ -1152,11 +1260,12 @@ pub(crate) fn emit_with_closure_inlining(
             runtime_objects: options.runtime_objects,
             wasm_simd128: options.wasm_simd128,
             f16: options.f16,
-            suppress_closure_inlining,
+            suppress_closure_inlining: finish.suppress_closure_inlining,
+            notes: finish.notes,
             ..Instrumentation::default()
         },
     )
-    .map(|(ir, _)| ir)
+    .map(|(ir, _, symbols)| (ir, symbols))
 }
 
 /// `emit_with_options` with the overflow flags that `flags` names, instead of those of
@@ -1227,6 +1336,17 @@ pub fn emit_with_trap_info_numbered(
     sources: &[TrapSource<'_>],
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
+    emit_with_trap_info_finished(module, options, sources, numbering, Finish::default())
+}
+
+/// [`emit_with_trap_info_numbered`] for the driver, with what `finish` asks.
+pub(crate) fn emit_with_trap_info_finished(
+    module: &CheckedModule,
+    options: EmitOptions,
+    sources: &[TrapSource<'_>],
+    numbering: &dyn Fn(usize) -> TrapNumbering,
+    finish: Finish,
+) -> Result<EmitOutput, Diagnostic> {
     let tests = runner_selection(module, options.entry);
     let (ir, marks) = emit_program(
         module,
@@ -1240,10 +1360,13 @@ pub fn emit_with_trap_info_numbered(
             wasm_simd128: options.wasm_simd128,
             allocator: options.allocator,
             f16: options.f16,
+            suppress_closure_inlining: finish.suppress_closure_inlining,
+            notes: finish.notes,
             ..Instrumentation::default()
         },
     )?;
-    let numbering = numbering(ir.len());
+    // The notes stay out of the size that chooses the numbering, as before PB22 when the driver added them afterwards.
+    let numbering = numbering(ir.len() - finish.notes.len());
     traps::instrument_numbered(
         ir,
         module,
@@ -1276,6 +1399,28 @@ pub fn emit_with_debug_info_numbered(
     trap_info: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
+    emit_with_debug_info_finished(
+        module,
+        options,
+        sources,
+        optimized,
+        trap_info,
+        numbering,
+        Finish::default(),
+    )
+    .map(|(output, _)| output)
+}
+
+/// [`emit_with_debug_info_numbered`] for the driver, with what `finish` asks.
+pub(crate) fn emit_with_debug_info_finished(
+    module: &CheckedModule,
+    options: EmitOptions,
+    sources: &[TrapSource<'_>],
+    optimized: bool,
+    trap_info: bool,
+    numbering: &dyn Fn(usize) -> TrapNumbering,
+    finish: Finish,
+) -> Result<Tracked, Diagnostic> {
     if sources.is_empty() {
         return Err(Diagnostic::of(
             DiagnosticKind::DebugInfoWithoutSourceMap,
@@ -1284,7 +1429,7 @@ pub fn emit_with_debug_info_numbered(
         ));
     }
     let tests = runner_selection(module, options.entry);
-    let (ir, marks) = emit_program(
+    let (ir, marks, symbols) = emit_program_tracked(
         module,
         options.entry,
         options.wasm,
@@ -1297,18 +1442,24 @@ pub fn emit_with_debug_info_numbered(
             wasm_simd128: options.wasm_simd128,
             allocator: options.allocator,
             f16: options.f16,
+            suppress_closure_inlining: finish.suppress_closure_inlining,
+            notes: finish.notes,
             ..Instrumentation::default()
         },
     )?;
     if let Some(marks) = marks {
-        let numbering = numbering(ir.len());
+        let numbering = numbering(ir.len() - finish.notes.len());
         traps::instrument_numbered(ir, module, marks, sources, options.wasm, false, numbering)
+            .map(|output| (output, None))
     } else {
-        Ok(EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
-        })
+        Ok((
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
+            symbols,
+        ))
     }
 }
 
@@ -1338,6 +1489,7 @@ pub fn emit_native_build_numbered(
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     emit_native_build_with_inlining(module, options, sources, debug, trap_info, false, numbering)
+        .map(|(output, _)| output)
 }
 
 pub(crate) fn emit_native_sections_with_inlining(
@@ -1389,7 +1541,7 @@ pub(crate) fn emit_native_build_with_inlining(
     trap_info: bool,
     suppress_closure_inlining: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     emit_native_inner(
         module,
         options,
@@ -1425,6 +1577,7 @@ pub fn emit_native_build_for(
         false,
         &|_| TrapNumbering::Dense,
     )
+    .map(|(output, _)| output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1438,7 +1591,7 @@ fn emit_native_inner(
     executable_roots: bool,
     suppress_closure_inlining: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
-) -> Result<EmitOutput, Diagnostic> {
+) -> Result<Tracked, Diagnostic> {
     if options.wasm {
         return Err(Diagnostic::of(
             DiagnosticKind::OptionRequiresBuild,
@@ -1467,12 +1620,12 @@ fn emit_native_inner(
             },
         )?;
         domain_without_callbacks(module, &output.ir)?;
-        return Ok(output);
+        return Ok((output, None));
     }
     let trusted_array = sources.iter().any(|source| {
         source.path == "std/Array.tz" && source.text == include_str!("../std/Array.tz")
     });
-    let (ir, marks) = emit_program(
+    let (ir, marks, symbols) = emit_program_tracked(
         module,
         options.entry,
         false,
@@ -1492,9 +1645,9 @@ fn emit_native_inner(
             ..Instrumentation::default()
         },
     )?;
-    let mut output = if let Some(marks) = marks {
+    let (mut output, mut symbols) = if let Some(marks) = marks {
         let numbering = numbering(ir.len());
-        traps::instrument_with(
+        let output = traps::instrument_with(
             ir,
             module,
             marks,
@@ -1505,19 +1658,31 @@ fn emit_native_inner(
                 backtrace,
             },
             numbering,
-        )?
+        )?;
+        (output, None)
     } else {
-        EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
-        }
+        (
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
+            symbols,
+        )
     };
+    // Only a `@cpu` function carries the mark that `cpu::multiversion` replaces with versions of new names.
+    if module
+        .functions
+        .iter()
+        .any(|function| function.origin.cpu != 0)
+    {
+        symbols = None;
+    }
     output.ir = cpu::multiversion(output.ir, module, levels, options.f16)?;
     if backtrace {
         output.ir = traps::with_frame_pointers(&output.ir);
     }
-    Ok(output)
+    Ok((output, symbols))
 }
 
 /// Emits a native build whose exports also come as `tsuzuri_try_<name>`: a trap inside one returns
@@ -1739,8 +1904,9 @@ pub(crate) fn emit_wasm_build(
     tail_call: bool,
     executable_roots: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
-) -> Result<EmitOutput, Diagnostic> {
-    let (ir, marks) = emit_program(
+    notes: WasmNotes,
+) -> Result<Tracked, Diagnostic> {
+    let (ir, marks, symbols) = emit_program_tracked(
         module,
         options.entry,
         true,
@@ -1765,6 +1931,7 @@ pub(crate) fn emit_wasm_build(
             strings: None,
             executable_roots,
             suppress_closure_inlining: false,
+            notes,
         },
     )?;
     // Before trap instrumentation, so an overflow reports the site of the checked function. TZ09:
@@ -1783,14 +1950,19 @@ pub(crate) fn emit_wasm_build(
         ir
     };
     if let Some(marks) = marks {
-        let numbering = numbering(ir.len());
+        let numbering = numbering(ir.len() - notes.len());
         traps::instrument_numbered(ir, module, marks, sources, true, false, numbering)
+            .map(|output| (output, None))
     } else {
-        Ok(EmitOutput {
-            ir,
-            trap_sites: Vec::new(),
-            stable_sites: false,
-        })
+        Ok((
+            EmitOutput {
+                ir,
+                trap_sites: Vec::new(),
+                stable_sites: false,
+            },
+            // The stack checks name the bounds of the stack.
+            symbols.filter(|_| !stack_checks),
+        ))
     }
 }
 
@@ -2079,6 +2251,51 @@ struct Instrumentation<'a> {
     executable_roots: bool,
     /// Omit closure/lambda `alwaysinline` directly during emission (`-O0` / `-Os` / `-Oz`, PB10).
     suppress_closure_inlining: bool,
+    /// The notes of a WebAssembly build that open the text (PB22).
+    notes: WasmNotes,
+}
+
+/// What the driver's build asks of the text beyond `EmitOptions`, so that it comes out as the driver hands it on and
+/// no pass copies the text of the whole program afterwards (PB22). The library entry points (`emit`,
+/// `emit_with_options`, ...) take the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Finish {
+    /// No `alwaysinline` on the adapters of closures and the workers of lambdas (native `-O0`, `-Os` and `-Oz`, PM02),
+    /// which `without_closure_inlining` used to take off afterwards.
+    pub(crate) suppress_closure_inlining: bool,
+    /// The notes `; wasm-feature: ...` on the first lines.
+    pub(crate) notes: WasmNotes,
+}
+
+/// The comment lines on top of the IR of a WebAssembly build that tell whoever compiles it by hand which flags its
+/// instructions need.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WasmNotes {
+    /// `--wasm-feature simd128`.
+    pub(crate) simd128: bool,
+    /// `--wasm-feature tail-call`.
+    pub(crate) tail_call: bool,
+}
+
+impl WasmNotes {
+    const SIMD128: &str = "; wasm-feature: simd128; compile this IR with -msimd128\n";
+    const TAIL_CALL: &str = "; wasm-feature: tail-call; compile this IR with -mtail-call\n";
+
+    /// Writes the lines, the one of simd128 first.
+    fn write(self, output: &mut String) {
+        if self.simd128 {
+            output.push_str(Self::SIMD128);
+        }
+        if self.tail_call {
+            output.push_str(Self::TAIL_CALL);
+        }
+    }
+
+    /// The bytes of the lines.
+    fn len(self) -> usize {
+        usize::from(self.simd128) * Self::SIMD128.len()
+            + usize::from(self.tail_call) * Self::TAIL_CALL.len()
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2145,6 +2362,18 @@ impl ConcurrencyTraits {
     }
 }
 
+/// The output of a driver's emission with the names of its text when they are known (PB22): `None` after a pass that
+/// added names, such as the trap instrumentation, whose text the driver reads for them instead.
+pub(crate) type Tracked = (EmitOutput, Option<crate::runtime_cache::RuntimeSymbols>);
+
+/// The text of a program, the trap sites that its instrumentation marked, and the names of the text when they are
+/// known (PB22).
+type Emitted = (
+    String,
+    Option<traps::Marks>,
+    Option<crate::runtime_cache::RuntimeSymbols>,
+);
+
 fn emit_program(
     module: &CheckedModule,
     entry: Entry,
@@ -2153,6 +2382,20 @@ fn emit_program(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(String, Option<traps::Marks>), Diagnostic> {
+    emit_program_tracked(module, entry, wasm, tests, debug_output, instrumentation)
+        .map(|(ir, marks, _)| (ir, marks))
+}
+
+/// [`emit_program`] with the names of the text, unless a pass over the whole text added some (the probes of a
+/// program that spawns, the waits of blocking externs).
+fn emit_program_tracked(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    tests: Option<&[usize]>,
+    debug_output: bool,
+    instrumentation: Instrumentation<'_>,
+) -> Result<Emitted, Diagnostic> {
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
     let _target = layout::target_scope(wasm);
@@ -2169,7 +2412,7 @@ fn emit_program(
         Drain::InRequestOrder,
         &mut exhausted,
     )?;
-    let (output, marks) = if !exhausted {
+    let (output, marks, symbols) = if !exhausted {
         first
     } else {
         // The worker budget ran out. Request order spreads it over every chain and cuts each of them
@@ -2208,7 +2451,8 @@ fn emit_program(
         output
     };
     // TZ08: on WebAssembly the tzroutines of JSPI share one thread, and a call holds no P there.
-    let output = if blocking_externs(module, wasm) {
+    let blocking = blocking_externs(module, wasm);
+    let output = if blocking {
         with_blocking_externs(output, &extern_symbols(module), &tzroutine_exports(module))
     } else {
         output
@@ -2233,9 +2477,13 @@ fn emit_program(
     } else {
         output
     };
+    // The probes of a program that spawns and the waits of blocking externs call the runtime; the other passes here
+    // change attributes, alignments and repeated declarations, not names.
+    let symbols = symbols.filter(|_| !spawning && !blocking);
     Ok((
         simd::with_vector_alignment(unique_declarations(output)),
         marks,
+        symbols,
     ))
 }
 
@@ -2557,7 +2805,7 @@ fn emit_program_in(
     concurrency: ConcurrencyTraits,
     drain: Drain,
     exhausted: &mut bool,
-) -> Result<(String, Option<traps::Marks>), Diagnostic> {
+) -> Result<Emitted, Diagnostic> {
     emit_program_in_sections(
         module,
         entry,
@@ -2570,7 +2818,6 @@ fn emit_program_in(
         exhausted,
         None,
     )
-    .map(|(ir, marks, _)| (ir, marks))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2640,7 +2887,9 @@ fn emit_program_in_sections(
             Span::default(),
         ));
     }
-    let mut output = String::from(
+    let mut output = String::new();
+    instrumentation.notes.write(&mut output);
+    output.push_str(
         "; Tsuzuri - deterministic LLVM IR\nsource_filename = \"tsuzuri\"\n%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr }\n%tz.abi.buffer = type { ptr, i64 }\n",
     );
     // A14: only a program that writes `dyn` defines the dyn value type.
@@ -3462,7 +3711,10 @@ entry:\n\
         if parallel && sequential {
             runtime_symbols.append(&mut output, include_str!("runtime/task-wasm.ll"));
         } else if parallel {
-            output.push_str("declare void @tsuzuri_task_parallel(ptr, ptr, i64)\n");
+            runtime_symbols.append(
+                &mut output,
+                "declare void @tsuzuri_task_parallel(ptr, ptr, i64)\n",
+            );
         }
         if (mutex && sequential) || wasm_channel {
             runtime_symbols.append(&mut output, include_str!("runtime/sync-wasm.ll"));
@@ -3471,15 +3723,17 @@ entry:\n\
             }
         }
         if mutex && !sequential {
-            output.push_str(
+            runtime_symbols.append(
+                &mut output,
                 "declare i32 @tsuzuri_mutex_lock(ptr)\ndeclare void @tsuzuri_mutex_unlock(ptr)\ndeclare i32 @tsuzuri_mutex_parallel_ok()\n",
             );
         }
         if channel && !wasm_channel {
             if wasm && !sequential {
-                output.push_str("declare i32 @tsuzuri_mutex_wait_ok()\n");
+                runtime_symbols.append(&mut output, "declare i32 @tsuzuri_mutex_wait_ok()\n");
             }
-            output.push_str(
+            runtime_symbols.append(
+                &mut output,
                 "declare i32 @tsuzuri_channel_send(ptr, ptr)\ndeclare i32 @tsuzuri_channel_recv(ptr, ptr)\ndeclare void @tsuzuri_channel_clone_sender(ptr)\ndeclare i32 @tsuzuri_channel_close(ptr, i32)\n",
             );
         }
@@ -3708,24 +3962,7 @@ entry:\n\
                 include_str!("runtime/math.ll")
             },
         );
-        let mut declarations = BTreeSet::new();
-        output = output
-            .lines()
-            .filter(|line| {
-                !line.starts_with("declare ")
-                    || declarations.insert(
-                        line.split_once('@')
-                            .unwrap()
-                            .1
-                            .split('(')
-                            .next()
-                            .unwrap()
-                            .to_owned(),
-                    )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        output.push('\n');
+        output = without_repeated_declarations(output);
     }
     if runtime_symbols.prefix("tz.closure.") {
         runtime_symbols.append(&mut output, include_str!("runtime/closure.ll"));
@@ -3841,6 +4078,9 @@ entry:\n\
                 output.push_str(include_str!("runtime/heap-counting.ll"));
             }
         }
+        // The names of the string and heap runtimes, which the choices above no longer read, keep the set the
+        // names of the whole text (PB22).
+        runtime_symbols.extend(&output[string_runtime..]);
     }
     #[cfg(debug_assertions)]
     check_copy_inventory(module, &globals.emitted_copies);
@@ -3860,7 +4100,7 @@ entry:\n\
         let has_write_decl = sec.iter().any(|s| s.contains("declare i64 @write("))
             || output.contains("declare i64 @write(");
         if globals.overflow.is_some() && !wasm && !has_write_decl {
-            output.push_str("declare i64 @write(i32, ptr, i64)\n");
+            runtime_symbols.append(&mut output, "declare i64 @write(i32, ptr, i64)\n");
         }
         for part in sec.iter() {
             check_data_symbol_declares(part, &globals.data_symbols)?;
@@ -3872,10 +4112,15 @@ entry:\n\
     }
     // The report writes through `write(2)`, declared as the trap reports declare it (A23).
     if globals.overflow.is_some() && !wasm && !output.contains("declare i64 @write(") {
-        output.push_str("declare i64 @write(i32, ptr, i64)\n");
+        runtime_symbols.append(&mut output, "declare i64 @write(i32, ptr, i64)\n");
     }
     check_data_symbol_declares(&output, &globals.data_symbols)?;
-    Ok((facts::reuse_pure_calls(module, output), globals.traps, None))
+    // Reusing the result of a pure call removes the call, not a name: its function is still defined (PB22).
+    Ok((
+        facts::reuse_pure_calls(module, output),
+        globals.traps,
+        Some(runtime_symbols),
+    ))
 }
 
 /// Rejects any reached C data symbol whose name also appears as a `declare` in generated IR (M06 §4).
@@ -4110,6 +4355,46 @@ fn unique_declarations(ir: String) -> String {
     ir.split_inclusive('\n')
         .filter(|line| declared_symbol(line).is_none_or(|symbol| declared.insert(symbol)))
         .collect()
+}
+
+/// `ir` with each line ending in `\n` and without the `declare` lines whose symbol a line above declares already: the
+/// math runtime declares intrinsics that the program may have declared. The text is searched for `declare `, and a text
+/// without a repeat that ends its lines in `\n` comes back as it is (PB22).
+fn without_repeated_declarations(mut ir: String) -> String {
+    let symbol = |line: &str| {
+        line.split_once('@')
+            .unwrap()
+            .1
+            .split('(')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    if !ir.ends_with('\n') || ir.contains('\r') {
+        let mut declarations = BTreeSet::new();
+        let mut output = ir
+            .lines()
+            .filter(|line| !line.starts_with("declare ") || declarations.insert(symbol(line)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        output.push('\n');
+        return output;
+    }
+    let mut declarations = BTreeSet::new();
+    let mut repeats = Vec::new();
+    for (at, _) in ir.match_indices("declare ") {
+        if at > 0 && ir.as_bytes()[at - 1] != b'\n' {
+            continue;
+        }
+        let end = at + ir[at..].find('\n').expect("the text ends its lines") + 1;
+        if !declarations.insert(symbol(&ir[at..end - 1])) {
+            repeats.push(at..end);
+        }
+    }
+    for repeat in repeats.into_iter().rev() {
+        ir.replace_range(repeat, "");
+    }
+    ir
 }
 
 /// Every implicit copy that the code makes is in `copies::sites`, which W1006 and PM07 rely on.
