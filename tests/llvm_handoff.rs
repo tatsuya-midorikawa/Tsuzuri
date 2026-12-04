@@ -470,10 +470,19 @@ fn is_source(name: &str) -> bool {
         .any(|extension| name.ends_with(extension))
 }
 
+/// The entries of a directory of the repository's sources, without the names that start with `.` and without
+/// `target`. A command that another test runs on a project in place writes the project's knowledge graph to
+/// `target/tz/kg` through a staging directory `.tsuzuri-<pid>-<n>` next to it, and both go away while this test walks
+/// (G53). Module discovery reads neither: it skips the names that start with `.` and a directory that holds the
+/// marker of a graph (`collect_sources` in src/driver/project.rs).
 fn sorted_entries(directory: &Path) -> Vec<std::fs::DirEntry> {
     let mut entries: Vec<_> = std::fs::read_dir(directory)
-        .unwrap()
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
         .map(Result::unwrap)
+        .filter(|entry| {
+            let name = entry.file_name();
+            name != "target" && !name.to_string_lossy().starts_with('.')
+        })
         .collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     entries
