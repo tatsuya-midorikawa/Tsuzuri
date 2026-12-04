@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Action, affectsPackage, affectsRoot, commandArguments, defaultNamespace, directoryExists, exists, filePresent, inRoot, isMissingError, isNamespace, jsonLines, lldbLaunch, outputPath, parseManifestDependencies, plainPath, projectFile, ProjectRoot, ProjectRoots, reportedByServer, rootSpelling, sourceFiles, sourcePosition, stampedFileTime, supportsDebug } from './core';
-import { runCompiler, toolchain } from './toolchain';
+import { compilerDebugMap, runCompiler, toolchain } from './toolchain';
 
 const clockProbeByte = Buffer.of(0);
 const emptySha256Version = `0:${createHash('sha256').digest('hex')}`;
@@ -4137,7 +4137,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					async (_progress, progressToken) => {
 						const cancel = progressToken.onCancellationRequested(() => controller.abort());
 						try {
-							return await runCompiler(context, root, [...commandArguments('debug', root), '--json'], {
+							// PB26: on macOS the build leaves its DWARF in the objects of the build cache, so no dsymutil runs.
+							const debugMap = (await compilerDebugMap(context, root)).build ? ['--debug-map'] : [];
+							return await runCompiler(context, root, [...commandArguments('debug', root), ...debugMap, '--json'], {
 								signal: controller.signal, onOutput: text => output.append(text),
 							});
 						} finally { cancel.dispose(); }
@@ -4149,8 +4151,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				endRun(activeRun);
 				cancellation.dispose();
 			}
+			const program = outputPath(root, 'debug');
 			const resolved: vscode.DebugConfiguration = {
-				...configuration, ...lldbLaunch(outputPath(root, 'debug'), formatters(context), configuration), cwd: root,
+				...configuration, ...lldbLaunch(program, formatters(context), await exists(`${program}.dwarf`), configuration), cwd: root,
 				name: configuration.name || 'Debug Tsuzuri',
 			};
 			delete resolved.project;

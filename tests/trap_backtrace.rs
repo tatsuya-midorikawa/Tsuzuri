@@ -412,6 +412,51 @@ mod native {
         assert_eq!(optimized["span"]["line"], 2);
     }
 
+    /// PB26: with the build cache, `run -g -O0` on macOS links the program from the objects of the unit cache, so it
+    /// has no `.dwarf` until it traps; then dsymutil makes one from those objects. The report is the one of a build
+    /// that writes the `.dwarf` (`--no-cache`), byte for byte in the human form and but for the addresses in JSON.
+    #[test]
+    fn run_debug_without_a_dwarf_reports_the_same_frames() {
+        if !cfg!(target_os = "macos") || !symbolizer() {
+            eprintln!("skipped: needs macOS and llvm-symbolizer");
+            return;
+        }
+        let cache = scratch("cache");
+        let run = |extra: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", CHAIN, "-O0", "-g"])
+                .args(extra)
+                .env("TSUZURI_CACHE_DIR", &cache)
+                .output()
+                .unwrap()
+        };
+        let trap = |output: Output| {
+            assert_eq!(output.status.code(), Some(1));
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let line = stderr
+                .lines()
+                .find(|line| line.contains("\"code\":\"E2005\""))
+                .unwrap_or_else(|| panic!("{stderr}"));
+            let mut diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+            for frame in diagnostic["trap"]["frames"].as_array_mut().unwrap() {
+                assert!(frame.as_object_mut().unwrap().remove("address").is_some());
+            }
+            diagnostic
+        };
+        let expected = trap(run(&["--no-cache", "--json"]));
+        assert_eq!(expected["trap"]["frames"][1]["line"], 5);
+        // Built, then read from the whole-build cache.
+        for _ in 0..2 {
+            assert_eq!(trap(run(&["--json"])), expected);
+        }
+        let human = run(&["--no-cache"]);
+        assert_eq!(
+            String::from_utf8(run(&[]).stderr).unwrap(),
+            String::from_utf8(human.stderr).unwrap()
+        );
+        fs::remove_dir_all(cache).unwrap();
+    }
+
     #[test]
     fn run_reports_raw_frames_without_a_symbolizer() {
         let missing = "/nonexistent/llvm-symbolizer";

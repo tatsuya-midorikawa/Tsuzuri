@@ -329,11 +329,9 @@ function verify() {
   assert.match(placed, /\(Main\.Spread\) spread = [\s\S]*?a = (?:1|'\\x01')[\s\S]*?b = 1005[\s\S]*?c = (?:3|'\\x03')[\s\S]*?d = 400[\s\S]*?e = true/);
   assert.match(placed, /\(Main\.Frame\) frame = [\s\S]*?first = true[\s\S]*?inner = [\s\S]*?b = 1005[\s\S]*?d = 400[\s\S]*?last = 7/);
 
-  // `--debug-map` is an option of `build`: the runner of a test keeps its `.dwarf`.
-  if (debugMap) return;
-
   // Phase 2: `test --index N -g -o PATH` builds a runner of test N alone, without running it; a
-  // debugger starts it with the printed arguments and stops in the test's body.
+  // debugger starts it with the printed arguments and stops in the test's body. PB26: with
+  // `--debug-map` the runner leaves its DWARF in the objects of the build cache, as a build does.
   const specs = join(root, "specs");
   mkdirSync(specs);
   writeFileSync(join(specs, "Main.tz"), [
@@ -353,10 +351,12 @@ function verify() {
     "",
   ].join("\n"));
   const runner = join(root, "runner");
-  const built = spawnSync(compiler, ["test", specs, "--index", "1", "-g", "-o", runner, "--json"], { encoding: "utf8" });
+  const mapped = debugMap ? ["--debug-map"] : [];
+  const built = spawnSync(compiler, ["test", specs, "--index", "1", "-g", ...mapped, "-o", runner, "--json"], { encoding: "utf8" });
   assert.equal(built.status, 0, built.stderr);
   const launch = JSON.parse(built.stdout);
   assert.deepEqual([launch.type, launch.index, launch.name, launch.arguments], ["debug", 1, "body", ["0"]]);
+  if (debugMap) assert.ok(!existsSync(`${runner}.dwarf`), `${runner}.dwarf: --debug-map writes no .dwarf`);
   const test = sections(debug(launch.program, launch.arguments, [
     "breakpoint set -f Main.tz -l 9",
     "breakpoint set -f Main.tz -l 3",
@@ -366,7 +366,7 @@ function verify() {
     "frame variable",
     "bt",
     "continue",
-  ]));
+  ], !debugMap));
   const at = command => test.filter(part => part.command === command).map(part => part.text);
   assert.match(at("breakpoint set -f Main.tz -l 9")[0], /`Main\.test@6:6 \+ \d+ at Main\.tz:9/);
   assert.match(at("run")[0], /`Main\.calculate\(value=40\) at Main\.tz:3/);
@@ -381,9 +381,11 @@ function verify() {
   assert.match(at("continue")[1], /exited with status = 0/);
 
   // With optimization the dispatch inlines the test, which keeps its lines through the dispatch's
-  // own debug information: breakpoints in the body bind and stop there.
+  // own debug information: breakpoints in the body bind and stop there. Above -O0 nothing is built
+  // from units, so `--debug-map` writes the `.dwarf` as the runner without it does.
   const optimized = join(root, "optimized");
-  execute(compiler, ["test", specs, "--index", "2", "-g", "-O2", "-o", optimized]);
+  execute(compiler, ["test", specs, "--index", "2", "-g", "-O2", ...mapped, "-o", optimized]);
+  if (process.platform === "darwin") assert.ok(existsSync(`${optimized}.dwarf`), `${optimized}.dwarf`);
   const inlined = sections(debug(optimized, ["0"], [
     "breakpoint set -f Main.tz -l 12",
     "breakpoint set -f Main.tz -l 13",

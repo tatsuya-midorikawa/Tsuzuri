@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -77,21 +77,37 @@ test('compiler arguments keep paths literal and debug builds unoptimized', () =>
 });
 
 test('debug launches load the LLDB formatters first and add macOS DWARF', () => {
-	const launch = lldbLaunch('/p/.tsuzuri/debug/Main', '/ext/resources/lldb/tsuzuri_lldb.py', { initCommands: ['settings set a b'], preRunCommands: ['c'] }, 'darwin');
+	const launch = lldbLaunch('/p/.tsuzuri/debug/Main', '/ext/resources/lldb/tsuzuri_lldb.py', true, { initCommands: ['settings set a b'], preRunCommands: ['c'] }, 'darwin');
 	assert.deepEqual(launch.initCommands, ['command script import "/ext/resources/lldb/tsuzuri_lldb.py"', 'settings set a b']);
 	assert.deepEqual(launch.preRunCommands, ['c', 'target symbols add "/p/.tsuzuri/debug/Main.dwarf"']);
 	assert.equal(launch.type, 'lldb');
 	assert.equal(launch.terminal, 'integrated');
-	const windows = lldbLaunch('C:\\p\\Main.exe', 'C:\\Program Files\\ext\\resources\\lldb\\tsuzuri_lldb.py', {}, 'win32');
+	// PB26: a `--debug-map` build has no `.dwarf`; LLDB reads the objects that its debug map names.
+	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', false, { preRunCommands: ['c'] }, 'darwin').preRunCommands, ['c']);
+	const windows = lldbLaunch('C:\\p\\Main.exe', 'C:\\Program Files\\ext\\resources\\lldb\\tsuzuri_lldb.py', true, {}, 'win32');
 	assert.deepEqual(windows.initCommands, ['command script import "C:/Program Files/ext/resources/lldb/tsuzuri_lldb.py"']);
 	assert.deepEqual(windows.preRunCommands, []);
-	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', {}, 'linux').preRunCommands, []);
+	assert.deepEqual(lldbLaunch('/p/Main', '/f.py', true, {}, 'linux').preRunCommands, []);
+});
+
+test('debug builds use --debug-map only with a compiler whose help lists it', () => {
+	// The help of the compilers before PB23, of PB23 (build only), and of PB26 (build and test).
+	const before = '    -g, --debug-info        Emit source-level DWARF debug information\n    --deny-warnings        Fail\n';
+	const build = `${before}    --debug-map            With -g for a macOS executable (build only): build from codegen units and\n                         leave the DWARF in their objects\n`;
+	const both = `${before}    --debug-map            With -g for a macOS executable (build) or test runner (test --index N -g -o):\n                         build from codegen units\n`;
+	assert.deepEqual(debugMapSupport(''), { build: false, test: false });
+	assert.deepEqual(debugMapSupport(before), { build: false, test: false });
+	assert.deepEqual(debugMapSupport(build), { build: true, test: false });
+	assert.deepEqual(debugMapSupport(both.replaceAll('\n', '\r\n')), { build: true, test: true });
+	// A mention of the option in another option's text is not the option.
+	assert.deepEqual(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), { build: false, test: false });
 });
 
 test('debugging a test builds that test alone with debug information at a runner path of its own', () => {
 	const root = path.join(os.tmpdir(), 'space & quote\' project');
-	assert.deepEqual(testDebugArguments(root, 3, '42-1', 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
-	assert.equal(testDebugArguments(root, 0, '42-2', 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
+	assert.deepEqual(testDebugArguments(root, 3, '42-1', false, 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
+	assert.equal(testDebugArguments(root, 0, '42-2', false, 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
+	assert.deepEqual(testDebugArguments(root, 3, '42-3', true, 'darwin'), ['test', root, '--index', '3', '-g', '--debug-map', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-3'), '--json']);
 	// Concurrent debug runs never share a runner, and each run removes its runner and debug information.
 	assert.notEqual(testRunnerPath(root, '42-1', 'linux'), testRunnerPath(root, '42-2', 'linux'));
 	const linux = testRunnerPath(root, '42-1', 'linux');
