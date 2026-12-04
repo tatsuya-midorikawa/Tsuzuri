@@ -99,6 +99,8 @@ test('debug builds use --debug-map only with a compiler whose help lists it', ()
 	assert.equal(debugMapSupport(after.replaceAll('\n', '\r\n')), true);
 	// A mention of the option in another option's text is not the option.
 	assert.equal(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), false);
+	// Another option that starts with the same words is not the option.
+	assert.equal(debugMapSupport('    --debug-map-format     Another option\n'), false);
 });
 
 test('debugging a test builds that test alone with debug information at a runner path of its own', () => {

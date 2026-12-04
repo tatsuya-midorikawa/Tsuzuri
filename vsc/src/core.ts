@@ -872,7 +872,7 @@ export function testDebugArguments(root: string, index: number, run: string, pla
  * such option, and its builds keep the `.dwarf`.
  */
 export function debugMapSupport(help: string): boolean {
-	return help.split(/\r?\n/).some(text => /^\s*--debug-map\b/.test(text));
+	return help.split(/\r?\n/).some(text => /^\s*--debug-map(?:\s|$)/.test(text));
 }
 
 export function outputPath(root: string, action: Action): string {

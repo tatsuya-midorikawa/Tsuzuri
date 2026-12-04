@@ -62,11 +62,30 @@ pub(super) fn linkable(objects: &[PathBuf]) -> Option<Vec<PathBuf>> {
         .map(|artifact| {
             let object = artifact.with_extension("o");
             match fs::hard_link(artifact, &object) {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => None,
-                _ => Some(object),
+                Ok(()) => Some(object),
+                // The link of an earlier build, unless the name holds another file.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    same_file(artifact, &object).then_some(object)
+                }
+                Err(_) => None,
             }
         })
         .collect()
+}
+
+#[cfg(unix)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(left), fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+/// A debug map is built on a Mac only (`BuildOptions::validate`).
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// Whether every object of a [`record`] is still the file that it names, with the modification time that the debug
@@ -241,6 +260,12 @@ mod tests {
         let text = record(&linked).unwrap();
         assert!(alive(&text));
         assert_eq!(fs::read(&linked[0]).unwrap(), b"object");
+        // Another file under the name of the link is not the artifact that the cache checked.
+        fs::remove_file(&linked[0]).unwrap();
+        fs::write(&linked[0], b"other").unwrap();
+        assert!(linkable(&artifacts).is_none());
+        fs::remove_file(&linked[0]).unwrap();
+        assert_eq!(linkable(&artifacts).unwrap(), linked);
         // An entry that the cache removed has no artifact to link.
         fs::remove_dir_all(artifacts[1].parent().unwrap()).unwrap();
         assert!(!alive(&text));
