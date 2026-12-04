@@ -150,7 +150,7 @@ export def tail32 :: i32 -> i32 = \n -> accumulate n 0
 
 - 既定の検査: 14 段がすべて通った（macOS arm64）。
 - `wasm` の全プロジェクト: `same-behavior=128 (with host imports stubbed: 11) differ=0 undecided=15 skipped=73`。修正前の `same-behavior=137` との差の 9 プロジェクトは、上の 15 個を持つプロジェクトである。`tz_tail32` は測り直しで結果が一致した。
-- @@CI@@
+- CI（`targets.yml`）: PR の実行とマージ後の `main` の実行の結果を、この節の末尾の「CI の観測」に記録する。
 
 ## 受け入れ条件
 
