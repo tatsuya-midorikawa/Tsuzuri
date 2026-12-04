@@ -178,7 +178,7 @@ Windows 11 x64（LLVM/Clang 22.1.8）で実行した。基準は `main` の最�
 
 - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`: 差分・警告 0 件。
 - `cargo nextest run --locked --workspace`: 3,932 件が通過（4 件は skip）。`llvm::split` の単体テスト 38 件（統合パスの 6 件と、解析器を変えた分割の既存のテスト）と `suite_types` の `polymorphism::` 41 件（PB15 の 5 件）を含む。
-- `node tests/features.mjs target/debug/tsuzuri <スイート>` を 98 スイートについて 1 つずつ: 96 が通過（native／WASM、`-O0`／`-O3`）。`debug_output` と `stdlib` は Windows のホストでのテストの問題で、基準のコンパイラでも同じ箇所で失敗する（[G52](../../_features/G52-features-suite-on-windows-host.md)）。`sync_types` は 1 回、検査の後の一時ディレクトリの削除で `EPERM` になり、再実行の 2 回は通過した（G52 に記録）。
+- `node tests/features.mjs target/debug/tsuzuri <スイート>` を 98 スイートについて 1 つずつ: 96 が通過（native／WASM、`-O0`／`-O3`）。`debug_output` と `stdlib` は Windows のホストでのテストの問題で、基準のコンパイラでも同じ箇所で失敗する（[G52](../../_features/_completed/G52-features-suite-on-windows-host.md)）。`sync_types` は 1 回、検査の後の一時ディレクトリの削除で `EPERM` になり、再実行の 2 回は通過した（G52 に記録）。
 - `node tests/size.mjs target/debug/tsuzuri.exe`: 20 節が通過（PB15 の節: `-O0`・`-g` は全定義、`-O1`〜`-O3`・`-Os`・`-Oz` は 1 定義、native の 6 水準と wasm32 の実行結果が参照値と一致）。
 - `node tests/codegen_units.mjs`・`examples.mjs`・`llvm_handoff.mjs`・`trap_return.mjs`・`domain.mjs`・`prebuilt_runtime.mjs`・`cache.mjs`・`parallel_frontend.mjs`（dev binary）: 通過。
 - `--features fast-backend` の dev binary で `node tests/fast_backend.mjs`（既定・`inventory`・`programs`）: 通過（解析器を共有する `--backend fast` の unit 分割）。
@@ -193,4 +193,4 @@ Windows 11 x64（LLVM/Clang 22.1.8）で実行した。基準は `main` の最�
 - テスト: `src/llvm_dedup.rs` の単体テスト 6 件、`tests/polymorphism.rs`（5 件）、`tests/size.mjs`（PM02 の節の `-O0` の比較、PB15 の節）、`tests/computations.mjs`（PR03 の予算の検査を `-O0` の IR で数える）
 - 文書: `docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（「単一モジュールでの同一生成関数の統合（PB15）」）、`docs/language.md`・`docs/language/01-overview-and-declarations.md`（同一生成関数の統合の段落）、`docs/benchmarks.md`（「PB15 同一生成関数の統合」）、`README.md`（`tests/size.mjs` の説明）、`_perfs/README.md`
 - `Tsuzuri-Reference`: 更新なし。フラグ・環境変数・診断・言語の意味は変わらず、同リポジトリのページは生成 IR の関数の集合を記述していない（`docs/compiler/options.md`・`cli.md` を `TSUZURI_CODEGEN_UNITS`・`--lto`・`--emit llvm` で検索して確認）
-- 起票: [G52](../../_features/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記
+- 起票: [G52](../../_features/_completed/G52-features-suite-on-windows-host.md)（`tests/features.mjs` の `debug_output`・`stdlib` が Windows のホストで失敗する。基準のコンパイラでも同じで、PB15 とは無関係）。[PB22](PB22-single-pass-ir-emission-without-post-scans.md) に、このパスの解析の時間を追記
