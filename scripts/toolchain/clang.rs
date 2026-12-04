@@ -171,19 +171,68 @@ fn is_dropped(argument: &str) -> bool {
 /// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
 pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
 
+fn strip_response_file_prefix(argument: &OsString) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let bytes = argument.as_bytes();
+        (bytes.len() > 1 && bytes[0] == b'@')
+            .then(|| PathBuf::from(OsString::from_vec(bytes[1..].to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = argument.encode_wide().collect();
+        (wide.len() > 1 && wide[0] == u16::from(b'@'))
+            .then(|| PathBuf::from(OsString::from_wide(&wide[1..])))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        argument
+            .to_str()
+            .and_then(|text| text.strip_prefix('@'))
+            .filter(|rsp| !rsp.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+fn takes_separate_operand(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-o" | "-I"
+            | "-isystem"
+            | "-iquote"
+            | "-include"
+            | "-imacros"
+            | "-idirafter"
+            | "-MF"
+            | "-MT"
+            | "-MQ"
+            | "-D"
+            | "-U"
+            | "-L"
+            | "-l"
+            | "-F"
+            | "-framework"
+            | "-x"
+            | "-target"
+            | "-Xclang"
+            | "-Xlinker"
+    )
+}
+
 fn scan_ubsan_args(
     arguments: &[OsString],
     base_dir: Option<&std::path::Path>,
-    depth: usize,
+    active: &mut Vec<PathBuf>,
+    skip_next: &mut bool,
     compile_only: &mut bool,
     last_opt: &mut Option<String>,
 ) -> bool {
-    for text in arguments.iter().filter_map(|argument| argument.to_str()) {
-        if let Some(rsp) = text.strip_prefix('@')
-            && !rsp.is_empty()
-            && depth < 16
+    for argument in arguments {
+        if let Some(rsp_path) = strip_response_file_prefix(argument)
+            && active.len() < 16
         {
-            let rsp_path = PathBuf::from(rsp);
             let resolved = if rsp_path.is_relative() {
                 base_dir
                     .map(|dir| dir.join(&rsp_path))
@@ -192,19 +241,38 @@ fn scan_ubsan_args(
             } else {
                 rsp_path
             };
+            let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+            if active.contains(&canonical) {
+                continue;
+            }
             if let Ok(contents) = fs::read_to_string(&resolved) {
+                active.push(canonical);
                 let tokens = parse_rsp_tokens(&contents);
-                if !scan_ubsan_args(
+                let ok = scan_ubsan_args(
                     &tokens,
                     resolved.parent(),
-                    depth + 1,
+                    active,
+                    skip_next,
                     compile_only,
                     last_opt,
-                ) {
+                );
+                active.pop();
+                if !ok {
                     return false;
                 }
                 continue;
             }
+        }
+        if *skip_next {
+            *skip_next = false;
+            continue;
+        }
+        let Some(text) = argument.to_str() else {
+            continue;
+        };
+        if takes_separate_operand(text) {
+            *skip_next = true;
+            continue;
         }
         if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
             return false;
@@ -225,9 +293,18 @@ fn scan_ubsan_args(
 /// Zig's default: adding `UBSAN_TRAP` there stops Zig from adding the runtime that the objects of a
 /// Debug link may still call.
 pub fn ubsan_trap(arguments: &[OsString]) -> bool {
+    let mut active = Vec::new();
+    let mut skip_next = false;
     let mut compile_only = false;
     let mut last_opt = None;
-    if !scan_ubsan_args(arguments, None, 0, &mut compile_only, &mut last_opt) {
+    if !scan_ubsan_args(
+        arguments,
+        None,
+        &mut active,
+        &mut skip_next,
+        &mut compile_only,
+        &mut last_opt,
+    ) {
         return false;
     }
     compile_only && matches!(last_opt.as_deref(), None | Some("-O0" | "-Og" | "-O"))

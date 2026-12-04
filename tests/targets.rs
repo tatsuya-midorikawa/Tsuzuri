@@ -551,6 +551,10 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         (&["-O0", "-c", "a.c", "-fsanitize-trap=undefined"], false),
         (&["-O0", "-c", "a.c", "-fsanitize-recover=all"], false),
         (&["-O0", "-c", "a.c", "-fno-sanitize-trap=undefined"], false),
+        (&["-c", "a.c", "-o", "-O2"], true),
+        (&["-O2", "-c", "a.c", "-o", "-O0"], false),
+        (&["-c", "a.c", "-I", "-O2"], true),
+        (&["-c", "a.c", "-include", "-fsanitize=address"], true),
     ];
     for (arguments, expected) in cases {
         let os_args: Vec<OsString> = arguments.iter().map(OsString::from).collect();
@@ -570,7 +574,14 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
     assert!(shim::ubsan_trap(&[
         OsString::from("-O0"),
         OsString::from("-c"),
+        non_utf8.clone(),
+    ]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        OsString::from("-o"),
         non_utf8,
+        OsString::from("-O2"),
     ]));
 
     let rsp_dir = scratch("ubsan_rsp");
@@ -586,9 +597,10 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
     let san_rsp = write_rsp("san.rsp", "-fsanitize=address\n");
     let nosan_rsp = write_rsp("nosan.rsp", "-fno-sanitize=undefined\n");
     let compile_rsp = write_rsp("compile.rsp", "-c\n");
+    let outflag_rsp = write_rsp("outflag.rsp", "-o\n");
     let _inner_rsp = write_rsp("inner.rsp", "-O2\n");
     let outer_rsp = write_rsp("outer.rsp", "@inner.rsp\n");
-    let cycle_rsp = write_rsp("cycle.rsp", "@cycle.rsp\n");
+    let cycle_rsp = write_rsp("cycle.rsp", "@cycle.rsp @cycle.rsp @cycle.rsp @cycle.rsp\n");
 
     assert!(!shim::ubsan_trap(&[
         OsString::from("-c"),
@@ -605,13 +617,20 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         OsString::from("-c"),
         OsString::from("-O2"),
         OsString::from("a.c"),
-        debug_rsp,
+        debug_rsp.clone(),
     ]));
     assert!(shim::ubsan_trap(&[
         OsString::from("-c"),
         OsString::from("a.c"),
-        release_rsp,
+        release_rsp.clone(),
         OsString::from("-O0"),
+    ]));
+    assert!(!shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        release_rsp.clone(),
+        debug_rsp,
+        release_rsp,
     ]));
     assert!(!shim::ubsan_trap(&[
         OsString::from("-c"),
@@ -624,6 +643,12 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         nosan_rsp,
     ]));
     assert!(shim::ubsan_trap(&[compile_rsp, OsString::from("a.c")]));
+    assert!(shim::ubsan_trap(&[
+        OsString::from("-c"),
+        OsString::from("a.c"),
+        outflag_rsp,
+        OsString::from("-O2"),
+    ]));
     assert!(!shim::ubsan_trap(&[
         OsString::from("-c"),
         OsString::from("a.c"),
@@ -634,6 +659,21 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
         OsString::from("a.c"),
         cycle_rsp,
     ]));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8_rsp = rsp_dir.join(OsString::from_vec(b"release-\xff.rsp".to_vec()));
+        fs::write(&non_utf8_rsp, "-O2\n").unwrap();
+        let mut arg = OsString::from("@");
+        arg.push(&non_utf8_rsp);
+        assert!(!shim::ubsan_trap(&[
+            OsString::from("-c"),
+            OsString::from("a.c"),
+            arg,
+        ]));
+    }
+
     fs::remove_dir_all(rsp_dir).unwrap();
 }
 
