@@ -47,15 +47,16 @@
 
 - raw `llvm-mingw` Clang を使用する `win32-arm64` では `.toolchain-stage-` 埋め込みが 0/36 件であった（`.debug$S` の `S_OBJNAME` も空文字列）。
 - 一方、`zig cc`（Zig 0.16.0）で C をコンパイルする 4 環境（`darwin-arm64` 21/45 件（`report-darwin.o` を含む）・`linux-x64` 12/36 件・`linux-arm64`・`win32-x64` 12/36 件）では、`zig cc` が `-g` 未指定時にも全最適化水準（`-O0`〜`-O3`）で既定の完全なデバッグ情報（`-debug-info-kind=constructor`、macOS／Linux は DWARF、Windows は CodeView）を出力していた。
-  - macOS／Linux: `__debug_str`／`.debug_str`・`__debug_line`／`.debug_line` に `<stage>/share/runtime/build`・`<stage>`・`<stage>/zig/lib/include/cpuid.h` が埋め込まれていた。
-  - Windows x64: `.debug$S` に `<stage>\share\runtime\build\native-c.c`・`<stage>/zig/zig.exe`・`-cc1` 全コマンドラインが埋め込まれ、さらに `-g0` 単独では `S_OBJNAME` に `<ZIG_GLOBAL_CACHE_DIR>/tmp/<random>-native-c.obj` が残存していた。
+  - macOS／Linux: `__debug_str`／`.debug_str`・`__debug_line`／`.debug_line` に `<stage>/share/runtime/build`・`<stage>` が埋め込まれていた。さらに Linux x64 の `-O0`（`native-c-2-O0.o`・`native-c-6-O0.o`）では、`cpu.c` が `#include <cpuid.h>` するため、Zig の Debug UBSan が `.rodata.str1.1` に `<stage>/zig/lib/include/cpuid.h` の絶対パスを埋め込んでいた（`-ffile-prefix-map`・`-fmacro-prefix-map` では書き換わらない）。
+  - Windows x64: `.debug$S` に `<stage>\share\runtime\build\native-c.c`・`<stage>/zig/zig.exe`・`-cc1` 引数全文が埋め込まれ、さらに `-g0` 単独では `S_OBJNAME` に `<ZIG_GLOBAL_CACHE_DIR>/tmp/<random>-native-c.obj` が残存していた。
 - この挙動は `src/driver.rs` が規定するランタイム無デバッグ情報不変条件（G16）とも矛盾し、C ランタイムオブジェクトサイズを 2〜3 倍に肥大させていた。
 
 ### 変更内容
 
 - `scripts/toolchain/clang.rs`:
   - W37 の引数走査を共通化（`CompileFlags`・`scan_compile_args`）し、`NO_DEBUG_INFO = ["-g0", "-s"]` および `no_debug_info(arguments)` を追加した。
-  - `zig cc` 起動経路においてオブジェクト生成専用（`-c` かつ `-E` なし）かつ `-g*` デバッグフラグ未指定の場合にのみ `NO_DEBUG_INFO` を付与する。リンク実行や `-g*` 明示指定時には付与しない。
+  - `zig cc` 起動経路においてオブジェクト生成専用（`-c` かつ `-S`・`-E` なし）かつ `-g*` デバッグフラグ未指定の場合にのみ `NO_DEBUG_INFO` を付与する。リンク実行や `-g*` 明示指定時には付与しない。
+  - `UBSAN_TRAP` へ `-fsanitize-undefined-strip-path-components=-1` を追加し、Linux x64 `-O0` で UBSan が `.rodata.str1.1` に出力するヘッダーのソースパスからステージングディレクトリ接頭辞を除去した。
   - `scripts/toolchain/runtime.mjs` および `src/driver.rs`（`compile_runtime_object`）の引数鍵は一切変更しないため、同梱ランタイムオブジェクトのキャッシュ・事前ビルド選択（`runtime_cache::prebuilt`）は完全互換を維持する。
 - `tests/targets.rs`: `the_bundled_launcher_omits_default_zig_debug_info` を追加し、各最適化水準・`-g*` 各種・`-S`/`-E`/リンク・応答ファイル（入れ子・循環・引用符）の境界条件を検証した。
 - `scripts/toolchain/smoke.mjs`:

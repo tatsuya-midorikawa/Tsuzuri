@@ -521,7 +521,11 @@ fn the_bundled_launcher_traps_zig_debug_ubsan() {
 
     assert_eq!(
         shim::UBSAN_TRAP,
-        ["-fsanitize-trap=undefined", "-fno-sanitize=function"]
+        [
+            "-fsanitize-trap=undefined",
+            "-fno-sanitize=function",
+            "-fsanitize-undefined-strip-path-components=-1",
+        ]
     );
 
     let cases: &[(&[&str], bool)] = &[

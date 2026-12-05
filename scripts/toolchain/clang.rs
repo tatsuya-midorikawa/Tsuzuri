@@ -186,8 +186,14 @@ pub fn compiles_ir(text: &str) -> bool {
         || text == "-fdata-sections"
 }
 
-/// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
-pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
+/// W37 / G51: the arguments that make Zig's Debug-mode UBSan trap with the same checks it has by
+/// default and strip directory prefixes from the UBSan source-location strings (such as
+/// `<stage>/zig/lib/include/cpuid.h` in Linux x64 `-O0` `.rodata.str1.1`).
+pub const UBSAN_TRAP: [&str; 3] = [
+    "-fsanitize-trap=undefined",
+    "-fno-sanitize=function",
+    "-fsanitize-undefined-strip-path-components=-1",
+];
 
 /// G51: the arguments that keep a compile-only (`-c`) `zig cc` run without `-g*` free of default
 /// DWARF/CodeView debug info and Windows `S_OBJNAME` temporary paths, matching Clang's default so
