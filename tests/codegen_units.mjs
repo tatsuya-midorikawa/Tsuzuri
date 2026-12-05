@@ -1466,6 +1466,54 @@ test("C21 run -g links from the unit cache", () => {
 let passed = 0;
 // TSUZURI_UNITS_ONLY=<regular expression> runs the cases whose names match (a development aid).
 const only = process.env.TSUZURI_UNITS_ONLY ? new RegExp(process.env.TSUZURI_UNITS_ONLY) : null;
+// C22 (PB31): `test --index N -g -o PATH --debug-map` builds the runner of the test from units and links their objects
+// from the unit cache, as `build --debug-map` does (C19): its debug map names the entries of the cache, and no `.dwarf`
+// is written. Above -O0 nothing is built from units, and the runner writes the `.dwarf` as without the option.
+test("C22 debug map of test runners", () => {
+  const space = workspace();
+  const main = join(space.project, "Main.tz");
+  writeFileSync(main, `${readFileSync(main, "utf8")}\ntest "every module" =\n    let value = total 7\n    assert (value == value)\n`);
+  const runner = (args, { output = "runner", env = {}, success = true } = {}) => {
+    const out = join(space.directory, output);
+    const result = execute(compiler, ["test", space.project, "--index", "0", "-g", ...args, "-o", out, "--json"], { env: { ...space.env, ...env }, success });
+    return { result, out };
+  };
+  if (process.platform !== "darwin") {
+    assert.match(runner(["--debug-map"], { success: false }).result.stderr, /--debug-map requires a macOS executable \(--emit exe\)/);
+    return;
+  }
+  const dsymutil = process.env.TSUZURI_DSYMUTIL ?? "dsymutil";
+  const objects = (out) => [...execute(dsymutil, ["-s", out]).stdout.matchAll(/\(N_OSO\s*\).*'(.*)'$/gm)].map((match) => match[1]);
+  const sidecar = (out) => existsSync(`${out}.dwarf`);
+  space.compiled();
+  // Without TSUZURI_CODEGEN_UNITS the runner is built from units, and its debug map names entries of the unit cache.
+  const first = runner(["--debug-map"], { env: { TSUZURI_CODEGEN_UNITS: "single" } });
+  assert.ok(space.compiled().units.length > MODULES, "the runner is built from units");
+  assert.ok(!sidecar(first.out), "no .dwarf beside the runner");
+  const entries = new Set(space.unitEntries().map((entry) => join(realpathSync(entry), "artifact.o")));
+  const named = objects(first.out);
+  assert.ok(named.length > MODULES, `${named.length} objects in the debug map`);
+  for (const object of named) assert.ok(entries.has(object), `${object} is not an entry of the unit cache`);
+  assert.equal(execute(first.out, ["0"]).status, 0);
+  // A `.dwarf` of an earlier runner at the same path describes another executable: it goes. The units come from the cache.
+  assert.ok(sidecar(runner([]).out));
+  space.compiled();
+  assert.ok(!sidecar(runner(["--debug-map"]).out));
+  assert.equal(space.compiled().units.length, 0, "the units of the runner come from the cache");
+  // Above -O0 nothing is built from units: the runner writes the `.dwarf`, as without the option.
+  assert.ok(sidecar(runner(["-O1", "--debug-map"], { output: "optimized" }).out));
+  // Without a cache the runner is still built from units, linked from the temporary directory: dsymutil collects their
+  // DWARF into the `.dwarf` before the directory goes, and the runner passes.
+  const uncached = runner(["--debug-map"], { output: "uncached", env: { TSUZURI_CACHE_DIR: "" } });
+  assert.ok(sidecar(uncached.out), "a runner whose units the cache cannot keep writes the .dwarf");
+  assert.equal(execute(uncached.out, ["0"]).status, 0);
+  if (available(dwarfdump)) {
+    assert.match(execute(dwarfdump, ["--debug-info", `${uncached.out}.dwarf`]).stdout, /DW_AT_name\s+\("Main\.test@/);
+  } else {
+    skip("the DWARF of a runner built without the cache", dwarfdump);
+  }
+});
+
 try {
   for (const [name, body] of cases) {
     if (only && !only.test(name)) continue;

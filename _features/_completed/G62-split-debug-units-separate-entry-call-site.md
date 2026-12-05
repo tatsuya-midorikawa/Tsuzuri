@@ -6,7 +6,7 @@
 | 優先度 | P2（2026-12-05 に P3 から上げた。利用者の判断（PB26 の Phase 2 の見送りを承認し、G62 を先に直してから Phase 2 を実装する案 A）。起票時の理由: 行だけの breakpoint とステップ実行は正しい。本体を宣言と同じ行に書いた `main` と、1 行で書いたテストの行に、列を指定した breakpoint（VS Code のインラインの breakpoint、LLDB の `breakpoint set -l N -u M`）を置いたときだけ、LLDB が本体でなく入口の呼び出しで止まる。PB26 で VS Code 拡張の Debug Project が macOS で `--debug-map`（分けたビルド）になったので、拡張の利用者にも見える） |
 | 規模 | S〜M（`src/llvm_split.rs` の `place` と、その単体テスト・`tests/codegen_units.mjs`・`tests/debugger.mjs`） |
 | 依存 | [PB07](../../_perfs/_completed/PB07-incremental-codegen.md), [PB23](../../_perfs/_completed/PB23-macos-debug-map-lazy-dwarf.md) |
-| 後続 | [PB31](../../_perfs/PB31-debug-map-for-the-debug-test-runner.md)（[PB26](../../_perfs/_completed/PB26-debug-map-for-vscode-test-runner-and-run.md) の Phase 2。`test --index N -g -o PATH --debug-map`） |
+| 後続 | [PB31](../../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md)（[PB26](../../_perfs/_completed/PB26-debug-map-for-vscode-test-runner-and-run.md) の Phase 2。`test --index N -g -o PATH --debug-map`） |
 | 状態 | done（2026-12-05。入口 `@main`・`@tsuzuri_main`・`@tsuzuri_test_run` は、呼ぶモジュールの関数がすべて 1 つの unit にあるとき、その unit に入る） |
 | 起票 | 2026-12-05（PB26 の実装中に、VS Code の統合テストの Debug のテストプロファイルが `Timed out: test body breakpoint` で落ちたことから調べて見つけた。`main` の `385b46f5`、macOS arm64、CodeLLDB 1.12.3 の LLDB 22.1.8） |
 | 承認 | 不要（unit への関数の置き場の変更。プログラムの意味・既定の分けないビルドの出力は変えない） |
@@ -30,7 +30,7 @@
 
 1. `place` で、`@main` と `@tsuzuri_test_run` を、それらが呼ぶモジュールの関数が 1 つのモジュールにだけあるとき、そのモジュールの unit に置く（ランナーが複数のテストを持ち、テストが複数のモジュールにあるときは今の bucket のまま）。名前の安定な関数の置き場を、呼ぶ関数から決める初めての規則になるので、既存の規則（呼ぶ側に従う生成関数）との順序を確かめる。
 2. 上の例とテストの例で、列を指定した breakpoint が本体に置かれることを `tests/debugger.mjs` に足す（macOS で `.dwarf` と `--debug-map` の両方）。
-3. PB26 の Phase 2（デバッグ用のランナーの `--debug-map`）を見直す。PB26 の試作では、1,000 モジュールの 1 モジュール編集後のランナーのビルドが 13,069 → 7,123 ms になった。2026-12-05 に [PB31](../../_perfs/PB31-debug-map-for-the-debug-test-runner.md) として分けた（決定事項 D3）。
+3. PB26 の Phase 2（デバッグ用のランナーの `--debug-map`）を見直す。PB26 の試作では、1,000 モジュールの 1 モジュール編集後のランナーのビルドが 13,069 → 7,123 ms になった。2026-12-05 に [PB31](../../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md) として分けた（決定事項 D3）。
 
 ## 実装と検証（2026-12-05）
 
@@ -47,7 +47,7 @@
 
 - **D1（入口の範囲。委任で決定、2026-12-05）**: 置き場を呼ぶ先から決めるのは、`debug::wrapper` が人工の subprogram を付ける入口のうち、`@main`・`@tsuzuri_main`・`@tsuzuri_test_run` だけにした。ホストが呼ぶ `@tz.callback.*` と export の `@tz_<名前>` も同じ形だが、Debug Project とテストのデバッグは通らない。名前で列挙しない一般の規則（モジュールを持たない関数が呼ぶ先に付いていく）は、型の名前で付く補助関数の置き場まで変えるので採らなかった。
 - **D2（優先度。利用者の判断、2026-12-05）**: P3 から P2 に上げた。PB26 の Phase 1 で、Debug Project の 1 行の `main` に同じ制約が出ていたため。
-- **D3（PB26 の Phase 2。利用者の判断、2026-12-05）**: 進め方の 3 は、このチケットの PR に含めず、[PB31](../../_perfs/PB31-debug-map-for-the-debug-test-runner.md) として起票した（1 チケット 1 PR）。
+- **D3（PB26 の Phase 2。利用者の判断、2026-12-05）**: 進め方の 3 は、このチケットの PR に含めず、[PB31](../../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md) として起票した（1 チケット 1 PR）。
 
 ## 受け入れ条件
 

@@ -3,7 +3,7 @@ import { realpath, rm } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { directoryExists, excludedPattern, exists, jsonLines, lldbLaunch, plainPath, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
-import { runCompiler } from './toolchain';
+import { compilerDebugMap, runCompiler } from './toolchain';
 import { directoryRoot, documentHasProject, documentProjectError, formatters, projectFor, projectRootFor, projectRoots, reportError, ResourceRoot, RunStart } from './workflow';
 
 interface TestCase {
@@ -375,7 +375,9 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			await workflow.ensureDebugger();
 			const run = `${process.pid}-${++debugRuns}`;
 			runner = testRunnerPath(root, run);
-			const result = await runCompiler(context, root, testDebugArguments(root, index, run), { signal: abort.signal });
+			// PB26: on macOS the runner leaves its DWARF in the objects of the build cache, so no dsymutil runs.
+			const debugMap = (await compilerDebugMap(context, root)).test;
+			const result = await runCompiler(context, root, testDebugArguments(root, index, run, debugMap), { signal: abort.signal });
 			execution.appendOutput((result.stdout + result.stderr).replace(/\r?\n/g, '\r\n'));
 			await publishDiagnostics(root, result.stderr, start);
 			workflow.endRun?.(activeRun);
@@ -385,8 +387,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				throw new Error(result.stderr || 'The test debug build failed.');
 			}
 			const configuration = {
-				// The runner of a test keeps its DWARF in `<runner>.dwarf` on macOS.
-				...lldbLaunch(built.program, formatters(context), true), name: `Debug Test: ${item.label}`,
+				...lldbLaunch(built.program, formatters(context), await exists(`${built.program}.dwarf`)), name: `Debug Test: ${item.label}`,
 				args: built.arguments.map(String), cwd: root,
 			};
 			const exitCode = await debugSession(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)), configuration, execution, token);

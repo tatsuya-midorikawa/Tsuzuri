@@ -66,8 +66,8 @@ const helps = new Map<string, Promise<string>>();
  * Whether the compiler that `root` uses takes `--debug-map` (`debugMapSupport`), which only a macOS build uses. A
  * compiler whose help cannot be read is taken for one without the option, whose debug builds keep the `.dwarf`.
  */
-export async function compilerDebugMap(context: vscode.ExtensionContext, root: string): Promise<boolean> {
-	if (process.platform !== 'darwin') { return false; }
+export async function compilerDebugMap(context: vscode.ExtensionContext, root: string): Promise<{ build: boolean; test: boolean }> {
+	if (process.platform !== 'darwin') { return { build: false, test: false }; }
 	const tools = await toolchain(context, vscode.Uri.file(root));
 	const file = await stat(tools.compiler);
 	const key = `${tools.compiler}\0${file.mtimeMs}\0${file.size}`;
