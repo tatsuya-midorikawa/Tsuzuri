@@ -5438,18 +5438,11 @@ fn check_modules_collect(
                         link_attr.span,
                     ));
                 };
+                if let Some(error) = link_name_error(link_attr) {
+                    return Err(error);
+                }
                 match link_attr.kind {
                     crate::syntax::LinkKind::Library => {
-                        if crate::driver::library_name_error(&link_attr.library).is_some() {
-                            return Err(Diagnostic::of(
-                                DiagnosticKind::LinkInvalidName,
-                                format!(
-                                    "invalid library name '{}' in '@link'; write the name without a path, the 'lib' prefix or an extension, for example @link(\"user32\")",
-                                    link_attr.library
-                                ),
-                                link_attr.name_span,
-                            ));
-                        }
                         link_libraries
                             .entry(sym)
                             .or_default()
@@ -5457,16 +5450,6 @@ fn check_modules_collect(
                         import.library = Some(link_attr.library.clone());
                     }
                     crate::syntax::LinkKind::Framework => {
-                        if crate::driver::framework_name_error(&link_attr.library).is_some() {
-                            return Err(Diagnostic::of(
-                                DiagnosticKind::LinkInvalidName,
-                                format!(
-                                    "invalid framework name '{}' in '@link'; write the name without a path or the '.framework' suffix, for example @link(framework = \"AppKit\")",
-                                    link_attr.library
-                                ),
-                                link_attr.name_span,
-                            ));
-                        }
                         link_frameworks
                             .entry(sym)
                             .or_default()
@@ -5955,6 +5938,23 @@ fn check_modules_collect(
     }
     names.flush_renamed(diagnostics).check()?;
     resolve_objc_classes(modules, &mut names, diagnostics);
+    // M24: `@link` before an `extern class` asks for its library or framework when the class
+    // object's symbol reaches the IR, as W17 and M20 do for an extern symbol.
+    for info in names.objc.classes.values() {
+        let symbol = crate::llvm::objc_class_symbol(&info.runtime_name);
+        if let Some(library) = &info.library {
+            link_libraries
+                .entry(symbol.clone())
+                .or_default()
+                .insert(library.clone());
+        }
+        if let Some(framework) = &info.framework {
+            link_frameworks
+                .entry(symbol)
+                .or_default()
+                .insert(framework.clone());
+        }
+    }
     resolve_com_interfaces(modules, &mut names, diagnostics);
     register_com_methods_names(record_declarations.len(), &mut names);
     names.flush_renamed(diagnostics).check()?;

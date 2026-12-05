@@ -472,7 +472,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | M21 | [`extern view` の書き込みに一時の record を渡すとコンパイラが panic する](_completed/M21-extern-view-temporary-record-panic.md) | P1 | S | – | done（`extern view` 書き込みの `BorrowOperand` を `operand_borrow` + `release_operands` で一時領域に下げる修正） |
 | M22 | [本体のない `extern def` の直後の `@c_layout`・`@literal` が `E0002`（制約行）になる](_completed/M22-attribute-after-bodyless-extern-def.md) | P1 | S | – | done（宣言列の任意の `@ident` で本体のない signature を終端する構文修正） |
 | M23 | [Objective-C の物体の出力引数（`NSError **`）と弱い参照（`ObjC.Weak<C>`）](_completed/M23-objc-out-parameters-and-weak-references.md) | P2 | L | M01, M02 | done（2026-11-29。Phase 1・2。`extern def` とメンバーの引数の `ref mut Maybe<C>` を ARC の pass-by-writeback（retain しない写し込みと `objc_storeStrong` の書き戻し。ブロッキングの包みの中）で渡し、`ref mut C` は `E1008` `objc_inout_object`。`ObjC.Weak<C>`（opt-in の `std/ObjC.tz` の不透明な record。箱は `@tz.alloc` の 8 バイト）と `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`（`objc_initWeak`・`objc_loadWeakRetained`・`objc_copyWeak`、drop は `objc_destroyWeak`）。スレッドの性質は `C` に従う。新しい形を使わないプログラムの IR・header・`check --json` は変わらない。「実装と検証（2026-11-29）」） |
-| M24 | [`extern class`・`extern category` に `@link(framework = "...")`（と `@link("lib")`）を書けない](M24-link-attribute-on-extern-class.md) | P2 | M | M01, M20, W17 | todo |
+| M24 | [`extern class`・`extern category` に `@link(framework = "...")`（と `@link("lib")`）を書けない](_completed/M24-link-attribute-on-extern-class.md) | P2 | M | M01, M20, W17 | done |
 
 ## 推奨フェーズ
 

@@ -3236,6 +3236,7 @@ struct ModuleOut {
     data: Vec<(String, String)>,
     types_taken: BTreeSet<String>,
     values_taken: BTreeSet<String>,
+    /// The framework of the module's categories, which take no `@link` (M24 D1).
     framework: Option<String>,
 }
 
@@ -3573,6 +3574,7 @@ impl<'m> Renderer<'m> {
         if self.newer(availability.as_ref()).is_some() {
             lines.push("@weak".to_owned());
         }
+        lines.extend(link_attribute(&class.source.link));
         let runtime = if tsuzuri == name {
             String::new()
         } else {
@@ -3713,6 +3715,11 @@ impl<'m> Renderer<'m> {
                 .categories
                 .push((category_name.clone(), line));
             return;
+        }
+        if let Link::Framework(framework) = &category.source.link {
+            self.module(&module)
+                .framework
+                .get_or_insert_with(|| framework.clone());
         }
         let class_ref = self.class_ref(class_name, &module);
         let mut lines = vec![format!(
@@ -4323,23 +4330,9 @@ pub fn render(
     }
     for name in &plan.classes {
         renderer.class(name);
-        let class = &model.classes[name];
-        if let Link::Framework(framework) = &class.source.link {
-            renderer
-                .module(&class.source.module)
-                .framework
-                .get_or_insert_with(|| framework.clone());
-        }
     }
     for key in &plan.categories {
         renderer.category(key);
-        let category = &model.categories[key];
-        if let Link::Framework(framework) = &category.source.link {
-            renderer
-                .module(&category.source.module)
-                .framework
-                .get_or_insert_with(|| framework.clone());
-        }
     }
     for name in &plan.functions {
         renderer.function(name);
@@ -4359,7 +4352,7 @@ pub fn render(
         );
         if let Some(framework) = &out.framework {
             text.push_str(&format!(
-                "// link: extern class takes no @link; build with --framework {framework} or [native] frameworks = [\"{framework}\"]\n"
+                "// link: extern category takes no @link; when the program reaches no extern class of {framework}, build with --framework {framework} or [native] frameworks = [\"{framework}\"]\n"
             ));
         }
         out.constants.sort();

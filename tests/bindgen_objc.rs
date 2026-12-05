@@ -974,10 +974,18 @@ fn member_entries_select_one_member() {
 fn categories_and_wildcards() {
     let generated = generate("NSString(TzDrawing)\nTzStyle*\n");
     assert_eq!(
-        block(&generated, "Fixture.tz", "extern category"),
+        block(&generated, "Fixture.tz", "extern category TzDrawing"),
         "extern category TzDrawing : Foundation.NSString {\n    \"drawAtX:\" draw_at_x :: f64 -> unit\n}"
     );
     let fixture = &generated.files["Fixture.tz"];
+    // M24 D1: a category takes no `@link`, so its file says how to link its framework.
+    assert_eq!(
+        fixture.lines().nth(6),
+        Some(
+            "// link: extern category takes no @link; when the program reaches no extern class of Fixture, build with --framework Fixture or [native] frameworks = [\"Fixture\"]"
+        ),
+        "{fixture}"
+    );
     assert!(
         fixture.contains("const TzStyleClosable: i64u = 2\nconst TzStyleTitled: i64u = 1\n"),
         "{fixture}"
@@ -1149,13 +1157,27 @@ fn maps_a_class_with_members() {
             ]
         );
     }
+    // M24: each class carries the `@link` of its framework (libobjc's NSObject, `@link("objc")`),
+    // and no file without a category has a `// link:` note.
     assert!(
         generated.files["Fixture.tz"]
-            .lines()
-            .nth(6)
-            .unwrap()
-            .starts_with("// link: extern class takes no @link; build with --framework Fixture")
+            .contains("\n@link(framework = \"Fixture\")\nextern class main TzWindow : TzResponder"),
+        "{}",
+        generated.files["Fixture.tz"]
     );
+    let foundation = &generated.files["Foundation.tz"];
+    assert!(
+        foundation.contains("\n@link(\"objc\")\nextern class NSObject : ObjC.Object"),
+        "{foundation}"
+    );
+    assert!(
+        foundation
+            .contains("\n@link(framework = \"Foundation\")\nextern class NSString : NSObject"),
+        "{foundation}"
+    );
+    for text in generated.files.values() {
+        assert!(!text.contains("// link:"), "{text}");
+    }
 }
 
 #[test]
@@ -1347,7 +1369,7 @@ fn availability_marks_weak_or_notes() {
     // it came with its class or is not newer than the minimum.
     assert!(
         fixture.contains(
-            "@weak\nextern class TzNew : Foundation.NSObject {\n    ping :: unit -> unit\n}"
+            "@weak\n@link(framework = \"Fixture\")\nextern class TzNew : Foundation.NSObject {\n    ping :: unit -> unit\n}"
         ),
         "{fixture}"
     );

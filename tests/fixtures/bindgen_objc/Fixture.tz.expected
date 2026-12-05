@@ -4,7 +4,6 @@
 // target: arm64-apple-macosx12.0
 // api: api.txt sha256=<SHA>
 // Review each extern declaration and add '@trusted' once you have checked its contract; bindgen never adds it.
-// link: extern class takes no @link; build with --framework Fixture or [native] frameworks = ["Fixture"]
 
 const TzModeBusy: i64 = 2
 const TzModeIdle: i64 = 0
@@ -25,15 +24,18 @@ extern protocol TzDelegate : Foundation.NSObjectProtocol {
     "thingDidStart:" thing_did_start :: ref ObjC.Object -> unit
 }
 
+@link(framework = "Fixture")
 extern class main TzResponder : Foundation.NSObject {
     "becomeFirstResponder" become_first_responder :: unit -> bool
 }
 
+@link(framework = "Fixture")
 extern class sync TzValue : Foundation.NSObject {
     "integerValue" integer_value :: unit -> i64
 }
 
 @weak
+@link(framework = "Fixture")
 extern class main TzThing : TzResponder with TzDelegate {
     // macOS 14.0
     class "runWithBlock:" run_with_block :: ref ObjC.Block<(bool -> unit)> -> unit

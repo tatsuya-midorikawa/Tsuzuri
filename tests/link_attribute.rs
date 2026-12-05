@@ -474,3 +474,210 @@ export def bad :: i32 -> i32 = \\x -> { app_load (); x }
     );
     let _ = fs::remove_dir_all(root);
 }
+
+/// M24: classes for the `@link` tests. `NSView` has a runtime name of its own; `MTLThing` may be
+/// missing at run time; `NSObject` is libobjc's.
+const LINKED_CLASSES: &str = "\
+@trusted @link(\"objc\")
+extern class NSObject : ObjC.Object
+
+@trusted @link(framework = \"AppKit\")
+extern class NSWindow : NSObject {
+    class alloc :: unit -> Self
+}
+
+@trusted @link(framework = \"AppKit\")
+extern \"NSView\" class View : NSObject
+
+@trusted @weak @link(framework = \"Metal\")
+extern class MTLThing : NSObject
+
+@trusted
+extern \"make\" def make :: unit -> NSObject
+";
+
+fn set(names: Option<&std::collections::BTreeSet<String>>) -> Vec<&str> {
+    names.map_or_else(Vec::new, |names| names.iter().map(String::as_str).collect())
+}
+
+#[test]
+fn extern_class_link_attribute_names_the_class_object() {
+    let source = format!("{LINKED_CLASSES}\ndef main :: unit -> i32 = \\() -> 0i32\n");
+    let module = analyze(&source).expect("@link before an extern class must check");
+    assert_eq!(
+        set(module.link_libraries.get("OBJC_CLASS_$_NSObject")),
+        ["objc"]
+    );
+    assert_eq!(
+        set(module.link_frameworks.get("OBJC_CLASS_$_NSWindow")),
+        ["AppKit"]
+    );
+    assert_eq!(
+        set(module.link_frameworks.get("OBJC_CLASS_$_NSView")),
+        ["AppKit"]
+    );
+    assert_eq!(
+        set(module.link_frameworks.get("OBJC_CLASS_$_MTLThing")),
+        ["Metal"]
+    );
+    assert!(!module.link_frameworks.contains_key("OBJC_CLASS_$_View"));
+    let formatted = formatter::format_source("Main.tz", &source, SourceKind::Code)
+        .expect("format ok")
+        .formatted;
+    assert_eq!(formatted, source);
+
+    // `@link` names nothing for the linker before these declarations (`E0002`).
+    for misplaced in [
+        "@trusted\nextern class NSObject : ObjC.Object\n@link(framework = \"AppKit\")\nextern class export TzView : NSObject\n0\n",
+        "@trusted\nextern class NSObject : ObjC.Object\n@link(framework = \"AppKit\")\nextern category TzExtras : NSObject {\n    ping :: unit -> unit\n}\n0\n",
+        "@link(framework = \"AppKit\")\nextern protocol TzDelegate {\n    ping :: unit -> unit\n}\n0\n",
+    ] {
+        let err = check_err(misplaced);
+        assert_eq!(err.code, "E0002", "{misplaced}: {err:?}");
+        assert_eq!(
+            err.kind,
+            Some(DiagnosticKind::MisplacedLinkAttribute.id()),
+            "{misplaced}: {err:?}"
+        );
+    }
+    for (bad, kind) in [
+        (
+            "@link(framework = \"AppKit.framework\")\nextern class NSWindow : ObjC.Object\n0\n",
+            DiagnosticKind::LinkInvalidName,
+        ),
+        (
+            "@link(\"libobjc\")\nextern class NSObject : ObjC.Object\n0\n",
+            DiagnosticKind::LinkInvalidName,
+        ),
+        (
+            "@link(\"objc\")\n@link(framework = \"Foundation\")\nextern class NSObject : ObjC.Object\n0\n",
+            DiagnosticKind::LinkRepeated,
+        ),
+    ] {
+        let err = check_err(bad);
+        assert_eq!(err.code, "E1008", "{bad}: {err:?}");
+        assert_eq!(err.kind, Some(kind.id()), "{bad}: {err:?}");
+    }
+}
+
+#[test]
+fn only_reached_classes_add_their_frameworks() {
+    // `NSWindow.alloc` reads the class object of NSWindow; the downcast to the weak MTLThing reads
+    // its class object too. NSObject and View are only types here.
+    let source = format!(
+        "{LINKED_CLASSES}
+def main :: unit -> i32 = \\() ->
+    let window = NSWindow.alloc ()
+    let object = make ()
+    let thing: Maybe<MTLThing> = ObjC.downcast (ref object)
+    match thing with
+    | Maybe.Some _ -> 1i32
+    | Maybe.None -> 0i32
+"
+    );
+    let module = analyze(&source).unwrap();
+    {
+        let _guard = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert!(
+            ir.contains("@\"OBJC_CLASS_$_NSWindow\" = external global"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("@\"OBJC_CLASS_$_MTLThing\" = extern_weak global"),
+            "{ir}"
+        );
+        assert_eq!(
+            tsuzuri::driver::system_frameworks(&module, &ir, &LinkInputs::default()),
+            vec!["AppKit".to_owned(), "Metal".to_owned()]
+        );
+        // NSObject's class object is not read, so its `@link("objc")` adds nothing.
+        assert!(tsuzuri::driver::system_libraries(&module, &ir, &LinkInputs::default()).is_empty());
+        let explicit = LinkInputs {
+            frameworks: vec!["AppKit".into()],
+            ..LinkInputs::default()
+        };
+        assert_eq!(
+            tsuzuri::driver::system_frameworks(&module, &ir, &explicit),
+            vec!["Metal".to_owned()]
+        );
+    }
+    // Declarations alone link nothing and change no output of a target without Objective-C.
+    let unreached =
+        format!("{LINKED_CLASSES}\nexport def add_one :: i32 -> i32 = \\x -> x + 1i32\n");
+    let plain = "export def add_one :: i32 -> i32 = \\x -> x + 1i32\n";
+    let unreached_module = analyze(&unreached).unwrap();
+    assert_eq!(
+        llvm::emit_target(&unreached_module, llvm::Entry::Library, true).unwrap(),
+        llvm::emit_target(&analyze(plain).unwrap(), llvm::Entry::Library, true).unwrap()
+    );
+    // A reached class is a use of Objective-C, which WebAssembly and another native target refuse
+    // before any link input (M01).
+    let wasm_err = llvm::emit_target(&module, llvm::Entry::Console, true).unwrap_err();
+    assert_eq!(
+        wasm_err.kind,
+        Some(DiagnosticKind::AbiNativeOnly.id()),
+        "{wasm_err:?}"
+    );
+    let _guard = PlatformScope::enter(Platform::new(Some(Triple::X86_64LinuxGnu)));
+    let linux_err = llvm::emit(&module, llvm::Entry::Console).unwrap_err();
+    assert_eq!(
+        linux_err.kind,
+        Some(DiagnosticKind::AbiAppleOnly.id()),
+        "{linux_err:?}"
+    );
+}
+
+#[test]
+fn audit_reports_the_link_of_an_extern_class() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("tsuzuri-m24-audit-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("Tsuzuri.toml"),
+        "[package]\nname = \"m24audit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Main.tz"),
+        format!("{LINKED_CLASSES}\ndef main :: unit -> i32 = \\() -> 0i32\n"),
+    )
+    .unwrap();
+    let text = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["audit", root.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let text = String::from_utf8_lossy(&text.stdout);
+    for row in [
+        "    NSObject -> \"OBJC_CLASS_$_NSObject\"  Main.tz:2:14  trusted  link objc\n",
+        "    NSWindow -> \"OBJC_CLASS_$_NSWindow\"  Main.tz:5:14  trusted  link framework AppKit\n",
+        "    View -> \"OBJC_CLASS_$_NSView\"  Main.tz:10:23  trusted  link framework AppKit\n",
+        "    MTLThing -> \"OBJC_CLASS_$_MTLThing\"  Main.tz:13:14  trusted  link framework Metal  weak\n",
+        "    make -> \"make\"  Main.tz:16:19  trusted\n",
+    ] {
+        assert!(text.contains(row), "{row}{text}");
+    }
+    let json = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["audit", root.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(json.status.success());
+    let json = String::from_utf8_lossy(&json.stdout);
+    for row in [
+        "\"name\":\"NSObject\",\"symbol\":\"OBJC_CLASS_$_NSObject\",\"path\":\"Main.tz\",\"line\":2,\"column\":14,\"trusted\":true,\"properties\":[],\"used\":0,\"link\":\"objc\"}",
+        "\"name\":\"NSWindow\",\"symbol\":\"OBJC_CLASS_$_NSWindow\",\"path\":\"Main.tz\",\"line\":5,\"column\":14,\"trusted\":true,\"properties\":[],\"used\":0,\"framework\":\"AppKit\"}",
+        "\"name\":\"MTLThing\",\"symbol\":\"OBJC_CLASS_$_MTLThing\",\"path\":\"Main.tz\",\"line\":13,\"column\":14,\"trusted\":true,\"properties\":[],\"used\":0,\"framework\":\"Metal\",\"weak\":true}",
+    ] {
+        assert!(json.contains(row), "{row}\n{json}");
+    }
+    let _ = fs::remove_dir_all(root);
+}

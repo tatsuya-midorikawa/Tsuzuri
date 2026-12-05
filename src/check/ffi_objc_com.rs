@@ -216,6 +216,34 @@ pub(crate) fn constant_string(
     }
 }
 
+/// W17, M20, M24: `E1008` `link_invalid_name` when the name of `attribute` is not a library or
+/// framework name that the native linker takes.
+pub(in crate::check) fn link_name_error(
+    attribute: &crate::syntax::LinkAttribute,
+) -> Option<Diagnostic> {
+    let message = match attribute.kind {
+        crate::syntax::LinkKind::Library => {
+            crate::driver::library_name_error(&attribute.library)?;
+            format!(
+                "invalid library name '{}' in '@link'; write the name without a path, the 'lib' prefix or an extension, for example @link(\"user32\")",
+                attribute.library
+            )
+        }
+        crate::syntax::LinkKind::Framework => {
+            crate::driver::framework_name_error(&attribute.library)?;
+            format!(
+                "invalid framework name '{}' in '@link'; write the name without a path or the '.framework' suffix, for example @link(framework = \"AppKit\")",
+                attribute.library
+            )
+        }
+    };
+    Some(Diagnostic::of(
+        DiagnosticKind::LinkInvalidName,
+        message,
+        attribute.name_span,
+    ))
+}
+
 /// M01: `E1008` `objc_object_position` at `span`.
 pub(in crate::check) fn objc_position(span: Span) -> Diagnostic {
     Diagnostic::of(
@@ -1250,6 +1278,14 @@ pub(in crate::check) fn resolve_objc_classes(
     let mut seen_export_runtimes: BTreeMap<String, Span> = BTreeMap::new();
     let mut seen_any_runtimes: BTreeMap<String, (Span, bool)> = BTreeMap::new();
     for module in modules {
+        // M24: the module's `@link` attributes by the start of the name they precede; bindgen
+        // writes one before each class, so each class finds its own without a scan.
+        let links: BTreeMap<usize, &crate::syntax::LinkAttribute> = module
+            .program
+            .links
+            .iter()
+            .map(|attribute| (attribute.target.span.start, attribute))
+            .collect();
         for class in &module.program.extern_classes {
             if diagnostics.is_full() {
                 return;
@@ -1437,6 +1473,19 @@ pub(in crate::check) fn resolve_objc_classes(
             if !valid_protocols {
                 continue;
             }
+            // M24: the parser keeps `@link` only before a plain `extern class`.
+            let link = links
+                .get(&class.name.span.start)
+                .copied()
+                .filter(|attribute| attribute.target.text == class.name.text);
+            if let Some(error) = link.and_then(link_name_error) {
+                diagnostics.push(error);
+                continue;
+            }
+            let linked = |kind| {
+                link.filter(|attribute| attribute.kind == kind)
+                    .map(|attribute| attribute.library.clone())
+            };
             let members = objc_member_infos(&class.members, module.name);
             for member in &members {
                 if member.name == "Super" {
@@ -1485,6 +1534,8 @@ pub(in crate::check) fn resolve_objc_classes(
                     main: class.main.is_some(),
                     trusted: class.trusted.is_some(),
                     weak: class.weak.is_some(),
+                    library: linked(crate::syntax::LinkKind::Library),
+                    framework: linked(crate::syntax::LinkKind::Framework),
                     depth: 0,
                     public: class.visibility == Visibility::Public,
                     span: class.name.span,

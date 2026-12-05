@@ -814,7 +814,7 @@ impl Parser<'_> {
                 {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MisplacedLinkAttribute,
-                        "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                        "'@link' applies to an extern function declaration with a link name or to an extern class; remove it or declare the function with extern \"symbol\"",
                         mark.span,
                     ));
                 }
@@ -939,18 +939,17 @@ impl Parser<'_> {
                     defined_names.contains(name) || signatures.contains_key(name)
                 })? {
                     ExternDeclaration::Class(mut declaration) => {
+                        // M24: `@link` and `@weak` name the class object that a plain `extern
+                        // class` imports; an `extern class export` defines its class.
+                        let export = declaration.export.is_some();
                         Self::objc_declaration_attributes(
-                            if declaration.export.is_some() {
+                            if export {
                                 "an 'extern class export'"
                             } else {
                                 "an 'extern class'"
                             },
-                            link.as_ref().map(|mark| mark.span),
-                            if declaration.export.is_some() {
-                                weak
-                            } else {
-                                None
-                            },
+                            link.as_ref().filter(|_| export).map(|mark| mark.span),
+                            if export { weak } else { None },
                             last_error,
                             counts.first().map(|count| count.span),
                             returns.map(|(_, span)| span),
@@ -958,6 +957,15 @@ impl Parser<'_> {
                         )?;
                         declaration.trusted = trusted.map(|mark| mark.span);
                         declaration.weak = weak;
+                        if let Some(mark) = link {
+                            program.links.push(LinkAttribute {
+                                target: declaration.name.clone(),
+                                kind: mark.kind,
+                                library: mark.library,
+                                span: mark.span,
+                                name_span: mark.name_span,
+                            });
+                        }
                         program.extern_classes.push(*declaration)
                     }
                     ExternDeclaration::Category(mut declaration) => {
@@ -997,7 +1005,7 @@ impl Parser<'_> {
                         if let Some(mark) = &link {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::MisplacedLinkAttribute,
-                                "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                                "'@link' applies to an extern function declaration with a link name or to an extern class; remove it or declare the function with extern \"symbol\"",
                                 mark.span,
                             ));
                         }
@@ -1050,7 +1058,7 @@ impl Parser<'_> {
                         if let Some(mark) = &link {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::MisplacedLinkAttribute,
-                                "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                                "'@link' applies to an extern function declaration with a link name or to an extern class; remove it or declare the function with extern \"symbol\"",
                                 mark.span,
                             ));
                         }
@@ -1141,7 +1149,7 @@ impl Parser<'_> {
                             if let Some(mark) = &link {
                                 return Err(Diagnostic::of(
                                     DiagnosticKind::MisplacedLinkAttribute,
-                                    "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                                    "'@link' applies to an extern function declaration with a link name or to an extern class; remove it or declare the function with extern \"symbol\"",
                                     mark.span,
                                 ));
                             }
@@ -6068,7 +6076,9 @@ impl Parser<'_> {
         if let Some(span) = link {
             return Err(Diagnostic::of(
                 DiagnosticKind::MisplacedLinkAttribute,
-                "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                format!(
+                    "'@link' applies to an extern function declaration with a link name or to an extern class that the program imports; {what} gives the linker no symbol, so remove it"
+                ),
                 span,
             ));
         }
@@ -6686,7 +6696,7 @@ impl Parser<'_> {
                 if let Some(mark) = attributes.link {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MisplacedLinkAttribute,
-                        "'@link' applies to an extern function declaration with a link name; remove it or declare the function with extern \"symbol\"",
+                        "'@link' applies to an extern function declaration with a link name or to an extern class; remove it or declare the function with extern \"symbol\"",
                         mark.span,
                     ));
                 }
