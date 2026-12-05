@@ -109,7 +109,7 @@
 - **D1（理由の残し方）**: 再実行ではなく crash report を残す。GitHub の `macos-15`（macOS 15.8.2）の runner で、cargo のテストバイナリ、C のプログラム、別のプロセスから SIGABRT を送られた `sleep` を異常終了させ、ReportCrash が 1 秒以内に `~/Library/Logs/DiagnosticReports/` へ `.ips` を書くこと、シグナルの送り手を区別できること（`kill` を受けた `sleep` の `termination.byProc` は `bash`）、関数の名前まで解決されたバックトレースがあることを確かめた（使い捨てのブランチの run。確認の後に run とブランチを削除した）。約 2% の頻度の異常終了は 1 回の再実行ではほぼ再現しないので、再実行の形は採らなかった。
 - **D2（libmalloc の文）**: darwin-arm64 の「Rust tests」の手順に `MallocDebugReport=crash` を設定する。`crash` は中止の直前の文だけを標準エラーに書くので、通常の実行の出力は変わらない。runner で、二重解放の文が、標準エラーをパイプにした実行で書かれることを確かめた（「推定される原因」の 2 つ目）。fast の group の手順は 3 つのホストで動くので、macOS だけの変数を足さなかった。
 - **D3（選ぶ報告）**: crash report の実行ファイルのパス（`procPath`）は伏せ字（`/Users/USER/*/…`）になるので、プロセス名で選ぶ。cargo のテストバイナリの名前 `<名前>-<16 桁の 16 進>` に合うものだけを選ぶ。進め方の 1. の「名前が `tsuzuri-` で始まるもの」では、3 回目の `capabilities-…` のような統合テストのバイナリを落とす。わざとトラップするコンパイル済みのプログラムの報告は、名前が合わないので選ばない。
-- **D4（範囲と表示）**: crash report の手順は、`targets.yml` の macOS のすべての job で、どれかの手順が失敗した後（`failure() && runner.os == 'macOS'`）に動かす。fast の group も darwin-arm64 でライブラリのテストを実行し、成功した job では動かないので費用はない。ログには `exception`・`termination`・`asi` と異常終了したスレッドの関数の列だけを出し、全スレッドを含む報告の全体は artifact `crash-reports-<host>-<group>` に残す。
+- **D4（範囲と表示）**: crash report の手順は、`targets.yml` の macOS のすべての job で、どれかの手順が失敗した後（`failure() && runner.os == 'macOS'`）に動かす。fast の group も darwin-arm64 でライブラリのテストを実行し、成功した job では動かないので費用はない。ログには `exception`・`termination`・`asi` と異常終了したスレッドの関数の列だけを出し、全スレッドを含む報告の全体は artifact `crash-reports-<host>-<group>` に残す。報告は異常終了から 1 秒以内に書かれた（D1）が、失敗した手順の最後に終了したテストの報告を取り逃がさないよう、走査の前に 5 秒待つ（PR のレビューの 2 往復目）。
 
 ## 実装した内容
 

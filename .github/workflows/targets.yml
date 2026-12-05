@@ -759,10 +759,12 @@ jobs:
       # (`asi`, such as `abort() called`), the process that sent the signal (`termination.byProc`) and the backtrace of
       # every thread. After a failed step, print the reason and the crashed thread of each report of a cargo test binary
       # (`<name>-<16 hex digits>`; a report hides the path of the executable) and upload the reports. The compiled
-      # programs of the tests that trap on purpose have other names.
+      # programs of the tests that trap on purpose have other names. ReportCrash wrote its reports within a second of the
+      # crash on the runner; the wait covers a test that ends the failed step.
       - name: Crash reports of the Rust test binaries (G57)
         if: ${{ failure() && runner.os == 'macOS' }}
         run: |
+          sleep 5
           mkdir -p "$RUNNER_TEMP/crash-reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' | while read -r report; do
             head -n 1 "$report" | jq -e '.app_name | test("-[0-9a-f]{16}$")' > /dev/null || continue
