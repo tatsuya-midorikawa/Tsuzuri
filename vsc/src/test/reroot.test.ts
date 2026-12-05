@@ -59,10 +59,11 @@ async function until(condition: () => boolean, what: string) {
 	}
 }
 
-const passed = { code: 0, stdout: '', stderr: '' };
+const passed: core.ProcessResult = { code: 0, signal: null, stdout: '', stderr: '' };
 /** A discovery of top/a that lists the test `adds` of top/a/X.tz. */
-const listed = {
+const listed: core.ProcessResult = {
 	code: 0,
+	signal: null,
 	stdout: `${JSON.stringify({ type: 'test', index: 0, name: 'adds', module: 'X', path: 'X.tz', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } })}\n`,
 	stderr: '',
 };
@@ -159,7 +160,7 @@ async function host() {
 	};
 	/** The arguments of each compiler run; the first run after `holdCompiler` returns only when it is resolved. */
 	const compiled: string[][] = [];
-	let held: ReturnType<typeof deferred<typeof passed>> | undefined;
+	let held: ReturnType<typeof deferred<core.ProcessResult>> | undefined;
 	const timers: (() => void)[] = [];
 	/** The language clients that the extension made; the first `stop` after `holdStop` returns only when it is resolved. */
 	const languageClients: { root: string; stopped: boolean }[] = [];
@@ -225,7 +226,7 @@ async function host() {
 		/** Makes the next language client's `stop` wait until the returned deferred is resolved. */
 		holdStop() { return stopHeld = deferred(); },
 		/** Makes the next compiler run wait until the returned deferred is resolved. */
-		holdCompiler() { return held = deferred<typeof passed>(); },
+		holdCompiler() { return held = deferred<core.ProcessResult>(); },
 		/** Pauses the next lookup of a root after it read the files; it continues at `resume`. */
 		pauseLookup() {
 			const reached = deferred(), resume = deferred();
@@ -387,6 +388,64 @@ test('a discovery whose root a re-rooting removed meanwhile records no tests for
 		assert.equal(removed.busy, false);
 		assert.deepEqual([...testing.roots.keys()], [top]);
 		assert.deepEqual(stubbed.output, []);
+	} finally { await stubbed.dispose(); }
+});
+
+test('a discovery failure without stderr reports the project root and exit code or terminating signal', async () => {
+	const stubbed = await host();
+	const { app } = stubbed;
+	try {
+		const testing = await stubbed.testing();
+		const project = testing.roots.get(app)!;
+
+		const byCode = stubbed.holdCompiler();
+		const codeRun = testing.discover(app);
+		byCode.resolve({ code: 3221225477, signal: null, stdout: '', stderr: '' });
+		await assert.rejects(codeRun, (error: unknown) => {
+			assert.ok(error instanceof Error);
+			assert.equal(error.name, 'DiscoveryError');
+			assert.equal(error.message, `Test discovery failed for ${app}: the compiler exited with code 3221225477 and no output.`);
+			assert.equal((error as { root?: string }).root, app);
+			assert.equal((error as { code?: number | null }).code, 3221225477);
+			assert.equal((error as { signal?: NodeJS.Signals | null }).signal, null);
+			return true;
+		});
+		assert.equal(project.error, `DiscoveryError: Test discovery failed for ${app}: the compiler exited with code 3221225477 and no output.`);
+
+		const bySignal = stubbed.holdCompiler();
+		const signalRun = testing.discover(app);
+		bySignal.resolve({ code: 1, signal: 'SIGABRT', stdout: '', stderr: '' });
+		await assert.rejects(signalRun, (error: unknown) => {
+			assert.ok(error instanceof Error);
+			assert.equal(error.name, 'DiscoveryError');
+			assert.equal(error.message, `Test discovery failed for ${app}: the compiler exited with signal SIGABRT and no output.`);
+			assert.equal((error as { root?: string }).root, app);
+			assert.equal((error as { code?: number | null }).code, null);
+			assert.equal((error as { signal?: NodeJS.Signals | null }).signal, 'SIGABRT');
+			return true;
+		});
+
+		const withStdout = stubbed.holdCompiler();
+		const stdoutRun = testing.discover(app);
+		withStdout.resolve({ code: 2, signal: null, stdout: 'partial\n', stderr: ' \r\n' });
+		await assert.rejects(stdoutRun, {
+			name: 'DiscoveryError',
+			message: `Test discovery failed for ${app}: the compiler exited with code 2 and no stderr (8 bytes on stdout).`,
+		});
+
+		const withStderr = stubbed.holdCompiler();
+		const stderrRun = testing.discover(app);
+		const diagnostic = 'X.tz:1:1: error[E1003]: type mismatch';
+		withStderr.resolve({ code: 1, signal: null, stdout: '', stderr: diagnostic });
+		await assert.rejects(stderrRun, (error: unknown) => {
+			assert.ok(error instanceof Error);
+			assert.equal(error.name, 'DiscoveryError');
+			assert.equal(error.message, diagnostic);
+			assert.equal((error as { root?: string }).root, app);
+			assert.equal((error as { code?: number | null }).code, 1);
+			assert.equal((error as { signal?: NodeJS.Signals | null }).signal, null);
+			return true;
+		});
 	} finally { await stubbed.dispose(); }
 });
 

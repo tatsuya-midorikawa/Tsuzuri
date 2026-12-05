@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath, rm } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { directoryExists, excludedPattern, exists, jsonLines, lldbLaunch, plainPath, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
+import { directoryExists, excludedPattern, exists, jsonLines, lldbLaunch, plainPath, ProcessResult, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
 import { compilerDebugMap, runCompiler } from './toolchain';
 import { directoryRoot, documentHasProject, documentProjectError, formatters, projectFor, projectRootFor, projectRoots, reportError, ResourceRoot, RunStart } from './workflow';
 
@@ -19,7 +19,24 @@ let debugRuns = 0;
 
 /** A failed `tsuzuri test --list --json`, whose diagnostics an explicit run or debug reports. */
 class DiscoveryError extends Error {
-	constructor(readonly stderr: string) { super(stderr || 'Test discovery failed.'); }
+	readonly root: string;
+	readonly stderr: string;
+	readonly stdout: string;
+	readonly code: number | null;
+	readonly signal: NodeJS.Signals | null;
+	constructor(root: string, result: ProcessResult) {
+		const status = result.signal ? `signal ${result.signal}` : `code ${result.code}`;
+		const detail = result.stdout.length > 0
+			? `no stderr (${Buffer.byteLength(result.stdout, 'utf8')} bytes on stdout)`
+			: 'no output';
+		super(result.stderr.trim() ? result.stderr : `Test discovery failed for ${root}: the compiler exited with ${status} and ${detail}.`);
+		this.name = 'DiscoveryError';
+		this.root = root;
+		this.stderr = result.stderr;
+		this.stdout = result.stdout;
+		this.code = result.signal ? null : result.code;
+		this.signal = result.signal;
+	}
 }
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
@@ -59,7 +76,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				const result = await runCompiler(context, root, ['test', root, '--list', '--json'], { signal, timeout: 60000 });
 				// Discovery reads the files on disk and reports no diagnostics (G39 D1); the language server reports the
 				// same errors as the user types, and an explicit run or debug reports this failure as its result.
-				if (result.code !== 0) { throw new DiscoveryError(result.stderr); }
+				if (result.code !== 0 || result.signal) { throw new DiscoveryError(root, result); }
 				const records = jsonLines(result.stdout);
 				const real = await realpath(root).catch(() => root);
 				// A re-rooting may have removed the root, and added it back as a new item, while the compiler ran (G40 D4):

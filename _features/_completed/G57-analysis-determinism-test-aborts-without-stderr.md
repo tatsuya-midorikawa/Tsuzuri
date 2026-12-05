@@ -7,7 +7,7 @@
 | 規模 | S（`.github/workflows/targets.yml` の macOS の job に、失敗時の crash report を残す手順を足す。原因が分かった場合の修正は別に見積もる） |
 | 依存 | – |
 | 後続 | [G64](../G64-macos-test-process-heap-corruption-abort.md)（原因の調査。次の発生の crash report を読む） |
-| 関連 | [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（1 回目を観測した PR）, [PB31](../../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md)（2 回目を観測した `main` のマージ）, [PB04](../../_perfs/_completed/PB04-parallel-frontend.md)（検査が確かめる並列の解析）, [G59](../G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md)（標準エラーを残さない失敗の別の観測） |
+| 関連 | [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（1 回目を観測した PR）, [PB31](../../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md)（2 回目を観測した `main` のマージ）, [PB04](../../_perfs/_completed/PB04-parallel-frontend.md)（検査が確かめる並列の解析）, [G59](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md)（標準エラーを残さない失敗の別の観測） |
 | 状態 | done（2026-12-05。macOS の job は、失敗した手順の後に cargo のテストバイナリの crash report をログに表示して artifact に残し、darwin-arm64 の Rust のテストは libmalloc の誤りを標準エラーに書く。原因は確定せず、G64 に分けた） |
 | 起票 | 2026-12-04（PB20 の PR #193 の 1 回目の CI で観測。利用者の指示（2026-12-04）で、PB20 のチケットの記録とは別に起票） |
 | 更新 | 2026-12-05（2 回目の観測を追記し、優先度を P3 から P2 に変更。利用者の指示（2026-12-05）） |

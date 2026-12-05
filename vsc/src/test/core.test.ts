@@ -700,12 +700,25 @@ test('a run result duplicates a language server diagnostic of the same code that
 	assert.ok(!reportedByServer({ code: 'E2006', line: 0, character: 0 }, []));
 });
 
-test('process execution captures Unicode without a shell and can be cancelled', async () => {
+test('process execution captures Unicode without a shell, reports exit status and signal, and can be cancelled', async () => {
 	const value = 'space & $() \' " \u{1f600}';
 	const result = await runProcess(process.execPath, ['-e', 'process.stdout.write(process.argv[1]); process.stderr.write("err")', value]);
 	assert.equal(result.stdout, value);
 	assert.equal(result.stderr, 'err');
 	assert.equal(result.code, 0);
+	assert.equal(result.signal, null);
+	const failed = await runProcess(process.execPath, ['-e', 'process.exit(42)']);
+	assert.equal(failed.code, 42);
+	assert.equal(failed.signal, null);
+	if (process.platform === 'win32') {
+		const ntstatus = await runProcess(process.execPath, ['-e', 'process.exit(3221225477)']);
+		assert.equal(ntstatus.code, 3221225477);
+		assert.equal(ntstatus.signal, null);
+	} else {
+		const signaled = await runProcess(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000)']);
+		assert.equal(signaled.code, 1);
+		assert.equal(signaled.signal, 'SIGTERM');
+	}
 	const controller = new AbortController();
 	const running = runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { signal: controller.signal });
 	controller.abort();
