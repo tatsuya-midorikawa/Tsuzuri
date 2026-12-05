@@ -7,7 +7,7 @@
 | 規模 | S（`vsc/src/testing.ts` の `DiscoveryError` に終了コードを含める。原因がコンパイラの側にあった場合は別に見積もる） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G43](G43-reroot-during-recursive-delete.md)（調査中にこの失敗を見つけたチケット）, [G57](../G57-analysis-determinism-test-aborts-without-stderr.md)（標準エラーを残さない異常終了の別の観測）, [G55](G55-vsc-integration-document-closed-on-windows.md)（同じ統合テストの別の不安定さ） |
+| 関連 | [G43](G43-reroot-during-recursive-delete.md)（調査中にこの失敗を見つけたチケット）, [G57](G57-analysis-determinism-test-aborts-without-stderr.md)（標準エラーを残さない異常終了の別の観測）, [G55](G55-vsc-integration-document-closed-on-windows.md)（同じ統合テストの別の不安定さ） |
 | 状態 | done（2026-12-05。`runProcess` の `ProcessResult` へ終了シグナルを追加し、`DiscoveryError` および統合テストの `catch` ログへ対象ルート・終了コード・終了シグナル・出力バイト数を出力する診断拡充を実装。ローカル Windows x64 での 1,300 回再現試行および直近 30 回の `main` `vscode.yml` 実行で再発なしを確認） |
 | 起票 | 2026-12-04（G43 の着手時に、2026-11-30 以降の `vscode.yml` の失敗 10 回の理由を確認していて発見。`main` の `47493d71`（PR #191 のマージ）の run 47120388372。PR #191 はチケットと文書だけを変えており、`vsc/` と `src/` は変えていない） |
 | 承認 | 不要（診断の文面への終了コードの追加とテストの直し。拡張の振る舞いを変えるときは `vsc/Development.md`・`vsc/CHANGELOG.md` に記録する） |
@@ -41,7 +41,7 @@
 
 1. `DiscoveryError` の文面に、標準エラーが空のときの終了コード（シグナルによる終了のときはシグナルの名前）を含めて、次に起きたときに原因を区別できるようにする（例: `Test discovery failed: the compiler exited with code 3221225477 and no output.`）。`runProcess` の結果はシグナルを持たない（`code ?? 1`）ので、`close` の 2 つ目の引数を結果に足す。
 2. 統合テストが落ちたときの出力（`vsc/src/test/extension.test.ts` の `run` の `catch`）に、失敗した発見の root と終了コードが出ることを確かめる。
-3. 手元の Windows x64 で、言語サーバーが動いているフォルダーに対する `tsuzuri test <root> --list --json` を繰り返し、再現するかを確かめる。再現した場合は、コンパイラの側の不具合として、このチケットの範囲を改める（[G57](../G57-analysis-determinism-test-aborts-without-stderr.md) と同じ扱い）。
+3. 手元の Windows x64 で、言語サーバーが動いているフォルダーに対する `tsuzuri test <root> --list --json` を繰り返し、再現するかを確かめる。再現した場合は、コンパイラの側の不具合として、このチケットの範囲を改める（[G57](G57-analysis-determinism-test-aborts-without-stderr.md) と同じ扱い）。
 
 ## 受け入れ条件
 
