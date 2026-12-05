@@ -6,7 +6,7 @@
 //                              [--bolt] [--verify-against PATH] [--keep-temp]
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeProject } from '../benchmarks/build/generate.mjs';
@@ -133,7 +133,13 @@ export function applyLtoEnv(baseEnv, lto) {
  * crate disambiguators and LLVM IR module IDs; otherwise profile counters fail to match.
  */
 export function passEnvs(baseEnv, { profrawDir, mergedProfile, lto = 'default', bolt = false }) {
-  const ltoEnv = { ...applyLtoEnv(baseEnv, lto), CARGO_INCREMENTAL: '0' };
+  const ltoEnv = {
+    ...applyLtoEnv(baseEnv, lto),
+    CARGO_INCREMENTAL: '0',
+    // LLVM BOLT requires an unstripped symbol table alongside `--emit-relocs`; set on both passes
+    // so Cargo computes matching `-C metadata` crate disambiguators.
+    ...(bolt ? { CARGO_PROFILE_RELEASE_STRIP: 'none' } : {}),
+  };
   const pass1 = encodedRustflags(ltoEnv, [`-Cprofile-generate=${profrawDir}`]);
   const pass2Flags = [
     `-Cprofile-use=${mergedProfile}`,
@@ -496,6 +502,26 @@ function verifyByteParity(candidateBinary, baselineBinary, workDir, features) {
   console.log(`build-pgo: byte-for-byte parity verified across ${compared} artifacts against ${baselineBinary}`);
 }
 
+/**
+ * Publishes `source` to `destination` via a same-directory temporary file and atomic rename,
+ * avoiding `ETXTBSY` on Linux when `destination` is currently executing (e.g., LSP or `serve`).
+ */
+export function installBinary(source, destination, platform = process.platform) {
+  const dir = path.dirname(destination);
+  mkdirSync(dir, { recursive: true });
+  const staged = path.join(dir, `.${path.basename(destination)}.${process.pid}.tmp`);
+  try {
+    copyFileSync(source, staged);
+    if (platform !== 'win32') {
+      chmodSync(staged, 0o755);
+    }
+    renameSync(staged, destination);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
+
 export async function buildPgo(options) {
   const totalStart = Date.now();
   const llvmProfdata = resolveLlvmProfdata();
@@ -601,11 +627,7 @@ export async function buildPgo(options) {
     if (options.verifyAgainst) {
       verifyByteParity(finalBinary, options.verifyAgainst, workDir, options.features);
     }
-    mkdirSync(path.dirname(options.out), { recursive: true });
-    copyFileSync(finalBinary, options.out);
-    if (process.platform !== 'win32') {
-      chmodSync(options.out, 0o755);
-    }
+    installBinary(finalBinary, options.out);
     const outSize = statSync(options.out).size;
     const totalSec = ((Date.now() - totalStart) / 1000).toFixed(1);
     console.log(`build-pgo: wrote ${options.out} (${(outSize / (1024 * 1024)).toFixed(2)} MiB) in ${totalSec} s`);

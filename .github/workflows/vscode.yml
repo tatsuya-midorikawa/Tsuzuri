@@ -162,10 +162,11 @@ jobs:
       # G49 / PB25: the PGO-optimized release compiler and the Clang launcher of an earlier run with the same inputs. The key
       # names every input of the two builds: the Rust toolchain, RUSTFLAGS and the runner image (its linker, SDK and C runtime),
       # the sources and what they embed (std/, guide/), the build settings, scripts/toolchain/ (clang.rs, and the flags that
-      # bundle.mjs passes), scripts/build-pgo.mjs and this file. Only the exact key restores them: there are no restore-keys,
-      # so a binary of other inputs is never used. On a hit `npm run toolchain` copies the two binaries instead of running
-      # `scripts/build-pgo.mjs` and the launcher's `rustc`; the handbook, the licenses, the prebuilt runtime, the bundle and
-      # its verification are made on every run. A `vsc-v*` tag builds both from source with PGO.
+      # bundle.mjs passes), scripts/build-pgo.mjs and its PGO training inputs (benchmarks/build/generate.mjs,
+      # benchmarks/lsp/client.mjs, examples/, tests/fixtures/), and this file. Only the exact key restores them: there are no
+      # restore-keys, so a binary of other inputs is never used. On a hit `npm run toolchain` copies the two binaries instead
+      # of running `scripts/build-pgo.mjs` and the launcher's `rustc`; the handbook, the licenses, the prebuilt runtime, the
+      # bundle and its verification are made on every run. A `vsc-v*` tag builds both from source with PGO.
       - name: Rust toolchain and runner image identity
         id: rust-id
         if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
@@ -177,7 +178,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: target/vsc-prebuilt
-          key: vsc-compiler-${{ matrix.target }}-${{ steps.rust-id.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.config/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**', 'scripts/build-pgo.mjs', '.github/workflows/vscode.yml') }}
+          key: vsc-compiler-${{ matrix.target }}-${{ steps.rust-id.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.config/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**', 'scripts/build-pgo.mjs', 'benchmarks/build/generate.mjs', 'benchmarks/lsp/client.mjs', 'examples/**', 'tests/fixtures/**', '.github/workflows/vscode.yml') }}
       - run: npm run toolchain
         env:
           TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${{ steps.prebuilt.outputs.cache-hit == 'true' && 'target/vsc-prebuilt' || '' }}

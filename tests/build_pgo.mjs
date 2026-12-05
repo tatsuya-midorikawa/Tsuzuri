@@ -4,11 +4,14 @@
 // usage: node tests/build_pgo.mjs
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import {
   applyLtoEnv,
   encodedRustflags,
   hasFastBackend,
+  installBinary,
   parseArgs,
   passEnvs,
   resolveBoltTools,
@@ -100,9 +103,28 @@ test('passEnvs uses identical LTO settings in Pass 1 and Pass 2 so crate hashes 
     assert.equal(pass1.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, pass2.CARGO_PROFILE_RELEASE_CODEGEN_UNITS);
     assert.equal(pass1.CARGO_INCREMENTAL, '0');
     assert.equal(pass2.CARGO_INCREMENTAL, '0');
+    assert.equal(pass1.CARGO_PROFILE_RELEASE_STRIP, lto === 'thin' ? 'none' : undefined);
+    assert.equal(pass2.CARGO_PROFILE_RELEASE_STRIP, lto === 'thin' ? 'none' : undefined);
     assert.ok(pass1.CARGO_ENCODED_RUSTFLAGS.includes('-Cprofile-generate=/pgo/raw'));
     assert.ok(pass2.CARGO_ENCODED_RUSTFLAGS.includes('-Cprofile-use=/pgo/merged.profdata'));
     assert.equal(pass2.CARGO_ENCODED_RUSTFLAGS.includes('-Clink-arg=-Wl,--emit-relocs'), lto === 'thin');
+  }
+});
+
+test('installBinary atomically replaces an existing destination without leaving temp files', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tsuzuri-build-pgo-install-'));
+  try {
+    const src = path.join(dir, 'src-bin');
+    const dst = path.join(dir, 'out', 'tsuzuri');
+    writeFileSync(src, 'new-binary-bytes');
+    installBinary(src, dst, process.platform);
+    assert.equal(readFileSync(dst, 'utf8'), 'new-binary-bytes');
+    writeFileSync(src, 'updated-binary-bytes');
+    installBinary(src, dst, process.platform);
+    assert.equal(readFileSync(dst, 'utf8'), 'updated-binary-bytes');
+    assert.deepEqual(readdirSync(path.dirname(dst)), ['tsuzuri']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

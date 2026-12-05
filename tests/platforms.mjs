@@ -89,7 +89,7 @@ try {
 const vscode = readFileSync(new URL('../.github/workflows/vscode.yml', import.meta.url), 'utf8');
 const prebuiltKey = /^ +key: (vsc-compiler-\S+ .+)$/m.exec(vscode)?.[1] ?? '';
 for (const input of ['matrix.target', 'steps.rust-id.outputs.hash', "'Cargo.toml'", "'Cargo.lock'", "'src/**'", "'crates/**'", "'std/**'", "'guide/**'",
-  "'scripts/toolchain/**'", "'scripts/build-pgo.mjs'", "'.github/workflows/vscode.yml'"]) {
+  "'scripts/toolchain/**'", "'scripts/build-pgo.mjs'", "'benchmarks/build/generate.mjs'", "'benchmarks/lsp/client.mjs'", "'examples/**'", "'tests/fixtures/**'", "'.github/workflows/vscode.yml'"]) {
   assert.ok(prebuiltKey.includes(input), `the key of the prebuilt compiler lacks ${input}`);
 }
 assert.ok(/components:[^\n]*llvm-tools/.test(vscode), 'vscode.yml must install llvm-tools for PGO builds');

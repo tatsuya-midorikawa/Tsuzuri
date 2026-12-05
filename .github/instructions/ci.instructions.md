@@ -20,7 +20,8 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   `npm run toolchain` with `TSUZURI_PREBUILT_TOOLCHAIN_BINS`, which then skips `scripts/build-pgo.mjs` (`TSUZURI_PGO=1`) and the launcher's
   `rustc` (G49, PB25). The key is the whole contract: the host, the hash of `rustc -vV`, `RUSTFLAGS` and the runner image version, and `hashFiles` of every
   input of the two builds (`Cargo.*`, `src/**`, `crates/**`, `std/**` and `guide/**`, which the compiler embeds,
-  `scripts/toolchain/**`, `scripts/build-pgo.mjs`, the workflow itself). Never give it `restore-keys`: an inexact hit would bundle a compiler of
+  `scripts/toolchain/**`, `scripts/build-pgo.mjs` and its training inputs in `benchmarks/`, `examples/**` and
+  `tests/fixtures/**`, the workflow itself). Never give it `restore-keys`: an inexact hit would bundle a compiler of
   other sources. A new input of the build (another embedded directory, a build script, a flag) goes into the key in
   the same change; `tests/platforms.mjs` checks the inputs it knows. Only the two binaries are cached: the handbook, the
   licenses, the prebuilt runtime, the bundle manifest, `--verify` and every test run each time, and a `vsc-v*` tag builds
