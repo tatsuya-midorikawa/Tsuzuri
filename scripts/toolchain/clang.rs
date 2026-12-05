@@ -189,6 +189,11 @@ pub fn compiles_ir(text: &str) -> bool {
 /// W37: the arguments that make Zig's Debug-mode UBSan trap, with the same checks it has by default.
 pub const UBSAN_TRAP: [&str; 2] = ["-fsanitize-trap=undefined", "-fno-sanitize=function"];
 
+/// G51: the arguments that keep a compile-only (`-c`) `zig cc` run without `-g*` free of default
+/// DWARF/CodeView debug info and Windows `S_OBJNAME` temporary paths, matching Clang's default so
+/// bundled runtime objects are byte-for-byte reproducible across staging directories.
+pub const NO_DEBUG_INFO: [&str; 2] = ["-g0", "-s"];
+
 fn strip_response_file_prefix(argument: &OsString) -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -239,14 +244,23 @@ fn takes_separate_operand(flag: &str) -> bool {
     )
 }
 
-fn scan_ubsan_args(
+#[derive(Default)]
+struct CompileFlags {
+    compile_c: bool,
+    compile_s: bool,
+    preprocess: bool,
+    has_sanitizer: bool,
+    has_debug: bool,
+    last_opt: Option<String>,
+}
+
+fn scan_compile_args(
     arguments: &[OsString],
     base_dir: Option<&std::path::Path>,
     active: &mut Vec<PathBuf>,
     skip_next: &mut bool,
-    compile_only: &mut bool,
-    last_opt: &mut Option<String>,
-) -> bool {
+    flags: &mut CompileFlags,
+) {
     for argument in arguments {
         if let Some(rsp_path) = strip_response_file_prefix(argument)
             && active.len() < 16
@@ -266,18 +280,8 @@ fn scan_ubsan_args(
             if let Ok(contents) = fs::read_to_string(&resolved) {
                 active.push(canonical);
                 let tokens = parse_rsp_tokens(&contents);
-                let ok = scan_ubsan_args(
-                    &tokens,
-                    resolved.parent(),
-                    active,
-                    skip_next,
-                    compile_only,
-                    last_opt,
-                );
+                scan_compile_args(&tokens, resolved.parent(), active, skip_next, flags);
                 active.pop();
-                if !ok {
-                    return false;
-                }
                 continue;
             }
         }
@@ -293,15 +297,19 @@ fn scan_ubsan_args(
             continue;
         }
         if text.starts_with("-fsanitize") || text.starts_with("-fno-sanitize") {
-            return false;
-        }
-        if text == "-c" || text == "-S" {
-            *compile_only = true;
+            flags.has_sanitizer = true;
+        } else if text.starts_with("-g") {
+            flags.has_debug = true;
+        } else if text == "-c" {
+            flags.compile_c = true;
+        } else if text == "-S" {
+            flags.compile_s = true;
+        } else if text == "-E" {
+            flags.preprocess = true;
         } else if text.starts_with("-O") {
-            *last_opt = Some(text.to_owned());
+            flags.last_opt = Some(text.to_owned());
         }
     }
-    true
 }
 
 /// W37: whether a `zig cc` run with these arguments compiles C with the UBSan that Zig turns on at
@@ -313,19 +321,24 @@ fn scan_ubsan_args(
 pub fn ubsan_trap(arguments: &[OsString]) -> bool {
     let mut active = Vec::new();
     let mut skip_next = false;
-    let mut compile_only = false;
-    let mut last_opt = None;
-    if !scan_ubsan_args(
-        arguments,
-        None,
-        &mut active,
-        &mut skip_next,
-        &mut compile_only,
-        &mut last_opt,
-    ) {
-        return false;
-    }
-    compile_only && matches!(last_opt.as_deref(), None | Some("-O0" | "-Og" | "-O"))
+    let mut flags = CompileFlags::default();
+    scan_compile_args(arguments, None, &mut active, &mut skip_next, &mut flags);
+    !flags.has_sanitizer
+        && (flags.compile_c || flags.compile_s)
+        && matches!(flags.last_opt.as_deref(), None | Some("-O0" | "-Og" | "-O"))
+}
+
+/// G51: whether a `zig cc` run with these arguments is an object compile (`-c`, not `-E` or link)
+/// that did not pass any `-g*` debug flag. Unlike Clang, `zig cc` enables full DWARF/CodeView
+/// debug info by default at every optimization level (embedding working-directory and toolchain
+/// paths) and records a random Zig cache temporary path in Windows `S_OBJNAME`. Passing
+/// `NO_DEBUG_INFO` (`-g0 -s`) matches Clang's default without affecting link runs or `-g` builds.
+pub fn no_debug_info(arguments: &[OsString]) -> bool {
+    let mut active = Vec::new();
+    let mut skip_next = false;
+    let mut flags = CompileFlags::default();
+    scan_compile_args(arguments, None, &mut active, &mut skip_next, &mut flags);
+    flags.compile_c && !flags.compile_s && !flags.preprocess && !flags.has_debug
 }
 
 fn main() -> ExitCode {
@@ -544,6 +557,9 @@ fn main() -> ExitCode {
         command.args(["cc", "-target", &zig_target]);
         if ubsan_trap(&arguments) {
             command.args(UBSAN_TRAP);
+        }
+        if no_debug_info(&arguments) {
+            command.args(NO_DEBUG_INFO);
         }
         command
     };

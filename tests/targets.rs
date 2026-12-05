@@ -725,6 +725,95 @@ fn the_bundled_launcher_keeps_linker_arguments_out_of_the_ir_compile() {
 }
 
 #[test]
+fn the_bundled_launcher_omits_default_zig_debug_info() {
+    use std::ffi::OsString;
+
+    assert_eq!(shim::NO_DEBUG_INFO, ["-g0", "-s"]);
+
+    let cases: &[(&[&str], bool)] = &[
+        (&["-c", "a.c"], true),
+        (&["-O0", "-c", "a.c"], true),
+        (&["-O1", "-c", "a.c"], true),
+        (&["-O2", "-c", "a.c"], true),
+        (&["-O3", "-c", "a.c"], true),
+        (&["-Os", "-c", "a.c"], true),
+        (&["-Oz", "-c", "a.c"], true),
+        (&["-c", "a.c", "-Wl,-g"], true),
+        (&["-c", "a.c", "-o", "-g"], true),
+        (&["-c", "a.c", "-I", "-g"], true),
+        (&["-c", "a.c", "-DMSG=-g"], true),
+        (&["-c", "-g", "a.c"], false),
+        (&["-c", "-g0", "a.c"], false),
+        (&["-c", "-g1", "a.c"], false),
+        (&["-c", "-g2", "a.c"], false),
+        (&["-c", "-g3", "a.c"], false),
+        (&["-c", "-gdwarf-4", "a.c"], false),
+        (&["-c", "-gcodeview", "a.c"], false),
+        (&["-c", "-ggdb", "a.c"], false),
+        (&["-c", "-glldb", "a.c"], false),
+        (&["-c", "-gline-tables-only", "a.c"], false),
+        (&["-O2", "-g", "-c", "a.c"], false),
+        (&["-S", "a.c"], false),
+        (&["-c", "-S", "a.c"], false),
+        (&["-S", "-emit-llvm", "a.c"], false),
+        (&["-E", "a.c"], false),
+        (&["-c", "-E", "a.c"], false),
+        (&["-dM", "-E", "-x", "c", "-"], false),
+        (&["--version"], false),
+        (&["-O0", "a.o", "-o", "a.exe"], false),
+        (&["-O2", "a.c", "-o", "a.exe"], false),
+    ];
+    for (arguments, expected) in cases {
+        let os_args: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+        assert_eq!(shim::no_debug_info(&os_args), *expected, "{arguments:?}");
+    }
+
+    let rsp_dir = scratch("debug_info_rsp");
+    let write_rsp = |name: &str, body: &str| {
+        let path = rsp_dir.join(name);
+        fs::write(&path, body).unwrap();
+        let mut arg = OsString::from("@");
+        arg.push(&path);
+        arg
+    };
+    let compile_rsp = write_rsp("compile.rsp", "-c\n");
+    let debug_rsp = write_rsp("debug.rsp", "-g\n");
+    let preprocess_rsp = write_rsp("preprocess.rsp", "-E\n");
+    let quoted_rsp = write_rsp("quoted.rsp", "-c -DMSG=\"hello -g world\" a.c\n");
+    let _inner_rsp = write_rsp("inner.rsp", "-gdwarf-4\n");
+    let outer_rsp = write_rsp("outer.rsp", "@inner.rsp\n");
+    let cycle_rsp = write_rsp("cycle.rsp", "@cycle.rsp @cycle.rsp\n");
+
+    assert!(shim::no_debug_info(&[
+        compile_rsp.clone(),
+        OsString::from("a.c")
+    ]));
+    assert!(!shim::no_debug_info(&[
+        compile_rsp.clone(),
+        debug_rsp,
+        OsString::from("a.c"),
+    ]));
+    assert!(!shim::no_debug_info(&[
+        compile_rsp.clone(),
+        preprocess_rsp,
+        OsString::from("a.c"),
+    ]));
+    assert!(shim::no_debug_info(&[quoted_rsp]));
+    assert!(!shim::no_debug_info(&[
+        compile_rsp.clone(),
+        outer_rsp,
+        OsString::from("a.c"),
+    ]));
+    assert!(shim::no_debug_info(&[
+        compile_rsp,
+        cycle_rsp,
+        OsString::from("a.c"),
+    ]));
+
+    fs::remove_dir_all(rsp_dir).unwrap();
+}
+
+#[test]
 fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     use std::ffi::OsString;
     let clang_bin = std::env::var_os("TSUZURI_CLANG")
