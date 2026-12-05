@@ -1610,6 +1610,8 @@ struct Mapper<'m> {
     model: &'m Model,
     /// The modules of the protocols that a class with the same name in the module renames.
     protocol_names: BTreeMap<String, (String, String)>,
+    /// The one declaration that owns each Tsuzuri type name of a module (`type_owners`).
+    owners: BTreeMap<(String, String), (RefKind, String)>,
 }
 
 impl<'m> Mapper<'m> {
@@ -1627,10 +1629,118 @@ impl<'m> Mapper<'m> {
             };
             protocol_names.insert(name.clone(), (protocol.source.module.clone(), tsuzuri));
         }
-        Self {
+        let mut mapper = Self {
             model,
             protocol_names,
+            owners: BTreeMap::new(),
+        };
+        mapper.owners = mapper.type_owners();
+        mapper
+    }
+
+    /// Who owns each type name of each module, decided over the whole model before any signature
+    /// is mapped: classes, then protocols, records, CF types (and their `Owned` records), enums, and
+    /// scalar typedefs, each in key order. A declaration whose name another one owns is not
+    /// generated, and a signature that names it is skipped, so no reference binds to the wrong type.
+    fn type_owners(&self) -> BTreeMap<(String, String), (RefKind, String)> {
+        let model = self.model;
+        let mut owners = BTreeMap::new();
+        let mut claim = |module: &str, name: String, kind: RefKind, key: &str| {
+            owners
+                .entry((module.to_owned(), name))
+                .or_insert_with(|| (kind, key.to_owned()));
+        };
+        for (name, class) in &model.classes {
+            if class.source.written() && !name.starts_with('_') {
+                claim(
+                    &class.source.module,
+                    class_type_name(name),
+                    RefKind::Class,
+                    name,
+                );
+            }
         }
+        for (name, (module, tsuzuri)) in &self.protocol_names {
+            if !name.starts_with('_') {
+                claim(module, tsuzuri.clone(), RefKind::Protocol, name);
+            }
+        }
+        for (tag, record) in &model.records {
+            if record.source.written() && !record.bridged && record.fields.is_some() {
+                claim(
+                    &record.source.module,
+                    type_name(pascal_case(tag)),
+                    RefKind::Record,
+                    tag,
+                );
+            }
+        }
+        for (tag, record) in &model.records {
+            if record.source.written() && record.bridged {
+                let name = type_name(pascal_case(tag));
+                claim(
+                    &record.source.module,
+                    format!("Owned{name}"),
+                    RefKind::Cf,
+                    tag,
+                );
+                claim(&record.source.module, name, RefKind::Cf, tag);
+            }
+        }
+        for (key, definition) in &model.enums {
+            if definition.source.written() && definition.named {
+                claim(
+                    &definition.source.module,
+                    type_name(pascal_case(key)),
+                    RefKind::Enum,
+                    key,
+                );
+            }
+        }
+        for (name, typedef) in &model.typedefs {
+            if !typedef.source.written() || typedef.layout_attribute {
+                continue;
+            }
+            let Some(target) = parse_type(&typedef.ty) else {
+                continue;
+            };
+            // The enum or struct of the same name, and a CF type, are the declarations themselves.
+            let alias = match &target.base {
+                Base::Enum(tag) => tag != name,
+                Base::Struct(_) => false,
+                _ => self.cf_struct(&target, 0).is_none(),
+            };
+            if alias && matches!(self.scalar(&target, 0), Some(scalar) if scalar != "bool") {
+                claim(
+                    &typedef.source.module,
+                    type_name(pascal_case(name)),
+                    RefKind::Alias,
+                    name,
+                );
+            }
+        }
+        owners
+    }
+
+    /// Whether `(kind, key)` owns the type name `name` of `module`.
+    fn owns(&self, module: &str, name: &str, kind: RefKind, key: &str) -> bool {
+        self.owners
+            .get(&(module.to_owned(), name.to_owned()))
+            .is_some_and(|(owner, owner_key)| *owner == kind && owner_key == key)
+    }
+
+    fn named(&self, kind: RefKind, key: &str, module: &str, name: String) -> Result<Tz, Skip> {
+        if !self.owns(module, &name, kind, key) {
+            return Err(format!(
+                "type name '{name}' of '{key}' is taken by another declaration in module '{module}'"
+            ));
+        }
+        Ok(Tz::Named {
+            kind,
+            key: key.to_owned(),
+            module: module.to_owned(),
+            name,
+        })
     }
 
     fn class_type(&self, name: &str) -> Result<Tz, Skip> {
@@ -1641,12 +1751,12 @@ impl<'m> Mapper<'m> {
         if name.starts_with('_') {
             return Err(format!("class '{name}' has a private name"));
         }
-        Ok(Tz::Named {
-            kind: RefKind::Class,
-            key: name.to_owned(),
-            module: class.source.module.clone(),
-            name: class_type_name(name),
-        })
+        self.named(
+            RefKind::Class,
+            name,
+            &class.source.module,
+            class_type_name(name),
+        )
     }
 
     fn protocol_type(&self, name: &str) -> Option<Tz> {
@@ -1654,12 +1764,8 @@ impl<'m> Mapper<'m> {
         if name.starts_with('_') {
             return None;
         }
-        Some(Tz::Named {
-            kind: RefKind::Protocol,
-            key: name.to_owned(),
-            module: module.clone(),
-            name: tsuzuri.clone(),
-        })
+        self.named(RefKind::Protocol, name, module, tsuzuri.clone())
+            .ok()
     }
 
     fn object(&self, value: Tz, quals: Quals, position: Pos) -> Result<Tz, Skip> {
@@ -1722,14 +1828,14 @@ impl<'m> Mapper<'m> {
         }
     }
 
-    fn cf_type(&self, tag: &str) -> Tz {
+    fn cf_type(&self, tag: &str) -> Result<Tz, Skip> {
         let record = &self.model.records[tag];
-        Tz::Named {
-            kind: RefKind::Cf,
-            key: tag.to_owned(),
-            module: record.source.module.clone(),
-            name: type_name(pascal_case(tag)),
-        }
+        self.named(
+            RefKind::Cf,
+            tag,
+            &record.source.module,
+            type_name(pascal_case(tag)),
+        )
     }
 
     /// The scalar a type resolves to through typedefs and enums, if any.
@@ -1787,12 +1893,12 @@ impl<'m> Mapper<'m> {
         if !definition.source.written() {
             return Ok(Tz::Prim(scalar));
         }
-        Ok(Tz::Named {
-            kind: RefKind::Enum,
-            key: key.to_owned(),
-            module: definition.source.module.clone(),
-            name: type_name(pascal_case(name)),
-        })
+        self.named(
+            RefKind::Enum,
+            key,
+            &definition.source.module,
+            type_name(pascal_case(name)),
+        )
     }
 
     fn record_type(&self, tag: &str) -> Result<Tz, Skip> {
@@ -1805,12 +1911,12 @@ impl<'m> Mapper<'m> {
             return Err(format!("struct '{tag}' is outside the frameworks read"));
         }
         self.record_fields(record, 0)?;
-        Ok(Tz::Named {
-            kind: RefKind::Record,
-            key: tag.to_owned(),
-            module: record.source.module.clone(),
-            name: type_name(pascal_case(tag)),
-        })
+        self.named(
+            RefKind::Record,
+            tag,
+            &record.source.module,
+            type_name(pascal_case(tag)),
+        )
     }
 
     fn record_fields(&self, record: &Record, depth: usize) -> Result<Vec<(String, Tz)>, Skip> {
@@ -1913,9 +2019,9 @@ impl<'m> Mapper<'m> {
                     let quals = target.quals.merge(ty.quals);
                     return match position {
                         Pos::BlockParam | Pos::BlockResult => {
-                            Self::block_value(self.cf_type(&tag), quals, position)
+                            Self::block_value(self.cf_type(&tag)?, quals, position)
                         }
-                        _ => Ok(wrap_nullable(self.cf_type(&tag), quals)),
+                        _ => Ok(wrap_nullable(self.cf_type(&tag)?, quals)),
                     };
                 }
                 match &target.base {
@@ -1930,12 +2036,12 @@ impl<'m> Mapper<'m> {
                     Base::Enum(tag) => {
                         // `typedef enum Tag Name;`: the alias `Name`, whose closure brings the enum.
                         self.enum_type(tag, tag)?;
-                        let alias = Tz::Named {
-                            kind: RefKind::Alias,
-                            key: name.clone(),
-                            module: typedef.source.module.clone(),
-                            name: type_name(pascal_case(name)),
-                        };
+                        let alias = self.named(
+                            RefKind::Alias,
+                            name,
+                            &typedef.source.module,
+                            type_name(pascal_case(name)),
+                        )?;
                         return self.alias_at(alias, position);
                     }
                     Base::Struct(tag) => return self.struct_at(tag, position),
@@ -1945,12 +2051,12 @@ impl<'m> Mapper<'m> {
                     if scalar == "bool" || !typedef.source.written() {
                         return self.scalar_at(scalar, position);
                     }
-                    let alias = Tz::Named {
-                        kind: RefKind::Alias,
-                        key: name.clone(),
-                        module: typedef.source.module.clone(),
-                        name: type_name(pascal_case(name)),
-                    };
+                    let alias = self.named(
+                        RefKind::Alias,
+                        name,
+                        &typedef.source.module,
+                        type_name(pascal_case(name)),
+                    )?;
                     return self.alias_at(alias, position);
                 }
                 let merged = QType {
@@ -2091,9 +2197,9 @@ impl<'m> Mapper<'m> {
             return match position {
                 Pos::Field => Err("CF type field".into()),
                 Pos::BlockParam | Pos::BlockResult => {
-                    Self::block_value(self.cf_type(&tag), ty.quals, position)
+                    Self::block_value(self.cf_type(&tag)?, ty.quals, position)
                 }
-                _ => Ok(wrap_nullable(self.cf_type(&tag), ty.quals)),
+                _ => Ok(wrap_nullable(self.cf_type(&tag)?, ty.quals)),
             };
         }
         // A pointer to an object pointer: the out-parameter of M23.
@@ -3289,7 +3395,12 @@ impl<'m> Renderer<'m> {
         ancestors(self.model, class).into_iter().find(|ancestor| {
             self.plan.classes.contains(&ancestor.name)
                 && !self.unavailable_classes.contains(&ancestor.name)
-                && !ancestor.name.starts_with('_')
+                && self.mapper.owns(
+                    &ancestor.source.module,
+                    &class_type_name(&ancestor.name),
+                    RefKind::Class,
+                    &ancestor.name,
+                )
         })
     }
 
@@ -3448,7 +3559,7 @@ impl<'m> Renderer<'m> {
             return;
         }
         let tsuzuri = class_type_name(name);
-        if !self.module(&module).types_taken.insert(tsuzuri.clone()) {
+        if !self.mapper.owns(&module, &tsuzuri, RefKind::Class, name) {
             self.skip(name.to_owned(), "name collision".into(), &class.position);
             let line = skipped_line("", name, "name collision");
             self.module(&module)
@@ -3573,10 +3684,23 @@ impl<'m> Renderer<'m> {
             Some("unavailable on macOS".to_owned())
         } else if category_name.starts_with('_') || class_name.starts_with('_') {
             Some("private name".to_owned())
-        } else if !self
-            .module(&module)
-            .types_taken
-            .insert(type_name(category_name.clone()))
+        } else if !self.mapper.owns(
+            &self.model.classes[class_name].source.module,
+            &class_type_name(class_name),
+            RefKind::Class,
+            class_name,
+        ) {
+            Some(format!(
+                "class '{class_name}' is not generated: name collision"
+            ))
+        } else if self
+            .mapper
+            .owners
+            .contains_key(&(module.clone(), type_name(category_name.clone())))
+            || !self
+                .module(&module)
+                .types_taken
+                .insert(type_name(category_name.clone()))
         {
             Some("name collision".to_owned())
         } else {
@@ -3640,12 +3764,17 @@ impl<'m> Renderer<'m> {
         let protocol = &self.model.protocols[name];
         let module = protocol.source.module.clone();
         let Some(Tz::Named { name: tsuzuri, .. }) = self.mapper.protocol_type(name) else {
+            let reason = if name.starts_with('_') {
+                "private name"
+            } else {
+                "name collision"
+            };
             self.skip(
                 format!("@protocol {name}"),
-                "private name".into(),
+                reason.into(),
                 &protocol.position,
             );
-            let line = skipped_line("", &format!("@protocol {name}"), "private name");
+            let line = skipped_line("", &format!("@protocol {name}"), reason);
             self.module(&module).protocols.push((name.to_owned(), line));
             return;
         };
@@ -3942,7 +4071,7 @@ impl<'m> Renderer<'m> {
         let module = definition.source.module.clone();
         let tsuzuri = type_name(pascal_case(key));
         let line = match self.mapper.enum_scalar(key) {
-            Some(scalar) if self.module(&module).types_taken.insert(tsuzuri.clone()) => {
+            Some(scalar) if self.mapper.owns(&module, &tsuzuri, RefKind::Enum, key) => {
                 format!("type {tsuzuri} = {scalar}")
             }
             Some(_) => {
@@ -3988,7 +4117,7 @@ impl<'m> Renderer<'m> {
                     skipped_line("", name, reason)
                 }
                 Some(scalar) => {
-                    if self.module(&module).types_taken.insert(tsuzuri.clone()) {
+                    if self.mapper.owns(&module, &tsuzuri, RefKind::Alias, name) {
                         format!("type {tsuzuri} = {scalar}")
                     } else {
                         self.skip(name.to_owned(), "name collision".into(), &typedef.position);
@@ -4010,7 +4139,7 @@ impl<'m> Renderer<'m> {
         let module = record.source.module.clone();
         let tsuzuri = type_name(pascal_case(tag));
         let line = match self.mapper.record_fields(record, 0) {
-            Ok(fields) if self.module(&module).types_taken.insert(tsuzuri.clone()) => {
+            Ok(fields) if self.mapper.owns(&module, &tsuzuri, RefKind::Record, tag) => {
                 let fields: Vec<String> = fields
                     .iter()
                     .map(|(field, ty)| {
@@ -4041,12 +4170,9 @@ impl<'m> Renderer<'m> {
         let tsuzuri = type_name(pascal_case(tag));
         let owned = format!("Owned{tsuzuri}");
         let release = value_name(format!("cf_release_{}", objc_snake_case(&tsuzuri)));
-        let free = {
-            let out = self.module(&module);
-            out.types_taken.insert(tsuzuri.clone())
-                && out.types_taken.insert(owned.clone())
-                && out.values_taken.insert(release.clone())
-        };
+        let free = self.mapper.owns(&module, &tsuzuri, RefKind::Cf, tag)
+            && self.mapper.owns(&module, &owned, RefKind::Cf, tag)
+            && self.module(&module).values_taken.insert(release.clone());
         let line = if free {
             format!(
                 "extern type copy {tsuzuri}\nrecord {owned} {{ handle: {tsuzuri} }}\n@link(framework = \"CoreFoundation\")\nextern \"CFRelease\" def {release} :: {tsuzuri} -> unit\ninstance Drop<{owned}> {{ fn drop value = {{ let _ = {release} (value.handle); () }} }}"

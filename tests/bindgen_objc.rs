@@ -1784,6 +1784,43 @@ fn continued_lines_stay_comments_and_pragmas() {
     );
 }
 
+#[test]
+fn type_name_collisions_reject_every_dependent() {
+    let mut elements = fixture();
+    elements.push(record("TzItem", &[("value", "int")]));
+    elements.push(record("tz_item", &[("value", "double")]));
+    elements.push(function(
+        "TzUseItem",
+        "void (struct TzItem)",
+        &["struct TzItem"],
+    ));
+    elements.push(function(
+        "TzUseOther",
+        "void (struct tz_item)",
+        &["struct tz_item"],
+    ));
+    // A struct with the name of a class: the class keeps the name.
+    elements.push(record("TzWindow", &[("width", "int")]));
+    elements.push(function("TzWindowSize", "struct TzWindow (void)", &[]));
+    let generated = generate_with(
+        &build(&elements),
+        "TzUseItem\nTzUseOther\ntz_item\nTzWindowSize\nTzWindow\n",
+        &BTreeMap::new(),
+    );
+    let fixture = &generated.files["Fixture.tz"];
+    for line in [
+        "@c_layout\nrecord TzItem { value: i32 }",
+        "extern \"TzUseItem\" def tz_use_item :: TzItem -> unit",
+        "// skipped tz_item: name collision",
+        "// skipped TzUseOther: type name 'TzItem' of 'tz_item' is taken by another declaration in module 'Fixture'",
+        "// skipped TzWindowSize: type name 'TzWindow' of 'TzWindow' is taken by another declaration in module 'Fixture'",
+        "extern class main TzWindow : TzResponder",
+    ] {
+        assert!(fixture.contains(line), "no '{line}' in\n{fixture}");
+    }
+    assert!(!fixture.contains("record TzWindow"), "{fixture}");
+}
+
 // ---------------------------------------------------------------------------
 // Output
 
