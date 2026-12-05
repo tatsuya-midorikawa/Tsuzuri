@@ -7,7 +7,7 @@
 | 規模 | S（`vsc/src/test/extension.test.ts` の G40 D4 の段。原因が拡張の側にあった場合は別に見積もる） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G43](G43-reroot-during-recursive-delete.md)（検証中にこの失敗を見つけたチケット）, [G40](G40-fallback-root-client.md)（この検査を足したチケット）, [G55](G55-vsc-integration-document-closed-on-windows.md)（統合テストが保持した文書が閉じられる別の事象）, [G58](../G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)（同じ統合テストの別の待ちの失敗）, [G61](G61-vsc-integration-nested-folder-watch-race-on-linux.md)（同じ段の別の待ちの失敗） |
+| 関連 | [G43](G43-reroot-during-recursive-delete.md)（検証中にこの失敗を見つけたチケット）, [G40](G40-fallback-root-client.md)（この検査を足したチケット）, [G55](G55-vsc-integration-document-closed-on-windows.md)（統合テストが保持した文書が閉じられる別の事象）, [G58](G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)（同じ統合テストの別の待ちの失敗）, [G61](G61-vsc-integration-nested-folder-watch-race-on-linux.md)（同じ段の別の待ちの失敗） |
 | 状態 | done（2026-12-05。統合テストの `opened` は、ファイルをプレビューでないエディターで開く。VS Code は、キーボードのフォーカスを持つエディターがないとき、次に開いたファイルでプレビューのエディターを置き換え、文書が閉じていた） |
 | 起票 | 2026-12-04（G43 の検証で、統合テストの 6 つ目の段までを手元で 63 回繰り返して観測。`origin/main` の `7e8cc58e`、macOS arm64（Apple M1 Max）、VS Code 1.103.2、Node.js 20.19.6） |
 | 承認 | 不要（テストの直し。拡張の振る舞いを変えるときは `vsc/Development.md`・`vsc/CHANGELOG.md` に記録する） |
@@ -106,4 +106,4 @@
 ## 対象外
 
 - 上限を延ばすだけの直し（5 秒後も状態は変わらなかった）。
-- `Timed out: create notification of g42-delayed-1`（[G58](../G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)）。
+- `Timed out: create notification of g42-delayed-1`（[G58](G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)）。

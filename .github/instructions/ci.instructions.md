@@ -76,11 +76,13 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   of the document while it is open does not renew that time, and `save()` of the closed object fails with
   `Document has been closed` (G55: `windows-2022` is the only host that takes three minutes to get there). Keep the URI and
   take the document from it at each use (`replaceText` and `save` in `vsc/src/test/extension.test.ts`).
-- A VS Code integration test that waits for an event below a folder it creates inside another new folder must create
-  each level after the watcher reported the one above (`createWatched` in `vsc/src/test/extension.test.ts`). On Linux the
-  watcher (`@parcel/watcher`, inotify) starts watching a new folder when it handles that folder's creation event, and it
-  does not list the folder's contents, so a folder created inside it before that is never watched (G61:
-  `mkdir -p extra/demo` missed the deletion of `demo/Main.tz` in a third of the runs under load).
+- A VS Code integration test that waits for an event on a file or folder it creates inside a new folder must create
+  each folder level and wait for the watcher to report it before creating anything inside (`createWatched` in
+  `vsc/src/test/extension.test.ts`). On Linux the watcher (`@parcel/watcher`, inotify) starts watching a new folder when
+  it handles that folder's creation event, and it does not list the folder's contents, so a file or subfolder created
+  inside it before that is never watched or reported (G61: `mkdir -p extra/demo` missed the deletion of `demo/Main.tz`
+  in a third of the runs under load; G58: `mkdir(g42-delayed-1)` immediately followed by `writeFile(Main.tz)` missed the
+  file's creation event on Linux arm64).
 - A VS Code integration test that needs a document to stay open (the extension takes the roots of its language servers
   and tests from the open documents) must show it in an editor that is not a preview (`opened` in
   `vsc/src/test/extension.test.ts`). `vscode.open` opens a preview, and VS Code keeps it when the next file opens only if

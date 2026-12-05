@@ -51,7 +51,7 @@
 ## 対象外
 
 - 統合テストに再試行を足すこと（原因が分からないまま失敗を隠さない）。
-- `Document has been closed`（G55 で対応済み）と `Timed out: create notification of g42-delayed-1`（[G58](G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)）。
+- `Document has been closed`（G55 で対応済み）と `Timed out: create notification of g42-delayed-1`（[G58](_completed/G58-vsc-integration-create-notification-timeout-on-linux-arm64.md)）。
 
 ## 再実行の記録
 
