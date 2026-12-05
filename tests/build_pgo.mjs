@@ -78,6 +78,13 @@ test('encodedRustflags preserves existing RUSTFLAGS and paths with spaces via 0x
     '-Cprofile-use=/tmp/with space/merged.profdata',
     '-Cllvm-args=-pgo-warn-missing-function',
   ]);
+
+  const fromEmptyEncoded = encodedRustflags(
+    { CARGO_ENCODED_RUSTFLAGS: '', RUSTFLAGS: '-C target-cpu=native' },
+    ['-Cprofile-generate=/tmp/pgo'],
+  );
+  assert.equal(fromEmptyEncoded.RUSTFLAGS, undefined);
+  assert.deepEqual(fromEmptyEncoded.CARGO_ENCODED_RUSTFLAGS.split('\x1f'), ['-Cprofile-generate=/tmp/pgo']);
 });
 
 test('applyLtoEnv configures release LTO settings without mutating input env', () => {

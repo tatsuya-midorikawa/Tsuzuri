@@ -97,7 +97,7 @@ export function hasFastBackend(features) {
 export function encodedRustflags(baseEnv, extraFlags) {
   const env = { ...baseEnv };
   let existing = [];
-  if (env.CARGO_ENCODED_RUSTFLAGS) {
+  if (env.CARGO_ENCODED_RUSTFLAGS !== undefined) {
     existing = env.CARGO_ENCODED_RUSTFLAGS.split('\x1f').filter(Boolean);
   } else if (env.RUSTFLAGS) {
     existing = env.RUSTFLAGS.trim().split(/\s+/).filter(Boolean);
