@@ -256,7 +256,7 @@ clang -extract-api --product-name=NAME -x objective-c-header -fobjc-arc -target 
 ```
 
    - 読むのは各記号の `identifier.precise`（USR）と、`domain` が `macos` の `availability`（`introduced`・`deprecated`・`obsoleted`・`isUnconditionallyUnavailable`）だけ。模型の宣言から USR を作って照合する（`c:objc(cs)Name`・`c:objc(pl)Name`・`c:@F@name`・`c:@name`・`c:objc(cs)Class(im)sel`・`(cm)sel`。プロパティの暗黙の accessor はプロパティの `(py)name`・`(cpy)name`、プロトコルのメンバーは `c:objc(pl)Name(im)sel`）。照合できない宣言は availability なし。
-3. **Swift の注釈の引数**: `SwiftAttrAttr` の `range` の `spellingLoc` の始まりから終わり（`offset + tokLen`）までのバイトを、SDK の中の実在のファイル（256 MiB まで）から読む。`swift_attr("@MainActor")`・`swift_attr("@Sendable")`（`__swift_attr__` も）だけを受け、ほかの文字列・`<scratch space>`・読めない範囲は「注釈なし」。
+3. **Swift の注釈の引数**: `SwiftAttrAttr` の `range` の `spellingLoc` の始まりから終わり（`offset + tokLen`）までのバイトを、SDK の中の実在のファイル（256 MiB まで）から読む。`swift_attr("@MainActor")`・`swift_attr("@Sendable")`（`__swift_attr__` も）と、macOS 15 以前の SDK の `NS_SWIFT_UI_ACTOR` の綴りの `swift_attr("@UIActor")`（Swift の Clang importer と同じく `@MainActor`）だけを受け、ほかの文字列・`<scratch space>`・読めない範囲は「注釈なし」。
 4. **プロトコルの `@optional`**（D14。2026-12-04 に承認）: D14 の字句の走査。使うのは、プロトコルを出すとき（M03）と、採用したプロトコルの required のメンバーをクラスに混ぜるとき。
 
 ### Phase 1: 3. API の一覧（`--api`）と閉包
@@ -616,6 +616,10 @@ extern class NSWindow : NSResponder {
 - 1 回目（Copilot、9 件。すべて採用）: C の関数の `ns_consumed`・`cf_consumed` の引数を省く（メソッドの `cf_consumed` も）。配置を変えうる属性を持つ enum・typedef を受けない（C の経路の `HARMLESS_ATTRIBUTES` と同じ考え）。暗黙の列挙子の値を前の値 + 1 で求める（列挙子は継承した availability の属性を子に持ちうるので、属性でない子を初期化子とする。初期化子の値が無いものは不明のまま）。Block の結果の明示の `NS_RETURNS_RETAINED` を `@returns_retained` に写す。一覧に書いた struct・CF・ほかの typedef への typedef が、その定義を閉包に入れる。省いたメンバー（コメント）が派生の宣言し直しを消さない。派生の `catch` を、派生の名前の呼び出しが実際に使う基底の宣言（同じ型の宣言し直しで最も遠い、本体のある祖先のもの）に当てる。D14 の走査で、ブロック注釈の後の前処理の行を見落とさない（注釈は前処理では空白で、改行を含めば行の始まり）。
 - 2 回目（Copilot、6 件。すべて採用）: `objc_method_family` で族を変えたメソッドを省く（M01・M02 はセレクターの族で所有を決めるので、写すと所有を取り違える）。Block を返す C の関数の綴り（`void (^(void))(void)`）を、関数自身の引数の並びを外して読む。名前を変えると重なる field を持つ struct を省く。Block の結果の `SEL`・`Class`・CF の型を省く（M04 は `unit`・数・`bool` だけ）。メンバーの一覧の項目（`+[NSWindow alloc]`）が基底で宣言されたメンバーを名指すときは、その基底の宣言を出し（`catch` もそこに当てる）、名指したクラスも宣言する。D14 の走査で、`//` 注釈と `#pragma` の行の継続（`\` と LF・CRLF）を扱う。
 - 3 回目（Copilot、1 件。採用）: 同じモジュールで 2 つの宣言が同じ Tsuzuri の型名になるとき（`struct TzItem` と `struct tz_item`、クラスと同名の struct）、後の宣言を省いても署名が先の宣言に結び付いていた。型名の持ち主を、署名を写す前に模型の全体で決め（クラス、プロトコル、struct、CF の型と `Owned…`、enum、スカラーの型別名の順、同じ種類はキーのバイト順。`Mapper::type_owners`）、持ち主でない宣言と、それを参照する署名・基底・カテゴリーをすべて省くようにした（一覧に依らない）。AppKit の一覧の生成物は変わらなかった。
+
+### CI（PR #218）で直した点
+
+- `targets (darwin-arm64, suites)` の `node tests/bindgen_objc.mjs` が、ランナーの SDK（macosx15.5、Homebrew clang 21.1.8）で `TzResponder`・`TzThing` を `main` にしなかった。macOS 15 以前の SDK は `NS_SWIFT_UI_ACTOR` を `swift_attr("@UIActor")` と書く（手元の SDK 26.5・27.2 は `NS_SWIFT_MAIN_ACTOR` の `swift_attr("@MainActor")`）。Swift の Clang importer は両方を `@MainActor` とするので、`swift_attr_at` も `"@UIActor"` を `@MainActor` として読むようにした（`reads_swift_attr_spelling` に追記）。
 
 ### 更新した文書
 

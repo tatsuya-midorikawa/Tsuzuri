@@ -428,8 +428,9 @@ pub enum SwiftAttr {
 }
 
 /// Reads `swift_attr("@MainActor")` or `swift_attr("@Sendable")` (also spelled `__swift_attr__`)
-/// from `text[begin..end]`. Any other string, a range outside the text, and a range that does not
-/// hold exactly that spelling are "no annotation".
+/// from `text[begin..end]`. `"@UIActor"`, the spelling of `NS_SWIFT_UI_ACTOR` up to the macOS 15
+/// SDK, is `@MainActor`, as in Swift's Clang importer. Any other string, a range outside the text,
+/// and a range that does not hold exactly that spelling are "no annotation".
 pub fn swift_attr_at(text: &[u8], begin: usize, end: usize) -> Option<SwiftAttr> {
     let spelled = std::str::from_utf8(text.get(begin..end)?).ok()?;
     let rest = spelled
@@ -438,7 +439,7 @@ pub fn swift_attr_at(text: &[u8], begin: usize, end: usize) -> Option<SwiftAttr>
         .trim_start();
     let argument = rest.strip_prefix('(')?.strip_suffix(')')?.trim();
     match argument {
-        "\"@MainActor\"" => Some(SwiftAttr::MainActor),
+        "\"@MainActor\"" | "\"@UIActor\"" => Some(SwiftAttr::MainActor),
         "\"@Sendable\"" => Some(SwiftAttr::Sendable),
         _ => None,
     }

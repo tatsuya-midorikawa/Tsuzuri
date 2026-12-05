@@ -849,6 +849,11 @@ fn reads_swift_attr_spelling() {
         swift_attr_at(b"__swift_attr__ ( \"@MainActor\" )", 0, 31),
         Some(SwiftAttr::MainActor)
     );
+    // `NS_SWIFT_UI_ACTOR` of the macOS 15 SDK and earlier.
+    assert_eq!(
+        swift_attr_at(b"swift_attr(\"@UIActor\")", 0, 22),
+        Some(SwiftAttr::MainActor)
+    );
     // Out of the text, cut short, or not the attribute.
     assert_eq!(swift_attr_at(text, text.len() - 2, text.len() + 5), None);
     assert_eq!(swift_attr_at(text, begin, end - 1), None);
