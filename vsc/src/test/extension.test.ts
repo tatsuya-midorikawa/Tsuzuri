@@ -5,20 +5,21 @@ import * as vscode from 'vscode';
 import type { activate } from '../extension';
 import { supportsDebug } from '../core';
 
-async function waitFor<Value>(description: string, value: () => Value | undefined | Promise<Value | undefined>, timeout = 30000): Promise<Value> {
+async function waitFor<Value>(description: string | (() => string), value: () => Value | undefined | Promise<Value | undefined>, timeout = 30000): Promise<Value> {
 	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
 		const result = await value();
 		if (result !== undefined) { return result; }
 		await new Promise(resolve => setTimeout(resolve, 50));
 	}
-	throw new Error(`Timed out: ${description}`);
+	const detail = typeof description === 'function' ? description() : description;
+	throw new Error(`Timed out: ${detail}`);
 }
 
 /**
  * Creates the folder `directory` and returns once the workspace's watcher reported it. On Linux, VS Code's watcher
- * (inotify) starts to watch a created folder when it handles the folder's creation, without listing the folder: a folder
- * created inside it before that is never watched, and no change below that folder is reported (G61).
+ * (inotify) starts to watch a created folder when it handles the folder's creation, without listing the folder: a
+ * file or folder created inside it before that is never watched or reported (G61, G58).
  */
 async function createWatched(directory: string): Promise<void> {
 	let reported = false;
@@ -532,7 +533,10 @@ async function runSuite(
 				await new Promise<void>(resolve => setTimeout(resolve, 25));
 			}
 		} else {
-			await waitFor(description, () => sawWrite() ? true : undefined);
+			await waitFor(
+				() => `${description} (processedCount: ${beforeCount} -> ${api.workflow.processedCount(targetPath)}, lastProcessedSize: ${api.workflow.lastProcessedSize(targetPath) ?? 'none'}, expectedBytes: ${expectedBytes})`,
+				() => sawWrite() ? true : undefined,
+			);
 		}
 		await api.workflow.ready();
 	};
@@ -562,8 +566,9 @@ async function runSuite(
 			await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
 			// Separate case: delete an already-existing sibling directory BEFORE starting the next run while holding its
 			// watcher delete notification across the run boundary, then release it after the `E1003` run and verify `E1003` stays!
+			// G58: wait for the watcher's creation event on the new folder before writing `Main.tz` inside it (Linux inotify).
 			const delayedTransient = path.join(packages, `g42-delayed-${round}`);
-			await mkdir(delayedTransient, { recursive: true });
+			await createWatched(delayedTransient);
 			const delayedMain = path.join(delayedTransient, 'Main.tz');
 			await awaitIndexedWrite(`create notification of g42-delayed-${round}`, delayedMain, async () => {
 				await writeFile(delayedMain, `def dv :: i64 = ${round}\n`);

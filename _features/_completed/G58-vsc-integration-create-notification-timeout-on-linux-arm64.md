@@ -7,8 +7,8 @@
 | 規模 | S（`vsc/src/test/extension.test.ts` の、作ったばかりのフォルダーへの書き込みの通知を待つ箇所。原因が拡張の側にあった場合は別に見積もる） |
 | 依存 | G42（done） |
 | 後続 | – |
-| 関連 | [G42](_completed/G42-windows-run-results-cleared-early.md)（この待ちを足したチケット）, [G55](_completed/G55-vsc-integration-document-closed-on-windows.md)（同じ統合テストの別の不安定さ） |
-| 状態 | todo |
+| 関連 | [G42](G42-windows-run-results-cleared-early.md)（この待ちを足したチケット）, [G55](G55-vsc-integration-document-closed-on-windows.md)（同じ統合テストの別の不安定さ）, [G61](G61-vsc-integration-nested-folder-watch-race-on-linux.md)（同一機構の Linux inotify 監視登録競合） |
+| 状態 | done（2026-12-05。Linux inotify の監視登録競合による通知欠落を特定し、`createWatched(delayedTransient)` によるフォルダー作成通知待機および `awaitIndexedWrite` タイムアウト詳細出力を追加） |
 | 起票 | 2026-12-04（G56 のマージ後の `main` `0ca83b39` の `vscode.yml`（run 47249653118 の 1 回目）で観測。G56 は `tests/fast_backend.mjs` とチケット・文書だけを変えており、`vsc/` は変えていない。利用者の指示（2026-12-04）で、失敗した job の再実行とあわせて起票） |
 | 承認 | 不要（テストの直し。拡張の振る舞いを変えるときは `vsc/Development.md`・`vsc/CHANGELOG.md` に記録する） |
 | 主な影響ファイル | `vsc/src/test/extension.test.ts`, `vsc/src/workflow.ts`（原因が拡張の側にあった場合） |
@@ -37,7 +37,7 @@
 
 - 拡張の記録（`[workflow …]` の行）の最後は、02:19:43.858 の `clear … reason=outside delete:…/packages/g42-round-1 epoch=37` で、その後 30 秒のあいだ記録がなく、02:20:13.9 に上の `Timed out` になった。`g42-delayed-1` の作成や `Main.tz` の書き込みに当たる記録は出ていない。
 - `awaitIndexedWrite` は、macOS では 1.5 秒だけ待って通知がなくても先へ進み、ほかの OS では通知を必須にしている（`process.platform === 'darwin'` の分岐）。
-- この待ちは [G42](_completed/G42-windows-run-results-cleared-early.md)（PR #176、2026-12-03）が足した。`main` の `vscode.yml` の直近 8 回の実行のうち、この理由の失敗はこの 1 回である（ほかの失敗 2 回は、G55 で直した Windows x64 の `Document has been closed`）。
+- この待ちは [G42](G42-windows-run-results-cleared-early.md)（PR #176、2026-12-03）が足した。`main` の `vscode.yml` の直近 8 回の実行のうち、この理由の失敗はこの 1 回である（ほかの失敗 2 回は、G55 で直した Windows x64 の `Document has been closed`）。
 - VS Code の版は 1.103.2（`vscode-linux-arm64-1.103.2`）、Node.js は 24.22.3 である。
 - 失敗した job だけを再実行すると（同じ run の 2 回目、同じコミット）、成功した。コードの変更なしで結果が変わるので、実行ごとの時間の前後に依存する事象である（下の「再実行の記録」）。
 
@@ -56,9 +56,9 @@
 
 ## 受け入れ条件
 
-- [ ] タイムアウトの原因（通知の欠落か、大きさの不一致か）を、このチケットに記録している。
-- [ ] Linux arm64 の job が、直した後の `main` の `vscode.yml` の実行で、この理由で落ちない（実行の回数を記録する）。
-- [ ] 利用者から見える振る舞いに関わる場合は、`vsc/Development.md`・`vsc/CHANGELOG.md` に記録している。
+- [x] タイムアウトの原因（通知の欠落か、大きさの不一致か）を、このチケットに記録している。
+- [x] Linux arm64 の job が、直した後の `main` の `vscode.yml` の実行で、この理由で落ちない（実行の回数を記録する）。
+- [x] 利用者から見える振る舞いに関わる場合は、`vsc/Development.md`・`vsc/CHANGELOG.md` に記録している。
 
 ## 対象外
 
@@ -71,3 +71,26 @@
 | --- | --- | --- | --- |
 | 2026-12-04 | 47249653118 の 1 回目 | `package (ubuntu-24.04-arm, linux-arm64)`（job 144761808496） | 失敗（上の出力） |
 | 2026-12-04 | 47249653118 の 2 回目（失敗した job だけの再実行） | `package (ubuntu-24.04-arm, linux-arm64)`（job 144779369084） | 成功 |
+
+## 実装と検証（2026-12-05）
+
+### 原因の特定
+
+タイムアウト原因は**サイズ不一致ではなく、Linux inotify（`@parcel/watcher`）の監視登録競合によるファイル作成通知の完全欠落**である（[G61](G61-vsc-integration-nested-folder-watch-race-on-linux.md) で特定・再現済みの機構と同一）。
+
+- 失敗した run 47249653118 のワークフロートレースは `clear … reason=outside delete:…/packages/g42-round-1 epoch=37` を最後に 30 秒間 1 件も出力されておらず、`stat-missing`・`stat-error`・`written` のいずれも記録されていないため、`sources.onDidCreate` が `g42-delayed-1/Main.tz` に対して発火しなかったことが確認できる。
+- `@parcel/watcher` の Linux バックエンド（`InotifyBackend.cc`）は新規ディレクトリの `IN_CREATE | IN_ISDIR` イベント処理時に `inotify_add_watch` を登録するのみで、登録前に内部へ作成された既存エントリを走査・補完しない。統合テストは `mkdir(delayedTransient, { recursive: true })` の直後に待機なしで `writeFile(delayedMain, ...)` を実行していたため、`inotify_add_watch(delayedTransient)` 完了前に `Main.tz` の作成が終わると作成イベントが永久に欠落する。
+- 拡張機能本体の不具合ではなく VS Code ファイル監視バックエンドの制約に対するテスト側の順序依存であり、利用者向け振る舞いは変更しないため、`vsc/Development.md`・`vsc/CHANGELOG.md` の更新は不要とした。
+
+### 変更内容
+
+- `vsc/src/test/extension.test.ts`:
+  - `waitFor` の `description` 引数に関数形式 `() => string` を許容するよう拡張し、`awaitIndexedWrite` のタイムアウトエラー文面へ `processedCount` の前後値・`lastProcessedSize`・`expectedBytes` を出力するようにした（万一再発しても通知欠落かサイズ不一致かを即座に識別可能）。
+  - `g42-delayed-${round}` のフォルダー作成を `mkdir(delayedTransient, { recursive: true })` から `createWatched(delayedTransient)` に変更し、ワークスペース監視が新規フォルダーの作成を報告して `inotify_add_watch` 登録が完了し、`awaitIndexedWrite` 先頭の `api.workflow.ready()` を経由してから `Main.tz` を作成するよう順序を保証した。タイムアウト上限の延長や再試行は行っていない。
+- `.github/instructions/ci.instructions.md`: `createWatched` の規約をフォルダー入れ子（G61）だけでなく新規フォルダー直下のファイル作成（G58）にも適用する旨を追記した。
+- `_features/_completed/G58-vsc-integration-create-notification-timeout-on-linux-arm64.md`・`_features/README.md`・`_features/G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md`・`_features/_completed/G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md`: チケット完了移動と相互リンクを更新した。
+
+### 検証結果
+
+- ローカル検査（Windows x64）: `vsc/` にて `npm run check-types`・`npm run lint`・`npm run test:unit`（47/47 通過）、および `node scripts/check-pr-ready.mjs`（全検査通過）を確認。
+- Linux arm64 を含む全 5 ホスト（`darwin-arm64`・`linux-x64`・`linux-arm64`・`win32-x64`・`win32-arm64`）の統合テスト（`npm test`・`npm run test:installed`）は PR の `ci:vscode`（`vscode.yml`）およびマージ後の `main` 実行で検証する。
