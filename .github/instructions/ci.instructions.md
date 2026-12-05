@@ -27,9 +27,16 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   both from source. A pull request reads the cache of `main` (saved by the run after the merge) and its own.
 - Each host's checks are split into parallel jobs (`matrix.group` in `ci.yml`, `targets.yml` and `windows.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
-  `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. The account runs 20 jobs at a time,
-  5 of them on macOS: a merge to `main` starts about 30, so some wait. `tests/platforms.mjs` reads each workflow's
+  `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. A merge to `main` starts about 30
+  jobs. The account runs at most 5 jobs at a time on macOS, and that is the limit that makes jobs wait: on 2026-12-05
+  from 02:00 to 12:30 UTC up to 39 jobs ran at once in all, while all 5 macOS runners were busy 45% of the time, and
+  `targets.yml` had 87% of their job-minutes (G65). A minute added to a darwin-arm64 job is a minute of those five
+  runners, which every run of every workflow on macOS waits for. `tests/platforms.mjs` reads each workflow's
   `- os:`/`host:` lines, so a host has exactly one `include` entry and the groups are a matrix dimension.
+- In `targets.yml`, `windows.yml` and `vscode.yml`, a push to `main` gets a concurrency group per commit (G65). With one
+  group per branch, the run of a merge waited for the run of the previous merge (up to an hour), the re-run of a failed
+  job held back every later merge, and GitHub cancelled the pending run that a newer merge replaced, so that merge went
+  untested. A run that GitHub cancelled that way has no jobs (`gh api .../runs/<id>/jobs` gives `total_count` 0).
 - Fetch pinned third-party archives with `download()` in `scripts/toolchain/bundle.mjs`: it tries each source in order,
   verifies the pinned SHA-256, skips a source silent for 30 seconds, and makes up to three passes because GitHub release
   downloads also return transient 5xx errors. Do not depend on one origin with a total timeout; ziglang.org is a single

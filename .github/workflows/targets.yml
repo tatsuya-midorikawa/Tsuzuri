@@ -8,16 +8,19 @@ name: Tsuzuri targets
 #   - "linked and inspected":           the triples that the Zig bundle links, whose headers are read back;
 #   - "object only":                    the triples without a C library in the bundle.
 # Windows hosts are not here: tests/windows.rs, tests/windows.mjs and vscode.yml cover them.
-# These three hosts run after every merge to main that changes the compiler and, on a pull request, with the label `ci:full`
-# (ci.yml is the gate of every pull request).
+# These three hosts run after every merge to main that changes the compiler and, on a pull request, with the label
+# `ci:targets` or `ci:full` (ci.yml is the gate of every pull request).
 #
 # Each host runs four or five jobs in parallel (`matrix.group`), so that a run takes about as long as its longest group
-# (35 to 55 minutes; darwin-arm64 is the longest, as its release builds take 7 to 10 minutes) instead of the sum of every step
-# (150 to 175 minutes in one job each, November 2026):
-#   suites         the release compiler and the bundle, the targets, and the language, runtime and fuzz suites;
-#   strings-tools  the release compiler and the bundle, compact strings, the handoff and build tools, benchmark correctness;
-#   fast           the fast backend (its own build), its suites, parity, and its Rust tests; and, on a release build of the
-#                  default compiler of its own, the frontend's independence of the thread count (it needs no bundle);
+# instead of the sum of every step (150 to 175 minutes in one job each, November 2026). darwin-arm64 is the longest host:
+# its bundle step takes 9 to 13 minutes, and its jobs share the five macOS jobs of the account with vscode.yml and with
+# the runs of other commits, so they may wait for a runner. G65 records the step times of each group.
+#   suites         the release compiler and the bundle, the targets, the language, runtime and fuzz suites, and the
+#                  frontend's independence of the thread count;
+#   strings-tools  the release compiler and the bundle, compact strings, the documentation examples, the handoff and build
+#                  tools, benchmark correctness;
+#   fast           the fast backend (its own build; no bundle and no default release compiler), its suites, parity, and
+#                  its Rust tests;
 #   tests-N        the Rust tests: cargo-nextest on darwin-arm64; the compact string form (PM03) in two nextest slices on
 #                  linux-x64; and `cargo test` on linux-arm64, which runs the tests of a binary as threads of one process
 #                  and so catches what nextest's one process per test cannot (two tests sharing a temporary name, #107).
@@ -49,10 +52,15 @@ on:
 permissions:
   contents: read
 
-# An event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full` or `ci:targets`
-# takes up to an hour); its job is skipped below. A pull request event without either label is skipped too, in the group of its own.
+# On a pull request, an event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full`
+# or `ci:targets` takes up to an hour); its job is skipped below. A pull request event without either label is skipped too,
+# in the group of its own. A push to the pull request cancels its running run.
+# A push to main or a workflow_dispatch gets a group per commit (`github.sha`), so that a run never waits for the run of an
+# earlier commit (G65). GitHub keeps one pending run per group and cancels the one that a newer run replaces: with one group
+# for main, the run of a merge waited up to an hour, the re-run of a failed job held back every later merge, and a merge
+# between two others went untested.
 concurrency:
-  group: targets-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:targets') && 'other-label' || (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:targets')) }}
+  group: targets-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:targets') && 'other-label' || (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:targets')) }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -253,14 +261,20 @@ jobs:
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
           node scripts/conformance.mjs target/release/tsuzuri --jobs 2
           node tests/conformance_harness.mjs target/release/tsuzuri
-      # G34: the examples of `///` (the fixture of tests/doctest.rs, and every public std function).
-      - name: Documentation examples
+      # PB04: the frontend runs on worker threads, so nothing the compiler prints or writes may depend on TSUZURI_THREADS
+      # (diagnostics, IR, exit codes, frontend cache bytes). This replaces PB02's isolated equivalence: that runner overlaid the
+      # frontend files of the tree on the sources of a621fada, and since PB04 they need src/parallel.rs and the callers in
+      # src/lib.rs (and the later tickets change what the frontend records), so the overlay no longer builds.
+      # It reads the release compiler that the bundle step built. Until G65 it ran in the group fast, on a release build of
+      # its own (5 to 11 minutes) that no other step there used.
+      - name: Frontend output independent of the thread count
         if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
-        run: |
-          export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
-          target/release/tsuzuri test --doc tests/fixtures/doctest/pass
-          target/release/tsuzuri test --doc std -O0
-          target/release/tsuzuri test --doc std -O3
+        timeout-minutes: 25
+        env:
+          RUST_MIN_STACK: "4194304"
+          LC_ALL: C
+          TSUZURI_CACHE_DIR: ""
+        run: node tests/parallel_frontend.mjs target/release/tsuzuri
       # D14: Text.f and Regex.*_text give the values of the direct calls (JavaScript references), and each Text
       # instance method is a single direct call.
       - name: Text class (D14) - values against JavaScript references, instance methods are single direct calls
@@ -462,6 +476,16 @@ jobs:
           python3 tests/lldb_strings.py
           python3 tests/lldb_lists.py
           node tests/compact_strings_modes.mjs target/release/tsuzuri quick compact utf16
+      # G34: the examples of `///` (the fixture of tests/doctest.rs, and every public std function). Each std example is built,
+      # linked and run as a program of its own, at -O0 and at -O3: 8 to 20 minutes on the hosted runners, so it is in this
+      # group, the shortest that builds the bundle (it was in suites until G65).
+      - name: Documentation examples
+        if: ${{ !cancelled() && matrix.group == 'strings-tools' && steps.bundle.outcome == 'success' }}
+        run: |
+          export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
+          target/release/tsuzuri test --doc tests/fixtures/doctest/pass
+          target/release/tsuzuri test --doc std -O0
+          target/release/tsuzuri test --doc std -O3
       - name: Prebuilt runtime cache and fallback
         if: ${{ !cancelled() && matrix.group == 'strings-tools' && steps.bundle.outcome == 'success' }}
         run: |
@@ -561,24 +585,6 @@ jobs:
           LC_ALL: C
           TSUZURI_CACHE_DIR: ""
         run: node benchmarks/run-frontend.mjs target/release/tsuzuri --out target/perf/ci-frontend --quick
-      # PB04: the frontend runs on worker threads, so nothing the compiler prints or writes may depend on TSUZURI_THREADS
-      # (diagnostics, IR, exit codes, frontend cache bytes). This replaces PB02's isolated equivalence: that runner overlaid the
-      # frontend files of the tree on the sources of a621fada, and since PB04 they need src/parallel.rs and the callers in
-      # src/lib.rs (and the later tickets change what the frontend records), so the overlay no longer builds.
-      # In the group fast, which has time to spare and needs no bundle for it: the default compiler (not the fast backend's
-      # build, which goes to target/fast), built here.
-      - name: Release compiler
-        id: release
-        if: ${{ !cancelled() && matrix.group == 'fast' }}
-        run: cargo build --release --locked
-      - name: Frontend output independent of the thread count
-        if: ${{ !cancelled() && matrix.group == 'fast' && steps.release.outcome == 'success' }}
-        timeout-minutes: 25
-        env:
-          RUST_MIN_STACK: "4194304"
-          LC_ALL: C
-          TSUZURI_CACHE_DIR: ""
-        run: node tests/parallel_frontend.mjs target/release/tsuzuri
       # PB06: tsuzuri watch and the resident build server. A request must give the same output, exit code and artifacts as the command
       # alone; the socket path of the server must fit sun_path, so TMPDIR is the short runner temp directory.
       - name: Watch mode and the resident build server (PB06)
@@ -685,8 +691,9 @@ jobs:
       # Other tickets' end-to-end steps for these three hosts go in the group whose length they fit, with `!cancelled()` so that a
       # failure above does not hide them, and the outcome of the build they use:
       #   suites, strings-tools  `if: ${{ !cancelled() && matrix.group == '<group>' && steps.bundle.outcome == 'success' }}`;
-      #   fast                   `steps.fast.outcome` for the fast backend's build (target/fast), or `steps.release.outcome` for
-      #                          the default release compiler (the group builds no bundle, so `steps.bundle` is always skipped there).
+      #                          a step that needs the default release compiler (target/release/tsuzuri) goes here;
+      #   fast                   `steps.fast.outcome` for the fast backend's build (target/fast). The group builds neither the
+      #                          bundle nor the default release compiler, so `steps.bundle` is always skipped there.
       #
       # The Rust tests. The depth-limit tests (parser::tests::bounds_recursive_and_flat_expression_depth,
       # computations::bounds_computation_syntax_and_expansion, ...) feed 200 nested levels to a debug build

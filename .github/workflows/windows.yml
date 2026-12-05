@@ -56,10 +56,12 @@ on:
 permissions:
   contents: read
 
-# An event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full` or `ci:windows`
-# takes up to an hour); its job is skipped below. A pull request event without either label is skipped too, in the group of its own.
+# On a pull request, an event for some other label gets a group of its own, so that it cancels nothing (a run with `ci:full`
+# or `ci:windows` takes up to an hour); its job is skipped below. A pull request event without either label is skipped too,
+# in the group of its own. A push to main or a workflow_dispatch gets a group per commit (`github.sha`), so that its run
+# neither waits for the run of an earlier commit nor is cancelled as the pending run that a newer one replaces (G65).
 concurrency:
-  group: windows-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:windows') && 'other-label' || (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:windows')) }}
+  group: windows-${{ github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:windows') && 'other-label' || (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:windows')) }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
