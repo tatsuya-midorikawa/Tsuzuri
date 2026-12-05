@@ -1502,6 +1502,16 @@ test("C22 debug map of test runners", () => {
   assert.equal(space.compiled().units.length, 0, "the units of the runner come from the cache");
   // Above -O0 nothing is built from units: the runner writes the `.dwarf`, as without the option.
   assert.ok(sidecar(runner(["-O1", "--debug-map"], { output: "optimized" }).out));
+  // Without a cache the runner is still built from units, linked from the temporary directory: dsymutil collects their
+  // DWARF into the `.dwarf` before the directory goes, and the runner passes.
+  const uncached = runner(["--debug-map"], { output: "uncached", env: { TSUZURI_CACHE_DIR: "" } });
+  assert.ok(sidecar(uncached.out), "a runner whose units the cache cannot keep writes the .dwarf");
+  assert.equal(execute(uncached.out, ["0"]).status, 0);
+  if (available(dwarfdump)) {
+    assert.match(execute(dwarfdump, ["--debug-info", `${uncached.out}.dwarf`]).stdout, /DW_AT_name\s+\("Main\.test@/);
+  } else {
+    skip("the DWARF of a runner built without the cache", dwarfdump);
+  }
 });
 
 try {
