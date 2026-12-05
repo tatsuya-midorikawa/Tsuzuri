@@ -168,6 +168,9 @@ jobs:
           node tests/weak_import.mjs target/release/tsuzuri
           # NC12: Blas and Lapack against the reference backend and against Accelerate.
           node tests/blas_lapack.mjs target/release/tsuzuri
+          # M07: bindgen --objc from the runner's SDK (Fixture.h against its hand-written expectation, and the
+          # AppKit list built and run headless); everything it generates stays under target/scratch/ and is removed.
+          node tests/bindgen_objc.mjs target/release/tsuzuri
       # M15: application bundles (--emit app). The Info.plist is compared with plutil's canonical form, the ad-hoc
       # signature with codesign --verify --deep --strict, the dSYM with dwarfdump and lldb, and the bundle is started
       # through LaunchServices (open), which gives it the working directory /.
