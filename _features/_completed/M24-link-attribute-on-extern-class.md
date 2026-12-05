@@ -69,5 +69,18 @@ Main.tz:1:1: error[E0002]: '@link' applies to an extern function declaration wit
 
 - `cargo nextest run --locked --test suite_ffi link_attribute:: bindgen_objc::`: 50 件すべて成功（`link_attribute` に 3 件を足した: 宣言と診断、到達したクラスだけの framework と macOS 以外の診断、監査の行。`bindgen_objc` は 3 件の期待を手で直した）。
 - `cargo test --locked --lib runtime_symbols_ignore`: 成功（引用符の名前と文字列定数の中の `@` の区別を足した）。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`（4,129 件）: 成功。
+- `node tests/macos_link_inputs.mjs`・`objc_classes.mjs`・`objc_send.mjs`・`objc_export_classes.mjs`・`weak_import.mjs`・`bindgen.mjs`（dev のバイナリ）: 成功。
+- 宣言だけのプログラムと `@link` を書かないプログラムが変わらないこと: `origin/main`（`5b98b898`）から作った基準のコンパイラと、`examples/*`・`tests/fixtures/*` の 184 プロジェクトの `check --json`、そのうちビルドできる 182 プロジェクトの `build --emit llvm` がバイト単位で一致した（D4 の走査の変更が、ランタイムの断片の選択を変えないことも含む）。
+- `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`: 成功。Tsuzuri-Reference の変更した 3 ページは `node scripts/check-docs.mjs` で成功（例 24）。
 - `node tests/bindgen_objc.mjs target/debug/tsuzuri`（macOS、Apple clang 21、SDK macosx27.2）: 成功。窓のプログラムは `Tsuzuri.toml` に `[native]` を書かず、`--framework` もなしでビルドし、headless で終了コード 0、プロセスは残らない。`AppKit.tz` は `@link(framework = "AppKit")\nextern class main NSWindow : NSResponder` を含む。
+
+### 更新した文書
+
+- `docs/language/01-overview-and-declarations.md` と、それを連結した `docs/language.md`（`@link` の置き場、生成器のリンクの行、Objective-C のリンクの注記）。`docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（`RuntimeSymbols` の引用符の名前）。`_features/GUIDE.md`（新しい構文の表の `@link` の行）、`_features/README.md`（M24 の行）、M07 の D16（M24 が解消した旨）。
+- Tsuzuri-Reference: `compiler/objective-c.md`・`compiler/native-interop.md`・`expressions/contracts-and-attributes.md`。
+
+### 変更したファイル
+
+`src/parser.rs`、`src/check.rs`、`src/check/ffi_objc_com.rs`、`src/objc.rs`、`src/runtime_cache.rs`、`src/capabilities.rs`、`src/bindgen_objc.rs`、`tests/link_attribute.rs`、`tests/bindgen_objc.rs`、`tests/bindgen_objc.mjs`、`tests/fixtures/bindgen_objc/Fixture.tz.expected`、上の文書。
 
