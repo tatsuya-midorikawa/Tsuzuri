@@ -331,6 +331,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G61 | [VS Code 拡張の統合テストが、Linux の runner で `Timed out: the roots after the open file of a folder was deleted before the folder` により落ちることがある](_completed/G61-vsc-integration-nested-folder-watch-race-on-linux.md) | P3 | S | G43 | done（Linux の監視（`@parcel/watcher`、inotify）は、新しいフォルダーの中に先に作られたフォルダーを監視しない。統合テストは、入れ子のフォルダーを 1 段ずつ、監視が上の段の作成を報告してから作る） |
 | G62 | [codegen unit に分けた `-g` のビルドで、入口の呼び出しの位置と呼ばれる関数の本体が別の compile unit に入り、LLDB の列を指定した breakpoint が入口に置かれる](_completed/G62-split-debug-units-separate-entry-call-site.md) | P2 | S〜M | PB07, PB23 | done（2026-12-05。入口 `@main`・`@tsuzuri_main`・`@tsuzuri_test_run` を、呼ぶモジュールの関数がすべて 1 つの unit にあるときその unit に置く。PB26 の Phase 2 は PB31 に分けた） |
 | G63 | [通常の `extern class` に `with P` を書いても、プロトコルの必須メンバーの適合を検査しない](G63-plain-extern-class-protocol-conformance-unchecked.md) | P3 | S | M03 | todo |
+| G65 | [`main` の `targets.yml` の実行が前の実行の終了を待ち、darwin-arm64 の最長のグループが 64〜80 分かかる](_completed/G65-main-runs-wait-and-targets-darwin-groups.md) | P2 | S | – | done（2026-12-05。`targets.yml`・`windows.yml`・`vscode.yml` の `main` への push はコミットごとの concurrency group で動き、前の実行を待たず、pending のまま取り消されない。`targets.yml` の「Documentation examples」を strings-tools へ、「Frontend output independent of the thread count」を suites へ移し、fast の release のビルドをなくした） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
