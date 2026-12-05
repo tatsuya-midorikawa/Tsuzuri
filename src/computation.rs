@@ -1669,7 +1669,19 @@ impl Checker<'_> {
         body: &ComputationBlock,
         expected: Option<&Type>,
     ) -> Result<TypedExpr, Diagnostic> {
-        let result = self.expression(&direct_block(body)?, expected)?;
+        let trailing_do = body.statements.last().and_then(|last| {
+            (matches!(last.kind, ComputationStatementKind::Expression(_)) && last.do_keyword)
+                .then_some(last.span)
+        });
+        let result = if let Some(span) = trailing_do {
+            let checked = self.expression(&direct_block(body)?, Some(&Type::Unit))?;
+            if let Some(expected) = expected {
+                self.same(&checked.ty, expected, span)?;
+            }
+            checked
+        } else {
+            self.expression(&direct_block(body)?, expected)?
+        };
         Ok(typed_block(prefix, result, body.span))
     }
 
