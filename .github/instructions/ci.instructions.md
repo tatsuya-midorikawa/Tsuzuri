@@ -93,3 +93,12 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   compiler-rt (`__udivti3`; append `src/runtime/wasm.ll` as `windows_abi` does), `link.exe` writes its errors to stdout,
   a trap ends the process with `0xC000001D` instead of a signal, a C stdout is in text mode (CRLF), diagnostics spell
   paths with backslashes, and Git for Windows cannot read a configuration file that a verbatim path (`\\?\`) names.
+- A macOS test that a signal ends with no stderr section in nextest's output (`SIGABRT`, G57) wrote its reason only to
+  the crash report: libmalloc, for one, prints the error that it aborts on to stderr only when stderr is a terminal
+  (the Rust tests of darwin-arm64 set `MallocDebugReport=crash`, which prints it anyway). After a failed step,
+  every macOS job of `targets.yml` prints the reason (`asi`), the sender of the signal (`termination.byProc`) and the
+  crashed thread of each report of a cargo test binary in the step `Crash reports of the Rust test binaries (G57)`, and
+  uploads the reports as the artifact `crash-reports-<host>-<group>` (`gh run download <run> -n
+  crash-reports-darwin-arm64-tests-1`). That step passes, so `gh run view --log-failed` leaves it out: read it with
+  `gh run view <run> --job <job> --log`. The report hides the path of the executable and does not name the test; match
+  its timestamp with nextest's line.

@@ -711,10 +711,14 @@ jobs:
       - name: cargo-nextest
         if: ${{ !cancelled() && (matrix.group == 'fast' || (startsWith(matrix.group, 'tests-') && matrix.host != 'linux-arm64')) && steps.nextest.outputs.cache-hit != 'true' }}
         run: cargo install --locked cargo-nextest --version 0.9.148
+      # G57: libmalloc writes the error that it aborts on (`pointer being freed was not allocated`, ...) to stderr only when
+      # stderr is a terminal, and nextest gives each test a pipe. MallocDebugReport=crash writes it there too, so that nextest
+      # shows it in the stderr of the test that ended with SIGABRT.
       - name: Rust tests
         if: ${{ !cancelled() && matrix.group == 'tests-1' && matrix.host == 'darwin-arm64' }}
         env:
           RUST_MIN_STACK: "4194304"
+          MallocDebugReport: crash
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
@@ -751,3 +755,24 @@ jobs:
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
           cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops
+      # G57: a test process that a signal ends without writing to stderr leaves only macOS's crash report: the reason
+      # (`asi`, such as `abort() called`), the process that sent the signal (`termination.byProc`) and the backtrace of
+      # every thread. After a failed step, print the reason and the crashed thread of each report of a cargo test binary
+      # (`<name>-<16 hex digits>`; a report hides the path of the executable) and upload the reports. The compiled
+      # programs of the tests that trap on purpose have other names.
+      - name: Crash reports of the Rust test binaries (G57)
+        if: ${{ failure() && runner.os == 'macOS' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/crash-reports"
+          find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' | while read -r report; do
+            head -n 1 "$report" | jq -e '.app_name | test("-[0-9a-f]{16}$")' > /dev/null || continue
+            cp "$report" "$RUNNER_TEMP/crash-reports/"
+            echo "$report"
+            tail -n +2 "$report" | jq '{procName, exception, termination, asi, crashed: [.threads[.faultingThread].frames[] | "\(.symbol // "?") + \(.symbolLocation // 0)"]}'
+          done
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() && runner.os == 'macOS' }}
+        with:
+          name: crash-reports-${{ matrix.host }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports
+          if-no-files-found: ignore
