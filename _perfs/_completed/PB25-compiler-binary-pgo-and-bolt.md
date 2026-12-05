@@ -136,5 +136,5 @@
   - バイナリサイズ: 30.39 → 28.54 MiB（−6.1%）、`fast-backend` 版 35.46 → 33.41 MiB（−5.8%）。
 - バイト単位出力一致: `build-pgo.mjs --verify-against` 30 件（`fast-backend` 版 32 件）、`benchmarks/lsp/golden.mjs cli` 519 ターゲット（知識グラフ 218 件含む、`same: 519, differ: 0`）、`benchmarks/lsp/golden.mjs lsp` 6 トランスクリプト（9,436 リクエスト、`same: 6, differ: 0`）。
 - E2E・単体テスト: `tests/build_pgo.mjs`、`tests/platforms.mjs`、`tests/check_pr_ready.mjs`、PGO バイナリでの `tests/lsp_sessions.mjs`・`tests/examples.mjs`・`tests/windows.mjs`・`tests/features.mjs json`・`tests/fast_backend.mjs` が全件通過。Windows MSVC の `-C target-feature=+crt-static` と PGO Pass 1/Pass 2 の併用も検証済み。
-- 計測中に発見した `tsuzuri-fast-backend` の Windows COFF BigObj 未対応（1,000 モジュール単独オブジェクト出力での `E2002`）は、既定・PGO 双方で同一挙動の既存不具合であり、別チケット [W47](../../_features/W47-fast-backend-coff-bigobj-postprocess.md) として起票した。
+- 計測中に発見した `tsuzuri-fast-backend` の Windows COFF BigObj 未対応（1,000 モジュール単独オブジェクト出力での `E2002`）は、既定・PGO 双方で同一挙動の既存不具合であり、別チケット [W47](../../_features/_completed/W47-fast-backend-coff-bigobj-postprocess.md) として起票した。
 
