@@ -121,7 +121,10 @@
 - 手元（macOS 27.2、Apple M1 Max）で、異常終了させた cargo のテストバイナリの報告だけを、手順のスクリプトが選んで表示することを確かめた（同じ時刻の C のプログラムの報告は選ばない）。
 - runner（`macos-15`、macOS 15.8.2、bash 3.2.57、jq 1.8.2）で、同じスクリプトと `actions/upload-artifact@v7` が、cargo のテストバイナリの報告だけを選んで表示し、artifact（4,843 バイト）にすることを確かめた。
 - `node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs`。
-- 手元の繰り返し（`RUST_MIN_STACK=4194304`、`--profile ci`、HEAD `5b98b898`。ほかの作業と共有した機械）: LOCAL_REPEAT
+- 手元の繰り返し（macOS 27.2、Apple M1 Max、`RUST_MIN_STACK=4194304`、`--profile ci`、HEAD `5b98b898`。ほかの作業と共有した機械で、load average は 1 分の値）:
+  - 観測した 3 つの検査（`examples_and_fixtures_analyze_identically_on_every_thread_count_1_of_2`・`…_2_of_2`・`editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module`）を同時に実行する組を、`--stress-count 10`（既定の並列数）で 10 回（30 回の実行、490 秒、load average 7.0 → 62.5）と、`-j 3`（runner の 3 コアに合わせる）で 20 回（60 回の実行、1,063 秒、33.1 → 59.1）。
+  - `cargo nextest run --locked --workspace --profile ci` を 1 回（4,126 件、803 秒、20.0 → 33.1）。
+  - すべて通過し、signal による終了はなかった。同じ時間に同じ機械で書かれた crash report は 96 件（わざとトラップするコンパイル済みのプログラムなど。ほかの作業の分を含む）で、手順の選び方に合ったのは、確認のためにわざと異常終了させた cargo のテストバイナリの 1 件だけだった（D3）。
 
 ## 受け入れ条件
 
@@ -132,4 +135,4 @@
 ## 対象外
 
 - nextest の出力の形式や、`--profile ci` の上限の変更。
-- Linux・Windows の job の crash dump の収集（2 回とも macOS arm64 で起きた）。
+- Linux・Windows の job の crash dump の収集（3 回とも macOS arm64 で起きた）。
