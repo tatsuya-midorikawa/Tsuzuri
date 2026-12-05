@@ -765,6 +765,10 @@ fn lam n =
   "A.tz": "def add_div :: i64 -> i64 -> i64\nfn add_div a b = (a + 1) / b\n",
   "B.tz": "def mul_div :: i64 -> i64 -> i64\nfn mul_div a b = (a * 2) / b\n",
 };
+
+// The smallest executable that is cut into two units: `main` calls a function of `A`, so the entry `@main` is in the unit
+// of `Main` (G62) and `A` is a unit of its own. The program exits with 0.
+const TWO_UNITS = { "Main.tz": "def main :: unit -> i32 = \\() -> (A.add_div 7 1) as i32 - 8\n", "A.tz": WASM_FILES["A.tz"] };
 const wasmLd = process.env.TSUZURI_WASM_LD ?? "wasm-ld";
 const instantiate = (path) => {
   const module = new WebAssembly.Module(readFileSync(path));
@@ -935,7 +939,7 @@ test("C14 whole-build keys", () => {
   ];
   for (const [name, files, args] of kinds) {
     if (name === "wasm32 module" && !available(wasmLd)) { skip("the wasm32 key", wasmLd); continue; }
-    const project = name === "native executable" ? { "Main.tz": "def main :: unit -> i32 = \\() -> 0\n", "A.tz": files["A.tz"] } : files;
+    const project = name === "native executable" ? TWO_UNITS : files;
     const space = workspace(0, project);
     space.build(args, { output: "split.out" });
     assert.ok(space.compiled().units.length > 1, `${name} is cut`);
@@ -1070,7 +1074,7 @@ test("C16 relative Clang", () => {
   // With the cache the tool is found as well, for the identity of the cache and for the compile of the units. This project needs no
   // C runtime: the runtime objects of a build with the cache are compiled in their own directory by a code path that the units do
   // not touch (it needs an absolute TSUZURI_CLANG, as it did before the units).
-  const small = workspace(0, { "Main.tz": "def main :: unit -> i32 = \\() -> 0\n", "A.tz": WASM_FILES["A.tz"] });
+  const small = workspace(0, TWO_UNITS);
   const tools = join(small.directory, "toolchain", "bin");
   withRelativeTool(small);
   const cached = join(small.directory, `cached${exeExt}`);
