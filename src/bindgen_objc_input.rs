@@ -444,6 +444,22 @@ pub fn swift_attr_at(text: &[u8], begin: usize, end: usize) -> Option<SwiftAttr>
     }
 }
 
+/// The position of the newline that ends the line at `from` (or `limit`), past backslash-newline
+/// continuations (LF or CRLF).
+fn line_end(text: &[u8], mut from: usize, limit: usize) -> usize {
+    while from < limit {
+        match text[from] {
+            b'\\' if text.get(from + 1) == Some(&b'\n') => from += 2,
+            b'\\' if text.get(from + 1) == Some(&b'\r') && text.get(from + 2) == Some(&b'\n') => {
+                from += 3
+            }
+            b'\n' => break,
+            _ => from += 1,
+        }
+    }
+    from
+}
+
 /// D14: whether each member at `members` (byte offsets of the members' `loc`, in the protocol's
 /// file) is `@optional`, by scanning `text` from `start` (the protocol's name) to each member and
 /// taking the last `@optional` or `@required`, skipping comments, string and character literals,
@@ -491,22 +507,12 @@ pub fn optional_members(text: &[u8], start: usize, members: &[usize]) -> Option<
                         return None;
                     }
                     // The directive ends at a newline that no backslash continues.
-                    position = word_end;
-                    while position < offset {
-                        if text[position] == b'\\' && text.get(position + 1) == Some(&b'\n') {
-                            position += 2;
-                        } else if text[position] == b'\n' {
-                            break;
-                        } else {
-                            position += 1;
-                        }
-                    }
+                    position = line_end(text, word_end, offset);
                     continue;
                 }
                 b'/' if text.get(position + 1) == Some(&b'/') => {
-                    while position < offset && text[position] != b'\n' {
-                        position += 1;
-                    }
+                    // So does a `//` comment.
+                    position = line_end(text, position + 2, offset);
                     continue;
                 }
                 b'/' if text.get(position + 1) == Some(&b'*') => {

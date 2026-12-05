@@ -1709,6 +1709,81 @@ fn directives_after_block_comments_are_seen() {
     );
 }
 
+#[test]
+fn second_review_shapes_are_not_guessed() {
+    let mut elements = fixture();
+    elements.push(interface(
+        "TzShapes",
+        Some("NSObject"),
+        None,
+        3600,
+        vec![
+            // Ownership by another family than the selector's.
+            attributes(
+                method("copyThing", true, "id", &[]),
+                &[json!({ "kind": "ObjCMethodFamilyAttr" })],
+            ),
+            // M04 Blocks return only unit, numbers, and bool.
+            method(
+                "runSelector:",
+                true,
+                "void",
+                &["SEL  _Nonnull (^ _Nonnull __strong)(void)"],
+            ),
+            method(
+                "count:",
+                true,
+                "void",
+                &["NSInteger (^ _Nonnull __strong)(void)"],
+            ),
+        ],
+    ));
+    elements.push(record("TzPair", &[("fooBar", "int"), ("foo_bar", "int")]));
+    elements.push(function("TzMakeHandler", "void (^(void))(void)", &[]));
+    let generated = generate_with(
+        &build(&elements),
+        "TzShapes\nTzPair\nTzMakeHandler\n",
+        &BTreeMap::new(),
+    );
+    let fixture = &generated.files["Fixture.tz"];
+    for line in [
+        "    // skipped copyThing: objc_method_family override\n",
+        "    // skipped runSelector:: block that returns a SEL, Class, or CF type\n",
+        "    \"count:\" count :: ref ObjC.Block<(unit -> i64)> -> unit\n",
+        "// skipped TzPair: fields of struct 'TzPair' collide after renaming\n",
+        // A Block result spelled around the function's own parameter list.
+        "extern \"TzMakeHandler\" def tz_make_handler :: unit -> Maybe<ObjC.Block<(unit -> unit)>>\n",
+    ] {
+        assert!(fixture.contains(line), "no '{line}' in\n{fixture}");
+    }
+}
+
+#[test]
+fn member_entries_find_the_declaring_ancestor() {
+    // `+[NSWindow alloc]` (spec 3) names NSObject's declaration.
+    let generated = generate("+[TzWindow alloc]\n");
+    assert_eq!(
+        block(&generated, "Foundation.tz", "extern class NSObject"),
+        "extern class NSObject : ObjC.Object {\n    class alloc :: unit -> Maybe<Self>\n}"
+    );
+    assert!(generated.files["Fixture.tz"].contains("\nextern class main TzWindow : TzResponder\n"));
+    let caught = generate("catch +[TzWindow alloc]\n");
+    assert!(
+        block(&caught, "Foundation.tz", "extern class NSObject")
+            .contains("    class alloc :: unit -> Result<Maybe<Self>, ObjC.Exception>\n")
+    );
+}
+
+#[test]
+fn continued_lines_stay_comments_and_pragmas() {
+    let text = "@protocol P\n// a comment \\\n@optional\n#pragma one \\\r\n@optional\n- (void)required;\n@end\n";
+    let start = offset(text, "P\n");
+    assert_eq!(
+        optional_members(text.as_bytes(), start, &[offset(text, "- (void)required")]),
+        Some(vec![false])
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Output
 

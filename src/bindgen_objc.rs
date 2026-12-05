@@ -284,6 +284,8 @@ pub struct Method {
     pub consumed: bool,
     pub inner_pointer: bool,
     pub unavailable: bool,
+    /// `objc_method_family(...)`: an ownership family other than the selector's.
+    pub family_override: bool,
     /// For protocols: whether the member is `@optional`; `None` when it cannot be told (D14).
     pub optional: Option<bool>,
     pub position: Position,
@@ -1003,6 +1005,7 @@ impl ModelBuilder {
                     attribute_present(parameter, &["NSConsumedAttr", "CFConsumedAttr"], true)
                 }) || explicit_attribute(child, "NSConsumesSelfAttr"),
                 inner_pointer: attribute_present(child, &["ObjCReturnsInnerPointerAttr"], true),
+                family_override: attribute_present(child, &["ObjCMethodFamilyAttr"], true),
                 unavailable: attribute_present(child, &["UnavailableAttr"], true),
                 optional: optional.and_then(|flags| flags.get(index).copied()),
                 position: position_of(child, file.as_ref()),
@@ -1045,7 +1048,39 @@ fn function_result(text: &str) -> Option<(String, bool, bool)> {
     let open = open?;
     let result = text[..open].trim();
     if result.ends_with(')') {
-        // A function-pointer or block result.
+        // A Block result is spelled around the function's own parameters: `R (^(P))(Q)` returns
+        // `R (^)(Q)` and takes `P`. A function-pointer result stays unreadable.
+        if let Some(caret) = result.find("(^") {
+            let inner_open = result[caret + 2..].find('(').map(|i| caret + 2 + i)?;
+            let mut depth = 0usize;
+            let mut inner_close = None;
+            for (index, byte) in result.bytes().enumerate().skip(inner_open) {
+                match byte {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            inner_close = Some(index);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let inner_close = inner_close?;
+            let parameters = result[inner_open + 1..inner_close].trim();
+            let block = format!(
+                "{}{}{}",
+                &result[..inner_open],
+                &result[inner_close + 1..],
+                &text[open..=close]
+            );
+            return Some((
+                block.trim().to_owned(),
+                !parameters.is_empty(),
+                parameters.ends_with("..."),
+            ));
+        }
         return Some((format!("{result} (*)"), true, false));
     }
     let parameters = text[open + 1..close].trim();
@@ -1796,7 +1831,14 @@ impl<'m> Mapper<'m> {
             return Err(format!("struct '{}' has no fields", record.tag));
         }
         let mut mapped = Vec::new();
+        let mut names = BTreeSet::new();
         for field in fields {
+            if !names.insert(crate::bindgen::field_name(&field.name)) {
+                return Err(format!(
+                    "fields of struct '{}' collide after renaming",
+                    record.tag
+                ));
+            }
             if field.bitfield {
                 return Err("bit-field".into());
             }
@@ -1871,7 +1913,7 @@ impl<'m> Mapper<'m> {
                     let quals = target.quals.merge(ty.quals);
                     return match position {
                         Pos::BlockParam | Pos::BlockResult => {
-                            Self::block_value(self.cf_type(&tag), quals)
+                            Self::block_value(self.cf_type(&tag), quals, position)
                         }
                         _ => Ok(wrap_nullable(self.cf_type(&tag), quals)),
                     };
@@ -1991,14 +2033,17 @@ impl<'m> Mapper<'m> {
     fn copy_value(&self, value: Tz, quals: Quals, position: Pos) -> Result<Tz, Skip> {
         match position {
             Pos::Field => Err("Objective-C runtime value field".into()),
-            Pos::BlockParam | Pos::BlockResult => Self::block_value(value, quals),
+            Pos::BlockParam | Pos::BlockResult => Self::block_value(value, quals, position),
             _ => Ok(wrap_nullable(value, quals)),
         }
     }
 
-    /// M04 takes `SEL`, `Class`, and handles in a Block's signature, but not their `Maybe`.
-    fn block_value(value: Tz, quals: Quals) -> Result<Tz, Skip> {
-        if quals.nullability == Some(Nullability::Nonnull) {
+    /// M04 takes `SEL`, `Class`, and handles as a Block's parameters, but not their `Maybe`, and
+    /// only `unit`, numbers, and `bool` as its result.
+    fn block_value(value: Tz, quals: Quals, position: Pos) -> Result<Tz, Skip> {
+        if position == Pos::BlockResult {
+            Err("block that returns a SEL, Class, or CF type".into())
+        } else if quals.nullability == Some(Nullability::Nonnull) {
             Ok(value)
         } else {
             Err("nullable SEL, Class, or CF type in a block".into())
@@ -2046,7 +2091,7 @@ impl<'m> Mapper<'m> {
             return match position {
                 Pos::Field => Err("CF type field".into()),
                 Pos::BlockParam | Pos::BlockResult => {
-                    Self::block_value(self.cf_type(&tag), ty.quals)
+                    Self::block_value(self.cf_type(&tag), ty.quals, position)
                 }
                 _ => Ok(wrap_nullable(self.cf_type(&tag), ty.quals)),
             };
@@ -2574,7 +2619,9 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                 selector,
             } => {
                 let key = (instance, selector.clone());
-                let found = match &category {
+                // A member of the class's body, or of the nearest ancestor that declares it
+                // (`+[NSWindow alloc]` is NSObject's): that declaration is the one generated.
+                let owner = match &category {
                     Some(category) => model
                         .categories
                         .get(&(class.clone(), category.clone()))
@@ -2582,19 +2629,25 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                             c.methods
                                 .iter()
                                 .any(|m| m.instance == instance && m.selector == selector)
-                        }),
-                    None => model.classes.get(&class).is_some_and(|c| {
-                        body_members(model, c)
-                            .iter()
-                            .any(|m| m.method.instance == instance && m.method.selector == selector)
+                        })
+                        .then(|| class.clone()),
+                    None => model.classes.get(&class).and_then(|c| {
+                        std::iter::once(c)
+                            .chain(ancestors(model, c))
+                            .find(|candidate| {
+                                body_members(model, candidate).iter().any(|m| {
+                                    m.method.instance == instance && m.method.selector == selector
+                                })
+                            })
+                            .map(|candidate| candidate.name.clone())
                     }),
                 };
-                if !found {
+                let Some(owner) = owner else {
                     return Err(unknown(&format!("member '{line}'")));
-                }
+                };
                 if catch {
                     plan.catch_members
-                        .insert((class.clone(), instance, selector.clone()));
+                        .insert((owner.clone(), instance, selector.clone()));
                 }
                 match category {
                     Some(category) => {
@@ -2606,9 +2659,10 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                     }
                     None => {
                         plan.class_members
-                            .entry(class.clone())
+                            .entry(owner.clone())
                             .or_default()
                             .insert(key);
+                        plan.classes.insert(owner);
                     }
                 }
                 if model.classes.contains_key(&class) {
@@ -3266,6 +3320,9 @@ impl<'m> Renderer<'m> {
             Some("consumed argument".to_owned())
         } else if method.inner_pointer {
             Some("inner pointer result".to_owned())
+        } else if method.family_override {
+            // The selector's family decides ownership in M01 and M02; the attribute changes it.
+            Some("objc_method_family override".to_owned())
         } else if method.instance && method.selector == "dealloc" {
             Some("dealloc is called by the runtime".to_owned())
         } else if method.unavailable || self.unavailable(availability) {

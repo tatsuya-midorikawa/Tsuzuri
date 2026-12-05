@@ -588,7 +588,7 @@ extern class NSWindow : NSResponder {
 - `src/bindgen.rs`: `BindgenCommand::Objc` と `parse_command` の `--objc` の分岐（C の経路の引数・出力・文は変えない。`--api` を `--winmd` なしに書いたときの文だけ `--api can only be used with --winmd or --objc` にした）。
 - `src/bindgen_driver.rs`: `bindgen_objc`（SDK・SDK の版・最低の版・framework の存在の確認、一時の `.m`、JSON の AST の流し読み（`stream_ast`。1 MiB ずつ、全体 2 GiB まで）、閉包の header ディレクトリごとの `clang -extract-api`、`publish_winmd_directory` による保護と古いファイルの削除、ヘッダーごとの `W2002`（`HeaderWarning`））。
 - `src/main.rs`: `bindgen_objc_command`（`W2002` をそれぞれのヘッダーの位置に表示）、HELP の 2 か所。`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`: `bindgen_unknown_framework`（`E2000`）・`bindgen_apple_sdk_missing`（`E2002`）。GUIDE D-55 に `tsuzuri bindgen --objc` と引数・kind を登録した（D9）。
-- 検査: `tests/bindgen_objc.rs`（36 件。手で書いた JSON の AST・symbol graph・ヘッダーの文字。CLI の保護の検査だけが macOS で clang を起動し、ほかのホストでは `E2002` `bindgen_apple_sdk_missing` を確かめる）、`tests/bindgen_objc.mjs`（macOS の SDK で `Fixture.h` から生成して手書きの `Fixture.tz.expected` と比べ、完了の見分け方の一覧から生成したプログラムを `check`・`build`・headless で実行する）、`.github/workflows/targets.yml` の macOS の M20 の段に `node tests/bindgen_objc.mjs target/release/tsuzuri`。
+- 検査: `tests/bindgen_objc.rs`（39 件。手で書いた JSON の AST・symbol graph・ヘッダーの文字。CLI の保護の検査だけが macOS で clang を起動し、ほかのホストでは `E2002` `bindgen_apple_sdk_missing` を確かめる）、`tests/bindgen_objc.mjs`（macOS の SDK で `Fixture.h` から生成して手書きの `Fixture.tz.expected` と比べ、完了の見分け方の一覧から生成したプログラムを `check`・`build`・headless で実行する）、`.github/workflows/targets.yml` の macOS の M20 の段に `node tests/bindgen_objc.mjs target/release/tsuzuri`。
 
 ### 現状の再現（HEAD `b8f16ee0`）
 
@@ -605,7 +605,7 @@ extern class NSWindow : NSResponder {
 ### 実行したコマンドと結果
 
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 成功。
-- `cargo nextest run --locked --test suite_ffi bindgen_objc::`: 36 件すべて成功（`running` の件数を確かめた）。`cargo nextest run --locked --test suite_ffi bindgen`（C の経路の `bindgen::`・W27 の `bindgen_winmd::` と合わせて 78 件）: すべて成功。
+- `cargo nextest run --locked --test suite_ffi bindgen_objc::`: 39 件すべて成功（`running` の件数を確かめた）。`cargo nextest run --locked --test suite_ffi bindgen`（C の経路の `bindgen::`・W27 の `bindgen_winmd::` と合わせて 81 件）: すべて成功。
 - `node tests/bindgen.mjs target/debug/tsuzuri`: 成功（C の経路の出力と診断は変わらない）。
 - `node tests/bindgen_objc.mjs target/debug/tsuzuri`: 成功（Apple clang 21 と `TSUZURI_CLANG=$(brew --prefix llvm)/bin/clang` の Homebrew clang 23.1.1 の両方）。
 - 生成器を使わないプログラムが変わらないこと: `origin/main`（`b8f16ee0`）から作った基準のコンパイラと、このブランチのコンパイラで、`examples/*`・`tests/fixtures/*` の 191 プロジェクトの `check --json` と、そのうちビルドできる 182 プロジェクトの `build --emit llvm` を比べ、すべてバイト単位で一致した。
@@ -614,6 +614,7 @@ extern class NSWindow : NSResponder {
 ### レビュー（PR #218）で直した点
 
 - 1 回目（Copilot、9 件。すべて採用）: C の関数の `ns_consumed`・`cf_consumed` の引数を省く（メソッドの `cf_consumed` も）。配置を変えうる属性を持つ enum・typedef を受けない（C の経路の `HARMLESS_ATTRIBUTES` と同じ考え）。暗黙の列挙子の値を前の値 + 1 で求める（列挙子は継承した availability の属性を子に持ちうるので、属性でない子を初期化子とする。初期化子の値が無いものは不明のまま）。Block の結果の明示の `NS_RETURNS_RETAINED` を `@returns_retained` に写す。一覧に書いた struct・CF・ほかの typedef への typedef が、その定義を閉包に入れる。省いたメンバー（コメント）が派生の宣言し直しを消さない。派生の `catch` を、派生の名前の呼び出しが実際に使う基底の宣言（同じ型の宣言し直しで最も遠い、本体のある祖先のもの）に当てる。D14 の走査で、ブロック注釈の後の前処理の行を見落とさない（注釈は前処理では空白で、改行を含めば行の始まり）。
+- 2 回目（Copilot、6 件。すべて採用）: `objc_method_family` で族を変えたメソッドを省く（M01・M02 はセレクターの族で所有を決めるので、写すと所有を取り違える）。Block を返す C の関数の綴り（`void (^(void))(void)`）を、関数自身の引数の並びを外して読む。名前を変えると重なる field を持つ struct を省く。Block の結果の `SEL`・`Class`・CF の型を省く（M04 は `unit`・数・`bool` だけ）。メンバーの一覧の項目（`+[NSWindow alloc]`）が基底で宣言されたメンバーを名指すときは、その基底の宣言を出し（`catch` もそこに当てる）、名指したクラスも宣言する。D14 の走査で、`//` 注釈と `#pragma` の行の継続（`\` と LF・CRLF）を扱う。
 
 ### 更新した文書
 
