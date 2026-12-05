@@ -404,6 +404,8 @@ pub struct Model {
     pub enums: BTreeMap<String, EnumDef>,
     pub typedefs: BTreeMap<String, Typedef>,
     pub records: BTreeMap<String, Record>,
+    /// Classes that are only forward-declared (`@class X;`) in the headers read.
+    pub forward_classes: BTreeSet<String>,
     /// Header directories by module, for the symbol graph.
     pub directories: BTreeMap<String, BTreeSet<(String, String)>>,
 }
@@ -586,7 +588,10 @@ impl ModelBuilder {
                 let protocols = Self::protocol_names(node);
                 let type_params = Self::type_params(node);
                 // Only the definition is kept; forward declarations carry inherited attributes.
-                if defines(node) {
+                if !defines(node) {
+                    self.model.forward_classes.insert(name);
+                } else {
+                    self.model.forward_classes.remove(&name);
                     self.model.classes.entry(name.clone()).or_insert(Class {
                         name,
                         source,
@@ -1973,6 +1978,14 @@ impl<'m> Mapper<'m> {
         if let Some(class) = self.object_pointee(pointee, 0) {
             let value = self.class_type(&class)?;
             return self.object(value, ty.quals, position);
+        }
+        if let Base::Named(name) = &pointee.base
+            && self.model.forward_classes.contains(name)
+            && !self.model.classes.contains_key(name)
+        {
+            return Err(format!(
+                "class '{name}' has no definition in the frameworks read"
+            ));
         }
         if let Some(tag) = self.cf_struct(ty, depth) {
             return if position == Pos::Field {

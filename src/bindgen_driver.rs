@@ -852,7 +852,14 @@ pub fn bindgen_objc(
         }
     }
 
-    let clang = tool("TSUZURI_CLANG", "clang");
+    // The bundled launcher cannot use a sysroot, so without TSUZURI_CLANG the Clang of the SDK's
+    // tools (Command Line Tools or Xcode) reads the headers.
+    let clang = match env::var_os("TSUZURI_CLANG").filter(|value| !value.is_empty()) {
+        Some(clang) => clang,
+        None => run_tool(Command::new("xcrun").args(["--find", "clang"]), SDK_HINT)
+            .map(|path| OsString::from(path.trim()))
+            .map_err(|_| at_command(apple_sdk_missing("; 'xcrun --find clang' found no Clang")))?,
+    };
     let version =
         run_tool(Command::new(&clang).arg("--version"), CLANG_HINT).map_err(at_command)?;
     let clang_version = version.lines().next().unwrap_or("").trim().to_owned();

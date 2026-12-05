@@ -143,6 +143,11 @@ impl Splitter {
                     }
                     match byte {
                         b'"' => {
+                            if self.depth == 2 && self.inner {
+                                return Err(SplitError::Malformed(
+                                    "an element of the translation unit is not an object".into(),
+                                ));
+                            }
                             self.in_string = true;
                             if self.depth == 1 && self.expect_key {
                                 self.capturing_key = true;
@@ -191,6 +196,12 @@ impl Splitter {
                             }
                         }
                         b',' if self.depth == 1 => self.expect_key = true,
+                        b',' => {}
+                        _ if self.depth == 2 && self.inner && !byte.is_ascii_whitespace() => {
+                            return Err(SplitError::Malformed(
+                                "an element of the translation unit is not an object".into(),
+                            ));
+                        }
                         _ => {}
                     }
                 }
