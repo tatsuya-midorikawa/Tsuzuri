@@ -231,17 +231,24 @@ export async function prebuiltBinaries(value = process.env.TSUZURI_PREBUILT_TOOL
 
 /**
  * Puts the compiler and the Clang launcher into `bin`: copies of the two in `prebuilt` (a result of `prebuiltBinaries`),
- * or, without it, the results of `cargo build --release` and of the `rustc` of the launcher. A copied compiler must run.
+ * or, without it, the results of `cargo build --release` (or `scripts/build-pgo.mjs` when `pgo` / `TSUZURI_PGO=1` is set)
+ * and of the `rustc` of the launcher. A copied compiler must run.
  */
-export async function compilerBinaries(bin, prebuilt, execute = run) {
+export async function compilerBinaries(bin, prebuilt, execute = run, pgo = process.env.TSUZURI_PGO === '1') {
   const compiler = `tsuzuri${suffix}`;
   const launcher = `tsuzuri-clang${suffix}`;
   if (prebuilt) {
     for (const name of [compiler, launcher]) { await copyFile(path.join(prebuilt, name), path.join(bin, name)); }
     console.log(`Using the prebuilt ${compiler} and ${launcher} of ${prebuilt}`);
   } else {
-    if (process.platform === 'win32') { process.env.RUSTFLAGS = `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`; }
-    execute('cargo', ['build', '--release', '--locked']);
+    if (process.platform === 'win32' && !(process.env.RUSTFLAGS ?? '').includes('target-feature=+crt-static')) {
+      process.env.RUSTFLAGS = `${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim();
+    }
+    if (pgo) {
+      execute(process.execPath, [path.join(repository, 'scripts', 'build-pgo.mjs'), '--out', path.join(repository, 'target', 'release', compiler)]);
+    } else {
+      execute('cargo', ['build', '--release', '--locked']);
+    }
     await copyFile(path.join(repository, 'target', 'release', compiler), path.join(bin, compiler));
     execute('rustc', ['--edition=2024', '-O', ...(process.platform === 'win32' ? ['-C', 'target-feature=+crt-static'] : []),
       path.join(repository, 'scripts', 'toolchain', 'clang.rs'), '-o', path.join(bin, launcher)]);

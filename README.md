@@ -1234,6 +1234,8 @@ cargo nextest run --locked --workspace   # 速い。無ければ cargo test --lo
 TSUZURI_THREADS=8 cargo nextest run --locked --workspace   # フロントエンドの並列（src/parallel.rs とその呼び出し）を変えたときだけ、全テストをこの経路で通す（診断と出力は同じでなければならない）。ライブラリの既定は 1 スレッド。ほかの変更では不要で、CI は tests/parallel_frontend.mjs で確かめる
 TSUZURI_STRINGS=compact cargo nextest run --locked --workspace   # IR を出すテスト全体をコンパクト文字列で。IR の形そのものを固定するテストは、形式を自分で選ぶ（PM03）
 cargo build --release --locked   # CI と同じバイナリ。内側のループは cargo build（target/debug/tsuzuri）で足りる
+node scripts/build-pgo.mjs   # コンパイラバイナリ自身の 2 パス PGO 最適化ビルド（PB25。要 `rustup component add llvm-tools`。`--features fast-backend`・`--out PATH`・`--lto default|off|thin|fat`・`--verify-against PATH`・Linux の `--bolt` に対応）
+node tests/build_pgo.mjs   # scripts/build-pgo.mjs の引数解析・RUSTFLAGS エンコード・llvm-profdata／BOLT 解決・トレーニング計画の単体テスト
 
 # 高速デバッグバックエンド（PB05。`--backend fast`）。feature なしのビルドと検証は上のとおりで、変わらない
 cargo clippy --workspace --all-targets --features fast-backend -- -D warnings

@@ -6591,6 +6591,57 @@ emit の後に IR のテキスト全体を複写していた後処理を、emitt
 - 最大 RSS は、フロントエンドの段（検査・特殊化）が決めるので、`emit` の IR の複写が 1 つ減っても 1,000 モジュールでは揺れの範囲でした。3,000 モジュール（IR 105 MB）では 60〜77 MiB 小さくなりました。
 - 知識グラフを書くビルド（`--no-kg` なし）では、2 つのコンパイラを交互に走らせると、コンパイラの識別が変わるたびに知識グラフを作り直し、最大 RSS と全体の時間がそれに支配されました（`emit` 以外の差）。上の表はそれを除くために `--no-kg` で測りました。
 
+## コンパイラバイナリ自身の PGO 最適化（PB25）
+
+リリース配布用の `tsuzuri` バイナリ自身へ 2 パス PGO（`scripts/build-pgo.mjs`）を適用し、現行既定（`Cargo.toml` の `[profile.release]`: `lto = "thin"`, `codegen-units = 1`, `strip = true`）、Fat LTO（`lto = "fat"`, `codegen-units = 1`）、および PGO（`lto = "thin"` + PGO）を比較しました（[コンパイラバイナリの PGO 最適化](architecture.md#コンパイラバイナリの-pgo-最適化pb25)）。
+
+- 測定日・環境: 2026-12-05、Windows 11 x64（`win32 10.0.26300`）、AMD Ryzen AI 7 PRO 350（16 論理コア）、`rustc 1.98.1`（LLVM 22.1.8）、`clang 22.1.8`、Node.js `v26.13.0`、基準コミット `8e136101`。共有作業機上の実行であり、共有 CI に速度の合否閾値は設定しません。
+- ビルド時間とバイナリサイズ（単回測定）:
+  - 既定 release（ThinLTO）: 505.6 s、31,870,976 bytes（30.39 MiB）
+  - Fat LTO: 507.1 s、31,876,096 bytes（30.40 MiB）
+  - PGO（ThinLTO + PGO、`scripts/build-pgo.mjs`）: 1,075.3 s（Pass 1 508.2 s + トレーニング 21.7 s + マージ + Pass 2 532.8 s + スモーク・一致検証）、29,927,424 bytes（28.54 MiB、−6.1%）
+  - `--features fast-backend`: 既定 release 608.6 s / 37,181,440 bytes（35.46 MiB）→ PGO 1,250.2 s（Pass 1 573.5 s + トレーニング 23.3 s + Pass 2 638.0 s） / 35,031,040 bytes（33.41 MiB、−5.8%）
+
+### フロントエンド・LLVM IR 出力・LSP（11 サンプル交互計測、中央値）
+
+全サンプルでキャッシュ無効（`TSUZURI_CACHE_DIR=`、`--no-cache --no-kg`）とし、診断および出力 IR のバイト単位完全一致を毎回検証しました（PX01 生データ: `target/perf/PB25-before`・`PB25-fat`・`PB25-after`）。
+
+| ワークロード | 操作 | 既定 ThinLTO | Fat LTO（比率） | PGO（比率・短縮率） |
+| --- | --- | ---: | ---: | ---: |
+| `hello` | `check` | 92.0 ms | 87.6 ms（0.952） | 84.2 ms（0.915 / −8.5%） |
+| `big`（PB08） | `check` | 695.6 ms | 679.6 ms（0.977） | 658.7 ms（0.947 / −5.3%） |
+| `synthetic-200` | `check` | 494.3 ms | 482.6 ms（0.976） | 449.2 ms（0.909 / −9.1%） |
+| `synthetic-1000` | `check` | 2,325.2 ms | 2,337.7 ms（1.005） | 2,125.5 ms（0.914 / −8.6%） |
+| `hello` | `emit-llvm -O0` | 125.9 ms | 125.8 ms（0.999） | 120.2 ms（0.955 / −4.5%） |
+| `synthetic-200` | `emit-llvm -O0` | 995.7 ms | 986.6 ms（0.991） | 909.9 ms（0.914 / −8.6%） |
+| `synthetic-1000` | `emit-llvm -O0` | 6,220.5 ms | 6,202.4 ms（0.997） | 5,649.2 ms（0.908 / −9.2%） |
+| `synthetic-200` | `emit-llvm -O3` | 1,021.5 ms | 1,008.4 ms（0.987） | 970.4 ms（0.950 / −5.0%） |
+| LSP `hello` | `refresh-auto` | 11.6 ms | 11.3 ms（0.973） | 13.1 ms（1.127 / +12.7%） |
+| LSP `big` | `refresh-auto` | 208.5 ms | 208.8 ms（1.001） | 185.6 ms（0.890 / −11.0%） |
+| LSP `syn200` | `refresh-auto` | 233.1 ms | 239.3 ms（1.027） | 206.6 ms（0.886 / −11.4%） |
+
+- Fat LTO は現行の ThinLTO（`codegen-units = 1`）に対してほぼ無差（0.952〜1.027 倍）でした。
+- PGO は `synthetic-200`/`synthetic-1000` の `check`・`emit-llvm` および LSP の `big`・`syn200` で −8.6%〜−11.4% の壁時計短縮を達成し、`synthetic-1000` の各フェーズ（`parse` −14.6〜−15.0%、`check` −8.6〜−10.0%、`ownership` −15.0〜−15.1%、`emit` −8.1%）に一貫して効果が現れました（LSP `hello` は約 11 ms の極小負荷であり測定揺れの範囲です）。
+
+### `--features fast-backend` 翻訳時間（11 サンプル交互計測、中央値）
+
+IO ランタイムを持たない純粋ライブラリ版合成プロジェクトに対し、`--backend fast -O0 --emit object --no-cache --no-kg` の壁時計時間と `backend.*` 翻訳フェーズ合計時間を計測し、出力オブジェクトのバイト完全一致を毎回検証しました。
+
+| ワークロード | ターゲット | 壁時計（既定 → PGO） | `backend.*`（既定 → PGO） | 出力サイズ（完全一致） |
+| --- | --- | ---: | ---: | ---: |
+| `syn200-lib` | native COFF x64 | 1,136.1 → 1,028.2 ms（−9.5%） | 117.2 → 103.0 ms（−12.1%） | 3,118,763 bytes |
+| `syn500-lib` | native COFF x64 | 3,315.7 → 2,942.7 ms（−11.2%） | 326.6 → 271.3 ms（−16.9%） | 7,920,756 bytes |
+| `syn200-lib` | wasm32 object | 936.1 → 847.8 ms（−9.4%） | 50.5 → 46.8 ms（−7.3%） | 1,667,850 bytes |
+| `syn1000-lib` | wasm32 object | 5,915.7 → 5,485.7 ms（−7.3%） | 333.8 → 323.9 ms（−2.9%） | 9,231,517 bytes |
+
+- `syn1000-lib` の native COFF 単独オブジェクト出力は、既存不具合（BigObj COFF ヘッダ未対応による `E2002`）が既定・PGO 双方で同一に再現するため、別チケット（`_features/W47-fast-backend-coff-bigobj-postprocess.md`）として分離しました。
+
+### 出力一致検証・採用判断・未計測項目
+
+- **バイト単位出力一致**: `scripts/build-pgo.mjs --verify-against` の 30 件（`fast-backend` 版は 32 件）、`benchmarks/lsp/golden.mjs cli` の全 519 ターゲット（知識グラフ 218 件を含む、`same: 519, differ: 0`）、`benchmarks/lsp/golden.mjs lsp` の 6 トランスクリプト（計 9,436 リクエスト、`same: 6, differ: 0`）、および上記オブジェクト出力のすべてで既定 release バイナリと 1 バイトの差異もありませんでした。
+- **配布統合（Phase 2 / D2）**: 主要ワークロードで 8% 超の短縮と約 6% のバイナリサイズ縮小が確認でき、かつ G49 の `vsc-compiler-*` キャッシュにより非変更時の CI 増加がゼロに抑えられるため、`.github/workflows/vscode.yml`（全 5 ホスト配布ビルド）へ `TSUZURI_PGO: '1'` を導入しました。通常の開発ビルドおよび `ci.yml` は変更していません。
+- **未計測項目**: macOS Arm64・Linux x64/Arm64・Windows Arm64 上での速度実測、Linux `--bolt` の速度実測、および `/usr/bin/time` によるピーク RSS（Windows ホストのため未計測）は測定しておらず、未計測の性能は主張しません。
+
 ## 現実的な次の指標
 
 性能目標の完全な達成に向けては、代表的な実アプリケーションワークロード、主要アルゴリズムカーネル、コンパイル所要時間、生成バイナリのフットプリント、ホスト境界呼び出しのオーバーヘッド、ならびにピークメモリ消費量（RSS）の継続的なベンチマーク測定が不可欠です。

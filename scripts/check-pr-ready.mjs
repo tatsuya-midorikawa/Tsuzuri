@@ -25,6 +25,7 @@ const SCRIPT_SUITES = [
     [/^(?:scripts\/gen-docs\.mjs$|tests\/gen_docs\.mjs$|tests\/fixtures\/gen-docs\/)/, node('tests/gen_docs.mjs')],
     [/^(?:scripts\/check-cli-docs|tests\/check_cli_docs)\.mjs$/, node('tests/check_cli_docs.mjs')],
     [/^(?:scripts|tests)\/slot\.mjs$/, node('tests/slot.mjs')],
+    [/^(?:scripts\/build-pgo|tests\/build_pgo)\.mjs$/, node('tests/build_pgo.mjs')],
     [/^(?:scripts\/check-pr-ready|tests\/check_pr_ready)\.mjs$/, node('tests/check_pr_ready.mjs')],
     [/^\.claude\/skills\/dev-velocity-audit\//, node('--test', '.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs')],
 ];

@@ -62,6 +62,7 @@ try {
         assert.ok(names({ files: ['tests/fixtures/gen-docs/std.md'] }).includes('tests/gen_docs.mjs'));
         assert.ok(names({ files: ['scripts/check-cli-docs.mjs'] }).includes('tests/check_cli_docs.mjs'));
         assert.deepEqual(names({ files: ['scripts/slot.mjs'] }), [...ALWAYS, 'tests/slot.mjs']);
+        assert.deepEqual(names({ files: ['scripts/build-pgo.mjs'] }), [...ALWAYS, 'tests/build_pgo.mjs']);
         assert.ok(names({ files: ['.claude/skills/dev-velocity-audit/SKILL.md'] })
             .includes('.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs'));
     });

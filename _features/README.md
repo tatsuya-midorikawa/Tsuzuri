@@ -406,6 +406,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | W44 | [数のリテラルの制約が破れたときの `E1003` が、単一化した位置ではなくリテラルを指す](_completed/W44-literal-constraint-error-location.md) | P3 | S | – | done（接尾辞のない整数リテラルの `Integer`・`SignedInteger` の制約が破れた `E1003` の主位置を、リテラルの型を決定した式にし、リテラルを関連位置 `required_by`（`required by this integer literal`）に回す。型を決定した式の位置を特定できないときは従来どおりリテラルを指す。文言・コード・kind は不変。規則 `TYP-027`） |
 | W45 | [結果の型が決まった直接実行の本体が、`do expr`（`!` なし）で終わると、そのオペランドを本体の値として受け入れる](_completed/W45-direct-body-accepts-do-with-value.md) | P3 | S | W38 | done（2026-12-05。`Checker::direct_root` で末尾文が `do_keyword` の場合に `direct_block` を `unit` 期待型で検査し、本体の型 `unit` を呼び出し元の期待型と単一化する。既存例への影響が 0 件のため即時 `E1003` 拒否（案 a）を採用し、正常な `unit` 終端本体の IR と既存 466 プロジェクトの診断・IR 不変を確認。規則 `CTL-037`） |
 | W46 | [裸の `do` を含み束縛の無い本体が `if`・`while`・`for` の文で終わると、ビルダーを推論できない `E1018` になる](_completed/W46-bare-do-body-ending-in-control-statement.md) | P3 | S | W43 | done（`src/computation.rs` に `is_plain_direct_block`・`plain_direct_root` を追加し、裸の `do` を含み制御文内部を含めて束縛・ビルダー操作が無い本体を直接実行。`body_ends_in_do` の `unit` 検査と `normal_loop_depth` を保持。規則 `CTL-036`） |
+| W47 | [Windows x86-64 `--backend fast` の大規模オブジェクト出力が COFF BigObj 形式で `invalid COFF string table offset` になる](W47-fast-backend-coff-bigobj-postprocess.md) | P3 | S〜M | PB24 | todo |
 
 ### NS. Null 安全性の徹底（D-64）
 
