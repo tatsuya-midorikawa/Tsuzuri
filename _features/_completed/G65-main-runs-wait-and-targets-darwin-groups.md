@@ -7,7 +7,7 @@
 | 規模 | S（3 つの workflow の `concurrency` と、`targets.yml` の 2 つのステップの移動） |
 | 依存 | – |
 | 後続 | –（文書の例をまとめてビルドする案は、「後続の判断」の条件を満たしたら起票する） |
-| 関連 | [G57](../G57-analysis-determinism-test-aborts-without-stderr.md)（darwin-arm64 の tests-1 の異常終了。その再実行がグループを止めた）, [G34](G34-doc-tests.md)（文書の例）, [PB04](../../_perfs/_completed/PB04-parallel-frontend.md)（スレッド数の検査） |
+| 関連 | [G57](G57-analysis-determinism-test-aborts-without-stderr.md)・[G64](../G64-macos-test-process-heap-corruption-abort.md)（darwin-arm64 の tests-1 の異常終了。その再実行がグループを止めた）, [G34](G34-doc-tests.md)（文書の例）, [PB04](../../_perfs/_completed/PB04-parallel-frontend.md)（スレッド数の検査） |
 | 状態 | done（2026-12-05） |
 | 起票 | 2026-12-05（利用者の依頼「targets.yml の実行に非常に時間がかかるのはなぜか、改善策はないか」の調査。HEAD `8e136101`） |
 | 承認 | 不要（CI の構成だけを変える。コンパイラと言語の振る舞いは変えない。方針は利用者の委任（2026-12-05「推奨で進めて」）で決定） |
