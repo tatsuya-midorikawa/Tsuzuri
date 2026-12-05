@@ -18,18 +18,18 @@ let root = base;
 let debugMap = false;
 let sessions = 0;
 
-function execute(program, args) {
-  const result = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+function execute(program, args, env = process.env) {
+  const result = spawnSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024, env });
   if (program === lldb && result.error?.code === "ENOENT") throw new Error("lldb not found; install LLDB or set TSUZURI_LLDB");
   assert.ifError(result.error);
   assert.equal(result.status, 0, `${program} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
   return result.stdout + result.stderr;
 }
 
-/** Builds `project` with `-g -O0` and runs one LLDB batch of `commands` on it. */
-function session(project, commands) {
+/** Builds `project` with `-g -O0`, with the variables `env` added, and runs one LLDB batch of `commands` on it. */
+function session(project, commands, env = {}) {
   const app = join(root, `app${++sessions}`);
-  execute(compiler, ["build", project, "-g", "-O0", ...(debugMap ? ["--debug-map"] : []), "-o", app]);
+  execute(compiler, ["build", project, "-g", "-O0", ...(debugMap ? ["--debug-map"] : []), "-o", app], { ...process.env, ...env });
   if (debugMap) assert.ok(!existsSync(`${app}.dwarf`), `${app}.dwarf: --debug-map writes no .dwarf`);
   return debug(app, [], commands, !debugMap);
 }
@@ -328,6 +328,23 @@ function verify() {
     .find(part => part.command === "frame variable").text;
   assert.match(placed, /\(Main\.Spread\) spread = [\s\S]*?a = (?:1|'\\x01')[\s\S]*?b = 1005[\s\S]*?c = (?:3|'\\x03')[\s\S]*?d = 400[\s\S]*?e = true/);
   assert.match(placed, /\(Main\.Frame\) frame = [\s\S]*?first = true[\s\S]*?inner = [\s\S]*?b = 1005[\s\S]*?d = 400[\s\S]*?last = 7/);
+
+  // G62: in a build cut into codegen units (`--debug-map`, or `TSUZURI_CODEGEN_UNITS=split` with a `.dwarf`), the
+  // entry that calls `main` at its declaration is in the unit of `main`. A breakpoint on the column of a call in the
+  // body of a one-line `main` binds and stops in the body, as in a build of one unit, not at the entry's call.
+  const oneLine = join(root, "one-line");
+  mkdirSync(oneLine);
+  writeFileSync(join(oneLine, "Main.tz"), [
+    "def answer :: i64 -> i64 = \\x -> x + 2",
+    "",
+    "def main :: unit -> i32 = \\() -> (answer 40) as i32 - 42",
+    "",
+  ].join("\n"));
+  const column = sections(session(oneLine, ["breakpoint set -f Main.tz -l 3 -u 34", "run", "kill"],
+    { TSUZURI_CODEGEN_UNITS: "split" }));
+  const resolved = command => column.find(part => part.command === command).text;
+  assert.match(resolved("breakpoint set -f Main.tz -l 3 -u 34"), /`Main\.main \+ \d+ at Main\.tz:3:34/);
+  assert.match(resolved("run"), /`Main\.main(?:\([^)]*\))? at Main\.tz:3:34/);
 
   // `--debug-map` is an option of `build`: the runner of a test keeps its `.dwarf`.
   if (debugMap) return;

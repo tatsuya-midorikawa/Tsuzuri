@@ -935,7 +935,8 @@ test("C14 whole-build keys", () => {
   ];
   for (const [name, files, args] of kinds) {
     if (name === "wasm32 module" && !available(wasmLd)) { skip("the wasm32 key", wasmLd); continue; }
-    const project = name === "native executable" ? { "Main.tz": "def main :: unit -> i32 = \\() -> 0\n", "A.tz": files["A.tz"] } : files;
+    // `main` calls a function of `A`: the entry `@main` is in the unit of `Main` (G62), and `A` is a unit of its own.
+    const project = name === "native executable" ? { "Main.tz": "def main :: unit -> i32 = \\() -> (A.add_div 7 1) as i32 - 8\n", "A.tz": files["A.tz"] } : files;
     const space = workspace(0, project);
     space.build(args, { output: "split.out" });
     assert.ok(space.compiled().units.length > 1, `${name} is cut`);

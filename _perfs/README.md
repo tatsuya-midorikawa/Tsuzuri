@@ -210,6 +210,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB28 | [build・run・test における依存パッケージの未到達関数の検査とコード生成前処理の省略（PB20 の build 側）](PB28-dependency-body-skipping-in-builds.md) | P3 | XL | PB20, PB03, PB07 | todo |
 | PB29 | [依存パッケージの要約（PB20・PB27）の残りの適用範囲（言語サーバー、総称宣言を持つ依存パッケージの知識グラフ、常駐プロセスの縮小解析の snapshot、知識グラフの書き出しの固定費）](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) | P3 | L | PB27, PB20, G27, PB11 | todo |
 | PB30 | [PB15 の同一生成関数の統合が IR のテキストを解析し直す時間の削減](PB30-dedup-without-reparsing-the-ir.md) | P3 | M | PB15, PB22 | todo |
+| PB31 | [デバッグ用のテストランナー（`test --index N -g -o PATH`）の `--debug-map`（PB26 の Phase 2）](PB31-debug-map-for-the-debug-test-runner.md) | P2 | M | G62, PB26, PB23, PB12 | todo |
 
 ## `_features` との関係
 
@@ -619,6 +620,8 @@ graph LR
   PB11 --> PB29
   PB15 --> PB30
   PB22 --> PB30
+  PB26 --> PB31
+  G62 --> PB31
   PB03 --> PB28
   PB07 --> PB28
   PB12 --> PB26
@@ -705,6 +708,7 @@ graph LR
 | PB28 | D1（Phase 1: 既定の生成 LLVM IR の特殊化関数の名前と名前付き型の出力順の変更） |
 | PB29 | Phase 1・2・4 はなし。Phase 3 は PB27 の D1（承認済み）の範囲。Phase 2 で効果の根拠の選び方（知識グラフの出力）を変える場合は D-60 の改訂として諮る |
 | PB30 | なし（出力の IR を変えない内部最適化） |
+| PB31 | 承認済み（PB26 の D1。2026-12-05 に利用者が承認） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 

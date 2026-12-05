@@ -1250,6 +1250,7 @@ fn place<'a>(
             None => by_name(id),
         })
         .collect();
+    place_entries(parsed, owners, &mut homes);
     if unstable.is_empty() {
         return homes;
     }
@@ -1306,6 +1307,38 @@ fn place<'a>(
         }
     }
     homes
+}
+
+/// The entries whose debug subprogram is artificial and whose calls have the location of the function they run
+/// (`debug::wrapper`, G16), callees first: `@main` of a program whose entry is an `IO` calls `@tsuzuri_main`.
+const ENTRIES: [&str; 3] = ["tsuzuri_main", "main", "tsuzuri_test_run"];
+
+/// G62: an entry has no module in its name, but it belongs with the functions that it runs. When the module functions
+/// and the entries that it calls are all in one unit, it goes there; otherwise it stays in the bucket of its name.
+/// LLDB resolves a breakpoint on a line and a column in each compile unit on its own, so an entry in another unit than
+/// the body of a one-line `main` or test takes the breakpoint, at the location of its call.
+fn place_entries<'a>(parsed: &Parsed<'a>, owners: &[Option<&'a str>], homes: &mut [Home<'a>]) {
+    for name in ENTRIES {
+        let Some(Symbol::Function(id)) = parsed.symbols.get(name) else {
+            continue;
+        };
+        if owners[*id].is_some() {
+            continue;
+        }
+        let mut callees = Users::Nobody;
+        scan(parsed.functions[*id].text, |token| {
+            if token.class == Class::Symbol
+                && let Some(Symbol::Function(target)) = parsed.symbols.get(token.name)
+                && *target != *id
+                && (owners[*target].is_some() || ENTRIES.contains(&token.name))
+            {
+                callees.add(homes[*target]);
+            }
+        });
+        if let Users::One(home) = callees {
+            homes[*id] = home;
+        }
+    }
 }
 
 fn plan<'a>(
@@ -3076,6 +3109,76 @@ entry:
             assert!(
                 homes.len() == 1 && homes[0].starts_with("g."),
                 "$lambda.{number}: {homes:?}"
+            );
+        }
+    }
+
+    /// G62: an entry whose calls carry the location of the function it runs is in the unit of that function, so that
+    /// LLDB finds the body of a one-line `main` or test on a line and a column; the runtime that it calls does not
+    /// decide. An entry that runs functions of two modules, or none, stays in the bucket of its name.
+    #[test]
+    fn entries_are_in_the_unit_of_what_they_run() {
+        const RUNTIME: &str = "define i64 @tsuzuri_clock() {\nentry:\n  ret i64 0\n}\n";
+        let one = format!(
+            "{RUNTIME}define internal i32 @tz.fn.Main.main() {{\nentry:\n  ret i32 0\n}}\n\
+             define internal i8 @tz.fn.Main.$test.0() {{\nentry:\n  ret i8 0\n}}\n\
+             define internal i32 @tz.fn.Helper.run() {{\nentry:\n  ret i32 1\n}}\n\
+             define i32 @tsuzuri_test_run(i32 %index) {{\nentry:\n  %r = call i8 @tz.fn.Main.$test.0()\n  ret i32 0\n}}\n\
+             define i32 @tsuzuri_main() {{\nentry:\n  %r = call i32 @tz.fn.Helper.run()\n  ret i32 %r\n}}\n\
+             define i32 @main() {{\nentry:\n  %t = call i64 @tsuzuri_clock()\n  %r = call i32 @tsuzuri_main()\n  ret i32 %r\n}}\n"
+        );
+        let two = format!(
+            "{RUNTIME}define internal i8 @tz.fn.Main.$test.0() {{\nentry:\n  ret i8 0\n}}\n\
+             define internal i8 @tz.fn.Helper.$test.1() {{\nentry:\n  ret i8 1\n}}\n\
+             define i32 @tsuzuri_test_run(i32 %index) {{\nentry:\n  %a = call i8 @tz.fn.Main.$test.0()\n  %b = call i8 @tz.fn.Helper.$test.1()\n  ret i32 0\n}}\n\
+             define i32 @main() {{\nentry:\n  %t = call i64 @tsuzuri_clock()\n  ret i32 0\n}}\n"
+        );
+        let home = |units: &[Unit], name: &str| -> Vec<String> {
+            let definition = format!(" @{name}(");
+            units
+                .iter()
+                .filter(|unit| {
+                    unit.text
+                        .lines()
+                        .any(|line| line.starts_with("define ") && line.contains(&definition))
+                })
+                .map(|unit| unit.name.clone())
+                .collect()
+        };
+        let units = split_text(&one);
+        assert_self_contained(&one, &units);
+        assert_eq!(home(&units, "tsuzuri_test_run"), ["m.Main"]);
+        // `@main` runs `@tsuzuri_main`, which runs `Helper.run`.
+        assert_eq!(home(&units, "tsuzuri_main"), ["m.Helper"]);
+        assert_eq!(home(&units, "main"), ["m.Helper"]);
+        assert!(home(&units, "tsuzuri_clock")[0].starts_with("g."));
+        // With the modules coalesced into buckets, an entry is in the bucket of its module.
+        let coalesced = split_with_options(
+            &SplitInput {
+                ir: &one,
+                modules: modules(),
+            },
+            SplitOptions {
+                mark_tail: false,
+                max_module_buckets: Some(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            home(&coalesced, "tsuzuri_test_run"),
+            home(&coalesced, "tz.fn.Main.$test.0")
+        );
+        assert_eq!(
+            home(&coalesced, "main"),
+            home(&coalesced, "tz.fn.Helper.run")
+        );
+        let units = split_text(&two);
+        assert_self_contained(&two, &units);
+        for name in ["tsuzuri_test_run", "main"] {
+            let homes = home(&units, name);
+            assert!(
+                homes.len() == 1 && homes[0].starts_with("g."),
+                "{name}: {homes:?}"
             );
         }
     }
