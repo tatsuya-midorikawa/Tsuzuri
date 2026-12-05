@@ -951,6 +951,7 @@ export function endsInPath(prefix: string): boolean {
 
 export interface ProcessResult {
 	code: number;
+	signal: NodeJS.Signals | null;
 	stdout: string;
 	stderr: string;
 }
@@ -1015,11 +1016,11 @@ export function runProcess(command: string, args: string[], options: ProcessOpti
 			});
 		}
 		child.on('error', error => { failure = error; });
-		child.on('close', code => {
+		child.on('close', (code, signal) => {
 			clearTimeout(timer);
 			clearTimeout(killTimer);
 			options.signal?.removeEventListener('abort', cancel);
-			if (failure) { reject(failure); } else { resolve({ code: code ?? 1, stdout, stderr }); }
+			if (failure) { reject(failure); } else { resolve({ code: code ?? 1, signal, stdout, stderr }); }
 		});
 		if (options.signal?.aborted) { cancel(); }
 	});

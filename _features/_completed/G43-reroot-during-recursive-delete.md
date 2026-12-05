@@ -57,7 +57,7 @@ run 44784514826 の macOS の job の統合テストは、`loose/extra/demo/Main
   1. `vsc/src/workflow.ts` の `documentProjectError`（`documentHasProject` はその結果が無いことを返す）: 未保存の変更がなく（`isDirty === false`）、untitled でない開いた文書のファイルがディスクに存在しない（`vsc/src/core.ts` の `filePresent`。`ENOENT`・`ENOTDIR` だけを「存在しない」とする）とき、その文書はプロジェクトを持たない。テストの根の `usedRoots`・`documentRoot`（開いた文書の事象と Test Project）、言語サーバーの `open` と決め直し（`vsc/src/extension.ts`）が、同じ関数を通る（進め方 2 の 1 つ目の案と、進め方 3）。Test Project は `The file does not exist: <path>` を報告する。
   2. `ProjectRoots.hasSources` と決め直しの規則: 使われていない根のうち、印（`Main.tz`・`Tsuzuri.toml`）もソースも下に持たないものを、テストの根から外し（`vsc/src/testing.ts` の `reroot`）、残る根でなければ言語サーバーも止める（`vsc/src/extension.ts` の `reroot`）。原因の 3（フォルダーが消えた後も、空の `extra` が根として成り立つので外れない）への直しである。
   3. 単体テスト `a clean saved document whose file is unlinked before its folder is removed starts no client or test root above it`（削除の途中の状態で、最初の根の読み取り・開いた文書・Test Project・拡張の起動が、上のフォルダーを根にしない）。
-- **直しの後、この検査は落ちていない。** 2026-11-30 03:11 UTC（直しを含むブランチの最初の実行）から 2026-12-04 までの `vscode.yml` の 76 回の実行（成功 39、スキップ 27、失敗 10）で、失敗した job の記録に `no test root for the folder above the deleted folder` は無い。失敗の内訳は、Windows x64 の `Document has been closed` が 7 回（G55 で対応済み）、Windows x64 の `Test discovery failed.` が 1 回（[G59](../G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) として起票）、macOS の `VSIX installation failed: 134` が 1 回（run 46740430655）、PR のブランチで 5 環境とも落ちた run が 1 回（run 46592713447）である。ただし、この事象は時間の前後に依存するので、落ちていないことは直ったことの証明にならない。
+- **直しの後、この検査は落ちていない。** 2026-11-30 03:11 UTC（直しを含むブランチの最初の実行）から 2026-12-04 までの `vscode.yml` の 76 回の実行（成功 39、スキップ 27、失敗 10）で、失敗した job の記録に `no test root for the folder above the deleted folder` は無い。失敗の内訳は、Windows x64 の `Document has been closed` が 7 回（G55 で対応済み）、Windows x64 の `Test discovery failed.` が 1 回（[G59](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) として起票）、macOS の `VSIX installation failed: 134` が 1 回（run 46740430655）、PR のブランチで 5 環境とも落ちた run が 1 回（run 46592713447）である。ただし、この事象は時間の前後に依存するので、落ちていないことは直ったことの証明にならない。
 - **足りなかったもの。** (a) 進め方 1 の「決め直し」の再現（既にある根とクライアントが、削除の途中の決め直しでどうなるか。上の単体テストは、最初の読み取りと開いた文書の経路だけを通る）。(b) 統合テストは、削除の途中の状態を作らない（`rm -r` の途中に決め直しが重なったときだけ通る経路で、実際の VS Code の `TextDocument.isDirty` が削除の後も `false` のままであることを、どの環境でも確かめていない）。(c) 受け入れ条件 3 の単体テスト。(d) `vsc/Development.md`・`vsc/CHANGELOG.md` の記述。
 
 ### 案の選択（進め方 2）と G40 の D4・仕様 5 との関係
@@ -79,7 +79,7 @@ run 44784514826 の macOS の job の統合テストは、`loose/extra/demo/Main
   - PR のレビュー（Copilot の 1 回目）の指摘で、削除の前に `demo/Main.tz` をプレビューでないエディターで開き直し、決め直しの後も文書が開いていて未変更であることを確かめるようにした。直前の `opened`（`vscode.open`）で `gone/Other.tz` を開くと、`demo/Main.tz` のプレビューのエディターが置き換わり、文書が閉じることがある。文書が閉じていると、直しの有無にかかわらず `extra` を根にするものがないので、検査は直しを確かめない。
 - `vsc/Development.md`: 決め直しで言語サーバーを止める条件とテストの root を外す条件（印もソースも下に持たなくなった root）、削除の途中のフォルダーの文書の扱い。
 - `vsc/CHANGELOG.md`: `## Unreleased` に、利用者に見える変更（0.1.9 の後に `main` に入った上の 1・2）を書いた。版は上げていない。
-- [G59](../G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) を起票した（上の失敗の内訳の `Test discovery failed.`。このチケットとは別の事象）。
+- [G59](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md) を起票した（上の失敗の内訳の `Test discovery failed.`。このチケットとは別の事象）。
 - [G60](G60-vsc-integration-marker-deleted-roots-timeout-on-macos.md) を起票した（手元の統合テストの繰り返しで見つけた、足した段より前の待ちの `Timed out` と、別の段での 1 回の停止。このチケットとは別の事象）。
 
 ### 直しの前に失敗することの確認
