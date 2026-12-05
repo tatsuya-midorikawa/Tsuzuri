@@ -58,6 +58,12 @@ try {
   // numeric/math and the three C combinations of cpu.c and io.c (TZ12 removed task.c), at O0-O3; on macOS also the
   // two combinations with cpu.c that report through unified logging, at O0-O3, and the report destination (M19).
   assert.equal(runtime.objects.length, process.platform === 'darwin' ? 45 : 36);
+  // G51: bundled runtime objects must not embed random staging directory paths.
+  for (const item of runtime.objects) {
+    const objectBytes = await readFile(path.join(tools, 'share/runtime', item.file));
+    assert.ok(!objectBytes.includes(Buffer.from('.toolchain-stage-')),
+      `bundled runtime object ${item.file} embeds a staging directory path`);
+  }
   let compiler = path.join(tools, 'bin', `tsuzuri${suffix}`);
   if (discover) {
     // Only the compiler is on PATH; it must find the bundled tools itself.
@@ -306,12 +312,20 @@ try {
     const compareEnv = { ...environment };
     delete compareEnv.MACOSX_DEPLOYMENT_TARGET;
     run(launcher, ['-O2', '-c', 'ub.c', '-o', 'a.o'], { cwd: compareDir, env: compareEnv });
-    run(path.join(tools, 'zig', `zig${suffix}`), ['cc', '-target', `${zigArch}-${zigSystem}`, '-O2', '-c', 'ub.c', '-o', 'b.o'],
+    run(path.join(tools, 'zig', `zig${suffix}`), ['cc', '-target', `${zigArch}-${zigSystem}`, '-g0', '-s', '-O2', '-c', 'ub.c', '-o', 'b.o'],
       { cwd: compareDir, env: compareEnv });
     assert.equal(
       Buffer.compare(await readFile(path.join(compareDir, 'a.o')), await readFile(path.join(compareDir, 'b.o'))),
       0,
-      'launcher -O2 compile must match direct zig cc byte for byte',
+      'launcher -O2 compile without -g must match direct zig cc -g0 -s byte for byte',
+    );
+    run(launcher, ['-O2', '-g', '-c', 'ub.c', '-o', 'ag.o'], { cwd: compareDir, env: compareEnv });
+    run(path.join(tools, 'zig', `zig${suffix}`), ['cc', '-target', `${zigArch}-${zigSystem}`, '-O2', '-g', '-c', 'ub.c', '-o', 'bg.o'],
+      { cwd: compareDir, env: compareEnv });
+    assert.equal(
+      Buffer.compare(await readFile(path.join(compareDir, 'ag.o')), await readFile(path.join(compareDir, 'bg.o'))),
+      0,
+      'launcher -O2 -g compile must match direct zig cc -g byte for byte',
     );
     const wasiDir = path.join(ubsanDir, 'wasi-o0');
     await mkdir(wasiDir);
@@ -372,6 +386,32 @@ try {
       assert.equal(run(linuxHostExe, []).stdout, 'hi\n');
     }
     console.log('Bundled Debug UBSan trap: C -O0/-O2 link, trap exit, -O2 parity, wasm32 -O0 WASI and Channel passed.');
+  }
+  if (!discover) {
+    // G51: building the prebuilt runtime objects twice in differently named staging directories with isolated Zig
+    // caches must produce byte-identical objects and share/runtime/manifest.json on every supported host.
+    const runtimeScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runtime.mjs');
+    const reproDir = path.join(directory, 'runtime-repro');
+    const stageA = path.join(reproDir, '.toolchain-stage-aaa111');
+    const stageB = path.join(reproDir, '.toolchain-stage-bbb222');
+    const tmpA = path.join(reproDir, 'tmp-a'), tmpB = path.join(reproDir, 'tmp-b');
+    const zigA = path.join(reproDir, 'zig-a'), zigB = path.join(reproDir, 'zig-b');
+    for (const dir of [tmpA, tmpB, zigA, zigB]) { await mkdir(dir, { recursive: true }); }
+    const envA = { ...environment, TMPDIR: tmpA, TMP: tmpA, TEMP: tmpA, ZIG_GLOBAL_CACHE_DIR: zigA, ZIG_LOCAL_CACHE_DIR: zigA };
+    const envB = { ...environment, TMPDIR: tmpB, TMP: tmpB, TEMP: tmpB, ZIG_GLOBAL_CACHE_DIR: zigB, ZIG_LOCAL_CACHE_DIR: zigB };
+    run(process.execPath, [runtimeScript, stageA, launcher], { env: envA });
+    run(process.execPath, [runtimeScript, stageB, launcher], { env: envB });
+    const manifestA = await readFile(path.join(stageA, 'share/runtime/manifest.json'), 'utf8');
+    const manifestB = await readFile(path.join(stageB, 'share/runtime/manifest.json'), 'utf8');
+    assert.equal(manifestA, manifestB, 'runtime manifest must be identical across staging directories');
+    for (const item of JSON.parse(manifestA).objects) {
+      const bytesA = await readFile(path.join(stageA, 'share/runtime', item.file));
+      const bytesB = await readFile(path.join(stageB, 'share/runtime', item.file));
+      assert.equal(Buffer.compare(bytesA, bytesB), 0, `runtime object ${item.file} differs across staging directories`);
+      assert.ok(!bytesA.includes(Buffer.from('.toolchain-stage-')),
+        `runtime object ${item.file} embeds a staging directory path`);
+    }
+    console.log(`Bundled runtime reproducibility (G51): ${JSON.parse(manifestA).objects.length} objects matched byte for byte across staging directories.`);
   }
   if (discover) {
     const rejected = run(compiler, ['build', kernel, '--target', 'wasm32', '--no-cache', '-o', path.join(directory, 'rejected.wasm')], {
