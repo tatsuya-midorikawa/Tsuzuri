@@ -513,8 +513,12 @@ pub fn optional_members(text: &[u8], start: usize, members: &[usize]) -> Option<
                     let close = text[position + 2..]
                         .windows(2)
                         .position(|pair| pair == b"*/")?;
+                    // A block comment is whitespace to the preprocessor: a directive may follow
+                    // it on its line, and one with a newline starts a new line.
+                    if text[position + 2..position + 2 + close].contains(&b'\n') {
+                        line_start = true;
+                    }
                     position += 2 + close + 2;
-                    line_start = false;
                     continue;
                 }
                 b'"' | b'\'' => {

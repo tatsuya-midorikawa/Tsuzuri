@@ -340,6 +340,8 @@ pub struct Function {
     pub static_storage: bool,
     pub asm_label: bool,
     pub unavailable: bool,
+    /// A parameter with `ns_consumed` or `cf_consumed`.
+    pub consumed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,7 +362,10 @@ pub struct EnumDef {
     pub source: Source,
     pub position: Position,
     pub underlying: Option<String>,
+    /// The values: explicit ones from Clang, implicit ones as the previous plus one.
     pub constants: Vec<(String, Option<i128>, Position)>,
+    /// An attribute that may change the enum's size (`packed`, `aligned`, `mode`).
+    pub layout_attribute: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,6 +374,8 @@ pub struct Typedef {
     pub source: Source,
     pub position: Position,
     pub ty: String,
+    /// An attribute that may change the type's size or alignment (`aligned`, `mode`).
+    pub layout_attribute: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +505,8 @@ fn harmless_attribute(kind: &str) -> bool {
                 | "NSErrorDomainAttr"
                 | "WarnUnusedResultAttr"
                 | "TypeVisibilityAttr"
+                | "ObjCIndependentClassAttr"
+                | "ObjCNSObjectAttr"
         )
 }
 
@@ -702,6 +711,15 @@ impl ModelBuilder {
                     static_storage: text(node, "storageClass") == Some("static"),
                     asm_label: attribute_present(node, &["AsmLabelAttr"], true),
                     unavailable: attribute_present(node, &["UnavailableAttr"], true),
+                    consumed: children(node)
+                        .filter(|child| kind(child) == "ParmVarDecl")
+                        .any(|parameter| {
+                            attribute_present(
+                                parameter,
+                                &["NSConsumedAttr", "CFConsumedAttr"],
+                                true,
+                            )
+                        }),
                 };
                 self.model.functions.entry(name).or_insert(function);
             }
@@ -730,10 +748,20 @@ impl ModelBuilder {
                     .get("fixedUnderlyingType")
                     .and_then(|ty| text(ty, "qualType"))
                     .map(str::to_owned);
+                let layout_attribute = children(node).any(|child| !harmless_attribute(kind(child)));
                 let mut constants = Vec::new();
+                // An enumerator without an initializer is the previous value plus one (the first
+                // is zero); one whose initializer Clang wrote no value for is unknown.
+                let mut next = Some(0i128);
                 for child in children(node).filter(|child| kind(child) == "EnumConstantDecl") {
                     let constant_name = text(child, "name").unwrap_or("").to_owned();
-                    let value = constant_value(child);
+                    // Attributes (an inherited availability) are children too; the initializer is
+                    // the expression child.
+                    let value = match children(child).find(|node| !kind(node).ends_with("Attr")) {
+                        None => next,
+                        Some(initializer) => constant_value(initializer),
+                    };
+                    next = value.and_then(|value| value.checked_add(1));
                     constants.push((constant_name, value, position_of(child, Some(&file))));
                 }
                 let entry = self
@@ -747,7 +775,9 @@ impl ModelBuilder {
                         position: position.clone(),
                         underlying: underlying.clone(),
                         constants: Vec::new(),
+                        layout_attribute: false,
                     });
+                entry.layout_attribute |= layout_attribute;
                 if entry.underlying.is_none() {
                     entry.underlying = underlying;
                 }
@@ -766,6 +796,7 @@ impl ModelBuilder {
                     source,
                     position,
                     ty: qual_type(node.get("type")),
+                    layout_attribute: children(node).any(|child| !harmless_attribute(kind(child))),
                 };
                 self.model.typedefs.entry(name).or_insert(typedef);
             }
@@ -968,10 +999,9 @@ impl ModelBuilder {
                 property,
                 ownership: Self::ownership(child),
                 direct: attribute_present(child, &["ObjCDirectAttr"], true),
-                consumed: parameters_nodes
-                    .iter()
-                    .any(|parameter| attribute_present(parameter, &["NSConsumedAttr"], true))
-                    || explicit_attribute(child, "NSConsumesSelfAttr"),
+                consumed: parameters_nodes.iter().any(|parameter| {
+                    attribute_present(parameter, &["NSConsumedAttr", "CFConsumedAttr"], true)
+                }) || explicit_attribute(child, "NSConsumesSelfAttr"),
                 inner_pointer: attribute_present(child, &["ObjCReturnsInnerPointerAttr"], true),
                 unavailable: attribute_present(child, &["UnavailableAttr"], true),
                 optional: optional.and_then(|flags| flags.get(index).copied()),
@@ -1467,6 +1497,15 @@ impl Tz {
         }
     }
 
+    /// Whether `@returns_retained` may describe the result: an object or a Block (M01, M04).
+    fn takes_ownership_attribute(&self) -> bool {
+        match self {
+            Tz::Maybe(inner) => inner.takes_ownership_attribute(),
+            Tz::Block(..) => true,
+            other => other.is_object(),
+        }
+    }
+
     fn is_cf(&self) -> Option<String> {
         match self {
             Tz::Maybe(inner) => inner.is_cf(),
@@ -1601,7 +1640,11 @@ impl<'m> Mapper<'m> {
 
     /// The type behind a typedef name, followed through scalar-free typedefs only.
     fn typedef_target(&self, name: &str) -> Option<QType> {
-        parse_type(&self.model.typedefs.get(name)?.ty)
+        let typedef = self.model.typedefs.get(name)?;
+        if typedef.layout_attribute {
+            return None;
+        }
+        parse_type(&typedef.ty)
     }
 
     /// The bridged struct (`__CFString`) that a type points to, if it is a CF type.
@@ -1678,6 +1721,9 @@ impl<'m> Mapper<'m> {
 
     fn enum_scalar(&self, key: &str) -> Option<&'static str> {
         let definition = self.model.enums.get(key)?;
+        if definition.layout_attribute {
+            return None;
+        }
         match &definition.underlying {
             Some(underlying) => {
                 let parsed = parse_type(underlying)?;
@@ -1811,6 +1857,11 @@ impl<'m> Mapper<'m> {
                     .typedefs
                     .get(name)
                     .ok_or_else(|| format!("unknown type '{name}'"))?;
+                if typedef.layout_attribute {
+                    return Err(format!(
+                        "typedef '{name}' has an attribute that may change the layout"
+                    ));
+                }
                 let target = parse_type(&typedef.ty)
                     .ok_or_else(|| format!("unreadable type '{}'", typedef.ty))?;
                 if let Some(tag) = self.cf_struct(&target, depth) {
@@ -2794,6 +2845,14 @@ fn close(model: &Model, mapper: &Mapper<'_>, plan: &mut Plan) -> Result<(), Objc
                 {
                     references.push((RefKind::Enum, tag));
                 }
+                // A listed typedef of a struct, a CF type, or another typedef brings what it names.
+                let named = QType {
+                    base: Base::Named(key.clone()),
+                    quals: Quals::default(),
+                };
+                if let Ok(ty) = mapper.map(&named, Pos::FnResult, &[], 0) {
+                    ty.references(&mut references);
+                }
             }
             RefKind::Enum => {
                 plan.enums.insert(key);
@@ -3086,6 +3145,8 @@ struct Renderer<'m> {
     main_memo: BTreeMap<String, bool>,
     /// The members each planned class emits, with their signatures.
     emitted: BTreeMap<String, BTreeMap<MemberKey, String>>,
+    /// The listed `catch` members, and the ancestors' members that stand for them.
+    catch_members: BTreeSet<(String, bool, String)>,
 }
 
 enum Thread {
@@ -3188,38 +3249,15 @@ impl<'m> Renderer<'m> {
         }
     }
 
-    /// Renders a member, or its `// skipped` line. `catch` wraps the result in `Result`.
-    #[allow(clippy::too_many_arguments)]
-    fn member(
-        &mut self,
-        owner: &str,
+    /// Why a member is not generated, if it is not, and its mapped types.
+    fn member_skip(
+        &self,
         method: &Method,
         type_params: &[String],
         container: &str,
-        name: &str,
-        module: &str,
-        catch: bool,
         protocol: bool,
-    ) -> Vec<String> {
-        let display = format!(
-            "{}[{owner} {}]",
-            if method.instance { '-' } else { '+' },
-            method.selector
-        );
-        let usr = match &method.property {
-            Some((property, instance)) => format!(
-                "{container}({}){property}",
-                if *instance { "py" } else { "cpy" }
-            ),
-            None => format!(
-                "{container}({}){}",
-                if method.instance { "im" } else { "cm" },
-                method.selector
-            ),
-        };
-        let availability = self.availability_of(&usr).cloned();
-        // A member introduced with its container needs no note of its own.
-        let container_introduced = self.availability_of(container).and_then(|a| a.introduced);
+    ) -> (Option<String>, Vec<Result<Tz, Skip>>) {
+        let availability = self.availability_of(&member_usr(method, container));
         let reason = if method.variadic {
             Some("variadic method".to_owned())
         } else if method.direct {
@@ -3230,7 +3268,7 @@ impl<'m> Renderer<'m> {
             Some("inner pointer result".to_owned())
         } else if method.instance && method.selector == "dealloc" {
             Some("dealloc is called by the runtime".to_owned())
-        } else if method.unavailable || self.unavailable(availability.as_ref()) {
+        } else if method.unavailable || self.unavailable(availability) {
             Some("unavailable on macOS".to_owned())
         } else if method.selector.starts_with('_') {
             Some("private name".to_owned())
@@ -3252,6 +3290,32 @@ impl<'m> Renderer<'m> {
                         .then(|| format!("class '{key}' is unavailable on macOS"))
                 })
             });
+        (reason, types)
+    }
+
+    /// Renders a member, or its `// skipped` line. `catch` wraps the result in `Result`.
+    #[allow(clippy::too_many_arguments)]
+    fn member(
+        &mut self,
+        owner: &str,
+        method: &Method,
+        type_params: &[String],
+        container: &str,
+        name: &str,
+        module: &str,
+        catch: bool,
+        protocol: bool,
+    ) -> Vec<String> {
+        let display = format!(
+            "{}[{owner} {}]",
+            if method.instance { '-' } else { '+' },
+            method.selector
+        );
+        let usr = member_usr(method, container);
+        let availability = self.availability_of(&usr).cloned();
+        // A member introduced with its container needs no note of its own.
+        let container_introduced = self.availability_of(container).and_then(|a| a.introduced);
+        let (reason, types) = self.member_skip(method, type_params, container, protocol);
         if let Some(reason) = reason {
             self.skip(display, reason.clone(), &method.position);
             return vec![skipped_line("    ", &method.selector, &reason)];
@@ -3267,10 +3331,10 @@ impl<'m> Renderer<'m> {
         let (result, parameters) = types.split_last().expect("a signature has a result");
         let mut attributes = String::new();
         match method.ownership {
-            Some(Ownership::Retained) if result.is_object() => {
+            Some(Ownership::Retained) if result.takes_ownership_attribute() => {
                 attributes.push_str("@returns_retained ")
             }
-            Some(Ownership::NotRetained) if result.is_object() => {
+            Some(Ownership::NotRetained) if result.takes_ownership_attribute() => {
                 attributes.push_str("@returns_not_retained ")
             }
             _ => {}
@@ -3408,7 +3472,6 @@ impl<'m> Renderer<'m> {
                 continue;
             }
             let catch = self
-                .plan
                 .catch_members
                 .contains(&(name.to_owned(), key.0, key.1.clone()));
             let rendered = self.member(
@@ -3493,7 +3556,7 @@ impl<'m> Renderer<'m> {
             let Some((member_name, _)) = names.members.get(&member_key).cloned() else {
                 continue;
             };
-            let catch = self.plan.catch_members.contains(&(
+            let catch = self.catch_members.contains(&(
                 class_name.clone(),
                 member_key.0,
                 member_key.1.clone(),
@@ -3624,6 +3687,8 @@ impl<'m> Renderer<'m> {
             Some("variadic function".to_owned())
         } else if !function.prototype {
             Some("function without a prototype".to_owned())
+        } else if function.consumed {
+            Some("consumed argument".to_owned())
         } else if function.asm_label {
             Some("asm label".to_owned())
         } else if reserved_symbol(name) {
@@ -3659,10 +3724,10 @@ impl<'m> Renderer<'m> {
         }
         lines.extend(link_attribute(&function.source.link));
         match function.ownership {
-            Some(Ownership::Retained) if result.is_object() => {
+            Some(Ownership::Retained) if result.takes_ownership_attribute() => {
                 lines.push("@returns_retained".to_owned())
             }
-            Some(Ownership::NotRetained) if result.is_object() => {
+            Some(Ownership::NotRetained) if result.takes_ownership_attribute() => {
                 lines.push("@returns_not_retained".to_owned())
             }
             _ => {}
@@ -3775,10 +3840,9 @@ impl<'m> Renderer<'m> {
             let definition = &self.model.enums[&key];
             let module = definition.source.module.clone();
             let scalar = self.mapper.enum_scalar(&key);
-            let mut next: Option<i128> = Some(0);
+            // The model resolved implicit values; `None` is an initializer Clang wrote no value for.
             for (name, value, position) in &definition.constants {
-                let value = value.or(next);
-                next = value.map(|value| value + 1);
+                let value = *value;
                 if !names.contains(name) {
                     continue;
                 }
@@ -3938,6 +4002,21 @@ impl<'m> Renderer<'m> {
     }
 }
 
+/// The symbol-graph USR of a member: a property's for an implicit accessor.
+fn member_usr(method: &Method, container: &str) -> String {
+    match &method.property {
+        Some((property, instance)) => format!(
+            "{container}({}){property}",
+            if *instance { "py" } else { "cpy" }
+        ),
+        None => format!(
+            "{container}({}){}",
+            if method.instance { "im" } else { "cm" },
+            method.selector
+        ),
+    }
+}
+
 /// Writes the planned declarations, one module per framework (spec 4, 8).
 pub fn render(
     model: &Model,
@@ -3988,6 +4067,7 @@ pub fn render(
         children,
         main_memo: BTreeMap::new(),
         emitted: BTreeMap::new(),
+        catch_members: plan.catch_members.clone(),
     };
     // The members each class emits, before any class is written, for the redeclaration rule.
     for name in &plan.classes {
@@ -4003,11 +4083,44 @@ pub fn render(
             if selected.is_some_and(|keys| !keys.contains(&key)) {
                 continue;
             }
-            if let Some((_, signature)) = names.members.get(&key) {
+            // A skipped member is a comment, so it cannot stand for a derived redeclaration.
+            let (reason, _) =
+                renderer.member_skip(member.method, member.type_params, &member.container, false);
+            if reason.is_none()
+                && let Some((_, signature)) = names.members.get(&key)
+            {
                 emitted.insert(key, signature.clone());
             }
         }
         renderer.emitted.insert(name.clone(), emitted);
+    }
+    // A `catch` on a redeclaration that an ancestor's emitted member stands for goes to that
+    // member: it is the declaration that a call through the derived class's name uses.
+    for (class, instance, selector) in &plan.catch_members {
+        let key = (*instance, selector.clone());
+        let Some(signature) = renderer
+            .emitted
+            .get(class)
+            .and_then(|members| members.get(&key))
+        else {
+            continue;
+        };
+        // The farthest one: a nearer identical redeclaration is itself left out.
+        let standing = ancestors(model, &model.classes[class])
+            .into_iter()
+            .rev()
+            .find(|ancestor| {
+                renderer
+                    .emitted
+                    .get(&ancestor.name)
+                    .and_then(|members| members.get(&key))
+                    == Some(signature)
+            });
+        if let Some(ancestor) = standing {
+            renderer
+                .catch_members
+                .insert((ancestor.name.clone(), *instance, selector.clone()));
+        }
     }
     renderer.constants();
     for key in &plan.enums {

@@ -1052,6 +1052,7 @@ fn closure_limit_is_e1017() {
                 static_storage: false,
                 asm_label: false,
                 unavailable: false,
+                consumed: false,
             },
         );
     }
@@ -1504,6 +1505,207 @@ fn blocks_and_forward_classes_do_not_guess() {
     assert!(
         fixture.contains("    \"runSel:\" run_sel :: ref ObjC.Block<(ObjC.Sel -> unit)> -> unit\n"),
         "{fixture}"
+    );
+}
+
+#[test]
+fn consumed_c_parameters_are_skipped() {
+    let mut consume = function(
+        "TzConsume",
+        "void (id  _Nonnull __strong)",
+        &["id  _Nonnull __strong"],
+    );
+    consume["inner"][0]["inner"] = json!([{ "kind": "NSConsumedAttr" }]);
+    let mut elements = fixture();
+    elements.push(consume);
+    let generated = generate_with(&build(&elements), "TzConsume\n", &BTreeMap::new());
+    // The callee takes the reference that the caller would still own.
+    assert!(generated.files["Fixture.tz"].contains("// skipped TzConsume: consumed argument"));
+}
+
+#[test]
+fn layout_attributes_reject_enums_and_typedefs() {
+    let mut elements = fixture();
+    elements.push(attributes(
+        enumeration("TzTiny", "int", &[("TzTinyZero", 0), ("TzTinyOne", 1)]),
+        &[json!({ "kind": "PackedAttr" })],
+    ));
+    elements.push(function(
+        "TzUseTiny",
+        "void (enum TzTiny)",
+        &["enum TzTiny"],
+    ));
+    elements.push(attributes(
+        typedef("TzWide", "long long"),
+        &[json!({ "kind": "AlignedAttr" })],
+    ));
+    elements.push(record("TzPacket", &[("a", "int"), ("b", "TzWide")]));
+    let generated = generate_with(&build(&elements), "TzUseTiny\nTzPacket\n", &BTreeMap::new());
+    let fixture = &generated.files["Fixture.tz"];
+    // A packed enum is one byte and an aligned typedef moves the next field: neither is guessed.
+    assert!(
+        fixture.contains("// skipped TzUseTiny: enum 'TzTiny' has no supported underlying type"),
+        "{fixture}"
+    );
+    assert!(
+        fixture.contains(
+            "// skipped TzPacket: typedef 'TzWide' has an attribute that may change the layout"
+        ),
+        "{fixture}"
+    );
+}
+
+#[test]
+fn implicit_enumerators_count_from_the_previous_value() {
+    let constant = |name: &str, value: Option<i64>| match value {
+        Some(value) => json!({
+            "kind": "EnumConstantDecl", "loc": { "offset": 1710 }, "name": name, "type": { "qualType": "int" },
+            "inner": [{ "kind": "ConstantExpr", "value": value.to_string() }],
+        }),
+        // An implicit enumerator may still have attribute children (an inherited availability).
+        None => json!({
+            "kind": "EnumConstantDecl", "loc": { "offset": 1710 }, "name": name, "type": { "qualType": "int" },
+            "inner": [{ "kind": "AvailabilityAttr", "inherited": true }],
+        }),
+    };
+    let mut elements = fixture();
+    elements.push(json!({
+        "kind": "EnumDecl",
+        "loc": { "offset": 1700, "tokLen": 7 },
+        "range": range(1690, 1750),
+        "name": "TzState",
+        "inner": [constant("TzIdle", None), constant("TzBusy", None), constant("TzDone", Some(5)), constant("TzAfter", None)],
+    }));
+    let generated = generate_with(&build(&elements), "TzState\n", &BTreeMap::new());
+    let fixture = &generated.files["Fixture.tz"];
+    assert!(
+        fixture.contains("const TzAfter: i32 = 6\nconst TzBusy: i32 = 1\nconst TzDone: i32 = 5\nconst TzIdle: i32 = 0\n"),
+        "{fixture}"
+    );
+    assert!(fixture.contains("\ntype TzState = i32\n"), "{fixture}");
+}
+
+#[test]
+fn block_results_keep_explicit_ownership() {
+    let mut elements = fixture();
+    elements.push(interface(
+        "TzMaker",
+        Some("NSObject"),
+        None,
+        3300,
+        vec![attributes(
+            method("makeHandler", true, "void (^ _Nonnull)(void)", &[]),
+            &[json!({ "kind": "NSReturnsRetainedAttr" })],
+        )],
+    ));
+    let generated = generate_with(&build(&elements), "TzMaker\n", &BTreeMap::new());
+    assert!(generated.files["Fixture.tz"].contains(
+        "    @returns_retained \"makeHandler\" make_handler :: unit -> ObjC.Block<(unit -> unit)>\n"
+    ));
+}
+
+#[test]
+fn listed_typedefs_bring_their_definitions() {
+    let generated = generate("TzRect\nTzRefRef\n");
+    let fixture = &generated.files["Fixture.tz"];
+    assert!(
+        fixture.contains("@c_layout\nrecord TzRect { origin: TzPoint, size: TzSize }"),
+        "{fixture}"
+    );
+    assert!(
+        fixture.contains("@c_layout\nrecord TzPoint { x: f64, y: f64 }"),
+        "{fixture}"
+    );
+    assert!(
+        fixture.contains("extern type copy TzRef\nrecord OwnedTzRef { handle: TzRef }"),
+        "{fixture}"
+    );
+}
+
+fn base_and_child() -> Vec<Value> {
+    let mut elements = fixture();
+    elements.push(interface(
+        "TzBase",
+        Some("NSObject"),
+        None,
+        3400,
+        vec![
+            attributes(
+                method("init", true, "instancetype", &[]),
+                &[json!({ "kind": "UnavailableAttr" })],
+            ),
+            method("ping", true, "void", &[]),
+        ],
+    ));
+    elements.push(interface(
+        "TzChild",
+        Some("TzBase"),
+        None,
+        3500,
+        vec![
+            method("init", true, "instancetype", &[]),
+            method("ping", true, "void", &[]),
+        ],
+    ));
+    elements
+}
+
+#[test]
+fn skipped_members_do_not_hide_redeclarations() {
+    let generated = generate_with(
+        &build(&base_and_child()),
+        "TzBase\nTzChild\n",
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        block(&generated, "Fixture.tz", "extern class TzBase"),
+        "extern class TzBase : Foundation.NSObject {\n    // skipped init: unavailable on macOS\n    ping :: unit -> unit\n}"
+    );
+    // The base's `init` is a comment, so the child's available redeclaration is generated; `ping`
+    // is the base's.
+    assert_eq!(
+        block(&generated, "Fixture.tz", "extern class TzChild"),
+        "extern class TzChild : TzBase {\n    init :: unit -> Maybe<Self>\n}"
+    );
+}
+
+#[test]
+fn catch_moves_to_the_standing_declaration() {
+    let generated = generate_with(
+        &build(&base_and_child()),
+        "TzBase\ncatch -[TzChild ping]\n",
+        &BTreeMap::new(),
+    );
+    // A call through the child's name uses the base's `ping`, so the boundary goes there.
+    assert!(
+        block(&generated, "Fixture.tz", "extern class TzBase")
+            .contains("    ping :: unit -> Result<unit, ObjC.Exception>\n"),
+        "{:?}",
+        generated.files
+    );
+    assert_eq!(
+        block(&generated, "Fixture.tz", "extern class TzChild"),
+        "extern class TzChild : TzBase {\n}"
+    );
+}
+
+#[test]
+fn directives_after_block_comments_are_seen() {
+    let text = "@protocol P\n/* c */ #if 0\n@optional\n/* c */ #endif\n- (void)required;\n@end\n";
+    let start = offset(text, "P\n");
+    assert_eq!(
+        optional_members(text.as_bytes(), start, &[offset(text, "- (void)required")]),
+        None
+    );
+    let wrapped = "@protocol P\n- (void)a; /* one\n two */#if 1\n- (void)b;\n#endif\n@end\n";
+    let start = offset(wrapped, "P\n");
+    assert_eq!(
+        optional_members(
+            wrapped.as_bytes(),
+            start,
+            &[offset(wrapped, "- (void)a"), offset(wrapped, "- (void)b")]
+        ),
+        None
     );
 }
 
