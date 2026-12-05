@@ -6,15 +6,15 @@
 | 分類 | ビルド速度（コンパイラ自身の機械語最適化による全サブコマンド・LSP・`--backend fast` の一律高速化） |
 | 優先度 | P3 |
 | 規模 | M（Phase 1 は代表的なコンパイル負荷を走らせる PGO 収集・再ビルドスクリプトと効果計測、Phase 2 は配布ビルド／VS Code 拡張パッケージングへの統合と Linux BOLT 評価） |
-| 依存 | [PX03](_completed/PX03-build-benchmarks.md), [PB05](_completed/PB05-fast-debug-backend.md) |
+| 依存 | [PX03](PX03-build-benchmarks.md), [PB05](PB05-fast-debug-backend.md) |
 | 後続 | – |
-| 関連 | [PR07](_completed/PR07-pgo.md), [PB08](_completed/PB08-lsp-refresh-cost.md), [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md) |
-| 状態 | todo |
+| 関連 | [PR07](PR07-pgo.md), [PB08](PB08-lsp-refresh-cost.md), [PB10](PB10-parallel-llvm-emit-and-direct-units.md) |
+| 状態 | done |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
-| 承認 | Phase 1（スクリプト整備と実測）は不要。Phase 2 の D2（`vscode.yml` 等の公式配布ビルド時間が増えるトレードオフを受け入れて配布バイナリに PGO を組み込むか）は Phase 1 の実測短縮率が 8% 以上であることを確認したうえで判断する（要承認） |
+| 承認 | Phase 1 は不要。Phase 2 の D2 は 2026-12-05 の全フェーズ実装・設計判断委任のもと、主要ワークロードで −8.6%〜−11.4% の実測短縮率（基準 8% 以上）と 1 バイト完全一致を確認して採用・実装済み |
 | 改善する劣位 | `Cargo.toml` の `[profile.release]` は `lto = "thin"` と `codegen-units = 1` を設定しているが、プロファイル誘導最適化（PGO）やバイナリレイアウト最適化（BOLT）は未適用である。コンパイラ（字句解析・Pratt パーサー・単一化・パターンマッチ網羅性・所有権データフロー・IR フォーマット・Cranelift コード生成）は細かな分岐と巨大な `match` ディスパッチの塊であり、CPU の命令キャッシュミスと分岐予測ミスが実行時間の大きな割合を占めるため、`rustc` や `clang` 自身と同様に PGO の効果が最も出やすいワークロードである |
 | 手本にする既存実装 | Tsuzuri プログラム向け PGO ワークフロー（`llvm-profdata merge` 解決など）: `src/profile.rs`（PR07）。フロントエンド・ビルド・LSP ベンチマーク: `benchmarks/run-frontend.mjs`・`benchmarks/run-build.mjs`・`benchmarks/run-lsp.mjs`・`benchmarks/run-backend.mjs`。配布パッケージングと CI: `vsc/`・`.github/workflows/vscode.yml`・`.github/instructions/ci.instructions.md` |
-| 主な影響ファイル | `scripts/build-pgo.mjs`（新規）, `Cargo.toml`, `.github/workflows/vscode.yml`（Phase 2 採用時のみ）, `docs/architecture.md`, `docs/benchmarks.md`, `README.md`, `_perfs/README.md` |
+| 主な影響ファイル | `scripts/build-pgo.mjs`（新規）, `tests/build_pgo.mjs`（新規）, `scripts/toolchain/bundle.mjs`, `.github/workflows/vscode.yml`, `tests/platforms.mjs`, `scripts/check-pr-ready.mjs`, `tests/check_pr_ready.mjs`, `.github/instructions/ci.instructions.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture.md`, `docs/benchmarks.md`, `README.md`, `_perfs/README.md` |
 | 計測対象 | 通常 `cargo build --release` バイナリ対 PGO 適用 `tsuzuri` バイナリ（Linux では加えて `llvm-bolt` 適用バイナリ）における、`check`・`emit-llvm`・`--backend fast`・LSP `refresh`（hello・big・合成 200 / 1,000 モジュール）の壁時計時間・CPU 時間・バイナリサイズ、および PGO ビルド自体の所要時間 |
 
 ## 実装者向け早見
@@ -96,14 +96,15 @@
 
 ## 受け入れ条件
 
-- `node scripts/build-pgo.mjs` が単一コマンドで再現可能に PGO 最適化済み `tsuzuri` を生成できること。
-- 通常 release バイナリと出力が 1 byte 単位で一致し、代表ワークロード（1,000 モジュール `check` / `emit-llvm` / LSP `refresh`）で退行がなく明確な短縮が実測で示されること。
-- PR ごとの通常 CI（`ci.yml`）の実行時間を一切延ばさないこと。
+- [x] `node scripts/build-pgo.mjs` が単一コマンドで再現可能に PGO 最適化済み `tsuzuri` を生成できること。
+- [x] 通常 release バイナリと出力が 1 byte 単位で一致し、代表ワークロード（1,000 モジュール `check` / `emit-llvm` / LSP `refresh`）で退行がなく明確な短縮が実測で示されること。
+- [x] PR ごとの通常 CI（`ci.yml`）の実行時間を一切延ばさないこと。
 
 ## 落とし穴
 
-- **`rustc` 内蔵 LLVM と外部 `llvm-profdata` のバージョン不一致**: 設計 2 のとおり、PATH 上の `llvm-profdata` ではなく `rustc --print sysroot` 配下の `llvm-profdata` を優先使用すること（見つからない場合は `rustup component add llvm-tools-preview` を案内する明確なエラーを出す）。
+- **`rustc` 内蔵 LLVM と外部 `llvm-profdata` のバージョン不一致**: 設計 2 のとおり、PATH 上の `llvm-profdata` ではなく `rustc --print target-libdir` 配下の `llvm-profdata` を必須使用すること（見つからない場合は `rustup component add llvm-tools` を案内する明確なエラーを出す）。
 - **トレーニング中の一時キャッシュ汚染**: トレーニング実行は必ず専用の一時ディレクトリ（`TSUZURI_CACHE_DIR=<temp>`）で行い、開発者のローカルキャッシュを汚さないこと。またトレーニング中にキャッシュヒットしてしまうと肝心の `parse` / `check` / `emit` が走らないため、`--no-cache` を付ける部分とキャッシュ経路を通す部分を明示的に分けて両方踏ませること！
+- **Pass 1 と Pass 2 の LTO 設定不一致による `-C metadata` 変化**: Pass 1 で LTO を無効化（`CARGO_PROFILE_RELEASE_LTO=false`）し Pass 2 を ThinLTO にすると Cargo の `-C metadata` クレート識別子が変化し、全関数のプロファイル照合が失敗する。Pass 1・Pass 2 は常に同一の LTO／`codegen-units` 設定を使用する（`passEnvs`）。
 
 ## 対象外
 
@@ -111,5 +112,28 @@
 
 ## 決定事項
 
-- **D1（既定案）**: PR ごとの `ci.yml` や普段の `cargo build --release` は変更せず、`scripts/build-pgo.mjs` として分離する。
-- **D2（要承認・Phase 2）**: リリース配布ワークフロー（`vscode.yml` 等）に `build-pgo.mjs` を組み込むかどうかは、Phase 1 の短縮率と CI 時間増加（約 +4〜8 分）のバランスを見て決定する。
+- **D1（採用）**: PR ごとの `ci.yml` や普段の `cargo build --release` は変更せず、`scripts/build-pgo.mjs` として分離する。
+- **D2（採用・Phase 2 実装済み）**: Phase 1 の実測で主要ワークロードが −8.6%〜−11.4% 短縮し、バイナリサイズも −6.1% 縮小した。G49 の `vsc-compiler-*` 事前ビルドキャッシュにより非変更時の追加コストも発生しないため、`.github/workflows/vscode.yml`（全 5 ホスト配布ビルド）へ `llvm-tools` および `TSUZURI_PGO: '1'` を導入し、`scripts/build-pgo.mjs` をキャッシュキー入力に追加した。
+
+## 実装と検証（2026-12-05）
+
+### 仕様との整合確認
+
+- `Cargo.toml` の `[profile.release]` は 103〜106 行目に位置し、`lto = "thin"`・`codegen-units = 1`・`strip = true` である（起票時の 52〜55 行目参照を更新）。
+- Rustup コンポーネント名は現行の `llvm-tools`（`llvm-tools-preview` の正規名）を使用する。
+- G49 導入後の `.github/workflows/vscode.yml` は `target/vsc-prebuilt` キャッシュ（`TSUZURI_PREBUILT_TOOLCHAIN_BINS`）を使用するため、`scripts/toolchain/bundle.mjs` の `compilerBinaries` に `TSUZURI_PGO=1` 分岐を追加し、キャッシュミス時および `vsc-v*` タグ時に PGO ビルドを実行してキャッシュ保存する構成とした。
+- Windows COFF の単独 `--emit object` は IO ランタイム埋め込みを拒否するため、`--features fast-backend` 有効時のトレーニングおよび出力一致検証には IO を含まない純粋ライブラリ版合成プロジェクト（`syn100-lib` / `syn20-lib`）を用いる。
+
+### 計測と検証結果（Windows 11 x64 / AMD Ryzen AI 7 PRO 350 / rustc 1.98.1）
+
+- 11 サンプル交互計測の詳細は [docs/benchmarks.md](../../docs/benchmarks.md#コンパイラバイナリ自身の-pgo-最適化pb25) を参照。
+  - `synthetic-200 check`: 494.3 → 449.2 ms（−9.1%）、`synthetic-1000 check`: 2,325.2 → 2,125.5 ms（−8.6%）。
+  - `synthetic-200 emit-llvm -O0`: 995.7 → 909.9 ms（−8.6%）、`synthetic-1000 emit-llvm -O0`: 6,220.5 → 5,649.2 ms（−9.2%）。
+  - LSP `big refresh-auto`: 208.5 → 185.6 ms（−11.0%）、LSP `syn200 refresh-auto`: 233.1 → 206.6 ms（−11.4%）。
+  - `--features fast-backend`: `syn200-lib` native COFF 翻訳 117.2 → 103.0 ms（−12.1%）、`syn500-lib` native COFF 翻訳 326.6 → 271.3 ms（−16.9%）。
+  - Fat LTO 単体は既定 ThinLTO（`codegen-units = 1`）とほぼ無差（0.952〜1.027 倍）。
+  - バイナリサイズ: 30.39 → 28.54 MiB（−6.1%）、`fast-backend` 版 35.46 → 33.41 MiB（−5.8%）。
+- バイト単位出力一致: `build-pgo.mjs --verify-against` 30 件（`fast-backend` 版 32 件）、`benchmarks/lsp/golden.mjs cli` 519 ターゲット（知識グラフ 218 件含む、`same: 519, differ: 0`）、`benchmarks/lsp/golden.mjs lsp` 6 トランスクリプト（9,436 リクエスト、`same: 6, differ: 0`）。
+- E2E・単体テスト: `tests/build_pgo.mjs`、`tests/platforms.mjs`、`tests/check_pr_ready.mjs`、PGO バイナリでの `tests/lsp_sessions.mjs`・`tests/examples.mjs`・`tests/windows.mjs`・`tests/features.mjs json`・`tests/fast_backend.mjs` が全件通過。Windows MSVC の `-C target-feature=+crt-static` と PGO Pass 1/Pass 2 の併用も検証済み。
+- 計測中に発見した `tsuzuri-fast-backend` の Windows COFF BigObj 未対応（1,000 モジュール単独オブジェクト出力での `E2002`）は、既定・PGO 双方で同一挙動の既存不具合であり、別チケット [W47](../../_features/W47-fast-backend-coff-bigobj-postprocess.md) として起票した。
+

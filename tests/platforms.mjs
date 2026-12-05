@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, suffix } from '../scripts/toolchain/bundle.mjs';
+import { assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
 import { debuggerChecksums } from '../vsc/scripts/toolchain.mjs';
 
 const hosts = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -77,17 +77,23 @@ try {
   assert.deepEqual(calls, [[path.join(bin, `tsuzuri${suffix}`), '--version']]);
   calls.length = 0;
   // Without prebuilt binaries both are built; the copy of the release binary fails where none was built, after `cargo` ran.
-  await compilerBinaries(path.join(scratch, 'absent'), null, record).catch(() => {});
+  await compilerBinaries(path.join(scratch, 'absent'), null, record, false).catch(() => {});
   assert.deepEqual(calls[0], ['cargo', 'build', '--release', '--locked']);
+  calls.length = 0;
+  // PB25: with PGO enabled, `scripts/build-pgo.mjs` builds the release compiler instead of a direct `cargo build`.
+  await compilerBinaries(path.join(scratch, 'absent'), null, record, true).catch(() => {});
+  assert.deepEqual(calls[0], [process.execPath, path.join(repository, 'scripts', 'build-pgo.mjs'), '--out', path.join(repository, 'target', 'release', `tsuzuri${suffix}`)]);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
 const vscode = readFileSync(new URL('../.github/workflows/vscode.yml', import.meta.url), 'utf8');
 const prebuiltKey = /^ +key: (vsc-compiler-\S+ .+)$/m.exec(vscode)?.[1] ?? '';
 for (const input of ['matrix.target', 'steps.rust-id.outputs.hash', "'Cargo.toml'", "'Cargo.lock'", "'src/**'", "'crates/**'", "'std/**'", "'guide/**'",
-  "'scripts/toolchain/**'", "'.github/workflows/vscode.yml'"]) {
+  "'scripts/toolchain/**'", "'scripts/build-pgo.mjs'", "'.github/workflows/vscode.yml'"]) {
   assert.ok(prebuiltKey.includes(input), `the key of the prebuilt compiler lacks ${input}`);
 }
+assert.ok(/components:[^\n]*llvm-tools/.test(vscode), 'vscode.yml must install llvm-tools for PGO builds');
+assert.ok(/TSUZURI_PGO:\s*'1'/.test(vscode), 'vscode.yml must enable TSUZURI_PGO for distribution builds');
 // An inexact key would hand the bundle a compiler of other sources.
 const restoreStep = vscode.slice(vscode.indexOf('actions/cache/restore@')).split(/^ {6}- /m)[0];
 assert.ok(restoreStep.includes(prebuiltKey) && !restoreStep.includes('restore-keys'), 'the prebuilt compiler has restore-keys');

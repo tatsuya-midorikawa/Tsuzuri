@@ -802,6 +802,17 @@ VS Code 拡張は Windows x64/Arm64、Linux x64/Arm64、macOS Arm64 に限り、
 
 `tsuzuri script FILE [arguments...]` は `run` と同じ経路で、`Project::load_script` が FILE（名前は問わず、シンボリックリンクは辿る。`.tt`・`.tc` は `E2000`）を `Project::single_main` の `Main.tz` にする。FILE の実際のパスを保つので、診断・トラップの行・キャッシュのキーはそのパスを使い、同じスクリプトの再実行はキャッシュに当たる。実行ファイルの入口の検査（`E2004`）はパスのファイル名ではなく入口のモジュールの相対パス（`Main.tz`）を見る。FILE より後ろの引数は `run_with_arguments` が子プロセスへそのまま渡す（`run` は空）。shebang 行は lexer の規則で、`tsuzuri fmt` は行をそのまま出力の先頭に写す。動作は `cargo test --locked --lib skips_a_shebang`、`--test formatter keeps_a_shebang_line`、`--test lsp a_shebang_line_keeps_positions` と `node tests/script.mjs target/release/tsuzuri` によって検証されています。
 
+### コンパイラバイナリの PGO 最適化（PB25）
+
+リリース配布用の `tsuzuri` バイナリは、`scripts/build-pgo.mjs` による 2 パス PGO（Profile-Guided Optimization）ビルドで最適化できます。既定の `cargo build` / `cargo build --release` および PR ごとの `ci.yml` は変更せず、配布ビルド（`.github/workflows/vscode.yml`、`TSUZURI_PGO=1`）および手動コマンド（`node scripts/build-pgo.mjs`）に限定して適用します。
+
+- **`llvm-profdata` 解決**: `LLVM_PROFDATA` が明示設定されていない場合、`rustc --print target-libdir` の隣接 `bin/llvm-profdata`（`rustup component add llvm-tools`）を必須とし、LLVM メジャーバージョンの不整合を引き起こすシステム `PATH` 上の別版への暗黙フォールバックを禁止します。
+- **Pass 1 / Pass 2 のメタデータ整合**: `CARGO_ENCODED_RUSTFLAGS`（ASCII `0x1f` 区切り）により、呼び出し元が設定した `RUSTFLAGS`（Windows の `-C target-feature=+crt-static` 等）および空白・バックスラッシュを含むプロファイルパスを安全に保持します。Pass 1（`-Cprofile-generate`）と Pass 2（`-Cprofile-use`・`-Cllvm-args=-pgo-warn-missing-function`）で同一の LTO／`codegen-units` 設定を使用することで Cargo の `-C metadata` クレート識別子を一致させ、全関数へプロファイルを適用します。
+- **バランスの取れたトレーニング**: 隔離された一時キャッシュ（`TSUZURI_CACHE_DIR`）と一時知識グラフ出力先を用いて、`examples/`、`benchmarks/build/generate.mjs` の合成 100 モジュール（コールド／キャッシュ書込・ヒット・native／wasm32 の `-O0`／`-O3` LLVM IR 出力）、`tsuzuri doc std`、代表的な `tests/fixtures/`、`fmt`、`explain`、および 2 件の LSP セッションを実行します（外部 Clang／リンカー不要）。`--features fast-backend` 指定時は、IO ランタイムを持たない純粋ライブラリ版合成 100 モジュールで `--backend fast -O0 --emit object`（wasm32 および Windows AArch64 以外の native）も計測します。
+- **Linux BOLT（オプトイン）**: `--bolt` は Linux 上で `llvm-bolt` および `merge-fdata` が利用可能な場合のみ受理し、Pass 2 に `-Clink-arg=-Wl,--emit-relocs` を付与したうえで計装・再トレーニング・レイアウト最適化を実行します（非 Linux またはツール欠如時は明示エラー）。
+- **配布統合とキャッシュ**: `scripts/toolchain/bundle.mjs` の `compilerBinaries` は `TSUZURI_PGO=1` で `scripts/build-pgo.mjs` を呼び出します。`.github/workflows/vscode.yml` は `llvm-tools` コンポーネントを導入し、`TSUZURI_PGO: '1'` でビルドしたコンパイラを G49 の `vsc-compiler-*` キャッシュ（`scripts/build-pgo.mjs` を入力ハッシュに含む）に保存します。単体検証は `tests/build_pgo.mjs` および `tests/platforms.mjs` で実施し、通常 release バイナリとのバイト単位出力一致および性能比較は [docs/benchmarks.md](benchmarks.md#コンパイラバイナリ自身の-pgo-最適化pb25) に記録します。
+
+
 ### フロントエンド
 
 プロジェクト内の全ファイルのシグネチャを先行して収集するため、宣言の記述順序やファイル順序に依存しない設計となっています。
