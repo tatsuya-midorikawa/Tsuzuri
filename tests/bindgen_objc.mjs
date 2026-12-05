@@ -6,7 +6,8 @@
 //    protocol that the closure names. Both type-check.
 // 2. Generates the ticket's AppKit list, checks that NSWindow's frame returns the C-layout CGRect
 //    record, and runs a program that opens and closes a window headless: exit code 0, no process left.
-//    The project names no framework: the classes' `@link(framework = "AppKit")` links it (M24).
+//    The project names no framework: `NSApplication.shared_application` and `NSWindow.alloc` read
+//    the class objects, so the classes' `@link(framework = "AppKit")` links it (M24).
 //
 // Everything is written under target/scratch/ and removed. Other hosts print a skip line and exit 0.
 //

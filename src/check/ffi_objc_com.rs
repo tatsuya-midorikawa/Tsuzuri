@@ -1278,6 +1278,14 @@ pub(in crate::check) fn resolve_objc_classes(
     let mut seen_export_runtimes: BTreeMap<String, Span> = BTreeMap::new();
     let mut seen_any_runtimes: BTreeMap<String, (Span, bool)> = BTreeMap::new();
     for module in modules {
+        // M24: the module's `@link` attributes by the start of the name they precede; bindgen
+        // writes one before each class, so each class finds its own without a scan.
+        let links: BTreeMap<usize, &crate::syntax::LinkAttribute> = module
+            .program
+            .links
+            .iter()
+            .map(|attribute| (attribute.target.span.start, attribute))
+            .collect();
         for class in &module.program.extern_classes {
             if diagnostics.is_full() {
                 return;
@@ -1466,10 +1474,10 @@ pub(in crate::check) fn resolve_objc_classes(
                 continue;
             }
             // M24: the parser keeps `@link` only before a plain `extern class`.
-            let link = module.program.links.iter().find(|attribute| {
-                attribute.target.text == class.name.text
-                    && attribute.target.span.start == class.name.span.start
-            });
+            let link = links
+                .get(&class.name.span.start)
+                .copied()
+                .filter(|attribute| attribute.target.text == class.name.text);
             if let Some(error) = link.and_then(link_name_error) {
                 diagnostics.push(error);
                 continue;

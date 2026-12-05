@@ -75,6 +75,10 @@ Main.tz:1:1: error[E0002]: '@link' applies to an extern function declaration wit
 - `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`: 成功。Tsuzuri-Reference の変更した 3 ページは `node scripts/check-docs.mjs` で成功（例 24）。
 - `node tests/bindgen_objc.mjs target/debug/tsuzuri`（macOS、Apple clang 21、SDK macosx27.2）: 成功。窓のプログラムは `Tsuzuri.toml` に `[native]` を書かず、`--framework` もなしでビルドし、headless で終了コード 0、プロセスは残らない。`AppKit.tz` は `@link(framework = "AppKit")\nextern class main NSWindow : NSResponder` を含む。
 
+### レビュー（PR #223）で直した点
+
+- 1 回目（Copilot、2 件。すべて採用）: 文書が「生成した宣言を使うプログラムは framework の指定が要らない」と書いていたのを、クラス物体か C の symbol に到達するときに限ると改めた（インスタンスメソッドの送信と `ObjC.literal` はクラス物体を読まない）。`resolve_objc_classes` がクラスごとにモジュールの `@link` を先頭から探していた（生成器はクラスごとに 1 つ書くので、N 個のクラスで N(N+1)/2 回の比較）のを、モジュールごとに名前の位置で引く表を 1 回作る形にした。
+
 ### 更新した文書
 
 - `docs/language/01-overview-and-declarations.md` と、それを連結した `docs/language.md`（`@link` の置き場、生成器のリンクの行、Objective-C のリンクの注記）。`docs/architecture.md`・`docs/architecture/02-build-cache-and-platform.md`（`RuntimeSymbols` の引用符の名前）。`_features/GUIDE.md`（新しい構文の表の `@link` の行）、`_features/README.md`（M24 の行）、M07 の D16（M24 が解消した旨）。
