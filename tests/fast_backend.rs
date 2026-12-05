@@ -952,17 +952,17 @@ fn weak_definitions_coalesce_across_objects_and_allow_strong_host_override() {
 
 /// W47: a COFF object with more than `IMAGE_SYM_SECTION_MAX` (65,279) sections switches to COFF
 /// BigObj (`AnonObjectHeaderBigobj` + 20-byte `ImageSymbolEx`), preserving weak COMDATs, 32-bit
-/// associative `.xdata`/`.pdata` section indices, determinism across thread counts, and linking
-/// with both weak coalescing and strong host overrides on Windows x86-64.
+/// associative `.xdata`/`.pdata` section indices (`high_number >= 1`), determinism across thread
+/// counts, and linking with both weak coalescing and strong host overrides on Windows x86-64.
 #[test]
 fn coff_bigobj_emits_and_links_above_standard_section_limit() {
     use std::fmt::Write as _;
     use tsuzuri::target::{Platform, parse_target};
 
-    // 22,000 regular functions × 3 sections (.text, .xdata, .pdata) = 66,000 sections, placing
-    // the trailing weak function and weak global above both 65,279 (IMAGE_SYM_SECTION_MAX) and
-    // 65,535 (u16::MAX, exercising `ImageAuxSymbolSection::high_number`).
-    const COUNT: usize = 22_000;
+    // 65,536 regular functions place the trailing weak function (`big_hook`) and weak global
+    // (`big_flag`) at 1-based section numbers > u16::MAX (65,535), so `big_hook`'s associative
+    // `.xdata`/`.pdata` COMDATs have nonzero `high_number` and are exercised end-to-end when linked.
+    const COUNT: usize = 65_536;
     let mut ir = String::with_capacity(COUNT * 48 + 512);
     for i in 0..COUNT {
         let _ = writeln!(ir, "define i64 @g{i}() {{\n  ret i64 {i}\n}}");
@@ -972,7 +972,7 @@ fn coff_bigobj_emits_and_links_above_standard_section_limit() {
          @big_flag = weak global i64 7, align 8\n\
          define i64 @big_entry(i64 %x) {\n\
            %a = call i64 @g0()\n\
-           %b = call i64 @g21999()\n\
+           %b = call i64 @g65535()\n\
            %c = call i64 @big_hook(i64 %x)\n\
            %d = load i64, ptr @big_flag, align 8\n\
            %s1 = add i64 %a, %b\n\
@@ -1017,9 +1017,68 @@ fn coff_bigobj_emits_and_links_above_standard_section_limit() {
         u32::from_le_bytes(object[strtab_off..strtab_off + 4].try_into().unwrap()) as usize;
     assert_eq!(strtab_off + strtab_len, object.len());
 
+    // Confirm `tz.weak.big_hook` and `tz.weak.big_flag` live past section 65,535 and that the
+    // associative `.xdata`/`.pdata` COMDATs encode `high_number >= 1` pointing to `tz.weak.big_hook`.
+    let read_name = |off: usize| -> &[u8] {
+        let slot = &object[off..off + 20];
+        if slot[0..4] == [0, 0, 0, 0] {
+            let str_off = u32::from_le_bytes(slot[4..8].try_into().unwrap()) as usize;
+            let start = strtab_off + str_off;
+            let end = object[start..]
+                .iter()
+                .position(|&b| b == 0)
+                .map_or(object.len(), |p| start + p);
+            &object[start..end]
+        } else {
+            let end = slot[0..8].iter().position(|&b| b == 0).unwrap_or(8);
+            &slot[0..end]
+        }
+    };
+    let mut hook_sec: Option<u32> = None;
+    let mut flag_sec: Option<u32> = None;
+    let mut assoc_hits = 0usize;
+    let mut idx = 0usize;
+    while idx < num_syms {
+        let off = symtab_off + idx * 20;
+        let slot = &object[off..off + 20];
+        let name = read_name(off);
+        let sec_num = i32::from_le_bytes(slot[12..16].try_into().unwrap());
+        let storage = slot[18];
+        let aux = slot[19] as usize;
+        if name == b"tz.weak.big_hook" {
+            assert!(sec_num > 65_535, "tz.weak.big_hook section = {sec_num}");
+            hook_sec = Some(sec_num as u32);
+        } else if name == b"tz.weak.big_flag" {
+            assert!(sec_num > 65_535, "tz.weak.big_flag section = {sec_num}");
+            flag_sec = Some(sec_num as u32);
+        } else if storage == 3 && aux == 1 && (name == b".xdata" || name == b".pdata") {
+            let aux_off = off + 20;
+            let sel = object[aux_off + 14];
+            if sel == 5 {
+                let lo = u16::from_le_bytes([object[aux_off + 12], object[aux_off + 13]]);
+                let hi = u16::from_le_bytes([object[aux_off + 16], object[aux_off + 17]]);
+                let target = u32::from(lo) | (u32::from(hi) << 16);
+                if Some(target) == hook_sec {
+                    assert!(
+                        hi >= 1,
+                        "expected nonzero high_number for associative COMDAT"
+                    );
+                    assoc_hits += 1;
+                }
+            }
+        }
+        idx += 1 + aux;
+    }
+    assert!(hook_sec.is_some(), "missing tz.weak.big_hook symbol");
+    assert!(flag_sec.is_some(), "missing tz.weak.big_flag symbol");
+    assert_eq!(
+        assoc_hits, 2,
+        "expected associative .xdata and .pdata for big_hook"
+    );
+
     // Determinism across thread counts.
     assert!(
-        object == backend::compile(&ir, &win_opts(1)).unwrap(),
+        object == backend::compile(&ir, &win_opts(2)).unwrap(),
         "COFF BigObj output depends on thread count"
     );
 
@@ -1075,7 +1134,7 @@ fn coff_bigobj_emits_and_links_above_standard_section_limit() {
         );
         let out = Command::new(&exe_default).output().unwrap();
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "22021 22");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65557 22");
 
         let host_strong = dir.join("host_strong.c");
         std::fs::write(
@@ -1104,7 +1163,7 @@ fn coff_bigobj_emits_and_links_above_standard_section_limit() {
         );
         let out = Command::new(&exe_strong).output().unwrap();
         assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "22598 599");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "66134 599");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
