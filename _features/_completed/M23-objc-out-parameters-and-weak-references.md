@@ -6,7 +6,7 @@
 | 優先度 | P2（Cocoa の失敗の報告の大半は `NSError **` で返り、M01・M02 だけでは型付きで受け取れない。今も `ref mut i64` と手で書く retain で受け取れ、循環も手で切れるので P1 にしない） |
 | 規模 | L（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
 | 依存 | [M01](M01-objc-class-types.md), [M02](M02-objc-typed-message-send.md) |
-| 後続 | –（弱い後続: [M07](../M07-apple-sdk-bindgen-and-package.md)。今は `NSError **` を取るメンバーを `W2002` で省いている） |
+| 後続 | –（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md)。今は `NSError **` を取るメンバーを `W2002` で省いている） |
 | 状態 | done（2026-11-29。Phase 1・2。「実装と検証（2026-11-29）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1「Objective-C との型付きの連携がない」のうち ARC の一部（物体の出力引数 `NSError **` と弱い参照 `__weak`）。M01 の対象外に理由なしで置かれ、M07 は `NSError **` を取るメンバーを `W2002` で省くので、行き先のチケットがなかった。起票の後の網羅性の検査で見つけた」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-29。GUIDE D-67 の「委任による決定（2026-11-29、M23）」。D1・D2・D8・D9 と D-55 の登録はチケットの案のとおり）。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 1（X′）は承認済み（2026-11-26）。起票の時点の要承認: D-55（Phase 1 の出力引数の型の位置の受理と `E1008` の kind `objc_inout_object`（D4・D7）、Phase 2 の `ObjC.Weak` と、その作成・読み出し・複写の関数の名前 `ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`）。決定事項のうち、出力引数の型の綴り（D1）・所有の規則（D2）・弱い参照の表現（D8）と名前（D9）は要承認。ほかは既定案 |
@@ -485,7 +485,7 @@ def stop :: ref Controller -> unit = \controller ->
 
 ## 他チケットへ提供するインターフェース
 
-- [M07](../M07-apple-sdk-bindgen-and-package.md)（弱い後続。M07 の D13 が参照する）:
+- [M07](M07-apple-sdk-bindgen-and-package.md)（弱い後続。M07 の D13 が参照する）:
   - `-x objective-c -fobjc-arc` の AST の引数の型が物体のポインターへのポインターで、内側の修飾が `__autoreleasing`（`T **` の引数の既定。綴りは `NSError *__autoreleasing _Nullable * _Nullable`）なら `ref mut Maybe<C>`。`C` は内側のポインターを M07 の仕様 5 の表で写した型（`NSError *` は `NSError`、`id` は `ObjC.Object`、`id<P>` は M03 があれば `P`）。外側の `_Nullable`・`_Nonnull` と `out` の印は写像を変えない。
   - 内側が `__strong`（`NSNetServices.h:230` など）か `__unsafe_unretained` のものは今のとおり `// skipped`・`W2002`（理由の文案 `strong object out-parameter`・`unretained object out-parameter`）。`const` の物体のポインター（`const ObjectType []`）は ARC では `__unsafe_unretained` なので、この行に入る。`CFErrorRef *` は対象外。
   - `Result` への自動の写像はしない（D5）。`swift_error` から `Result` を返す Tsuzuri の包みを生成するかは M07 の後の Phase で決める。

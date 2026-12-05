@@ -6,7 +6,7 @@
 | 優先度 | P2（正しく書いた AppKit の呼び出しで NSException はふつう起きない。例外を投げうる呼び出しは ObjC のシムの `@try` でも包める。D-67 の分岐 2 は承認済み（2026-11-26）） |
 | 規模 | M（結果の位置の検査、`invoke` と landingpad の生成、`ObjC.Exception` と 2 つの関数、ブロッキングの包みの対応、macOS の E2E、文書） |
 | 依存 | [M02](M02-objc-typed-message-send.md) |
-| 後続 | –（弱い後続: [M07](../M07-apple-sdk-bindgen-and-package.md)） |
+| 後続 | –（弱い後続: [M07](M07-apple-sdk-bindgen-and-package.md)） |
 | 状態 | done（2026-11-29。「実装と検証（2026-11-29）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1 の @try と配布の注意（NSException が Tsuzuri のフレームを越えると abort。exit 134）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | [GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 2（D-10 の狭い解釈。README の「採用しない改善」の「例外と巻き戻し」の行への注記。決定事項 D1）と分岐 1（X′）は承認済み（2026-11-26）。D-55（`ObjC.Exception`・`ObjC.exception_name`・`ObjC.exception_reason`）の D9 は 2026-11-29 に委任による決定で承認した（GUIDE D-67 の「委任による決定（2026-11-29、M05）」）。設計を改める D11 も同じ委任で決めた。ほかは既定案 |
@@ -343,7 +343,7 @@ tz.objc.join.<n>:
 
 ## 他チケットへ提供するインターフェース
 
-- [M07](../M07-apple-sdk-bindgen-and-package.md)（弱い後続）: 生成器は、ヘッダーと文書で例外を投げると分かっているメンバー（SDK の注記には印がないので、生成器の設定の一覧で指定する）を `Result<R, ObjC.Exception>` で写せる。M05 がなければ、そのメンバーも `R` のまま写す。
+- [M07](M07-apple-sdk-bindgen-and-package.md)（弱い後続）: 生成器は、ヘッダーと文書で例外を投げると分かっているメンバー（SDK の注記には印がないので、生成器の設定の一覧で指定する）を `Result<R, ObjC.Exception>` で写せる。M05 がなければ、そのメンバーも `R` のまま写す。
 - [M03](../M03-objc-classes-defined-in-tsuzuri.md)・[M04](../M04-objc-blocks.md): IMP と Block の invoke の包みは境界ではない。その中で投げられた例外は今のとおり abort する（コールバックの中から例外を投げ返すことは対象外）。その中の境界の呼び出しは受けられる。
 - [M10](M10-objc-autorelease-pools.md): 境界で受けた物体は +1 で所有するので、プールの pop で解放されない。逆に、`+exceptionWithName:...` や `-[NSException raise]` で作られた例外の物体は autorelease されてから投げられるので、プールのない tzroutine で受けると、その分が漏れる（「落とし穴」の実験）。tzroutine で境界を繰り返し呼ぶ処理は `ObjC.with_autorelease_pool` で包むと文書に書く（M10 が先に入っていれば `tzroutine` の E2E もそう書く）。ブロッキングの包みの条件として `Globals` に足す値（`spawning && !wasm`）は、M10 の固定の条件と同じもので、先に入れたほうが足す。M10 は 2026-11-29 に入った: その値は `Globals::scheduler` である。Objective-C のイメージの tzroutine にはランタイムの実行区間のプールがあるので、プールのない tzroutine の漏れはなくなったが、境界で受けた例外の物体を retain するまでは、その物体を持つのがプールだけになる。受けてから retain するまでを同じブロッキングの包み（`tsuzuri_tz_blocking_enter`・`_exit`）の中に置く（M10 の D11。`host_call` の `bracket_retain` が手本）。
 

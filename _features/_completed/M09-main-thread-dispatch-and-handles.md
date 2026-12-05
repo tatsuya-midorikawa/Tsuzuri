@@ -6,7 +6,7 @@
 | 優先度 | P2（回避策はある: `dlsym` で `_dispatch_main_q` を引いて `dispatch_async_f` を呼ぶ。型の保護はなく、ABI の知識に頼る） |
 | 規模 | L（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
 | 依存 | ([M01](M01-objc-class-types.md)), ([M08](M08-macos-main-thread-docs-and-e1013.md))（M01 は Phase 2 の `extern class main` の段だけ） |
-| 後続 | [M14](../M14-tls-http-packages.md)（弱い後続: [M03](../M03-objc-classes-defined-in-tsuzuri.md), [M04](../M04-objc-blocks.md), [M07](../M07-apple-sdk-bindgen-and-package.md), [M13](../M13-desktop-os-services-package.md)） |
+| 後続 | [M14](../M14-tls-http-packages.md)（弱い後続: [M03](../M03-objc-classes-defined-in-tsuzuri.md), [M04](../M04-objc-blocks.md), [M07](M07-apple-sdk-bindgen-and-package.md), [M13](../M13-desktop-os-services-package.md)） |
 | 状態 | done（2026-11-28。Phase 1〜3。`MainThread.post`・`after`・`is_current`（macOS。境界の終わりに残った投入は呼ばずに drop、ほかの native は `E2002`、wasm は `E2000` `wasm_main_thread_unsupported`）、`extern type main`・`extern class main` と効果 `main_thread`（`E1013` の `main_thread_code_spawned`・`main_thread_function_value`、`E1008` の `objc_class_main_base`、コールバック・export・test・bench の入口の検査）、どのスレッドからでも読める `Anchor.Shared`（`create_shared`・`shared_token`・`read_shared`・`detach_shared`・`release_shared`）。「実装と検証（2026-11-28）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 3（メインスレッドへ戻す API がなく、メインスレッド専用を型で強制できない。run loop と tzroutine の待ち、terminate: の exit、GCD のスレッドからの Anchor の WrongThread、Time.after_func がワーカーで発火）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 要承認: Phase 1 は D-55（組み込みのモジュール `MainThread`）。Phase 2 は D-55（`extern type`・`extern class` の後の文脈キーワード `main`）と D-53 の改訂（効果 `main_thread`。語彙が 15 から 16）。Phase 3（別のスレッドから引ける預け先）は別に承認する。決定事項の D1・D11・D12・D16。D-67 の分岐 1 には依らない。分岐 1 は X′ で承認済み（2026-11-26）なので、Phase 2 の `extern class main` の段も M01 の後に実装する。台帳は [GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) |
@@ -409,7 +409,7 @@ void tsuzuri_mainthread_boundary_done(void);
 
 - [M14](../M14-tls-http-packages.md): `MainThread.post`（Phase 1）と預け先（Phase 3）。M14 は、項目を作った関数が戻った後も項目を生かし、鍵で解放する操作も求める（M14 の D5・S1）。D16 の案（所有者 `Anchor.Shared` の drop で解放する）にはこの操作がないので、D16 の承認の議題に含める。
 - [M03](../M03-objc-classes-defined-in-tsuzuri.md): `extern class export main` の `main` と、IMP の包みの入口の検査（Phase 2）。[M04](../M04-objc-blocks.md): Block の invoke の包みの入口の検査（Phase 2）。
-- [M07](../M07-apple-sdk-bindgen-and-package.md): `NS_SWIFT_UI_ACTOR` のクラスを `extern class main` に写す（Phase 2 がなければ `local`）。[M13](../M13-desktop-os-services-package.md): ダイアログの完了を UI へ戻す `post`。
+- [M07](M07-apple-sdk-bindgen-and-package.md): `NS_SWIFT_UI_ACTOR` のクラスを `extern class main` に写す（Phase 2 がなければ `local`）。[M13](../M13-desktop-os-services-package.md): ダイアログの完了を UI へ戻す `post`。
 - 名前: `tsuzuri_mainthread_post`・`_is_current`・`_boundary_open`・`_boundary_done`、`@tz.mainthread.run`、`Position::Posted`、`Effect::MainThread`、`HandleKind::Main`（M01 があれば `HandleKind::ObjcMain` も）、kind `wasm_main_thread_unsupported`・`main_thread_code_spawned`・`main_thread_function_value`。
 
 ## 実装手順

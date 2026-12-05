@@ -6,7 +6,7 @@
 | 優先度 | P2 |
 | 規模 | XL（Phase 1・2。人間が求めない限り Phase 1 だけを実装する） |
 | 依存 | [M02](M02-objc-typed-message-send.md), ([W36](W36-c-layout-by-value.md)), ([M09](M09-main-thread-dispatch-and-handles.md))（Phase 2 は W36 の Phase 2。`main` のクラスは M09 の Phase 2） |
-| 後続 | –（弱い後続: [M04](M04-objc-blocks.md), [M07](../M07-apple-sdk-bindgen-and-package.md)） |
+| 後続 | –（弱い後続: [M04](M04-objc-blocks.md), [M07](M07-apple-sdk-bindgen-and-package.md)） |
 | 状態 | done（2026-11-30。Phase 1・2） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 1（実行時のクラス定義・delegate・オーバーライドは、class_addMethod に FnPtr の IMP を渡す生アドレスの書き方。構造体を返す IMP は _objc_msgForward と forwardInvocation: の回避策。super は ObjcSuper record と上位形）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-30。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の「委任による決定（2026-11-30、M03・M04・G47）」）。D1〜D4・D11（Phase 2）および D-55 登録はチケットの既定案どおり承認 |
@@ -636,7 +636,7 @@ entry:
 ## 他チケットへ提供するインターフェース
 
 - [M04](M04-objc-blocks.md): `src/objc_encoding.rs`（`signature` の `Receiver::Block`）。M03 が先に入れば M04 は表に `@?` の行を足すだけ。IMP の包みの `WrapperKind` と `ref mut bool` の 1 バイトの変換。
-- [M07](../M07-apple-sdk-bindgen-and-package.md): `extern protocol`（`optional` を含む）と `with` の構文。生成器は ObjCProtocolDecl を `extern protocol` に、`@interface C : B <P, Q>` を `with P, Q` に写す。export のクラスは生成しない（利用者が書く）。
+- [M07](M07-apple-sdk-bindgen-and-package.md): `extern protocol`（`optional` を含む）と `with` の構文。生成器は ObjCProtocolDecl を `extern protocol` に、`@interface C : B <P, Q>` を `with P, Q` に写す。export のクラスは生成しない（利用者が書く）。
 - [M09](M09-main-thread-dispatch-and-handles.md)（Phase 2）: IMP の包みの入口（`main` の検査を置く所）。
 
 ## 実装手順
