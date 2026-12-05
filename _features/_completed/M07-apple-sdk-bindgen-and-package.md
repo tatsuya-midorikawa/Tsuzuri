@@ -588,7 +588,7 @@ extern class NSWindow : NSResponder {
 - `src/bindgen.rs`: `BindgenCommand::Objc` と `parse_command` の `--objc` の分岐（C の経路の引数・出力・文は変えない。`--api` を `--winmd` なしに書いたときの文だけ `--api can only be used with --winmd or --objc` にした）。
 - `src/bindgen_driver.rs`: `bindgen_objc`（SDK・SDK の版・最低の版・framework の存在の確認、一時の `.m`、JSON の AST の流し読み（`stream_ast`。1 MiB ずつ、全体 2 GiB まで）、閉包の header ディレクトリごとの `clang -extract-api`、`publish_winmd_directory` による保護と古いファイルの削除、ヘッダーごとの `W2002`（`HeaderWarning`））。
 - `src/main.rs`: `bindgen_objc_command`（`W2002` をそれぞれのヘッダーの位置に表示）、HELP の 2 か所。`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`: `bindgen_unknown_framework`（`E2000`）・`bindgen_apple_sdk_missing`（`E2002`）。GUIDE D-55 に `tsuzuri bindgen --objc` と引数・kind を登録した（D9）。
-- 検査: `tests/bindgen_objc.rs`（27 件。手で書いた JSON の AST・symbol graph・ヘッダーの文字。CLI の保護の検査だけが macOS で clang を起動し、ほかのホストでは `E2002` `bindgen_apple_sdk_missing` を確かめる）、`tests/bindgen_objc.mjs`（macOS の SDK で `Fixture.h` から生成して手書きの `Fixture.tz.expected` と比べ、完了の見分け方の一覧から生成したプログラムを `check`・`build`・headless で実行する）、`.github/workflows/targets.yml` の macOS の M20 の段に `node tests/bindgen_objc.mjs target/release/tsuzuri`。
+- 検査: `tests/bindgen_objc.rs`（28 件。手で書いた JSON の AST・symbol graph・ヘッダーの文字。CLI の保護の検査だけが macOS で clang を起動し、ほかのホストでは `E2002` `bindgen_apple_sdk_missing` を確かめる）、`tests/bindgen_objc.mjs`（macOS の SDK で `Fixture.h` から生成して手書きの `Fixture.tz.expected` と比べ、完了の見分け方の一覧から生成したプログラムを `check`・`build`・headless で実行する）、`.github/workflows/targets.yml` の macOS の M20 の段に `node tests/bindgen_objc.mjs target/release/tsuzuri`。
 
 ### 現状の再現（HEAD `b8f16ee0`）
 
@@ -605,7 +605,7 @@ extern class NSWindow : NSResponder {
 ### 実行したコマンドと結果
 
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 成功。
-- `cargo nextest run --locked --test suite_ffi bindgen_objc::`: 27 件すべて成功（`running` の件数を確かめた）。`cargo nextest run --locked --test suite_ffi bindgen`（C の経路の `bindgen::`・W27 の `bindgen_winmd::` と合わせて 69 件）: すべて成功。
+- `cargo nextest run --locked --test suite_ffi bindgen_objc::`: 28 件すべて成功（`running` の件数を確かめた）。`cargo nextest run --locked --test suite_ffi bindgen`（C の経路の `bindgen::`・W27 の `bindgen_winmd::` と合わせて 70 件）: すべて成功。
 - `node tests/bindgen.mjs target/debug/tsuzuri`: 成功（C の経路の出力と診断は変わらない）。
 - `node tests/bindgen_objc.mjs target/debug/tsuzuri`: 成功（Apple clang 21 と `TSUZURI_CLANG=$(brew --prefix llvm)/bin/clang` の Homebrew clang 23.1.1 の両方）。
 - 生成器を使わないプログラムが変わらないこと: `origin/main`（`b8f16ee0`）から作った基準のコンパイラと、このブランチのコンパイラで、`examples/*`・`tests/fixtures/*` の 191 プロジェクトの `check --json` と、そのうちビルドできる 182 プロジェクトの `build --emit llvm` を比べ、すべてバイト単位で一致した。

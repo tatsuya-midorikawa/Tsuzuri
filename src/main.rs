@@ -4179,8 +4179,34 @@ fn bindgen_command(arguments: &[OsString]) -> ExitCode {
     let (warning_path, result) = match &command {
         tsuzuri::bindgen::BindgenCommand::Header(args) => (&args.header, driver::bindgen(args)),
         tsuzuri::bindgen::BindgenCommand::Winmd(args) => (&args.api, driver::bindgen_winmd(args)),
+        // `--objc` (M07): each `W2002` is shown at its own header.
         tsuzuri::bindgen::BindgenCommand::Objc(args) => {
-            return bindgen_objc_command(args, json);
+            let warnings = match driver::bindgen_objc(args) {
+                Ok(warnings) => warnings,
+                Err(error) => {
+                    print_source_error(&error, json);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let limit = tsuzuri::diagnostic::MAX_REPORTED_ERRORS;
+            for (index, warning) in warnings.iter().take(limit).enumerate() {
+                if index != 0 && !json {
+                    eprintln!();
+                }
+                print_diagnostic(&warning.diagnostic, &warning.path, &warning.source, json);
+            }
+            if warnings.len() > limit {
+                let note = format!("{} more warnings not shown", warnings.len() - limit);
+                if json {
+                    eprintln!(
+                        "{{\"severity\":\"note\",\"message\":{}}}",
+                        json_string(&note)
+                    );
+                } else {
+                    eprintln!("\nwarning: {note}");
+                }
+            }
+            return ExitCode::SUCCESS;
         }
     };
     match result {
@@ -4193,37 +4219,6 @@ fn bindgen_command(arguments: &[OsString]) -> ExitCode {
                 print_diagnostic(warning, warning_path, &source, json);
             }
             if let Some(note) = warnings.omission_note() {
-                if json {
-                    eprintln!(
-                        "{{\"severity\":\"note\",\"message\":{}}}",
-                        json_string(&note)
-                    );
-                } else {
-                    eprintln!("\nwarning: {note}");
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            print_source_error(&error, json);
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `tsuzuri bindgen --objc` (M07): each `W2002` is shown at its own header.
-fn bindgen_objc_command(arguments: &tsuzuri::bindgen_objc::ObjcArguments, json: bool) -> ExitCode {
-    match driver::bindgen_objc(arguments) {
-        Ok(warnings) => {
-            let limit = tsuzuri::diagnostic::MAX_REPORTED_ERRORS;
-            for (index, warning) in warnings.iter().take(limit).enumerate() {
-                if index != 0 && !json {
-                    eprintln!();
-                }
-                print_diagnostic(&warning.diagnostic, &warning.path, &warning.source, json);
-            }
-            if warnings.len() > limit {
-                let note = format!("{} more warnings not shown", warnings.len() - limit);
                 if json {
                     eprintln!(
                         "{{\"severity\":\"note\",\"message\":{}}}",
