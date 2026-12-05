@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report the project root and the compiler's exit code or terminating signal when test discovery (`tsuzuri test --list --json`) fails without stderr output (G59).
 - Start debugging on macOS without `dsymutil` (PB26). **Tsuzuri: Debug Project** builds with `--debug-map` when the compiler lists it in `tsuzuri --help`: the build leaves its DWARF in the objects of the build cache, which CodeLLDB reads through the debug map of the executable, and writes no `.dwarf`. The launch adds `target symbols add` only for a `.dwarf` that the build wrote (a build that cannot keep every object in the cache still writes one). With an older compiler the builds are as before. The Debug test profile does the same with a compiler that lists the option for the runner of a test (PB31).
 - Fix a project folder that is deleted from its contents up (as `rm -r` does) while one of its files is open. Between the deletion of the file and the deletion of its folder, the folder above could get a language server and a project in the Testing view, and that project stayed after the deletion, also after **Refresh Tests**. An open file without unsaved changes that no longer exists on disk now gets neither, and **Test Project** reports that the file does not exist. A project that no workspace folder or open file gives and that no longer holds `Main.tz`, `Tsuzuri.toml`, or a Tsuzuri source leaves the Testing view, and its language server stops.
 

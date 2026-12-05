@@ -7,7 +7,7 @@
 | 規模 | S（`.github/workflows/targets.yml` の macOS の job に、失敗時の crash report を残す手順を足す。原因が分かった場合の修正は別に見積もる） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（1 回目を観測した PR）, [PB31](../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md)（2 回目を観測した `main` のマージ）, [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（検査が確かめる並列の解析）, [G59](G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md)（標準エラーを残さない失敗の別の観測） |
+| 関連 | [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（1 回目を観測した PR）, [PB31](../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md)（2 回目を観測した `main` のマージ）, [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（検査が確かめる並列の解析）, [G59](_completed/G59-vsc-integration-test-discovery-failed-without-stderr-on-windows.md)（標準エラーを残さない失敗の別の観測） |
 | 状態 | todo |
 | 起票 | 2026-12-04（PB20 の PR #193 の 1 回目の CI で観測。利用者の指示（2026-12-04）で、PB20 のチケットの記録とは別に起票） |
 | 更新 | 2026-12-05（2 回目の観測を追記し、優先度を P3 から P2 に変更。利用者の指示（2026-12-05）） |

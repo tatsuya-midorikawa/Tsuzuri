@@ -47,6 +47,11 @@ export async function run(): Promise<void> {
 	try {
 		await runSuite(root, uri, document, extension.extensionPath, api);
 	} catch (error) {
+		if (error instanceof Error && error.name === 'DiscoveryError' && 'root' in error) {
+			const failure = error as Error & { root: string; code: number | null; signal: NodeJS.Signals | null; stderr: string; stdout: string };
+			const status = failure.signal ? `signal=${failure.signal}` : `code=${failure.code}`;
+			console.error(`Test discovery failure: root=${failure.root} ${status} stderrBytes=${Buffer.byteLength(failure.stderr, 'utf8')} stdoutBytes=${Buffer.byteLength(failure.stdout, 'utf8')}`);
+		}
 		if (api?.workflow.trace.length) {
 			console.error(`Workflow decision trace (${api.workflow.trace.length} entries):\n${api.workflow.trace.join('\n')}`);
 		}
