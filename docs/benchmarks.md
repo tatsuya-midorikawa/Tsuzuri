@@ -6315,6 +6315,23 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 - 初回のビルドは、unit をすべてコンパイルするので、どの経路もほぼ同じでした。
 - **測定していないもの**: 静かな機械での値、x86-64 の Mac、`--backend fast`、LLDB と CodeLLDB がブレークポイントで止まるまでの時間（debug map では LLDB が必要な object を読む時間が起動後に移る）、トラップした `run -g` の時間（`dsymutil` はトラップの後に実行される）、`examples/` の小さいプログラム（10 モジュールの予備の測定では、1 回のビルドが 0.5〜1 秒で差を読めませんでした）。
 
+## デバッグ用のテストランナーの `--debug-map`（PB31、2026-12-05）
+
+PB31 は、PB26 が見送った `test --index N -g -o PATH --debug-map`（PB26 の ②）を実装しました。G62 でランナーの入口 `@tsuzuri_test_run` がテストの unit に入るようになり、分けたランナーでも 1 行のテストの列を指定した breakpoint が本体に置かれます。チケットは [PB31](../_perfs/_completed/PB31-debug-map-for-the-debug-test-runner.md) です。
+
+Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。PB31 のブランチの `cargo build --release` のコンパイラーで、同じコンパイラーの旗なし（変更前の経路）と `--debug-map` を比べました。合成プロジェクト（`benchmarks/build/generate.mjs`。各モジュール 20 関数）の `Main.tz` に全モジュールを呼ぶテスト 1 件を足し、`test --index 0 -g [--debug-map] -o PATH --no-kg` を経路ごとに空の `TSUZURI_CACHE_DIR` で 1 回ビルドした後、`Module2` の本体を編集するたびに 2 つの経路を続けて実行しました（3 回の中央値。ms。`TSUZURI_TIME_PASSES=1` の total と `tool.dsymutil`）。ほかの作業と共有した機械で、1 分の load average は 29 から 17 でした。絶対値は負荷で動くので、同じ表の中の比だけを読みます。
+
+| モジュール | 経路 | 編集後 total | 編集後 `tool.dsymutil` | 編集後の比 |
+| ---: | --- | ---: | ---: | ---: |
+| 200 | 旗なし（分割しない。変更前の拡張） | 2,253 | 100 | 1 |
+| 200 | `--debug-map` | 1,157 | 0 | 0.51 |
+| 1,000 | 旗なし（分割しない。変更前の拡張） | 12,068 | 320 | 1 |
+| 1,000 | `--debug-map` | 6,830 | 0 | 0.57 |
+
+- PB31 の受け入れ条件「1,000 モジュールの 1 モジュール編集後に `tool.dsymutil` が実行されない」を満たしました。
+- 利得の大半は unit への分割と unit の cache の再利用（編集したモジュールの unit だけを Clang がコンパイルする）で、`dsymutil` を省いた分はその残りです（PB26 の試作の 1,000 モジュールの値 13,069 → 7,123 ms と同じ傾向）。
+- **測定していないもの**: 静かな機械での値、初回のビルド、x86-64 の Mac、CodeLLDB がブレークポイントで止まるまでの時間、`-O1` 以上のランナー（分割しないので変わりません）。
+
 ## PB15 同一生成関数の統合
 
 2026-12-03 に、`-O1` 以上の単一モジュールのビルドで本文が同一の生成関数を 1 つの定義に統合するパス（`llvm::deduplicate_generated_functions`。条件は [architecture.md](architecture.md#単一モジュールでの同一生成関数の統合pb15)）を、基準のコンパイラ（`main` の `8e7debc0`）と同じ機械で前後比較しました。

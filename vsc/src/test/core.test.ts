@@ -93,20 +93,28 @@ test('debug launches load the LLDB formatters first and add macOS DWARF', () => 
 test('debug builds use --debug-map only with a compiler whose help lists it', () => {
 	const before = '    -g, --debug-info        Emit source-level DWARF debug information\n    --deny-warnings        Fail\n';
 	const after = `${before}    --debug-map            With -g for a macOS executable (build only): build from codegen units and\n                         leave the DWARF in their objects\n`;
-	assert.equal(debugMapSupport(''), false);
-	assert.equal(debugMapSupport(before), false);
-	assert.equal(debugMapSupport(after), true);
-	assert.equal(debugMapSupport(after.replaceAll('\n', '\r\n')), true);
+	const none = { build: false, test: false };
+	assert.deepEqual(debugMapSupport(''), none);
+	assert.deepEqual(debugMapSupport(before), none);
+	// PB23/PB26: a compiler whose option is for `build` only.
+	assert.deepEqual(debugMapSupport(after), { build: true, test: false });
+	assert.deepEqual(debugMapSupport(after.replaceAll('\n', '\r\n')), { build: true, test: false });
+	// PB31: the first line of the option names the runner of a test.
+	const runner = `${before}    --debug-map            With -g for a macOS executable (build) or test runner (test --index N -g -o):\n                         build from codegen units\n`;
+	assert.deepEqual(debugMapSupport(runner), { build: true, test: true });
+	assert.deepEqual(debugMapSupport(runner.replaceAll('\n', '\r\n')), { build: true, test: true });
 	// A mention of the option in another option's text is not the option.
-	assert.equal(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), false);
+	assert.deepEqual(debugMapSupport('    --other                Unlike --debug-map, for tests\n'), none);
 	// Another option that starts with the same words is not the option.
-	assert.equal(debugMapSupport('    --debug-map-format     Another option\n'), false);
+	assert.deepEqual(debugMapSupport('    --debug-map-format     Another option for test\n'), none);
 });
 
 test('debugging a test builds that test alone with debug information at a runner path of its own', () => {
 	const root = path.join(os.tmpdir(), 'space & quote\' project');
-	assert.deepEqual(testDebugArguments(root, 3, '42-1', 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
-	assert.equal(testDebugArguments(root, 0, '42-2', 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
+	assert.deepEqual(testDebugArguments(root, 3, '42-1', false, 'linux'), ['test', root, '--index', '3', '-g', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-1'), '--json']);
+	assert.equal(testDebugArguments(root, 0, '42-2', false, 'win32')[6], path.join(root, '.tsuzuri', 'test', 'runner-42-2.exe'));
+	// PB31: with a compiler that takes it, a macOS runner keeps its DWARF in the objects of the build cache.
+	assert.deepEqual(testDebugArguments(root, 3, '42-3', true, 'darwin'), ['test', root, '--index', '3', '-g', '--debug-map', '-o', path.join(root, '.tsuzuri', 'test', 'runner-42-3'), '--json']);
 	// Concurrent debug runs never share a runner, and each run removes its runner and debug information.
 	assert.notEqual(testRunnerPath(root, '42-1', 'linux'), testRunnerPath(root, '42-2', 'linux'));
 	const linux = testRunnerPath(root, '42-1', 'linux');
