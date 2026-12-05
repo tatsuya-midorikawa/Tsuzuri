@@ -56,7 +56,7 @@
 
 - [x] 1,000 モジュールの 1 モジュール編集後の `test --index N -g -o PATH --debug-map` で `tool.dsymutil` が実行されない（計測）。
 - [x] 分けたランナーで、1 行のテストの行に置いた列の breakpoint が本体に置かれ、そこで止まる（`tests/debugger.mjs`、macOS）。
-- [ ] VS Code の統合テスト（Debug のテストプロファイルを含む）が macOS で通る（PR の `vscode.yml` で確かめる）。
+- [x] VS Code の統合テスト（Debug のテストプロファイルを含む）が macOS で通る（PR #215 の `vscode.yml` の 5 環境で通過。macOS は `package (macos-15, darwin-arm64)`）。
 - [x] `--debug-map` を付けないランナーの出力と `.dwarf` は変わらない（`--debug-map` のないランナーの経路は変えていない。`tests/debugger.mjs` の `.dwarf` の回と C22 の旗なしのビルド）。
 
 ## 対象外
