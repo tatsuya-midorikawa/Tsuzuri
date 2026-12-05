@@ -6,7 +6,7 @@
 | 優先度 | P2 |
 | 規模 | L（Phase 1・2。Phase 2（System V x86-64 と AAPCS64）は、D-67 の分岐 4 で人間が求めた（2026-11-26）。Phase 1・2 とも実装済み（2026-11-27）。停止条件 S1 は選択肢 A（互換を破る変更として実装し、`docs/stability.md` に記録）に決まった（2026-11-27、リポジトリの所有者の委任による）） |
 | 依存 | W21 |
-| 後続 | W25（弱い後続: [M02](M02-objc-typed-message-send.md)・[M03](../M03-objc-classes-defined-in-tsuzuri.md) の Phase 2（D-67 の分岐 4）, [M07](../M07-apple-sdk-bindgen-and-package.md), [M18](../M18-intel-mac-and-universal2.md)） |
+| 後続 | W25（弱い後続: [M02](M02-objc-typed-message-send.md)・[M03](../M03-objc-classes-defined-in-tsuzuri.md) の Phase 2（D-67 の分岐 4）, [M07](M07-apple-sdk-bindgen-and-package.md), [M18](../M18-intel-mac-and-universal2.md)） |
 | 状態 | done |
 | 起票 | 2026-11-22（D-63。W01〜W30 の起票中に見つけ、利用者の依頼「リスクについては修正が必要なものは修正用チケットを、改善が必要なものはあなたが考える中で最も良いと考えられる方法での改善チケットを作成して」に当たるので起票。HEAD `fa40eede` で確認） |
 | 承認 | 承認済み（2026-11-27）。リポジトリの所有者が未決の判断を実装担当に委ねた（「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」）。記録: D1 は承認、停止条件 S1 は選択肢 A（W21 が `ref` の無い `@c_layout` record をポインターで渡して出荷していたので、値渡しへの変更は互換を破る ABI の変更。`docs/stability.md` の「既知の例外」に記録）、D2（W21 での綴りの予約）は S1 が A に決まったので不要、Phase 2 は [GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 4 の (a) で人間が求めた（2026-11-26）。D3〜D9 は既定案のまま |

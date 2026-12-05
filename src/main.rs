@@ -102,6 +102,8 @@ Usage:
   tsuzuri bindgen header.h -o Module.tz [--include-dir DIR]... [--buffer F:P:L]...
                     [--consume F:P]... [--nonnull F:T]... [--json]
   tsuzuri bindgen --winmd FILE --api LIST -o DIR [--json]
+  tsuzuri bindgen --objc --framework NAME... --api LIST -o DIR [-F DIR]...
+                    [--min-version X.Y] [--json]
   tsuzuri toolchain info
 
 Each source file is one module named after its filename:
@@ -206,7 +208,10 @@ pointer and the length after it one 'ref [T]' parameter; --consume FUNC:PARAM mo
 opaque handle into the call instead of borrowing it; --nonnull FUNC:TARGET marks a
 parameter or 'return' non-null instead of Maybe. With --winmd FILE --api LIST -o DIR,
 bindgen reads Win32 ECMA-335 metadata directly without Clang and emits one module per
-namespace for the listed APIs and their type closure.
+namespace for the listed APIs and their type closure. With --objc --framework NAME --api LIST
+-o DIR, bindgen reads the macOS SDK's framework headers with Clang (macOS only) and emits one
+module per framework of extern class, category, and protocol declarations, C functions, data
+symbols, constants, and C-layout records for the listed APIs and their closure.
 `tsuzuri repl` reads declarations, top-level lets, and expressions from stdin one at a
 time and prints each new let's type and each expression's type and value. Every input
 is checked and run as a new program after the accepted ones (default -O0; --timeout 10
@@ -4174,6 +4179,35 @@ fn bindgen_command(arguments: &[OsString]) -> ExitCode {
     let (warning_path, result) = match &command {
         tsuzuri::bindgen::BindgenCommand::Header(args) => (&args.header, driver::bindgen(args)),
         tsuzuri::bindgen::BindgenCommand::Winmd(args) => (&args.api, driver::bindgen_winmd(args)),
+        // `--objc` (M07): each `W2002` is shown at its own header.
+        tsuzuri::bindgen::BindgenCommand::Objc(args) => {
+            let warnings = match driver::bindgen_objc(args) {
+                Ok(warnings) => warnings,
+                Err(error) => {
+                    print_source_error(&error, json);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let limit = tsuzuri::diagnostic::MAX_REPORTED_ERRORS;
+            for (index, warning) in warnings.iter().take(limit).enumerate() {
+                if index != 0 && !json {
+                    eprintln!();
+                }
+                print_diagnostic(&warning.diagnostic, &warning.path, &warning.source, json);
+            }
+            if warnings.len() > limit {
+                let note = format!("{} more warnings not shown", warnings.len() - limit);
+                if json {
+                    eprintln!(
+                        "{{\"severity\":\"note\",\"message\":{}}}",
+                        json_string(&note)
+                    );
+                } else {
+                    eprintln!("\nwarning: {note}");
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
     };
     match result {
         Ok((source, warnings)) => {

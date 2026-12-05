@@ -1,0 +1,9 @@
+# The fixture's own declarations only (D8): the SDK enters the closure as bodyless declarations.
+TzThing
+TzValue
+TzResponder
+@protocol TzDelegate
+TzRectMake
+TzCheck
+TzNotificationName
+TzMode

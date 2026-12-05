@@ -13,6 +13,8 @@ pub mod app_bundle;
 #[cfg(feature = "fast-backend")]
 pub mod backend;
 pub mod bindgen;
+pub mod bindgen_objc;
+pub mod bindgen_objc_input;
 pub mod bindgen_winmd;
 pub mod bindings;
 mod bundle_identity;
