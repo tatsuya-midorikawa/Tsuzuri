@@ -112,8 +112,33 @@ darwin-arm64 の macOS の job の時間は、1 本の実行あたり「Release 
 - PR の event では、`windows.yml` と `vscode.yml` のラベルなしの実行が従来どおり作られて skip されることで、式の構文と PR のグループを確かめる。
 - `ci:targets` を付けた PR の `targets.yml` の実行で、移したステップを含む 13 の job が通ることを確かめる。
 
+### PR #224 の `targets.yml` の実行（47528364915、2026-12-05）
+
+13 の job がすべて通った。job の時間（分、開始から終了まで）を、観測の 2 本の実行（47508921354 / 47501881518）と見積もりに並べる。
+
+| host | group | 47508921354 | 47501881518 | 見積もり | PR #224 |
+| --- | --- | --- | --- | --- | --- |
+| darwin-arm64 | suites | 63.8 | 80.0 | 52.0〜65.2 | 69.5 |
+| darwin-arm64 | strings-tools | 40.3 | 41.3 | 55.7〜61.0 | 61.5 |
+| darwin-arm64 | fast | 55.0 | 68.1 | 40.8〜52.8 | 42.4 |
+| darwin-arm64 | tests-1 | 39.6 | 51.5 | 変更なし | 59.6 |
+| linux-x64 | suites | 51.4 | 66.2 | 44.4〜55.4 | 47.5 |
+| linux-x64 | strings-tools | 37.3 | 37.7 | 47.9〜52.1 | 65.2 |
+| linux-x64 | fast | 44.1 | 40.9 | 32.6〜34.6 | 35.6 |
+| linux-x64 | tests-1 | 39.0 | 27.2 | 変更なし | 26.4 |
+| linux-x64 | tests-2 | 25.4 | 31.5 | 変更なし | 24.6 |
+| linux-arm64 | suites | 49.6 | 48.1 | 44.0〜44.8 | 41.0 |
+| linux-arm64 | strings-tools | 40.6 | 41.1 | 49.3〜49.4 | 49.8 |
+| linux-arm64 | fast | 46.0 | 46.7 | 35.3〜36.1 | 34.2 |
+| linux-arm64 | tests-1 | 37.3 | 38.8 | 変更なし | 39.0 |
+
+- 移したステップと削ったステップ: 「Documentation examples」は strings-tools で darwin-arm64 16.0 分（suites で 15.4 / 19.7）、linux-x64 16.4 分（10.6 / 14.4）、linux-arm64 8.3 分（8.8 / 8.2）。「Frontend output independent of the thread count」は suites で darwin-arm64 5.8 分（fast で 3.6 / 4.9）、linux-x64 4.2 分（3.6 / 3.6）、linux-arm64 3.8 分（4.0 / 4.1）。fast からなくなった「Release compiler」は darwin-arm64 10.6 / 10.4 分、linux-x64 5.9 / 4.7 分、linux-arm64 6.7 / 6.5 分だった。
+- 見積もりを超えた 2 つの job は、ステップが全体に遅い VM に当たった。darwin-arm64 suites は bundle の手順が 14.9 分（10.0 / 13.2）で、同じ実行の tests-1 も、G65 が変えていない「Rust tests」が 58.3 分（38.2 / 49.8）だった。linux-x64 strings-tools はどのステップも基準の約 1.3 倍で、「Compact strings (PM03)」が 19.4 分（14.2 / 14.5）、「Benchmark correctness and metric records」が 9.9 分（7.1 / 7.2）だった。1 本の実行では job の時間の見積もりを確かめられないので、後続の判断は merge 後の `main` の実行で行う。
+- darwin-arm64 の 4 つの job は、作成から開始まで 44〜89 分待った。#223 の PR の実行（47524325024）、#222 のマージの `main` の実行（47527878135）、`vscode.yml` の package の job が、macOS の 5 つの runner を使っていた（原因 2。この変更は扱わない）。
+- 同じ時間帯に原因 1 も再び起きた。#223 のマージの `main` の実行（47532612943）は 14:48:41 に作られたが、job が作られたのは前の `main` の実行（47527878135）が終わった 15:32:53 で、44 分グループで待った。
+
 ## 受け入れ条件
 
-- [ ] `ci:targets` を付けた PR の `targets.yml` の実行で、13 の job がすべて通る。各 job の時間をこのチケットに記録している。
+- [x] `ci:targets` を付けた PR の `targets.yml` の実行で、13 の job がすべて通る。各 job の時間をこのチケットに記録している。
 - [x] PR の event のグループの文字列が変わらない（末尾に足す式は `pull_request` のとき空文字列）。
 - [x] fast の group に、`target/release/tsuzuri` を読むステップが残っていない。
