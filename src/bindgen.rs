@@ -159,6 +159,8 @@ fn annotation(
 pub enum BindgenCommand {
     Header(Arguments),
     Winmd(crate::bindgen_winmd::WinmdArguments),
+    /// `--objc` (M07): declarations from Apple SDK headers.
+    Objc(crate::bindgen_objc::ObjcArguments),
 }
 
 const WINMD_OPTIONS: &str = "bindgen --winmd accepts only --winmd, --api, -o/--output, and --json";
@@ -167,16 +169,24 @@ const WINMD_OPTIONS: &str = "bindgen --winmd accepts only --winmd, --api, -o/--o
 pub fn parse_command(arguments: &[OsString]) -> Result<BindgenCommand, String> {
     let mut has_winmd = false;
     let mut has_api = false;
+    let mut has_objc = false;
     for argument in arguments.iter().take_while(|arg| *arg != "--") {
         match argument.to_str() {
             Some("--winmd") => has_winmd = true,
             Some("--api") => has_api = true,
+            Some("--objc") => has_objc = true,
             _ => {}
         }
     }
+    if has_objc {
+        if has_winmd {
+            return Err("--winmd cannot be used with --objc".into());
+        }
+        return crate::bindgen_objc::parse_objc_arguments(arguments).map(BindgenCommand::Objc);
+    }
     if !has_winmd {
         if has_api {
-            return Err("--api can only be used with --winmd".into());
+            return Err("--api can only be used with --winmd or --objc".into());
         }
         return parse_arguments(arguments).map(BindgenCommand::Header);
     }

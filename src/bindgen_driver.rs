@@ -4,6 +4,7 @@
 use super::*;
 use crate::bindgen::{Arguments, Extras, Failure, HeaderInfo, MARKER, MAX_AST_BYTES};
 use crate::cache::Sha256;
+use std::collections::BTreeMap;
 
 const CLANG_HINT: &str = "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable";
 const HEADER_HINT: &str =
@@ -576,4 +577,436 @@ fn prune_stale_generated(
         has_remaining = true;
     }
     Ok(has_remaining)
+}
+
+/// One `W2002` of `bindgen --objc`, at its header.
+pub struct HeaderWarning {
+    pub path: PathBuf,
+    pub source: std::rc::Rc<str>,
+    pub diagnostic: Diagnostic,
+}
+
+/// The headers that `bindgen --objc` reads for spelling ranges, protocol scans, and warnings.
+#[derive(Default)]
+struct HeaderFiles {
+    files: BTreeMap<String, Option<std::rc::Rc<[u8]>>>,
+}
+
+impl crate::bindgen_objc::SourceFiles for HeaderFiles {
+    fn read(&mut self, path: &str) -> Option<std::rc::Rc<[u8]>> {
+        self.files
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                let mut bytes = Vec::new();
+                let limit = crate::bindgen_objc_input::MAX_SOURCE_BYTES;
+                fs::File::open(path)
+                    .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+                    .ok()
+                    .filter(|_| bytes.len() <= limit)
+                    .map(|_| std::rc::Rc::from(bytes))
+            })
+            .clone()
+    }
+}
+
+const SDK_HINT: &str =
+    "tsuzuri bindgen --objc needs the macOS SDK; install the Command Line Tools or Xcode";
+
+fn apple_sdk_missing(detail: &str) -> Diagnostic {
+    driver_error_of(
+        DiagnosticKind::BindgenAppleSdkMissing,
+        format!("{SDK_HINT}{detail}"),
+    )
+}
+
+/// Runs Clang's JSON AST dump and feeds each element of the translation unit to `builder` while
+/// the output streams, so the AST is never held whole (spec 2).
+fn stream_ast(
+    command: &mut Command,
+    builder: &mut crate::bindgen_objc::ModelBuilder,
+    files: &mut HeaderFiles,
+) -> Result<(), Diagnostic> {
+    use crate::bindgen_objc_input::{MAX_STREAM_BYTES, SplitError, Splitter};
+    let name = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            driver_error_of(
+                DiagnosticKind::ExternalToolNotRunnable,
+                format!("cannot execute '{name}': {error}; {CLANG_HINT}"),
+            )
+        })?;
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut errors = Vec::new();
+        let _ = stderr.read_to_end(&mut errors);
+        errors
+    });
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut splitter = Splitter::new();
+    let mut total: u64 = 0;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut failure: Option<Diagnostic> = None;
+    let unreadable = |message: String| {
+        driver_error_of(
+            DiagnosticKind::BindgenUnreadableAst,
+            format!("clang produced an unreadable AST ({message}); use LLVM/Clang 17+"),
+        )
+    };
+    let too_large = |what: String| {
+        driver_error_of(
+            DiagnosticKind::ExternalToolOutputTooLarge,
+            format!("{what}; list fewer frameworks"),
+        )
+    };
+    loop {
+        let read = match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                failure = Some(driver_error_of(
+                    DiagnosticKind::ExternalToolReadFailed,
+                    format!("cannot read from '{name}': {error}"),
+                ));
+                break;
+            }
+        };
+        total += read as u64;
+        if total > MAX_STREAM_BYTES {
+            failure = Some(too_large(format!(
+                "clang AST output exceeds {MAX_STREAM_BYTES} bytes"
+            )));
+            break;
+        }
+        let mut element_error: Option<Diagnostic> = None;
+        let pushed = splitter.push(
+            &buffer[..read],
+            &mut |element| match serde_json::from_slice::<serde_json::Value>(element) {
+                Ok(value) => {
+                    if let Err(message) = builder.add(&value, files) {
+                        element_error = Some(unreadable(message));
+                        return Err(SplitError::Malformed(String::new()));
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(SplitError::Malformed(error.to_string())),
+            },
+        );
+        if let Err(error) = pushed {
+            failure = Some(element_error.unwrap_or_else(|| match error {
+                SplitError::TooLarge => too_large(format!(
+                    "one declaration of the clang AST exceeds {} bytes",
+                    crate::bindgen_objc_input::MAX_ELEMENT_BYTES
+                )),
+                SplitError::Malformed(message) => unreadable(message),
+            }));
+            break;
+        }
+    }
+    if failure.is_some() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|error| {
+        driver_error_of(
+            DiagnosticKind::ExternalToolWaitFailed,
+            format!("cannot wait for '{name}': {error}"),
+        )
+    })?;
+    let errors = errors.join().unwrap_or_default();
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    if !status.success() {
+        return Err(driver_error_of(
+            DiagnosticKind::ExternalToolFailed,
+            format!(
+                "'{name}' failed ({status}):\n{}\ncheck the --framework names and -F directories",
+                String::from_utf8_lossy(&errors).trim()
+            ),
+        ));
+    }
+    splitter.finish().map_err(|error| match error {
+        SplitError::Malformed(message) => unreadable(message),
+        SplitError::TooLarge => too_large("clang AST output is too large".into()),
+    })
+}
+
+/// `tsuzuri bindgen --objc --framework NAME... --api LIST -o DIR` (M07): reads the frameworks'
+/// headers with Clang, writes one module per framework of the list's closure under
+/// `arguments.output`, deletes stale generated `.tz` files there, and returns the `W2002` warnings
+/// at their headers.
+pub fn bindgen_objc(
+    arguments: &crate::bindgen_objc::ObjcArguments,
+) -> Result<Vec<HeaderWarning>, SourceError> {
+    use crate::bindgen_objc::{ObjcGenError, ObjcHeaderInfo};
+    let command_line = Path::new("<command line>");
+    let at_command = |diagnostic| SourceError::new(command_line, diagnostic);
+    let at_api = |diagnostic| SourceError::new(&arguments.api, diagnostic);
+    if !cfg!(target_os = "macos") {
+        return Err(at_command(apple_sdk_missing(" on a macOS host")));
+    }
+    // The output is a directory.
+    if let Ok(metadata) = fs::symlink_metadata(&arguments.output)
+        && !metadata.is_dir()
+    {
+        return Err(at_command(driver_error_of(
+            DiagnosticKind::BindgenArgumentError,
+            format!(
+                "-o must name a directory for bindgen --objc; '{}' is a file",
+                arguments.output.display()
+            ),
+        )));
+    }
+    let api_metadata = fs::metadata(&arguments.api)
+        .map_err(|error| at_api(io_error("inspect api list", &arguments.api, error)))?;
+    if !api_metadata.is_file() {
+        return Err(at_api(driver_error_of(
+            DiagnosticKind::InputNotRegularFile,
+            "the API list must be a regular file",
+        )));
+    }
+    let mut api_bytes = Vec::new();
+    fs::File::open(&arguments.api)
+        .and_then(|file| {
+            file.take(MAX_AST_BYTES as u64 + 1)
+                .read_to_end(&mut api_bytes)
+        })
+        .map_err(|error| at_api(io_error("read api list", &arguments.api, error)))?;
+    if api_bytes.len() > MAX_AST_BYTES {
+        return Err(at_api(driver_error_of(
+            DiagnosticKind::InputTooLarge,
+            format!("the API list exceeds {MAX_AST_BYTES} bytes"),
+        )));
+    }
+    let api_text = String::from_utf8(api_bytes).map_err(|_| {
+        at_api(driver_error_of(
+            DiagnosticKind::InputNotUtf8,
+            "the API list must be valid UTF-8",
+        ))
+    })?;
+    let mut api_hash = Sha256::new();
+    api_hash.update(api_text.as_bytes());
+    let api_sha256 = api_hash.hex();
+    let api_name = arguments
+        .api
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    // The SDK, through xcrun (which reads SDKROOT itself).
+    let sdk = query_xcrun_sdk(OsStr::new("xcrun"))
+        .ok_or_else(|| at_command(apple_sdk_missing("; 'xcrun --show-sdk-path' found no SDK")))?;
+    let sdk_build = run_tool(
+        Command::new("xcrun").arg("--show-sdk-build-version"),
+        SDK_HINT,
+    )
+    .map(|text| text.trim().to_owned())
+    .unwrap_or_default();
+    let canonical = fs::read(sdk.join("SDKSettings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|settings| {
+            settings
+                .get("CanonicalName")
+                .and_then(|name| name.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "macosx".to_owned());
+    let sdk_text = if sdk_build.is_empty() {
+        canonical
+    } else {
+        format!("{canonical} ({sdk_build})")
+    };
+
+    let min_version = match arguments.min_version {
+        Some(version) => version,
+        None => match env::var("MACOSX_DEPLOYMENT_TARGET") {
+            Ok(text) if !text.is_empty() => crate::target::MacosVersion::parse(&text).ok_or_else(|| {
+                at_command(driver_error_of(
+                    DiagnosticKind::BindgenArgumentError,
+                    format!("MACOSX_DEPLOYMENT_TARGET='{text}' must be a macOS version 12.0 or later; pass --min-version instead"),
+                ))
+            })?,
+            _ => crate::target::MacosVersion::DEFAULT,
+        },
+    };
+    let target = format!("arm64-apple-macosx{min_version}");
+
+    let system_frameworks = sdk.join("System/Library/Frameworks");
+    for name in &arguments.frameworks {
+        let bundle = format!("{name}.framework");
+        let found = std::iter::once(&system_frameworks)
+            .chain(arguments.framework_dirs.iter())
+            .any(|directory| directory.join(&bundle).join("Headers").is_dir());
+        if !found {
+            return Err(at_command(driver_error_of(
+                DiagnosticKind::BindgenUnknownFramework,
+                format!(
+                    "framework '{name}' is not in the SDK's System/Library/Frameworks or a -F directory; check the name or add -F DIR"
+                ),
+            )));
+        }
+    }
+
+    let clang = tool("TSUZURI_CLANG", "clang");
+    let version =
+        run_tool(Command::new(&clang).arg("--version"), CLANG_HINT).map_err(at_command)?;
+    let clang_version = version.lines().next().unwrap_or("").trim().to_owned();
+
+    let scratch = env::temp_dir();
+    let temporary = TemporaryDirectory::new(&scratch).map_err(at_command)?;
+    let umbrella = temporary.path.join("bindgen.m");
+    let imports: String = arguments
+        .frameworks
+        .iter()
+        .map(|name| format!("#import <{name}/{name}.h>\n"))
+        .collect();
+    fs::write(&umbrella, imports)
+        .map_err(|error| at_command(io_error("write umbrella", &umbrella, error)))?;
+    let common = |command: &mut Command| {
+        command
+            .args(["-fobjc-arc", "-target", &target])
+            .arg("-isysroot")
+            .arg(&sdk);
+        for directory in &arguments.framework_dirs {
+            command.arg("-F").arg(directory);
+        }
+        command.arg("-D__SWIFT_ATTR_SUPPORTS_SENDABLE_DECLS=1");
+    };
+    let mut ast = Command::new(&clang);
+    ast.args(["-x", "objective-c", "-fsyntax-only"]);
+    common(&mut ast);
+    ast.args(["-Xclang", "-ast-dump=json"]).arg(&umbrella);
+    let mut builder = crate::bindgen_objc::ModelBuilder::new();
+    let mut files = HeaderFiles::default();
+    stream_ast(&mut ast, &mut builder, &mut files).map_err(at_command)?;
+    let model = builder.finish();
+
+    let plan = crate::bindgen_objc::plan(&model, &api_text).map_err(|error| match error {
+        ObjcGenError::UnknownApi(message) => {
+            at_api(driver_error_of(DiagnosticKind::BindgenUnknownApi, message))
+        }
+        ObjcGenError::ApiLimit(message) => {
+            at_api(driver_error_of(DiagnosticKind::BindgenApiLimit, message))
+        }
+    })?;
+
+    // Availability from one symbol graph per header directory of the closure (spec 2.2).
+    let mut availability = BTreeMap::new();
+    let mut seen_directories = BTreeSet::new();
+    for (index, (directory, product)) in plan.directories(&model).into_iter().enumerate() {
+        let real = crate::cache::real_path(Path::new(&directory))
+            .unwrap_or_else(|_| PathBuf::from(&directory));
+        if !seen_directories.insert(real.clone()) {
+            continue;
+        }
+        let mut headers: Vec<PathBuf> = fs::read_dir(&real)
+            .map_err(|error| at_command(io_error("read header directory", &real, error)))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension() == Some(OsStr::new("h")) && path.is_file())
+            .collect();
+        headers.sort_by(|a, b| {
+            a.as_os_str()
+                .as_encoded_bytes()
+                .cmp(b.as_os_str().as_encoded_bytes())
+        });
+        if headers.is_empty() {
+            continue;
+        }
+        let graph = temporary.path.join(format!("symbols-{index}.json"));
+        let mut extract = Command::new(&clang);
+        extract
+            .arg("-extract-api")
+            .arg(format!("--product-name={product}"))
+            .args(["-x", "objective-c-header"]);
+        common(&mut extract);
+        extract.args(&headers).arg("-o").arg(&graph);
+        run_tool(&mut extract, CLANG_HINT).map_err(at_command)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&graph)
+            .and_then(|file| file.take(MAX_AST_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|error| at_command(io_error("read symbol graph", &graph, error)))?;
+        if bytes.len() > MAX_AST_BYTES {
+            return Err(at_command(driver_error_of(
+                DiagnosticKind::ExternalToolOutputTooLarge,
+                format!(
+                    "the symbol graph of '{}' exceeds {MAX_AST_BYTES} bytes",
+                    real.display()
+                ),
+            )));
+        }
+        let table =
+            crate::bindgen_objc_input::symbol_graph_availability(&bytes).map_err(|message| {
+                at_command(driver_error_of(
+                    DiagnosticKind::BindgenUnreadableAst,
+                    format!(
+                        "clang produced an unreadable symbol graph ({message}); use LLVM/Clang 17+"
+                    ),
+                ))
+            })?;
+        availability.extend(table);
+    }
+    temporary.close().map_err(at_command)?;
+
+    let generated = crate::bindgen_objc::render(
+        &model,
+        &plan,
+        &availability,
+        &ObjcHeaderInfo {
+            sdk: &sdk_text,
+            clang_version: &clang_version,
+            target: &target,
+            api_name: &api_name,
+            api_sha256: &api_sha256,
+            min_version: (
+                u64::from(min_version.major),
+                u64::from(min_version.minor),
+                u64::from(min_version.patch),
+            ),
+        },
+    );
+    publish_winmd_directory(&arguments.output, &generated.files)
+        .map_err(|diagnostic| SourceError::new(&arguments.output, diagnostic))?;
+
+    let mut warnings = Vec::new();
+    let mut texts: BTreeMap<String, std::rc::Rc<str>> = BTreeMap::new();
+    use crate::bindgen_objc::SourceFiles;
+    for skipped in generated.skipped {
+        let path = skipped.position.file.to_string();
+        let source = texts
+            .entry(path.clone())
+            .or_insert_with(|| {
+                files
+                    .read(&path)
+                    .map(|bytes| std::rc::Rc::from(String::from_utf8_lossy(&bytes).as_ref()))
+                    .unwrap_or_else(|| std::rc::Rc::from(""))
+            })
+            .clone();
+        let span = if source.is_empty() {
+            Span::default()
+        } else {
+            Span::new(
+                skipped.position.offset,
+                skipped.position.offset + skipped.position.length,
+            )
+        };
+        warnings.push(HeaderWarning {
+            path: PathBuf::from(path),
+            source,
+            diagnostic: Diagnostic::of(
+                DiagnosticKind::BindgenSkippedDeclaration,
+                format!(
+                    "skipped Objective-C declaration '{}': {}; declare it by hand if you need it",
+                    skipped.name, skipped.reason
+                ),
+                span,
+            ),
+        });
+    }
+    Ok(warnings)
 }

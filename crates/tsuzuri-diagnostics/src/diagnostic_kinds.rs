@@ -879,6 +879,7 @@ diagnostic_kinds! {
         (BindgenAnnotationError, "bindgen_annotation_error", "E2000"),
         (BindgenArgumentError, "bindgen_argument_error", "E2000"),
         (BindgenUnknownApi, "bindgen_unknown_api", "E2000"),
+        (BindgenUnknownFramework, "bindgen_unknown_framework", "E2000"),
         (CannotDeriveNamespace, "cannot_derive_namespace", "E2000"),
         (DebugInfoWithoutSourceMap, "debug_info_without_source_map", "E2000"),
         (DependencyTrustedNotRoot, "dependency_trusted_not_root", "E2000"),
@@ -983,6 +984,7 @@ diagnostic_kinds! {
         (WindowsResourceInvalid, "windows_resource_invalid", "E2001"),
         // E2002
         (BindgenAmbiguousModule, "bindgen_ambiguous_module", "E2002"),
+        (BindgenAppleSdkMissing, "bindgen_apple_sdk_missing", "E2002"),
         (BindgenUnreadableAst, "bindgen_unreadable_ast", "E2002"),
         (BindgenUnsupportedTarget, "bindgen_unsupported_target", "E2002"),
         (BitcodeSymbolNotKept, "bitcode_symbol_not_kept", "E2002"),
