@@ -129,10 +129,10 @@ export function applyLtoEnv(baseEnv, lto) {
 
 /**
  * Constructs the Cargo environment for Pass 1 (instrumentation) and Pass 2 (profile-use).
- * Both passes must use identical LTO/codegen-unit settings so Cargo produces matching `-C metadata`
+ * Both passes must use identical LTO/codegen-unit/linker settings so Cargo produces matching `-C metadata`
  * crate disambiguators and LLVM IR module IDs; otherwise profile counters fail to match.
  */
-export function passEnvs(baseEnv, { profrawDir, mergedProfile, lto = 'default', bolt = false }) {
+export function passEnvs(baseEnv, { profrawDir, mergedProfile, lto = 'default', bolt = false, linkerFlags = [] }) {
   const ltoEnv = {
     ...applyLtoEnv(baseEnv, lto),
     CARGO_INCREMENTAL: '0',
@@ -140,14 +140,46 @@ export function passEnvs(baseEnv, { profrawDir, mergedProfile, lto = 'default', 
     // so Cargo computes matching `-C metadata` crate disambiguators.
     ...(bolt ? { CARGO_PROFILE_RELEASE_STRIP: 'none' } : {}),
   };
-  const pass1 = encodedRustflags(ltoEnv, [`-Cprofile-generate=${profrawDir}`]);
+  const pass1 = encodedRustflags(ltoEnv, [...linkerFlags, `-Cprofile-generate=${profrawDir}`]);
   const pass2Flags = [
+    ...linkerFlags,
     `-Cprofile-use=${mergedProfile}`,
     '-Cllvm-args=-pgo-warn-missing-function',
     ...(bolt ? ['-Clink-arg=-Wl,--emit-relocs'] : []),
   ];
   const pass2 = encodedRustflags(ltoEnv, pass2Flags);
   return { pass1, pass2 };
+}
+
+/**
+ * On `aarch64-pc-windows-msvc`, Microsoft `link.exe` inserts 3 zero padding bytes between the
+ * `.lprfn$A` sentinel and `.lprfn$M` payload, corrupting LLVM's profiling runtime on exit and
+ * causing `0xC0000005` crashes / `symbol name is empty` merge errors (rust-lang/rust#156675,
+ * llvm/llvm-project#243922). Linking both PGO passes with Rust's bundled `rust-lld` avoids it.
+ */
+export function resolveWinArm64LinkerFlags({
+  env = process.env,
+  run = captureCommand,
+  exists = existsSync,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  if (!(platform === 'win32' && arch === 'arm64')) {
+    return [];
+  }
+  const targetLibdir = run('rustc', ['--print', 'target-libdir'], env).trim();
+  if (!targetLibdir) {
+    throw new Error('build-pgo: `rustc --print target-libdir` returned empty output');
+  }
+  const rustLld = path.win32.join(path.win32.dirname(targetLibdir), 'bin', 'rust-lld.exe');
+  if (!exists(rustLld)) {
+    throw new Error(
+      `build-pgo: bundled rust-lld.exe not found at ${rustLld}. `
+      + 'PGO on Windows ARM64 requires rust-lld to avoid Microsoft link.exe profile section padding '
+      + '(rust-lang/rust#156675, llvm/llvm-project#243922).',
+    );
+  }
+  return [`-Clinker=${rustLld}`, '-Clinker-flavor=lld-link'];
 }
 
 function captureCommand(command, args, env = process.env) {
@@ -526,7 +558,11 @@ export async function buildPgo(options) {
   const totalStart = Date.now();
   const llvmProfdata = resolveLlvmProfdata();
   const boltTools = options.bolt ? resolveBoltTools() : null;
+  const linkerFlags = resolveWinArm64LinkerFlags();
   console.log(`build-pgo: using llvm-profdata at ${llvmProfdata}`);
+  if (linkerFlags.length > 0) {
+    console.log(`build-pgo: using bundled rust-lld for Windows ARM64 PGO (${linkerFlags.join(' ')})`);
+  }
 
   const targetRoot = path.join(root, 'target');
   mkdirSync(targetRoot, { recursive: true });
@@ -542,6 +578,7 @@ export async function buildPgo(options) {
     mergedProfile,
     lto: options.lto,
     bolt: Boolean(boltTools),
+    linkerFlags,
   });
 
   try {

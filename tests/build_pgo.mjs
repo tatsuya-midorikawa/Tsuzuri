@@ -16,6 +16,7 @@ import {
   passEnvs,
   resolveBoltTools,
   resolveLlvmProfdata,
+  resolveWinArm64LinkerFlags,
   trainingPlan,
 } from '../scripts/build-pgo.mjs';
 
@@ -102,9 +103,10 @@ test('applyLtoEnv configures release LTO settings without mutating input env', (
 
 test('passEnvs uses identical LTO settings in Pass 1 and Pass 2 so crate hashes match', () => {
   for (const lto of ['default', 'off', 'thin', 'fat']) {
+    const linkerFlags = lto === 'fat' ? ['-Clinker=C:\\sysroot\\bin\\rust-lld.exe', '-Clinker-flavor=lld-link'] : [];
     const { pass1, pass2 } = passEnvs(
       { RUSTFLAGS: '-C target-feature=+crt-static' },
-      { profrawDir: '/pgo/raw', mergedProfile: '/pgo/merged.profdata', lto, bolt: lto === 'thin' },
+      { profrawDir: '/pgo/raw', mergedProfile: '/pgo/merged.profdata', lto, bolt: lto === 'thin', linkerFlags },
     );
     assert.equal(pass1.CARGO_PROFILE_RELEASE_LTO, pass2.CARGO_PROFILE_RELEASE_LTO);
     assert.equal(pass1.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, pass2.CARGO_PROFILE_RELEASE_CODEGEN_UNITS);
@@ -115,7 +117,29 @@ test('passEnvs uses identical LTO settings in Pass 1 and Pass 2 so crate hashes 
     assert.ok(pass1.CARGO_ENCODED_RUSTFLAGS.includes('-Cprofile-generate=/pgo/raw'));
     assert.ok(pass2.CARGO_ENCODED_RUSTFLAGS.includes('-Cprofile-use=/pgo/merged.profdata'));
     assert.equal(pass2.CARGO_ENCODED_RUSTFLAGS.includes('-Clink-arg=-Wl,--emit-relocs'), lto === 'thin');
+    assert.equal(pass1.CARGO_ENCODED_RUSTFLAGS.includes('-Clinker-flavor=lld-link'), lto === 'fat');
+    assert.equal(pass2.CARGO_ENCODED_RUSTFLAGS.includes('-Clinker-flavor=lld-link'), lto === 'fat');
   }
+});
+
+test('resolveWinArm64LinkerFlags selects bundled rust-lld only on win32-arm64', () => {
+  assert.deepEqual(resolveWinArm64LinkerFlags({ platform: 'win32', arch: 'x64' }), []);
+  assert.deepEqual(resolveWinArm64LinkerFlags({ platform: 'linux', arch: 'arm64' }), []);
+  const armLib = 'C:\\Users\\runneradmin\\.rustup\\toolchains\\stable-aarch64-pc-windows-msvc\\lib\\rustlib\\aarch64-pc-windows-msvc\\lib';
+  const expectedLld = 'C:\\Users\\runneradmin\\.rustup\\toolchains\\stable-aarch64-pc-windows-msvc\\lib\\rustlib\\aarch64-pc-windows-msvc\\bin\\rust-lld.exe';
+  assert.deepEqual(
+    resolveWinArm64LinkerFlags({
+      platform: 'win32',
+      arch: 'arm64',
+      run: () => `${armLib}\r\n`,
+      exists: (candidate) => candidate === expectedLld,
+    }),
+    [`-Clinker=${expectedLld}`, '-Clinker-flavor=lld-link'],
+  );
+  assert.throws(
+    () => resolveWinArm64LinkerFlags({ platform: 'win32', arch: 'arm64', run: () => `${armLib}\n`, exists: () => false }),
+    /rust-lld\.exe/,
+  );
 });
 
 test('installBinary atomically replaces an existing destination without leaving temp files', () => {

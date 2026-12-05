@@ -104,7 +104,8 @@
 
 - **`rustc` 内蔵 LLVM と外部 `llvm-profdata` のバージョン不一致**: 設計 2 のとおり、PATH 上の `llvm-profdata` ではなく `rustc --print target-libdir` 配下の `llvm-profdata` を必須使用すること（見つからない場合は `rustup component add llvm-tools` を案内する明確なエラーを出す）。
 - **トレーニング中の一時キャッシュ汚染**: トレーニング実行は必ず専用の一時ディレクトリ（`TSUZURI_CACHE_DIR=<temp>`）で行い、開発者のローカルキャッシュを汚さないこと。またトレーニング中にキャッシュヒットしてしまうと肝心の `parse` / `check` / `emit` が走らないため、`--no-cache` を付ける部分とキャッシュ経路を通す部分を明示的に分けて両方踏ませること！
-- **Pass 1 と Pass 2 の LTO 設定不一致による `-C metadata` 変化**: Pass 1 で LTO を無効化（`CARGO_PROFILE_RELEASE_LTO=false`）し Pass 2 を ThinLTO にすると Cargo の `-C metadata` クレート識別子が変化し、全関数のプロファイル照合が失敗する。Pass 1・Pass 2 は常に同一の LTO／`codegen-units` 設定を使用する（`passEnvs`）。
+- **Pass 1 と Pass 2 の LTO 設定不一致による `-C metadata` 変化**: Pass 1 で LTO を無効化（`CARGO_PROFILE_RELEASE_LTO=false`）し Pass 2 を ThinLTO にすると Cargo の `-C metadata` クレート識別子が変化し、全関数のプロファイル照合が失敗する。Pass 1・Pass 2 は常に同一の LTO／`codegen-units`／リンカー設定を使用する（`passEnvs`）。
+- **Windows Arm64 (`aarch64-pc-windows-msvc`) での `link.exe` プロファイル破損**: Microsoft `link.exe` が `.lprfn$A` と `.lprfn$M` の間に 3 バイトのパディングを挿入し、終了時クラッシュ（`0xC0000005`）や `symbol name is empty` 破損を起こす既知不具合（`rust-lang/rust#156675`・`llvm/llvm-project#243922`）があるため、`win32-arm64` では両パスで Rust sysroot 同梱の `rust-lld.exe`（`-Clinker-flavor=lld-link`）を使用する。
 
 ## 対象外
 
