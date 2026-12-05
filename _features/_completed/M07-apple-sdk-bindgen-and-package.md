@@ -5,13 +5,13 @@
 | ID | M07 |
 | 優先度 | P2（M01・M02・M06・M20 の後に、手書きの宣言を減らす。AppKit のアプリは手書きの宣言でも書けるので P1 にしない） |
 | 規模 | L（Phase 1 だけ。2026-12-04 の方針（Apple の SDK を言語から切り離す）で、旧 Phase 2 の `apple` パッケージはこのリポジトリの範囲から外し、旧 Phase 3 の依存の `extern` を信頼する印は W27 の Phase 3 に寄せた。仕様「Phase の範囲」） |
-| 依存 | [M01](_completed/M01-objc-class-types.md), [M02](_completed/M02-objc-typed-message-send.md), [M06](_completed/M06-extern-data-symbols-and-zutf8string.md), [M20](_completed/M20-macos-framework-link-inputs.md), [W17](_completed/W17-link-attribute-dllimport.md), ([M03](_completed/M03-objc-classes-defined-in-tsuzuri.md)), ([M04](_completed/M04-objc-blocks.md)), ([M05](_completed/M05-objc-exception-boundary.md)), ([M09](_completed/M09-main-thread-dispatch-and-handles.md)), ([M17](_completed/M17-macos-min-version-and-weak-import.md)), ([M23](_completed/M23-objc-out-parameters-and-weak-references.md)), ([W27](_completed/W27-win32-package-from-winmd.md)), ([W36](_completed/W36-c-layout-by-value.md))（M20 は Phase 2 の `@link(framework = …)` まで。M06 は Phase 1。M23 は Phase 1 の物体の出力引数の写像だけ） |
-| 後続 | –（[M13](M13-desktop-os-services-package.md)・[M14](M14-tls-http-packages.md) は 2026-12-04 の方針で言語から独立したライブラリの計画になり、このリポジトリでは blocked。生成器の利用者ではあるが、このリポジトリの後続ではない） |
-| 状態 | todo（2026-12-04 に Phase 1 の要承認の決定がすべて決まり、手順 1〜8 のどれにも着手できる） |
+| 依存 | [M01](M01-objc-class-types.md), [M02](M02-objc-typed-message-send.md), [M06](M06-extern-data-symbols-and-zutf8string.md), [M20](M20-macos-framework-link-inputs.md), [W17](W17-link-attribute-dllimport.md), ([M03](M03-objc-classes-defined-in-tsuzuri.md)), ([M04](M04-objc-blocks.md)), ([M05](M05-objc-exception-boundary.md)), ([M09](M09-main-thread-dispatch-and-handles.md)), ([M17](M17-macos-min-version-and-weak-import.md)), ([M23](M23-objc-out-parameters-and-weak-references.md)), ([W27](W27-win32-package-from-winmd.md)), ([W36](W36-c-layout-by-value.md))（M20 は Phase 2 の `@link(framework = …)` まで。M06 は Phase 1。M23 は Phase 1 の物体の出力引数の写像だけ） |
+| 後続 | –（[M13](../M13-desktop-os-services-package.md)・[M14](../M14-tls-http-packages.md) は 2026-12-04 の方針で言語から独立したライブラリの計画になり、このリポジトリでは blocked。生成器の利用者ではあるが、このリポジトリの後続ではない） |
+| 状態 | done（2026-12-05。Phase 1 を実装した。末尾の「実装と検証（2026-12-05）」。仕様との食い違いは D16〜D21（委任で決定）で仕様を改め、`extern class` の `@link` は [M24](../M24-link-attribute-on-extern-class.md)、通常の `extern class` の適合の検査の欠落は [G63](../G63-plain-extern-class-protocol-conformance-unchecked.md) として起票した） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 2（宣言はすべて手書き。bindgen は AppKit のヘッダーで E2002、objc/runtime.h でも 114 件を省く）」に当たる。HEAD `804b7970` で確認） |
-| 承認 | D-67 の分岐 1（X′）は承認済み（2026-11-26。[GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22)）で、決定事項の D7 に写した。2026-12-04 に利用者が、D2（名前の規則）・D9（`tsuzuri bindgen --objc` と引数・kind の D-55 の登録）・D14（`@optional` の字句の走査。停止条件 S1 の狭い例外）・D6（生成した宣言に `@trusted` を付けない。W27 と共有）を推奨どおり承認した。これで Phase 1 の全手順に着手できる。同じ日に D8 のうち `namespace = "Apple"` と中身を核の宣言に絞る点が承認され、あわせて「Apple の SDK を言語から切り離す」方針が決まった: Tsuzuri 本体に入れるのは Phase 1 の生成器だけで、旧 Phase 2 の `apple` パッケージは言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外す。D8 はこの方針に書き換えた（リポジトリの名前・置き場・ライセンスは、このリポジトリの承認の対象でなくなった）。分岐 5（2026-11-26）の「std の外」は変わらず、このリポジトリのチケットとして公式パッケージを作る点がこの方針で改められた（GUIDE D-67 の「方針の改訂（2026-12-04）」）。W27 の D3・D5・D9 は W27 自身の決定として残る |
+| 承認 | D-67 の分岐 1（X′）は承認済み（2026-11-26。[GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22)）で、決定事項の D7 に写した。2026-12-04 に利用者が、D2（名前の規則）・D9（`tsuzuri bindgen --objc` と引数・kind の D-55 の登録）・D14（`@optional` の字句の走査。停止条件 S1 の狭い例外）・D6（生成した宣言に `@trusted` を付けない。W27 と共有）を推奨どおり承認した。これで Phase 1 の全手順に着手できる。同じ日に D8 のうち `namespace = "Apple"` と中身を核の宣言に絞る点が承認され、あわせて「Apple の SDK を言語から切り離す」方針が決まった: Tsuzuri 本体に入れるのは Phase 1 の生成器だけで、旧 Phase 2 の `apple` パッケージは言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外す。D8 はこの方針に書き換えた（リポジトリの名前・置き場・ライセンスは、このリポジトリの承認の対象でなくなった）。分岐 5（2026-11-26）の「std の外」は変わらず、このリポジトリのチケットとして公式パッケージを作る点がこの方針で改められた（GUIDE D-67 の「方針の改訂（2026-12-04）」）。W27 の D3・D5・D9 は W27 自身の決定として残る |
 | 改善する劣位 | Swift（ClangImporter が SDK のヘッダーを直接読む）・Rust（`objc2` の生成済みの framework の crate）比: AppKit・Foundation の宣言を利用者が手で書くしかなく、セレクター・型・nullability・所有・スレッドの性質の誤りが宣言の数だけ入りうる。今の `tsuzuri bindgen` は AppKit のヘッダーで `E2002` になり、`objc/runtime.h` でも大半を省く |
-| 手本にする既存実装 | `src/bindgen.rs`（`MARKER`・`TRUSTED_NOTE`・`MAX_AST_BYTES`・`HARMLESS_ATTRIBUTES`・位置の `Tracker`・属性の範囲の文字を読む `nonnull_attr_indices`・名前の関数）、`src/bindgen_driver.rs`（clang の起動、`capture`、`publish`・`protect_bindgen_output`）、`src/main.rs` の `bindgen_command`、`tests/bindgen.rs`（手で書いた JSON の AST で clang を起動しない検査）・`tests/bindgen.mjs`、[W27](_completed/W27-win32-package-from-winmd.md)（`--api` の一覧、閉包、名前空間ごとのモジュール） |
+| 手本にする既存実装 | `src/bindgen.rs`（`MARKER`・`TRUSTED_NOTE`・`MAX_AST_BYTES`・`HARMLESS_ATTRIBUTES`・位置の `Tracker`・属性の範囲の文字を読む `nonnull_attr_indices`・名前の関数）、`src/bindgen_driver.rs`（clang の起動、`capture`、`publish`・`protect_bindgen_output`）、`src/main.rs` の `bindgen_command`、`tests/bindgen.rs`（手で書いた JSON の AST で clang を起動しない検査）・`tests/bindgen.mjs`、[W27](W27-win32-package-from-winmd.md)（`--api` の一覧、閉包、名前空間ごとのモジュール） |
 | 主な影響ファイル | `src/bindgen_objc.rs`（新規。模型・閉包・写像・書き出し）、`src/bindgen_objc_input.rs`（新規。clang の JSON の流し読みと symbol graph の読み取り）、`src/bindgen.rs`（部品を `pub(crate)` にする。出力は変えない）、`src/bindgen_driver.rs`、`src/main.rs`、`src/lib.rs`、`src/diagnostic_kinds.rs`、`tests/bindgen_objc.rs`（新規）、`tests/bindgen_objc.mjs`（新規。macOS と SDK があるときだけ動く）、`tests/fixtures/bindgen_objc/`（新規。`Fixture.h`・`api.txt`・期待の出力）、`.github/workflows/targets.yml`、`docs/language.md`、`docs/architecture.md`、`README.md`、言語リファレンス（このリポジトリの外の Tsuzuri-Reference の docs/compiler/native-interop.md・objective-c.md・options.md・cli.md・diagnostics.md）。旧 Phase 2（独立したライブラリ）と旧 Phase 3（W27 の Phase 3）のファイルは、このチケットでは変えない |
 
 ## 実装者向け早見
@@ -77,7 +77,7 @@ M01・M02 がそろうと、Objective-C のクラスとメッセージ送信を�
 - **承認**（GUIDE §0 の 1）: Phase 1 に要る承認はすべて記録された（D2・D6・D9・D14 は 2026-12-04、D7 は 2026-11-26）。手順 1〜8 のどれにも着手できる。D14 が承認され M03 が done なので、プロトコルは D14 の字句の走査で `@optional` を決めて `extern protocol` に出し、決められないものだけを `// skipped`（`cannot tell @optional members`）にする。
 - Phase 1: M01・M02 の Phase 1・M06 の Phase 1・M20 の Phase 2・W17 が done。確認: `grep -nE "^\| \[?(M01|M02|M06|M20|W17)\b" _features/README.md`。弱い依存（M03・M04・M05・M09 の Phase 2・M17・M23 の Phase 1・W36 の Phase 2・M02 の Phase 2）は、入っていればその写像の行を有効にする。2026-12-04 の台帳では、強い依存も弱い依存もすべて done なので、写像の表の「無ければ」の行は着手前のレビューで外してよい。
 - P2 のチケットは独立レビューを受けていない。着手の前に、その時点のコードと台帳でレビューし、指摘を反映してから実装する（GUIDE §0 の 2）。特に M01・M02 が出荷した綴りと仕様 5 の表を照らし合わせる。
-- **Apple の SDK の利用条件の確認（Phase 1 の着手前に記録する）**: Xcode と SDK の利用許諾を読み、(a) 開発者の手元の SDK のヘッダーを clang で読んで宣言を生成する道具を Tsuzuri が提供すること、(b) このリポジトリの CI（`tests/bindgen_objc.mjs`）がランナーの SDK から生成し、生成物を残さずに捨てること、が許されるかをこのチケットの末尾に記録する。生成物の再配布と表示の義務は、生成物を配る側（利用者や、言語から独立したライブラリ）が確かめる。このリポジトリは生成物を配布しない（D8）。**起票の時点では確かめていない**（未確認）。
+- **Apple の SDK の利用条件の確認（Phase 1 の着手前に記録する）**: Xcode と SDK の利用許諾を読み、(a) 開発者の手元の SDK のヘッダーを clang で読んで宣言を生成する道具を Tsuzuri が提供すること、(b) このリポジトリの CI（`tests/bindgen_objc.mjs`）がランナーの SDK から生成し、生成物を残さずに捨てること、が許されるかをこのチケットの末尾に記録する。生成物の再配布と表示の義務は、生成物を配る側（利用者や、言語から独立したライブラリ）が確かめる。このリポジトリは生成物を配布しない（D8）。**2026-12-05 に確かめた**（末尾の「SDK の利用条件の確認（2026-12-05）」。(a)・(b) とも許されると読んだ）。
 - macOS のホストに Command Line Tools か Xcode があり、`xcrun --show-sdk-path` が SDK を返す。SDK の版と `clang --version` を記録する。
 
 ### 停止条件
@@ -199,7 +199,7 @@ c:objc(cs)NSComboButton  objective-c.class  [{"domain": "macos", "introduced": {
 
 11. **ObjC のモードでは dispatch の型が ObjC の物体になる**。`-x objective-c -fobjc-arc` の `dispatch_queue_create_with_target` の型は `DISPATCH_RETURNS_RETAINED dispatch_queue_t _Nonnull (const char * _Nullable, dispatch_queue_attr_t _Nullable __strong, …)`（`ns_returns_retained` 付き）で、`-x c` では `__strong` も属性もない。ObjC のモードには `__kindof NSObject * _Nullable`、`ObjectType _Nonnull`、`id<TzDelegate> _Nullable __strong`、`NSArray<NSString *> * _Nonnull`、`NSError *__autoreleasing _Nullable * _Nullable`、`void (^ _Nonnull __strong)(BOOL)` の綴りが現れた。
 
-12. **パッケージはリンクの要求を `[native]` で運べない**。git・registry のパッケージ自身の `[native]` は `E2000` `native_link_setting_not_allowed` で拒まれ（`src/driver.rs:2814-2823`、公開は `src/fetch.rs:108-117`）、ルートも git・registry の依存に `native = true` を付けられない（`src/package.rs` の `invalid_git_dependency`・`invalid_registry_dependency`、テスト 1645〜1653 行）。パッケージに置いた生成物の framework のリンクは、M20 の Phase 2 の `@link(framework = "...")` でしか運べない。W17 の対象外は framework（W17:247）。依存のモジュールはすべて型検査される（W27 の現状。起票の後に [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) が依存パッケージの要約による縮小解析を入れたので、着手時に確かめ直す）ので、生成物を依存に置くパッケージは核に絞る（D8）。予約されたモジュール名は 78 個（`src/stdlib.rs:82`）。
+12. **パッケージはリンクの要求を `[native]` で運べない**。git・registry のパッケージ自身の `[native]` は `E2000` `native_link_setting_not_allowed` で拒まれ（`src/driver.rs:2814-2823`、公開は `src/fetch.rs:108-117`）、ルートも git・registry の依存に `native = true` を付けられない（`src/package.rs` の `invalid_git_dependency`・`invalid_registry_dependency`、テスト 1645〜1653 行）。パッケージに置いた生成物の framework のリンクは、M20 の Phase 2 の `@link(framework = "...")` でしか運べない。W17 の対象外は framework（W17:247）。依存のモジュールはすべて型検査される（W27 の現状。起票の後に [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) が依存パッケージの要約による縮小解析を入れたので、着手時に確かめ直す）ので、生成物を依存に置くパッケージは核に絞る（D8）。予約されたモジュール名は 78 個（`src/stdlib.rs:82`）。
 
 13. **`-fobjc-arc` は所有を壊すメンバーの一部だけを不可にする**。`objc/NSObject.h:36-39` の `retain`・`release`・`autorelease`・`retainCount` は `OBJC_ARC_UNAVAILABLE` で、`-fobjc-arc` のときだけ `UnavailableAttr`（`not available in automatic reference counting mode`）を持つ（`-fno-objc-arc` では属性がない）。`-dealloc`（75 行）と `+alloc`（74 行）は `OBJC_SWIFT_UNAVAILABLE` だけで、文の AST は `AvailabilityAttr swift ... Unavailable` を示す。macOS では使え、`UnavailableAttr` はない。
 
@@ -232,7 +232,7 @@ tsuzuri bindgen --objc --framework NAME [--framework NAME]... --api LIST -o DIR 
 - `-o DIR` はディレクトリ（無ければ作る）。
 - `--min-version X.Y` は weak の判定と clang の `-target` に使う。無ければ `MACOSX_DEPLOYMENT_TARGET`（M17 と同じ）、それも無ければ `12.0`。
 - `--framework NAME` の umbrella を取り込み、宣言はその umbrella が取り込むすべての framework から読む（仕様 2）。モジュールは閉包の宣言がある framework ごとに出る（`--framework AppKit` だけでも `Foundation.tz` が出る）。
-- SDK は `xcrun --show-sdk-path` で探す（`SDKROOT` は `xcrun` が読むので、Tsuzuri は環境変数を足さない）。clang は今の bindgen と同じ `tool("TSUZURI_CLANG", "clang")`（環境変数、配布物の `bin/` の `tsuzuri-clang`、PATH の `clang`）。`-target` を明示するので `lp64_target` は通らない。生成物の対象は `arm64-apple-macosx` だけ（x86_64 は M18 で、D-67 の分岐 3 により着手しない。`BOOL` の型が違う）。
+- SDK は `xcrun --show-sdk-path` で探す（`SDKROOT` は `xcrun` が読むので、Tsuzuri は環境変数を足さない）。clang は `TSUZURI_CLANG`、無ければ `xcrun --find clang`（SDK と組の Command Line Tools か Xcode の clang。2026-12-05 に D17 で改めた。起票時の今の bindgen と同じ `tool("TSUZURI_CLANG", "clang")` は、配布物の `bin/` の `tsuzuri-clang` を PATH の `clang` より先に選び、その launcher は sysroot を拒むので `--objc` が配布物で動かない）。`-target` を明示するので `lp64_target` は通らない。生成物の対象は `arm64-apple-macosx` だけ（x86_64 は M18 で、D-67 の分岐 3 により着手しない。`BOOL` の型が違う）。
 - 誤りの診断は仕様 9。
 
 ### Phase 1: 2. clang の起動と読み取り
@@ -308,7 +308,7 @@ nullability: `_Nonnull` は `Maybe` なし。`_Nullable`・`_Nullable_result`・
 | `id<P>`（M03 があるとき） | `ref P` | `P` | M03 |
 | `instancetype` | – | `Self` | M02 |
 | `BOOL *`（出力） | `ref mut bool` | × | M02 |
-| `C * __autoreleasing *`・`id __autoreleasing *`（物体の出力引数。`NSError **` の ARC の既定） | `ref mut Maybe<C>`（`C` は内側のポインターを上の行の結果の列で写した型。`NSError *` は `NSError`、`id` は `ObjC.Object`、`id<P>` は M03 があれば `P`。外側の nullability と `out` の印は写像を変えない） | × | [M23](_completed/M23-objc-out-parameters-and-weak-references.md) の Phase 1 |
+| `C * __autoreleasing *`・`id __autoreleasing *`（物体の出力引数。`NSError **` の ARC の既定） | `ref mut Maybe<C>`（`C` は内側のポインターを上の行の結果の列で写した型。`NSError *` は `NSError`、`id` は `ObjC.Object`、`id<P>` は M03 があれば `P`。外側の nullability と `out` の印は写像を変えない） | × | [M23](M23-objc-out-parameters-and-weak-references.md) の Phase 1 |
 | `NS_ENUM`・`NS_OPTIONS`・`CF_ENUM` | `type Name = T`（基底の整数型）と要素の `const NAME: T` | 同じ | – |
 | 構造体の値（`NSRect`・`NSRange`） | `@c_layout` record | 同じ | M02 の Phase 2 |
 | `const S *`（struct） | `ref S` | × | M02 |
@@ -317,7 +317,7 @@ nullability: `_Nonnull` は `Maybe` なし。`_Nullable`・`_Nullable_result`・
 | CF の型（`CFStringRef` など。仕様 6） | `CFString`（`extern type copy`） | 同じ | W18 |
 | `void *` | `i64`（アドレスは `i64`。D-63・D-67。W27 と同じ） | `i64` | – |
 
-- クラス: `@link(framework = "<framework>") extern class [main|sync] Name : Base [with P, Q] { members }`（`main` と `sync` はどちらか 1 つか無し。仕様 6）。`with` は M03 があり、D14 で採用したプロトコルの required が決まり、そのプロトコルが閉包にあるときだけ書く（M03 の「他チケットへ提供するインターフェース」）。`NSObject` は `: ObjC.Object` と `@link("objc")`（W17）。クラスメソッドはメンバーの先頭の `class`（M02）。
+- クラス: `extern class [main|sync] Name : Base [with P, Q] { members }`（2026-12-05 に D16 で改めた。HEAD は `extern class` の前の `@link` を `E0002` で拒むので書かず、クラスのあるファイルの先頭に `// link: extern class takes no @link; build with --framework <framework> or [native] frameworks = ["<framework>"]` の行を出す。`@link` を書けるようにするのは [M24](../M24-link-attribute-on-extern-class.md)）（`main` と `sync` はどちらか 1 つか無し。仕様 6）。`with` は M03 があり、D14 で採用したプロトコルの required が決まり、そのプロトコルが閉包にあるときだけ書く（M03 の「他チケットへ提供するインターフェース」）。`NSObject` は `: ObjC.Object` と `@link("objc")`（W17）。クラスメソッドはメンバーの先頭の `class`（M02）。
 - カテゴリー: `extern category Name : Class { members }`（クラスがほかのモジュールなら `: Foundation.NSString`）。プロトコル（M03）: `extern protocol Name [: Q, …] { [optional] members }`（基底のプロトコルは `@protocol Name <Q>` から）。
 - C の関数: 今の bindgen の表に、ObjC の型（M01 の `extern def` の位置）と `bool` の綴りを足す。`BOOL`・`bool` は今の `_Bool` と同じく、引数は `bool`、結果は `i8u`（M02 の契約で `extern def` の `bool` は `int32_t` のまま。C が保証するのは下位 8 bit だけ）。値渡しの struct は W36 の Phase 2 があれば `@c_layout` record。`@link(framework = …)` を付ける。
 - データシンボル（M06 の Phase 1）: ObjC の型・スカラー・CF の型の `const` な大域変数は `extern "X" view def name :: unit -> T`、不完全な struct の大域変数（`_dispatch_main_q`）は `address def`。`__` で始まる symbol は今のとおり予約で `// skipped`。
@@ -336,7 +336,7 @@ nullability: `_Nonnull` は `Maybe` なし。`_Nullable`・`_Nullable_result`・
 | 対象 | 理由の文（案） |
 | --- | --- |
 | 可変長のメソッドと関数 | `variadic method`・`variadic function` |
-| 物体へのポインターのポインター（`NSError **`）。[M23](_completed/M23-objc-out-parameters-and-weak-references.md) の Phase 1 があれば、内側の修飾が `__autoreleasing` のものは `ref mut Maybe<C>` に写し（仕様 5）、ここに残るのは内側が `__strong`（`NSNetServices.h:230` など）か `__unsafe_unretained` のものと、`const` の物体のポインター（ARC では `__unsafe_unretained`） | M23 の前は `pointer to an object pointer`。M23 の後は `strong object out-parameter`・`unretained object out-parameter` |
+| 物体へのポインターのポインター（`NSError **`）。[M23](M23-objc-out-parameters-and-weak-references.md) の Phase 1 があれば、内側の修飾が `__autoreleasing` のものは `ref mut Maybe<C>` に写し（仕様 5）、ここに残るのは内側が `__strong`（`NSNetServices.h:230` など）か `__unsafe_unretained` のものと、`const` の物体のポインター（ARC では `__unsafe_unretained`） | M23 の前は `pointer to an object pointer`。M23 の後は `strong object out-parameter`・`unretained object out-parameter` |
 | 長さのないポインター（`unichar *`・`const CGFloat *`） | `pointer without a length` |
 | 前提のチケットの形が無い型 | `needs M02 Phase 2`・`needs W36 Phase 2`・`needs M04`・`needs M06 Phase 2`・`needs M03` |
 | `objc_direct` のメソッド（メソッドの表に無く送れない） | `objc_direct method` |
@@ -373,7 +373,7 @@ nullability: `_Nonnull` は `Maybe` なし。`_Nullable`・`_Nullable_result`・
 2026-12-04 の方針（Apple の SDK を言語から切り離す。D8）で、起票時の次の 2 つの Phase は、このチケットでは実装しない。
 
 - **旧 Phase 2: Apple の SDK の宣言のパッケージ（`apple`）**: 言語から独立したライブラリとして別に開発する。このリポジトリには、そのリポジトリ・`Tsuzuri.toml`・`api.txt`・生成物・CI・再生成の手順を置かず、`docs/language.md`・`README.md`・言語リファレンスからも案内しない（言語の文書と配布物を、Apple の SDK の版と利用条件に結び付けない）。D8 で承認された 2 点（名前空間を `Apple` にすること、中身を核の宣言に絞ること）は、そのライブラリへの引き継ぎとして D8 に残す。生成器の側で保つのは、仕様 4 の名前空間の補いで、利用者の `-o Apple` とライブラリの `namespace = "Apple"` と `-o .` が同じ道筋になることだけである。そのライブラリの開発で、言語・コンパイラ・生成器に足りないものが見つかったら、このリポジトリに別のチケットを起票する。
-- **旧 Phase 3: ルートが依存の `extern` を信頼する印**: Apple に固有の機能ではなく、[W27](_completed/W27-win32-package-from-winmd.md) の Phase 3（W27 の仕様 9 と D5。D5 は要承認）と同じものなので、W27 の Phase 3 だけが作る。生成した宣言に `@trusted` を付けないこと（D6。2026-12-04 に承認）は Phase 1 で守る。
+- **旧 Phase 3: ルートが依存の `extern` を信頼する印**: Apple に固有の機能ではなく、[W27](W27-win32-package-from-winmd.md) の Phase 3（W27 の仕様 9 と D5。D5 は要承認）と同じものなので、W27 の Phase 3 だけが作る。生成した宣言に `@trusted` を付けないこと（D6。2026-12-04 に承認）は Phase 1 で守る。
 
 ## 設計
 
@@ -443,16 +443,16 @@ extern class NSWindow : NSResponder {
 
 ## 前提とする他チケットのインターフェース
 
-- [M01](_completed/M01-objc-class-types.md): 本体のない `extern ["実行時名"] class [sync] Name : Base`、根 `ObjC.Object`、`ObjC.Class`・`ObjC.Sel`、`ref C`・`Maybe<ref C>`・`C`・`Maybe<C>`、`extern def` の +0 の結果、`@returns_retained`・`@returns_not_retained`（結果が物体でない宣言では `E1008` `objc_returns_retained_not_object`）、既定のスレッドの性質（M01 の D1）。M01 が派生と基底の性質の関係を決めていれば D3 はそれに従う。
-- [M02](_completed/M02-objc-typed-message-send.md): 本体 `{ member }`、`[class] ["selector"] name :: …`、`Self`・`Maybe<Self>`、`extern category`、メンバーの `bool` と `ref mut bool`、可変長のセレクターの拒否、`ObjC.literal`。Phase 2 の `@c_layout` の値渡し。
-- [M06](_completed/M06-extern-data-symbols-and-zutf8string.md): Phase 1 の `view def`・`address def`。Phase 2 の `ref ZUtf8String`（無ければ `const char *` を省く）。
-- [M20](_completed/M20-macos-framework-link-inputs.md): Phase 2 の `@link(framework = "...")`（`extern class` とデータシンボルにも。git のパッケージにも書ける）。`-F` の意味。[W17](_completed/W17-link-attribute-dllimport.md): `@link("objc")`。
-- 弱い依存: [M03](_completed/M03-objc-classes-defined-in-tsuzuri.md) の `extern protocol P [: Q…]`・`optional`・`ref P`・Apple のクラスの `with P, Q`（宣言した適合）、[M04](_completed/M04-objc-blocks.md) の `ObjC.Block<F>`、[M05](_completed/M05-objc-exception-boundary.md) の `Result<R, ObjC.Exception>`、[M09](_completed/M09-main-thread-dispatch-and-handles.md) の Phase 2 の `extern class main`、[M17](_completed/M17-macos-min-version-and-weak-import.md) の `@weak`、[M23](_completed/M23-objc-out-parameters-and-weak-references.md) の Phase 1 の `ref mut Maybe<C>`（物体の出力引数）と skip の理由の文、[W36](_completed/W36-c-layout-by-value.md) の Phase 2（C の関数の `CGRect` など）、[W27](_completed/W27-win32-package-from-winmd.md) の一覧の書式・共有の kind・Phase 3（旧 Phase 3 の行き先）。W27 の配布の決定（W27 の D3・D9）は W27 自身の決定として残る。M07 はこのリポジトリで宣言を配布しない（D8。2026-12-04 の方針）。
+- [M01](M01-objc-class-types.md): 本体のない `extern ["実行時名"] class [sync] Name : Base`、根 `ObjC.Object`、`ObjC.Class`・`ObjC.Sel`、`ref C`・`Maybe<ref C>`・`C`・`Maybe<C>`、`extern def` の +0 の結果、`@returns_retained`・`@returns_not_retained`（結果が物体でない宣言では `E1008` `objc_returns_retained_not_object`）、既定のスレッドの性質（M01 の D1）。M01 が派生と基底の性質の関係を決めていれば D3 はそれに従う。
+- [M02](M02-objc-typed-message-send.md): 本体 `{ member }`、`[class] ["selector"] name :: …`、`Self`・`Maybe<Self>`、`extern category`、メンバーの `bool` と `ref mut bool`、可変長のセレクターの拒否、`ObjC.literal`。Phase 2 の `@c_layout` の値渡し。
+- [M06](M06-extern-data-symbols-and-zutf8string.md): Phase 1 の `view def`・`address def`。Phase 2 の `ref ZUtf8String`（無ければ `const char *` を省く）。
+- [M20](M20-macos-framework-link-inputs.md): Phase 2 の `@link(framework = "...")`（`extern class` とデータシンボルにも。git のパッケージにも書ける）。`-F` の意味。[W17](W17-link-attribute-dllimport.md): `@link("objc")`。
+- 弱い依存: [M03](M03-objc-classes-defined-in-tsuzuri.md) の `extern protocol P [: Q…]`・`optional`・`ref P`・Apple のクラスの `with P, Q`（宣言した適合）、[M04](M04-objc-blocks.md) の `ObjC.Block<F>`、[M05](M05-objc-exception-boundary.md) の `Result<R, ObjC.Exception>`、[M09](M09-main-thread-dispatch-and-handles.md) の Phase 2 の `extern class main`、[M17](M17-macos-min-version-and-weak-import.md) の `@weak`、[M23](M23-objc-out-parameters-and-weak-references.md) の Phase 1 の `ref mut Maybe<C>`（物体の出力引数）と skip の理由の文、[W36](W36-c-layout-by-value.md) の Phase 2（C の関数の `CGRect` など）、[W27](W27-win32-package-from-winmd.md) の一覧の書式・共有の kind・Phase 3（旧 Phase 3 の行き先）。W27 の配布の決定（W27 の D3・D9）は W27 自身の決定として残る。M07 はこのリポジトリで宣言を配布しない（D8。2026-12-04 の方針）。
 - done: W18 の `extern type copy`、W21 の `@c_layout` と入れ子の record、W14 の同じ symbol の複数の宣言。
 
 ## 他チケットへ提供するインターフェース
 
-- 言語から独立したライブラリ（旧 Phase 2 の `apple`、[M13](M13-desktop-os-services-package.md)・[M14](M14-tls-http-packages.md) の計画。2026-12-04 の方針で、どれもこのリポジトリの範囲の外）: 公開の CLI `tsuzuri bindgen --objc` と、生成物の書式（仕様 4・8。名前は D2）。M13 の宣言（NSPasteboard・NSOpenPanel・NSUserDefaults など）も M14 の Network.framework と dispatch の宣言（ObjC のモードでは物体の型になる。現状 11）も、ライブラリの側がこの生成器で作る。このリポジトリはそれらの一覧も生成物も持たない。
+- 言語から独立したライブラリ（旧 Phase 2 の `apple`、[M13](../M13-desktop-os-services-package.md)・[M14](../M14-tls-http-packages.md) の計画。2026-12-04 の方針で、どれもこのリポジトリの範囲の外）: 公開の CLI `tsuzuri bindgen --objc` と、生成物の書式（仕様 4・8。名前は D2）。M13 の宣言（NSPasteboard・NSOpenPanel・NSUserDefaults など）も M14 の Network.framework と dispatch の宣言（ObjC のモードでは物体の型になる。現状 11）も、ライブラリの側がこの生成器で作る。このリポジトリはそれらの一覧も生成物も持たない。
 - 写像の表の拡張点: M03・M04・M05・M06 の Phase 2・M09 の Phase 2・M17・M23 の Phase 1・W36 の Phase 2 が M07 より後に入るときは、その PR で `src/bindgen_objc.rs` の写像の行を有効にし、`tests/bindgen_objc.rs` に期待を足す（`generated_modules_type_check` が食い違いを見つける）。
 - `tsuzuri::bindgen_objc` の模型は写像を持たず、将来の iOS・Mac Catalyst の生成（対象外）が再利用できる形にする。
 
@@ -506,15 +506,15 @@ extern class NSWindow : NSResponder {
 
 ## 受け入れ条件
 
-- [ ] SDK の利用条件の記録（着手条件の (a)・(b)）がこのチケットにある。
-- [ ] Phase 1 の仕様 1〜9 のとおりに動き、`tests/bindgen_objc.rs` が通る（`running N tests` を確かめた）。
-- [ ] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。生成が決定的で、手書きのファイルを上書きしない。
-- [ ] 生成物が `check` を通り、完了の見分け方のアプリが macOS で headless で 0 を返し、プロセスが残らない。SDK の版と生成・省略の数を記録した。
-- [ ] このリポジトリに Apple の SDK のヘッダー、SDK を読んだ clang の出力、SDK から生成したモジュールを入れていない（D8）。`tests/fixtures/bindgen_objc/` は手で書いた `Fixture.h`・`api.txt`・期待の出力だけで、期待の出力に入る SDK の型は、閉包が参照する本体のないクラス・プロトコルの宣言（名前と基底の連鎖）と、スカラーの typedef（`NSInteger` など。閉包に入ったときだけ）に限り、SDK の struct・enum・関数・メンバーの定義は入れない（`Fixture.h` は SDK の struct を署名に使わない。本物の `NSRect` は `tests/bindgen_objc.mjs` の完了の見分け方の生成で確かめる）。`tests/bindgen_objc.mjs` の生成物は `target/scratch/` の下に作って消す。
-- [ ] 生成した宣言に `@trusted` が無く、各ファイルに `TRUSTED_NOTE` がある（D6）。
-- [ ] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs target/debug/tsuzuri`）。
-- [ ] 生成器を使わないプログラムの IR・object・header・診断・既定の `.wasm` が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。
-- [ ] `node scripts/check-cli-docs.mjs`・`node scripts/gen-docs.mjs --check`・T2 が通る。PR に `ci:full` を付けた。
+- [x] SDK の利用条件の記録（着手条件の (a)・(b)）がこのチケットにある。
+- [x] Phase 1 の仕様 1〜9 のとおりに動き、`tests/bindgen_objc.rs` が通る（`running N tests` を確かめた）。
+- [x] 切り詰めた・壊した入力でパニックせず、`unsafe` と新しい crate を使っていない。生成が決定的で、手書きのファイルを上書きしない。
+- [x] 生成物が `check` を通り、完了の見分け方のアプリが macOS で headless で 0 を返し、プロセスが残らない。SDK の版と生成・省略の数を記録した。
+- [x] このリポジトリに Apple の SDK のヘッダー、SDK を読んだ clang の出力、SDK から生成したモジュールを入れていない（D8）。`tests/fixtures/bindgen_objc/` は手で書いた `Fixture.h`・`api.txt`・期待の出力だけで、期待の出力に入る SDK の型は、閉包が参照する本体のないクラス・プロトコルの宣言（名前と基底の連鎖）と、スカラーの typedef（`NSInteger` など。閉包に入ったときだけ）に限り、SDK の struct・enum・関数・メンバーの定義は入れない（`Fixture.h` は SDK の struct を署名に使わない。本物の `NSRect` は `tests/bindgen_objc.mjs` の完了の見分け方の生成で確かめる）。`tests/bindgen_objc.mjs` の生成物は `target/scratch/` の下に作って消す。
+- [x] 生成した宣言に `@trusted` が無く、各ファイルに `TRUSTED_NOTE` がある（D6）。
+- [x] C のヘッダーからの `tsuzuri bindgen` の出力と診断が変わらない（`tests/bindgen.rs`・`node tests/bindgen.mjs target/debug/tsuzuri`）。
+- [x] 生成器を使わないプログラムの IR・object・header・診断・既定の `.wasm` が変わらない（`tests/fixtures/*`・`examples/*` の `--emit llvm` と `check --json` を着手前と比べた）。
+- [x] `node scripts/check-cli-docs.mjs`・`node scripts/gen-docs.mjs --check`・T2 が通る。PR に `ci:full` を付けた。
 
 ## 落とし穴
 
@@ -558,6 +558,67 @@ extern class NSWindow : NSResponder {
 - **D10（既定案）一覧の書式**: 決定: 仕様 3 の表（W27 の書式に `-[Class sel]`・`+[Class sel]`・`Class(Category)`・`@protocol Name`・`catch ` を足す）。採らない案: クラスの名前だけ（メンバーを選べない）、独自のセレクターの綴り。理由: `mangledName` は JSON にそのままあり、ObjC の文書と同じ綴り。`NSObject` はクラスとプロトコルの両方の名前なので `@protocol` で分ける。
 - **D11（既定案）閉包**: 決定: 仕様 3（一覧のものは本体ごと、参照するクラスとプロトコルは本体なし、基底の連鎖は根まで）。採らない案: 参照するクラスも本体ごと（AppKit のほぼ全体になる）。理由: M01 の本体のない宣言で型の参照は足りる。依存の全モジュールの型検査の費用を抑える。
 - **D12（既定案）モジュールの配置**: 決定: 仕様 4（framework ごとに 1 つ、固定の表、予約名は `_`）。採らない案: ヘッダーごと（数百のモジュールと循環の参照）、全部で 1 つ（framework と `@link` の対応が消える）。理由: framework は `@link(framework = …)` の単位で、利用者が探す単位でもある。
-- **D13（既定案）型の選択**: 決定: 仕様 5 の表（メンバーの `BOOL` は `bool`、C の関数は今の表、M03 が無いときの `id<P>` は `ObjC.Object`、型引数は消す、`NSError **`・長さのないポインター・可変長は省く。`NSError **` は [M23](_completed/M23-objc-out-parameters-and-weak-references.md) の Phase 1 が入れば `ref mut Maybe<NSError>` に写す）。採らない案: `id<P>` のメソッドを省く。理由: `id<P>` は ABI と所有では `id` と同じで、失うのは静的な検査だけ。M23 の Phase 1 の前は、M01・M02 に `NSError **` を写す出力の物体の形が無い。M23 の後も内側が `__strong`・`__unsafe_unretained` のものを省くのは、pass-by-writeback の所有の規則と合わないから（`__strong` は二重の release になり、`__unsafe_unretained` は物体のバッファでありうる。M23 の落とし穴）。
+- **D13（既定案）型の選択**: 決定: 仕様 5 の表（メンバーの `BOOL` は `bool`、C の関数は今の表、M03 が無いときの `id<P>` は `ObjC.Object`、型引数は消す、`NSError **`・長さのないポインター・可変長は省く。`NSError **` は [M23](M23-objc-out-parameters-and-weak-references.md) の Phase 1 が入れば `ref mut Maybe<NSError>` に写す）。採らない案: `id<P>` のメソッドを省く。理由: `id<P>` は ABI と所有では `id` と同じで、失うのは静的な検査だけ。M23 の Phase 1 の前は、M01・M02 に `NSError **` を写す出力の物体の形が無い。M23 の後も内側が `__strong`・`__unsafe_unretained` のものを省くのは、pass-by-writeback の所有の規則と合わないから（`__strong` は二重の release になり、`__unsafe_unretained` は物体のバッファでありうる。M23 の落とし穴）。
 - **D14（承認済み（2026-12-04、推奨どおり））プロトコルの `@optional`**: 決定: `ObjCProtocolDecl` の `range` の始まりからメソッドの `loc` までのバイトを字句で走査し（注釈と文字列を飛ばす）、最後の `@optional`・`@required` で決める。`#pragma`（`#` の後の空白を許す。現状 8）以外の前処理の行がある、またはメソッドの `loc` の spelling がプロトコルと同じファイルの範囲にない（マクロの展開など）ときは決められないとし、プロトコルを `// skipped` にする。使うのはプロトコルを出すとき（M03）と、採用したプロトコルの required のメンバーをクラスに混ぜるときだけ。採らない案: (a) すべて `optional`（required を実装しないクラスが通り、送られて落ちる）。(b) すべて required（AppKit は `respondsToSelector:` で delegate の振る舞いを変えるので、実装の強制は意味を変える）。(c) libclang の `clang_Cursor_isObjCOptional`（C の API で、`unsafe` の FFI か新しい crate が要る。GUIDE §1 規則 10）。(d) プロトコルを常に省く（承認されないときの形。M03 の delegate をすべて手で書く）。理由: clang の JSON の AST・文の AST・`-ast-print`・`-extract-api` のどれも `@optional` を持たない（現状 8）。走査は AST が与える範囲に限り、AppKit と Foundation の本体の前処理の行は `#pragma` だけだった。ただし、これは停止条件 S1（ヘッダーを独自に解析したくなった）の狭い例外なので、人の承認を得た（2026-12-04）。例外はここに書いた範囲に限り、ほかの情報のためにヘッダーを走査しない。
 - **D15（既定案）テストの入力**: 決定: Rust の検査は手で書いた JSON の AST と symbol graph で clang を起動しない。本物の SDK は macOS の node の検査だけ。採らない案: SDK のヘッダーや clang の出力をリポジトリに入れる（大きく、利用条件が未確認で、D8 の方針にも反する）。理由: `tests/bindgen.rs` と同じ形でどの OS でも動く。期待は手で書く（GUIDE-LITE §2 規則 10）。
+- **D16（委任で決定（2026-12-05））`extern class` の `@link`**: 決定: 仕様 5 の `@link(framework = "<framework>") extern class` は書かず、クラスかカテゴリーのあるモジュールの先頭に `// link: extern class takes no @link; build with --framework <framework> or [native] frameworks = ["<framework>"]` の行を出す。C の関数とデータシンボルには `@link` を付ける。`@link` を `extern class` に書けるようにするのは別のチケット（[M24](../M24-link-attribute-on-extern-class.md)）。採らない案: このチケットで parser・構文木・検査を広げる（50 行を超えるコンパイラの変更で、ticket の範囲の外。D-53 の属性の置き場の改訂に当たる）。理由: M20 の D6 は置き場に M01 の `extern class` を含めていたが、M01・M20 のどちらも実装しておらず、HEAD は `E0002` `misplaced_link_attribute` で拒む（`src/parser.rs` の `objc_declaration_attributes`）。完了の見分け方のアプリは `[native] frameworks = ["AppKit"]` でリンクする。
+- **D17（委任で決定（2026-12-05））clang の選び方**: 決定: `--objc` の clang は `TSUZURI_CLANG`、無ければ `xcrun --find clang`。採らない案: 今の bindgen と同じ `tool("TSUZURI_CLANG", "clang")`。理由: 配布物の `bin/tsuzuri-clang` を PATH の `clang` より先に選ぶが、その launcher は `the bundled toolchain brings its own C library and cannot use a sysroot` で `-isysroot` を拒むので、配布物の利用者が `TSUZURI_CLANG` を書かないと動かない。SDK は必須なので、SDK と組の clang も必ずある。
+- **D18（委任で決定（2026-12-05））`sync` と M01 の規則**: 決定: クラスが `sync` になるのは、そのクラスと、それから派生する読んだすべてのクラスが自身に `@Sendable` を持ち `main` でないときだけ（仕様 6 の「クラス自身に `@Sendable` があれば `sync`」に、M01 の `objc_class_sync_base`（`sync` の基底を持つクラスは `sync`）を足した）。模型の全体で決めるので一覧に依らない。採らない案: 自身の `@Sendable` だけ（`NSValue` と、`@Sendable` でない派生の組で `E1008` になる）。理由: 派生を `sync` にするのは安全でなく、基底を既定にするのは安全側。
+- **D19（委任で決定（2026-12-05））クラスと同じ名前のプロトコル**: 決定: 同じモジュールに同じ名前のクラスがあるプロトコルは `extern "<名前>" protocol <名前>Protocol`（`NSObject` → `NSObjectProtocol`。Swift の慣習と同じ）。理由: クラスとプロトコルは Tsuzuri の同じ型の名前空間にあり、仕様 4 は衝突を決めていなかった。
+- **D20（委任で決定（2026-12-05））読み取りの細部**: (a) 前方宣言（`@class X;`・`@protocol X;`）と定義は、`range.end` が名前の位置で終わるか（前方宣言）`@end` まで伸びるか（定義）で見分ける。AST の出力は翻訳単位の全体を読んだ後なので、前方宣言にも定義の `super` と `protocols` が写り、JSON に定義を示す鍵はない。前方宣言だけのクラスは名前だけを残し、それを参照するメンバーは `class 'X' has no definition in the frameworks read` で省く。(b) framework の外のヘッダー（`MacTypes.h`・`stdint.h` など）の typedef・enum・struct は、型を解くためだけに模型に入れ、書き出さない（`FourCharCode` などのスカラーは基底の型に直接写す）。(c) Clang は属性の付いた型を属性のマクロの名前で綴る（`API_AVAILABLE id`）。大文字・数字・`_` だけで `AVAILABLE`・`DEPRECATED`・`UNAVAILABLE`・`OBSOLETE`・`SWIFT` を含む語（と続く括弧）は、型を変えないので読み飛ばす（AppKit の一覧では、これだけで省略が 392 件から 8 件に減った）。(d) メンバーの `// macOS X.Y` は、その版が最低の版とクラス（プロトコル）の `introduced` の両方より新しいときだけ出す（symbol graph はメンバーにクラスの版を写すので、クラスと同じ版の注記は出さない）。(e) Block の引数と結果の値渡しの struct は M04 が受けない（`objc_block_type`）ので `struct by value in a block` で省く。
+- **D21（委任で決定（2026-12-05））出力と検査の細部**: `W2002` はヘッダーのパスと位置の順に出す。表示は 50 件までで、残りは `N more warnings not shown` の行にする（C の経路と同じ上限）。期待の出力は `tests/fixtures/bindgen_objc/Fixture.tz.expected` とした（`tests/fixtures/` の各ディレクトリは `examples_and_fixtures_analyze_identically_on_every_thread_count` などがプロジェクトとして読むので、`.tz` を置かない）。`-o` がファイルなら `E2000` `bindgen_argument_error`。
+
+## SDK の利用条件の確認（2026-12-05）
+
+読んだもの: Xcode 26 の `/Applications/Xcode.app/Contents/Resources/en.lproj/License.rtf`（Xcode and Apple SDKs Agreement、`LicenseInfo.plist` の `licenseID` は `EA2002`）。Command Line Tools の SDK（`MacOSX27.2.sdk`）にも同じ契約が当たる（契約の「Apple Software」は Xcode Developer Tools と Apple SDKs を含み、macOS SDK を定義する）。法的な助言ではなく、このリポジトリの作業の前提としての読みである。
+
+- **(a) 開発者の手元の SDK のヘッダーを clang で読んで宣言を生成する道具を Tsuzuri が提供すること**: 許されると読んだ。2.2 A(ii) は「You may use the macOS SDKs to test and develop application and other software」と、macOS SDK の使用をアプリと「その他のソフトウェア」の開発・テストに許す（iOS などの SDK を Applications に限る (iii) と違う）。生成器は SDK を同梱も再配布もせず、開発者が自分の機械の SDK を自分のソフトウェアの開発に使う道具である（2.7 の再配布・ホスティングの禁止に当たらない）。
+- **(b) このリポジトリの CI（`tests/bindgen_objc.mjs`）がランナーの SDK から生成し、生成物を残さずに捨てること**: 許されると読んだ。GitHub の macOS ランナー（Apple のハードウェア）に入っている SDK を、その機械の上でこのソフトウェアのテストに使い（2.2 A(ii) の「test ... other software」）、生成物は `target/scratch/` に作って同じ実行の中で消す（アップロード・成果物にしない）。リポジトリには手で書いた `Fixture.h`・`api.txt`・期待の出力だけを置き、SDK のヘッダー、SDK を読んだ clang の出力、SDK から生成したモジュールを置かない（D8）。
+- 生成物の再配布と表示の義務（2.7 の派生物の作成の制限との関係を含む）は、生成物を配る側（利用者や言語から独立したライブラリ）が確かめる。このリポジトリは生成物を配布しない（D8）。文書（`docs/language.md`・Tsuzuri-Reference の `compiler/native-interop.md`）にもそう書いた。
+- 停止条件 S2 には当たらない。
+
+## 実装と検証（2026-12-05）
+
+環境: macOS 27.2.1（arm64、build 26B131）、Apple clang version 21.0.0（clang-2100.4.1.1）、SDK `macosx27.2`（build `26B118`、`/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` → `MacOSX27.2.sdk`）、Homebrew clang version 23.1.1、ブランチ `feat/m07-objc-bindgen`（`origin/main` `b8f16ee0` から）。
+
+### 実装した範囲（Phase 1 の手順 1〜8）
+
+- `src/bindgen_objc_input.rs`（新規）: `Splitter`（`inner` の要素を流しのまま切り出す。文字列とエスケープと深さをバイトごとに追うので、区切りがどこにあってもよい）、`FileTracker`・`visit`・`skip`（C の経路の `Tracker` と同じ順で省かれた `file` を追い、所有のパスを持つ）、`symbol_graph_availability`、`swift_attr_at`、`optional_members`（D14）。
+- `src/bindgen_objc.rs`（新規）: `ObjcArguments` と `parse_objc_arguments`、`header_source`（framework とその外の表。入れ子の framework は内側がモジュール、外側がリンク）、`Model` と `ModelBuilder`、`TypeParser`（`qualType` の読み取り）、`Mapper`（仕様 5 の表）、`plan`（仕様 3 の一覧と D11 の閉包。上限 65,536 で `E1017`）、`Namer`（D2 の名前を基底の連鎖ごとに模型の全体で決める）、`render`（仕様 4・6・7・8）。
+- `src/bindgen.rs`: `BindgenCommand::Objc` と `parse_command` の `--objc` の分岐（C の経路の引数・出力・文は変えない。`--api` を `--winmd` なしに書いたときの文だけ `--api can only be used with --winmd or --objc` にした）。
+- `src/bindgen_driver.rs`: `bindgen_objc`（SDK・SDK の版・最低の版・framework の存在の確認、一時の `.m`、JSON の AST の流し読み（`stream_ast`。1 MiB ずつ、全体 2 GiB まで）、閉包の header ディレクトリごとの `clang -extract-api`、`publish_winmd_directory` による保護と古いファイルの削除、ヘッダーごとの `W2002`（`HeaderWarning`））。
+- `src/main.rs`: `bindgen_objc_command`（`W2002` をそれぞれのヘッダーの位置に表示）、HELP の 2 か所。`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`: `bindgen_unknown_framework`（`E2000`）・`bindgen_apple_sdk_missing`（`E2002`）。GUIDE D-55 に `tsuzuri bindgen --objc` と引数・kind を登録した（D9）。
+- 検査: `tests/bindgen_objc.rs`（27 件。手で書いた JSON の AST・symbol graph・ヘッダーの文字。CLI の保護の検査だけが macOS で clang を起動し、ほかのホストでは `E2002` `bindgen_apple_sdk_missing` を確かめる）、`tests/bindgen_objc.mjs`（macOS の SDK で `Fixture.h` から生成して手書きの `Fixture.tz.expected` と比べ、完了の見分け方の一覧から生成したプログラムを `check`・`build`・headless で実行する）、`.github/workflows/targets.yml` の macOS の M20 の段に `node tests/bindgen_objc.mjs target/release/tsuzuri`。
+
+### 現状の再現（HEAD `b8f16ee0`）
+
+- 現状 5〜13 は同じ SDK・clang で同じだった。`#import <AppKit/AppKit.h>` の JSON の AST（`-D__SWIFT_ATTR_SUPPORTS_SENDABLE_DECLS=1`）は 391,133,639 バイトで、clang は 1.48 秒。
+- 追記: (1) M20 が提供するはずの `extern class` の `@link(framework = …)` は HEAD に無い（D16、M24）。(2) 通常の `extern class` の `with P` は適合の検査を受けない（文書は受けると書く。G63）。(3) 配布物の `tsuzuri-clang` は `-isysroot` を拒む（D17）。(4) Homebrew clang 23.1.1 でも JSON の AST と `-extract-api` は同じ形で取れ、AppKit の一覧の生成物は `// clang:` の行のほかは同じバイト列だった。`-extract-api` を複数のヘッダーで使える最低の版は確かめていない（Apple clang 21 と LLVM clang 23.1.1 で確かめた。CI の macOS は `$LLVM_PREFIX/bin/clang`）。
+
+### 測定（参考の記録。閾値はない）
+
+- 完了の見分け方の一覧（`NSObject`・`NSApplication`・`NSWindow`・`NSString`・`NSApplicationActivationPolicy`、`--framework AppKit`）: dev ビルド（opt-level 1）で wall 4.95 秒（AST の流し読みと模型、symbol graph 3 回、書き出し）、最大 RSS 1.30 GB（clang の子を含む）、peak memory footprint 278 MB。生成物は `AppKit.tz` 1,385 行（`extern class` 29、メンバー 1,016、定数 189、`// skipped` 8）、`Foundation.tz` 515 行（`extern class` 32、メンバー 273、`@c_layout` 1、定数 71、`// skipped` 61。`NSObject` の本体に Foundation の NSObject のカテゴリー（KVC・KVO など）が入る）、`CoreFoundation.tz` 15 行（`CGPoint`・`CGSize`・`CGRect`）。`W2002` は 69 件。生成物の `check` は 0.56 秒。
+- 完了の見分け方のアプリは `[native] frameworks = ["AppKit"]` を置いたプロジェクトで `run` の終了コード 0、プロセスは残らなかった（`perl -e 'alarm 15; exec @ARGV'`）。NSWindow の `frame` は `CoreFoundation.CGRect`（`@c_layout record CGRect { origin: CGPoint, size: CGSize }`）で出た。
+- `Fixture.h`: 2.3 秒、`W2002` 2 件（`log:` の可変長、`readFrom:strongError:` の `__strong` の出力引数）。Homebrew clang 23.1.1 では 3.5 秒・6.1 秒。
+- 決定性: 同じ一覧から 2 回の生成は同じバイト列、一覧の行の順を変えた生成は `// api:` の行のほかは同じバイト列（AppKit の一覧、`tests/bindgen_objc.rs` の `generation_is_deterministic`）。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 成功。
+- `cargo nextest run --locked --test suite_ffi bindgen_objc::`: 27 件すべて成功（`running` の件数を確かめた）。`cargo nextest run --locked --test suite_ffi bindgen`（C の経路の `bindgen::`・W27 の `bindgen_winmd::` と合わせて 69 件）: すべて成功。
+- `node tests/bindgen.mjs target/debug/tsuzuri`: 成功（C の経路の出力と診断は変わらない）。
+- `node tests/bindgen_objc.mjs target/debug/tsuzuri`: 成功（Apple clang 21 と `TSUZURI_CLANG=$(brew --prefix llvm)/bin/clang` の Homebrew clang 23.1.1 の両方）。
+- 生成器を使わないプログラムが変わらないこと: `origin/main`（`b8f16ee0`）から作った基準のコンパイラと、このブランチのコンパイラで、`examples/*`・`tests/fixtures/*` の 191 プロジェクトの `check --json` と、そのうちビルドできる 182 プロジェクトの `build --emit llvm` を比べ、すべてバイト単位で一致した。
+- `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`（`TSUZURI_BIN=target/debug/tsuzuri`）: 成功。Tsuzuri-Reference の変更したページは `node scripts/check-docs.mjs` で成功（5 ページ、例 21）。`check-cli-docs.mjs --reference-dir` は、このチケットが足した `--objc`・`--min-version`（と同じ `bindgen` の行の `--api`・`--winmd`）を解消した。残る `--cet-compat`・`--cf-guard`・`--lto` の欠落と `Job` のページの欠落は `main` の時点からの差で、このチケットの範囲の外。
+
+### 更新した文書
+
+- `docs/language/01-overview-and-declarations.md`（「Objective-C のヘッダーからの生成」の節）・`07-diagnostics.md`（`W2002` の文と、`gen-docs` が作る kind の表）と、それを連結した `docs/language.md`。
+- `docs/architecture/01-overview-and-principles.md`（ファイルの表）・`02-build-cache-and-platform.md`（「bindgen」）と `docs/architecture.md`。
+- `README.md`（機能の一覧、「C ヘッダーからの extern 生成」、CLI の概要、検証のコマンド、変更の種類の表）。
+- `_features/GUIDE.md`（D-55 の表に `tsuzuri bindgen --objc` と引数・kind）、`_features/README.md`（M07・M24・G63 の行と D-67 の計画の記述）。
+- Tsuzuri-Reference（ブランチ `docs/m07-objc-bindgen`）: `compiler/native-interop.md`（「Objective-C のヘッダーからの自動生成」の節と型の確かめられる例）、`compiler/objective-c.md`（その節へのリンク）、`compiler/options.md`（`bindgen` の `--winmd`・`--objc`・`--api`・`--min-version`、`-o`、`TSUZURI_CLANG`）、`compiler/cli.md`、`compiler/diagnostics.md`（`W2002` の文と kind の表）。
+
+### 変更したファイル
+
+`src/bindgen_objc_input.rs`（新規）、`src/bindgen_objc.rs`（新規）、`src/bindgen.rs`、`src/bindgen_driver.rs`、`src/driver.rs`、`src/main.rs`、`src/lib.rs`、`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`、`tests/bindgen_objc.rs`（新規）、`tests/suite_ffi.rs`、`tests/bindgen_objc.mjs`（新規）、`tests/fixtures/bindgen_objc/`（新規: `Fixture.h`・`api.txt`・`Fixture.tz.expected`）、`.github/workflows/targets.yml`、上の文書、`_features/M24-link-attribute-on-extern-class.md`（新規）、`_features/G63-plain-extern-class-protocol-conformance-unchecked.md`（新規）、このチケット（`_completed/` へ移した）。

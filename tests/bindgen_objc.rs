@@ -774,7 +774,7 @@ fn rejects_truncated_streams() {
     let text = translation_unit(&fixture());
     for length in 0..text.len() {
         let mut splitter = Splitter::new();
-        let pushed = splitter.push(text[..length].as_bytes(), &mut |element| {
+        let pushed = splitter.push(&text.as_bytes()[..length], &mut |element| {
             serde_json::from_slice::<Value>(element)
                 .map(|_| ())
                 .map_err(|error| SplitError::Malformed(error.to_string()))
@@ -1456,6 +1456,55 @@ fn selector_names_and_collisions() {
         "the names do not depend on the list"
     );
     assert!(window_with.contains("\"description\" description_2 :: unit -> Foundation.NSString"));
+}
+
+#[test]
+fn blocks_and_forward_classes_do_not_guess() {
+    let mut elements = fixture();
+    elements.push(category(
+        "TzHaunt",
+        "TzGhost",
+        vec![method("boo", true, "void", &[])],
+    ));
+    elements.push(interface(
+        "TzRunner",
+        Some("NSObject"),
+        None,
+        3200,
+        vec![
+            method(
+                "runClass:",
+                true,
+                "void",
+                &["void (^ _Nonnull)(Class _Nullable)"],
+            ),
+            method(
+                "runSel:",
+                true,
+                "void",
+                &["void (^ _Nonnull)(SEL _Nonnull)"],
+            ),
+        ],
+    ));
+    let model = build(&elements);
+    let generated = generate_with(&model, "TzGhost(TzHaunt)\nTzRunner\n", &BTreeMap::new());
+    let fixture = &generated.files["Fixture.tz"];
+    // A category of a class that is only forward-declared is a skipped line, not a declaration.
+    assert!(
+        fixture.contains(
+            "// skipped TzGhost(TzHaunt): class 'TzGhost' has no definition in the frameworks read"
+        ),
+        "{fixture}"
+    );
+    // M04 takes `SEL` and `Class` in a Block's signature, but not `Maybe` of them.
+    assert!(
+        fixture.contains("    // skipped runClass:: nullable SEL, Class, or CF type in a block\n"),
+        "{fixture}"
+    );
+    assert!(
+        fixture.contains("    \"runSel:\" run_sel :: ref ObjC.Block<(ObjC.Sel -> unit)> -> unit\n"),
+        "{fixture}"
+    );
 }
 
 // ---------------------------------------------------------------------------

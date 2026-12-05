@@ -5,18 +5,18 @@
 | ID | M14 |
 | 優先度 | P3（HTTPS が要るアプリは今、ハイブリッド構成かシムで URLSession を呼べる。M07 の後は URLSession の宣言を利用者が直接使える。std の外の公式パッケージで、言語とコンパイラを変えない） |
 | 規模 | XL（Phase 1〜3。人間が求めない限り Phase 1 だけを実装する） |
-| 依存 | [M04](_completed/M04-objc-blocks.md), [M09](_completed/M09-main-thread-dispatch-and-handles.md), [M20](_completed/M20-macos-framework-link-inputs.md), ([W17](_completed/W17-link-attribute-dllimport.md)), ([M07](M07-apple-sdk-bindgen-and-package.md))（M09 は Phase 3 の預け先まで要る） |
+| 依存 | [M04](_completed/M04-objc-blocks.md), [M09](_completed/M09-main-thread-dispatch-and-handles.md), [M20](_completed/M20-macos-framework-link-inputs.md), ([W17](_completed/W17-link-attribute-dllimport.md)), ([M07](_completed/M07-apple-sdk-bindgen-and-package.md))（M09 は Phase 3 の預け先まで要る） |
 | 後続 | – |
 | 状態 | blocked（2026-12-04 の方針（Apple の SDK を言語から切り離す）で、このリポジトリの範囲の外。言語から独立したライブラリとして別に開発する。言語側に残る作業はない。「方針の変更（2026-12-04）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「壁 5（TLS と HTTP が std にもチケットにもない。E09 D13 は公式パッケージにする方針）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 2026-12-04 の方針で、このチケットはこのリポジトリの範囲の外になった（「方針の変更（2026-12-04）」）。下の要承認の項目は、このリポジトリの承認の対象でなくなり、独立したライブラリの側で決める。起票時の記録: [GUIDE D-67](GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の分岐 5（公式パッケージの配布の形）と分岐 1（X′）は承認済み（2026-11-26）。W27 の D3・D9 は W27 自身の決定として残る。分岐 1 との関係は決定事項 D11 に写した（承認済み）。分岐 5 は D4 に写した（分岐 5 の部分は承認済み。パッケージの分け方と名前（`tls`・`http`）、置き場（別のリポジトリ）、リポジトリの名前とライセンスの表示は要承認）。要承認: 背後の実装の選び方（macOS は Network.framework、ほかの OS は後の Phase）と API の名前。背後の実装は D1、API の名前と形は D2 に写した（どれも要承認）。Phase 3 の背後の実装（Linux は OpenSSL、Windows は SChannel）は D12（要承認）。前提のチケットの承認も要る: M04 の D5（`ObjC.call_block`）と、Block の引数に Block を置く拡張（D10）、M09 の D16（Phase 3 の預け先。鍵で解放する操作を含む。D5） |
 | 改善する劣位 | Go（`crypto/tls`・`net/http`）・Rust（`rustls`・`reqwest`）・Swift（Network.framework・URLSession）・C#（`SslStream`・`HttpClient`）比: std の `Net` は平文の TCP と UDP だけで、TLS と HTTP のクライアントがない。HTTPS に要る証明書の検証を、今は Tsuzuri だけで書けない |
-| 手本にする既存実装 | `std/Net.tz`（Copy のハンドル `TcpStream { id, … }`、私的な直接の関数 `connect_with`・`read_with`・`write_with` と `IO` を返す公開の関数、`with_connection` の `IO.bind` の組み立て、`error_kind`、host の分類 `numeric_looking`（444 行））、`_tsuzuri/language-reference/built-in-types-and-modules/net.md`（時間制限、ハンドルを閉じる、エラーの読み方、資源上限と安全性、公開 API の表）、E09 の D13、[W27](_completed/W27-win32-package-from-winmd.md) の Phase 2 と [M07](M07-apple-sdk-bindgen-and-package.md) の Phase 2（std の外の公式パッケージ）、[M04](_completed/M04-objc-blocks.md) の仕様 6 の例（Block から別のスレッドへ値を渡す形）、`select` と `Time.after` の時間制限（`_tsuzuri/language-reference/async-tasks-and-lazy/select.md` の 136 行） |
+| 手本にする既存実装 | `std/Net.tz`（Copy のハンドル `TcpStream { id, … }`、私的な直接の関数 `connect_with`・`read_with`・`write_with` と `IO` を返す公開の関数、`with_connection` の `IO.bind` の組み立て、`error_kind`、host の分類 `numeric_looking`（444 行））、`_tsuzuri/language-reference/built-in-types-and-modules/net.md`（時間制限、ハンドルを閉じる、エラーの読み方、資源上限と安全性、公開 API の表）、E09 の D13、[W27](_completed/W27-win32-package-from-winmd.md) の Phase 2 と [M07](_completed/M07-apple-sdk-bindgen-and-package.md) の Phase 2（std の外の公式パッケージ）、[M04](_completed/M04-objc-blocks.md) の仕様 6 の例（Block から別のスレッドへ値を渡す形）、`select` と `Time.after` の時間制限（`_tsuzuri/language-reference/async-tasks-and-lazy/select.md` の 136 行） |
 | 主な影響ファイル | このリポジトリ: `_tsuzuri/language-reference/built-in-types-and-modules/net.md`（7 行の注記）、`docs/language.md`（1484 行の `Net` の段落の注記）、`_tsuzuri/language-reference/languages/why-tsuzuri.md`（139 行の注記）。コンパイラ・std・テストのコードは変えない。パッケージのリポジトリ（このリポジトリの外なので、パスは repo-kb が展開しないよう引用符なしで書く）: tls のリポジトリの Tsuzuri.toml・Tls.tz・tests/tls.mjs・tests/tls/・README（Phase 1）、http のリポジトリの Tsuzuri.toml・Http.tz・tests/・README（Phase 2）、tls の Linux と Windows の背後の実装（Phase 3） |
 
 ## 方針の変更（2026-12-04）
 
-利用者の決定（2026-12-04。M07 の承認の回答の「方針の反映（Apple の SDK を言語から切り離す）」）: Tsuzuri 本体に入れるのは [M07](M07-apple-sdk-bindgen-and-package.md) の Phase 1 の生成器（`tsuzuri bindgen --objc`）だけで、生成器は開発者の手元の SDK のヘッダーを clang 経由で読むだけで、SDK もその宣言も本体に同梱しない。M07 の旧 Phase 2 の `apple` パッケージは、言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外す。M14（TLS と HTTP クライアント）も同じ扱いになった。
+利用者の決定（2026-12-04。M07 の承認の回答の「方針の反映（Apple の SDK を言語から切り離す）」）: Tsuzuri 本体に入れるのは [M07](_completed/M07-apple-sdk-bindgen-and-package.md) の Phase 1 の生成器（`tsuzuri bindgen --objc`）だけで、生成器は開発者の手元の SDK のヘッダーを clang 経由で読むだけで、SDK もその宣言も本体に同梱しない。M07 の旧 Phase 2 の `apple` パッケージは、言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外す。M14（TLS と HTTP クライアント）も同じ扱いになった。
 
 - **このリポジトリの作業は無い**: このチケットの成果物は、もとから std の外の `tls`・`http` のリポジトリで、このリポジトリで変えるのは注記の文書だけだった（「主な影響ファイル」）。パッケージが範囲の外になったので、その注記も特定のパッケージを案内しない。`docs/language.md` の `Net` の段落の「公式パッケージの対象」は、この方針を記録した PR で「言語から独立した外部パッケージの対象」に改めた（言語リファレンスの net.md は、もとから「外部パッケージとして提供する設計方針」と書いている）。
 - **言語側の前提はどれも done**: M04 の D5（`ObjC.call_block`）と、Block の引数に Block を置く拡張（このチケットの D10。M04 で実装）、M09 の D16（Phase 3 の預け先と、鍵で解放する操作）、M20。このチケットのために言語に足すものは残っていない。
@@ -557,7 +557,7 @@ sequenceDiagram
 - [M09](_completed/M09-main-thread-dispatch-and-handles.md)（Phase 3）: どのスレッドからでも引ける預け先（案 `Anchor.create_shared`・`Anchor.shared_token`・`Anchor.read_shared`。名前は M09 の D16 の承認で決まる）。M14 はさらに、項目を作った関数の外で生かし、鍵で解放する操作を求める（D5。M09 の D16 に足すことを提案する）。GCD のスレッドから `read_shared` で得た `Channel` に送れること（M09 の Phase 3 の E2E）。
 - [M20](_completed/M20-macos-framework-link-inputs.md)（Phase 2）: `@link(framework = "Network")`・`"Security"`・`"CoreFoundation"` を `extern def` に付け、git のパッケージからリンクできること。
 - [W17](_completed/W17-link-attribute-dllimport.md)（M20 の Phase 2 を通して、と Phase 3）: `@link("ssl")`・`@link("secur32")`。
-- [M07](M07-apple-sdk-bindgen-and-package.md)（弱い）: Network.framework の宣言の生成。手書きの宣言と比べる参照。M07 の「他チケットへ提供するインターフェース」は、ObjC のモードでは `nw_*` の型が ObjC の物体になると書いている（M14 は C のモードで書く。D13）。
+- [M07](_completed/M07-apple-sdk-bindgen-and-package.md)（弱い）: Network.framework の宣言の生成。手書きの宣言と比べる参照。M07 の「他チケットへ提供するインターフェース」は、ObjC のモードでは `nw_*` の型が ObjC の物体になると書いている（M14 は C のモードで書く。D13）。
 - std の `Net`（`parse_ip`・`ip_text`、host の規則の入力の表）、`Channel`・`select`・`Time.after`・`Mutex`・`Atomic`。
 
 ## 他チケットへ提供するインターフェース

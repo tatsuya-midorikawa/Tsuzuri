@@ -1493,10 +1493,6 @@ enum Pos {
 }
 
 impl Pos {
-    fn param(self) -> bool {
-        matches!(self, Pos::MemberParam | Pos::FnParam | Pos::BlockParam)
-    }
-
     fn result(self) -> bool {
         matches!(self, Pos::MemberResult | Pos::FnResult | Pos::BlockResult)
     }
@@ -1822,13 +1818,12 @@ impl<'m> Mapper<'m> {
                         return Err("CF type field".into());
                     }
                     let quals = target.quals.merge(ty.quals);
-                    return Ok(
-                        if position.param() || position.result() || position == Pos::Data {
-                            wrap_nullable(self.cf_type(&tag), quals)
-                        } else {
-                            self.cf_type(&tag)
-                        },
-                    );
+                    return match position {
+                        Pos::BlockParam | Pos::BlockResult => {
+                            Self::block_value(self.cf_type(&tag), quals)
+                        }
+                        _ => Ok(wrap_nullable(self.cf_type(&tag), quals)),
+                    };
                 }
                 match &target.base {
                     Base::Enum(tag) if tag == name => {
@@ -1945,8 +1940,17 @@ impl<'m> Mapper<'m> {
     fn copy_value(&self, value: Tz, quals: Quals, position: Pos) -> Result<Tz, Skip> {
         match position {
             Pos::Field => Err("Objective-C runtime value field".into()),
-            Pos::BlockResult => Ok(value),
+            Pos::BlockParam | Pos::BlockResult => Self::block_value(value, quals),
             _ => Ok(wrap_nullable(value, quals)),
+        }
+    }
+
+    /// M04 takes `SEL`, `Class`, and handles in a Block's signature, but not their `Maybe`.
+    fn block_value(value: Tz, quals: Quals) -> Result<Tz, Skip> {
+        if quals.nullability == Some(Nullability::Nonnull) {
+            Ok(value)
+        } else {
+            Err("nullable SEL, Class, or CF type in a block".into())
         }
     }
 
@@ -1988,10 +1992,12 @@ impl<'m> Mapper<'m> {
             ));
         }
         if let Some(tag) = self.cf_struct(ty, depth) {
-            return if position == Pos::Field {
-                Err("CF type field".into())
-            } else {
-                Ok(wrap_nullable(self.cf_type(&tag), ty.quals))
+            return match position {
+                Pos::Field => Err("CF type field".into()),
+                Pos::BlockParam | Pos::BlockResult => {
+                    Self::block_value(self.cf_type(&tag), ty.quals)
+                }
+                _ => Ok(wrap_nullable(self.cf_type(&tag), ty.quals)),
             };
         }
         // A pointer to an object pointer: the out-parameter of M23.
@@ -2554,7 +2560,9 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                             .insert(key);
                     }
                 }
-                plan.classes.insert(class);
+                if model.classes.contains_key(&class) {
+                    plan.classes.insert(class);
+                }
             }
             Entry::Category { class, category } => {
                 let matched: Vec<(String, String)> = model
@@ -2569,7 +2577,10 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                     return Err(unknown(&format!("category '{line}'")));
                 }
                 plan.categories.extend(matched);
-                plan.classes.insert(class);
+                // A category of a class that is only forward-declared is skipped when written.
+                if model.classes.contains_key(&class) {
+                    plan.classes.insert(class);
+                }
             }
             Entry::Protocol(name) => {
                 if !model.protocols.contains_key(&name) {
