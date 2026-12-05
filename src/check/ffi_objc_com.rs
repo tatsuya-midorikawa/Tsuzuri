@@ -216,6 +216,34 @@ pub(crate) fn constant_string(
     }
 }
 
+/// W17, M20, M24: `E1008` `link_invalid_name` when the name of `attribute` is not a library or
+/// framework name that the native linker takes.
+pub(in crate::check) fn link_name_error(
+    attribute: &crate::syntax::LinkAttribute,
+) -> Option<Diagnostic> {
+    let message = match attribute.kind {
+        crate::syntax::LinkKind::Library => {
+            crate::driver::library_name_error(&attribute.library)?;
+            format!(
+                "invalid library name '{}' in '@link'; write the name without a path, the 'lib' prefix or an extension, for example @link(\"user32\")",
+                attribute.library
+            )
+        }
+        crate::syntax::LinkKind::Framework => {
+            crate::driver::framework_name_error(&attribute.library)?;
+            format!(
+                "invalid framework name '{}' in '@link'; write the name without a path or the '.framework' suffix, for example @link(framework = \"AppKit\")",
+                attribute.library
+            )
+        }
+    };
+    Some(Diagnostic::of(
+        DiagnosticKind::LinkInvalidName,
+        message,
+        attribute.name_span,
+    ))
+}
+
 /// M01: `E1008` `objc_object_position` at `span`.
 pub(in crate::check) fn objc_position(span: Span) -> Diagnostic {
     Diagnostic::of(
@@ -1437,6 +1465,19 @@ pub(in crate::check) fn resolve_objc_classes(
             if !valid_protocols {
                 continue;
             }
+            // M24: the parser keeps `@link` only before a plain `extern class`.
+            let link = module.program.links.iter().find(|attribute| {
+                attribute.target.text == class.name.text
+                    && attribute.target.span.start == class.name.span.start
+            });
+            if let Some(error) = link.and_then(link_name_error) {
+                diagnostics.push(error);
+                continue;
+            }
+            let linked = |kind| {
+                link.filter(|attribute| attribute.kind == kind)
+                    .map(|attribute| attribute.library.clone())
+            };
             let members = objc_member_infos(&class.members, module.name);
             for member in &members {
                 if member.name == "Super" {
@@ -1485,6 +1526,8 @@ pub(in crate::check) fn resolve_objc_classes(
                     main: class.main.is_some(),
                     trusted: class.trusted.is_some(),
                     weak: class.weak.is_some(),
+                    library: linked(crate::syntax::LinkKind::Library),
+                    framework: linked(crate::syntax::LinkKind::Framework),
                     depth: 0,
                     public: class.visibility == Visibility::Public,
                     span: class.name.span,

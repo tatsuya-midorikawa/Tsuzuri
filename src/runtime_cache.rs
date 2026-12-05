@@ -23,9 +23,10 @@ const PREBUILT_ENVIRONMENT: &[&str] = &[
     "TSUZURI_LLVM_CLANG",
 ];
 
-/// The names that the IR text of a build writes after `@` outside comments and string constants: the runtime parts it
-/// needs and the libraries it links. `llvm::emit_*` builds the set while it emits the text and the driver keeps it up to
-/// date through its passes, so that the text of a large program is not read again for it (PB22).
+/// The names that the IR text of a build writes after `@` outside comments and string constants, bare or quoted
+/// (`@"OBJC_CLASS_$_NSWindow"`, M24): the runtime parts it needs and the libraries and frameworks it links.
+/// `llvm::emit_*` builds the set while it emits the text and the driver keeps it up to date through its passes, so
+/// that the text of a large program is not read again for it (PB22).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RuntimeSymbols(BTreeSet<String>);
 
@@ -135,6 +136,18 @@ impl RuntimeSymbols {
                         }
                         index += 1;
                     }
+                }
+                b'@' if bytes.get(index + 1) == Some(&b'"') => {
+                    // A quoted name has no `"` inside: LLVM writes that byte as `\22`.
+                    let start = index + 2;
+                    let end = source[start..]
+                        .find('"')
+                        .map_or(bytes.len(), |at| start + at);
+                    let name = &source[start..end];
+                    if !name.is_empty() && !self.0.contains(name) {
+                        self.0.insert(name.to_owned());
+                    }
+                    index = end + 1;
                 }
                 b'@' => {
                     index += 1;
@@ -431,6 +444,15 @@ mod tests {
         assert!(symbols.prefix("tz.alloc"));
         assert!(!symbols.prefix("tz_math_"));
         assert!(!symbols.prefix("tz.rec."));
+        // M24: a quoted name is a name; a string constant is not.
+        symbols.extend(
+            "@\"OBJC_CLASS_$_NSWindow\" = external global [0 x i8]\n\
+             @tz.objc.classref.NSWindow = internal global ptr @\"OBJC_CLASS_$_NSWindow\"\n\
+             @s = constant [6 x i8] c\"@\\22x\\22\\00\"\n",
+        );
+        assert!(symbols.contains("OBJC_CLASS_$_NSWindow"));
+        assert!(symbols.contains("tz.objc.classref.NSWindow"));
+        assert!(!symbols.contains("x"));
         let mut output = String::new();
         symbols.append(
             &mut output,

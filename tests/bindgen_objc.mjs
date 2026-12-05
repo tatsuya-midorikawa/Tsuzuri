@@ -6,6 +6,7 @@
 //    protocol that the closure names. Both type-check.
 // 2. Generates the ticket's AppKit list, checks that NSWindow's frame returns the C-layout CGRect
 //    record, and runs a program that opens and closes a window headless: exit code 0, no process left.
+//    The project names no framework: the classes' `@link(framework = "AppKit")` links it (M24).
 //
 // Everything is written under target/scratch/ and removed. Other hosts print a skip line and exit 0.
 //
@@ -100,9 +101,11 @@ try {
   const appkitText = readFileSync(join(window, "Apple", "AppKit.tz"), "utf8");
   const rect = /^ {4}frame :: unit -> (\w+)\.CGRect$/m.exec(appkitText);
   assert.ok(rect, "NSWindow.frame returns the CGRect record");
+  assert.match(appkitText, /^@link\(framework = "AppKit"\)\nextern class (main |sync )?NSWindow : /m);
+  assert.doesNotMatch(appkitText, /^\/\/ link: extern class/m);
   const rectModule = readFileSync(join(window, "Apple", `${rect[1]}.tz`), "utf8");
   assert.match(rectModule, /^@c_layout\nrecord CGRect \{ origin: CGPoint, size: CGSize \}$/m);
-  writeFileSync(join(window, "Tsuzuri.toml"), "[package]\nname = \"window\"\nversion = \"0.1.0\"\n[native]\nframeworks = [\"AppKit\"]\n");
+  writeFileSync(join(window, "Tsuzuri.toml"), "[package]\nname = \"window\"\nversion = \"0.1.0\"\n");
   writeFileSync(join(window, "Main.tz"), `def show :: Apple::AppKit.NSWindow -> i32 = \\window ->
     Apple::AppKit.NSWindow.set_released_when_closed (ref window) false
     Apple::AppKit.NSWindow.set_alpha_value (ref window) 0.0

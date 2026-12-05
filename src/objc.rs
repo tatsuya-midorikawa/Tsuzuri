@@ -34,6 +34,10 @@ pub struct ObjcClassInfo {
     pub trusted: bool,
     /// Declared `@weak`: the class may be missing at run time (M17).
     pub weak: bool,
+    /// M24: library from `@link("name")` before the class, if any.
+    pub library: Option<String>,
+    /// M24: framework from `@link(framework = "name")` before the class, if any.
+    pub framework: Option<String>,
     /// How many classes the chain has from this one to the root, this one included.
     pub depth: usize,
     pub public: bool,

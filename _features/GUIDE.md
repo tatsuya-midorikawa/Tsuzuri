@@ -1863,7 +1863,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 | 属性 | `@requires`・`@ensures`（本体の先頭の文） | A21 | 契約 |
 | 属性 | `@trusted` | E15 | `extern` の信頼の表明 |
 | 属性 | `@count` | W13 | リンク名付き `extern` のスライスバッファ長さ引数（`i32`・`i32u`・`i64`・`i64u`・`none`） |
-| 属性 | `@link`・`@link(framework = ...)`・`@weak` | W17・M20・M17 | `extern` ごとのシステムライブラリ／macOS framework リンク要求と Windows `dllimport`、Mach-O 弱い import |
+| 属性 | `@link`・`@link(framework = ...)`・`@weak` | W17・M20・M17・M24 | `extern` ごと（M24 で `export` でない `extern class` も。symbol は `OBJC_CLASS_$_<実行時名>`）のシステムライブラリ／macOS framework リンク要求と Windows `dllimport`、Mach-O 弱い import |
 | CLI・manifest | `--subsystem console\|windows`・`[windows]` の `subsystem`・`manifest`・`icon`・`version`・`resources`、環境変数 `TSUZURI_RC` | W09・W10 | Windows の実行ファイルの PE サブシステムとリソース埋め込み。kind は `windows_resource_conflict`（`E2000`）、`windows_resource_invalid`（`E2001`）、`resource_compiler_missing`（`E2002`） |
 | CLI・manifest | `--framework`・`-F`・`--rpath`・`[native] frameworks`/`framework_search`/`rpath`・`[macos] min_version` | M20・M17 | macOS の framework リンク入力・rpath・最低 OS 版（既定 `12.0`） |
 | std・型 | `FnPtr`・`Anchor`・`ZString`・`ZUtf8String`・`Linalg`、`Env.os_version`、`IO.Error.Unavailable` | W08・W20・W22・W23・M06・M17・NC08 | 静的 C ABI 関数ポインタ、コールバック状態アンカー、NUL 終端 UTF-16/UTF-8 文字列、線形代数・縮約、実行時 OS 版問い合わせ、欠落ストリームの IO エラー |
