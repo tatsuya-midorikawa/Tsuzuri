@@ -1516,3 +1516,109 @@ fn control_statements_after_bare_do_without_binds() {
         assert_eq!(error.kind, Some("cannot_infer_builder"), "{source}");
     }
 }
+
+#[test]
+fn direct_body_trailing_bare_do_requires_unit() {
+    // W45: a direct-execution body whose result type is known rejects a trailing bare `do expr`
+    // whose operand is not `unit` with E1003 at the operand's span, rather than taking the operand
+    // as the body's value.
+    for source in [
+        // m1: function body with known non-unit result type ending in bare `do`
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do 42\n",
+        // single-statement direct body
+        "def main :: unit -> i32 = \\() ->\n    do 42\n",
+        // typed block with known non-unit result type
+        "def main :: unit -> i32 = \\() ->\n    let x: i32 = { do Debug.print \"x\"; do 42 }\n    x\n",
+        // direct IO body ending in bare `do`
+        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"x\"\n    do 42\n",
+        // top-level direct IO entry ending in bare `do`
+        "do! IO.writeln \"x\"\ndo 42\n",
+        // branch of `if` in direct body ending in bare `do`
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    if true then\n        do Debug.print \"t\"\n        do 42\n    else\n        0\n",
+        // `else` branch checked against concrete type of `then` branch
+        "def main :: unit -> i32 = \\() ->\n    let f = \\c ->\n        if c then 0i32\n        else\n            do Debug.print \"x\"\n            do 42\n    f true\n",
+        // `match!` arm in direct body ending in bare `do`
+        "def main :: unit -> i32 = \\() ->\n    match! IO.pure true with\n    | true -> do 42\n    | false -> 0\n",
+        // non-unit IO expression as operand of bare `do`
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do IO.writeln \"y\"\n",
+        // direct body with anonymous union expected type still rejects non-unit `do` operand
+        "def f :: unit -> (unit | i32) = \\() ->\n    do Debug.print \"x\"\n    do 42\n",
+    ] {
+        let error = rejects(source, "E1003");
+        let expected_start = source.rfind("do ").unwrap() + 3;
+        assert_eq!(
+            error.span.start, expected_start,
+            "{source}\n{}: {}",
+            error.code, error.message
+        );
+        assert!(
+            error.message.contains("expected unit"),
+            "{source}\n{}: {}",
+            error.code,
+            error.message
+        );
+    }
+
+    // m1 produces exactly one E1003 diagnostic (no cascading mismatch on the body span).
+    let m1 = "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do 42\n";
+    let errors = tsuzuri::analyze_all(m1).unwrap_err();
+    assert_eq!(errors.diagnostics.len(), 1, "{errors:?}");
+    assert_eq!(errors.diagnostics[0].code, "E1003");
+    assert_eq!(errors.diagnostics[0].span.start, m1.rfind("42").unwrap());
+
+    // A trailing bare `do` with a valid `unit` operand still yields `unit` and mismatches a
+    // non-unit expected return type with E1003 at the trailing `do` statement.
+    for source in [
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    do Debug.print \"y\"\n",
+        "def main :: unit -> i32 = \\() ->\n    let x: i32 = { do Debug.print \"x\" }\n    x\n",
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    if true then\n        do Debug.print \"y\"\n    else\n        0\n",
+    ] {
+        let error = rejects(source, "E1003");
+        assert_eq!(
+            error.span.start,
+            source.rfind("do ").unwrap(),
+            "{source}\n{}: {}",
+            error.code,
+            error.message
+        );
+        assert!(
+            error.message.contains("expected i32, found unit"),
+            "{source}\n{}: {}",
+            error.code,
+            error.message
+        );
+    }
+
+    // Valid direct bodies ending in a `unit` bare `do` remain accepted with identical IR to
+    // omitting `do`.
+    for (with_do, without_do) in [
+        (
+            "def helper :: unit -> unit = \\() ->\n    do Debug.print \"x\"\n    do Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+            "def helper :: unit -> unit = \\() ->\n    Debug.print \"x\"\n    Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+        ),
+        (
+            "def helper :: unit -> unit = \\() ->\n    do! IO.writeln \"x\"\n    do Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+            "def helper :: unit -> unit = \\() ->\n    do! IO.writeln \"x\"\n    Debug.print \"y\"\ndef main :: unit -> i32 = \\() ->\n    helper ()\n    0\n",
+        ),
+        (
+            "do! IO.writeln \"x\"\ndo Debug.print \"y\"\n",
+            "do! IO.writeln \"x\"\nDebug.print \"y\"\n",
+        ),
+    ] {
+        let mod_with = analyze_modules(&[("Main.tz", with_do)]).unwrap();
+        let mod_without = analyze_modules(&[("Main.tz", without_do)]).unwrap();
+        let ir_with = llvm::emit(&mod_with, llvm::Entry::Console).unwrap();
+        let ir_without = llvm::emit(&mod_without, llvm::Entry::Console).unwrap();
+        assert_eq!(ir_with, ir_without, "IR changed for:\n{with_do}");
+    }
+
+    // A direct body with `do` followed by an ordinary expression or `return`, or an anonymous
+    // union containing `unit`, remains accepted.
+    for source in [
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    42\n",
+        "def main :: unit -> i32 = \\() ->\n    do Debug.print \"x\"\n    return 42\n",
+        "def f :: unit -> (unit | i32) = \\() ->\n    do Debug.print \"x\"\ndef main :: unit -> i32 = \\() ->\n    let _ = f ()\n    0\n",
+    ] {
+        accepts(source);
+    }
+}

@@ -51,7 +51,7 @@ W43 を入れた `main` の dev ビルド（`target/debug/tsuzuri check`）で�
 ## 対象外
 
 - 型が未定の最後の式を `unit` の文として扱うこと（[W43](W43-plain-do-in-lambda-returns-unit.md) の g2。仕様どおり）。
-- `do expr` で終わる直接実行の本体がオペランドを値にすること（[W45](../W45-direct-body-accepts-do-with-value.md)）。
+- `do expr` で終わる直接実行の本体がオペランドを値にすること（[W45](W45-direct-body-accepts-do-with-value.md)）。
 
 ## 実装・検証記録（2026-12-04）
 
