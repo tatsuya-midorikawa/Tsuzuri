@@ -693,6 +693,12 @@ pub(crate) fn with_wasm_gpu_host_in_place(
     }
 }
 
+/// Whether `ir` declares a function of the GPU runtime, whatever it returns (M12: the drop of a
+/// `Gpu.Surface` declares only the `void` `tsuzuri_gpu_surface_release`).
+pub(crate) fn declares_gpu_runtime(ir: &str) -> bool {
+    ir.contains("declare i32 @tsuzuri_gpu_") || ir.contains("declare void @tsuzuri_gpu_")
+}
+
 /// The C source of the native GPU runtime of a program (F09 Phases 2 and 3): the WebGPU backend,
 /// preceded by the Vulkan backend when the program names `Gpu.Vulkan` or `Gpu.Auto`. Both go into
 /// the one translation unit of the driver's runtime, which `TZ_GPU_VULKAN` tells that Vulkan is

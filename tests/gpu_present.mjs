@@ -259,6 +259,13 @@ if (!mac) {
       assert.ok(result.status !== 0 && result.status !== 1 && result.status !== 2, `exit ${result.status}`);
     });
   }
+  check("tsuzuri test links the GPU runtime for a program whose only GPU function is the drop of a surface", () => {
+    const path = project("release-only", "def consume :: own Gpu.Surface -> unit\nfn consume _surface = ()\n\ntest \"nothing else\" =\n    assert (1 + 1 == 2)\n");
+    for (const optimization of ["-O0", "-O3"]) {
+      const result = execute(compiler, ["test", path, optimization], { success: false });
+      assert.equal(result.status, 0, `${optimization}\n${result.stdout}\n${result.stderr}`);
+    }
+  });
   check("CpuReference and Auto: Gpu.surface is Unavailable, and a layer that is not a CAMetalLayer traps there too", () => {
     for (const backend of ["CpuReference", "Auto"]) {
       const path = project(`cpu-${backend}`, program(backend, cpu));

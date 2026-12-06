@@ -1122,7 +1122,8 @@ mod timer;
 #[path = "llvm_wait.rs"]
 mod wait;
 pub(crate) use gpu_host::{
-    runtime_source as gpu_runtime_source, with_wasm_gpu_host, with_wasm_gpu_host_in_place,
+    declares_gpu_runtime, runtime_source as gpu_runtime_source, with_wasm_gpu_host,
+    with_wasm_gpu_host_in_place,
 };
 pub(crate) use host_abi::uses_host_abi;
 

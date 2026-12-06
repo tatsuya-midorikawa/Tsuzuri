@@ -4413,6 +4413,7 @@ fn build_complete_keyed(
             ("declare i64 @tsuzuri_os_", "the operating-system APIs"),
             ("@tsuzuri_net_", "the Net socket API"),
             ("declare i32 @tsuzuri_gpu_", "GPU devices"),
+            ("declare void @tsuzuri_gpu_", "GPU devices"),
             ("@tsuzuri_arguments(", "program arguments"),
             ("declare i64 @write(", "Debug output"),
             ("declare i32 @putchar(", "Debug output"),
