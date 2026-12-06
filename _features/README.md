@@ -363,6 +363,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G68 | [`tests/tzroutine_runtime.c` の `preempt_async_values` が、darwin-arm64 の runner で非同期の停止を 1 回も観測せずに失敗する](G68-tzroutine-preempt-async-values-flaky-on-darwin.md) | P2 | S | TZ10 | todo |
 | G69 | [行頭継続演算子の拡充（`|||`・`&&&`・`^^^`・`<<<`・`>>>`）と改行跨ぎ関数適用の診断改善](G69-leading-bitwise-operators-and-multiline-call-help.md) | P2 | S | G22, G23, G05 | todo |
 | G70 | [バッチトレイン PR 計画基盤（`repo-kb train`）と `ci.yml` 並列シャード倍増による多チケット統合の高速化](_completed/G70-batch-train-workflow-and-ci-sharding.md) | P1 | S | – | done（2026-12-07。`ci.yml` の `rust` を 8 スライスに倍増し、`suites` を `build-tests` 生成 `tsuzuri` バイナリ共有の 2 スライスへ分離して重複ビルドを廃止。`node scripts/repo-kb.mjs train` による非競合連結成分レーン計画・CI ラベル推論を追加し、`AGENTS.md`・`.github/copilot-instructions.md` に 1 チケット＝1 コミットのバッチトレイン PR 規約を整備） |
+| G71 | [`tests/gpu_spirv.rs` の `integer_kernels_match_the_reference_on_a_vulkan_device` が、G67 で増えた 32 bit のカーネル 3 件を数えずに失敗する](G71-gpu-spirv-integer-kernel-count-after-g67.md) | P2 | S | G67 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
