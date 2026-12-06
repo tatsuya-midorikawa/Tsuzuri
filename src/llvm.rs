@@ -2944,11 +2944,14 @@ fn emit_program_in_sections(
     } else {
         build_passthrough_names(module, &emitted)
     };
+    // PB28 Phase 1: named types depend solely on reached functions and kept declarations (phantom
+    // type arguments and builtin type arguments are visited directly in `named_types`).
+    let named = named_types(module, &emitted);
     // A14: only a program that writes `dyn` defines the dyn value type. In pruned builds, only
-    // reached functions and kept type declarations decide it so unreached dependency bodies never
-    // perturb the IR (PB28).
+    // reached functions, kept type declarations, and their transitive emitted type graph decide it
+    // so unreached dependency bodies never perturb the IR (PB28).
     let uses_dyn = if pruned {
-        emitted_uses_dyn(module, &emitted)
+        emitted_uses_dyn(module, &emitted, &named)
     } else {
         module.uses_dyn
     };
@@ -2960,9 +2963,6 @@ fn emit_program_in_sections(
         &emitted,
         &emitted_names.function_names,
     ));
-    // PB28 Phase 1: named types depend solely on reached functions and kept declarations (phantom
-    // type arguments and builtin type arguments are visited directly in `named_types`).
-    let named = named_types(module, &emitted);
     let generic = |ty: &&Type| matches!(ty, Type::Record(_, arguments) | Type::Union(_, arguments) if !arguments.is_empty());
     let mut generic_records: Vec<Type> = named
         .iter()
@@ -7371,6 +7371,7 @@ fn visit_type_records_unions(ty: &Type, pending: &mut Vec<Type>) {
         }
         // A shared block stores its value, whose named types need definitions (C10).
         Type::Array(ty)
+        | Type::ArrayView(ty)
         | Type::List(ty)
         | Type::Vec(ty)
         | Type::Once(ty)
@@ -7391,61 +7392,57 @@ fn visit_type_records_unions(ty: &Type, pending: &mut Vec<Type>) {
     }
 }
 
-fn walk_expr_types(expression: &TypedExpr, pending: &mut Vec<Type>) {
-    visit_type_records_unions(&expression.ty, pending);
-    let mut local = |local: &Local| visit_type_records_unions(&local.ty, pending);
+fn visit_expr_types(expression: &TypedExpr, visit: &mut impl FnMut(&Type)) {
+    visit(&expression.ty);
     match &expression.kind {
         TypedExprKind::Block { bindings, .. } => {
-            bindings.iter().for_each(|(binding, _)| local(binding))
+            bindings.iter().for_each(|(binding, _)| visit(&binding.ty))
         }
-        TypedExprKind::ForRange { local: bound, .. } => local(bound),
+        TypedExprKind::ForRange { local: bound, .. } => visit(&bound.ty),
         TypedExprKind::ForEach {
             owner,
             local: bound,
             ..
         } => {
-            local(owner);
-            local(bound);
+            visit(&owner.ty);
+            visit(&bound.ty);
         }
         TypedExprKind::Match {
             local: subject,
             arms,
             ..
         } => {
-            local(subject);
+            visit(&subject.ty);
             for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
                 for step in &alternative.steps {
                     if let crate::check::PatternStep::Bind(bound, _) = step {
-                        local(bound);
+                        visit(&bound.ty);
                     }
                 }
                 alternative
                     .bindings
                     .iter()
-                    .for_each(|(binding, _)| local(binding));
+                    .for_each(|(binding, _)| visit(&binding.ty));
             }
         }
         TypedExprKind::Lambda {
             parameters,
             captures,
             ..
-        } => parameters.iter().chain(captures).for_each(local),
+        } => parameters
+            .iter()
+            .chain(captures)
+            .for_each(|local| visit(&local.ty)),
         // An arm's item has a slot, also when its type is only in a borrowed channel (TZ04).
-        TypedExprKind::SelectWait(wait) => wait
-            .arms
-            .iter()
-            .for_each(|arm| visit_type_records_unions(&arm.item, pending)),
-        TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance
-            .types
-            .iter()
-            .for_each(|ty| visit_type_records_unions(ty, pending)),
-        TypedExprKind::CaseConstructor { args, .. } => args
-            .iter()
-            .for_each(|ty| visit_type_records_unions(ty, pending)),
+        TypedExprKind::SelectWait(wait) => wait.arms.iter().for_each(|arm| visit(&arm.item)),
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+            instance.types.iter().for_each(&mut *visit)
+        }
+        TypedExprKind::CaseConstructor { args, .. } => args.iter().for_each(&mut *visit),
         _ => {}
     }
     for child in expression.children() {
-        walk_expr_types(child, pending);
+        visit_expr_types(child, visit);
     }
 }
 
@@ -7459,7 +7456,9 @@ fn collect_function_types(function: &CheckedFunction, pending: &mut Vec<Type>) {
     {
         visit_type_records_unions(ty, pending);
     }
-    walk_expr_types(&function.body, pending);
+    visit_expr_types(&function.body, &mut |ty| {
+        visit_type_records_unions(ty, pending)
+    });
 }
 
 fn type_contains_dyn(ty: &Type) -> bool {
@@ -7484,39 +7483,23 @@ fn type_contains_dyn(ty: &Type) -> bool {
 }
 
 fn expr_contains_dyn(expression: &TypedExpr) -> bool {
-    if type_contains_dyn(&expression.ty) {
-        return true;
-    }
-    match &expression.kind {
-        TypedExprKind::Function(FunctionRef::Builtin(instance))
-            if instance.types.iter().any(type_contains_dyn) =>
-        {
-            return true;
+    let mut found = false;
+    visit_expr_types(expression, &mut |ty| {
+        if !found && type_contains_dyn(ty) {
+            found = true;
         }
-        TypedExprKind::Block { bindings, .. }
-            if bindings
-                .iter()
-                .any(|(local, _)| type_contains_dyn(&local.ty)) =>
-        {
-            return true;
-        }
-        TypedExprKind::SelectWait(wait)
-            if wait.arms.iter().any(|arm| type_contains_dyn(&arm.item)) =>
-        {
-            return true;
-        }
-        _ => {}
-    }
-    expression.children().into_iter().any(expr_contains_dyn)
+    });
+    found
 }
 
-fn emitted_uses_dyn(module: &CheckedModule, emitted: &[bool]) -> bool {
+fn emitted_uses_dyn(module: &CheckedModule, emitted: &[bool], named: &BTreeSet<Type>) -> bool {
     if !module.uses_dyn {
         return false;
     }
     for (id, record) in module.records.iter().enumerate() {
         if record.parameters.is_empty()
             && record.origin == ModuleOrigin::User
+            && record.com_methods_for.is_none()
             && module
                 .types()
                 .record_fields(id, &[])
@@ -7536,6 +7519,25 @@ fn emitted_uses_dyn(module: &CheckedModule, emitted: &[bool]) -> bool {
                 .flatten()
                 .any(|ty| type_contains_dyn(&ty))
         {
+            return true;
+        }
+    }
+    for ty in named {
+        let contains = match ty {
+            Type::Record(id, args) => module
+                .types()
+                .record_fields(*id, args)
+                .iter()
+                .any(type_contains_dyn),
+            Type::Union(id, args) => module
+                .types()
+                .union_payloads(*id, args)
+                .into_iter()
+                .flatten()
+                .any(|payload| type_contains_dyn(&payload)),
+            _ => false,
+        };
+        if contains {
             return true;
         }
     }

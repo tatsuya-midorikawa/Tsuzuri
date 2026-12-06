@@ -2247,4 +2247,141 @@ test \"checks compute\" =
             assert_eq!(a, b, "test runner IR differed (wasm={wasm})");
         }
     }
+
+    #[test]
+    fn pb28_emitted_generic_types_with_dyn_fields_define_tz_dyn() {
+        // PB28 review regression: when a kept declaration instantiates a generic record or union
+        // whose field or payload holds `dyn` (with no `Dyn.of` in any function), the pruned native
+        // and standalone WASM builds must still emit `%tz.dyn = type { ptr, ptr }`.
+        let record_case = "\
+record Carrier<'a> { marker: 'a, shown: dyn Display }
+
+record Holder { carrier: Carrier<i64> }
+
+def main :: unit -> i32 = \\() -> 0
+
+export def answer :: i64 = 0
+";
+        let union_case = "\
+union DynBox<'a> =
+    | Hold of ('a * dyn Display)
+
+record Wrap { boxed: DynBox<i64> }
+
+def main :: unit -> i32 = \\() -> 0
+
+export def answer :: i64 = 0
+";
+        let native_opts = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let wasm_opts = EmitOptions {
+            entry: Entry::Library,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        for (name, source) in [("record", record_case), ("union", union_case)] {
+            let module = crate::analyze(source).unwrap();
+            let traps = [TrapSource {
+                path: "Main.tz",
+                text: source,
+            }];
+            let native_ir = emit_native_build_with_inlining(
+                &module,
+                native_opts,
+                &traps,
+                None,
+                false,
+                false,
+                &|_| TrapNumbering::Dense,
+            )
+            .unwrap()
+            .0
+            .ir;
+            assert!(
+                native_ir.contains("%tz.dyn = type { ptr, ptr }"),
+                "{name} native IR omitted %tz.dyn definition:\n{native_ir}"
+            );
+            let wasm_ir = emit_wasm_build(
+                &module,
+                wasm_opts,
+                &traps,
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                &|_| TrapNumbering::Dense,
+                WasmNotes::default(),
+            )
+            .unwrap()
+            .0
+            .ir;
+            assert!(
+                wasm_ir.contains("%tz.dyn = type { ptr, ptr }"),
+                "{name} wasm IR omitted %tz.dyn definition:\n{wasm_ir}"
+            );
+        }
+        // Conversely, a generic record with a `dyn` field that is instantiated only inside an
+        // unreached function must not leak `%tz.dyn` into the pruned build.
+        let unreached_only_base = "\
+record DeadCarrier<'a> { marker: 'a, shown: dyn Display }
+
+def main :: unit -> i32 = \\() -> 0
+";
+        let unreached_only_full = format!(
+            "{unreached_only_base}\n\
+def unused :: i64 -> i64 = \\x ->\n\
+    let c = DeadCarrier {{ marker: x, shown: Dyn.of x }}\n\
+    c.marker\n"
+        );
+        let base_mod = crate::analyze(unreached_only_base).unwrap();
+        let full_mod = crate::analyze(&unreached_only_full).unwrap();
+        let base_traps = [TrapSource {
+            path: "Main.tz",
+            text: unreached_only_base,
+        }];
+        let full_traps = [TrapSource {
+            path: "Main.tz",
+            text: &unreached_only_full,
+        }];
+        let base_ir = emit_native_build_with_inlining(
+            &base_mod,
+            native_opts,
+            &base_traps,
+            None,
+            false,
+            false,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap()
+        .0
+        .ir;
+        let full_ir = emit_native_build_with_inlining(
+            &full_mod,
+            native_opts,
+            &full_traps,
+            None,
+            false,
+            false,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap()
+        .0
+        .ir;
+        assert!(!full_ir.contains("%tz.dyn = type"), "{full_ir}");
+        assert_eq!(base_ir, full_ir);
+    }
 }

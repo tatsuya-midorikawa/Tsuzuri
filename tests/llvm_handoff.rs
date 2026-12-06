@@ -360,7 +360,22 @@ def shapes :: i64 -> Maybe<Shape> = \\x -> Maybe.Some (Shape.Span (only_here x))
 
 \"ok\"
 ";
-    for source in [SOURCE, CHANNEL, CASED, pair] {
+    let dyn_carrier = "\
+record Carrier<'a> { marker: 'a, shown: dyn Display }
+
+record Holder { carrier: Carrier<i64> }
+
+\"ok\"
+";
+    let dyn_union = "\
+union DynBox<'a> =
+    | Hold of ('a * dyn Display)
+
+record Wrap { boxed: DynBox<i64> }
+
+\"ok\"
+";
+    for source in [SOURCE, CHANNEL, CASED, pair, dyn_carrier, dyn_union] {
         for trap_info in [false, true] {
             let pruned = executable(source, trap_info).ir;
             let full = unpruned(source, trap_info).ir;
@@ -371,6 +386,16 @@ def shapes :: i64 -> Maybe<Shape> = \\x -> Maybe.Some (Shape.Span (only_here x))
             assert_eq!(undefined_types(&pruned), BTreeSet::new(), "{source}");
         }
     }
+    assert!(
+        executable(dyn_carrier, false)
+            .ir
+            .contains("%tz.dyn = type { ptr, ptr }")
+    );
+    assert!(
+        executable(dyn_union, false)
+            .ir
+            .contains("%tz.dyn = type { ptr, ptr }")
+    );
     // `Shape` (a kept non-generic declaration) keeps `Pair<i64, string>`, whereas `Maybe<Shape>`
     // appears only in the pruned function `shapes` and is omitted from the executable.
     let pair_pruned = executable(pair, false).ir;
