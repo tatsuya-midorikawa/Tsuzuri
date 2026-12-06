@@ -2400,6 +2400,10 @@ impl Checker<'_> {
                 | Builtin::GpuRunReduce
                 | Builtin::GpuRunMatmul
                 | Builtin::GpuLast
+                | Builtin::GpuSurface
+                | Builtin::GpuResize
+                | Builtin::GpuPresent
+                | Builtin::GpuSurfaceRelease
         ) && !(self.module == "Gpu" && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(

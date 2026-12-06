@@ -1055,6 +1055,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         GpuRun | GpuRunMap2 | GpuRunMatmul => {
             facts(Some(Effect::Gpu), true, false, false, false, false, None)
         }
+        // M12 Phase 2: a lost device and a broken contract trap; the release does not.
+        GpuSurface | GpuResize | GpuPresent => {
+            facts(Some(Effect::Gpu), false, true, false, false, false, None)
+        }
+        GpuSurfaceRelease => facts(Some(Effect::Gpu), false, false, false, false, false, None),
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         DomainMessage => facts(None, true, false, false, false, false, None),

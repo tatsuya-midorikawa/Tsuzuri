@@ -46,7 +46,10 @@ Gpu.init_relaxed: gpu
 Gpu.last_backend: gpu
 Gpu.map: gpu
 Gpu.map_relaxed: gpu
+Gpu.present: gpu
 Gpu.request: gpu
+Gpu.resize: gpu
+Gpu.surface: gpu
 HashMap.randomized: random
 HashMap.try_randomized: random
 HashSet.randomized: random

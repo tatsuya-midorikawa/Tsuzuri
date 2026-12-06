@@ -694,6 +694,26 @@ mod tests {
         mentions_as(source, word, false)
     }
 
+    /// As `mentions`, but `ObjC.Object`, a type of the compiler's built-in module `ObjC` that every program has without
+    /// std/ObjC.tz, needs no opt-in module (M12: `Gpu.surface` takes one).
+    fn mentions_needing(source: &str, word: &str) -> bool {
+        use crate::syntax::TokenKind;
+        let tokens =
+            crate::lexer::lex(source, crate::syntax::Edition::LATEST).expect("std sources lex");
+        tokens.iter().enumerate().any(|(index, token)| {
+            matches!(&token.kind, TokenKind::Ident(name) if name == word)
+                && !(word == "ObjC"
+                    && matches!(
+                        tokens.get(index + 1).map(|next| &next.kind),
+                        Some(TokenKind::Dot)
+                    )
+                    && matches!(
+                        tokens.get(index + 2).map(|next| &next.kind),
+                        Some(TokenKind::Ident(member)) if member == "Object"
+                    ))
+        })
+    }
+
     #[test]
     fn opt_in_modules_are_reached_only_through_their_names() {
         for (path, source) in SOURCES {
@@ -702,7 +722,7 @@ mod tests {
                 // An always-loaded module must not need an opt-in module.
                 for module in OPT_IN {
                     assert!(
-                        !mentions(source, module.module),
+                        !mentions_needing(source, module.module),
                         "{path} names {}",
                         module.module
                     );

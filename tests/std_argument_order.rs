@@ -105,7 +105,7 @@ const MODULES: &[(&str, Kind)] = &[
             ],
         },
     ),
-    ("Gpu", subject(&["Buffer"])),
+    ("Gpu", subject(&["Buffer", "Surface"])),
     ("HashMap", subject(&["HashMap"])),
     ("HashSet", subject(&["HashSet"])),
     ("IO", subject(&["IO"])),

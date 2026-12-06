@@ -387,6 +387,10 @@ impl Builtin {
         Self::GpuRunReduce,
         Self::GpuRunMatmul,
         Self::GpuLast,
+        Self::GpuSurface,
+        Self::GpuResize,
+        Self::GpuPresent,
+        Self::GpuSurfaceRelease,
         Self::DomainRun,
         Self::DomainMessage,
         Self::RcNew,
@@ -983,6 +987,10 @@ impl Builtin {
             Self::GpuRunReduce => "Gpu.__run_reduce",
             Self::GpuRunMatmul => "Gpu.__run_matmul",
             Self::GpuLast => "Gpu.__last",
+            Self::GpuSurface => "Gpu.__surface",
+            Self::GpuResize => "Gpu.__resize",
+            Self::GpuPresent => "Gpu.__present",
+            Self::GpuSurfaceRelease => "Gpu.__surface_release",
             Self::DomainRun => "Domain.__run",
             Self::DomainMessage => "Domain.__message",
             Self::RcNew => "Rc.new",
@@ -2385,6 +2393,41 @@ impl Builtin {
                 Vec::new(),
             ),
             Self::GpuLast => (Vec::new(), Concrete(Type::Integer(32, true)), Vec::new()),
+            Self::GpuSurface => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(Concrete(Type::Handle(
+                            crate::syntax::OBJC_OBJECT.into(),
+                            HandleKind::ObjcLocal,
+                        ))),
+                        false,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::GpuResize => (
+                vec![Concrete(Type::I64); 3],
+                Concrete(Type::Integer(32, true)),
+                Vec::new(),
+            ),
+            Self::GpuPresent => (
+                vec![
+                    Reference(
+                        Box::new(Array(Box::new(Concrete(Type::Integer(32, false))))),
+                        false,
+                    ),
+                    Concrete(Type::I64),
+                ],
+                Concrete(Type::Integer(32, true)),
+                Vec::new(),
+            ),
+            Self::GpuSurfaceRelease => {
+                (vec![Concrete(Type::I64)], Concrete(Type::Unit), Vec::new())
+            }
             Self::DomainRun => (
                 vec![BuiltinType::Function(
                     vec![Concrete(Type::Unit)],

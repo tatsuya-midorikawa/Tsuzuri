@@ -2283,6 +2283,20 @@ pub enum Builtin {
     /// `Gpu.__last :: i32`, called as `Gpu.__last()`: the backend tag that `Gpu.__select` chose
     /// for the most recent device call (0 before any) (F09 Phase 3).
     GpuLast,
+    /// `Gpu.__surface :: i32 -> i64 -> i64 -> ref ObjC.Object -> i64` makes a surface of the device of a backend tag
+    /// (1 WebGpu, 2 Vulkan) on a CAMetalLayer, `width` x `height` pixels: its number (1 or more), or 0 when it is
+    /// unavailable. It traps after the runtime says why on a lost device and on a broken contract (the layer is not a
+    /// CAMetalLayer, a size below 1). Only the std `Gpu` module may call it (M12 Phase 2).
+    GpuSurface,
+    /// `Gpu.__resize :: i64 -> i64 -> i64 -> i32` remakes the swapchain of a surface at `width` x `height`: 0, or 1 when
+    /// it is unavailable; it traps as `Gpu.__surface` does (M12 Phase 2).
+    GpuResize,
+    /// `Gpu.__present :: ref [i32u] -> i64 -> i32` copies `width * height` pixels to a drawable of a surface and presents
+    /// it: 0, or 1 when the surface cannot present now; it traps as `Gpu.__surface` does (M12 Phase 2).
+    GpuPresent,
+    /// `Gpu.__surface_release :: i64 -> unit` releases a surface and its reference to the layer (the drop of
+    /// `Gpu.Surface`, M12 Phase 2).
+    GpuSurfaceRelease,
     /// `Domain.__run :: (unit -> 'a) -> Result<'a, (i64 * i64)>` calls the closure inside a failure
     /// domain (`tsuzuri_domain_run` of src/runtime/trap.c): `Ok` with its value, or `Error (site, kind)`
     /// when it trapped (B10 Phase 2). Only `Domain.run` calls it.

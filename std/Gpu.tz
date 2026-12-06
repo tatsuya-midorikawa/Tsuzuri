@@ -357,3 +357,71 @@ fn from_array _device values = Buffer { values: deref values }
 /// ```
 def to_array :: own Buffer<'a> -> ['a]
 fn to_array buffer = buffer.values
+
+// ---- Presenting to a CAMetalLayer (M12 Phase 2) ----
+
+/// A surface on a CAMetalLayer that `Gpu.present` shows pixels on (macOS). It holds a reference to the layer and the
+/// swapchain of its device until it is dropped. It moves to another thread, but it is never shared.
+record Surface { id: i64 }
+
+instance Drop<Surface> {
+    fn drop surface = Gpu.__surface_release surface.id
+}
+
+/// Makes a surface of `width` x `height` pixels on `layer`, which must be a CAMetalLayer (pass an `extern class`
+/// value with `ObjC.upcast`), for a `WebGpu` or `Vulkan` device: Vulkan presents through MoltenVK and
+/// `VK_EXT_metal_surface`, WebGPU through wgpu-native. A `CpuReference` or `Auto` device, a backend without surfaces,
+/// and a size over the device's limits are `Error Unavailable`; there is no presentation on the CPU. A layer that is
+/// not a CAMetalLayer, and a size below 1, trap. Only macOS targets build a program that reaches it (another native
+/// target is `E2002`, WebAssembly `E2000`).
+///
+/// ```tsuzuri
+/// def show :: ref Gpu.Device -> ref ObjC.Object -> i32
+/// fn show device layer = match Gpu.surface device 2 1 layer with
+///     | Result.Ok surface -> {
+///         let mut target = surface;
+///         let pixels = Gpu.from_array device [0xFFFF0000i32u, 0xFF0000FFi32u];
+///         match Gpu.present (ref pixels) (ref mut target) with
+///         | Result.Ok _ -> 0
+///         | Result.Error Gpu.Unavailable -> 1
+///     }
+///     | Result.Error Gpu.Unavailable -> 2
+/// ```
+def surface :: ref Device -> own i64 -> own i64 -> ref ObjC.Object -> Result<Surface, Error>
+fn surface device width height layer =
+    assert (width >= 1 && height >= 1)
+    match device.backend with
+    | WebGpu | Vulkan ->
+        let id = Gpu.__surface (backend_code device.backend) width height layer
+        if id == 0 then Result.Error Unavailable else Result.Ok (Surface { id: id })
+    | _ -> Result.Error Unavailable
+
+/// Remakes the swapchain of `surface` at `width` x `height` pixels, as a window does when it changes its size;
+/// the next `Gpu.present` takes `width * height` pixels. A size over the device's limits, or a layer that cannot take
+/// it now, is `Error Unavailable`, after which the surface presents nothing until a resize succeeds. A size below 1
+/// traps.
+///
+/// ```tsuzuri
+/// def grow :: ref mut Gpu.Surface -> bool
+/// fn grow surface = Result.is_ok (ref (Gpu.resize 640 480 surface))
+/// ```
+def resize :: own i64 -> own i64 -> ref mut Surface -> Result<unit, Error>
+fn resize width height surface =
+    assert (width >= 1 && height >= 1)
+    if Gpu.__resize width height surface.id == 0 then Result.Ok () else Result.Error Unavailable
+
+/// Shows `pixels` on `surface`: one `0xAARRGGBB` value per pixel (B, G, R, A in memory: BGRA8Unorm, sRGB, not
+/// converted), row by row from the top left, `width * height` of them, or it traps. It waits for a drawable of the
+/// layer (at most about one frame: the mode is FIFO) and for the copy, and then presents. A surface that cannot present
+/// now (its layer changed size, it is out of date, or no drawable came in time) is `Error Unavailable`: resize it and
+/// present again. A lost device traps. Each present copies `width * height * 4` bytes from the host to the device.
+///
+/// ```tsuzuri
+/// def clear :: ref Gpu.Device -> own i64 -> own i64 -> ref mut Gpu.Surface -> bool
+/// fn clear device width height surface =
+///     let black = Gpu.init device (width * height) (\_ -> 0xFF000000i32u)
+///     Result.is_ok (ref (Gpu.present (ref black) surface))
+/// ```
+def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error>
+fn present pixels surface =
+    if Gpu.__present (ref pixels.values) surface.id == 0 then Result.Ok () else Result.Error Unavailable

@@ -486,8 +486,19 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         "Os.__spawn" => Process,
         "Net.__resolve" | "Net.__open" | "Net.__accept" | "Net.__read" | "Net.__write"
         | "Net.__close" => Net,
-        "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"
-        | "Gpu.__run_map2" | "Gpu.__run_reduce" | "Gpu.__run_matmul" | "Gpu.__last" => Gpu,
+        "Gpu.__open"
+        | "Gpu.__features"
+        | "Gpu.__run"
+        | "Gpu.__select"
+        | "Gpu.__select_op"
+        | "Gpu.__run_map2"
+        | "Gpu.__run_reduce"
+        | "Gpu.__run_matmul"
+        | "Gpu.__last"
+        | "Gpu.__surface"
+        | "Gpu.__resize"
+        | "Gpu.__present"
+        | "Gpu.__surface_release" => Gpu,
         _ => return None,
     })
 }

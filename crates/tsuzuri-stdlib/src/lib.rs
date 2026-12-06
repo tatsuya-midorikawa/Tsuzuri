@@ -277,6 +277,7 @@ pub fn opaque_record(name: &str) -> bool {
             | "Seq.Seq"
             | "Gpu.Device"
             | "Gpu.Buffer"
+            | "Gpu.Surface"
             | "IO.IO"
             | "Owned.Function"
             | "Random.Pcg"
