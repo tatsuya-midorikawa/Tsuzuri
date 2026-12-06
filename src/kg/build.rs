@@ -440,7 +440,12 @@ fn record_dependencies(model: &KgModel, ticket: super::dependency::Ticket) {
     if graph.visited.iter().all(|visited| *visited < limit) {
         crate::frontend_cache::write_graph(
             &ticket.path,
-            &graph.encode(&ticket.identity, &ticket.key, &ticket.root_world),
+            &graph.encode(
+                &ticket.identity,
+                &ticket.key,
+                &ticket.root_world,
+                ticket.contracts,
+            ),
         );
     }
 }

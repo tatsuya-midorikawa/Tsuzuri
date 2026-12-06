@@ -1189,3 +1189,79 @@ fn build_falls_back_when_unreached_dependency_sets_program_build_flag() {
         "{phases:?}"
     );
 }
+
+/// PB28 review regression: the recorded dependency knowledge-graph rows (`g-<project>.tzg`) must
+/// include the contract mode so a `build` (`ContractMode::Off`) after `check` (`ContractMode::Check`)
+/// never splices `Check`-mode contract trap facts into an `Off`-mode graph.
+#[test]
+fn build_graph_cache_distinguishes_contract_modes() {
+    let scratch = project("pb28-kg-contracts");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    scratch.write(
+        "sdk/Checked.tz",
+        "\
+def guarded :: i64 -> i64 = \\x ->
+    @requires 10 / x > 0
+    x + 1
+
+def unused :: i64 -> i64 = \\x -> x * 2
+",
+    );
+    let make_main = |seed: i64| {
+        format!(
+            "\
+def main :: unit -> i32 = \\() ->
+    do! IO.writeln (to_string (Sdk::Checked.guarded {seed}))
+    0
+"
+        )
+    };
+    scratch.write("app/Main.tz", &make_main(2));
+    // 1. `check` (ContractMode::Check) records both the summary and Check-mode dependency graph.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
+    // 2. Edit a root body and run default `build` (ContractMode::Off) with KG enabled.
+    scratch.write("app/Main.tz", &make_main(5));
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let out_plain = scratch.path(&format!("plain{exe_suffix}"));
+    let out_cached = scratch.path(&format!("cached{exe_suffix}"));
+    let (plain_out, _) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_plain.to_str().unwrap()],
+        false,
+        Some("kg-off-plain"),
+    );
+    assert_eq!(plain_out.status, Some(0), "{}", plain_out.stderr);
+    let (cached_out, phases) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_cached.to_str().unwrap()],
+        true,
+        Some("kg-off-cached"),
+    );
+    assert_eq!(cached_out.status, Some(0), "{}", cached_out.stderr);
+    // Must fall back to full analysis to record Off-mode graph rows instead of reusing Check rows.
+    assert!(phases.iter().any(|p| p == "parse"), "{phases:?}");
+    let plain_graph = scratch.graph("kg-off-plain");
+    let cached_graph = scratch.graph("kg-off-cached");
+    assert_eq!(cached_graph, plain_graph);
+    // 3. A subsequent root body edit reuses the now-Off dependency graph rows in reduced mode.
+    scratch.write("app/Main.tz", &make_main(7));
+    let (plain2, _) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_plain.to_str().unwrap()],
+        false,
+        Some("kg-off-plain-2"),
+    );
+    assert_eq!(plain2.status, Some(0), "{}", plain2.stderr);
+    let (cached2, phases2) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_cached.to_str().unwrap()],
+        true,
+        Some("kg-off-cached-2"),
+    );
+    assert_eq!(cached2.status, Some(0), "{}", cached2.stderr);
+    assert!(
+        phases2.iter().any(|p| p == "summary-plan") && !phases2.iter().any(|p| p == "parse"),
+        "{phases2:?}"
+    );
+    assert_eq!(
+        scratch.graph("kg-off-cached-2"),
+        scratch.graph("kg-off-plain-2")
+    );
+}

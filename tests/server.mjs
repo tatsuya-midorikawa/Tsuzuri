@@ -905,6 +905,43 @@ int wmain(void) {
     await stop(server, dep);
     console.log(`Server: a project with a dependency package prints and writes the same in ${states.length} states of its root passed`);
   }
+
+  // PB28 review regression: a `serve` process that ran `check` (ContractMode::Check) on a project
+  // with contracts must not reuse the `Check` snapshot when a subsequent default `build`
+  // (ContractMode::Off) runs after a root-body edit; the built binary must have contracts off.
+  {
+    const pack = join(root, "p-contracts"), sdk = join(pack, "sdk"), dep = join(pack, "app");
+    mkdirSync(sdk, { recursive: true });
+    mkdirSync(dep);
+    writeFileSync(join(sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
+    writeFileSync(join(sdk, "Guard.tz"), "def checked :: i64 -> i64 = \\x ->\n    @requires x > 0\n    x + 10\n\ndef unused :: i64 -> i64 = \\x -> x * 2\n");
+    writeFileSync(join(dep, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../sdk" }\n`);
+    const makeMain = (arg) => `def main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (Sdk::Guard.checked ${arg}))\n    0\n`;
+    writeFileSync(join(dep, "Main.tz"), makeMain(1));
+    const server = startServer([dep]);
+    await ready(server, dep);
+    const beforeCheck = status(dep);
+    const checked = run(["check", dep, "--no-kg"]);
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(status(dep).served - beforeCheck.served, 1);
+    // Edit only the root body to pass 0 (violates `@requires x > 0` if contract checks remained).
+    writeFileSync(join(dep, "Main.tz"), makeMain(0));
+    const servedExe = join(out, `served-contracts-off${exeExt}`);
+    const aloneExe = join(out, `alone-contracts-off${exeExt}`);
+    const beforeBuild = status(dep);
+    const builtServed = run(["build", dep, "-O0", "--no-kg", "-o", servedExe]);
+    assert.equal(builtServed.status, 0, builtServed.stderr);
+    assert.equal(status(dep).served - beforeBuild.served, 1);
+    const builtAlone = run(["build", dep, "-O0", "--no-kg", "--no-server", "--no-cache", "-o", aloneExe]);
+    assert.equal(builtAlone.status, 0, builtAlone.stderr);
+    const runServed = spawnSync(servedExe, [], { encoding: "utf8", timeout: 30_000 });
+    const runAlone = spawnSync(aloneExe, [], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(runServed.status, 0, `expected contracts off without trap, got ${runServed.status}: ${runServed.stderr}`);
+    assert.equal(runServed.stdout, "10\n");
+    assert.equal(runServed.stdout, runAlone.stdout);
+    await stop(server, dep);
+    console.log("Server: served check->build with contracts off does not leak Check snapshot passed");
+  }
 } finally {
   for (const child of servers) child.kill("SIGKILL");
   // Windows ends a killed process after kill() returns, and a directory it still uses cannot be removed (EPERM, EBUSY).
