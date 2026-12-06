@@ -3045,6 +3045,63 @@ const suites = {
       assert.match(ir, /tz\.union\.Result\.Result\[string,i64\]/);
     },
   },
+  // B13: the standard instances of Maybe and Result against orders, hashes and texts computed here by the rules of
+  // `deriving` (A07). A union value is [case index, payload], a record { fields }; NaN is ordered with nothing.
+  maybe_result_instances: (() => {
+    const compare = (left, right) => {
+      if (Array.isArray(left)) return left[0] !== right[0] ? Math.sign(left[0] - right[0]) : left.length === 1 ? 0 : compare(left[1], right[1]);
+      if (left.fields) {
+        for (const [index, field] of left.fields.entries()) {
+          const order = compare(field, right.fields[index]);
+          if (order !== 0) return order;
+        }
+        return 0;
+      }
+      if (Number.isNaN(left) || Number.isNaN(right)) return undefined;
+      return left < right ? -1 : left > right ? 1 : 0;
+    };
+    const flags = (left, right) => {
+      const order = compare(left, right);
+      return order === undefined ? 2n : BigInt((order === 0 ? 1 : 2) + (order < 0 ? 4 : 0) + (order <= 0 ? 8 : 0) + (order > 0 ? 16 : 0) + (order >= 0 ? 32 : 0));
+    };
+    const maybe = (code) => code < 0 ? [0] : [1, code];
+    const result = (code) => code < 100 ? [0, code] : [1, code - 100];
+    const real = (code) => [0, -0, NaN][code] ?? 1;
+    const maybeReal = (code) => code < 0 ? [0] : [1, real(code)];
+    const resultReal = (code) => code < 10 ? [0, real(code)] : [1, real(code - 10)];
+    const slot = (code) => code === 0 ? [0] : [1, maybeReal(code - 2)];
+    const entry = (key, text) => ({ fields: [maybe(key), text < 100 ? [0, `x${text}`] : [1, text - 100]] });
+    const pairs = (name, codes, value) => codes.flatMap((left) => codes.map((right) => [name, [BigInt(left), BigInt(right)], flags(value(left), value(right))]));
+    const entries = [[-1, 5], [0, 5], [0, 10], [0, 100], [1, 101]];
+    const integerHash = (value) => scalarHash(0x13, value, 8);
+    const realHash = (code) => scalarHash(0x23, [0n, 0n, 0x7ff8000000000000n][code] ?? 0x3ff0000000000000n, 8);
+    const textHashX = hashBytes([...littleEndian(0x53), ...littleEndian(1), ...littleEndian(120, 2)]);
+    const texts = ["None", "Some 42", `Some ${quotedLiteral("a\n\"b\"", 0)}`, `Some ${quotedLiteral("x", 2)}`, "Ok 7", `Error ${quotedLiteral("bad", 0)}`,
+      'Some (1, "a")', "Some [1, 2]", "Some -1.5", "<Ok Some 3>", "Error 2", 'Entry { key: Some 1, value: Ok "x" }', "Filled Some 2.5"];
+    const keys = (count) => {
+      const present = [...new Set(Array.from({ length: count }, (_, i) => Math.floor((i % 4) / 2) * 2 + (i % 2)))].sort((a, b) => a - b);
+      const none = count === 0 ? -1 : Math.floor((count - 1) / 5) * 5;
+      return BigInt(Math.min(count, 5)) * 100000000n + BigInt(none + 1) * 100000n + BigInt(present.reduce((code, index) => code * 10 + index + 1, 0));
+    };
+    return {
+      cases: [
+        ...pairs("maybe_order", [-1, 0, 1, 2], maybe),
+        ...pairs("result_order", [0, 1, 100, 101], result),
+        ...pairs("maybe_real_order", [-1, 0, 1, 2, 3], maybeReal),
+        ...pairs("result_real_order", [0, 1, 2, 3, 10, 11, 12, 13], resultReal),
+        ...pairs("slot_order", [0, 1, 2, 3, 4, 5], slot),
+        ...entries.flatMap((left) => entries.map((right) => ["entry_order", [...left, ...right].map(BigInt), flags(entry(...left), entry(...right))])),
+        ...[-1n, 0n, 1n, 42n, max].map((code) => ["hash_maybe", [code], BigInt.asIntN(64, code < 0n ? unionHash(0) : unionHash(1, integerHash(code)))]),
+        ...[0n, 7n, 100n, 107n].map((code) => ["hash_result", [code], BigInt.asIntN(64, code < 100n ? unionHash(0, integerHash(code)) : unionHash(1, integerHash(code - 100n)))]),
+        ...[-1, 0, 1, 2, 3].map((code) => ["hash_maybe_real", [BigInt(code)], BigInt.asIntN(64, code < 0 ? unionHash(0) : unionHash(1, realHash(code)))]),
+        ["hash_entry", [], BigInt.asIntN(64, compositeHash(0x52, [unionHash(1, integerHash(1n)), unionHash(0, textHashX)]))],
+        ...texts.map((text, which) => ["display_value", [BigInt(which)], canonicalTextHash(text)]),
+        ...[0, 1, 3, 4, 5, 6, 1000].map((count) => ["keys", [BigInt(count)], keys(count)]),
+        ["borrowed_operands", [], 42n],
+        ["defaults", [], 42n],
+      ],
+    };
+  })(),
   json: {
     cases: [
       ["scene_hash", [], jsonTextHash(JSON.stringify({ name: "a", points: [{ x: 1, y: 0.5 }], shapes: [{ Circle: 2 }, { Rect: [1, 2.5] }, "Empty"], note: null }))],

@@ -1,6 +1,7 @@
 union Maybe<'a> =
     | None
     | Some of 'a
+    deriving (Eq, Ord, Display, Hash, Default)
 
 def MergeSources :: own Maybe<'a> -> own Maybe<'b> -> Maybe<('a * 'b)>
 fn MergeSources left right =

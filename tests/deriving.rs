@@ -231,3 +231,30 @@ fn derives_preserve_scopes_limits_and_standard_independence() {
         }
     }
 }
+
+/// B13: a field or payload of `Maybe` or `Result` uses their standard instances, so `deriving`
+/// accepts it with every class they have.
+#[test]
+fn derives_through_standard_maybe_and_result_instances() {
+    for source in [
+        "record Entry { key: Maybe<i64>, value: Result<string, i64> } deriving (Eq, Ord, Display, Hash)\nlet entry = Entry { key: Some 1, value: Ok \"x\" }\n(entry == entry, entry < entry, Display.display (ref entry), Hash.hash (ref entry))",
+        "record Settings { name: Maybe<string> } deriving (Eq, Default)\nlet settings: Settings = Default.default()\nsettings == Settings { name: None }",
+        "union Slot = Vacant | Filled of Maybe<f64> deriving (Eq, Ord, Display, Hash, Default)\nlet slot = Filled (Some 1.0)\n(slot > Vacant, Display.display (ref slot), Hash.hash (ref slot))",
+        "union Step<'a> = Done of Result<'a, string> | Next of 'a deriving (Eq, Ord, Display, Hash)\nlet step = Done (Ok 1)\nstep < Next 0",
+    ] {
+        accepts(source);
+    }
+    for (source, code) in [
+        (
+            "record Entry { key: Maybe<i64 -> i64> } deriving (Eq)",
+            "E1025",
+        ),
+        (
+            "record Entry { value: Result<i64, string> } deriving (Default)",
+            "E1025",
+        ),
+    ] {
+        let error = analyze(source).unwrap_err();
+        assert_eq!(error.code, code, "{source}\n{error:?}");
+    }
+}

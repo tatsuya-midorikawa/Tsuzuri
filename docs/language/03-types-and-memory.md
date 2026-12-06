@@ -728,6 +728,24 @@ $"[{p:>10}][{p:+}][{p:.2}][{p:*^6}]"    // [       1,2][+1,2][1,2/2][*1,2**]
 | `Maybe.to_result error value`／`Result.of_maybe error value` | `Some` を `Ok` へ、`None` を引数で指定されたエラー値 `Error` へと相互変換 |
 | `Maybe.of_result value`／`Result.to_maybe value` | `Ok` を `Some` へ変換し、`Error` のエラー情報は安全に破棄して `None` へ変換 |
 
+`Maybe<'a>` は `Eq`・`Ord`・`Display`・`Hash`・`Default`、`Result<'a, 'e>` は `Eq`・`Ord`・`Display`・`Hash` の標準インスタンスを持ちます。どちらも標準ライブラリの union 宣言に付けた `deriving` で合成され、利用者の union に対する[自動導出](#自動導出deriving)と同じ規則に従います。
+
+| クラス | `Maybe<'a>` | `Result<'a, 'e>` |
+|---|---|---|
+| `Eq` | `Eq<'a> => Eq<Maybe<'a>>`。`None == None`、`Some a == Some b` は `a == b`、ほかは `false` | `(Eq<'a>, Eq<'e>) => Eq<Result<'a, 'e>>`。同じ case どうしはペイロードの比較、違う case は `false` |
+| `Ord` | `Ord<'a> => Ord<Maybe<'a>>`。case の宣言順で `None < Some _`、`Some` どうしはペイロードの比較 | `(Ord<'a>, Ord<'e>) => Ord<Result<'a, 'e>>`。case の宣言順で `Ok _ < Error _`、同じ case どうしはペイロードの比較 |
+| `Display` | `None`、`Some 42`、`Some "text"`（ペイロードは導出の表示と同じく引用付き） | `Ok 7`、`Error "bad"` |
+| `Hash` | タグ `0x55`、case の位置、ペイロードのハッシュ（`None` は全ビット 1）を攪拌する FNV-1a | 同じ（`Ok` が位置 0、`Error` が位置 1） |
+| `Default` | `None`（`'a` に `Default` を要求しません） | なし（`Default.default()` は `E1005`） |
+
+- 浮動小数点のペイロードは要素の `Eq`・`Ord` の規則のままです。`nan = 0.0 / 0.0` として `Some nan == Some nan` は `false`（`!=` は `true`）、`Some (-0.0) == Some 0.0` は `true` で、NaN を含む同じ case どうしの `<`・`<=`・`>`・`>=` はすべて `false` です。case が違えば宣言順だけで決まり、`None < Some nan` は `true` です。`Hash` は ±0.0 を同じ値に、NaN を正の quiet NaN に正規化します。
+- union のペイロードは括弧を付けずに表示します（導出した union と同じで、`Some (Some 1)` は `Some Some 1`）。`$"{value}"` と `to_string` も同じ表示です。
+- `Maybe` や `Result` をフィールドやペイロードに持つ型の `deriving` は、これらのインスタンスを使います。`Map`・`Set` のキー（`Ord`）、`HashMap`・`HashSet` のキー（`Hash` と `Eq`）にもなります。
+- 比較演算子はほかの型と同じく被演算子を共有借用するだけで、比較の後もその値を move できます。
+- 利用者が `instance Eq<Maybe<T>>` のように同じクラスのインスタンスを書くと、標準インスタンスと重なるので `E1016` です。
+- トップレベルの結果式が `Maybe` や `Result` の値で、ペイロードが `Display` を持つなら、その表示を出力します。
+- 使わないプログラムには、これらのメソッドを生成しません。
+
 `Result.map_ref` および `bind_ref` は、借用元のエラー値を複製して返却する可能性があるため、エラー型に対して `Copy<'e>` を要求します（成功ペイロード側には Copy 制約は不要です）。
 ジェネリック union は `Maybe<&T>` や `Result<&T, E>` のように共有借用の参照をペイロードとして保持できます。
 この際、返却される実際の借用元（loan）が厳密に検証され、呼び出し側においては借用参照を内包するすべての入力引数の共通生存期間に安全にバインドされます（なお、排他借用参照をペイロードに保持することはできません）。

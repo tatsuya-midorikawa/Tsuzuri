@@ -13,14 +13,6 @@ instance Eq<'a> => EqualDefault<Box<'a>> {}
 instance Sized<string> { fn size value = value.length }
 instance Sized<'a> => Sized<Box<'a>> { fn size value = Sized.size (ref value.value) }
 
-instance Eq<'a> => Eq<Maybe<'a>> {
-    fn eq left right =
-        match left with
-        | None -> (match right with | None -> true | Some _ -> false)
-        | Some value -> (match right with | Some other -> Eq.eq value other | None -> false)
-    fn ne left right = !(Eq.eq left right)
-}
-
 export def optional_values :: i64
 fn optional_values =
     let left = Some (Box { value: "a" + "bc" })

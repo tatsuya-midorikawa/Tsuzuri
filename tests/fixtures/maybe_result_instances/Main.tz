@@ -1,0 +1,132 @@
+// B13: the standard Eq, Ord, Display and Hash instances of Maybe and Result, and Default of Maybe.
+// They follow the rules of `deriving` (A07): cases compare in declaration order (None < Some,
+// Ok < Error), payloads by their own instances.
+
+record Entry { key: Maybe<i64>, value: Result<string, i64> } deriving (Eq, Ord, Display, Hash)
+union Slot = Vacant | Filled of Maybe<f64> deriving (Eq, Ord, Display, Hash, Default)
+
+def flags :: Ord<'a> => own 'a -> own 'a -> i64
+fn flags left right =
+    (if left == right then 1 else 0) + (if left != right then 2 else 0) +
+    (if left < right then 4 else 0) + (if left <= right then 8 else 0) +
+    (if left > right then 16 else 0) + (if left >= right then 32 else 0)
+
+// -1 is None, any other code is Some code.
+def maybe_of :: own i64 -> Maybe<i64>
+fn maybe_of code = if code < 0 then Maybe.None else Maybe.Some code
+
+// A code below 100 is Ok code, any other is Error (code - 100).
+def result_of :: own i64 -> Result<i64, i64>
+fn result_of code = if code < 100 then Result.Ok code else Result.Error (code - 100)
+
+// 0 is 0.0, 1 is -0.0, 2 is NaN, any other is 1.0.
+def real :: own i64 -> f64
+fn real code =
+    match code with
+    | 0 -> 0.0
+    | 1 -> -0.0
+    | 2 -> 0.0 / 0.0
+    | _ -> 1.0
+
+def maybe_real :: own i64 -> Maybe<f64>
+fn maybe_real code = if code < 0 then Maybe.None else Maybe.Some (real code)
+
+// A code below 10 is Ok (real code), any other is Error (real (code - 10)).
+def result_real :: own i64 -> Result<f64, f64>
+fn result_real code = if code < 10 then Result.Ok (real code) else Result.Error (real (code - 10))
+
+// 0 is Vacant, 1 is Filled None, any other is Filled (Some (real (code - 2))).
+def slot_of :: own i64 -> Slot
+fn slot_of code = if code == 0 then Slot.Vacant else Slot.Filled (maybe_real (code - 2))
+
+export def maybe_order :: own i64 -> own i64 -> i64
+fn maybe_order left right = flags (maybe_of left) (maybe_of right)
+
+export def result_order :: own i64 -> own i64 -> i64
+fn result_order left right = flags (result_of left) (result_of right)
+
+export def maybe_real_order :: own i64 -> own i64 -> i64
+fn maybe_real_order left right = flags (maybe_real left) (maybe_real right)
+
+export def result_real_order :: own i64 -> own i64 -> i64
+fn result_real_order left right = flags (result_real left) (result_real right)
+
+export def slot_order :: own i64 -> own i64 -> i64
+fn slot_order left right = flags (slot_of left) (slot_of right)
+
+// The key is maybe_of key, the value Ok "x" for a text below 100 and Error (text - 100) otherwise.
+export def entry_order :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn entry_order left_key left_text right_key right_text =
+    let entry = \key text -> Entry { key: maybe_of key, value: if text < 100 then Result.Ok ("x" + to_string text) else Result.Error (text - 100) }
+    flags (entry left_key left_text) (entry right_key right_text)
+
+export def hash_maybe :: own i64 -> i64
+fn hash_maybe code =
+    let value = maybe_of code
+    Hash.hash (ref value) as i64
+
+export def hash_result :: own i64 -> i64
+fn hash_result code =
+    let value = result_of code
+    Hash.hash (ref value) as i64
+
+export def hash_maybe_real :: own i64 -> i64
+fn hash_maybe_real code =
+    let value = maybe_real code
+    Hash.hash (ref value) as i64
+
+export def hash_entry :: i64
+fn hash_entry =
+    let value = Entry { key: Maybe.Some 1, value: Result.Ok "x" }
+    Hash.hash (ref value) as i64
+
+export def display_value :: own i64 -> i64
+fn display_value which =
+    let text = match which with
+        | 0 -> { let value: Maybe<i64> = Maybe.None; Display.display (ref value) }
+        | 1 -> { let value = Maybe.Some 42; Display.display (ref value) }
+        | 2 -> { let value = Maybe.Some "a\n\"b\""; Display.display (ref value) }
+        | 3 -> { let value = Maybe.Some 'x'; Display.display (ref value) }
+        | 4 -> { let value: Result<i64, string> = Result.Ok 7; Display.display (ref value) }
+        | 5 -> { let value: Result<i64, string> = Result.Error "bad"; Display.display (ref value) }
+        | 6 -> { let value = Maybe.Some (1, "a"); Display.display (ref value) }
+        | 7 -> { let value = Maybe.Some [1, 2]; Display.display (ref value) }
+        | 8 -> { let value = Maybe.Some (-1.5); Display.display (ref value) }
+        | 9 -> { let value: Result<Maybe<i64>, string> = Result.Ok (Maybe.Some 3); $"<{value}>" }
+        | 10 -> { let value: Result<i64, i64> = Result.Error 2; to_string value }
+        | 11 -> { let value = Entry { key: Maybe.Some 1, value: Result.Ok "x" }; Display.display (ref value) }
+        | _ -> { let value = Slot.Filled (Maybe.Some 2.5); Display.display (ref value) }
+    Hash.hash (ref text) as i64
+
+// HashMap keys of Maybe<i64> (Hash, Eq) and Map keys of Result<i64, i64> (Ord): `count` inserts of
+// maybe_of (i % 5 - 1) and result_of of 0, 1, 100, 101 by i % 4, each with the value i.
+export def keys :: own i64 -> i64
+fn keys count =
+    let mut hashed: HashMap<Maybe<i64>, i64> = HashMap.empty()
+    let mut ordered: Map<Result<i64, i64>, i64> = Map.empty()
+    for i in new [i64](count, \i -> i) do
+        hashed = HashMap.insert (maybe_of (i % 5 - 1)) i hashed
+        ordered = Map.insert (result_of ((i % 2) + (i % 4 / 2) * 100)) i ordered
+    let mut code = 0
+    for key in Map.keys (ref ordered) do
+        code = code * 10 + (match key with | Result.Ok n -> n + 1 | Result.Error n -> n + 3)
+    let none = Maybe.default_value (-1) (HashMap.get Maybe.None (ref hashed))
+    HashMap.length (ref hashed) * 100000000 + (none + 1) * 100000 + code
+
+// The operators borrow their operands: an owned payload is still there to move after the comparison.
+export def borrowed_operands :: i64
+fn borrowed_operands =
+    let text = Maybe.Some ("a" + "b")
+    let same = text == Maybe.Some "ab"
+    let failed: Result<string, string> = Result.Error ("ba" + "d")
+    let ordered = failed > Result.Ok "zzz"
+    let moved = text
+    (if same && ordered then 37 else 0) + (Maybe.get moved).length + (Result.get_error failed).length
+
+// Default of Maybe is None and needs no Default of the payload (a function type has none).
+export def defaults :: i64
+fn defaults =
+    let text: Maybe<string> = Default.default()
+    let callback: Maybe<i64 -> i64> = Default.default()
+    let slot: Slot = Default.default()
+    if Maybe.is_none (ref text) && Maybe.is_none (ref callback) && slot == Slot.Vacant then 42 else 0
