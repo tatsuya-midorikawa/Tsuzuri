@@ -1,10 +1,12 @@
 name: Tsuzuri CI
 
 # The gate of a pull request, split into parallel Linux jobs:
-#   lint         formatting, lints, a type check of the other four supported platforms, and the platform contracts;
-#   build-tests  compiles the consolidated Rust test binaries once into a `cargo nextest` archive (.tar.zst);
-#   rust (1..4)  executes the four slices of the archived Rust test binaries in parallel without recompiling;
-#   suites       the end-to-end suites that a compiler change breaks most often, run on the dev binary.
+#   lint          formatting, lints, a type check of the other four supported platforms, and the platform contracts;
+#   build-tests   compiles the dev compiler (`target/debug/tsuzuri`) and the consolidated Rust test binaries once into
+#                 a `cargo nextest` archive (.tar.zst);
+#   rust (1..8)   executes the eight slices of the archived Rust test binaries in parallel without recompiling;
+#   suites (1..2) executes the two balanced groups of core end-to-end suites in parallel on the dev binary from
+#                 `build-tests` without recompiling.
 # targets.yml, windows.yml and vscode.yml are the host matrices: they run after every merge to main and, on a pull request,
 # with their dedicated scope label (`ci:targets`, `ci:windows`, `ci:vscode`) or the umbrella label `ci:full`.
 
@@ -69,13 +71,22 @@ jobs:
       - name: cargo-nextest
         if: steps.nextest.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-nextest --version 0.9.148
-      - name: Archive Rust test binaries
-        run: cargo nextest archive --locked --workspace --archive-file target/nextest-ci.tar.zst
+      - name: Archive Rust test binaries and dev compiler
+        run: |
+          cargo nextest archive --locked --workspace --archive-file target/nextest-ci.tar.zst
+          cargo build --locked --bin tsuzuri
       - uses: actions/upload-artifact@v7
         with:
           name: nextest-ci-archive
           path: target/nextest-ci.tar.zst
           compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tsuzuri-ci-bin
+          path: target/debug/tsuzuri
+          compression-level: 6
           retention-days: 1
           if-no-files-found: error
 
@@ -86,8 +97,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4]
-        slices: [4]
+        slice: [1, 2, 3, 4, 5, 6, 7, 8]
+        slices: [8]
     timeout-minutes: 60
     env:
       TSUZURI_CLANG: /usr/lib/llvm-21/bin/clang
@@ -108,12 +119,11 @@ jobs:
         run: cargo install --locked cargo-nextest --version 0.9.148
       - name: LLVM on Linux
         run: |
-          sudo -n apt-get update
-          sudo -n apt-get install -y ca-certificates wget gnupg patchelf
+          command -v wget >/dev/null && command -v gpg >/dev/null || (sudo -n apt-get update && sudo -n apt-get install -y ca-certificates wget gnupg)
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo -n tee /usr/share/keyrings/llvm.gpg >/dev/null
           printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' | sudo -n tee /etc/apt/sources.list.d/llvm21.list >/dev/null
           sudo -n apt-get update
-          sudo -n apt-get install -y clang-21 lld-21 lldb-21 llvm-21 libclang-rt-21-dev
+          sudo -n apt-get install -y ca-certificates patchelf clang-21 lld-21 lldb-21 llvm-21 libclang-rt-21-dev
       - uses: actions/download-artifact@v7
         with:
           name: nextest-ci-archive
@@ -123,19 +133,10 @@ jobs:
           RUST_MIN_STACK: "4194304"
         run: cargo nextest run --archive-file target/nextest-ci.tar.zst --extract-to . --extract-overwrite --workspace-remap . --profile ci --partition slice:${{ matrix.slice }}/${{ matrix.slices }}
 
-  checks:
-    name: ${{ matrix.group }}
+  lint:
+    name: lint
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: lint
-          - group: suites
     timeout-minutes: 60
-    env:
-      TSUZURI_CLANG: /usr/lib/llvm-21/bin/clang
-      TSUZURI_WASM_LD: /usr/lib/llvm-21/bin/wasm-ld
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -145,7 +146,7 @@ jobs:
         with:
           components: rustfmt, clippy
           targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, aarch64-unknown-linux-gnu, aarch64-apple-darwin
-      # lint also fetches the crates of the other four platforms; cache external crate/workspace build artifacts per group.
+      # lint also fetches the crates of the other four platforms; cache external crate/workspace build artifacts.
       - uses: actions/cache@v6
         with:
           path: |
@@ -158,44 +159,62 @@ jobs:
             !target/debug/deps/suite_*
             !target/debug/deps/fast_backend*
             !target/debug/deps/tsuzuri-*
-          key: ci-${{ runner.os }}-${{ runner.arch }}-${{ matrix.group }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: ci-${{ runner.os }}-${{ runner.arch }}-${{ matrix.group }}-
-      # LLVM 21 as in targets.yml: the system Clang that builds the programs of the tests. lint compiles no program.
-      - name: LLVM on Linux
-        if: matrix.group != 'lint'
-        run: |
-          sudo -n apt-get update
-          sudo -n apt-get install -y ca-certificates wget gnupg patchelf
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo -n tee /usr/share/keyrings/llvm.gpg >/dev/null
-          printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' | sudo -n tee /etc/apt/sources.list.d/llvm21.list >/dev/null
-          sudo -n apt-get update
-          sudo -n apt-get install -y clang-21 lld-21 lldb-21 llvm-21 libclang-rt-21-dev
+          key: ci-${{ runner.os }}-${{ runner.arch }}-lint-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: ci-${{ runner.os }}-${{ runner.arch }}-lint-
       - name: Format
-        if: matrix.group == 'lint'
         run: cargo fmt --all -- --check
       - name: Clippy
-        if: ${{ !cancelled() && matrix.group == 'lint' }}
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Linux x64 is checked by Clippy above; the other four platforms are compiled here, not run.
       - name: Type check of all supported platforms
-        if: ${{ !cancelled() && matrix.group == 'lint' }}
+        if: ${{ !cancelled() }}
         run: |
           cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc
           cargo check --locked --workspace --all-targets --target aarch64-pc-windows-msvc
           cargo check --locked --workspace --all-targets --target aarch64-unknown-linux-gnu
           cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
       - name: Supported platform and distribution contracts
-        if: ${{ !cancelled() && matrix.group == 'lint' }}
+        if: ${{ !cancelled() }}
         run: node tests/platforms.mjs
-      - name: Dev binary
+
+  suites:
+    name: suites (${{ matrix.slice }}/2)
+    needs: build-tests
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2]
+    timeout-minutes: 60
+    env:
+      TSUZURI_CLANG: /usr/lib/llvm-21/bin/clang
+      TSUZURI_WASM_LD: /usr/lib/llvm-21/bin/wasm-ld
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # LLVM 21 as in targets.yml: the system Clang that builds the programs of the tests.
+      - name: LLVM on Linux
+        run: |
+          command -v wget >/dev/null && command -v gpg >/dev/null || (sudo -n apt-get update && sudo -n apt-get install -y ca-certificates wget gnupg)
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo -n tee /usr/share/keyrings/llvm.gpg >/dev/null
+          printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' | sudo -n tee /etc/apt/sources.list.d/llvm21.list >/dev/null
+          sudo -n apt-get update
+          sudo -n apt-get install -y ca-certificates patchelf clang-21 lld-21 lldb-21 llvm-21 libclang-rt-21-dev
+      - uses: actions/download-artifact@v7
+        with:
+          name: tsuzuri-ci-bin
+          path: target/debug
+      - name: Restore compiler executable permission
         id: build
-        if: ${{ !cancelled() && matrix.group == 'suites' }}
-        run: cargo build --locked
+        run: chmod +x target/debug/tsuzuri
       - name: Slot script
-        if: ${{ !cancelled() && matrix.group == 'suites' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: node tests/slot.mjs
       - name: LLDB collection views and stepping
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         env:
           TSUZURI_LLDB: /usr/lib/llvm-21/bin/lldb
           TMPDIR: ${{ github.workspace }}/target/scratch/debugger/tmp
@@ -203,31 +222,28 @@ jobs:
           TSUZURI_CACHE_DIR: ${{ github.workspace }}/target/scratch/debugger/cache
         run: |
           mkdir -p "$TMPDIR"
-          node scripts/slot.mjs -- node tests/debugger.mjs target/debug/tsuzuri
-      - name: End-to-end compiler tests (e2e)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/e2e.mjs target/debug/tsuzuri
+          node tests/debugger.mjs target/debug/tsuzuri
       - name: Tensor files (NC11)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: |
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri tensor_codec
-          node scripts/slot.mjs -- node tests/tensor_io.mjs target/debug/tsuzuri
+          node tests/features.mjs target/debug/tsuzuri tensor_codec
+          node tests/tensor_io.mjs target/debug/tsuzuri
       - name: Numeric libraries (NC09, NC10)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: |
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri fft
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri polynomial
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri random
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri random_tensor
+          node tests/features.mjs target/debug/tsuzuri fft
+          node tests/features.mjs target/debug/tsuzuri polynomial
+          node tests/features.mjs target/debug/tsuzuri random
+          node tests/features.mjs target/debug/tsuzuri random_tensor
       - name: Ordered containers
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         env:
           TMPDIR: ${{ github.workspace }}/target/scratch/debugger/tmp
           TSUZURI_CACHE_DIR: ${{ github.workspace }}/target/scratch/debugger/cache
         run: |
           mkdir -p "$TMPDIR"
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri map_set
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri map_set_chunks
+          node tests/features.mjs target/debug/tsuzuri map_set
+          node tests/features.mjs target/debug/tsuzuri map_set_chunks
       # TZ02: tzroutine { } and Routine, end to end, and the exports of tests/fixtures/tzroutine with live == 0. TZ03: Channel
       # between tzroutines and threads at 1 and 4 Ps (native), and the one-thread Channel of the default WebAssembly target.
       # TZ04: select, the same two ways. TZ05: the timers (native). TZ06: the sync types, at 1 and 4 Ps and on the one
@@ -237,41 +253,44 @@ jobs:
       # tzroutine.mjs runs tests/fixtures/preemption with 1 and 4 Ps (the checks of Phase 1 and the SIGURG stops of Phase 2;
       # counts, never times).
       - name: tzroutine, Channel, select, timers, sync, Context and Parallel (TZ02 to TZ07, TZ09 to TZ11)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 1 && steps.build.outcome == 'success' }}
         run: |
-          node scripts/slot.mjs -- node tests/tzroutine.mjs target/debug/tsuzuri
-          node scripts/slot.mjs -- node tests/tzroutine_wasm.mjs target/debug/tsuzuri
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri tzroutine
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri tzroutine_values
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri channel
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri channel_single
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri select
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri select_single
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri timers
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri sync_types
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri sync_single
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri context
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri job
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri parallel_scheduler
+          node tests/tzroutine.mjs target/debug/tsuzuri
+          node tests/tzroutine_wasm.mjs target/debug/tsuzuri
+          node tests/features.mjs target/debug/tsuzuri tzroutine
+          node tests/features.mjs target/debug/tsuzuri tzroutine_values
+          node tests/features.mjs target/debug/tsuzuri channel
+          node tests/features.mjs target/debug/tsuzuri channel_single
+          node tests/features.mjs target/debug/tsuzuri select
+          node tests/features.mjs target/debug/tsuzuri select_single
+          node tests/features.mjs target/debug/tsuzuri timers
+          node tests/features.mjs target/debug/tsuzuri sync_types
+          node tests/features.mjs target/debug/tsuzuri sync_single
+          node tests/features.mjs target/debug/tsuzuri context
+          node tests/features.mjs target/debug/tsuzuri job
+          node tests/features.mjs target/debug/tsuzuri parallel_scheduler
+      - name: End-to-end compiler tests (e2e)
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
+        run: node tests/e2e.mjs target/debug/tsuzuri
       - name: Decimal BID fast path, fixed-point, and rational primitives (D15, D16, D17)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: |
-          node scripts/slot.mjs -- node tests/decimal_fast_path.mjs target/debug/tsuzuri
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri fixed_point
-          node scripts/slot.mjs -- node tests/fixed_point.mjs target/debug/tsuzuri
-          node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri rational
-          node scripts/slot.mjs -- node tests/rational.mjs target/debug/tsuzuri
+          node tests/decimal_fast_path.mjs target/debug/tsuzuri
+          node tests/features.mjs target/debug/tsuzuri fixed_point
+          node tests/fixed_point.mjs target/debug/tsuzuri
+          node tests/features.mjs target/debug/tsuzuri rational
+          node tests/rational.mjs target/debug/tsuzuri
       - name: Primitive types
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: node tests/primitives.mjs target/debug/tsuzuri
       - name: Examples
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: node tests/examples.mjs target/debug/tsuzuri
       - name: Control flow and ownership cleanup
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: node tests/control.mjs target/debug/tsuzuri
       - name: FFI extensions
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: |
           node tests/ffi_extensions.mjs target/debug/tsuzuri
           node tests/blas_lapack.mjs target/debug/tsuzuri
@@ -281,8 +300,8 @@ jobs:
           node tests/com_interfaces.mjs target/debug/tsuzuri
           node tests/com_objects.mjs target/debug/tsuzuri
       - name: Computation expressions
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: node tests/computations.mjs target/debug/tsuzuri
       - name: JSON conformance
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}
         run: node tests/json.mjs target/debug/tsuzuri

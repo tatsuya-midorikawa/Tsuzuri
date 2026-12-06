@@ -35,8 +35,12 @@ comparisons and their limitations are in `docs/benchmarks.md`.
   `_features/GUIDE.md` only for the sections the ticket cites.
   `_features/_completed/` and `_perfs/_completed/` are history that `.ignore` keeps out of searches; name the directory
   to search it (`rg E1005 _features/_completed`).
-- One ticket or fix per branch and per pull request. Commit on your branch as you go; never commit to or push `main`.
-  Push the branch when CI should see it, and no more often than that: a push cancels the running jobs of the PR.
+- One ticket or fix per branch and per pull request by default; when landing multiple independent tickets in one
+  session, a batch-train pull request carrying one self-contained commit per ticket (`node scripts/repo-kb.mjs train`,
+  see CI below) is also supported. Commit on your branch as you go; never commit to or push `main`. Push the branch when
+  CI should see it, and no more often than that: a push cancels the running jobs of the PR. Reuse persistent worktree
+  directories (`git checkout -B <branch> origin/main`) instead of deleting and recreating worktrees so `target/` stays
+  warm across tickets.
 - Sessions in several worktrees share one machine. Wrap heavy commands in `node scripts/slot.mjs --` (for example
   `node scripts/slot.mjs -- cargo nextest run --locked --workspace`): it waits for one of the shared slots. Run a linux/amd64
   container only to check a change that needs one; CI has native x86-64 Linux.
@@ -107,16 +111,20 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 
 ## CI
 
-- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing a `cargo nextest` archive, parallel `rust` test slices, and `suites` with the core end-to-end suites) and `docs.yml` when it changes
+- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive, 8 parallel `rust` test slices, and 2 parallel `suites` groups reusing that dev binary) and `docs.yml` when it changes
   `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
   on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts).
 - Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
-  1. Complete implementation, local T2 verification, a passing `node scripts/check-pr-ready.mjs`, and a self-review pass before opening a pull request; keep one ticket or fix per pull request.
+  1. Complete implementation, local T2 verification, a passing `node scripts/check-pr-ready.mjs`, and a self-review pass before opening a pull request; keep one ticket or fix per pull request (or one self-contained commit per ticket in a batch-train pull request).
   2. Push initial PR commits and review-fix commits with `[skip ci]` while resolving `copilot-pull-request-reviewer` feedback so GitHub Actions workflows do not run repeatedly during review rounds.
      Settle the review within three rounds. Fix a finding that shows a specification violation, a real defect or a regression risk (the kinds `.github/copilot-instructions.md` lists), in one batch per round. Decline a speculative or defensive request outside the ticket (a guard for a path a constant, a type or an earlier check already bounds; a rewrite of unchanged code) with a reply that states the reason, and resolve the thread. Do not add code only to quiet a comment: new code draws new comments. A valid finding of the third round is fixed before CI, without requesting a fourth round.
   3. Once all review comments are resolved, push one trigger commit without `[skip ci]` (and apply only the needed `ci:*` label) to execute GitHub Actions workflows.
   4. Never push trivial or cosmetic commits while a CI run is in progress: let active workflows finish so all platform failures surface in one batch, then push a single combined fix.
-  5. Squash-merge with `gh pr merge <number> --squash`. The repository takes the title and the description of the pull request as the message of the commit (`squash_merge_commit_title: PR_TITLE`, `squash_merge_commit_message: PR_BODY`), so keep `[skip ci]` out of both, and out of a message you pass with `--subject` or `--body`: a `[skip ci]` anywhere in the message of the commit on `main` stops every `push` workflow of that merge (G54). Then read `gh run list --commit <sha>`: when no run started, start each workflow whose `paths` the merge touches with `gh workflow run <file> --ref main`.
+  5. Squash-merge a single-ticket PR with `gh pr merge <number> --squash` (merge a multi-ticket batch-train PR with `gh pr merge <number> --rebase` or `--merge` instead so per-ticket commits remain individually bisectable and revertible while starting only one post-merge run on `main`). The repository takes the title and the description of the pull request as the message of a squash commit (`squash_merge_commit_title: PR_TITLE`, `squash_merge_commit_message: PR_BODY`), and `--rebase` keeps the commit messages of the branch, so keep `[skip ci]` out of the PR title, PR description, and final branch commits: a `[skip ci]` anywhere in the head commit message on `main` stops every `push` workflow of that merge (G54). Then read `gh run list --commit <sha>`: when no run started, start each workflow whose `paths` the merge touches with `gh workflow run <file> --ref main`.
+- **Batch-train pull requests (G70)** — when completing several independent tickets together to avoid N serial CI waits and N × 30 post-merge jobs on `main`:
+  1. Plan with `node scripts/repo-kb.mjs train --limit <N> --lanes <K> [--no-macos] [--open-prs] [--exclude <ID,...>]`: it selects ready `todo` tickets, prioritizes matching `ci.yml`-only scope within equal priority, and partitions them into file-disjoint connected-component lanes so overlapping files stay sequential in one warm worktree while disjoint lanes can run in parallel without merge conflicts.
+  2. Defer shared synthesis hotspots (`docs/language.md`, `docs/architecture.md`, `docs/benchmarks.md`, `_features/README.md`, `_perfs/README.md`) out of parallel lanes: edit chapter sources (`docs/language/*.md`, `docs/architecture/*.md`, `std/tensor/*.part`) and move each completed ticket to `_completed/` per commit, then run `node scripts/gen-docs.mjs`, ledger updates, and `node scripts/repo-kb.mjs build` once on the integrated train branch.
+  3. Optionally stack intermediate `[skip ci]` review PRs (`base: main <- train/wave-1`, then `base: train/wave-1 <- train/all` with `[skip ci]`) so each Copilot review inspects only its wave's diff; once reviews settle, retarget `gh pr edit <all> --base main` and close intermediate review PRs **before** pushing the CI trigger commit without `[skip ci]`, so `pull_request` `paths` filters evaluate the full `main...train/all` diff across all waves. Merge `train/all` with `--rebase` or `--merge`. If a single ticket causes a deep CI failure, eject its commit from the train (`git rebase --onto`) rather than blocking the healthy commits.
 - Read CI yourself: `gh run list --branch <branch>`, `gh run watch <id> --exit-status`, `gh run view <id> --log-failed`.
   Do not ask a person to paste logs. A red job is blocking. Read `.github/instructions/ci.instructions.md` (the Windows,
   toolchain-bundle and VS Code lessons; it also applies when you edit workflows, `scripts/toolchain/`, `vsc/`,
@@ -156,6 +164,6 @@ ticket sections, cited decisions, public symbols, test commands, and GUIDE-LITE.
 `[shortened` or `[omitted` line names the command for retrieving the missing text, for example
 `node scripts/repo-kb.mjs section G22 spec`.
 
-Other lookups: `ticket <ID>`, `decision D-45`, `files <path>`, `diag E1012`, `search <words>`.
+Other lookups: `ticket <ID>`, `decision D-45`, `files <path>`, `diag E1012`, `search <words>`, `train` (conflict-free batch-train lane planner).
 The index under `target/repo-kb/` is refreshed when inputs change. Report contradictions rather
 than improvising; `node scripts/check-guide-lite.mjs` detects stale references.

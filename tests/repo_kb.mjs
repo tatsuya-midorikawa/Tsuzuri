@@ -16,6 +16,7 @@ import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
 import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
+import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -837,6 +838,193 @@ test('command_recovery_returns_complete_generated_list', () => {
     assert.match(text, /cargo test --locked --test alpha/);
     assert.match(text, /node tests\/features\.mjs target\/debug\/tsuzuri storage/);
 });
+
+test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () => {
+    const mk = (id, opts = {}) => ({
+        id,
+        title: opts.title ?? `${id}: feature`,
+        path: opts.path ?? `_features/${id}-item.md`,
+        completed: opts.completed ?? false,
+        state: opts.state ?? (opts.completed ? 'done' : 'todo'),
+        priority: opts.priority ?? 'P1',
+        size: opts.size ?? 'M',
+        deps: opts.deps ?? [],
+        files: (opts.files ?? []).map(path => ({ path, exists: true })),
+        refs: { files: opts.refFiles ?? [] },
+    });
+    const kb = {
+        tickets: [
+            mk('D01', { completed: true, files: ['src/shared_done.rs'] }),
+            mk('A01', { size: 'S', files: ['src/builtins.rs', 'docs/language.md', '_features/README.md'], deps: [{ id: 'A02', weak: true }] }),
+            mk('A02', { size: 'M', files: ['src/builtins.rs', 'tests/arrays.rs'] }),
+            mk('B01', { size: 'S', files: ['src/parser.rs', 'docs/language.md', 'tests/parser.rs'] }),
+            mk('C01', { size: 'S', files: ['src/shared_done.rs', 'src/kg/index.rs'] }),
+            mk('F16', { size: 'S', files: ['src/simd_lane.rs'] }),
+            mk('W99', { size: 'S', files: ['src/w99.rs'] }),
+            mk('E01', { size: 'S', files: ['src/runtime/net.c'] }),
+            mk('M01', { size: 'S', files: ['src/objc.rs'] }),
+            mk('G01', { size: 'S', title: 'G01: darwin-arm64 runner flake', files: ['tests/flake.rs'] }),
+            mk('X01', { size: 'S', files: ['src/in_flight.rs'] }),
+            mk('X02', { size: 'S', files: ['src/in_flight.rs', 'src/other.rs'] }),
+            mk('Y01', { size: 'S', files: ['src/pr_locked.rs'] }),
+            mk('Z01', { size: 'S', deps: [{ id: 'A01', weak: false }], files: ['src/unmet.rs'] }),
+        ],
+        tests: [
+            { kind: 'rust_test', path: 'tests/arrays.rs', command: 'cargo test --locked --test suite_stdlib arrays::' },
+            { kind: 'rust_test', path: 'tests/parser.rs', command: 'cargo test --locked --test suite_frontend parser::' },
+        ],
+    };
+    const plan = planTrain(kb, {
+        limit: 5,
+        lanes: 3,
+        excludeIds: ['d01', 'x01'],
+        noMacos: true,
+        openPrs: [
+            { number: 10, title: 'feat: f16 cast work', headRefName: 'fix/f16-cast', files: [{ path: 'src/pr_locked.rs' }, { path: 'docs/language.md' }] },
+            { number: 11, title: 'feat: wip', headRefName: 'feat/w99-branch', files: [] },
+        ],
+    });
+    // A01, B01, C01, F16, A02 are P1 with empty ciLabels; lowercase f16 does NOT falsely exclude ticket F16, whereas feat/w99-branch excludes W99.
+    assert.deepEqual(plan.selected.map(t => t.id), ['A01', 'B01', 'C01', 'F16', 'A02']);
+    assert.deepEqual(plan.ciLabels, []);
+    assert.equal(plan.lanes.length, 3);
+    // A01 weakly depends on A02 and shares src/builtins.rs -> same lane, ordered A02 -> A01; docs/language.md does NOT merge B01 into that lane.
+    const builtinLane = plan.lanes.find(l => l.ticketIds.includes('A01'));
+    assert.deepEqual(builtinLane.ticketIds, ['A02', 'A01']);
+    assert.deepEqual(builtinLane.suites, ['suite_stdlib']);
+    assert.ok(plan.deferredHotspots.includes('docs/language.md'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'X02' && s.reason === 'file_conflict_with_excluded'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'Y01' && s.reason === 'file_conflict_with_excluded'));
+    assert.ok(plan.excluded.skipped.some(s => s.id === 'Z01' && s.reason === 'unmet_deps:A01'));
+    assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'M01')), true);
+    assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'G01')), true);
+    assert.deepEqual(ciLabelsForFiles(['src/runtime/net.c', 'vsc/src/extension.ts']), ['ci:full']);
+
+    // Real repository invariant: assigned lanes never overlap on any code file.
+    const realPlan = planTrain(real(), { limit: 10, lanes: 3, noMacos: true });
+    for (let i = 0; i < realPlan.lanes.length; i++) {
+        for (let j = i + 1; j < realPlan.lanes.length; j++) {
+            for (const fa of realPlan.lanes[i].codeFiles) {
+                for (const fb of realPlan.lanes[j].codeFiles) {
+                    assert.equal(pathsOverlap(fa, fb), false, `lane overlap between ${fa} and ${fb}`);
+                }
+            }
+        }
+    }
+    assert.match(trainText(realPlan), /^=== TRAIN PLAN /);
+});
+
+test('train_shared_gates_glob_directories_and_paginated_prs', () => {
+    // Shared cross-platform paths and bare/slash directories classify all required gates.
+    for (const shared of ['scripts/toolchain/bundle.mjs', 'scripts/toolchain/', 'scripts/toolchain', 'src/runtime/net.c', 'src/runtime/', 'src/runtime', 'src/cache.rs']) {
+        assert.deepEqual(ciLabelsForFiles([shared]), ['ci:full'], shared);
+    }
+    for (const vscPath of ['vsc/', 'vsc', 'vsc/src/extension.ts', '.github/workflows/vscode.yml']) {
+        assert.deepEqual(ciLabelsForFiles([vscPath]), ['ci:vscode'], vscPath);
+    }
+    for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml']) {
+        assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
+    }
+    for (const winPath of ['tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
+        assert.deepEqual(ciLabelsForFiles([winPath]), ['ci:windows'], winPath);
+    }
+    assert.deepEqual(ciLabelsForFiles(['tests/tzroutine_runtime.c']), ['ci:targets']);
+    const g68 = real().tickets.find(t => t.id === 'G68');
+    if (g68) assert.ok(ciLabelsForTicket(g68, ['tests/tzroutine_runtime.c', 'tests/tzroutine_runtime.mjs']).includes('ci:targets'));
+    const allPlatformPlan = planTrain(real(), { limit: 30, lanes: 3, noMacos: false });
+    const plannedG68 = allPlatformPlan.selected.find(t => t.id === 'G68');
+    if (plannedG68) assert.ok(plannedG68.ciLabels.includes('ci:targets'));
+    assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', 'spec/r.md', 'tests/windows.mjs']), ['ci:full']);
+
+    // Glob vs directory and glob vs glob segment intersection.
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/ownership/'), true);
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/ownership'), true);
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/check.rs'), false);
+    assert.equal(pathsOverlap('src/*.rs', 'src/ownership/new.rs'), false);
+    assert.equal(pathsOverlap('src/*_check.rs', 'src/type_*.rs'), true);
+    assert.equal(pathsOverlap('src/*_a.rs', 'src/*_b.rs'), false);
+
+    // Glob that can hit src/runtime/new.rs conservatively gets ci:full, whereas src/check/*/new.rs gets [].
+    assert.deepEqual(ciLabelsForFiles(['src/*/new.rs']), ['ci:full']);
+    assert.deepEqual(ciLabelsForFiles(['src/check/*/new.rs']), []);
+
+    const mk = (id, files) => ({
+        id, title: `${id}: item`, path: `_features/${id}-item.md`, completed: false, state: 'todo',
+        priority: 'P1', size: 'S', deps: [], files: files.map(path => ({ path, exists: true })), refs: { files: [] },
+    });
+    const kb = {
+        tickets: [
+            mk('A01', ['src/check/*/new.rs']),
+            mk('A02', ['src/check/ownership/']),
+            mk('V01', ['vsc/src/ext.ts']),
+            mk('R01', ['src/runtime/os.c']),
+            mk('P35', ['src/page_two_pr.rs']),
+        ],
+        tests: [],
+    };
+    // A01 and A02 overlap via src/check/ownership/new.rs -> grouped into one lane; V01 (1 gate) ranks before R01 (ci:full = 3 gates).
+    const grouped = planTrain(kb, { limit: 4, lanes: 3 });
+    assert.deepEqual(grouped.selected.map(t => t.id), ['A01', 'A02', 'P35', 'V01']);
+    const aLane = grouped.lanes.find(l => l.ticketIds.includes('A01'));
+    assert.deepEqual(aLane.ticketIds, ['A01', 'A02']);
+    // Excluding glob or noncanonical dot-segment relative paths excludes matching tickets.
+    const excludedDir = planTrain(kb, { limit: 5, lanes: 2, excludeFiles: ['src/check/*/new.rs'] });
+    assert.ok(!excludedDir.selected.some(t => t.id === 'A01' || t.id === 'A02'));
+    for (const noncanon of ['src/./page_two_pr.rs', 'src/check/../page_two_pr.rs']) {
+        const excludedNoncanon = planTrain(kb, { limit: 5, lanes: 2, excludeFiles: [noncanon] });
+        assert.ok(excludedNoncanon.excluded.skipped.some(s => s.id === 'P35' && s.reason === 'file_conflict_with_excluded'), noncanon);
+    }
+
+    // Paginated open PR retrieval (> 30 PRs, > 100 files, and renamed previous_filename).
+    const calls = [];
+    const prs = fetchOpenPrs('/repo', (args) => {
+        calls.push(args.join(' '));
+        if (args[2].includes('/pulls?state=open')) {
+            return Array.from({ length: 35 }, (_, idx) => JSON.stringify({
+                number: idx + 1, title: `PR ${idx + 1}`, headRefName: idx === 34 ? 'feat/p35-late-page' : `feat/other-${idx + 1}`,
+            })).join('\n') + '\n';
+        }
+        if (args[2].endsWith('/pulls/35/files?per_page=100')) {
+            return Array.from({ length: 105 }, (_, idx) => idx === 104 ? 'src/renamed_new.rs\nsrc/check/ownership/deep.rs' : `src/u_${idx}.rs`).join('\n') + '\n';
+        }
+        return '';
+    });
+    assert.equal(prs.length, 35);
+    assert.equal(prs[34].files.length, 106);
+    assert.ok(calls[0].includes('--paginate'));
+    assert.ok(calls.some(c => c.includes('previous_filename')));
+    const afterPrs = planTrain(kb, {
+        limit: 5,
+        lanes: 2,
+        openPrs: [
+            ...prs,
+            { number: 36, title: 'rename', headRefName: 'feat/ren', files: [{ filename: 'vsc/src/renamed.ts', previous_filename: 'vsc/src/ext.ts' }] },
+        ],
+    });
+    // PR #35 excluded P35 by branch ID and A02 by previous_filename; PR #36 excluded V01 by previous_filename.
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'P35' && s.reason === 'open_pr'));
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'A02' && s.reason === 'file_conflict_with_excluded'));
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'V01' && s.reason === 'file_conflict_with_excluded'));
+});
+
+test('train_cli_options_and_determinism', () => scratch(async dir => {
+    await build(mini, dir);
+    for (const bad of [
+        ['train', '--limit', '0'], ['train', '--lanes', '0'], ['train', 'extra'], ['ticket', 'A01', '--no-macos'],
+        ['train', '--exclude-file', '../outside.rs'], ['train', '--exclude-file', '.'],
+    ]) {
+        assert.equal(cli(...bad, '--root', mini, '--out', dir).status, 2, bad.join(' '));
+    }
+    const textRun = cli('train', '--limit', '5', '--lanes', '2', '--root', mini, '--out', dir, '--no-refresh');
+    assert.equal(textRun.status, 0, textRun.stderr);
+    assert.match(textRun.stdout, /=== TRAIN PLAN/);
+    assert.ok(!textRun.stdout.includes(mini));
+    const jsonRun = cli('train', '--limit', '5', '--lanes', '2', '--json', '--root', mini, '--out', dir, '--no-refresh');
+    assert.equal(jsonRun.status, 0, jsonRun.stderr);
+    const parsed = JSON.parse(jsonRun.stdout);
+    assert.ok(Array.isArray(parsed.selected) && Array.isArray(parsed.lanes));
+    assert.equal(jsonRun.stdout, cli('train', '--limit', '5', '--lanes', '2', '--json', '--root', mini, '--out', dir, '--no-refresh').stdout);
+}));
 
 let passed = 0;
 for (const { name, run } of tests) {

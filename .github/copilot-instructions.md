@@ -12,8 +12,10 @@ of guessing; this file only states what decides a review.
 - Five hosts are supported and must behave alike: `darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`,
   `win32-arm64`, plus the WebAssembly target. A hardware-specific path has a capability check and a portable fallback.
 - Output is deterministic: generated IR, generated documentation blocks, `repo-kb` indexes, diagnostics order.
-- A change is minimal and complete: one ticket or fix per pull request, the root cause fixed with the smallest clear
-  diff, a regression test for it, and `docs/language.md` updated when user-visible behaviour changes.
+- A change is minimal and complete: one ticket or fix per pull request (or a batch-train pull request carrying one
+  self-contained commit per ticket with matching CI scope, merged via `--rebase` or `--merge` so per-ticket history
+  stays bisectable), the root cause fixed with the smallest clear diff, a regression test for it, and `docs/language.md`
+  updated when user-visible behaviour changes.
 - A pull request that finishes a ticket moves it to `_completed/` with state `done` and ticks its acceptance boxes
   in the same pull request, before CI has run: CI is started once, after the review is settled.
 
@@ -47,6 +49,8 @@ Only these, and only when no defect of the kinds above is shown:
   `clippy -D warnings` or `eslint` accept.
 - Requirements the ticket does not have (configuration, extension points, generality for a future caller).
 - A ticket marked `done`, or an acceptance box ticked, before CI has run (see the invariants).
+- Batching several independent tickets into one batch-train pull request when each ticket has its own self-contained
+  commit and meets its ticket contract (evaluate each commit against its own ticket).
 - A point already answered in a resolved thread, unless there is new evidence.
 
 When writing code, follow the same rules: no speculative guards, options or layers, and no edits outside the task.
