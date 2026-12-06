@@ -281,7 +281,9 @@ export def calc :: i64 -> i64 = \\n -> Core.compute (n + ${seed})
   const spyDir = join(pb28Root, "spy");
   mkdirSync(spyDir, { recursive: true });
   const realClang = process.env.TSUZURI_CLANG ?? "clang";
-  const spyScript = join(spyDir, "clang-spy.mjs");
+  const realStem = basename(realClang).replace(/\.(exe|cmd|bat)$/i, "");
+  const spyName = realStem === "tsuzuri-clang" ? "tsuzuri-clang" : "clang-spy";
+  const spyScript = join(spyDir, `${spyName}.mjs`);
   writeFileSync(spyScript, `#!${process.execPath}
 import { spawnSync } from "node:child_process";
 import { copyFileSync } from "node:fs";
@@ -299,7 +301,7 @@ process.exitCode = result.status ?? 1;
 `);
   let spyClang = spyScript;
   if (process.platform === "win32") {
-    spyClang = join(spyDir, "clang-spy.cmd");
+    spyClang = join(spyDir, `${spyName}.cmd`);
     writeFileSync(spyClang, `@"${process.execPath}" "${spyScript}" %*\r\n`);
   } else {
     chmodSync(spyScript, 0o755);
@@ -328,6 +330,7 @@ process.exitCode = result.status ?? 1;
     cli(["build", pb28App, ...extraArgs, "-o", refOut], {
       overrides: {
         TSUZURI_CACHE_DIR: "",
+        TSUZURI_CODEGEN_UNITS: "single",
         TSUZURI_CLANG: spyClang,
         PB28_REAL_CLANG: realClang,
         PB28_IR_OUT: refIr,
@@ -336,6 +339,7 @@ process.exitCode = result.status ?? 1;
     const reduced = cli(["build", pb28App, ...extraArgs, "-o", redOut], {
       overrides: {
         TSUZURI_CACHE_DIR: pb28Cache,
+        TSUZURI_CODEGEN_UNITS: "single",
         TSUZURI_CLANG: spyClang,
         PB28_REAL_CLANG: realClang,
         PB28_IR_OUT: redIr,
