@@ -1055,9 +1055,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         GpuRun | GpuRunMap2 | GpuRunMatmul => {
             facts(Some(Effect::Gpu), true, false, false, false, false, None)
         }
-        // M12 Phase 2: a lost device and a broken contract trap; the release does not.
+        // M12 Phase 2: the runtime allocates (the surface, the swapchain, the commands of a present) on
+        // the C heap, as the OS operations do; a lost device and a broken contract trap. The release
+        // does neither.
         GpuSurface | GpuResize | GpuPresent => {
-            facts(Some(Effect::Gpu), false, true, false, false, false, None)
+            facts(Some(Effect::Gpu), true, true, false, false, false, None)
         }
         GpuSurfaceRelease => facts(Some(Effect::Gpu), false, false, false, false, false, None),
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).

@@ -372,10 +372,11 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &[],
     },
-    // M12 Phase 2: the drop of `Gpu.Surface` (MEMBER_TRIGGERS loads it for `Gpu.surface`).
+    // M12 Phase 2: the drop of `Gpu.Surface`. The type's name loads it, qualified or not (an
+    // unqualified `Surface` resolves to `Gpu.Surface`), and MEMBER_TRIGGERS loads it for the functions.
     OptIn {
         module: "GpuSurface",
-        names: &["GpuSurface"],
+        names: &["GpuSurface", "Surface"],
         aliases: &[],
         uses: &[],
     },
@@ -391,10 +392,10 @@ const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "after_func", "Timer"),
     ("Com", "anchor_error", "Anchor"),
     // M12 Phase 2: the drop of `Gpu.Surface` is in `GpuSurface`. A surface comes only from
-    // `Gpu.surface`, and code that holds one names its type or the functions that take it: each of
-    // them loads the drop, so whether a surface is Copy never depends on which of them a program names.
+    // `Gpu.surface`, and code that holds one names its type (the OptIn names) or the functions that
+    // take it: each of them loads the drop, so whether a surface is Copy never depends on which of
+    // them a program names.
     ("Gpu", "surface", "GpuSurface"),
-    ("Gpu", "Surface", "GpuSurface"),
     ("Gpu", "resize", "GpuSurface"),
     ("Gpu", "present", "GpuSurface"),
 ];

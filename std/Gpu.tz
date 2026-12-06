@@ -387,11 +387,10 @@ record Surface { id: i64 }
 def surface :: ref Device -> own i64 -> own i64 -> ref ObjC.Object -> Result<Surface, Error>
 fn surface device width height layer =
     assert (width >= 1 && height >= 1)
-    match device.backend with
-    | WebGpu | Vulkan ->
-        let id = Gpu.__surface (backend_code device.backend) width height layer
-        if id == 0 then Result.Error Unavailable else Result.Ok (Surface { id: id })
-    | _ -> Result.Error Unavailable
+    // Every backend reaches the runtime, which checks the layer before the backend: a layer that is not a
+    // CAMetalLayer traps on any device, and only then is a device without surfaces Unavailable.
+    let id = Gpu.__surface (backend_code device.backend) width height layer
+    if id == 0 then Result.Error Unavailable else Result.Ok (Surface { id: id })
 
 /// Remakes the swapchain of `surface` at `width` x `height` pixels, as a window does when it changes its size;
 /// the next `Gpu.present` takes `width * height` pixels. A size over the device's limits, or a layer that cannot take

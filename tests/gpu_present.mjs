@@ -180,6 +180,21 @@ check("a Gpu.Surface is never Copy, also in a program that does not call Gpu.sur
   assert.notEqual(refused.status, 0, "a surface was used twice");
   assert.match(refused.stderr, /moved|used after/i);
 });
+check("an unqualified Surface is never Copy either", () => {
+  const duplicate = project("duplicate-unqualified", "def twice :: own Surface -> (Surface * Surface)\nfn twice surface = (surface, surface)\n\ndef main :: unit -> i32 = \\() -> 0\n");
+  const refused = execute(compiler, ["check", duplicate, "--json"], { success: false });
+  assert.notEqual(refused.status, 0, "an unqualified surface was used twice");
+  assert.match(refused.stderr, /moved|used after/i);
+});
+check("a @no_alloc function cannot make, resize or present to a surface", () => {
+  for (const call of ["Gpu.surface device 2 1 layer", "Gpu.resize 2 1 surface", "Gpu.present pixels surface"]) {
+    const name = call.split(" ")[0].replace(".", "-");
+    const source = `@no_alloc\ndef f :: ref Gpu.Device -> ref ObjC.Object -> ref mut Gpu.Surface -> ref Gpu.Buffer<i32u> -> i32\nfn f device layer surface pixels = { let _ = ${call}; 0 }\n\ndef main :: unit -> i32 = \\() -> 0\n`;
+    const refused = execute(compiler, ["check", project(`no-alloc-${name}`, source), "--json"], { success: false });
+    assert.notEqual(refused.status, 0, `${call} was accepted in a @no_alloc function`);
+    assert.match(refused.stderr, /alloc/i, call);
+  }
+});
 check("a shared borrow of a Gpu.Surface does not cross threads", () => {
   const shared = project("shared", "def share :: Sync<'a> => ref 'a -> i64 = \\_value -> 1\n\ndef peek :: ref Gpu.Surface -> i64 = \\surface -> share surface\n\ndef main :: unit -> i32 = \\() -> 0\n");
   const refused = execute(compiler, ["check", shared, "--json"], { success: false });
@@ -244,11 +259,16 @@ if (!mac) {
       assert.ok(result.status !== 0 && result.status !== 1 && result.status !== 2, `exit ${result.status}`);
     });
   }
-  check("CpuReference and Auto: Gpu.surface is Unavailable", () => {
+  check("CpuReference and Auto: Gpu.surface is Unavailable, and a layer that is not a CAMetalLayer traps there too", () => {
     for (const backend of ["CpuReference", "Auto"]) {
       const path = project(`cpu-${backend}`, program(backend, cpu));
       execute(compiler, ["build", path, "-o", join(path, "program")]);
       assert.equal(execute(join(path, "program"), [], { success: false }).status, 0, backend);
+      const wrong = project(`cpu-not-metal-${backend}`, program(backend, notMetal));
+      execute(compiler, ["build", wrong, "-o", join(wrong, "program")]);
+      const trapped = execute(join(wrong, "program"), [], { success: false });
+      assert.ok(trapped.status !== 0 && trapped.status !== 1 && trapped.status !== 2, `${backend}: exit ${trapped.status}`);
+      assert.match(trapped.stderr, /the layer is not a CAMetalLayer/, backend);
     }
   });
 }
