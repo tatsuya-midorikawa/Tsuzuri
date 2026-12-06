@@ -162,6 +162,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR08 | [言語間 LTO と bitcode 出力](_completed/PR08-cross-language-lto.md) | P2 | M | (PB01), (E12) | done |
 | PR09 | [配列・スライス・`Vec`・文字列の `.length >= 0` 不変条件の LLVM 伝達](PR09-collection-length-nonnegative-facts.md) | P1 | S | PR01, F12 | todo |
 | PR10 | [`ranges.rs` の境界検査除去の拡張（`assert` ガード・定数ビットマスク `& C`・レコード内不変長配列フィールド）](PR10-bounds-check-assert-mask-and-field-length.md) | P1 | M | F12, PR02, (PR09) | todo |
+| PR11 | [`Net` ランタイム同期 I/O のロックフリー参照と期限時計の遅延取得](PR11-net-sync-io-fast-path.md) | P2 | M | E09, (TZ08) | todo |
+| PR12 | [平たい `Copy` 配列の複製・スライス実体化の `@llvm.memcpy` 下降と構造的 `Eq`/`Ord` の `memcmp` 化](PR12-flat-array-slice-memcpy-and-memcmp.md) | P1 | M | C03, A11, (C13) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -214,6 +216,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB30 | [PB15 の同一生成関数の統合が IR のテキストを解析し直す時間の削減](_completed/PB30-dedup-without-reparsing-the-ir.md) | P3 | M | PB15, PB22 | done（候補を関数だけから選び、関数は `define ` の行で分けた断片ごとに作業スレッドで読み、定数・宣言・属性グループ・メタデータは候補が残ったときだけ読む。出力の IR は 247 プロジェクト × 10 構成で同一。重複なし 200 モジュールのパスは 5.98 → 3.64 ms（`emit` 段の 11.2% → 6.6%、load average 102〜161 の共有機。load average 約 11 の再計測で 13.4% → 6.3%）で、3% の目標には未達。目標は PB32 に分けた） |
 | PB31 | [デバッグ用のテストランナー（`test --index N -g -o PATH`）の `--debug-map`（PB26 の Phase 2）](_completed/PB31-debug-map-for-the-debug-test-runner.md) | P2 | M | G62, PB26, PB23, PB12 | done（`test --index N -g -o PATH --debug-map` はランナーを unit に分けて unit の cache の object からリンクし、`PATH.dwarf` を書かない。VS Code 拡張のテストのデバッグも旗を付ける。1 モジュール編集後のランナーのビルドは 200 モジュールで 2,253 → 1,157 ms、1,000 モジュールで 12,068 → 6,830 ms、`tool.dsymutil` は 0） |
 | PB32 | [PB30 の後に残る、同一生成関数の統合のパスの時間（`emit` 段の 3% の目標）](PB32-dedup-pass-share-after-pb28.md) | P3 | M | PB30, PB28 | todo |
+| PB33 | [未使用のカリー化・クロージャアダプタ（`@tz.apply.*`・`@tz.env.*`・`@tz.desc.*`）のオンデマンド生成](PB33-on-demand-closure-adapters.md) | P2 | M | PM02, PB07, (PB28) | todo |
 
 ## `_features` との関係
 
@@ -223,7 +226,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | --- | --- |
 | [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05 は UTF 処理のカーネルに F08 の仕組みを使う |
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
-| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10 |
+| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) |
+| [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
+| [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11 |
 | [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05 |
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
