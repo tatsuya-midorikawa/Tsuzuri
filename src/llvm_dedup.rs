@@ -17,15 +17,143 @@
 //!   `tz.fn.<symbol>` that it calls, which is how the debugger finds the function of a function value.
 //!
 //! A text without two equal candidates is returned as it is (`None`), and so is a text that `parse` does not know.
+//! The candidates are chosen from the functions alone, which the workers of the build read in pieces
+//! (`functions`): the rest of the text (constants, declarations, attribute groups, metadata) is read only when two
+//! candidates may be equal (PB30).
 
 use std::collections::hash_map::Entry;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use super::{
     Builder, Class, FastMap, FastSet, Function, Hashing, Naming, Parsed, Symbol, adapter_function,
-    classify, function_edges, parse, push_name, scan, strongly_connected, without_serials,
+    classify, entity_end, finalize_parsed, function_edges, line_end, next_line,
+    parse_entities_into, parse_function, push_name, scan, strongly_connected, without_serials,
 };
 use crate::cache::Sha256;
+
+/// The bytes of text that make a piece of its own for a worker of [`functions`].
+const PIECE_BYTES: usize = 1 << 18;
+
+/// The functions of `text`, which starts at `offset` in the whole text, and the ranges (in the whole text) of its other
+/// entities, found as [`parse_entities_into`] finds them: the same lines start a function or an entity, and the same
+/// function and entity ends follow. `None` where that would fail.
+fn piece_functions(text: &str, offset: usize) -> Option<(Vec<Function<'_>>, Vec<Range<usize>>)> {
+    let mut functions = Vec::new();
+    let mut entities = Vec::new();
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let end = line_end(text, cursor);
+        let line = &text[cursor..end];
+        if line.is_empty() || line.starts_with(';') {
+            cursor = next_line(text, cursor);
+            continue;
+        }
+        if line.starts_with("define ") {
+            let (function, after) = parse_function(text, cursor, cursor).ok()?;
+            functions.push(function);
+            cursor = after;
+            continue;
+        }
+        let end = entity_end(text, cursor)?;
+        entities.push(offset + cursor..offset + end);
+        cursor = if end >= text.len() {
+            text.len()
+        } else {
+            end + 1
+        };
+    }
+    Some((functions, entities))
+}
+
+/// The functions of a text, the ranges of its other entities, and the first key of each function (`name_key`).
+type Piece<'a> = (Vec<Function<'a>>, Vec<Range<usize>>, Vec<Option<u64>>);
+
+/// What [`functions`] finds: the functions of a text with their names, the ranges of its other entities, and the
+/// first key of each function.
+type Functions<'a> = (Parsed<'a>, Vec<Range<usize>>, Vec<Option<u64>>);
+
+/// [`piece_functions`] with the first key of each function.
+fn read_piece(text: &str, offset: usize) -> Option<Piece<'_>> {
+    let (functions, entities) = piece_functions(text, offset)?;
+    let names = functions.iter().map(name_key).collect();
+    Some((functions, entities, names))
+}
+
+/// The functions of `ir` and their names, as [`super::parse`] finds them, the ranges of the other entities, which
+/// [`complete`] reads, and the first key of each function; on the workers of the build when the text is long.
+fn functions(ir: &str) -> Option<Functions<'_>> {
+    let pieces = crate::parallel::active().workers(ir.len(), PIECE_BYTES);
+    functions_in(ir, pieces.max(1))
+}
+
+/// [`functions`] in up to `pieces` pieces that start at a line `define ` and end where the next one starts, one for
+/// each worker. A piece ends where its last entity ends whenever the line that starts the next piece starts a function.
+/// A line that is a part of an entity instead (a line of a function's body, or of a constant that goes on) leaves that
+/// entity unfinished at the end of its piece, which fails, and the text is then read in one piece. When every piece is
+/// read, the reading of the whole text passes the start of each piece where it starts, and so finds the same functions.
+fn functions_in(ir: &str, pieces: usize) -> Option<Functions<'_>> {
+    let mut starts = vec![0];
+    for piece in 1..pieces {
+        // From the last start on, so that no part of the text is searched twice; a later target finds no line when
+        // this one finds none.
+        let mut target = (ir.len() / pieces * piece).max(starts[starts.len() - 1]);
+        while !ir.is_char_boundary(target) {
+            target += 1;
+        }
+        let Some(found) = ir[target..].find("\ndefine ") else {
+            break;
+        };
+        starts.push(target + found + 1);
+    }
+    let bounds: Vec<Range<usize>> = starts
+        .iter()
+        .zip(starts.iter().skip(1).chain([&ir.len()]))
+        .map(|(&start, &end)| start..end)
+        .collect();
+    let mut read = Vec::with_capacity(bounds.len());
+    crate::parallel::ordered_for_each(
+        bounds.len(),
+        bounds.len(),
+        1,
+        None,
+        |index| read_piece(&ir[bounds[index].clone()], bounds[index].start),
+        |_, piece| {
+            read.push(piece.get());
+            ControlFlow::Continue(())
+        },
+    );
+    let read = match read.into_iter().collect::<Option<Vec<_>>>() {
+        Some(read) => read,
+        None => vec![read_piece(ir, 0)?],
+    };
+    let mut parsed = Parsed::default();
+    let mut entities = Vec::new();
+    let mut names = Vec::new();
+    for (functions, others, keys) in read {
+        parsed.functions.extend(functions);
+        entities.extend(others);
+        names.extend(keys);
+    }
+    parsed.symbols.reserve(parsed.functions.len());
+    for (id, function) in parsed.functions.iter().enumerate() {
+        parsed.symbols.insert(function.name, Symbol::Function(id));
+    }
+    Some((parsed, entities, names))
+}
+
+/// `parsed` from [`functions`] with the other `entities` of `ir` read: what [`super::parse`] gives, but for the
+/// order in which the names entered the table, which a text that names one thing twice (and LLVM rejects) alone sees.
+fn complete<'a>(
+    ir: &'a str,
+    mut parsed: Parsed<'a>,
+    entities: &[Range<usize>],
+) -> Option<Parsed<'a>> {
+    for entity in entities {
+        parse_entities_into(&ir[entity.clone()], &mut parsed).ok()?;
+    }
+    finalize_parsed(&mut parsed);
+    Some(parsed)
+}
 
 /// The functions whose address a host may keep and compare (D2).
 const HOST_ADDRESSED: [&str; 3] = ["tz.callback.", "tz.objc.", "tz.com."];
@@ -36,6 +164,15 @@ fn candidate(function: &Function<'_>, modules: &FastSet<&str>) -> bool {
             .iter()
             .any(|prefix| function.name.starts_with(prefix))
         && classify(function.name, modules) == Naming::Unstable
+}
+
+/// The first key of a candidate: its name without serial numbers.
+fn name_key(function: &Function<'_>) -> Option<u64> {
+    candidate(function, &FastSet::default()).then(|| {
+        let mut key = Key::default();
+        key.bytes(without_serials(function.name).as_bytes());
+        key.0
+    })
 }
 
 /// A 64-bit key of the words it is given. Every bit of a word reaches the whole key before the next word is added:
@@ -134,8 +271,10 @@ fn in_order<T: Send + Clone + Default>(
     } else {
         crate::parallel::active().workers(count, 16)
     };
+    // A few chunks for each worker: an item is a fraction of a microsecond, and each chunk passes a lock.
+    let chunk = count.div_ceil(workers.max(1) * 4).max(32);
     let mut items = vec![T::default(); count];
-    crate::parallel::ordered_for_each(count, workers, 32, None, produce, |index, item| {
+    crate::parallel::ordered_for_each(count, workers, chunk, None, produce, |index, item| {
         items[index] = item.get();
         ControlFlow::Continue(())
     });
@@ -160,20 +299,12 @@ fn rename(text: &str, names: &FastMap<&str, &str>, out: &mut String) {
 /// `ir` with one definition for the generated functions that are equal, or `None` when it has no two such
 /// functions (the text is then the output, byte for byte). The result depends on `ir` alone.
 pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
-    let parsed = parse(ir).ok()?;
-    let count = parsed.functions.len();
-    let modules = FastSet::default();
     // The candidates that may have an equal, by three keys that equal functions share, each read only for the
-    // candidates that the one before left: the name without serial numbers, the text without names, and the
-    // functions that the text names. A program without equal generated functions pays for these alone.
-    let names = in_order(count, |id| {
-        let function = &parsed.functions[id];
-        candidate(function, &modules).then(|| {
-            let mut key = Key::default();
-            key.bytes(without_serials(function.name).as_bytes());
-            key.0
-        })
-    });
+    // candidates that the one before left: the name without serial numbers (with the functions), the text without
+    // names, and the functions that the text names. A program without equal generated functions pays for these and
+    // for the reading of its functions alone.
+    let (parsed, entities, names) = functions(ir)?;
+    let count = parsed.functions.len();
     let (candidates, names): (Vec<usize>, Vec<u64>) = names
         .iter()
         .enumerate()
@@ -201,6 +332,9 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
     if compared.is_empty() {
         return None;
     }
+    // The constants, the attribute groups and the metadata that the comparison reads. The functions and their
+    // numbers stay those that the keys read.
+    let parsed = complete(ir, parsed, &entities)?;
     let nodes: FastMap<usize, usize> = compared
         .iter()
         .enumerate()
@@ -312,7 +446,8 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::deduplicate_generated_functions;
+    use super::super::{Parsed, Symbol, parse};
+    use super::{complete, deduplicate_generated_functions, functions_in, piece_functions};
 
     const HEAD: &str = "source_filename = \"tsuzuri\"\n%tz.closure.desc = type { ptr, ptr, ptr }\n\ndeclare void @tz.trap(i32)\n\n";
 
@@ -523,5 +658,135 @@ mod tests {
         ]
         .concat();
         assert_eq!(deduplicate_generated_functions(&input), None);
+    }
+
+    /// What `parse` keeps of a text but its tables of names (`same_names`), with the place of each function's text.
+    fn shape(parsed: &Parsed<'_>) -> String {
+        let starts: Vec<usize> = parsed
+            .functions
+            .iter()
+            .map(|function| function.text.as_ptr() as usize)
+            .collect();
+        format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{starts:?}",
+            parsed.header,
+            parsed.types,
+            parsed.type_first,
+            parsed.globals,
+            parsed.declares,
+            parsed.functions,
+            parsed.attributes,
+            parsed.metadata,
+            parsed.named_metadata,
+        )
+    }
+
+    fn same_names(read: &Parsed<'_>, whole: &Parsed<'_>) {
+        assert_eq!(read.symbols.len(), whole.symbols.len());
+        for (name, symbol) in &whole.symbols {
+            assert_eq!(read.symbols.get(name), Some(symbol), "{name}");
+        }
+        assert_eq!(read.type_ids, whole.type_ids);
+    }
+
+    /// A text with every kind of entity, a constant whose second line starts with `define `, and a function with
+    /// such a line in its body: a piece that starts at either line ends inside an entity. Lambda `n` reads the
+    /// literal `n % 3` (literals 0 and 1 hold one content) and has the loop node `n % 3` (nodes 0 and 2 have one
+    /// content), so the lambdas `3k` are equal, and so are the lambdas `3k + 2`.
+    fn mixed() -> String {
+        let mut text = String::from(HEAD);
+        text.push_str(
+            "target triple = \"arm64-apple-macosx14.0.0\"\n%tz.pair = type { i64, i64 }\n",
+        );
+        text.push_str("@tz.table = internal global [2 x i64] [\ndefine i64 1, i64 2]\n\n");
+        text.push_str("; a comment\ndeclare i64 @tz.host(i64)\n\n");
+        for serial in 0..24 {
+            let name = serial.to_string();
+            text.push_str(&lambda(&name, serial % 3, serial % 2, serial % 3));
+            text.push_str(&format!(
+                "@tz.desc.$lambda.{serial}.0 = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.$lambda.{serial}.0, ptr null, ptr null }}\n\n"
+            ));
+            text.push_str(&adapter(&name, &name));
+        }
+        text.push_str(
+            "define internal i64 @tz.fn.$lambda.99(i64 %arg0) #0 {\nentry:\ndefine x\n  ret i64 %arg0\n}\n\n",
+        );
+        for (serial, last) in [(0, 98), (1, 98), (2, 99)] {
+            text.push_str(&format!(
+                "@tz.literal.{serial} = private unnamed_addr constant [2 x i16] [i16 97, i16 {last}]\n"
+            ));
+        }
+        text.push_str(TAIL);
+        text.push_str("!llvm.module.flags = !{!1}\n");
+        text
+    }
+
+    #[test]
+    fn the_pieces_find_what_the_whole_text_holds() {
+        let text = mixed();
+        let whole = parse(&text).expect("a text that the parser knows");
+        assert_eq!(whole.functions.len(), 49);
+        for pieces in 1..=96 {
+            let (read, entities, names) = functions_in(&text, pieces).expect("the functions");
+            assert_eq!(names.len(), read.functions.len());
+            assert_eq!(read.functions.len(), whole.functions.len(), "{pieces}");
+            for (id, function) in read.functions.iter().enumerate() {
+                assert_eq!(read.symbols.get(function.name), Some(&Symbol::Function(id)));
+            }
+            let read = complete(&text, read, &entities).expect("the rest of the text");
+            assert_eq!(shape(&read), shape(&whole), "{pieces}");
+            same_names(&read, &whole);
+        }
+    }
+
+    #[test]
+    fn a_piece_that_ends_inside_an_entity_is_not_read() {
+        let text = mixed();
+        for line in ["define i64 1", "define x"] {
+            let start = text.find(&format!("\n{line}")).expect("the line") + 1;
+            assert!(piece_functions(&text[..start], 0).is_none(), "{line}");
+            assert!(piece_functions(&text[start..], start).is_none(), "{line}");
+        }
+        // Two pieces that meet at a function are read, and what they find has its place in the whole text.
+        let start = text
+            .find("\ndefine internal i64 @tz.fn.$lambda.5(")
+            .expect("a lambda")
+            + 1;
+        let (first, _) = piece_functions(&text[..start], 0).expect("the first piece");
+        let (second, entities) = piece_functions(&text[start..], start).expect("the second piece");
+        assert_eq!(first.len() + second.len(), 49);
+        assert_eq!(second[0].name, "tz.fn.$lambda.5");
+        assert!(text[entities[0].clone()].starts_with("@tz.desc.$lambda.5.0 = "));
+    }
+
+    #[test]
+    fn the_comparison_reads_the_constants_that_the_pieces_left() {
+        let merged = deduplicate_generated_functions(&mixed()).expect("equal lambdas");
+        // The lines that start with `define ` inside the constant and the body are not definitions.
+        let definitions = merged
+            .replace("\ndefine i64 1", "")
+            .replace("\ndefine x", "");
+        let names = defined(&definitions);
+        // One lambda for each residue: lambda 1 reads a literal of lambda 0's content, but its loop node is another,
+        // and lambda 2 reads another literal. The adapters follow their lambdas.
+        let lambdas: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| name.starts_with("tz.fn.$lambda."))
+            .collect();
+        assert_eq!(
+            lambdas,
+            [
+                "tz.fn.$lambda.0",
+                "tz.fn.$lambda.1",
+                "tz.fn.$lambda.2",
+                "tz.fn.$lambda.99"
+            ]
+        );
+        let adapters = names
+            .iter()
+            .filter(|name| name.starts_with("tz.apply."))
+            .count();
+        assert_eq!(adapters, 3);
     }
 }

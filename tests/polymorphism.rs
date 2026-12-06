@@ -1218,6 +1218,19 @@ fn a_program_without_equal_generated_functions_keeps_its_text() {
 }
 
 #[test]
+fn a_generated_function_alone_under_its_name_keeps_its_text() {
+    // PB30: one lambda and its adapter are the only candidates of their names, and the first key leaves neither.
+    let module = accepts(
+        "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+         \n\
+         export def run :: i64 -> i64 = \\seed -> apply (\\x -> x + 1) seed\n",
+    );
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert_eq!(definitions(&ir, "tz.fn.$lambda."), 1, "{ir}");
+    assert_eq!(llvm::deduplicate_generated_functions(&ir), None);
+}
+
+#[test]
 fn equal_lambdas_with_trap_sites_of_their_own_are_not_merged() {
     let source = "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
         \n\
@@ -1363,6 +1376,80 @@ fn the_size_levels_keep_the_worker_attribute_until_after_the_merge() {
         &["--trap-mode", "return", "-Oz"],
     ] {
         assert_eq!(lambdas(arguments), 2, "{arguments:?}");
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn a_text_read_in_pieces_is_merged_as_a_whole() {
+    // PB30: the merge reads the functions of a long text in pieces, one for each worker of the build. Every module has
+    // the lambda `x * 3 + 7` and 19 lambdas with constants of their own: the 40 copies of the first become one, and no
+    // other lambda goes.
+    let directory = std::env::temp_dir().join(format!(
+        "tsuzuri-pb30-pieces-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let modules = 40;
+    let constant = |module: usize, k: usize| 1_000_000 + module * 20 + k;
+    for module in 0..modules {
+        let lambdas: Vec<String> = std::iter::once("\\x -> x * 3i64u + 7i64u".to_owned())
+            .chain((1..20).map(|k| format!("\\x -> x * 5i64u + {}i64u", constant(module, k))))
+            .collect();
+        std::fs::write(
+            directory.join(format!("Module{module}.tz")),
+            format!(
+                "def run :: i64u -> i64u = \\seed ->\n    let fs = [{}]\n    let mut state = seed\n    for f in fs do\n        state = f state\n    state\n",
+                lambdas.join(", ")
+            ),
+        )
+        .unwrap();
+    }
+    let sum: Vec<String> = (0..modules)
+        .map(|module| format!("    sum = sum + Module{module}.run seed"))
+        .collect();
+    std::fs::write(
+        directory.join("Main.tz"),
+        format!(
+            "private def total :: i64u -> i64u = \\seed ->\n    let mut sum = 0i64u\n{}\n    sum\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (total 7i64u))\n    0\n",
+            sum.join("\n")
+        ),
+    )
+    .unwrap();
+    let emit = |level: &str| {
+        let output = directory.join("out.ll");
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&directory)
+            .args(["--emit", "llvm", "--no-cache", "--no-kg", level, "-o"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{level}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::read_to_string(&output).unwrap()
+    };
+    let unmerged = emit("-O0");
+    let merged = emit("-O3");
+    // Two pieces or more on a machine of two cores: a piece is a quarter of a megabyte at least.
+    assert!(merged.len() > 2 << 18, "{}", merged.len());
+    let shared = "add i64 %v0, 7\n";
+    assert_eq!(unmerged.matches(shared).count(), modules);
+    assert_eq!(merged.matches(shared).count(), 1);
+    assert_eq!(
+        definitions(&merged, "tz.fn.$lambda."),
+        definitions(&unmerged, "tz.fn.$lambda.") - (modules - 1)
+    );
+    for module in 0..modules {
+        for k in 1..20 {
+            let own = format!("add i64 %v0, {}\n", constant(module, k));
+            assert_eq!(merged.matches(&own).count(), 1, "{own}");
+        }
     }
     let _ = std::fs::remove_dir_all(&directory);
 }

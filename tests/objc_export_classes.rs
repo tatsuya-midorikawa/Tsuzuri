@@ -15,7 +15,7 @@ use tsuzuri::diagnostic::{Diagnostic, DiagnosticKind};
 use tsuzuri::parser::parse;
 use tsuzuri::syntax::SourceKind;
 use tsuzuri::target::{Platform, PlatformScope, Triple};
-use tsuzuri::{analyze, formatter, llvm};
+use tsuzuri::{analyze, analyze_modules, formatter, llvm};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_tsuzuri")
@@ -348,6 +348,143 @@ fn rejects_member_override_protocol_and_super_type_errors() {
         &format!("{BASE}\ndef bad_state :: ref NSObject -> unit = \\o -> ObjC.set_state 1 o\n"),
         DiagnosticKind::ObjcStateTargetNotExportClass,
     );
+}
+
+/// G63: a plain `extern class` that writes `with P` declares, on itself or a superclass, every
+/// required member of `P` and of its base protocols, with the protocol's types.
+#[test]
+fn plain_extern_classes_check_protocol_conformance() {
+    const Q: &str = "extern protocol Q {\n    \"q\" q :: unit -> i64\n}\n";
+    // The ticket's two classes: the upcast to `Q` must not hide the missing member.
+    let missing = check_err(&format!(
+        "{BASE}{Q}extern class Thing : NSObject with Q\ndef f :: ref Thing -> unit = \\t ->\n    let _ = Q.q (ObjC.upcast t)\n    ()\n"
+    ));
+    assert_eq!(
+        missing.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMissing.id()),
+        "{}",
+        missing.message
+    );
+    assert_eq!(missing.code, "E1008");
+    assert!(
+        missing.message.contains("extern class 'Main.Thing'")
+            && missing.message.contains("selector 'q'"),
+        "{}",
+        missing.message
+    );
+    let mismatch = check_err(&format!(
+        "{BASE}{Q}extern class Thing2 : NSObject with Q {{\n    \"q\" q :: unit -> i32\n}}\n"
+    ));
+    assert_eq!(
+        mismatch.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMismatch.id()),
+        "{}",
+        mismatch.message
+    );
+    assert_eq!(mismatch.code, "E1003");
+    assert!(
+        mismatch.message.contains("'unit -> i32'") && mismatch.message.contains("'unit -> i64'"),
+        "{}",
+        mismatch.message
+    );
+    // A required member of a base protocol is required too.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern protocol R : Q {{\n    \"r\" r :: unit -> bool\n}}\nextern class T : NSObject with R {{\n    \"r\" r :: unit -> bool\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
+    // A superclass member of the wrong type does not satisfy the protocol.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class Base : NSObject {{\n    \"q\" q :: unit -> bool\n}}\nextern class T : Base with Q\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMismatch,
+    );
+    // An instance member does not satisfy a required class method.
+    rejects(
+        &format!(
+            "{BASE}extern protocol M {{\n    class \"make\" make :: unit -> Self\n}}\nextern class T : NSObject with M {{\n    \"make\" make :: unit -> T\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
+    // A category is a namespace of its own; its members do not satisfy the class's protocols.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class T : NSObject with Q\nextern category Extra : T {{\n    \"q\" q :: unit -> i64\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
+    // Accepted: members on the class, on a superclass (`NSObject.hash`), through base protocols,
+    // a class method returning `Self`, and optional members left out.
+    accepts(&format!(
+        "{BASE}{Q}extern protocol H {{\n    \"hash\" hash :: unit -> i64u\n    optional \"extra\" extra :: unit -> unit\n}}\nextern protocol R : Q, H {{\n    class \"make\" make :: unit -> Self\n}}\nextern class Base : NSObject {{\n    \"q\" q :: unit -> i64\n}}\nextern class T : Base with R {{\n    class \"make\" make :: unit -> Self\n}}\nextern class U : NSObject with Q, H {{\n    \"q\" q :: unit -> i64\n}}\ndef g :: ref T -> ref U -> i64 = \\t u -> Q.q (ObjC.upcast t) + Q.q (ObjC.upcast u)\n"
+    ));
+    // An exception boundary (M05) changes only how a call is lowered: a member declared with
+    // `Result<R, ObjC.Exception>` implements the protocol's `R`, and the other way round.
+    accepts(&format!(
+        "{BASE}{Q}extern protocol V {{\n    \"v\" v :: unit -> Result<unit, ObjC.Exception>\n}}\nextern class T : NSObject with Q, V {{\n    \"q\" q :: unit -> Result<i64, ObjC.Exception>\n    \"v\" v :: unit -> unit\n}}\n"
+    ));
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class T : NSObject with Q {{\n    \"q\" q :: unit -> Result<i32, ObjC.Exception>\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMismatch,
+    );
+    // Nullability as Clang allows in an override: the class may return `T` for the protocol's
+    // `Maybe<T>` and take `Maybe<ref T>` for its `ref T`, not the other way round.
+    const N: &str = "extern protocol N {\n    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: ref NSObject -> unit\n}\n";
+    accepts(&format!(
+        "{BASE}{N}extern class T : NSObject with N {{\n    \"d\" d :: unit -> NSObject\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n}}\n"
+    ));
+    for members in [
+        "    \"d\" d :: unit -> NSString\n    \"s:\" s :: ref NSObject -> unit\n",
+        "    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: ref NSString -> unit\n",
+    ] {
+        rejects(
+            &format!(
+                "{BASE}extern class NSString : NSObject\n{N}extern class T : NSObject with N {{\n{members}}}\n"
+            ),
+            DiagnosticKind::ObjcProtocolMemberMismatch,
+        );
+    }
+    const W: &str = "extern protocol W {\n    \"d\" d :: unit -> NSObject\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n}\n";
+    for members in [
+        "    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n",
+        "    \"d\" d :: unit -> NSObject\n    \"s:\" s :: ref NSObject -> unit\n",
+    ] {
+        rejects(
+            &format!("{BASE}{W}extern class T : NSObject with W {{\n{members}}}\n"),
+            DiagnosticKind::ObjcProtocolMemberMismatch,
+        );
+    }
+    // `Self` of a protocol in another module stands for a private class of this module, which
+    // that module cannot name.
+    const PROTO: &str = "extern protocol P {\n    \"value\" value :: unit -> Self\n}\n";
+    let error = analyze_modules(&[
+        (
+            "Main.tz",
+            "private extern class C : ObjC.Object with Proto.P {\n    \"value\" value :: unit -> i64\n}\n",
+        ),
+        ("Proto.tz", PROTO),
+    ])
+    .expect_err("a private class whose member is not `Self`");
+    assert_eq!(
+        error.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMismatch.id()),
+        "{}: {}",
+        error.code,
+        error.message
+    );
+    // (A private class whose member names the class is `E1022` by itself: G66.)
+    analyze_modules(&[
+        (
+            "Main.tz",
+            "extern class D : ObjC.Object with Proto.P {\n    \"value\" value :: unit -> Self\n}\n",
+        ),
+        ("Proto.tz", PROTO),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }
 
 #[test]

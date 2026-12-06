@@ -7355,6 +7355,7 @@ fn check_modules_collect(
         &types,
         diagnostics,
     );
+    validate_objc_conformance(&names, &types, diagnostics);
     let declaration_count = function_declarations.len();
     let user_has_member_constraints = modules
         .iter()
