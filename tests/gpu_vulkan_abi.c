@@ -8,9 +8,12 @@
 #include <stddef.h>
 #include <stdio.h>
 
+/* The surface declarations (M12 Phase 2) are compiled only for a program that presents: both sides ask for them. */
 #ifdef TZ_ABI_REAL
+#define VK_USE_PLATFORM_METAL_EXT 1
 #include <vulkan/vulkan.h>
 #else
+#define TZ_GPU_SURFACE 1
 #include "../src/runtime/gpu-vulkan.c"
 #endif
 
@@ -177,5 +180,45 @@ int main(void) {
     K(VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE) K(VK_WHOLE_SIZE)
     K(VK_MAKE_API_VERSION(0, 1, 3, 0)) K(VK_API_VERSION_MAJOR(VK_MAKE_API_VERSION(0, 1, 3, 7)))
     K(VK_API_VERSION_MINOR(VK_MAKE_API_VERSION(0, 1, 3, 7))) K(VK_API_VERSION_PATCH(VK_MAKE_API_VERSION(0, 1, 3, 7)))
+    /* M12 Phase 2: the surface and the swapchain. */
+    BEGIN(VkExtent2D) F(VkExtent2D, width) F(VkExtent2D, height) END
+    BEGIN(VkOffset3D) F(VkOffset3D, x) F(VkOffset3D, y) F(VkOffset3D, z) END
+    BEGIN(VkSurfaceCapabilitiesKHR) F(VkSurfaceCapabilitiesKHR, minImageCount) F(VkSurfaceCapabilitiesKHR, maxImageCount)
+        F(VkSurfaceCapabilitiesKHR, currentExtent) F(VkSurfaceCapabilitiesKHR, minImageExtent)
+        F(VkSurfaceCapabilitiesKHR, maxImageExtent) F(VkSurfaceCapabilitiesKHR, maxImageArrayLayers)
+        F(VkSurfaceCapabilitiesKHR, supportedTransforms) F(VkSurfaceCapabilitiesKHR, currentTransform)
+        F(VkSurfaceCapabilitiesKHR, supportedCompositeAlpha) F(VkSurfaceCapabilitiesKHR, supportedUsageFlags) END
+    BEGIN(VkSurfaceFormatKHR) F(VkSurfaceFormatKHR, format) F(VkSurfaceFormatKHR, colorSpace) END
+    BEGIN(VkMetalSurfaceCreateInfoEXT) F(VkMetalSurfaceCreateInfoEXT, sType) F(VkMetalSurfaceCreateInfoEXT, pNext)
+        F(VkMetalSurfaceCreateInfoEXT, flags) F(VkMetalSurfaceCreateInfoEXT, pLayer) END
+    BEGIN(VkSwapchainCreateInfoKHR) F(VkSwapchainCreateInfoKHR, sType) F(VkSwapchainCreateInfoKHR, pNext)
+        F(VkSwapchainCreateInfoKHR, flags) F(VkSwapchainCreateInfoKHR, surface) F(VkSwapchainCreateInfoKHR, minImageCount)
+        F(VkSwapchainCreateInfoKHR, imageFormat) F(VkSwapchainCreateInfoKHR, imageColorSpace)
+        F(VkSwapchainCreateInfoKHR, imageExtent) F(VkSwapchainCreateInfoKHR, imageArrayLayers)
+        F(VkSwapchainCreateInfoKHR, imageUsage) F(VkSwapchainCreateInfoKHR, imageSharingMode)
+        F(VkSwapchainCreateInfoKHR, queueFamilyIndexCount) F(VkSwapchainCreateInfoKHR, pQueueFamilyIndices)
+        F(VkSwapchainCreateInfoKHR, preTransform) F(VkSwapchainCreateInfoKHR, compositeAlpha)
+        F(VkSwapchainCreateInfoKHR, presentMode) F(VkSwapchainCreateInfoKHR, clipped) F(VkSwapchainCreateInfoKHR, oldSwapchain) END
+    BEGIN(VkPresentInfoKHR) F(VkPresentInfoKHR, sType) F(VkPresentInfoKHR, pNext) F(VkPresentInfoKHR, waitSemaphoreCount)
+        F(VkPresentInfoKHR, pWaitSemaphores) F(VkPresentInfoKHR, swapchainCount) F(VkPresentInfoKHR, pSwapchains)
+        F(VkPresentInfoKHR, pImageIndices) F(VkPresentInfoKHR, pResults) END
+    BEGIN(VkImageSubresourceRange) F(VkImageSubresourceRange, aspectMask) F(VkImageSubresourceRange, baseMipLevel)
+        F(VkImageSubresourceRange, levelCount) F(VkImageSubresourceRange, baseArrayLayer) F(VkImageSubresourceRange, layerCount) END
+    BEGIN(VkImageMemoryBarrier) F(VkImageMemoryBarrier, sType) F(VkImageMemoryBarrier, pNext)
+        F(VkImageMemoryBarrier, srcAccessMask) F(VkImageMemoryBarrier, dstAccessMask) F(VkImageMemoryBarrier, oldLayout)
+        F(VkImageMemoryBarrier, newLayout) F(VkImageMemoryBarrier, srcQueueFamilyIndex)
+        F(VkImageMemoryBarrier, dstQueueFamilyIndex) F(VkImageMemoryBarrier, image) F(VkImageMemoryBarrier, subresourceRange) END
+    BEGIN(VkImageSubresourceLayers) F(VkImageSubresourceLayers, aspectMask) F(VkImageSubresourceLayers, mipLevel)
+        F(VkImageSubresourceLayers, baseArrayLayer) F(VkImageSubresourceLayers, layerCount) END
+    BEGIN(VkBufferImageCopy) F(VkBufferImageCopy, bufferOffset) F(VkBufferImageCopy, bufferRowLength)
+        F(VkBufferImageCopy, bufferImageHeight) F(VkBufferImageCopy, imageSubresource) F(VkBufferImageCopy, imageOffset)
+        F(VkBufferImageCopy, imageExtent) END
+    K(VK_NOT_READY) K(VK_TIMEOUT) K(VK_SUBOPTIMAL_KHR) K(VK_ERROR_SURFACE_LOST_KHR) K(VK_ERROR_OUT_OF_DATE_KHR)
+    K(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER) K(VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR)
+    K(VK_STRUCTURE_TYPE_PRESENT_INFO_KHR) K(VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT) K(VK_FORMAT_B8G8R8A8_UNORM)
+    K(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) K(VK_PRESENT_MODE_FIFO_KHR) K(VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+    K(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) K(VK_IMAGE_LAYOUT_UNDEFINED) K(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+    K(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) K(VK_IMAGE_ASPECT_COLOR_BIT) K(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+    K(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT) K(VK_QUEUE_FAMILY_IGNORED)
     return 0;
 }
