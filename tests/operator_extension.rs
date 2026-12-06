@@ -218,9 +218,14 @@ fn orphan_rules_and_std_overlap_locations() {
     ])
     .unwrap();
 
-    // P18: user `Eq<Maybe<'a>>` style non-orphan-checked class remains accepted
-    analyze("record Tag { x: i64 }\ninstance Eq<Maybe<Tag>> { fn eq _ _ = true\n fn ne _ _ = false }\n0\n")
+    // P18: a user `Eq` instance for a std type without one (`Seq`) is not orphan-checked and remains accepted
+    analyze("record Tag { x: i64 }\ninstance Eq<Seq<Tag>> { fn eq _ _ = true\n fn ne _ _ = false }\n0\n")
         .unwrap();
+    // B13: `Maybe` has a std `Eq<'a> => Eq<Maybe<'a>>`, so a user instance for `Maybe<Tag>` overlaps it
+    let src = "record Tag { x: i64 }\ninstance Eq<Maybe<Tag>> { fn eq _ _ = true\n fn ne _ _ = false }\n0\n";
+    let d = check_err(src, "E1016", "overlapping_instance");
+    assert!(src[d.span.start..].starts_with("Eq"), "{d:?}");
+    assert!(!d.related.is_empty(), "must reference std instance: {d:?}");
 
     // Overlap with std's open scalar OEI (`Mul<'a, Tensor<'a>, Tensor<'a>>` and `Mul<Tensor<'a>, 'a, Tensor<'a>>`)
     // reports E1016 `overlapping_instance` at the user's class name with std in `related`!

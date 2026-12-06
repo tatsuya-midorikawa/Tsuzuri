@@ -289,3 +289,79 @@ fn runtime_fixture_has_deterministic_import_free_lowering() {
         }
     }
 }
+
+/// B13: `Maybe` derives `Eq`, `Ord`, `Display`, `Hash` and `Default`, and `Result` derives `Eq`,
+/// `Ord`, `Display` and `Hash`, with the constraints of `deriving` on their payloads.
+#[test]
+fn standard_instances_follow_the_rules_of_deriving() {
+    for source in [
+        "Some 1 == Some 1",
+        "let missing: Maybe<i64> = None\nmissing < Some 0",
+        "let parsed: Result<i64, string> = Ok 1\nparsed != Error \"bad\"",
+        "let parsed: Result<f64, f64> = Ok (0.0 / 0.0)\nparsed >= Ok 1.0",
+        "let text = Some \"a\"\nDisplay.display (ref text)",
+        "let parsed: Result<i64, string> = Error \"bad\"\n$\"{parsed} {Some 'c'}\"",
+        "let value = Some [1, 2]\nHash.hash (ref value)",
+        "let missing: Maybe<string> = Default.default()\nMaybe.is_none (ref missing)",
+        "let missing: Maybe<i64 -> i64> = Default.default()\nMaybe.is_none (ref missing)",
+        "let keys = HashSet.empty() |> HashSet.insert (Some \"a\") |> HashSet.insert None\nHashSet.length (ref keys)",
+        "let keys: Set<Result<i64, string>> = Set.empty() |> Set.insert (Ok 1) |> Set.insert (Error \"a\")\nSet.length (ref keys)",
+        "let counts: Map<Maybe<i64>, i64> = Map.empty() |> Map.insert None 1\nMap.length (ref counts)",
+        "def same :: Eq<'a> => ref Maybe<'a> -> ref Maybe<'a> -> bool\nfn same left right = Eq.eq left right\nlet value = Some \"a\"\nsame (ref value) (ref value)",
+        "def lowest :: Ord<'a> => ref Result<'a, 'e> -> ref Result<'a, 'e> -> bool\nfn lowest left right = Ord.lt left right\n0",
+    ] {
+        let module = accepts(source);
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+    }
+    for (source, code) in [
+        (
+            "record Plain { x: i64 }\nSome (Plain { x: 1 }) == Some (Plain { x: 1 })",
+            "E1005",
+        ),
+        (
+            "record Equal { x: i64 } deriving (Eq)\nSome (Equal { x: 1 }) < Some (Equal { x: 2 })",
+            "E1005",
+        ),
+        (
+            "record Plain { x: i64 }\nlet value: Result<i64, Plain> = Ok 1\nDisplay.display (ref value)",
+            "E1005",
+        ),
+        (
+            "let callback: Maybe<i64 -> i64> = None\nHash.hash (ref callback)",
+            "E1005",
+        ),
+        (
+            "let parsed: Result<i64, string> = Default.default()\n0",
+            "E1005",
+        ),
+        (
+            "record Tag { x: i64 }\ninstance Display<Maybe<Tag>> { fn display _value = \"tag\" }\n0",
+            "E1016",
+        ),
+        (
+            "instance Hash<Result<'a, 'e>> { fn hash _value = 0i64u }\n0",
+            "E1016",
+        ),
+        (
+            "instance Default<Maybe<i64>> { fn default = Some 0 }\n0",
+            "E1016",
+        ),
+    ] {
+        rejects(source, code);
+    }
+    // A program that does not use them specializes none of their methods.
+    let module = accepts(
+        "let value: Maybe<i64> = Some 1\nlet parsed: Result<i64, string> = Ok 2\nMaybe.get value + Result.get parsed",
+    );
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(!ir.contains("Maybe.$instance"), "{ir}");
+        assert!(!ir.contains("Result.$instance"), "{ir}");
+    }
+}
