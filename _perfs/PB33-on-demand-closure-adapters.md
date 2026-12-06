@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PM02](_completed/PM02-closure-representation.md), [PB07](_completed/PB07-incremental-codegen.md), ([PB28](_completed/PB28-dependency-body-skipping-in-builds.md)) |
 | 後続 | – |
-| 関連 | [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB22](_completed/PB22-single-pass-ir-emission-without-post-scans.md), [PB32](PB32-dedup-pass-share-after-pb28.md) |
+| 関連 | [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB22](_completed/PB22-single-pass-ir-emission-without-post-scans.md), [PB32](_completed/PB32-dedup-pass-share-after-pb28.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の LLVM IR 検査から起票） |
 | 承認 | 不要（実行結果・公開 ABI・分割コンパイル互換性を変えない不要内部シンボルの生成抑止） |

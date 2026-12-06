@@ -23,16 +23,22 @@
 
 use std::collections::hash_map::Entry;
 use std::ops::{ControlFlow, Range};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use super::{
     Builder, Class, FastMap, FastSet, Function, Hashing, Naming, Parsed, Symbol, adapter_function,
     classify, entity_end, finalize_parsed, function_edges, line_end, next_line,
-    parse_entities_into, parse_function, push_name, scan, strongly_connected, without_serials,
+    parse_entities_into, parse_function, push_name, scan, scan_global, serial_free_parts,
+    strongly_connected, without_serials,
 };
 use crate::cache::Sha256;
 
 /// The bytes of text that make a piece of its own for a worker of [`functions`].
 const PIECE_BYTES: usize = 1 << 18;
+
+/// About the bytes of a generated function on average (380 to 560 in the texts of PB32): the tables of [`functions_in`]
+/// hold one entry for this many bytes, and a table rounds that up to a power of two (by up to twice).
+const FUNCTION_BYTES: usize = 512;
 
 /// The functions of `text`, which starts at `offset` in the whole text, and the ranges (in the whole text) of its other
 /// entities, found as [`parse_entities_into`] finds them: the same lines start a function or an entity, and the same
@@ -65,33 +71,155 @@ fn piece_functions(text: &str, offset: usize) -> Option<(Vec<Function<'_>>, Vec<
     Some((functions, entities))
 }
 
-/// The functions of a text, the ranges of its other entities, and the first key of each function (`name_key`).
+/// The functions of a text, the ranges of its other entities, and the skeleton of each candidate (`key`).
 type Piece<'a> = (Vec<Function<'a>>, Vec<Range<usize>>, Vec<Option<u64>>);
 
-/// What [`functions`] finds: the functions of a text with their names, the ranges of its other entities, and the
-/// first key of each function.
-type Functions<'a> = (Parsed<'a>, Vec<Range<usize>>, Vec<Option<u64>>);
+/// What [`functions`] finds. The functions stay in the pieces that read them: a text without equal candidates never
+/// copies them into one table (PB32).
+struct Functions<'a> {
+    /// The functions of the text in its pieces, in the order of the text.
+    pieces: Vec<Vec<Function<'a>>>,
+    /// The number of the first function of each piece.
+    firsts: Vec<usize>,
+    /// The number of each function by its name.
+    symbols: FastMap<&'a str, Symbol>,
+    /// The other entities of the text, which [`complete`] reads.
+    entities: Vec<Range<usize>>,
+    /// The skeleton of each function that is a candidate.
+    keys: Vec<Option<u64>>,
+}
 
-/// [`piece_functions`] with the first key of each function.
+impl<'a> Functions<'a> {
+    fn function(&self, id: usize) -> &Function<'a> {
+        let piece = self.firsts.partition_point(|&first| first <= id) - 1;
+        &self.pieces[piece][id - self.firsts[piece]]
+    }
+
+    /// The candidates whose skeleton another one has too (`copies`, the number of candidates by skeleton).
+    fn shaped(&self, copies: &FastMap<u64, u32>) -> Vec<usize> {
+        (0..self.keys.len())
+            .filter(|&id| self.keys[id].is_some_and(|skeleton| copies[&skeleton] > 1))
+            .collect()
+    }
+
+    /// The second key of a candidate (`callees`).
+    fn callees(&self, id: usize) -> u64 {
+        let seed = self.keys[id].expect("a candidate has a skeleton");
+        callees(&self.symbols, self.function(id), seed, &self.keys)
+    }
+
+    /// The functions in one table, with their names, and the other entities.
+    fn into_parsed(self) -> (Parsed<'a>, Vec<Range<usize>>) {
+        let parsed = Parsed {
+            functions: self.pieces.into_iter().flatten().collect(),
+            symbols: self.symbols,
+            ..Parsed::default()
+        };
+        (parsed, self.entities)
+    }
+}
+
+/// What [`functions`] finds and the keys of its candidates.
+struct Keyed<'a> {
+    functions: Functions<'a>,
+    /// The candidates whose skeleton another one has too, in the order of the text.
+    shaped: Vec<usize>,
+    /// The second key of each of `shaped`.
+    refined: Vec<u64>,
+}
+
+/// What a worker of [`functions_in`] computes for one item: a piece, or the second keys of the candidates of a piece.
+enum Work<'a> {
+    Piece(Option<Piece<'a>>),
+    Keys(Vec<u64>),
+}
+
+/// What the calling thread hands the workers once it has entered every piece (nothing when a piece failed), which a
+/// worker waits for.
+struct Entered<T> {
+    value: OnceLock<Option<T>>,
+    lock: Mutex<()>,
+    opened: Condvar,
+}
+
+impl<T> Entered<T> {
+    fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+            lock: Mutex::new(()),
+            opened: Condvar::new(),
+        }
+    }
+
+    /// Sets the value, unless it is set, and wakes the workers that wait for it.
+    fn open(&self, value: Option<T>) {
+        let _ = self.value.set(value);
+        let _lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) -> Option<&T> {
+        let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(value) = self.value.get() {
+                return value.as_ref();
+            }
+            lock = self
+                .opened
+                .wait(lock)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Opens [`Entered`] with nothing when the calling thread unwinds (a worker's panic that it passes on): the workers
+/// that wait for it end, and the threads can be joined.
+struct Release<'e, T>(&'e Entered<T>);
+
+impl<T> Drop for Release<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.open(None);
+        }
+    }
+}
+
+/// Counts the candidates of `keys` by skeleton.
+fn count_copies(copies: &mut FastMap<u64, u32>, keys: &[Option<u64>]) {
+    for &key in keys.iter().flatten() {
+        *copies.entry(key).or_default() += 1;
+    }
+}
+
+/// [`piece_functions`] with the skeleton of each candidate.
 fn read_piece(text: &str, offset: usize) -> Option<Piece<'_>> {
     let (functions, entities) = piece_functions(text, offset)?;
-    let names = functions.iter().map(name_key).collect();
-    Some((functions, entities, names))
+    let keys = functions.iter().map(key).collect();
+    Some((functions, entities, keys))
 }
 
 /// The functions of `ir` and their names, as [`super::parse`] finds them, the ranges of the other entities, which
-/// [`complete`] reads, and the first key of each function; on the workers of the build when the text is long.
-fn functions(ir: &str) -> Option<Functions<'_>> {
-    let pieces = crate::parallel::active().workers(ir.len(), PIECE_BYTES);
-    functions_in(ir, pieces.max(1))
+/// [`complete`] reads, and the keys of the candidates; on the workers of the build when the text is long.
+fn functions(ir: &str) -> Option<Keyed<'_>> {
+    let workers = crate::parallel::active().workers(ir.len(), PIECE_BYTES);
+    // Four pieces for each worker (each a quarter of the bytes that make a worker): a worker that reads a piece of long
+    // candidates leaves the next pieces to the others, and the calling thread enters the functions of a piece while
+    // the workers read the pieces after it.
+    let pieces = if workers < 2 { 1 } else { workers * 4 };
+    functions_in(ir, pieces, workers)
 }
 
-/// [`functions`] in up to `pieces` pieces that start at a line `define ` and end where the next one starts, one for
-/// each worker. A piece ends where its last entity ends whenever the line that starts the next piece starts a function.
-/// A line that is a part of an entity instead (a line of a function's body, or of a constant that goes on) leaves that
-/// entity unfinished at the end of its piece, which fails, and the text is then read in one piece. When every piece is
-/// read, the reading of the whole text passes the start of each piece where it starts, and so finds the same functions.
-fn functions_in(ir: &str, pieces: usize) -> Option<Functions<'_>> {
+/// [`functions`] in up to `pieces` pieces that start at a line `define ` and end where the next one starts, on up to
+/// `workers` workers. A piece ends where its last entity ends whenever the line that starts the next piece starts a
+/// function. A line that is a part of an entity instead (a line of a function's body, or of a constant that goes on)
+/// leaves that entity unfinished at the end of its piece, which fails, and the text is then read in one piece. When
+/// every piece is read, the reading of the whole text passes the start of each piece where it starts, and so finds the
+/// same functions.
+///
+/// The workers that read the pieces then compute the second keys, one item for the candidates of each piece, without
+/// threads of their own: the items after the pieces wait until the calling thread has entered every piece (PB32).
+/// Every piece is taken before those items, so every piece is read.
+fn functions_in(ir: &str, pieces: usize, workers: usize) -> Option<Keyed<'_>> {
     let mut starts = vec![0];
     for piece in 1..pieces {
         // From the last start on, so that no part of the text is searched twice; a later target finds no line when
@@ -110,35 +238,116 @@ fn functions_in(ir: &str, pieces: usize) -> Option<Functions<'_>> {
         .zip(starts.iter().skip(1).chain([&ir.len()]))
         .map(|(&start, &end)| start..end)
         .collect();
-    let mut read = Vec::with_capacity(bounds.len());
+    let count = bounds.len();
+    // About the functions of the text: a table that grows hashes its keys again, and one that is much larger than its
+    // entries touches more memory.
+    let mut symbols = FastMap::default();
+    symbols.reserve(ir.len() / FUNCTION_BYTES);
+    let mut copies: FastMap<u64, u32> = FastMap::default();
+    copies.reserve(ir.len() / FUNCTION_BYTES);
+    let mut building = Some(Functions {
+        pieces: Vec::with_capacity(count),
+        firsts: Vec::with_capacity(count),
+        symbols,
+        entities: Vec::new(),
+        keys: Vec::new(),
+    });
+    let entered: Entered<(Functions<'_>, Vec<usize>)> = Entered::new();
+    let mut refined = Vec::new();
+    let mut complete = true;
+    // The pieces come in the order of the text: a function's number is its place in the text, and the table gets the
+    // names in that order. The calling thread enters them and counts the skeletons while the workers read on.
     crate::parallel::ordered_for_each(
-        bounds.len(),
-        bounds.len(),
+        2 * count,
+        workers,
         1,
         None,
-        |index| read_piece(&ir[bounds[index].clone()], bounds[index].start),
-        |_, piece| {
-            read.push(piece.get());
-            ControlFlow::Continue(())
+        |item| {
+            if item < count {
+                return Work::Piece(read_piece(&ir[bounds[item].clone()], bounds[item].start));
+            }
+            let Some((functions, shaped)) = entered.wait() else {
+                return Work::Keys(Vec::new());
+            };
+            let piece = item - count;
+            let first = functions.firsts[piece];
+            let end = functions
+                .firsts
+                .get(piece + 1)
+                .copied()
+                .unwrap_or(functions.keys.len());
+            let ids = &shaped[shaped.partition_point(|&id| id < first)..];
+            let ids = &ids[..ids.partition_point(|&id| id < end)];
+            Work::Keys(ids.iter().map(|&id| functions.callees(id)).collect())
+        },
+        |item, work| {
+            let _release = Release(&entered);
+            match work.get() {
+                Work::Piece(Some((functions, others, piece_keys))) => {
+                    let found = building.as_mut().expect("the pieces come first");
+                    let first = found.keys.len();
+                    found.firsts.push(first);
+                    for (offset, function) in functions.iter().enumerate() {
+                        found
+                            .symbols
+                            .insert(function.name, Symbol::Function(first + offset));
+                    }
+                    found.pieces.push(functions);
+                    found.entities.extend(others);
+                    count_copies(&mut copies, &piece_keys);
+                    found.keys.extend(piece_keys);
+                    if item + 1 == count {
+                        let found = building.take().expect("one last piece");
+                        let shaped = found.shaped(&copies);
+                        entered.open(Some((found, shaped)));
+                    }
+                    ControlFlow::Continue(())
+                }
+                Work::Piece(None) => {
+                    complete = false;
+                    entered.open(None);
+                    ControlFlow::Break(())
+                }
+                Work::Keys(keys) => {
+                    refined.extend(keys);
+                    ControlFlow::Continue(())
+                }
+            }
         },
     );
-    let read = match read.into_iter().collect::<Option<Vec<_>>>() {
-        Some(read) => read,
-        None => vec![read_piece(ir, 0)?],
+    if complete {
+        let (functions, shaped) = entered
+            .value
+            .into_inner()
+            .flatten()
+            .expect("every piece was entered");
+        return Some(Keyed {
+            functions,
+            shaped,
+            refined,
+        });
+    }
+    let (functions, entities, keys) = read_piece(ir, 0)?;
+    let mut found = Functions {
+        pieces: Vec::new(),
+        firsts: vec![0],
+        symbols: FastMap::default(),
+        entities,
+        keys,
     };
-    let mut parsed = Parsed::default();
-    let mut entities = Vec::new();
-    let mut names = Vec::new();
-    for (functions, others, keys) in read {
-        parsed.functions.extend(functions);
-        entities.extend(others);
-        names.extend(keys);
+    for (id, function) in functions.iter().enumerate() {
+        found.symbols.insert(function.name, Symbol::Function(id));
     }
-    parsed.symbols.reserve(parsed.functions.len());
-    for (id, function) in parsed.functions.iter().enumerate() {
-        parsed.symbols.insert(function.name, Symbol::Function(id));
-    }
-    Some((parsed, entities, names))
+    found.pieces.push(functions);
+    copies.clear();
+    count_copies(&mut copies, &found.keys);
+    let shaped = found.shaped(&copies);
+    let refined = in_order(shaped.len(), |index| found.callees(shaped[index]));
+    Some(Keyed {
+        functions: found,
+        shaped,
+        refined,
+    })
 }
 
 /// `parsed` from [`functions`] with the other `entities` of `ir` read: what [`super::parse`] gives, but for the
@@ -166,12 +375,13 @@ fn candidate(function: &Function<'_>, modules: &FastSet<&str>) -> bool {
         && classify(function.name, modules) == Naming::Unstable
 }
 
-/// The first key of a candidate: its name without serial numbers.
-fn name_key(function: &Function<'_>) -> Option<u64> {
+/// The first key of a candidate: its text without names (`skeleton`) from its name without serial numbers, which it
+/// does not write. Equal candidates share both. The worker that reads a function computes it.
+fn key(function: &Function<'_>) -> Option<u64> {
     candidate(function, &FastSet::default()).then(|| {
-        let mut key = Key::default();
-        key.bytes(without_serials(function.name).as_bytes());
-        key.0
+        let mut name = Stream::default();
+        serial_free_parts(function.name, |part| name.push(part.as_bytes()));
+        skeleton(name.finish(), function.text)
     })
 }
 
@@ -202,42 +412,74 @@ impl Key {
     }
 }
 
+/// [`Key::bytes`] of the bytes that it is given in parts, as if they were one slice.
+#[derive(Default)]
+struct Stream {
+    key: Key,
+    word: [u8; 8],
+    filled: usize,
+}
+
+impl Stream {
+    fn push(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let taken = (8 - self.filled).min(bytes.len());
+            self.word[self.filled..self.filled + taken].copy_from_slice(&bytes[..taken]);
+            self.filled += taken;
+            bytes = &bytes[taken..];
+            if self.filled == 8 {
+                self.key.word(u64::from_le_bytes(self.word));
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn finish(mut self) -> u64 {
+        self.word[self.filled..].fill(0);
+        self.key
+            .word(u64::from_le_bytes(self.word) | ((self.filled as u64) << 56));
+        self.key.0
+    }
+}
+
 /// A hash of `text` without the names that two copies of one function spell differently (symbols, attribute
 /// groups, metadata nodes), from `seed`: equal for equal functions, and cheap enough to read every candidate with.
 fn skeleton(seed: u64, text: &str) -> u64 {
     let bytes = text.as_bytes();
     let mut key = Key(seed);
     let mut last = 0;
-    scan(text, |token| {
-        if token.class != Class::Local {
-            key.bytes(&bytes[last..token.start]);
-            last = token.end;
-        }
+    scan_global(text, |token| {
+        key.bytes(&bytes[last..token.start]);
+        last = token.end;
     });
     key.bytes(&bytes[last..]);
     key.0
 }
 
-/// A hash of the functions that `function` names, in the order of its text, from `seed`: itself, a function that
-/// may be equal to another one by the skeleton they share (`skeletons`), and any other function by its name. Equal
-/// functions name equal functions, so it is equal for them; an adapter of a function that has no equal is alone.
+/// A hash of the functions that `function` names, in the order of its text, from `seed`: itself, a candidate by its
+/// skeleton (`keys`, by function), which equal candidates share and a candidate without an equal has alone, and any
+/// other function by its name. Equal functions name equal functions, so it is equal for them; an adapter of a
+/// function that has no equal is alone.
 fn callees(
-    parsed: &Parsed<'_>,
+    symbols: &FastMap<&str, Symbol>,
     function: &Function<'_>,
     seed: u64,
-    skeletons: &FastMap<usize, u64>,
+    keys: &[Option<u64>],
 ) -> u64 {
     let mut key = Key(seed);
-    scan(function.text, |token| {
+    scan_global(function.text, |token| {
         if token.class != Class::Symbol {
             return;
         }
-        let Some(&Symbol::Function(id)) = parsed.symbols.get(token.name) else {
-            return;
-        };
+        // A function is in the table under its own name.
         if token.name == function.name {
             key.word(1);
-        } else if let Some(&skeleton) = skeletons.get(&id) {
+            return;
+        }
+        let Some(&Symbol::Function(id)) = symbols.get(token.name) else {
+            return;
+        };
+        if let Some(skeleton) = keys[id] {
             key.word(2);
             key.word(skeleton);
         } else {
@@ -251,6 +493,7 @@ fn callees(
 /// The entries of `ids` whose key another entry has too, with their keys.
 fn shared(ids: &[usize], keys: &[u64]) -> (Vec<usize>, Vec<u64>) {
     let mut copies: FastMap<u64, u32> = FastMap::default();
+    copies.reserve(keys.len());
     for &key in keys {
         *copies.entry(key).or_default() += 1;
     }
@@ -299,41 +542,23 @@ fn rename(text: &str, names: &FastMap<&str, &str>, out: &mut String) {
 /// `ir` with one definition for the generated functions that are equal, or `None` when it has no two such
 /// functions (the text is then the output, byte for byte). The result depends on `ir` alone.
 pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
-    // The candidates that may have an equal, by three keys that equal functions share, each read only for the
-    // candidates that the one before left: the name without serial numbers (with the functions), the text without
-    // names, and the functions that the text names. A program without equal generated functions pays for these and
-    // for the reading of its functions alone.
-    let (parsed, entities, names) = functions(ir)?;
-    let count = parsed.functions.len();
-    let (candidates, names): (Vec<usize>, Vec<u64>) = names
-        .iter()
-        .enumerate()
-        .filter_map(|(id, name)| name.map(|name| (id, name)))
-        .unzip();
-    let (named, names) = shared(&candidates, &names);
-    let skeletons = in_order(named.len(), |index| {
-        skeleton(names[index], parsed.functions[named[index]].text)
-    });
-    let (shaped, skeletons) = shared(&named, &skeletons);
-    let classes: FastMap<usize, u64> = shaped
-        .iter()
-        .copied()
-        .zip(skeletons.iter().copied())
-        .collect();
-    let refined = in_order(shaped.len(), |index| {
-        callees(
-            &parsed,
-            &parsed.functions[shaped[index]],
-            skeletons[index],
-            &classes,
-        )
-    });
+    // The candidates that may have an equal, by two keys that equal functions share: the text without names from the
+    // name without serial numbers (with the functions), and then, for the candidates that share it, the functions that
+    // the text names (on the same workers). A program without equal generated functions pays for these and for the
+    // reading of its functions alone.
+    let Keyed {
+        functions: found,
+        shaped,
+        refined,
+    } = functions(ir)?;
+    let count = found.keys.len();
     let (compared, _) = shared(&shaped, &refined);
     if compared.is_empty() {
         return None;
     }
     // The constants, the attribute groups and the metadata that the comparison reads. The functions and their
     // numbers stay those that the keys read.
+    let (parsed, entities) = found.into_parsed();
     let parsed = complete(ir, parsed, &entities)?;
     let nodes: FastMap<usize, usize> = compared
         .iter()
@@ -446,8 +671,11 @@ pub fn deduplicate_generated_functions(ir: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Parsed, Symbol, parse};
-    use super::{complete, deduplicate_generated_functions, functions_in, piece_functions};
+    use super::super::{Parsed, Symbol, parse, without_serials};
+    use super::{
+        Entered, Key, Release, Stream, complete, deduplicate_generated_functions, functions_in,
+        key, piece_functions, skeleton,
+    };
 
     const HEAD: &str = "source_filename = \"tsuzuri\"\n%tz.closure.desc = type { ptr, ptr, ptr }\n\ndeclare void @tz.trap(i32)\n\n";
 
@@ -726,9 +954,23 @@ mod tests {
         let text = mixed();
         let whole = parse(&text).expect("a text that the parser knows");
         assert_eq!(whole.functions.len(), 49);
+        // One piece on the calling thread, as `functions` reads a short text.
+        let alone = functions_in(&text, 1, 1).expect("the functions");
+        assert!(!alone.shaped.is_empty());
+        assert_eq!(alone.refined.len(), alone.shaped.len());
         for pieces in 1..=96 {
-            let (read, entities, names) = functions_in(&text, pieces).expect("the functions");
-            assert_eq!(names.len(), read.functions.len());
+            // Fewer workers than pieces too: the calling thread enters each piece as it comes, and the workers wait
+            // for all of them before the second keys.
+            let workers = 1 + pieces % 4;
+            let keyed = functions_in(&text, pieces, workers).expect("the functions");
+            assert_eq!(keyed.shaped, alone.shaped, "{pieces}");
+            assert_eq!(keyed.refined, alone.refined, "{pieces}");
+            let found = keyed.functions;
+            assert_eq!(found.keys.len(), whole.functions.len(), "{pieces}");
+            for (id, function) in whole.functions.iter().enumerate() {
+                assert_eq!(found.function(id).name, function.name, "{pieces}");
+            }
+            let (read, entities) = found.into_parsed();
             assert_eq!(read.functions.len(), whole.functions.len(), "{pieces}");
             for (id, function) in read.functions.iter().enumerate() {
                 assert_eq!(read.symbols.get(function.name), Some(&Symbol::Function(id)));
@@ -757,6 +999,67 @@ mod tests {
         assert_eq!(first.len() + second.len(), 49);
         assert_eq!(second[0].name, "tz.fn.$lambda.5");
         assert!(text[entities[0].clone()].starts_with("@tz.desc.$lambda.5.0 = "));
+    }
+
+    #[test]
+    fn a_stream_keys_its_parts_as_one_slice() {
+        let text = b"tz.apply.Result.Run.$mono.0123456789";
+        for length in 0..=text.len() {
+            let whole = &text[..length];
+            let mut expected = Key::default();
+            expected.bytes(whole);
+            for first in 0..=length {
+                for second in first..=length {
+                    let mut stream = Stream::default();
+                    for part in [&whole[..first], &whole[first..second], &whole[second..]] {
+                        stream.push(part);
+                    }
+                    assert_eq!(stream.finish(), expected.0, "{length} {first} {second}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_key_of_a_candidate_is_its_skeleton_from_its_name() {
+        // PB32 writes no name: the key is the one that the name without serial numbers gives.
+        let text = mixed();
+        let whole = parse(&text).expect("a text that the parser knows");
+        let mut candidates = 0;
+        for function in &whole.functions {
+            let expected = function.linkage.local.then(|| {
+                let mut name = Key::default();
+                name.bytes(without_serials(function.name).as_bytes());
+                skeleton(name.0, function.text)
+            });
+            let found = key(function);
+            if found.is_some() {
+                candidates += 1;
+                assert_eq!(found, expected, "{}", function.name);
+            }
+        }
+        // 24 lambdas, their 24 adapters and `$lambda.99`, all internal and numbered.
+        assert_eq!(candidates, 49);
+    }
+
+    #[test]
+    fn a_panic_of_the_calling_thread_releases_the_workers() {
+        let entered: Entered<u32> = Entered::new();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| entered.wait().copied());
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _release = Release(&entered);
+                panic!("a panic that a worker passed on");
+            }));
+            assert!(unwound.is_err());
+            assert_eq!(waiting.join().expect("the worker ends"), None);
+        });
+        // A value that the calling thread opens stays.
+        let entered: Entered<u32> = Entered::new();
+        entered.open(Some(7));
+        drop(Release(&entered));
+        entered.open(None);
+        assert_eq!(entered.wait(), Some(&7));
     }
 
     #[test]

@@ -218,14 +218,54 @@ fn digits_end(bytes: &[u8], mut cursor: usize) -> usize {
 
 /// Calls `visit` for each name and number of `text`, in order, and for nothing inside a string (`"..."`, `c"..."`,
 /// `!"..."`) or a `;` comment. A quoted name (`@"..."`, `%"..."`) is one token.
-fn scan<'a>(text: &'a str, mut visit: impl FnMut(Token<'a>)) {
+fn scan<'a>(text: &'a str, visit: impl FnMut(Token<'a>)) {
+    scan_tokens::<true>(text, visit);
+}
+
+/// [`scan`] without the local names (`%name`, `%"name"`), which it passes over as text, eight bytes at a time: the
+/// same symbols, attribute groups and metadata nodes. No byte of a local name starts one of them or a string or a
+/// comment, and the quotes of a quoted local name are a string to [`scan`] too.
+fn scan_global<'a>(text: &'a str, visit: impl FnMut(Token<'a>)) {
+    scan_tokens::<false>(text, visit);
+}
+
+/// The first offset from `cursor` on of a byte that [`scan_global`] reads (`@`, `#`, `!`, `"`, `;`), or the length.
+fn next_global(bytes: &[u8], mut cursor: usize) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // The high bit of the lowest byte of `word` that is `byte` is the lowest bit set (a borrow reaches the bytes above
+    // that one alone).
+    let found = |word: u64, byte: u8| {
+        let bits = word ^ (ONES * u64::from(byte));
+        bits.wrapping_sub(ONES) & !bits & HIGH
+    };
+    while let Some(chunk) = bytes.get(cursor..cursor + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+        let read = found(word, b'@')
+            | found(word, b'#')
+            | found(word, b'!')
+            | found(word, b'"')
+            | found(word, b';');
+        if read != 0 {
+            return cursor + read.trailing_zeros() as usize / 8;
+        }
+        cursor += 8;
+    }
+    while cursor < bytes.len() && !matches!(bytes[cursor], b'@' | b'#' | b'!' | b'"' | b';') {
+        cursor += 1;
+    }
+    cursor
+}
+
+fn scan_tokens<'a, const LOCALS: bool>(text: &'a str, mut visit: impl FnMut(Token<'a>)) {
     let bytes = text.as_bytes();
     let length = bytes.len();
     let mut cursor = 0;
     while cursor < length {
         let byte = bytes[cursor];
         match CLASSES[byte as usize] {
-            PLAIN => cursor += 1,
+            PLAIN if LOCALS => cursor += 1,
+            PLAIN | PERCENT if !LOCALS => cursor = next_global(bytes, cursor + 1),
             QUOTE => cursor = string_end(bytes, cursor),
             COMMENT => {
                 while cursor < length && bytes[cursor] != b'\n' {
@@ -293,6 +333,17 @@ fn scan<'a>(text: &'a str, mut visit: impl FnMut(Token<'a>)) {
 /// How much `line` opens more brackets than it closes, ignoring strings and comments.
 fn bracket_depth(line: &str) -> i32 {
     let bytes = line.as_bytes();
+    // Most lines have neither; their brackets are counted without a branch for each byte.
+    if !bytes.contains(&b'"') && !bytes.contains(&b';') {
+        return bytes
+            .iter()
+            .map(|&byte| match byte {
+                b'[' | b'{' | b'(' => 1,
+                b']' | b'}' | b')' => -1,
+                _ => 0,
+            })
+            .sum();
+    }
     let mut depth = 0;
     let mut cursor = 0;
     while cursor < bytes.len() {
@@ -580,7 +631,8 @@ fn first_symbol(text: &str) -> Option<Token<'_>> {
                     });
                 }
             }
-            _ => cursor += 1,
+            // A sigil of another token, or a byte that starts none.
+            _ => cursor = next_global(bytes, cursor + 1),
         }
     }
     None
@@ -972,22 +1024,33 @@ fn all_digits(text: &str) -> bool {
 /// The ranges of the components of a name, which a dot outside brackets separates (a type name inside a symbol
 /// name holds dots of its own).
 fn component_ranges(name: &str) -> Vec<Range<usize>> {
-    let mut parts = Vec::new();
+    components(name).collect()
+}
+
+/// [`component_ranges`], one at a time.
+fn components(name: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let bytes = name.as_bytes();
     let mut depth = 0i32;
     let mut start = 0;
-    for (index, byte) in name.bytes().enumerate() {
-        match byte {
-            b'[' | b'(' | b'<' => depth += 1,
-            b']' | b')' | b'>' => depth -= 1,
-            b'.' if depth == 0 => {
-                parts.push(start..index);
-                start = index + 1;
+    let mut index = 0;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        while index < bytes.len() {
+            let at = index;
+            index += 1;
+            match bytes[at] {
+                b'[' | b'(' | b'<' => depth += 1,
+                b']' | b')' | b'>' => depth -= 1,
+                b'.' if depth == 0 => {
+                    let part = start..at;
+                    start = at + 1;
+                    return Some(part);
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    parts.push(start..name.len());
-    parts
+        (!std::mem::replace(&mut done, true)).then_some(start..bytes.len())
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1022,9 +1085,11 @@ fn classify<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
                     _ => rest,
                 }
             } else if prefix == "tz.fn."
-                && let Some((owner, index)) = rest.rsplit_once(".$test.")
+                && let Some((head, index)) = rest.rsplit_once('.')
                 && all_digits(index)
+                && let Some(owner) = head.strip_suffix(".$test")
             {
+                // `rest.rsplit_once(".$test.")` with an index of digits, without building a searcher for each name.
                 whole = true;
                 owner
             } else {
@@ -1034,10 +1099,10 @@ fn classify<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
         }
     }
     let checked = qualified.unwrap_or(name);
-    let parts = component_ranges(checked);
-    if parts.iter().any(|part| all_digits(&checked[part.clone()])) {
+    if components(checked).any(|part| all_digits(&checked[part])) {
         return Naming::Unstable;
     }
+    let parts = component_ranges(checked);
     let module = qualified.and_then(|owner| {
         let longest = if whole { parts.len() } else { parts.len() - 1 };
         (1..=longest)
@@ -1051,17 +1116,24 @@ fn classify<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
 /// `name` without its components of only digits.
 fn without_serials(name: &str) -> String {
     let mut kept = String::with_capacity(name.len());
-    for part in component_ranges(name) {
+    serial_free_parts(name, |part| kept.push_str(part));
+    kept
+}
+
+/// Gives `push` the text of [`without_serials`] in parts, without writing it.
+fn serial_free_parts<'a>(name: &'a str, mut push: impl FnMut(&'a str)) {
+    let mut written = false;
+    for part in components(name) {
         let text = &name[part];
         if all_digits(text) {
             continue;
         }
-        if !kept.is_empty() {
-            kept.push('.');
+        if written {
+            push(".");
         }
-        kept.push_str(text);
+        push(text);
+        written |= !text.is_empty();
     }
-    kept
 }
 
 /// For an adapter `tz.apply.<symbol>.<index>`: its index, its symbol, and the function `tz.fn.<symbol>` that it is for.
@@ -2951,6 +3023,59 @@ entry:
     }
 
     #[test]
+    fn the_global_scan_finds_the_tokens_of_the_scan_but_the_local_names() {
+        // PB32: `scan_global` reads eight bytes at a time. Each text is read from every offset in a word, so that each
+        // token, string and comment starts at every place in one, and the text ends at every place too.
+        let texts = [
+            "@\"quoted name\" = c\"@x %y !12 #3 \\22 @z\" ; @comment %c !9\n%\"tz.record.A[i64]\" !5 #7 @plain, !\"@str !4\"",
+            "%\"@local; #1 !2\" = call i64 @tz.fn.$lambda.2(i64 %argument) #12, !dbg !40 ; tail @x",
+            "define internal i64 @f(i64 %a) #0 {\n  %v = load i64, ptr @g, !nontemporal !{i32 1}\n  br label %l, !llvm.loop !7\n}",
+            "# ! #x !y #12x !3! @é @\"é\" é@é ; é\n@a",
+            "c\"unterminated @x",
+            "@",
+            "x;@y",
+            "%v0@a#1!2\"s\";c\n@b",
+            "",
+        ];
+        for text in texts {
+            for offset in 0..16 {
+                let shifted = format!("{}{text}", " ".repeat(offset));
+                let mut expected = Vec::new();
+                scan(&shifted, |token| {
+                    if token.class != Class::Local {
+                        expected.push((token.class, token.start, token.end, token.name));
+                    }
+                });
+                let mut found = Vec::new();
+                scan_global(&shifted, |token| {
+                    found.push((token.class, token.start, token.end, token.name))
+                });
+                assert_eq!(found, expected, "{shifted:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn counts_brackets_with_and_without_strings() {
+        // The lines without a string or a comment take the count without branches (PB32).
+        assert_eq!(
+            bracket_depth("@tz.table.0 = internal unnamed_addr constant [4 x i32] ["),
+            1
+        );
+        assert_eq!(bracket_depth("  i32 3, i32 4"), 0);
+        assert_eq!(bracket_depth("]"), -1);
+        assert_eq!(
+            bracket_depth("%tz.closure.desc { ptr @f, ptr null, ptr null }"),
+            0
+        );
+        assert_eq!(bracket_depth("call void (ptr) @f(ptr { i64 ["), 3);
+        assert_eq!(bracket_depth(""), 0);
+        assert_eq!(bracket_depth("c\"[[{(\" ["), 1);
+        assert_eq!(bracket_depth("[ ; ]]]"), 1);
+        assert_eq!(bracket_depth("c\"\\\"[\" ; ["), 0);
+    }
+
+    #[test]
     fn classifies_serial_numbers_by_component() {
         let modules: FastSet<&str> = ["Main", "Geometry.Shapes"].into_iter().collect();
         fn stable<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
@@ -3017,6 +3142,38 @@ entry:
         assert_eq!(
             without_serials("tz.dyn.slot.Main.$instance.3.area"),
             "tz.dyn.slot.Main.$instance.area"
+        );
+        // A dot inside brackets does not end a component, and an empty component writes no dot before the next one.
+        assert_eq!(
+            without_serials("tz.fn.Map[k.1].put.3"),
+            "tz.fn.Map[k.1].put"
+        );
+        assert_eq!(without_serials(".a..1.b"), "a..b");
+        assert_eq!(component_ranges("a.(b.c).1"), [0..1, 2..7, 8..9]);
+        // A test is a function of its module, whatever its number; an index that is not one is a part of the name.
+        assert_eq!(
+            stable("tz.fn.Geometry.Shapes.$test.12"),
+            Naming::Stable {
+                module: Some("Geometry.Shapes")
+            }
+        );
+        assert_eq!(
+            stable("tz.fn.Main.$test.$test.4"),
+            Naming::Stable {
+                module: Some("Main")
+            }
+        );
+        assert_eq!(
+            stable("tz.fn.Main.$test.x"),
+            Naming::Stable {
+                module: Some("Main")
+            }
+        );
+        assert_eq!(
+            stable("tz.fn.Main.$test."),
+            Naming::Stable {
+                module: Some("Main")
+            }
         );
     }
 
