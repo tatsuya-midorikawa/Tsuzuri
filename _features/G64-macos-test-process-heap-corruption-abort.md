@@ -3,29 +3,30 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | G64 |
-| 優先度 | P2（2026-11-21〜12-05 に、`targets (darwin-arm64, tests-1)` の完了した 144 回のうち 3 回、別々の検査で起きた。どれも解析の途中のプロセスの異常終了で、コンパイラの解析にメモリーの破損があるなら、言語サーバーと `tsuzuri check` も同じ経路を通る） |
+| 優先度 | P2（2026-11-21〜12-05 に、`targets (darwin-arm64, tests-1)` の完了した 144 回のうち 3 回、別々の検査で起きた。2026-10-22 にも 1 回あった（「調査の記録（2026-12-06）」）。どれも解析の途中のプロセスの異常終了で、コンパイラの解析にメモリーの破損があるなら、言語サーバーと `tsuzuri check` も同じ経路を通る） |
 | 規模 | S（次の発生の crash report と標準エラーを読む調査。原因が分かった場合の修正は、その内容で見積もる） |
 | 依存 | [G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（理由を CI に残す手順） |
 | 後続 | – |
 | 関連 | [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（`tsuzuri-frontend` のスレッド）, [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（2 回目と 3 回目の実行が含む、共通の解析の経路の計数の記録） |
-| 状態 | todo |
+| 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。今回の条件の sanitizer も誤りを報告しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」） |
 | 起票 | 2026-12-05（G57 の実装で、原因を確定できなかった部分を分けて起票。HEAD `5b98b898`） |
 | 承認 | 不要（調査。修正がコンパイラの振る舞いを変える場合は、その内容で判断する） |
 | 主な影響ファイル | 未定（原因による。候補は `crates/tsuzuri-diagnostics/src/parallel.rs` と、解析の各段） |
 
 ## 現状
 
-[G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md) の「観測」と「頻度」に記録した 3 回の異常終了の原因は、確定していない。
+[G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md) の「観測」と「頻度」に記録した 3 回と、2026-12-06 に過去の実行から見つけた 2026-10-22 の 1 回の異常終了の原因は、確定していない。
 
 | 日付 | 実行 | 検査 | 終了 | 標準エラー |
 | --- | --- | --- | --- | --- |
+| 2026-10-22 | PR（`feat/list-fsharp-compat`） | `cargo test` の `tests/array_fsharp.rs` のテストバイナリ（8 件のうち 5 件の通過の後） | SIGABRT | なし（2026-12-06 に過去の実行から発見） |
 | 2026-11-27 | PR #149 | `tsuzuri::capabilities std_table_file_lists_the_88_functions` | 8.1 秒で SIGABRT | `tsuzuri-frontend` のスレッドで、std の安全性の前提の検査 `ptr::offset_from_unsigned requires self >= origin`（`core/src/ptr/non_null.rs:898`）が失敗し、巻き戻さない panic で中止 |
 | 2026-12-03 | PR #193 | `tsuzuri tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` | 3.9 秒で SIGABRT | なし |
 | 2026-12-05 | `main` の `083ef0cd` | `tsuzuri tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module` | 146.3 秒で SIGABRT | なし |
 
 - workspace の crate は `unsafe_code = "forbid"` を継承するが、この lint は外部の依存には及ばない。`tsuzuri` のテストに入る外部の crate は、`rustc_apfloat`・`serde_json` と、その依存の `bitflags`・`smallvec`・`itoa`・`memchr`・`serde_core`・`zmij` である（HEAD `5b98b898` の `cargo tree --locked -p tsuzuri -e normal,dev`）。workspace の安全な Rust のコードでスライスの反復子の前提が崩れるのは、std、外部の依存、ツールチェーン、実行環境のいずれかの不具合によるメモリーの破損と見るのが自然である。
-- GitHub の macOS 15.8.2 の runner で確かめたとおり、libmalloc はヒープの誤り（二重解放など）を検出すると、標準エラーが端末でなければ何も書かずに SIGABRT で終了する（G57）。標準エラーのない 2 回は、この形と一致する。確かめてはいない。
-- aarch64-apple-darwin の rustc（1.98）は大きなフレームにスタックのプローブを入れるので、スタックがガードページを飛び越えて別の領域を壊す経路は除外した（G57）。
+- GitHub の macOS 15.8.2 の runner で確かめたとおり、libmalloc はヒープの誤り（二重解放など）を検出すると、標準エラーが端末でなければ何も書かずに SIGABRT で終了する（G57）。標準エラーのない 3 回（2026-10-22 を含む）は、この形と一致する。確かめてはいない。
+- aarch64-apple-darwin の rustc は大きなフレームにスタックのプローブを入れるので、スタックがガードページを飛び越えて別の領域を壊す経路は除外した（G57。手元の rustc 1.98 で確かめた。CI の rustc は、4 回の発生で 1.99.1〜1.100.1 だった）。
 - Linux と Windows の job では観測していない。
 
 G57 の手順により、次に起きたときは、nextest の出力の標準エラーの節に libmalloc の文（`MallocDebugReport=crash`）が、job のログと artifact `crash-reports-darwin-arm64-tests-1` に crash report（`asi`、シグナルの送り手、全スレッドのバックトレース）が残る。
@@ -36,6 +37,66 @@ G57 の手順により、次に起きたときは、nextest の出力の標準�
 2. 手元で、異常終了した検査を libmalloc の検査を強めた条件（`MallocScribble=1`、`MallocGuardEdges=1`、`MallocCheckHeapStart`・`MallocCheckHeapEach`）で繰り返し、再現するかを確かめる。回数と条件を記録する。
 3. 原因が分かったら修正し、再現する入力か条件を回帰テストにする。原因がツールチェーンや runner にあった場合は、その報告先と回避策を記録する。
 4. 起きないまま `targets (darwin-arm64, tests-1)` の完了が 150 回（G57 の集計の期間の回数）を超えたら、回数を記録して閉じる。
+
+## 調査の記録（2026-12-06）
+
+手順 2 を実施し、CI の過去の実行を集計し直した。原因は確定せず、手順 3 には進めない。手順 1 の次の発生か、手順 4 の回数を待つ。
+
+### CI の発生の再集計
+
+`targets.yml` の run（2026-10-11〜12-05、再実行の回を含む）のうち、darwin-arm64 で Rust のテストを実行する job を数えた。2026-11 の途中までは `targets (darwin-arm64)` の 1 つの job が、その後は `targets (darwin-arm64, tests-1)` が Rust のテストを実行している（2026-10-22 の発生は `cargo test`、G57 の 3 回は nextest の実行）。
+
+| 期間 | 完了した job | signal による終了 |
+| --- | --- | --- |
+| 2026-10-11〜11-20 | 194 | 1（2026-10-22） |
+| 2026-11-21〜12-05（G57 の集計） | 144 | 3 |
+| G57 の手順が入った後（2026-12-05 12:58 UTC の run 47522490691 から） | 7 | 0 |
+
+- 2026-10-22 の 1 回: PR（`feat/list-fsharp-compat`、`0e5fb9d1`）の run 39753431365 の 1 回目、job 119739891293。`cargo test` が実行した `tests/array_fsharp.rs` のテストバイナリが、8 件のうち 5 件の通過の後に `signal: 6, SIGABRT` で終了した。標準エラーには何も残っていない。同じ run の 2 回目は通過した。この検査の解析の入口（`analyze`）は `Parallelism::library()` を使う。当時の main（`57fb661b`）でもその既定は逐次（`SEQUENTIAL`）で、`TSUZURI_THREADS` を設定しないこの手順では、PB04 の `tsuzuri-frontend` のスレッドは作られない。libtest は、1 つのプロセスの中の複数のスレッドで検査を同時に実行する。
+- 4 回の発生の環境は共通しない。
+
+  | 日付 | rustc | macOS | runner の image |
+  | --- | --- | --- | --- |
+  | 2026-10-22 | 1.99.1 | 15.7.9 | `macos-15-arm64` 20260907.0337.1 |
+  | 2026-11-27 | 1.100.0 | 15.8.2 | 20261118.0550.1 |
+  | 2026-12-03 | 1.100.1 | 15.8.2 | 20261130.0572.1 |
+  | 2026-12-05 | 1.100.1 | 15.8.2 | 20261130.0572.1 |
+
+- 集計から分かったこと（4 回が同じ原因かは確かめていない。次の 3 つの除外は、4 回が同じ原因である場合に限る。原因が別なら、後の 3 回について rustc 1.100・nextest・PB04 の関与は除外できない）:
+  - 同じ原因なら、rustc 1.100 の退行ではない（2026-10-22 は 1.99.1）。
+  - 同じ原因なら、nextest に固有ではない（2026-10-22 は `cargo test`）。
+  - 同じ原因なら、PB04 の作業スレッド（`tsuzuri-frontend`）に限る問題ではない（2026-10-22 の検査はそのスレッドを作らない）。
+  - 4 回に共通するのは、macOS arm64 の runner で、Rust のテストの 1 つのプロセスの中の複数のスレッドが同時に解析をしていたことだけである。
+  - 2026-10-11〜11-20 の頻度（194 回のうち 1 回）と 2026-11-21〜12-05 の頻度（144 回のうち 3 回）の差は、回数が少なく、偶然の範囲を出ない。
+
+### 手元での再現（手順 2）
+
+環境: MacBookPro18,2（Apple M1 Max、10 コア、64 GiB）、macOS 27.2.1、rustc 1.98.1（Homebrew）、HEAD `578a5f21`、dev profile。テストバイナリをリポジトリの root から直接、`RUST_MIN_STACK=4194304` と `RUST_BACKTRACE=1` で、表の数ずつ同時に実行した。capabilities の検査は、いまは `suite_types` のテストバイナリに入っている（`capabilities::std_table_file_lists_the_88_functions`）。
+
+| 検査 | 回数（同時実行数） | libmalloc の設定 | 結果 |
+| --- | --- | --- | --- |
+| `capabilities::std_table_file_lists_the_88_functions` | 40（4） | `MallocScribble=1`、`MallocGuardEdges=1`、`MallocCheckHeapStart=100000`、`MallocCheckHeapEach=100000`、`MallocCheckHeapAbort=1` | 40 回とも通過（平均 64.0 秒） |
+| `capabilities::std_table_file_lists_the_88_functions` | 100（4） | `MallocScribble=1`、`MallocGuardEdges=1` | 100 回とも通過（平均 38.3 秒） |
+| `tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` | 12（3） | 同上 | 12 回とも通過（平均 113.2 秒） |
+| `tests::examples_and_fixtures_analyze_identically_on_every_thread_count_1_of_2` | 6（3） | 同上 | 6 回とも通過（平均 114.8 秒） |
+| `tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module` | 4（2） | 同上 | 4 回とも通過（平均 208.8 秒） |
+
+手元の libmalloc は、これらの設定を受け付けた（起動時に、大きな確保の前後の保護ページ、解放した領域の上書き、10 万回ごとのヒープの検査を有効にしたことを標準エラーに書く）。実行の間に、これらのテストバイナリの crash report は増えなかった。
+
+### sanitizer
+
+nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --target aarch64-apple-darwin` により std も計測して、lib のテストバイナリと `suite_types` を作った（dev profile）。
+
+- AddressSanitizer（`detect_leaks=0`、`halt_on_error=1`）: lib の 820 件はすべて通過し、ヒープの誤りの報告はなかった。1 回目の実行（`--test-threads 4`、`RUST_MIN_STACK=4194304`）は、799 件を終えた後、`tests::the_deepest_accepted_nesting_is_checked_the_same_on_workers` のテストのスレッドがスタックを使い切って止まった（AddressSanitizer の `stack-overflow`）。所有権の検査の `Checker::eval` と `Checker::eval_value` の相互再帰で、計測が `eval_value` のフレームを約 26 KB に広げたためである。この検査は入れ子の深さの上限を確かめるもので、計測しないビルドでは CI でも手元でも通る。また、Rust のスタックの枯渇は標準エラーに文を書いてから中止するので、CI の標準エラーのない異常終了とは形が違う。残る 21 件（上の 3 つの lib の検査を含む）は `RUST_MIN_STACK=67108864` で実行して、すべて通過した（1,125 秒）。capabilities の検査は単独で実行して通過した（57 秒）。`suite_types` の全体（555 件、`--test-threads 4`）は、1 件に 60 秒以上かかるため、199 件を実行したところで止めた。199 件とも通過し、報告はなかった。
+- ThreadSanitizer: `capabilities::std_table_file_lists_the_88_functions`（121 秒）、lib の `thread_count` を名前に含む 12 件（625 秒）、`tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module`（2,788 秒）は、どれも通過し、報告はなかった。
+
+外部の crate（`rustc_apfloat`・`smallvec`・`serde_json`・`memchr`・`zmij` など）か std の `unsafe` のコードが、これらの検査の入力でヒープの範囲外の書き込み、解放後の使用、二重解放をするなら AddressSanitizer が、データ競合をするなら ThreadSanitizer が検出する。今回の計測条件（nightly 1.102 の rustc と std、手元の macOS 27.2.1、上の検査と回数）では、どちらも検出対象の誤りを報告しなかった。結論はこの条件に限る。CI の版（1.99.1〜1.100.1）の rustc と std での振る舞い、sanitizer が検出しない種類の誤り、スレッドの実行の順序に依存して稀に発生する誤り、runner の環境（macOS 15 の VM と、その libmalloc）に固有の誤りは、この結果では除外できない。
+
+### 判断（委任で決定）
+
+- 原因は確定しないので、手順 3 の修正と回帰テストには進めない。状態を blocked にして、手順 1 の次の発生の crash report か、手順 4 の 150 回を待つ。手順 4 の回数は、G57 の手順が入った run 47522490691（2026-12-05 12:58 UTC）から数え、2026-12-06 の時点で 7 回である。
+- 手元の調査のために CI の設定は変えない。`MallocScribble` などを `targets (darwin-arm64, tests-1)` に常設すると、macOS の 5 つの runner の時間を毎回増やす（手元で `MallocScribble=1` と `MallocGuardEdges=1` を設定すると、capabilities の検査が 6.5 秒から 7.6 秒に、約 16% 遅くなった。G65）。G57 の crash report は、異常終了したスレッドのバックトレースをすでに残す。
+- 次に発生したときに読む手順は、手順 1 と `.github/instructions/ci.instructions.md` の G57 の項のとおりである。
 
 ## 受け入れ条件
 
