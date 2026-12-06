@@ -415,7 +415,7 @@ fn resize width height surface =
 /// ```tsuzuri
 /// def clear :: ref Gpu.Device -> own i64 -> own i64 -> ref mut Gpu.Surface -> bool
 /// fn clear device width height surface =
-///     let black = Gpu.init device (width * height) (\_ -> 0xFF000000i32u)
+///     let black = Gpu.init device (width * height) (\_index -> 0xFF000000i32u)
 ///     Result.is_ok (ref (Gpu.present (ref black) surface))
 /// ```
 def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error>
