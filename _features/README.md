@@ -162,6 +162,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A38 | [添字の評価順を組み込みの添字にそろえる（土台、キーの成分を左から右。`IndexMut` の `=` は右辺が先）](_completed/A38-index-evaluation-order.md) | P0 | M | A37 | done（全 `Index` の評価順を「土台 → キー左から右」に統一し、キー評価中は土台に共有ガード（競合は `E1014`）、`IndexMut` の `=` は右辺先行に統一） |
 | A39 | [レコードのフィールドの経路の排他借用（`ref mut b.f`・`ref mut b.data[a..b]`。edition 2027 以降）](_completed/A39-field-exclusive-borrow.md) | P1 | M | – | done（edition 2027+ で `Drop` 境界や共有参照を跨がない可変レコードのフィールド経路の排他借用・排他スライス・`IndexMut` を解禁） |
 | A40 | [演算子の被演算子に参照 `ref T`・`ref mut T`（edition 2027 の読み取り引数を含む）を直接書けるようにする](_completed/A40-reference-operands.md) | P1 | M | – | done（参照先の頭が既知で既存経路が `E1003`/`E1005` のとき 1 段だけ参照を外し、借用演算子は再借用・値演算子は `deref`（`string` の `+` はゼロ追加確保のフレームスライス）で解決） |
+| A41 | [固定長配列 `[T; N]` から排他スライス `ref mut [T..]` への変換](A41-fixed-array-mutable-slice.md) | P2 | M | A16, C08, A39 | todo |
+| A42 | [`ref mut` 共用体（`union`）の `match` における可変ペイロード束縛](A42-mutable-union-match-binding.md) | P2 | M | A02, A13, A39 | todo |
 
 ### B. エラー処理・制御
 
@@ -177,6 +179,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B08 | [非同期計算（Async）とホスト駆動の実行](_completed/B08-async.md) | P3 | XL | B05, B07, (E08), (E13) | done |
 | B09 | [ローカルな再帰関数（let rec）](_completed/B09-local-let-rec.md) | P2 | L | – | done |
 | B10 | [トラップのバックトレースとクラッシュレポート、純粋関数の失敗の閉じ込め（`Domain`）](_completed/B10-trap-backtrace-and-domains.md) | P2 | XL | E14, (A19) | done（全 Phase） |
+| B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
 
 ### C. コレクション・データ
 
@@ -194,6 +197,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C10 | [共有所有と循環構造（Arena・Handle・Rc／Arc）](_completed/C10-shared-ownership.md) | P2 | XL | C02, (B07), (F10) | done |
 | C11 | [多次元配列と数値カーネル](_completed/C11-multidimensional-arrays.md) | P3 | L | A16, F02, F04, (C08), (F08) | done（Phase 1・2） |
 | C12 | [`Map`／`Set` の更新を対数時間に近づける（チャンク化したソート配列）](_completed/C12-ordered-map-set-chunked.md) | P1 | M | – | done（Phase 1・2、2026-10-23） |
+| C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -216,6 +220,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D15 | [10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）](_completed/D15-fixed-point-decimal-primitives.md) | P1 | XL | A16, A23, D01, NC19, NC20, (D16) | done（2026-11-30。Phase 1・2 完遂。`fix64<S>`／`fix128<S>`・`std/Fixed.tz`・27 組み込み関数・整数スカラー OEI・`const def`・`Json`・`Monoids`・`TensorElement`・SIMD 自動ベクトル化と 9 サンプル計測を確認） |
 | D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](_completed/D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | done（2026-11-30。Phase 1・2 完遂。`r64`／`r128`・遅延約分インライン高速経路＋Stein 法 Binary GCD・`std/Rational.tz`・19 公開組み込み関数・整数スカラー OEI・D15 相互 `as` キャスト・`const def`・`Json`・`Monoids`・9 サンプル計測を確認） |
 | D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](_completed/D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | done（2026-11-30。Phase 1〜3 完遂。`@tz_bid32_*`・`@tz_bid64_*` 値渡し高速経路と同 quantum インライン展開、`tz_soft_*` と 500 万件超で 100% ビット一致、100 万要素同 quantum 総和 120.3x 高速化） |
+| D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -263,6 +268,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F14 | [構造的な性能表明（確保数のテスト用 API と `bench` の確保数）](_completed/F14-structural-performance-assertions.md) | P1 | L | F13, G18 | done（Phase 1・2・3） |
 | F15 | [逐次と同一の結果を保証するデータ並列（`Monoid` の還元・純粋性・提案だけの自動化）](_completed/F15-sequential-equivalent-data-parallel.md) | P3 | L | (A19), (G22), (G26) | done（全 Phase。`--report parallel` と KG の facts の `parallel`） |
 | F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | done（計測の結果、ヒントを表引きの整数リダクションの `for` にだけ残した（D1 の (b)）。`while`・自己末尾呼び出し・配列を読む本体・算術だけのリダクションには付けない。LLVM が展開しない構成（`--overflow-report`、PGO、`--lto thin`、bitcode）でも付けず、インライン化の後にしか分からない残りにだけ Clang の `-Wno-pass-failed` を渡す。`match_dispatch` の時間は変わらない） |
+| F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | todo |
+| F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
 
 ### G. ツール・開発体験
 
