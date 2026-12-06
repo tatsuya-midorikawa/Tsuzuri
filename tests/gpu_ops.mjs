@@ -86,6 +86,12 @@ fn check_ops dev expected_backend =
     assert (Gpu.reduce dev 99 (\\acc _ -> acc) (ref a) == 99)
     assert (Gpu.reduce dev 99 (\\_ elem -> elem) (ref a) == 40)
     assert (Gpu.reduce dev 99 (\\_ _ -> 77) (ref a) == 77)
+    let wrap_in = [-2147483648, 2147483647, -1, 0, 1]
+    let wrap_expected = [-2147483647, -2147483648, 0, 1, 2]
+    let ms_out = Gpu.to_array (Gpu.map dev (\\x -> { let mut cur = x; match { cur = cur + 1; cur } with | _ -> cur }) (Gpu.from_array dev (ref wrap_in)))
+    assert (ms_out == wrap_expected)
+    let mu_out = Gpu.to_array (Gpu.map dev (\\x -> { let mut cur = x; match { cur = cur + 1; () } with | _ -> cur }) (Gpu.from_array dev (ref wrap_in)))
+    assert (mu_out == wrap_expected)
 
     // Heterogeneous relaxed map2 (f32 + i32 -> f32)
     let fa = Gpu.from_array dev (ref [1.5f32, 2.5f32, 3.5f32, 4.5f32])

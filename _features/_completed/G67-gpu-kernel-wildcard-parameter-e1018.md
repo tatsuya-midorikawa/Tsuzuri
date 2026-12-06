@@ -45,15 +45,15 @@ Main.tz:2:37: error[E1018]: GPU kernels do not support allocation, borrows, host
 - **変更内容**:
   - `src/gpu.rs`: 単一アーム・ガードなし・単一選択肢・空 `steps` の `TypedExprKind::Match` を判定する `unconditional_match` を追加し、`extract_kernel_arity` で全子式を走査対象に含めた。また、`Wgsl::bind_local` を抽出して `TypedExprKind::Block` と無条件 `TypedExprKind::Match`（対象値とパターン束縛を順に評価・束縛して本体を評価）で共有した。
   - `src/gpu/spirv.rs`: `Emitter::bind_local` を抽出して `TypedExprKind::Block` と無条件 `TypedExprKind::Match` で共有し、`unit` 型の `TypedExprKind::Local` 参照を無値（`None`）として扱う処理を追加した。不変ローカル束縛は命令を追加せず既存の SSA 値を共有するため、`\_ -> c`・`\_ y -> ...`・`\x _ -> ...`・`\_ _ -> c` の SPIR-V バイナリおよび `weight` は命名引数版と一致する。命名引数のみの既存カーネルは `TypedExprKind::Match` を経由しないため、WGSL・SPIR-V・LLVM IR は不変。
-  - `tests/gpu.rs`・`tests/gpu_spirv.rs`・`tests/gpu_ops.mjs`: 再現ケース（警告ゼロ検証）、`Gpu.init`・`Gpu.map`・`Gpu.map2`（左・右・両側 `_`）・`Gpu.reduce`（左・右・両側 `_`）・`_relaxed`（`f32` / `f16`）・型注釈付き引数・`mut _`・副作用付き対象式・`unit` 対象式の WGSL / SPIR-V / ネイティブ / WASM / 実機 Vulkan 検証、および複数アーム `match`・ガード付きラムダ・非スカラー対象式・禁止構文・厳密 WGSL の `f32` 対象式の `E1018` 拒否テストを追加した。
+  - `tests/gpu.rs`・`tests/gpu_spirv.rs`・`tests/gpu.mjs`・`tests/gpu_ops.mjs`: 再現ケース（警告ゼロ検証）、`Gpu.init`・`Gpu.map`・`Gpu.map2`（左・右・両側 `_`）・`Gpu.reduce`（左・右・両側 `_`）・`_relaxed`（`f32` / `f16`）・型注釈付き引数・`mut _`・副作用付きスカラー／`unit` 対象式（`i32` 折り返しを含む `input + 1` 参照検証および WGSL/SPIR-V の単一事前評価検証）・`unit` 対象式の検証、ならびに複数アーム `match`・ガード付きラムダ・非スカラー対象式・禁止構文・厳密 WGSL の `f32` 対象式の `E1018` 拒否テストを追加した。
   - `docs/language/05-control-and-expressions.md` および `docs/language.md`: GPU カーネル制約の節を更新し、ワイルドカード引数（`_`）や型注釈付きスカラー引数等の無条件単一アームパターン束縛の許容、および複数アーム・ガード・値照合付き `match` の `E1018` 拒否を明記した（`Tsuzuri-Reference` の `docs/stdlib/numeric/gpu.md` には `_` 禁止の記載がないため変更不要）。
 - **検証結果**:
   - `cargo fmt --all -- --check`: 通過
   - `cargo clippy --workspace --all-targets -- -D warnings`: 通過
   - `cargo test --locked --test suite_codegen gpu`: 46 passed, 0 failed
   - `cargo nextest run --locked --workspace`: 4077 passed, 0 failed, 4 skipped
-  - `node tests/gpu.mjs target/debug/tsuzuri`: 通過（783 integer / 1315 relaxed f32 references, native/WASM O0/O3）
+  - `node tests/gpu.mjs target/debug/tsuzuri`: 通過（1305 integer / 1315 relaxed f32 references, native/WASM O0/O3）
   - `node tests/gpu_ops.mjs target/debug/tsuzuri`: 11 checks passed（CPU / Vulkan 実機 / Auto / WASM）
   - `TSUZURI_BIN=target/debug/tsuzuri.exe node scripts/gen-docs.mjs --check && node scripts/check-cli-docs.mjs`: 通過（11 blocks 0 stale, 4 CLI checks 0 failed）
   - 再現ケースの `tsuzuri check`: 終了コード 0・警告なし
-- **変更ファイル**: `src/gpu.rs`, `src/gpu/spirv.rs`, `tests/gpu.rs`, `tests/gpu_spirv.rs`, `tests/gpu_ops.mjs`, `docs/language/05-control-and-expressions.md`, `docs/language.md`, `_features/_completed/G67-gpu-kernel-wildcard-parameter-e1018.md`, `_features/README.md`, `_features/_completed/M12-gpu-presentation-to-window.md`
+- **変更ファイル**: `src/gpu.rs`, `src/gpu/spirv.rs`, `tests/gpu.rs`, `tests/gpu_spirv.rs`, `tests/gpu.mjs`, `tests/gpu_ops.mjs`, `docs/language/05-control-and-expressions.md`, `docs/language.md`, `_features/_completed/G67-gpu-kernel-wildcard-parameter-e1018.md`, `_features/README.md`, `_features/_completed/M12-gpu-presentation-to-window.md`

@@ -1007,10 +1007,11 @@ fn gpu_kernels_accept_wildcard_and_unconditional_scalar_pattern_parameters() {
         );
     }
 
-    // Mutable wildcard, side-effecting unconditional scalar match, and unit scrutinee.
+    // Mutable wildcard, side-effecting unconditional scalar/unit match, and unit scrutinee.
     for src in [
         "export def kernel :: i32 -> i32u = \\mut _ -> 7i32u",
         "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; a } with | _ -> a }",
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; () } with | _ -> a }",
         "export def kernel :: i32 -> i32 = \\x -> { let u = (); match u with | _ -> x + 1 }",
     ] {
         let module = analyze(src).unwrap();
@@ -1020,6 +1021,41 @@ fn gpu_kernels_accept_wildcard_and_unconditional_scalar_pattern_parameters() {
         assert!(assigned_parameters(&wgsl).is_empty(), "{wgsl}");
         let spv = kernel.spirv().unwrap();
         assert_eq!(spv, kernel.spirv().unwrap());
+    }
+
+    // Verify side-effecting scrutinee (scalar and unit) executes exactly once before the body in
+    // both WGSL and SPIR-V.
+    for src in [
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; a } with | _ -> a }",
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; () } with | _ -> a }",
+    ] {
+        let module = analyze(src).unwrap();
+        let kernel = gpu::extract_kernel(&module, kernel_id(&module)).unwrap();
+        let wgsl = kernel.wgsl().unwrap();
+        let fn_body = wgsl
+            .split_once("fn kernel_")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        let assign_line = fn_body
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("local_") && line.contains(" = "))
+            .collect::<Vec<_>>();
+        assert_eq!(assign_line.len(), 1, "{src}\n{wgsl}");
+        let assign_idx = assign_line[0].0;
+        let target = assign_line[0].1.split(" = ").next().unwrap();
+        let body_read_idx = fn_body
+            .lines()
+            .enumerate()
+            .skip(assign_idx + 1)
+            .find(|(_, line)| line.ends_with(&format!("= {target};")))
+            .unwrap_or_else(|| panic!("expected body read of {target} after assignment\n{wgsl}"))
+            .0;
+        assert!(assign_idx < body_read_idx, "{wgsl}");
+        assert_eq!(kernel.spirv().unwrap().weight, 1, "{src}");
     }
 
     // Binary map2 and reduce: left wildcard, right wildcard, and both wildcards.
