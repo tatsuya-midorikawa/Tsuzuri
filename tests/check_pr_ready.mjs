@@ -51,6 +51,9 @@ try {
     test('an extension change runs the extension checks and the platform contracts where they apply', () => {
         assert.deepEqual(names({ files: ['vsc/src/testing.ts'] }), [...ALWAYS, 'vsc check-types', 'vsc lint', 'vsc test:unit']);
         assert.ok(names({ files: ['vsc/scripts/toolchain.mjs'] }).includes('platform contracts'));
+        assert.ok(names({ files: ['crates/tsuzuri-stdlib/src/lib.rs'] }).includes('vsc test:unit'));
+        assert.ok(names({ files: ['src/lexer.rs'] }).includes('vsc test:unit'));
+        assert.ok(!names({ files: ['src/check.rs'] }).includes('vsc test:unit'));
         assert.deepEqual(names({ files: ['.github/workflows/ci.yml'] }), [...ALWAYS, 'platform contracts']);
         assert.equal(selectChecks({ files: ['vsc/package.json'] }).find(check => check.name === 'vsc lint').cwd, 'vsc');
     });
