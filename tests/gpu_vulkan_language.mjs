@@ -10,7 +10,7 @@
 // cannot run prints SKIPPED with its reason and is counted in the summary line; TSUZURI_REQUIRE_VULKAN=1 turns the absence of a
 // Vulkan device into a failure.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -553,6 +553,36 @@ fn widen_length = {
       assert.doesNotMatch(patched.stderr, /Vulkan: map/, "no kernel was dispatched");
     });
   }
+}
+
+// ---- macOS: MoltenVK in an application bundle (M12 Phase 1) ----
+// A program built by the driver is put into a bundle with MoltenVK alone in Contents/Frameworks, and run without
+// TSUZURI_VULKAN_LIBRARY. dyld names every library it loads: the bundle's MoltenVK, and no loader or MoltenVK of Homebrew,
+// which this machine also has (a broken bundle search would pass through them otherwise). Started directly by Node, not
+// through a shell or env, which SIP would strip of DYLD_PRINT_LIBRARIES.
+{
+  const moltenVk = ["/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib", "/usr/local/opt/molten-vk/lib/libMoltenVK.dylib"].find(path => existsSync(path));
+  const name = "bundle: a program in an .app loads the MoltenVK of its Contents/Frameworks before Homebrew's";
+  if (process.platform !== "darwin") skip(name, "macOS only");
+  else if (!moltenVk) skip(name, "Homebrew's molten-vk is not installed");
+  else if (!devices.length) skip(name, "no Vulkan device", "TSUZURI_REQUIRE_VULKAN");
+  else check(name, () => {
+    const source = join(directory, "bundled-vk");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    match Gpu.request Gpu.Vulkan with\n    | Result.Ok device ->\n        let values = Gpu.to_array (Gpu.init device 4 (\\index -> index * 2 + 3))\n        values[0] + values[1] + values[2] + values[3]\n    | Result.Error Gpu.Unavailable -> 99\n");
+    const app = join(directory, "Demo.app");
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    mkdirSync(join(app, "Contents", "Frameworks"), { recursive: true });
+    const executable = join(app, "Contents", "MacOS", "demo");
+    cli(["build", source, "-o", executable]);
+    const bundled = join(app, "Contents", "Frameworks", "libMoltenVK.dylib");
+    copyFileSync(moltenVk, bundled);
+    const result = execute(executable, [], { env: { TSUZURI_VULKAN_LIBRARY: undefined, TSUZURI_GPU_DEBUG: undefined, DYLD_PRINT_LIBRARIES: "1" }, success: false });
+    assert.equal(result.status, 24, `${result.stdout}${result.stderr}`);
+    const loaded = result.stderr.split("\n").filter(line => /vulkan|molten/i.test(line));
+    assert.ok(loaded.some(line => line.endsWith(` ${realpathSync(bundled)}`)), `the bundle's MoltenVK was not loaded:\n${loaded.join("\n")}`);
+    assert.deepEqual(loaded.filter(line => line.includes("/opt/homebrew/") || line.includes("/usr/local/")), [], "a library of Homebrew was loaded");
+  });
 }
 
 // ---- WebAssembly: no Vulkan host, no new import ----

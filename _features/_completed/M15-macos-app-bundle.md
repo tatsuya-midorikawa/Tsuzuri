@@ -6,7 +6,7 @@
 | 優先度 | P2（配布の土台。今は `.app`・`Info.plist`・`.dSYM` を手で組み、署名をやり直し、実行ファイルのパスは `extern` で引くしかない） |
 | 規模 | L |
 | 依存 | ([M17](M17-macos-min-version-and-weak-import.md)), ([M20](M20-macos-framework-link-inputs.md))（M17 は `LSMinimumSystemVersion`、M20 は `embed` した dylib の rpath） |
-| 後続 | [M16](M16-macos-signing-notarization-hardening.md)（弱い後続: [M12](../M12-gpu-presentation-to-window.md), [M13](../M13-desktop-os-services-package.md)） |
+| 後続 | [M16](M16-macos-signing-notarization-hardening.md)（弱い後続: [M12](M12-gpu-presentation-to-window.md), [M13](../M13-desktop-os-services-package.md)） |
 | 状態 | done（2026-11-28。`--emit app`（`Info.plist`・`PkgInfo`・`Resources`・`Frameworks`、内側からの ad-hoc 署名と `bundle_id` の Identifier）、`-g` の `Name.app.dSYM`、`[macos]` の `bundle_id`・`name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element`、`Env.executable_path`（macOS・Linux・Windows。WASI は `ENOSYS`）。Developer ID の署名と公証は M16。「実装と検証（2026-11-28）」） |
 | 起票 | 2026-11-26（D-67。利用者の依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から起票。調査で報告した「配布 1（.app・Info.plist・アイコン・資源・.dSYM を作る支援がない。実行ファイルのパスを得る std の API もない）」に当たる。HEAD `804b7970` で確認） |
 | 承認 | 承認済み（D-67 の委任で決定、2026-11-28。D1・D3・D4 と D-55 の登録）。起票時の記述: 要承認: [GUIDE D-67](../GUIDE.md#d-67-tsuzuri-だけで-macos-のデスクトップアプリを書くm01m22) の D-55 の登録（`--emit app`、`[macos]` のキー `bundle_id`・`name`・`version`・`build`・`icon`・`resources`・`embed`・`info_plist`・`category`・`ui_element`、std の `Env.executable_path`）。決定事項 D1（`--emit app`）・D3（`[macos]` のキー）・D4（`Env.executable_path`）が要承認、ほかは既定案 |
@@ -47,7 +47,7 @@ macOS のデスクトップアプリは `.app` の bundle で配る。Finder・D
 
 Finder から起動すると作業ディレクトリは `/` になる。資源を探すには実行ファイルのパスが要るが、std にそれを返す関数がない。
 
-このチケットは、bundle の組み立て・ad-hoc の署名・`.dSYM` をコンパイラの 1 つの出力の種類にし、実行ファイルのパスを std に足す。Developer ID の署名と公証（[M16](M16-macos-signing-notarization-hardening.md)）、bundle の中の GPU ランタイムの探索（[M12](../M12-gpu-presentation-to-window.md)）、通知の bundle の識別子（[M13](../M13-desktop-os-services-package.md)）が、この bundle の上に立つ。
+このチケットは、bundle の組み立て・ad-hoc の署名・`.dSYM` をコンパイラの 1 つの出力の種類にし、実行ファイルのパスを std に足す。Developer ID の署名と公証（[M16](M16-macos-signing-notarization-hardening.md)）、bundle の中の GPU ランタイムの探索（[M12](M12-gpu-presentation-to-window.md)）、通知の bundle の識別子（[M13](../M13-desktop-os-services-package.md)）が、この bundle の上に立つ。
 
 ## 着手条件と停止条件
 
@@ -494,7 +494,7 @@ def main :: unit -> i32 = \() ->
 | `src/plist.rs`（新規） | `enum Value { String, Integer(String), Real(String), Bool, Date(String), Data(String), Array(Vec<Value>), Dict(BTreeMap<Utf16Key, Value>) }`、`fn write(&Value) -> Vec<u8>`、`fn read(&[u8]) -> Result<Value, String>`。`Utf16Key` は UTF-16 の符号単位の列で順序を決める |
 | `src/app_bundle.rs`（新規） | `build_app`: 入力の検査 → 出力の持ち主の検査 → 一時ディレクトリでの実行ファイルのビルド → `.dSYM` → `Info.plist`・`PkgInfo`・資源・`embed` → 署名 → 入れ替え。`fn sign(plan: &SignPlan, bundle: &Path, nested: &[PathBuf])`（M16 が `SignPlan` に identity などを足す）。`fn mach_o_min_version(&[u8]) -> Option<(u32, u32, u32)>` |
 | `src/diagnostic_kinds.rs` | 新しい kind 4 つ（`macos_bundle_id_missing`・`macos_bundle_conflict`・`macos_bundle_input_invalid`・`app_output_not_owned`）。`invalid_macos_setting` は M17 が先なら既にある |
-| `src/runtime/os.c`・`os-windows.h`・`os-wasi.c` | `#if defined(TZ_OS_EXECUTABLE_PATH)` の中の `tsuzuri_os_executable_path`（`tsuzuri_os_args` と同じく `struct tz_os_buffer *output` だけを取り、status を返す。`src/runtime/os.c:411`、`os-wasi.c:539`）。`os.c` は `__APPLE__` で `<mach-o/dyld.h>` の `_NSGetExecutablePath`、ほかは `/proc/self/exe`。[M12](../M12-gpu-presentation-to-window.md) の Phase 1 の補助（`gpu-vulkan.c`・`gpu.c`）も同じ求め方をするので、`realpath` を通してから使う規則をそろえる（後に入るチケットが合わせる）。失敗したときは、M15 は `Os.Error` を返し、M12 は bundle の候補を飛ばす。`Os.__read` の操作の一覧（0〜5）は変えない |
+| `src/runtime/os.c`・`os-windows.h`・`os-wasi.c` | `#if defined(TZ_OS_EXECUTABLE_PATH)` の中の `tsuzuri_os_executable_path`（`tsuzuri_os_args` と同じく `struct tz_os_buffer *output` だけを取り、status を返す。`src/runtime/os.c:411`、`os-wasi.c:539`）。`os.c` は `__APPLE__` で `<mach-o/dyld.h>` の `_NSGetExecutablePath`、ほかは `/proc/self/exe`。[M12](M12-gpu-presentation-to-window.md) の Phase 1 の補助（`gpu-vulkan.c`・`gpu.c`）も同じ求め方をするので、`realpath` を通してから使う規則をそろえる（後に入るチケットが合わせる）。失敗したときは、M15 は `Os.Error` を返し、M12 は bundle の候補を飛ばす。`Os.__read` の操作の一覧（0〜5）は変えない |
 | `src/check.rs`・`src/llvm_io.rs` | 内部の組み込み `Os.__executable_path`（`Builtin::name` の一覧と scheme は `Os.__args` の腕と同じ `unit -> (i64 * [ubyte])`。下げ方は `src/llvm_io.rs:84` の `("args", "ptr")` と同じ形で、`tsuzuri_os_set_args` は宣言しない）。名前は `__` で始まり、`std/Env.tz` だけが呼ぶ |
 | `src/llvm.rs`・`src/polymorph.rs`・`src/pinned_rules.rs`・`src/capabilities.rs` | `Builtin::OsArgs` を並べる一覧に足す（`src/llvm.rs:8510・8816`、`src/polymorph.rs:4436`、`src/pinned_rules.rs:133`。漏れは `rg -n 'Builtin::OsArgs' src` で確かめる）。`primitive` に `"Os.__executable_path" => Env`、`every_private_builtin_is_classified` の 31 を 1 増やす（M17 の `Os.__os_version` も増やす） |
 | `src/driver.rs` | `runtime_symbols.contains("tsuzuri_os_executable_path")` のときだけ、native のランタイムのコンパイル（`trap_runtime` の `-DTZ_TRAP_BOUNDARY` の隣、4915-4923 行）と WASI のランタイムのコンパイル（`-DTZ_WASI_START` の隣、5089-5094 行）に `-DTZ_OS_EXECUTABLE_PATH` を足す |
@@ -539,7 +539,7 @@ def main :: unit -> i32 = \() ->
 - `crate::plist`（`Value`・`read`・`write`）。[M16](M16-macos-signing-notarization-hardening.md) が entitlements のファイルの検査に使う。
 - `crate::app_bundle::build_app` と `SignPlan`。M16 が identity・entitlements・hardened runtime・timestamp を足し、同じ内側からの順で署名する。
 - `MacosSettings` の bundle のキー。M16 は同じ節に `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp` を足す。
-- bundle の形（`Contents/Frameworks`・`Contents/Resources`）。[M12](../M12-gpu-presentation-to-window.md) の Phase 1 が bundle の中の GPU ランタイムを探す場所、[M13](../M13-desktop-os-services-package.md) が通知に使う `bundle_id` と資源の場所。
+- bundle の形（`Contents/Frameworks`・`Contents/Resources`）。[M12](M12-gpu-presentation-to-window.md) の Phase 1 が bundle の中の GPU ランタイムを探す場所、[M13](../M13-desktop-os-services-package.md) が通知に使う `bundle_id` と資源の場所。
 - `Env.executable_path`。M13 の資源の探索、bundle を使わないアプリの設定ファイルの探索。
 - ランタイムに OS の操作を足す形（独立した入口、std だけが呼ぶ内部の組み込み、到達したときだけの `-D`。D13）。[M17](M17-macos-min-version-and-weak-import.md) の `Env.os_version`（`tsuzuri_os_version`・`Os.__os_version`・`-DTZ_OS_VERSION`）が同じ形を使う。
 

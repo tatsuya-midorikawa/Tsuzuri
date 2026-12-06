@@ -46,6 +46,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Format", 2),
     ("Gen", 24),
     ("Gpu", 9),
+    ("GpuSurface", 0),
     ("HashMap", 24),
     ("HashSet", 17),
     // E17 merged `write_line` and its alias `writeln` into `writeln`: 14 public functions became 13.

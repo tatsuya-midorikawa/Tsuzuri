@@ -302,8 +302,9 @@ fn std_table_file_lists_the_88_functions() {
     let expected = std::fs::read_to_string("tests/fixtures/capabilities/std-table.txt").unwrap();
     let lines: Vec<&str> = expected.lines().collect();
     // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file;
-    // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares.
-    assert_eq!(lines.len(), 116);
+    // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares; M12 added
+    // Gpu.surface, Gpu.resize and Gpu.present.
+    assert_eq!(lines.len(), 119);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {

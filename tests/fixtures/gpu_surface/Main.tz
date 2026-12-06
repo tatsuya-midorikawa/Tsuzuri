@@ -1,0 +1,18 @@
+// M12 Phase 2: instantiates Gpu.surface, Gpu.resize and Gpu.present for the corpus of
+// tests/effects_alloc_conservative.rs. The layer comes from the caller, so the program uses no Objective-C itself and its
+// IR emits on every host; tests/gpu_present.mjs presents to a CAMetalLayer through the language on macOS.
+def show :: ref Gpu.Device -> ref ObjC.Object -> i32
+fn show device layer = match Gpu.surface device 2 1 layer with
+    | Result.Ok made -> {
+        let mut surface = made;
+        let pixels = Gpu.from_array device [0xFFFF0000i32u, 0xFF0000FFi32u];
+        let shown = Result.is_ok (ref (Gpu.present (ref pixels) (ref mut surface)));
+        let resized = Result.is_ok (ref (Gpu.resize 1 1 (ref mut surface)));
+        if shown && resized then 0 else 1
+    }
+    | Result.Error Gpu.Unavailable -> 2
+
+def main :: unit -> i32 = \() ->
+    match Gpu.request Gpu.CpuReference with
+    | Result.Ok _ -> 0
+    | Result.Error Gpu.Unavailable -> 99

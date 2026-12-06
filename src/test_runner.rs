@@ -866,7 +866,7 @@ fn native_runtime_sources(
     if text.contains("declare i32 @tsuzuri_io_") {
         sources.push(("io.c", include_str!("runtime/io.c").to_owned()));
     }
-    if text.contains("declare i32 @tsuzuri_gpu_") {
+    if llvm::declares_gpu_runtime(text) {
         sources.push(("gpu.c", llvm::gpu_runtime_source(text)));
     }
     Ok(sources)
@@ -1331,7 +1331,7 @@ fn compile_native_runner(
     let os_runtime = text.contains("declare i64 @tsuzuri_os_");
     let net_runtime = llvm::uses_net(&text);
     let io_runtime = text.contains("declare i32 @tsuzuri_io_");
-    let gpu_runtime = text.contains("declare i32 @tsuzuri_gpu_");
+    let gpu_runtime = llvm::declares_gpu_runtime(&text);
     let trap_runtime = text.contains(TRAP_RUNTIME_DECLARATION);
     if trap_runtime && !platform.unix() && !platform.windows() {
         return Err(driver_error_of(

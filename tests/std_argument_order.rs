@@ -105,7 +105,9 @@ const MODULES: &[(&str, Kind)] = &[
             ],
         },
     ),
-    ("Gpu", subject(&["Buffer"])),
+    ("Gpu", subject(&["Buffer", "Surface"])),
+    // M12: only the drop of `Gpu.Surface`, no function.
+    ("GpuSurface", SingleArgument),
     ("HashMap", subject(&["HashMap"])),
     ("HashSet", subject(&["HashSet"])),
     ("IO", subject(&["IO"])),

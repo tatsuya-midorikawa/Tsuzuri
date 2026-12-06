@@ -7,7 +7,7 @@
 // has none, and says so). A check that cannot run prints `SKIPPED` with the reason and is counted in the summary line;
 // TSUZURI_REQUIRE_VULKAN=1 turns a skipped device check into a failure, TSUZURI_REQUIRE_SPIRV_TOOLS=1 a missing spirv-as.
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync as readRaw, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync as readRaw, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -355,6 +355,127 @@ check("loader: the search skips a library that is no Vulkan loader and finds the
   assert.match(found.stdout, /Mock Vulkan device/);
   assert.match(found.stderr, /stub\.\w+ has no vkGetInstanceProcAddr and is skipped/);
 });
+
+// M12 Phase 1: on macOS, Contents/Frameworks of the application bundle that holds the executable comes after
+// TSUZURI_VULKAN_LIBRARY and before the defaults, with libvulkan.1.dylib before libMoltenVK.dylib, under the rules of the
+// defaults. Only a real path of the form <…>.app/Contents/MacOS/<file> has such candidates. Each library leaves a file of
+// its own when it is loaded: the bundle's mock one marker, the harness's single default (a mock too) another.
+if (process.platform === "darwin") {
+  const dir = join(directory, "bundles");
+  mkdirSync(dir, { recursive: true });
+  const bundleMarker = join(dir, "bundle-loaded.txt");
+  const defaultMarker = join(dir, "default-loaded.txt");
+  const markedMock = (marker, name) => {
+    const output = join(dir, name);
+    const built = run(clang, ["-std=gnu11", "-Wno-unused-function", "-Wno-unused-variable", "-ffp-contract=off", `-DTZ_VK_MOCK_MARKER="${marker}"`, "-shared", "-fPIC", join(root, "tests/gpu_vulkan_mock.c"), "-o", output]);
+    assert.equal(built.status, 0, built.stderr);
+    return output;
+  };
+  const bundleMock = markedMock(bundleMarker, "bundle-mock.dylib");
+  const defaultMock = markedMock(defaultMarker, "default-mock.dylib");
+  const stub = join(dir, "stub.dylib");
+  writeFileSync(join(dir, "stub.c"), "int tz_stub_is_not_a_vulkan_loader(void) { return 1; }\n");
+  assert.equal(run(clang, ["-shared", "-fPIC", join(dir, "stub.c"), "-o", stub]).status, 0);
+  const build = (output, extra) => {
+    const built = run(clang, ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", ...extra, `-DTZ_VK_LIBRARY_DEFAULTS="${defaultMock}"`, join(root, "tests/gpu_vulkan_runtime.c"), "-o", output]);
+    assert.equal(built.status, 0, built.stderr);
+    assert.doesNotMatch(built.stderr, /warning/, "the runtime must compile without warnings");
+    return output;
+  };
+  const bundled = build(join(dir, "harness"), flags);
+  // Puts a copy of the harness at `layout` (a path under `dir`) and the libraries of `frameworks` (file name -> library).
+  const install = (layout, frameworksDir, frameworks = {}) => {
+    const path = join(dir, layout);
+    mkdirSync(join(path, ".."), { recursive: true });
+    copyFileSync(bundled, path);
+    chmodSync(path, 0o755);
+    mkdirSync(join(dir, frameworksDir), { recursive: true });
+    for (const [name, library] of Object.entries(frameworks)) copyFileSync(library, join(dir, frameworksDir, name));
+    return path;
+  };
+  const probe = (path, extra = {}) => {
+    for (const marker of [bundleMarker, defaultMarker]) rmSync(marker, { force: true });
+    return run(path, ["probe", "--features", "0"], { cwd: dir, env: environment({ ...current.env, TSUZURI_VULKAN_LIBRARY: undefined, TZ_VK_MOCK_SELF: "devices=1", TSUZURI_GPU_DEBUG: "1", ...extra }) });
+  };
+  const loaded = () => ({ bundle: existsSync(bundleMarker), defaults: existsSync(defaultMarker) });
+  const appHarness = install(join("T.app", "Contents", "MacOS", "harness"), join("T.app", "Contents", "Frameworks"), { "libvulkan.1.dylib": bundleMock });
+
+  check("loader: a library in the bundle's Frameworks comes before the defaults", () => {
+    const result = probe(appHarness);
+    assert.equal(statusOf(result), 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /Mock Vulkan device/);
+    assert.deepEqual(loaded(), { bundle: true, defaults: false }, `${result.stdout}${result.stderr}`);
+  });
+
+  check("loader: the bundle's MoltenVK name is tried after the loader name", () => {
+    const harness = install(join("U.app", "Contents", "MacOS", "harness"), join("U.app", "Contents", "Frameworks"), { "libvulkan.1.dylib": stub, "libMoltenVK.dylib": bundleMock });
+    const result = probe(harness);
+    assert.equal(statusOf(result), 0, `${result.stdout}${result.stderr}`);
+    assert.deepEqual(loaded(), { bundle: true, defaults: false }, `${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /tsuzuri: Vulkan: \S*\/U\.app\/Contents\/Frameworks\/libvulkan\.1\.dylib has no vkGetInstanceProcAddr and is skipped/);
+    // MoltenVK alone, without a loader, is enough.
+    const alone = install(join("M.app", "Contents", "MacOS", "harness"), join("M.app", "Contents", "Frameworks"), { "libMoltenVK.dylib": bundleMock });
+    const single = probe(alone);
+    assert.equal(statusOf(single), 0, `${single.stdout}${single.stderr}`);
+    assert.deepEqual(loaded(), { bundle: true, defaults: false });
+    // No candidate there that loads: the defaults are searched as before.
+    const empty = install(join("E.app", "Contents", "MacOS", "harness"), join("E.app", "Contents", "Frameworks"), { "libvulkan.1.dylib": stub });
+    const fallback = probe(empty);
+    assert.equal(statusOf(fallback), 0, `${fallback.stdout}${fallback.stderr}`);
+    assert.deepEqual(loaded(), { bundle: false, defaults: true });
+  });
+
+  check("loader: an executable outside a bundle does not look in ../Frameworks", () => {
+    for (const [layout, frameworks] of [[join("plain", "bin", "harness"), join("plain", "Frameworks")], [join("X.notapp", "Contents", "MacOS", "harness"), join("X.notapp", "Contents", "Frameworks")], [join("Y.app", "Other", "MacOS", "harness"), join("Y.app", "Other", "Frameworks")]]) {
+      const harness = install(layout, frameworks, { "libvulkan.1.dylib": bundleMock, "libMoltenVK.dylib": bundleMock });
+      const result = probe(harness);
+      assert.equal(statusOf(result), 0, `${layout}: ${result.stdout}${result.stderr}`);
+      assert.deepEqual(loaded(), { bundle: false, defaults: true }, `${layout}: a library outside a bundle was loaded`);
+    }
+  });
+
+  check("loader: a symbolic link to the bundle's executable finds the bundle", () => {
+    const link = join(dir, "link", "harness");
+    mkdirSync(join(dir, "link"), { recursive: true });
+    rmSync(link, { force: true });
+    symlinkSync(appHarness, link);
+    const result = probe(link);
+    assert.equal(statusOf(result), 0, `${result.stdout}${result.stderr}`);
+    assert.deepEqual(loaded(), { bundle: true, defaults: false });
+  });
+
+  check("loader: TSUZURI_VULKAN_LIBRARY still comes first", () => {
+    const named = probe(appHarness, { TSUZURI_VULKAN_LIBRARY: mockPath });
+    assert.equal(statusOf(named), 0, `${named.stdout}${named.stderr}`);
+    assert.deepEqual(loaded(), { bundle: false, defaults: false }, "the named library is the only one loaded");
+    const disabled = probe(appHarness, { TSUZURI_VULKAN_LIBRARY: "" });
+    assert.equal(statusOf(disabled), 1, `${disabled.stdout}${disabled.stderr}`);
+    assert.match(disabled.stderr, /TSUZURI_VULKAN_LIBRARY is empty; the backend is disabled/);
+    assert.deepEqual(loaded(), { bundle: false, defaults: false });
+  });
+
+  // The library validation of the hardened runtime refuses a library that another team signed (an ad-hoc signature has
+  // no team), and the runtime says why with the reason of dlerror(). The harness is built without the sanitizers here:
+  // their runtime library would be refused in the same way before main.
+  const codesign = tool("codesign", ["/usr/bin/codesign"]);
+  if (!codesign) skip("loader: a bundle library that the hardened runtime refuses is reported", "codesign is not installed");
+  else check("loader: a bundle library that the hardened runtime refuses is reported", () => {
+    const plain = build(join(dir, "harness-plain"), ["-g", "-O1"]);
+    const path = join(dir, "H.app", "Contents", "MacOS", "harness");
+    mkdirSync(join(path, ".."), { recursive: true });
+    mkdirSync(join(dir, "H.app", "Contents", "Frameworks"), { recursive: true });
+    copyFileSync(plain, path);
+    copyFileSync(bundleMock, join(dir, "H.app", "Contents", "Frameworks", "libvulkan.1.dylib"));
+    const signed = run(codesign, ["-s", "-", "--options", "runtime", "-f", path]);
+    assert.equal(signed.status, 0, signed.stderr);
+    const result = probe(path);
+    assert.equal(statusOf(result), 1, `${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /tsuzuri: Vulkan: \S*\/H\.app\/Contents\/Frameworks\/libvulkan\.1\.dylib cannot be loaded: .*Team ID/);
+    assert.equal(loaded().bundle, false);
+    // Without TSUZURI_GPU_DEBUG nothing is printed about it.
+    assert.doesNotMatch(probe(path, { TSUZURI_GPU_DEBUG: "" }).stderr, /cannot be loaded/);
+  });
+}
 
 // ---- running through the mock ----
 const expectedMock = (inputs, laneBytes) => inputs.map(value => laneBytes === 8 ? (BigInt(value) * 3n + 7n) & 0xffffffffffffffffn : (Math.imul(value, 3) + 7) >>> 0);

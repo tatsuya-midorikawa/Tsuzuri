@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -447,6 +447,66 @@ try {
     const found = execute(searched, ["open"], { env: { ...quiet, TSUZURI_WEBGPU_LIBRARY: undefined, TSUZURI_GPU_DEBUG: "1" }, success: false });
     assert.equal(found.status, 2);
     assert.match(found.stderr, /the library reports no version; set TSUZURI_WEBGPU_LIBRARY to use a build of wgpu-native 29/);
+    // M12 Phase 1: on macOS, the Contents/Frameworks of the application bundle that holds the executable comes after
+    // TSUZURI_WEBGPU_LIBRARY and before the defaults, which this host replaces with a path that does not exist, so a
+    // library that the open reaches can only come from the bundle. Only a real path of the form
+    // <…>.app/Contents/MacOS/<file> has such a candidate.
+    if (process.platform === "darwin") {
+      const bundled = compile(join(directory, "host-bundled"), [hostSource, runtimeSource], [`-DTZ_GPU_WGPU_DEFAULTS="${join(directory, "no-default", bare)}"`]);
+      const marked = join(directory, `marked.${extension}`);
+      execute(clang, ["-shared", "-fPIC", "-DMOCK_VERSION=0x1D000101u", "-DMOCK_MARKER", resolve("tests/gpu_runtime_mock.c"), "-o", marked]);
+      const install = (bundle, library) => {
+        const host = join(directory, bundle, "Contents", "MacOS", "host");
+        mkdirSync(join(directory, bundle, "Contents", "MacOS"), { recursive: true });
+        mkdirSync(join(directory, bundle, "Contents", "Frameworks"), { recursive: true });
+        copyFileSync(bundled, host);
+        chmodSync(host, 0o755);
+        if (library) copyFileSync(library, join(directory, bundle, "Contents", "Frameworks", bare));
+        return host;
+      };
+      const open = (host, extra = {}) => {
+        if (existsSync(marker)) rmSync(marker);
+        return execute(host, ["open"], { env: { ...searching, ...extra }, cwd: planted, success: false });
+      };
+      // The bundle's library is loaded (the marker), and it then fails like the named one: it lacks functions.
+      const inBundle = open(install("W.app", marked));
+      assert.ok(existsSync(marker) && inBundle.status === 2 && /the library lacks wgpu/.test(inBundle.stderr), `the bundle's library was not loaded: ${inBundle.stderr}`);
+      // TSUZURI_WEBGPU_LIBRARY still comes first: the library it names is the one loaded, and an empty value disables the backend.
+      const overridden = open(join(directory, "W.app", "Contents", "MacOS", "host"), { TSUZURI_WEBGPU_LIBRARY: unversioned });
+      assert.ok(!existsSync(marker) && overridden.status === 2 && /the library lacks wgpu/.test(overridden.stderr), overridden.stderr);
+      const disabled = open(join(directory, "W.app", "Contents", "MacOS", "host"), { TSUZURI_WEBGPU_LIBRARY: "" });
+      assert.ok(!existsSync(marker) && disabled.status === 1 && /TSUZURI_WEBGPU_LIBRARY is empty/.test(disabled.stderr), disabled.stderr);
+      // A library in the bundle that reports version 0 is not trusted either (D4), and the defaults are not tried after it.
+      const zero = open(install("Z.app", unversioned));
+      assert.equal(zero.status, 2);
+      assert.match(zero.stderr, /the library reports no version; set TSUZURI_WEBGPU_LIBRARY to use a build of wgpu-native 29/);
+      // A file there that does not load is reported with the reason of dlerror() under TSUZURI_GPU_DEBUG (D5), and only then.
+      const broken = join(directory, `broken.${extension}`);
+      writeFileSync(broken, "not a library\n");
+      const brokenHost = install("B.app", broken);
+      const refusedFile = open(brokenHost);
+      assert.equal(refusedFile.status, 1);
+      assert.match(refusedFile.stderr, new RegExp(`tsuzuri gpu: webgpu: \\S*B\\.app/Contents/Frameworks/${bare.replace(".", "\\.")} cannot be loaded: .+`));
+      assert.doesNotMatch(open(brokenHost, { TSUZURI_GPU_DEBUG: "" }).stderr, /cannot be loaded/);
+      // An executable outside a bundle has no candidate: neither the ../Frameworks next to its folder nor a Contents/MacOS
+      // whose bundle does not end in .app.
+      for (const [layout, frameworks] of [[join("plain", "bin", "host"), join("plain", "Frameworks")], [join("X.notapp", "Contents", "MacOS", "host"), join("X.notapp", "Contents", "Frameworks")]]) {
+        mkdirSync(join(directory, layout, ".."), { recursive: true });
+        mkdirSync(join(directory, frameworks), { recursive: true });
+        copyFileSync(bundled, join(directory, layout));
+        copyFileSync(marked, join(directory, frameworks, bare));
+        const outside = open(join(directory, layout));
+        assert.ok(!existsSync(marker), `${layout}: a library outside a bundle was loaded`);
+        assert.equal(outside.status, 1, `${layout}: ${outside.stderr}`);
+      }
+      // A symbolic link to the executable of a bundle finds that bundle: the candidate comes from the real path.
+      mkdirSync(join(directory, "link"));
+      symlinkSync(join(directory, "W.app", "Contents", "MacOS", "host"), join(directory, "link", "host"));
+      const linked = open(join(directory, "link", "host"));
+      assert.ok(existsSync(marker) && linked.status === 2, `a link to the bundle's executable did not find the bundle: ${linked.stderr}`);
+      rmSync(marker);
+      notes.push("macOS: the WebGPU runtime loads wgpu-native from Contents/Frameworks of the executable's bundle before the defaults (through a symbolic link too), refuses version 0 there, reports a library there that does not load, and has no candidate outside a .app/Contents/MacOS");
+    }
     notes.push("a C host drove the runtime against a fake wgpu-native: 10 injected faults end in statuses (no submit of an invalid object), a stalled device is given up on and not asked again, the limits come from the device, no library is loaded from the working directory");
 
     // A user call of the device-aware std functions would name a kernel of its own: they are private to the Gpu module.

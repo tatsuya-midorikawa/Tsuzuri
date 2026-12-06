@@ -372,6 +372,14 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &[],
     },
+    // M12 Phase 2: the drop of `Gpu.Surface`. The type's name loads it, qualified or not (an
+    // unqualified `Surface` resolves to `Gpu.Surface`), and MEMBER_TRIGGERS loads it for the functions.
+    OptIn {
+        module: "GpuSurface",
+        names: &["GpuSurface", "Surface"],
+        aliases: &[],
+        uses: &[],
+    },
 ];
 
 /// The builtins of an always-loaded module whose types name an opt-in module (TZ05): a program
@@ -383,6 +391,13 @@ const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "tick", "Channel"),
     ("Time", "after_func", "Timer"),
     ("Com", "anchor_error", "Anchor"),
+    // M12 Phase 2: the drop of `Gpu.Surface` is in `GpuSurface`. A surface comes only from
+    // `Gpu.surface`, and code that holds one names its type (the OptIn names) or the functions that
+    // take it: each of them loads the drop, so whether a surface is Copy never depends on which of
+    // them a program names.
+    ("Gpu", "surface", "GpuSurface"),
+    ("Gpu", "resize", "GpuSurface"),
+    ("Gpu", "present", "GpuSurface"),
 ];
 
 /// Opt-in modules loaded only when a pair of other opt-in modules are both named (NC04):
@@ -694,6 +709,26 @@ mod tests {
         mentions_as(source, word, false)
     }
 
+    /// As `mentions`, but `ObjC.Object`, a type of the compiler's built-in module `ObjC` that every program has without
+    /// std/ObjC.tz, needs no opt-in module (M12: `Gpu.surface` takes one).
+    fn mentions_needing(source: &str, word: &str) -> bool {
+        use crate::syntax::TokenKind;
+        let tokens =
+            crate::lexer::lex(source, crate::syntax::Edition::LATEST).expect("std sources lex");
+        tokens.iter().enumerate().any(|(index, token)| {
+            matches!(&token.kind, TokenKind::Ident(name) if name == word)
+                && !(word == "ObjC"
+                    && matches!(
+                        tokens.get(index + 1).map(|next| &next.kind),
+                        Some(TokenKind::Dot)
+                    )
+                    && matches!(
+                        tokens.get(index + 2).map(|next| &next.kind),
+                        Some(TokenKind::Ident(member)) if member == "Object"
+                    ))
+        })
+    }
+
     #[test]
     fn opt_in_modules_are_reached_only_through_their_names() {
         for (path, source) in SOURCES {
@@ -702,7 +737,7 @@ mod tests {
                 // An always-loaded module must not need an opt-in module.
                 for module in OPT_IN {
                     assert!(
-                        !mentions(source, module.module),
+                        !mentions_needing(source, module.module),
                         "{path} names {}",
                         module.module
                     );
@@ -774,8 +809,16 @@ mod tests {
                                 .any(|arg| format!("{arg:?}").contains(second))
                     })
                 });
+                // M12: a module that a member of another module loads holds the drop of that module's type.
+                let member_triggered = head_of(&instance.ty).is_some_and(|head| {
+                    MEMBER_TRIGGERS.iter().any(|&(owner, _, target)| {
+                        target == module.module && head.starts_with(&format!("{owner}."))
+                    })
+                });
                 assert!(
-                    own || pair_triggered || module.names.contains(&instance.class.text.as_str()),
+                    own || pair_triggered
+                        || member_triggered
+                        || module.names.contains(&instance.class.text.as_str()),
                     "{path}: instance {} is for a type it does not declare; add '{}' to its OptIn names",
                     instance.class.text,
                     instance.class.text

@@ -962,6 +962,7 @@ diagnostic_kinds! {
         (UnknownOption, "unknown_option", "E2000"),
         (UnknownTarget, "unknown_target", "E2000"),
         (UsageError, "usage_error", "E2000"),
+        (WasmGpuSurfaceUnsupported, "wasm_gpu_surface_unsupported", "E2000"),
         (WasmMainThreadUnsupported, "wasm_main_thread_unsupported", "E2000"),
         (WasmNetNeedsOptIn, "wasm_net_needs_opt_in", "E2000"),
         (WasmOsApiNeedsOptIn, "wasm_os_api_needs_opt_in", "E2000"),

@@ -16,6 +16,9 @@ const LAST: &str = "@tz.gpu.last = internal global i32 0, align 4";
 /// What makes the driver add the Vulkan runtime to the GPU runtime: the program names `Gpu.Vulkan`
 /// or `Gpu.Auto` (F09 Phase 3).
 const VULKAN_MARKER: &str = "; tsuzuri-gpu: vulkan";
+/// What makes the driver build the GPU runtime with `TZ_GPU_SURFACE`: the program reaches `Gpu.surface` (M12 Phase 2).
+/// A program without it keeps the runtime, its instance extensions and its object as they were.
+const SURFACE_MARKER: &str = "; tsuzuri-gpu: surface";
 
 const OPEN_DECLARATION: &str = "declare i32 @tsuzuri_gpu_open(i32, i32)";
 const RUN_DECLARATION: &str =
@@ -28,6 +31,11 @@ const RUN_MAP2_DECLARATION: &str = "declare i32 @tsuzuri_gpu_run_map2(i32, i32, 
 const RUN_REDUCE_DECLARATION: &str =
     "declare i32 @tsuzuri_gpu_run_reduce(i32, i32, i32, ptr, i32, ptr, i32, ptr, i64, ptr)";
 const RUN_MATMUL_DECLARATION: &str = "declare i32 @tsuzuri_gpu_run_matmul(i32, i32, i32, ptr, i32, ptr, i32, i64, i64, i64, ptr, ptr, ptr)";
+const SURFACE_CREATE_DECLARATION: &str =
+    "declare i32 @tsuzuri_gpu_surface_create(i32, ptr, i64, i64, ptr)";
+const SURFACE_RESIZE_DECLARATION: &str = "declare i32 @tsuzuri_gpu_surface_resize(i64, i64, i64)";
+const SURFACE_PRESENT_DECLARATION: &str = "declare i32 @tsuzuri_gpu_surface_present(i64, ptr, i64)";
+const SURFACE_RELEASE_DECLARATION: &str = "declare void @tsuzuri_gpu_surface_release(i64)";
 
 /// Defines `Gpu.__open`, `Gpu.__features`, `Gpu.__run`, `Gpu.__select`, and `Gpu.__last` (F09
 /// Phases 2 and 3). The runtime functions are declared plainly for every target;
@@ -65,6 +73,10 @@ pub(super) fn emit(
         Builtin::GpuRunMap2 => run_map2(instance, module, intrinsics, globals, symbol),
         Builtin::GpuRunReduce => run_reduce(instance, module, intrinsics, globals, symbol),
         Builtin::GpuRunMatmul => run_matmul(instance, module, intrinsics, globals, symbol),
+        Builtin::GpuSurface
+        | Builtin::GpuResize
+        | Builtin::GpuPresent
+        | Builtin::GpuSurfaceRelease => surface(instance.builtin, intrinsics, globals, symbol),
         Builtin::GpuLast => {
             define_last(globals);
             format!(
@@ -73,6 +85,86 @@ pub(super) fn emit(
             )
         }
         _ => unreachable!("only the GPU builtins are emitted here"),
+    }
+}
+
+/// `Gpu.__surface`, `Gpu.__resize`, `Gpu.__present` and `Gpu.__surface_release` (M12 Phase 2) call the runtime's
+/// `tsuzuri_gpu_surface_*`. A status of 1 to 3 is the `0` (no surface) or `1` (unavailable) that `Gpu` turns into
+/// `Result.Error Gpu.Unavailable`; 4 (a lost device) and 5 (a broken contract) trap, after the runtime said why. A borrow
+/// of the layer is the address of the slot that holds the object, and a borrowed array is its `{ ptr, length }`.
+fn surface(
+    builtin: Builtin,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    symbol: &str,
+) -> String {
+    if !globals
+        .definitions
+        .iter()
+        .any(|definition| definition.contains(SURFACE_MARKER))
+    {
+        globals.definitions.push(format!("{SURFACE_MARKER}\n"));
+    }
+    let fail = "fail:\n  call void @llvm.trap()\n  unreachable\n}\n\n";
+    match builtin {
+        Builtin::GpuSurface => {
+            intrinsics.insert(SURFACE_CREATE_DECLARATION.into());
+            format!(
+                "define internal i64 {symbol}(i32 %backend, i64 %width, i64 %height, ptr %layer) nounwind {{\n\
+                 entry:\n  \
+                 %slot = alloca i64, align 8\n  \
+                 store i64 0, ptr %slot, align 8\n  \
+                 %object = load ptr, ptr %layer, align 8\n  \
+                 %status = call i32 @tsuzuri_gpu_surface_create(i32 %backend, ptr %object, i64 %width, i64 %height, ptr %slot)\n  \
+                 %fatal = icmp uge i32 %status, 4\n  \
+                 br i1 %fatal, label %fail, label %done\n\
+                 done:\n  \
+                 %id = load i64, ptr %slot, align 8\n  \
+                 %ok = icmp eq i32 %status, 0\n  \
+                 %result = select i1 %ok, i64 %id, i64 0\n  \
+                 ret i64 %result\n\
+                 {fail}"
+            )
+        }
+        Builtin::GpuResize => {
+            intrinsics.insert(SURFACE_RESIZE_DECLARATION.into());
+            format!(
+                "define internal i32 {symbol}(i64 %width, i64 %height, i64 %id) nounwind {{\n\
+                 entry:\n  \
+                 %status = call i32 @tsuzuri_gpu_surface_resize(i64 %id, i64 %width, i64 %height)\n  \
+                 %fatal = icmp uge i32 %status, 4\n  \
+                 br i1 %fatal, label %fail, label %done\n\
+                 done:\n  \
+                 %failed = icmp ne i32 %status, 0\n  \
+                 %result = zext i1 %failed to i32\n  \
+                 ret i32 %result\n\
+                 {fail}"
+            )
+        }
+        Builtin::GpuPresent => {
+            intrinsics.insert(SURFACE_PRESENT_DECLARATION.into());
+            format!(
+                "define internal i32 {symbol}(%tz.array %pixels, i64 %id) nounwind {{\n\
+                 entry:\n  \
+                 %data = extractvalue %tz.array %pixels, 0\n  \
+                 %count = extractvalue %tz.array %pixels, 1\n  \
+                 %status = call i32 @tsuzuri_gpu_surface_present(i64 %id, ptr %data, i64 %count)\n  \
+                 %fatal = icmp uge i32 %status, 4\n  \
+                 br i1 %fatal, label %fail, label %done\n\
+                 done:\n  \
+                 %failed = icmp ne i32 %status, 0\n  \
+                 %result = zext i1 %failed to i32\n  \
+                 ret i32 %result\n\
+                 {fail}"
+            )
+        }
+        _ => {
+            intrinsics.insert(SURFACE_RELEASE_DECLARATION.into());
+            format!(
+                "define internal void {symbol}(i64 %id) nounwind {{\nentry:\n  \
+                 call void @tsuzuri_gpu_surface_release(i64 %id)\n  ret void\n}}\n\n"
+            )
+        }
     }
 }
 
@@ -601,18 +693,30 @@ pub(crate) fn with_wasm_gpu_host_in_place(
     }
 }
 
+/// Whether `ir` declares a function of the GPU runtime, whatever it returns (M12: the drop of a
+/// `Gpu.Surface` declares only the `void` `tsuzuri_gpu_surface_release`).
+pub(crate) fn declares_gpu_runtime(ir: &str) -> bool {
+    ir.contains("declare i32 @tsuzuri_gpu_") || ir.contains("declare void @tsuzuri_gpu_")
+}
+
 /// The C source of the native GPU runtime of a program (F09 Phases 2 and 3): the WebGPU backend,
 /// preceded by the Vulkan backend when the program names `Gpu.Vulkan` or `Gpu.Auto`. Both go into
 /// the one translation unit of the driver's runtime, which `TZ_GPU_VULKAN` tells that Vulkan is
-/// there.
+/// there. A program that reaches `Gpu.surface` defines `TZ_GPU_SURFACE` first (M12 Phase 2); any
+/// other keeps the source as it was.
 pub(crate) fn runtime_source(ir: &str) -> String {
     let webgpu = include_str!("runtime/gpu.c");
-    if ir.contains(VULKAN_MARKER) {
+    let source = if ir.contains(VULKAN_MARKER) {
         format!(
             "#define TZ_GPU_VULKAN 1\n{}\n{webgpu}",
             include_str!("runtime/gpu-vulkan.c")
         )
     } else {
         webgpu.to_owned()
+    };
+    if ir.contains(SURFACE_MARKER) {
+        format!("#define TZ_GPU_SURFACE 1\n{source}")
+    } else {
+        source
     }
 }

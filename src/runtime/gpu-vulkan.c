@@ -941,6 +941,9 @@ static void tz_vk_close_library(void *library) { dlclose(library); }
 static void *tz_vk_symbol(void *library, const char *name) { return dlsym(library, name); }
 #if defined(__APPLE__)
 static void *tz_vk_open_default(const char *name) { return name[0] == '/' ? tz_vk_open_library(name) : NULL; }
+/* M12 Phase 1: an application bundle can carry its own Vulkan implementation in Contents/Frameworks (the loader, or
+   MoltenVK alone). These names are tried there, in this order, after TSUZURI_VULKAN_LIBRARY and before the defaults. */
+#define TZ_VK_BUNDLE_LIBRARIES_LIST "libvulkan.1.dylib", "libMoltenVK.dylib"
 #define TZ_VK_DEFAULT_LIBRARIES_LIST \
     "/opt/homebrew/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib", "/opt/homebrew/lib/libvulkan.dylib", \
     "/usr/local/lib/libvulkan.dylib", "/opt/homebrew/lib/libMoltenVK.dylib", "/usr/local/lib/libMoltenVK.dylib"
@@ -957,6 +960,62 @@ static const char *const tz_vk_default_libraries[] = {TZ_VK_LIBRARY_DEFAULTS, NU
 static const char *const tz_vk_default_libraries[] = {TZ_VK_DEFAULT_LIBRARIES_LIST, NULL};
 #endif
 
+#if defined(__APPLE__)
+#ifndef TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#define TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+/* M12 Phase 1. gpu-vulkan.c and gpu.c both hold this block, and the first of them in the translation unit defines it.
+   Writes to `out` the absolute path of the library `name` in Contents/Frameworks of the application bundle that holds
+   the executable, and returns 1, when the real path of the executable (realpath resolves symbolic links and relative
+   parts) is `<…>.app/Contents/MacOS/<file>`; otherwise, or when a path does not fit, it returns 0. So a candidate is
+   always inside the bundle that its developer signed: never the `../Frameworks` of an executable elsewhere, the working
+   directory, or a bare name. */
+static int tz_gpu_bundle_library(const char *name, char *out, size_t size) {
+    char launched[PATH_MAX];
+    uint32_t length = (uint32_t)sizeof launched;
+    if (_NSGetExecutablePath(launched, &length) != 0) return 0;
+    char real[PATH_MAX];
+    if (realpath(launched, real) == NULL) return 0;
+    char *slash = strrchr(real, '/');
+    if (slash == NULL || slash == real) return 0;
+    *slash = '\0'; /* drops "/<file>" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || slash == real || strcmp(slash + 1, "MacOS") != 0) return 0;
+    *slash = '\0'; /* drops "/MacOS"; real is now "<…>.app/Contents" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || strcmp(slash + 1, "Contents") != 0) return 0;
+    if (slash - real < 5 || memcmp(slash - 4, ".app", 4) != 0) return 0;
+    int written = snprintf(out, size, "%s/Frameworks/%s", real, name);
+    return written > 0 && (size_t)written < size;
+}
+#endif
+
+static const char *const tz_vk_bundle_libraries[] = {TZ_VK_BUNDLE_LIBRARIES_LIST, NULL};
+
+/* M12 Phase 1: the libraries of the application bundle, under the rules of the defaults: a library that loads without
+   vkGetInstanceProcAddr is skipped, and the first one that has it ends the search. A file that exists but does not load
+   (the library validation of the hardened runtime refuses a library signed by another team, for one) is reported with
+   the reason of dlerror() when TSUZURI_GPU_DEBUG is set; a missing file is not reported. */
+static void *tz_vk_open_bundle(void) {
+    char path[PATH_MAX];
+    for (const char *const *name = tz_vk_bundle_libraries; *name != NULL; name++) {
+        if (!tz_gpu_bundle_library(*name, path, sizeof path)) return NULL;
+        void *library = tz_vk_open_library(path);
+        if (library == NULL) {
+            const char *reason = dlerror();
+            if (access(path, F_OK) == 0) tz_vk_debug("%s cannot be loaded: %s", path, reason != NULL ? reason : "unknown reason");
+            continue;
+        }
+        if (tz_vk_symbol(library, "vkGetInstanceProcAddr") != NULL) return library;
+        tz_vk_debug("%s has no vkGetInstanceProcAddr and is skipped", path);
+        tz_vk_close_library(library);
+    }
+    return NULL;
+}
+#endif
+
 static void *tz_vk_find_library(void) {
     const char *override = getenv("TSUZURI_VULKAN_LIBRARY");
     if (override != NULL) {
@@ -969,6 +1028,12 @@ static void *tz_vk_find_library(void) {
         if (library == NULL) tz_vk_debug("TSUZURI_VULKAN_LIBRARY=%s cannot be loaded", override);
         return library;
     }
+#if defined(__APPLE__)
+    {
+        void *bundled = tz_vk_open_bundle();
+        if (bundled != NULL) return bundled;
+    }
+#endif
     for (const char *const *name = tz_vk_default_libraries; *name != NULL; name++) {
         void *library = tz_vk_open_default(*name);
         if (library == NULL) continue;
@@ -1292,8 +1357,19 @@ static void tz_vk_release_programs(void) {
 }
 
 /* Both locks are held (or no other thread can be here). */
+#ifdef TZ_GPU_SURFACE
+/* M12 Phase 2: what a program that presents to a CAMetalLayer adds to the instance and the device, only when the
+   implementation lists the extensions (1 each), and the release of its surfaces before the device goes. */
+static int tz_vk_surface_instance;
+static int tz_vk_surface_device;
+static void tz_vk_surfaces_teardown(void);
+#endif
+
 static void tz_vk_teardown(void) {
     struct tz_vk_state *state = &tz_vk;
+#ifdef TZ_GPU_SURFACE
+    tz_vk_surfaces_teardown();
+#endif
     if (state->device != NULL && state->fn.vkDestroyDevice != NULL) {
         if (state->fn.vkDeviceWaitIdle != NULL) state->fn.vkDeviceWaitIdle(state->device);
         tz_vk_release_programs();
@@ -1380,7 +1456,12 @@ static int32_t tz_vk_enumerate(void) {
     uint32_t api = instance_version < VK_MAKE_API_VERSION(0, 1, 3, 0) ? instance_version : VK_MAKE_API_VERSION(0, 1, 3, 0);
     api &= ~0xFFFU;
 
+#ifdef TZ_GPU_SURFACE
+    const char *extensions[3];
+    tz_vk_surface_instance = 0;
+#else
     const char *extensions[1];
+#endif
     uint32_t extension_count = 0;
     VkFlags instance_flags = 0;
     uint32_t count = 0;
@@ -1395,6 +1476,16 @@ static int32_t tz_vk_enumerate(void) {
             extensions[extension_count++] = "VK_KHR_portability_enumeration";
             instance_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
         }
+#ifdef TZ_GPU_SURFACE
+        /* Added only when both are listed: an instance without them still serves the kernels, and Gpu.surface is then
+           Unavailable. The compute of a program that never presents has an instance without them (no marker). */
+        if ((result == VK_SUCCESS || result == VK_INCOMPLETE) && tz_vk_has_extension(available, count, "VK_KHR_surface")
+            && tz_vk_has_extension(available, count, "VK_EXT_metal_surface")) {
+            extensions[extension_count++] = "VK_KHR_surface";
+            extensions[extension_count++] = "VK_EXT_metal_surface";
+            tz_vk_surface_instance = 1;
+        }
+#endif
         TZ_VK_FREE(available);
         if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
             return tz_vk_fail_init(TZ_VK_UNAVAILABLE, "vkEnumerateInstanceExtensionProperties", result);
@@ -1466,12 +1557,33 @@ static int32_t tz_vk_create_device(uint32_t index) {
     }
     VkResult result = VK_SUCCESS;
 
+#ifdef TZ_GPU_SURFACE
+    const char *device_extensions[3];
+#else
     const char *device_extensions[2];
+#endif
     uint32_t device_extension_count = 0;
     if (chosen->portability_subset) device_extensions[device_extension_count++] = "VK_KHR_portability_subset";
     if (chosen->float_controls_extension && state->caps.api_version < VK_MAKE_API_VERSION(0, 1, 2, 0)) {
         device_extensions[device_extension_count++] = "VK_KHR_shader_float_controls";
     }
+#ifdef TZ_GPU_SURFACE
+    tz_vk_surface_device = 0;
+    if (tz_vk_surface_instance) {
+        uint32_t listed = 0;
+        if (state->fn.vkEnumerateDeviceExtensionProperties(state->physical, NULL, &listed, NULL) == VK_SUCCESS && listed > 0) {
+            VkExtensionProperties *names = (VkExtensionProperties *)TZ_VK_ALLOC(sizeof *names * listed);
+            if (names != NULL) {
+                VkResult listing = state->fn.vkEnumerateDeviceExtensionProperties(state->physical, NULL, &listed, names);
+                if ((listing == VK_SUCCESS || listing == VK_INCOMPLETE) && tz_vk_has_extension(names, listed, "VK_KHR_swapchain")) {
+                    device_extensions[device_extension_count++] = "VK_KHR_swapchain";
+                    tz_vk_surface_device = 1;
+                }
+                TZ_VK_FREE(names);
+            }
+        }
+    }
+#endif
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info;
     memset(&queue_info, 0, sizeof queue_info);
@@ -3424,6 +3536,554 @@ static void tz_vulkan_describe(char *text, size_t size) {
     if (tz_vk.state == 1) tz_vk_format_caps(&tz_vk.caps, text, size);
     TZ_VK_UNLOCK();
 }
+
+#ifdef TZ_GPU_SURFACE
+/* ---- presenting to a CAMetalLayer (M12 Phase 2) ----
+ *
+ * Only a program whose IR has the marker `; tsuzuri-gpu: surface` (it reaches Gpu.surface) is built with TZ_GPU_SURFACE;
+ * its instance then asks for VK_KHR_surface and VK_EXT_metal_surface, and its device for VK_KHR_swapchain, when the
+ * implementation lists them (MoltenVK does). A swapchain is B8G8R8A8_UNORM in the SRGB_NONLINEAR color space, FIFO, with
+ * TRANSFER_DST images. A present copies the pixels unconverted, row by row from the top left, from a host-visible staging
+ * buffer into the acquired image and presents it. Every step waits for the device (the acquire and the copy each through
+ * the surface's fence), so a present returns with the copy done and the staging buffer free, and the present itself needs
+ * no semaphore: the image is in PRESENT_SRC_KHR when it is handed over. The declarations are checked against the real
+ * headers by tests/gpu_vulkan_abi.c. */
+TZ_VK_NON_DISPATCHABLE(VkSurfaceKHR);
+TZ_VK_NON_DISPATCHABLE(VkSwapchainKHR);
+TZ_VK_NON_DISPATCHABLE(VkImage);
+
+typedef struct VkExtent2D {
+    uint32_t width;
+    uint32_t height;
+} VkExtent2D;
+typedef struct VkOffset3D {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+} VkOffset3D;
+typedef struct VkSurfaceCapabilitiesKHR {
+    uint32_t minImageCount;
+    uint32_t maxImageCount;
+    VkExtent2D currentExtent;
+    VkExtent2D minImageExtent;
+    VkExtent2D maxImageExtent;
+    uint32_t maxImageArrayLayers;
+    VkFlags supportedTransforms;
+    int32_t currentTransform;
+    VkFlags supportedCompositeAlpha;
+    VkFlags supportedUsageFlags;
+} VkSurfaceCapabilitiesKHR;
+typedef struct VkSurfaceFormatKHR {
+    int32_t format;
+    int32_t colorSpace;
+} VkSurfaceFormatKHR;
+typedef struct VkMetalSurfaceCreateInfoEXT {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    const void *pLayer;
+} VkMetalSurfaceCreateInfoEXT;
+typedef struct VkSwapchainCreateInfoKHR {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    VkSurfaceKHR surface;
+    uint32_t minImageCount;
+    int32_t imageFormat;
+    int32_t imageColorSpace;
+    VkExtent2D imageExtent;
+    uint32_t imageArrayLayers;
+    VkFlags imageUsage;
+    int32_t imageSharingMode;
+    uint32_t queueFamilyIndexCount;
+    const uint32_t *pQueueFamilyIndices;
+    int32_t preTransform;
+    int32_t compositeAlpha;
+    int32_t presentMode;
+    VkBool32 clipped;
+    VkSwapchainKHR oldSwapchain;
+} VkSwapchainCreateInfoKHR;
+typedef struct VkPresentInfoKHR {
+    VkStructureType sType;
+    const void *pNext;
+    uint32_t waitSemaphoreCount;
+    const VkSemaphore *pWaitSemaphores;
+    uint32_t swapchainCount;
+    const VkSwapchainKHR *pSwapchains;
+    const uint32_t *pImageIndices;
+    VkResult *pResults;
+} VkPresentInfoKHR;
+typedef struct VkImageSubresourceRange {
+    VkFlags aspectMask;
+    uint32_t baseMipLevel;
+    uint32_t levelCount;
+    uint32_t baseArrayLayer;
+    uint32_t layerCount;
+} VkImageSubresourceRange;
+struct VkImageMemoryBarrier {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags srcAccessMask;
+    VkFlags dstAccessMask;
+    int32_t oldLayout;
+    int32_t newLayout;
+    uint32_t srcQueueFamilyIndex;
+    uint32_t dstQueueFamilyIndex;
+    VkImage image;
+    VkImageSubresourceRange subresourceRange;
+};
+typedef struct VkImageSubresourceLayers {
+    VkFlags aspectMask;
+    uint32_t mipLevel;
+    uint32_t baseArrayLayer;
+    uint32_t layerCount;
+} VkImageSubresourceLayers;
+typedef struct VkBufferImageCopy {
+    VkDeviceSize bufferOffset;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+} VkBufferImageCopy;
+
+enum {
+    VK_NOT_READY = 1,
+    VK_TIMEOUT = 2,
+    VK_SUBOPTIMAL_KHR = 1000001003,
+    VK_ERROR_SURFACE_LOST_KHR = -1000000000,
+    VK_ERROR_OUT_OF_DATE_KHR = -1000001004,
+    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 45,
+    VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR = 1000001000,
+    VK_STRUCTURE_TYPE_PRESENT_INFO_KHR = 1000001001,
+    VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT = 1000217000,
+    VK_FORMAT_B8G8R8A8_UNORM = 44,
+    VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0,
+    VK_PRESENT_MODE_FIFO_KHR = 2,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002,
+    VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 0x00000001,
+    VK_IMAGE_LAYOUT_UNDEFINED = 0,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002,
+    VK_IMAGE_ASPECT_COLOR_BIT = 0x00000001,
+    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001,
+    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000,
+};
+#define VK_QUEUE_FAMILY_IGNORED (~0U)
+
+VkResult TZ_VKAPI vkCreateMetalSurfaceEXT(VkInstance instance, const VkMetalSurfaceCreateInfoEXT *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface);
+void TZ_VKAPI vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks *pAllocator);
+VkResult TZ_VKAPI vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, VkSurfaceKHR surface, VkBool32 *pSupported);
+VkResult TZ_VKAPI vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *pSurfaceCapabilities);
+VkResult TZ_VKAPI vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t *pSurfaceFormatCount, VkSurfaceFormatKHR *pSurfaceFormats);
+VkResult TZ_VKAPI vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *pCreateInfo, const VkAllocationCallbacks *pAllocator, VkSwapchainKHR *pSwapchain);
+void TZ_VKAPI vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *pAllocator);
+VkResult TZ_VKAPI vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t *pSwapchainImageCount, VkImage *pSwapchainImages);
+VkResult TZ_VKAPI vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *pImageIndex);
+VkResult TZ_VKAPI vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo);
+void TZ_VKAPI vkCmdCopyBufferToImage(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkImage dstImage, int32_t dstImageLayout, uint32_t regionCount, const VkBufferImageCopy *pRegions);
+
+#if defined(__APPLE__)
+#define TZ_VK_SURFACE_INSTANCE_FUNCTIONS(X) \
+    X(vkCreateMetalSurfaceEXT) X(vkDestroySurfaceKHR) X(vkGetPhysicalDeviceSurfaceSupportKHR) \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) X(vkGetPhysicalDeviceSurfaceFormatsKHR)
+#define TZ_VK_SURFACE_DEVICE_FUNCTIONS(X) \
+    X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
+    X(vkQueuePresentKHR) X(vkCmdCopyBufferToImage)
+
+static struct {
+#define TZ_VK_MEMBER(name) __typeof__(&name) name;
+    TZ_VK_SURFACE_INSTANCE_FUNCTIONS(TZ_VK_MEMBER)
+    TZ_VK_SURFACE_DEVICE_FUNCTIONS(TZ_VK_MEMBER)
+#undef TZ_VK_MEMBER
+    int loaded; /* 0 not tried, 1 complete, 2 a function is missing */
+} tz_vk_sfn;
+
+#define TZ_VK_SURFACE_IMAGES 16
+/* How long a present waits for an image and for its copy. A device that does not finish in this time is not trusted. */
+#define TZ_VK_SURFACE_WAIT_NS 5000000000ULL
+
+struct tz_vk_surface {
+    VkSurfaceKHR surface;
+    VkSwapchainKHR swapchain;
+    VkImage images[TZ_VK_SURFACE_IMAGES];
+    uint32_t image_count;
+    uint32_t width, height;
+    struct tz_vk_buffer staging;
+    VkDeviceSize staging_size;
+    VkCommandPool pool;
+    VkCommandBuffer commands;
+    VkFence fence;
+    struct tz_vk_surface *next; /* the live surfaces, which the teardown of the device releases first */
+};
+static struct tz_vk_surface *tz_vk_surfaces;
+
+static int tz_vk_surface_functions(void) {
+    if (tz_vk_sfn.loaded == 0) {
+        int complete = 1;
+#define TZ_VK_LOAD(name) \
+        tz_vk_sfn.name = (__typeof__(&name))tz_vk.fn.vkGetInstanceProcAddr(tz_vk.instance, #name); \
+        complete &= tz_vk_sfn.name != NULL;
+        TZ_VK_SURFACE_INSTANCE_FUNCTIONS(TZ_VK_LOAD)
+#undef TZ_VK_LOAD
+#define TZ_VK_LOAD(name) \
+        tz_vk_sfn.name = (__typeof__(&name))tz_vk.fn.vkGetDeviceProcAddr(tz_vk.device, #name); \
+        complete &= tz_vk_sfn.name != NULL;
+        TZ_VK_SURFACE_DEVICE_FUNCTIONS(TZ_VK_LOAD)
+#undef TZ_VK_LOAD
+        tz_vk_sfn.loaded = complete ? 1 : 2;
+    }
+    return tz_vk_sfn.loaded == 1;
+}
+
+/* Releases the Vulkan objects of `s` and keeps its memory and its place in the list, which its owner frees. Both locks
+   are held. */
+static void tz_vk_surface_destroy(struct tz_vk_surface *s) {
+    struct tz_vk_state *state = &tz_vk;
+    if (state->device != NULL) {
+        if (s->swapchain != 0 || s->pool != 0) state->fn.vkDeviceWaitIdle(state->device);
+        if (s->staging.buffer != 0) tz_vk_destroy_buffer(&s->staging);
+        if (s->fence != 0) state->fn.vkDestroyFence(state->device, s->fence, NULL);
+        if (s->pool != 0) state->fn.vkDestroyCommandPool(state->device, s->pool, NULL);
+        if (s->swapchain != 0) tz_vk_sfn.vkDestroySwapchainKHR(state->device, s->swapchain, NULL);
+    }
+    if (s->surface != 0 && state->instance != NULL) tz_vk_sfn.vkDestroySurfaceKHR(state->instance, s->surface, NULL);
+    struct tz_vk_surface *next = s->next;
+    memset(s, 0, sizeof *s);
+    s->next = next;
+}
+
+static void tz_vk_surfaces_teardown(void) {
+    for (struct tz_vk_surface *s = tz_vk_surfaces; s != NULL; s = s->next) tz_vk_surface_destroy(s);
+}
+
+/* The status of a VkResult of a surface operation: the surface cannot present now (Unavailable, which a program answers
+   with Gpu.resize), the device is lost (it is not touched again), or another failure. */
+static int32_t tz_vk_surface_status(VkResult result, const char *what) {
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_SURFACE_LOST_KHR
+        || result == VK_TIMEOUT || result == VK_NOT_READY) {
+        tz_vk_debug("%s: the surface cannot present now (VkResult %d)", what, (int)result);
+        return TZ_VK_UNAVAILABLE;
+    }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        atomic_store(&tz_vk.poisoned, 1);
+        return tz_vk_report(TZ_VK_FAILED, "%s: the device was lost", what);
+    }
+    return tz_vk_report(TZ_VK_FAILED, "%s failed (VkResult %d)", what, (int)result);
+}
+
+/* (Re)creates the swapchain of `s` at `width` x `height`, and its staging buffer. Both locks are held. */
+static int32_t tz_vk_surface_build(struct tz_vk_surface *s, uint32_t width, uint32_t height) {
+    struct tz_vk_state *state = &tz_vk;
+    VkSurfaceCapabilitiesKHR caps;
+    memset(&caps, 0, sizeof caps);
+    VkResult result = tz_vk_sfn.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(state->physical, s->surface, &caps);
+    if (result != VK_SUCCESS) return tz_vk_surface_status(result, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0) {
+        tz_vk_debug("the surface's images cannot be the destination of a copy (no TRANSFER_DST usage)");
+        return TZ_VK_UNAVAILABLE;
+    }
+    if (width < caps.minImageExtent.width || height < caps.minImageExtent.height || width > caps.maxImageExtent.width
+        || height > caps.maxImageExtent.height) {
+        tz_vk_debug("a surface of %ux%u is outside the extents %ux%u to %ux%u", width, height, caps.minImageExtent.width,
+            caps.minImageExtent.height, caps.maxImageExtent.width, caps.maxImageExtent.height);
+        return TZ_VK_LIMIT;
+    }
+    VkDeviceSize bytes = (VkDeviceSize)width * height * 4;
+    if (bytes > state->caps.max_allocation) {
+        tz_vk_debug("the %llu bytes of the pixels exceed the device allocation limit", (unsigned long long)bytes);
+        return TZ_VK_LIMIT;
+    }
+    uint32_t images = caps.minImageCount < 2 ? 2 : caps.minImageCount;
+    if (caps.maxImageCount != 0 && images > caps.maxImageCount) images = caps.maxImageCount;
+    VkFlags alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if ((caps.supportedCompositeAlpha & alpha) == 0) alpha = caps.supportedCompositeAlpha & (~caps.supportedCompositeAlpha + 1);
+    VkSwapchainCreateInfoKHR info;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    info.surface = s->surface;
+    info.minImageCount = images;
+    info.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    info.imageExtent.width = width;
+    info.imageExtent.height = height;
+    info.imageArrayLayers = 1;
+    info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    info.preTransform = caps.currentTransform;
+    info.compositeAlpha = (int32_t)alpha;
+    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    info.clipped = 1;
+    info.oldSwapchain = s->swapchain;
+    VkSwapchainKHR swapchain = 0;
+    result = tz_vk_sfn.vkCreateSwapchainKHR(state->device, &info, NULL, &swapchain);
+    if (s->swapchain != 0) {
+        state->fn.vkDeviceWaitIdle(state->device);
+        tz_vk_sfn.vkDestroySwapchainKHR(state->device, s->swapchain, NULL);
+        s->swapchain = 0;
+        s->image_count = 0;
+    }
+    if (result != VK_SUCCESS) return tz_vk_surface_status(result, "vkCreateSwapchainKHR");
+    s->swapchain = swapchain;
+    uint32_t count = 0;
+    result = tz_vk_sfn.vkGetSwapchainImagesKHR(state->device, swapchain, &count, NULL);
+    if (result != VK_SUCCESS) return tz_vk_surface_status(result, "vkGetSwapchainImagesKHR");
+    if (count == 0 || count > TZ_VK_SURFACE_IMAGES) return tz_vk_report(TZ_VK_FAILED, "the swapchain has %u images", count);
+    result = tz_vk_sfn.vkGetSwapchainImagesKHR(state->device, swapchain, &count, s->images);
+    if (result != VK_SUCCESS) return tz_vk_surface_status(result, "vkGetSwapchainImagesKHR");
+    s->image_count = count;
+    if (s->staging_size != bytes) {
+        if (s->staging.buffer != 0) tz_vk_destroy_buffer(&s->staging);
+        s->staging_size = 0;
+        int no_memory_type = 0;
+        result = tz_vk_create_buffer(&s->staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, 1, &no_memory_type);
+        if (result != VK_SUCCESS) {
+            if (no_memory_type) return tz_vk_report(TZ_VK_FAILED, "no host-visible coherent memory for the pixels");
+            if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) return TZ_VK_LIMIT;
+            return tz_vk_surface_status(result, "the buffer of the pixels");
+        }
+        s->staging_size = bytes;
+    }
+    s->width = width;
+    s->height = height;
+    return TZ_VK_OK;
+}
+
+/* The status of the device for a surface operation; the execution lock is held. */
+static int32_t tz_vk_surface_ready(void) {
+    if (tz_vk.state != 1) return TZ_VK_UNAVAILABLE;
+    if (atomic_load(&tz_vk.poisoned)) return tz_vk_report(TZ_VK_FAILED, "the device was lost earlier");
+    return TZ_VK_OK;
+}
+
+/* Gpu.surface on a Vulkan device; gpu.c checked that `layer` is a CAMetalLayer. */
+static int32_t tz_vulkan_surface_create(void *layer, uint32_t width, uint32_t height, void **out) {
+    struct tz_vk_state *state = &tz_vk;
+    *out = NULL;
+    TZ_VK_LOCK();
+    TZ_VK_EXEC_LOCK();
+    int32_t status = tz_vk_surface_ready();
+    if (status == TZ_VK_OK && !(tz_vk_surface_instance && tz_vk_surface_device && tz_vk_surface_functions())) {
+        tz_vk_debug("the Vulkan implementation lacks VK_KHR_surface, VK_EXT_metal_surface or VK_KHR_swapchain");
+        status = TZ_VK_UNAVAILABLE;
+    }
+    struct tz_vk_surface *s = NULL;
+    if (status == TZ_VK_OK) {
+        s = (struct tz_vk_surface *)TZ_VK_ALLOC(sizeof *s);
+        if (s == NULL) status = tz_vk_report(TZ_VK_FAILED, "out of host memory");
+        else memset(s, 0, sizeof *s);
+    }
+    if (status == TZ_VK_OK) {
+        VkMetalSurfaceCreateInfoEXT info;
+        memset(&info, 0, sizeof info);
+        info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+        info.pLayer = layer;
+        VkResult result = tz_vk_sfn.vkCreateMetalSurfaceEXT(state->instance, &info, NULL, &s->surface);
+        if (result != VK_SUCCESS) {
+            s->surface = 0;
+            status = tz_vk_surface_status(result, "vkCreateMetalSurfaceEXT");
+        }
+    }
+    if (status == TZ_VK_OK) {
+        VkBool32 supported = 0;
+        VkResult result = tz_vk_sfn.vkGetPhysicalDeviceSurfaceSupportKHR(state->physical, state->queue_family, s->surface, &supported);
+        if (result != VK_SUCCESS) {
+            status = tz_vk_surface_status(result, "vkGetPhysicalDeviceSurfaceSupportKHR");
+        } else if (!supported) {
+            tz_vk_debug("the device's compute queue cannot present to the surface");
+            status = TZ_VK_UNAVAILABLE;
+        }
+    }
+    if (status == TZ_VK_OK) {
+        VkSurfaceFormatKHR formats[64];
+        uint32_t count = 64;
+        VkResult result = tz_vk_sfn.vkGetPhysicalDeviceSurfaceFormatsKHR(state->physical, s->surface, &count, formats);
+        int found = 0;
+        if (result == VK_SUCCESS || result == VK_INCOMPLETE) {
+            for (uint32_t index = 0; index < count && index < 64; index++) {
+                found |= formats[index].format == VK_FORMAT_B8G8R8A8_UNORM
+                    && formats[index].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+            }
+        }
+        if (!found) {
+            tz_vk_debug("the surface has no B8G8R8A8_UNORM format in the SRGB_NONLINEAR color space");
+            status = TZ_VK_UNAVAILABLE;
+        }
+    }
+    if (status == TZ_VK_OK) {
+        VkCommandPoolCreateInfo pool_info;
+        memset(&pool_info, 0, sizeof pool_info);
+        pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pool_info.queueFamilyIndex = state->queue_family;
+        VkResult result = state->fn.vkCreateCommandPool(state->device, &pool_info, NULL, &s->pool);
+        if (result == VK_SUCCESS) {
+            VkCommandBufferAllocateInfo command_info;
+            memset(&command_info, 0, sizeof command_info);
+            command_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            command_info.commandPool = s->pool;
+            command_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            command_info.commandBufferCount = 1;
+            result = state->fn.vkAllocateCommandBuffers(state->device, &command_info, &s->commands);
+        } else {
+            s->pool = 0;
+        }
+        if (result == VK_SUCCESS) {
+            VkFenceCreateInfo fence_info;
+            memset(&fence_info, 0, sizeof fence_info);
+            fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            result = state->fn.vkCreateFence(state->device, &fence_info, NULL, &s->fence);
+            if (result != VK_SUCCESS) s->fence = 0;
+        }
+        if (result != VK_SUCCESS) status = tz_vk_surface_status(result, "the command objects of the surface");
+    }
+    if (status == TZ_VK_OK) status = tz_vk_surface_build(s, width, height);
+    if (status == TZ_VK_OK) {
+        s->next = tz_vk_surfaces;
+        tz_vk_surfaces = s;
+        *out = s;
+    } else if (s != NULL) {
+        tz_vk_surface_destroy(s);
+        TZ_VK_FREE(s);
+    }
+    TZ_VK_EXEC_UNLOCK();
+    TZ_VK_UNLOCK();
+    return status;
+}
+
+static int32_t tz_vulkan_surface_resize(void *handle, uint32_t width, uint32_t height) {
+    struct tz_vk_surface *s = (struct tz_vk_surface *)handle;
+    TZ_VK_LOCK();
+    TZ_VK_EXEC_LOCK();
+    int32_t status = tz_vk_surface_ready();
+    if (status == TZ_VK_OK && s->surface == 0) status = TZ_VK_UNAVAILABLE;
+    if (status == TZ_VK_OK) status = tz_vk_surface_build(s, width, height);
+    TZ_VK_EXEC_UNLOCK();
+    TZ_VK_UNLOCK();
+    return status;
+}
+
+/* Waits for the surface's fence and resets it; the execution lock is held. */
+static int32_t tz_vk_surface_wait(struct tz_vk_surface *s, const char *what) {
+    VkResult result = tz_vk.fn.vkWaitForFences(tz_vk.device, 1, &s->fence, 1, TZ_VK_SURFACE_WAIT_NS);
+    if (result == VK_TIMEOUT) {
+        atomic_store(&tz_vk.poisoned, 1);
+        return tz_vk_report(TZ_VK_FAILED, "%s: the device did not finish in time; it is not used again", what);
+    }
+    if (result != VK_SUCCESS) return tz_vk_surface_status(result, what);
+    result = tz_vk.fn.vkResetFences(tz_vk.device, 1, &s->fence);
+    return result == VK_SUCCESS ? TZ_VK_OK : tz_vk_surface_status(result, "vkResetFences");
+}
+
+/* Gpu.present: `pixels` holds width * height values (gpu.c checked the count). */
+static int32_t tz_vulkan_surface_present(void *handle, const uint32_t *pixels) {
+    struct tz_vk_state *state = &tz_vk;
+    struct tz_vk_surface *s = (struct tz_vk_surface *)handle;
+    TZ_VK_EXEC_LOCK();
+    int32_t status = tz_vk_surface_ready();
+    if (status == TZ_VK_OK && s->swapchain == 0) status = TZ_VK_UNAVAILABLE;
+    if (status != TZ_VK_OK) {
+        TZ_VK_EXEC_UNLOCK();
+        return status;
+    }
+    memcpy(s->staging.mapped, pixels, (size_t)s->staging_size);
+    uint32_t index = 0;
+    VkResult acquired = tz_vk_sfn.vkAcquireNextImageKHR(state->device, s->swapchain, TZ_VK_SURFACE_WAIT_NS, 0, s->fence, &index);
+    if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+        status = tz_vk_surface_status(acquired, "vkAcquireNextImageKHR");
+        TZ_VK_EXEC_UNLOCK();
+        return status;
+    }
+    status = tz_vk_surface_wait(s, "the acquire of an image");
+    if (status == TZ_VK_OK && index >= s->image_count) {
+        status = tz_vk_report(TZ_VK_FAILED, "the swapchain gave image %u of %u", index, s->image_count);
+    }
+    if (status == TZ_VK_OK) {
+        VkCommandBufferBeginInfo begin;
+        memset(&begin, 0, sizeof begin);
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VkResult result = state->fn.vkResetCommandBuffer(s->commands, 0);
+        if (result == VK_SUCCESS) result = state->fn.vkBeginCommandBuffer(s->commands, &begin);
+        if (result == VK_SUCCESS) {
+            VkImageMemoryBarrier barrier;
+            memset(&barrier, 0, sizeof barrier);
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = s->images[index];
+            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            barrier.subresourceRange.levelCount = 1;
+            barrier.subresourceRange.layerCount = 1;
+            state->fn.vkCmdPipelineBarrier(s->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
+                NULL, 0, NULL, 1, &barrier);
+            VkBufferImageCopy region;
+            memset(&region, 0, sizeof region);
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent.width = s->width;
+            region.imageExtent.height = s->height;
+            region.imageExtent.depth = 1;
+            tz_vk_sfn.vkCmdCopyBufferToImage(s->commands, s->staging.buffer, s->images[index],
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask = 0;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            state->fn.vkCmdPipelineBarrier(s->commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
+                NULL, 0, NULL, 1, &barrier);
+            result = state->fn.vkEndCommandBuffer(s->commands);
+        }
+        if (result == VK_SUCCESS) {
+            VkSubmitInfo submit;
+            memset(&submit, 0, sizeof submit);
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &s->commands;
+            result = state->fn.vkQueueSubmit(state->queue, 1, &submit, s->fence);
+        }
+        if (result != VK_SUCCESS) status = tz_vk_surface_status(result, "the copy of the pixels");
+        else status = tz_vk_surface_wait(s, "the copy of the pixels");
+    }
+    if (status == TZ_VK_OK) {
+        VkPresentInfoKHR present;
+        memset(&present, 0, sizeof present);
+        present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        present.swapchainCount = 1;
+        present.pSwapchains = &s->swapchain;
+        present.pImageIndices = &index;
+        VkResult result = tz_vk_sfn.vkQueuePresentKHR(state->queue, &present);
+        if (result != VK_SUCCESS) status = tz_vk_surface_status(result, "vkQueuePresentKHR");
+        else if (acquired == VK_SUBOPTIMAL_KHR) status = tz_vk_surface_status(acquired, "vkAcquireNextImageKHR");
+    }
+    TZ_VK_EXEC_UNLOCK();
+    return status;
+}
+
+static void tz_vulkan_surface_release(void *handle) {
+    struct tz_vk_surface *s = (struct tz_vk_surface *)handle;
+    TZ_VK_LOCK();
+    TZ_VK_EXEC_LOCK();
+    for (struct tz_vk_surface **link = &tz_vk_surfaces; *link != NULL; link = &(*link)->next) {
+        if (*link == s) {
+            *link = s->next;
+            break;
+        }
+    }
+    s->next = NULL;
+    tz_vk_surface_destroy(s);
+    TZ_VK_EXEC_UNLOCK();
+    TZ_VK_UNLOCK();
+    TZ_VK_FREE(s);
+}
+#else
+static void tz_vk_surfaces_teardown(void) {}
+#endif
+#endif
 
 #ifdef TZ_VK_TEST_HOOKS
 /* Test hooks: the harness includes this file and reaches the state directly. */

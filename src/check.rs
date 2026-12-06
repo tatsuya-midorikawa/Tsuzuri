@@ -857,9 +857,10 @@ impl Type {
     }
 
     /// Std records that borrows must not share between threads: a lazy sequence holds function
-    /// values whose environments are not visible, and GPU handles are not thread-safe (F10 D6).
+    /// values whose environments are not visible, and GPU handles are not thread-safe (F10 D6;
+    /// M12: a `Gpu.Surface` moves to another thread but is never shared).
     fn is_unsync_record(&self, types: &TypeContext<'_>) -> bool {
-        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Anchor.Anchor"))
+        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Gpu.Surface" | "Owned.Function" | "Anchor.Anchor"))
     }
 
     fn is_unsend_record(&self, types: &TypeContext<'_>) -> bool {
@@ -2283,6 +2284,20 @@ pub enum Builtin {
     /// `Gpu.__last :: i32`, called as `Gpu.__last()`: the backend tag that `Gpu.__select` chose
     /// for the most recent device call (0 before any) (F09 Phase 3).
     GpuLast,
+    /// `Gpu.__surface :: i32 -> i64 -> i64 -> ref ObjC.Object -> i64` makes a surface of the device of a backend tag
+    /// (1 WebGpu, 2 Vulkan) on a CAMetalLayer, `width` x `height` pixels: its number (1 or more), or 0 when it is
+    /// unavailable. It traps after the runtime says why on a lost device and on a broken contract (the layer is not a
+    /// CAMetalLayer, a size below 1). Only the std `Gpu` module may call it (M12 Phase 2).
+    GpuSurface,
+    /// `Gpu.__resize :: i64 -> i64 -> i64 -> i32` remakes the swapchain of a surface at `width` x `height`: 0, or 1 when
+    /// it is unavailable; it traps as `Gpu.__surface` does (M12 Phase 2).
+    GpuResize,
+    /// `Gpu.__present :: ref [i32u] -> i64 -> i32` copies `width * height` pixels to a drawable of a surface and presents
+    /// it: 0, or 1 when the surface cannot present now; it traps as `Gpu.__surface` does (M12 Phase 2).
+    GpuPresent,
+    /// `Gpu.__surface_release :: i64 -> unit` releases a surface and its reference to the layer (the drop of
+    /// `Gpu.Surface`, M12 Phase 2).
+    GpuSurfaceRelease,
     /// `Domain.__run :: (unit -> 'a) -> Result<'a, (i64 * i64)>` calls the closure inside a failure
     /// domain (`tsuzuri_domain_run` of src/runtime/trap.c): `Ok` with its value, or `Error (site, kind)`
     /// when it trapped (B10 Phase 2). Only `Domain.run` calls it.
@@ -9333,8 +9348,12 @@ fn resolve_type_with_kinds(
                     NamedType::Union(info) => Type::Union(info.id, Box::default()),
                     NamedType::Handle(info) => {
                         // M01: `ObjC.Object` is bound to its thread, like a class that is not
-                        // `sync`, and makes the `pinned` analysis run.
-                        if info.name == crate::syntax::OBJC_OBJECT {
+                        // `sync`, and makes the `pinned` analysis run. A std signature that borrows
+                        // one (M12: `Gpu.surface`) does not: a program holds such a value only
+                        // through its own Objective-C declarations, which count.
+                        if info.name == crate::syntax::OBJC_OBJECT
+                            && names.origin(module) != ModuleOrigin::Std
+                        {
                             names
                                 .objc_object_used
                                 .store(true, std::sync::atomic::Ordering::Relaxed);

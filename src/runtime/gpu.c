@@ -168,6 +168,56 @@ static void tz_gpu_report(const char *action, const char *detail) {
     fprintf(stderr, "tsuzuri gpu: %s: %s\n", action, detail);
 }
 
+#if defined(__APPLE__)
+#ifndef TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#define TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+/* M12 Phase 1. gpu-vulkan.c and gpu.c both hold this block, and the first of them in the translation unit defines it.
+   Writes to `out` the absolute path of the library `name` in Contents/Frameworks of the application bundle that holds
+   the executable, and returns 1, when the real path of the executable (realpath resolves symbolic links and relative
+   parts) is `<…>.app/Contents/MacOS/<file>`; otherwise, or when a path does not fit, it returns 0. So a candidate is
+   always inside the bundle that its developer signed: never the `../Frameworks` of an executable elsewhere, the working
+   directory, or a bare name. */
+static int tz_gpu_bundle_library(const char *name, char *out, size_t size) {
+    char launched[PATH_MAX];
+    uint32_t length = (uint32_t)sizeof launched;
+    if (_NSGetExecutablePath(launched, &length) != 0) return 0;
+    char real[PATH_MAX];
+    if (realpath(launched, real) == NULL) return 0;
+    char *slash = strrchr(real, '/');
+    if (slash == NULL || slash == real) return 0;
+    *slash = '\0'; /* drops "/<file>" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || slash == real || strcmp(slash + 1, "MacOS") != 0) return 0;
+    *slash = '\0'; /* drops "/MacOS"; real is now "<…>.app/Contents" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || strcmp(slash + 1, "Contents") != 0) return 0;
+    if (slash - real < 5 || memcmp(slash - 4, ".app", 4) != 0) return 0;
+    int written = snprintf(out, size, "%s/Frameworks/%s", real, name);
+    return written > 0 && (size_t)written < size;
+}
+#endif
+
+/* M12 Phase 1: wgpu-native in Contents/Frameworks of the application bundle, tried after TSUZURI_WEBGPU_LIBRARY and
+   before the defaults, under their rules (the library that loads ends the search, and one that reports version 0 is
+   refused). A file that exists but does not load (the library validation of the hardened runtime refuses a library
+   signed by another team, for one) is reported with the reason of dlerror() when TSUZURI_GPU_DEBUG is set; a missing
+   file is not reported. */
+static tz_gpu_library tz_gpu_open_bundle(void) {
+    char path[PATH_MAX];
+    if (!tz_gpu_bundle_library("libwgpu_native.dylib", path, sizeof path)) return NULL;
+    tz_gpu_library library = tz_gpu_open_library(path);
+    if (library == NULL) {
+        const char *reason = dlerror();
+        if (tz_gpu_debug() && access(path, F_OK) == 0)
+            fprintf(stderr, "tsuzuri gpu: webgpu: %s cannot be loaded: %s\n", path, reason != NULL ? reason : "unknown reason");
+    }
+    return library;
+}
+#endif
+
 // ---- The part of webgpu.h that the runtime uses (wgpu-native 29) --------------------------------
 
 typedef uint32_t WGPUBool;
@@ -621,10 +671,18 @@ static int tz_wgpu_await(int poll_device) {
     return 1;
 }
 
+#if defined(TZ_GPU_SURFACE) && defined(__APPLE__)
+// M12 Phase 2: the surfaces of the program, which go before the device (defined with them at the end of this file).
+static void tz_wgpu_surfaces_close(void);
+#endif
+
 static void tz_wgpu_close(void) {
     struct tz_wgpu_api *api = &tz_wgpu.api;
     // Releasing a device that stopped answering can wait for it: leave it to the end of the process.
     if (tz_wgpu.hung) return;
+#if defined(TZ_GPU_SURFACE) && defined(__APPLE__)
+    tz_wgpu_surfaces_close();
+#endif
     for (size_t index = 0; index < tz_wgpu.program_count; index++) {
         struct tz_wgpu_program *program = &tz_wgpu.programs[index];
         for (int mode = 0; mode < 5; mode++)
@@ -654,6 +712,9 @@ static int tz_wgpu_load(void) {
         }
         library = tz_gpu_open_library(requested);
     } else {
+#if defined(__APPLE__)
+        library = tz_gpu_open_bundle();
+#endif
         for (const char *const *name = tz_gpu_default_libraries; *name && !library; name++) library = tz_gpu_open_default(*name);
     }
     if (!library) {
@@ -1538,3 +1599,838 @@ TZ_GPU_API int32_t tsuzuri_gpu_run_matmul(int32_t backend, int32_t flags, int32_
     TZ_BLOCKING_EXIT();
     return status;
 }
+
+#ifdef TZ_GPU_SURFACE
+// ---- Presenting to a CAMetalLayer (M12 Phase 2) -------------------------------------------------
+//
+// Only a program whose IR has the marker `; tsuzuri-gpu: surface` (it reaches Gpu.surface) is built with
+// TZ_GPU_SURFACE, and only an Apple target links it (the driver refuses the others). The ABI:
+//   int32_t tsuzuri_gpu_surface_create(int32_t backend, void *layer, int64_t width, int64_t height, int64_t *id);
+//   int32_t tsuzuri_gpu_surface_resize(int64_t id, int64_t width, int64_t height);
+//   int32_t tsuzuri_gpu_surface_present(int64_t id, const uint32_t *pixels, int64_t count);
+//   void    tsuzuri_gpu_surface_release(int64_t id);
+// with the statuses of the runs and one more: 0 success; 1 unavailable (the backend cannot present, the surface cannot
+// present now), 2 unsupported and 3 over a limit, which `Gpu` turns into `Result.Error Gpu.Unavailable`; 4 failed (the
+// device was lost) and 5 a broken contract (a layer that is not a CAMetalLayer, a size below 1, a pixel count that is
+// not width * height, an id that is no surface), on which the generated code traps after the runtime said why. A pixel is
+// one 32-bit value 0xAARRGGBB (B, G, R, A in memory: BGRA8Unorm), from the top left, row by row; both backends present
+// it unconverted in the sRGB non-linear color space, FIFO. A surface holds a reference to its layer until it is released.
+#define TZ_GPU_CONTRACT 5
+#define TZ_GPU_SURFACES 256
+// No GPU of the supported platforms has a texture larger than this; a size above it is refused before any work.
+#define TZ_GPU_SURFACE_MAX 65536
+
+#if defined(__APPLE__)
+// ---- The WebGPU surface: the part of webgpu.h that it needs (wgpu-native 29) ----
+typedef struct WGPUTextureImpl *WGPUTexture;
+typedef struct WGPURenderPipelineImpl *WGPURenderPipeline;
+typedef struct WGPURenderPassEncoderImpl *WGPURenderPassEncoder;
+typedef WGPUFlags WGPUTextureUsage;
+#define WGPUSType_SurfaceSourceMetalLayer 4u
+#define WGPUTextureFormat_BGRA8Unorm 0x1Bu
+#define WGPUTextureUsage_CopyDst 0x2u
+#define WGPUTextureUsage_TextureBinding 0x4u
+#define WGPUTextureUsage_RenderAttachment 0x10u
+#define WGPUPresentMode_Fifo 1u
+#define WGPUCompositeAlphaMode_Auto 0u
+#define WGPUCompositeAlphaMode_Opaque 1u
+#define WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal 1u
+#define WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal 2u
+#define WGPUSurfaceGetCurrentTextureStatus_Timeout 3u
+#define WGPUSurfaceGetCurrentTextureStatus_Outdated 4u
+#define WGPUSurfaceGetCurrentTextureStatus_Lost 5u
+#define WGPUTextureDimension_2D 2u
+#define WGPUTextureAspect_All 1u
+#define WGPULoadOp_Clear 2u
+#define WGPUStoreOp_Store 1u
+#define WGPUPrimitiveTopology_TriangleList 4u
+#define WGPUFrontFace_CCW 1u
+#define WGPUCullMode_None 1u
+#define WGPUColorWriteMask_All 0xFu
+#define WGPU_DEPTH_SLICE_UNDEFINED UINT32_MAX
+
+typedef struct WGPUSurfaceSourceMetalLayer {
+    WGPUChainedStruct chain;
+    void *layer;
+} WGPUSurfaceSourceMetalLayer;
+typedef struct WGPUSurfaceDescriptor {
+    WGPUChainedStruct *nextInChain;
+    WGPUStringView label;
+} WGPUSurfaceDescriptor;
+typedef struct WGPUSurfaceCapabilities {
+    WGPUChainedStruct *nextInChain;
+    WGPUTextureUsage usages;
+    size_t formatCount;
+    const uint32_t *formats;
+    size_t presentModeCount;
+    const uint32_t *presentModes;
+    size_t alphaModeCount;
+    const uint32_t *alphaModes;
+} WGPUSurfaceCapabilities;
+typedef struct WGPUSurfaceConfiguration {
+    WGPUChainedStruct *nextInChain;
+    WGPUDevice device;
+    uint32_t format;
+    WGPUTextureUsage usage;
+    uint32_t width;
+    uint32_t height;
+    size_t viewFormatCount;
+    const uint32_t *viewFormats;
+    uint32_t alphaMode;
+    uint32_t presentMode;
+} WGPUSurfaceConfiguration;
+typedef struct WGPUSurfaceTexture {
+    WGPUChainedStruct *nextInChain;
+    WGPUTexture texture;
+    uint32_t status;
+} WGPUSurfaceTexture;
+typedef struct WGPUExtent3D {
+    uint32_t width;
+    uint32_t height;
+    uint32_t depthOrArrayLayers;
+} WGPUExtent3D;
+typedef struct WGPUOrigin3D {
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+} WGPUOrigin3D;
+typedef struct WGPUTextureDescriptor {
+    WGPUChainedStruct *nextInChain;
+    WGPUStringView label;
+    WGPUTextureUsage usage;
+    uint32_t dimension;
+    WGPUExtent3D size;
+    uint32_t format;
+    uint32_t mipLevelCount;
+    uint32_t sampleCount;
+    size_t viewFormatCount;
+    const uint32_t *viewFormats;
+} WGPUTextureDescriptor;
+typedef struct WGPUTexelCopyTextureInfo {
+    WGPUTexture texture;
+    uint32_t mipLevel;
+    WGPUOrigin3D origin;
+    uint32_t aspect;
+} WGPUTexelCopyTextureInfo;
+typedef struct WGPUTexelCopyBufferLayout {
+    uint64_t offset;
+    uint32_t bytesPerRow;
+    uint32_t rowsPerImage;
+} WGPUTexelCopyBufferLayout;
+typedef struct WGPUColor {
+    double r;
+    double g;
+    double b;
+    double a;
+} WGPUColor;
+typedef struct WGPURenderPassColorAttachment {
+    WGPUChainedStruct *nextInChain;
+    WGPUTextureView view;
+    uint32_t depthSlice;
+    WGPUTextureView resolveTarget;
+    uint32_t loadOp;
+    uint32_t storeOp;
+    WGPUColor clearValue;
+} WGPURenderPassColorAttachment;
+typedef struct WGPURenderPassDescriptor {
+    WGPUChainedStruct *nextInChain;
+    WGPUStringView label;
+    size_t colorAttachmentCount;
+    const WGPURenderPassColorAttachment *colorAttachments;
+    const void *depthStencilAttachment;
+    void *occlusionQuerySet;
+    const WGPUPassTimestampWrites *timestampWrites;
+} WGPURenderPassDescriptor;
+typedef struct WGPUVertexState {
+    WGPUChainedStruct *nextInChain;
+    WGPUShaderModule module;
+    WGPUStringView entryPoint;
+    size_t constantCount;
+    const WGPUConstantEntry *constants;
+    size_t bufferCount;
+    const void *buffers;
+} WGPUVertexState;
+typedef struct WGPUPrimitiveState {
+    WGPUChainedStruct *nextInChain;
+    uint32_t topology;
+    uint32_t stripIndexFormat;
+    uint32_t frontFace;
+    uint32_t cullMode;
+    WGPUBool unclippedDepth;
+} WGPUPrimitiveState;
+typedef struct WGPUMultisampleState {
+    WGPUChainedStruct *nextInChain;
+    uint32_t count;
+    uint32_t mask;
+    WGPUBool alphaToCoverageEnabled;
+} WGPUMultisampleState;
+typedef struct WGPUColorTargetState {
+    WGPUChainedStruct *nextInChain;
+    uint32_t format;
+    const void *blend;
+    WGPUFlags writeMask;
+} WGPUColorTargetState;
+typedef struct WGPUFragmentState {
+    WGPUChainedStruct *nextInChain;
+    WGPUShaderModule module;
+    WGPUStringView entryPoint;
+    size_t constantCount;
+    const WGPUConstantEntry *constants;
+    size_t targetCount;
+    const WGPUColorTargetState *targets;
+} WGPUFragmentState;
+typedef struct WGPUQueueWorkDoneCallbackInfo {
+    WGPUChainedStruct *nextInChain;
+    uint32_t mode;
+    void (*callback)(uint32_t status, WGPUStringView message, void *userdata1, void *userdata2);
+    void *userdata1;
+    void *userdata2;
+} WGPUQueueWorkDoneCallbackInfo;
+typedef struct WGPURenderPipelineDescriptor {
+    WGPUChainedStruct *nextInChain;
+    WGPUStringView label;
+    WGPUPipelineLayout layout;
+    WGPUVertexState vertex;
+    WGPUPrimitiveState primitive;
+    const void *depthStencil;
+    WGPUMultisampleState multisample;
+    const WGPUFragmentState *fragment;
+} WGPURenderPipelineDescriptor;
+
+struct tz_wgpu_surface_api {
+    WGPUSurface (*instance_create_surface)(WGPUInstance, const WGPUSurfaceDescriptor *);
+    uint32_t (*surface_get_capabilities)(WGPUSurface, WGPUAdapter, WGPUSurfaceCapabilities *);
+    void (*surface_capabilities_free_members)(WGPUSurfaceCapabilities);
+    void (*surface_configure)(WGPUSurface, const WGPUSurfaceConfiguration *);
+    void (*surface_unconfigure)(WGPUSurface);
+    void (*surface_get_current_texture)(WGPUSurface, WGPUSurfaceTexture *);
+    uint32_t (*surface_present)(WGPUSurface);
+    void (*surface_release)(WGPUSurface);
+    WGPUTexture (*device_create_texture)(WGPUDevice, const WGPUTextureDescriptor *);
+    WGPUTextureView (*texture_create_view)(WGPUTexture, const void *);
+    void (*texture_destroy)(WGPUTexture);
+    void (*texture_release)(WGPUTexture);
+    void (*texture_view_release)(WGPUTextureView);
+    void (*queue_write_texture)(WGPUQueue, const WGPUTexelCopyTextureInfo *, const void *, size_t, const WGPUTexelCopyBufferLayout *, const WGPUExtent3D *);
+    WGPURenderPipeline (*device_create_render_pipeline)(WGPUDevice, const WGPURenderPipelineDescriptor *);
+    WGPUBindGroupLayout (*render_pipeline_get_bind_group_layout)(WGPURenderPipeline, uint32_t);
+    void (*render_pipeline_release)(WGPURenderPipeline);
+    WGPURenderPassEncoder (*encoder_begin_render_pass)(WGPUCommandEncoder, const WGPURenderPassDescriptor *);
+    void (*render_pass_set_pipeline)(WGPURenderPassEncoder, WGPURenderPipeline);
+    void (*render_pass_set_bind_group)(WGPURenderPassEncoder, uint32_t, WGPUBindGroup, size_t, const uint32_t *);
+    void (*render_pass_draw)(WGPURenderPassEncoder, uint32_t, uint32_t, uint32_t, uint32_t);
+    void (*render_pass_end)(WGPURenderPassEncoder);
+    void (*render_pass_release)(WGPURenderPassEncoder);
+    WGPUFuture (*queue_on_submitted_work_done)(WGPUQueue, WGPUQueueWorkDoneCallbackInfo);
+};
+
+#define TZ_GPU_SURFACE_SYMBOLS(X) \
+    X(instance_create_surface, "wgpuInstanceCreateSurface") \
+    X(surface_get_capabilities, "wgpuSurfaceGetCapabilities") \
+    X(surface_capabilities_free_members, "wgpuSurfaceCapabilitiesFreeMembers") \
+    X(surface_configure, "wgpuSurfaceConfigure") \
+    X(surface_unconfigure, "wgpuSurfaceUnconfigure") \
+    X(surface_get_current_texture, "wgpuSurfaceGetCurrentTexture") \
+    X(surface_present, "wgpuSurfacePresent") \
+    X(surface_release, "wgpuSurfaceRelease") \
+    X(device_create_texture, "wgpuDeviceCreateTexture") \
+    X(texture_create_view, "wgpuTextureCreateView") \
+    X(texture_destroy, "wgpuTextureDestroy") \
+    X(texture_release, "wgpuTextureRelease") \
+    X(texture_view_release, "wgpuTextureViewRelease") \
+    X(queue_write_texture, "wgpuQueueWriteTexture") \
+    X(device_create_render_pipeline, "wgpuDeviceCreateRenderPipeline") \
+    X(render_pipeline_get_bind_group_layout, "wgpuRenderPipelineGetBindGroupLayout") \
+    X(render_pipeline_release, "wgpuRenderPipelineRelease") \
+    X(encoder_begin_render_pass, "wgpuCommandEncoderBeginRenderPass") \
+    X(render_pass_set_pipeline, "wgpuRenderPassEncoderSetPipeline") \
+    X(render_pass_set_bind_group, "wgpuRenderPassEncoderSetBindGroup") \
+    X(render_pass_draw, "wgpuRenderPassEncoderDraw") \
+    X(render_pass_end, "wgpuRenderPassEncoderEnd") \
+    X(render_pass_release, "wgpuRenderPassEncoderRelease") \
+    X(queue_on_submitted_work_done, "wgpuQueueOnSubmittedWorkDone")
+
+// The fixed pass that copies the source texture to the surface's texture: one triangle that covers the target, whose
+// fragments read the texel at their own position (the surface's textures cannot be the destination of a copy: their
+// usages are CopySrc and RenderAttachment). A BGRA8Unorm texel read and written as unorm is the same 4 bytes.
+static const char tz_wgpu_blit_wgsl[] =
+    "@group(0) @binding(0) var source: texture_2d<f32>;\n"
+    "@vertex fn cover(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {\n"
+    "    return vec4<f32>(f32((index << 1u) & 2u) * 2.0 - 1.0, f32(index & 2u) * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n"
+    "@fragment fn copy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {\n"
+    "    return textureLoad(source, vec2<i32>(position.xy), 0);\n"
+    "}\n";
+
+struct tz_wgpu_surface {
+    WGPUSurface surface;
+    WGPUTexture source;
+    WGPUTextureView source_view;
+    WGPUBindGroup group;
+    uint32_t width, height;
+    int configured;
+    struct tz_wgpu_surface *next;
+};
+
+static struct {
+    struct tz_wgpu_surface_api api;
+    int loaded; // 0 not tried, 1 complete, 2 a function is missing
+    WGPUShaderModule module;
+    WGPURenderPipeline pipeline;
+    WGPUBindGroupLayout layout;
+    struct tz_wgpu_surface *live;
+} tz_wgpu_present;
+
+static int tz_wgpu_surface_functions(void) {
+    if (tz_wgpu_present.loaded == 0) {
+        tz_wgpu_present.loaded = 1;
+#define TZ_LOAD(field, name) \
+        { \
+            void *symbol = tz_gpu_symbol(tz_wgpu.library, name); \
+            if (!symbol) { \
+                if (tz_gpu_debug()) tz_gpu_report("webgpu: surface", "the library lacks " name); \
+                tz_wgpu_present.loaded = 2; \
+            } \
+            memcpy(&tz_wgpu_present.api.field, &symbol, sizeof symbol); \
+        }
+        TZ_GPU_SURFACE_SYMBOLS(TZ_LOAD)
+#undef TZ_LOAD
+    }
+    return tz_wgpu_present.loaded == 1;
+}
+
+// Releases what `s` holds, and keeps its memory. The WebGPU lock is held.
+static void tz_wgpu_surface_destroy(struct tz_wgpu_surface *s) {
+    struct tz_wgpu_surface_api *api = &tz_wgpu_present.api;
+    if (s->group) tz_wgpu.api.bind_group_release(s->group);
+    if (s->source_view) api->texture_view_release(s->source_view);
+    if (s->source) {
+        api->texture_destroy(s->source);
+        api->texture_release(s->source);
+    }
+    if (s->surface) {
+        if (s->configured) api->surface_unconfigure(s->surface);
+        api->surface_release(s->surface);
+    }
+    struct tz_wgpu_surface *next = s->next;
+    memset(s, 0, sizeof *s);
+    s->next = next;
+}
+
+// The surfaces and the copy pass go before the device: tz_wgpu_close calls this with the lock held or at exit.
+static void tz_wgpu_surfaces_close(void) {
+    if (tz_wgpu_present.loaded != 1) return;
+    for (struct tz_wgpu_surface *s = tz_wgpu_present.live; s; s = s->next) tz_wgpu_surface_destroy(s);
+    if (tz_wgpu_present.layout) tz_wgpu.api.bind_group_layout_release(tz_wgpu_present.layout);
+    if (tz_wgpu_present.pipeline) tz_wgpu_present.api.render_pipeline_release(tz_wgpu_present.pipeline);
+    if (tz_wgpu_present.module) tz_wgpu.api.shader_module_release(tz_wgpu_present.module);
+    tz_wgpu_present.layout = NULL;
+    tz_wgpu_present.pipeline = NULL;
+    tz_wgpu_present.module = NULL;
+}
+
+// The state of the device for a surface operation. The WebGPU lock is held.
+static int tz_wgpu_surface_ready(void) {
+    if (!tz_wgpu.device) return TZ_GPU_UNAVAILABLE;
+    tz_wgpu.api.instance_process_events(tz_wgpu.instance);
+    if (tz_wgpu.lost || tz_wgpu.hung) {
+        tz_gpu_report("webgpu: surface", tz_wgpu.lost && tz_wgpu.message[0] ? tz_wgpu.message : "the device did not answer in time; it is not used again");
+        return TZ_GPU_FAILED;
+    }
+    tz_wgpu.message[0] = '\0';
+    tz_wgpu.failed = 0;
+    return TZ_GPU_OK;
+}
+
+// An error that the library reported since the operation began: the objects made since then are not used.
+static int tz_wgpu_surface_failed(const char *what) {
+    if (!tz_wgpu.failed) return 0;
+    tz_gpu_report(what, tz_wgpu.message[0] ? tz_wgpu.message : "the library reported an error");
+    return 1;
+}
+
+// The copy pass, made once for the device. The WebGPU lock is held.
+static int tz_wgpu_surface_pipeline(void) {
+    struct tz_wgpu_surface_api *api = &tz_wgpu_present.api;
+    if (tz_wgpu_present.pipeline) return TZ_GPU_OK;
+    WGPUShaderSourceWGSL source;
+    memset(&source, 0, sizeof source);
+    source.chain.sType = WGPUSType_ShaderSourceWGSL;
+    source.code.data = tz_wgpu_blit_wgsl;
+    source.code.length = sizeof tz_wgpu_blit_wgsl - 1;
+    WGPUShaderModuleDescriptor module_description;
+    memset(&module_description, 0, sizeof module_description);
+    module_description.nextInChain = &source.chain;
+    WGPUShaderModule module = tz_wgpu.api.device_create_shader_module(tz_wgpu.device, &module_description);
+    if (!module || tz_wgpu_surface_failed("webgpu: surface: shader")) {
+        if (module) tz_wgpu.api.shader_module_release(module);
+        return TZ_GPU_FAILED;
+    }
+    WGPUColorTargetState target;
+    memset(&target, 0, sizeof target);
+    target.format = WGPUTextureFormat_BGRA8Unorm;
+    target.writeMask = WGPUColorWriteMask_All;
+    WGPUFragmentState fragment;
+    memset(&fragment, 0, sizeof fragment);
+    fragment.module = module;
+    fragment.entryPoint.data = "copy";
+    fragment.entryPoint.length = WGPU_STRLEN;
+    fragment.targetCount = 1;
+    fragment.targets = &target;
+    WGPURenderPipelineDescriptor description;
+    memset(&description, 0, sizeof description);
+    description.vertex.module = module;
+    description.vertex.entryPoint.data = "cover";
+    description.vertex.entryPoint.length = WGPU_STRLEN;
+    description.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    description.primitive.frontFace = WGPUFrontFace_CCW;
+    description.primitive.cullMode = WGPUCullMode_None;
+    description.multisample.count = 1;
+    description.multisample.mask = 0xFFFFFFFFu;
+    description.fragment = &fragment;
+    WGPURenderPipeline pipeline = api->device_create_render_pipeline(tz_wgpu.device, &description);
+    if (!pipeline || tz_wgpu_surface_failed("webgpu: surface: pipeline")) {
+        if (pipeline) api->render_pipeline_release(pipeline);
+        tz_wgpu.api.shader_module_release(module);
+        return TZ_GPU_FAILED;
+    }
+    WGPUBindGroupLayout layout = api->render_pipeline_get_bind_group_layout(pipeline, 0);
+    if (!layout || tz_wgpu_surface_failed("webgpu: surface: layout")) {
+        if (layout) tz_wgpu.api.bind_group_layout_release(layout);
+        api->render_pipeline_release(pipeline);
+        tz_wgpu.api.shader_module_release(module);
+        return TZ_GPU_FAILED;
+    }
+    tz_wgpu_present.module = module;
+    tz_wgpu_present.pipeline = pipeline;
+    tz_wgpu_present.layout = layout;
+    return TZ_GPU_OK;
+}
+
+// Configures `s` at `width` x `height` and makes its source texture. The WebGPU lock is held.
+static int tz_wgpu_surface_build(struct tz_wgpu_surface *s, uint32_t width, uint32_t height) {
+    struct tz_wgpu_surface_api *api = &tz_wgpu_present.api;
+    WGPULimits limits;
+    memset(&limits, 0, sizeof limits);
+    if (tz_wgpu.api.device_get_limits(tz_wgpu.device, &limits) == WGPUStatus_Success
+        && (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D)) {
+        if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: webgpu: a surface of %ux%u exceeds the device's textures of %u\n", width, height, limits.maxTextureDimension2D);
+        return TZ_GPU_LIMIT;
+    }
+    if (s->group) tz_wgpu.api.bind_group_release(s->group);
+    if (s->source_view) api->texture_view_release(s->source_view);
+    if (s->source) {
+        api->texture_destroy(s->source);
+        api->texture_release(s->source);
+    }
+    s->group = NULL;
+    s->source_view = NULL;
+    s->source = NULL;
+    WGPUSurfaceConfiguration configuration;
+    memset(&configuration, 0, sizeof configuration);
+    configuration.device = tz_wgpu.device;
+    configuration.format = WGPUTextureFormat_BGRA8Unorm;
+    configuration.usage = WGPUTextureUsage_RenderAttachment;
+    configuration.width = width;
+    configuration.height = height;
+    configuration.alphaMode = WGPUCompositeAlphaMode_Opaque;
+    configuration.presentMode = WGPUPresentMode_Fifo;
+    api->surface_configure(s->surface, &configuration);
+    if (tz_wgpu_surface_failed("webgpu: surface: configure")) {
+        s->configured = 0;
+        return TZ_GPU_UNAVAILABLE;
+    }
+    s->configured = 1;
+    WGPUTextureDescriptor texture;
+    memset(&texture, 0, sizeof texture);
+    texture.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    texture.dimension = WGPUTextureDimension_2D;
+    texture.size.width = width;
+    texture.size.height = height;
+    texture.size.depthOrArrayLayers = 1;
+    texture.format = WGPUTextureFormat_BGRA8Unorm;
+    texture.mipLevelCount = 1;
+    texture.sampleCount = 1;
+    s->source = api->device_create_texture(tz_wgpu.device, &texture);
+    if (!s->source || tz_wgpu_surface_failed("webgpu: surface: texture")) return TZ_GPU_FAILED;
+    s->source_view = api->texture_create_view(s->source, NULL);
+    if (!s->source_view || tz_wgpu_surface_failed("webgpu: surface: view")) return TZ_GPU_FAILED;
+    WGPUBindGroupEntry entry;
+    memset(&entry, 0, sizeof entry);
+    entry.binding = 0;
+    entry.textureView = s->source_view;
+    WGPUBindGroupDescriptor group;
+    memset(&group, 0, sizeof group);
+    group.layout = tz_wgpu_present.layout;
+    group.entryCount = 1;
+    group.entries = &entry;
+    s->group = tz_wgpu.api.device_create_bind_group(tz_wgpu.device, &group);
+    if (!s->group || tz_wgpu_surface_failed("webgpu: surface: bind group")) return TZ_GPU_FAILED;
+    s->width = width;
+    s->height = height;
+    return TZ_GPU_OK;
+}
+
+// Gpu.surface on a WebGPU device. The WebGPU lock is held.
+static int tz_wgpu_surface_create(void *layer, uint32_t width, uint32_t height, void **out) {
+    struct tz_wgpu_surface_api *api = &tz_wgpu_present.api;
+    *out = NULL;
+    int status = tz_wgpu_surface_ready();
+    if (status != TZ_GPU_OK) return status;
+    if (!tz_wgpu_surface_functions()) return TZ_GPU_UNAVAILABLE;
+    status = tz_wgpu_surface_pipeline();
+    if (status != TZ_GPU_OK) return status;
+    struct tz_wgpu_surface *s = (struct tz_wgpu_surface *)calloc(1, sizeof *s);
+    if (!s) {
+        tz_gpu_report("webgpu: surface", "out of host memory");
+        return TZ_GPU_FAILED;
+    }
+    WGPUSurfaceSourceMetalLayer metal;
+    memset(&metal, 0, sizeof metal);
+    metal.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
+    metal.layer = layer;
+    WGPUSurfaceDescriptor description;
+    memset(&description, 0, sizeof description);
+    description.nextInChain = &metal.chain;
+    s->surface = api->instance_create_surface(tz_wgpu.instance, &description);
+    if (!s->surface || tz_wgpu_surface_failed("webgpu: surface")) {
+        status = TZ_GPU_UNAVAILABLE;
+    } else {
+        // The format and the usage that the copy pass needs; a surface without them cannot be presented to.
+        WGPUSurfaceCapabilities capabilities;
+        memset(&capabilities, 0, sizeof capabilities);
+        int usable = 0;
+        if (api->surface_get_capabilities(s->surface, tz_wgpu.adapter, &capabilities) == WGPUStatus_Success) {
+            for (size_t index = 0; index < capabilities.formatCount; index++) usable |= capabilities.formats[index] == WGPUTextureFormat_BGRA8Unorm;
+            int fifo = 0, opaque = 0;
+            for (size_t index = 0; index < capabilities.presentModeCount; index++) fifo |= capabilities.presentModes[index] == WGPUPresentMode_Fifo;
+            for (size_t index = 0; index < capabilities.alphaModeCount; index++) opaque |= capabilities.alphaModes[index] == WGPUCompositeAlphaMode_Opaque;
+            usable = usable && fifo && opaque && (capabilities.usages & WGPUTextureUsage_RenderAttachment) != 0;
+            api->surface_capabilities_free_members(capabilities);
+        }
+        if (!usable) {
+            if (tz_gpu_debug()) tz_gpu_report("webgpu: surface", "the surface has no BGRA8Unorm render attachment with the FIFO mode and an opaque alpha");
+            status = TZ_GPU_UNAVAILABLE;
+        } else {
+            status = tz_wgpu_surface_build(s, width, height);
+        }
+    }
+    if (status != TZ_GPU_OK) {
+        tz_wgpu_surface_destroy(s);
+        free(s);
+        return status;
+    }
+    s->next = tz_wgpu_present.live;
+    tz_wgpu_present.live = s;
+    *out = s;
+    return TZ_GPU_OK;
+}
+
+static int tz_wgpu_surface_resize(void *handle, uint32_t width, uint32_t height) {
+    struct tz_wgpu_surface *s = (struct tz_wgpu_surface *)handle;
+    int status = tz_wgpu_surface_ready();
+    if (status == TZ_GPU_OK && !s->surface) status = TZ_GPU_UNAVAILABLE;
+    if (status == TZ_GPU_OK) status = tz_wgpu_surface_build(s, width, height);
+    return status;
+}
+
+static int tz_wgpu_surface_present(void *handle, const uint32_t *pixels) {
+    struct tz_wgpu_surface_api *api = &tz_wgpu_present.api;
+    struct tz_wgpu_surface *s = (struct tz_wgpu_surface *)handle;
+    int status = tz_wgpu_surface_ready();
+    if (status == TZ_GPU_OK && !s->group) status = TZ_GPU_UNAVAILABLE;
+    if (status != TZ_GPU_OK) return status;
+    WGPUTexelCopyTextureInfo destination;
+    memset(&destination, 0, sizeof destination);
+    destination.texture = s->source;
+    destination.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferLayout layout;
+    memset(&layout, 0, sizeof layout);
+    layout.bytesPerRow = s->width * 4;
+    layout.rowsPerImage = s->height;
+    WGPUExtent3D size = {s->width, s->height, 1};
+    api->queue_write_texture(tz_wgpu.queue, &destination, pixels, (size_t)s->width * s->height * 4, &layout, &size);
+    if (tz_wgpu_surface_failed("webgpu: surface: write")) return TZ_GPU_FAILED;
+    WGPUSurfaceTexture current;
+    memset(&current, 0, sizeof current);
+    api->surface_get_current_texture(s->surface, &current);
+    if (current.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && current.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+        if (current.texture) api->texture_release(current.texture);
+        if (current.status == WGPUSurfaceGetCurrentTextureStatus_Timeout || current.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || current.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+            if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: webgpu: surface: the surface cannot present now (status %u)\n", current.status);
+            tz_wgpu.failed = 0;
+            return TZ_GPU_UNAVAILABLE;
+        }
+        tz_gpu_report("webgpu: surface", tz_wgpu.message[0] ? tz_wgpu.message : "the surface has no texture");
+        return TZ_GPU_FAILED;
+    }
+    WGPUTextureView view = api->texture_create_view(current.texture, NULL);
+    WGPUCommandEncoder encoder = NULL;
+    WGPURenderPassEncoder pass = NULL;
+    WGPUCommandBuffer commands = NULL;
+    status = TZ_GPU_FAILED;
+    if (view && !tz_wgpu_surface_failed("webgpu: surface: view")) {
+        WGPUCommandEncoderDescriptor encoder_description;
+        memset(&encoder_description, 0, sizeof encoder_description);
+        encoder = tz_wgpu.api.device_create_command_encoder(tz_wgpu.device, &encoder_description);
+    }
+    if (encoder && !tz_wgpu_surface_failed("webgpu: surface: encoder")) {
+        WGPURenderPassColorAttachment attachment;
+        memset(&attachment, 0, sizeof attachment);
+        attachment.view = view;
+        attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+        attachment.loadOp = WGPULoadOp_Clear;
+        attachment.storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor pass_description;
+        memset(&pass_description, 0, sizeof pass_description);
+        pass_description.colorAttachmentCount = 1;
+        pass_description.colorAttachments = &attachment;
+        pass = api->encoder_begin_render_pass(encoder, &pass_description);
+    }
+    if (pass && !tz_wgpu_surface_failed("webgpu: surface: pass")) {
+        api->render_pass_set_pipeline(pass, tz_wgpu_present.pipeline);
+        api->render_pass_set_bind_group(pass, 0, s->group, 0, NULL);
+        api->render_pass_draw(pass, 3, 1, 0, 0);
+        api->render_pass_end(pass);
+        WGPUCommandBufferDescriptor command_description;
+        memset(&command_description, 0, sizeof command_description);
+        if (!tz_wgpu_surface_failed("webgpu: surface: pass")) commands = tz_wgpu.api.encoder_finish(encoder, &command_description);
+    }
+    if (commands && !tz_wgpu_surface_failed("webgpu: surface: commands")) {
+        tz_wgpu.api.queue_submit(tz_wgpu.queue, 1, &commands);
+        // The copy is done before the present, as in the Vulkan backend: a present returns with the pixels on the
+        // surface's texture. The wait is the one of the runs (polls that never block, given up after the timeout).
+        int done = 0;
+        if (!tz_wgpu_surface_failed("webgpu: surface: submit")) {
+            // A work-done callback has the shape of a map callback, and both report success as 1.
+            WGPUQueueWorkDoneCallbackInfo work_info = {NULL, WGPUCallbackMode_AllowProcessEvents, tz_wgpu_map_done, NULL, tz_wgpu_begin()};
+            api->queue_on_submitted_work_done(tz_wgpu.queue, work_info);
+            if (!tz_wgpu_await(1)) {
+                tz_gpu_report("webgpu: surface", "the device did not finish the copy in time; it is not used again");
+            } else if (tz_wgpu_slot.status != WGPUMapAsyncStatus_Success || tz_wgpu.failed) {
+                tz_gpu_report("webgpu: surface", tz_wgpu.message[0] ? tz_wgpu.message : "the copy failed");
+            } else {
+                done = 1;
+            }
+        }
+        if (done) {
+            status = api->surface_present(s->surface) == WGPUStatus_Success ? TZ_GPU_OK : TZ_GPU_UNAVAILABLE;
+            if (status == TZ_GPU_OK && current.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) status = TZ_GPU_UNAVAILABLE;
+            if (status != TZ_GPU_OK && tz_gpu_debug()) tz_gpu_report("webgpu: surface", "the surface cannot present now");
+        }
+    }
+    if (commands) tz_wgpu.api.command_buffer_release(commands);
+    if (pass) api->render_pass_release(pass);
+    if (encoder) tz_wgpu.api.encoder_release(encoder);
+    if (view) api->texture_view_release(view);
+    api->texture_release(current.texture);
+    return status;
+}
+
+static void tz_wgpu_surface_release(void *handle) {
+    struct tz_wgpu_surface *s = (struct tz_wgpu_surface *)handle;
+    for (struct tz_wgpu_surface **link = &tz_wgpu_present.live; *link; link = &(*link)->next) {
+        if (*link == s) {
+            *link = s->next;
+            break;
+        }
+    }
+    s->next = NULL;
+    if (tz_wgpu_present.loaded == 1) tz_wgpu_surface_destroy(s);
+    free(s);
+}
+
+// ---- The surfaces of the program ----
+
+struct tz_gpu_surface {
+    int32_t backend; // 0 a free slot, -1 a slot being made
+    void *layer;     // retained
+    void *impl;
+    int64_t width, height;
+    int stale; // a resize failed: nothing is presented until one succeeds, on either backend
+};
+static struct tz_gpu_surface tz_gpu_surfaces[TZ_GPU_SURFACES];
+static pthread_mutex_t tz_gpu_surface_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// The Objective-C runtime, found where the process has it: the layer comes from Objective-C code, and the WebGPU and
+// Vulkan libraries (MoltenVK, wgpu-native) link it, so a program never links it for its surfaces.
+static void *tz_gpu_objc(const char *name) { return dlsym(RTLD_DEFAULT, name); }
+
+static int tz_gpu_metal_layer(void *layer) {
+    void *get_class = tz_gpu_objc("objc_getClass"), *register_name = tz_gpu_objc("sel_registerName"), *send = tz_gpu_objc("objc_msgSend");
+    if (!layer || !get_class || !register_name || !send) return 0;
+    void *(*class_named)(const char *);
+    void *(*selector)(const char *);
+    unsigned char (*is_kind)(void *, void *, void *);
+    memcpy(&class_named, &get_class, sizeof get_class);
+    memcpy(&selector, &register_name, sizeof register_name);
+    memcpy(&is_kind, &send, sizeof send);
+    void *metal = class_named("CAMetalLayer");
+    return metal != NULL && is_kind(layer, selector("isKindOfClass:"), metal) != 0;
+}
+
+static void tz_gpu_objc_call(const char *name, void *object) {
+    void *symbol = tz_gpu_objc(name);
+    void *(*function)(void *);
+    if (!symbol) return;
+    memcpy(&function, &symbol, sizeof symbol);
+    function(object);
+}
+
+static struct tz_gpu_surface *tz_gpu_surface_at(int64_t id) {
+    if (id < 1 || id > TZ_GPU_SURFACES || tz_gpu_surfaces[id - 1].backend <= 0) {
+        fprintf(stderr, "tsuzuri gpu: surface: %lld is not a surface\n", (long long)id);
+        return NULL;
+    }
+    return &tz_gpu_surfaces[id - 1];
+}
+
+static int32_t tz_gpu_surface_size(int64_t width, int64_t height) {
+    if (width < 1 || height < 1) {
+        fprintf(stderr, "tsuzuri gpu: surface: a surface of %lld x %lld pixels is smaller than 1 x 1\n", (long long)width, (long long)height);
+        return TZ_GPU_CONTRACT;
+    }
+    if (width > TZ_GPU_SURFACE_MAX || height > TZ_GPU_SURFACE_MAX) {
+        if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: surface: a surface of %lld x %lld pixels exceeds %d x %d\n", (long long)width, (long long)height, TZ_GPU_SURFACE_MAX, TZ_GPU_SURFACE_MAX);
+        return TZ_GPU_LIMIT;
+    }
+    return TZ_GPU_OK;
+}
+
+static int32_t tz_gpu_surface_create_now(int32_t backend, void *layer, int64_t width, int64_t height, int64_t *id) {
+    *id = 0;
+    int32_t status = tz_gpu_surface_size(width, height);
+    if (status == TZ_GPU_CONTRACT) return status;
+    if (!tz_gpu_metal_layer(layer)) {
+        fprintf(stderr, "tsuzuri gpu: surface: the layer is not a CAMetalLayer\n");
+        return TZ_GPU_CONTRACT;
+    }
+    if (status != TZ_GPU_OK) return status;
+    if (backend != 1 && backend != 2) return TZ_GPU_UNAVAILABLE;
+    pthread_mutex_lock(&tz_gpu_surface_lock);
+    int64_t slot = -1;
+    for (int64_t index = 0; index < TZ_GPU_SURFACES && slot < 0; index++) {
+        if (tz_gpu_surfaces[index].backend == 0) slot = index;
+    }
+    if (slot >= 0) tz_gpu_surfaces[slot].backend = -1;
+    pthread_mutex_unlock(&tz_gpu_surface_lock);
+    if (slot < 0) {
+        if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: surface: the program has %d surfaces already\n", TZ_GPU_SURFACES);
+        return TZ_GPU_LIMIT;
+    }
+    void *impl = NULL;
+    status = TZ_GPU_UNAVAILABLE;
+    if (backend == 2) {
+#ifdef TZ_GPU_VULKAN
+        status = tz_vulkan_surface_create(layer, (uint32_t)width, (uint32_t)height, &impl);
+#endif
+    } else {
+        tz_gpu_acquire();
+        status = tz_wgpu_surface_create(layer, (uint32_t)width, (uint32_t)height, &impl);
+        tz_gpu_release();
+    }
+    pthread_mutex_lock(&tz_gpu_surface_lock);
+    if (status == TZ_GPU_OK) {
+        tz_gpu_objc_call("objc_retain", layer);
+        tz_gpu_surfaces[slot].layer = layer;
+        tz_gpu_surfaces[slot].impl = impl;
+        tz_gpu_surfaces[slot].width = width;
+        tz_gpu_surfaces[slot].height = height;
+        tz_gpu_surfaces[slot].backend = backend;
+        *id = slot + 1;
+    } else {
+        tz_gpu_surfaces[slot].backend = 0;
+    }
+    pthread_mutex_unlock(&tz_gpu_surface_lock);
+    return status;
+}
+
+static int32_t tz_gpu_surface_resize_now(int64_t id, int64_t width, int64_t height) {
+    struct tz_gpu_surface *s = tz_gpu_surface_at(id);
+    if (!s) return TZ_GPU_CONTRACT;
+    int32_t status = tz_gpu_surface_size(width, height);
+    if (status != TZ_GPU_OK) {
+        if (status != TZ_GPU_CONTRACT) s->stale = 1;
+        return status;
+    }
+    if (s->backend == 2) {
+#ifdef TZ_GPU_VULKAN
+        status = tz_vulkan_surface_resize(s->impl, (uint32_t)width, (uint32_t)height);
+#endif
+    } else {
+        tz_gpu_acquire();
+        status = tz_wgpu_surface_resize(s->impl, (uint32_t)width, (uint32_t)height);
+        tz_gpu_release();
+    }
+    if (status == TZ_GPU_OK) {
+        s->width = width;
+        s->height = height;
+    }
+    s->stale = status != TZ_GPU_OK;
+    return status;
+}
+
+static int32_t tz_gpu_surface_present_now(int64_t id, const uint32_t *pixels, int64_t count) {
+    struct tz_gpu_surface *s = tz_gpu_surface_at(id);
+    if (!s) return TZ_GPU_CONTRACT;
+    if (count != s->width * s->height || (count > 0 && !pixels)) {
+        fprintf(stderr, "tsuzuri gpu: surface: %lld pixels for a surface of %lld x %lld\n", (long long)count, (long long)s->width, (long long)s->height);
+        return TZ_GPU_CONTRACT;
+    }
+    int32_t status = TZ_GPU_UNAVAILABLE;
+    if (s->stale) {
+        if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: surface: the last resize failed; resize again before presenting\n");
+    } else if (s->backend == 2) {
+#ifdef TZ_GPU_VULKAN
+        status = tz_vulkan_surface_present(s->impl, pixels);
+#endif
+    } else {
+        tz_gpu_acquire();
+        status = tz_wgpu_surface_present(s->impl, pixels);
+        tz_gpu_release();
+    }
+    return status;
+}
+
+TZ_GPU_API int32_t tsuzuri_gpu_surface_create(int32_t backend, void *layer, int64_t width, int64_t height, int64_t *id) {
+    TZ_BLOCKING_ENTER();
+    int32_t status = tz_gpu_surface_create_now(backend, layer, width, height, id);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
+TZ_GPU_API int32_t tsuzuri_gpu_surface_resize(int64_t id, int64_t width, int64_t height) {
+    TZ_BLOCKING_ENTER();
+    int32_t status = tz_gpu_surface_resize_now(id, width, height);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
+// A present waits for a drawable of the layer (at most about one frame in the FIFO mode) and for the copy.
+TZ_GPU_API int32_t tsuzuri_gpu_surface_present(int64_t id, const uint32_t *pixels, int64_t count) {
+    TZ_BLOCKING_ENTER();
+    int32_t status = tz_gpu_surface_present_now(id, pixels, count);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
+TZ_GPU_API void tsuzuri_gpu_surface_release(int64_t id) {
+    if (id < 1 || id > TZ_GPU_SURFACES) return;
+    pthread_mutex_lock(&tz_gpu_surface_lock);
+    struct tz_gpu_surface taken = tz_gpu_surfaces[id - 1];
+    if (taken.backend > 0) memset(&tz_gpu_surfaces[id - 1], 0, sizeof taken);
+    pthread_mutex_unlock(&tz_gpu_surface_lock);
+    if (taken.backend <= 0) return;
+    if (taken.backend == 2) {
+#ifdef TZ_GPU_VULKAN
+        tz_vulkan_surface_release(taken.impl);
+#endif
+    } else {
+        tz_gpu_acquire();
+        tz_wgpu_surface_release(taken.impl);
+        tz_gpu_release();
+    }
+    tz_gpu_objc_call("objc_release", taken.layer);
+}
+#endif
+#endif

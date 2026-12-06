@@ -487,14 +487,17 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         "Net.__resolve" | "Net.__open" | "Net.__accept" | "Net.__read" | "Net.__write"
         | "Net.__close" => Net,
         "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"
-        | "Gpu.__run_map2" | "Gpu.__run_reduce" | "Gpu.__run_matmul" | "Gpu.__last" => Gpu,
+        | "Gpu.__run_map2" | "Gpu.__run_reduce" | "Gpu.__run_matmul" | "Gpu.__last"
+        | "Gpu.__surface" | "Gpu.__resize" | "Gpu.__present" => Gpu,
         _ => return None,
     })
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 52] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 53] = [
     "Net.__classify",
+    // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
+    "Gpu.__surface_release",
     // NC11: releasing a mapping, copying element storage and lending mapped memory touch only memory.
     "Os.__unmap",
     "TensorCodec.__to_bytes",

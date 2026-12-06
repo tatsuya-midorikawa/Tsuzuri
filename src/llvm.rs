@@ -1122,7 +1122,8 @@ mod timer;
 #[path = "llvm_wait.rs"]
 mod wait;
 pub(crate) use gpu_host::{
-    runtime_source as gpu_runtime_source, with_wasm_gpu_host, with_wasm_gpu_host_in_place,
+    declares_gpu_runtime, runtime_source as gpu_runtime_source, with_wasm_gpu_host,
+    with_wasm_gpu_host_in_place,
 };
 pub(crate) use host_abi::uses_host_abi;
 
@@ -7937,7 +7938,13 @@ fn emit_builtin(
         | Builtin::GpuRunMap2
         | Builtin::GpuRunReduce
         | Builtin::GpuRunMatmul
-        | Builtin::GpuLast => gpu_host::emit(instance, module, intrinsics, globals, &symbol),
+        | Builtin::GpuLast
+        | Builtin::GpuSurface
+        | Builtin::GpuResize
+        | Builtin::GpuPresent
+        | Builtin::GpuSurfaceRelease => {
+            gpu_host::emit(instance, module, intrinsics, globals, &symbol)
+        }
         Builtin::DomainRun | Builtin::DomainMessage => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }

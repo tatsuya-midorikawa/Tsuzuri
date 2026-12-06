@@ -2285,6 +2285,11 @@ const MAIN_THREAD_NATIVE_MESSAGE: &str =
 const MAIN_THREAD_WASM_MESSAGE: &str =
     "MainThread is not available on WebAssembly; build for a macOS target";
 
+/// Why a native target that is not Apple's, and WebAssembly, cannot build a program that reaches
+/// `Gpu.surface`, `Gpu.resize` or `Gpu.present` (M12 Phase 2): they present to a CAMetalLayer.
+const GPU_SURFACE_NATIVE_MESSAGE: &str = "Gpu.surface, Gpu.resize and Gpu.present present to a CAMetalLayer, which only macOS targets have; build for aarch64-apple-darwin or on a Mac";
+const GPU_SURFACE_WASM_MESSAGE: &str = "Gpu.surface, Gpu.resize and Gpu.present present to a CAMetalLayer, which WebAssembly does not have; build for a macOS target";
+
 /// The same two for a program whose only use of the runtime is the check of the calling thread at
 /// an entry whose body uses a main-thread extern type (M09 Phase 2).
 const MAIN_HANDLE_NATIVE_MESSAGE: &str = "an export, a callback, a test or a library entry that uses a main-thread extern type checks that the main thread calls it, which only macOS targets support; build for aarch64-apple-darwin or on a Mac, or keep the code that uses the type in 'main'";
@@ -4408,6 +4413,7 @@ fn build_complete_keyed(
             ("declare i64 @tsuzuri_os_", "the operating-system APIs"),
             ("@tsuzuri_net_", "the Net socket API"),
             ("declare i32 @tsuzuri_gpu_", "GPU devices"),
+            ("declare void @tsuzuri_gpu_", "GPU devices"),
             ("@tsuzuri_arguments(", "program arguments"),
             ("declare i64 @write(", "Debug output"),
             ("declare i32 @putchar(", "Debug output"),
@@ -4536,6 +4542,24 @@ fn build_complete_keyed(
         return Err(driver_error_of(
             DiagnosticKind::PlatformUnsupportedApi,
             main_thread_messages(&text).0,
+        ));
+    }
+    // M12 Phase 2: only an Apple target has CAMetalLayer, as for MainThread above.
+    let gpu_surface = runtime_symbols.prefix("tsuzuri_gpu_surface_");
+    if gpu_surface && options.target.is_wasm() {
+        return Err(driver_error_of(
+            DiagnosticKind::WasmGpuSurfaceUnsupported,
+            GPU_SURFACE_WASM_MESSAGE,
+        ));
+    }
+    if gpu_surface
+        && !platform.mach_o()
+        && options.target == Target::Native
+        && options.emit != Emit::Llvm
+    {
+        return Err(driver_error_of(
+            DiagnosticKind::PlatformUnsupportedApi,
+            GPU_SURFACE_NATIVE_MESSAGE,
         ));
     }
     // TZ02: the tzroutine runtime switches stacks on aarch64 and x86-64 under POSIX and Windows.

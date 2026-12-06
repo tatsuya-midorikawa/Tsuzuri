@@ -389,6 +389,10 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::GpuRunReduce
         | Builtin::GpuRunMatmul
         | Builtin::GpuLast
+        | Builtin::GpuSurface
+        | Builtin::GpuResize
+        | Builtin::GpuPresent
+        | Builtin::GpuSurfaceRelease
         | Builtin::DomainMessage
         | Builtin::RcNew
         | Builtin::RcShare

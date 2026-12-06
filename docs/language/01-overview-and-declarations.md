@@ -401,6 +401,8 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
 `Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
 `Job` は TZ17 で追加した予約モジュール名です（opt-in の std モジュール。単一結果を返却する 1 回消費の並行ジョブハンドルです。[単一結果の並行ジョブハンドル Job（TZ17）](#単一結果の並行ジョブハンドル-jobtz17)）。
+
+`GpuSurface` は M12 で追加した予約モジュール名です（opt-in の std モジュール。`Gpu.Surface` の破棄だけを持ち、ソースに `Gpu.surface`・`Gpu.resize`・`Gpu.present` か型の名前 `Surface`（修飾の有無を問わない）が現れたプログラムが読み込みます。`Gpu` は常に読み込むモジュールなので、`Drop` のインスタンスを `std/Gpu.tz` に置くと、すべてのプログラムが利用者の破棄を持つことになるためです。[ウィンドウへの表示](#ウィンドウへの表示macosm12-phase-2)）。
 `Com` は W25 で追加した予約モジュール名です（opt-in の `std/Com.tz` と組み込み型 `Com.IUnknown`・組み込み関数 `Com.clone`・`Com.cast`・`Com.create`・`Com.iid` を提供します。[COM インターフェースと vtable 呼び出し（W25）](#com-インターフェースと-vtable-呼び出しw25)）。
 
 `HashMap`、`HashSet`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex` は後から予約語として追加されたモジュール名です。
