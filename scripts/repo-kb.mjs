@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { build, ensureFresh, isFresh } from './repo-kb/build.mjs';
 import { decisionId, decisionText, diagnosticRow, diagText, fileMatches, filesText, searchText, sectionText, ticketText } from './repo-kb/query.mjs';
 import { brief } from './repo-kb/brief.mjs';
-import { fetchOpenPrs, planTrain, trainText } from './repo-kb/train.mjs';
+import { fetchOpenPrs, normalizeSpec, planTrain, trainText } from './repo-kb/train.mjs';
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export function checkNodeVersion(version) {
@@ -37,7 +37,11 @@ export function options(argv) {
             else if (a === '--limit') o.limit = Number(value);
             else if (a === '--lanes') o.lanes = Number(value);
             else if (a === '--exclude') o.excludeIds.push(...value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
-            else if (a === '--exclude-file') o.excludeFiles.push(...value.split(',').map(s => s.trim()).filter(Boolean));
+            else if (a === '--exclude-file') {
+                const items = value.split(',').map(s => s.trim()).filter(Boolean);
+                if (!items.length || items.some(item => !normalizeSpec(item))) usage('--exclude-file requires repository-relative paths');
+                o.excludeFiles.push(...items);
+            }
             else o.with = value.split(',');
         } else if (a === '--no-refresh') o.refresh = false;
         else if (a === '--json') o.json = true;

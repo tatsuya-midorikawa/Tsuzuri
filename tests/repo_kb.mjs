@@ -925,7 +925,9 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml']) {
         assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
     }
-    assert.deepEqual(ciLabelsForFiles(['tests/windows.rs']), ['ci:windows']);
+    for (const winPath of ['tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
+        assert.deepEqual(ciLabelsForFiles([winPath]), ['ci:windows'], winPath);
+    }
     assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', 'spec/r.md', 'tests/windows.mjs']), ['ci:full']);
 
     // Glob vs directory and glob vs glob segment intersection.
@@ -959,11 +961,15 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     assert.deepEqual(grouped.selected.map(t => t.id), ['A01', 'A02', 'P35', 'V01']);
     const aLane = grouped.lanes.find(l => l.ticketIds.includes('A01'));
     assert.deepEqual(aLane.ticketIds, ['A01', 'A02']);
-    // Excluding glob excludes matching directory ticket.
+    // Excluding glob or noncanonical dot-segment relative paths excludes matching tickets.
     const excludedDir = planTrain(kb, { limit: 5, lanes: 2, excludeFiles: ['src/check/*/new.rs'] });
     assert.ok(!excludedDir.selected.some(t => t.id === 'A01' || t.id === 'A02'));
+    for (const noncanon of ['src/./page_two_pr.rs', 'src/check/../page_two_pr.rs']) {
+        const excludedNoncanon = planTrain(kb, { limit: 5, lanes: 2, excludeFiles: [noncanon] });
+        assert.ok(excludedNoncanon.excluded.skipped.some(s => s.id === 'P35' && s.reason === 'file_conflict_with_excluded'), noncanon);
+    }
 
-    // Paginated open PR retrieval (> 30 PRs and > 100 files on a PR).
+    // Paginated open PR retrieval (> 30 PRs, > 100 files, and renamed previous_filename).
     const calls = [];
     const prs = fetchOpenPrs('/repo', (args) => {
         calls.push(args.join(' '));
@@ -973,22 +979,34 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
             })).join('\n') + '\n';
         }
         if (args[2].endsWith('/pulls/35/files?per_page=100')) {
-            return Array.from({ length: 105 }, (_, idx) => idx === 104 ? 'src/check/ownership/deep.rs' : `src/u_${idx}.rs`).join('\n') + '\n';
+            return Array.from({ length: 105 }, (_, idx) => idx === 104 ? 'src/renamed_new.rs\nsrc/check/ownership/deep.rs' : `src/u_${idx}.rs`).join('\n') + '\n';
         }
         return '';
     });
     assert.equal(prs.length, 35);
-    assert.equal(prs[34].files.length, 105);
+    assert.equal(prs[34].files.length, 106);
     assert.ok(calls[0].includes('--paginate'));
-    const afterPrs = planTrain(kb, { limit: 5, lanes: 2, openPrs: prs });
-    // PR #35 on page 2 excluded P35 by branch ID and A02 by file #105 under src/ownership/.
+    assert.ok(calls.some(c => c.includes('previous_filename')));
+    const afterPrs = planTrain(kb, {
+        limit: 5,
+        lanes: 2,
+        openPrs: [
+            ...prs,
+            { number: 36, title: 'rename', headRefName: 'feat/ren', files: [{ filename: 'vsc/src/renamed.ts', previous_filename: 'vsc/src/ext.ts' }] },
+        ],
+    });
+    // PR #35 excluded P35 by branch ID and A02 by previous_filename; PR #36 excluded V01 by previous_filename.
     assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'P35' && s.reason === 'open_pr'));
     assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'A02' && s.reason === 'file_conflict_with_excluded'));
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'V01' && s.reason === 'file_conflict_with_excluded'));
 });
 
 test('train_cli_options_and_determinism', () => scratch(async dir => {
     await build(mini, dir);
-    for (const bad of [['train', '--limit', '0'], ['train', '--lanes', '0'], ['train', 'extra'], ['ticket', 'A01', '--no-macos']]) {
+    for (const bad of [
+        ['train', '--limit', '0'], ['train', '--lanes', '0'], ['train', 'extra'], ['ticket', 'A01', '--no-macos'],
+        ['train', '--exclude-file', '../outside.rs'], ['train', '--exclude-file', '.'],
+    ]) {
         assert.equal(cli(...bad, '--root', mini, '--out', dir).status, 2, bad.join(' '));
     }
     const textRun = cli('train', '--limit', '5', '--lanes', '2', '--root', mini, '--out', dir, '--no-refresh');

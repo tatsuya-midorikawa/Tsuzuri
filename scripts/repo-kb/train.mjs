@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { posix } from 'node:path';
 import { cmp } from './text.mjs';
 
 // Shared generated documents and ticket ledgers synthesized once on the parent train branch rather than per worker lane.
@@ -16,10 +17,13 @@ const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2, P3: 3 };
 const SIZE_RANK = { S: 0, M: 1, L: 2, XL: 3 };
 const SIZE_WEIGHT = { S: 1, M: 2, L: 4, XL: 6 };
 
-const normalizeSpec = value => {
-    const posix = value.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+/g, '/');
-    if (!posix || posix === '/') return '';
-    return posix.endsWith('/') ? `${posix.replace(/\/+$/, '')}/` : posix;
+export const normalizeSpec = value => {
+    const raw = String(value ?? '').replaceAll('\\', '/').trim();
+    if (!raw || /^(?:\/|[A-Za-z]:(?:\/|$))/.test(raw)) return '';
+    const explicitDir = raw.endsWith('/');
+    const norm = posix.normalize(raw).replace(/\/+$/, '');
+    if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return '';
+    return explicitDir ? `${norm}/` : norm;
 };
 const stripTrailingSlash = value => normalizeSpec(value).replace(/\/$/, '');
 
@@ -81,6 +85,20 @@ export function ciScopeWeight(labels) {
     return labels.includes('ci:full') ? 3 : labels.length;
 }
 
+const WINDOWS_PATTERNS = [
+    'tests/windows.*',
+    'tests/windows_*',
+    'tests/windows-*',
+    'tests/*_windows_*',
+    'tests/*winmd*',
+    'tests/winres.*',
+    'tests/fixtures/winmd/',
+    'src/winres.rs',
+    'src/winmd.rs',
+    'src/bindgen_winmd.rs',
+    '.github/workflows/windows.yml',
+];
+
 export function ciLabelsForFiles(files) {
     const labels = new Set();
     for (const raw of files) {
@@ -94,7 +112,7 @@ export function ciLabelsForFiles(files) {
             || pathsOverlap(raw, '.github/workflows/targets.yml')) {
             labels.add('ci:targets');
         }
-        if (pathsOverlap(raw, 'tests/windows.*') || pathsOverlap(raw, '.github/workflows/windows.yml')) {
+        if (WINDOWS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {
             labels.add('ci:windows');
         }
     }
@@ -168,9 +186,9 @@ export function fetchOpenPrs(cwd, exec = defaultGhExec) {
         }
         const filesOut = exec([
             'api', '--paginate', `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`,
-            '--jq', '.[].filename',
+            '--jq', '.[] | .filename, (.previous_filename // empty)',
         ], cwd);
-        pr.files = filesOut.split(/\r?\n/).filter(Boolean).map(path => ({ path }));
+        pr.files = [...new Set(filesOut.split(/\r?\n/).filter(Boolean))].map(path => ({ path }));
     }
     return prs;
 }
@@ -190,10 +208,15 @@ function extractPrExclusions(kb, openPrs) {
             if (!PRIMITIVE_TOKENS.has(candidate) && knownIds.has(candidate)) ids.add(candidate);
         }
         for (const file of pr.files ?? []) {
-            const spec = normalizeSpec(typeof file === 'string' ? file : file.path ?? '');
-            const plain = stripTrailingSlash(spec);
-            if (plain && !HOTSPOT_SET.has(plain) && !plain.startsWith('_features/') && !plain.startsWith('_perfs/')) {
-                files.add(spec);
+            const rawList = typeof file === 'string'
+                ? [file]
+                : [file.path, file.filename, file.previous_filename, file.previousPath].filter(Boolean);
+            for (const raw of rawList) {
+                const spec = normalizeSpec(raw);
+                const plain = stripTrailingSlash(spec);
+                if (plain && !HOTSPOT_SET.has(plain) && !plain.startsWith('_features/') && !plain.startsWith('_perfs/')) {
+                    files.add(spec);
+                }
             }
         }
     }
