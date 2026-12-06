@@ -49,7 +49,7 @@
 
 ## 対象外
 
-- build・run・test の依存パッケージの本体検査の省略（[PB28](../PB28-dependency-body-skipping-in-builds.md)）。
+- build・run・test の依存パッケージの本体検査の省略（[PB28](PB28-dependency-body-skipping-in-builds.md)）。
 
 ## 着手時の再検討（2026-12-04）
 

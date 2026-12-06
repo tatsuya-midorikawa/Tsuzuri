@@ -46,12 +46,22 @@ use crate::check::{CheckedModule, ModuleOrigin};
 use crate::syntax::{Program, TypeExpr, TypeExprKind};
 
 /// The version of the encoding. Bump it whenever the encoding or a row of the graph changes.
-pub(crate) const GRAPH_FORMAT: u32 = 1;
+pub(crate) const GRAPH_FORMAT: u32 = 2;
 const MAGIC: &[u8; 8] = b"TZDEPG\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
 /// The largest file that is read or written.
 pub(crate) const MAX_GRAPH_BYTES: u64 = 256 * 1024 * 1024;
+
+fn contract_mode_byte(mode: crate::check::contracts::ContractMode) -> u8 {
+    use crate::check::contracts::ContractMode;
+    match mode {
+        ContractMode::Off => 0,
+        ContractMode::Check => 1,
+        ContractMode::Test => 2,
+        ContractMode::Prove => 3,
+    }
+}
 
 /// The key of an edge, in the order of `edges.jsonl`: `rel`, `from`, `to`, and the path, start and
 /// end of its span.
@@ -89,6 +99,7 @@ pub(crate) struct Ticket {
     pub(crate) identity: [u8; 32],
     pub(crate) key: [u8; 32],
     pub(crate) root_world: [u8; 32],
+    pub(crate) contracts: crate::check::contracts::ContractMode,
     pub(crate) generics: Vec<(String, String)>,
 }
 
@@ -285,13 +296,14 @@ fn files(out: &mut Vec<u8>, values: &BTreeMap<String, Vec<u8>>) {
 }
 
 impl DependencyGraph {
-    /// The file of the graph for the summary `key` with the root interfaces `root_world`,
-    /// written by the compiler `identity`.
+    /// The file of the graph for the summary `key` with the root interfaces `root_world` and
+    /// `contracts`, written by the compiler `identity`.
     pub(crate) fn encode(
         &self,
         identity: &[u8; 32],
         key: &[u8; 32],
         root_world: &[u8; 32],
+        contracts: crate::check::contracts::ContractMode,
     ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
@@ -299,6 +311,7 @@ impl DependencyGraph {
         out.extend_from_slice(identity);
         out.extend_from_slice(key);
         out.extend_from_slice(root_world);
+        out.push(contract_mode_byte(contracts));
         for visited in &self.visited {
             out.extend_from_slice(&visited.to_le_bytes());
         }
@@ -320,15 +333,16 @@ impl DependencyGraph {
         out
     }
 
-    /// Reads a file that `encode` wrote for `identity`, `key` and `root_world`. `None` for any
-    /// other bytes.
+    /// Reads a file that `encode` wrote for `identity`, `key`, `root_world` and `contracts`.
+    /// `None` for any other bytes.
     pub(crate) fn decode(
         bytes: &[u8],
         identity: &[u8; 32],
         key: &[u8; 32],
         root_world: &[u8; 32],
+        contracts: crate::check::contracts::ContractMode,
     ) -> Option<Self> {
-        if bytes.len() < HEADER_BYTES + 32 + CHECKSUM_BYTES || bytes.len() as u64 > MAX_GRAPH_BYTES
+        if bytes.len() < HEADER_BYTES + 33 + CHECKSUM_BYTES || bytes.len() as u64 > MAX_GRAPH_BYTES
         {
             return None;
         }
@@ -338,6 +352,7 @@ impl DependencyGraph {
             || &body[12..44] != identity
             || &body[44..76] != key
             || &body[76..108] != root_world
+            || body[108] != contract_mode_byte(contracts)
         {
             return None;
         }
@@ -347,7 +362,7 @@ impl DependencyGraph {
             return None;
         }
         let mut reader = Reader {
-            bytes: &body[HEADER_BYTES + 32..],
+            bytes: &body[HEADER_BYTES + 33..],
         };
         let mut visited = [0u64; 3];
         for count in &mut visited {
@@ -414,37 +429,48 @@ mod tests {
 
     #[test]
     fn the_encoding_round_trips_and_rejects_other_bytes() {
+        use crate::check::contracts::ContractMode;
         let graph = graph();
         let (identity, key, world) = ([1; 32], [2; 32], [3; 32]);
-        let bytes = graph.encode(&identity, &key, &world);
+        let bytes = graph.encode(&identity, &key, &world, ContractMode::Check);
         assert_eq!(
-            DependencyGraph::decode(&bytes, &identity, &key, &world),
+            DependencyGraph::decode(&bytes, &identity, &key, &world, ContractMode::Check),
             Some(graph)
         );
         assert_eq!(
-            DependencyGraph::decode(&bytes, &[9; 32], &key, &world),
+            DependencyGraph::decode(&bytes, &identity, &key, &world, ContractMode::Off),
             None
         );
         assert_eq!(
-            DependencyGraph::decode(&bytes, &identity, &[9; 32], &world),
+            DependencyGraph::decode(&bytes, &[9; 32], &key, &world, ContractMode::Check),
             None
         );
         assert_eq!(
-            DependencyGraph::decode(&bytes, &identity, &key, &[9; 32]),
+            DependencyGraph::decode(&bytes, &identity, &[9; 32], &world, ContractMode::Check),
             None
         );
-        for cut in [0, 10, HEADER_BYTES + 32, bytes.len() - 1] {
+        assert_eq!(
+            DependencyGraph::decode(&bytes, &identity, &key, &[9; 32], ContractMode::Check),
+            None
+        );
+        for cut in [0, 10, HEADER_BYTES + 33, bytes.len() - 1] {
             assert_eq!(
-                DependencyGraph::decode(&bytes[..cut], &identity, &key, &world),
+                DependencyGraph::decode(
+                    &bytes[..cut],
+                    &identity,
+                    &key,
+                    &world,
+                    ContractMode::Check
+                ),
                 None,
                 "{cut}"
             );
         }
-        for at in [0, 9, 120, bytes.len() / 2, bytes.len() - 1] {
+        for at in [0, 9, 108, 120, bytes.len() / 2, bytes.len() - 1] {
             let mut changed = bytes.clone();
             changed[at] ^= 1;
             assert_eq!(
-                DependencyGraph::decode(&changed, &identity, &key, &world),
+                DependencyGraph::decode(&changed, &identity, &key, &world, ContractMode::Check),
                 None,
                 "{at}"
             );

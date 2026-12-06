@@ -911,3 +911,357 @@ fn a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analys
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
 }
+
+/// PB28 Phase 2: `build` (native executable and standalone WASM), `run`, and `test` reuse the
+/// dependency summary after root body edits, while library/object/LLVM/trap-return/coverage
+/// commands remain full analyses.
+#[test]
+fn build_run_and_test_reuse_the_dependency_summary() {
+    let scratch = project("pb28-build");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    scratch.write(
+        "sdk/Extra.tz",
+        "\
+record Boxed<'a> { item: 'a }
+
+instance Display<Boxed<i64>> {
+    fn display box = to_string box.item
+}
+
+const Values: [i64] = [10, 20, 30]
+
+def pick :: 'a -> 'a -> 'a = \\a _ -> a
+
+def used :: i64 -> i64 = \\x ->
+    let f = \\y -> y + Values[0]
+    pick (f x) x
+
+def unused_generic :: i64 -> i64 = \\x ->
+    let g = \\y -> y * 2
+    let b = Boxed { item: g x }
+    let s = Display.display b
+    String.length s + pick x 0
+",
+    );
+    let main_with_seed = |seed: i64| {
+        format!(
+            "\
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {seed}, right: 2 }})
+    let handle = Sdk::Held.open (Sdk::Extra.used pair.right)
+    do! IO.writeln (to_string (pair.left + handle.id))
+    0
+
+test \"uses sdk\" =
+    assert (Sdk::Extra.used {seed} == {expected})
+",
+            expected = seed + 10
+        )
+    };
+    scratch.write("app/Main.tz", &main_with_seed(1));
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+
+    // 1. Cold `build -O0` (no KG) records the summary; body edit reuses it with identical result.
+    let run_build = |args: &[&str], cached: bool| -> (Outcome, Ran) {
+        let (mut outcome, phases) = scratch.run(args, cached);
+        outcome.stderr = outcome.stderr.replace(
+            "build cache disabled: no cache directory is configured\n",
+            "",
+        );
+        let has = |name: &str| phases.iter().any(|phase| phase == name);
+        let ran = match (has("summary-plan"), has("parse")) {
+            (true, false) => Ran::Reduced,
+            (true, true) => Ran::FullAfterSummary,
+            (false, _) => Ran::Full,
+        };
+        (outcome, ran)
+    };
+    let out_a = scratch.path(&format!("app-o0-a{exe_suffix}"));
+    let out_b = scratch.path(&format!("app-o0-b{exe_suffix}"));
+    let (cold, ran) = run_build(&["build", ".", "-O0", "-o", out_a.to_str().unwrap()], true);
+    assert_eq!(cold.status, Some(0), "{}", cold.stderr);
+    assert_eq!(ran, Ran::Full);
+
+    scratch.write("app/Main.tz", &main_with_seed(5));
+    let (uncached, _) = run_build(&["build", ".", "-O0", "-o", out_a.to_str().unwrap()], false);
+    let (reduced, ran) = run_build(&["build", ".", "-O0", "-o", out_b.to_str().unwrap()], true);
+    assert_eq!(reduced, uncached);
+    assert_eq!(reduced.status, Some(0), "{}", reduced.stderr);
+    assert_eq!(ran, Ran::Reduced);
+    let exec_a = Command::new(&out_a).output().unwrap();
+    let exec_b = Command::new(&out_b).output().unwrap();
+    assert_eq!(exec_a.status, exec_b.status);
+    assert_eq!(exec_a.stdout, exec_b.stdout);
+    assert_eq!(String::from_utf8(exec_b.stdout).unwrap().trim(), "17");
+
+    // 2. `build -O3`, `build --trap-info`, and `run` reuse the summary with identical output.
+    scratch.write("app/Main.tz", &main_with_seed(7));
+    let out_o3_a = scratch.path(&format!("app-o3-a{exe_suffix}"));
+    let out_o3_b = scratch.path(&format!("app-o3-b{exe_suffix}"));
+    let (uncached, _) = run_build(
+        &[
+            "build",
+            ".",
+            "-O3",
+            "--trap-info",
+            "-o",
+            out_o3_a.to_str().unwrap(),
+        ],
+        false,
+    );
+    let (reduced, ran) = run_build(
+        &[
+            "build",
+            ".",
+            "-O3",
+            "--trap-info",
+            "-o",
+            out_o3_b.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(reduced, uncached);
+    assert_eq!(ran, Ran::Reduced);
+    assert_eq!(
+        fs::read(format!("{}.trap.json", out_o3_a.display())).unwrap(),
+        fs::read(format!("{}.trap.json", out_o3_b.display())).unwrap()
+    );
+    let (run_ref, _) = run_build(&["run", ".", "-O0"], false);
+    let (run_out, run_ran) = run_build(&["run", ".", "-O0"], true);
+    assert_eq!(run_out, run_ref);
+    assert_eq!(run_out.status, Some(0), "{}", run_out.stderr);
+    assert_eq!(run_out.stdout.trim(), "19");
+    assert_eq!(run_ran, Ran::Reduced);
+
+    // 3. `test` builds its own `tests` summary and reuses it on root body edits.
+    let (test_cold_ref, _) = run_build(&["test", ".", "-O0"], false);
+    let (test_cold, test_cold_ran) = run_build(&["test", ".", "-O0"], true);
+    assert_eq!(test_cold, test_cold_ref);
+    assert_eq!(test_cold.status, Some(0), "{}", test_cold.stderr);
+    assert_eq!(test_cold_ran, Ran::Full);
+    scratch.write("app/Main.tz", &main_with_seed(9));
+    let (test_warm_ref, _) = run_build(&["test", ".", "-O0"], false);
+    let (test_warm, test_warm_ran) = run_build(&["test", ".", "-O0"], true);
+    assert_eq!(test_warm, test_warm_ref);
+    assert_eq!(test_warm.status, Some(0), "{}", test_warm.stderr);
+    assert_eq!(test_warm_ran, Ran::Reduced);
+
+    // 4. `build` with knowledge graph enabled reuses both the summary and the recorded graph rows
+    // when no dependency generic is referenced by the root.
+    let kg_scratch = project("pb28-build-kg");
+    fs::remove_file(kg_scratch.path("sdk/Counter.tz")).unwrap();
+    kg_scratch.write("app/Main.tz", PLAIN);
+    let kg_exe = kg_scratch.path(&format!("app-kg{exe_suffix}"));
+    let (kg_cold, kg_phases) = kg_scratch.run_with(
+        &["build", ".", "-O0", "-o", kg_exe.to_str().unwrap()],
+        true,
+        Some("kg-build"),
+    );
+    assert_eq!(kg_cold.status, Some(0), "{}", kg_cold.stderr);
+    assert!(kg_phases.iter().any(|p| p == "parse"), "{kg_phases:?}");
+    kg_scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 4"));
+    let (kg_warm, kg_phases) = kg_scratch.run_with(
+        &["build", ".", "-O0", "-o", kg_exe.to_str().unwrap()],
+        true,
+        Some("kg-build"),
+    );
+    assert_eq!(kg_warm.status, Some(0), "{}", kg_warm.stderr);
+    assert!(
+        kg_phases.iter().any(|p| p == "summary-plan") && !kg_phases.iter().any(|p| p == "parse"),
+        "{kg_phases:?}"
+    );
+
+    // 5. Library/LLVM/object emissions stay full analyses (they emit every public user function).
+    let ll = scratch.path("lib.ll");
+    let (ll_out, ll_ran) = run_build(
+        &[
+            "build",
+            ".",
+            "--emit",
+            "llvm",
+            "-O0",
+            "-o",
+            ll.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(ll_out.status, Some(0), "{}", ll_out.stderr);
+    assert_eq!(ll_ran, Ran::Full);
+    // Standalone WASM uses the summary; library object without IO runtime stays full.
+    scratch.write(
+        "app/Main.tz",
+        "export def calc :: i64 -> i64 = \\n -> Sdk::Extra.used n\n",
+    );
+    let wasm_cold = scratch.path("app-cold.wasm");
+    let (wc_out, _) = run_build(
+        &[
+            "build",
+            ".",
+            "--target",
+            "wasm32",
+            "-O0",
+            "-o",
+            wasm_cold.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(wc_out.status, Some(0), "{}", wc_out.stderr);
+    scratch.write(
+        "app/Main.tz",
+        "export def calc :: i64 -> i64 = \\n -> Sdk::Extra.used (n + 1)\n",
+    );
+    let wasm_ref = scratch.path("app-ref.wasm");
+    let wasm_red = scratch.path("app-red.wasm");
+    let (wref_out, _) = run_build(
+        &[
+            "build",
+            ".",
+            "--target",
+            "wasm32",
+            "-O0",
+            "-o",
+            wasm_ref.to_str().unwrap(),
+        ],
+        false,
+    );
+    let (wred_out, wred_ran) = run_build(
+        &[
+            "build",
+            ".",
+            "--target",
+            "wasm32",
+            "-O0",
+            "-o",
+            wasm_red.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(wred_out, wref_out);
+    assert_eq!(wred_out.status, Some(0), "{}", wred_out.stderr);
+    assert_eq!(wred_ran, Ran::Reduced);
+    assert_eq!(fs::read(&wasm_ref).unwrap(), fs::read(&wasm_red).unwrap());
+    let obj = scratch.path("lib.o");
+    let (obj_out, obj_ran) = run_build(
+        &[
+            "build",
+            ".",
+            "--emit",
+            "object",
+            "-O0",
+            "-o",
+            obj.to_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(obj_out.status, Some(0), "{}", obj_out.stderr);
+    assert_eq!(obj_ran, Ran::Full);
+}
+
+/// PB28 Phase 2: when an unreached dependency function sets a whole-program build trait (such as
+/// spawning a tzroutine), `check` still uses the reduced analysis, while `build` detects the flag
+/// mismatch and falls back to the full analysis so the emitted IR matches the uncached build.
+#[test]
+fn build_falls_back_when_unreached_dependency_sets_program_build_flag() {
+    let scratch = project("pb28-flags");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    scratch.write(
+        "sdk/Background.tz",
+        "def spawner :: unit -> unit = \\() ->\n    tzroutine { () }\n    ()\n",
+    );
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let out_a = scratch.path(&format!("flags-a{exe_suffix}"));
+    let out_b = scratch.path(&format!("flags-b{exe_suffix}"));
+    let (mut uncached, _) =
+        scratch.run(&["build", ".", "-O0", "-o", out_a.to_str().unwrap()], false);
+    uncached.stderr = uncached.stderr.replace(
+        "build cache disabled: no cache directory is configured\n",
+        "",
+    );
+    let (cached, phases) = scratch.run(&["build", ".", "-O0", "-o", out_b.to_str().unwrap()], true);
+    assert_eq!(cached, uncached);
+    assert_eq!(cached.status, Some(0), "{}", cached.stderr);
+    // `spawner` sets `spawns` in the full analysis but is elided in the reduced attempt, so the
+    // build rejects the reduced result and falls back to the full analysis.
+    assert!(
+        phases.iter().any(|p| p == "summary-plan") && phases.iter().any(|p| p == "parse"),
+        "{phases:?}"
+    );
+}
+
+/// PB28 review regression: the recorded dependency knowledge-graph rows (`g-<project>.tzg`) must
+/// include the contract mode so a `build` (`ContractMode::Off`) after `check` (`ContractMode::Check`)
+/// never splices `Check`-mode contract trap facts into an `Off`-mode graph.
+#[test]
+fn build_graph_cache_distinguishes_contract_modes() {
+    let scratch = project("pb28-kg-contracts");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    scratch.write(
+        "sdk/Checked.tz",
+        "\
+def guarded :: i64 -> i64 = \\x ->
+    @requires 10 / x > 0
+    x + 1
+
+def unused :: i64 -> i64 = \\x -> x * 2
+",
+    );
+    let make_main = |seed: i64| {
+        format!(
+            "\
+def main :: unit -> i32 = \\() ->
+    do! IO.writeln (to_string (Sdk::Checked.guarded {seed}))
+    0
+"
+        )
+    };
+    scratch.write("app/Main.tz", &make_main(2));
+    // 1. `check` (ContractMode::Check) records both the summary and Check-mode dependency graph.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
+    // 2. Edit a root body and run default `build` (ContractMode::Off) with KG enabled.
+    scratch.write("app/Main.tz", &make_main(5));
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let out_plain = scratch.path(&format!("plain{exe_suffix}"));
+    let out_cached = scratch.path(&format!("cached{exe_suffix}"));
+    let (plain_out, _) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_plain.to_str().unwrap()],
+        false,
+        Some("kg-off-plain"),
+    );
+    assert_eq!(plain_out.status, Some(0), "{}", plain_out.stderr);
+    let (cached_out, phases) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_cached.to_str().unwrap()],
+        true,
+        Some("kg-off-cached"),
+    );
+    assert_eq!(cached_out.status, Some(0), "{}", cached_out.stderr);
+    // Must fall back to full analysis to record Off-mode graph rows instead of reusing Check rows.
+    assert!(phases.iter().any(|p| p == "parse"), "{phases:?}");
+    let plain_graph = scratch.graph("kg-off-plain");
+    let cached_graph = scratch.graph("kg-off-cached");
+    assert_eq!(cached_graph, plain_graph);
+    // 3. A subsequent root body edit reuses the now-Off dependency graph rows in reduced mode.
+    scratch.write("app/Main.tz", &make_main(7));
+    let (plain2, _) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_plain.to_str().unwrap()],
+        false,
+        Some("kg-off-plain-2"),
+    );
+    assert_eq!(plain2.status, Some(0), "{}", plain2.stderr);
+    let (cached2, phases2) = scratch.run_with(
+        &["build", ".", "-O0", "-o", out_cached.to_str().unwrap()],
+        true,
+        Some("kg-off-cached-2"),
+    );
+    assert_eq!(cached2.status, Some(0), "{}", cached2.stderr);
+    assert!(
+        phases2.iter().any(|p| p == "summary-plan") && !phases2.iter().any(|p| p == "parse"),
+        "{phases2:?}"
+    );
+    assert_eq!(
+        scratch.graph("kg-off-cached-2"),
+        scratch.graph("kg-off-plain-2")
+    );
+}

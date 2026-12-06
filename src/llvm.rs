@@ -1172,6 +1172,7 @@ pub(crate) fn emit_sections_with_closure_inlining(
         wasm_simd128: options.wasm_simd128,
         f16: options.f16,
         executable_roots: options.entry == Entry::Console,
+        normalize_names: options.entry == Entry::Console,
         suppress_closure_inlining,
         ..Instrumentation::default()
     };
@@ -1222,6 +1223,7 @@ pub fn emit_units(
         wasm_simd128: options.wasm_simd128,
         f16: options.f16,
         executable_roots: options.entry == Entry::Console,
+        normalize_names: options.entry == Entry::Console,
         suppress_closure_inlining,
         ..Instrumentation::default()
     };
@@ -1526,6 +1528,7 @@ pub(crate) fn emit_native_sections_with_inlining(
             runtime_objects: options.runtime_objects,
             wasm_simd128: false,
             executable_roots: options.entry == Entry::Console,
+            normalize_names: options.entry == Entry::Console,
             suppress_closure_inlining,
             ..Instrumentation::default()
         },
@@ -1642,6 +1645,7 @@ fn emit_native_inner(
             runtime_objects: options.runtime_objects,
             wasm_simd128: false,
             executable_roots,
+            normalize_names: executable_roots,
             suppress_closure_inlining,
             ..Instrumentation::default()
         },
@@ -1931,6 +1935,7 @@ pub(crate) fn emit_wasm_build(
             range_flags: None,
             strings: None,
             executable_roots,
+            normalize_names: executable_roots,
             suppress_closure_inlining: false,
             notes,
         },
@@ -2082,6 +2087,7 @@ pub fn emit_test_runner_with(
             allocator: options.allocator,
             traps: traps.is_some() || domain,
             trap_return: domain,
+            normalize_names: true,
             ..Instrumentation::default()
         },
     )?;
@@ -2250,6 +2256,10 @@ struct Instrumentation<'a> {
     strings: Option<StringForm>,
     /// A native executable emits only what its entry and exports reach (PB03 D1).
     executable_roots: bool,
+    /// Normalize generated serial function names and `@tz.static.N` in reachability visit order
+    /// (PB28 Phase 1). Set for pruned CLI/driver builds; library `llvm::emit` entry points keep
+    /// `CheckedFunction::qualified_name` verbatim so callers can match IR against `CheckedModule`.
+    normalize_names: bool,
     /// Omit closure/lambda `alwaysinline` directly during emission (`-O0` / `-Os` / `-Oz`, PB10).
     suppress_closure_inlining: bool,
     /// The notes of a WebAssembly build that open the text (PB22).
@@ -2413,7 +2423,7 @@ fn emit_program_tracked(
         Drain::InRequestOrder,
         &mut exhausted,
     )?;
-    let (output, marks, symbols) = if !exhausted {
+    let (output, marks, symbols, function_names) = if !exhausted {
         first
     } else {
         // The worker budget ran out. Request order spreads it over every chain and cuts each of them
@@ -2467,7 +2477,7 @@ fn emit_program_tracked(
     let output = if wasm {
         output
     } else if spawn {
-        preempt::with_preemption_checks(output, &preempt::opaque_functions(module))
+        preempt::with_preemption_checks(output, &preempt::opaque_functions(module, &function_names))
     } else if spawning {
         preempt::with_thread_storage_noinline(output)
     } else {
@@ -2795,6 +2805,13 @@ pub(crate) fn with_blocking_externs(
 
 /// Emits the program once, up to the passes over its whole text. `exhausted` tells whether a worker
 /// request found the budget spent.
+type EmittedPass = (
+    String,
+    Option<traps::Marks>,
+    Option<crate::runtime_cache::RuntimeSymbols>,
+    std::sync::Arc<[String]>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn emit_program_in(
     module: &CheckedModule,
@@ -2806,7 +2823,7 @@ fn emit_program_in(
     concurrency: ConcurrencyTraits,
     drain: Drain,
     exhausted: &mut bool,
-) -> Result<Emitted, Diagnostic> {
+) -> Result<EmittedPass, Diagnostic> {
     emit_program_in_sections(
         module,
         entry,
@@ -2833,14 +2850,7 @@ fn emit_program_in_sections(
     drain: Drain,
     exhausted: &mut bool,
     mut sections_out: Option<&mut Vec<String>>,
-) -> Result<
-    (
-        String,
-        Option<traps::Marks>,
-        Option<crate::runtime_cache::RuntimeSymbols>,
-    ),
-    Diagnostic,
-> {
+) -> Result<EmittedPass, Diagnostic> {
     if instrumentation.runtime_objects
         && (instrumentation.traps
             || instrumentation.debug.is_some()
@@ -2893,11 +2903,6 @@ fn emit_program_in_sections(
     output.push_str(
         "; Tsuzuri - deterministic LLVM IR\nsource_filename = \"tsuzuri\"\n%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr }\n%tz.abi.buffer = type { ptr, i64 }\n",
     );
-    // A14: only a program that writes `dyn` defines the dyn value type.
-    if module.uses_dyn {
-        output.push_str("%tz.dyn = type { ptr, ptr }\n");
-    }
-    output.push_str(&host_abi::type_definitions(module));
     debug_assert!(
         !instrumentation.executable_roots
             || entry == Entry::Console
@@ -2921,8 +2926,9 @@ fn emit_program_in_sections(
                 .executable_roots
                 .then(|| executable_roots(module))
         });
-    let pruned = roots.is_some() && tests.is_none();
-    let (roots, reachable) = program_reach(module, roots.as_deref(), entry == Entry::BenchRunner);
+    let pruned = roots.is_some();
+    let reach = program_reach_plan(module, roots.as_deref(), entry == Entry::BenchRunner);
+    let (roots, reachable) = (reach.roots, reach.reachable);
     com::validate_com_target(module, &reachable, wasm)?;
     if wasm {
         validate_wasm_externs(module, &reachable)?;
@@ -2934,19 +2940,39 @@ fn emit_program_in_sections(
     let emitted: Vec<bool> = (0..module.functions.len())
         .map(|id| reachable.contains(&id))
         .collect();
-    // An executable defines the types of the program that it would be without pruning. A drop or a builtin
-    // loads types that no emitted body names (the drop of a `DataChannel.Sender<'a>` loads `'a`), the unpruned
-    // program has them defined by the functions that are now gone, and a definition costs a line (PB03 D1).
-    let named = if pruned {
-        let unpruned = program_reach(module, None, entry == Entry::BenchRunner).1;
-        let all: Vec<bool> = (0..module.functions.len())
-            .map(|id| unpruned.contains(&id))
-            .collect();
-        named_types(module, &all)
+    let normalize = pruned && instrumentation.normalize_names;
+    let emitted_names = if normalize {
+        build_emitted_names(module, &reach.visit_order)
     } else {
-        named_types(module, &emitted)
+        build_passthrough_names(module, &emitted)
     };
+    // PB28 Phase 1: named types depend solely on reached functions and kept declarations (phantom
+    // type arguments and builtin type arguments are visited directly in `named_types`).
+    let named = named_types(module, &emitted);
+    // A14: only a program that writes `dyn` defines the dyn value type. In pruned builds, only
+    // reached functions, kept type declarations, and their transitive emitted type graph decide it
+    // so unreached dependency bodies never perturb the IR (PB28).
+    let uses_dyn = if pruned {
+        emitted_uses_dyn(module, &emitted, &named)
+    } else {
+        module.uses_dyn
+    };
+    if uses_dyn {
+        output.push_str("%tz.dyn = type { ptr, ptr }\n");
+    }
+    output.push_str(&host_abi::type_definitions(
+        module,
+        &emitted,
+        &emitted_names.function_names,
+    ));
     let generic = |ty: &&Type| matches!(ty, Type::Record(_, arguments) | Type::Union(_, arguments) if !arguments.is_empty());
+    let mut generic_records: Vec<Type> = named
+        .iter()
+        .filter(generic)
+        .filter(|ty| matches!(ty, Type::Record(..)))
+        .cloned()
+        .collect();
+    generic_records.sort_by(|a, b| cmp_type_stable(a, b, module));
     let record_types = (0..module.records.len())
         .filter(|id| module.records[*id].parameters.is_empty())
         .map(|id| Type::Record(id, Box::default()))
@@ -2958,13 +2984,7 @@ fn emit_program_in_sections(
                 && module.records[*id].com_methods_for.is_none())
                 || named.contains(ty)
         })
-        .chain(
-            named
-                .iter()
-                .filter(generic)
-                .filter(|ty| matches!(ty, Type::Record(..)))
-                .cloned(),
-        );
+        .chain(generic_records);
     let mut record_definitions = String::new();
     for ty in record_types {
         let _ = writeln!(
@@ -2979,6 +2999,13 @@ fn emit_program_in_sections(
                 .join(", ")
         );
     }
+    let mut generic_unions: Vec<Type> = named
+        .iter()
+        .filter(generic)
+        .filter(|ty| matches!(ty, Type::Union(..)))
+        .cloned()
+        .collect();
+    generic_unions.sort_by(|a, b| cmp_type_stable(a, b, module));
     let union_types = (0..module.unions.len())
         .filter(|id| module.unions[*id].parameters.is_empty())
         .map(|id| Type::Union(id, Box::default()))
@@ -2988,13 +3015,7 @@ fn emit_program_in_sections(
             };
             module.unions[*id].origin == ModuleOrigin::User || named.contains(ty)
         })
-        .chain(
-            named
-                .iter()
-                .filter(generic)
-                .filter(|ty| matches!(ty, Type::Union(..)))
-                .cloned(),
-        );
+        .chain(generic_unions);
     let mut union_definitions = String::new();
     for ty in union_types {
         let Type::Union(id, arguments) = &ty else {
@@ -3054,7 +3075,13 @@ fn emit_program_in_sections(
         } else {
             instrumentation.f16
         },
-        traps: instrumentation.traps.then(traps::Marks::default),
+        traps: instrumentation.traps.then(|| traps::Marks {
+            fallback: reach
+                .visit_order
+                .first()
+                .map(|&id| module.functions[id].span),
+            ..traps::Marks::default()
+        }),
         cpu_dispatch: instrumentation.cpu_dispatch && !wasm,
         multiversion: instrumentation.multiversion && !wasm,
         closure_inlining: !instrumentation.suppress_closure_inlining,
@@ -3071,6 +3098,8 @@ fn emit_program_in_sections(
         user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
         guard_callbacks_after_main: !wasm && entry == Entry::Console,
         main_thread: std::sync::Arc::new(crate::check::main_thread_functions(module)),
+        function_names: std::sync::Arc::clone(&emitted_names.function_names),
+        static_serials: std::sync::Arc::clone(&emitted_names.static_serials),
         ..Globals::default()
     };
     if let Some((sources, optimized)) = instrumentation.debug {
@@ -3083,9 +3112,22 @@ fn emit_program_in_sections(
         ));
     }
     let mut specializations = Specializations::new(module);
-    let order: Vec<usize> = match drain {
-        Drain::InRequestOrder => (0..module.functions.len()).collect(),
-        Drain::DepthFirst => call_specialization::reference_order(module),
+    let order: Vec<usize> = if normalize {
+        let emit_order = pruned_emit_order(module, &reach.visit_order);
+        match drain {
+            Drain::InRequestOrder => emit_order,
+            Drain::DepthFirst => {
+                call_specialization::reference_order(module, &emit_order, &emitted_names.order_pos)
+            }
+        }
+    } else {
+        let all: Vec<usize> = (0..module.functions.len()).collect();
+        match drain {
+            Drain::InRequestOrder => all,
+            Drain::DepthFirst => {
+                call_specialization::reference_order(module, &all, &emitted_names.order_pos)
+            }
+        }
     };
     let emittable: Vec<usize> = order
         .into_iter()
@@ -3179,7 +3221,12 @@ fn emit_program_in_sections(
             if let Some(sec) = sections_out.as_deref_mut() {
                 sec.clear();
             }
-            return Ok((String::new(), None, None));
+            return Ok((
+                String::new(),
+                None,
+                None,
+                std::sync::Arc::clone(&emitted_names.function_names),
+            ));
         }
     } else {
         for id in emittable {
@@ -3215,6 +3262,7 @@ fn emit_program_in_sections(
     output.push_str(&emit_dyn_tables(
         module,
         &emitted,
+        pruned.then_some(&reach.reached_vtables),
         &mut builtins,
         &mut intrinsics,
         &mut globals,
@@ -3230,9 +3278,14 @@ fn emit_program_in_sections(
         &mut output,
     );
     *exhausted = specializations.exhausted();
-    // The functions passed to the host as callbacks or Block invoke functions get ABI wrappers, in id order.
-    let callback_ids = std::mem::take(&mut globals.callbacks);
-    let objc_block_ids = std::mem::take(&mut globals.objc_blocks);
+    // The functions passed to the host as callbacks or Block invoke functions get ABI wrappers,
+    // in deterministic visit order so unreached dependency functions do not shift their order (PB28).
+    let mut callback_ids: Vec<usize> = std::mem::take(&mut globals.callbacks).into_iter().collect();
+    callback_ids.sort_unstable_by_key(|&id| emitted_names.order_pos[id]);
+    let mut objc_block_ids: Vec<usize> = std::mem::take(&mut globals.objc_blocks)
+        .into_iter()
+        .collect();
+    objc_block_ids.sort_unstable_by_key(|&id| emitted_names.order_pos[id]);
     let has_exported_objc = !wasm && module.objc.has_exported_classes();
     let mark_main_done =
         (!callback_ids.is_empty() || !objc_block_ids.is_empty() || has_exported_objc)
@@ -3270,11 +3323,13 @@ entry:\n\
             &mut globals,
             &mut specializations,
         );
+        let cb_symbol = format!("@tz.callback.{}", globals.function_name(id));
         output.push_str(&debug::wrapper(
             wrapper,
             module,
             function,
-            &format!("@tz.callback.{}", function.qualified_name()),
+            id,
+            &cb_symbol,
             &mut globals,
         ));
     }
@@ -3298,11 +3353,13 @@ entry:\n\
             &mut globals,
             &mut specializations,
         );
+        let blk_symbol = format!("@tz.callback.objc-block.{}", globals.function_name(id));
         output.push_str(&debug::wrapper(
             wrapper,
             module,
             function,
-            &format!("@tz.callback.objc-block.{}", function.qualified_name()),
+            id,
+            &blk_symbol,
             &mut globals,
         ));
     }
@@ -3456,19 +3513,24 @@ entry:\n\
         } else {
             io_wrapper
         };
+        let entry_id = module.entry.unwrap();
         output.push_str(&debug::wrapper(
             io_wrapper,
             module,
-            &module.functions[module.entry.unwrap()],
+            &module.functions[entry_id],
+            entry_id,
             "@tsuzuri_main",
             &mut globals,
         ));
     }
     if entry == Entry::Library && main_entry(module) {
+        let entry_id = module.entry.unwrap();
+        let entry_name = globals.function_name(entry_id).to_owned();
         output.push_str(&debug::wrapper(
-            library_def_main(module, wasm, main_thread_entry),
+            library_def_main(module, &entry_name, wasm, main_thread_entry),
             module,
-            &module.functions[module.entry.unwrap()],
+            &module.functions[entry_id],
+            entry_id,
             "@tsuzuri_main",
             &mut globals,
         ));
@@ -3480,9 +3542,12 @@ entry:\n\
         globals.objc.pool();
     }
     if entry == Entry::Console {
+        let entry_id = module.entry.unwrap();
+        let entry_name = globals.function_name(entry_id).to_owned();
         output.push_str(&debug::wrapper(
             console_main(
                 module,
+                &entry_name,
                 uses_args,
                 spawns(module),
                 mark_main_done,
@@ -3490,7 +3555,8 @@ entry:\n\
                 main_pool,
             ),
             module,
-            &module.functions[module.entry.unwrap()],
+            &module.functions[entry_id],
+            entry_id,
             "@main",
             &mut globals,
         ));
@@ -3527,13 +3593,13 @@ entry:\n\
         }
         output.push_str("  ]\nbad:\n  ret i64 -1\n");
         for (index, selected) in selected.iter().enumerate() {
-            let function = &module.functions[module.benches[*selected].function];
+            let bench_fn = module.benches[*selected].function;
             let posted = if main_thread_boundary {
                 mainthread::MAIN_THREAD_BOUNDARY_DONE_CALL
             } else {
                 ""
             };
-            let check = if main_thread_runs.contains(&module.benches[*selected].function) {
+            let check = if main_thread_runs.contains(&bench_fn) {
                 mainthread::MAIN_THREAD_CHECK_CALL
             } else {
                 ""
@@ -3541,7 +3607,7 @@ entry:\n\
             let _ = writeln!(
                 output,
                 "bench{index}:\n{check}  %result{index} = call i64 @tz.fn.{}(i64 %iterations)\n{posted}  ret i64 %result{index}",
-                function.qualified_name()
+                globals.function_name(bench_fn)
             );
         }
         output.push_str("}\n");
@@ -3559,13 +3625,13 @@ entry:\n\
         }
         runner.push_str("  ]\nbad:\n  ret i32 2\n");
         for (index, selected) in selected.iter().enumerate() {
-            let function = &module.functions[module.tests[*selected].function];
+            let test_fn = module.tests[*selected].function;
             let posted = if main_thread_boundary {
                 mainthread::MAIN_THREAD_BOUNDARY_DONE_CALL
             } else {
                 ""
             };
-            let check = if main_thread_runs.contains(&module.tests[*selected].function) {
+            let check = if main_thread_runs.contains(&test_fn) {
                 mainthread::MAIN_THREAD_CHECK_CALL
             } else {
                 ""
@@ -3573,20 +3639,24 @@ entry:\n\
             let _ = writeln!(
                 runner,
                 "test{index}:\n{check}  %result{index} = call i8 @tz.fn.{}()\n{posted}  ret i32 0",
-                function.qualified_name()
+                globals.function_name(test_fn)
             );
         }
         runner.push_str("}\n");
         // With debug information the dispatch is an artificial subprogram whose calls have
         // locations, so a test that optimization inlines into it keeps its line table (G16).
         output.push_str(&match selected.first() {
-            Some(first) => debug::wrapper(
-                runner,
-                module,
-                &module.functions[module.tests[*first].function],
-                "@tsuzuri_test_run",
-                &mut globals,
-            ),
+            Some(first) => {
+                let first_fn = module.tests[*first].function;
+                debug::wrapper(
+                    runner,
+                    module,
+                    &module.functions[first_fn],
+                    first_fn,
+                    "@tsuzuri_test_run",
+                    &mut globals,
+                )
+            }
             None => runner,
         });
     }
@@ -4096,7 +4166,12 @@ entry:\n\
             || runtime_symbols.prefix("tz_math_");
         if needs_whole_text {
             sec.clear();
-            return Ok((String::new(), globals.traps, None));
+            return Ok((
+                String::new(),
+                globals.traps,
+                None,
+                std::sync::Arc::clone(&emitted_names.function_names),
+            ));
         }
         let has_write_decl = sec.iter().any(|s| s.contains("declare i64 @write("))
             || output.contains("declare i64 @write(");
@@ -4108,8 +4183,13 @@ entry:\n\
         }
         check_data_symbol_declares(&output, &globals.data_symbols)?;
         sec.push(output);
-        facts::reuse_pure_calls_sections(module, sec);
-        return Ok((String::new(), globals.traps, Some(runtime_symbols)));
+        facts::reuse_pure_calls_sections(module, &emitted_names.function_names, sec);
+        return Ok((
+            String::new(),
+            globals.traps,
+            Some(runtime_symbols),
+            std::sync::Arc::clone(&emitted_names.function_names),
+        ));
     }
     // The report writes through `write(2)`, declared as the trap reports declare it (A23).
     if globals.overflow.is_some() && !wasm && !output.contains("declare i64 @write(") {
@@ -4118,9 +4198,10 @@ entry:\n\
     check_data_symbol_declares(&output, &globals.data_symbols)?;
     // Reusing the result of a pure call removes the call, not a name: its function is still defined (PB22).
     Ok((
-        facts::reuse_pure_calls(module, output),
+        facts::reuse_pure_calls(module, &emitted_names.function_names, output),
         globals.traps,
         Some(runtime_symbols),
+        emitted_names.function_names,
     ))
 }
 
@@ -4563,7 +4644,7 @@ fn emit_program_sections_direct(
     exhausted: &mut bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     let mut sections = Vec::new();
-    let (_, _, syms) = emit_program_in_sections(
+    let (_, _, syms, _) = emit_program_in_sections(
         module,
         entry,
         wasm,
@@ -4680,6 +4761,8 @@ struct WorkerGlobalsTemplate {
     range_flags: RangeFlags,
     strings: StringForm,
     unroll_hints: bool,
+    function_names: std::sync::Arc<[String]>,
+    static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
 }
 
 impl WorkerGlobalsTemplate {
@@ -4709,6 +4792,8 @@ impl WorkerGlobalsTemplate {
             range_flags: self.range_flags,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
+            function_names: std::sync::Arc::clone(&self.function_names),
+            static_serials: std::sync::Arc::clone(&self.static_serials),
             deferred: Some(DeferredGlobals::default()),
             ..Globals::default()
         }
@@ -4785,7 +4870,7 @@ fn emit_one_function(
                 specializations,
             )
         } else {
-            let wrapper = export_wrapper(function, module);
+            let wrapper = export_wrapper(function, globals.function_name(id), module);
             // M09: the host chooses the thread that calls an export.
             if globals.main_thread.contains(&id) {
                 globals.main_thread_checked = true;
@@ -4802,6 +4887,7 @@ fn emit_one_function(
             wrapper,
             module,
             function,
+            id,
             &format!("@tz_{}", function.name),
             globals,
         ));
@@ -4869,7 +4955,7 @@ fn emit_function_worker(
                 &mut specializations,
             )
         } else {
-            let wrapper = export_wrapper(function, module);
+            let wrapper = export_wrapper(function, globals.function_name(id), module);
             if globals.main_thread.contains(&id) {
                 globals.main_thread_checked = true;
                 wrapper.replacen(
@@ -4982,8 +5068,11 @@ fn merge_worker_chunk(
             }
             DeferredOp::Static(static_id) => {
                 if globals.statics.insert(static_id)
-                    && let Some(definition) =
-                        static_definition(static_id, &module.statics[&static_id].value, module)
+                    && let Some(definition) = static_definition(
+                        globals.static_serial(static_id),
+                        &module.statics[&static_id].value,
+                        module,
+                    )
                 {
                     globals.definitions.push(definition);
                 }
@@ -5116,11 +5205,24 @@ struct Globals {
     overflow: Option<overflow_emit::Report>,
     /// Whether a loop may get `llvm.loop.unroll.enable` (F16): not under `NoUnrollHints`.
     unroll_hints: bool,
+    /// PB28: deterministic emission names for reached functions (normalizing generated serials
+    /// against reachability visit order so unreached dependency bodies never shift IR names).
+    function_names: std::sync::Arc<[String]>,
+    /// PB28: deterministic `@tz.static.<serial>` numbers assigned in reachability visit order.
+    static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
     /// PB10: worker-local deferred numbering when emitting functions in parallel.
     deferred: Option<DeferredGlobals>,
 }
 
 impl Globals {
+    pub(super) fn function_name(&self, id: usize) -> &str {
+        self.function_names[id].as_str()
+    }
+
+    pub(super) fn static_serial(&self, id: usize) -> usize {
+        self.static_serials.get(&id).copied().unwrap_or(id)
+    }
+
     fn worker_template(&self) -> WorkerGlobalsTemplate {
         WorkerGlobalsTemplate {
             spawns: self.spawns,
@@ -5147,6 +5249,8 @@ impl Globals {
             range_flags: self.range_flags,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
+            function_names: std::sync::Arc::clone(&self.function_names),
+            static_serials: std::sync::Arc::clone(&self.static_serials),
         }
     }
 
@@ -5169,7 +5273,7 @@ impl Globals {
         }
         let value = &module.statics[&id].value;
         if self.statics.insert(id)
-            && let Some(definition) = static_definition(id, value, module)
+            && let Some(definition) = static_definition(self.static_serial(id), value, module)
         {
             self.definitions.push(definition);
         }
@@ -5271,6 +5375,8 @@ impl Default for Globals {
             strings: StringForm::DEFAULT,
             overflow: None,
             unroll_hints: true,
+            function_names: std::sync::Arc::new([]),
+            static_serials: std::sync::Arc::default(),
             deferred: None,
         }
     }
@@ -5460,10 +5566,10 @@ fn apply_attributes(globals: &Globals) -> &'static str {
 fn closure_slots(
     module: &CheckedModule,
     function: &CheckedFunction,
+    name: &str,
     count: usize,
     immediate: bool,
 ) -> (String, String) {
-    let name = function.qualified_name();
     if count == 0 || immediate {
         ("null".to_owned(), "null".to_owned())
     } else if !function.is_once
@@ -5487,11 +5593,11 @@ fn closure_slots(
 fn closure_descriptor_definition(
     module: &CheckedModule,
     function: &CheckedFunction,
+    name: &str,
     count: usize,
     immediate: bool,
 ) -> String {
-    let name = function.qualified_name();
-    let (clone, drop) = closure_slots(module, function, count, immediate);
+    let (clone, drop) = closure_slots(module, function, name, count, immediate);
     format!(
         "@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{count}, ptr {clone}, ptr {drop} }}\n\n"
     )
@@ -5507,7 +5613,7 @@ fn closure_wrappers(
     specializations: &mut Specializations,
 ) -> String {
     let mut output = String::new();
-    let name = function.qualified_name();
+    let name = globals.function_name(id).to_owned();
     let arity = function.parameters.len();
     let attributes = apply_attributes(globals);
     for count in function.capture_count..arity.max(function.capture_count + 1) {
@@ -5610,7 +5716,7 @@ fn closure_wrappers(
                 attributes,
             ));
             output.push_str(&closure_descriptor_definition(
-                module, function, count, immediate,
+                module, function, &name, count, immediate,
             ));
             continue;
         }
@@ -5735,7 +5841,7 @@ fn closure_wrappers(
             attributes,
         ));
         output.push_str(&closure_descriptor_definition(
-            module, function, count, immediate,
+            module, function, &name, count, immediate,
         ));
     }
     output
@@ -6052,10 +6158,11 @@ const DYN_DROP: &str = "define internal void @tz.dyn.drop(%tz.dyn %value) nounwi
 const DYN_CLONE: &str = "define internal %tz.dyn @tz.dyn.clone(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %copy\ncopy:\n  %data = extractvalue %tz.dyn %value, 0\n  %slot = getelementptr inbounds { ptr, ptr }, ptr %vtable, i32 0, i32 1\n  %clone = load ptr, ptr %slot\n  %new = call ptr %clone(ptr %data)\n  %result = insertvalue %tz.dyn %value, ptr %new, 0\n  ret %tz.dyn %result\nexit:\n  ret %tz.dyn %value\n}\n\n";
 
 /// The vtables whose slot functions the program emits, after their slot adapters and the drop
-/// and clone functions of their stored types (A14 D4), in `CheckedModule::vtables` order.
+/// and clone functions of their stored types (A14 D4), in deterministic canonical-type order.
 fn emit_dyn_tables(
     module: &CheckedModule,
     emitted: &[bool],
+    reached_vtables: Option<&BTreeSet<(crate::check::DynType, Type)>>,
     builtins: &mut Builtins,
     intrinsics: &mut BTreeSet<String>,
     globals: &mut Globals,
@@ -6066,16 +6173,27 @@ fn emit_dyn_tables(
     let mut drops = BTreeSet::new();
     let mut clones = BTreeSet::new();
     let mut tables = BTreeSet::new();
+    let mut ordered: Vec<(&crate::check::DynType, Type, &Vec<usize>, String)> = Vec::new();
     for ((key, ty), functions) in &module.vtables {
         if !functions.iter().all(|id| emitted[*id]) {
             continue;
         }
         // The convention variants of a stored type have one vtable, the first one's (A29).
-        let ty = &codegen_identity(ty);
-        if !tables.insert((key, ty.clone())) {
+        let id_ty = codegen_identity(ty);
+        if let Some(reached) = reached_vtables
+            && !reached.contains(&(key.clone(), id_ty.clone()))
+        {
             continue;
         }
-        let name = canonical_type(ty, module);
+        if !tables.insert((key, id_ty.clone())) {
+            continue;
+        }
+        let name = canonical_type(&id_ty, module);
+        ordered.push((key, id_ty, functions, name));
+    }
+    ordered.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.3.cmp(&b.3)));
+    for (key, ty, functions, name) in ordered {
+        let ty = &ty;
         // Any function of the module gives the helpers' emitters their context.
         let context = functions[0];
         macro_rules! emitter {
@@ -6134,12 +6252,7 @@ fn emit_dyn_tables(
         let layout = &module.dyn_layouts[key];
         let slots = functions
             .iter()
-            .map(|id| {
-                format!(
-                    "ptr @\"tz.dyn.slot.{}\"",
-                    module.functions[*id].qualified_name()
-                )
-            })
+            .map(|id| format!("ptr @\"tz.dyn.slot.{}\"", globals.function_name(*id)))
             .collect::<Vec<_>>()
             .join(", ");
         let clone = if key.copy {
@@ -6219,11 +6332,11 @@ fn dyn_adapter(
         .map(|(ty, value)| format!("{} {value}", adapter.ty(ty)))
         .collect::<Vec<_>>()
         .join(", ");
+    let emitted_name = adapter.globals.function_name(id).to_owned();
     let mut ty = function.signature.as_type().after_arguments(count);
     let mut value = adapter.value(format!(
-        "call {} @tz.fn.{}({direct})",
+        "call {} @tz.fn.{emitted_name}({direct})",
         adapter.ty(&ty),
-        function.qualified_name()
     ));
     for (argument_type, argument) in &values[count..] {
         (value, ty) = adapter.apply_value(&value, &ty, Some((argument_type, argument)), false);
@@ -6231,8 +6344,7 @@ fn dyn_adapter(
     let result = adapter.ty(&ty);
     adapter.instruction(format!("ret {result} {value}"));
     adapter.auxiliary(&format!(
-        "{result} @\"tz.dyn.slot.{}\"({})",
-        function.qualified_name(),
+        "{result} @\"tz.dyn.slot.{emitted_name}\"({})",
         parameters.join(", ")
     ))
 }
@@ -6404,16 +6516,24 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
     }
 }
 
-/// What a native executable or standalone WebAssembly module exposes: its entry and its exports.
-/// Every other public function is `internal`, so no code outside the program can reach it (PB03 D1, PB14).
+/// What a native executable or standalone WebAssembly module exposes: its entry and its exports,
+/// in deterministic order (entry first, then exports by external symbol name).
+/// Every other public function is `internal`, so no code outside the program can reach it (PB03 D1, PB14, PB28).
 fn executable_roots(module: &CheckedModule) -> Vec<usize> {
-    module
+    let mut roots = Vec::new();
+    if let Some(entry) = module.entry {
+        roots.push(entry);
+    }
+    let mut exported: Vec<usize> = module
         .functions
         .iter()
         .enumerate()
-        .filter(|(id, function)| function.exported || module.entry == Some(*id))
+        .filter(|(id, function)| function.exported && module.entry != Some(*id))
         .map(|(id, _)| id)
-        .collect()
+        .collect();
+    exported.sort_by(|&a, &b| module.functions[a].name.cmp(&module.functions[b].name));
+    roots.extend(exported);
+    roots
 }
 
 /// PB14: identifies large `internal` functions on WebAssembly whose callers aggregate enough
@@ -6970,25 +7090,704 @@ fn direct_references(
     }
 }
 
-/// Reachable functions, and those that directly read runner-only resources.
-fn close(module: &CheckedModule, mut pending: Vec<usize>) -> (BTreeSet<usize>, BTreeSet<usize>) {
-    let mut reachable = BTreeSet::new();
-    let mut restricted_functions = BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if reachable.insert(id) {
-            let mut restricted = Restricted::default();
-            references(
-                &module.functions[id].body,
-                module,
-                &mut pending,
-                &mut restricted,
-            );
-            if restricted.any() {
-                restricted_functions.insert(id);
+struct ReachPlan {
+    roots: Vec<usize>,
+    visit_order: Vec<usize>,
+    reachable: BTreeSet<usize>,
+    reached_vtables: BTreeSet<(crate::check::DynType, Type)>,
+}
+
+struct EmittedNames {
+    function_names: std::sync::Arc<[String]>,
+    order_pos: Vec<usize>,
+    static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
+}
+
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[derive(Default)]
+struct NameRenumber {
+    counters: BTreeMap<(String, String), usize>,
+    instance_ids: BTreeMap<(String, String, String, String), usize>,
+}
+
+impl NameRenumber {
+    fn next(&mut self, group: &str, key: &str) -> usize {
+        let entry = self
+            .counters
+            .entry((group.to_owned(), key.to_owned()))
+            .or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    fn normalize(&mut self, function: &CheckedFunction) -> String {
+        match function.module.as_str() {
+            "$lambda" if all_digits(&function.name) => {
+                format!("$lambda.{}", self.next("$lambda", ""))
+            }
+            "$once" if all_digits(&function.name) => {
+                format!("$once.{}", self.next("$once", ""))
+            }
+            "$builtin" => {
+                if let Some((prefix, serial)) = function.name.rsplit_once('.')
+                    && all_digits(serial)
+                {
+                    return format!("$builtin.{prefix}.{}", self.next("$builtin", prefix));
+                }
+                function.qualified_name()
+            }
+            "$case" => {
+                if let Some((prefix, serial)) = function.name.rsplit_once(".$mono.")
+                    && all_digits(serial)
+                {
+                    return format!("$case.{prefix}.$mono.{}", self.next("$case", prefix));
+                }
+                function.qualified_name()
+            }
+            "$intrinsic" => {
+                if let Some((prefix, serial)) = function.name.rsplit_once('.')
+                    && all_digits(serial)
+                {
+                    return format!("$intrinsic.{prefix}.{}", self.next("$intrinsic", prefix));
+                }
+                function.qualified_name()
+            }
+            _ => {
+                let (base, is_mono) = match function.name.rsplit_once(".$mono.") {
+                    Some((prefix, serial)) if all_digits(serial) => (prefix, true),
+                    _ => (function.name.as_str(), false),
+                };
+                let instance_parts = base
+                    .strip_prefix("$instance.default.")
+                    .map(|rest| ("$instance.default", rest))
+                    .or_else(|| {
+                        base.strip_prefix("$instance.")
+                            .map(|rest| ("$instance", rest))
+                    })
+                    .and_then(|(kind, rest)| {
+                        let (serial, method) = rest.split_once('.')?;
+                        all_digits(serial).then_some((kind, serial, method))
+                    });
+                if let Some((kind, orig_serial, method)) = instance_parts {
+                    let key = (
+                        function.module.clone(),
+                        kind.to_owned(),
+                        orig_serial.to_owned(),
+                        method.to_owned(),
+                    );
+                    let inst_serial = if let Some(&existing) = self.instance_ids.get(&key) {
+                        existing
+                    } else {
+                        let next = self.next(&function.module, &format!("{kind}.{method}"));
+                        self.instance_ids.insert(key, next);
+                        next
+                    };
+                    if is_mono {
+                        let mono_serial = self.next(
+                            &function.module,
+                            &format!("{kind}.{inst_serial}.{method}.$mono"),
+                        );
+                        format!(
+                            "{}.{kind}.{inst_serial}.{method}.$mono.{mono_serial}",
+                            function.module
+                        )
+                    } else {
+                        format!("{}.{kind}.{inst_serial}.{method}", function.module)
+                    }
+                } else if is_mono {
+                    let mono_serial = self.next(&function.module, &format!("{base}.$mono"));
+                    format!("{}.{base}.$mono.{mono_serial}", function.module)
+                } else {
+                    function.qualified_name()
+                }
             }
         }
     }
-    (reachable, restricted_functions)
+}
+
+fn collect_static_serials(
+    expression: &TypedExpr,
+    serials: &mut BTreeMap<usize, usize>,
+    next: &mut usize,
+) {
+    if let TypedExprKind::Static(id) = expression.kind {
+        serials.entry(id).or_insert_with(|| {
+            *next += 1;
+            *next
+        });
+    }
+    for child in expression.children() {
+        collect_static_serials(child, serials, next);
+    }
+}
+
+fn is_generated_serial_function(function: &CheckedFunction) -> bool {
+    matches!(
+        function.module.as_str(),
+        "$lambda" | "$once" | "$builtin" | "$case" | "$intrinsic"
+    ) || function.name.contains(".$mono.")
+        || function.name.starts_with("$instance.")
+}
+
+/// Deterministic emission order for pruned builds: ordinary declared functions stay in relative
+/// declaration order (which `package_summary::elide` preserves via `Vec::retain`, keeping
+/// definitions ahead of callers such as `$entry`), followed by generated functions in reachability
+/// `visit_order`.
+fn pruned_emit_order(module: &CheckedModule, visit_order: &[usize]) -> Vec<usize> {
+    let mut declared = Vec::new();
+    let mut generated = Vec::new();
+    for &id in visit_order {
+        if is_generated_serial_function(&module.functions[id]) {
+            generated.push(id);
+        } else {
+            declared.push(id);
+        }
+    }
+    declared.sort_unstable();
+    declared.extend(generated);
+    declared
+}
+
+/// Keeps original `CheckedFunction::qualified_name` and `static_id` for unpruned library builds
+/// (`roots == None`), where callers and tests match `CheckedModule` names directly against IR.
+fn build_passthrough_names(module: &CheckedModule, emitted: &[bool]) -> EmittedNames {
+    let function_names: Vec<String> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| {
+            if emitted[id] {
+                function.qualified_name()
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+    let order_pos: Vec<usize> = (0..module.functions.len())
+        .map(|id| if emitted[id] { id } else { usize::MAX })
+        .collect();
+    EmittedNames {
+        function_names: function_names.into(),
+        order_pos,
+        static_serials: std::sync::Arc::default(),
+    }
+}
+
+/// Stable ordering on `Type` matching `Type::Ord` while replacing synthesized anonymous union
+/// numeric IDs with their canonical names, so unreached bodies that synthesize extra anonymous
+/// unions never shift generic type definition order (PB28).
+fn cmp_type_stable(left: &Type, right: &Type, module: &CheckedModule) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let cmp_slice = |a: &[Type], b: &[Type]| -> Ordering {
+        for (x, y) in a.iter().zip(b.iter()) {
+            let ord = cmp_type_stable(x, y, module);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        a.len().cmp(&b.len())
+    };
+    match (left, right) {
+        (Type::Record(a, a_args), Type::Record(b, b_args)) => {
+            a.cmp(b).then_with(|| cmp_slice(a_args, b_args))
+        }
+        (Type::Union(a, a_args), Type::Union(b, b_args)) => {
+            let a_name = &module.unions[*a].name;
+            let b_name = &module.unions[*b].name;
+            let a_anon = a_name.starts_with("$anonymous.");
+            let b_anon = b_name.starts_with("$anonymous.");
+            let head = match (a_anon, b_anon) {
+                (true, true) => a_name.cmp(b_name),
+                (false, false) => a.cmp(b),
+                (false, true) => Ordering::Less,
+                (true, false) => Ordering::Greater,
+            };
+            head.then_with(|| cmp_slice(a_args, b_args))
+        }
+        (Type::Array(a), Type::Array(b))
+        | (Type::ArrayView(a), Type::ArrayView(b))
+        | (Type::List(a), Type::List(b))
+        | (Type::Vec(a), Type::Vec(b))
+        | (Type::Once(a), Type::Once(b))
+        | (Type::FnPtr(a), Type::FnPtr(b)) => cmp_type_stable(a, b, module),
+        (Type::FixedArray(a, al), Type::FixedArray(b, bl)) => {
+            cmp_type_stable(a, b, module).then_with(|| cmp_type_stable(al, bl, module))
+        }
+        (Type::Shared(a, ak), Type::Shared(b, bk)) => {
+            cmp_type_stable(a, b, module).then_with(|| ak.cmp(bk))
+        }
+        (Type::Reference(a, am), Type::Reference(b, bm)) => {
+            cmp_type_stable(a, b, module).then_with(|| am.cmp(bm))
+        }
+        (Type::Tuple(a), Type::Tuple(b)) => cmp_slice(a, b),
+        (Type::Function(ap, ar), Type::Function(bp, br)) => cmp_slice(&ap.types, &bp.types)
+            .then_with(|| ap.conventions.cmp(&bp.conventions))
+            .then_with(|| ap.pure.cmp(&bp.pure))
+            .then_with(|| cmp_type_stable(ar, br, module)),
+        _ => left.cmp(right),
+    }
+}
+
+fn build_emitted_names(module: &CheckedModule, visit_order: &[usize]) -> EmittedNames {
+    let mut function_names = vec![String::new(); module.functions.len()];
+    let mut order_pos = vec![usize::MAX; module.functions.len()];
+    let mut renumber = NameRenumber::default();
+    let mut static_serials = BTreeMap::new();
+    let mut next_static = 0usize;
+    #[cfg(debug_assertions)]
+    let mut unique = BTreeSet::new();
+    for (pos, &id) in visit_order.iter().enumerate() {
+        order_pos[id] = pos;
+        let name = renumber.normalize(&module.functions[id]);
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            unique.insert(name.clone()),
+            "duplicate emitted function name: {name}"
+        );
+        function_names[id] = name;
+        collect_static_serials(
+            &module.functions[id].body,
+            &mut static_serials,
+            &mut next_static,
+        );
+    }
+    EmittedNames {
+        function_names: function_names.into(),
+        order_pos,
+        static_serials: std::sync::Arc::new(static_serials),
+    }
+}
+
+fn visit_type_records_unions(ty: &Type, pending: &mut Vec<Type>) {
+    match ty {
+        // The convention variants of a type are one definition (A29); visit type arguments as well
+        // so phantom type parameters such as `DataChannel.Sender<'a>` stay defined (PB28).
+        Type::Record(_, arguments) | Type::Union(_, arguments) => {
+            pending.push(codegen_identity(ty));
+            arguments
+                .iter()
+                .for_each(|argument| visit_type_records_unions(argument, pending));
+        }
+        // A shared block stores its value, whose named types need definitions (C10).
+        Type::Array(ty)
+        | Type::ArrayView(ty)
+        | Type::List(ty)
+        | Type::Vec(ty)
+        | Type::Once(ty)
+        | Type::FixedArray(ty, _)
+        | Type::Shared(ty, _)
+        | Type::Reference(ty, _)
+        | Type::FnPtr(ty) => visit_type_records_unions(ty, pending),
+        Type::Tuple(types) => types
+            .iter()
+            .for_each(|ty| visit_type_records_unions(ty, pending)),
+        Type::Function(parameters, result) => {
+            parameters
+                .iter()
+                .for_each(|ty| visit_type_records_unions(ty, pending));
+            visit_type_records_unions(result, pending);
+        }
+        _ => {}
+    }
+}
+
+fn visit_expr_types(expression: &TypedExpr, visit: &mut impl FnMut(&Type)) {
+    visit(&expression.ty);
+    match &expression.kind {
+        TypedExprKind::Block { bindings, .. } => {
+            bindings.iter().for_each(|(binding, _)| visit(&binding.ty))
+        }
+        TypedExprKind::ForRange { local: bound, .. } => visit(&bound.ty),
+        TypedExprKind::ForEach {
+            owner,
+            local: bound,
+            ..
+        } => {
+            visit(&owner.ty);
+            visit(&bound.ty);
+        }
+        TypedExprKind::Match {
+            local: subject,
+            arms,
+            ..
+        } => {
+            visit(&subject.ty);
+            for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
+                for step in &alternative.steps {
+                    if let crate::check::PatternStep::Bind(bound, _) = step {
+                        visit(&bound.ty);
+                    }
+                }
+                alternative
+                    .bindings
+                    .iter()
+                    .for_each(|(binding, _)| visit(&binding.ty));
+            }
+        }
+        TypedExprKind::Lambda {
+            parameters,
+            captures,
+            ..
+        } => parameters
+            .iter()
+            .chain(captures)
+            .for_each(|local| visit(&local.ty)),
+        // An arm's item has a slot, also when its type is only in a borrowed channel (TZ04).
+        TypedExprKind::SelectWait(wait) => wait.arms.iter().for_each(|arm| visit(&arm.item)),
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+            instance.types.iter().for_each(&mut *visit)
+        }
+        TypedExprKind::CaseConstructor { args, .. } => args.iter().for_each(&mut *visit),
+        _ => {}
+    }
+    for child in expression.children() {
+        visit_expr_types(child, visit);
+    }
+}
+
+fn collect_function_types(function: &CheckedFunction, pending: &mut Vec<Type>) {
+    for ty in function
+        .signature
+        .parameters
+        .iter()
+        .chain([&function.signature.result])
+        .chain(function.parameters.iter().map(|parameter| &parameter.ty))
+    {
+        visit_type_records_unions(ty, pending);
+    }
+    visit_expr_types(&function.body, &mut |ty| {
+        visit_type_records_unions(ty, pending)
+    });
+}
+
+fn type_contains_dyn(ty: &Type) -> bool {
+    match ty {
+        Type::Dyn(_) => true,
+        Type::Record(_, args) | Type::Union(_, args) => args.iter().any(type_contains_dyn),
+        Type::Array(inner)
+        | Type::ArrayView(inner)
+        | Type::List(inner)
+        | Type::Vec(inner)
+        | Type::Once(inner)
+        | Type::FixedArray(inner, _)
+        | Type::Shared(inner, _)
+        | Type::Reference(inner, _)
+        | Type::FnPtr(inner) => type_contains_dyn(inner),
+        Type::Tuple(items) => items.iter().any(type_contains_dyn),
+        Type::Function(parameters, result) => {
+            parameters.iter().any(type_contains_dyn) || type_contains_dyn(result)
+        }
+        _ => false,
+    }
+}
+
+fn expr_contains_dyn(expression: &TypedExpr) -> bool {
+    let mut found = false;
+    visit_expr_types(expression, &mut |ty| {
+        if !found && type_contains_dyn(ty) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn emitted_uses_dyn(module: &CheckedModule, emitted: &[bool], named: &BTreeSet<Type>) -> bool {
+    if !module.uses_dyn {
+        return false;
+    }
+    for (id, record) in module.records.iter().enumerate() {
+        if record.parameters.is_empty()
+            && record.origin == ModuleOrigin::User
+            && record.com_methods_for.is_none()
+            && module
+                .types()
+                .record_fields(id, &[])
+                .iter()
+                .any(type_contains_dyn)
+        {
+            return true;
+        }
+    }
+    for (id, union) in module.unions.iter().enumerate() {
+        if union.parameters.is_empty()
+            && union.origin == ModuleOrigin::User
+            && module
+                .types()
+                .union_payloads(id, &[])
+                .into_iter()
+                .flatten()
+                .any(|ty| type_contains_dyn(&ty))
+        {
+            return true;
+        }
+    }
+    for ty in named {
+        let contains = match ty {
+            Type::Record(id, args) => module
+                .types()
+                .record_fields(*id, args)
+                .iter()
+                .any(type_contains_dyn),
+            Type::Union(id, args) => module
+                .types()
+                .union_payloads(*id, args)
+                .into_iter()
+                .flatten()
+                .any(|payload| type_contains_dyn(&payload)),
+            _ => false,
+        };
+        if contains {
+            return true;
+        }
+    }
+    module
+        .functions
+        .iter()
+        .zip(emitted)
+        .filter(|(_, emitted)| **emitted)
+        .any(|(function, _)| {
+            function
+                .signature
+                .parameters
+                .iter()
+                .chain([&function.signature.result])
+                .chain(function.parameters.iter().map(|parameter| &parameter.ty))
+                .any(type_contains_dyn)
+                || expr_contains_dyn(&function.body)
+        })
+}
+
+fn references_with_vtables(
+    expression: &TypedExpr,
+    module: &CheckedModule,
+    pending: &mut Vec<usize>,
+    vtables: &mut Vec<(crate::check::DynType, Type)>,
+    restricted: &mut Restricted,
+) {
+    match &expression.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::Closure(id, _) => {
+            pending.push(*id);
+        }
+        TypedExprKind::Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::DynOf =>
+        {
+            if let [ty, Type::Dyn(target)] = instance.types.as_slice() {
+                let key = target.vtable_key();
+                let id_ty = codegen_identity(ty);
+                if let Some(functions) = module.vtables.get(&(key.clone(), ty.clone())) {
+                    pending.extend(functions);
+                    vtables.push((key.clone(), id_ty.clone()));
+                }
+                if let Some(layout) = module.dyn_layouts.get(&key) {
+                    for upcast_target in &layout.upcasts {
+                        if let Some(functions) =
+                            module.vtables.get(&(upcast_target.clone(), ty.clone()))
+                        {
+                            pending.extend(functions);
+                            vtables.push((upcast_target.clone(), id_ty.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        TypedExprKind::Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::BenchNow =>
+        {
+            restricted.clock = true;
+        }
+        TypedExprKind::Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::AllocCounter =>
+        {
+            restricted.counter = true;
+        }
+        _ => {}
+    }
+    for child in expression.children() {
+        references_with_vtables(child, module, pending, vtables, restricted);
+    }
+}
+
+struct ClosedReach {
+    visit_order: Vec<usize>,
+    reachable: BTreeSet<usize>,
+    reached_vtables: BTreeSet<(crate::check::DynType, Type)>,
+    restricted_functions: BTreeSet<usize>,
+}
+
+/// Deterministic BFS reachability closure from `roots`. When `track_drops` is set (pruned
+/// executable/WASM/test/bench builds), only `user_drops` for types reached by emitted functions
+/// are pulled in, so unreached dependency bodies never introduce extra drop functions (PB28).
+fn close_ordered(
+    module: &CheckedModule,
+    roots: &[usize],
+    benches: bool,
+    track_drops: bool,
+) -> ClosedReach {
+    let mut identity_drop_map: BTreeMap<Type, usize> = BTreeMap::new();
+    if track_drops {
+        for (ty, &drop) in &module.user_drops {
+            if !benches && module.bench_drops.contains(&drop) {
+                continue;
+            }
+            identity_drop_map
+                .entry(codegen_identity(ty))
+                .or_insert(drop);
+        }
+    }
+    let mut visit_order = Vec::new();
+    let mut reachable = BTreeSet::new();
+    let mut reached_vtables = BTreeSet::new();
+    let mut restricted_functions = BTreeSet::new();
+    let mut seen_drop_types = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    for &root in roots {
+        if reachable.insert(root) {
+            queue.push_back(root);
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        visit_order.push(id);
+        let mut callees = Vec::new();
+        let mut vtables = Vec::new();
+        let mut restricted = Restricted::default();
+        references_with_vtables(
+            &module.functions[id].body,
+            module,
+            &mut callees,
+            &mut vtables,
+            &mut restricted,
+        );
+        if restricted.any() {
+            restricted_functions.insert(id);
+        }
+        if track_drops && !identity_drop_map.is_empty() {
+            let mut type_pending = Vec::new();
+            collect_function_types(&module.functions[id], &mut type_pending);
+            for (_, vtable_ty) in &vtables {
+                visit_type_records_unions(vtable_ty, &mut type_pending);
+            }
+            let mut found_drops: Vec<(String, usize)> = Vec::new();
+            while let Some(ty) = type_pending.pop() {
+                if !seen_drop_types.insert(ty.clone()) {
+                    continue;
+                }
+                if let Some(&drop_id) = identity_drop_map.get(&ty) {
+                    found_drops.push((canonical_type(&ty, module), drop_id));
+                }
+                let nested: Vec<Type> = match &ty {
+                    Type::Record(record_id, arguments) => {
+                        module.types().record_fields(*record_id, arguments)
+                    }
+                    Type::Union(union_id, arguments) => module
+                        .types()
+                        .union_payloads(*union_id, arguments)
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for field_ty in nested {
+                    visit_type_records_unions(&field_ty, &mut type_pending);
+                }
+            }
+            found_drops.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, drop_id) in found_drops {
+                callees.push(drop_id);
+            }
+        }
+        for entry in vtables {
+            reached_vtables.insert(entry);
+        }
+        for callee in callees {
+            if reachable.insert(callee) {
+                queue.push_back(callee);
+            }
+        }
+    }
+    ClosedReach {
+        visit_order,
+        reachable,
+        reached_vtables,
+        restricted_functions,
+    }
+}
+
+fn program_reach_plan(module: &CheckedModule, roots: Option<&[usize]>, benches: bool) -> ReachPlan {
+    let objc_imps = module.objc.exported_implementations();
+    if let Some(roots) = roots {
+        let all_roots: Vec<usize> = roots.iter().chain(&objc_imps).copied().collect();
+        let closed = close_ordered(module, &all_roots, benches, true);
+        return ReachPlan {
+            roots: all_roots,
+            visit_order: closed.visit_order,
+            reachable: closed.reachable,
+            reached_vtables: closed.reached_vtables,
+        };
+    }
+    let implicit: Vec<usize> = module
+        .user_drops
+        .values()
+        .copied()
+        .filter(|drop| benches || !module.bench_drops.contains(drop))
+        .chain(objc_imps)
+        .collect();
+    let mut candidates: Vec<usize> = Vec::new();
+    if let Some(entry) = module.entry {
+        candidates.push(entry);
+    }
+    let mut exported: Vec<usize> = module
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(id, function)| function.exported && module.entry != Some(*id))
+        .map(|(id, _)| id)
+        .collect();
+    exported.sort_by(|&a, &b| module.functions[a].name.cmp(&module.functions[b].name));
+    candidates.extend(exported);
+    candidates.extend(
+        module
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(id, function)| {
+                module.entry != Some(*id)
+                    && !function.exported
+                    && function.origin.module == ModuleOrigin::User
+                    && function.origin.test.is_none()
+                    && function.origin.parent.is_none()
+                    && function.visibility == crate::syntax::Visibility::Public
+                    && !matches!(function.body.kind, TypedExprKind::HostCall(..))
+            })
+            .map(|(id, _)| id),
+    );
+    let all_roots: Vec<usize> = candidates.iter().chain(&implicit).copied().collect();
+    let closed = close_ordered(module, &all_roots, benches, false);
+    if closed.restricted_functions.is_empty() {
+        return ReachPlan {
+            roots: all_roots,
+            visit_order: closed.visit_order,
+            reachable: closed.reachable,
+            reached_vtables: closed.reached_vtables,
+        };
+    }
+    let reaching = reaching(module, &closed.reachable, &closed.restricted_functions);
+    let filtered_roots: Vec<usize> = candidates
+        .into_iter()
+        .filter(|id| {
+            !reaching.contains(id) || module.functions[*id].exported || module.entry == Some(*id)
+        })
+        .chain(implicit)
+        .collect();
+    let closed = close_ordered(module, &filtered_roots, benches, false);
+    ReachPlan {
+        roots: filtered_roots,
+        visit_order: closed.visit_order,
+        reachable: closed.reachable,
+        reached_vtables: closed.reached_vtables,
+    }
 }
 
 /// `reachable_functions` with its roots. Without explicit roots, the roots are the public user
@@ -7001,49 +7800,8 @@ fn program_reach(
     roots: Option<&[usize]>,
     benches: bool,
 ) -> (Vec<usize>, BTreeSet<usize>) {
-    // Drop glue calls the user drops without a reference in any body, and `@tz.objc.register_classes`
-    // registers every `extern class export` implementation in libraries, tests, benches and executables.
-    let objc_imps = module.objc.exported_implementations();
-    let implicit: Vec<usize> = module
-        .user_drops
-        .values()
-        .copied()
-        .filter(|drop| benches || !module.bench_drops.contains(drop))
-        .chain(objc_imps)
-        .collect();
-    if let Some(roots) = roots {
-        let roots: Vec<usize> = roots.iter().chain(&implicit).copied().collect();
-        return (roots.clone(), close(module, roots).0);
-    }
-    let candidates: Vec<usize> = module
-        .functions
-        .iter()
-        .enumerate()
-        .filter(|(id, function)| {
-            (function.origin.module == ModuleOrigin::User
-                && function.origin.test.is_none()
-                && function.origin.parent.is_none()
-                && function.visibility == crate::syntax::Visibility::Public)
-                && !matches!(function.body.kind, TypedExprKind::HostCall(..))
-                || function.exported
-                || module.entry == Some(*id)
-        })
-        .map(|(id, _)| id)
-        .collect();
-    let roots: Vec<usize> = candidates.iter().chain(&implicit).copied().collect();
-    let (reachable, restricted_functions) = close(module, roots.clone());
-    if restricted_functions.is_empty() {
-        return (roots, reachable);
-    }
-    let reaching = reaching(module, &reachable, &restricted_functions);
-    let roots: Vec<usize> = candidates
-        .into_iter()
-        .filter(|id| {
-            !reaching.contains(id) || module.functions[*id].exported || module.entry == Some(*id)
-        })
-        .chain(implicit)
-        .collect();
-    (roots.clone(), close(module, roots).0)
+    let plan = program_reach_plan(module, roots, benches);
+    (plan.roots, plan.reachable)
 }
 
 /// The functions of `reachable` from which one of `targets` is reachable, `targets` included.
@@ -7217,89 +7975,21 @@ fn restricted_use(
 
 /// Record and union types, generic instances included, reachable from
 /// user-origin type declarations and emitted functions, including those
-/// nested in other types' fields and payloads, in deterministic order.
+/// nested in other types' fields, payloads, and phantom type arguments,
+/// in deterministic order.
 fn named_types(module: &CheckedModule, emitted: &[bool]) -> BTreeSet<Type> {
-    fn visit(ty: &Type, pending: &mut Vec<Type>) {
-        match ty {
-            // The convention variants of a type are one definition (A29).
-            Type::Record(..) | Type::Union(..) => pending.push(codegen_identity(ty)),
-            // A shared block stores its value, whose named types need definitions (C10).
-            Type::Array(ty)
-            | Type::List(ty)
-            | Type::Vec(ty)
-            | Type::Once(ty)
-            | Type::FixedArray(ty, _)
-            | Type::Shared(ty, _)
-            | Type::Reference(ty, _) => visit(ty, pending),
-            Type::Tuple(types) => types.iter().for_each(|ty| visit(ty, pending)),
-            Type::Function(parameters, result) => {
-                parameters.iter().for_each(|ty| visit(ty, pending));
-                visit(result, pending);
-            }
-            _ => {}
-        }
-    }
-    fn walk(expression: &TypedExpr, pending: &mut Vec<Type>) {
-        visit(&expression.ty, pending);
-        let mut local = |local: &Local| visit(&local.ty, pending);
-        match &expression.kind {
-            TypedExprKind::Block { bindings, .. } => {
-                bindings.iter().for_each(|(binding, _)| local(binding))
-            }
-            TypedExprKind::ForRange { local: bound, .. } => local(bound),
-            TypedExprKind::ForEach {
-                owner,
-                local: bound,
-                ..
-            } => {
-                local(owner);
-                local(bound);
-            }
-            TypedExprKind::Match {
-                local: subject,
-                arms,
-                ..
-            } => {
-                local(subject);
-                for alternative in arms.iter().flat_map(|arm| &arm.alternatives) {
-                    for step in &alternative.steps {
-                        if let crate::check::PatternStep::Bind(bound, _) = step {
-                            local(bound);
-                        }
-                    }
-                    alternative
-                        .bindings
-                        .iter()
-                        .for_each(|(binding, _)| local(binding));
-                }
-            }
-            TypedExprKind::Lambda {
-                parameters,
-                captures,
-                ..
-            } => parameters.iter().chain(captures).for_each(local),
-            // An arm's item has a slot, also when its type is only in a borrowed channel (TZ04).
-            TypedExprKind::SelectWait(wait) => {
-                wait.arms.iter().for_each(|arm| visit(&arm.item, pending))
-            }
-            _ => {}
-        }
-        for child in expression.children() {
-            walk(child, pending);
-        }
-    }
     let mut pending = Vec::new();
     for (id, record) in module.records.iter().enumerate() {
         if record.parameters.is_empty() && record.origin == ModuleOrigin::User {
             for ty in module.types().record_fields(id, &[]) {
-                visit(&ty, &mut pending);
+                visit_type_records_unions(&ty, &mut pending);
             }
         }
     }
     for (id, union) in module.unions.iter().enumerate() {
         if union.parameters.is_empty() && union.origin == ModuleOrigin::User {
             for ty in module.types().union_payloads(id, &[]).into_iter().flatten() {
-                visit(&ty, &mut pending);
+                visit_type_records_unions(&ty, &mut pending);
             }
         }
     }
@@ -7309,16 +7999,7 @@ fn named_types(module: &CheckedModule, emitted: &[bool]) -> BTreeSet<Type> {
         .zip(emitted)
         .filter(|(_, emitted)| **emitted)
     {
-        for ty in function
-            .signature
-            .parameters
-            .iter()
-            .chain([&function.signature.result])
-            .chain(function.parameters.iter().map(|parameter| &parameter.ty))
-        {
-            visit(ty, &mut pending);
-        }
-        walk(&function.body, &mut pending);
+        collect_function_types(function, &mut pending);
     }
     let mut instances = BTreeSet::new();
     while let Some(ty) = pending.pop() {
@@ -7333,7 +8014,9 @@ fn named_types(module: &CheckedModule, emitted: &[bool]) -> BTreeSet<Type> {
             _ => unreachable!("only record and union types are pending"),
         };
         if instances.insert(ty) {
-            nested.iter().for_each(|ty| visit(ty, &mut pending));
+            nested
+                .iter()
+                .for_each(|ty| visit_type_records_unions(ty, &mut pending));
         }
     }
     instances
@@ -7547,6 +8230,115 @@ pub fn uses_objc_blocks(module: &CheckedModule) -> bool {
         }
         false
     })
+}
+
+/// PB28: whole-program code-generation traits that depend on every function body (not only reached
+/// ones) across `driver` and `llvm`, computed in a single reachability pass. A reduced build is
+/// accepted only when these bits match the full analysis.
+pub(crate) fn program_build_flags(module: &CheckedModule) -> u32 {
+    const BIT_SPAWNS: u32 = 1 << 0;
+    const BIT_PARALLEL: u32 = 1 << 1;
+    const BIT_WAITS: u32 = 1 << 2;
+    const BIT_TZROUTINE: u32 = 1 << 3;
+    const BIT_MAIN_THREAD: u32 = 1 << 4;
+    const BIT_AUTORELEASE_POOL: u32 = 1 << 5;
+    const BIT_WEAK_REFS: u32 = 1 << 6;
+    const BIT_OBJC_BLOCKS: u32 = 1 << 7;
+    const BIT_ANCHOR: u32 = 1 << 8;
+    const BIT_NET: u32 = 1 << 9;
+    const BIT_DOMAIN: u32 = 1 << 10;
+    const BIT_CPU: u32 = 1 << 11;
+    const BIT_HOST_ABI: u32 = 1 << 12;
+
+    let mut bits = 0u32;
+    let reachable_with_benches = reachable_functions(module, None, true);
+    let has_objc_block_type = module
+        .records
+        .iter()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Block");
+    let types = module.types();
+    let mut stack = Vec::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if function.origin.cpu != 0 {
+            bits |= BIT_CPU;
+        }
+        if !(function.origin.module == ModuleOrigin::User || reachable_with_benches.contains(&id)) {
+            continue;
+        }
+        if has_objc_block_type
+            && (bits & BIT_OBJC_BLOCKS) == 0
+            && function
+                .signature
+                .parameters
+                .iter()
+                .chain(std::iter::once(&function.signature.result))
+                .any(|ty| ty.holds_objc_block(&types))
+        {
+            bits |= BIT_OBJC_BLOCKS;
+        }
+        stack.push(&function.body);
+        while let Some(expr) = stack.pop() {
+            if has_objc_block_type
+                && (bits & BIT_OBJC_BLOCKS) == 0
+                && expr.ty.holds_objc_block(&types)
+            {
+                bits |= BIT_OBJC_BLOCKS;
+            }
+            match &expr.kind {
+                TypedExprKind::RoutineGo(_) => {
+                    bits |= BIT_SPAWNS | BIT_WAITS | BIT_TZROUTINE;
+                }
+                TypedExprKind::SelectWait(_) => {
+                    bits |= BIT_WAITS | BIT_TZROUTINE;
+                }
+                TypedExprKind::Parallel(operation, _) => {
+                    if operation.spawns() {
+                        bits |= BIT_SPAWNS | BIT_WAITS | BIT_TZROUTINE;
+                    } else if !operation.is_scope() {
+                        bits |= BIT_PARALLEL;
+                    }
+                }
+                TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                    let builtin = instance.builtin;
+                    if builtin.spawns() {
+                        bits |= BIT_SPAWNS | BIT_WAITS | BIT_TZROUTINE;
+                    }
+                    if builtin.is_channel() {
+                        bits |= BIT_WAITS | BIT_TZROUTINE;
+                    }
+                    if (builtin.is_timer() && builtin.length_nanoseconds().is_none())
+                        || builtin.is_wait()
+                    {
+                        bits |= BIT_TZROUTINE;
+                    }
+                    if builtin.is_main_thread() {
+                        bits |= BIT_MAIN_THREAD;
+                    }
+                    if builtin == Builtin::ObjcWithAutoreleasePool {
+                        bits |= BIT_AUTORELEASE_POOL;
+                    }
+                    if matches!(builtin, Builtin::ObjcWeak | Builtin::ObjcCopyWeak) {
+                        bits |= BIT_WEAK_REFS;
+                    }
+                    if builtin.is_anchor() {
+                        bits |= BIT_ANCHOR;
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(expr.children());
+        }
+    }
+    if reaches_net(module) {
+        bits |= BIT_NET;
+    }
+    if !crate::check::domain_calls(module).is_empty() {
+        bits |= BIT_DOMAIN;
+    }
+    if host_abi::uses_host_abi(module) {
+        bits |= BIT_HOST_ABI;
+    }
+    bits
 }
 
 /// W23: whether the program reaches any `Anchor` builtin.
@@ -7770,12 +8562,22 @@ fn numeric_kind(ty: &Type) -> u16 {
     }
 }
 
-fn export_wrapper(function: &CheckedFunction, module: &CheckedModule) -> String {
-    named_wrapper(function, module, &format!("tz_{}", function.name))
+fn export_wrapper(function: &CheckedFunction, target_name: &str, module: &CheckedModule) -> String {
+    named_wrapper(
+        function,
+        target_name,
+        module,
+        &format!("tz_{}", function.name),
+    )
 }
 
 /// The C-ABI wrapper `symbol` of a function with scalar parameters and result.
-fn named_wrapper(function: &CheckedFunction, module: &CheckedModule, symbol: &str) -> String {
+fn named_wrapper(
+    function: &CheckedFunction,
+    target_name: &str,
+    module: &CheckedModule,
+    symbol: &str,
+) -> String {
     let parameters = function
         .signature
         .parameters
@@ -7811,9 +8613,8 @@ fn named_wrapper(function: &CheckedFunction, module: &CheckedModule, symbol: &st
     }
     let _ = writeln!(
         output,
-        "  %result = call {} @tz.fn.{}({})",
+        "  %result = call {} @tz.fn.{target_name}({})",
         llvm_type(result, module),
-        function.qualified_name(),
         arguments.join(", ")
     );
     match result {
@@ -8202,6 +9003,8 @@ fn emit_typed_builtin(
         tzroutine: shared_globals.tzroutine,
         blocking_externs: shared_globals.blocking_externs,
         user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
+        function_names: std::sync::Arc::clone(&shared_globals.function_names),
+        static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
         // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
         // dropped object) records it in the program's one table, which comes back below.
         objc: if separate {
@@ -8579,13 +9382,13 @@ fn test_builtin(
 /// during `main` before it returns the exit code.
 fn console_def_main(
     module: &CheckedModule,
+    entry_name: &str,
     uses_args: bool,
     spawns: bool,
     mark_main_done: bool,
     main_thread_boundary: bool,
     objc_pool: bool,
 ) -> String {
-    let main = &module.functions[module.entry.unwrap()];
     let mut body = String::new();
     if uses_args {
         body.push_str("  call void @tsuzuri_os_set_args(i32 %argc, ptr %argv)\n");
@@ -8629,8 +9432,7 @@ fn console_def_main(
     };
     let _ = write!(
         output,
-        "define i32 @main({parameters}) {{\nentry:\n{enter}{body}{push}  %code = call i32 @tz.fn.{}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
-        main.qualified_name()
+        "define i32 @main({parameters}) {{\nentry:\n{enter}{body}{push}  %code = call i32 @tz.fn.{entry_name}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
     );
     if spawns {
         output.push_str(TZROUTINE_SCOPE_DECLARATIONS);
@@ -8648,8 +9450,12 @@ const TZROUTINE_SCOPE_DECLARATIONS: &str =
 /// The `tsuzuri_main` that a host calls to run a `def main` from a library or a WASM
 /// module. A WASI module reads its arguments in `src/runtime/arguments.c`, which replaces the
 /// weak empty `tsuzuri_arguments` here; other hosts pass none.
-fn library_def_main(module: &CheckedModule, wasm: bool, main_thread_check: bool) -> String {
-    let main = &module.functions[module.entry.unwrap()];
+fn library_def_main(
+    module: &CheckedModule,
+    entry_name: &str,
+    wasm: bool,
+    main_thread_check: bool,
+) -> String {
     let mut output = String::new();
     let mut body = String::new();
     if main_thread_check {
@@ -8675,8 +9481,7 @@ fn library_def_main(module: &CheckedModule, wasm: bool, main_thread_check: bool)
     };
     let _ = write!(
         output,
-        "define i32 @tsuzuri_main() {{\nentry:\n{body}  %code = call i32 @tz.fn.{}({argument})\n  ret i32 %code\n}}\n",
-        main.qualified_name()
+        "define i32 @tsuzuri_main() {{\nentry:\n{body}  %code = call i32 @tz.fn.{entry_name}({argument})\n  ret i32 %code\n}}\n",
     );
     output
 }
@@ -8688,6 +9493,7 @@ fn library_def_main(module: &CheckedModule, wasm: bool, main_thread_check: bool)
 /// `dealloc` of the pop makes is not one after `main`.
 fn console_main(
     module: &CheckedModule,
+    entry_name: &str,
     uses_args: bool,
     spawns: bool,
     mark_main_done: bool,
@@ -8707,6 +9513,7 @@ fn console_main(
     if main_entry(module) {
         return console_def_main(
             module,
+            entry_name,
             uses_args,
             spawns,
             mark_main_done,
@@ -8745,9 +9552,8 @@ fn console_main(
     };
     let _ = writeln!(
         output,
-        "define i32 @main() {{\nentry:\n{enter}{push}  %result = call {} @tz.fn.{}()",
+        "define i32 @main() {{\nentry:\n{enter}{push}  %result = call {} @tz.fn.{entry_name}()",
         llvm_type(ty, module),
-        main.qualified_name()
     );
     if main_thread_boundary {
         output.push_str(mainthread::MAIN_THREAD_BOUNDARY_DONE_CALL);

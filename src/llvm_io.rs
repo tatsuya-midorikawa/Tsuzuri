@@ -9,7 +9,7 @@ pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
     let result_type = emitter.ty(&main.signature.result);
     let action = emitter.value(format!(
         "call {result_type} @tz.fn.{}()",
-        main.qualified_name()
+        emitter.globals.function_name(emitter.function_id)
     ));
     let work = emitter.value(format!("extractvalue {result_type} {action}, 0"));
     let (code, environment) = emitter.closure_parts(&work);

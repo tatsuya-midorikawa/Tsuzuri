@@ -16,12 +16,23 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .as_ref()
             .is_some_and(|report| report.covers(function));
         let native_windows = !globals.wasm && crate::target::current_platform().windows();
+        let symbol = format!(
+            "@tz.fn.{}",
+            globals
+                .function_names
+                .get(function_id)
+                .filter(|name| !name.is_empty())
+                .map_or_else(
+                    || std::borrow::Cow::Owned(function.qualified_name()),
+                    |name| std::borrow::Cow::Borrowed(name.as_str()),
+                )
+        );
         Self {
             module,
             function,
             function_id,
             native_windows,
-            symbol: format!("@tz.fn.{}", function.qualified_name()),
+            symbol,
             specializations,
             known_closures: BTreeMap::new(),
             // An owned function's environment outlives each call (B07).
@@ -115,9 +126,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             self.note_copies = !self.symbol.starts_with("@tz.specialized.");
         }
-        self.debug_scope =
-            self.globals
-                .debug_subprogram(self.module, self.function, &self.symbol, false);
+        self.debug_scope = self.globals.debug_subprogram(
+            self.module,
+            self.function,
+            self.function_id,
+            &self.symbol,
+            false,
+        );
         self.single_use = call_specialization::single_use_locals(&self.function.body);
         self.last_uses = last_use::LastUses::analyze(self.function, self.module);
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
@@ -798,7 +813,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .collect();
         let call = self.value(format!(
             "musttail call {result} @tz.fn.{}({})",
-            target.qualified_name(),
+            self.globals.function_name(id),
             passed.join(", ")
         ));
         self.instruction(format!("ret {result} {call}"));
@@ -1072,14 +1087,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn static_operand(&mut self, id: usize) -> String {
         let value = &self.module.statics[&id].value;
         self.globals.record_static(id, self.module);
+        let serial = self.globals.static_serial(id);
         match (&value.ty, &value.kind) {
             (Type::Array(_), TypedExprKind::Array(elements)) if elements.is_empty() => {
                 "zeroinitializer".into()
             }
             (Type::Array(_), TypedExprKind::Array(elements)) => {
-                format!("{{ ptr @tz.static.{id}.data, i64 {} }}", elements.len())
+                format!("{{ ptr @tz.static.{serial}.data, i64 {} }}", elements.len())
             }
-            _ => format!("@tz.static.{id}"),
+            _ => format!("@tz.static.{serial}"),
         }
     }
 
@@ -2041,7 +2057,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.instruction(format!(
             "call {} @tz.fn.{}(ptr {slot})",
             llvm_type(&function.signature.result, module),
-            function.qualified_name()
+            self.globals.function_name(id)
         ));
         self.value(format!("load {}, ptr {slot}", self.ty(ty)))
     }
@@ -2543,7 +2559,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         count: usize,
         environment: &str,
     ) -> String {
-        let name = self.module.functions[id].qualified_name();
+        let name = self.globals.function_name(id);
         let value = self.value(format!(
             "insertvalue %tz.closure zeroinitializer, ptr @tz.desc.{name}.{count}, 0"
         ));
@@ -2590,7 +2606,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // The lowering turns every lambda into a `Closure` of its lifted function; anything else
         // would still run through the adapter it points to.
         let start = if let TypedExprKind::Closure(id, captures) = &task.kind {
-            let name = self.module.functions[*id].qualified_name();
+            let name = self.globals.function_name(*id);
             let count = captures.len();
             self.intrinsics.insert(format!(
                 "define internal void @tz.tzroutine.start.{name}.{count}(ptr %env) {{\nentry:\n  %unit = call i8 @tz.apply.{name}.{count}(ptr %env)\n  ret void\n}}\n"
@@ -2869,10 +2885,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 unreachable!("validate_callbacks checked FnPtr.of argument");
             };
             self.globals.callbacks.insert(id);
-            return format!(
-                "@tz.callback.{}",
-                self.module.functions[id].qualified_name()
-            );
+            return format!("@tz.callback.{}", self.globals.function_name(id));
         }
         // A16: a direct `FixedArray.init f` fills the array in place, calling a known `f` directly.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
@@ -2979,7 +2992,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
                 let symbol = if callbacks.is_empty() {
-                    format!("@tz.fn.{}", function.qualified_name())
+                    format!("@tz.fn.{}", self.globals.function_name(id))
                 } else if let Some(symbol) = self.specializations.request_symbol(
                     self.globals,
                     Specialization {
@@ -2991,7 +3004,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     symbol
                 } else {
                     callbacks.clear();
-                    format!("@tz.fn.{}", function.qualified_name())
+                    format!("@tz.fn.{}", self.globals.function_name(id))
                 };
                 Some((symbol, function.signature.clone(), callbacks))
             }
@@ -3149,7 +3162,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> Option<BorrowedCall> {
         let function = &self.module.functions[target.function];
         let symbol = if target.bound == 0 {
-            format!("@tz.fn.{}", function.qualified_name())
+            format!("@tz.fn.{}", self.globals.function_name(target.function))
         } else {
             self.specializations.request_symbol(
                 self.globals,

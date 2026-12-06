@@ -995,7 +995,7 @@ impl FunctionEmitter<'_, '_> {
         let inv_ptr = self.value(format!(
             "getelementptr inbounds <{{ ptr, i32, i32, ptr, ptr, i64 }}>, ptr {lit}, i32 0, i32 3"
         ));
-        let qname = self.module.functions[id].qualified_name();
+        let qname = self.globals.function_name(id).to_owned();
         self.instruction(format!(
             "store ptr @tz.callback.objc-block.{qname}, ptr {inv_ptr}, align 8"
         ));
@@ -1335,7 +1335,9 @@ pub(super) fn emit_exported_classes(
                 specializations,
             );
             let imp_sym = format!("@tz.callback.objc-imp.{rt}.{}", member.name);
-            output.push_str(&debug::wrapper(wrapper, module, imp_fn, &imp_sym, globals));
+            output.push_str(&debug::wrapper(
+                wrapper, module, imp_fn, imp_id, &imp_sym, globals,
+            ));
 
             let enc_params = if m_params.is_empty() {
                 vec![Type::Unit]

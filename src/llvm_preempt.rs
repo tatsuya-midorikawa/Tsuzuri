@@ -112,7 +112,10 @@ fn preemptible(name: &str, exports: &BTreeSet<String>) -> bool {
 /// The symbols of the functions whose cycles the IR may not show: a function in a cycle of the
 /// functions and lambdas that the source names (recursion, also through a closure), and a `dyn`
 /// dispatcher, whose calls go through a table.
-pub(super) fn opaque_functions(module: &CheckedModule) -> BTreeSet<String> {
+pub(super) fn opaque_functions(
+    module: &CheckedModule,
+    function_names: &[String],
+) -> BTreeSet<String> {
     fn named(expression: &TypedExpr, found: &mut BTreeSet<usize>) {
         match &expression.kind {
             TypedExprKind::Function(FunctionRef::User(id))
@@ -149,7 +152,10 @@ pub(super) fn opaque_functions(module: &CheckedModule) -> BTreeSet<String> {
     }
     opaque
         .into_iter()
-        .map(|id| format!("@tz.fn.{}", module.functions[id].qualified_name()))
+        .filter_map(|id| {
+            let name = function_names.get(id).map(String::as_str).unwrap_or("");
+            (!name.is_empty()).then(|| format!("@tz.fn.{name}"))
+        })
         .collect()
 }
 

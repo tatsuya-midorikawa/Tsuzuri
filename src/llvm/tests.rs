@@ -2049,4 +2049,339 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
         with_wasm_gpu_host_in_place(&mut text, true, names(plain).as_mut());
         assert_eq!(text, plain);
     }
+
+    #[test]
+    fn pb28_unreached_functions_do_not_change_emitted_ir() {
+        // PB28 Phase 1: adding unreached functions that specialize generics, lift lambdas,
+        // instantiate type classes, reference static constants, use anonymous unions, or drop
+        // user Drop types must leave the emitted IR of native executables, standalone WASM
+        // modules, and test runners byte-for-byte identical across debug and trap-info modes.
+        let kept_lib = "\
+record Pair<'a, 'b> { left: 'a, right: 'b }
+
+record Guard { id: i64 }
+
+instance Drop<Guard> {
+    fn drop _g = ()
+}
+
+record UnusedGuard<'a> { value: 'a }
+
+instance Drop<UnusedGuard<'a>> {
+    fn drop _g = ()
+}
+
+const Base: [i64] = [3, 5, 8]
+
+def id :: 'a -> 'a = \\x -> x
+
+def compute :: i64 -> i64 = \\n ->
+    let f = \\k -> k + Base[1]
+    let pair = Pair { left: id (f n), right: id \"ok\" }
+    let g = Guard { id: pair.left }
+    g.id + String.length pair.right
+";
+        let unreached_extra = "\
+def dead_one :: i64 -> i64 = \\x ->
+    let bump = \\v -> v * 7 + Base[0]
+    let u: (i64 | string) = if x > 0 then bump x else \"zero\"
+    let dg = UnusedGuard { value: Pair { left: x, right: true } }
+    let _ = id true
+    let _ = id [1i64, 2i64]
+    let len = match u with
+        | :? i64 as n -> n
+        | :? string as s -> String.length s
+    len + dg.value.left
+
+def dead_two :: string -> string = \\s ->
+    let wrap = \\t -> id t + \"!\"
+    wrap s
+";
+        let main_source = "\
+def main :: unit -> i32 = \\() ->
+    do! IO.writeln (to_string (Lib.compute 4))
+    0
+
+export def entry_val :: i64 -> i64 = \\n -> Lib.compute n
+
+test \"checks compute\" =
+    assert (Lib.compute 4 == 11)
+";
+        let reduced_lib = format!("{kept_lib}\n");
+        let full_lib = format!("{kept_lib}\n{unreached_extra}");
+        let reduced_sources = [("Main.tz", main_source), ("Lib.tz", reduced_lib.as_str())];
+        let full_sources = [("Main.tz", main_source), ("Lib.tz", full_lib.as_str())];
+        let reduced = crate::analyze_modules(&reduced_sources).unwrap();
+        let full = crate::analyze_modules(&full_sources).unwrap();
+        fn make_traps<'a>(sources: &[(&'a str, &'a str)]) -> Vec<TrapSource<'a>> {
+            sources
+                .iter()
+                .map(|&(path, text)| TrapSource { path, text })
+                .chain(
+                    crate::stdlib::sources_for(sources.iter().map(|(_, text)| *text))
+                        .into_iter()
+                        .map(|(path, text)| TrapSource { path, text }),
+                )
+                .collect()
+        }
+        let reduced_traps = make_traps(&reduced_sources);
+        let full_traps = make_traps(&full_sources);
+
+        let native_opts = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        for debug in [None, Some(false), Some(true)] {
+            for trap_info in [false, true] {
+                for suppress in [false, true] {
+                    let a = emit_native_build_with_inlining(
+                        &reduced,
+                        native_opts,
+                        &reduced_traps,
+                        debug,
+                        trap_info,
+                        suppress,
+                        &|_| TrapNumbering::Dense,
+                    )
+                    .unwrap()
+                    .0;
+                    let b = emit_native_build_with_inlining(
+                        &full,
+                        native_opts,
+                        &full_traps,
+                        debug,
+                        trap_info,
+                        suppress,
+                        &|_| TrapNumbering::Dense,
+                    )
+                    .unwrap()
+                    .0;
+                    assert_eq!(
+                        a.ir, b.ir,
+                        "native executable IR differed (debug={debug:?}, trap_info={trap_info}, suppress={suppress})"
+                    );
+                    assert_eq!(a.trap_sites, b.trap_sites);
+                }
+            }
+        }
+
+        let wasm_opts = EmitOptions {
+            entry: Entry::Library,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        for debug in [None, Some(false)] {
+            for trap_info in [false, true] {
+                let a = emit_wasm_build(
+                    &reduced,
+                    wasm_opts,
+                    &reduced_traps,
+                    debug,
+                    trap_info,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    &|_| TrapNumbering::Dense,
+                    WasmNotes::default(),
+                )
+                .unwrap()
+                .0;
+                let b = emit_wasm_build(
+                    &full,
+                    wasm_opts,
+                    &full_traps,
+                    debug,
+                    trap_info,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    &|_| TrapNumbering::Dense,
+                    WasmNotes::default(),
+                )
+                .unwrap()
+                .0;
+                assert_eq!(
+                    a.ir, b.ir,
+                    "standalone WASM IR differed (debug={debug:?}, trap_info={trap_info})"
+                );
+                assert_eq!(a.trap_sites, b.trap_sites);
+            }
+        }
+
+        for wasm in [false, true] {
+            let a = emit_test_runner_with(
+                &reduced,
+                &[0],
+                TestRunnerOptions {
+                    wasm,
+                    debug: (!wasm).then_some((&reduced_traps, false)),
+                    trap_sources: (!wasm).then_some(&reduced_traps),
+                    ..TestRunnerOptions::default()
+                },
+            )
+            .unwrap();
+            let b = emit_test_runner_with(
+                &full,
+                &[0],
+                TestRunnerOptions {
+                    wasm,
+                    debug: (!wasm).then_some((&full_traps, false)),
+                    trap_sources: (!wasm).then_some(&full_traps),
+                    ..TestRunnerOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(a, b, "test runner IR differed (wasm={wasm})");
+        }
+    }
+
+    #[test]
+    fn pb28_emitted_generic_types_with_dyn_fields_define_tz_dyn() {
+        // PB28 review regression: when a kept declaration instantiates a generic record or union
+        // whose field or payload holds `dyn` (with no `Dyn.of` in any function), the pruned native
+        // and standalone WASM builds must still emit `%tz.dyn = type { ptr, ptr }`.
+        let record_case = "\
+record Carrier<'a> { marker: 'a, shown: dyn Display }
+
+record Holder { carrier: Carrier<i64> }
+
+def main :: unit -> i32 = \\() -> 0
+
+export def answer :: i64 = 0
+";
+        let union_case = "\
+union DynBox<'a> =
+    | Hold of ('a * dyn Display)
+
+record Wrap { boxed: DynBox<i64> }
+
+def main :: unit -> i32 = \\() -> 0
+
+export def answer :: i64 = 0
+";
+        let native_opts = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let wasm_opts = EmitOptions {
+            entry: Entry::Library,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        for (name, source) in [("record", record_case), ("union", union_case)] {
+            let module = crate::analyze(source).unwrap();
+            let traps = [TrapSource {
+                path: "Main.tz",
+                text: source,
+            }];
+            let native_ir = emit_native_build_with_inlining(
+                &module,
+                native_opts,
+                &traps,
+                None,
+                false,
+                false,
+                &|_| TrapNumbering::Dense,
+            )
+            .unwrap()
+            .0
+            .ir;
+            assert!(
+                native_ir.contains("%tz.dyn = type { ptr, ptr }"),
+                "{name} native IR omitted %tz.dyn definition:\n{native_ir}"
+            );
+            let wasm_ir = emit_wasm_build(
+                &module,
+                wasm_opts,
+                &traps,
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                &|_| TrapNumbering::Dense,
+                WasmNotes::default(),
+            )
+            .unwrap()
+            .0
+            .ir;
+            assert!(
+                wasm_ir.contains("%tz.dyn = type { ptr, ptr }"),
+                "{name} wasm IR omitted %tz.dyn definition:\n{wasm_ir}"
+            );
+        }
+        // Conversely, a generic record with a `dyn` field that is instantiated only inside an
+        // unreached function must not leak `%tz.dyn` into the pruned build.
+        let unreached_only_base = "\
+record DeadCarrier<'a> { marker: 'a, shown: dyn Display }
+
+def main :: unit -> i32 = \\() -> 0
+";
+        let unreached_only_full = format!(
+            "{unreached_only_base}\n\
+def unused :: i64 -> i64 = \\x ->\n\
+    let c = DeadCarrier {{ marker: x, shown: Dyn.of x }}\n\
+    c.marker\n"
+        );
+        let base_mod = crate::analyze(unreached_only_base).unwrap();
+        let full_mod = crate::analyze(&unreached_only_full).unwrap();
+        let base_traps = [TrapSource {
+            path: "Main.tz",
+            text: unreached_only_base,
+        }];
+        let full_traps = [TrapSource {
+            path: "Main.tz",
+            text: &unreached_only_full,
+        }];
+        let base_ir = emit_native_build_with_inlining(
+            &base_mod,
+            native_opts,
+            &base_traps,
+            None,
+            false,
+            false,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap()
+        .0
+        .ir;
+        let full_ir = emit_native_build_with_inlining(
+            &full_mod,
+            native_opts,
+            &full_traps,
+            None,
+            false,
+            false,
+            &|_| TrapNumbering::Dense,
+        )
+        .unwrap()
+        .0
+        .ir;
+        assert!(!full_ir.contains("%tz.dyn = type"), "{full_ir}");
+        assert_eq!(base_ir, full_ir);
+    }
 }

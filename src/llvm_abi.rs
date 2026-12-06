@@ -159,7 +159,11 @@ pub(crate) fn record_name(ty: &Type, module: &CheckedModule) -> String {
     name
 }
 
-fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
+fn record_types_for(
+    module: &CheckedModule,
+    include_views: bool,
+    emitted: Option<(&[bool], &[String])>,
+) -> Vec<Type> {
     fn visit(
         ty: &Type,
         module: &CheckedModule,
@@ -236,7 +240,10 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
     // W26: `@c_layout` records used in `FnPtr.of` callbacks also need their C-layout LLVM struct types.
     if include_views {
         let mut cb_ids = BTreeSet::new();
-        for function in &module.functions {
+        for (fid, function) in module.functions.iter().enumerate() {
+            if emitted.is_some_and(|(flags, _)| !flags[fid]) {
+                continue;
+            }
             let mut stack = vec![&function.body];
             while let Some(expr) = stack.pop() {
                 if let TypedExprKind::Call(callee, args) = &expr.kind
@@ -257,7 +264,14 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
                 stack.extend(expr.children());
             }
         }
-        for id in cb_ids {
+        let mut cbs: Vec<usize> = cb_ids.into_iter().collect();
+        cbs.sort_by(|&a, &b| match emitted {
+            Some((_, names)) => names[a].cmp(&names[b]),
+            None => module.functions[a]
+                .qualified_name()
+                .cmp(&module.functions[b].qualified_name()),
+        });
+        for id in cbs {
             let cb = &module.functions[id];
             for ty in cb.signature.parameters.iter().chain([&cb.signature.result]) {
                 visit(ty, module, include_views, &mut seen, &mut result);
@@ -268,7 +282,7 @@ fn record_types_for(module: &CheckedModule, include_views: bool) -> Vec<Type> {
 }
 
 fn record_types(module: &CheckedModule) -> Vec<Type> {
-    record_types_for(module, false)
+    record_types_for(module, false, None)
 }
 
 /// W21: layout of one field inside a `@c_layout` record.
@@ -409,8 +423,12 @@ fn c_layout_c_field(ty: &Type, name: &str, module: &CheckedModule) -> String {
     }
 }
 
-pub(super) fn type_definitions(module: &CheckedModule) -> String {
-    let types = record_types_for(module, true);
+pub(super) fn type_definitions(
+    module: &CheckedModule,
+    emitted: &[bool],
+    function_names: &[String],
+) -> String {
+    let types = record_types_for(module, true, Some((emitted, function_names)));
     if types.is_empty() {
         return String::new();
     }
@@ -1680,7 +1698,7 @@ pub(super) fn wrapper(
     let value = emitter.value(format!(
         "call {} @tz.fn.{}({})",
         emitter.ty(result),
-        function.qualified_name(),
+        emitter.globals.function_name(emitter.function_id),
         values.join(", ")
     ));
     for back in copy_backs {
@@ -1897,7 +1915,10 @@ pub(super) fn wrapper(
     };
     let name = match kind {
         WrapperKind::Export => format!("tz_{}", function.name),
-        WrapperKind::Callback => format!("tz.callback.{}", function.qualified_name()),
+        WrapperKind::Callback => format!(
+            "tz.callback.{}",
+            emitter.globals.function_name(emitter.function_id)
+        ),
         WrapperKind::ObjcImp { .. } | WrapperKind::ObjcBlock { .. } => {
             unreachable!("handled above")
         }
@@ -1980,7 +2001,10 @@ fn objc_callable_body(
             (
                 vec![format!("i64 {token}")],
                 1usize,
-                format!("tz.callback.objc-block.{}", function.qualified_name()),
+                format!(
+                    "tz.callback.objc-block.{}",
+                    emitter.globals.function_name(emitter.function_id)
+                ),
             )
         }
     };
@@ -2118,7 +2142,7 @@ fn objc_callable_body(
     let value = emitter.value(format!(
         "call {} @tz.fn.{}({})",
         emitter.ty(callable_result),
-        function.qualified_name(),
+        emitter.globals.function_name(emitter.function_id),
         values.join(", ")
     ));
 

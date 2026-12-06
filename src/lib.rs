@@ -84,6 +84,20 @@ use check::{ModuleInput, ModuleOrigin};
 use diagnostic::{Diagnostic, DiagnosticKind, DiagnosticSet, Diagnostics, Span};
 use std::ops::ControlFlow;
 
+/// Whether an analysis may omit unreferenced functions of dependency packages using a verified
+/// project summary (`package_summary`, PB20 / PB27 / PB28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnalysisReduction {
+    /// Analyze every source in full.
+    #[default]
+    None,
+    /// Diagnostics and knowledge graph only (`check`, PB20 / PB27).
+    Check,
+    /// Code-generating commands whose emission prunes to explicit roots (`build` executable or
+    /// standalone WASM, `run`, `test`, PB28). Requires build-level program traits to match.
+    Build,
+}
+
 /// One program source: a user file named `Name` or `Name.ext`, or a standard
 /// library file at a virtual path such as `std/Math.tz`.
 #[derive(Clone, Copy, Debug)]
@@ -449,6 +463,27 @@ pub(crate) fn analyze_inputs_core(
     capture: Option<&mut check::kg_capture::Capture>,
     contracts: check::contracts::ContractMode,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
+    analyze_inputs_core_reduced(
+        inputs,
+        semantic,
+        cache,
+        parallelism,
+        capture,
+        contracts,
+        AnalysisReduction::None,
+    )
+}
+
+/// `analyze_inputs_core` with an explicit dependency-summary reduction mode (PB28).
+pub(crate) fn analyze_inputs_core_reduced(
+    inputs: &[SourceInput<'_>],
+    semantic: Option<&mut check::semantic::SemanticIndex>,
+    cache: Option<&mut frontend_cache::FrontendCache>,
+    parallelism: parallel::Parallelism,
+    capture: Option<&mut check::kg_capture::Capture>,
+    contracts: check::contracts::ContractMode,
+    reduction: AnalysisReduction,
+) -> Result<check::CheckedModule, DiagnosticSet> {
     analyze_inputs_unannotated(
         inputs,
         semantic,
@@ -457,6 +492,7 @@ pub(crate) fn analyze_inputs_core(
         capture,
         contracts,
         None,
+        reduction,
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -484,6 +520,7 @@ pub(crate) fn analyze_inputs_for_editor(
         None,
         check::contracts::ContractMode::Check,
         Some(&mut editor),
+        AnalysisReduction::None,
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -518,6 +555,7 @@ pub(crate) fn analyze_inputs_captured(
 
 /// `analyze_inputs_with` without the hints of the failed analysis, doing what `editor` asks
 /// (`check::EditorCheck`, PB08).
+#[allow(clippy::too_many_arguments)]
 fn analyze_inputs_unannotated(
     inputs: &[SourceInput<'_>],
     semantic: Option<&mut check::semantic::SemanticIndex>,
@@ -526,24 +564,28 @@ fn analyze_inputs_unannotated(
     capture: Option<&mut check::kg_capture::Capture>,
     contracts: check::contracts::ContractMode,
     editor: Option<&mut check::EditorCheck>,
+    reduction: AnalysisReduction,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
-    // PB20: a `check` that only prints diagnostics analyzes the program without the functions of
-    // the dependency packages that the project's summary lets it leave out, and records the
-    // summary after a full analysis that passed. PB27: so does a `check` that writes the
-    // knowledge graph (`Capture::reducible`), with the rows that the graph of a full analysis
-    // recorded for the dependency sources, and a `check` of a process that stays.
+    // PB20 / PB27 / PB28: `check` (with or without knowledge graph) and root-pruned codegen
+    // commands (`build` executable/standalone WASM, `run`, `test`) analyze the program without the
+    // dependency functions that the project's summary lets them leave out, and record the summary
+    // after a full analysis that passed.
     let mut capture = capture;
-    let reducible = match &capture {
-        Some(capture) => capture.reducible,
-        None => resident::is_check_only(),
+    let reduction = match (&capture, reduction) {
+        (Some(capture), _) => capture.reduction,
+        (None, AnalysisReduction::None) if resident::is_check_only() => AnalysisReduction::Check,
+        (None, mode) => mode,
     };
     let mut recording = None;
     let mut deferred = None;
     if let Some(cache) = cache.as_deref_mut().filter(|_| {
         semantic.is_none()
             && editor.is_none()
-            && contracts == check::contracts::ContractMode::Check
-            && reducible
+            && matches!(
+                contracts,
+                check::contracts::ContractMode::Check | check::contracts::ContractMode::Off
+            )
+            && reduction != AnalysisReduction::None
             && package_summary::applies(inputs)
     }) {
         // The phase of a summary that was found begins with its key and its decoding.
@@ -553,37 +595,43 @@ fn analyze_inputs_unannotated(
         let summary = stored
             .as_deref()
             .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key));
-        if resident::holds_analysis_snapshot() {
+        if resident::holds_analysis_snapshot() && contracts == check::contracts::ContractMode::Check
+        {
             // A process that stays answers an edit of bodies from the analysis that it keeps
-            // (PB11), which needs every source parsed: the summary is tried after that.
+            // (PB11), which runs in `ContractMode::Check` and needs every source parsed: the
+            // summary is tried after that. A command in `ContractMode::Off` must not reuse a
+            // `Check` snapshot (which keeps contract checks woven into bodies).
             deferred = Some((key, stored, summary));
         } else {
             let reduced = summary.map(|summary| {
                 let plan_time = PlanTime(started);
                 let graph = capture.is_some();
-                let reduced = parse_reduced(inputs, cache, &key, &summary, graph, parallelism)
-                    .and_then(|(programs, lookups, graph)| {
-                        drop(plan_time);
-                        let judged = judge_reduced(
-                            inputs,
-                            &programs,
-                            &summary,
-                            capture.as_deref_mut(),
-                            graph,
-                            parallelism,
-                        )?;
-                        // The sources parsed, so the cache records them as after a full
-                        // analysis, whether the check passed or not.
-                        for lookup in lookups {
-                            cache.commit(lookup);
-                        }
-                        {
-                            let _cache_time = timings::Phase::start("cache");
-                            cache.finish(&module_records(&programs, inputs));
-                        }
-                        resident::park_for_fast_exit(programs);
-                        Ok(judged)
-                    });
+                let reduced =
+                    parse_reduced(inputs, cache, &key, &summary, graph, contracts, parallelism)
+                        .and_then(|(programs, lookups, graph)| {
+                            drop(plan_time);
+                            let judged = judge_reduced(
+                                inputs,
+                                &programs,
+                                &summary,
+                                capture.as_deref_mut(),
+                                graph,
+                                contracts,
+                                reduction,
+                                parallelism,
+                            )?;
+                            // The sources parsed, so the cache records them as after a full
+                            // analysis, whether the check passed or not.
+                            for lookup in lookups {
+                                cache.commit(lookup);
+                            }
+                            {
+                                let _cache_time = timings::Phase::start("cache");
+                                cache.finish(&module_records(&programs, inputs));
+                            }
+                            resident::park_for_fast_exit(programs);
+                            Ok(judged)
+                        });
                 reduced.unwrap_or_else(|unused| unused)
             });
             match reduced {
@@ -702,19 +750,28 @@ fn analyze_inputs_unannotated(
             let reduced = summary.map(|summary| {
                 let started = timings::start();
                 let plan_time = PlanTime(started);
-                let reduced =
-                    elide_parsed(inputs, &programs, cache, &key, &summary, capture.is_some())
-                        .and_then(|(elided, graph)| {
-                            drop(plan_time);
-                            judge_reduced(
-                                inputs,
-                                &elided,
-                                &summary,
-                                capture.as_deref_mut(),
-                                graph,
-                                parallelism,
-                            )
-                        });
+                let reduced = elide_parsed(
+                    inputs,
+                    &programs,
+                    cache,
+                    &key,
+                    &summary,
+                    capture.is_some(),
+                    contracts,
+                )
+                .and_then(|(elided, graph)| {
+                    drop(plan_time);
+                    judge_reduced(
+                        inputs,
+                        &elided,
+                        &summary,
+                        capture.as_deref_mut(),
+                        graph,
+                        contracts,
+                        reduction,
+                        parallelism,
+                    )
+                });
                 reduced.unwrap_or_else(|unused| unused)
             });
             match reduced {
@@ -757,12 +814,15 @@ fn analyze_inputs_unannotated(
                 .iter()
                 .map(|((name, _, _), program, _)| (name.as_str(), program))
         };
+        let build_flags = (!(resident::is_active() && resident::is_check_only()))
+            .then(|| llvm::program_build_flags(module));
         let summary = package_summary::Summary::build(
             inputs,
             named(),
             &module.warnings,
             world,
             package_summary::counts(),
+            build_flags,
         );
         if let Some(bytes) = summary
             .as_ref()
@@ -778,8 +838,14 @@ fn analyze_inputs_unannotated(
             && let Some(generics) = kg::dependency::generics(inputs, named(), module)
             && !summary.root_names(inputs, &generics)
             && !cache.read_graph().is_some_and(|bytes| {
-                kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), &key, &world)
-                    .is_some()
+                kg::dependency::DependencyGraph::decode(
+                    &bytes,
+                    cache.identity(),
+                    &key,
+                    &world,
+                    contracts,
+                )
+                .is_some()
             })
         {
             capture.record = Some(Box::new(kg::dependency::Ticket {
@@ -787,6 +853,7 @@ fn analyze_inputs_unannotated(
                 identity: *cache.identity(),
                 key,
                 root_world: world,
+                contracts,
                 generics,
             }));
         }
@@ -895,6 +962,7 @@ impl Drop for PlanTime {
 /// one of these root interfaces, a full analysis would be at a limit, nothing is left out, the
 /// rows of the dependency sources could follow the bodies of the root (`NoPlan` for these
 /// interfaces), or the graph has no recorded rows that stand for these sources.
+#[allow(clippy::too_many_arguments)]
 fn plan_reduced<'p>(
     inputs: &[SourceInput<'_>],
     roots: impl IntoIterator<Item = (&'p str, &'p syntax::Program)>,
@@ -903,6 +971,7 @@ fn plan_reduced<'p>(
     key: &[u8; 32],
     summary: &package_summary::Summary,
     graph: bool,
+    contracts: check::contracts::ContractMode,
 ) -> Result<
     (
         package_summary::Plan,
@@ -934,7 +1003,13 @@ fn plan_reduced<'p>(
     let recorded = cache
         .read_graph()
         .and_then(|bytes| {
-            kg::dependency::DependencyGraph::decode(&bytes, cache.identity(), key, &world)
+            kg::dependency::DependencyGraph::decode(
+                &bytes,
+                cache.identity(),
+                key,
+                &world,
+                contracts,
+            )
         })
         .filter(|recorded| !summary.root_names(inputs, &recorded.generics))
         .ok_or(Reduced::Failed)?;
@@ -951,6 +1026,7 @@ fn parse_reduced(
     key: &[u8; 32],
     summary: &package_summary::Summary,
     graph: bool,
+    contracts: check::contracts::ContractMode,
     parallelism: parallel::Parallelism,
 ) -> Result<
     (
@@ -985,6 +1061,7 @@ fn parse_reduced(
         key,
         summary,
         graph,
+        contracts,
     )?;
     // Every other source, as the full analysis parses them; a worker drops the functions that
     // the plan leaves out of its source, so that they are never all in memory.
@@ -1046,6 +1123,7 @@ fn elide_parsed(
     key: &[u8; 32],
     summary: &package_summary::Summary,
     graph: bool,
+    contracts: check::contracts::ContractMode,
 ) -> Result<
     (
         Vec<ParsedInput>,
@@ -1067,6 +1145,7 @@ fn elide_parsed(
         key,
         summary,
         graph,
+        contracts,
     )?;
     let mut elided = Vec::with_capacity(programs.len());
     for (parsed, removed) in programs.iter().zip(&plan.removed) {
@@ -1086,12 +1165,15 @@ fn elide_parsed(
 /// counts that `Summary::accept` takes, or failed with errors that `Summary::accept_errors`
 /// takes (PB27). `recorded` holds the rows of the dependency sources for the knowledge graph
 /// that `capture` is for: the capture then says that its graph takes them.
+#[allow(clippy::too_many_arguments)]
 fn judge_reduced(
     inputs: &[SourceInput<'_>],
     programs: &[ParsedInput],
     summary: &package_summary::Summary,
     mut capture: Option<&mut check::kg_capture::Capture>,
     recorded: Option<Box<kg::dependency::DependencyGraph>>,
+    contracts: check::contracts::ContractMode,
+    reduction: AnalysisReduction,
     parallelism: parallel::Parallelism,
 ) -> Result<Reduced, Reduced> {
     package_summary::reset_counts();
@@ -1100,24 +1182,59 @@ fn judge_reduced(
     // analysis that a process keeps of the whole program.
     let parked = resident::parked();
     let reduced = resident::ReducedScope::enter();
-    let checked = check::check_modules_with_capture_std(
-        &module_inputs(programs, inputs),
-        None,
-        capture.as_deref_mut(),
-        parallelism,
-        check::contracts::ContractMode::Check,
-        None,
-        embedded_std_start(inputs),
-    );
+    let modules = module_inputs(programs, inputs);
+    let embedded_std_from = embedded_std_start(inputs);
+    let precheck = if contracts == check::contracts::ContractMode::Off
+        && modules.iter().any(|module| {
+            module.origin == ModuleOrigin::User
+                && module
+                    .program
+                    .functions
+                    .iter()
+                    .any(|function| !function.contracts.is_empty())
+        }) {
+        check::check_modules_with_capture_std(
+            &modules,
+            None,
+            None,
+            parallelism,
+            check::contracts::ContractMode::Check,
+            None,
+            embedded_std_from,
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let checked = precheck.and_then(|()| {
+        check::check_modules_with_capture_std(
+            &modules,
+            None,
+            capture.as_deref_mut(),
+            parallelism,
+            contracts,
+            None,
+            embedded_std_from,
+        )
+    });
     drop(reduced);
     let counts = package_summary::counts();
     let accepted = match checked {
-        Ok(mut module) => summary
-            .accept(inputs, std::mem::take(&mut module.warnings), &counts)
-            .map(|warnings| {
-                module.warnings = warnings;
-                Reduced::Passed(Box::new(module))
-            }),
+        Ok(mut module) => {
+            let build_flags =
+                (reduction == AnalysisReduction::Build).then(|| llvm::program_build_flags(&module));
+            summary
+                .accept(
+                    inputs,
+                    std::mem::take(&mut module.warnings),
+                    &counts,
+                    build_flags,
+                )
+                .map(|warnings| {
+                    module.warnings = warnings;
+                    Reduced::Passed(Box::new(module))
+                })
+        }
         Err(errors) => summary
             .accept_errors(inputs, &errors, &counts)
             .then(|| Reduced::Errors(Box::new(errors))),
@@ -1133,7 +1250,7 @@ fn judge_reduced(
             // The capture of an attempt that is not used is not the one of the full analysis.
             if let Some(capture) = capture {
                 *capture = check::kg_capture::Capture {
-                    reducible: capture.reducible,
+                    reduction: capture.reduction,
                     include_std: capture.include_std,
                     ..Default::default()
                 };

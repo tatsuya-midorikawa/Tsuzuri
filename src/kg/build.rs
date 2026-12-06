@@ -440,7 +440,12 @@ fn record_dependencies(model: &KgModel, ticket: super::dependency::Ticket) {
     if graph.visited.iter().all(|visited| *visited < limit) {
         crate::frontend_cache::write_graph(
             &ticket.path,
-            &graph.encode(&ticket.identity, &ticket.key, &ticket.root_world),
+            &graph.encode(
+                &ticket.identity,
+                &ticket.key,
+                &ticket.root_world,
+                ticket.contracts,
+            ),
         );
     }
 }
@@ -523,23 +528,21 @@ pub struct Pending {
 /// `plan` writes the graph, and as `analyze_cached` otherwise. The project first gets the std
 /// modules that `contracts` uses (`Project::prepare_contracts`).
 ///
-/// `diagnostics_only` says that the command reads nothing of the module but its diagnostics (a
-/// plain `check`): the analysis may then leave out functions of the dependency packages, and the
-/// graph takes the rows of their sources from the last full analysis (PB27,
-/// `kg::dependency`). The module is then not the one of the whole program.
+/// `reduction` selects whether unreferenced functions of dependency packages may be omitted using
+/// a verified project summary (PB20 / PB27 / PB28).
 pub fn analyze(
     project: &mut Project,
     cache: bool,
     kind: crate::driver::AnalysisKind,
     plan: Plan,
     contracts: crate::check::contracts::ContractMode,
-    diagnostics_only: bool,
+    reduction: crate::AnalysisReduction,
 ) -> (Result<CheckedModule, DiagnosticSet>, Option<Pending>) {
     project.prepare_contracts(contracts);
     match plan {
         Plan::Build(target) => {
             let mut capture = Capture {
-                reducible: diagnostics_only,
+                reduction,
                 ..Capture::default()
             };
             let mut result = project.analyze_cached_captured(cache, kind, &mut capture, contracts);
@@ -564,7 +567,7 @@ pub fn analyze(
             (result, Some(Pending { target, view }))
         }
         Plan::Off | Plan::Fresh => (
-            project.analyze_cached_with_contracts(cache, kind, contracts),
+            project.analyze_cached_with_contracts_reduced(cache, kind, contracts, reduction),
             None,
         ),
     }

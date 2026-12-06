@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -222,6 +222,142 @@ try {
   }
   const kinds = manifests().map(name => JSON.parse(readFileSync(join(frontend, name))).kind).sort();
   assert.deepEqual(kinds, ["docs", "program", "tests"]);
+
+  // 11. PB28: reduced dependency analysis in builds produces byte-identical LLVM IR to full
+  // uncached analysis across native (-O0, -O3, -g, --trap-info) and standalone wasm32 (-O0, -O3).
+  const pb28Root = join(directory, "pb28");
+  const pb28Sdk = join(pb28Root, "sdk");
+  const pb28App = join(pb28Root, "app");
+  const pb28Cache = join(pb28Root, "cache");
+  mkdirSync(pb28Sdk, { recursive: true });
+  mkdirSync(pb28App, { recursive: true });
+  writeFileSync(join(pb28Sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
+  writeFileSync(join(pb28Sdk, "Core.tz"), `record Boxed<'a> { value: 'a }
+
+record Handle { id: i64 }
+
+instance Drop<Handle> {
+    fn drop _h = ()
+}
+
+record DeadHandle<'a> { item: 'a }
+
+instance Drop<DeadHandle<'a>> {
+    fn drop _h = ()
+}
+
+const Offsets: [i64] = [4, 9, 13]
+
+def id :: 'a -> 'a = \\x -> x
+
+def compute :: i64 -> i64 = \\n ->
+    let shift = \\k -> k + Offsets[1]
+    let boxed = Boxed { value: id (shift n) }
+    let h = Handle { id: boxed.value }
+    h.id
+
+def unreached :: i64 -> i64 = \\x ->
+    let f = \\v -> v * 3 + Offsets[0]
+    let u: (i64 | string) = if x > 0 then f x else "none"
+    let dh = DeadHandle { item: Boxed { value: id true } }
+    let _ = id [1i64, 2i64]
+    let n = match u with
+        | :? i64 as a -> a
+        | :? string as s -> String.length s
+    if dh.item.value then n else 0
+`);
+  writeFileSync(join(pb28Sdk, "Unused.tz"), `def extra :: i64 -> i64 = \\x -> Core.unreached x + 1\n`);
+  writeFileSync(join(pb28App, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../sdk" }\n`);
+  const writePb28Main = (seed) => writeFileSync(join(pb28App, "Main.tz"), `using Sdk
+
+def main :: unit -> i32 = \\() ->
+    do! IO.writeln (to_string (Core.compute ${seed}))
+    0
+
+export def calc :: i64 -> i64 = \\n -> Core.compute (n + ${seed})
+`);
+  writePb28Main(1);
+
+  const spyDir = join(pb28Root, "spy");
+  mkdirSync(spyDir, { recursive: true });
+  const realClang = process.env.TSUZURI_CLANG ?? "clang";
+  const realStem = basename(realClang).replace(/\.(exe|cmd|bat)$/i, "");
+  const spyName = realStem === "tsuzuri-clang" ? "tsuzuri-clang" : "clang-spy";
+  const spyScript = join(spyDir, `${spyName}.mjs`);
+  writeFileSync(spyScript, `#!${process.execPath}
+import { spawnSync } from "node:child_process";
+import { copyFileSync } from "node:fs";
+import { basename } from "node:path";
+const args = process.argv.slice(2);
+const save = process.env.PB28_IR_OUT;
+if (save) {
+  for (const arg of args) {
+    if (basename(arg) === "module.ll") copyFileSync(arg, save);
+  }
+}
+const result = spawnSync(process.env.PB28_REAL_CLANG, args, { stdio: "inherit" });
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;
+`);
+  let spyClang = spyScript;
+  if (process.platform === "win32") {
+    spyClang = join(spyDir, `${spyName}.cmd`);
+    writeFileSync(spyClang, `@"${process.execPath}" "${spyScript}" %*\r\n`);
+  } else {
+    chmodSync(spyScript, 0o755);
+  }
+
+  const exeSuffix = process.platform === "win32" ? ".exe" : "";
+  // Cold build records the dependency summary in `pb28Cache`.
+  cli(["build", pb28App, "-O0", "--no-kg", "-o", join(pb28Root, `cold${exeSuffix}`)], {
+    overrides: { TSUZURI_CACHE_DIR: pb28Cache },
+  });
+  // Edit root function body only so the summary is reused without reparsing dependencies.
+  writePb28Main(5);
+  const pb28Cases = [
+    ["native-o0", ["-O0", "--no-kg"], `native-o0${exeSuffix}`],
+    ["native-o3", ["-O3", "--no-kg"], `native-o3${exeSuffix}`],
+    ["native-trap", ["-O0", "--trap-info", "--no-kg"], `native-trap${exeSuffix}`],
+    ["native-debug", ["-O0", "-g", "--no-kg"], `native-debug${exeSuffix}`],
+    ["wasm32-o0", ["--target", "wasm32", "-O0", "--no-kg"], "wasm32-o0.wasm"],
+    ["wasm32-o3", ["--target", "wasm32", "-O3", "--no-kg"], "wasm32-o3.wasm"],
+  ];
+  for (const [label, extraArgs, artifactName] of pb28Cases) {
+    const refIr = join(pb28Root, `${label}-ref.ll`);
+    const redIr = join(pb28Root, `${label}-red.ll`);
+    const refOut = join(pb28Root, `ref-${artifactName}`);
+    const redOut = join(pb28Root, `red-${artifactName}`);
+    cli(["build", pb28App, ...extraArgs, "-o", refOut], {
+      overrides: {
+        TSUZURI_CACHE_DIR: "",
+        TSUZURI_CODEGEN_UNITS: "single",
+        TSUZURI_CLANG: spyClang,
+        PB28_REAL_CLANG: realClang,
+        PB28_IR_OUT: refIr,
+      },
+    });
+    const reduced = cli(["build", pb28App, ...extraArgs, "-o", redOut], {
+      overrides: {
+        TSUZURI_CACHE_DIR: pb28Cache,
+        TSUZURI_CODEGEN_UNITS: "single",
+        TSUZURI_CLANG: spyClang,
+        PB28_REAL_CLANG: realClang,
+        PB28_IR_OUT: redIr,
+        TSUZURI_TIME_PASSES: "1",
+      },
+    });
+    assert.match(reduced.stderr, /"name":"summary-plan"/, `${label}: expected reduced analysis`);
+    assert.doesNotMatch(reduced.stderr, /"name":"parse"/, `${label}: unexpected full parse`);
+    same(refIr, redIr);
+    if (label === "native-o0") {
+      const refRun = spawnSync(refOut, [], { encoding: "utf8", timeout: 30000 });
+      const redRun = spawnSync(redOut, [], { encoding: "utf8", timeout: 30000 });
+      assert.equal(refRun.status, 0);
+      assert.equal(redRun.status, 0);
+      assert.equal(redRun.stdout, "14\n");
+      assert.equal(redRun.stdout, refRun.stdout);
+    }
+  }
   console.log("frontend cache e2e: ok");
 } finally {
   rmSync(directory, { recursive: true, force: true });

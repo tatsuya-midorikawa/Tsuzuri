@@ -8,7 +8,7 @@
 | 規模 | L（Phase 1 は知識グラフの書き出しの固定費、Phase 2 は総称宣言を持つ依存パッケージの知識グラフ、Phase 3 は言語サーバー、Phase 4 は常駐プロセスの縮小解析の snapshot。互いに独立） |
 | 依存 | [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), [G27](../_features/_completed/G27-build-time-kb.md), [PB11](_completed/PB11-resident-incremental-frontend.md) |
 | 後続 | – |
-| 関連 | [PB08](_completed/PB08-lsp-refresh-cost.md), [PB28](PB28-dependency-body-skipping-in-builds.md) |
+| 関連 | [PB08](_completed/PB08-lsp-refresh-cost.md), [PB28](_completed/PB28-dependency-body-skipping-in-builds.md) |
 | 状態 | todo |
 | 起票 | 2026-12-04（PB27 の実装中に範囲を確認した。PB27 は、知識グラフを書く `check` の縮小解析、常駐プロセスでの縮小解析、名前の重なりの細分化、エラーのある実行を実装した） |
 | 承認 | Phase 1・2・4 は不要（出力を変えない内部最適化）。Phase 3 は PB27 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く。2026-12-04 に利用者が承認）の範囲で、補完・参照の検索・ワークスペースのシンボルを変えない形に限る |
@@ -50,4 +50,4 @@
 
 ## 対象外
 
-- build・run・test の依存パッケージの本体検査の省略（[PB28](PB28-dependency-body-skipping-in-builds.md)）。
+- build・run・test の依存パッケージの本体検査の省略（[PB28](_completed/PB28-dependency-body-skipping-in-builds.md)）。
