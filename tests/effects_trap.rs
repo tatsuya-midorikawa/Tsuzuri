@@ -330,6 +330,15 @@ fn slices_ranges_and_lengths() {
         "def f :: ref [i64] -> i64 -> i64 = \\xs n -> (ref xs[0..n]).length",
         "slices without a proof",
     );
+    // The whole exclusive slice that `ref mut values` becomes where one is expected cannot be out
+    // of range (F17); an explicit bound still needs a proof.
+    no_trap(
+        "def f :: ref mut [i64] -> ref mut [i64..] -> i64 = \\r s -> g r + g s + g (ref mut r)\ndef g :: ref mut [i64..] -> i64 = \\v -> v.length",
+    );
+    trap(
+        "def f :: ref mut [i64] -> i64 = \\r -> g (ref mut r[1..])\ndef g :: ref mut [i64..] -> i64 = \\v -> v.length",
+        "slices without a proof",
+    );
     no_trap(
         "def f :: i64 -> i64 = \\n ->\n    let mut sum = 0\n    for i in 0 .. 2 .. n do\n        sum = sum + i\n    sum",
     );

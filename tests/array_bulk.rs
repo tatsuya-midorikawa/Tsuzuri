@@ -116,3 +116,94 @@ fn ordered_reductions_preserve_float_types_and_explicit_fusion() {
     assert!(!ir.contains("@llvm.fma.") && !ir.contains("call void @tz_soft_fma("));
     assert!(ir.contains("fmul double") && ir.contains("fadd double"));
 }
+
+/// F17: `Array.prefetch_read index values` and `Array.prefetch_write index slice` take the array last,
+/// the read hint a shared borrow (a whole array, a slice or a fixed-length array) and the write hint an
+/// exclusive slice. Neither has an effect: a `pure def` may give the read hint, and both satisfy every
+/// effect attribute, also through the whole exclusive slice of `ref mut values`.
+#[test]
+fn prefetch_hints_take_the_array_last_and_carry_no_effect() {
+    for source in [
+        "let xs = [1, 2, 3]\nArray.prefetch_read 1 (ref xs)\nArray.prefetch_read 9 xs\nArray.prefetch_read (-1) (ref xs[1..])\nxs[0]",
+        "let xs = [1, 2, 3]\nref xs |> Array.prefetch_read 2\nxs[0]",
+        "let mut xs = [1, 2, 3]\nArray.prefetch_write 1 (ref mut xs)\nArray.prefetch_write 1 xs\nArray.prefetch_write 0 (ref mut xs[1..])\nref mut xs |> Array.prefetch_write 2\nxs[0]",
+        "let fixed: [i64; 3] = FixedArray.init (\\i -> i)\nArray.prefetch_read 1 fixed\nfixed[1]",
+        "let texts = [\"a\", \"bb\"]\nArray.prefetch_read 1 (ref texts)\ntexts[1].length",
+        "pure def peek :: own i64 -> ref [string] -> i64\nfn peek index values =\n    Array.prefetch_read index values\n    values.length\nlet texts = [\"a\"]\npeek 0 (ref texts)",
+        "@no_alloc @no_copy @no_trap @terminates\ndef hinted :: own i64 -> ref [i64] -> ref mut [i64..] -> ref mut [i64] -> i64\nfn hinted index source target whole =\n    Array.prefetch_read index source\n    Array.prefetch_write index target\n    Array.prefetch_write index whole\n    source.length\nlet xs = [1]\nlet mut ys = [2]\nlet mut zs = [3]\nhinted 0 (ref xs) (ref mut ys) (ref mut zs)",
+    ] {
+        analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    }
+    for (source, code) in [
+        (
+            "let xs = [1, 2]\nArray.prefetch_read (ref xs) 0\n0",
+            "E1003",
+        ),
+        (
+            "let xs = [1, 2]\nArray.prefetch_read 0i32 (ref xs)\n0",
+            "E1003",
+        ),
+        (
+            "let xs = [1, 2]\nArray.prefetch_write 0 (ref xs)\n0",
+            "E1003",
+        ),
+        ("let xs = [1, 2]\nArray.prefetch_write 0 xs\n0", "E1014"),
+        (
+            "pure def poke :: own i64 -> ref mut [i64..] -> unit\nfn poke index values = Array.prefetch_write index values\n0",
+            "E1029",
+        ),
+        // An explicit slice still traps when its bounds are wrong.
+        (
+            "@no_trap\ndef cut :: ref mut [i64] -> unit\nfn cut values = Array.prefetch_write 0 (ref mut values[1..])\n0",
+            "E1031",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+}
+
+/// F17: natively an index in range reaches `@llvm.prefetch` (read 0 or write 1, locality 3, data cache),
+/// declared once; an index out of range skips it, so no address outside the array is formed. WebAssembly
+/// has no prefetch instruction, and its IR only takes the arguments.
+#[test]
+fn prefetch_hints_lower_to_the_intrinsic_natively_and_to_nothing_on_wasm() {
+    let source = "def hint :: own i64 -> ref [i64] -> ref mut [string..] -> ref [(i8 * f64)] -> i64\nfn hint index numbers texts pairs =\n    Array.prefetch_read index numbers\n    Array.prefetch_write index texts\n    Array.prefetch_read index pairs\n    Array.prefetch_read (index + 1) numbers\n    numbers.length\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    assert_eq!(
+        native
+            .matches("declare void @llvm.prefetch.p0(ptr, i32, i32, i32)")
+            .count(),
+        1
+    );
+    for (name, element, write) in [
+        ("prefetch_read.i64", "i64", 0),
+        ("prefetch_write.string", "%tz.string", 1),
+        ("prefetch_read.tuple", "{ i8, double }", 0),
+    ] {
+        let start = native
+            .find(&format!("define internal i8 @tz.builtin.Array.{name}"))
+            .and_then(|at| native[at..].find(" {\nentry:").map(|body| at + body))
+            .unwrap_or_else(|| panic!("no body of Array.{name}\n{native}"));
+        let body = &native[start..start + native[start..].find("\n}").unwrap()];
+        assert!(body.contains("icmp ult i64 %arg0, "), "{body}");
+        assert!(
+            body.contains(&format!("getelementptr inbounds {element}, ptr ")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(", i32 {write}, i32 3, i32 1)")),
+            "{body}"
+        );
+    }
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    assert!(!wasm.contains("prefetch.p0"), "{wasm}");
+    assert!(wasm.contains("@tz.builtin.Array.prefetch_read.i64(i64 %arg0, %tz.array %arg1) nounwind {\nentry:\n  ret i8 0\n}"));
+}

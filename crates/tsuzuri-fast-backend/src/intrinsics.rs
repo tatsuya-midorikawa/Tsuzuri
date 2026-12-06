@@ -51,6 +51,11 @@ impl<'w, 'a> Lower<'w, 'a> {
         if is(name, "expect") || is(name, "expect.with.probability") {
             return arg(self, 0);
         }
+        // A cache hint (`Array.prefetch_read` and `prefetch_write`, F17) without an observable
+        // effect; Cranelift has no prefetch instruction, so the debug build leaves it out.
+        if is(name, "prefetch") {
+            return Ok(Val::Void);
+        }
         if is(name, "threadlocal.address") {
             let pointer = arg(self, 0)?;
             return Ok(Val::S(self.scalar(pointer)?));

@@ -106,6 +106,10 @@ impl<'w, 'a> Lower<'w, 'a> {
         {
             return arg(self, 0);
         }
+        // WebAssembly has no prefetch instruction; the hint has no observable effect.
+        if is(name, "prefetch") {
+            return Ok(Val::Void);
+        }
         if is(name, "wasm.memory.size") {
             self.op(op::MEMORY_SIZE);
             self.code.push(0x00);
