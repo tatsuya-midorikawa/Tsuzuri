@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | G68 |
-| 優先度 | P2（`main` の `targets (darwin-arm64, suites)` が、直近の 25 回の実行のうち 2 回この検査だけで赤になった。PR の CI でも同じ job が赤になりうる。赤い job は AGENTS.md の規則でマージを止める） |
+| 優先度 | P2（`main` の `targets (darwin-arm64, suites)` が、直近の 25 回の実行のうち 2 回この検査だけで赤になった。この検査を足した 2026-11-04 以降では、darwin-arm64 の tzroutine の段の 213 回の実行のうち 5 回この検査で失敗し、そのうち 2 回は PR の CI だった（「発生の記録」）。赤い job は AGENTS.md の規則でマージを止める） |
 | 規模 | S（検査の前提「6 個の tzroutine のどれかが少なくとも 1 回止められる」を、負荷の高い runner でも成り立つ形にする） |
 | 依存 | [TZ10](_completed/TZ10-preemption.md) |
 | 後続 | – |
@@ -14,9 +14,12 @@
 
 ## 現状
 
-- 失敗した 2 回（どちらも `TSUZURI_MAXPROCS=4`、`preempt_async_values`）:
+- 失敗した 5 回（すべて `TSUZURI_MAXPROCS=4`、`preempt_async_values`。行番号はその時点の `tests/tzroutine_runtime.c`）:
+  - 2026-12-06、PR #230 の `42c3d034`、`arch -x86_64` の `tzroutine-x86_64`（Rosetta 2。実行 47633522115、job 146031267261）。
   - 2026-12-06、`main` の `5ab7c70a`、`tzroutine-objc-O3`（実行 47623799058、job 146000579350）。
-  - 2026-12-04、`main` の `7db98867`、`tzroutine-guarded`。
+  - 2026-12-04、`main` の `7db98867`、`tzroutine-guarded`（実行 47373626941、job 145218269150）。
+  - 2026-11-29、`main` の `6fc927a2`、`tzroutine-objc-O3`（実行 46208292049、job 141175946254。2877 行）。
+  - 2026-11-27、PR #150 の `9ca5a832`、`arch -x86_64` の `tzroutine-x86_64`（実行 45999888714、job 140508771890。2766 行）。
 
 ```text
 AssertionError [ERR_ASSERTION]: …/tzroutine-objc-O3 preempt_async_values {"TSUZURI_MAXPROCS":"4"}
@@ -24,7 +27,14 @@ tests/tzroutine_runtime.c:3748: check failed: atomic_load(&tzr_async.yielded) > 
 ```
 
 - `test_preempt_async_values` は、レジスターに値を持ち続ける 4,000 万回のループ（`async_mix`）を 6 個の tzroutine で回し、結果が主スレッドの計算と一致することを確かめた後、`tzr_async.yielded` が増えたこと（少なくとも 1 回、非同期に止められたこと）を求める。値の一致の検査は、止められたカーネルがあって初めて意味を持つ（コメントのとおり）。
-- ループの長さは固定で、止める側（sysmon の時間切れと信号）の時刻とは無関係に終わる。runner が遅い・混んでいると、ループが短く見えるのではなく、信号が安全な区間に届く前に各 tzroutine が終わる組み合わせがありうる。値の一致の検査は 2 回とも通っている（失敗は最後の `CHECK` だけ）。
+- ループの長さは固定で、止める側（sysmon の時間切れと信号）の時刻とは無関係に終わる。runner が遅い・混んでいると、ループが短く見えるのではなく、信号が安全な区間に届く前に各 tzroutine が終わる組み合わせがありうる。値の一致の検査は 5 回とも通っている（失敗は最後の `CHECK` だけ）。
+
+### 発生の記録（2026-12-06 の追記）
+
+`targets.yml` の 2026-11-04（この検査を足した `c4ead01c`）以降の実行を GitHub Actions の API で数えた。darwin-arm64 の job で tzroutine の段（`tzroutine, Channel and select`）が成功か失敗で終わったのは 213 回で、job の名前は `targets (darwin-arm64)` が 36 回、`targets (darwin-arm64, suites)` が 177 回である（再実行の 16 回を含む）。段が失敗した 6 回のログを読んだ。
+
+- この検査の失敗は 5 回（約 2.3%）である。残る 1 回は別の検査で、2026-11-24 の PR の実行 45341178686 の `pseudo_reenters_runtime`（`TSUZURI_MAXPROCS=1`、`tsuzuri_tz_chan_send(c, &i, 1) == TZR_OK`）だった。
+- build ごとには、`tzroutine-objc-O3` が 2 回、`arch -x86_64` の `tzroutine-x86_64`（Rosetta 2）が 2 回、`tzroutine-guarded` が 1 回である。arm64 のネイティブの build に限らず、Rosetta 2 で動かす x86_64 の build でも起きている。
 
 ## 進め方
 
