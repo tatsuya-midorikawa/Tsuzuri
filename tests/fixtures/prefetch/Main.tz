@@ -1,0 +1,78 @@
+// F17: `Array.prefetch_read` and `Array.prefetch_write` are cache hints. Whatever the index, they change
+// no result and never trap, natively and on WebAssembly, at -O0 and -O3.
+
+record Cell { key: i64, label: string }
+
+@no_alloc @no_copy @no_trap @terminates
+def hinted :: own i64 -> ref [i64] -> ref mut [i64..] -> i64
+fn hinted index source target =
+    Array.prefetch_read index source
+    Array.prefetch_write index target
+    source.length + target.length
+
+pure def peek :: own i64 -> ref [i64] -> i64
+fn peek index values =
+    Array.prefetch_read index values
+    values.length
+
+// Every index: in range, at the end, negative, and the extremes of `i64`.
+export def probe :: own i64 -> i64
+fn probe index =
+    let values = [10, 20, 30, 40]
+    Array.prefetch_read index (ref values)
+    Array.prefetch_read index (ref values[1..])
+    let mut table = [1, 2, 3]
+    Array.prefetch_write index (ref mut table)
+    Array.prefetch_write index (ref mut table[1..])
+    Array.prefetch_write index table
+    hinted index (ref values) (ref mut table) * 100 + peek index (ref values) * 10 + values[1] - table[0]
+
+export def empty :: own i64 -> i64
+fn empty index =
+    let none: [i64] = []
+    let mut nothing: [string] = []
+    let values = [5, 6]
+    Array.prefetch_read index (ref none)
+    Array.prefetch_read index (ref values[2..])
+    Array.prefetch_write index (ref mut nothing)
+    Array.prefetch_write index (ref mut nothing[0..])
+    none.length + nothing.length + values[0]
+
+// Elements of every size and layout: strings, records, wide integers, floats, nested arrays and booleans.
+export def elements :: own i64 -> i64
+fn elements index =
+    let texts = ["a", "bb", "ccc"]
+    let cells = [Cell { key: 7, label: "x" }, Cell { key: 9, label: "yz" }]
+    let wide = [1i128, 2i128]
+    let mut floats = [0.5, -0.0, 2.5]
+    let nested = [[1, 2], [3]]
+    let mut flags = [true, false]
+    Array.prefetch_read index (ref texts)
+    Array.prefetch_read index (ref cells)
+    Array.prefetch_read index (ref wide)
+    Array.prefetch_write index (ref mut floats)
+    Array.prefetch_read index (ref nested)
+    Array.prefetch_write index (ref mut flags)
+    let fixed: [i64; 3] = FixedArray.init (\position -> position * 3)
+    Array.prefetch_read index fixed
+    texts[2].length + cells[1].key + (wide[1] as i64) + (floats[2] as i64) + nested[0][1] + fixed[2] + (if flags[0] then 1 else 0)
+
+// A hash-table walk that prefetches the next probe, as a DEFLATE matcher does: the sum is that of the same walk
+// without the hints.
+export def walk :: own i64 -> own i64 -> i64
+fn walk bits steps =
+    let size = 1 <<< bits
+    let mask = size - 1
+    let mut table = new [i64](size, \position -> position * 7 % 1000)
+    let mut state = 12345
+    let mut sum = 0
+    let mut step = 0
+    while step < steps do
+        let slot = state &&& mask
+        state = state * 6364136223846793005 + 1442695040888963407
+        Array.prefetch_read (state &&& mask) (ref table)
+        Array.prefetch_write (state &&& mask) (ref mut table)
+        sum = sum + table[slot]
+        Array.write slot (table[slot] + 1) (ref mut table)
+        step = step + 1
+    sum

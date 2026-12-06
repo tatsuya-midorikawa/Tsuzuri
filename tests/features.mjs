@@ -2228,6 +2228,37 @@ const suites = {
       assert.match(ir, /getelementptr inbounds %tz\.closure, ptr %[\w.]+, i64 %chunk/);
     },
   },
+  // F17: the cache hints change no result and never trap, whatever the index. Each value is the program's
+  // result without the hints, worked out by hand (and by the walk below for the hash table).
+  prefetch: {
+    cases: [
+      // hinted 4 + 3 = 7, peek 4, values[1] 20, table[0] 1.
+      ...[0n, 2n, 3n, 4n, 1000n, -1n, -(1n << 62n), (1n << 63n) - 1n, -(1n << 63n)].flatMap((index) => [
+        ["probe", [index], 700n + 40n + 20n - 1n],
+        ["empty", [index], 5n],
+        // 3 + 9 + 2 + 2 + 2 + 6 + 1.
+        ["elements", [index], 25n],
+      ]),
+      ...[[0n, 5n], [4n, 100n], [10n, 0n], [16n, 10000n]].map(([bits, steps]) => {
+        const mask = (1n << bits) - 1n;
+        const table = Array.from({ length: Number(mask + 1n) }, (_, position) => BigInt(position) * 7n % 1000n);
+        let state = 12345n, sum = 0n;
+        for (let step = 0n; step < steps; step++) {
+          const slot = Number(state & mask);
+          state = BigInt.asIntN(64, state * 6364136223846793005n + 1442695040888963407n);
+          sum = BigInt.asIntN(64, sum + table[slot]);
+          table[slot] += 1n;
+        }
+        return ["walk", [bits, steps], sum];
+      }),
+    ],
+    inspect(ir) {
+      // Natively, an in-bounds index reaches the intrinsic with locality 3 on the data cache.
+      assert.match(ir, /icmp ult i64 %arg0, %v\d+/);
+      assert.match(ir, /call void @llvm\.prefetch\.p0\(ptr %v\d+, i32 0, i32 3, i32 1\)/);
+      assert.match(ir, /call void @llvm\.prefetch\.p0\(ptr %v\d+, i32 1, i32 3, i32 1\)/);
+    },
+  },
   // A31: the safe programs of the baseline stay accepted with these values (computed by hand from the programs).
   in_place_writes: {
     cases: [

@@ -8871,6 +8871,8 @@ fn emit_builtin(
         | Builtin::ArrayWrite
         | Builtin::ArraySwapIn
         | Builtin::ArraySplitAtMut
+        | Builtin::ArrayPrefetchRead
+        | Builtin::ArrayPrefetchWrite
         | Builtin::FixedArrayInit
         | Builtin::ListCons
         | Builtin::ListTail => emit_typed_builtin(instance, ty, module, intrinsics, globals),
@@ -9294,6 +9296,33 @@ fn emit_typed_builtin(
                 emitter.value(format!(
                     "insertvalue {{ %tz.array, %tz.array }} {pair}, %tz.array {right}, 1"
                 ))
+            }
+            Builtin::ArrayPrefetchRead | Builtin::ArrayPrefetchWrite => {
+                // (index, array or slice) (F17): a hint with no observable effect. An index out of
+                // range does nothing, so the address is only formed in bounds. WASM has no prefetch
+                // instruction: its body only takes the evaluated arguments.
+                if !emitter.globals.wasm {
+                    let length = emitter.value("extractvalue %tz.array %arg1, 1");
+                    let valid = emitter.value(format!("icmp ult i64 %arg0, {length}"));
+                    let fetch = emitter.label();
+                    let done = emitter.label();
+                    emitter.branch(&valid, &fetch, &done);
+                    emitter.begin(&fetch);
+                    let data = emitter.value("extractvalue %tz.array %arg1, 0");
+                    let address = emitter.element_pointer(element, &data, "%arg0");
+                    // `rw` is 0 for a read and 1 for a write; locality 3 keeps the line in every
+                    // cache level (C's `__builtin_prefetch` default); 1 is the data cache.
+                    let write = u8::from(instance.builtin == Builtin::ArrayPrefetchWrite);
+                    emitter
+                        .intrinsics
+                        .insert("declare void @llvm.prefetch.p0(ptr, i32, i32, i32)".into());
+                    emitter.instruction(format!(
+                        "call void @llvm.prefetch.p0(ptr {address}, i32 {write}, i32 3, i32 1)"
+                    ));
+                    emitter.jump(&done);
+                    emitter.begin(&done);
+                }
+                "0".to_owned()
             }
             Builtin::ListCons => {
                 let length = emitter.value("extractvalue %tz.list %arg1, 1");

@@ -482,6 +482,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | MathSignbit
         | ToFloat
         | ToInt
+        // F17: a prefetch out of range does nothing, so neither hint traps.
+        | ArrayPrefetchRead
+        | ArrayPrefetchWrite
         | StringIsWellFormed
         | UnicodeTableLength
         | Default
@@ -2671,7 +2674,13 @@ impl<'s, 'a> Scan<'s, 'a> {
                 true
             }
             K::Slice { value, start, end } => {
-                self.source(Effect::Trap, span, "slice");
+                // Without bounds, the slice is the exclusive view of a whole array that `ref mut
+                // values` becomes where an exclusive slice is expected (C08): `0..length` is valid.
+                if start.is_none() && end.is_none() {
+                    self.exempt(Effect::Trap, span, "whole-view");
+                } else {
+                    self.source(Effect::Trap, span, "slice");
+                }
                 for bound in [end, start].into_iter().flatten() {
                     stack.push(Item::Node(bound, read(false)));
                 }
