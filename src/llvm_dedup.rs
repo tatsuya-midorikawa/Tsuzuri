@@ -94,16 +94,16 @@ fn functions(ir: &str) -> Option<Functions<'_>> {
 fn functions_in(ir: &str, pieces: usize) -> Option<Functions<'_>> {
     let mut starts = vec![0];
     for piece in 1..pieces {
-        let mut target = ir.len() / pieces * piece;
+        // From the last start on, so that no part of the text is searched twice; a later target finds no line when
+        // this one finds none.
+        let mut target = (ir.len() / pieces * piece).max(starts[starts.len() - 1]);
         while !ir.is_char_boundary(target) {
             target += 1;
         }
-        if let Some(found) = ir[target..].find("\ndefine ") {
-            let start = target + found + 1;
-            if starts.last().is_some_and(|&last| last < start) {
-                starts.push(start);
-            }
-        }
+        let Some(found) = ir[target..].find("\ndefine ") else {
+            break;
+        };
+        starts.push(target + found + 1);
     }
     let bounds: Vec<Range<usize>> = starts
         .iter()
