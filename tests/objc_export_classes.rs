@@ -408,6 +408,13 @@ fn plain_extern_classes_check_protocol_conformance() {
         ),
         DiagnosticKind::ObjcProtocolMemberMissing,
     );
+    // A category is a namespace of its own; its members do not satisfy the class's protocols.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class T : NSObject with Q\nextern category Extra : T {{\n    \"q\" q :: unit -> i64\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
     // Accepted: members on the class, on a superclass (`NSObject.hash`), through base protocols,
     // a class method returning `Self`, and optional members left out.
     accepts(&format!(
