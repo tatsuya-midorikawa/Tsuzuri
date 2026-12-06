@@ -2247,6 +2247,7 @@ struct tz_gpu_surface {
     void *layer;     // retained
     void *impl;
     int64_t width, height;
+    int stale; // a resize failed: nothing is presented until one succeeds, on either backend
 };
 static struct tz_gpu_surface tz_gpu_surfaces[TZ_GPU_SURFACES];
 static pthread_mutex_t tz_gpu_surface_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -2348,7 +2349,10 @@ static int32_t tz_gpu_surface_resize_now(int64_t id, int64_t width, int64_t heig
     struct tz_gpu_surface *s = tz_gpu_surface_at(id);
     if (!s) return TZ_GPU_CONTRACT;
     int32_t status = tz_gpu_surface_size(width, height);
-    if (status != TZ_GPU_OK) return status;
+    if (status != TZ_GPU_OK) {
+        if (status != TZ_GPU_CONTRACT) s->stale = 1;
+        return status;
+    }
     if (s->backend == 2) {
 #ifdef TZ_GPU_VULKAN
         status = tz_vulkan_surface_resize(s->impl, (uint32_t)width, (uint32_t)height);
@@ -2362,6 +2366,7 @@ static int32_t tz_gpu_surface_resize_now(int64_t id, int64_t width, int64_t heig
         s->width = width;
         s->height = height;
     }
+    s->stale = status != TZ_GPU_OK;
     return status;
 }
 
@@ -2373,7 +2378,9 @@ static int32_t tz_gpu_surface_present_now(int64_t id, const uint32_t *pixels, in
         return TZ_GPU_CONTRACT;
     }
     int32_t status = TZ_GPU_UNAVAILABLE;
-    if (s->backend == 2) {
+    if (s->stale) {
+        if (tz_gpu_debug()) fprintf(stderr, "tsuzuri gpu: surface: the last resize failed; resize again before presenting\n");
+    } else if (s->backend == 2) {
 #ifdef TZ_GPU_VULKAN
         status = tz_vulkan_surface_present(s->impl, pixels);
 #endif

@@ -147,8 +147,9 @@ check("a program that does not present has no surface marker, no surface functio
   assert.doesNotMatch(text, /tsuzuri-gpu: surface|tsuzuri_gpu_surface_|Objective-C Version/);
 });
 check("a program that presents carries the surface marker and calls the runtime's surface functions", () => {
+  // The program makes its layer with Objective-C, which only an Apple target emits.
   const ir = join(directory, "presenting.ll");
-  execute(compiler, ["build", presenting, "--emit", "llvm", "-o", ir]);
+  execute(compiler, ["build", presenting, "--target", "aarch64-apple-darwin", "--emit", "llvm", "-o", ir]);
   const text = readFileSync(ir, "utf8");
   assert.match(text, /^; tsuzuri-gpu: surface$/m);
   for (const name of ["create", "resize", "present", "release"]) assert.match(text, new RegExp(`declare \\S+ @tsuzuri_gpu_surface_${name}\\(`));
@@ -172,6 +173,18 @@ check("WebAssembly is E2000 wasm_gpu_surface_unsupported", () => {
 });
 check("check accepts the surface functions on every target", () => {
   execute(compiler, ["check", fixture]);
+});
+check("a Gpu.Surface is never Copy, also in a program that does not call Gpu.surface", () => {
+  const duplicate = project("duplicate", "def twice :: own Gpu.Surface -> (Gpu.Surface * Gpu.Surface)\nfn twice surface = (surface, surface)\n\ndef main :: unit -> i32 = \\() -> 0\n");
+  const refused = execute(compiler, ["check", duplicate, "--json"], { success: false });
+  assert.notEqual(refused.status, 0, "a surface was used twice");
+  assert.match(refused.stderr, /moved|used after/i);
+});
+check("a shared borrow of a Gpu.Surface does not cross threads", () => {
+  const shared = project("shared", "def share :: Sync<'a> => ref 'a -> i64 = \\_value -> 1\n\ndef peek :: ref Gpu.Surface -> i64 = \\surface -> share surface\n\ndef main :: unit -> i32 = \\() -> 0\n");
+  const refused = execute(compiler, ["check", shared, "--json"], { success: false });
+  assert.notEqual(refused.status, 0, "a shared borrow of a surface crossed threads");
+  assert.match(refused.stderr, /can share only Sync values/);
 });
 
 // ---- the devices ----

@@ -164,6 +164,14 @@ int main(int argc, char **argv) {
             NSData *read = read_back(layer, 3, 3, &why);
             verdict("pixels after resize", read != nil && memcmp(read.bytes, nine, sizeof nine) == 0, why ?: @"the pixels differ");
         }
+        // A failed resize leaves the surface presenting nothing until a resize succeeds, on both backends.
+        status = tsuzuri_gpu_surface_resize(id, 70000, 2);
+        verdict("a resize over the limit", status == 3, [NSString stringWithFormat:@"status %d", status]);
+        status = tsuzuri_gpu_surface_present(id, nine, 9);
+        verdict("no present after a failed resize", status == 1, [NSString stringWithFormat:@"status %d", status]);
+        status = tsuzuri_gpu_surface_resize(id, 3, 3);
+        int32_t again = status == 0 ? tsuzuri_gpu_surface_present(id, nine, 9) : status;
+        verdict("a present after the resize that succeeds", status == 0 && again == 0, [NSString stringWithFormat:@"resize %d, present %d", status, again]);
         status = tsuzuri_gpu_surface_present(id, nine, 8);
         verdict("a count that is not width * height", status == 5, [NSString stringWithFormat:@"status %d", status]);
         status = tsuzuri_gpu_surface_resize(id, 0, 3);

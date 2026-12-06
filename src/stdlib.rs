@@ -390,8 +390,13 @@ const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "tick", "Channel"),
     ("Time", "after_func", "Timer"),
     ("Com", "anchor_error", "Anchor"),
-    // M12 Phase 2: a surface comes only from `Gpu.surface`, and its drop is in `GpuSurface`.
+    // M12 Phase 2: the drop of `Gpu.Surface` is in `GpuSurface`. A surface comes only from
+    // `Gpu.surface`, and code that holds one names its type or the functions that take it: each of
+    // them loads the drop, so whether a surface is Copy never depends on which of them a program names.
     ("Gpu", "surface", "GpuSurface"),
+    ("Gpu", "Surface", "GpuSurface"),
+    ("Gpu", "resize", "GpuSurface"),
+    ("Gpu", "present", "GpuSurface"),
 ];
 
 /// Opt-in modules loaded only when a pair of other opt-in modules are both named (NC04):

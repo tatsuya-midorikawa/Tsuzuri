@@ -857,9 +857,10 @@ impl Type {
     }
 
     /// Std records that borrows must not share between threads: a lazy sequence holds function
-    /// values whose environments are not visible, and GPU handles are not thread-safe (F10 D6).
+    /// values whose environments are not visible, and GPU handles are not thread-safe (F10 D6;
+    /// M12: a `Gpu.Surface` moves to another thread but is never shared).
     fn is_unsync_record(&self, types: &TypeContext<'_>) -> bool {
-        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Owned.Function" | "Anchor.Anchor"))
+        matches!(self, Self::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std && matches!(types.records[*id].name.as_str(), "Seq.Seq" | "Gpu.Device" | "Gpu.Buffer" | "Gpu.Surface" | "Owned.Function" | "Anchor.Anchor"))
     }
 
     fn is_unsend_record(&self, types: &TypeContext<'_>) -> bool {
