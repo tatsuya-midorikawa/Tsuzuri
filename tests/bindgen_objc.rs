@@ -1899,9 +1899,19 @@ fn generated_classes_conform_to_base_protocols_and_catch_members() {
     assert!(
         window("TzWindow\n@protocol TzWindowDelegate\n@protocol NSObject\n").contains(is_equal)
     );
+    // `-[C sel]` finds a base protocol's member in the class's body, whichever line comes first.
+    let caught =
+        "    \"isEqual:\" is_equal :: Maybe<ref ObjC.Object> -> Result<bool, ObjC.Exception>\n";
+    for api in [
+        "TzWindow\n@protocol TzWindowDelegate\n@protocol NSObject\ncatch -[TzWindow isEqual:]\n",
+        "catch -[TzWindow isEqual:]\nTzWindow\n@protocol NSObject\n@protocol TzWindowDelegate\n",
+    ] {
+        assert!(window(api).contains(caught), "{api}{}", window(api));
+    }
     for api in [
         "TzWindow\n@protocol TzWindowDelegate\n@protocol NSObject\n",
         "TzWindow\n@protocol TzWindowDelegate\ncatch -[TzWindow windowWillClose:]\n",
+        "catch -[TzWindow isEqual:]\nTzWindow\n@protocol NSObject\n@protocol TzWindowDelegate\n",
     ] {
         let generated = generate(api);
         let mut modules: Vec<(&str, &str)> = generated

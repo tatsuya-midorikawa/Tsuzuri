@@ -2671,6 +2671,20 @@ fn ancestors<'m>(model: &'m Model, class: &'m Class) -> Vec<&'m Class> {
 pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
     let mapper = Mapper::new(model);
     let mut plan = Plan::default();
+    // G63: the protocols that the list writes with a body (`Plan::protocol_bodies`), known before
+    // any entry that names a member looks it up, whatever the order of the lines: a class's body
+    // has the required members of these base protocols, and `-[C sel]` finds them there.
+    let bodies: BTreeSet<String> = api_text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            match parse_entry(line, index + 1) {
+                Ok((_, Entry::Protocol(name))) if model.protocols.contains_key(&name) => Some(name),
+                _ => None,
+            }
+        })
+        .collect();
     let mut lines = BTreeSet::new();
     let mut any = false;
     for (index, raw) in api_text.lines().enumerate() {
@@ -2763,7 +2777,7 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                         std::iter::once(c)
                             .chain(ancestors(model, c))
                             .find(|candidate| {
-                                body_members(model, candidate, Some(&BTreeSet::new()))
+                                body_members(model, candidate, Some(&bodies))
                                     .iter()
                                     .any(|m| {
                                         m.method.instance == instance
