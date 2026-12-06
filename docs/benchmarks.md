@@ -6634,7 +6634,7 @@ IO ランタイムを持たない純粋ライブラリ版合成プロジェク�
 | `syn200-lib` | wasm32 object | 936.1 → 847.8 ms（−9.4%） | 50.5 → 46.8 ms（−7.3%） | 1,667,850 bytes |
 | `syn1000-lib` | wasm32 object | 5,915.7 → 5,485.7 ms（−7.3%） | 333.8 → 323.9 ms（−2.9%） | 9,231,517 bytes |
 
-- `syn1000-lib` の native COFF 単独オブジェクト出力は、既存不具合（BigObj COFF ヘッダ未対応による `E2002`）が既定・PGO 双方で同一に再現するため、別チケット（`_features/W47-fast-backend-coff-bigobj-postprocess.md`）として分離しました。
+- `syn1000-lib` の native COFF 単独オブジェクト出力は、計測当時の既存不具合（COFF BigObj 未対応による `E2002`）が既定・PGO 双方で同一に再現したため、別チケット（`_features/_completed/W47-fast-backend-coff-bigobj-postprocess.md`、修正済み）として分離しました。
 
 ### 出力一致検証・採用判断・未計測項目
 

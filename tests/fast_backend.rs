@@ -949,3 +949,222 @@ fn weak_definitions_coalesce_across_objects_and_allow_strong_host_override() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// W47: a COFF object with more than `IMAGE_SYM_SECTION_MAX` (65,279) sections switches to COFF
+/// BigObj (`AnonObjectHeaderBigobj` + 20-byte `ImageSymbolEx`), preserving weak COMDATs, 32-bit
+/// associative `.xdata`/`.pdata` section indices (`high_number >= 1`), determinism across thread
+/// counts, and linking with both weak coalescing and strong host overrides on Windows x86-64.
+#[test]
+fn coff_bigobj_emits_and_links_above_standard_section_limit() {
+    use std::fmt::Write as _;
+    use tsuzuri::target::{Platform, parse_target};
+
+    // 65,536 regular functions place the trailing weak function (`big_hook`) and weak global
+    // (`big_flag`) at 1-based section numbers > u16::MAX (65,535), so `big_hook`'s associative
+    // `.xdata`/`.pdata` COMDATs have nonzero `high_number` and are exercised end-to-end when linked.
+    const COUNT: usize = 65_536;
+    let mut ir = String::with_capacity(COUNT * 48 + 512);
+    for i in 0..COUNT {
+        let _ = writeln!(ir, "define i64 @g{i}() {{\n  ret i64 {i}\n}}");
+    }
+    ir.push_str(
+        "define weak i64 @big_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\n\
+         @big_flag = weak global i64 7, align 8\n\
+         define i64 @big_entry(i64 %x) {\n\
+           %a = call i64 @g0()\n\
+           %b = call i64 @g65535()\n\
+           %c = call i64 @big_hook(i64 %x)\n\
+           %d = load i64, ptr @big_flag, align 8\n\
+           %s1 = add i64 %a, %b\n\
+           %s2 = add i64 %s1, %c\n\
+           %s3 = add i64 %s2, %d\n\
+           ret i64 %s3\n\
+         }\n",
+    );
+
+    let win_platform = Platform::new(parse_target("x86_64-pc-windows-msvc").unwrap().1);
+    let win_opts = |threads: usize| Options {
+        platform: win_platform,
+        threads,
+        verify: false,
+    };
+
+    let object = backend::compile(&ir, &win_opts(4))
+        .unwrap_or_else(|error| panic!("COFF BigObj compile failed: {}", error.message));
+
+    // Verify 56-byte AnonObjectHeaderBigobj header and 20-byte symbol table layout.
+    assert!(object.len() >= 56);
+    assert_eq!(u16::from_le_bytes([object[0], object[1]]), 0x0000);
+    assert_eq!(u16::from_le_bytes([object[2], object[3]]), 0xffff);
+    assert_eq!(u16::from_le_bytes([object[4], object[5]]), 2);
+    assert_eq!(u16::from_le_bytes([object[6], object[7]]), 0x8664);
+    assert_eq!(
+        &object[12..28],
+        &[
+            0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B, 0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4,
+            0xDC, 0xB8,
+        ]
+    );
+    let num_sections = u32::from_le_bytes(object[44..48].try_into().unwrap());
+    let symtab_off = u32::from_le_bytes(object[48..52].try_into().unwrap()) as usize;
+    let num_syms = u32::from_le_bytes(object[52..56].try_into().unwrap()) as usize;
+    assert!(
+        num_sections > 65_535,
+        "expected > 65,535 sections, got {num_sections}"
+    );
+    let strtab_off = symtab_off + num_syms * 20;
+    let strtab_len =
+        u32::from_le_bytes(object[strtab_off..strtab_off + 4].try_into().unwrap()) as usize;
+    assert_eq!(strtab_off + strtab_len, object.len());
+
+    // Confirm `tz.weak.big_hook` and `tz.weak.big_flag` live past section 65,535 and that the
+    // associative `.xdata`/`.pdata` COMDATs encode `high_number >= 1` pointing to `tz.weak.big_hook`.
+    let read_name = |off: usize| -> &[u8] {
+        let slot = &object[off..off + 20];
+        if slot[0..4] == [0, 0, 0, 0] {
+            let str_off = u32::from_le_bytes(slot[4..8].try_into().unwrap()) as usize;
+            let start = strtab_off + str_off;
+            let end = object[start..]
+                .iter()
+                .position(|&b| b == 0)
+                .map_or(object.len(), |p| start + p);
+            &object[start..end]
+        } else {
+            let end = slot[0..8].iter().position(|&b| b == 0).unwrap_or(8);
+            &slot[0..end]
+        }
+    };
+    let mut hook_sec: Option<u32> = None;
+    let mut flag_sec: Option<u32> = None;
+    let mut assoc_hits = 0usize;
+    let mut idx = 0usize;
+    while idx < num_syms {
+        let off = symtab_off + idx * 20;
+        let slot = &object[off..off + 20];
+        let name = read_name(off);
+        let sec_num = i32::from_le_bytes(slot[12..16].try_into().unwrap());
+        let storage = slot[18];
+        let aux = slot[19] as usize;
+        if name == b"tz.weak.big_hook" {
+            assert!(sec_num > 65_535, "tz.weak.big_hook section = {sec_num}");
+            hook_sec = Some(sec_num as u32);
+        } else if name == b"tz.weak.big_flag" {
+            assert!(sec_num > 65_535, "tz.weak.big_flag section = {sec_num}");
+            flag_sec = Some(sec_num as u32);
+        } else if storage == 3 && aux == 1 && (name == b".xdata" || name == b".pdata") {
+            let aux_off = off + 20;
+            let sel = object[aux_off + 14];
+            if sel == 5 {
+                let lo = u16::from_le_bytes([object[aux_off + 12], object[aux_off + 13]]);
+                let hi = u16::from_le_bytes([object[aux_off + 16], object[aux_off + 17]]);
+                let target = u32::from(lo) | (u32::from(hi) << 16);
+                if Some(target) == hook_sec {
+                    assert!(
+                        hi >= 1,
+                        "expected nonzero high_number for associative COMDAT"
+                    );
+                    assoc_hits += 1;
+                }
+            }
+        }
+        idx += 1 + aux;
+    }
+    assert!(hook_sec.is_some(), "missing tz.weak.big_hook symbol");
+    assert!(flag_sec.is_some(), "missing tz.weak.big_flag symbol");
+    assert_eq!(
+        assoc_hits, 2,
+        "expected associative .xdata and .pdata for big_hook"
+    );
+
+    // Determinism across thread counts.
+    assert!(
+        object == backend::compile(&ir, &win_opts(2)).unwrap(),
+        "COFF BigObj output depends on thread count"
+    );
+
+    #[cfg(windows)]
+    if Command::new(clang()).arg("--version").output().is_ok() {
+        // Pair with a standard COFF object defining the same weak symbols to check BigObj +
+        // standard COFF COMDAT coalescing and strong host override.
+        let peer_ir = "define weak i64 @big_hook(i64 %x) {\n  %r = add i64 %x, 10\n  ret i64 %r\n}\n\
+                       @big_flag = weak global i64 7, align 8\n\
+                       define i64 @peer_call(i64 %x) {\n\
+                         %a = call i64 @big_hook(i64 %x)\n\
+                         %b = load i64, ptr @big_flag, align 8\n\
+                         %r = add i64 %a, %b\n\
+                         ret i64 %r\n\
+                       }\n";
+        let peer_obj = backend::compile(peer_ir, &win_opts(1)).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([peer_obj[0], peer_obj[1]]),
+            0x8664,
+            "peer object should remain standard COFF"
+        );
+
+        let dir = std::env::temp_dir().join(format!("tsuzuri-fast-bigobj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big_path = dir.join("big.o");
+        let peer_path = dir.join("peer.o");
+        std::fs::write(&big_path, &object).unwrap();
+        std::fs::write(&peer_path, &peer_obj).unwrap();
+
+        let host_default = dir.join("host_default.c");
+        std::fs::write(
+            &host_default,
+            "#include <stdint.h>\n#include <stdio.h>\n\
+             int64_t big_entry(int64_t);\nint64_t peer_call(int64_t);\n\
+             int main(void) { printf(\"%lld %lld\\n\", (long long)big_entry(5), (long long)peer_call(5)); return 0; }\n",
+        )
+        .unwrap();
+        let exe_default = dir.join("default.exe");
+        let linked = Command::new(clang())
+            .arg(&host_default)
+            .arg(&big_path)
+            .arg(&peer_path)
+            .arg("-o")
+            .arg(&exe_default)
+            .output()
+            .unwrap();
+        assert!(
+            linked.status.success(),
+            "linking COFF BigObj + standard COFF failed:\n{}\n{}",
+            String::from_utf8_lossy(&linked.stdout),
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        let out = Command::new(&exe_default).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "65557 22");
+
+        let host_strong = dir.join("host_strong.c");
+        std::fs::write(
+            &host_strong,
+            "#include <stdint.h>\n#include <stdio.h>\n\
+             int64_t big_hook(int64_t x) { return x * 100; }\n\
+             int64_t big_flag = 99;\n\
+             int64_t big_entry(int64_t);\nint64_t peer_call(int64_t);\n\
+             int main(void) { printf(\"%lld %lld\\n\", (long long)big_entry(5), (long long)peer_call(5)); return 0; }\n",
+        )
+        .unwrap();
+        let exe_strong = dir.join("strong.exe");
+        let linked = Command::new(clang())
+            .arg(&host_strong)
+            .arg(&big_path)
+            .arg(&peer_path)
+            .arg("-o")
+            .arg(&exe_strong)
+            .output()
+            .unwrap();
+        assert!(
+            linked.status.success(),
+            "linking COFF BigObj with strong host override failed:\n{}\n{}",
+            String::from_utf8_lossy(&linked.stdout),
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        let out = Command::new(&exe_strong).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "66134 599");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
