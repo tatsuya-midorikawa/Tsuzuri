@@ -164,6 +164,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A40 | [演算子の被演算子に参照 `ref T`・`ref mut T`（edition 2027 の読み取り引数を含む）を直接書けるようにする](_completed/A40-reference-operands.md) | P1 | M | – | done（参照先の頭が既知で既存経路が `E1003`/`E1005` のとき 1 段だけ参照を外し、借用演算子は再借用・値演算子は `deref`（`string` の `+` はゼロ追加確保のフレームスライス）で解決） |
 | A41 | [固定長配列 `[T; N]` から排他スライス `ref mut [T..]` への変換](A41-fixed-array-mutable-slice.md) | P2 | M | A16, C08, A39 | todo |
 | A42 | [`ref mut` 共用体（`union`）の `match` における可変ペイロード束縛](A42-mutable-union-match-binding.md) | P2 | M | A02, A13, A39 | todo |
+| A43 | [部分ムーブ済みレコードに対するレコード更新構文 `{ r with f = v }` の受理](A43-partial-move-record-update.md) | P2 | S | C05, A17, (B07) | todo |
+| A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
 
 ### B. エラー処理・制御
 
@@ -180,6 +182,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B09 | [ローカルな再帰関数（let rec）](_completed/B09-local-let-rec.md) | P2 | L | – | done |
 | B10 | [トラップのバックトレースとクラッシュレポート、純粋関数の失敗の閉じ込め（`Domain`）](_completed/B10-trap-backtrace-and-domains.md) | P2 | XL | E14, (A19) | done（全 Phase） |
 | B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
+| B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | todo |
+| B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | todo |
 
 ### C. コレクション・データ
 
@@ -198,6 +202,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C11 | [多次元配列と数値カーネル](_completed/C11-multidimensional-arrays.md) | P3 | L | A16, F02, F04, (C08), (F08) | done（Phase 1・2） |
 | C12 | [`Map`／`Set` の更新を対数時間に近づける（チャンク化したソート配列）](_completed/C12-ordered-map-set-chunked.md) | P1 | M | – | done（Phase 1・2、2026-10-23） |
 | C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | todo |
+| C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | todo |
+| C15 | [レコード生成式・レコードパターンにおける同名フィールド省略記法（Field Punning）](C15-record-field-punning.md) | P2 | S | A01, C05, (NS04) | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -221,6 +227,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](_completed/D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | done（2026-11-30。Phase 1・2 完遂。`r64`／`r128`・遅延約分インライン高速経路＋Stein 法 Binary GCD・`std/Rational.tz`・19 公開組み込み関数・整数スカラー OEI・D15 相互 `as` キャスト・`const def`・`Json`・`Monoids`・9 サンプル計測を確認） |
 | D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](_completed/D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | done（2026-11-30。Phase 1〜3 完遂。`@tz_bid32_*`・`@tz_bid64_*` 値渡し高速経路と同 quantum インライン展開、`tz_soft_*` と 500 万件超で 100% ビット一致、100 万要素同 quantum 総和 120.3x 高速化） |
 | D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | todo |
+| D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | todo |
+| D20 | [バイトスライス直結のゼロ確保 ASCII 整数パース・フォーマット API（`[ubyte]` 版 `atoi` / `itoa`）](D20-ascii-integer-byte-parse-and-format.md) | P2 | M | D01, C08, (PR04) | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -247,6 +255,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E19 | [`DataChannel` の端に使った `Channel.send`・`Channel.recv` の書き換えも、置き換えの名前を確かめる](_completed/E19-data-channel-call-rewrite-spelling.md) | P3 | S | E18 | done（検査器が呼び出しの位置から `DataChannel` と `std::DataChannel` が std のモジュールを指すかを `detail.data_channel` に書き、`hints.rs` の書き換えはそれで裸・`std::`・修正案なしを選ぶ） |
 | E20 | [利用者の共用体と同じ名前の std の組み込みモジュールの関数を、`std::` を付けて書いても共用体のケースとして探す](_completed/E20-std-qualified-builtin-beside-user-union.md) | P3 | S〜M | E19 | done（`case_path` が参照元の同名の共用体へ戻るのを裸の名前だけにし、`std::M.f` は std の組み込み関数に解決する。裸の名前の `E1002` に `std::` の案内、E18 D2・E19 の修正案は自前の共用体の隣で `std::` を付ける） |
 | E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](_completed/E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | done（`case_path` が、無修飾の `Module.name` かどうかをモジュールのキーの形より先に判定する。キーに `.` を含むモジュール（サブディレクトリ、既定の外の名前空間）の隣でも、モジュールのケース、自分の同名の共用体のケースの順序で解決し、キーの先頭部分をモジュールとして読まない。自分の共用体にないケースの名前がモジュールのアクティブパターンなら、そのパターンに届く） |
+| E22 | [`Net` のバッファ再利用送受信（`Net.read_into`・`Net.write_slice`）と `TCP_NODELAY` 設定](E22-net-buffer-io-and-nodelay.md) | P1 | M | E09, C08 | todo |
+| E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | todo |
 
 ### F. 並列・性能バックエンド
 
@@ -270,6 +280,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | done（計測の結果、ヒントを表引きの整数リダクションの `for` にだけ残した（D1 の (b)）。`while`・自己末尾呼び出し・配列を読む本体・算術だけのリダクションには付けない。LLVM が展開しない構成（`--overflow-report`、PGO、`--lto thin`、bitcode）でも付けず、インライン化の後にしか分からない残りにだけ Clang の `-Wno-pass-failed` を渡す。`match_dispatch` の時間は変わらない） |
 | F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | todo |
 | F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
+| F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | todo |
 
 ### G. ツール・開発体験
 
