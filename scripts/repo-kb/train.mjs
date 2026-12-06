@@ -52,7 +52,7 @@ function parseSpec(raw) {
     const clean = explicitDir ? spec.slice(0, -1) : spec;
     const segments = clean.split('/');
     const last = segments.at(-1);
-    const looksLikeFile = /^[^.].*\.[A-Za-z0-9]+$/.test(last) || ['LICENSE', 'Makefile', 'Dockerfile'].includes(last);
+    const looksLikeFile = /^(?:\*|[^.]).*\.(?:[A-Za-z0-9]+|\*)$/.test(last) || ['LICENSE', 'Makefile', 'Dockerfile'].includes(last);
     return { segments, canBeDir: explicitDir || !looksLikeFile };
 }
 
@@ -87,16 +87,25 @@ export function ciScopeWeight(labels) {
 
 const WINDOWS_PATTERNS = [
     'tests/windows.*',
-    'tests/windows_*',
-    'tests/windows-*',
-    'tests/*_windows_*',
-    'tests/*winmd*',
+    'tests/windows_*.*',
+    'tests/windows-*.*',
+    'tests/*_windows_*.*',
+    'tests/*winmd*.*',
     'tests/winres.*',
     'tests/fixtures/winmd/',
     'src/winres.rs',
     'src/winmd.rs',
     'src/bindgen_winmd.rs',
     '.github/workflows/windows.yml',
+];
+
+const MACOS_OR_TARGETS_PATTERNS = [
+    'src/*objc*.rs',
+    'src/check/*objc*.rs',
+    'src/*macos*.rs',
+    'tests/*objc*.*',
+    'tests/macos_*.*',
+    'tests/tzroutine_runtime.*',
 ];
 
 export function ciLabelsForFiles(files) {
@@ -109,13 +118,25 @@ export function ciLabelsForFiles(files) {
         if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')) labels.add('ci:vscode');
         if (pathsOverlap(raw, 'spec/') || pathsOverlap(raw, 'scripts/conformance.mjs')
             || pathsOverlap(raw, 'scripts/conformance/') || pathsOverlap(raw, 'scripts/check-spec.mjs')
-            || pathsOverlap(raw, '.github/workflows/targets.yml')) {
+            || pathsOverlap(raw, '.github/workflows/targets.yml')
+            || MACOS_OR_TARGETS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {
             labels.add('ci:targets');
         }
         if (WINDOWS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {
             labels.add('ci:windows');
         }
     }
+    return mergeCiLabels(labels);
+}
+
+export function ciLabelsForTicket(ticket, codeFiles) {
+    const labels = new Set(ciLabelsForFiles(codeFiles));
+    const text = `${ticket.path} ${ticket.title}`;
+    if (isMacosTicket(ticket) || /\b(?:linux-arm64|targets\.yml)\b/i.test(text)) labels.add('ci:targets');
+    if (/\b(?:win32-x64|win32-arm64|windows-2022|windows-11-arm|windows\.yml)\b|Windows\s*(?:ホスト|専用|の\s*runner)/i.test(text)) {
+        labels.add('ci:windows');
+    }
+    if (/\bvscode\.yml\b|VS Code\s*拡張/i.test(text)) labels.add('ci:vscode');
     return mergeCiLabels(labels);
 }
 
@@ -311,7 +332,7 @@ export function planTrain(kb, {
             skipped.push({ id: ticket.id, reason: 'file_conflict_with_excluded' });
             continue;
         }
-        const ciLabels = ciLabelsForFiles(codeFiles);
+        const ciLabels = ciLabelsForTicket(ticket, codeFiles);
         const tests = targetedTests(kb, codeFiles);
         candidates.push({
             id: ticket.id,

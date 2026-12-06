@@ -16,7 +16,7 @@ import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
 import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
-import { ciLabelsForFiles, fetchOpenPrs, isMacosTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
+import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -928,6 +928,12 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     for (const winPath of ['tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
         assert.deepEqual(ciLabelsForFiles([winPath]), ['ci:windows'], winPath);
     }
+    assert.deepEqual(ciLabelsForFiles(['tests/tzroutine_runtime.c']), ['ci:targets']);
+    const g68 = real().tickets.find(t => t.id === 'G68');
+    if (g68) assert.ok(ciLabelsForTicket(g68, ['tests/tzroutine_runtime.c', 'tests/tzroutine_runtime.mjs']).includes('ci:targets'));
+    const allPlatformPlan = planTrain(real(), { limit: 30, lanes: 3, noMacos: false });
+    const plannedG68 = allPlatformPlan.selected.find(t => t.id === 'G68');
+    if (plannedG68) assert.ok(plannedG68.ciLabels.includes('ci:targets'));
     assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', 'spec/r.md', 'tests/windows.mjs']), ['ci:full']);
 
     // Glob vs directory and glob vs glob segment intersection.

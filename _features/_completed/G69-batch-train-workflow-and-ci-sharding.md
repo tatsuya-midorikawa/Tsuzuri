@@ -71,7 +71,7 @@
    - Union-Find によるコードファイル競合グラフ連結成分抽出と弱依存トポロジカル整列（閉路時は選択順位で決定論的に解消）により、異なるレーン間のコードファイル重複ゼロを不変条件として保証する。
    - 完了済み除外チケット（既に `main` 統合済み）は ID のみ除外してファイルをロックせず、未完了の除外チケットおよびオープン PR の変更ファイルのみをロック対象とする。
 3. **バッチトレイン運用規約の整合**:
-   - `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/ci.instructions.md` に、1 チケット＝1 完結コミットを維持して `--rebase` または `--merge` で統合するバッチトレイン PR（および Stacked Review PR からの `gh pr edit --base main` 切り替え）の手順と不変条件を明記する。
+   - `.github/copilot-instructions.md`・`AGENTS.md`・`.github/instructions/ci.instructions.md` に、1 チケット＝1 完結コミットを維持して `--rebase` または `--merge` で統合するバッチトレイン PR（および Stacked Review PR 収束後に `gh pr edit --base main` へ切り替えてから最終 CI トリガーコミットをプッシュする手順）の不変条件を明記する。
 
 ## 実装手順
 
