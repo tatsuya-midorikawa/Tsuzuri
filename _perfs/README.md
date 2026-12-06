@@ -209,8 +209,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB27 | [依存パッケージの要約（PB20）の適用範囲の拡張（知識グラフを構築する `check`・常駐プロセス・言語サーバー・名前の衝突・エラーのある実行）](_completed/PB27-dependency-summary-for-kg-and-resident.md) | P2 | L | PB20, G27, PB11 | done（Phase 1: 知識グラフを書く `check` が縮小解析を使い、依存パッケージのソースの行を完全解析の記録（`<cache>/frontend/g-<project key>.tzg`）から継ぐ。500 モジュールの依存パッケージの 3 モジュールを使う root の本体編集後の既定の `check` は wall 2,835 → 1,488 ms（0.525 倍）、CPU 時間 0.398 倍、最大 RSS 684 → 352 MB。受け入れ条件（`check --no-kg` の 1.5 倍以内）は 7.2 倍で未達（残りは知識グラフの書き出しと brief カードで、PB29 へ分離）。総称宣言に root が届く project は完全解析のまま。Phase 2: `watch check`・`serve` は PB11 の増分検査が答えられない編集に縮小解析を使う（`serve` 経由の `check --no-kg`: 長さの変わる本体編集 1,511 → 139 ms、instance を持つモジュールの本体編集 1,369 → 128 ms、長さの変わらない本体編集は snapshot を失った後 95 → 140 ms）。言語サーバーは未実装で PB29 へ分離。Phase 3: root の宣言名を書く依存関数とそれを名指せる関数だけを残す。Phase 4: root のソースだけのエラーを縮小解析から報告。あわせて、interface の符号がパターン引数の位置に依存していた不具合を修正） |
 | PB28 | [build・run・test における依存パッケージの未到達関数の検査とコード生成前処理の省略（PB20 の build 側）](PB28-dependency-body-skipping-in-builds.md) | P3 | XL | PB20, PB03, PB07 | todo |
 | PB29 | [依存パッケージの要約（PB20・PB27）の残りの適用範囲（言語サーバー、総称宣言を持つ依存パッケージの知識グラフ、常駐プロセスの縮小解析の snapshot、知識グラフの書き出しの固定費）](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) | P3 | L | PB27, PB20, G27, PB11 | todo |
-| PB30 | [PB15 の同一生成関数の統合が IR のテキストを解析し直す時間の削減](_completed/PB30-dedup-without-reparsing-the-ir.md) | P3 | M | PB15, PB22 | done（候補を関数だけから選び、関数は `define ` の行で分けた断片ごとに作業スレッドで読み、定数・宣言・属性グループ・メタデータは候補が残ったときだけ読む。出力の IR は 247 プロジェクト × 10 構成で同一。重複なし 200 モジュールのパスは 5.98 → 3.64 ms（`emit` 段の 11.2% → 6.6%、load average 102〜161 の共有機）で、3% の目標には未達） |
+| PB30 | [PB15 の同一生成関数の統合が IR のテキストを解析し直す時間の削減](_completed/PB30-dedup-without-reparsing-the-ir.md) | P3 | M | PB15, PB22 | done（候補を関数だけから選び、関数は `define ` の行で分けた断片ごとに作業スレッドで読み、定数・宣言・属性グループ・メタデータは候補が残ったときだけ読む。出力の IR は 247 プロジェクト × 10 構成で同一。重複なし 200 モジュールのパスは 5.98 → 3.64 ms（`emit` 段の 11.2% → 6.6%、load average 102〜161 の共有機。load average 約 11 の再計測で 13.4% → 6.3%）で、3% の目標には未達。目標は PB32 に分けた） |
 | PB31 | [デバッグ用のテストランナー（`test --index N -g -o PATH`）の `--debug-map`（PB26 の Phase 2）](_completed/PB31-debug-map-for-the-debug-test-runner.md) | P2 | M | G62, PB26, PB23, PB12 | done（`test --index N -g -o PATH --debug-map` はランナーを unit に分けて unit の cache の object からリンクし、`PATH.dwarf` を書かない。VS Code 拡張のテストのデバッグも旗を付ける。1 モジュール編集後のランナーのビルドは 200 モジュールで 2,253 → 1,157 ms、1,000 モジュールで 12,068 → 6,830 ms、`tool.dsymutil` は 0） |
+| PB32 | [PB30 の後に残る、同一生成関数の統合のパスの時間（`emit` 段の 3% の目標）](PB32-dedup-pass-share-after-pb28.md) | P3 | M | PB30, PB28 | todo |
 
 ## `_features` との関係
 
@@ -622,6 +623,8 @@ graph LR
   PB22 --> PB30
   PB26 --> PB31
   G62 --> PB31
+  PB30 --> PB32
+  PB28 --> PB32
   PB03 --> PB28
   PB07 --> PB28
   PB12 --> PB26
@@ -709,6 +712,7 @@ graph LR
 | PB29 | Phase 1・2・4 はなし。Phase 3 は PB27 の D1（承認済み）の範囲。Phase 2 で効果の根拠の選び方（知識グラフの出力）を変える場合は D-60 の改訂として諮る |
 | PB30 | なし（出力の IR を変えない内部最適化） |
 | PB31 | 承認済み（PB26 の D1。2026-12-05 に利用者が承認） |
+| PB32 | なし（出力の IR を変えない内部最適化） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
 
