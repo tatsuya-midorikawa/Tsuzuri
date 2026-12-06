@@ -40,7 +40,8 @@ export function areas(files) {
         tensor: any(/^std\/|^scripts\/gen-tensor-operators\.mjs$/),
         // What the generated blocks and the drift checks of `docs.yml` read (`Cargo.toml` holds the version they compare).
         docs: any(/^(?:docs|std|src|crates|benchmarks)\/|^README\.md$|^Cargo\.|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
-        vsc: any(/^vsc\//),
+        // The unit tests of `vsc/` also compare its keyword and module lists with these two files.
+        vsc: any(/^vsc\/|^src\/lexer\.rs$|^crates\/tsuzuri-stdlib\/src\/lib\.rs$/),
         platforms: any(/^(?:\.github\/workflows|scripts\/toolchain|vsc\/scripts)\/|^vsc\/package\.json$|^tests\/platforms\.mjs$/),
     };
 }
