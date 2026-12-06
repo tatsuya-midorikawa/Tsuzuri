@@ -1171,6 +1171,7 @@ pub(crate) fn emit_sections_with_closure_inlining(
         wasm_simd128: options.wasm_simd128,
         f16: options.f16,
         executable_roots: options.entry == Entry::Console,
+        normalize_names: options.entry == Entry::Console,
         suppress_closure_inlining,
         ..Instrumentation::default()
     };
@@ -1221,6 +1222,7 @@ pub fn emit_units(
         wasm_simd128: options.wasm_simd128,
         f16: options.f16,
         executable_roots: options.entry == Entry::Console,
+        normalize_names: options.entry == Entry::Console,
         suppress_closure_inlining,
         ..Instrumentation::default()
     };
@@ -2171,7 +2173,6 @@ fn emit_bench_runner_in(
             allocator,
             traps: domain,
             trap_return: domain,
-            normalize_names: true,
             ..Instrumentation::default()
         },
     )?;
