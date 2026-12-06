@@ -2542,7 +2542,15 @@ struct BodyMember<'m> {
     container: String,
 }
 
-fn body_members<'m>(model: &'m Model, class: &'m Class) -> Vec<BodyMember<'m>> {
+/// The members of a class's body: its own, those of its categories in its module, and the
+/// required members of the protocols it adopts and of their base protocols. `bodies` names the
+/// protocols written with a body (`Plan::protocol_bodies`): a base protocol's members join only
+/// when it is one. `None` takes every base protocol, for names that do not depend on the list.
+fn body_members<'m>(
+    model: &'m Model,
+    class: &'m Class,
+    bodies: Option<&BTreeSet<String>>,
+) -> Vec<BodyMember<'m>> {
     let mut seen: BTreeSet<MemberKey> = BTreeSet::new();
     let mut members = Vec::new();
     for method in &class.methods {
@@ -2574,11 +2582,25 @@ fn body_members<'m>(model: &'m Model, class: &'m Class) -> Vec<BodyMember<'m>> {
             }
         }
     }
-    for protocol_name in &class.protocols {
+    // G63: a class that adopts a protocol conforms to its base protocols too, and the checker
+    // requires the required members that a base protocol written with a body declares (a base
+    // written without one declares none). The adopted protocols come first, then their bases.
+    let mut pending: std::collections::VecDeque<(&String, bool)> =
+        class.protocols.iter().map(|name| (name, true)).collect();
+    let mut visited: BTreeSet<&String> = BTreeSet::new();
+    while let Some((protocol_name, adopted)) = pending.pop_front() {
+        if !visited.insert(protocol_name) {
+            continue;
+        }
         let Some(protocol) = model.protocols.get(protocol_name) else {
             continue;
         };
-        if !protocol.known {
+        if adopted && !protocol.known {
+            continue;
+        }
+        pending.extend(protocol.bases.iter().map(|base| (base, false)));
+        if !protocol.known || !(adopted || bodies.is_none_or(|names| names.contains(protocol_name)))
+        {
             continue;
         }
         for method in &protocol.methods {
@@ -2598,7 +2620,7 @@ fn body_members<'m>(model: &'m Model, class: &'m Class) -> Vec<BodyMember<'m>> {
 
 /// Every member in a class's naming scope (spec 4): the body and the categories of every module.
 fn scope_members<'m>(model: &'m Model, class: &'m Class) -> Vec<BodyMember<'m>> {
-    let mut members = body_members(model, class);
+    let mut members = body_members(model, class, None);
     let mut seen: BTreeSet<MemberKey> = members
         .iter()
         .map(|member| (member.method.instance, member.method.selector.clone()))
@@ -2649,6 +2671,20 @@ fn ancestors<'m>(model: &'m Model, class: &'m Class) -> Vec<&'m Class> {
 pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
     let mapper = Mapper::new(model);
     let mut plan = Plan::default();
+    // G63: the protocols that the list writes with a body (`Plan::protocol_bodies`), known before
+    // any entry that names a member looks it up, whatever the order of the lines: a class's body
+    // has the required members of these base protocols, and `-[C sel]` finds them there.
+    let bodies: BTreeSet<String> = api_text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            match parse_entry(line, index + 1) {
+                Ok((_, Entry::Protocol(name))) if model.protocols.contains_key(&name) => Some(name),
+                _ => None,
+            }
+        })
+        .collect();
     let mut lines = BTreeSet::new();
     let mut any = false;
     for (index, raw) in api_text.lines().enumerate() {
@@ -2741,9 +2777,12 @@ pub fn plan(model: &Model, api_text: &str) -> Result<Plan, ObjcGenError> {
                         std::iter::once(c)
                             .chain(ancestors(model, c))
                             .find(|candidate| {
-                                body_members(model, candidate).iter().any(|m| {
-                                    m.method.instance == instance && m.method.selector == selector
-                                })
+                                body_members(model, candidate, Some(&bodies))
+                                    .iter()
+                                    .any(|m| {
+                                        m.method.instance == instance
+                                            && m.method.selector == selector
+                                    })
                             })
                             .map(|candidate| candidate.name.clone())
                     }),
@@ -2905,7 +2944,7 @@ fn close(model: &Model, mapper: &Mapper<'_>, plan: &mut Plan) -> Result<(), Objc
     };
     for name in &plan.class_bodies {
         let class = &model.classes[name];
-        for member in body_members(model, class) {
+        for member in body_members(model, class, Some(&plan.protocol_bodies)) {
             collect(
                 signature_types(mapper, member.method, member.type_params),
                 &mut references,
@@ -2914,7 +2953,7 @@ fn close(model: &Model, mapper: &Mapper<'_>, plan: &mut Plan) -> Result<(), Objc
     }
     for (name, keys) in &plan.class_members {
         let class = &model.classes[name];
-        for member in body_members(model, class) {
+        for member in body_members(model, class, Some(&plan.protocol_bodies)) {
             if keys.contains(&(member.method.instance, member.method.selector.clone())) {
                 collect(
                     signature_types(mapper, member.method, member.type_params),
@@ -3620,7 +3659,7 @@ impl<'m> Renderer<'m> {
         }
         lines.push(format!("{header} {{"));
         let names = self.namer.class(name);
-        let mut members = body_members(self.model, class);
+        let mut members = body_members(self.model, class, Some(&self.plan.protocol_bodies));
         members.sort_by(|a, b| {
             (a.method.instance, &a.method.selector).cmp(&(b.method.instance, &b.method.selector))
         });
@@ -4268,7 +4307,7 @@ pub fn render(
         }
         let names = renderer.namer.class(name);
         let mut emitted = BTreeMap::new();
-        for member in body_members(model, class) {
+        for member in body_members(model, class, Some(&plan.protocol_bodies)) {
             let key = (member.method.instance, member.method.selector.clone());
             if selected.is_some_and(|keys| !keys.contains(&key)) {
                 continue;
