@@ -275,11 +275,16 @@ def use_resource :: i64 -> i64 = \\x ->
 
 use_resource 41
 ";
-    assert_eq!(drop(&defined(&executable(reached, false).ir)), 1);
-    assert_eq!(executable(reached, false).ir, unpruned(reached, false).ir);
-    // Drop glue calls the user drop without a reference in any body, so it is never pruned.
+    let reached_ir = executable(reached, false).ir;
+    assert_eq!(drop(&defined(&reached_ir)), 1);
+    assert_eq!(
+        without_cpu_versions(defined(&reached_ir)),
+        without_cpu_versions(defined(&unpruned(reached, false).ir))
+    );
+    // PB28 Phase 1: user drops are pulled in only for types reached by emitted functions, so an
+    // unreached dependency function that instantiates a Drop type does not perturb the executable.
     let unreached = reached.replace("use_resource 41", "0");
-    assert_eq!(drop(&defined(&executable(&unreached, false).ir)), 1);
+    assert_eq!(drop(&defined(&executable(&unreached, false).ir)), 0);
 }
 
 /// A public function that nothing reaches names the element type of a channel. The drops of the
@@ -339,9 +344,9 @@ fn the_types_that_a_rooted_drop_loads_stay_defined_when_only_a_removed_function_
 }
 
 #[test]
-fn pruning_removes_no_type_definition() {
-    // A definition costs a line, and a drop or a builtin can load a type that no emitted body names,
-    // so the executable defines every type that the unpruned program defines.
+fn pruning_emits_only_types_needed_by_reached_functions_and_kept_declarations() {
+    // PB28 Phase 1: named types depend only on reached functions and kept declarations (not on
+    // pruned functions), while every type referenced by the pruned IR stays defined.
     let pair = "\
 record Pair<'a, 'b> { left: 'a, right: 'b }
 
@@ -359,14 +364,19 @@ def shapes :: i64 -> Maybe<Shape> = \\x -> Maybe.Some (Shape.Span (only_here x))
         for trap_info in [false, true] {
             let pruned = executable(source, trap_info).ir;
             let full = unpruned(source, trap_info).ir;
-            assert_eq!(
-                type_definitions(&pruned),
-                type_definitions(&full),
+            assert!(
+                program_types(&pruned).is_subset(&program_types(&full)),
                 "{source}"
             );
-            assert!(defined(&pruned).is_subset(&defined(&full)));
+            assert_eq!(undefined_types(&pruned), BTreeSet::new(), "{source}");
         }
     }
+    // `Shape` (a kept non-generic declaration) keeps `Pair<i64, string>`, whereas `Maybe<Shape>`
+    // appears only in the pruned function `shapes` and is omitted from the executable.
+    let pair_pruned = executable(pair, false).ir;
+    assert!(pair_pruned.contains("%\"tz.union.Main.Shape\" = type "));
+    assert!(pair_pruned.contains("%\"tz.record.Main.Pair[i64,string]\" = type "));
+    assert!(!pair_pruned.contains("Maybe[Main.Shape]"));
 }
 
 /// The functions of `ir` that use `%tz.context`, the trap-site parameter of the functions that the instrumentation
@@ -577,10 +587,19 @@ fn with_entry(mut files: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 /// The functions that a build keeps of every `@cpu` function depend on the CPU of the machine that emits.
+/// Strip generated serial components (`$lambda.N`, `.$mono.N`, `$instance.N`) when comparing the
+/// pruned symbol set against the unpruned one: PB28 numbers generated functions per reached set.
 fn without_cpu_versions(names: BTreeSet<String>) -> BTreeSet<String> {
     names
         .into_iter()
         .filter(|name| !name.contains(".cpu."))
+        .map(|name| {
+            name.trim_matches('"')
+                .split('.')
+                .filter(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+                .collect::<Vec<_>>()
+                .join(".")
+        })
         .collect()
 }
 
@@ -649,8 +668,8 @@ fn pruning_problems(
         if !gained.is_empty() {
             problems.push(format!("{case}: the executable defines {gained:?} only"));
         }
-        if program_types(&pruned) != program_types(&unpruned) {
-            problems.push(format!("{case}: the types of the program differ"));
+        if !program_types(&pruned).is_subset(&program_types(&unpruned)) {
+            problems.push(format!("{case}: the executable defines extra types"));
         }
         if undefined_types(&unpruned).is_empty() && !undefined_types(&pruned).is_empty() {
             problems.push(format!(

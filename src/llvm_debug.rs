@@ -135,10 +135,11 @@ pub(super) fn wrapper(
     ir: String,
     module: &CheckedModule,
     function: &CheckedFunction,
+    function_id: usize,
     symbol: &str,
     globals: &mut Globals,
 ) -> String {
-    let Some(scope) = globals.debug_subprogram(module, function, symbol, true) else {
+    let Some(scope) = globals.debug_subprogram(module, function, function_id, symbol, true) else {
         return ir;
     };
     let Some(location) = globals.debug_location(scope, function.span) else {
@@ -288,36 +289,56 @@ impl DebugContext {
     /// `.$mono.N`, so a breakpoint by name reaches every instance. A test is `<module>.test@`, a
     /// lambda or tzroutine body `<enclosing function>.lambda@` or `.tzroutine@`, followed by the `line:column`
     /// of the function's span.
-    fn subprogram_name(&self, module: &CheckedModule, function: &CheckedFunction) -> String {
+    fn subprogram_name(
+        &self,
+        module: &CheckedModule,
+        function: &CheckedFunction,
+        function_id: usize,
+        function_names: &[String],
+    ) -> String {
         let position = |function: &CheckedFunction| {
             self.source(function.span)
                 .map(|(_, line, column)| format!("{line}:{column}"))
         };
-        let plain = |function: &CheckedFunction| {
+        let plain = |id: usize, function: &CheckedFunction| {
             if function.name.starts_with("$test.")
                 && let Some(position) = position(function)
             {
                 return format!("{}.test@{position}", function.module);
             }
-            let name = function.qualified_name();
-            name.split(".$mono.").next().unwrap_or(&name).to_owned()
+            let emitted = function_names
+                .get(id)
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .unwrap_or_else(|| function.qualified_name());
+            emitted
+                .split(".$mono.")
+                .next()
+                .unwrap_or(&emitted)
+                .to_owned()
         };
         let kind = if function.is_once {
             "tzroutine"
         } else if function.module == "$lambda" {
             "lambda"
         } else {
-            return plain(function);
+            return plain(function_id, function);
         };
         match (
             function
                 .origin
                 .parent
-                .and_then(|id| module.functions.get(id)),
+                .and_then(|id| module.functions.get(id).map(|parent| (id, parent))),
             position(function),
         ) {
-            (Some(parent), Some(position)) => format!("{}.{kind}@{position}", plain(parent)),
-            _ => function.qualified_name(),
+            (Some((parent_id, parent)), Some(position)) => {
+                format!("{}.{kind}@{position}", plain(parent_id, parent))
+            }
+            _ => function_names
+                .get(function_id)
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .unwrap_or_else(|| function.qualified_name()),
         }
     }
 
@@ -326,10 +347,13 @@ impl DebugContext {
     /// functions that the compiler generates for builtins, intrinsic methods, case constructors,
     /// and export bridges have none: like the runtime and the `tz.apply.*` adapters, they have no
     /// source of their own, so stepping does not stop in them (G16 D7).
+    #[allow(clippy::too_many_arguments)]
     fn subprogram(
         &mut self,
         module: &CheckedModule,
         function: &CheckedFunction,
+        function_id: usize,
+        function_names: &[String],
         symbol: &str,
         artificial: bool,
         next: &mut usize,
@@ -371,7 +395,7 @@ impl DebugContext {
         let name = if artificial {
             symbol.trim_start_matches('@').to_owned()
         } else {
-            self.subprogram_name(module, function)
+            self.subprogram_name(module, function, function_id, function_names)
         };
         // No `scopeLine`: the prologue, which includes the parameters' stores in the `loop`
         // block, is at line 0, which debuggers skip, so a breakpoint on the function and a step
@@ -1128,12 +1152,15 @@ impl Globals {
         &mut self,
         module: &CheckedModule,
         function: &CheckedFunction,
+        function_id: usize,
         symbol: &str,
         artificial: bool,
     ) -> Option<usize> {
         self.debug.as_mut()?.subprogram(
             module,
             function,
+            function_id,
+            &self.function_names,
             symbol,
             artificial,
             &mut self.next_metadata,

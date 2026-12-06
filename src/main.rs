@@ -4832,21 +4832,45 @@ fn cli(
         }
     }
     // check, test and doc do not take --no-cache; TSUZURI_CACHE_DIR= disables every cache.
-    // A `check` that reads nothing of the module but its diagnostics. Without a graph to write it
-    // keeps no bodies (PB21); with one, the graph is what the analysis is for (PB27).
-    let diagnostics_only = arguments.action == Action::Check
-        && arguments.contract_mode() != ContractMode::Prove
-        && !arguments.warn_implicit_copy
+    // A `check` that reads nothing of the module but its diagnostics keeps no bodies when no graph
+    // is built (PB21). Root-pruned codegen commands (`build` executable/standalone WASM, `run`,
+    // `test` without coverage) also use the dependency summary (PB28).
+    let plain_analysis = matches!(
+        arguments.contract_mode(),
+        ContractMode::Check | ContractMode::Off
+    ) && !arguments.warn_implicit_copy
         && !arguments.warn_canonical
         && !arguments.warn_untrusted_extern
         && !arguments.warn_unwrap
         && !arguments.report_parallel
         && !project.has_enforced_capabilities();
+    let diagnostics_only = arguments.action == Action::Check
+        && arguments.contract_mode() == ContractMode::Check
+        && plain_analysis;
     let check_only = diagnostics_only
         && matches!(
             plan,
             tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
         );
+    let reduction = if diagnostics_only {
+        tsuzuri::AnalysisReduction::Check
+    } else if plain_analysis
+        && match arguments.action {
+            Action::Build => {
+                matches!(
+                    arguments.options.emit,
+                    driver::Emit::Executable | driver::Emit::Wasm
+                ) && !arguments.options.trap_return
+            }
+            Action::Run => !arguments.options.trap_return,
+            Action::Test => !arguments.test_doc && arguments.coverage.is_none(),
+            _ => false,
+        }
+    {
+        tsuzuri::AnalysisReduction::Build
+    } else {
+        tsuzuri::AnalysisReduction::None
+    };
     let _check_only = tsuzuri::resident::CheckOnlyScope::enter(check_only);
     let (analysis, pending) = tsuzuri::kg::build::analyze(
         &mut project,
@@ -4854,7 +4878,7 @@ fn cli(
         kind,
         plan,
         arguments.contract_mode(),
-        diagnostics_only,
+        reduction,
     );
     drop(_check_only);
     let module = match analysis {

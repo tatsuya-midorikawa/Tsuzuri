@@ -43,10 +43,9 @@ pub(crate) struct Capture {
     pub(crate) truncated: BTreeSet<String>,
     /// The nodes that the traversal of the calls visited, of its budget `VIEW_NODES`.
     pub(crate) visited: usize,
-    /// PB27: the capture is for the graph of a `check` that only prints diagnostics, so the
-    /// analysis may leave out the functions of the dependencies that a summary lets it
-    /// (`package_summary`) and take the rows of their sources from `spliced`.
-    pub(crate) reducible: bool,
+    /// PB27 / PB28: whether this capture may leave out unreferenced functions of dependency
+    /// packages (`package_summary`) and take the rows of their sources from `spliced`.
+    pub(crate) reduction: crate::AnalysisReduction,
     /// The rows of the dependency sources that a full analysis recorded, when this capture is of
     /// an analysis that left functions of the dependencies out.
     pub(crate) spliced: Option<Box<crate::kg::dependency::DependencyGraph>>,

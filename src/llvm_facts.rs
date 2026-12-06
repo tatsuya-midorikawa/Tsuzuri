@@ -1029,11 +1029,16 @@ fn reuse_in_function(lines: &[&str], eligible: &BTreeSet<&str>) -> String {
 
 /// Reuse only an already executed integer-scalar call in its own basic block. Source purity
 /// and the independently emitted memory(none) proof are both necessary, never interchangeable.
-pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
+pub(super) fn reuse_pure_calls(
+    module: &CheckedModule,
+    function_names: &[String],
+    ir: String,
+) -> String {
     let pure: std::collections::HashSet<String> = module
         .functions
         .iter()
-        .filter(|function| {
+        .enumerate()
+        .filter(|(_, function)| {
             function.origin.pure
                 && function.capture_count == 0
                 && !function.is_once
@@ -1045,7 +1050,10 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
                     .iter()
                     .all(|ty| matches!(ty, Type::Integer(..)))
         })
-        .map(|function| format!("@tz.fn.{}", function.qualified_name()))
+        .filter_map(|(id, _)| {
+            let name = function_names.get(id).map(String::as_str).unwrap_or("");
+            (!name.is_empty()).then(|| format!("@tz.fn.{name}"))
+        })
         .collect();
     if pure.is_empty() {
         return ir;
@@ -1138,11 +1146,16 @@ pub(super) fn reuse_pure_calls(module: &CheckedModule, ir: String) -> String {
     output
 }
 
-pub(super) fn reuse_pure_calls_sections(module: &CheckedModule, sections: &mut [String]) {
+pub(super) fn reuse_pure_calls_sections(
+    module: &CheckedModule,
+    function_names: &[String],
+    sections: &mut [String],
+) {
     let pure: std::collections::HashSet<String> = module
         .functions
         .iter()
-        .filter(|function| {
+        .enumerate()
+        .filter(|(_, function)| {
             function.origin.pure
                 && function.capture_count == 0
                 && !function.is_once
@@ -1154,7 +1167,10 @@ pub(super) fn reuse_pure_calls_sections(module: &CheckedModule, sections: &mut [
                     .iter()
                     .all(|ty| matches!(ty, Type::Integer(..)))
         })
-        .map(|function| format!("@tz.fn.{}", function.qualified_name()))
+        .filter_map(|(id, _)| {
+            let name = function_names.get(id).map(String::as_str).unwrap_or("");
+            (!name.is_empty()).then(|| format!("@tz.fn.{name}"))
+        })
         .collect();
     if pure.is_empty() {
         return;

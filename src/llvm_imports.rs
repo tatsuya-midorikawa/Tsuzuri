@@ -399,7 +399,7 @@ impl FunctionEmitter<'_, '_> {
                 types.push("ptr".into());
                 values.push(format!(
                     "ptr @tz.callback.{}",
-                    self.module.functions[*id].qualified_name()
+                    self.globals.function_name(*id)
                 ));
                 continue;
             }

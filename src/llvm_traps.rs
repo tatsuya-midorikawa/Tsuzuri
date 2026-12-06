@@ -5,6 +5,7 @@ use crate::trap::{TrapKind, TrapSite, TrapSource};
 pub(super) struct Marks {
     pub instructions: BTreeMap<usize, (Span, Option<TrapKind>)>,
     pub sources: BTreeMap<String, (Span, bool)>,
+    pub fallback: Option<Span>,
 }
 
 impl Marks {
@@ -627,6 +628,7 @@ pub(super) fn instrument_with(
     let fallback = module
         .entry
         .map(|id| module.functions[id].body.span)
+        .or(marks.fallback)
         .or_else(|| module.functions.first().map(|function| function.span))
         .unwrap_or_default();
     let stable = numbering == TrapNumbering::Stable;

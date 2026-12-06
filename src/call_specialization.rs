@@ -175,16 +175,26 @@ impl Specializations {
 
 /// The order in which `DepthFirst` emits the functions: each one is followed by the functions it
 /// names, so that the lifted closures of a chain come right after the function that builds it.
-pub(super) fn reference_order(module: &CheckedModule) -> Vec<usize> {
+pub(super) fn reference_order(
+    module: &CheckedModule,
+    visit_order: &[usize],
+    order_pos: &[usize],
+) -> Vec<usize> {
     let graph = escape::references(module);
     let mut seen = vec![false; graph.len()];
-    let mut order = Vec::with_capacity(graph.len());
-    for root in 0..graph.len() {
+    let mut order = Vec::with_capacity(visit_order.len());
+    for &root in visit_order {
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {
             if !std::mem::replace(&mut seen[id], true) {
                 order.push(id);
-                pending.extend(graph[id].iter().rev());
+                let mut children: Vec<usize> = graph[id]
+                    .iter()
+                    .copied()
+                    .filter(|&callee| order_pos[callee] != usize::MAX)
+                    .collect();
+                children.sort_unstable_by_key(|&callee| order_pos[callee]);
+                pending.extend(children.into_iter().rev());
             }
         }
     }

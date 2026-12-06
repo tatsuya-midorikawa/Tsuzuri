@@ -49,10 +49,13 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
-pub(crate) const SUMMARY_FORMAT: u32 = 3;
+pub(crate) const SUMMARY_FORMAT: u32 = 4;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
+/// Sentinel stored in the summary when `build_flags` were not computed (e.g. a resident
+/// check-only shell with empty function bodies).
+const BUILD_FLAGS_UNKNOWN: u32 = u32::MAX;
 /// The largest summary that is read or written.
 pub(crate) const MAX_SUMMARY_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -623,6 +626,9 @@ struct SourceSummary {
 pub(crate) struct Summary {
     root_world: [u8; 32],
     counts: [u64; COUNTERS],
+    /// Whole-program build traits (`llvm::program_build_flags`) of the recorded full analysis,
+    /// or `None` when recorded from a resident check-only shell without function bodies (PB28).
+    build_flags: Option<u32>,
     words: Vec<String>,
     /// The names after `#` in the dependency and std sources, sorted.
     globals: Vec<u32>,
@@ -708,6 +714,7 @@ impl Summary {
         warnings: &[Diagnostic],
         root_world: [u8; 32],
         counts: [u64; COUNTERS],
+        build_flags: Option<u32>,
     ) -> Option<Self> {
         let mut interner = Interner::default();
         let mut globals = BTreeSet::new();
@@ -769,6 +776,7 @@ impl Summary {
         Some(Self {
             root_world,
             counts,
+            build_flags,
             words: interner.words,
             globals: globals.into_iter().collect(),
             sources,
@@ -1045,7 +1053,13 @@ impl Summary {
         inputs: &[SourceInput<'_>],
         warnings: Vec<Diagnostic>,
         reduced: &[u64; COUNTERS],
+        build_flags: Option<u32>,
     ) -> Option<Vec<Diagnostic>> {
+        if let Some(flags) = build_flags
+            && self.build_flags != Some(flags)
+        {
+            return None;
+        }
         if !within_limits(reduced, &self.counts) {
             return None;
         }
@@ -1111,6 +1125,12 @@ impl Summary {
         for count in &self.counts {
             out.extend_from_slice(&count.to_le_bytes());
         }
+        out.extend_from_slice(
+            &self
+                .build_flags
+                .unwrap_or(BUILD_FLAGS_UNKNOWN)
+                .to_le_bytes(),
+        );
         let number = |out: &mut Vec<u8>, value: usize| {
             out.extend_from_slice(&(value as u32).to_le_bytes());
         };
@@ -1173,6 +1193,8 @@ impl Summary {
         for count in &mut counts {
             *count = u64::from_le_bytes(reader.take(8)?.try_into().ok()?);
         }
+        let raw_flags = reader.number()?;
+        let build_flags = (raw_flags != BUILD_FLAGS_UNKNOWN).then_some(raw_flags);
         let word_count = reader.count(4)?;
         let mut words = Vec::with_capacity(word_count);
         for _ in 0..word_count {
@@ -1212,6 +1234,7 @@ impl Summary {
         Some(Self {
             root_world,
             counts,
+            build_flags,
             words,
             globals,
             sources,
@@ -1385,6 +1408,7 @@ mod tests {
                 warnings,
                 [7; 32],
                 [0; COUNTERS],
+                Some(0),
             )
             .expect("summary")
         }
@@ -1531,7 +1555,8 @@ mod tests {
                 summary.accept(
                     &inputs,
                     vec![root.clone(), private(kind), warning.clone()],
-                    &zero
+                    &zero,
+                    None
                 ),
                 Some(vec![root.clone(), warning.clone()])
             );
@@ -1539,18 +1564,38 @@ mod tests {
         // Another warning that is not recorded may follow from the edit of the root.
         let other = unused(Span::new(0, 1).in_source(1));
         assert_eq!(
-            summary.accept(&inputs, vec![root.clone(), other, warning.clone()], &zero),
+            summary.accept(
+                &inputs,
+                vec![root.clone(), other, warning.clone()],
+                &zero,
+                None
+            ),
             None
         );
         // A recorded warning that the reduced analysis does not report rejects it.
-        assert_eq!(summary.accept(&inputs, vec![root.clone()], &zero), None);
         assert_eq!(
-            summary.accept(&inputs, vec![warning.clone(), warning.clone()], &zero),
+            summary.accept(&inputs, vec![root.clone()], &zero, None),
+            None
+        );
+        assert_eq!(
+            summary.accept(&inputs, vec![warning.clone(), warning.clone()], &zero, None),
             None
         );
         // So does a warning without a source.
         let nowhere = unused(Span::default());
-        assert_eq!(summary.accept(&inputs, vec![warning, nowhere], &zero), None);
+        assert_eq!(
+            summary.accept(&inputs, vec![warning.clone(), nowhere], &zero, None),
+            None
+        );
+        // PB28: build-mode acceptance requires recorded build flags to match.
+        assert_eq!(
+            summary.accept(&inputs, vec![root.clone(), warning.clone()], &zero, Some(0)),
+            Some(vec![root.clone(), warning.clone()])
+        );
+        assert_eq!(
+            summary.accept(&inputs, vec![root, warning], &zero, Some(1)),
+            None
+        );
     }
 
     #[test]

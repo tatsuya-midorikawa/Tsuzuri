@@ -34,7 +34,7 @@ impl FunctionEmitter<'_, '_> {
         let mut result = self.value(format!(
             "call {} @tz.fn.{}({arguments})",
             self.ty(&target.signature.result),
-            target.qualified_name()
+            self.globals.function_name(id)
         ));
         let mut ty = target.signature.result.clone();
         for (parameter, value) in parameters.iter().zip(values).skip(count) {

@@ -28,7 +28,7 @@ impl FunctionEmitter<'_, '_> {
         }
         let function = &self.module.functions[target.function];
         let symbol = if target.bound == 0 {
-            format!("@tz.fn.{}", function.qualified_name())
+            format!("@tz.fn.{}", self.globals.function_name(target.function))
         } else {
             self.specializations.request_symbol(
                 self.globals,

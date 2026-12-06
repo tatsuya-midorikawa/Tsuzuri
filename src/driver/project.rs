@@ -1665,7 +1665,13 @@ impl Project {
         cache: bool,
         kind: AnalysisKind,
     ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
-        self.analyze_cached_core(cache, kind, None, ContractMode::Check)
+        self.analyze_cached_core(
+            cache,
+            kind,
+            None,
+            ContractMode::Check,
+            crate::AnalysisReduction::None,
+        )
     }
 
     /// `analyze_cached` in a command's contract mode (A21), after `prepare_contracts`.
@@ -1675,8 +1681,24 @@ impl Project {
         kind: AnalysisKind,
         contracts: ContractMode,
     ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
+        self.analyze_cached_with_contracts_reduced(
+            cache,
+            kind,
+            contracts,
+            crate::AnalysisReduction::None,
+        )
+    }
+
+    /// `analyze_cached_with_contracts` with an explicit dependency-summary reduction mode (PB28).
+    pub(crate) fn analyze_cached_with_contracts_reduced(
+        &mut self,
+        cache: bool,
+        kind: AnalysisKind,
+        contracts: ContractMode,
+        reduction: crate::AnalysisReduction,
+    ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
         self.prepare_contracts(contracts);
-        self.analyze_cached_core(cache, kind, None, contracts)
+        self.analyze_cached_core(cache, kind, None, contracts, reduction)
     }
 
     /// `analyze_cached` that also fills `capture`, the declaration view of the knowledge graph
@@ -1689,7 +1711,9 @@ impl Project {
         capture: &mut crate::check::kg_capture::Capture,
         contracts: ContractMode,
     ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
-        let result = self.analyze_cached_core(cache, kind, Some(&mut *capture), contracts);
+        let reduction = capture.reduction;
+        let result =
+            self.analyze_cached_core(cache, kind, Some(&mut *capture), contracts, reduction);
         let inputs = self.inputs();
         let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
         if let Some(index) = capture.semantic.as_mut() {
@@ -1704,6 +1728,7 @@ impl Project {
         kind: AnalysisKind,
         capture: Option<&mut crate::check::kg_capture::Capture>,
         contracts: ContractMode,
+        reduction: crate::AnalysisReduction,
     ) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
         let inputs = self.inputs();
         let cache_time = crate::timings::Phase::start("cache");
@@ -1718,17 +1743,24 @@ impl Project {
         // The commands of the command line use the available cores unless `TSUZURI_THREADS` says otherwise.
         let parallelism = crate::parallel::Parallelism::command_line();
         match frontend {
-            Some(mut cache) => crate::analyze_inputs_core(
+            Some(mut cache) => crate::analyze_inputs_core_reduced(
                 &inputs,
                 None,
                 Some(&mut cache),
                 parallelism,
                 capture,
                 contracts,
+                reduction,
             ),
-            None => {
-                crate::analyze_inputs_core(&inputs, None, None, parallelism, capture, contracts)
-            }
+            None => crate::analyze_inputs_core_reduced(
+                &inputs,
+                None,
+                None,
+                parallelism,
+                capture,
+                contracts,
+                reduction,
+            ),
         }
     }
 
