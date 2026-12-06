@@ -1886,6 +1886,39 @@ def main :: unit -> i32 = \\() ->
     });
 }
 
+/// G63: a generated class body passes the conformance check of a plain `extern class`: the
+/// required members of a base protocol written with a body join the body (`TzWindowDelegate :
+/// NSObject`; TzWindow's own nonnull `description` implements the protocol's nullable one), and
+/// a member that an API list marks `catch` still conforms to the protocol member it implements.
+#[test]
+fn generated_classes_conform_to_base_protocols_and_catch_members() {
+    let is_equal = "    \"isEqual:\" is_equal :: Maybe<ref ObjC.Object> -> bool\n";
+    let window = |api: &str| block(&generate(api), "Fixture.tz", "extern class main TzWindow");
+    // A base protocol written without a body declares no member, so nothing joins for it.
+    assert!(!window("TzWindow\n@protocol TzWindowDelegate\n").contains(is_equal));
+    assert!(
+        window("TzWindow\n@protocol TzWindowDelegate\n@protocol NSObject\n").contains(is_equal)
+    );
+    for api in [
+        "TzWindow\n@protocol TzWindowDelegate\n@protocol NSObject\n",
+        "TzWindow\n@protocol TzWindowDelegate\ncatch -[TzWindow windowWillClose:]\n",
+    ] {
+        let generated = generate(api);
+        let mut modules: Vec<(&str, &str)> = generated
+            .files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        modules.push(("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"));
+        tsuzuri::analyze_modules(&modules).unwrap_or_else(|error| {
+            panic!(
+                "{api}{}: {}\n{:#?}",
+                error.code, error.message, generated.files
+            )
+        });
+    }
+}
+
 #[test]
 fn generation_is_deterministic() {
     let first = generate(everything());

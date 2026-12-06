@@ -333,6 +333,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G63 | [通常の `extern class` に `with P` を書いても、プロトコルの必須メンバーの適合を検査しない](_completed/G63-plain-extern-class-protocol-conformance-unchecked.md) | P3 | S | M03 | done（2026-12-06。`extern class export` の適合の検査を関数に分け、通常の `extern class` にも当てた。`@returns_retained` の拒否は `export` だけに残した） |
 | G64 | [macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが、メモリーの破損と見られる異常終了をする](G64-macos-test-process-heap-corruption-abort.md) | P2 | S | G57 | blocked（2026-12-06。手元の再現（libmalloc の検査を強めた 162 回）と AddressSanitizer・ThreadSanitizer では検出しなかった。2026-10-22（rustc 1.99.1、`cargo test`）の 4 回目の発生を見つけた。4 回が同じ原因なら、rustc 1.100 の退行と PB04 の作業スレッドに限る原因は除外される。次の発生の crash report か、150 回の完了を待つ） |
 | G65 | [`main` の `targets.yml` の実行が前の実行の終了を待ち、darwin-arm64 の最長のグループが 64〜80 分かかる](_completed/G65-main-runs-wait-and-targets-darwin-groups.md) | P2 | S | – | done（2026-12-05。`targets.yml`・`windows.yml`・`vscode.yml` の `main` への push はコミットごとの concurrency group で動き、前の実行を待たず、pending のまま取り消されない。`targets.yml` の「Documentation examples」を strings-tools へ、「Frontend output independent of the thread count」を suites へ移し、fast の release のビルドをなくした） |
+| G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

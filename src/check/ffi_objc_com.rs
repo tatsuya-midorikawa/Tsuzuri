@@ -2194,11 +2194,14 @@ pub(in crate::check) fn resolve_objc_member_types(
     self_type: &str,
     names: &Names,
 ) -> Result<(Vec<Type>, Type), Diagnostic> {
-    let named = |name: String, span: Span| TypeExpr {
-        kind: TypeExprKind::Named(name),
+    // `Self` becomes `self_type` after resolution, not through a name that the member's module
+    // looks up: that module need not see `self_type` (a private class that conforms to a protocol
+    // of another module, G63). The placeholder is no identifier, so no written variable shares it.
+    const SELF_PLACEHOLDER: &str = "<Self>";
+    let this = |span: Span| TypeExpr {
+        kind: TypeExprKind::Variable(SELF_PLACEHOLDER.to_owned()),
         span,
     };
-    let this = |span: Span| named(key_path(self_type), span);
     let instancetype = |result: &TypeExpr| match &result.kind {
         TypeExprKind::Named(word) if word == "Self" => this(result.span),
         TypeExprKind::Apply(head, arguments)
@@ -2250,6 +2253,14 @@ pub(in crate::check) fn resolve_objc_member_types(
         }
     }
     let result = resolve_type(&result_expr, &member.module, names)?;
+    let this_type = Type::Handle(
+        self_type.into(),
+        names.handle_kinds[names.handles[self_type].id],
+    );
+    let result = crate::check::substitute_type_parameters(
+        &result,
+        &BTreeMap::from([(SELF_PLACEHOLDER.to_owned(), this_type)]),
+    );
     Ok((params, result))
 }
 
@@ -2650,7 +2661,7 @@ fn check_objc_protocol_conformance(
             if let (Ok((pm_params, pm_result)), Ok((cm_params, cm_result))) = (
                 resolve_objc_member_types(pm, class_name, names),
                 resolve_objc_member_types(&cm, class_name, names),
-            ) && (cm_params != pm_params || cm_result != pm_result)
+            ) && !conforming_member(&cm_params, &cm_result, &pm_params, &pm_result, types)
             {
                 let report_span = if declaring_cls == class_name {
                     cm.span
@@ -2679,6 +2690,33 @@ fn check_objc_protocol_conformance(
             }
         }
     }
+}
+
+/// G63: whether a class member with `found` types implements a protocol member with `required`
+/// types. An exception boundary (`Result<R, ObjC.Exception>`, M05) only changes how a call is
+/// lowered, so the results compare without it. As Clang allows in an override, the class may
+/// promise more than the protocol: a result `T` for the protocol's `Maybe<T>`, and a parameter
+/// `Maybe<T>` for the protocol's `T`. A member carries `Maybe` only of an object, class,
+/// selector or Block, which a message passes as one pointer either way.
+fn conforming_member(
+    found_params: &[Type],
+    found_result: &Type,
+    required_params: &[Type],
+    required_result: &Type,
+    types: &TypeContext<'_>,
+) -> bool {
+    let nullable = |maybe: &Type, plain: &Type| {
+        crate::abi::std_maybe_payload(maybe, types).is_some_and(|payload| payload == plain)
+    };
+    let method_result = |result| crate::abi::objc_boundary_payload(result, types).unwrap_or(result);
+    let (found_result, required_result) =
+        (method_result(found_result), method_result(required_result));
+    found_params.len() == required_params.len()
+        && found_params
+            .iter()
+            .zip(required_params)
+            .all(|(found, required)| found == required || nullable(found, required))
+        && (found_result == required_result || nullable(required_result, found_result))
 }
 
 /// G63: the protocol conformance of plain `extern class` declarations; `validate_objc_exports`

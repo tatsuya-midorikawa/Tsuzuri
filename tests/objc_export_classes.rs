@@ -15,7 +15,7 @@ use tsuzuri::diagnostic::{Diagnostic, DiagnosticKind};
 use tsuzuri::parser::parse;
 use tsuzuri::syntax::SourceKind;
 use tsuzuri::target::{Platform, PlatformScope, Triple};
-use tsuzuri::{analyze, formatter, llvm};
+use tsuzuri::{analyze, analyze_modules, formatter, llvm};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_tsuzuri")
@@ -420,6 +420,71 @@ fn plain_extern_classes_check_protocol_conformance() {
     accepts(&format!(
         "{BASE}{Q}extern protocol H {{\n    \"hash\" hash :: unit -> i64u\n    optional \"extra\" extra :: unit -> unit\n}}\nextern protocol R : Q, H {{\n    class \"make\" make :: unit -> Self\n}}\nextern class Base : NSObject {{\n    \"q\" q :: unit -> i64\n}}\nextern class T : Base with R {{\n    class \"make\" make :: unit -> Self\n}}\nextern class U : NSObject with Q, H {{\n    \"q\" q :: unit -> i64\n}}\ndef g :: ref T -> ref U -> i64 = \\t u -> Q.q (ObjC.upcast t) + Q.q (ObjC.upcast u)\n"
     ));
+    // An exception boundary (M05) changes only how a call is lowered: a member declared with
+    // `Result<R, ObjC.Exception>` implements the protocol's `R`, and the other way round.
+    accepts(&format!(
+        "{BASE}{Q}extern protocol V {{\n    \"v\" v :: unit -> Result<unit, ObjC.Exception>\n}}\nextern class T : NSObject with Q, V {{\n    \"q\" q :: unit -> Result<i64, ObjC.Exception>\n    \"v\" v :: unit -> unit\n}}\n"
+    ));
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class T : NSObject with Q {{\n    \"q\" q :: unit -> Result<i32, ObjC.Exception>\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMismatch,
+    );
+    // Nullability as Clang allows in an override: the class may return `T` for the protocol's
+    // `Maybe<T>` and take `Maybe<ref T>` for its `ref T`, not the other way round.
+    const N: &str = "extern protocol N {\n    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: ref NSObject -> unit\n}\n";
+    accepts(&format!(
+        "{BASE}{N}extern class T : NSObject with N {{\n    \"d\" d :: unit -> NSObject\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n}}\n"
+    ));
+    for members in [
+        "    \"d\" d :: unit -> NSString\n    \"s:\" s :: ref NSObject -> unit\n",
+        "    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: ref NSString -> unit\n",
+    ] {
+        rejects(
+            &format!(
+                "{BASE}extern class NSString : NSObject\n{N}extern class T : NSObject with N {{\n{members}}}\n"
+            ),
+            DiagnosticKind::ObjcProtocolMemberMismatch,
+        );
+    }
+    const W: &str = "extern protocol W {\n    \"d\" d :: unit -> NSObject\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n}\n";
+    for members in [
+        "    \"d\" d :: unit -> Maybe<NSObject>\n    \"s:\" s :: Maybe<ref NSObject> -> unit\n",
+        "    \"d\" d :: unit -> NSObject\n    \"s:\" s :: ref NSObject -> unit\n",
+    ] {
+        rejects(
+            &format!("{BASE}{W}extern class T : NSObject with W {{\n{members}}}\n"),
+            DiagnosticKind::ObjcProtocolMemberMismatch,
+        );
+    }
+    // `Self` of a protocol in another module stands for a private class of this module, which
+    // that module cannot name.
+    const PROTO: &str = "extern protocol P {\n    \"value\" value :: unit -> Self\n}\n";
+    let error = analyze_modules(&[
+        (
+            "Main.tz",
+            "private extern class C : ObjC.Object with Proto.P {\n    \"value\" value :: unit -> i64\n}\n",
+        ),
+        ("Proto.tz", PROTO),
+    ])
+    .expect_err("a private class whose member is not `Self`");
+    assert_eq!(
+        error.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMismatch.id()),
+        "{}: {}",
+        error.code,
+        error.message
+    );
+    // (A private class whose member names the class is `E1022` by itself: G66.)
+    analyze_modules(&[
+        (
+            "Main.tz",
+            "extern class D : ObjC.Object with Proto.P {\n    \"value\" value :: unit -> Self\n}\n",
+        ),
+        ("Proto.tz", PROTO),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }
 
 #[test]
