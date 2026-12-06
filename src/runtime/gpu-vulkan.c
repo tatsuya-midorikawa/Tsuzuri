@@ -941,6 +941,9 @@ static void tz_vk_close_library(void *library) { dlclose(library); }
 static void *tz_vk_symbol(void *library, const char *name) { return dlsym(library, name); }
 #if defined(__APPLE__)
 static void *tz_vk_open_default(const char *name) { return name[0] == '/' ? tz_vk_open_library(name) : NULL; }
+/* M12 Phase 1: an application bundle can carry its own Vulkan implementation in Contents/Frameworks (the loader, or
+   MoltenVK alone). These names are tried there, in this order, after TSUZURI_VULKAN_LIBRARY and before the defaults. */
+#define TZ_VK_BUNDLE_LIBRARIES_LIST "libvulkan.1.dylib", "libMoltenVK.dylib"
 #define TZ_VK_DEFAULT_LIBRARIES_LIST \
     "/opt/homebrew/lib/libvulkan.1.dylib", "/usr/local/lib/libvulkan.1.dylib", "/opt/homebrew/lib/libvulkan.dylib", \
     "/usr/local/lib/libvulkan.dylib", "/opt/homebrew/lib/libMoltenVK.dylib", "/usr/local/lib/libMoltenVK.dylib"
@@ -957,6 +960,62 @@ static const char *const tz_vk_default_libraries[] = {TZ_VK_LIBRARY_DEFAULTS, NU
 static const char *const tz_vk_default_libraries[] = {TZ_VK_DEFAULT_LIBRARIES_LIST, NULL};
 #endif
 
+#if defined(__APPLE__)
+#ifndef TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#define TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+/* M12 Phase 1. gpu-vulkan.c and gpu.c both hold this block, and the first of them in the translation unit defines it.
+   Writes to `out` the absolute path of the library `name` in Contents/Frameworks of the application bundle that holds
+   the executable, and returns 1, when the real path of the executable (realpath resolves symbolic links and relative
+   parts) is `<…>.app/Contents/MacOS/<file>`; otherwise, or when a path does not fit, it returns 0. So a candidate is
+   always inside the bundle that its developer signed: never the `../Frameworks` of an executable elsewhere, the working
+   directory, or a bare name. */
+static int tz_gpu_bundle_library(const char *name, char *out, size_t size) {
+    char launched[PATH_MAX];
+    uint32_t length = (uint32_t)sizeof launched;
+    if (_NSGetExecutablePath(launched, &length) != 0) return 0;
+    char real[PATH_MAX];
+    if (realpath(launched, real) == NULL) return 0;
+    char *slash = strrchr(real, '/');
+    if (slash == NULL || slash == real) return 0;
+    *slash = '\0'; /* drops "/<file>" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || slash == real || strcmp(slash + 1, "MacOS") != 0) return 0;
+    *slash = '\0'; /* drops "/MacOS"; real is now "<…>.app/Contents" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || strcmp(slash + 1, "Contents") != 0) return 0;
+    if (slash - real < 5 || memcmp(slash - 4, ".app", 4) != 0) return 0;
+    int written = snprintf(out, size, "%s/Frameworks/%s", real, name);
+    return written > 0 && (size_t)written < size;
+}
+#endif
+
+static const char *const tz_vk_bundle_libraries[] = {TZ_VK_BUNDLE_LIBRARIES_LIST, NULL};
+
+/* M12 Phase 1: the libraries of the application bundle, under the rules of the defaults: a library that loads without
+   vkGetInstanceProcAddr is skipped, and the first one that has it ends the search. A file that exists but does not load
+   (the library validation of the hardened runtime refuses a library signed by another team, for one) is reported with
+   the reason of dlerror() when TSUZURI_GPU_DEBUG is set; a missing file is not reported. */
+static void *tz_vk_open_bundle(void) {
+    char path[PATH_MAX];
+    for (const char *const *name = tz_vk_bundle_libraries; *name != NULL; name++) {
+        if (!tz_gpu_bundle_library(*name, path, sizeof path)) return NULL;
+        void *library = tz_vk_open_library(path);
+        if (library == NULL) {
+            const char *reason = dlerror();
+            if (access(path, F_OK) == 0) tz_vk_debug("%s cannot be loaded: %s", path, reason != NULL ? reason : "unknown reason");
+            continue;
+        }
+        if (tz_vk_symbol(library, "vkGetInstanceProcAddr") != NULL) return library;
+        tz_vk_debug("%s has no vkGetInstanceProcAddr and is skipped", path);
+        tz_vk_close_library(library);
+    }
+    return NULL;
+}
+#endif
+
 static void *tz_vk_find_library(void) {
     const char *override = getenv("TSUZURI_VULKAN_LIBRARY");
     if (override != NULL) {
@@ -969,6 +1028,12 @@ static void *tz_vk_find_library(void) {
         if (library == NULL) tz_vk_debug("TSUZURI_VULKAN_LIBRARY=%s cannot be loaded", override);
         return library;
     }
+#if defined(__APPLE__)
+    {
+        void *bundled = tz_vk_open_bundle();
+        if (bundled != NULL) return bundled;
+    }
+#endif
     for (const char *const *name = tz_vk_default_libraries; *name != NULL; name++) {
         void *library = tz_vk_open_default(*name);
         if (library == NULL) continue;

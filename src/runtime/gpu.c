@@ -168,6 +168,56 @@ static void tz_gpu_report(const char *action, const char *detail) {
     fprintf(stderr, "tsuzuri gpu: %s: %s\n", action, detail);
 }
 
+#if defined(__APPLE__)
+#ifndef TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#define TZ_GPU_BUNDLE_LIBRARY_DEFINED
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <unistd.h>
+/* M12 Phase 1. gpu-vulkan.c and gpu.c both hold this block, and the first of them in the translation unit defines it.
+   Writes to `out` the absolute path of the library `name` in Contents/Frameworks of the application bundle that holds
+   the executable, and returns 1, when the real path of the executable (realpath resolves symbolic links and relative
+   parts) is `<…>.app/Contents/MacOS/<file>`; otherwise, or when a path does not fit, it returns 0. So a candidate is
+   always inside the bundle that its developer signed: never the `../Frameworks` of an executable elsewhere, the working
+   directory, or a bare name. */
+static int tz_gpu_bundle_library(const char *name, char *out, size_t size) {
+    char launched[PATH_MAX];
+    uint32_t length = (uint32_t)sizeof launched;
+    if (_NSGetExecutablePath(launched, &length) != 0) return 0;
+    char real[PATH_MAX];
+    if (realpath(launched, real) == NULL) return 0;
+    char *slash = strrchr(real, '/');
+    if (slash == NULL || slash == real) return 0;
+    *slash = '\0'; /* drops "/<file>" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || slash == real || strcmp(slash + 1, "MacOS") != 0) return 0;
+    *slash = '\0'; /* drops "/MacOS"; real is now "<…>.app/Contents" */
+    slash = strrchr(real, '/');
+    if (slash == NULL || strcmp(slash + 1, "Contents") != 0) return 0;
+    if (slash - real < 5 || memcmp(slash - 4, ".app", 4) != 0) return 0;
+    int written = snprintf(out, size, "%s/Frameworks/%s", real, name);
+    return written > 0 && (size_t)written < size;
+}
+#endif
+
+/* M12 Phase 1: wgpu-native in Contents/Frameworks of the application bundle, tried after TSUZURI_WEBGPU_LIBRARY and
+   before the defaults, under their rules (the library that loads ends the search, and one that reports version 0 is
+   refused). A file that exists but does not load (the library validation of the hardened runtime refuses a library
+   signed by another team, for one) is reported with the reason of dlerror() when TSUZURI_GPU_DEBUG is set; a missing
+   file is not reported. */
+static tz_gpu_library tz_gpu_open_bundle(void) {
+    char path[PATH_MAX];
+    if (!tz_gpu_bundle_library("libwgpu_native.dylib", path, sizeof path)) return NULL;
+    tz_gpu_library library = tz_gpu_open_library(path);
+    if (library == NULL) {
+        const char *reason = dlerror();
+        if (tz_gpu_debug() && access(path, F_OK) == 0)
+            fprintf(stderr, "tsuzuri gpu: webgpu: %s cannot be loaded: %s\n", path, reason != NULL ? reason : "unknown reason");
+    }
+    return library;
+}
+#endif
+
 // ---- The part of webgpu.h that the runtime uses (wgpu-native 29) --------------------------------
 
 typedef uint32_t WGPUBool;
@@ -654,6 +704,9 @@ static int tz_wgpu_load(void) {
         }
         library = tz_gpu_open_library(requested);
     } else {
+#if defined(__APPLE__)
+        library = tz_gpu_open_bundle();
+#endif
         for (const char *const *name = tz_gpu_default_libraries; *name && !library; name++) library = tz_gpu_open_default(*name);
     }
     if (!library) {
