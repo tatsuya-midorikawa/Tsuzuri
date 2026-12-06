@@ -164,6 +164,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR10 | [`ranges.rs` の境界検査除去の拡張（`assert` ガード・定数ビットマスク `& C`・レコード内不変長配列フィールド）](PR10-bounds-check-assert-mask-and-field-length.md) | P1 | M | F12, PR02, (PR09) | todo |
 | PR11 | [`Net` ランタイム同期 I/O のロックフリー参照と期限時計の遅延取得](PR11-net-sync-io-fast-path.md) | P2 | M | E09, (TZ08) | todo |
 | PR12 | [平たい `Copy` 配列の複製・スライス実体化の `@llvm.memcpy` 下降と構造的 `Eq`/`Ord` の `memcmp` 化](PR12-flat-array-slice-memcpy-and-memcmp.md) | P1 | M | C03, A11, (C13) | todo |
+| PR13 | [ゼロ初期化・均一バイト初期化配列（`Array.zero_create`・`new [T](n, \_ -> 0)`）の `@calloc`・`@llvm.memset` 直接下降](PR13-zero-init-array-calloc-and-memset.md) | P1 | M | PM05, F13, (C13) | todo |
+| PR14 | [トップレベル `const` 定数配列の長さ事実伝達と静的テーブル直接添字化](PR14-const-array-length-facts-and-static-indexing.md) | P2 | S | D06, D11, F12, (PR10) | todo |
 
 ### PM. メモリと成果物サイズ
 
