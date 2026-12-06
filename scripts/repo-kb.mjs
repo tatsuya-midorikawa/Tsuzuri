@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { build, ensureFresh, isFresh } from './repo-kb/build.mjs';
 import { decisionId, decisionText, diagnosticRow, diagText, fileMatches, filesText, searchText, sectionText, ticketText } from './repo-kb/query.mjs';
 import { brief } from './repo-kb/brief.mjs';
+import { fetchOpenPrs, planTrain, trainText } from './repo-kb/train.mjs';
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export function checkNodeVersion(version) {
@@ -15,33 +16,46 @@ function usage(message) {
 }
 export function options(argv) {
     const command = argv[0];
-    if (!['build', 'verify', 'brief', 'ticket', 'section', 'decision', 'files', 'diag', 'search'].includes(command)) usage('unknown or missing command');
-    const o = { root: defaultRoot, out: null, refresh: true, json: false, phase: command === 'brief' ? 1 : undefined, maxChars: 24000, lite: true, with: [], args: [] };
-    const values = new Set(['--root', '--out', '--phase', '--max-chars', '--with']);
+    if (!['build', 'verify', 'brief', 'ticket', 'section', 'decision', 'files', 'diag', 'search', 'train'].includes(command)) usage('unknown or missing command');
+    const o = {
+        root: defaultRoot, out: null, refresh: true, json: false, phase: command === 'brief' ? 1 : undefined,
+        maxChars: 24000, lite: true, with: [], limit: 10, lanes: 3, excludeIds: [], excludeFiles: [],
+        noMacos: false, openPrs: false, args: [],
+    };
+    const values = new Set(['--root', '--out', '--phase', '--max-chars', '--with', '--limit', '--lanes', '--exclude', '--exclude-file']);
     for (let i = 1; i < argv.length; i++) {
         const a = argv[i];
         if (!a.startsWith('--')) { o.args.push(a); continue; }
         if (values.has(a)) {
             const value = argv[++i];
             if (!value || value.startsWith('--')) usage(`missing value for ${a}`);
-            if (['--phase', '--max-chars'].includes(a) && !/^[0-9]+$/.test(value)) usage(`${a} requires an integer`);
+            if (['--phase', '--max-chars', '--limit', '--lanes'].includes(a) && !/^[0-9]+$/.test(value)) usage(`${a} requires an integer`);
             if (a === '--root') o.root = resolve(value);
             else if (a === '--out') o.out = resolve(value);
             else if (a === '--phase') o.phase = Number(value);
             else if (a === '--max-chars') o.maxChars = Number(value);
+            else if (a === '--limit') o.limit = Number(value);
+            else if (a === '--lanes') o.lanes = Number(value);
+            else if (a === '--exclude') o.excludeIds.push(...value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
+            else if (a === '--exclude-file') o.excludeFiles.push(...value.split(',').map(s => s.trim()).filter(Boolean));
             else o.with = value.split(',');
         } else if (a === '--no-refresh') o.refresh = false;
         else if (a === '--json') o.json = true;
         else if (a === '--no-lite') o.lite = false;
+        else if (a === '--no-macos') o.noMacos = true;
+        else if (a === '--open-prs') o.openPrs = true;
         else usage(`unknown option: ${a}`);
         if (['--max-chars', '--no-lite', '--with'].includes(a) && command !== 'brief') usage(`${a} is only valid with brief`);
+        if (['--limit', '--lanes', '--exclude', '--exclude-file', '--no-macos', '--open-prs'].includes(a) && command !== 'train') usage(`${a} is only valid with train`);
         if (a === '--phase' && !['brief', 'section'].includes(command)) usage('--phase is only valid with brief or section');
     }
-    if (o.json && !['ticket', 'decision', 'files', 'diag'].includes(command)) usage('--json is not valid with this command');
+    if (o.json && !['ticket', 'decision', 'files', 'diag', 'train'].includes(command)) usage('--json is not valid with this command');
     if (!Number.isSafeInteger(o.maxChars) || o.maxChars < 16000 || o.maxChars > 400000) usage('--max-chars must be between 16000 and 400000');
+    if (!Number.isSafeInteger(o.limit) || o.limit < 1 || o.limit > 100) usage('--limit must be between 1 and 100');
+    if (!Number.isSafeInteger(o.lanes) || o.lanes < 1 || o.lanes > 16) usage('--lanes must be between 1 and 16');
     if (o.phase !== undefined && (!Number.isSafeInteger(o.phase) || o.phase < 1)) usage('--phase must be a positive integer');
     if (o.with.some(role => !['frozen', 'pitfalls', 'decisions', 'docs', 'current', 'nongoals'].includes(role))) usage('invalid role for --with');
-    const arity = { build: 0, verify: 0, brief: 1, ticket: 1, section: 2, decision: 1, files: 1, diag: 1 };
+    const arity = { build: 0, verify: 0, brief: 1, ticket: 1, section: 2, decision: 1, files: 1, diag: 1, train: 0 };
     if (command === 'search' ? !o.args.length : o.args.length !== arity[command]) usage('incorrect number of arguments');
     o.out ??= resolve(o.root, 'target/repo-kb');
     return { command, ...o };
@@ -75,6 +89,13 @@ export async function main(argv) {
             search: () => searchText(kb, o.args),
             section: () => sectionText(ctx, kb, id, name, o.phase),
             brief: () => brief(ctx, kb, id, o),
+            train: () => {
+                const plan = planTrain(kb, {
+                    limit: o.limit, lanes: o.lanes, excludeIds: o.excludeIds, excludeFiles: o.excludeFiles,
+                    noMacos: o.noMacos, openPrs: o.openPrs ? fetchOpenPrs(o.root) : [],
+                });
+                return o.json ? plan : trainText(plan);
+            },
         };
         const result = query[o.command]();
         if (result === null || result === undefined) {

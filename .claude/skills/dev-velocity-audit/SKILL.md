@@ -55,7 +55,7 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 | `tz_file_lines_exceeded` | `std/` 内の単一ソース行数（結合生成物を除く） | `> 3,000` 行 | **`> 5,000` 行** | `std/<module>/*.part` 分割＋`--check` 結合スクリプト化、または機能別モジュール分割 |
 | `doc_file_bytes_exceeded` | `docs/` 内の非結合・非生成 `.md` サイズ | `> 400 KB` | **`> 600 KB`** | 章ディレクトリ分割＋`scripts/gen-docs.mjs` への決定論的結合登録 |
 | `t0_clippy_seconds_exceeded` | `cargo clippy --workspace --lib --bins` 所要時間 | – | **`> 15 秒`** | ルート `tsuzuri` クレートからの独立サブシステム（例: `kg`・`diagram`・`prove` 等）のクレート分離 |
-| `ci_workflow_minutes_exceeded` | `ci.yml` 成功ラン全体の中央値所要時間 | – | **`> 25 分`** | `ci.yml` の `rust` スライス数（現在 `4`）の拡大、または `suites` ジョブの並列グループ分割 |
+| `ci_workflow_minutes_exceeded` | `ci.yml` 成功ラン全体の中央値所要時間 | – | **`> 25 分`** | `ci.yml` の `rust` スライス数（現在 `8`）または `suites` 並列スライス数（現在 `2`）のさらなる拡大 |
 | `pr_review_rounds_exceeded`（Watch は `pr_review_rounds_watch`） | 直近マージ済み PR の Copilot レビュー往復回数の中央値（`--with-github`） | `> 3` 回 | **`> 5` 回** | PR 作成前の `node scripts/check-pr-ready.mjs` の徹底、`AGENTS.md`（CI）の「最大 3 往復」収束規則の適用、投機的な指摘が原因なら `.github/copilot-instructions.md` の判定基準の補強 |
 
 ---
