@@ -8,7 +8,7 @@
 | 依存 | [G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（理由を CI に残す手順） |
 | 後続 | – |
 | 関連 | [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（`tsuzuri-frontend` のスレッド）, [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（2 回目と 3 回目の実行が含む、共通の解析の経路の計数の記録） |
-| 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。sanitizer も誤りを検出しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」） |
+| 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。今回の条件の sanitizer も誤りを報告しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」） |
 | 起票 | 2026-12-05（G57 の実装で、原因を確定できなかった部分を分けて起票。HEAD `5b98b898`） |
 | 承認 | 不要（調査。修正がコンパイラの振る舞いを変える場合は、その内容で判断する） |
 | 主な影響ファイル | 未定（原因による。候補は `crates/tsuzuri-diagnostics/src/parallel.rs` と、解析の各段） |
@@ -62,10 +62,11 @@ G57 の手順により、次に起きたときは、nextest の出力の標準�
   | 2026-12-03 | 1.100.1 | 15.8.2 | 20261130.0572.1 |
   | 2026-12-05 | 1.100.1 | 15.8.2 | 20261130.0572.1 |
 
-- 集計から分かったこと:
-  - rustc 1.100 の退行ではない（1.99.1 でも発生した）。
-  - nextest に固有ではない（2026-10-22 は `cargo test`）。
-  - PB04 の作業スレッド（`tsuzuri-frontend`）を使わない経路でも発生した（2026-10-22）。4 回に共通するのは、macOS arm64 の runner で、Rust のテストの 1 つのプロセスの中の複数のスレッドが同時に解析をしていたことだけである。
+- 集計から分かったこと（4 回が同じ原因かは確かめていない。次の 3 つの除外は、4 回が同じ原因である場合に限る。原因が別なら、後の 3 回について rustc 1.100・nextest・PB04 の関与は除外できない）:
+  - 同じ原因なら、rustc 1.100 の退行ではない（2026-10-22 は 1.99.1）。
+  - 同じ原因なら、nextest に固有ではない（2026-10-22 は `cargo test`）。
+  - 同じ原因なら、PB04 の作業スレッド（`tsuzuri-frontend`）に限る問題ではない（2026-10-22 の検査はそのスレッドを作らない）。
+  - 4 回に共通するのは、macOS arm64 の runner で、Rust のテストの 1 つのプロセスの中の複数のスレッドが同時に解析をしていたことだけである。
   - 2026-10-11〜11-20 の頻度（194 回のうち 1 回）と 2026-11-21〜12-05 の頻度（144 回のうち 3 回）の差は、回数が少なく、偶然の範囲を出ない。
 
 ### 手元での再現（手順 2）
@@ -89,7 +90,7 @@ nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --
 - AddressSanitizer（`detect_leaks=0`、`halt_on_error=1`）: lib の 820 件はすべて通過し、ヒープの誤りの報告はなかった。1 回目の実行（`--test-threads 4`、`RUST_MIN_STACK=4194304`）は、799 件を終えた後、`tests::the_deepest_accepted_nesting_is_checked_the_same_on_workers` のテストのスレッドがスタックを使い切って止まった（AddressSanitizer の `stack-overflow`）。所有権の検査の `Checker::eval` と `Checker::eval_value` の相互再帰で、計測が `eval_value` のフレームを約 26 KB に広げたためである。この検査は入れ子の深さの上限を確かめるもので、計測しないビルドでは CI でも手元でも通る。また、Rust のスタックの枯渇は標準エラーに文を書いてから中止するので、CI の標準エラーのない異常終了とは形が違う。残る 21 件（上の 3 つの lib の検査を含む）は `RUST_MIN_STACK=67108864` で実行して、すべて通過した（1,125 秒）。capabilities の検査は単独で実行して通過した（57 秒）。`suite_types` の全体（555 件、`--test-threads 4`）は、1 件に 60 秒以上かかり、記録の時点で 137 件を実行して、報告はなかった。
 - ThreadSanitizer: `capabilities::std_table_file_lists_the_88_functions`（121 秒）、lib の `thread_count` を名前に含む 12 件（625 秒）、`tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module`（2,788 秒）は、どれも通過し、報告はなかった。
 
-外部の crate（`rustc_apfloat`・`smallvec`・`serde_json`・`memchr`・`zmij` など）か std の `unsafe` のコードが、これらの検査の入力でヒープの範囲外の書き込み、解放後の使用、二重解放をするなら AddressSanitizer が、データ競合をするなら ThreadSanitizer が検出する。手元ではどちらも検出しなかったので、これらの入力で毎回発生する誤りはない。スレッドの実行の順序に依存して稀に発生する誤りと、runner の環境（macOS 15 の VM と、その libmalloc）に固有の誤りは、この結果では除外できない。
+外部の crate（`rustc_apfloat`・`smallvec`・`serde_json`・`memchr`・`zmij` など）か std の `unsafe` のコードが、これらの検査の入力でヒープの範囲外の書き込み、解放後の使用、二重解放をするなら AddressSanitizer が、データ競合をするなら ThreadSanitizer が検出する。今回の計測条件（nightly 1.102 の rustc と std、手元の macOS 27.2.1、上の検査と回数）では、どちらも検出対象の誤りを報告しなかった。結論はこの条件に限る。CI の版（1.99.1〜1.100.1）の rustc と std での振る舞い、sanitizer が検出しない種類の誤り、スレッドの実行の順序に依存して稀に発生する誤り、runner の環境（macOS 15 の VM と、その libmalloc）に固有の誤りは、この結果では除外できない。
 
 ### 判断（委任で決定）
 
