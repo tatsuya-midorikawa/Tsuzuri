@@ -29,9 +29,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{GpuKernel, unsupported};
+use super::{GpuKernel, unconditional_match, unsupported};
 use crate::{
-    check::{CheckedFunction, FunctionRef, Type, TypedExpr, TypedExprKind},
+    check::{CheckedFunction, FunctionRef, Local, Type, TypedExpr, TypedExprKind},
     diagnostic::{Diagnostic, DiagnosticKind, Span},
     syntax::{BinaryOp, UnaryOp},
 };
@@ -985,6 +985,30 @@ impl<'a, 'k> Emitter<'a, 'k> {
         })
     }
 
+    fn bind_local(&mut self, local: &Local, initializer: &TypedExpr) -> Result<(), Diagnostic> {
+        let value = self.expression(initializer)?;
+        if local.ty == Type::Unit {
+            return Ok(());
+        }
+        let kind = self.kind_of(&local.ty, local.span)?;
+        let Some(value) = value else {
+            return Err(unsupported(
+                DiagnosticKind::GpuUnsupportedConstruct,
+                "a GPU local needs a value",
+                local.span,
+            ));
+        };
+        let slot = if local.mutable {
+            let variable = self.new_variable(kind);
+            self.emit(instruction(op::STORE, &[variable, value.id]));
+            Slot::Variable(variable, kind)
+        } else {
+            Slot::Value(value)
+        };
+        self.locals.insert(local.id, slot);
+        Ok(())
+    }
+
     fn expression(&mut self, expression: &TypedExpr) -> Result<Option<Val>, Diagnostic> {
         let span = expression.span;
         Ok(match &expression.kind {
@@ -1021,6 +1045,7 @@ impl<'a, 'k> Emitter<'a, 'k> {
                 kind: Kind::Bool,
             }),
             TypedExprKind::Unit => None,
+            TypedExprKind::Local(_) if expression.ty == Type::Unit => None,
             TypedExprKind::Local(id) => Some(self.local(*id, span)?),
             TypedExprKind::Unary(operator, operand) => Some(self.unary(*operator, operand, span)?),
             TypedExprKind::Binary(operator, left, right) => {
@@ -1034,28 +1059,23 @@ impl<'a, 'k> Emitter<'a, 'k> {
             } => self.branch(condition, then_branch, else_branch, &expression.ty, span)?,
             TypedExprKind::Block { bindings, result } => {
                 for (local, initializer) in bindings {
-                    let value = self.expression(initializer)?;
-                    if local.ty == Type::Unit {
-                        continue;
-                    }
-                    let kind = self.kind_of(&local.ty, local.span)?;
-                    let Some(value) = value else {
-                        return Err(unsupported(
-                            DiagnosticKind::GpuUnsupportedConstruct,
-                            "a GPU local needs a value",
-                            local.span,
-                        ));
-                    };
-                    let slot = if local.mutable {
-                        let variable = self.new_variable(kind);
-                        self.emit(instruction(op::STORE, &[variable, value.id]));
-                        Slot::Variable(variable, kind)
-                    } else {
-                        Slot::Value(value)
-                    };
-                    self.locals.insert(local.id, slot);
+                    self.bind_local(local, initializer)?;
                 }
                 self.expression(result)?
+            }
+            TypedExprKind::Match { local, value, arms } => {
+                let Some((bindings, body)) = unconditional_match(arms) else {
+                    return Err(unsupported(
+                        DiagnosticKind::GpuUnsupportedConstruct,
+                        "expression is not supported by SPIR-V generation",
+                        span,
+                    ));
+                };
+                self.bind_local(local, value)?;
+                for (binding, initializer) in bindings {
+                    self.bind_local(binding, initializer)?;
+                }
+                self.expression(body)?
             }
             TypedExprKind::Assign(place, value) => {
                 let TypedExprKind::Local(id) = &place.kind else {

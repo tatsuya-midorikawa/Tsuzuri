@@ -72,6 +72,27 @@ fn check_ops dev expected_backend =
     let uc = Gpu.to_array (Gpu.map2 dev (\\x y -> x + y) (ref ua) (ref ub))
     assert (uc == [205032704i32u, 30i32u])
 
+    // Wildcard lambda parameters across init, map, map2 (left/right/both), and reduce (G67)
+    let w_init = Gpu.to_array (Gpu.init dev 4 (\\_ -> 7i32u))
+    assert (w_init == [7i32u, 7i32u, 7i32u, 7i32u])
+    let w_map = Gpu.to_array (Gpu.map dev (\\_ -> 9i32u) (Gpu.init dev 4 (\\_ -> 7i32u)))
+    assert (w_map == [9i32u, 9i32u, 9i32u, 9i32u])
+    let w_left = Gpu.to_array (Gpu.map2 dev (\\_ y -> y * 2) (ref a) (ref b))
+    assert (w_left == [2, 4, 6, 8, 10])
+    let w_right = Gpu.to_array (Gpu.map2 dev (\\x _ -> x + 1) (ref a) (ref b))
+    assert (w_right == [11, 21, 31, 41, 51])
+    let w_both = Gpu.to_array (Gpu.map2 dev (\\_ _ -> 42) (ref a) (ref b))
+    assert (w_both == [42, 42, 42, 42, 42])
+    assert (Gpu.reduce dev 99 (\\acc _ -> acc) (ref a) == 99)
+    assert (Gpu.reduce dev 99 (\\_ elem -> elem) (ref a) == 40)
+    assert (Gpu.reduce dev 99 (\\_ _ -> 77) (ref a) == 77)
+    let wrap_in = [-2147483648, 2147483647, -1, 0, 1]
+    let wrap_expected = [-2147483647, -2147483648, 0, 1, 2]
+    let ms_out = Gpu.to_array (Gpu.map dev (\\x -> { let mut cur = x; match { cur = cur + 1; cur } with | _ -> cur }) (Gpu.from_array dev (ref wrap_in)))
+    assert (ms_out == wrap_expected)
+    let mu_out = Gpu.to_array (Gpu.map dev (\\x -> { let mut cur = x; match { cur = cur + 1; () } with | _ -> cur }) (Gpu.from_array dev (ref wrap_in)))
+    assert (mu_out == wrap_expected)
+
     // Heterogeneous relaxed map2 (f32 + i32 -> f32)
     let fa = Gpu.from_array dev (ref [1.5f32, 2.5f32, 3.5f32, 4.5f32])
     let ib = Gpu.from_array dev (ref [2, 4, 6, 8])
@@ -316,6 +337,10 @@ fn run_all x =
     let s = Gpu.map2 (ref dev) (\\u v -> u + v) (ref a) (ref b)
     let r = Gpu.reduce (ref dev) 0 (\\u v -> u + v) (ref s)
     let p = Gpu.to_array (Gpu.matmul (ref dev) 2 2 2 (ref a) (ref b))
+    let wi = Gpu.to_array (Gpu.init (ref dev) 4 (\\_ -> 7i32u))
+    assert (wi == [7i32u, 7i32u, 7i32u, 7i32u])
+    let wl = Gpu.to_array (Gpu.map2 (ref dev) (\\_ v -> v) (ref a) (ref b))
+    assert (wl == [5, 6, 7, 8])
     assert (Result.is_error (ref (Gpu.request Gpu.Vulkan)))
     r + p[0] + p[3] + x
 `;

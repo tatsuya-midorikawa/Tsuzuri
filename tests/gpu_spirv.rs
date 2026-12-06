@@ -550,6 +550,33 @@ fn cases() -> Vec<Case> {
             init: true,
         },
         Case {
+            name: "wildcard_init_strict",
+            source: "export def kernel :: i32 -> i32u = \\_ -> 7i32u",
+            relaxed: false,
+            inputs: ints32,
+            reference: |_| 7u64,
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "match_scalar_side_effect_strict",
+            source: "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; a } with | _ -> a }",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| u64::from((x as u32 as i32).wrapping_add(1) as u32),
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "match_unit_side_effect_strict",
+            source: "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; () } with | _ -> a }",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| u64::from((x as u32 as i32).wrapping_add(1) as u32),
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
             name: "threshold_relaxed",
             source: "export def kernel :: f32 -> i32\nfn kernel value = if value * value > 2.0 then 1 else 0",
             relaxed: true,
@@ -1518,6 +1545,30 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
                 "export def kernel :: f32 -> f32 -> f32\nfn kernel a b = a + b",
                 true,
                 true,
+            ),
+        ),
+        (
+            "map2_wildcard_left",
+            emit_bin(
+                "export def kernel :: i32 -> i32 -> i32 = \\_ b -> b * 3 + 1",
+                false,
+                false,
+            ),
+        ),
+        (
+            "map2_wildcard_right",
+            emit_bin(
+                "export def kernel :: i32 -> i32 -> i32 = \\a _ -> a * 3 + 1",
+                false,
+                false,
+            ),
+        ),
+        (
+            "reduce_wildcard_right",
+            emit_bin(
+                "export def kernel :: i32 -> i32 -> i32 = \\a _ -> a",
+                true,
+                false,
             ),
         ),
         (

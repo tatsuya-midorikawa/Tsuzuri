@@ -28,6 +28,8 @@ const kernels = [
   { name: "mix", body: "(value * 1664525 + 1013904223) ^ (Bits.ushr value 13)", reference: value => bits((signed(value) * 1664525n + 1013904223n) ^ (BigInt(bits(value)) >> 13n)) },
   { name: "cast", body: "((value as i32u) + 4294967295i32u) as i32", reference: value => bits(BigInt(value) - 1n) },
   { name: "locals", body: "{ let mut current = value; let before = current; current = current + 1; if before < 0 then -current else current ^ before }", reference: value => bits(value < 0 ? -signed(signed(value) + 1n) : signed(signed(value) + 1n) ^ signed(value)) },
+  { name: "match_scalar", body: "{ let mut a = value; match { a = a + 1; a } with | _ -> a }", reference: value => bits(signed(value) + 1n) },
+  { name: "match_unit", body: "{ let mut a = value; match { a = a + 1; () } with | _ -> a }", reference: value => bits(signed(value) + 1n) },
 ];
 const inputs = [-2147483648, 2147483647, -1, 0, 1];
 let seed = 0x12345678;

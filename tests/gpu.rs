@@ -958,3 +958,221 @@ fn map2_reduce_and_matmul_wgsl_and_lowering() {
     assert!(ir.contains("@tsuzuri_gpu_run_matmul("));
     assert!(ir.contains("@tsuzuri_gpu_select_op("));
 }
+
+#[test]
+fn gpu_kernels_accept_wildcard_and_unconditional_scalar_pattern_parameters() {
+    // Exact reproducer from G67: wildcard lambda parameter compiles cleanly with zero warnings.
+    let repro = "def f :: ref Gpu.Device -> own i64 -> Gpu.Buffer<i32u>\n\
+                 fn f device n = Gpu.init device n (\\_ -> 7i32u)\n\
+                 def main :: unit -> i32 = \\() -> 0\n";
+    let repro_mod = analyze(repro).unwrap();
+    assert!(repro_mod.warnings.is_empty(), "{:?}", repro_mod.warnings);
+
+    // Unary init/map: wildcard, annotated wildcard, annotated binding, mutable wildcard,
+    // unconditional single-arm scalar match, and unit scrutinee.
+    for (wildcard_src, named_src) in [
+        (
+            "export def kernel :: i32 -> i32u = \\_ -> 7i32u",
+            "export def kernel :: i32 -> i32u = \\_index -> 7i32u",
+        ),
+        (
+            "export def kernel :: i32 -> i32u = \\(_: i32) -> 7i32u",
+            "export def kernel :: i32 -> i32u = \\_index -> 7i32u",
+        ),
+        (
+            "export def kernel :: i32 -> i32 = \\(value: i32) -> value * 3 + 1",
+            "export def kernel :: i32 -> i32 = \\value -> value * 3 + 1",
+        ),
+    ] {
+        let wild_mod = analyze(wildcard_src).unwrap();
+        let named_mod = analyze(named_src).unwrap();
+        let wild_k = gpu::extract_kernel(&wild_mod, kernel_id(&wild_mod)).unwrap();
+        let named_k = gpu::extract_kernel(&named_mod, kernel_id(&named_mod)).unwrap();
+
+        let wild_wgsl = wild_k.wgsl().unwrap();
+        assert_eq!(wild_wgsl, wild_k.wgsl().unwrap());
+        assert!(assigned_parameters(&wild_wgsl).is_empty(), "{wild_wgsl}");
+        assert!(wild_wgsl.contains("fn map_main(") && wild_wgsl.contains("fn init_main("));
+
+        let wild_spv = wild_k.spirv().unwrap();
+        let named_spv = named_k.spirv().unwrap();
+        assert_eq!(wild_spv, named_spv, "{wildcard_src}");
+
+        let wild_relaxed_wgsl = wild_k.wgsl_relaxed().unwrap();
+        assert_eq!(wild_relaxed_wgsl, wild_k.wgsl_relaxed().unwrap());
+        assert_eq!(
+            wild_k.spirv_relaxed().unwrap(),
+            named_k.spirv_relaxed().unwrap(),
+            "{wildcard_src}"
+        );
+    }
+
+    // Mutable wildcard, side-effecting unconditional scalar/unit match, and unit scrutinee.
+    for src in [
+        "export def kernel :: i32 -> i32u = \\mut _ -> 7i32u",
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; a } with | _ -> a }",
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; () } with | _ -> a }",
+        "export def kernel :: i32 -> i32 = \\x -> { let u = (); match u with | _ -> x + 1 }",
+    ] {
+        let module = analyze(src).unwrap();
+        let kernel = gpu::extract_kernel(&module, kernel_id(&module)).unwrap();
+        let wgsl = kernel.wgsl().unwrap();
+        assert_eq!(wgsl, kernel.wgsl().unwrap());
+        assert!(assigned_parameters(&wgsl).is_empty(), "{wgsl}");
+        let spv = kernel.spirv().unwrap();
+        assert_eq!(spv, kernel.spirv().unwrap());
+    }
+
+    // Verify side-effecting scrutinee (scalar and unit) executes exactly once before the body in
+    // both WGSL and SPIR-V.
+    for src in [
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; a } with | _ -> a }",
+        "export def kernel :: i32 -> i32 = \\x -> { let mut a = x; match { a = a + 1; () } with | _ -> a }",
+    ] {
+        let module = analyze(src).unwrap();
+        let kernel = gpu::extract_kernel(&module, kernel_id(&module)).unwrap();
+        let wgsl = kernel.wgsl().unwrap();
+        let fn_body = wgsl
+            .split_once("fn kernel_")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        let assign_line = fn_body
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("local_") && line.contains(" = "))
+            .collect::<Vec<_>>();
+        assert_eq!(assign_line.len(), 1, "{src}\n{wgsl}");
+        let assign_idx = assign_line[0].0;
+        let target = assign_line[0].1.split(" = ").next().unwrap();
+        let body_read_idx = fn_body
+            .lines()
+            .enumerate()
+            .skip(assign_idx + 1)
+            .find(|(_, line)| line.ends_with(&format!("= {target};")))
+            .unwrap_or_else(|| panic!("expected body read of {target} after assignment\n{wgsl}"))
+            .0;
+        assert!(assign_idx < body_read_idx, "{wgsl}");
+        assert_eq!(kernel.spirv().unwrap().weight, 1, "{src}");
+    }
+
+    // Binary map2 and reduce: left wildcard, right wildcard, and both wildcards.
+    for (wildcard_src, named_src) in [
+        (
+            "export def kernel :: i32 -> i32 -> i32 = \\_ right -> right * 2 + 1",
+            "export def kernel :: i32 -> i32 -> i32 = \\_left right -> right * 2 + 1",
+        ),
+        (
+            "export def kernel :: i32 -> i32 -> i32 = \\left _ -> left * 2 + 1",
+            "export def kernel :: i32 -> i32 -> i32 = \\left _right -> left * 2 + 1",
+        ),
+        (
+            "export def kernel :: i32 -> i32 -> i32 = \\_ _ -> 9",
+            "export def kernel :: i32 -> i32 -> i32 = \\_left _right -> 9",
+        ),
+    ] {
+        let wild_mod = analyze(wildcard_src).unwrap();
+        let named_mod = analyze(named_src).unwrap();
+        let wild_k = gpu::extract_kernel_arity(&wild_mod, kernel_id(&wild_mod), 2).unwrap();
+        let named_k = gpu::extract_kernel_arity(&named_mod, kernel_id(&named_mod), 2).unwrap();
+
+        for relaxed in [false, true] {
+            let map2_wgsl = wild_k.wgsl_map2(relaxed).unwrap();
+            assert_eq!(map2_wgsl, wild_k.wgsl_map2(relaxed).unwrap());
+            assert!(assigned_parameters(&map2_wgsl).is_empty(), "{map2_wgsl}");
+            assert_eq!(
+                wild_k.spirv_map2(relaxed).unwrap(),
+                named_k.spirv_map2(relaxed).unwrap(),
+                "map2 relaxed={relaxed} {wildcard_src}"
+            );
+
+            let red_wgsl = wild_k.wgsl_reduce(relaxed).unwrap();
+            assert_eq!(red_wgsl, wild_k.wgsl_reduce(relaxed).unwrap());
+            assert!(assigned_parameters(&red_wgsl).is_empty(), "{red_wgsl}");
+            assert_eq!(
+                wild_k.spirv_reduce(relaxed).unwrap(),
+                named_k.spirv_reduce(relaxed).unwrap(),
+                "reduce relaxed={relaxed} {wildcard_src}"
+            );
+        }
+    }
+
+    // Device-aware programs (WebGpu and Vulkan) embed kernels for init, map, map2, and reduce
+    // with wildcard parameters, including relaxed f32 and f16 kernels.
+    for backend in ["WebGpu", "Vulkan"] {
+        let program = format!(
+            "let dev = Result.get (Gpu.request Gpu.{backend})\n\
+             let a = Gpu.init (&dev) 4 (\\_ -> 7i32u)\n\
+             let b = Gpu.map (&dev) (\\_ -> 3i32u) a\n\
+             let c = Gpu.init (&dev) 4 (\\i -> (i as i32u) + 1i32u)\n\
+             let d = Gpu.map2 (&dev) (\\_ right -> right + 1i32u) (&b) (&c)\n\
+             let e = Gpu.map2 (&dev) (\\left _ -> left + 2i32u) (&b) (&c)\n\
+             let r = Gpu.reduce (&dev) 0i32u (\\acc _ -> acc) (&d)\n\
+             let f = Gpu.init_relaxed (&dev) 4 (\\_ -> 1.5f32)\n\
+             let arr = Gpu.to_array e\n\
+             let farr = Gpu.to_array f\n\
+             r + arr[0] + (farr[0] as i32u)"
+        );
+        let module = analyze(&program).unwrap();
+        assert_eq!(module.gpu.kernels.len(), 7, "{backend}");
+        for kernel in &module.gpu.kernels {
+            if backend == "WebGpu" {
+                assert!(kernel.wgsl.is_some());
+            } else {
+                assert!(kernel.spirv.is_some());
+            }
+        }
+        for wasm in [false, true] {
+            let ir =
+                tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Console, wasm).unwrap();
+            assert_eq!(
+                ir,
+                tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Console, wasm).unwrap()
+            );
+        }
+    }
+
+    // Relaxed f16 wildcard kernel enables f16 in WGSL.
+    let f16_mod = analyze(
+        "let dev = Result.get (Gpu.request Gpu.WebGpu)\n\
+         let h = Gpu.init_relaxed (&dev) 4 (\\_ -> 1.0f16)\n\
+         let arr = Gpu.to_array h\n\
+         arr[0] as f32",
+    )
+    .unwrap();
+    assert_eq!(f16_mod.gpu.kernels.len(), 1);
+    assert!(
+        f16_mod.gpu.kernels[0]
+            .wgsl
+            .as_deref()
+            .unwrap()
+            .contains("enable f16;\n")
+    );
+
+    // Multi-arm match, guarded lambda, non-scalar scrutinee, and forbidden constructs inside
+    // wildcard bodies remain rejected with E1018.
+    let prefix = "let dev = Result.get (Gpu.request Gpu.CpuReference)\n";
+    for body in [
+        "Gpu.init (&dev) 4 (\\x -> match x with | 0 -> 1 | _ -> 2)",
+        "Gpu.init (&dev) 4 (\\x when x > 0 -> x)",
+        "Gpu.init (&dev) 4 (\\_ -> match (1, 2) with | _ -> 7i32u)",
+        "Gpu.init (&dev) 4 (\\_ -> { assert (true); 7i32u })",
+        "Gpu.init (&dev) 4 (\\_ -> { let xs = new [1]; xs[0] })",
+        "Gpu.init (&dev) 4 (\\x -> match { let xs = new [x]; xs[0] } with | _ -> 7i32u)",
+    ] {
+        let error = analyze(&format!("{prefix}{body}")).unwrap_err();
+        assert_eq!(error.code, "E1018", "{body}: {error:?}");
+    }
+
+    // Strict WGSL still rejects disallowed scalar types in unconditional match scrutinees.
+    let float_scrutinee =
+        analyze("export def kernel :: i32 -> i32u = \\_ -> match 1.0f32 with | _ -> 7i32u")
+            .unwrap();
+    let strict_err = gpu::extract_kernel(&float_scrutinee, kernel_id(&float_scrutinee))
+        .unwrap()
+        .wgsl()
+        .unwrap_err();
+    assert_eq!(strict_err.code, "E1018");
+}

@@ -5,7 +5,7 @@ use rustc_apfloat::ieee::{Half, Single};
 use rustc_apfloat::{Float, FloatConvert};
 
 use crate::{
-    check::{CheckedModule, FunctionRef, Type, TypedExpr, TypedExprKind},
+    check::{CheckedModule, FunctionRef, Local, Type, TypedExpr, TypedExprKind, TypedMatchArm},
     diagnostic::{Diagnostic, DiagnosticKind, Span},
     llvm,
     syntax::{BinaryOp, UnaryOp},
@@ -30,6 +30,26 @@ fn scalar(ty: &Type) -> bool {
 
 fn unsupported(kind: DiagnosticKind, message: &str, span: Span) -> Diagnostic {
     Diagnostic::of(kind, message, span)
+}
+
+/// Unwraps an irrefutable, single-arm, guard-free, test-free `TypedExprKind::Match` (for example,
+/// a wildcard or type-annotated scalar lambda parameter such as `\_ -> c` or `\(x: i32) -> ...`).
+pub(super) fn unconditional_match(
+    arms: &[TypedMatchArm],
+) -> Option<(&[(Local, TypedExpr)], &TypedExpr)> {
+    let [arm] = arms else {
+        return None;
+    };
+    if arm.guard.is_some() {
+        return None;
+    }
+    let [alternative] = arm.alternatives.as_slice() else {
+        return None;
+    };
+    if !alternative.steps.is_empty() {
+        return None;
+    }
+    Some((&alternative.bindings, &arm.body))
 }
 
 fn buffer_lane_type(ty: &Type) -> Option<&Type> {
@@ -301,6 +321,9 @@ pub fn extract_kernel_arity(
                 | TypedExprKind::Cast(_)
                 | TypedExprKind::If { .. }
                 | TypedExprKind::Block { .. } => {
+                    expressions.extend(expression.children());
+                }
+                TypedExprKind::Match { arms, .. } if unconditional_match(arms).is_some() => {
                     expressions.extend(expression.children());
                 }
                 TypedExprKind::Assign(place, value)
@@ -797,6 +820,20 @@ impl Wgsl {
         self.depth -= 2;
     }
 
+    fn bind_local(&mut self, local: &Local, initializer: &TypedExpr) -> Result<(), Diagnostic> {
+        let value = self.expression(initializer)?;
+        if local.ty != Type::Unit {
+            let kind = if local.mutable { "var" } else { "let" };
+            let declaration = format!(
+                "{kind} local_{}: {} = {value};",
+                local.id,
+                wgsl_type(&local.ty, self.relaxed, local.span)?
+            );
+            self.emit(local.span, &declaration)?;
+        }
+        Ok(())
+    }
+
     fn expression(&mut self, expression: &TypedExpr) -> Result<String, Diagnostic> {
         let span = expression.span;
         let value = match &expression.kind {
@@ -957,18 +994,27 @@ impl Wgsl {
             }
             TypedExprKind::Block { bindings, result } => {
                 for (local, initializer) in bindings {
-                    let value = self.expression(initializer)?;
-                    if local.ty != Type::Unit {
-                        let kind = if local.mutable { "var" } else { "let" };
-                        let declaration = format!(
-                            "{kind} local_{}: {} = {value};",
-                            local.id,
-                            wgsl_type(&local.ty, self.relaxed, local.span)?
-                        );
-                        self.emit(local.span, &declaration)?;
-                    }
+                    self.bind_local(local, initializer)?;
                 }
                 self.expression(result)?
+            }
+            TypedExprKind::Match { local, value, arms } => {
+                let Some((bindings, body)) = unconditional_match(arms) else {
+                    return Err(unsupported(
+                        DiagnosticKind::GpuUnsupportedConstruct,
+                        if self.relaxed {
+                            "expression is not supported by relaxed WGSL generation"
+                        } else {
+                            "expression is not supported by strict WGSL generation"
+                        },
+                        span,
+                    ));
+                };
+                self.bind_local(local, value)?;
+                for (binding, initializer) in bindings {
+                    self.bind_local(binding, initializer)?;
+                }
+                self.expression(body)?
             }
             TypedExprKind::Assign(place, value) => {
                 let TypedExprKind::Local(id) = &place.kind else {
