@@ -235,6 +235,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | todo |
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | todo |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
+| D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -288,6 +289,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
 | F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | todo |
 | F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | todo |
+| F21 | [x86-64 `@cpu` マルチバージョニングへの `BMI1/BMI2/LZCNT/POPCNT` 追加と `win32-x64` ディスパッチ解禁](F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md) | P1 | M | F05, F08, G10 | todo |
+| F22 | [共有コンテキスト付きゼロコピー並列構築 `Parallel.init_with` とワーカー単位状態再利用 `Parallel.init_with_worker`](F22-parallel-init-with-shared-and-worker-state.md) | P2 | M | F01, F02, C03, A31 | todo |
 
 ### G. ツール・開発体験
 
