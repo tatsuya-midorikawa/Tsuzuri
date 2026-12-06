@@ -16,7 +16,7 @@ import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
 import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
-import { ciLabelsForFiles, isMacosTicket, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
+import { ciLabelsForFiles, fetchOpenPrs, isMacosTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -898,17 +898,92 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Z01' && s.reason === 'unmet_deps:A01'));
     assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'M01')), true);
     assert.equal(isMacosTicket(kb.tickets.find(t => t.id === 'G01')), true);
-    assert.deepEqual(ciLabelsForFiles(['src/runtime/net.c', 'vsc/src/extension.ts']), ['ci:targets', 'ci:vscode', 'ci:windows']);
+    assert.deepEqual(ciLabelsForFiles(['src/runtime/net.c', 'vsc/src/extension.ts']), ['ci:full']);
 
     // Real repository invariant: assigned lanes never overlap on any code file.
     const realPlan = planTrain(real(), { limit: 10, lanes: 3, noMacos: true });
     for (let i = 0; i < realPlan.lanes.length; i++) {
         for (let j = i + 1; j < realPlan.lanes.length; j++) {
-            const setA = new Set(realPlan.lanes[i].codeFiles);
-            for (const f of realPlan.lanes[j].codeFiles) assert.equal(setA.has(f), false, `lane overlap on ${f}`);
+            for (const fa of realPlan.lanes[i].codeFiles) {
+                for (const fb of realPlan.lanes[j].codeFiles) {
+                    assert.equal(pathsOverlap(fa, fb), false, `lane overlap between ${fa} and ${fb}`);
+                }
+            }
         }
     }
     assert.match(trainText(realPlan), /^=== TRAIN PLAN /);
+});
+
+test('train_shared_gates_glob_directories_and_paginated_prs', () => {
+    // Shared cross-platform paths and bare/slash directories classify all required gates.
+    for (const shared of ['scripts/toolchain/bundle.mjs', 'scripts/toolchain/', 'scripts/toolchain', 'src/runtime/net.c', 'src/runtime/', 'src/runtime', 'src/cache.rs']) {
+        assert.deepEqual(ciLabelsForFiles([shared]), ['ci:full'], shared);
+    }
+    for (const vscPath of ['vsc/', 'vsc', 'vsc/src/extension.ts', '.github/workflows/vscode.yml']) {
+        assert.deepEqual(ciLabelsForFiles([vscPath]), ['ci:vscode'], vscPath);
+    }
+    for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml']) {
+        assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
+    }
+    assert.deepEqual(ciLabelsForFiles(['tests/windows.rs']), ['ci:windows']);
+    assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', 'spec/r.md', 'tests/windows.mjs']), ['ci:full']);
+
+    // Glob vs directory and glob vs glob segment intersection.
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/ownership/'), true);
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/ownership'), true);
+    assert.equal(pathsOverlap('src/*/new.rs', 'src/check.rs'), false);
+    assert.equal(pathsOverlap('src/*.rs', 'src/ownership/new.rs'), false);
+    assert.equal(pathsOverlap('src/*_check.rs', 'src/type_*.rs'), true);
+    assert.equal(pathsOverlap('src/*_a.rs', 'src/*_b.rs'), false);
+
+    // Glob that can hit src/runtime/new.rs conservatively gets ci:full, whereas src/check/*/new.rs gets [].
+    assert.deepEqual(ciLabelsForFiles(['src/*/new.rs']), ['ci:full']);
+    assert.deepEqual(ciLabelsForFiles(['src/check/*/new.rs']), []);
+
+    const mk = (id, files) => ({
+        id, title: `${id}: item`, path: `_features/${id}-item.md`, completed: false, state: 'todo',
+        priority: 'P1', size: 'S', deps: [], files: files.map(path => ({ path, exists: true })), refs: { files: [] },
+    });
+    const kb = {
+        tickets: [
+            mk('A01', ['src/check/*/new.rs']),
+            mk('A02', ['src/check/ownership/']),
+            mk('V01', ['vsc/src/ext.ts']),
+            mk('R01', ['src/runtime/os.c']),
+            mk('P35', ['src/page_two_pr.rs']),
+        ],
+        tests: [],
+    };
+    // A01 and A02 overlap via src/check/ownership/new.rs -> grouped into one lane; V01 (1 gate) ranks before R01 (ci:full = 3 gates).
+    const grouped = planTrain(kb, { limit: 4, lanes: 3 });
+    assert.deepEqual(grouped.selected.map(t => t.id), ['A01', 'A02', 'P35', 'V01']);
+    const aLane = grouped.lanes.find(l => l.ticketIds.includes('A01'));
+    assert.deepEqual(aLane.ticketIds, ['A01', 'A02']);
+    // Excluding glob excludes matching directory ticket.
+    const excludedDir = planTrain(kb, { limit: 5, lanes: 2, excludeFiles: ['src/check/*/new.rs'] });
+    assert.ok(!excludedDir.selected.some(t => t.id === 'A01' || t.id === 'A02'));
+
+    // Paginated open PR retrieval (> 30 PRs and > 100 files on a PR).
+    const calls = [];
+    const prs = fetchOpenPrs('/repo', (args) => {
+        calls.push(args.join(' '));
+        if (args[2].includes('/pulls?state=open')) {
+            return Array.from({ length: 35 }, (_, idx) => JSON.stringify({
+                number: idx + 1, title: `PR ${idx + 1}`, headRefName: idx === 34 ? 'feat/p35-late-page' : `feat/other-${idx + 1}`,
+            })).join('\n') + '\n';
+        }
+        if (args[2].endsWith('/pulls/35/files?per_page=100')) {
+            return Array.from({ length: 105 }, (_, idx) => idx === 104 ? 'src/check/ownership/deep.rs' : `src/u_${idx}.rs`).join('\n') + '\n';
+        }
+        return '';
+    });
+    assert.equal(prs.length, 35);
+    assert.equal(prs[34].files.length, 105);
+    assert.ok(calls[0].includes('--paginate'));
+    const afterPrs = planTrain(kb, { limit: 5, lanes: 2, openPrs: prs });
+    // PR #35 on page 2 excluded P35 by branch ID and A02 by file #105 under src/ownership/.
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'P35' && s.reason === 'open_pr'));
+    assert.ok(afterPrs.excluded.skipped.some(s => s.id === 'A02' && s.reason === 'file_conflict_with_excluded'));
 });
 
 test('train_cli_options_and_determinism', () => scratch(async dir => {

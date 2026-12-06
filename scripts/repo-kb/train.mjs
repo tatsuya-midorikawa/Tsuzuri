@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process';
-import { globToRegExp } from './repo.mjs';
 import { cmp } from './text.mjs';
 
 // Shared generated documents and ticket ledgers synthesized once on the parent train branch rather than per worker lane.
@@ -17,7 +16,52 @@ const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2, P3: 3 };
 const SIZE_RANK = { S: 0, M: 1, L: 2, XL: 3 };
 const SIZE_WEIGHT = { S: 1, M: 2, L: 4, XL: 6 };
 
-const normalizePath = value => value.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
+const normalizeSpec = value => {
+    const posix = value.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+/g, '/');
+    if (!posix || posix === '/') return '';
+    return posix.endsWith('/') ? `${posix.replace(/\/+$/, '')}/` : posix;
+};
+const stripTrailingSlash = value => normalizeSpec(value).replace(/\/$/, '');
+
+function segmentsOverlap(p, q) {
+    if (p === q || p === '*' || q === '*') return true;
+    if (!p.includes('*') && !q.includes('*')) return false;
+    const m = p.length, n = q.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint8Array(n + 1));
+    dp[0][0] = 1;
+    for (let i = 1; i <= m && p[i - 1] === '*'; i++) dp[i][0] = 1;
+    for (let j = 1; j <= n && q[j - 1] === '*'; j++) dp[0][j] = 1;
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            if (p[i - 1] === '*') dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            else if (q[j - 1] === '*') dp[i][j] = dp[i][j - 1] || dp[i - 1][j];
+            else if (p[i - 1] === q[j - 1]) dp[i][j] = dp[i - 1][j - 1];
+        }
+    }
+    return dp[m][n] === 1;
+}
+
+function parseSpec(raw) {
+    const spec = normalizeSpec(raw);
+    if (!spec) return null;
+    const explicitDir = spec.endsWith('/');
+    const clean = explicitDir ? spec.slice(0, -1) : spec;
+    const segments = clean.split('/');
+    const last = segments.at(-1);
+    const looksLikeFile = /^[^.].*\.[A-Za-z0-9]+$/.test(last) || ['LICENSE', 'Makefile', 'Dockerfile'].includes(last);
+    return { segments, canBeDir: explicitDir || !looksLikeFile };
+}
+
+export function pathsOverlap(rawA, rawB) {
+    const a = parseSpec(rawA), b = parseSpec(rawB);
+    if (!a || !b) return false;
+    const minLen = Math.min(a.segments.length, b.segments.length);
+    for (let i = 0; i < minLen; i++) {
+        if (!segmentsOverlap(a.segments[i], b.segments[i])) return false;
+    }
+    if (a.segments.length === b.segments.length) return true;
+    return a.segments.length < b.segments.length ? a.canBeDir : b.canBeDir;
+}
 
 export function isMacosTicket(ticket) {
     if (ticket.id.startsWith('M')) return true;
@@ -25,50 +69,71 @@ export function isMacosTicket(ticket) {
     return /\b(?:macos|darwin|appkit|cametallayer|corefoundation|notarytool|codesign)\b|macOS\s*(?:専用|のみ|だけ|環境|の\s*runner)/i.test(text);
 }
 
+export function mergeCiLabels(labels) {
+    const set = new Set(labels);
+    if (set.has('ci:full') || (set.has('ci:targets') && set.has('ci:vscode') && set.has('ci:windows'))) {
+        return ['ci:full'];
+    }
+    return [...set].sort(cmp);
+}
+
+export function ciScopeWeight(labels) {
+    return labels.includes('ci:full') ? 3 : labels.length;
+}
+
 export function ciLabelsForFiles(files) {
     const labels = new Set();
     for (const raw of files) {
-        const file = normalizePath(raw);
-        if (/^vsc\/|^\.github\/workflows\/vscode\.yml$/.test(file)) labels.add('ci:vscode');
-        if (/^scripts\/toolchain\/|^\.github\/workflows\/targets\.yml$|^spec\/|^scripts\/conformance(?:\.mjs$|\/)/.test(file)) labels.add('ci:targets');
-        if (/^tests\/windows\.|^\.github\/workflows\/windows\.yml$/.test(file)) labels.add('ci:windows');
-        if (/^src\/runtime\/|^src\/cache\.rs$/.test(file)) {
+        if (pathsOverlap(raw, 'src/runtime/') || pathsOverlap(raw, 'scripts/toolchain/') || pathsOverlap(raw, 'src/cache.rs')) {
+            labels.add('ci:full');
+            continue;
+        }
+        if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')) labels.add('ci:vscode');
+        if (pathsOverlap(raw, 'spec/') || pathsOverlap(raw, 'scripts/conformance.mjs')
+            || pathsOverlap(raw, 'scripts/conformance/') || pathsOverlap(raw, 'scripts/check-spec.mjs')
+            || pathsOverlap(raw, '.github/workflows/targets.yml')) {
             labels.add('ci:targets');
+        }
+        if (pathsOverlap(raw, 'tests/windows.*') || pathsOverlap(raw, '.github/workflows/windows.yml')) {
             labels.add('ci:windows');
         }
     }
-    return [...labels].sort(cmp);
+    return mergeCiLabels(labels);
 }
 
 export function ticketCodeFiles(ticket) {
     const raw = (ticket.files.length ? ticket.files.map(f => f.path) : ticket.refs.files)
-        .map(normalizePath)
-        .filter(path => path && !HOTSPOT_SET.has(path) && !path.startsWith('_features/') && !path.startsWith('_perfs/'));
+        .map(normalizeSpec)
+        .filter(path => {
+            const plain = stripTrailingSlash(path);
+            return plain && !HOTSPOT_SET.has(plain) && !plain.startsWith('_features/') && !plain.startsWith('_perfs/');
+        });
     return [...new Set(raw)].sort(cmp);
 }
 
 export function ticketHotspotFiles(ticket) {
-    const raw = [...ticket.files.map(f => f.path), ...ticket.refs.files].map(normalizePath);
+    const raw = [...ticket.files.map(f => f.path), ...ticket.refs.files].map(stripTrailingSlash);
     const hotspots = new Set(raw.filter(path => HOTSPOT_SET.has(path)));
     if (ticket.path.startsWith('_features/')) hotspots.add('_features/README.md');
     if (ticket.path.startsWith('_perfs/')) hotspots.add('_perfs/README.md');
-    if (raw.some(path => path.startsWith('docs/language/'))) hotspots.add('docs/language.md');
-    if (raw.some(path => path.startsWith('docs/architecture/'))) hotspots.add('docs/architecture.md');
+    if (raw.some(path => path.startsWith('docs/language/') || path === 'docs/language')) hotspots.add('docs/language.md');
+    if (raw.some(path => path.startsWith('docs/architecture/') || path === 'docs/architecture')) hotspots.add('docs/architecture.md');
     return [...hotspots].sort(cmp);
 }
 
 export function targetedTests(kb, files) {
     const suites = new Set();
     const mjs = new Set();
-    for (const file of files) {
+    for (const raw of files) {
+        const file = stripTrailingSlash(raw);
         for (const test of kb.tests) {
             if (!test.command) continue;
-            if (test.kind === 'rust_test' && test.path === file) {
+            if (test.kind === 'rust_test' && pathsOverlap(raw, test.path)) {
                 const match = /--test\s+([A-Za-z0-9_]+)/.exec(test.command);
                 if (match) suites.add(match[1]);
-            } else if (test.kind === 'mjs_test' && test.path === file) {
+            } else if (test.kind === 'mjs_test' && pathsOverlap(raw, test.path)) {
                 mjs.add(test.command);
-            } else if (test.kind === 'suite' && (test.fixture === file || file.startsWith(`${test.fixture}/`))) {
+            } else if (test.kind === 'suite' && (pathsOverlap(raw, `${test.fixture}/`) || file === test.fixture)) {
                 mjs.add(test.command);
             }
         }
@@ -76,9 +141,9 @@ export function targetedTests(kb, files) {
     return { suites: [...suites].sort(cmp), mjs: [...mjs].sort(cmp) };
 }
 
-export function fetchOpenPrs(cwd) {
-    const result = spawnSync('gh', ['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,files'], {
-        cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+function defaultGhExec(args, cwd) {
+    const result = spawnSync('gh', args, {
+        cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (result.error || result.status !== 0) {
         const detail = (result.stderr || result.error?.message || `exit ${result.status}`).trim();
@@ -86,7 +151,28 @@ export function fetchOpenPrs(cwd) {
         error.status = 3;
         throw error;
     }
-    return JSON.parse(result.stdout);
+    return result.stdout;
+}
+
+export function fetchOpenPrs(cwd, exec = defaultGhExec) {
+    const prsOut = exec([
+        'api', '--paginate', 'repos/{owner}/{repo}/pulls?state=open&per_page=100',
+        '--jq', '.[] | {number, title, headRefName: .head.ref} | @json',
+    ], cwd);
+    const prs = prsOut.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    for (const pr of prs) {
+        if (!Number.isInteger(pr.number) || pr.number <= 0) {
+            const error = new Error(`invalid pull request number from gh api: ${pr.number}`);
+            error.status = 3;
+            throw error;
+        }
+        const filesOut = exec([
+            'api', '--paginate', `repos/{owner}/{repo}/pulls/${pr.number}/files?per_page=100`,
+            '--jq', '.[].filename',
+        ], cwd);
+        pr.files = filesOut.split(/\r?\n/).filter(Boolean).map(path => ({ path }));
+    }
+    return prs;
 }
 
 const PRIMITIVE_TOKENS = new Set(['F16', 'F32', 'F64', 'D32', 'D64', 'R64', 'I8', 'I16', 'I32', 'I64', 'U8', 'U16', 'U32', 'U64']);
@@ -104,27 +190,14 @@ function extractPrExclusions(kb, openPrs) {
             if (!PRIMITIVE_TOKENS.has(candidate) && knownIds.has(candidate)) ids.add(candidate);
         }
         for (const file of pr.files ?? []) {
-            const path = normalizePath(typeof file === 'string' ? file : file.path ?? '');
-            if (path && !HOTSPOT_SET.has(path) && !path.startsWith('_features/') && !path.startsWith('_perfs/')) {
-                files.add(path);
+            const spec = normalizeSpec(typeof file === 'string' ? file : file.path ?? '');
+            const plain = stripTrailingSlash(spec);
+            if (plain && !HOTSPOT_SET.has(plain) && !plain.startsWith('_features/') && !plain.startsWith('_perfs/')) {
+                files.add(spec);
             }
         }
     }
     return { ids, files };
-}
-
-const globStem = pattern => normalizePath(pattern.slice(0, pattern.indexOf('*')).replace(/\/[^/]*$/, ''));
-
-function pathsOverlap(a, b) {
-    if (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)) return true;
-    const aGlob = a.includes('*'), bGlob = b.includes('*');
-    if (aGlob && !bGlob) return globToRegExp(a).test(b);
-    if (bGlob && !aGlob) return globToRegExp(b).test(a);
-    if (aGlob && bGlob) {
-        const sa = globStem(a), sb = globStem(b);
-        return !sa || !sb || sa === sb || sa.startsWith(`${sb}/`) || sb.startsWith(`${sa}/`);
-    }
-    return false;
 }
 
 function filesOverlap(left, right) {
@@ -178,7 +251,10 @@ export function planTrain(kb, {
     const prExcl = extractPrExclusions(kb, openPrs);
     const blockedIds = new Set([...excludeIds.map(id => id.toUpperCase()), ...prExcl.ids]);
     const blockedFiles = new Set([
-        ...excludeFiles.map(normalizePath).filter(path => path && !HOTSPOT_SET.has(path)),
+        ...excludeFiles.map(normalizeSpec).filter(path => {
+            const plain = stripTrailingSlash(path);
+            return plain && !HOTSPOT_SET.has(plain);
+        }),
         ...prExcl.files,
     ]);
     // Only still-open excluded tickets lock their affected code files; already-completed tickets are in main.
@@ -232,7 +308,7 @@ export function planTrain(kb, {
 
     candidates.sort((a, b) =>
         (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9)
-        || a.ciLabels.length - b.ciLabels.length
+        || ciScopeWeight(a.ciLabels) - ciScopeWeight(b.ciLabels)
         || (SIZE_RANK[a.size] ?? 9) - (SIZE_RANK[b.size] ?? 9)
         || cmp(a.id, b.id));
 
@@ -282,7 +358,7 @@ export function planTrain(kb, {
             const codeFiles = [...new Set(b.tickets.flatMap(t => t.codeFiles))].sort(cmp);
             const suites = [...new Set(b.tickets.flatMap(t => t.suites))].sort(cmp);
             const mjsTests = [...new Set(b.tickets.flatMap(t => t.mjsTests))].sort(cmp);
-            const ciLabels = [...new Set(b.tickets.flatMap(t => t.ciLabels))].sort(cmp);
+            const ciLabels = mergeCiLabels(b.tickets.flatMap(t => t.ciLabels));
             return {
                 lane: index + 1,
                 weight: b.weight,
@@ -294,7 +370,7 @@ export function planTrain(kb, {
             };
         });
 
-    const allCiLabels = [...new Set(selected.flatMap(t => t.ciLabels))].sort(cmp);
+    const allCiLabels = mergeCiLabels(selected.flatMap(t => t.ciLabels));
     const allSuites = [...new Set(selected.flatMap(t => t.suites))].sort(cmp);
     const allMjsTests = [...new Set(selected.flatMap(t => t.mjsTests))].sort(cmp);
     const deferredHotspots = [...new Set(selected.flatMap(t => t.hotspotFiles))].sort(cmp);
