@@ -146,8 +146,11 @@ fn conditional_instances_normalize_and_specialize_method_arguments() {
         "class C<'a> { def value :: 'a -> i64 }\ninstance C<'a> => C<'a> { fn value _value = 0 }\nC.value 1",
         "E1017",
     );
-    accepts(
+    // B13: std provides `Eq<'a> => Eq<Maybe<'a>>`; a user copy of it overlaps.
+    accepts("let left = Some \"abc\"\nlet right = Some \"abc\"\nleft == right");
+    rejects(
         "instance Eq<'a> => Eq<Maybe<'a>> { fn eq left right = match left with | None -> (match right with | None -> true | Some _ -> false) | Some value -> (match right with | Some other -> Eq.eq value other | None -> false); fn ne left right = !(Eq.eq left right) }\nlet left = Some \"abc\"\nlet right = Some \"abc\"\nleft == right",
+        "E1016",
     );
 }
 

@@ -8803,13 +8803,13 @@ test "binders" =
         error.message
     );
     let error = rejects(
-        "union Maybe = Nothing\ndef f :: own (i64 | std::Maybe<i64>) -> i64 = \\v ->\n    match v with\n    | 1 -> 10\n    | _ -> 0\n0\n",
+        "record Seq { n: i64 }\ndef f :: own (i64 | std::Seq<i64>) -> i64 = \\v ->\n    match v with\n    | 1 -> 10\n    | _ -> 0\n0\n",
         "E1005",
         "no_instance",
     );
     assert_eq!(
         error.message,
-        "no instance for Eq<Maybe<i64>>; define an instance or use a supported type"
+        "no instance for Eq<Seq<i64>>; define an instance or use a supported type"
     );
 }
 

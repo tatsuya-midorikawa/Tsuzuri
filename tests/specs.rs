@@ -195,7 +195,12 @@ fn checked_arithmetic_raises_or_traps_by_scope() {
 fn entry_values_print_through_display_or_are_dropped() {
     assert_eq!(entry_type("[1, 2]"), Type::String);
     assert_eq!(entry_type("record R { x: i64 }\nR { x: 1 }"), Type::Unit);
-    assert_eq!(entry_type("Some 1"), Type::Unit);
+    // B13: `Maybe` and `Result` have `Display`, so their values print too.
+    assert_eq!(entry_type("Some 1"), Type::String);
+    assert_eq!(
+        entry_type("record R { x: i64 }\nSome (R { x: 1 })"),
+        Type::Unit
+    );
     // Top-level IO binds followed by a plain value run directly.
     assert_eq!(
         entry_type("do! IO.writeln \"hi\" |> ignore\n42"),

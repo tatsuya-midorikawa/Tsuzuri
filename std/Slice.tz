@@ -10,31 +10,7 @@ union Axis =
     | To of i64
     | Step of (Maybe<i64> * Maybe<i64> * i64)
     | NewAxis
-
-private pure def maybe_eq :: ref Maybe<i64> -> ref Maybe<i64> -> bool
-fn maybe_eq left right =
-    match (left, right) with
-    | (Maybe.None, Maybe.None) -> true
-    | (Maybe.Some a, Maybe.Some b) -> a == b
-    | _ -> false
-
-private pure def axis_eq :: ref Axis -> ref Axis -> bool
-fn axis_eq left right =
-    match (left, right) with
-    | (Axis.All, Axis.All) -> true
-    | (Axis.At a, Axis.At b) -> a == b
-    | (Axis.Range (a1, a2), Axis.Range (b1, b2)) -> a1 == b1 && a2 == b2
-    | (Axis.From a, Axis.From b) -> a == b
-    | (Axis.To a, Axis.To b) -> a == b
-    | (Axis.Step (as1, ae1, st1), Axis.Step (as2, ae2, st2)) ->
-        maybe_eq (ref as1) (ref as2) && maybe_eq (ref ae1) (ref ae2) && st1 == st2
-    | (Axis.NewAxis, Axis.NewAxis) -> true
-    | _ -> false
-
-instance Eq<Axis> {
-    fn eq left right = axis_eq left right
-    fn ne left right = not (axis_eq left right)
-}
+    deriving (Eq)
 
 /// The normalized result of resolving one `Slice.Axis` against a concrete axis extent.
 union Resolved =

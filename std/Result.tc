@@ -1,6 +1,7 @@
 union Result<'a, 'e> =
     | Ok of 'a
     | Error of 'e
+    deriving (Eq, Ord, Display, Hash)
 
 def MergeSources :: own Result<'a, 'e> -> own Result<'b, 'e> -> Result<('a * 'b), 'e>
 fn MergeSources left right =
