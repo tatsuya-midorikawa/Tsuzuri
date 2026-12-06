@@ -166,6 +166,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A42 | [`ref mut` 共用体（`union`）の `match` における可変ペイロード束縛](A42-mutable-union-match-binding.md) | P2 | M | A02, A13, A39 | todo |
 | A43 | [部分ムーブ済みレコードに対するレコード更新構文 `{ r with f = v }` の受理](A43-partial-move-record-update.md) | P2 | S | C05, A17, (B07) | todo |
 | A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
+| A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | todo |
 
 ### B. エラー処理・制御
 
@@ -184,6 +185,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
 | B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | todo |
 | B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | todo |
+| B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
 
 ### C. コレクション・データ
 
@@ -204,6 +206,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | todo |
 | C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | todo |
 | C15 | [レコード生成式・レコードパターンにおける同名フィールド省略記法（Field Punning）](C15-record-field-punning.md) | P2 | S | A01, C05, (NS04) | todo |
+| C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -229,6 +232,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | todo |
 | D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | todo |
 | D20 | [バイトスライス直結のゼロ確保 ASCII 整数パース・フォーマット API（`[ubyte]` 版 `atoi` / `itoa`）](D20-ascii-integer-byte-parse-and-format.md) | P2 | M | D01, C08, (PR04) | todo |
+| D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | todo |
+| D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | todo |
+| D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -281,6 +287,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | todo |
 | F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
 | F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | todo |
+| F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | todo |
 
 ### G. ツール・開発体験
 
@@ -354,6 +361,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | todo |
 | G67 | [GPU カーネルのラムダの引数に `_` を書くと、確保・借用などを挙げる `E1018` になる](_completed/G67-gpu-kernel-wildcard-parameter-e1018.md) | P3 | S | F07, NC13 | done（2026-12-06。無条件単一アーム `TypedExprKind::Match` を GPU カーネル抽出・WGSL・SPIR-V で処理し、`\_ -> c`・`Gpu.init`・`Gpu.map`・`Gpu.map2`・`Gpu.reduce` のワイルドカード引数と型注釈付きスカラー引数を受理。命名引数カーネルの出力は不変） |
 | G68 | [`tests/tzroutine_runtime.c` の `preempt_async_values` が、darwin-arm64 の runner で非同期の停止を 1 回も観測せずに失敗する](G68-tzroutine-preempt-async-values-flaky-on-darwin.md) | P2 | S | TZ10 | todo |
+| G69 | [行頭継続演算子の拡充（`|||`・`&&&`・`^^^`・`<<<`・`>>>`）と改行跨ぎ関数適用の診断改善](G69-leading-bitwise-operators-and-multiline-call-help.md) | P2 | S | G22, G23, G05 | todo |
+| G70 | [バッチトレイン PR 計画基盤（`repo-kb train`）と `ci.yml` 並列シャード倍増による多チケット統合の高速化](_completed/G70-batch-train-workflow-and-ci-sharding.md) | P1 | S | – | done（2026-12-07。`ci.yml` の `rust` を 8 スライスに倍増し、`suites` を `build-tests` 生成 `tsuzuri` バイナリ共有の 2 スライスへ分離して重複ビルドを廃止。`node scripts/repo-kb.mjs train` による非競合連結成分レーン計画・CI ラベル推論を追加し、`AGENTS.md`・`.github/copilot-instructions.md` に 1 チケット＝1 コミットのバッチトレイン PR 規約を整備） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
