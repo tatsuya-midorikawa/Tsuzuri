@@ -2557,97 +2557,145 @@ pub(in crate::check) fn validate_objc_exports(
                 .insert(class_name.clone());
         }
 
-        // Required protocol members across `with P, Q` and their base protocols.
-        let mut required_protocols = Vec::new();
-        let mut seen_protos = BTreeSet::new();
-        for proto_name in &class_info.protocols {
-            for anc in names.objc.protocol_ancestors(proto_name) {
-                if seen_protos.insert(anc.name.clone()) {
-                    required_protocols.push(anc.clone());
-                }
-            }
-        }
-        for proto in &required_protocols {
-            for pm in &proto.members {
-                if diagnostics.is_full() {
-                    return;
-                }
-                if pm.optional {
-                    continue;
-                }
-                let found = names.objc.chain(class_name).into_iter().find_map(|cls| {
-                    cls.members
-                        .iter()
-                        .find(|cm| cm.class_method == pm.class_method && cm.selector == pm.selector)
-                        .map(|cm| (cls.name.clone(), cm.clone()))
-                });
-                let Some((declaring_cls, cm)) = found else {
-                    diagnostics.push(
-                        Diagnostic::of(
-                            DiagnosticKind::ObjcProtocolMemberMissing,
-                            format!(
-                                "extern class export '{}' conforms to '{}' but has no implementation for required selector '{}' ('{}')",
-                                type_display(class_name),
-                                type_display(&proto.name),
-                                pm.selector,
-                                pm.name
-                            ),
-                            class_info.span,
-                        )
-                        .related(RelatedRole::DeclaredHere, "required by protocol here", pm.span),
-                    );
-                    continue;
-                };
-                if declaring_cls == *class_name && pm.declaration.returns.is_some() {
-                    diagnostics.push(Diagnostic::of(
-                        DiagnosticKind::ObjcExportFamilyUnsupported,
-                        format!(
-                            "protocol member '{}' ('{}') of '{}' carries an explicit '@returns_retained' or '@returns_not_retained' ownership contract, which 'extern class export' does not support",
-                            pm.name,
-                            pm.selector,
-                            type_display(&proto.name)
-                        ),
-                        cm.span,
-                    ));
-                    continue;
-                }
-                if let (Ok((pm_params, pm_result)), Ok((cm_params, cm_result))) = (
-                    resolve_objc_member_types(pm, class_name, names),
-                    resolve_objc_member_types(&cm, class_name, names),
-                ) && (cm_params != pm_params || cm_result != pm_result)
-                {
-                    let report_span = if declaring_cls == *class_name {
-                        cm.span
-                    } else {
-                        class_info.span
-                    };
-                    diagnostics.push(
-                        Diagnostic::of(
-                            DiagnosticKind::ObjcProtocolMemberMismatch,
-                            format!(
-                                "member '{}' ('{}') has type '{}', but protocol '{}' requires '{}'",
-                                cm.name,
-                                pm.selector,
-                                format_objc_member_sig(&cm_params, &cm_result, types),
-                                type_display(&proto.name),
-                                format_objc_member_sig(&pm_params, &pm_result, types)
-                            ),
-                            report_span,
-                        )
-                        .related(
-                            RelatedRole::DeclaredHere,
-                            "required by protocol here",
-                            pm.span,
-                        ),
-                    );
-                }
-            }
-        }
+        check_objc_protocol_conformance(class_name, &class_info, true, names, types, diagnostics);
     }
     for (class_name, member_idx, imp_id) in resolved_impls {
         if let Some(info) = names.objc.classes.get_mut(&class_name) {
             info.members[member_idx].implementation = Some(imp_id);
         }
+    }
+}
+
+/// G63: checks that a class with `with P, Q` declares, on itself or a superclass, every required
+/// member of those protocols and of their base protocols, with the protocol's types (`E1008`
+/// `objc_protocol_member_missing`, `E1003` `objc_protocol_member_mismatch`). `export` adds the
+/// `extern class export` rule that a protocol member the class implements itself carries no
+/// ownership contract.
+fn check_objc_protocol_conformance(
+    class_name: &str,
+    class_info: &crate::objc::ObjcClassInfo,
+    export: bool,
+    names: &Names,
+    types: &TypeContext<'_>,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut required_protocols = Vec::new();
+    let mut seen_protos = BTreeSet::new();
+    for proto_name in &class_info.protocols {
+        for anc in names.objc.protocol_ancestors(proto_name) {
+            if seen_protos.insert(anc.name.clone()) {
+                required_protocols.push(anc.clone());
+            }
+        }
+    }
+    for proto in &required_protocols {
+        for pm in &proto.members {
+            if diagnostics.is_full() {
+                return;
+            }
+            if pm.optional {
+                continue;
+            }
+            let found = names.objc.chain(class_name).into_iter().find_map(|cls| {
+                cls.members
+                    .iter()
+                    .find(|cm| cm.class_method == pm.class_method && cm.selector == pm.selector)
+                    .map(|cm| (cls.name.clone(), cm.clone()))
+            });
+            let Some((declaring_cls, cm)) = found else {
+                let message = if export {
+                    format!(
+                        "extern class export '{}' conforms to '{}' but has no implementation for required selector '{}' ('{}')",
+                        type_display(class_name),
+                        type_display(&proto.name),
+                        pm.selector,
+                        pm.name
+                    )
+                } else {
+                    format!(
+                        "extern class '{}' conforms to '{}' but neither it nor a superclass declares required selector '{}' ('{}')",
+                        type_display(class_name),
+                        type_display(&proto.name),
+                        pm.selector,
+                        pm.name
+                    )
+                };
+                diagnostics.push(
+                    Diagnostic::of(
+                        DiagnosticKind::ObjcProtocolMemberMissing,
+                        message,
+                        class_info.span,
+                    )
+                    .related(
+                        RelatedRole::DeclaredHere,
+                        "required by protocol here",
+                        pm.span,
+                    ),
+                );
+                continue;
+            };
+            if export && declaring_cls == class_name && pm.declaration.returns.is_some() {
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::ObjcExportFamilyUnsupported,
+                    format!(
+                        "protocol member '{}' ('{}') of '{}' carries an explicit '@returns_retained' or '@returns_not_retained' ownership contract, which 'extern class export' does not support",
+                        pm.name,
+                        pm.selector,
+                        type_display(&proto.name)
+                    ),
+                    cm.span,
+                ));
+                continue;
+            }
+            if let (Ok((pm_params, pm_result)), Ok((cm_params, cm_result))) = (
+                resolve_objc_member_types(pm, class_name, names),
+                resolve_objc_member_types(&cm, class_name, names),
+            ) && (cm_params != pm_params || cm_result != pm_result)
+            {
+                let report_span = if declaring_cls == class_name {
+                    cm.span
+                } else {
+                    class_info.span
+                };
+                diagnostics.push(
+                    Diagnostic::of(
+                        DiagnosticKind::ObjcProtocolMemberMismatch,
+                        format!(
+                            "member '{}' ('{}') has type '{}', but protocol '{}' requires '{}'",
+                            cm.name,
+                            pm.selector,
+                            format_objc_member_sig(&cm_params, &cm_result, types),
+                            type_display(&proto.name),
+                            format_objc_member_sig(&pm_params, &pm_result, types)
+                        ),
+                        report_span,
+                    )
+                    .related(
+                        RelatedRole::DeclaredHere,
+                        "required by protocol here",
+                        pm.span,
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// G63: the protocol conformance of plain `extern class` declarations; `validate_objc_exports`
+/// checks the `extern class export` ones.
+pub(in crate::check) fn validate_objc_conformance(
+    names: &Names,
+    types: &TypeContext<'_>,
+    diagnostics: &mut Diagnostics,
+) {
+    for (class_name, class_info) in &names.objc.classes {
+        if diagnostics.is_full() {
+            return;
+        }
+        if class_info.export || class_info.protocols.is_empty() {
+            continue;
+        }
+        check_objc_protocol_conformance(class_name, class_info, false, names, types, diagnostics);
     }
 }
 

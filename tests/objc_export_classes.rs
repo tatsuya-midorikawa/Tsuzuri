@@ -350,6 +350,71 @@ fn rejects_member_override_protocol_and_super_type_errors() {
     );
 }
 
+/// G63: a plain `extern class` that writes `with P` declares, on itself or a superclass, every
+/// required member of `P` and of its base protocols, with the protocol's types.
+#[test]
+fn plain_extern_classes_check_protocol_conformance() {
+    const Q: &str = "extern protocol Q {\n    \"q\" q :: unit -> i64\n}\n";
+    // The ticket's two classes: the upcast to `Q` must not hide the missing member.
+    let missing = check_err(&format!(
+        "{BASE}{Q}extern class Thing : NSObject with Q\ndef f :: ref Thing -> unit = \\t ->\n    let _ = Q.q (ObjC.upcast t)\n    ()\n"
+    ));
+    assert_eq!(
+        missing.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMissing.id()),
+        "{}",
+        missing.message
+    );
+    assert_eq!(missing.code, "E1008");
+    assert!(
+        missing.message.contains("extern class 'Main.Thing'")
+            && missing.message.contains("selector 'q'"),
+        "{}",
+        missing.message
+    );
+    let mismatch = check_err(&format!(
+        "{BASE}{Q}extern class Thing2 : NSObject with Q {{\n    \"q\" q :: unit -> i32\n}}\n"
+    ));
+    assert_eq!(
+        mismatch.kind,
+        Some(DiagnosticKind::ObjcProtocolMemberMismatch.id()),
+        "{}",
+        mismatch.message
+    );
+    assert_eq!(mismatch.code, "E1003");
+    assert!(
+        mismatch.message.contains("'unit -> i32'") && mismatch.message.contains("'unit -> i64'"),
+        "{}",
+        mismatch.message
+    );
+    // A required member of a base protocol is required too.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern protocol R : Q {{\n    \"r\" r :: unit -> bool\n}}\nextern class T : NSObject with R {{\n    \"r\" r :: unit -> bool\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
+    // A superclass member of the wrong type does not satisfy the protocol.
+    rejects(
+        &format!(
+            "{BASE}{Q}extern class Base : NSObject {{\n    \"q\" q :: unit -> bool\n}}\nextern class T : Base with Q\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMismatch,
+    );
+    // An instance member does not satisfy a required class method.
+    rejects(
+        &format!(
+            "{BASE}extern protocol M {{\n    class \"make\" make :: unit -> Self\n}}\nextern class T : NSObject with M {{\n    \"make\" make :: unit -> T\n}}\n"
+        ),
+        DiagnosticKind::ObjcProtocolMemberMissing,
+    );
+    // Accepted: members on the class, on a superclass (`NSObject.hash`), through base protocols,
+    // a class method returning `Self`, and optional members left out.
+    accepts(&format!(
+        "{BASE}{Q}extern protocol H {{\n    \"hash\" hash :: unit -> i64u\n    optional \"extra\" extra :: unit -> unit\n}}\nextern protocol R : Q, H {{\n    class \"make\" make :: unit -> Self\n}}\nextern class Base : NSObject {{\n    \"q\" q :: unit -> i64\n}}\nextern class T : Base with R {{\n    class \"make\" make :: unit -> Self\n}}\nextern class U : NSObject with Q, H {{\n    \"q\" q :: unit -> i64\n}}\ndef g :: ref T -> ref U -> i64 = \\t u -> Q.q (ObjC.upcast t) + Q.q (ObjC.upcast u)\n"
+    ));
+}
+
 #[test]
 fn emits_registration_imps_super_and_phase2_structs_matching_clang() {
     let src = format!(
