@@ -354,7 +354,6 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | todo |
 | G67 | [GPU カーネルのラムダの引数に `_` を書くと、確保・借用などを挙げる `E1018` になる](_completed/G67-gpu-kernel-wildcard-parameter-e1018.md) | P3 | S | F07, NC13 | done（2026-12-06。無条件単一アーム `TypedExprKind::Match` を GPU カーネル抽出・WGSL・SPIR-V で処理し、`\_ -> c`・`Gpu.init`・`Gpu.map`・`Gpu.map2`・`Gpu.reduce` のワイルドカード引数と型注釈付きスカラー引数を受理。命名引数カーネルの出力は不変） |
 | G68 | [`tests/tzroutine_runtime.c` の `preempt_async_values` が、darwin-arm64 の runner で非同期の停止を 1 回も観測せずに失敗する](G68-tzroutine-preempt-async-values-flaky-on-darwin.md) | P2 | S | TZ10 | todo |
-| G69 | [バッチトレイン PR 計画基盤（`repo-kb train`）と `ci.yml` 並列シャード倍増による多チケット統合の高速化](_completed/G69-batch-train-workflow-and-ci-sharding.md) | P1 | S | – | done（2026-12-07。`ci.yml` の `rust` を 8 スライスに倍増し、`suites` を `build-tests` 生成 `tsuzuri` バイナリ共有の 2 スライスへ分離して重複ビルドを廃止。`node scripts/repo-kb.mjs train` による非競合連結成分レーン計画・CI ラベル推論を追加し、`AGENTS.md`・`.github/copilot-instructions.md` に 1 チケット＝1 コミットのバッチトレイン PR 規約を整備） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

@@ -29,7 +29,7 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
 - Each host's checks are split into parallel jobs (`rust (1..8)` and `suites (1..2)` reusing `build-tests` artifacts in `ci.yml`; `matrix.group` in `targets.yml` and `windows.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
   `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. A merge to `main` starts about 30
-  jobs (for multi-ticket sessions, batch-train PRs merged via `--rebase` or `--merge` amortize both PR CI and those ~30 post-merge jobs across the whole batch while keeping one commit per ticket; G69). The account runs at most 5 jobs at a time on macOS, and that is the limit that makes jobs wait: on 2026-12-05
+  jobs (for multi-ticket sessions, batch-train PRs merged via `--rebase` or `--merge` amortize both PR CI and those ~30 post-merge jobs across the whole batch while keeping one commit per ticket; G70). The account runs at most 5 jobs at a time on macOS, and that is the limit that makes jobs wait: on 2026-12-05
   from 02:00 to 12:30 UTC up to 39 jobs ran at once in all, while all 5 macOS runners were busy 45% of the time, and
   `targets.yml` had 87% of their job-minutes (G65). A minute added to a darwin-arm64 job is a minute of those five
   runners, which every run of every workflow on macOS waits for. `tests/platforms.mjs` reads each workflow's
