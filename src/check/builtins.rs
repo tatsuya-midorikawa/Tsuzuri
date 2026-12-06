@@ -179,6 +179,8 @@ impl Builtin {
         Self::ArrayWrite,
         Self::ArraySwapIn,
         Self::ArraySplitAtMut,
+        Self::ArrayPrefetchRead,
+        Self::ArrayPrefetchWrite,
         Self::FixedArrayInit,
         Self::FixedFromRaw,
         Self::FixedToRaw,
@@ -668,6 +670,8 @@ impl Builtin {
             Self::ArrayWrite => "Array.write",
             Self::ArraySwapIn => "Array.swap_in",
             Self::ArraySplitAtMut => "Array.split_at_mut",
+            Self::ArrayPrefetchRead => "Array.prefetch_read",
+            Self::ArrayPrefetchWrite => "Array.prefetch_write",
             Self::FixedArrayInit => "FixedArray.init",
             Self::FixedFromRaw => "Fixed.from_raw",
             Self::FixedToRaw => "Fixed.to_raw",
@@ -1654,6 +1658,24 @@ impl Builtin {
                     ),
                 }
             }
+            // F17: the array comes last; the hint for writing asks for the exclusive slice that a
+            // write would need.
+            Self::ArrayPrefetchRead => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(Box::new(Array(Box::new(a()))), false),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::ArrayPrefetchWrite => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
             Self::FixedArrayInit => (
                 vec![BuiltinType::Function(
                     vec![Concrete(Type::I64)],

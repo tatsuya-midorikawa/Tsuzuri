@@ -1284,6 +1284,19 @@ fn memory_cases(suite: &mut Suite) {
             ),
         );
     }
+    // A cache hint (F17) changes nothing that the function computes.
+    add(
+        "prefetch hints".to_owned(),
+        vec![
+            memset.clone(),
+            "declare void @llvm.prefetch.p0(ptr, i32, i32, i32)".to_owned(),
+        ],
+        format!(
+            "entry:\n{}  %k = and i64 %a, 95\n  %p = getelementptr i8, ptr %buf, i64 %k\n  call void @llvm.prefetch.p0(ptr %p, i32 0, i32 3, i32 1)\n  call void @llvm.prefetch.p0(ptr %p, i32 1, i32 3, i32 1)\n{}  ret i64 %o\n",
+            fill("buf"),
+            hash("buf")
+        ),
+    );
     let record = "%t.rec = type { i8, i32, i64, [3 x i16], double }".to_owned();
     add(
         "fields of a record in an array".to_owned(),

@@ -1962,6 +1962,11 @@ pub enum Builtin {
     ArraySwapIn,
     /// `Array.split_at_mut :: i64 -> ref mut ['a..] -> (ref mut ['a..] * ref mut ['a..])`.
     ArraySplitAtMut,
+    /// `Array.prefetch_read :: i64 -> ref ['a] -> unit` (F17): a cache prefetch hint for reading the
+    /// element at the index; an index out of range does nothing.
+    ArrayPrefetchRead,
+    /// `Array.prefetch_write :: i64 -> ref mut ['a..] -> unit` (F17): the same hint for writing.
+    ArrayPrefetchWrite,
     /// `FixedArray.init :: (i64 -> 'a) -> ['a; N]`, whose length comes from the expected type (A16).
     FixedArrayInit,
     /// D15: `Fixed` module builtins (`from_raw` / `to_raw`, exact/checked/saturating/rounding arithmetic, and `Fixed.__scalar_div`).

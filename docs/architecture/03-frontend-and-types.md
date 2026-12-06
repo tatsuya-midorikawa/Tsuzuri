@@ -514,6 +514,8 @@ NULL ポインタや要素数 0 のケースはヘッダー読み出しよりも
 スタックフレーム上の局所配列から排他スライスを作るときは、記述子を読む前に `own_heap_storage` が要素領域をヒープへ移します（`Array.write` が旧要素を解放するため、フレーム上の要素を `tz.free` に渡さないようにします）。参照外しを元とするスライスは移送しません。
 `Array.write`、`Array.swap_in`、`Array.split_at_mut` は組み込みで、`checked_element_pointer` の境界検査（`TrapKind::BoundsCheck`）の後に旧要素を解放して格納します。スライスは最後の引数です（`Array.write 添字 値 スライス`、`Array.swap_in 添字 添字 スライス`、`Array.split_at_mut 添字 スライス`）。スライスより前の引数の式は、スライスを貸し出す前に評価し終わるので、同じ配列を読めます（`Array.write 0 (values[1] * 10) values`）。`llvm_facts::scalar_slice_call` は、この 2 つの書き込み（`write`、`swap_in`）の呼び出しの最後の IR 引数からスライスの記述子を読みます。`Array.sort_in_place` は `std/Array.tz` の関数で、挿入整列と SymMerge による作業領域なしの安定整列です。
 `Parallel.for_each_chunk` は `src/llvm_parallel.rs` の `parallel_chunks` が `ceil(length / size)` 個のチャンクへ分け、各 worker へ互いに素な記述子を渡します。
+キャッシュの先読みのヒント `Array.prefetch_read`（`i64 -> ref [T] -> unit`）・`Array.prefetch_write`（`i64 -> ref mut [T..] -> unit`、F17）も組み込みで、`emit_typed_builtin` が要素型ごとの本体を作ります。本体は `icmp ult i64 添字, 長さ` が真のときだけ `getelementptr inbounds` で要素のアドレスを求めて `@llvm.prefetch.p0(ptr, i32 0|1, i32 3, i32 1)` を呼び（宣言は `intrinsics` の集合で 1 つ）、範囲外では何もしません。IR は最適化の水準に依らず同じで、`Globals::wasm` のときは本体が引数を受け取って返るだけです。`--backend fast` の 2 つの翻訳器（Cranelift と WebAssembly の直接の書き出し）は `llvm.prefetch` を何も出さずに受理します。効果の表（`builtin_facts`）では B1（効果なし、トラップなし）です。
+効果の要約（A20）は、境界のない `TypedExprKind::Slice`（`whole_view` が作る配列全体の排他スライス。原文の構文では両方の境界は省略できません）を `trap` の源にせず、`whole-view` として免除します。生成する境界検査（`0 <= length` と `length <= length`）は常に成り立つためです。
 
 ### 固定長配列
 
