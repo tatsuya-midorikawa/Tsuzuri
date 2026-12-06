@@ -401,6 +401,8 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 `Fft` と `Polynomial` は NC09 で追加した予約モジュール名です（どちらも opt-in の std モジュール。[Fft](#fft)、[Polynomial](#polynomial)）。
 `Blas` と `Lapack` は NC12 で追加した予約モジュール名です（どちらも opt-in の std モジュール。プログラムがリンクする外部の BLAS・LAPACK ライブラリを呼ぶ明示バックエンドです。[Blas / Lapack](#blas--lapack)）。
 `Job` は TZ17 で追加した予約モジュール名です（opt-in の std モジュール。単一結果を返却する 1 回消費の並行ジョブハンドルです。[単一結果の並行ジョブハンドル Job（TZ17）](#単一結果の並行ジョブハンドル-jobtz17)）。
+
+`GpuSurface` は M12 で追加した予約モジュール名です（opt-in の std モジュール。`Gpu.Surface` の破棄だけを持ち、ソースに `Gpu.surface` が現れたプログラムが読み込みます。`Gpu` は常に読み込むモジュールなので、`Drop` のインスタンスを `std/Gpu.tz` に置くと、すべてのプログラムが利用者の破棄を持つことになるためです。[ウィンドウへの表示](#ウィンドウへの表示macosm12-phase-2)）。
 `Com` は W25 で追加した予約モジュール名です（opt-in の `std/Com.tz` と組み込み型 `Com.IUnknown`・組み込み関数 `Com.clone`・`Com.cast`・`Com.create`・`Com.iid` を提供します。[COM インターフェースと vtable 呼び出し（W25）](#com-インターフェースと-vtable-呼び出しw25)）。
 
 `HashMap`、`HashSet`、`File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Os`、`Process`、`Net`、`Format`、`Exception`、`BigInt`、`FixedArray`、`Dyn`、`Arena`、`Rc`、`Arc`、`Regex`、`Unicode`、`Json`、`Cbor`、`Bench`、`Gen`、`Matrix`、`MatrixView`、`Tensor`、`Atomic`、`Mutex`、`Channel`、`DataChannel`、`Alloc`、`Text`、`RegexText`、`Domain`、`Monoid`、`Monoids`、`Routine`、`SendOnly`、`ReceiveOnly`、`Timer`、`Ticker`、`WaitGroup`、`Once`、`OnceValue`、`RwMutex`、`Cond`、`Semaphore`、`SyncMap`、`Context`、`ErrGroup`、`Slice`、`FnPtr`、`Anchor`、`ZString`、`Complex` は後から予約語として追加されたモジュール名です。
@@ -3800,6 +3802,7 @@ def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error>
 5. 費用: 1 回の提示で `width * height * 4` byte をホストから GPU へ写します。`Gpu.Buffer` はホストのメモリにあるので、Gpu で計算した画素は、計算の読み戻しと提示の書き込みで 2 回境界を越えます。性能は測っていません。
 6. target: `check` はどの target でも受け入れます。`build`・`run` は macOS だけで、ほかの native の target は `E2002` `platform_unsupported_api`（`--emit llvm` を除く）、WebAssembly は `E2000` `wasm_gpu_surface_unsupported` です。layer を作る Objective-C のコード（`extern class` と `ObjC`）は、それより先に `E1008` になります。権限は `gpu` です。
 7. `Gpu.surface` に到達するプログラムだけが、ランタイムを `TZ_GPU_SURFACE` 付きで作り（IR の印 `; tsuzuri-gpu: surface`）、Vulkan のインスタンスに `VK_KHR_surface`・`VK_EXT_metal_surface`、デバイスに `VK_KHR_swapchain` を、実装が列挙するときだけ足します。到達しないプログラムのランタイムは変わりません。
+   `Gpu.Surface` の破棄は opt-in の std モジュール `GpuSurface`（`std/GpuSurface.tz`）にあり、ソースに `Gpu.surface` が現れたプログラムだけが読み込みます（surface は `Gpu.surface` からしか作れません）。`Gpu.surface` の型にある `ObjC.Object` は、`pinned` の解析を動かしません（プログラムが物体を持つのは自分の Objective-C の宣言を通してだけで、そちらが数えられます）。
 8. 確かめた範囲: Apple M1 Max の MoltenVK 1.4.2 と Homebrew の wgpu-native 29.0.1.1（版 0 を返すので `TSUZURI_WEBGPU_LIBRARY` で名指し）で、ウィンドウに入れない CAMetalLayer に提示し、drawable を読み戻して画素の並びと向きが一致することを確かめました（`tests/gpu_present.mjs`）。ウィンドウに付けた layer、ほかの GPU と OS では確かめていません。
 
 ### SIMD 値型

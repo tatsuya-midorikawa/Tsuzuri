@@ -1,0 +1,6 @@
+// M12 Phase 2: the drop of `Gpu.Surface`, in an opt-in module of its own that only a program naming `Gpu.surface` loads
+// (`stdlib::MEMBER_TRIGGERS`). `Gpu` is always loaded, and a Drop instance there would give every program a user drop.
+// A surface comes only from `Gpu.surface`, so a program that has one always has this instance.
+instance Drop<Gpu.Surface> {
+    fn drop surface = Gpu.__surface_release surface.id
+}

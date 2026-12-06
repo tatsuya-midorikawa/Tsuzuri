@@ -9346,8 +9346,12 @@ fn resolve_type_with_kinds(
                     NamedType::Union(info) => Type::Union(info.id, Box::default()),
                     NamedType::Handle(info) => {
                         // M01: `ObjC.Object` is bound to its thread, like a class that is not
-                        // `sync`, and makes the `pinned` analysis run.
-                        if info.name == crate::syntax::OBJC_OBJECT {
+                        // `sync`, and makes the `pinned` analysis run. A std signature that borrows
+                        // one (M12: `Gpu.surface`) does not: a program holds such a value only
+                        // through its own Objective-C declarations, which count.
+                        if info.name == crate::syntax::OBJC_OBJECT
+                            && names.origin(module) != ModuleOrigin::Std
+                        {
                             names
                                 .objc_object_used
                                 .store(true, std::sync::atomic::Ordering::Relaxed);

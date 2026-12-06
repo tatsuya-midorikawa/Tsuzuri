@@ -641,6 +641,7 @@ def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error>
 5. 費用: 1 回の提示で `width * height * 4` byte をホストから GPU へ写します。`Gpu.Buffer` はホストのメモリにあるので、Gpu で計算した画素は、計算の読み戻しと提示の書き込みで 2 回境界を越えます。性能は測っていません。
 6. target: `check` はどの target でも受け入れます。`build`・`run` は macOS だけで、ほかの native の target は `E2002` `platform_unsupported_api`（`--emit llvm` を除く）、WebAssembly は `E2000` `wasm_gpu_surface_unsupported` です。layer を作る Objective-C のコード（`extern class` と `ObjC`）は、それより先に `E1008` になります。権限は `gpu` です。
 7. `Gpu.surface` に到達するプログラムだけが、ランタイムを `TZ_GPU_SURFACE` 付きで作り（IR の印 `; tsuzuri-gpu: surface`）、Vulkan のインスタンスに `VK_KHR_surface`・`VK_EXT_metal_surface`、デバイスに `VK_KHR_swapchain` を、実装が列挙するときだけ足します。到達しないプログラムのランタイムは変わりません。
+   `Gpu.Surface` の破棄は opt-in の std モジュール `GpuSurface`（`std/GpuSurface.tz`）にあり、ソースに `Gpu.surface` が現れたプログラムだけが読み込みます（surface は `Gpu.surface` からしか作れません）。`Gpu.surface` の型にある `ObjC.Object` は、`pinned` の解析を動かしません（プログラムが物体を持つのは自分の Objective-C の宣言を通してだけで、そちらが数えられます）。
 8. 確かめた範囲: Apple M1 Max の MoltenVK 1.4.2 と Homebrew の wgpu-native 29.0.1.1（版 0 を返すので `TSUZURI_WEBGPU_LIBRARY` で名指し）で、ウィンドウに入れない CAMetalLayer に提示し、drawable を読み戻して画素の並びと向きが一致することを確かめました（`tests/gpu_present.mjs`）。ウィンドウに付けた layer、ほかの GPU と OS では確かめていません。
 
 ### SIMD 値型

@@ -361,12 +361,9 @@ fn to_array buffer = buffer.values
 // ---- Presenting to a CAMetalLayer (M12 Phase 2) ----
 
 /// A surface on a CAMetalLayer that `Gpu.present` shows pixels on (macOS). It holds a reference to the layer and the
-/// swapchain of its device until it is dropped. It moves to another thread, but it is never shared.
+/// swapchain of its device until it is dropped (the drop is in std/GpuSurface.tz, which a program that names
+/// `Gpu.surface` loads). It moves to another thread, but it is never shared.
 record Surface { id: i64 }
-
-instance Drop<Surface> {
-    fn drop surface = Gpu.__surface_release surface.id
-}
 
 /// Makes a surface of `width` x `height` pixels on `layer`, which must be a CAMetalLayer (pass an `extern class`
 /// value with `ObjC.upcast`), for a `WebGpu` or `Vulkan` device: Vulkan presents through MoltenVK and

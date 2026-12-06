@@ -1367,7 +1367,14 @@ fn validate_drop_instance(
         && name
             .strip_prefix(instance_module)
             .is_some_and(|rest| rest.starts_with('.'));
-    if origin != ModuleOrigin::User && !own_std_type {
+    // M12: `Gpu` is always loaded, and a Drop instance there would give every program a user drop,
+    // so the drop of `Gpu.Surface` is in the opt-in std module `GpuSurface`, which a program that
+    // names `Gpu.surface` loads (`stdlib::MEMBER_TRIGGERS`).
+    let surface_drop = instance_origin == ModuleOrigin::Std
+        && origin == ModuleOrigin::Std
+        && instance_module == "GpuSurface"
+        && name == "Gpu.Surface";
+    if origin != ModuleOrigin::User && !own_std_type && !surface_drop {
         return Err(Diagnostic::of(
             DiagnosticKind::DropInstanceTarget,
             "only records and unions declared in this program can implement Drop",
@@ -2404,7 +2411,9 @@ impl Checker<'_> {
                 | Builtin::GpuResize
                 | Builtin::GpuPresent
                 | Builtin::GpuSurfaceRelease
-        ) && !(self.module == "Gpu" && self.names.origin(self.module) == ModuleOrigin::Std)
+        ) && !((self.module == "Gpu"
+            || (self.module == "GpuSurface" && builtin == Builtin::GpuSurfaceRelease))
+            && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,

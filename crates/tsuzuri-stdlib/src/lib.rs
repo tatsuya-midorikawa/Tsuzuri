@@ -134,6 +134,10 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Lapack.tz", include_str!("../../../std/Lapack.tz")),
     ("std/ObjC.tz", include_str!("../../../std/ObjC.tz")),
     ("std/Com.tz", include_str!("../../../std/Com.tz")),
+    (
+        "std/GpuSurface.tz",
+        include_str!("../../../std/GpuSurface.tz"),
+    ),
 ];
 
 /// Module names reserved for the standard library, whether or not a source
@@ -255,6 +259,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     // W25: COM interfaces, reference counting and IID constants, a built-in module with the opt-in
     // std file `std/Com.tz` for its parameterized `Com.Iid<'i>` record.
     "Com",
+    // M12: the drop of `Gpu.Surface`, which only a program that names `Gpu.surface` loads.
+    "GpuSurface",
 ];
 
 /// The namespace of every std module, as `std::Maybe`. User code cannot

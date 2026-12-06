@@ -372,6 +372,13 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         aliases: &[],
         uses: &[],
     },
+    // M12 Phase 2: the drop of `Gpu.Surface` (MEMBER_TRIGGERS loads it for `Gpu.surface`).
+    OptIn {
+        module: "GpuSurface",
+        names: &["GpuSurface"],
+        aliases: &[],
+        uses: &[],
+    },
 ];
 
 /// The builtins of an always-loaded module whose types name an opt-in module (TZ05): a program
@@ -383,6 +390,8 @@ const MEMBER_TRIGGERS: &[(&str, &str, &str)] = &[
     ("Time", "tick", "Channel"),
     ("Time", "after_func", "Timer"),
     ("Com", "anchor_error", "Anchor"),
+    // M12 Phase 2: a surface comes only from `Gpu.surface`, and its drop is in `GpuSurface`.
+    ("Gpu", "surface", "GpuSurface"),
 ];
 
 /// Opt-in modules loaded only when a pair of other opt-in modules are both named (NC04):
@@ -794,8 +803,16 @@ mod tests {
                                 .any(|arg| format!("{arg:?}").contains(second))
                     })
                 });
+                // M12: a module that a member of another module loads holds the drop of that module's type.
+                let member_triggered = head_of(&instance.ty).is_some_and(|head| {
+                    MEMBER_TRIGGERS.iter().any(|&(owner, _, target)| {
+                        target == module.module && head.starts_with(&format!("{owner}."))
+                    })
+                });
                 assert!(
-                    own || pair_triggered || module.names.contains(&instance.class.text.as_str()),
+                    own || pair_triggered
+                        || member_triggered
+                        || module.names.contains(&instance.class.text.as_str()),
                     "{path}: instance {} is for a type it does not declare; add '{}' to its OptIn names",
                     instance.class.text,
                     instance.class.text

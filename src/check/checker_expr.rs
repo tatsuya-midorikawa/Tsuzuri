@@ -9816,7 +9816,11 @@ impl<'a> Checker<'a> {
 
     pub(in crate::check) fn record_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {
         let record = &self.types.records[id];
+        // M12: the drop of `Gpu.Surface` is in the opt-in std module `GpuSurface` (see
+        // `polymorph::validate_drop_instance`), and reads the surface's number.
+        let surface_drop = self.module == "GpuSurface" && record.name == "Gpu.Surface";
         if record.opaque()
+            && !surface_drop
             && record
                 .name
                 .rsplit_once('.')
