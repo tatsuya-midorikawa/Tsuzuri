@@ -335,6 +335,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | G65 | [`main` の `targets.yml` の実行が前の実行の終了を待ち、darwin-arm64 の最長のグループが 64〜80 分かかる](_completed/G65-main-runs-wait-and-targets-darwin-groups.md) | P2 | S | – | done（2026-12-05。`targets.yml`・`windows.yml`・`vscode.yml` の `main` への push はコミットごとの concurrency group で動き、前の実行を待たず、pending のまま取り消されない。`targets.yml` の「Documentation examples」を strings-tools へ、「Frontend output independent of the thread count」を suites へ移し、fast の release のビルドをなくした） |
 | G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | todo |
 | G67 | [GPU カーネルのラムダの引数に `_` を書くと、確保・借用などを挙げる `E1018` になる](G67-gpu-kernel-wildcard-parameter-e1018.md) | P3 | S | F07, NC13 | todo |
+| G68 | [`tests/tzroutine_runtime.c` の `preempt_async_values` が、darwin-arm64 の runner で非同期の停止を 1 回も観測せずに失敗する](G68-tzroutine-preempt-async-values-flaky-on-darwin.md) | P2 | S | TZ10 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
