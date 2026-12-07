@@ -934,6 +934,13 @@ impl<'a> Checker<'a, '_> {
         during: &BTreeSet<usize>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
+        // A53: only locals already in scope before this `match` can remain live after it; pattern
+        // bindings and arm-local bindings collected by an enclosing `uses` walk cannot.
+        let live: BTreeSet<_> = live
+            .iter()
+            .copied()
+            .filter(|id| self.state.locals.contains_key(id))
+            .collect();
         let outer = self.matched_by.replace(span);
         let temporary = self.alias_source(subject, matched, during);
         self.matched_by = outer;
@@ -1063,7 +1070,7 @@ impl<'a> Checker<'a, '_> {
                         .retain(|place, _| place.root != local.id);
                     self.note_binding(local.id);
                 }
-                let value = self.eval(&arm.body, Use::Consume, live)?;
+                let value = self.eval(&arm.body, Use::Consume, &live)?;
                 ids.extend(temporaries);
                 // A31: the pattern's variables and temporaries are dropped where the arm ends, in
                 // the reverse order of their bindings (`| (c, s) ->` drops `s` before `c`), as

@@ -562,3 +562,56 @@ def f { r } :: [i64] -> [View { r }] -> i64 = \xs init_views ->
         );
     }
 }
+
+#[test]
+fn a53_top_level_view_borrow_ends_at_last_use() {
+    let accepted = [
+        // Ticket reproducer: top-level exclusive slice whose result is a non-scalar array.
+        "let mut values = [1, 2, 3]\nlet s = ref mut values[0..]\nArray.write 0 9 s\nvalues\n",
+        // Same body with Array.swap_in and Array.set.
+        "let mut values = [1, 2, 3]\nlet s = ref mut values[0..]\nArray.swap_in 0 1 s\nvalues\n",
+        "let mut values = [1, 2, 3]\nlet s = ref mut values\nArray.set 0 9 s\nvalues\n",
+        // Vec.at_mut exclusive reference followed by consuming Vec.to_array as top-level result.
+        "let mut values = Vec.of_array [1, 2, 3]\nlet slot = Vec.at_mut 1 (ref mut values)\nderef slot = 20\nVec.to_array values\n",
+        // Intermediate move before top-level non-scalar result.
+        "let mut values = Vec.of_array [1, 2, 3]\nlet slot = Vec.at_mut 1 (ref mut values)\nderef slot = 20\nlet w = values\nVec.to_array w\n",
+        // Equivalent block inside a call expression and match arm inside a call expression.
+        "def consume :: [i64] -> i64\nfn consume xs = xs[0]\nconsume ({ let mut values = [1, 2, 3]; let s = ref mut values[0..]; Array.write 0 9 s; values })\n",
+        "def consume :: [i64] -> i64\nfn consume xs = xs[0]\nlet mut values = [1, 2, 3]\nconsume (match ref mut values[0..] with\n| s ->\n    Array.write 0 9 s\n    values)\n",
+    ];
+    for source in accepted {
+        let module =
+            analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
+    }
+
+    // Same body inside a function matches top-level acceptance.
+    let in_fn = "def f :: unit -> [i64]\nfn f _u =\n    let mut values = [1, 2, 3]\n    let s = ref mut values[0..]\n    Array.write 0 9 s\n    values\nf ()\n";
+    let fn_module = analyze(in_fn).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(llvm::emit(&fn_module, llvm::Entry::Console).is_ok());
+
+    // Negative cases: borrow still used later or returned must remain rejected.
+    let rejected = [
+        (
+            "let mut values = [1, 2, 3]\nlet s = ref mut values[0..]\nlet w = values\nArray.write 0 9 s\nw\n",
+            "E1014",
+        ),
+        (
+            "let mut values = Vec.of_array [1, 2, 3]\nlet slot = Vec.at_mut 1 (ref mut values)\nlet w = values\nderef slot = 20\nVec.to_array w\n",
+            "E1014",
+        ),
+        (
+            "let mut values = [1, 2, 3]\nlet s = ref mut values[0..]\nArray.write 0 9 s\ns\n",
+            "E1013",
+        ),
+        (
+            "def consume :: [i64] -> i64\nfn consume xs = xs[0]\nlet mut values = [1, 2, 3]\nlet s = ref mut values[0..]\nlet _ = consume ({ let w = values; w })\nArray.write 0 9 s\n0\n",
+            "E1014",
+        ),
+    ];
+    for (source, code) in rejected {
+        let err = analyze(source).expect_err(source);
+        assert_eq!(err.code, code, "{source}\n{}", err.message);
+    }
+}

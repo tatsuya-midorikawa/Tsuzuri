@@ -7136,6 +7136,14 @@ impl<'a, 'run> Checker<'a, 'run> {
             unreachable!("eval dispatches blocks here")
         };
         let tail_bound = self.tail_bound;
+        // A53: only locals already in scope before this block can remain live after it; an
+        // enclosing `uses` walk (such as `entry_result`'s wrapper call around top-level code)
+        // visits inner bindings too and must not keep their borrows alive past their last use.
+        let live: BTreeSet<_> = live
+            .iter()
+            .copied()
+            .filter(|id| self.state.locals.contains_key(id))
+            .collect();
         let mut future = BTreeMap::new();
         count_uses(tail, &mut future);
         for (_, value) in bindings {
@@ -7251,7 +7259,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.retain_live_loans(&keep);
         }
         self.bound_next = tail_bound;
-        let result = self.eval(tail, Use::Consume, live)?;
+        let result = self.eval(tail, Use::Consume, &live)?;
         for id in &result.loans {
             if ids.contains(&self.loans[*id].place.root)
                 && !self.reported.contains(&self.loans[*id].place.root)
