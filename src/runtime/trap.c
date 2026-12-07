@@ -5,6 +5,12 @@
    runs, and the one lock that Tsuzuri code holds while it runs, Mutex.with_lock's, is released
    by the boundary through `tsuzuri_sync_hooks` (F10). A domain (B10, `Domain.run`) is the same
    frame for the call of a pure closure; it nests inside a boundary or another domain. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

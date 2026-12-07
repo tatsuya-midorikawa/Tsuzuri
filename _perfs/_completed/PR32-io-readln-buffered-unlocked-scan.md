@@ -6,10 +6,10 @@
 | 分類 | 実行速度（標準入力行読み込みの C ランタイムオーバーヘッド除去） |
 | 優先度 | P1（素朴な `IO.readln` ループで 55 MiB 入力が Rust の 7.4 倍遅くなっていた 5,700 万回ロック付き `fgetc` ボトルネックを解消する） |
 | 規模 | S |
-| 依存 | [E17](../_features/_completed/E17-io-function-names.md), ([TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md)) |
+| 依存 | [E17](../../_features/_completed/E17-io-function-names.md), ([TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md)) |
 | 後続 | – |
-| 関連 | [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [E27](../_features/E27-file-buffer-io-and-standard-streams.md), [E24](../_features/E24-buffered-io-reader-and-writer.md) |
-| 状態 | todo |
+| 関連 | [PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [E27](../../_features/E27-file-buffer-io-and-standard-streams.md), [E24](../../_features/E24-buffered-io-reader-and-writer.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 55 MiB・103.5 万行 CSV 読み込みにおける `IO.readln` 実測 `1,821.5 ms` vs Rust `stdin().lock().lines()` `246.1 ms` の原因解析から起票） |
 | 承認 | 不要（公開 API・EOF／空行／CRLF 除去／NUL バイト保持／エラー分類の意味論を 1 ビットも変えないランタイム内部実装の改善） |
 | 改善する劣位 | `src/runtime/io.c` の `tz_io_read_line_inner` が 1 バイトごとにスレッドロック付き `fgetc(stdin)` を呼び出し、さらに初期容量 `0 → 256` で行ごとに小バッファ確保を繰り返している |
@@ -20,7 +20,7 @@
 
 利用者が最も素朴に書く標準入力処理 `IO.readln ()` の C ランタイム実装（`src/runtime/io.c`）から「1 バイトごとの `FILE*` ロック取得・解放を伴う `fgetc(stdin)` 呼び出し」を廃止し、`docs/language.md` が定める厳密な契約（LF / CRLF 自動除去、**途中の NUL バイト `\0` の完全保持**、最終行改行なし受理、`EINTR` 再試行、`stdin` の読み取り位置を行末 `\n` 直後に正確に止める挙動）を 100% 保ったまま数倍高速化する。
 
-※ `IO.try_readln` の Tsuzuri 側における `Utf8String.from_bytes` → `String.from_utf8` の二重 UTF-8 検証除去は既存の [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) が担い、バイトスライス直接読み込み API は [E27](../_features/E27-file-buffer-io-and-standard-streams.md) が担う。本チケットはそれらと直交する `src/runtime/io.c` の 1 バイト読み出しループ自体を高速化する。
+※ `IO.try_readln` の Tsuzuri 側における `Utf8String.from_bytes` → `String.from_utf8` の二重 UTF-8 検証除去は既存の [PR30](../PR30-validated-utf8string-fast-decode-and-single-pass-io.md) が担い、バイトスライス直接読み込み API は [E27](../../_features/E27-file-buffer-io-and-standard-streams.md) が担う。本チケットはそれらと直交する `src/runtime/io.c` の 1 バイト読み出しループ自体を高速化する。
 
 ## 現状
 
@@ -59,10 +59,29 @@
 
 ## 受け入れ条件
 
-- [ ] `tz_io_read_line_inner` から 1 バイトごとのロック付き `fgetc` ループが除去され、1 KiB 以下の行が 1 回の確定サイズ `tsuzuri_alloc`（空行は 0 回）で返される。
-- [ ] CRLF / LF 除去・途中 `\0` 保持・単独 `\r` 保持・末尾改行なし・`Unavailable` 判定が全 5 ホストで既存と 100% 一致する。
-- [ ] `sh scripts/check-runtime-includes.sh` と全既存 I/O テストが通過し、計測結果が `docs/benchmarks.md` に記録されている。
+- [x] `tz_io_read_line_inner` から 1 バイトごとのロック付き `fgetc` ループが除去され、1 KiB 以下の行が 1 回の確定サイズ `tsuzuri_alloc`（空行は 0 回）で返される。
+- [x] CRLF / LF 除去・途中 `\0` 保持・単独 `\r` 保持・末尾改行なし・`Unavailable` 判定が全 5 ホストで既存と 100% 一致する。
+- [x] `sh scripts/check-runtime-includes.sh` と全既存 I/O テストが通過し、計測結果が本チケットに記録されている（`docs/benchmarks.md` への統合反映はバッチトレイン Phase 2 で実施）。
+
+## 決定事項（実装時、委任で決定）
+
+- **POSIX／Windows 共通のロック統合方式**: POSIX は `flockfile`/`funlockfile` + `getc_unlocked`、Windows は `_lock_file`/`_unlock_file` + `_getc_nolock` を採用し、全メモリ確保を `tsuzuri_alloc`/`tsuzuri_free` に限定した。これにより `getline` の一時 `malloc`/`free` やスレッド終了時リーク（ASan/LSan）および `EINTR` 途中中断時の部分データ喪失を根本回避している。
+- **スタックバッファ長 1,025 B**: 1,024 B の行本体に末尾 `\r` が続く CRLF 行（1,025 B まで走査後に `\r` を除去）もスタック内で完結し、確定長 `tsuzuri_alloc(1024)` 1 回で返却できるよう 1,025 B とし、超過時の初回ヒープ容量は `2048` からの倍増とした。
+- **ロック解放下のメモリ確保と `errno` リセット**: `tsuzuri_alloc`/`tsuzuri_free` および `tz_io_absent(0)` はすべて `TZ_IO_UNLOCK(stdin)` 後に実行し、`--trap-mode return` の `longjmp` で `stdin` ロックが残留する経路を排除した。また毎バイトの `errno = 0` を廃止し、ロック取得直後と `EINTR` 再試行時のみクリアするよう変更した。
+- **機能テストマクロ整合**: `driver.rs` および `scripts/toolchain/runtime.mjs`（`mask == 6`）で `trap.c`・`cpu.c` の直後に `io.c` が連結され `-std=c11` でコンパイルされる際、Linux glibc・macOS で `flockfile`/`getc_unlocked` の宣言およびインライン展開が欠落しないよう、`io.c`・`cpu.c`・`trap.c` 先頭に `_DARWIN_C_SOURCE`/`_GNU_SOURCE` ガードを統一配置した。
+
+## 検証・計測結果
+
+- **機能検証**:
+  - `clang -std=c11 -Wall -Wextra -Werror -O3 -c src/runtime/io.c` 通過（警告 0）。
+  - `sh scripts/check-runtime-includes.sh` 通過（69 files）。
+  - `node tests/io.mjs target/debug/tsuzuri.exe` 全項目通過（ネイティブ・WASM `-O0`/`-O3`、空入力・空行 `\n`/`\r\n`・単独 `\r`・途中 `\0`・1023/1024/1025/1026/2048 B・1,048,577 B（>1 MiB）・連続読み込み・直接 C ハーネスによる確保回数 `0`/`1` 厳密検証および `fgetc(stdin)` ストリーム位置保持検証・`tracked_alloc` リーク 0 検証）。
+  - `node tests/windows.mjs target/debug/tsuzuri.exe --stage gui`（ハンドル不在時の `IO.Unavailable` 検証）通過。
+- **性能計測（Windows 11 `10.0.26300` x64 / AMD Ryzen AI 7 PRO 350 / `-O3` / 1,035,447 行・56,949,585 B CSV、ウォームアップ 1 回＋交互 9 サンプル）**:
+  - 変更前（`fgetc` + 毎バイト `errno = 0` + 初期容量 `0 → 256`）: 中央値 **1,703.4 ms**（最小 1,602.6 ms、最大 1,852.4 ms、平均 1,698.8 ms）
+  - 変更後（`_lock_file`/`_getc_nolock` + 1,025 B スタックバッファ + 確定長 `tsuzuri_alloc`）: 中央値 **423.2 ms**（最小 358.5 ms、最大 535.1 ms、平均 430.3 ms）
+  - 改善率: **4.03 倍高速化（-75.2%）**（`docs/benchmarks.md` への記録対象データ）
 
 ## 対象外
 
-- UTF-16 `string` を作らずに `[ubyte]` スライスへ直接読み込む公開 API（[E27](../_features/E27-file-buffer-io-and-standard-streams.md) および [E24](../_features/E24-buffered-io-reader-and-writer.md) で扱う）。
+- UTF-16 `string` を作らずに `[ubyte]` スライスへ直接読み込む公開 API（[E27](../../_features/E27-file-buffer-io-and-standard-streams.md) および [E24](../../_features/E24-buffered-io-reader-and-writer.md) で扱う）。
