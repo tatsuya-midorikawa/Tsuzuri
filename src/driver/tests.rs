@@ -3323,12 +3323,12 @@ mod tests {
                 .1,
         );
         let msvc_args: Vec<String> =
-            super::super::thinlto_native_link_args(opts, msvc, OsStr::new("clang"), true)
+            super::super::thinlto_native_link_args(opts, msvc, OsStr::new("clang"), true, None)
                 .into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
         let mingw_args: Vec<String> =
-            super::super::thinlto_native_link_args(opts, mingw, OsStr::new("clang"), true)
+            super::super::thinlto_native_link_args(opts, mingw, OsStr::new("clang"), true, None)
                 .into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
@@ -3347,6 +3347,87 @@ mod tests {
         assert!(
             !mingw_args.iter().any(|a| a.contains("/opt:lldltojobs")),
             "{mingw_args:?}"
+        );
+    }
+
+    #[test]
+    fn validate_checks_emit_relocs_target_and_emit() {
+        for triple in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+        ] {
+            let options = BuildOptions {
+                triple: Triple::parse(triple),
+                emit_relocs: true,
+                ..BuildOptions::default()
+            };
+            options.validate().unwrap();
+            assert!(format!("{options:?}").contains("emit_relocs: true"));
+        }
+        assert!(!format!("{:?}", BuildOptions::default()).contains("emit_relocs"));
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-gnu",
+        ] {
+            let err = BuildOptions {
+                triple: Triple::parse(triple),
+                emit_relocs: true,
+                ..BuildOptions::default()
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(err.code, "E2000");
+            assert!(err.message.contains("Linux ELF targets"), "{}", err.message);
+        }
+        for options in [
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                emit_relocs: true,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Object,
+                emit_relocs: true,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Shared,
+                emit_relocs: true,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Llvm,
+                emit_relocs: true,
+                ..BuildOptions::default()
+            },
+        ] {
+            let err = options.validate().unwrap_err();
+            assert_eq!(err.code, "E2000");
+            assert!(
+                err.message
+                    .contains("--emit-relocs requires Linux ELF native executable output"),
+                "{}",
+                err.message
+            );
+        }
+        let fast = BuildOptions {
+            backend: Backend::Fast,
+            optimization: OptLevel::O0,
+            triple: Triple::parse("x86_64-unknown-linux-gnu"),
+            emit_relocs: true,
+            ..BuildOptions::default()
+        };
+        assert_eq!(
+            fast.validate().unwrap_err().message,
+            "--backend fast does not support --emit-relocs; remove --emit-relocs or use --backend llvm"
         );
     }
 

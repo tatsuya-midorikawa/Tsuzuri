@@ -621,6 +621,7 @@ pub fn build_debug_runner(
                 args,
                 hint: cross_hint(platform, "tests require LLVM/Clang 17+ or TSUZURI_CLANG"),
                 identity: debug_clang_id.as_ref(),
+                profile: None,
             },
             &mut messages,
         )?
@@ -1126,6 +1127,7 @@ fn build_runner(
                     .collect(),
                     hint: "tests require LLVM/Clang 17+ or TSUZURI_CLANG".into(),
                     identity: clang_id.as_ref(),
+                    profile: None,
                 }
             };
             if let Some(built) = crate::driver::units::build_with_backend(
@@ -1454,6 +1456,7 @@ fn compile_native_runner(
                 args: u_args,
                 hint: cross_hint(platform, runner.tools_hint),
                 identity: clang_id.as_ref(),
+                profile: None,
             }
         };
         if let Some(built) =

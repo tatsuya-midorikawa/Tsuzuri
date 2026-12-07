@@ -62,7 +62,7 @@ Usage:
                              A build server (Unix) that runs check and build for that project
   tsuzuri [build] source.tz|source.tt|source.tc|directory [options]
   tsuzuri run Main.tz|directory [-O0|-O1|-O2|-O3|-Os|-Oz] [--target native|TRIPLE] [--cpu generic|native]
-                    [--profile-generate DIR|--profile-use PATH] [--json]
+                    [--profile-generate DIR|--profile-use PATH] [--emit-relocs] [--bolt-use PATH] [--json]
   tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
   tsuzuri script [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--json] FILE [arguments...]
   tsuzuri new directory [--namespace NAME] [--edition 2026|2027|2028] [--no-agent-files]
@@ -284,7 +284,8 @@ Build options:
                          variables, --allocator, --freestanding, --trap-mode return), and wasm32
                          with --emit wasm|object (--trap-info, --allocator, --wasm-max-memory,
                          --wasm-stack-size). Stay with llvm: --cpu native, --profile-generate,
-                         --profile-use, wasm64, other targets and --emit kinds, and for wasm32
+                         --profile-use, --emit-relocs, --bolt-use, wasm64, other targets and
+                         --emit kinds, and for wasm32
                          --wasm-feature, --wasm-host, --wasm-opt, and -g; test runs the native
                          target only. It needs a tsuzuri built with --features fast-backend on a
                          macOS or Linux host with an AArch64 or x86-64 CPU, or Windows x86-64
@@ -294,6 +295,7 @@ Build options:
                          optimizes the whole program as one LLVM module; thin splits the IR into
                          up to 64 deterministic bitcode units compiled in parallel and links with
                          parallel ThinLTO and <cache>/thinlto/ for fast large release rebuilds
+                         (also supports --profile-generate and --profile-use)
   --cpu generic|native   CPU tuning for native build/run (default: generic)
                          native uses this machine's ISA; not portable to older CPUs
   --link PATH            Link a host object or static library into a native executable
@@ -375,11 +377,24 @@ Build options:
                          code that runs on several threads at once is counted too low
     --profile-use PATH     Native executable or object output, run, and a wasm32 module: optimize with the
                          profile PATH, an indexed .profdata file or a directory of .profraw files that
-                         llvm-profdata merges. Build both times with the same Clang and options; a profile
-                         that no longer matches is one W2001 warning. Both profile options need an LLVM
-                         Clang in TSUZURI_CLANG, not the bundled launcher; they are not available on
-                         Windows, for another machine's --target, with wasm64, or with another --emit
-                         kind such as bitcode, llvm, or shared
+                         llvm-profdata merges. Build both times with the same Clang and options (both
+                         --lto full and --lto thin are supported); a profile that no longer matches is
+                         one W2001 warning. Both profile options need a system LLVM Clang in
+                         TSUZURI_CLANG (including Windows MSVC with clang_rt.profile and
+                         llvm-profdata), not the bundled launcher; they are not available for Windows
+                         MinGW, another machine's --target, wasm64, or another --emit kind such as
+                         bitcode, llvm, or shared
+    --emit-relocs          Linux ELF native executable output (build or run): pass -Wl,--emit-relocs to
+                         the linker so post-link optimizers (perf2bolt / llvm-bolt) can rewrite the
+                         binary. Non-Linux targets, WASM, non-executable --emit kinds, and --backend
+                         fast are E2000
+    --bolt-use PATH        Linux ELF native executable output (build or run): link with -Wl,--emit-relocs
+                         and run LLVM BOLT (TSUZURI_LLVM_BOLT or llvm-bolt) with profile PATH (.fdata)
+                         using -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions
+                         -split-all-cold -icf=1 to optimize the binary atomically (adds
+                         -update-debug-sections with -g). Combines with --profile-use and --lto thin.
+                         Non-Linux targets, WASM, non-executable --emit kinds, and --backend fast are
+                         E2000; missing or failing llvm-bolt is E2002
   --                     Treat remaining arguments as paths
   -h, --help             Show this help
   --version              Show the compiler version
@@ -403,6 +418,8 @@ Toolchain:
   TSUZURI_NOTARYTOOL     notarytool that notarize runs (default: xcrun notarytool; there is none on PATH)
   TSUZURI_LLVM_PROFDATA  llvm-profdata that --profile-use runs to merge a directory of .profraw files
                          (default: the one beside Clang or in Clang's toolchain; PATH is not searched)
+  TSUZURI_LLVM_BOLT      llvm-bolt that --bolt-use runs to optimize Linux ELF executables (default:
+                         beside Clang, in Clang's toolchain, then PATH). Setting it alone runs nothing
   TSUZURI_RC             Windows resource compiler for [windows] .rc files (default: zig rc of the
                          bundled toolchain, llvm-rc beside Clang or on PATH, then rc.exe on PATH)
   TSUZURI_LINKER         Linker of a native executable or shared library: 'lld' makes Clang link with
@@ -453,8 +470,10 @@ struct Arguments {
     output: Option<PathBuf>,
     options: BuildOptions,
     links: driver::LinkInputs,
-    /// `--profile-generate` or `--profile-use` (PR07).
+    /// `--profile-generate` or `--profile-use` (PR07, PR19).
     profile: driver::Profile,
+    /// `--bolt-use PATH` (PR19 Phase 2).
+    bolt_use: driver::BoltProfile,
     json: bool,
     deny_warnings: bool,
     warn_implicit_copy: bool,
@@ -519,6 +538,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             options: BuildOptions::default(),
             links: driver::LinkInputs::default(),
             profile: driver::Profile::None,
+            bolt_use: driver::BoltProfile::None,
             json: false,
             deny_warnings: false,
             warn_implicit_copy: false,
@@ -620,6 +640,8 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut wasm_opt = false;
     let mut profile_generate = None;
     let mut profile_use = None;
+    let mut emit_relocs = false;
+    let mut bolt_use = None;
     let mut debug_info = false;
     let mut wasm_simd = false;
     let mut wasm_threads = false;
@@ -1180,6 +1202,29 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     )?);
                     continue;
                 }
+                Some("--emit-relocs") => {
+                    if emit_relocs {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "emit-relocs specified more than once",
+                        ));
+                    }
+                    emit_relocs = true;
+                    continue;
+                }
+                Some("--bolt-use") => {
+                    if bolt_use.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            "bolt-use specified more than once",
+                        ));
+                    }
+                    bolt_use = Some(profile_path(
+                        next_value(arguments, &mut position, "--bolt-use")?,
+                        "--bolt-use",
+                    )?);
+                    continue;
+                }
                 Some("-g" | "--debug-info") => {
                     if debug_info {
                         return Err(command_line_error(
@@ -1734,6 +1779,18 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--profile-generate and --profile-use are only valid with build or run",
         ));
     }
+    if emit_relocs && !matches!(action, Action::Build | Action::Run) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--emit-relocs is only valid with build or run",
+        ));
+    }
+    if bolt_use.is_some() && !matches!(action, Action::Build | Action::Run) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--bolt-use is only valid with build or run",
+        ));
+    }
     if format_check && action != Action::Fmt {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
@@ -2017,6 +2074,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         macos_min_version: None,
         lto: lto.unwrap_or_default(),
         debug_map,
+        emit_relocs,
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
     options.validate()?;
@@ -2035,6 +2093,11 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     };
     // The profile of an application bundle is the profile of the executable inside it (M15).
     profile.validate(options.bundle_executable())?;
+    let bolt_use = match bolt_use {
+        Some(path) => driver::BoltProfile::Use(path),
+        None => driver::BoltProfile::None,
+    };
+    bolt_use.validate(options)?;
     if let Some(error) = output.as_deref().and_then(|output| {
         driver::bindings_output_error(options.emit, output)
             .or_else(|| driver::app_output_error(options.emit, output))
@@ -2062,6 +2125,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         options,
         links,
         profile,
+        bolt_use,
         json,
         deny_warnings,
         warn_implicit_copy,
@@ -2113,6 +2177,7 @@ impl Arguments {
             options: _,
             links: _,
             profile: _,
+            bolt_use: _,
             json: _,
             deny_warnings: _,
             warn_implicit_copy,
@@ -2370,7 +2435,7 @@ fn run_action(
         Action::Fmt => unreachable!("formatting runs before compilation"),
         Action::Test => unreachable!("tests use an isolated runner"),
         Action::Bench => unreachable!("benchmarks use an isolated runner"),
-        Action::Build => driver::build_profiled(
+        Action::Build => driver::build_with_profiles(
             module,
             project,
             &arguments
@@ -2380,8 +2445,9 @@ fn run_action(
             arguments.options,
             links,
             &arguments.profile,
+            &arguments.bolt_use,
         ),
-        Action::Run => driver::run_profiled(
+        Action::Run => driver::run_with_profiles(
             module,
             project,
             arguments.options,
@@ -2389,6 +2455,7 @@ fn run_action(
             arguments.json,
             program_arguments,
             &arguments.profile,
+            &arguments.bolt_use,
         ),
     }
 }
@@ -4726,6 +4793,7 @@ fn cli(
     let can_use_input_cache = matches!(arguments.action, Action::Build | Action::Run)
         && arguments.options.cache
         && matches!(arguments.profile, driver::Profile::None)
+        && matches!(arguments.bolt_use, driver::BoltProfile::None)
         && arguments.contract_mode() != ContractMode::Prove
         && !arguments.report_parallel
         && kg_notice.is_none()
@@ -9059,11 +9127,15 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn parses_profile_options() {
-        use tsuzuri::driver::Profile;
+        use tsuzuri::driver::{BoltProfile, LtoMode, Profile};
         assert_eq!(parse(&["build", "Main.tz"]).unwrap().profile, Profile::None);
+        assert_eq!(
+            parse(&["build", "Main.tz"]).unwrap().bolt_use,
+            BoltProfile::None
+        );
+        assert!(!parse(&["build", "Main.tz"]).unwrap().options.emit_relocs);
         // The directory that an instrumented program writes to is absolute: the program decides where it runs.
         let generate = parse(&["build", "Main.tz", "--profile-generate", "prof"]).unwrap();
         assert_eq!(
@@ -9081,6 +9153,19 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(used.profile, Profile::Use(PathBuf::from("p.profdata")));
+        // `--lto thin` combines with both `--profile-generate` and `--profile-use`.
+        for (option, value) in [
+            ("--profile-generate", "prof"),
+            ("--profile-use", "p.profdata"),
+        ] {
+            let thin = parse(&["build", "Main.tz", "-O3", "--lto", "thin", option, value]).unwrap();
+            assert_eq!(thin.options.lto, LtoMode::Thin);
+            let thin_wasm = parse(&[
+                "build", "Main.tz", "--target", "wasm32", "-O3", "--lto", "thin", option, value,
+            ])
+            .unwrap();
+            assert_eq!(thin_wasm.options.lto, LtoMode::Thin);
+        }
         // `run` takes both options too: it builds the program with them and runs it.
         let run = parse(&["run", "Main.tz", "--profile-generate", "prof", "-O2"]).unwrap();
         assert_eq!(run.action, Action::Run);
@@ -9102,23 +9187,61 @@ mod tests {
             .unwrap_err(),
             "--profile-generate and --profile-use cannot be combined; build once with each"
         );
-        // A `wasm32` module is instrumented, and trained by its host.
-        if !cfg!(windows) {
-            for option in ["--profile-generate", "--profile-use"] {
-                let wasm = parse(&["build", "Main.tz", "--target", "wasm32", option, "prof"]);
-                assert!(wasm.is_ok(), "{option}: {:?}", wasm.err());
-            }
+        // A `wasm32` module is instrumented, and trained by its host (macOS, Linux, and Windows).
+        for option in ["--profile-generate", "--profile-use"] {
+            let wasm = parse(&["build", "Main.tz", "--target", "wasm32", option, "prof"]);
+            assert!(wasm.is_ok(), "{option}: {:?}", wasm.err());
         }
         for text in [
             "--profile-generate DIR",
             "--profile-use PATH",
+            "--emit-relocs",
+            "--bolt-use PATH",
             "TSUZURI_LLVM_PROFDATA",
+            "TSUZURI_LLVM_BOLT",
             "writeProfile(instance)",
             "The counters are not atomic",
             "W2001",
         ] {
             assert!(HELP.contains(text), "{text}");
         }
+        // Linux ELF post-link options (`--emit-relocs` and `--bolt-use`).
+        let relocs = parse(&[
+            "build",
+            "Main.tz",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--emit-relocs",
+        ])
+        .unwrap();
+        assert!(relocs.options.emit_relocs);
+        let bolt = parse(&[
+            "build",
+            "Main.tz",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--emit-relocs",
+            "--bolt-use",
+            "app.fdata",
+            "--lto",
+            "thin",
+        ])
+        .unwrap();
+        assert!(bolt.options.emit_relocs);
+        assert_eq!(bolt.bolt_use, BoltProfile::Use(PathBuf::from("app.fdata")));
+        let bolt_run = parse(&[
+            "run",
+            "Main.tz",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "--bolt-use",
+            "app.fdata",
+        ])
+        .unwrap();
+        assert_eq!(
+            bolt_run.bolt_use,
+            BoltProfile::Use(PathBuf::from("app.fdata"))
+        );
         // Nothing else of the build is a reason to refuse a profile (D16).
         for extra in [
             &["-O0"][..],
@@ -9306,8 +9429,6 @@ mod tests {
         ] {
             assert_eq!(parse(values).unwrap_err(), expected, "{values:?}");
         }
-        // The directory and --freestanding are looked at after the host: a Windows host refuses the options before that.
-        let windows = "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux";
         for (values, expected) in [
             (
                 &["build", "Main.tz", "--profile-generate", "/tmp/100%/prof"][..],
@@ -9328,7 +9449,6 @@ mod tests {
                 "--profile-generate cannot be combined with --freestanding: the profile runtime needs the C library",
             ),
         ] {
-            let expected = if cfg!(windows) { windows } else { expected };
             assert_eq!(parse(values).unwrap_err(), expected, "{values:?}");
         }
         // The bitcode of --emit bitcode (PR08) is not instrumented or trained: a host's own link would do that.
@@ -9342,22 +9462,90 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rejects_profile_options_on_windows() {
-        for option in ["--profile-generate", "--profile-use"] {
-            assert_eq!(
-                parse(&["build", "Main.tz", option, "p"]).unwrap_err(),
-                "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux"
-            );
+        // `--emit-relocs` and `--bolt-use` invalid combinations and targets.
+        for (values, expected) in [
+            (
+                &["build", "Main.tz", "--emit-relocs", "--emit-relocs"][..],
+                "emit-relocs specified more than once",
+            ),
+            (
+                &["build", "Main.tz", "--bolt-use"],
+                "--bolt-use needs a value",
+            ),
+            (
+                &["build", "Main.tz", "--bolt-use", ""],
+                "--bolt-use needs a value",
+            ),
+            (
+                &["build", "Main.tz", "--bolt-use", "a", "--bolt-use", "b"],
+                "bolt-use specified more than once",
+            ),
+            (
+                &["check", "Main.tz", "--emit-relocs"],
+                "--emit-relocs is only valid with build or run",
+            ),
+            (
+                &["test", "Main.tz", "--bolt-use", "a.fdata"],
+                "--bolt-use is only valid with build or run",
+            ),
+            (
+                &["bench", "Main.tz", "--emit-relocs"],
+                "--emit-relocs is only valid with build or run",
+            ),
+            (
+                &["fmt", "Main.tz", "--bolt-use", "a.fdata"],
+                "--bolt-use is only valid with build or run",
+            ),
+            (
+                &["doc", "Main.tz", "--emit-relocs"],
+                "--emit-relocs is only valid with build or run",
+            ),
+            (
+                &[
+                    "build",
+                    "Main.tz",
+                    "--target",
+                    "x86_64-pc-windows-msvc",
+                    "--emit-relocs",
+                ],
+                "--emit-relocs is only supported for Linux ELF targets (*-unknown-linux-gnu, *-unknown-linux-musl); build for Linux or remove it",
+            ),
+            (
+                &[
+                    "build",
+                    "Main.tz",
+                    "--target",
+                    "aarch64-apple-darwin",
+                    "--bolt-use",
+                    "a.fdata",
+                ],
+                "--bolt-use is only supported for Linux ELF targets (*-unknown-linux-gnu, *-unknown-linux-musl); build for Linux or remove it",
+            ),
+            (
+                &["build", "Main.tz", "--target", "wasm32", "--emit-relocs"],
+                "--emit-relocs requires Linux ELF native executable output (--emit exe); remove it for other targets or output kinds",
+            ),
+            (
+                &[
+                    "build",
+                    "Main.tz",
+                    "--target",
+                    "x86_64-unknown-linux-gnu",
+                    "--emit",
+                    "object",
+                    "--bolt-use",
+                    "a.fdata",
+                ],
+                "--bolt-use requires Linux ELF native executable output (--emit exe); remove it for other targets or output kinds",
+            ),
+        ] {
+            assert_eq!(parse(values).unwrap_err(), expected, "{values:?}");
         }
     }
 
     #[test]
     fn repl_and_script_do_not_take_profile_options() {
-        for option in ["--profile-generate", "--profile-use"] {
+        for option in ["--profile-generate", "--profile-use", "--bolt-use"] {
             assert_eq!(parse_repl(&[option, "p"]).unwrap_err(), REPL_USAGE);
             let split = script_arguments(
                 &[option, "p", "a.tz"]
@@ -9367,6 +9555,14 @@ mod tests {
             );
             assert_eq!(split.unwrap_err().message, SCRIPT_OPTIONS);
         }
+        assert_eq!(parse_repl(&["--emit-relocs"]).unwrap_err(), REPL_USAGE);
+        let split = script_arguments(
+            &["--emit-relocs", "a.tz"]
+                .iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(split.unwrap_err().message, SCRIPT_OPTIONS);
     }
 
     #[test]

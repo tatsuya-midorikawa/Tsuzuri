@@ -1,15 +1,19 @@
-//! Profile-guided optimization (PR07): `--profile-generate DIR` and `--profile-use PATH`.
+//! Profile-guided optimization (PR07, PR19): `--profile-generate DIR`, `--profile-use PATH`,
+//! and Linux Post-Link Optimization (`--emit-relocs`, `--bolt-use PATH`).
 //!
-//! Clang does the work on the module IR (`-x ir`): `-fprofile-generate=DIR` instruments it and
-//! `-fprofile-use=FILE` applies an indexed profile. This module checks the options, stages the
-//! profile for a build (merging a directory of raw profiles with `llvm-profdata`), and summarizes
-//! the warnings of a profile that no longer matches. The IR that Tsuzuri generates is the same
-//! with and without a profile.
+//! Clang does the PGO work on the module or ThinLTO unit IR (`-x ir`): `-fprofile-generate=DIR`
+//! instruments it and `-fprofile-use=FILE` applies an indexed profile. This module checks the
+//! options, stages the profile for a build (merging a directory of raw profiles with
+//! `llvm-profdata`), summarizes the warnings of a profile that no longer matches, and runs
+//! `llvm-bolt` atomically on linked Linux ELF executables when `--bolt-use` is specified. The IR
+//! that Tsuzuri generates is the same with and without a profile.
 
 use super::*;
 
 /// The `llvm-profdata` that merges raw profiles (D3).
 pub(crate) const PROFDATA_VARIABLE: &str = "TSUZURI_LLVM_PROFDATA";
+/// The `llvm-bolt` that optimizes Linux ELF executables for `--bolt-use` (PR19 Phase 2).
+pub(crate) const BOLT_VARIABLE: &str = "TSUZURI_LLVM_BOLT";
 
 /// The first 8 bytes of an indexed profile (`.profdata`).
 const INDEXED_MAGIC: [u8; 8] = *b"\xfflprofi\x81";
@@ -19,10 +23,57 @@ const RAW_MAGICS: [[u8; 8]; 2] = [*b"\x81rforpl\xff", *b"\x81Rforpl\xff"];
 const STAGED: &str = "profile.profdata";
 /// What `llvm-profdata merge --input-files` reads the raw profiles from, in the same directory.
 const INPUT_LIST: &str = "profile-inputs.txt";
+/// The staged BOLT fdata profile that `llvm-bolt` reads, in the build's temporary directory.
+const BOLT_STAGED: &str = "profile.fdata";
+
+/// LLVM BOLT optimization passes applied by `--bolt-use` (PR19 Phase 2).
+pub(crate) const BOLT_OPT_FLAGS: [&str; 5] = [
+    "-reorder-blocks=ext-tsp",
+    "-reorder-functions=cdsort",
+    "-split-functions",
+    "-split-all-cold",
+    "-icf=1",
+];
 
 const MERGE_HINT: &str = "llvm-profdata must come from the same LLVM as the Clang that built the instrumented program; set TSUZURI_LLVM_PROFDATA";
 const READ_HINT: &str = "the profile must be merged by the llvm-profdata that matches this Clang; regenerate it with --profile-generate";
-const RUNTIME_HINT: &str = "--profile-generate links Clang's profile runtime (libclang_rt.profile): install compiler-rt, for example libclang-rt-21-dev, or use a Clang that has it";
+const RUNTIME_HINT: &str = "--profile-generate links Clang's profile runtime (libclang_rt.profile on Unix, clang_rt.profile-<arch>.lib on Windows): install compiler-rt (for example libclang-rt-21-dev on Linux, or official LLVM with compiler-rt on Windows), or set TSUZURI_CLANG to an LLVM Clang that includes it";
+const BOLT_HINT: &str = "--bolt-use runs LLVM BOLT (llvm-bolt): install LLVM BOLT (for example bolt-21 on Linux) or set TSUZURI_LLVM_BOLT to the llvm-bolt executable";
+
+/// Normalizes a profile directory path to an absolute non-verbatim path so child tools on Windows
+/// (`clang`, `llvm-profdata`, and runtime `LLVM_PROFILE_FILE` defaults) never receive `\\?\`.
+/// On Windows, canonicalizes the longest existing ancestor via `cache::real_path` so 8.3 short names
+/// (such as `TMIDOR~1`) resolve identically both before and after the profile directory is created.
+fn normalize_profile_dir(directory: &Path) -> Result<PathBuf, Diagnostic> {
+    let absolute = std::path::absolute(directory)
+        .map_err(|error| io_error("resolve profile directory", directory, error))?;
+    let stripped = crate::cache::strip_verbatim_path(&absolute);
+    if cfg!(windows) {
+        let mut cursor = stripped.as_path();
+        let mut suffix: Vec<&OsStr> = Vec::new();
+        while !cursor.exists() {
+            let Some(name) = cursor.file_name() else {
+                return Ok(stripped);
+            };
+            suffix.push(name);
+            let Some(parent) = cursor.parent() else {
+                return Ok(stripped);
+            };
+            cursor = parent;
+        }
+        let mut resolved = crate::cache::real_path(cursor).unwrap_or_else(|_| cursor.to_path_buf());
+        for component in suffix.into_iter().rev() {
+            resolved.push(component);
+        }
+        return Ok(resolved);
+    }
+    Ok(stripped)
+}
+
+/// Normalizes an existing file path for child tools without introducing Windows verbatim `\\?\`.
+fn normalize_tool_file(path: &Path) -> PathBuf {
+    crate::cache::real_path(path).unwrap_or_else(|_| crate::cache::strip_verbatim_path(path))
+}
 
 /// How a build uses profile data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,9 +103,7 @@ impl Profile {
     /// An instrumented build whose program writes under `directory`, made absolute because the
     /// program decides where it runs.
     pub fn generate(directory: &Path) -> Result<Self, Diagnostic> {
-        std::path::absolute(directory)
-            .map(Self::Generate)
-            .map_err(|error| io_error("resolve profile directory", directory, error))
+        normalize_profile_dir(directory).map(Self::Generate)
     }
 
     pub fn is_none(&self) -> bool {
@@ -62,9 +111,10 @@ impl Profile {
     }
 
     /// The checks that need no tool: where the build runs and what it makes. Only native
-    /// executables and objects of the machine that builds them, and WebAssembly modules of
-    /// `wasm32`, can be instrumented and trained; every other output is rejected, so that a new
-    /// kind of output is never accepted by default.
+    /// executables and objects of the machine that builds them (macOS, Linux, and Windows MSVC
+    /// with system LLVM Clang), and WebAssembly modules of `wasm32`, can be instrumented and
+    /// trained; every other output is rejected, so that a new kind of output is never accepted by
+    /// default.
     pub fn validate(&self, options: BuildOptions) -> Result<(), Diagnostic> {
         if self.is_none() {
             return Ok(());
@@ -74,12 +124,6 @@ impl Profile {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnsupportedOption,
                 "--backend fast cannot instrument or optimize with a profile; use --backend llvm with --profile-generate and --profile-use",
-            ));
-        }
-        if options.lto == crate::driver::LtoMode::Thin {
-            return Err(driver_error_of(
-                DiagnosticKind::OptionConflict,
-                "--lto thin cannot be combined with --profile-generate or --profile-use; use --lto full",
             ));
         }
         if options.target.is_wasm() {
@@ -92,12 +136,6 @@ impl Profile {
             ));
         }
         let platform = options.platform();
-        if platform.windows() {
-            return Err(driver_error_of(
-                DiagnosticKind::OptionUnsupportedPlatform,
-                "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux",
-            ));
-        }
         if let Some(triple) = options.triple.filter(|_| platform.cross()) {
             return Err(driver_error_of(
                 DiagnosticKind::OptionRequiresBuild,
@@ -105,6 +143,12 @@ impl Profile {
                     "--profile-generate and --profile-use apply to the machine that builds; remove --target {} for another machine",
                     triple.name()
                 ),
+            ));
+        }
+        if platform.windows() && !platform.msvc() {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionUnsupportedPlatform,
+                "--profile-generate and --profile-use on Windows require an MSVC target (*-pc-windows-msvc) with system LLVM Clang; MinGW targets are not supported",
             ));
         }
         if let Self::Generate(directory) = self {
@@ -150,13 +194,6 @@ impl Profile {
             return refuse(
                 DiagnosticKind::OptionConflict,
                 "--profile-generate cannot be combined with --wasm-opt: Binaryen may drop what the profile writer reads",
-            );
-        }
-        // The toolchain that builds and trains a module is only verified on macOS and Linux.
-        if cfg!(windows) {
-            return refuse(
-                DiagnosticKind::OptionUnsupportedPlatform,
-                "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux",
             );
         }
         Ok(())
@@ -210,8 +247,7 @@ fn prepare_for(
     match profile {
         Profile::None => Ok(None),
         Profile::Generate(directory) => {
-            let directory = std::path::absolute(directory)
-                .map_err(|error| io_error("resolve profile directory", directory, error))?;
+            let directory = normalize_profile_dir(directory)?;
             // The directory of a WebAssembly module is only the default of its profile writer.
             let mut flag = OsString::from("-fprofile-generate");
             if !wasm {
@@ -230,7 +266,7 @@ fn prepare_for(
             }))
         }
         Profile::Use(path) => {
-            let staged = temporary.join(STAGED);
+            let staged = crate::cache::strip_verbatim_path(&temporary.join(STAGED));
             let metadata =
                 fs::metadata(path).map_err(|error| io_error("read profile", path, error))?;
             if metadata.is_dir() {
@@ -239,6 +275,7 @@ fn prepare_for(
                 // Copying freezes what Clang reads and what the cache key hashes.
                 fs::copy(path, &staged).map_err(|error| io_error("read profile", path, error))?;
             }
+            let staged = normalize_tool_file(&staged);
             check_indexed(path, &staged)?;
             let digest = crate::cache::file_digest(&staged)
                 .map_err(|error| io_error("read profile", &staged, error))?;
@@ -297,7 +334,12 @@ fn merge_directory(
         if path.extension() == Some(OsStr::new("profraw"))
             && fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
         {
-            files.push(path);
+            let normalized = if cfg!(windows) {
+                normalize_tool_file(&path)
+            } else {
+                path
+            };
+            files.push(normalized);
         }
     }
     if files.is_empty() {
@@ -312,12 +354,17 @@ fn merge_directory(
     files.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
     let list = input_list(&files)?;
     let tool = profdata()?;
-    let path = temporary.join(INPUT_LIST);
+    let path = crate::cache::strip_verbatim_path(&temporary.join(INPUT_LIST));
     fs::write(&path, list).map_err(|error| io_error("write profile list", &path, error))?;
+    let path = normalize_tool_file(&path);
     let mut input_files = OsString::from("--input-files=");
     input_files.push(&path);
     let mut command = Command::new(tool);
-    command.arg("merge").arg("-o").arg(staged).arg(input_files);
+    command
+        .arg("merge")
+        .arg("-o")
+        .arg(crate::cache::strip_verbatim_path(staged))
+        .arg(input_files);
     collect_message(messages, run_tool(&mut command, MERGE_HINT)?);
     Ok(())
 }
@@ -361,7 +408,8 @@ fn find_profdata() -> Result<OsString, Diagnostic> {
 
 fn locate_profdata(variable: Option<OsString>, clang: &OsStr) -> Result<OsString, Diagnostic> {
     if let Some(value) = variable {
-        return Ok(value);
+        let stripped = crate::cache::strip_verbatim_path(Path::new(&value));
+        return Ok(stripped.into_os_string());
     }
     let name = format!("llvm-profdata{}", env::consts::EXE_SUFFIX);
     // Beside the real executable of Clang, behind the links that name it (Homebrew's, apt's).
@@ -369,14 +417,14 @@ fn locate_profdata(variable: Option<OsString>, clang: &OsStr) -> Result<OsString
         .ok()
         .and_then(|path| path.parent().map(|directory| directory.join(&name)));
     if let Some(found) = beside.filter(|candidate| candidate.is_file()) {
-        return Ok(found.into_os_string());
+        return Ok(normalize_tool_file(&found).into_os_string());
     }
     // Apple's `/usr/bin/clang` is a shim with nothing beside it, and a wrapper script is not Clang's
     // executable; Clang knows its own toolchain.
     toolchain_root(clang)
         .map(|root| root.join("bin").join(&name))
         .filter(|candidate| candidate.is_file())
-        .map(PathBuf::into_os_string)
+        .map(|candidate| normalize_tool_file(&candidate).into_os_string())
         .ok_or_else(|| {
             driver_error_of(DiagnosticKind::ToolchainMissingFeature,
                 "cannot find llvm-profdata; set TSUZURI_LLVM_PROFDATA to the llvm-profdata that belongs to the Clang in TSUZURI_CLANG",
@@ -405,6 +453,7 @@ impl PreparedProfile {
     }
 
     /// The Clang option of the IR compile.
+    #[cfg(test)]
     pub(crate) fn flag(&self) -> &OsStr {
         &self.flag
     }
@@ -419,6 +468,17 @@ impl PreparedProfile {
             args.extend(["-mllvm", "-disable-vp"].map(OsStr::new));
         }
         args
+    }
+
+    /// The Clang options for the link step. When `relative_staged` is true (ThinLTO links running
+    /// with `current_dir` set to the staging directory), `--profile-use` passes the relative name
+    /// `profile.profdata` so linkers (`ld.lld`, `ld64.lld`) record a stable `cs-profile-path`
+    /// across staging directories while `<cache>/thinlto/` namespaces by the profile's SHA-256.
+    pub(crate) fn link_args(&self, relative_staged: bool) -> Vec<OsString> {
+        if relative_staged && !self.generate && !self.wasm {
+            return vec![OsString::from(format!("-fprofile-use={STAGED}"))];
+        }
+        self.args().into_iter().map(OsStr::to_owned).collect()
     }
 
     /// Whether the program is instrumented, which makes the link read Clang's profile runtime.
@@ -463,11 +523,275 @@ impl PreparedProfile {
     fn shown(&self, text: String) -> String {
         match &self.staged {
             Some((staged, given)) => {
-                text.replace(&*staged.to_string_lossy(), &given.to_string_lossy())
+                let staged_str = staged.to_string_lossy();
+                let given_str = given.to_string_lossy();
+                if text.contains(&*staged_str) {
+                    text.replace(&*staged_str, &given_str)
+                } else if text.contains(STAGED) {
+                    text.replace(STAGED, &given_str)
+                } else {
+                    text
+                }
             }
             None => text,
         }
     }
+}
+
+/// Linux Post-Link Optimization profile (`--bolt-use <profile.fdata>`, PR19 Phase 2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BoltProfile {
+    /// No BOLT optimization.
+    #[default]
+    None,
+    /// `--bolt-use PATH`: optimize the linked Linux ELF executable using this BOLT `.fdata` profile.
+    Use(PathBuf),
+}
+
+impl BoltProfile {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn validate(&self, options: BuildOptions) -> Result<(), Diagnostic> {
+        if self.is_none() {
+            return Ok(());
+        }
+        if options.backend == Backend::Fast {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --bolt-use; remove --bolt-use or use --backend llvm",
+            ));
+        }
+        if options.target != Target::Native || options.emit != Emit::Executable {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                "--bolt-use requires Linux ELF native executable output (--emit exe); remove it for other targets or output kinds",
+            ));
+        }
+        if !options.platform().linux() {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionUnsupportedPlatform,
+                "--bolt-use is only supported for Linux ELF targets (*-unknown-linux-gnu, *-unknown-linux-musl); build for Linux or remove it",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A validated and staged BOLT profile ready to run `llvm-bolt` on the linked Linux ELF executable.
+pub(crate) struct PreparedBolt {
+    tool: OsString,
+    staged: PathBuf,
+    given: PathBuf,
+    digest: [u8; 32],
+}
+
+/// Validates and stages `bolt` into `temporary`, locating `llvm-bolt` before compilation runs so
+/// missing tools or unreadable `.fdata` profiles fail fast.
+pub(crate) fn prepare_bolt(
+    bolt: &BoltProfile,
+    temporary: &Path,
+) -> Result<Option<PreparedBolt>, Diagnostic> {
+    prepare_bolt_with(bolt, temporary, &find_bolt)
+}
+
+fn prepare_bolt_with(
+    bolt: &BoltProfile,
+    temporary: &Path,
+    bolt_tool: &dyn Fn() -> Result<OsString, Diagnostic>,
+) -> Result<Option<PreparedBolt>, Diagnostic> {
+    let BoltProfile::Use(path) = bolt else {
+        return Ok(None);
+    };
+    let metadata =
+        fs::metadata(path).map_err(|error| io_error("read BOLT profile", path, error))?;
+    if !metadata.is_file() {
+        return Err(driver_error_of(
+            DiagnosticKind::OptionInvalidValue,
+            format!(
+                "--bolt-use expects a BOLT profile file (.fdata); '{}' is not a regular file",
+                path.display()
+            ),
+        ));
+    }
+    if metadata.len() == 0 {
+        return Err(driver_error_of(
+            DiagnosticKind::OptionInvalidValue,
+            format!(
+                "--bolt-use profile '{}' is empty; collect profile data with perf2bolt or llvm-bolt -instrument first",
+                path.display()
+            ),
+        ));
+    }
+    let staged = crate::cache::strip_verbatim_path(&temporary.join(BOLT_STAGED));
+    fs::copy(path, &staged).map_err(|error| io_error("read BOLT profile", path, error))?;
+    let staged = normalize_tool_file(&staged);
+    let digest = crate::cache::file_digest(&staged)
+        .map_err(|error| io_error("read BOLT profile", &staged, error))?;
+    let tool = bolt_tool()?;
+    Ok(Some(PreparedBolt {
+        tool,
+        staged,
+        given: path.clone(),
+        digest,
+    }))
+}
+
+/// Locates `llvm-bolt`: `TSUZURI_LLVM_BOLT`, beside `TSUZURI_CLANG`, Clang's toolchain `bin/`, then
+/// `PATH`. Missing or non-runnable tools always report `E2002` with actionable guidance.
+fn find_bolt() -> Result<OsString, Diagnostic> {
+    locate_bolt(
+        env::var_os(BOLT_VARIABLE).filter(|v| !v.is_empty()),
+        &tool("TSUZURI_CLANG", "clang"),
+        &env::var_os("PATH").unwrap_or_default(),
+    )
+}
+
+fn locate_bolt(
+    variable: Option<OsString>,
+    clang: &OsStr,
+    path_env: &OsStr,
+) -> Result<OsString, Diagnostic> {
+    if let Some(value) = variable {
+        let stripped = crate::cache::strip_verbatim_path(Path::new(&value));
+        let candidate = Path::new(&stripped);
+        let found = if candidate.components().count() > 1 || candidate.is_absolute() {
+            candidate
+                .is_file()
+                .then(|| normalize_tool_file(candidate).into_os_string())
+        } else {
+            find_in_path(&stripped, path_env)
+        };
+        return found.ok_or_else(|| {
+            driver_error_of(
+                DiagnosticKind::ExternalToolNotRunnable,
+                format!(
+                    "cannot execute '{}': file not found; {BOLT_HINT}",
+                    stripped.display()
+                ),
+            )
+        });
+    }
+    let name = format!("llvm-bolt{}", env::consts::EXE_SUFFIX);
+    let beside = crate::cache::executable_path(clang)
+        .ok()
+        .and_then(|path| path.parent().map(|directory| directory.join(&name)));
+    if let Some(found) = beside.filter(|candidate| candidate.is_file()) {
+        return Ok(normalize_tool_file(&found).into_os_string());
+    }
+    if let Some(found) = toolchain_root(clang)
+        .map(|root| root.join("bin").join(&name))
+        .filter(|candidate| candidate.is_file())
+    {
+        return Ok(normalize_tool_file(&found).into_os_string());
+    }
+    if let Some(found) = find_in_path(Path::new("llvm-bolt"), path_env) {
+        return Ok(found);
+    }
+    Err(driver_error_of(
+        DiagnosticKind::ToolchainMissingFeature,
+        format!("cannot find llvm-bolt; {BOLT_HINT}"),
+    ))
+}
+
+fn find_in_path(program: &Path, path_env: &OsStr) -> Option<OsString> {
+    for dir in env::split_paths(path_env) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(normalize_tool_file(&candidate).into_os_string());
+        }
+        if cfg!(windows) && candidate.extension().is_none() {
+            let candidate = candidate.with_extension("exe");
+            if candidate.is_file() {
+                return Some(normalize_tool_file(&candidate).into_os_string());
+            }
+        }
+    }
+    None
+}
+
+impl PreparedBolt {
+    pub(crate) fn cache_field(&self) -> (&'static str, &[u8]) {
+        ("bolt-use-sha256", &self.digest)
+    }
+
+    pub(crate) fn tool(&self) -> &OsStr {
+        &self.tool
+    }
+
+    /// Runs `llvm-bolt` on the linked Linux ELF executable `artifact` into a sibling temporary file
+    /// and atomically replaces `artifact` on success.
+    pub(crate) fn optimize(
+        &self,
+        artifact: &Path,
+        directory: &Path,
+        debug_info: bool,
+        messages: &mut Vec<String>,
+    ) -> Result<(), Diagnostic> {
+        let artifact_path = normalize_tool_file(artifact);
+        let optimized = crate::cache::strip_verbatim_path(&directory.join("artifact.bolt"));
+        let mut data_arg = OsString::from("-data=");
+        data_arg.push(&self.staged);
+        let mut command = Command::new(&self.tool);
+        command
+            .arg(&artifact_path)
+            .arg("-o")
+            .arg(&optimized)
+            .arg(data_arg)
+            .args(BOLT_OPT_FLAGS);
+        if debug_info {
+            command.arg("-update-debug-sections");
+        }
+        let output = run_tool(&mut command, BOLT_HINT).map_err(|error| self.bolt_error(error))?;
+        if !optimized.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::ExternalToolFailed,
+                format!(
+                    "'{}' did not write an optimized executable; {BOLT_HINT}",
+                    Path::new(&self.tool).display()
+                ),
+            ));
+        }
+        collect_message(messages, self.bolt_output(output));
+        fs::rename(&optimized, artifact).map_err(|error| {
+            io_error(
+                "replace the executable with the BOLT-optimized binary",
+                artifact,
+                error,
+            )
+        })
+    }
+
+    fn bolt_output(&self, text: String) -> String {
+        without_bolt_info_lines(self.shown(text))
+    }
+
+    fn bolt_error(&self, mut error: Diagnostic) -> Diagnostic {
+        error.message = self.shown(std::mem::take(&mut error.message));
+        error
+    }
+
+    fn shown(&self, text: String) -> String {
+        let staged = self.staged.to_string_lossy();
+        let given = self.given.to_string_lossy();
+        text.replace(&*staged, &given)
+    }
+}
+
+/// Drops `llvm-bolt`'s routine `BOLT-INFO:` progress lines so a clean build emits no spurious
+/// `W2001` warning, while preserving `BOLT-WARNING:` and any other diagnostic lines verbatim.
+fn without_bolt_info_lines(text: String) -> String {
+    if !text.lines().any(|line| line.starts_with("BOLT-INFO:")) {
+        return text;
+    }
+    text.split_inclusive('\n')
+        .filter(|line| {
+            !line
+                .trim_end_matches(['\n', '\r'])
+                .starts_with("BOLT-INFO:")
+        })
+        .collect()
 }
 
 /// The warning of an instrumented `run` that ended normally but left no raw profile in `directory`
@@ -743,15 +1067,14 @@ mod tests {
         // A build without a profile is never refused here.
         Profile::None.validate(wasm).unwrap();
         // A `wasm32` module is instrumented and trained by its host; `wasm64` is not.
-        if cfg!(windows) {
-            assert_eq!(
-                generate.validate(wasm).unwrap_err().message,
-                "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux"
-            );
-        } else {
-            generate.validate(wasm).unwrap();
-            used.validate(wasm).unwrap();
-        }
+        generate.validate(wasm).unwrap();
+        used.validate(wasm).unwrap();
+        let wasm_thin = BuildOptions {
+            lto: LtoMode::Thin,
+            ..wasm
+        };
+        generate.validate(wasm_thin).unwrap();
+        used.validate(wasm_thin).unwrap();
         let wasm64 = BuildOptions {
             target: Target::Wasm64,
             ..wasm
@@ -789,9 +1112,7 @@ mod tests {
             "--profile-generate cannot be combined with --wasm-opt: Binaryen may drop what the profile writer reads"
         );
         // The merged profile is read by Clang before Binaryen runs, so a build that uses it may use Binaryen.
-        if !cfg!(windows) {
-            used.validate(optimized).unwrap();
-        }
+        used.validate(optimized).unwrap();
         // Only an executable or an object is accepted; any other output is refused by default,
         // including the bitcode of --emit bitcode (PR08), which a host's own link would instrument.
         for emit in [
@@ -819,17 +1140,7 @@ mod tests {
                 "{emit:?}"
             );
         }
-        let windows = BuildOptions {
-            triple: Triple::parse("x86_64-pc-windows-msvc"),
-            ..BuildOptions::default()
-        };
-        assert_eq!(
-            generate.validate(windows).unwrap_err().message,
-            "--profile-generate and --profile-use are not supported on Windows yet; build on macOS or Linux"
-        );
-        if cfg!(windows) {
-            return;
-        }
+        // Native executables, objects, and `--lto thin` are accepted on the host (macOS, Linux, and Windows MSVC).
         for emit in [Emit::Executable, Emit::Object] {
             let options = BuildOptions {
                 emit,
@@ -838,6 +1149,12 @@ mod tests {
             generate.validate(options).unwrap();
             used.validate(options).unwrap();
         }
+        let thin_exe = BuildOptions {
+            lto: LtoMode::Thin,
+            ..BuildOptions::default()
+        };
+        generate.validate(thin_exe).unwrap();
+        used.validate(thin_exe).unwrap();
         // Another machine's target: the program could not run where it is trained.
         let other = if Triple::host() == Triple::parse("x86_64-unknown-linux-gnu") {
             "aarch64-unknown-linux-gnu"
@@ -856,6 +1173,13 @@ mod tests {
                 )
             );
         }
+        // Windows MinGW target is refused (cross-target on MSVC/Unix hosts; MinGW-specific on MinGW hosts).
+        let mingw = BuildOptions {
+            triple: Triple::parse("x86_64-pc-windows-gnu"),
+            ..BuildOptions::default()
+        };
+        assert!(generate.validate(mingw).is_err());
+        assert!(used.validate(mingw).is_err());
         // The machine's own target is not another machine.
         if let Some(host) = Triple::host() {
             let own = BuildOptions {
@@ -863,6 +1187,7 @@ mod tests {
                 ..BuildOptions::default()
             };
             used.validate(own).unwrap();
+            generate.validate(own).unwrap();
         }
         let freestanding = BuildOptions {
             emit: Emit::Object,
@@ -1431,5 +1756,265 @@ mod tests {
             .set_modified(started - hour)
             .unwrap();
         assert!(unwritten_profile(&directory.path, started).is_some());
+    }
+
+    #[test]
+    fn normalize_profile_dir_is_stable_before_and_after_creation() {
+        let directory = scratch();
+        let target = directory.path.join("nested").join("profiles");
+        let before = normalize_profile_dir(&target).unwrap();
+        assert!(!before.to_string_lossy().starts_with(r"\\?\"));
+        fs::create_dir_all(&target).unwrap();
+        let after = normalize_profile_dir(&target).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn link_args_uses_relative_staged_name_for_thinlto_profile_use() {
+        let directory = scratch();
+        let indexed = directory.path.join("my.profdata");
+        fs::write(&indexed, INDEXED_MAGIC).unwrap();
+        let used = prepare_with(
+            &Profile::Use(indexed.clone()),
+            &directory.path,
+            &mut Vec::new(),
+            &no_profdata,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            used.link_args(true),
+            vec![OsString::from("-fprofile-use=profile.profdata")]
+        );
+        assert_eq!(
+            used.link_args(false),
+            used.args()
+                .into_iter()
+                .map(OsStr::to_owned)
+                .collect::<Vec<_>>()
+        );
+        // Error messages mentioning the relative staged name are rewritten to the user's path.
+        let err = driver_error_of(
+            DiagnosticKind::ExternalToolFailed,
+            "Error in reading profile profile.profdata: corrupt",
+        );
+        assert_eq!(
+            used.clang_error(err).message,
+            format!("Error in reading profile {}: corrupt", indexed.display())
+        );
+    }
+
+    #[test]
+    fn validates_bolt_profile_options() {
+        let bolt = BoltProfile::Use(PathBuf::from("app.fdata"));
+        BoltProfile::None
+            .validate(BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                ..BuildOptions::default()
+            })
+            .unwrap();
+        // Linux ELF executables (glibc/musl, x86-64/aarch64) are accepted, including with `--lto thin`.
+        for triple in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+        ] {
+            for lto in [LtoMode::Full, LtoMode::Thin] {
+                let options = BuildOptions {
+                    triple: Triple::parse(triple),
+                    lto,
+                    ..BuildOptions::default()
+                };
+                bolt.validate(options).unwrap();
+            }
+        }
+        // Non-Linux native targets are rejected with E2000.
+        for triple in [
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-gnu",
+        ] {
+            let err = bolt
+                .validate(BuildOptions {
+                    triple: Triple::parse(triple),
+                    ..BuildOptions::default()
+                })
+                .unwrap_err();
+            assert_eq!(err.code, "E2000");
+            assert!(
+                err.message.contains("Linux ELF targets"),
+                "{triple}: {}",
+                err.message
+            );
+        }
+        // WASM and non-executable emits are rejected with E2000.
+        for options in [
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Object,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Shared,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Llvm,
+                ..BuildOptions::default()
+            },
+            BuildOptions {
+                triple: Triple::parse("x86_64-unknown-linux-gnu"),
+                emit: Emit::Bitcode,
+                ..BuildOptions::default()
+            },
+        ] {
+            let err = bolt.validate(options).unwrap_err();
+            assert_eq!(err.code, "E2000");
+            assert!(
+                err.message
+                    .contains("--bolt-use requires Linux ELF native executable output"),
+                "{options:?}: {}",
+                err.message
+            );
+        }
+        // Fast backend is rejected.
+        let fast = BuildOptions {
+            backend: Backend::Fast,
+            optimization: OptLevel::O0,
+            triple: Triple::parse("x86_64-unknown-linux-gnu"),
+            ..BuildOptions::default()
+        };
+        assert_eq!(
+            bolt.validate(fast).unwrap_err().message,
+            "--backend fast does not support --bolt-use; remove --bolt-use or use --backend llvm"
+        );
+    }
+
+    #[test]
+    fn prepares_and_locates_bolt_profiles_and_filters_info_lines() {
+        let directory = scratch();
+        let work = scratch();
+        let fake_tool = directory
+            .path
+            .join(format!("fake-bolt{}", env::consts::EXE_SUFFIX));
+        fs::write(&fake_tool, "stub").unwrap();
+        let found_tool = || Ok(fake_tool.clone().into_os_string());
+
+        // Missing file -> E2001.
+        let missing = directory.path.join("missing.fdata");
+        let err =
+            match prepare_bolt_with(&BoltProfile::Use(missing.clone()), &work.path, &found_tool) {
+                Err(error) => error,
+                Ok(_) => panic!("missing fdata was accepted"),
+            };
+        assert_eq!(err.code, "E2001");
+        assert!(err.message.contains("read BOLT profile"), "{}", err.message);
+
+        // Directory -> E2000.
+        let sub = directory.path.join("dir.fdata");
+        fs::create_dir(&sub).unwrap();
+        let err = match prepare_bolt_with(&BoltProfile::Use(sub), &work.path, &found_tool) {
+            Err(error) => error,
+            Ok(_) => panic!("directory fdata was accepted"),
+        };
+        assert_eq!(err.code, "E2000");
+        assert!(
+            err.message.contains("not a regular file"),
+            "{}",
+            err.message
+        );
+
+        // Empty file -> E2000.
+        let empty = directory.path.join("empty.fdata");
+        fs::write(&empty, b"").unwrap();
+        let err = match prepare_bolt_with(&BoltProfile::Use(empty), &work.path, &found_tool) {
+            Err(error) => error,
+            Ok(_) => panic!("empty fdata was accepted"),
+        };
+        assert_eq!(err.code, "E2000");
+        assert!(err.message.contains("is empty"), "{}", err.message);
+
+        // Valid fdata file is staged and SHA-256 hashed.
+        let fdata = directory.path.join("valid.fdata");
+        fs::write(&fdata, b"1 main 0 1 main 10 0 42\n").unwrap();
+        let staged = prepare_bolt_with(&BoltProfile::Use(fdata.clone()), &work.path, &found_tool)
+            .unwrap()
+            .unwrap();
+        assert_eq!(staged.cache_field().0, "bolt-use-sha256");
+        assert_eq!(
+            staged.cache_field().1,
+            crate::cache::file_digest(&fdata).unwrap()
+        );
+        assert_eq!(staged.tool(), fake_tool.as_os_str());
+        assert!(!staged.staged.to_string_lossy().starts_with(r"\\?\"));
+
+        // `locate_bolt`: explicit variable wins; missing explicit or absent everywhere -> E2002.
+        assert_eq!(
+            locate_bolt(
+                Some(fake_tool.clone().into_os_string()),
+                OsStr::new("missing-clang"),
+                OsStr::new(""),
+            )
+            .unwrap(),
+            normalize_tool_file(&fake_tool).into_os_string()
+        );
+        let err = locate_bolt(
+            Some(directory.path.join("no-such-bolt").into_os_string()),
+            OsStr::new("missing-clang"),
+            OsStr::new(""),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E2002");
+        assert!(err.message.contains("cannot execute"), "{}", err.message);
+
+        // Beside Clang discovery.
+        let bin_dir = directory.path.join("llvm-bin");
+        fs::create_dir(&bin_dir).unwrap();
+        let clang = bin_dir.join(format!("clang{}", env::consts::EXE_SUFFIX));
+        let bolt = bin_dir.join(format!("llvm-bolt{}", env::consts::EXE_SUFFIX));
+        fs::write(&clang, "c").unwrap();
+        let absent = locate_bolt(None, clang.as_os_str(), OsStr::new("")).unwrap_err();
+        assert_eq!(absent.code, "E2002");
+        assert!(
+            absent.message.contains("cannot find llvm-bolt"),
+            "{}",
+            absent.message
+        );
+        fs::write(&bolt, "b").unwrap();
+        assert_eq!(
+            locate_bolt(None, clang.as_os_str(), OsStr::new("")).unwrap(),
+            normalize_tool_file(&bolt).into_os_string()
+        );
+
+        // `BOLT-INFO:` lines are dropped; `BOLT-WARNING:` and other lines stay.
+        let mixed = "BOLT-INFO: Target architecture: x86_64\n\
+                     BOLT-WARNING: stale function foo\n\
+                     BOLT-INFO: 1 out of 2 functions matched\n";
+        assert_eq!(
+            without_bolt_info_lines(mixed.to_owned()),
+            "BOLT-WARNING: stale function foo\n"
+        );
+        assert_eq!(
+            without_bolt_info_lines("BOLT-INFO: only info\n".to_owned()),
+            ""
+        );
+        assert_eq!(
+            staged.bolt_output(format!(
+                "BOLT-INFO: reading {}\nBOLT-WARNING: partial {}\n",
+                staged.staged.display(),
+                staged.staged.display()
+            )),
+            format!("BOLT-WARNING: partial {}\n", fdata.display())
+        );
     }
 }
