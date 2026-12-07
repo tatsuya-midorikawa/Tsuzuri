@@ -32,6 +32,9 @@ File.read: fs
 File.read_bytes: fs
 File.read_text: fs
 File.remove: fs
+File.stderr: stdio
+File.stdin: stdio
+File.stdout: stdio
 File.with_open: fs
 File.write: fs
 File.write_bytes: fs

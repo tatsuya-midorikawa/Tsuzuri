@@ -169,6 +169,79 @@ fn read handle count = IO.map (\() ->
 def write :: own Handle -> own [ubyte] -> IO<Result<unit, Os.Error>>
 fn write handle data = IO.map (\() -> no_value (handle_with 1i32 handle 0 (ref data))) (IO.pure ())
 
+/// Reads directly into `buffer` without allocating or copying, returning the byte count read
+/// (`0` at end of file). An empty buffer or one larger than 2^30 bytes is `InvalidInput`, as is a
+/// handle that is not readable.
+///
+/// ```tsuzuri
+/// # let! opened = File.open "data.bin" File.Read
+/// # let handle = Result.get opened
+/// let mut buffer = Array.create 4096 0ubyte
+/// match File.read_into handle (ref mut buffer) with
+/// | Result.Ok 0 -> IO.writeln "end of file"
+/// | Result.Ok count -> IO.writeln (to_string count + " bytes")
+/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// ```
+def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>
+fn read_into handle buffer =
+	let received = Os.__read_into handle.id buffer
+	if received >= 0 then Result.Ok received else Result.Error (Os.error_of_status (0 - received))
+
+/// Writes every byte of `slice` directly without copying or allocating. A handle that is not
+/// writable is `InvalidInput`.
+///
+/// ```tsuzuri
+/// # let! opened = File.open "app.log" File.Append
+/// # let handle = Result.get opened
+/// let data = [104ubyte, 105ubyte, 10ubyte]
+/// match File.write_slice handle (ref data) with
+/// | Result.Ok _ -> IO.writeln "written"
+/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// ```
+def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error>
+fn write_slice handle slice =
+	let status = Os.__write_slice handle.id slice
+	if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
+
+/// The process's standard input stream as a read-only handle. It works in binary mode on every
+/// supported host and `--wasm-host wasi`. Calling `close` on it returns `InvalidInput` without
+/// closing the underlying descriptor.
+///
+/// ```tsuzuri
+/// let mut buffer = Array.create 4096 0ubyte
+/// match File.read_into (File.stdin ()) (ref mut buffer) with
+/// | Result.Ok count -> IO.writeln (to_string count + " bytes")
+/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// ```
+def stdin :: own unit -> Handle
+fn stdin _unit = Handle { id: -1 }
+
+/// The process's standard output stream as a write-only handle. It works in binary mode on every
+/// supported host and `--wasm-host wasi`. Calling `close` on it returns `InvalidInput` without
+/// closing the underlying descriptor.
+///
+/// ```tsuzuri
+/// let data = [104ubyte, 105ubyte, 10ubyte]
+/// match File.write_slice (File.stdout ()) (ref data) with
+/// | Result.Ok _ -> IO.pure ()
+/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// ```
+def stdout :: own unit -> Handle
+fn stdout _unit = Handle { id: -2 }
+
+/// The process's standard error stream as a write-only handle. It works in binary mode on every
+/// supported host and `--wasm-host wasi`. Calling `close` on it returns `InvalidInput` without
+/// closing the underlying descriptor.
+///
+/// ```tsuzuri
+/// let data = [101ubyte, 114ubyte, 114ubyte, 10ubyte]
+/// match File.write_slice (File.stderr ()) (ref data) with
+/// | Result.Ok _ -> IO.pure ()
+/// | Result.Error error -> IO.writeln (Os.message (ref error))
+/// ```
+def stderr :: own unit -> Handle
+fn stderr _unit = Handle { id: -3 }
+
 /// Checks the handle. Tsuzuri buffers nothing, so every `write` has already reached the system.
 ///
 /// ```tsuzuri

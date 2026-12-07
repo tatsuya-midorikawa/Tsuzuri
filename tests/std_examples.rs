@@ -40,7 +40,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Exception", 0),
     ("ExternAddr", 5),
     ("Fft", 48),
-    ("File", 14),
+    ("File", 19),
     // Operator extension instances only; `Fixed.*` functions are compiler builtins.
     ("Fixed", 0),
     ("Format", 2),

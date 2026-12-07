@@ -443,3 +443,96 @@ fn audit_reports_untrusted_externs_of_dependencies() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn audit_classifies_file_standard_streams_as_stdio_and_allows_stdio_only_filter() {
+    let root = scratch("e27-stdio");
+    // A CLI filter using File.stdin / stdout / stderr + File.read_into / write_slice needs only `stdio`.
+    write(
+        &root,
+        "filter/Tsuzuri.toml",
+        "[package]\nname = \"filter\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"stdio\"]\n",
+    );
+    write(
+        &root,
+        "filter/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n\
+         \x20   let input = File.stdin ()\n\
+         \x20   let output = File.stdout ()\n\
+         \x20   let err = File.stderr ()\n\
+         \x20   let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]\n\
+         \x20   match File.read_into input (ref mut buf) with\n\
+         \x20   | Result.Ok n ->\n\
+         \x20       let _w1 = File.write_slice output (ref buf[0 ..< n])\n\
+         \x20       let _w2 = File.write_slice err (ref buf[0 ..< 0])\n\
+         \x20       0\n\
+         \x20   | Result.Error _ -> 1\n",
+    );
+    let ok = audit(&["filter"], &root);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let text = stdout(&ok);
+    assert!(text.contains("  used: stdio\n"), "{text}");
+    assert!(text.contains("File.stdin\n"), "{text}");
+    assert!(text.contains("File.stdout\n"), "{text}");
+    assert!(text.contains("File.stderr\n"), "{text}");
+    assert!(text.contains("  denied: none\n"), "{text}");
+    assert!(text.contains("summary: used=stdio denied=0"), "{text}");
+
+    // A package with only `fs` is denied `File.stdin` (stdio).
+    write(
+        &root,
+        "fs-only/Tsuzuri.toml",
+        "[package]\nname = \"fs-only\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"fs\"]\n",
+    );
+    write(
+        &root,
+        "fs-only/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n\
+         \x20   let _h = File.stdin ()\n\
+         \x20   0\n",
+    );
+    let denied_stdio = audit(&["fs-only"], &root);
+    assert_eq!(denied_stdio.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&denied_stdio.stderr);
+    assert!(
+        stderr.contains("error[E1036]") && stderr.contains("capability 'stdio' ('File.stdin')"),
+        "{stderr}"
+    );
+
+    // A package with only `fs` can use File.open + File.read_into + File.write_slice without `stdio`.
+    write(
+        &root,
+        "fs-buf/Tsuzuri.toml",
+        "[package]\nname = \"fs-buf\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"fs\"]\n",
+    );
+    write(
+        &root,
+        "fs-buf/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n\
+         \x20   let! opened = File.open \"data.bin\" File.Read\n\
+         \x20   match opened with\n\
+         \x20   | Result.Ok h ->\n\
+         \x20       let mut buf = [0ubyte, 0ubyte]\n\
+         \x20       let _n = File.read_into h (ref mut buf)\n\
+         \x20       let _w = File.write_slice h (ref buf)\n\
+         \x20       let! _c = File.close h\n\
+         \x20       0\n\
+         \x20   | Result.Error _ -> 1\n",
+    );
+    let fs_ok = audit(&["fs-buf"], &root);
+    assert_eq!(
+        fs_ok.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&fs_ok.stderr)
+    );
+    let fs_text = stdout(&fs_ok);
+    assert!(fs_text.contains("  used: fs\n"), "{fs_text}");
+    assert!(fs_text.contains("  denied: none\n"), "{fs_text}");
+    let _ = std::fs::remove_dir_all(root);
+}

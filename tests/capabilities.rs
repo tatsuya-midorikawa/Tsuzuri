@@ -303,8 +303,8 @@ fn std_table_file_lists_the_88_functions() {
     let lines: Vec<&str> = expected.lines().collect();
     // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file;
     // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares; M12 added
-    // Gpu.surface, Gpu.resize and Gpu.present.
-    assert_eq!(lines.len(), 119);
+    // Gpu.surface, Gpu.resize and Gpu.present; E27 added File.stdin, File.stdout and File.stderr (stdio).
+    assert_eq!(lines.len(), 122);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {

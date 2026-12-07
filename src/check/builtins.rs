@@ -154,6 +154,8 @@ impl Builtin {
         Self::OsSleep,
         Self::OsOpen,
         Self::OsHandle,
+        Self::OsReadInto,
+        Self::OsWriteSlice,
         Self::OsClose,
         Self::OsSpawn,
         Self::OsMap,
@@ -676,6 +678,8 @@ impl Builtin {
             Self::OsSleep => "Os.__sleep",
             Self::OsOpen => "Os.__open",
             Self::OsHandle => "Os.__handle",
+            Self::OsReadInto => "Os.__read_into",
+            Self::OsWriteSlice => "Os.__write_slice",
             Self::OsClose => "Os.__close",
             Self::OsSpawn => "Os.__spawn",
             Self::OsMap => "Os.__map",
@@ -1257,6 +1261,30 @@ impl Builtin {
                     Concrete(Type::I64),
                     Array(Box::new(Concrete(Type::Integer(8, false)))),
                 ]),
+                Vec::new(),
+            ),
+            Self::OsReadInto => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::OsWriteSlice => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                        false,
+                    ),
+                ],
+                Concrete(Type::I64),
                 Vec::new(),
             ),
             Self::NetResolve | Self::NetOpen | Self::NetAccept | Self::NetRead => {

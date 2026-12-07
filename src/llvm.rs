@@ -8780,6 +8780,8 @@ fn emit_builtin(
         | Builtin::OsSleep
         | Builtin::OsOpen
         | Builtin::OsHandle
+        | Builtin::OsReadInto
+        | Builtin::OsWriteSlice
         | Builtin::OsClose
         | Builtin::OsSpawn
         | Builtin::OsMap
@@ -9157,6 +9159,8 @@ fn emit_typed_builtin(
             | Builtin::OsSleep
             | Builtin::OsOpen
             | Builtin::OsHandle
+            | Builtin::OsReadInto
+            | Builtin::OsWriteSlice
             | Builtin::OsClose
             | Builtin::OsSpawn
             | Builtin::OsMap
