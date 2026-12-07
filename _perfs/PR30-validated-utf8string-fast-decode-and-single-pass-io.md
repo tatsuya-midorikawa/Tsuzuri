@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ効率（型不変条件に基づく冗長な UTF-8 再検証パスと中間ヒープ確保の除去） |
 | 優先度 | P2（`String.from_utf8`・文字列表示・`File.read_text`・`IO.readln`・`Cbor.decode` の UTF-8 走査パス数と一時バッファ確保を削減する） |
 | 規模 | M |
-| 依存 | [PR05](_completed/PR05-utf-simd.md), [PM03](_completed/PM03-compact-strings.md), ([D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md)), ([PR29](PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
+| 依存 | [PR05](_completed/PR05-utf-simd.md), [PM03](_completed/PM03-compact-strings.md), ([D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)), ([PR29](PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
 | 関連 | [D02](../_features/_completed/D02-string-library.md), [E08](../_features/_completed/E08-os-api.md), [D08](../_features/_completed/D08-json-serialization.md) |
 | 状態 | todo |
@@ -21,7 +21,7 @@
 1. コンパイラの型不変条件によって **常に整形式 UTF-8 であることが保証されている `utf8string` 値** から `string`（UTF-16、または `PM03` の Latin-1 コンパクト文字列）への変換において、冗長な UTF-8 構造検証を省き、レーン独立な SIMD バイト分類（`popcount` / ベクトル加算）だけで出力長を高速計数する。
 2. 標準ライブラリの `[ubyte]` → `string` 境界（`Os.decode`・`Os.split_names`・`IO.try_readln`・`Cbor.decode`）から、中間 `utf8string` や一時コピー配列のヒープ確保と **2 回目の UTF-8 全量検証** を除去する。
 
-※ `std/Utf8String.tz` 内部の `utf8string -> utf8string` 操作（`slice`・`trim*`・`split` 等）における二重検証除去は [D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md) の範囲であり、本チケットはそれと重複しない **`utf8string -> string` 変換および `[ubyte] -> Result/Maybe<string>` 境界** を対象とする。
+※ `std/Utf8String.tz` 内部の `utf8string -> utf8string` 操作（`slice`・`trim*`・`split` 等）における二重検証除去は [D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md) の範囲であり、本チケットはそれと重複しない **`utf8string -> string` 変換および `[ubyte] -> Result/Maybe<string>` 境界** を対象とする。
 
 ## 現状
 
@@ -49,7 +49,7 @@
 ## 設計
 
 1. `src/runtime/generate_utf.py`・`src/runtime/cpu.c`・`src/runtime/string_compact.ll` に `@tz.string.from_valid_utf8` を追加し、`src/llvm_strings.rs` の `STRING_TAKEN` 層とも整合させる。
-2. `src/check/builtins.rs`・`src/llvm_bulk.rs` に `std` 専用組み込み `String.__try_from_utf8_slice` を追加し、公開名前空間には露出させない（[D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md) の `__from_valid_slice` と同じ可視性規則）。
+2. `src/check/builtins.rs`・`src/llvm_bulk.rs` に `std` 専用組み込み `String.__try_from_utf8_slice` を追加し、公開名前空間には露出させない（[D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md) の `__from_valid_slice` と同じ可視性規則）。
 3. `std/Os.tz`・`std/IO.tc`・`std/Cbor.tz` を更新し、エラー種別・エラーオフセット（特に `Cbor.decode` の `InvalidUtf8` 位置 `start`）が既存仕様と完全一致することを保つ。
 
 ## テスト計画

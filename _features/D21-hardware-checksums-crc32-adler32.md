@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C03](_completed/C03-slices.md), [D04](_completed/D04-integer-intrinsics.md), [F05](_completed/F05-runtime-cpu-dispatch.md) |
 | 後続 | – |
-| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [F04](_completed/F04-portable-simd-types.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
+| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [F04](_completed/F04-portable-simd-types.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` の gzip/zlib 構成調査・`std/` 全モジュール照合から起票） |
 | 承認 | 要確認（モジュール配置 `Checksum` / `Crc32` / `Bytes`、ストリーミング更新 API 名、および多項式なし乗算 `clmul` 組み込み公開の有無の確定） |

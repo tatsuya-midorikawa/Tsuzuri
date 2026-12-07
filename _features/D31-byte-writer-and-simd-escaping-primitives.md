@@ -5,7 +5,7 @@
 | ID | D31 |
 | 優先度 | P2（HTML テンプレート・SSE・HTTP レスポンス・ログ出力における手動オフセット管理 120 SLOC と UTF-16 一時確保を一掃する） |
 | 規模 | M |
-| 依存 | [C08](_completed/C08-mutable-slices.md), [C14](C14-vec-bulk-extend-and-slice-views.md), [D20](D20-ascii-integer-byte-parse-and-format.md), ([D25](D25-simd-byte-search-memchr-memmem.md)) |
+| 依存 | [C08](_completed/C08-mutable-slices.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D20](D20-ascii-integer-byte-parse-and-format.md), ([D25](D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
 | 関連 | [D01](_completed/D01-display-parse-format.md), [D07](_completed/D07-string-interpolation.md), [E24](E24-buffered-io-reader-and-writer.md), [F20](F20-simd-saturating-minmax-and-swizzle.md) |
 | 状態 | todo |
@@ -40,8 +40,8 @@ D-59（書き込み先の `Vec<ubyte>` または `SliceCursor` を最後の引�
 
 1. **直接 UTF-8 / バイト書出し操作（`Vec<ubyte>` 追記版と固定スライスカーソル版）**:
    - バイト列・文字列:
-     - `write_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit`（[C14](C14-vec-bulk-extend-and-slice-views.md) `Vec.extend_slice` 直結）
-     - `write_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit`（[D19](D19-utf8string-zero-copy-bytes-and-validation.md) `as_bytes` 経由でゼロコピー `memcpy`）
+     - `write_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit`（[C14](_completed/C14-vec-bulk-extend-and-slice-views.md) `Vec.extend_slice` 直結）
+     - `write_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit`（[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) `as_bytes` 経由でゼロコピー `memcpy`）
      - `write_string :: ref string -> ref mut Vec<ubyte> -> unit`（UTF-16 `string` から一時 `utf8string` を確保せず、SIMD ASCII 高速経路 [PR05](../_perfs/_completed/PR05-utf-simd.md) を用いて `Vec<ubyte>` の空き領域へ**直接 UTF-8 トランスコード追記**する！）
    - 数値（[D20](D20-ascii-integer-byte-parse-and-format.md) 連携、一時文字列確保 **0 回**）:
      - `write_i64` / `write_u64` / `write_hex_lower` / `write_hex_upper`

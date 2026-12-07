@@ -5,14 +5,14 @@
 | ID | D25 |
 | 優先度 | P1（手書きの 64B SIMD ループ 30〜50 SLOC を 1 行の標準呼び出しに置き換え、ループ内境界検査ゼロで最速のデリミタ探索を提供する） |
 | 規模 | M |
-| 依存 | [C03](_completed/C03-slices.md), [F04](_completed/F04-portable-simd-types.md), ([D18](D18-unaligned-byte-word-load-store.md)), ([F19](F19-simd-bitmask-reduction-and-bounds.md)) |
+| 依存 | [C03](_completed/C03-slices.md), [F04](_completed/F04-portable-simd-types.md), ([D18](_completed/D18-unaligned-byte-word-load-store.md)), ([F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)) |
 | 後続 | – |
-| 関連 | [D02](_completed/D02-string-library.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [F08](_completed/F08-wide-simd-multiversioning.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
+| 関連 | [D02](_completed/D02-string-library.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), [F08](_completed/F08-wide-simd-multiversioning.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 行終端スキャンと Rust `memchr` クレートの SLOC・速度比較から起票） |
 | 承認 | 要確認（配置先モジュール `Bytes`（D18）または `Array`、戻り値型 `Maybe<i64>` か負値 `-1` かの統一の確定） |
 | 改善する劣位 | バイトスライスから `\r`／`\n`・区切り文字・マルチバイト境界 `"\r\n\r\n"B` を高速検索する標準 API がなく、利用者が毎回 `Simd` ベクトルループと端数処理を 30〜50 行手書きする必要がある |
-| 主な影響ファイル | `std/Bytes.tz`（[D18](D18-unaligned-byte-word-load-store.md)）, `std/Utf8String.tz`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `tests/simd.rs`, `tests/strings.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `std/Bytes.tz`（[D18](_completed/D18-unaligned-byte-word-load-store.md)）, `std/Utf8String.tz`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `tests/simd.rs`, `tests/strings.rs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
@@ -26,7 +26,7 @@
 
 ## 仕様（案）
 
-[D18](D18-unaligned-byte-word-load-store.md) の `Bytes` モジュールに配置し、標準ライブラリ規約（D-59: 検索対象の `haystack: ref [ubyte]` を最後の引数、戻り値は `Array.index_of` / `Utf8String.find` と揃えた `Maybe<i64>` または開始位置付き `_from`）に従う：
+[D18](_completed/D18-unaligned-byte-word-load-store.md) の `Bytes` モジュールに配置し、標準ライブラリ規約（D-59: 検索対象の `haystack: ref [ubyte]` を最後の引数、戻り値は `Array.index_of` / `Utf8String.find` と揃えた `Maybe<i64>` または開始位置付き `_from`）に従う：
 
 1. **単一・複数バイト前方／後方検索**:
    - `Bytes.find_byte :: own ubyte -> ref [ubyte] -> Maybe<i64>`（およびオフセット指定 `find_byte_from :: own i64 -> own ubyte -> ref [ubyte] -> Maybe<i64>`）
@@ -44,7 +44,7 @@
 
 ## 設計
 
-1. [F19](F19-simd-bitmask-reduction-and-bounds.md) の `Simd.to_bitmask`（または内部ランタイム／組み込みの 64B ベクトルループ）を用い、ポインタ範囲 `[ptr, ptr + len)` 上でループ内境界検査ゼロの 64B アンロール走査を実装する。
+1. [F19](_completed/F19-simd-bitmask-reduction-and-bounds.md) の `Simd.to_bitmask`（または内部ランタイム／組み込みの 64B ベクトルループ）を用い、ポインタ範囲 `[ptr, ptr + len)` 上でループ内境界検査ゼロの 64B アンロール走査を実装する。
 2. `find_slice` に SIMD 先頭・末尾フィルタ＋Two-Way 線形時間保証を組み込み、`std/Utf8String.tz` の `find` / `rfind` から呼び出す。
 3. `tests/std_argument_order.rs`（`haystack` 名または `Bytes` 規則）・`docs/language.md`・`Tsuzuri-Reference` を更新する。
 

@@ -160,10 +160,10 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR06 | [Task プールの低遅延化と work stealing](_completed/PR06-task-scheduler.md) | P2 | L | PX01 | done |
 | PR07 | [プロファイル誘導最適化（PGO）](_completed/PR07-pgo.md) | P2 | M | PX01, (PB01) | done |
 | PR08 | [言語間 LTO と bitcode 出力](_completed/PR08-cross-language-lto.md) | P2 | M | (PB01), (E12) | done |
-| PR09 | [配列・スライス・`Vec`・文字列の `.length >= 0` 不変条件の LLVM 伝達](PR09-collection-length-nonnegative-facts.md) | P1 | S | PR01, F12 | todo |
-| PR10 | [`ranges.rs` の境界検査除去の拡張（`assert` ガード・定数ビットマスク `& C`・レコード内不変長配列フィールド）](PR10-bounds-check-assert-mask-and-field-length.md) | P1 | M | F12, PR02, (PR09) | todo |
+| PR09 | [配列・スライス・`Vec`・文字列の `.length >= 0` 不変条件の LLVM 伝達](_completed/PR09-collection-length-nonnegative-facts.md) | P1 | S | PR01, F12 | done（2026-12-07。記述子の引数・`.length`・`Vec.length` に `llvm.assume`。`benchmarks/length_facts` native `-O3` 124.5 → 99.5 ms・wasm32 156.1 → 126.0 ms、`-O0` の機械語は不変） |
+| PR10 | [`ranges.rs` の境界検査除去の拡張（`assert` ガード・定数ビットマスク `& C`・レコード内不変長配列フィールド）](_completed/PR10-bounds-check-assert-mask-and-field-length.md) | P1 | M | F12, PR02, (PR09) | done（2026-12-07。`assert`・`@requires`・定数マスク・ガード済みの変数のマスク・`ref mut` レコードの配列フィールドの添字の境界検査を除去） |
 | PR11 | [`Net` ランタイム同期 I/O のロックフリー参照と期限時計の遅延取得](PR11-net-sync-io-fast-path.md) | P2 | M | E09, (TZ08) | todo |
-| PR12 | [平たい `Copy` 配列の複製・スライス実体化の `@llvm.memcpy` 下降と構造的 `Eq`/`Ord` の `memcmp` 化](PR12-flat-array-slice-memcpy-and-memcmp.md) | P1 | M | C03, A11, (C13) | todo |
+| PR12 | [平たい `Copy` 配列の複製・スライス実体化の `@llvm.memcpy` 下降と構造的 `Eq`/`Ord` の `memcmp` 化](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md) | P1 | M | C03, A11, (C13) | done（2026-12-07。平たい配列の複製・スライスの実体化・`Array.append`・`concat`・`Vec.clone` を `llvm.memcpy`、native の整数配列の `==` と `i8u` 配列の大小比較を `memcmp`） |
 | PR13 | [ゼロ初期化・均一バイト初期化配列（`Array.zero_create`・`new [T](n, \_ -> 0)`）の `@calloc`・`@llvm.memset` 直接下降](PR13-zero-init-array-calloc-and-memset.md) | P1 | M | PM05, F13, (C13) | todo |
 | PR14 | [トップレベル `const` 定数配列の長さ事実伝達と静的テーブル直接添字化](PR14-const-array-length-facts-and-static-indexing.md) | P2 | S | D06, D11, F12, (PR10) | todo |
 | PR15 | [可変ステップループに対する残りマージン関係証明（`pos + K <= xs.length`）による一括境界検査除去](PR15-loop-slack-margin-bounds-proofs.md) | P1 | M | F12, PR02, (PR09), (PR10) | todo |
@@ -182,6 +182,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR28 | [文字列・バイト列リテラル群に対する `match` の「長さ `switch` ＋ 非整列 2/4/8B ワード比較決定木（Trie）」への自動下降](PR28-string-and-byte-literal-match-word-trie-lowering.md) | P2 | M | A03, C03, (A44), (D18) | todo |
 | PR29 | [UTF-8 検証・変換ランタイムの 32-bit Shift-DFA スカラー高速化と SIMD 窓境界跨ぎ継続](PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) | P1 | M | PR05, (D19) | todo |
 | PR30 | [検証済み `utf8string` の無検証 UTF-16 高速計数・変換と標準 I/O・CBOR の UTF-8 二重検証解消](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) | P2 | M | PR05, PM03, (D19), (PR29) | todo |
+| PR31 | [wasm32 で詰め物のある記述子の再読み込みが統合されず境界検査が残る問題](PR31-wasm32-padded-descriptor-reloads.md) | P3 | S | PR09 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -245,10 +246,10 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 | 機能チケット | 分担 |
 | --- | --- |
-| [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05・PR29・PR30 は UTF 処理のカーネルに F08 の仕組みを使う。[D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md) は `Utf8String.as_bytes`・`is_valid`・`from_slice` と `std/Utf8String.tz` 内の二重検証除去、[D32](../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) はエラー位置・ゼロコピー借用検証・`U+FFFD` Lossy 置換・ストリーミングデコードの公開 API、PR29 は 32-bit Shift-DFA スカラー検証と SIMD 窓跨ぎ継続、PR30 は検証済み `utf8string` の無検証 UTF-16 変換と標準 I/O・CBOR の二重検証除去を分担する |
+| [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05・PR29・PR30 は UTF 処理のカーネルに F08 の仕組みを使う。[D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md) は `Utf8String.as_bytes`・`is_valid`・`from_slice` と `std/Utf8String.tz` 内の二重検証除去、[D32](../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) はエラー位置・ゼロコピー借用検証・`U+FFFD` Lossy 置換・ストリーミングデコードの公開 API、PR29 は 32-bit Shift-DFA スカラー検証と SIMD 窓跨ぎ継続、PR30 は検証済み `utf8string` の無検証 UTF-16 変換と標準 I/O・CBOR の二重検証除去を分担する |
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
-| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、残りマージン関係証明は PR15、動的ビットマスク・`else` 枝否定・`Vec`／文字列添字への拡張は PR24、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・`any`/`all` リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md)、`Simd.sum_lanes` の整数リダクション下降は PR22 |
-| [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、`Vec.push`・`Vec.push_mut` のホット／コールド分離は PR23、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
+| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、残りマージン関係証明は PR15、動的ビットマスク・`else` 枝否定・`Vec`／文字列添字への拡張は PR24、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・`any`/`all` リダクション下降は [F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md)、`Simd.sum_lanes` の整数リダクション下降は PR22 |
+| [C13](../_features/_completed/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md)、`Vec.push`・`Vec.push_mut` のホット／コールド分離は PR23、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
 | [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、バッファ付き I/O は [E24](../_features/E24-buffered-io-reader-and-writer.md)、リスナー構成・Keep-Alive・`Context` キャンセルは [E25](../_features/E25-net-listen-options-keepalive-and-context-cancel.md)、ゼロコピーファイル送信は [E26](../_features/E26-net-zero-copy-sendfile.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11、tzroutine ネットポーラーの Windows `IOCP`・Linux `io_uring` 化は PR21、POSIX `kqueue`・`epoll` の常設エッジトリガ・バッチ起床・局所タイマー化は PR26 |
 | [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05・PM11、スコープ付き線形バンプアロケータは [C17](../_features/C17-bump-arena-scoped-allocator.md) |
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |

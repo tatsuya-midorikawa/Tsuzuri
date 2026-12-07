@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [C03](C03-slices.md), [C08](C08-mutable-slices.md) |
 | 後続 | – |
-| 関連 | [F04](F04-portable-simd-types.md), [PR10](../../_perfs/PR10-bounds-check-assert-mask-and-field-length.md) |
+| 関連 | [F04](F04-portable-simd-types.md), [PR10](../../_perfs/_completed/PR10-bounds-check-assert-mask-and-field-length.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
 | 承認 | 委任で決定（2026-12-07。API 名と配置はコンパイラ組み込みの `Array.prefetch_read` / `prefetch_write`、locality 引数の形は設けない。「実装と検証」の決定 1・2） |

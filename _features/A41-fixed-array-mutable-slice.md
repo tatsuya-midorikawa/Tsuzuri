@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A16](_completed/A16-fixed-arrays.md), [C08](_completed/C08-mutable-slices.md), [A39](_completed/A39-field-exclusive-borrow.md) |
 | 後続 | – |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C13](C13-array-bulk-memcpy-and-copy-within.md) |
+| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md) |
 | 状態 | todo |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
 | 承認 | 要確認（[A16](_completed/A16-fixed-arrays.md) の「固定長配列の排他スライスは `E1005`」という既存仕様の改訂） |

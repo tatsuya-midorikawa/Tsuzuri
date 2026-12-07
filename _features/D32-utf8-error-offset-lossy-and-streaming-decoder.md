@@ -5,18 +5,18 @@
 | ID | D32 |
 | 優先度 | P2（ネットワーク・ファイルチャンク読み込み・外部プロセス出力・バイナリ解析で必須となるエラー位置診断・ゼロコピー文字列借用・`U+FFFD` 修復を標準提供する） |
 | 規模 | M |
-| 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
+| 依存 | [D02](_completed/D02-string-library.md), [C03](_completed/C03-slices.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), ([PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)) |
 | 後続 | – |
 | 関連 | [E24](E24-buffered-io-reader-and-writer.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), [A28](_completed/A28-function-results-retain-ref-arguments.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（[A Better UTF-8 Automaton](https://orlp.net/blog/utf8-dfa/) の `partial(s)` エラー回復特性の評価と `Utf8String` / `String` API の機能ギャップ調査から起票） |
 | 承認 | 要確認（公開関数・型名 `Utf8String.Error`・`valid_up_to`・`validate` / `try_borrow_slice`・`from_slice_lossy`・`String.from_utf8_lossy`・`StreamDecoder` の確定） |
-| 改善する劣位 | ① [D19](D19-utf8string-zero-copy-bytes-and-validation.md) でも `ref [ubyte]` からヒープ確保なしで `ref utf8string` を借りる逆方向ゼロコピー検証 API がない点、② UTF-8 検証失敗時に「不正位置」と「チャンク末尾の途中切断か不正バイト列か」を取得できない点、③ 不正バイト列を Unicode 標準通りに `U+FFFD` へ置換する Lossy 変換 API がない点 |
+| 改善する劣位 | ① [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) でも `ref [ubyte]` からヒープ確保なしで `ref utf8string` を借りる逆方向ゼロコピー検証 API がない点、② UTF-8 検証失敗時に「不正位置」と「チャンク末尾の途中切断か不正バイト列か」を取得できない点、③ 不正バイト列を Unicode 標準通りに `U+FFFD` へ置換する Lossy 変換 API がない点 |
 | 主な影響ファイル | `std/Utf8String.tz`, `std/String.tz`, `src/check/builtins.rs`, `src/llvm_bulk.rs`, `src/ownership/call_facts.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/runtime/string_scalar.ll`, `src/runtime/string_v128.ll`, `src/runtime/cpu.c`, `tests/strings.rs`, `tests/strings.mjs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
-[D19](D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
+[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md)（`Utf8String.as_bytes`・`is_valid`・`from_slice`）と重複しない上位テキスト境界機能として、32-bit Shift-DFA（[PR29](../_perfs/PR29-utf8-shift-dfa-and-simd-boundary-continuation.md)）が持つ **「未完了消費バイト数 `partial(s)` の $O(1)$ 抽出」** を活かし、以下の 4 機能を提供する：
 
 1. **ゼロコピー借用検証（`ref [ubyte]` → `Result<ref utf8string, Utf8String.Error>`）**: 検証に成功したバイトスライスを**ヒープ確保 0 回・コピー 0 回**のまま `ref utf8string` として借用返却する（`as_bytes` の逆方向ゼロコピー変換）。
 2. **正確なエラー位置と途中切断の判別（`valid_up_to`・`Error`）**: Rust の `std::str::Utf8Error` と同様に、先頭からの有効プレフィックス長 `valid_up_to` と、不正部分長 `error_len: Maybe<i64>`（`None`＝入力末尾での 1〜3B 途中切断、`Some (1..=3)`＝確定した不正 maximal subpart 長）を返す。
@@ -26,7 +26,7 @@
 ## 現状
 
 - **逆方向ゼロコピー借用の欠如**:
-  - `%tz.array`（`[ubyte]`）と `%tz.utf8string` はどちらも実行時表現が `{ ptr, i64 }` で完全に同一である。[D19](D19-utf8string-zero-copy-bytes-and-validation.md) は `as_bytes :: ref utf8string -> ref [ubyte]` で順方向のゼロコピー借用を導入するが、逆方向の `from_slice :: ref [ubyte] -> Maybe<utf8string>` は所有 `utf8string` を新規ヒープ確保して `memcpy` する。そのため、ソケット受信バッファやメモリマップ領域 `ref [ubyte]` を `Json.parse` や `Regex.find_utf8` 等の `ref utf8string` を取る API に渡すだけで毎回コピーが発生する。
+  - `%tz.array`（`[ubyte]`）と `%tz.utf8string` はどちらも実行時表現が `{ ptr, i64 }` で完全に同一である。[D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) は `as_bytes :: ref utf8string -> ref [ubyte]` で順方向のゼロコピー借用を導入するが、逆方向の `from_slice :: ref [ubyte] -> Maybe<utf8string>` は所有 `utf8string` を新規ヒープ確保して `memcpy` する。そのため、ソケット受信バッファやメモリマップ領域 `ref [ubyte]` を `Json.parse` や `Regex.find_utf8` 等の `ref utf8string` を取る API に渡すだけで毎回コピーが発生する。
 - **エラー位置・途中切断情報の欠如**:
   - `is_valid` / `from_slice` / `from_bytes` はすべて `bool` または `Maybe` のみを返す。パーサの診断メッセージで不正 UTF-8 のバイトオフセットを報告したり、ストリーム読み込みで「チャンク末尾で 3 バイト文字の 2 バイト目まで届いているだけなので次の `read` を待つべき」なのか「その場で `InvalidEncoding` を返すべき」なのかを区別したりするには、利用者が自前で UTF-8 状態機械を書くしかない。
 - **Lossy 変換の欠如**:

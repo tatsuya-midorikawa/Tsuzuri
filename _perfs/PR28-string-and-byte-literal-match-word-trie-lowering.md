@@ -6,9 +6,9 @@
 | 分類 | 実行速度（HTTP メソッド・パス・ヘッダ名・予約語ディスパッチの $O(K)$ 線形比較から $O(1)$ レジスタ比較木への変換） |
 | 優先度 | P2（手書きのバイト長分岐＋1 バイトずつの `&&` 比較ボイラープレートを不要にし、直感的な `match` 式で C 最速手書きコードと同等の機械語を得る） |
 | 規模 | M |
-| 依存 | [A03](../_features/_completed/A03-match-exhaustiveness.md), [C03](../_features/_completed/C03-slices.md), ([A44](../_features/A44-byte-string-and-slice-rest-patterns.md)), ([D18](../_features/D18-unaligned-byte-word-load-store.md)) |
+| 依存 | [A03](../_features/_completed/A03-match-exhaustiveness.md), [C03](../_features/_completed/C03-slices.md), ([A44](../_features/A44-byte-string-and-slice-rest-patterns.md)), ([D18](../_features/_completed/D18-unaligned-byte-word-load-store.md)) |
 | 後続 | – |
-| 関連 | [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [PM03](_completed/PM03-compact-strings.md) |
+| 関連 | [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [PM03](_completed/PM03-compact-strings.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の HTTP ルーティング・メソッド判定・JSON キー照合の機械語分析から起票） |
 | 承認 | 不要（`match` の評価順序・ガード式・フォールスルー意味論を一切変えない `src/llvm_control.rs` の内部下降最適化） |

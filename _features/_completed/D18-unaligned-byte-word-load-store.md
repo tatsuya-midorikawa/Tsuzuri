@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C08](C08-mutable-slices.md), [D04](D04-integer-intrinsics.md) |
 | 後続 | [C16](../C16-vec-extend-from-within-and-word-push.md) |
-| 関連 | [PR09](../../_perfs/PR09-collection-length-nonnegative-facts.md), [C13](C13-array-bulk-memcpy-and-copy-within.md), [F04](F04-portable-simd-types.md) |
+| 関連 | [PR09](../../_perfs/_completed/PR09-collection-length-nonnegative-facts.md), [C13](C13-array-bulk-memcpy-and-copy-within.md), [F04](F04-portable-simd-types.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
 | 承認 | 委任で決定（2026-12-07。std のファイルを持たない組み込みのモジュール `Bytes`、引数は `position [value] bytes`、範囲外は `BoundsCheck`。「実装と検証」の決定 1〜6） |

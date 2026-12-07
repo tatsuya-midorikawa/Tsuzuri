@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PR01](_completed/PR01-ownership-facts.md), [A13](../_features/_completed/A13-exclusive-borrow-fields.md), [A31](../_features/_completed/A31-in-place-writes-keep-stored-borrows.md), [A39](../_features/_completed/A39-field-exclusive-borrow.md) |
 | 後続 | – |
-| 関連 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md) |
+| 関連 | [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `CompressFast`・`Inflate` 逆アセンブルと `src/llvm_facts.rs` 精査から起票） |
 | 承認 | 不要（型・所有権・借用から 100% 静的に証明済みの非エイリアス事実のみを LLVM メタデータとして付与する内部最適化） |

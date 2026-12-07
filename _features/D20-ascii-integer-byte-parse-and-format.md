@@ -7,12 +7,12 @@
 | 規模 | M |
 | 依存 | [D01](_completed/D01-display-parse-format.md), [C08](_completed/C08-mutable-slices.md), ([PR04](../_perfs/_completed/PR04-number-formatting.md)) |
 | 後続 | – |
-| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [C14](C14-vec-bulk-extend-and-slice-views.md) |
+| 関連 | [D18](_completed/D18-unaligned-byte-word-load-store.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `std/Net.tz`・`std/Json.tz`・`std/Cbor.tz` の重複調査から起票） |
 | 承認 | 要確認（配置モジュール `Int` または `Bytes`（D18）と関数名・16 進対応範囲の確定） |
 | 改善する劣位 | 標準の `Parse.parse` と `to_string` は UTF-16 `string` 経由でヒープ確保を伴うため、バイト列上のプロトコル実装（および `std` 内部の複数モジュール）が毎回オーバーフロー安全な ASCII 整数変換ループを手書きしている |
-| 主な影響ファイル | `std/Int.tz`（または [D18](D18-unaligned-byte-word-load-store.md) の `std/Bytes.tz`）, `src/runtime/integer.ll`, `tests/integers.rs`, `tests/integer_format.mjs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `std/Int.tz`（または [D18](_completed/D18-unaligned-byte-word-load-store.md) の `std/Bytes.tz`）, `src/runtime/integer.ll`, `tests/integers.rs`, `tests/integer_format.mjs`, `tests/std_argument_order.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
@@ -27,7 +27,7 @@
 
 ## 仕様（案）
 
-配置先は `Int`（または [D18](D18-unaligned-byte-word-load-store.md) で新設される `Bytes`）とし、標準ライブラリ規約（D-59: 読み取り・書き込み対象のスライスを最後の引数）に従う：
+配置先は `Int`（または [D18](_completed/D18-unaligned-byte-word-load-store.md) で新設される `Bytes`）とし、標準ライブラリ規約（D-59: 読み取り・書き込み対象のスライスを最後の引数）に従う：
 
 1. **ゼロ確保 ASCII パース（厳格一致版と先頭プレフィックス版）**:
    - スライス全体が厳密に整数のとき `Some value` を返す（空白・`+` 記号の扱い・アンダースコア不可を明記。`Parse` と整合する厳格規則、`i64::MIN = -9223372036854775808` およびオーバーフロー境界を網羅）：
@@ -45,7 +45,7 @@
 
 ## 設計
 
-1. [D18](D18-unaligned-byte-word-load-store.md) のモジュール名決定と合わせて公開先（`Int` または `Bytes`）を統一する。
+1. [D18](_completed/D18-unaligned-byte-word-load-store.md) のモジュール名決定と合わせて公開先（`Int` または `Bytes`）を統一する。
 2. 2 桁ルックアップテーブルによる書出しと、`u64` 算術を用いた分岐の少ないオーバーフロー安全デコーダを実装する（全 5 ホスト＋WASM で 100% 同一動作）。
 3. `std/Net.tz` 等で置き換え可能な内部箇所があれば意味を変えない範囲で共用化する。
 4. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。

@@ -5,7 +5,7 @@
 | ID | D24 |
 | 優先度 | P2（Huffman／ビットリーダの分岐予測ミスを除去し、LZ77 伸長の短距離 RLE マッチを 16B SIMD 一括展開に引き上げる） |
 | 規模 | M |
-| 依存 | [D04](_completed/D04-integer-intrinsics.md), [C08](_completed/C08-mutable-slices.md), [D18](D18-unaligned-byte-word-load-store.md), ([C13](C13-array-bulk-memcpy-and-copy-within.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
+| 依存 | [D04](_completed/D04-integer-intrinsics.md), [C08](_completed/C08-mutable-slices.md), [D18](_completed/D18-unaligned-byte-word-load-store.md), ([C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
 | 後続 | – |
 | 関連 | [C16](C16-vec-extend-from-within-and-word-push.md) |
 | 状態 | todo |
@@ -19,7 +19,7 @@
 展開（`Inflate` / `LZ4` / `Zstd` / `Brotli`）および高速パーサにおいて、データ依存の分岐予測ミスと 1 バイト逐次コピーの 2 大ボトルネックを解消する以下のプリミティブを提供する。
 
 1. 両辺を正格評価して基本ブロックを割らずに直接 LLVM `select`（ARM64 `csel`、x86 `cmov`、WASM `select`）へ下降する **`Int.select`**（またはスカラー全般の分岐なし選択）。
-2. [C13](C13-array-bulk-memcpy-and-copy-within.md) の `Array.copy_within`（スナップショット `memmove`）では表現できない、**「すでに書き込んだ直前 `distance` バイト前のデータを `count` バイト分、重なりながら周期展開する」LZ77 重複一致コピー `Bytes.copy_within_repeat`**（SIMD `tbl` / `pshufb` 16B 一括展開付き）。
+2. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md) の `Array.copy_within`（スナップショット `memmove`）では表現できない、**「すでに書き込んだ直前 `distance` バイト前のデータを `count` バイト分、重なりながら周期展開する」LZ77 重複一致コピー `Bytes.copy_within_repeat`**（SIMD `tbl` / `pshufb` 16B 一括展開付き）。
 
 ## 現状
 
@@ -50,7 +50,7 @@
 ## 設計
 
 1. `src/check/builtins.rs`・`src/llvm/emitter_builtins.rs` に `IntSelect` を追加し、Cranelift / WASM 直接バックエンド（`--backend fast`）でも `select` 命令へ下ろす。
-2. `Bytes.copy_within_repeat` をランタイムまたは `std/Bytes.tz`（[D18](D18-unaligned-byte-word-load-store.md) + [F20](F20-simd-saturating-minmax-and-swizzle.md) `Simd.swizzle` 活用）で実装し、全距離 `1..=32` × 全長さ `0..=512` の網羅テストを組む。
+2. `Bytes.copy_within_repeat` をランタイムまたは `std/Bytes.tz`（[D18](_completed/D18-unaligned-byte-word-load-store.md) + [F20](F20-simd-saturating-minmax-and-swizzle.md) `Simd.swizzle` 活用）で実装し、全距離 `1..=32` × 全長さ `0..=512` の網羅テストを組む。
 3. `docs/language.md`・`Tsuzuri-Reference`・`tests/std_argument_order.rs` を更新する。
 
 ## テスト計画

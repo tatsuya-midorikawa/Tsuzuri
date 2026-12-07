@@ -7,8 +7,8 @@
 | 優先度 | P1（ハッシュ表・Huffman 表・DP 表など表引き中心のホットループに広く効く） |
 | 規模 | M |
 | 依存 | [F12](../../_features/_completed/F12-bounds-check-elimination.md), [PR02](PR02-integer-ranges.md), ([PR09](PR09-collection-length-nonnegative-facts.md)) |
-| 後続 | [F19](../../_features/F19-simd-bitmask-reduction-and-bounds.md), [PR14](../PR14-const-array-length-facts-and-static-indexing.md) |
-| 関連 | [D18](../../_features/D18-unaligned-byte-word-load-store.md), [F17](../../_features/F17-array-cache-prefetch-hints.md) |
+| 後続 | [F19](../../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md), [PR14](../PR14-const-array-length-facts-and-static-indexing.md) |
+| 関連 | [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md), [F17](../../_features/_completed/F17-array-cache-prefetch-hints.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証・ARM64 逆アセンブルから起票） |
 | 承認 | 不要（トラップの有無・種類・位置を一切変えない健全な証明規則の追加。既存規則の緩めは行わない） |
