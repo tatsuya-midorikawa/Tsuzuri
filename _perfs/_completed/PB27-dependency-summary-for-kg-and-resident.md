@@ -7,9 +7,9 @@
 | 優先度 | P2 |
 | 規模 | L（Phase 1 は知識グラフの依存パッケージ部分の再利用、Phase 2 は常駐プロセスと言語サーバー、Phase 3 は名前の衝突時の細分化、Phase 4 はエラーのある実行。互いに独立） |
 | 依存 | [PB20](PB20-dependency-package-analysis-and-object-cache.md), [G27](../../_features/_completed/G27-build-time-kb.md), [PB11](PB11-resident-incremental-frontend.md) |
-| 後続 | [PB29](../PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
+| 後続 | [PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
 | 関連 | [PB08](PB08-lsp-refresh-cost.md), [PB06](PB06-build-server.md) |
-| 状態 | done（Phase 1・3・4 と、Phase 2 のうち常駐プロセス（`watch check`・`serve`）。Phase 1 の受け入れ条件（`check-no-kg` の 1.5 倍以内）は未達で、残りの固定費を [PB29](../PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 1 に、Phase 2 の言語サーバーを PB29 の Phase 3 に分けた） |
+| 状態 | done（Phase 1・3・4 と、Phase 2 のうち常駐プロセス（`watch check`・`serve`）。Phase 1 の受け入れ条件（`check-no-kg` の 1.5 倍以内）は未達で、残りの固定費を [PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 1 に、Phase 2 の言語サーバーを PB29 の Phase 3 に分けた） |
 | 起票 | 2026-12-03（PB20 の実装中に範囲を確認した。PB20 は診断だけを出す単発の `check` の縮小解析を実装した） |
 | 承認 | Phase 1・3・4 は不要（出力を変えない内部最適化）。Phase 2 の D1（言語サーバーが依存パッケージの参照されない関数の検査を省く）は、2026-12-04 に利用者が承認した（PB20 の完了報告で、PB27 を次の選定の対象にする案とあわせて選んだ）。依存パッケージのファイルを開いたときの診断・補完の扱いは未決で、Phase 2 の着手時に、開いたファイルの診断と補完を変えない形を既定案として決め、このチケットに記録する |
 | 改善する劣位 | PB20 の後も、次の経路は依存パッケージの全関数を毎回検査する。① マニフェストのある project の既定の `check`（知識グラフが既定で有効で、ソースの編集後は構築の計画が `Build` になり、`resident::is_check_only` が偽になる。構築は全宣言の捕捉を要する）。② `watch check`・`serve`・言語サーバー（常駐状態では PB20 の縮小解析を試さない）。③ 依存パッケージの本文が root パッケージの宣言名（`Main`・`Utils` などのモジュール名、型名、ケース名）と同じ単語を 1 つでも含む project（PB20 は何も除かない）。④ エラーのある実行（PB20 は縮小解析の結果を捨てて完全解析を実行するので、エラーを直している間の `check` は PB20 の前より縮小解析 1 回の分だけ遅い） |
@@ -59,7 +59,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 2. **総称宣言（Phase 1）**: 依存パッケージの node の事実（効果、箇所、特殊化の数）と layout は、総称宣言では呼び出し側が選ぶ具体化の集合で決まります。起票時の「依存パッケージの部分を key ごとに保存する」は、総称宣言に root が届かない project に限って成立します（決定事項 D2）。
 3. **主な影響ファイル**: `src/check/kg_capture.rs` は `src/kg_capture.rs`（`check` のサブモジュールとして読み込まれる）です。`src/lsp.rs` は変えていません（下の 5）。新規に `src/kg/dependency.rs` を足しました。
 4. **常駐プロセス（Phase 2）**: PB11 の snapshot は全関数を持つ解析のもので、関数本体だけの編集には今も増分で答えます（依存パッケージの大きさによらず、編集したモジュールだけを検査し直す）。起票時の「snapshot の key に計画を含める」（縮小解析が自分の snapshot を持つ）は、増分検査が答えたときに `Summary::accept` へ渡すプログラム全体の計数の上限を示せないので採らず、PB11 が答えられない編集に縮小解析を使う順序にしました（決定事項 D4）。
-5. **言語サーバー（Phase 2）**: 言語サーバーは意味索引（`SemanticIndex`）を、補完（`Module.` の後のメンバーの一覧）、ワークスペースのシンボル、参照の検索、名前の変更に使います。関数を除くと、開いているファイルが root パッケージだけでも、補完とシンボルから除いた関数が消え、参照の検索から除いた本体の中の参照が消えます。「開いたファイルの診断と補完を変えない」には、完全解析の索引の依存パッケージの部分を保持して縮小解析の索引と併合する実装と、応答の一致を確かめる検査が要るので、この PR では実装せず、[PB29](../PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 3 に分けました（決定事項 D5）。
+5. **言語サーバー（Phase 2）**: 言語サーバーは意味索引（`SemanticIndex`）を、補完（`Module.` の後のメンバーの一覧）、ワークスペースのシンボル、参照の検索、名前の変更に使います。関数を除くと、開いているファイルが root パッケージだけでも、補完とシンボルから除いた関数が消え、参照の検索から除いた本体の中の参照が消えます。「開いたファイルの診断と補完を変えない」には、完全解析の索引の依存パッケージの部分を保持して縮小解析の索引と併合する実装と、応答の一致を確かめる検査が要るので、この PR では実装せず、[PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 3 に分けました（決定事項 D5）。
 6. **root の interface の hash（全 Phase の前提）**: 着手時の計測で、root の関数本体の長さを変える編集（リテラルの桁数の変更、コメントの追加）の後の `check` が縮小解析にならないことを見つけました。パターンで受ける引数（`\() -> ..`）に構文解析器が付ける名前がパターンの byte 位置を含み（`$lambda149`）、関数の引数の名前が interface の符号に入るので、上にある本体の長さが変わると `def main :: unit -> i32 = \() -> ..` の interface hash が変わっていました。PB20 の計測（`benchmarks/run-packages.mjs`）は編集ごとにリテラルを 1 ずつ増やすので、桁が変わる 1 回だけ完全解析に戻っていました。`Mode::Interface` の符号から位置の数字を除いて直しました（決定事項 D8）。G17 の `FrontendDelta` と PB11 の interface の比較も同じ符号を使うので、同じ編集で「interface が変わった」と判定されなくなります。
 
 ## 決定事項
@@ -123,7 +123,7 @@ HEAD `7e8cc58e` のコードと照合し、仕様を次のとおり改めてか�
 | instance を持つモジュールの関数本体の編集 | 1,369 ms（PB11 の対象外で、完全解析） | 128 ms |
 | サーバーが保持するメモリ（`serve --status` の `resident_bytes`、計測の終わり） | 85.7 MB | 1.8 MB |
 
-- 注: 変更後の「長さが変わらない編集」の 140 ms は、その前の長さの変わる編集で PB11 の増分検査が成立せず snapshot を手放した後の値です。変更前は、成立しなかった編集で完全解析（約 1.5 秒）を実行して snapshot を作り直すので、その後の長さの変わらない編集に 95 ms で答えます。変更後は、縮小解析が答えるので snapshot を作り直さず、以後の編集はどれも縮小解析（130〜150 ms）になります。PB11 が答え続けられる編集だけを続ける場合は、変更前より 1.5 倍遅くなります（[PB29](../PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 4）。
+- 注: 変更後の「長さが変わらない編集」の 140 ms は、その前の長さの変わる編集で PB11 の増分検査が成立せず snapshot を手放した後の値です。変更前は、成立しなかった編集で完全解析（約 1.5 秒）を実行して snapshot を作り直すので、その後の長さの変わらない編集に 95 ms で答えます。変更後は、縮小解析が答えるので snapshot を作り直さず、以後の編集はどれも縮小解析（130〜150 ms）になります。PB11 が答え続けられる編集だけを続ける場合は、変更前より 1.5 倍遅くなります（[PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) の Phase 4）。
 - 要約なしの最初の `check` の 1,504 → 1,705 ms は、要約の記録（`summary-record`）を含む 1 回の値で、負荷の揺れと区別できていません。
 
 ### 受け入れ条件との照合

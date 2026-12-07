@@ -500,6 +500,14 @@ pub(crate) fn analyze_inputs_core_reduced(
     })
 }
 
+/// Cached dependency summary + semantic slice for in-memory editor reduced analysis (PB29 Phase 3).
+pub(crate) struct CachedEditorDep {
+    pub(crate) dep_key: [u8; 32],
+    pub(crate) root_world: [u8; 32],
+    pub(crate) summary: package_summary::Summary,
+    pub(crate) semantic: check::semantic::DependencySemantic,
+}
+
 /// The language server's analysis (PB08): `analyze_inputs_semantic` with `parallelism`, whose
 /// module keeps the call facts of its ownership check for `copies::EditorModule::costly_sites`,
 /// and whose unresolved names also find the opt-in std modules that `inputs` do not hold (O6).
@@ -528,6 +536,255 @@ pub(crate) fn analyze_inputs_for_editor(
     });
     let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
     index.retain_spelled(&texts);
+    checked.map(|module| copies::EditorModule::new(module, editor.copy_facts))
+}
+
+/// `analyze_inputs_for_editor` with in-memory dependency summary reduction and `DependencySemantic`
+/// merging when no dependency-package source file is open (`allow_reduced`, PB29 Phase 3).
+pub(crate) fn analyze_inputs_for_editor_cached(
+    inputs: &[SourceInput<'_>],
+    index: &mut check::semantic::SemanticIndex,
+    parallelism: parallel::Parallelism,
+    allow_reduced: bool,
+    dep_cache: &mut Vec<CachedEditorDep>,
+    add_heads: impl Fn(&mut check::semantic::SemanticIndex, Option<&[bool]>),
+) -> Result<copies::EditorModule, DiagnosticSet> {
+    const EDITOR_IDENTITY: [u8; 32] = [0xED; 32];
+    let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
+    let is_dep: Vec<bool> = inputs
+        .iter()
+        .map(|input| input.origin == ModuleOrigin::User && input.package.is_some())
+        .collect();
+    let has_deps = package_summary::applies(inputs);
+    let dep_key = has_deps.then(|| package_summary::dependency_key(&EDITOR_IDENTITY, inputs));
+    if allow_reduced
+        && let Some(dep_key) = dep_key
+        && dep_cache.iter().any(|entry| entry.dep_key == dep_key)
+    {
+        let resident_snapshot = resident::snapshot_parsed_programs();
+        let mut root_updates = Vec::new();
+        let roots: Option<Vec<_>> = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, input)| package_summary::is_root(input))
+            .map(|(id, input)| {
+                let (parsed, _, update) = parse_input(id, input, None, resident_snapshot.as_ref());
+                root_updates.extend(update);
+                let parsed = parsed.ok()?;
+                let iface = frontend_cache::interface_hash(&EDITOR_IDENTITY, &parsed.1, id).ok()?;
+                Some((id, parsed, iface))
+            })
+            .collect();
+        if let Some(roots) = roots {
+            for (id, edition, text_hash, encoded) in root_updates {
+                resident::commit_parsed_program(id, edition, text_hash, encoded);
+            }
+            let mut interfaces = vec![None; inputs.len()];
+            for &(id, _, iface) in &roots {
+                interfaces[id] = Some(iface);
+            }
+            if let Some(world) = package_summary::root_world(inputs, interfaces)
+                && let Some(cached_pos) = dep_cache
+                    .iter()
+                    .position(|e| e.dep_key == dep_key && e.root_world == world)
+                && !dep_cache[cached_pos].summary.at_a_limit()
+                && let Some(plan) = dep_cache[cached_pos].summary.plan(
+                    inputs,
+                    roots
+                        .iter()
+                        .map(|(_, ((name, _, _), program, _), _)| (name.as_str(), program)),
+                )
+                && !plan.removed.iter().flatten().all(Vec::is_empty)
+            {
+                let entry = dep_cache.remove(cached_pos);
+                dep_cache.push(entry);
+                let cached = dep_cache.last().expect("just pushed");
+                let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
+                for (id, parsed, _) in roots {
+                    parsed_roots[id] = Some(std::sync::Mutex::new(Some(parsed)));
+                }
+                let mut programs = Vec::with_capacity(inputs.len());
+                let mut updates = Vec::new();
+                let (workers, claim) = parse_plan(inputs, parallelism);
+                parallel::ordered_for_each(
+                    inputs.len(),
+                    workers,
+                    1,
+                    claim.as_deref(),
+                    |id| {
+                        if let Some(root) = &parsed_roots[id] {
+                            let taken = root.lock().ok().and_then(|mut slot| slot.take());
+                            return (taken, None);
+                        }
+                        let (parsed, _, update) =
+                            parse_input(id, &inputs[id], None, resident_snapshot.as_ref());
+                        let parsed =
+                            parsed
+                                .ok()
+                                .and_then(|mut parsed| match plan.removed[id].as_deref() {
+                                    Some(removed) => package_summary::elide(&mut parsed.1, removed)
+                                        .then_some(parsed),
+                                    None => Some(parsed),
+                                });
+                        (parsed, update)
+                    },
+                    |_, outcome| {
+                        let (parsed, update) = outcome.get();
+                        updates.extend(update);
+                        match parsed {
+                            Some(prog) => {
+                                programs.push(prog);
+                                ControlFlow::Continue(())
+                            }
+                            None => ControlFlow::Break(()),
+                        }
+                    },
+                );
+                for (id, edition, text_hash, encoded) in updates {
+                    resident::commit_parsed_program(id, edition, text_hash, encoded);
+                }
+                if programs.len() == inputs.len() {
+                    let modules = module_inputs(&programs, inputs);
+                    let embedded_std_from = embedded_std_start(inputs);
+                    let mut editor = check::EditorCheck {
+                        copy_facts: None,
+                        opt_in_candidates: true,
+                    };
+                    package_summary::reset_counts();
+                    let _plan_scope = package_summary::PlanScope::enter(&plan);
+                    let checked = check::check_modules_with_capture_std(
+                        &modules,
+                        Some(&mut *index),
+                        None,
+                        parallelism,
+                        check::contracts::ContractMode::Check,
+                        Some(&mut editor),
+                        embedded_std_from,
+                    );
+                    drop(_plan_scope);
+                    let counts = package_summary::counts();
+                    match checked {
+                        Ok(mut module) => {
+                            if let Some(warnings) = cached.summary.accept(
+                                inputs,
+                                std::mem::take(&mut module.warnings),
+                                &counts,
+                                None,
+                            ) {
+                                module.warnings = warnings;
+                                index.retain_spelled_subset(&texts, Some(&is_dep));
+                                add_heads(index, Some(&is_dep));
+                                check::semantic::merge_dependency_semantic(
+                                    index,
+                                    &cached.semantic,
+                                    &is_dep,
+                                );
+                                return Ok(copies::EditorModule::new(module, editor.copy_facts));
+                            }
+                        }
+                        Err(mut errors) => {
+                            if cached.summary.accept_errors(inputs, &errors, &counts) {
+                                hints::annotate(&mut errors, inputs);
+                                return Err(errors);
+                            }
+                        }
+                    }
+                    *index = check::semantic::SemanticIndex::default();
+                }
+            }
+        }
+    }
+    // Full editor analysis path: runs every source and records `(Summary, DependencySemantic)`.
+    package_summary::reset_counts();
+    let mut programs = Vec::new();
+    let mut diagnostics = Diagnostics::new(0);
+    let resident_snapshot = resident::snapshot_parsed_programs();
+    let mut resident_updates = Vec::new();
+    let (workers, claim) = parse_plan(inputs, parallelism);
+    parallel::ordered_for_each(
+        inputs.len(),
+        workers,
+        1,
+        claim.as_deref(),
+        |id| parse_input(id, &inputs[id], None, resident_snapshot.as_ref()),
+        |_, outcome| {
+            if diagnostics.is_full() {
+                return ControlFlow::Break(());
+            }
+            let (parsed, _, update) = outcome.get();
+            resident_updates.extend(update);
+            match parsed {
+                Ok(program) => programs.push(program),
+                Err(errors) => diagnostics.extend(errors),
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    for (id, edition, text_hash, encoded) in resident_updates {
+        resident::commit_parsed_program(id, edition, text_hash, encoded);
+    }
+    if !diagnostics.is_empty() {
+        let mut set = diagnostics.finish();
+        hints::annotate(&mut set, inputs);
+        return Err(set);
+    }
+    let embedded_std_from = embedded_std_start(inputs);
+    let modules = module_inputs(&programs, inputs);
+    let mut editor = check::EditorCheck {
+        copy_facts: None,
+        opt_in_candidates: true,
+    };
+    let checked = check::check_modules_with_capture_std(
+        &modules,
+        Some(&mut *index),
+        None,
+        parallelism,
+        check::contracts::ContractMode::Check,
+        Some(&mut editor),
+        embedded_std_from,
+    )
+    .map_err(|mut set| {
+        hints::annotate(&mut set, inputs);
+        set
+    });
+    index.retain_spelled(&texts);
+    if let Ok(ref module) = checked {
+        add_heads(index, None);
+        if let Some(dep_key) = dep_key {
+            let counts = package_summary::counts();
+            let interfaces = programs.iter().enumerate().map(|(id, (_, prog, _))| {
+                if package_summary::is_root(&inputs[id]) {
+                    frontend_cache::interface_hash(&EDITOR_IDENTITY, prog, id).ok()
+                } else {
+                    None
+                }
+            });
+            if let Some(world) = package_summary::root_world(inputs, interfaces)
+                && let Some(summary) = package_summary::Summary::build(
+                    inputs,
+                    programs
+                        .iter()
+                        .map(|((name, _, _), prog, _)| (name.as_str(), prog)),
+                    &module.warnings,
+                    world,
+                    counts,
+                    None,
+                )
+            {
+                let dep_sem = check::semantic::extract_dependency_semantic(index, &is_dep);
+                dep_cache.retain(|e| !(e.dep_key == dep_key && e.root_world == world));
+                if dep_cache.len() >= 2 {
+                    dep_cache.remove(0);
+                }
+                dep_cache.push(CachedEditorDep {
+                    dep_key,
+                    root_world: world,
+                    summary,
+                    semantic: dep_sem,
+                });
+            }
+        }
+    }
     checked.map(|module| copies::EditorModule::new(module, editor.copy_facts))
 }
 
@@ -577,7 +834,7 @@ fn analyze_inputs_unannotated(
         (None, mode) => mode,
     };
     let mut recording = None;
-    let mut deferred = None;
+    let mut deferred_resident = false;
     if let Some(cache) = cache.as_deref_mut().filter(|_| {
         semantic.is_none()
             && editor.is_none()
@@ -595,56 +852,55 @@ fn analyze_inputs_unannotated(
         let summary = stored
             .as_deref()
             .and_then(|bytes| package_summary::Summary::decode(bytes, cache.identity(), &key));
-        if resident::holds_analysis_snapshot() && contracts == check::contracts::ContractMode::Check
-        {
-            // A process that stays answers an edit of bodies from the analysis that it keeps
-            // (PB11), which runs in `ContractMode::Check` and needs every source parsed: the
-            // summary is tried after that. A command in `ContractMode::Off` must not reuse a
-            // `Check` snapshot (which keeps contract checks woven into bodies).
-            deferred = Some((key, stored, summary));
-        } else {
-            let reduced = summary.map(|summary| {
-                let plan_time = PlanTime(started);
-                let graph = capture.is_some();
-                let reduced =
-                    parse_reduced(inputs, cache, &key, &summary, graph, contracts, parallelism)
-                        .and_then(|(programs, lookups, graph)| {
-                            drop(plan_time);
-                            let judged = judge_reduced(
-                                inputs,
-                                &programs,
-                                &summary,
-                                capture.as_deref_mut(),
-                                graph,
-                                contracts,
-                                reduction,
-                                parallelism,
-                            )?;
-                            // The sources parsed, so the cache records them as after a full
-                            // analysis, whether the check passed or not.
-                            for lookup in lookups {
-                                cache.commit(lookup);
-                            }
-                            {
-                                let _cache_time = timings::Phase::start("cache");
-                                cache.finish(&module_records(&programs, inputs));
-                            }
-                            resident::park_for_fast_exit(programs);
-                            Ok(judged)
-                        });
-                reduced.unwrap_or_else(|unused| unused)
-            });
-            match reduced {
-                Some(Reduced::Passed(module)) => return Ok(*module),
-                Some(Reduced::Errors(errors)) => return Err(*errors),
-                // The summary is the one that a full analysis would record again.
-                Some(Reduced::NoPlan) => {}
-                // A summary that was tried is compared with the next one, so that an equal one is
-                // not written again; other bytes are not kept through the analysis.
-                tried => {
-                    package_summary::reset_counts();
-                    recording = Some((key, stored.filter(|_| tried.is_some())));
-                }
+        let reduced = summary.map(|summary| {
+            let plan_time = PlanTime(started);
+            let graph = capture.is_some();
+            let reduced =
+                parse_reduced(inputs, cache, &key, &summary, graph, contracts, parallelism)
+                    .and_then(|(programs, lookups, plan, graph)| {
+                        drop(plan_time);
+                        let judged = judge_reduced(
+                            inputs,
+                            &programs,
+                            &plan,
+                            &summary,
+                            capture.as_deref_mut(),
+                            graph,
+                            contracts,
+                            reduction,
+                            parallelism,
+                        )?;
+                        // The sources parsed, so the cache records them as after a full
+                        // analysis, whether the check passed or not.
+                        for lookup in lookups {
+                            cache.commit(lookup);
+                        }
+                        {
+                            let _cache_time = timings::Phase::start("cache");
+                            cache.finish(&module_records(&programs, inputs));
+                        }
+                        resident::park_for_fast_exit(programs);
+                        Ok(judged)
+                    });
+            reduced.unwrap_or_else(|unused| unused)
+        });
+        match reduced {
+            Some(Reduced::Passed(module)) => return Ok(*module),
+            Some(Reduced::Errors(errors)) => return Err(*errors),
+            // The summary is the one that a full analysis would record again; if the process
+            // holds a full snapshot, let `check_modules_resident` answer before cold check.
+            Some(Reduced::NoPlan) => {
+                deferred_resident = resident::holds_analysis_snapshot()
+                    && contracts == check::contracts::ContractMode::Check;
+            }
+            // A summary that was tried is compared with the next one, so that an equal one is
+            // not written again; other bytes are not kept through the analysis.
+            tried => {
+                package_summary::reset_counts();
+                deferred_resident = tried.is_none()
+                    && resident::holds_analysis_snapshot()
+                    && contracts == check::contracts::ContractMode::Check;
+                recording = Some((key, stored.filter(|_| tried.is_some())));
             }
         }
     }
@@ -734,58 +990,20 @@ fn analyze_inputs_unannotated(
             embedded_std_from,
         )?;
     }
-    // PB27: the analysis that a process keeps answers first. When it cannot (the edit is not one
-    // of bodies only), the summary of the dependencies is tried before the whole program is
-    // analyzed again.
-    let mut answered = None;
-    if let (Some((key, stored, summary)), Some(cache)) = (deferred, cache.as_deref()) {
-        answered = check::check_modules_resident(
+    // When no reduced plan applied, try any full resident snapshot before cold check.
+    let answered = if deferred_resident {
+        check::check_modules_resident(
             &modules,
             capture.as_deref_mut(),
             parallelism,
             embedded_std_from,
         )
-        .map(Ok);
-        if answered.is_none() {
-            let reduced = summary.map(|summary| {
-                let started = timings::start();
-                let plan_time = PlanTime(started);
-                let reduced = elide_parsed(
-                    inputs,
-                    &programs,
-                    cache,
-                    &key,
-                    &summary,
-                    capture.is_some(),
-                    contracts,
-                )
-                .and_then(|(elided, graph)| {
-                    drop(plan_time);
-                    judge_reduced(
-                        inputs,
-                        &elided,
-                        &summary,
-                        capture.as_deref_mut(),
-                        graph,
-                        contracts,
-                        reduction,
-                        parallelism,
-                    )
-                });
-                reduced.unwrap_or_else(|unused| unused)
-            });
-            match reduced {
-                Some(Reduced::Passed(module)) => answered = Some(Ok(*module)),
-                Some(Reduced::Errors(errors)) => answered = Some(Err(*errors)),
-                Some(Reduced::NoPlan) => {}
-                // The snapshot did not answer, so the analysis below is one of the whole
-                // program, with all its counts.
-                tried => {
-                    package_summary::reset_counts();
-                    recording = Some((key, stored.filter(|_| tried.is_some())));
-                }
-            }
-        }
+        .map(Ok)
+    } else {
+        None
+    };
+    if answered.is_some() {
+        recording = None;
     }
     let checked = match answered {
         Some(answer) => answer,
@@ -831,12 +1049,15 @@ fn analyze_inputs_unannotated(
         {
             cache.write_summary(&bytes);
         }
-        // PB27: the graph of this analysis records the rows of the dependency sources, unless
-        // they follow the bodies of the root (a body of the root can ask for an instance of a
-        // generic function of a dependency) or the project has them for these sources already.
+        // PB27 / PB29 Phase 2: record the dependency rows and `S_dep` specialization facts when
+        // `Summary::reaching_names` applies and no up-to-date `.tzg` exists yet.
+        let roots = programs
+            .iter()
+            .zip(inputs)
+            .filter(|(_, input)| package_summary::is_root(input))
+            .map(|(((name, _, _), program, _), _)| (name.as_str(), program));
         if let (Some(summary), Some(capture)) = (&summary, capture)
-            && let Some(generics) = kg::dependency::generics(inputs, named(), module)
-            && !summary.root_names(inputs, &generics)
+            && let Some(reaching) = summary.reaching_names(inputs, roots)
             && !cache.read_graph().is_some_and(|bytes| {
                 kg::dependency::DependencyGraph::decode(
                     &bytes,
@@ -854,7 +1075,7 @@ fn analyze_inputs_unannotated(
                 key,
                 root_world: world,
                 contracts,
-                generics,
+                reaching,
             }));
         }
     }
@@ -992,14 +1213,6 @@ fn plan_reduced<'p>(
     if !graph {
         return Ok((plan, None));
     }
-    // The rows of the dependency sources are those of the last full analysis only while no
-    // function of a dependency can reach a body of the root package (one that spells a name of
-    // the root may call a function of it or build one of its types)...
-    if plan.reaches_root {
-        return Err(Reduced::NoPlan);
-    }
-    // ...and no body of the root package can ask for an instance of a generic function of a
-    // dependency.
     let recorded = cache
         .read_graph()
         .and_then(|bytes| {
@@ -1011,7 +1224,6 @@ fn plan_reduced<'p>(
                 contracts,
             )
         })
-        .filter(|recorded| !summary.root_names(inputs, &recorded.generics))
         .ok_or(Reduced::Failed)?;
     Ok((plan, Some(Box::new(recorded))))
 }
@@ -1032,6 +1244,7 @@ fn parse_reduced(
     (
         Vec<ParsedInput>,
         Vec<frontend_cache::Lookup>,
+        package_summary::Plan,
         Option<Box<kg::dependency::DependencyGraph>>,
     ),
     Reduced,
@@ -1111,64 +1324,19 @@ fn parse_reduced(
     if programs.len() != inputs.len() {
         return Err(Reduced::Failed);
     }
-    Ok((programs, lookups, recorded))
-}
-
-/// `parse_reduced` from the parsed `programs` of every source of `inputs`, which stay whole: the
-/// programs of the dependency sources are copied without the functions that are left out.
-fn elide_parsed(
-    inputs: &[SourceInput<'_>],
-    programs: &[ParsedInput],
-    cache: &frontend_cache::FrontendCache,
-    key: &[u8; 32],
-    summary: &package_summary::Summary,
-    graph: bool,
-    contracts: check::contracts::ContractMode,
-) -> Result<
-    (
-        Vec<ParsedInput>,
-        Option<Box<kg::dependency::DependencyGraph>>,
-    ),
-    Reduced,
-> {
-    let (plan, recorded) = plan_reduced(
-        inputs,
-        inputs
-            .iter()
-            .zip(programs)
-            .filter(|(input, _)| package_summary::is_root(input))
-            .map(|(_, ((name, _, _), program, _))| (name.as_str(), program)),
-        programs
-            .iter()
-            .map(|(_, _, hashes)| hashes.map(|(_, interface)| interface)),
-        cache,
-        key,
-        summary,
-        graph,
-        contracts,
-    )?;
-    let mut elided = Vec::with_capacity(programs.len());
-    for (parsed, removed) in programs.iter().zip(&plan.removed) {
-        let mut parsed = parsed.clone();
-        if let Some(removed) = removed
-            && !package_summary::elide(&mut parsed.1, removed)
-        {
-            return Err(Reduced::Failed);
-        }
-        elided.push(parsed);
-    }
-    Ok((elided, recorded))
+    Ok((programs, lookups, plan, recorded))
 }
 
 /// The analysis of `programs`, the sources of `inputs` without the functions that `summary` lets
 /// it leave out (PB20). It stands for the full analysis when it passed with the warnings and
 /// counts that `Summary::accept` takes, or failed with errors that `Summary::accept_errors`
-/// takes (PB27). `recorded` holds the rows of the dependency sources for the knowledge graph
-/// that `capture` is for: the capture then says that its graph takes them.
+/// takes (PB27). `PlanScope` keys PB11 resident snapshots by `plan` so resident processes reuse
+/// reduced snapshots across monomorphic body edits (PB29 Phase 4).
 #[allow(clippy::too_many_arguments)]
 fn judge_reduced(
     inputs: &[SourceInput<'_>],
     programs: &[ParsedInput],
+    plan: &package_summary::Plan,
     summary: &package_summary::Summary,
     mut capture: Option<&mut check::kg_capture::Capture>,
     recorded: Option<Box<kg::dependency::DependencyGraph>>,
@@ -1177,11 +1345,7 @@ fn judge_reduced(
     parallelism: parallel::Parallelism,
 ) -> Result<Reduced, Reduced> {
     package_summary::reset_counts();
-    // The checker parks its state for the exit of the process; an attempt that is not used must
-    // not keep it alive while the whole program is analyzed. Nor does it read or replace the
-    // analysis that a process keeps of the whole program.
     let parked = resident::parked();
-    let reduced = resident::ReducedScope::enter();
     let modules = module_inputs(programs, inputs);
     let embedded_std_from = embedded_std_start(inputs);
     let precheck = if contracts == check::contracts::ContractMode::Off
@@ -1193,6 +1357,7 @@ fn judge_reduced(
                     .iter()
                     .any(|function| !function.contracts.is_empty())
         }) {
+        let _precheck_scope = resident::ReducedScope::enter();
         check::check_modules_with_capture_std(
             &modules,
             None,
@@ -1207,6 +1372,7 @@ fn judge_reduced(
         Ok(())
     };
     let checked = precheck.and_then(|()| {
+        let _plan_scope = package_summary::PlanScope::enter(plan);
         check::check_modules_with_capture_std(
             &modules,
             None,
@@ -1217,7 +1383,6 @@ fn judge_reduced(
             embedded_std_from,
         )
     });
-    drop(reduced);
     let counts = package_summary::counts();
     let accepted = match checked {
         Ok(mut module) => {

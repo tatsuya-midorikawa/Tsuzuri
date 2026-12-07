@@ -338,16 +338,54 @@ fn sites(value: &Value, key: &str) -> Vec<Site> {
         .unwrap_or_default()
 }
 
+/// The bytes of the file at `path` of the graph at `dir`, verified against `sha` (PB29).
+pub(crate) fn read_verified_file(dir: &Path, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+    read_file(dir, path, sha)
+}
+
 /// The JSON rows of a JSON Lines file, or the line number of a line that is not JSON.
 fn lines(bytes: &[u8]) -> Result<Vec<Value>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8".to_owned())?;
-    text.lines()
+    let raw: Vec<(usize, &str)> = text
+        .lines()
         .enumerate()
         .filter(|(_, line)| !line.is_empty())
-        .map(|(number, line)| {
+        .collect();
+    let workers = crate::parallel::Parallelism::command_line().workers(raw.len(), 512);
+    if workers < 2 {
+        return raw
+            .into_iter()
+            .map(|(number, line)| {
+                serde_json::from_str(line).map_err(|_| format!("line {} is not JSON", number + 1))
+            })
+            .collect();
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut failure = None;
+    crate::parallel::ordered_for_each(
+        raw.len(),
+        workers,
+        128,
+        None,
+        |index| {
+            let (number, line) = raw[index];
             serde_json::from_str(line).map_err(|_| format!("line {} is not JSON", number + 1))
-        })
-        .collect()
+        },
+        |_, item| match item.get() {
+            Ok(value) => {
+                out.push(value);
+                std::ops::ControlFlow::Continue(())
+            }
+            Err(reason) => {
+                failure = Some(reason);
+                std::ops::ControlFlow::Break(())
+            }
+        },
+    );
+    match failure {
+        Some(reason) => Err(reason),
+        None => Ok(out),
+    }
 }
 
 /// How a reader gets a file of the graph by path: `None` when the graph has no such file.
@@ -618,6 +656,27 @@ impl<T> Tables<T> {
     /// Every row of the table, file by file.
     pub fn all(&self) -> impl Iterator<Item = &T> {
         self.files.keys().flat_map(|path| self.rows(path))
+    }
+
+    /// Parses all files of the table in parallel when multiple workers are available.
+    pub(crate) fn preload(&self)
+    where
+        T: Send + Sync,
+    {
+        let paths: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        let workers = crate::parallel::Parallelism::command_line().workers(paths.len(), 16);
+        if workers >= 2 {
+            let chunk = paths.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                for part in paths.chunks(chunk) {
+                    scope.spawn(move || {
+                        for path in part {
+                            let _ = self.loaded(path);
+                        }
+                    });
+                }
+            });
+        }
     }
 }
 

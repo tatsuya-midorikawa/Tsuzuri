@@ -62,6 +62,7 @@ pub(super) struct ResidentSnapshot {
     pub(super) final_module: CheckedModule,
     pub(super) final_semantic: Option<semantic::SemanticIndex>,
     pub(super) ownership_facts: crate::ownership::CopyFacts,
+    pub(super) summary_counts: [u64; crate::package_summary::COUNTERS],
 }
 
 impl ResidentSnapshot {
@@ -120,6 +121,10 @@ pub(super) fn options_key(
             contract_mode as u8,
         ],
     );
+    match crate::package_summary::active_plan_digest() {
+        Some(plan_digest) => hash.field("plan-reduced", &plan_digest),
+        None => hash.field("plan-full", &[]),
+    }
     hash.field("module-count", &(modules.len() as u64).to_le_bytes());
     for m in modules {
         hash.field("name", m.name.as_bytes());
@@ -348,6 +353,7 @@ pub(super) fn try_reuse_or_update(
         if let Some(cap) = capture {
             fill_capture_from_snapshot(&mut snap, modules, cap);
         }
+        crate::package_summary::set_counts(snap.summary_counts);
         note_hit("warm-zero-edit");
         let out = build_fast_outcome(&snap, wants_semantic, wants_copy_facts);
         restore(snap);
@@ -369,13 +375,21 @@ pub(super) fn try_reuse_or_update(
     }
     // Attempt in-place monomorphic body update; if any check declines, `snap` is dropped and
     // caller runs the full cold path (which will record a fresh snapshot).
-    update_in_place(
+    if update_in_place(
         &mut snap,
         modules,
         &hashes,
         &changed_sources,
         wants_semantic || wants_capture,
-    )?;
+    )
+    .is_none()
+    {
+        crate::package_summary::reset_counts();
+        return None;
+    }
+    crate::package_summary::reset_counts();
+    note_snapshot_counts(&mut snap);
+    snap.summary_counts = crate::package_summary::counts();
     note_hit("incremental-body-edit");
     if let Some(cap) = capture {
         fill_capture_from_snapshot(&mut snap, modules, cap);
@@ -384,6 +398,75 @@ pub(super) fn try_reuse_or_update(
     let bytes = snap.approx_bytes();
     crate::resident::put_analysis_snapshot(key, bytes, snap);
     Some(out)
+}
+
+/// Computes and notes the exact whole-program `package_summary::Counter` values for `snap` so a
+/// resident incremental hit on a reduced program validates `Summary::accept` soundly (PB29 Phase 4).
+fn note_snapshot_counts(snap: &mut ResidentSnapshot) {
+    use crate::package_summary::{Counter, note};
+    note(
+        Counter::Specializations,
+        snap.saved_spec
+            .requests
+            .len()
+            .saturating_sub(snap.saved_spec.base_count),
+    );
+    note(
+        Counter::StaticBytes,
+        constants::total_static_bytes(&snap.final_module.statics, &snap.final_module.types()),
+    );
+    if crate::gpu_devices::uses_devices(&snap.final_module) {
+        note(Counter::DeviceBackends, 1);
+    }
+    if snap
+        .abstract_fns
+        .iter()
+        .any(|f| f.origin.pure || f.origin.pure_values || !f.contracts.is_empty())
+    {
+        let mut full_abstract = CheckedModule {
+            records: std::mem::take(&mut snap.final_module.records),
+            unions: std::mem::take(&mut snap.final_module.unions),
+            functions: std::mem::take(&mut snap.abstract_fns),
+            ..snap.check_only_shell()
+        };
+        if full_abstract
+            .functions
+            .iter()
+            .any(|f| f.origin.pure || f.origin.pure_values)
+        {
+            let _ = pure_rules::validate_templates(&full_abstract);
+        }
+        if full_abstract
+            .functions
+            .iter()
+            .any(|f| !f.contracts.is_empty())
+        {
+            let _ = contracts::validate_templates(&full_abstract);
+        }
+        snap.final_module.records = std::mem::take(&mut full_abstract.records);
+        snap.final_module.unions = std::mem::take(&mut full_abstract.unions);
+        snap.abstract_fns = std::mem::take(&mut full_abstract.functions);
+    }
+    if snap
+        .final_module
+        .functions
+        .iter()
+        .any(|f| f.origin.pure || f.origin.pure_values)
+    {
+        let _ = pure_rules::validate(&snap.final_module);
+    }
+    if snap
+        .final_module
+        .functions
+        .iter()
+        .any(|f| !f.contracts.is_empty())
+    {
+        let _ = contracts::validate_purity(&snap.final_module);
+        let _ = contracts::validate_writes(&snap.final_module);
+    }
+    let _ = domain_rules::validate(&snap.final_module);
+    note(Counter::EffectChecks, 1);
+    let _ = pinned_rules::validate(&snap.final_module);
 }
 
 fn fill_capture_from_snapshot(
@@ -548,9 +631,31 @@ fn update_in_place(
     };
     let zstring_present = snap.names.records.contains_key("ZString.ZString");
     let zutf8_present = snap.names.records.contains_key("ZUtf8String.ZUtf8String");
+    if snap
+        .names
+        .objc_object_used
+        .load(std::sync::atomic::Ordering::Relaxed)
+        || snap
+            .names
+            .com_iunknown_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return None;
+    }
     for &decl_id in &changed_decls {
         let (recovered, checked, checker) =
             ctx.check_one(decl_id, &mut snap.function_declarations[decl_id])?;
+        if snap
+            .names
+            .objc_object_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || snap
+                .names
+                .com_iunknown_used
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
         if !recovered.is_empty() || checker.poisoned || !checker.members.is_empty() {
             return None;
         }
@@ -666,13 +771,16 @@ fn update_in_place(
             ..snap.check_only_shell()
         };
         let template_ok = validate_callbacks(&full_abstract).is_ok()
-            && (!changed_decls.iter().any(|&id| {
-                full_abstract.functions[id].origin.pure
-                    || full_abstract.functions[id].origin.pure_values
-            }) || pure_rules::validate_templates(&full_abstract).is_empty())
-            && (!changed_decls
+            && !crate::gpu_devices::uses_devices(&full_abstract)
+            && (!full_abstract
+                .functions
                 .iter()
-                .any(|&id| !full_abstract.functions[id].contracts.is_empty())
+                .any(|f| f.origin.pure || f.origin.pure_values)
+                || pure_rules::validate_templates(&full_abstract).is_empty())
+            && (!full_abstract
+                .functions
+                .iter()
+                .any(|f| !f.contracts.is_empty())
                 || contracts::validate_templates(&full_abstract).is_empty())
             && regions::validate_contract_calls(&full_abstract).is_ok();
         let inferred = if template_ok {
@@ -776,6 +884,13 @@ fn update_in_place(
         .ok()?;
         if crate::gpu::validate_calls(&snap.final_module).is_err()
             || !pure_rules::validate(&snap.final_module).is_empty()
+            || (snap
+                .final_module
+                .functions
+                .iter()
+                .any(|f| !f.contracts.is_empty())
+                && (!contracts::validate_purity(&snap.final_module).is_empty()
+                    || !contracts::validate_writes(&snap.final_module).is_empty()))
             || validate_cpu_functions(&snap.final_module).is_err()
             || !domain_rules::validate(&snap.final_module).is_empty()
             || !pinned_rules::validate(&snap.final_module).is_empty()
@@ -1021,5 +1136,102 @@ def main :: unit -> i32 = \\() ->
                 .expect_err("resident check must reject unannotated cycle through Array.containsr")
         };
         assert_eq!(resident_err, cold_err);
+    }
+
+    #[test]
+    fn reduced_plan_scope_isolates_snapshots_and_notes_exact_counters() {
+        use crate::package_summary::{Plan, PlanScope, Removed, counts, reset_counts};
+        let mut resident = crate::resident::ResidentState::new();
+        let dep_src = "\
+def guarded :: i64 -> i64 = \\n ->
+    @requires n > 0
+    n + 1
+";
+        let make_main = |lit: i64| {
+            format!(
+                "const Table: [i64] = [10, 20, 30]\n\
+                 def id_val :: 'a -> 'a = \\x -> x\n\
+                 def step :: i64 -> i64 = \\n ->\n    \
+                 let base = Table[0]\n    \
+                 let d = Domain.run (\\() -> double_it 5)\n    \
+                 let v = match d with | Ok k -> k | Error _ -> 0\n    \
+                 id_val (Dep.guarded (base + v + n))\n\
+                 def main :: unit -> i32 = \\() ->\n    \
+                 do! IO.writeln (to_string (step 1))\n    \
+                 0\n\
+                 pure def double_it :: i64 -> i64 = \\n -> n + n + {lit}\n"
+            )
+        };
+        let plan_a = Plan {
+            removed: vec![
+                None,
+                Some(vec![Removed {
+                    index: 0,
+                    name: "elided_a".into(),
+                }]),
+            ],
+        };
+        let plan_b = Plan {
+            removed: vec![
+                None,
+                Some(vec![Removed {
+                    index: 1,
+                    name: "elided_b".into(),
+                }]),
+            ],
+        };
+        let cold_counts = |src: &str| {
+            reset_counts();
+            crate::analyze_modules_with_edition(
+                &[("Main", src), ("Dep", dep_src)],
+                Edition::LATEST,
+            )
+            .unwrap();
+            counts()
+        };
+        let run_under =
+            |resident: &mut crate::resident::ResidentState, plan: Option<&Plan>, src: &str| {
+                LAST_FAST_HIT.with(|c| c.set("miss"));
+                reset_counts();
+                let _scope = crate::resident::Scope::enter(resident);
+                let _plan = plan.map(PlanScope::enter);
+                crate::analyze_modules_with_edition(
+                    &[("Main", src), ("Dep", dep_src)],
+                    Edition::LATEST,
+                )
+                .unwrap();
+                (LAST_FAST_HIT.with(|c| c.get()), counts())
+            };
+
+        let m1 = make_main(5);
+        // Ensure the process-global `StdCheckedTemplate` `OnceLock` (initialized on the first
+        // `resident_eligible` check) is warm before comparing per-run template counters.
+        {
+            let mut warmup_state = crate::resident::ResidentState::new();
+            let _ = run_under(&mut warmup_state, None, &m1);
+        }
+        let expected_1 = cold_counts(&m1);
+        let (hit0, c0) = run_under(&mut resident, Some(&plan_a), &m1);
+        assert_eq!(hit0, "miss");
+        assert_eq!(c0, expected_1);
+
+        // Zero-edit warm hit under `plan_a` reproduces exact counters.
+        let (hit_warm, c_warm) = run_under(&mut resident, Some(&plan_a), &m1);
+        assert_eq!(hit_warm, "warm-zero-edit");
+        assert_eq!(c_warm, expected_1);
+
+        // Distinct plan `plan_b` and full analysis (`None`) do not collide with `plan_a`.
+        let (hit_b, _) = run_under(&mut resident, Some(&plan_b), &m1);
+        assert_eq!(hit_b, "miss");
+        let (hit_full, _) = run_under(&mut resident, None, &m1);
+        assert_eq!(hit_full, "miss");
+
+        // Monomorphic body edit under `plan_a` (`MAX_ANALYSIS_SNAPSHOTS = 2`: re-seed `plan_a`, then edit).
+        let _ = run_under(&mut resident, Some(&plan_a), &m1);
+        let m2 = make_main(42);
+        let expected_2 = cold_counts(&m2);
+        let (hit_inc, c_inc) = run_under(&mut resident, Some(&plan_a), &m2);
+        assert_eq!(hit_inc, "incremental-body-edit");
+        assert_eq!(c_inc, expected_2);
     }
 }

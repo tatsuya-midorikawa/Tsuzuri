@@ -6753,7 +6753,7 @@ IO ランタイムを持たない純粋ライブラリ版合成プロジェク�
 
 ## build・run・test における依存パッケージ縮小解析（PB28、2026-12-06）
 
-PB20・PB27 の依存パッケージ要約（`<cache>/frontend/s-<project key>.tzs`、`SUMMARY_FORMAT = 4`）を、`build`（ネイティブ実行ファイルおよびスタンドアロン WASM）・`run`・`test` の解析へ拡張し、到達関数グラフの決定的 BFS 訪問順と出力時生成シンボル正規化（`EmittedNames`）、および到達関数・残存宣言に基づく `named_types`・`user_drops`・`vtables`・`uses_dyn` 収集を実装しました（[依存パッケージの要約](architecture.md#依存パッケージの要約pb20pb27pb28)）。
+PB20・PB27 の依存パッケージ要約（`<cache>/frontend/s-<project key>.tzs`、`SUMMARY_FORMAT = 4`）を、`build`（ネイティブ実行ファイルおよびスタンドアロン WASM）・`run`・`test` の解析へ拡張し、到達関数グラフの決定的 BFS 訪問順と出力時生成シンボル正規化（`EmittedNames`）、および到達関数・残存宣言に基づく `named_types`・`user_drops`・`vtables`・`uses_dyn` 収集を実装しました（[依存パッケージの要約](architecture.md#依存パッケージの要約pb20pb27pb28pb29)）。
 
 - **測定日・環境**: 2026-12-06、Windows 11 x64（`Microsoft Windows NT 10.0.26300.0`）、AMD Ryzen AI 7 PRO 350（16 論理コア）、`rustc 1.98.1`、`clang 22.1.8`、Node.js `v26.13.0`、`cargo build --release` バイナリ。変更前は `origin/main` の `e143fba5`、変更後は PB28 ブランチ。
 - **ワークロード**: `benchmarks/run-packages.mjs` と同一の生成コード（`benchmarks/build/generate.mjs` の 20 関数モジュール 500 個のパス依存 `sdk` と、そのうち 3 モジュールを呼ぶルート `app`）。各バリアントでルート関数本体の数値リテラルを 1 つ編集して 10 回実行し、初回ウォームアップを除いた 9 回の中央値（壁時計時間および `TSUZURI_TIME_PASSES=1` のフェーズ時間）を計測しました。共有作業機上の実行であり、共有 CI に速度の合否閾値は設定しません。
@@ -6796,6 +6796,19 @@ PB20・PB27 の依存パッケージ要約（`<cache>/frontend/s-<project key>.t
 | 即完了 `write`＋`read` 1 往復あたりの `tz_net_table_lock` 獲得回数 | 4 回 | **0 回** | – |
 | 1 スレッド即完了 `write`＋`read` ペア（8,000 ペア/サンプル） | 7,426 ns | **7,228 ns** | **0.973**（高負荷時 0.960） |
 | ループバック TCP 逐次 4 B `PING`／`PONG` RTT（1,000 RTT/サンプル） | 28,117 ns | **27,669 ns** | **0.984**（高負荷時 0.915） |
+
+## 知識グラフ公開・総称依存グラフ・言語サーバー・常駐スナップショットの縮小解析拡張（PB29、2026-12-07）
+
+PB20・PB27 の依存パッケージ要約を、(1) 知識グラフ公開時のダイジェスト一致ハードリンク引き継ぎと不変依存 brief カード再描画省略、(2) `GRAPH_FORMAT = 3` 構造署名キーによる総称宣言・root 到達依存関数の知識グラフ縮小解析、(3) 言語サーバーの `DependencySemantic` キャッシュ併合、(4) 常駐プロセスの縮小計画別スナップショット保持へ拡張しました（[PB29](../_perfs/_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md)、[architecture.md](architecture.md#依存パッケージの要約pb20pb27pb28pb29)）。
+
+- **条件**: AMD Ryzen AI 7 PRO 350（16 論理コア）、Windows 11（10.0.26300 x64、NTFS + Microsoft Defender 有効）、`cargo build --release --locked`、500 モジュール依存パッケージ `sdk`＋3 モジュール参照 `app`（`run-packages.mjs`・`serve` は 9 サンプル中央値、`run-lsp.mjs` は 11 サンプル中央値）。macOS・Linux 上での時間実測とピーク RSS は未計測です。
+
+| 場面 | 変更前（ms） | 変更後（ms） | 比率（後 / 前） |
+| --- | ---: | ---: | ---: |
+| `run-packages.mjs` 既定 `check`（KG あり）：`kg-publish` / wall | 1,550.3 / 2,559.6 | **774.1 / 1,820.3** | **0.499 / 0.711** |
+| `run-lsp.mjs`（`packages`）：`refresh-auto` / `refresh-1` | 495.0 / 637.4 | **129.8 / 187.2** | **0.262 / 0.294** |
+| `serve` 経由 `check --no-kg`：単相関数本体の連続編集 | 572.1 | **172.5** | **0.302** |
+| `serve` 経由 `check --no-kg`：縮小計画切替 / 切替後の本体編集 | 661.4 / 957.4 | **290.9 / 169.5** | **0.440 / 0.177** |
 
 ## 現実的な次の指標
 

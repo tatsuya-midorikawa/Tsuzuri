@@ -111,6 +111,11 @@ pub(crate) fn reset_counts() {
     COUNTS.with(|counts| counts.set([0; COUNTERS]));
 }
 
+/// Restores saved counts from a cached resident snapshot without re-walking unchanged modules.
+pub(crate) fn set_counts(saved: [u64; COUNTERS]) {
+    COUNTS.with(|counts| counts.set(saved));
+}
+
 /// The counts of the analysis that ran since `reset_counts`.
 pub(crate) fn counts() -> [u64; COUNTERS] {
     COUNTS.with(Cell::get)
@@ -415,10 +420,54 @@ pub(crate) struct Removed {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) removed: Vec<Option<Vec<Removed>>>,
-    /// Whether functions of the dependencies stay because their texts spell names of the root
-    /// package (`Summary::reaching`, PB27): what their analysis finds can follow the bodies of
-    /// the root.
-    pub(crate) reaches_root: bool,
+}
+
+impl Plan {
+    /// Content digest of the removed-function set across all inputs, for keying resident
+    /// incremental snapshots (`ResidentSnapshot`, PB29 Phase 4).
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.field("plan-v1", &(self.removed.len() as u64).to_le_bytes());
+        for slot in &self.removed {
+            match slot {
+                None => hash.field("slot", &[0]),
+                Some(list) => {
+                    hash.field("slot", &[1]);
+                    hash.field("len", &(list.len() as u64).to_le_bytes());
+                    for item in list {
+                        hash.field("idx", &item.index.to_le_bytes());
+                        hash.field("name", item.name.as_bytes());
+                    }
+                }
+            }
+        }
+        hash.finalize()
+    }
+}
+
+thread_local! {
+    static ACTIVE_PLAN: Cell<Option<[u8; 32]>> = const { Cell::new(None) };
+}
+
+/// Marks the active thread's analysis as using a reduced `Plan` with a specific digest, so PB11
+/// resident snapshots isolate each reduction plan from full analyses and other plans (PB29 Phase 4).
+pub(crate) struct PlanScope(Option<[u8; 32]>);
+
+impl PlanScope {
+    pub(crate) fn enter(plan: &Plan) -> Self {
+        let digest = plan.digest();
+        Self(ACTIVE_PLAN.with(|cell| cell.replace(Some(digest))))
+    }
+}
+
+impl Drop for PlanScope {
+    fn drop(&mut self) {
+        ACTIVE_PLAN.with(|cell| cell.set(self.0));
+    }
+}
+
+pub(crate) fn active_plan_digest() -> Option<[u8; 32]> {
+    ACTIVE_PLAN.with(Cell::get)
 }
 
 /// Leaves the functions `removed` out of `program`. False when the program is not the one that
@@ -874,7 +923,7 @@ impl Summary {
             }
         }
         let reaching = self.reaching(&spelled, &globals)?;
-        let reaches_root = !reaching.is_empty();
+        let _ = reaching.is_empty();
         for (source, function) in reaching {
             keep(self, source, function, &mut kept, &mut pending);
         }
@@ -916,47 +965,52 @@ impl Summary {
                     .collect::<Option<Vec<_>>>()?,
             );
         }
-        Some(Plan {
-            removed,
-            reaches_root,
-        })
+        Some(Plan { removed })
     }
 
-    /// Whether a body of the root package of `inputs` could name one of `functions` of the
-    /// dependencies, each given by the last segment of its module's name and its name: a text of
-    /// the root package spells both (as `plan` reads a qualified name), or a member constraint
-    /// anywhere has the name.
-    pub(crate) fn root_names(
+    /// The `(input_index, function_name)` pairs of removable dependency functions that can reach
+    /// declarations of the root package (`Summary::reaching`, PB27 Phase 3 / PB29 Phase 2), or
+    /// `None` when a text outside removable functions can reach the root package.
+    pub(crate) fn reaching_names<'p>(
         &self,
         inputs: &[SourceInput<'_>],
-        functions: &[(String, String)],
-    ) -> bool {
-        if functions.is_empty() {
-            return false;
-        }
-        let mut members: BTreeSet<&str> = self
-            .globals
-            .iter()
-            .filter_map(|word| self.words.get(*word as usize))
-            .map(String::as_str)
+        roots: impl IntoIterator<Item = (&'p str, &'p Program)>,
+    ) -> Option<Vec<(usize, String)>> {
+        let dependencies: Vec<usize> = (0..inputs.len())
+            .filter(|index| is_dependency(&inputs[*index]))
             .collect();
-        let mut texts = Vec::new();
+        if dependencies.len() != self.sources.len() {
+            return None;
+        }
+        let ids: HashMap<&str, u32> = self
+            .words
+            .iter()
+            .enumerate()
+            .map(|(id, word)| (word.as_str(), id as u32))
+            .collect();
+        let mut root = RootNames::default();
+        for (name, program) in roots {
+            root.add(name, program);
+        }
+        let spelled = root.spelled(&ids)?;
+        let mut globals: BTreeSet<u32> = self.globals.iter().copied().collect();
         for input in inputs.iter().filter(|input| is_root(input)) {
-            let mut spelled = BTreeSet::new();
             words(input.text, |word, member| {
-                spelled.insert(word);
-                if member {
-                    members.insert(word);
+                if member && let Some(id) = ids.get(word) {
+                    globals.insert(*id);
                 }
             });
-            texts.push(spelled);
         }
-        functions.iter().any(|(stem, name)| {
-            members.contains(name.as_str())
-                || texts
-                    .iter()
-                    .any(|text| text.contains(stem.as_str()) && text.contains(name.as_str()))
-        })
+        let reaching = self.reaching(&spelled, &globals)?;
+        reaching
+            .into_iter()
+            .map(|(source, function)| {
+                let input_index = *dependencies.get(source)?;
+                let name_id = self.sources.get(source)?.functions.get(function)?.name;
+                let name = self.words.get(name_id as usize)?.clone();
+                Some((input_index, name))
+            })
+            .collect()
     }
 
     /// The functions whose check could depend on the bodies of the root package, when the texts of

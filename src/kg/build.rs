@@ -4,7 +4,7 @@
 //! analysis writes a minimal graph: the marker, `manifest.json` with `complete: false`, and
 //! `diag.jsonl`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::KgModel;
@@ -12,7 +12,7 @@ use super::input::{digest, hex, source_hash, stamp};
 use super::manifest::{Freshness, Manifest, ModuleEntry, SCHEMA, compiler, inspect};
 use super::settings::KgSettings;
 use super::store::KgData;
-use super::write::{Files, MANIFEST, not_ours, publish};
+use super::write::{Files, MANIFEST, marker_stamp, not_ours, read_marker};
 use crate::check::CheckedModule;
 use crate::check::kg_capture::Capture;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, DiagnosticSet, Span, json_string};
@@ -24,6 +24,7 @@ pub struct Target {
     pub dir: PathBuf,
     pub hash: String,
     pub stamp: String,
+    pub(crate) force: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +133,7 @@ pub fn target_for(dir: &Path, project: &Project, force: bool) -> Result<Plan, Di
         dir: dir.to_owned(),
         hash,
         stamp,
+        force,
     }))
 }
 
@@ -235,6 +237,206 @@ fn severities(set: &DiagnosticSet) -> (u64, u64) {
     (errors, warnings)
 }
 
+fn diff_lines(old_bytes: &[u8], new_bytes: &[u8], mut on_diff: impl FnMut(&str)) -> bool {
+    let (Ok(old_text), Ok(new_text)) = (
+        std::str::from_utf8(old_bytes),
+        std::str::from_utf8(new_bytes),
+    ) else {
+        return false;
+    };
+    let old_set: HashSet<&str> = old_text.lines().filter(|l| !l.is_empty()).collect();
+    let new_set: HashSet<&str> = new_text.lines().filter(|l| !l.is_empty()).collect();
+    for &line in &old_set {
+        if !new_set.contains(line) {
+            on_diff(line);
+        }
+    }
+    for &line in &new_set {
+        if !old_set.contains(line) {
+            on_diff(line);
+        }
+    }
+    true
+}
+
+fn parallel_digests(
+    entries: &[(&String, &Vec<u8>)],
+    known: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let workers = crate::parallel::Parallelism::command_line().workers(entries.len(), 32);
+    let mut result = BTreeMap::new();
+    if workers < 2 {
+        for &(path, bytes) in entries {
+            let sha = known
+                .get(path.as_str())
+                .cloned()
+                .unwrap_or_else(|| digest(bytes));
+            result.insert(path.clone(), sha);
+        }
+        return result;
+    }
+    crate::parallel::ordered_for_each(
+        entries.len(),
+        workers,
+        16,
+        None,
+        |index| {
+            let (path, bytes) = entries[index];
+            let sha = known
+                .get(path.as_str())
+                .cloned()
+                .unwrap_or_else(|| digest(bytes));
+            (path.clone(), sha)
+        },
+        |_, item| {
+            let (path, sha) = item.get();
+            result.insert(path, sha);
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    result
+}
+
+/// Computes which dependency modules and nodes have identical rows, facts, and incident edges
+/// compared to a previous complete KG at `target`, so `add_cards_reusing` skips regenerating
+/// their L1 and L2 brief cards (PB29 Phase 1).
+fn compute_reusable_briefs<'a>(
+    target: &'a Target,
+    prev_manifest: &'a Manifest,
+    data: &KgData,
+    model: &KgModel,
+    files: &Files,
+    known_digests: &mut BTreeMap<String, String>,
+) -> Option<super::brief::ReusableBriefs<'a>> {
+    let marker_before = read_marker(&target.dir)?;
+    let prev_nodes_sha = prev_manifest.files.get("nodes.jsonl")?;
+    let prev_edges_sha = prev_manifest.files.get("edges.jsonl")?;
+    let prev_nodes =
+        super::store::read_verified_file(&target.dir, "nodes.jsonl", prev_nodes_sha).ok()?;
+    let prev_edges =
+        super::store::read_verified_file(&target.dir, "edges.jsonl", prev_edges_sha).ok()?;
+    if read_marker(&target.dir).as_ref() != Some(&marker_before) {
+        return None;
+    }
+    let mut dirty_modules: BTreeSet<String> = BTreeSet::new();
+    let mut dirty_nodes: BTreeSet<String> = BTreeSet::new();
+    let mut node_to_module: HashMap<String, String> = data
+        .nodes
+        .iter()
+        .map(|node| (node.id.clone(), node.module.clone()))
+        .collect();
+    if !diff_lines(
+        &prev_nodes,
+        files.get("nodes.jsonl").unwrap_or_default(),
+        |line| {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+                let id = val
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let module = val
+                    .get("module")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if !id.is_empty() && !module.is_empty() {
+                    node_to_module
+                        .entry(id.to_owned())
+                        .or_insert_with(|| module.to_owned());
+                    dirty_nodes.insert(id.to_owned());
+                    dirty_modules.insert(module.to_owned());
+                }
+            }
+        },
+    ) {
+        return None;
+    }
+    // Check `facts/` digests per module key.
+    let fact_entries: Vec<(&String, &Vec<u8>)> = files
+        .0
+        .iter()
+        .filter(|(path, _)| path.starts_with("facts/"))
+        .collect();
+    for (path, sha) in parallel_digests(&fact_entries, known_digests) {
+        known_digests.insert(path, sha);
+    }
+    let fact_keys: Vec<String> = model
+        .fact_modules()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let fact_names = super::write::unique_names(&fact_keys);
+    let prev_fact_keys: Vec<String> = prev_manifest
+        .modules
+        .iter()
+        .map(|m| m.key.clone())
+        .collect();
+    let prev_fact_names = super::write::unique_names(&prev_fact_keys);
+    for module in model.modules() {
+        if !module.origin.starts_with("dependency:") {
+            continue;
+        }
+        let new_path = fact_names
+            .get(&module.key)
+            .map(|name| format!("facts/{name}.jsonl"));
+        let prev_path = prev_fact_names
+            .get(&module.key)
+            .map(|name| format!("facts/{name}.jsonl"));
+        let new_sha = new_path
+            .as_deref()
+            .and_then(|path| known_digests.get(path))
+            .map(String::as_str);
+        let prev_sha = prev_path
+            .as_deref()
+            .and_then(|path| prev_manifest.files.get(path))
+            .map(String::as_str);
+        if new_sha != prev_sha {
+            dirty_modules.insert(module.id.clone());
+        }
+    }
+    if !diff_lines(
+        &prev_edges,
+        files.get("edges.jsonl").unwrap_or_default(),
+        |line| {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+                for field in ["from", "to"] {
+                    if let Some(endpoint) = val.get(field).and_then(serde_json::Value::as_str) {
+                        dirty_nodes.insert(endpoint.to_owned());
+                        if let Some(owner) = node_to_module.get(endpoint) {
+                            dirty_modules.insert(owner.clone());
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+        return None;
+    }
+    let clean_modules: BTreeSet<String> = model
+        .modules()
+        .iter()
+        .filter(|module| {
+            module.origin.starts_with("dependency:") && !dirty_modules.contains(&module.id)
+        })
+        .map(|module| module.id.clone())
+        .collect();
+    let clean_nodes: BTreeSet<String> = data
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.origin.starts_with("dependency:")
+                && clean_modules.contains(&node.module)
+                && !dirty_nodes.contains(&node.id)
+        })
+        .map(|node| node.id.clone())
+        .collect();
+    Some(super::brief::ReusableBriefs {
+        dir: &target.dir,
+        files: &prev_manifest.files,
+        clean_modules,
+        clean_nodes,
+    })
+}
+
 /// The files and the counts of the graph of a checked analysis, without the manifest: the model's
 /// files, `diag.jsonl`, the brief cards and the views.
 pub fn checked_files(
@@ -242,6 +444,23 @@ pub fn checked_files(
     model: &KgModel,
     warnings: &DiagnosticSet,
 ) -> Result<(Files, Vec<(String, u64)>), Diagnostic> {
+    let (files, counts, _, _) = checked_files_with(project, model, warnings, None)?;
+    Ok((files, counts))
+}
+
+type CheckedGraphFiles = (
+    Files,
+    Vec<(String, u64)>,
+    BTreeMap<String, String>,
+    Option<super::brief::DeferredBriefs>,
+);
+
+fn checked_files_with(
+    project: &Project,
+    model: &KgModel,
+    warnings: &DiagnosticSet,
+    target: Option<&Target>,
+) -> Result<CheckedGraphFiles, Diagnostic> {
     let rendering = |error: std::io::Error| {
         Diagnostic::of(
             DiagnosticKind::IoFailure,
@@ -284,14 +503,39 @@ pub fn checked_files(
         ("errors".to_owned(), errors),
         ("warnings".to_owned(), warning_count),
     ];
+    let mut known_digests = BTreeMap::new();
+    let prev_manifest = target
+        .filter(|target| !target.force)
+        .filter(|target| marker_stamp(&target.dir).as_deref() == Some(target.stamp.as_str()))
+        .and_then(|target| super::manifest::read(&target.dir).ok())
+        .filter(|manifest| manifest.complete && manifest.schema == SCHEMA);
     let brief_time = crate::timings::Phase::start("kg-brief");
     let data = interim_data(project, model, &files, warning_count)?;
+    let reusable = match (target, &prev_manifest) {
+        (Some(target), Some(prev)) => {
+            compute_reusable_briefs(target, prev, &data, model, &files, &mut known_digests)
+        }
+        _ => None,
+    };
+    if reusable.is_none()
+        && let Some(facts) = &data.facts
+    {
+        facts.preload();
+    }
     let modules: Vec<(String, String)> = model
         .modules()
         .iter()
         .map(|module| (module.id.clone(), module.key.clone()))
         .collect();
-    let (l2_cards, l2_omitted) = super::brief::add_cards(&data, &modules, &mut files);
+    let mut deferred_cards = BTreeMap::new();
+    let (l2_cards, l2_omitted) = super::brief::add_cards_reusing(
+        &data,
+        &modules,
+        reusable.as_ref(),
+        &mut files,
+        &mut known_digests,
+        &mut deferred_cards,
+    );
     drop(brief_time);
     // The diagrams that need no ID (G30); one that cannot be drawn is left out.
     let views_time = crate::timings::Phase::start("kg-views");
@@ -303,7 +547,8 @@ pub fn checked_files(
     drop(views_time);
     counts.push(("l2_cards".to_owned(), l2_cards));
     counts.push(("l2_omitted".to_owned(), l2_omitted));
-    Ok((files, counts))
+    let deferred = super::brief::DeferredBriefs::new(data, deferred_cards);
+    Ok((files, counts, known_digests, deferred))
 }
 
 /// The graph of `files` as a reader will see it, before the manifest exists: what the cards and
@@ -314,19 +559,33 @@ fn interim_data(
     files: &Files,
     warnings: u64,
 ) -> Result<KgData, Diagnostic> {
-    let mut manifest = manifest_for(
-        project,
-        "",
-        Some(model),
-        &Files::default(),
-        vec![("warnings".to_owned(), warnings)],
-        true,
-    );
-    manifest.files = files
-        .0
-        .keys()
-        .map(|path| (path.clone(), String::new()))
-        .collect();
+    let (project_name, version, edition) = project_identity(project);
+    let manifest = Manifest {
+        schema: SCHEMA.to_owned(),
+        compiler: String::new(),
+        edition,
+        project: project_name,
+        version,
+        complete: true,
+        source_hash: String::new(),
+        counts: vec![("warnings".to_owned(), warnings)],
+        modules: model
+            .modules()
+            .iter()
+            .map(|module| ModuleEntry {
+                name: module.id.clone(),
+                key: module.key.clone(),
+                origin: module.origin.clone(),
+                path: String::new(),
+                source: String::new(),
+            })
+            .collect(),
+        files: files
+            .0
+            .keys()
+            .map(|path| (path.clone(), String::new()))
+            .collect(),
+    };
     KgData::from_parts(&manifest, files).map_err(|reason| {
         Diagnostic::of(
             DiagnosticKind::IoFailure,
@@ -345,28 +604,79 @@ pub fn manifest_for(
     counts: Vec<(String, u64)>,
     complete: bool,
 ) -> Manifest {
+    manifest_for_with_digests(
+        project,
+        target_hash,
+        model,
+        files,
+        counts,
+        complete,
+        &BTreeMap::new(),
+    )
+}
+
+fn manifest_for_with_digests(
+    project: &Project,
+    target_hash: &str,
+    model: Option<&KgModel>,
+    files: &Files,
+    counts: Vec<(String, u64)>,
+    complete: bool,
+    known_digests: &BTreeMap<String, String>,
+) -> Manifest {
     let (name, version, edition) = project_identity(project);
     let inputs = project.inputs();
-    let mut modules: Vec<ModuleEntry> = model
-        .map(|model| {
-            model
-                .modules()
-                .iter()
-                .map(|module| ModuleEntry {
-                    name: module.id.clone(),
-                    key: module.key.clone(),
-                    origin: module.origin.clone(),
-                    path: inputs
-                        .get(module.source)
-                        .map_or_else(String::new, |input| input.path.replace('\\', "/")),
-                    source: inputs
-                        .get(module.source)
-                        .map_or_else(String::new, |input| digest(input.text.as_bytes())),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut modules: Vec<ModuleEntry> = match model {
+        Some(model) => {
+            let list = model.modules();
+            let workers = crate::parallel::Parallelism::command_line().workers(list.len(), 32);
+            if workers < 2 {
+                list.iter()
+                    .map(|module| ModuleEntry {
+                        name: module.id.clone(),
+                        key: module.key.clone(),
+                        origin: module.origin.clone(),
+                        path: inputs
+                            .get(module.source)
+                            .map_or_else(String::new, |input| input.path.replace('\\', "/")),
+                        source: inputs
+                            .get(module.source)
+                            .map_or_else(String::new, |input| digest(input.text.as_bytes())),
+                    })
+                    .collect()
+            } else {
+                let mut built = Vec::with_capacity(list.len());
+                crate::parallel::ordered_for_each(
+                    list.len(),
+                    workers,
+                    16,
+                    None,
+                    |index| {
+                        let module = &list[index];
+                        ModuleEntry {
+                            name: module.id.clone(),
+                            key: module.key.clone(),
+                            origin: module.origin.clone(),
+                            path: inputs
+                                .get(module.source)
+                                .map_or_else(String::new, |input| input.path.replace('\\', "/")),
+                            source: inputs
+                                .get(module.source)
+                                .map_or_else(String::new, |input| digest(input.text.as_bytes())),
+                        }
+                    },
+                    |_, item| {
+                        built.push(item.get());
+                        std::ops::ControlFlow::Continue(())
+                    },
+                );
+                built
+            }
+        }
+        None => Vec::new(),
+    };
     modules.sort_by(|a, b| a.name.cmp(&b.name));
+    let entries: Vec<(&String, &Vec<u8>)> = files.0.iter().collect();
     Manifest {
         schema: SCHEMA.to_owned(),
         compiler: compiler(),
@@ -377,11 +687,7 @@ pub fn manifest_for(
         source_hash: target_hash.to_owned(),
         counts,
         modules,
-        files: files
-            .0
-            .iter()
-            .map(|(path, bytes)| (path.clone(), digest(bytes)))
-            .collect::<BTreeMap<_, _>>(),
+        files: parallel_digests(&entries, known_digests),
     }
 }
 
@@ -391,6 +697,23 @@ pub(crate) fn files_of(
     project: &Project,
     analysis: Analysis<'_>,
 ) -> Result<(Files, bool, Option<KgModel>), Diagnostic> {
+    let (files, complete, model, _) = files_of_target(target_hash, None, project, analysis)?;
+    Ok((files, complete, model))
+}
+
+type BuiltGraphFiles = (
+    Files,
+    bool,
+    Option<KgModel>,
+    Option<super::brief::DeferredBriefs>,
+);
+
+fn files_of_target(
+    target_hash: &str,
+    target: Option<&Target>,
+    project: &Project,
+    analysis: Analysis<'_>,
+) -> Result<BuiltGraphFiles, Diagnostic> {
     match analysis {
         Analysis::Checked {
             module,
@@ -401,19 +724,33 @@ pub(crate) fn files_of(
                 View::Capture(mut capture) => {
                     let record = capture.record.take();
                     let model_time = crate::timings::Phase::start("kg-model");
-                    let model = KgModel::build(&project.inputs(), module, *capture);
+                    let (model, dep_graph) = KgModel::build_with_ticket(
+                        &project.inputs(),
+                        module,
+                        *capture,
+                        record.as_deref(),
+                    );
                     drop(model_time);
-                    if let Some(ticket) = record {
-                        record_dependencies(&model, *ticket);
+                    if let (Some(ticket), Some(dep_graph)) = (record, dep_graph) {
+                        record_dependencies(dep_graph, *ticket);
                     }
                     model
                 }
                 View::Model(model) => *model,
             };
-            let (mut files, counts) = checked_files(project, &model, warnings)?;
-            let manifest = manifest_for(project, target_hash, Some(&model), &files, counts, true);
+            let (mut files, counts, known_digests, deferred) =
+                checked_files_with(project, &model, warnings, target)?;
+            let manifest = manifest_for_with_digests(
+                project,
+                target_hash,
+                Some(&model),
+                &files,
+                counts,
+                true,
+                &known_digests,
+            );
             files.put(MANIFEST, manifest.render().into_bytes());
-            Ok((files, true, Some(model)))
+            Ok((files, true, Some(model), deferred))
         }
         Analysis::Failed { errors } => {
             let mut files = Files::default();
@@ -425,17 +762,18 @@ pub(crate) fn files_of(
             ];
             let manifest = manifest_for(project, target_hash, None, &files, counts, false);
             files.put(MANIFEST, manifest.render().into_bytes());
-            Ok((files, false, None))
+            Ok((files, false, None, None))
         }
     }
 }
 
-/// Records the rows of the dependency sources of `model`, the graph of a full analysis, for the
-/// analyses that leave functions of the dependencies out (PB27). A graph whose traversals ran out
-/// of their budget is not recorded: no later graph could take its rows.
-fn record_dependencies(model: &KgModel, ticket: super::dependency::Ticket) {
+/// Records the rows and `S_dep` specialization facts of a full analysis (PB27, PB29 Phase 2).
+/// A graph whose traversals ran out of their budget is not recorded.
+fn record_dependencies(
+    graph: super::dependency::DependencyGraph,
+    ticket: super::dependency::Ticket,
+) {
     let _record_time = crate::timings::Phase::start("summary-record");
-    let graph = model.dependency_graph(ticket.generics);
     let limit = crate::check::kg_capture::VIEW_NODES as u64;
     if graph.visited.iter().all(|visited| *visited < limit) {
         crate::frontend_cache::write_graph(
@@ -508,9 +846,16 @@ pub(crate) fn finish(
     project: &Project,
     analysis: Analysis<'_>,
 ) -> Result<Outcome, Diagnostic> {
-    let (files, complete, _) = files_of(&target.hash, project, analysis)?;
+    let (files, complete, _, deferred) =
+        files_of_target(&target.hash, Some(target), project, analysis)?;
     let _publish = crate::timings::Phase::start("kg-publish");
-    let written = publish(&target.dir, &files, &target.stamp)?;
+    let written = super::write::publish_with_deferred(
+        &target.dir,
+        &files,
+        &target.stamp,
+        !target.force,
+        deferred.as_ref(),
+    )?;
     Ok(if complete {
         Outcome::Written { files: written }
     } else {

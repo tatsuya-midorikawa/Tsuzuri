@@ -163,12 +163,76 @@ pub fn not_ours(dir: &Path) -> Diagnostic {
 
 /// Removes `path` and everything below it, ignoring failures.
 pub fn remove_tree(path: &Path) {
+    unlink_files_parallel(path);
     let _ = std::fs::remove_dir_all(path);
+}
+
+fn unlink_files_parallel(root: &Path) {
+    if !std::fs::symlink_metadata(root)
+        .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+    {
+        return;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    let workers = crate::parallel::Parallelism::command_line().workers(files.len(), 32);
+    if workers < 2 {
+        for file in &files {
+            let _ = std::fs::remove_file(file);
+        }
+    } else {
+        let chunk = files.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            for part in files.chunks(chunk) {
+                scope.spawn(move || {
+                    for file in part {
+                        let _ = std::fs::remove_file(file);
+                    }
+                });
+            }
+        });
+    }
 }
 
 /// Writes the files to a staging directory with the marker, in parallel, and puts it in place of
 /// `output`. Returns how many files it wrote (the marker and `manifest.json` included).
 pub fn publish(output: &Path, files: &Files, stamp: &str) -> Result<usize, Diagnostic> {
+    publish_with(output, files, stamp, true)
+}
+
+/// `publish`, reusing files from `output` by hard link when `reuse` is set and the previous
+/// `manifest.json` records the same SHA-256 digest (PB29 Phase 1).
+pub fn publish_with(
+    output: &Path,
+    files: &Files,
+    stamp: &str,
+    reuse: bool,
+) -> Result<usize, Diagnostic> {
+    publish_with_deferred(output, files, stamp, reuse, None)
+}
+
+pub(crate) fn publish_with_deferred(
+    output: &Path,
+    files: &Files,
+    stamp: &str,
+    reuse: bool,
+    deferred: Option<&super::brief::DeferredBriefs>,
+) -> Result<usize, Diagnostic> {
     let parent = match output.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
         _ => std::path::PathBuf::from("."),
@@ -189,17 +253,59 @@ pub fn publish(output: &Path, files: &Files, stamp: &str) -> Result<usize, Diagn
         std::fs::create_dir_all(directory)
             .map_err(|error| io_failure("create", directory, error))?;
     }
+    let marker_before = reuse.then(|| read_marker(output)).flatten();
+    let reusable_previous = marker_before
+        .as_deref()
+        .filter(|marker| stamp_of(marker) == stamp)
+        .and_then(|_| super::manifest::read(output).ok())
+        .filter(|manifest| manifest.schema == super::manifest::SCHEMA)
+        .map(|manifest| manifest.files);
+    let parsed_new_digests = reusable_previous.as_ref().and_then(|_| {
+        files
+            .get(MANIFEST)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| super::manifest::Manifest::parse(text).ok())
+            .map(|manifest| manifest.files)
+    });
+    let write_entry = |path: &str, bytes: &[u8], target: &Path| -> Result<(), Diagnostic> {
+        if let Some(def) = deferred
+            && def.contains(path)
+        {
+            let rendered = def.render(path);
+            std::fs::write(target, &rendered).map_err(|error| io_failure("write", target, error))
+        } else {
+            std::fs::write(target, bytes).map_err(|error| io_failure("write", target, error))
+        }
+    };
+    let stage_one = |path: &str, bytes: &[u8]| -> Result<bool, Diagnostic> {
+        let target = next.join(path);
+        let is_deferred = deferred.is_some_and(|def| def.contains(path));
+        if path != MANIFEST
+            && let Some(prev_files) = &reusable_previous
+            && let Some(prev_sha) = prev_files.get(path)
+        {
+            let matches = match &parsed_new_digests {
+                Some(new_files) => new_files.get(path) == Some(prev_sha),
+                None => !is_deferred && super::input::digest(bytes) == *prev_sha,
+            };
+            if matches {
+                let source = output.join(path);
+                if std::fs::symlink_metadata(&source).is_ok_and(|meta| {
+                    meta.is_file() && (is_deferred || meta.len() == bytes.len() as u64)
+                }) && std::fs::hard_link(&source, &target).is_ok()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        write_entry(path, bytes, &target).map(|()| false)
+    };
     let entries: Vec<(&String, &Vec<u8>)> = files.0.iter().collect();
     let workers = crate::parallel::Parallelism::command_line().workers(entries.len(), 32);
-    let failures: Vec<Option<Diagnostic>> = if workers < 2 {
+    let staged: Vec<Result<bool, Diagnostic>> = if workers < 2 {
         entries
             .iter()
-            .map(|(path, bytes)| {
-                let target = next.join(path);
-                std::fs::write(&target, bytes)
-                    .err()
-                    .map(|error| io_failure("write", &target, error))
-            })
+            .map(|(path, bytes)| stage_one(path, bytes))
             .collect()
     } else {
         let chunk = entries.len().div_ceil(workers);
@@ -207,27 +313,27 @@ pub fn publish(output: &Path, files: &Files, stamp: &str) -> Result<usize, Diagn
             let handles: Vec<_> = entries
                 .chunks(chunk)
                 .map(|part| {
-                    let next = &next;
                     scope.spawn(move || {
                         part.iter()
-                            .map(|(path, bytes)| {
-                                let target = next.join(path);
-                                std::fs::write(&target, bytes)
-                                    .err()
-                                    .map(|error| io_failure("write", &target, error))
-                            })
+                            .map(|(path, bytes)| stage_one(path, bytes))
                             .collect::<Vec<_>>()
                     })
                 })
                 .collect();
             handles
                 .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
+                .flat_map(|handle| match handle.join() {
+                    Ok(items) => items,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                })
                 .collect()
         })
     };
-    if let Some(failure) = failures.into_iter().flatten().next() {
-        return Err(failure);
+    let mut linked_indices = Vec::new();
+    for (index, outcome) in staged.into_iter().enumerate() {
+        if outcome? {
+            linked_indices.push(index);
+        }
     }
     let marker = next.join(MARKER);
     std::fs::write(&marker, marker_text(stamp))
@@ -237,7 +343,25 @@ pub fn publish(output: &Path, files: &Files, stamp: &str) -> Result<usize, Diagn
         let moved_away = match std::fs::symlink_metadata(output) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Ok(metadata) if metadata.is_dir() && has_marker(output) => {
-                match std::fs::rename(output, &previous) {
+                let rename_result = std::fs::rename(output, &previous);
+                #[cfg(windows)]
+                let rename_result = {
+                    let mut retried = rename_result;
+                    if matches!(&retried, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
+                        for _ in 0..3 {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            retried = std::fs::rename(output, &previous);
+                            if !matches!(
+                                &retried,
+                                Err(e) if e.kind() == io::ErrorKind::PermissionDenied
+                            ) {
+                                break;
+                            }
+                        }
+                    }
+                    retried
+                };
+                match rename_result {
                     Ok(()) => true,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                     Err(error) => return Err(io_failure("replace", output, error)),
@@ -245,9 +369,25 @@ pub fn publish(output: &Path, files: &Files, stamp: &str) -> Result<usize, Diagn
             }
             _ => return Err(not_ours(output)),
         };
+        // If another writer replaced `output` while hard links were staged, materialize fresh
+        // copies before publishing `next` so files from two publications never mix.
+        if !linked_indices.is_empty() && !(moved_away && read_marker(&previous) == marker_before) {
+            for index in linked_indices.drain(..) {
+                let (path, bytes) = entries[index];
+                let target = next.join(path);
+                let _ = std::fs::remove_file(&target);
+                if let Err(error) = write_entry(path, bytes, &target) {
+                    if moved_away {
+                        let _ = std::fs::rename(&previous, output);
+                    }
+                    return Err(error);
+                }
+            }
+        }
         match std::fs::rename(&next, output) {
             Ok(()) => {
-                // The old graph and the staging directory go with the temporary directory.
+                // Unlink retired files in parallel before dropping the temporary directory.
+                unlink_files_parallel(&temporary.path);
                 drop(temporary);
                 return Ok(files.0.len() + 1);
             }

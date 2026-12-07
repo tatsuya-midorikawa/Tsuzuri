@@ -344,6 +344,8 @@ struct Session {
     projects: BTreeMap<PathBuf, ProjectState>,
     /// The last analyzed state of each root, kept while edits break analysis.
     good: BTreeMap<PathBuf, ProjectState>,
+    /// Cached dependency summaries and `SemanticIndex` slices per root (PB29 Phase 3).
+    dep_cache: BTreeMap<PathBuf, Vec<crate::CachedEditorDep>>,
     /// The roots to analyze again, each by when.
     pending: BTreeMap<PathBuf, Instant>,
     closed: BTreeMap<PathBuf, String>,
@@ -362,6 +364,7 @@ impl Default for Session {
             buffers: BTreeMap::new(),
             projects: BTreeMap::new(),
             good: BTreeMap::new(),
+            dep_cache: BTreeMap::new(),
             pending: BTreeMap::new(),
             closed: BTreeMap::new(),
             published: BTreeMap::new(),
@@ -437,8 +440,15 @@ impl Session {
     }
 
     fn schedule(&mut self, path: &Path) {
-        let directory = self.project_root(path);
-        self.schedule_root(directory);
+        let mut roots = vec![self.project_root(path)];
+        for (dir, state) in self.projects.iter().chain(&self.good) {
+            if dir != &roots[0] && state.project.sources.iter().any(|s| s.path == path) {
+                roots.push(dir.clone());
+            }
+        }
+        for directory in roots {
+            self.schedule_root(directory);
+        }
     }
 
     fn schedule_root(&mut self, directory: PathBuf) {
@@ -604,6 +614,7 @@ impl Session {
         for gone in &left {
             self.projects.remove(gone);
             self.good.remove(gone);
+            self.dep_cache.remove(gone);
             self.pending.remove(gone);
             self.retire(output, gone, Sent::default())?;
         }
@@ -635,6 +646,7 @@ impl Session {
             // projects beside it; the root has no project, and its diagnostics are cleared.
             self.projects.remove(directory);
             self.good.remove(directory);
+            self.dep_cache.remove(directory);
             return self.retire(output, directory, Sent::default());
         }
         let overlays = self
@@ -654,12 +666,37 @@ impl Session {
                 return self.retire(output, directory, sent);
             }
         };
-        let (analyzed, diagnostics, counts) = analyze(&project);
+        let allow_reduced = !project.sources.iter().any(|source| {
+            source.origin == ModuleOrigin::User
+                && project.dependency_package(source).is_some()
+                && self.buffers.contains_key(&source.path)
+        });
+        let dep_cache = self.dep_cache.entry(directory.to_owned()).or_default();
+        let (analyzed, diagnostics, counts) = analyze_cached(&project, allow_reduced, dep_cache);
+        let prev_state = self
+            .projects
+            .get(directory)
+            .or_else(|| self.good.get(directory));
         let mappers: Vec<_> = project
             .sources
             .iter()
-            .map(|source| PositionMapper::new(&source.text, self.encoding))
+            .enumerate()
+            .map(|(idx, source)| {
+                if let Some(prev) = prev_state
+                    && let Some(prev_source) = prev.project.sources.get(idx)
+                    && let Some(prev_mapper) = prev.mappers.get(idx)
+                    && prev_mapper.encoding == self.encoding
+                    && prev_source.path == source.path
+                    && prev_source.text == source.text
+                {
+                    prev_mapper.clone()
+                } else {
+                    PositionMapper::new(&source.text, self.encoding)
+                }
+            })
             .collect();
+        let modules =
+            ModuleNames::from_previous(&project, prev_state.map(|s| (&s.project, &s.modules)));
         // A source outside the root (a path dependency beside it) is left to the client of its own
         // root, which sees its changes (G39 D9).
         for (id, source) in project.sources.iter().enumerate().filter(|(_, source)| {
@@ -688,7 +725,6 @@ impl Session {
         if index.is_some() {
             self.good.remove(directory);
         }
-        let modules = ModuleNames::new(&project);
         self.projects.insert(
             directory.to_owned(),
             ProjectState {
@@ -1863,6 +1899,19 @@ fn analyze(
     Vec<Diagnostic>,
     DiagnosticCounts,
 ) {
+    let mut empty = Vec::new();
+    analyze_cached(project, false, &mut empty)
+}
+
+fn analyze_cached(
+    project: &Project,
+    allow_reduced: bool,
+    dep_cache: &mut Vec<crate::CachedEditorDep>,
+) -> (
+    Option<(SemanticIndex, crate::copies::EditorModule)>,
+    Vec<Diagnostic>,
+    DiagnosticCounts,
+) {
     let inputs: Vec<_> = project
         .sources
         .iter()
@@ -1880,13 +1929,15 @@ fn analyze(
         })
         .collect();
     let mut semantic = SemanticIndex::default();
-    match crate::analyze_inputs_for_editor(
+    match crate::analyze_inputs_for_editor_cached(
         &inputs,
         &mut semantic,
         crate::parallel::Parallelism::command_line(),
+        allow_reduced,
+        dep_cache,
+        |index, skip| add_function_heads_subset(index, project, skip),
     ) {
         Ok(mut module) => {
-            add_function_heads(&mut semantic, project);
             let warnings = module.take_warnings();
             let counts = Some(diagnostic_counts(&warnings));
             (Some((semantic, module)), warnings, counts)
@@ -1941,10 +1992,15 @@ fn function_heads(source: &str, edition: crate::syntax::Edition) -> Vec<(String,
     heads
 }
 
-fn add_function_heads(index: &mut SemanticIndex, project: &Project) {
+fn add_function_heads_subset(
+    index: &mut SemanticIndex,
+    project: &Project,
+    skip_sources: Option<&[bool]>,
+) {
     let mut functions: BTreeMap<usize, BTreeMap<&str, usize>> = BTreeMap::new();
     for (definition, item) in index.definitions.iter().enumerate() {
         if let Some(source) = item.span.source
+            && !skip_sources.is_some_and(|skip| skip.get(source).copied().unwrap_or(false))
             && item.kind == SymbolKind::Function
             && is_user(project, item.span)
         {
@@ -2199,6 +2255,8 @@ impl<'s> View<'s> {
 /// and by full name (`Namespace.File`), as the checker resolves them.
 #[derive(Default)]
 struct ModuleNames {
+    /// Cached leading `namespace` and `using` headers per `project.sources` index.
+    headers: Vec<(Option<crate::syntax::Ident>, Vec<crate::syntax::Ident>)>,
     /// Each source's key and namespace, then those of the std modules that the project does not
     /// load (`unloaded_std`).
     sources: Vec<Option<(String, String)>>,
@@ -2210,12 +2268,25 @@ struct ModuleNames {
 }
 
 impl ModuleNames {
-    fn new(project: &Project) -> Self {
+    fn from_previous(project: &Project, prev: Option<(&Project, &Self)>) -> Self {
         let headers: Vec<_> = project
             .sources
             .iter()
-            .map(|source| match source.origin {
-                ModuleOrigin::User => crate::declared_header(&source.text, source.edition),
+            .enumerate()
+            .map(|(idx, source)| match source.origin {
+                ModuleOrigin::User => {
+                    if let Some((prev_proj, prev_names)) = prev
+                        && let Some(prev_src) = prev_proj.sources.get(idx)
+                        && let Some(prev_hdr) = prev_names.headers.get(idx)
+                        && prev_src.path == source.path
+                        && prev_src.edition == source.edition
+                        && prev_src.text == source.text
+                    {
+                        prev_hdr.clone()
+                    } else {
+                        crate::declared_header(&source.text, source.edition)
+                    }
+                }
                 ModuleOrigin::Std => (None, Vec::new()),
             })
             .collect();
@@ -2256,6 +2327,7 @@ impl ModuleNames {
             })
             .collect();
         let mut names = Self {
+            headers: Vec::new(),
             sources,
             full,
             usings: Vec::new(),
@@ -2271,6 +2343,7 @@ impl ModuleNames {
                     .collect()
             })
             .collect();
+        names.headers = headers;
         names
     }
 

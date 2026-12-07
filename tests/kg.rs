@@ -1177,3 +1177,346 @@ fn select_records_its_channel_operations() {
     // The channel is a reference passed on (a copy of it), and the value moves.
     assert_eq!(sends, [serde_json::json!(["copy", "own"])]);
 }
+
+fn same_underlying_file(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(a), Ok(b)) = (std::fs::metadata(left), std::fs::metadata(right)) else {
+            return false;
+        };
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(windows)]
+    {
+        same_file::is_same_file(left, right).unwrap_or(false)
+    }
+}
+
+/// PB29 Phase 1: `publish` hard-links files whose SHA-256 matches the previous `manifest.json`,
+/// rewrites changed files as fresh inodes without mutating old handles, repairs corrupted files
+/// when `reuse = false` (`--force`), and preserves G27 open-reader safety on Windows and Unix.
+#[test]
+fn publish_reuses_unchanged_files_by_hardlink_and_preserves_open_readers() {
+    use std::io::Read;
+    use tsuzuri::kg::manifest::{Manifest, SCHEMA, compiler};
+    use tsuzuri::kg::store::KgData;
+    use tsuzuri::kg::write::{Files, MANIFEST, publish, publish_with};
+
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "kg-publish-hardlink-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = scratch.join("kg");
+    let make_files = |main_fact: &str| {
+        use tsuzuri::kg::manifest::ModuleEntry;
+        let mut files = Files::default();
+        files.put(
+            "nodes.jsonl",
+            concat!(
+                "{\"id\":\"Main\",\"kind\":\"module\",\"module\":\"Main\",\"name\":\"Main\",\"signature\":\"module Main\",\"params\":[],\"result\":null,\"public\":true,\"export\":false,\"pure\":false,\"doc\":null,\"deprecated\":null,\"origin\":\"project\",\"span\":{\"path\":\"Main.tz\",\"start\":0,\"end\":0,\"line\":1,\"column\":1}}\n",
+                "{\"id\":\"Main.main\",\"kind\":\"def\",\"module\":\"Main\",\"name\":\"main\",\"signature\":\"def main :: unit -> i32\",\"params\":[],\"result\":\"i32\",\"public\":true,\"export\":false,\"pure\":false,\"doc\":null,\"deprecated\":null,\"origin\":\"project\",\"span\":{\"path\":\"Main.tz\",\"start\":0,\"end\":4,\"line\":1,\"column\":1}}\n",
+                "{\"id\":\"Sdk::A\",\"kind\":\"module\",\"module\":\"Sdk::A\",\"name\":\"A\",\"signature\":\"module Sdk::A\",\"params\":[],\"result\":null,\"public\":true,\"export\":false,\"pure\":false,\"doc\":null,\"deprecated\":null,\"origin\":\"dependency:sdk\",\"span\":{\"path\":\"../sdk/A.tz\",\"start\":0,\"end\":0,\"line\":1,\"column\":1}}\n",
+                "{\"id\":\"Sdk::A.f\",\"kind\":\"def\",\"module\":\"Sdk::A\",\"name\":\"f\",\"signature\":\"def f :: i64 -> i64\",\"params\":[],\"result\":\"i64\",\"public\":true,\"export\":false,\"pure\":false,\"doc\":null,\"deprecated\":null,\"origin\":\"dependency:sdk\",\"span\":{\"path\":\"../sdk/A.tz\",\"start\":0,\"end\":1,\"line\":1,\"column\":1}}\n"
+            )
+            .as_bytes()
+            .to_vec(),
+        );
+        files.put("edges.jsonl", Vec::new());
+        files.put("tests.jsonl", Vec::new());
+        files.put("diag.jsonl", Vec::new());
+        files.put(
+            "facts/Sdk.A.jsonl",
+            b"{\"id\":\"Sdk::A.f\",\"effects\":[],\"effect_sites\":[],\"effects_complete\":false,\"copy_sites\":[],\"alloc_sites\":[],\"alloc_complete\":false,\"trap_sites\":[],\"ownership\":[],\"recursion\":\"none\",\"loops\":[],\"specializations\":0,\"parallel\":[],\"truncated\":{}}\n".to_vec(),
+        );
+        files.put("facts/Main.jsonl", main_fact.as_bytes().to_vec());
+        let digests = files
+            .0
+            .iter()
+            .map(|(p, b)| (p.clone(), tsuzuri::kg::input::digest(b)))
+            .collect();
+        let manifest = Manifest {
+            schema: SCHEMA.to_owned(),
+            compiler: compiler(),
+            edition: "2026".into(),
+            project: "app".into(),
+            version: Some("0.1.0".into()),
+            complete: true,
+            source_hash: tsuzuri::kg::input::digest(main_fact.as_bytes()),
+            counts: vec![("modules".into(), 2), ("nodes".into(), 4)],
+            modules: vec![
+                ModuleEntry {
+                    name: "Main".into(),
+                    key: "Main".into(),
+                    origin: "project".into(),
+                    path: "Main.tz".into(),
+                    source: "00".into(),
+                },
+                ModuleEntry {
+                    name: "Sdk::A".into(),
+                    key: "Sdk.A".into(),
+                    origin: "dependency:sdk".into(),
+                    path: "../sdk/A.tz".into(),
+                    source: "11".into(),
+                },
+            ],
+            files: digests,
+        };
+        files.put(MANIFEST, manifest.render().into_bytes());
+        files
+    };
+
+    let v1 = "{\"id\":\"Main.main\",\"effects\":[],\"effect_sites\":[],\"effects_complete\":false,\"copy_sites\":[],\"alloc_sites\":[],\"alloc_complete\":false,\"trap_sites\":[],\"ownership\":[],\"recursion\":\"none\",\"loops\":[],\"specializations\":0,\"parallel\":[],\"truncated\":{}}\n";
+    let v2 = "{\"id\":\"Main.main\",\"effects\":[\"io\"],\"effect_sites\":[],\"effects_complete\":false,\"copy_sites\":[],\"alloc_sites\":[],\"alloc_complete\":false,\"trap_sites\":[],\"ownership\":[],\"recursion\":\"none\",\"loops\":[],\"specializations\":0,\"parallel\":[],\"truncated\":{}}\n";
+    publish(&dir, &make_files(v1), "stamp-1").unwrap();
+
+    // Probe links outside `dir` hold no open file handles inside `dir` during `publish`.
+    let probe_unchanged = scratch.join("probe-sdk.jsonl");
+    let probe_changed = scratch.join("probe-main.jsonl");
+    std::fs::hard_link(dir.join("facts/Sdk.A.jsonl"), &probe_unchanged).unwrap();
+    std::fs::hard_link(dir.join("facts/Main.jsonl"), &probe_changed).unwrap();
+
+    // Open a lazy `KgData` reader before replacement.
+    let opened = KgData::open(&dir).unwrap();
+    publish(&dir, &make_files(v2), "stamp-1").unwrap();
+
+    assert!(
+        same_underlying_file(&probe_unchanged, &dir.join("facts/Sdk.A.jsonl")),
+        "unchanged file with matching digest should be hard-linked"
+    );
+    assert!(
+        !same_underlying_file(&probe_changed, &dir.join("facts/Main.jsonl")),
+        "changed file must be written as a new inode without mutating the old one"
+    );
+    assert_eq!(std::fs::read_to_string(&probe_changed).unwrap(), v1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("facts/Main.jsonl")).unwrap(),
+        v2
+    );
+    // Lazy reader sees unchanged `Sdk.A` intact, and detects replacement when reading `Main`.
+    assert!(opened.fact("Sdk::A.f").is_some());
+    assert!(opened.intact().is_ok());
+    assert!(opened.fact("Main.main").is_none());
+    assert!(opened.intact().is_err());
+
+    // Open file handle behavior during `publish`: on Unix, `rename` replaces cleanly while the
+    // open handle keeps reading `v2`; on Windows, if an open handle inside `dir` blocks directory
+    // rename, `publish` fails cleanly leaving `dir` intact, and succeeds once closed.
+    let mut reader = std::fs::File::open(dir.join("facts/Main.jsonl")).unwrap();
+    let v3 = "{\"id\":\"Main.main\",\"effects\":[\"io\",\"alloc\"],\"effect_sites\":[],\"effects_complete\":false,\"copy_sites\":[],\"alloc_sites\":[],\"alloc_complete\":false,\"trap_sites\":[],\"ownership\":[],\"recursion\":\"none\",\"loops\":[],\"specializations\":0,\"parallel\":[],\"truncated\":{}}\n";
+    match publish(&dir, &make_files(v3), "stamp-1") {
+        Ok(_) => {
+            let mut old_text = String::new();
+            reader.read_to_string(&mut old_text).unwrap();
+            assert_eq!(old_text, v2);
+            drop(reader);
+        }
+        Err(_) => {
+            // Old directory remained completely intact.
+            assert!(KgData::open(&dir).unwrap().read_all().is_ok());
+            drop(reader);
+            publish(&dir, &make_files(v3), "stamp-1").unwrap();
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("facts/Main.jsonl")).unwrap(),
+        v3
+    );
+
+    // Corrupting a file on disk and publishing with `reuse = false` (`--force`) repairs it instead
+    // of hard-linking the corrupted bytes.
+    std::fs::remove_file(&probe_unchanged).unwrap();
+    std::fs::write(dir.join("facts/Sdk.A.jsonl"), b"corrupted\n").unwrap();
+    assert!(KgData::open(&dir).unwrap().read_all().is_err());
+    publish_with(&dir, &make_files(v3), "stamp-1", false).unwrap();
+    assert!(KgData::open(&dir).unwrap().read_all().is_ok());
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// PB29 Phase 1: dependency-package brief cards (`brief/L1/*` and `brief/L2/*`) whose rows, facts
+/// and incident edges did not change are reused across root edits while cards whose incident edges
+/// changed are regenerated identically to a fresh build.
+#[test]
+fn brief_cards_reuse_unchanged_dependency_cards_and_update_incident_edges() {
+    use tsuzuri::AnalysisReduction;
+    use tsuzuri::check::contracts::ContractMode;
+    use tsuzuri::driver::{AnalysisKind, Project};
+    use tsuzuri::kg::settings::KgSettings;
+
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "kg-brief-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let sdk = scratch.join("sdk");
+    let app = scratch.join("app");
+    std::fs::create_dir_all(&sdk).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        sdk.join("Tsuzuri.toml"),
+        "[package]\nname = \"sdk\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sdk.join("Keep.tz"),
+        "def untouched :: i64 -> i64 = \\x -> x + 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sdk.join("Target.tz"),
+        "def ping :: i64 -> i64 = \\x -> x * 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"a\"\n    0\n",
+    )
+    .unwrap();
+
+    let build_into = |kg_dir: &Path| {
+        let mut proj = Project::load(&app).unwrap();
+        let settings = KgSettings::explicit(Some(kg_dir.to_path_buf()));
+        let plan = kg::build::plan(&settings, &proj, false).unwrap();
+        let (res, pending) = kg::build::analyze(
+            &mut proj,
+            false,
+            AnalysisKind::Tests,
+            plan,
+            ContractMode::Check,
+            AnalysisReduction::None,
+        );
+        let module = res.unwrap();
+        assert_eq!(
+            kg::build::complete(pending.unwrap(), &proj, Ok(&module)),
+            None
+        );
+    };
+
+    let reused_dir = scratch.join("kg-reused");
+    build_into(&reused_dir);
+    let probe_keep_l1 = scratch.join("probe-keep-l1.md");
+    let probe_target_l1 = scratch.join("probe-target-l1.md");
+    std::fs::hard_link(reused_dir.join("brief/L1/Sdk.Keep.md"), &probe_keep_l1).unwrap();
+    std::fs::hard_link(reused_dir.join("brief/L1/Sdk.Target.md"), &probe_target_l1).unwrap();
+
+    // Edit `Main.tz` to call `Sdk::Target.ping`, leaving `Sdk::Keep` untouched.
+    std::fs::write(
+        app.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    do! IO.writeln (to_string (Sdk::Target.ping 3))\n    0\n",
+    )
+    .unwrap();
+    build_into(&reused_dir);
+    let fresh_dir = scratch.join("kg-fresh");
+    build_into(&fresh_dir);
+
+    assert!(
+        same_underlying_file(&probe_keep_l1, &reused_dir.join("brief/L1/Sdk.Keep.md")),
+        "untouched dependency L1 card should be reused without rewriting"
+    );
+    assert!(
+        !same_underlying_file(&probe_target_l1, &reused_dir.join("brief/L1/Sdk.Target.md")),
+        "dependency module gaining an incoming call from Main must regenerate its L1 card"
+    );
+    for rel in [
+        "brief/L0.md",
+        "brief/L1/Main.md",
+        "brief/L1/Sdk.Keep.md",
+        "brief/L1/Sdk.Target.md",
+        "brief/L2/Sdk.Keep.untouched.md",
+        "brief/L2/Sdk.Target.ping.md",
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(reused_dir.join(rel)).unwrap(),
+            std::fs::read_to_string(fresh_dir.join(rel)).unwrap(),
+            "mismatch in {rel}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn remove_tree_skips_symlinked_root_and_std_force_repairs_corrupted_file() {
+    let scratch = std::env::temp_dir().join(format!(
+        "tsuzuri-kg-pb29-review-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let real_target = scratch.join("real-target");
+    std::fs::create_dir_all(&real_target).unwrap();
+    let precious = real_target.join("precious.txt");
+    std::fs::write(&precious, "keep-me").unwrap();
+    let symlink_root = scratch.join("linked-root");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&real_target, &symlink_root).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&real_target, &symlink_root).is_ok();
+    if linked {
+        kg::write::remove_tree(&symlink_root);
+        assert_eq!(
+            std::fs::read_to_string(&precious).unwrap(),
+            "keep-me",
+            "remove_tree must not follow a symlinked root directory"
+        );
+    }
+
+    let cache_dir = scratch.join("std-cache");
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    let first = std::process::Command::new(bin)
+        .args(["kg", "build", "--std"])
+        .env("TSUZURI_CACHE_DIR", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let std_root = cache_dir.join("kg-std");
+    let gen_dir = std::fs::read_dir(&std_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .expect("std KG generation directory");
+    let nodes_file = gen_dir.join("nodes.jsonl");
+    let original = std::fs::read(&nodes_file).unwrap();
+    assert!(!original.is_empty());
+    let corrupted = vec![b'X'; original.len()];
+    assert_ne!(corrupted, original);
+    std::fs::write(&nodes_file, &corrupted).unwrap();
+
+    let forced = std::process::Command::new(bin)
+        .args(["kg", "build", "--std", "--force"])
+        .env("TSUZURI_CACHE_DIR", &cache_dir)
+        .output()
+        .unwrap();
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&nodes_file).unwrap(),
+        original,
+        "kg build --std --force must overwrite same-length corrupted files rather than hard-linking them"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
