@@ -6,9 +6,9 @@
 | 分類 | 実行速度・メモリ効率（配列初期確保時の不要な物理ページゼロ書き込みとスカラー初期化ループの除去） |
 | 優先度 | P1（圧縮・伸長・数値計算・画像／通信バッファの大規模作業配列確保でページフォルトと `_bzero` 時間を大幅に削減する） |
 | 規模 | M |
-| 依存 | [PM05](_completed/PM05-small-allocator.md), [F13](../_features/_completed/F13-custom-allocators.md), ([C13](../_features/C13-array-bulk-memcpy-and-copy-within.md)) |
+| 依存 | [PM05](_completed/PM05-small-allocator.md), [F13](../_features/_completed/F13-custom-allocators.md), ([C13](../_features/_completed/C13-array-bulk-memcpy-and-copy-within.md)) |
 | 後続 | – |
-| 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../_features/C16-vec-extend-from-within-and-word-push.md) |
+| 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../_features/C16-vec-extend-from-within-and-word-push.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較・ARM64 逆アセンブルから起票） |
 | 承認 | 不要（観測される配列要素値・確保失敗トラップ・F13 アロケーター統計の契約を一切変えない内部下降最適化） |

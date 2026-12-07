@@ -6,7 +6,7 @@
 | 分類 | 実行速度（既定 `wasm32`・短入力スカラー検証の分岐レス ILP 化、および混在 UTF-8 での SIMD 永久離脱の解消） |
 | 優先度 | P1（混在多言語テキストで 1 ブロック目から SIMD が脱落していた構造的ボトルネックと、既定 WASM・短入力のスカラー検証コストを同時に解消する） |
 | 規模 | M |
-| 依存 | [PR05](_completed/PR05-utf-simd.md), ([D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md)) |
+| 依存 | [PR05](_completed/PR05-utf-simd.md), ([D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md)) |
 | 後続 | ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)), ([D32](../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md)) |
 | 関連 | [PM03](_completed/PM03-compact-strings.md), [F08](../_features/_completed/F08-wide-simd-multiversioning.md) |
 | 状態 | todo |
@@ -23,7 +23,7 @@
 1. **スカラー検証経路への 32-bit Shift-DFA（＋ASCII 8B SWAR）の導入**: 既定の `wasm32`（D-18 により `v128` 不使用）、ネイティブの `< 32` B 短入力経路、および SIMD 端数検証から不要な `i32` コードポイント復元と文字単位条件分岐を除き、1 KiB 定数表と 1 シフト遷移・`SYNC` 状態 2 ストリーム並列による分岐レス検証へ置き換える。
 2. **SIMD 検証・変換における窓境界跨ぎでの永久スカラー脱落の解消**: 16/32B 窓の末尾 1〜3 バイトにマルチバイト文字の先頭バイトが掛かった場合にループ全体から `break` していた挙動を改め、混在 UTF-8 テキスト（日本語＋ASCII・絵文字混在など）の全文にわたって SIMD スループットを維持する。
 
-※ `Utf8String.as_bytes`・`is_valid`・`from_slice` の新設、`Utf8String.from_bytes` の `@tz.string.validate_utf8` 共通化、および `std/Utf8String.tz` 内の二重検証除去は既存の [D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md) が担うため、本チケットには含めない（D19 が共通化した `@tz.string.validate_utf8` 自体も本チケットでそのまま高速化される）。
+※ `Utf8String.as_bytes`・`is_valid`・`from_slice` の新設、`Utf8String.from_bytes` の `@tz.string.validate_utf8` 共通化、および `std/Utf8String.tz` 内の二重検証除去は既存の [D19](../_features/_completed/D19-utf8string-zero-copy-bytes-and-validation.md) が担うため、本チケットには含めない（D19 が共通化した `@tz.string.validate_utf8` 自体も本チケットでそのまま高速化される）。
 
 ## 現状
 

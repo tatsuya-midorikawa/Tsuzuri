@@ -174,6 +174,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A50 | [整数基底の型安全なビットパック値型（`packed record`）](A50-bit-packed-integer-records.md) | P3 | M | D04, A07, (D23) | todo |
 | A51 | [配列・排他スライス・固定長配列の要素単位排他借用（`Array.at_mut`・`Array.try_at_mut` および `ref mut arr[i]`）](A51-array-element-exclusive-borrow-and-at-mut.md) | P1 | M | C08, A31, A39, (A41) | todo |
 | A52 | [同期・非エスケープコールバック引数（`Array.update`・`Mutex.with_lock` 等）における排他借用 `ref mut` 捕捉の解禁](A52-scoped-callback-exclusive-borrow-capture.md) | P2 | L | A13, A31, TZ06, (PR27) | todo |
+| A53 | [入口のコード（トップレベル）で使い終えた排他スライスの借用が、結果の値まで生き続ける誤検出（`E1014`）](A53-top-level-view-borrow-outlives-last-use.md) | P2 | S〜M | A17, A31 | todo |
 
 ### B. エラー処理・制御
 
@@ -191,7 +192,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B10 | [トラップのバックトレースとクラッシュレポート、純粋関数の失敗の閉じ込め（`Domain`）](_completed/B10-trap-backtrace-and-domains.md) | P2 | XL | E14, (A19) | done（全 Phase） |
 | B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
 | B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | todo |
-| B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | todo |
+| B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](_completed/B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | done（2026-12-07。std の `deriving` で `Eq`・`Ord`・`Display`・`Hash` と `Maybe` の `Default` を提供） |
 | B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
 | B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |
 | B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | todo |
@@ -213,8 +214,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C10 | [共有所有と循環構造（Arena・Handle・Rc／Arc）](_completed/C10-shared-ownership.md) | P2 | XL | C02, (B07), (F10) | done |
 | C11 | [多次元配列と数値カーネル](_completed/C11-multidimensional-arrays.md) | P3 | L | A16, F02, F04, (C08), (F08) | done（Phase 1・2） |
 | C12 | [`Map`／`Set` の更新を対数時間に近づける（チャンク化したソート配列）](_completed/C12-ordered-map-set-chunked.md) | P1 | M | – | done（Phase 1・2、2026-10-23） |
-| C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | todo |
-| C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | todo |
+| C13 | [`Array.blit`・`Array.fill` の `memcpy`/`memset` 直接下降と同一配列内コピー `Array.copy_within`](_completed/C13-array-bulk-memcpy-and-copy-within.md) | P1 | M | C04, C08 | done（2026-12-07。平たい `Copy` 型の `blit`・`copy_within`・`fill` を `llvm.memcpy`・`memmove`・`memset` へ直接下降、`Array.copy_within` を追加） |
+| C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](_completed/C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | done（2026-12-07。`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`、`add_range`・`insert_range` の一時配列の除去） |
 | C15 | [レコード生成式・レコードパターンにおける同名フィールド省略記法（Field Punning）](C15-record-field-punning.md) | P2 | S | A01, C05, (NS04) | todo |
 | C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | todo |
 | C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | todo |
@@ -244,8 +245,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D15 | [10進固定小数点プリミティブ型（`fix64<S>`・`fix128<S>`）](_completed/D15-fixed-point-decimal-primitives.md) | P1 | XL | A16, A23, D01, NC19, NC20, (D16) | done（2026-11-30。Phase 1・2 完遂。`fix64<S>`／`fix128<S>`・`std/Fixed.tz`・27 組み込み関数・整数スカラー OEI・`const def`・`Json`・`Monoids`・`TensorElement`・SIMD 自動ベクトル化と 9 サンプル計測を確認） |
 | D16 | [固定幅有理数プリミティブ型（`r64`・`r128` と遅延約分）](_completed/D16-rational-primitives.md) | P2 | XL | A23, D01, NC01, NC19, NC20, (D15) | done（2026-11-30。Phase 1・2 完遂。`r64`／`r128`・遅延約分インライン高速経路＋Stein 法 Binary GCD・`std/Rational.tz`・19 公開組み込み関数・整数スカラー OEI・D15 相互 `as` キャスト・`const def`・`Json`・`Monoids`・9 サンプル計測を確認） |
 | D17 | [`d32`／`d64` の BID 10進浮動小数点専用ファストパス](_completed/D17-decimal-bid-fast-path.md) | P1 | L | D03, D05 | done（2026-11-30。Phase 1〜3 完遂。`@tz_bid32_*`・`@tz_bid64_*` 値渡し高速経路と同 quantum インライン展開、`tz_soft_*` と 500 万件超で 100% ビット一致、100 万要素同 quantum 総和 120.3x 高速化） |
-| D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | todo |
-| D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | todo |
+| D18 | [バイト列の非整列ワード読み書き組み込み（`Bytes.load_u{16,32,64}_{le,be}`・`store_*`）](_completed/D18-unaligned-byte-word-load-store.md) | P1 | M | C08, D04 | done（2026-12-07。組み込みだけのモジュール `Bytes`。1 回の境界検査と `align 1` の 1 回の読み書き） |
+| D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | done（2026-12-07。`Utf8String.as_bytes`・`is_valid`・`from_slice`、検証器を PR05 の 1 つに統一） |
 | D20 | [バイトスライス直結のゼロ確保 ASCII 整数パース・フォーマット API（`[ubyte]` 版 `atoi` / `itoa`）](D20-ascii-integer-byte-parse-and-format.md) | P2 | M | D01, C08, (PR04) | todo |
 | D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | todo |
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | todo |
@@ -311,9 +312,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | F14 | [構造的な性能表明（確保数のテスト用 API と `bench` の確保数）](_completed/F14-structural-performance-assertions.md) | P1 | L | F13, G18 | done（Phase 1・2・3） |
 | F15 | [逐次と同一の結果を保証するデータ並列（`Monoid` の還元・純粋性・提案だけの自動化）](_completed/F15-sequential-equivalent-data-parallel.md) | P3 | L | (A19), (G22), (G26) | done（全 Phase。`--report parallel` と KG の facts の `parallel`） |
 | F16 | [LLVM が展開できないループに展開ヒント `llvm.loop.unroll.enable` が付き、`build`・`run` で Clang が `loop not unrolled` の警告を出す](_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md) | P3 | M | – | done（計測の結果、ヒントを表引きの整数リダクションの `for` にだけ残した（D1 の (b)）。`while`・自己末尾呼び出し・配列を読む本体・算術だけのリダクションには付けない。LLVM が展開しない構成（`--overflow-report`、PGO、`--lto thin`、bitcode）でも付けず、インライン化の後にしか分からない残りにだけ Clang の `-Wno-pass-failed` を渡す。`match_dispatch` の時間は変わらない） |
-| F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | todo |
+| F17 | [配列キャッシュプリフェッチヒント組み込み（`Array.prefetch_read`・`Array.prefetch_write`）](_completed/F17-array-cache-prefetch-hints.md) | P1 | S | C03, C08 | done（2026-12-07。範囲内のときだけ `llvm.prefetch`。WASM と `--backend fast` では何も出力しない） |
 | F18 | [インライン・コールド経路制御属性（`@inline`・`@inline(never)`・`@cold`）](F18-inline-and-cold-attributes.md) | P2 | S | A20 | todo |
-| F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | todo |
+| F19 | [`Simd` マスクのビットマスク抽出（`Simd.to_bitmask`）・`any`/`all` のベクトルリダクション下降・`Simd.load`/`store` 境界検査除去](_completed/F19-simd-bitmask-reduction-and-bounds.md) | P1 | M | F04, F12, (PR10) | done（2026-12-07。`Simd.to_bitmask`、`any`/`all` の `vector.reduce`、PR10 の解析による `Simd.load`/`store` の境界検査の除去） |
 | F20 | [`Simd` の整数飽和加減算・レーン単位 `min`/`max`・16 バイトテーブル参照 `Simd.swizzle`](F20-simd-saturating-minmax-and-swizzle.md) | P2 | M | F04, F03, (F08), (F19) | todo |
 | F21 | [x86-64 `@cpu` マルチバージョニングへの `BMI1/BMI2/LZCNT/POPCNT` 追加と `win32-x64` ディスパッチ解禁](F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md) | P1 | M | F05, F08, G10 | todo |
 | F22 | [共有コンテキスト付きゼロコピー並列構築 `Parallel.init_with` とワーカー単位状態再利用 `Parallel.init_with_worker`](F22-parallel-init-with-shared-and-worker-state.md) | P2 | M | F01, F02, C03, A31 | todo |

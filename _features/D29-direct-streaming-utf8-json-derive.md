@@ -5,7 +5,7 @@
 | ID | D29 |
 | 優先度 | P1（75 行の手書き JSON パーサを `deriving (Encode, Decode)` の 2 行に縮めつつ、JSON API の直列化・復元速度を 5〜15 倍引き上げて Rust `serde_json` を凌駕する） |
 | 規模 | L |
-| 依存 | [D08](_completed/D08-json-serialization.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), ([C14](C14-vec-bulk-extend-and-slice-views.md)), ([D20](D20-ascii-integer-byte-parse-and-format.md)) |
+| 依存 | [D08](_completed/D08-json-serialization.md), [D28](D28-json-zero-alloc-byte-pull-reader-and-dup-key-fastpath.md), ([C14](_completed/C14-vec-bulk-extend-and-slice-views.md)), ([D20](D20-ascii-integer-byte-parse-and-format.md)) |
 | 後続 | – |
 | 関連 | [A07](_completed/A07-deriving.md), [A26](_completed/A26-anonymous-union-classes.md), [PR28](../_perfs/PR28-string-and-byte-literal-match-word-trie-lowering.md) |
 | 状態 | todo |

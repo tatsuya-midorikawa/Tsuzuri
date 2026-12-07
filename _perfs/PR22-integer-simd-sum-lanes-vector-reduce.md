@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [F04](../_features/_completed/F04-portable-simd-types.md), [F03](../_features/_completed/F03-wasm-simd128.md), ([F08](../_features/_completed/F08-wide-simd-multiversioning.md)), ([D05](../_features/_completed/D05-fma-ordered-reductions.md)) |
 | 後続 | – |
-| 関連 | [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) |
+| 関連 | [F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現エンジンの ARM64 逆アセンブル検証と `src/llvm_simd.rs` 調査から起票） |
 | 承認 | 不要（整数モジュロ加算の結合律により観測される値・オーバーフロー挙動・評価順序の意味論を 1 bit も変えない内部下降最適化） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[F19](../_features/F19-simd-bitmask-reduction-and-bounds.md)（`Simd.any`・`Simd.all` の `@llvm.vector.reduce.or`/`and` 化）では対象外となっている **`Simd.sum_lanes`（`SimdSum`）の整数ベクトル経路**を `@llvm.vector.reduce.add.<ty>` へ置き換え、浮動小数点ベクトルの厳密な左結合丸め順序を 100% 維持したまま、整数ベクトルの水平和をハードウェアの水平加算命令（ARM64 `addv`、x86 `psadbw`/`phaddd` 等）へ最短命令数で下降させる。
+[F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md)（`Simd.any`・`Simd.all` の `@llvm.vector.reduce.or`/`and` 化）では対象外となっている **`Simd.sum_lanes`（`SimdSum`）の整数ベクトル経路**を `@llvm.vector.reduce.add.<ty>` へ置き換え、浮動小数点ベクトルの厳密な左結合丸め順序を 100% 維持したまま、整数ベクトルの水平和をハードウェアの水平加算命令（ARM64 `addv`、x86 `psadbw`/`phaddd` 等）へ最短命令数で下降させる。
 
 ## 現状
 

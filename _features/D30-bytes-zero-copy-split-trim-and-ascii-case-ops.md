@@ -5,18 +5,18 @@
 | ID | D30 |
 | 優先度 | P2（HTTP リクエスト行・ヘッダ名・クエリ文字列解析の 80〜120 SLOC の手書きバイトスライスループを 1 行のゼロコピー標準呼び出しに置き換える） |
 | 規模 | S |
-| 依存 | [C03](_completed/C03-slices.md), [D18](D18-unaligned-byte-word-load-store.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
+| 依存 | [C03](_completed/C03-slices.md), [D18](_completed/D18-unaligned-byte-word-load-store.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
 | 後続 | – |
-| 関連 | [D02](_completed/D02-string-library.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md), [PR12](../_perfs/PR12-flat-array-slice-memcpy-and-memcmp.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
+| 関連 | [D02](_completed/D02-string-library.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), [PR12](../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C19](C19-zero-alloc-value-iterator-protocol.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の `Http.tz` リクエスト・ヘッダ・クエリ解析におけるバイト列操作ボイラープレートの分析から起票） |
 | 承認 | 要確認（`Bytes` モジュール内の関数名と D-59 最終引数命名規約の確定） |
 | 改善する劣位 | [D25](D25-simd-byte-search-memchr-memmem.md) はインデックス `Maybe<i64>` を返す検索のみを扱っており、`String` / `Utf8String` にある `starts_with`・`ends_with`・`trim` のような高水準操作や、`split_once`・大文字小文字無視の ASCII 等値比較（HTTP ヘッダ名照合）が `[ubyte]` スライスに存在しない |
-| 主な影響ファイル | `std/Bytes.tz`（[D18](D18-unaligned-byte-word-load-store.md)）, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `tests/strings.rs`, `docs/language.md`, `docs/architecture.md` |
+| 主な影響ファイル | `std/Bytes.tz`（[D18](_completed/D18-unaligned-byte-word-load-store.md)）, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `tests/strings.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
-[D18](D18-unaligned-byte-word-load-store.md) と [D25](D25-simd-byte-search-memchr-memmem.md) で整備される `Bytes` モジュールの上に、**ヒープ確保ゼロ・コピーゼロ（元の `ref [ubyte]` の借用寿命をそのまま引き継ぐ部分スライス返却）・トラップゼロ** の高水準スライス操作と、HTTP / MIME / DNS 等のネットワークプロトコルで必須となる **SWAR / SIMD 大文字小文字無視 ASCII 比較** を提供する。
+[D18](_completed/D18-unaligned-byte-word-load-store.md) と [D25](D25-simd-byte-search-memchr-memmem.md) で整備される `Bytes` モジュールの上に、**ヒープ確保ゼロ・コピーゼロ（元の `ref [ubyte]` の借用寿命をそのまま引き継ぐ部分スライス返却）・トラップゼロ** の高水準スライス操作と、HTTP / MIME / DNS 等のネットワークプロトコルで必須となる **SWAR / SIMD 大文字小文字無視 ASCII 比較** を提供する。
 
 ## 現状
 

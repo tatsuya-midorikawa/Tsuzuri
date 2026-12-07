@@ -1491,6 +1491,60 @@ for trial in 1 2 3; do
 done
 ```
 
+### 長さの非負の事実（PR09）
+
+PR09 は、配列・スライス・リスト・`Vec`・文字列の長さの語が負でない事実を `llvm.assume` で LLVM へ伝えます（内部関数の記述子の引数・`.length`・`Vec.length`）。前後のコンパイラは同じ木からソースだけを戻して `--release` で作り、Apple M1 Max・Apple Clang 21 で計測しました。計測中は同じ機械で別の作業が動いていた（load average 70〜115）ので、交互に実行した標本の最小値で比べます。
+
+```sh
+./target/release/tsuzuri build benchmarks/length_facts --emit header -o m.h
+./target/release/tsuzuri build benchmarks/length_facts --emit object -O3 -o m.o
+clang -O2 -I. benchmarks/length_facts/bench.c m.o -o bench && ./bench 16
+```
+
+| 計測 | PR09 の前 | PR09 の後 |
+| --- | --- | --- |
+| `benchmarks/length_facts` native `-O3`（12 標本の最小／中央値） | 124.5 ／ 126.3 ms | 99.5 ／ 100.8 ms |
+| 同 wasm32 `-O3`（Node.js 20、7 回の最小） | 156.1 ms | 126.0 ms |
+| 最適化後の IR の `call void @llvm.trap`（native） | 24 | 15 |
+| AArch64 の `ldrb` ／ レジスター添字の `ldr w` ／ `brk` | 16 ／ 0 ／ 3 | 10 ／ 12 ／ 2 |
+| `__TEXT`（native `-O3`） ／ `.wasm` | 984 ／ 4,284 バイト | 1,416 ／ 3,986 バイト |
+
+`benchmarks/length_facts` は DEFLATE の `longest_match` の形の hash chain の探索です（1 MiB のテキスト風の入力、候補 16 個まで、チェックサム 5,333,007 は前後で同じ）。各候補を `pos >= 0 && pos <= data.length - 4` で守った 4 バイトの語として比べ、長さについての `assert` は書いていません。検査の出口が減ったループを LLVM が展開・複製するので、native のコードは大きくなります。
+`benchmarks/bounds_shapes` の `-O3` の asm はラベル名を除いて前後で同じでした（公開の入口が長さを検査済みで、事実は何も足しません）。`benchmarks/control`（`run-control.mjs --baseline`、15 標本の中央値）の 16 種目の比（前／後）は 0.988〜1.011 で雑音の範囲で、その `-O3` の object も同じ大きさです。
+`-O0` の object の `__TEXT` は `benchmarks/length_facts`・`bounds_shapes`・`control`・`apps` のすべてで前後同じでした（コード生成は `llvm.assume` もその `icmp` も出力しません）。`--emit llvm` の IR は `benchmarks/apps` で +1.1%、`tests/fixtures/array_bulk` で +2.7%、生成した 200 モジュールで +0.06% 増えます。ビルドの CPU 時間（user + sys、5 回の中央値）に差はありませんでした（200 モジュール `-O0` 2.21 → 2.17 s、`apps` `-O0` 0.32 → 0.32 s、`-O3` 0.61 → 0.62 s）。
+`-O1` では検査は残り、`-O2` 以上で消えます。wasm32 では `ref Vec` の読み出しの検査が残ります（[PR31](../_perfs/PR31-wasm32-padded-descriptor-reloads.md)）。x86_64 は未計測です。
+
+### assert・マスク・配列フィールドの境界検査除去（PR10）
+
+`benchmarks/table_lookup` は DEFLATE の圧縮器と復号器の形の表引きです。4 MiB の乱数のバイト列について、`compress` は `ref mut` のレコードの 2 つの配列フィールドへ、バイトの計数（`freqs[b]`、`ubyte` の添字）と 15 bit のローリングハッシュの挿入（`heads[((hash <<< 5) ^^^ b) & 0x7FFF]`）を書き、ほかのフィールドも毎回更新します。`decode` は、ホストが渡す 4096 要素の表を、`assert (mask >= 0 && mask < table.length)` で守った `mask` でマスクした添字（`table[(bits & (mask as i64u)) as i64]`）で引きます。どの添字も PR10 の証明で範囲内になります。`compress`・`decode` を IR で `noinline` にして（`tz_run` へ inline すると状態の欄がレジスターに載り、LLVM が `compress` の検査を自分で消すため）、`bench.c` の使い方のとおりに測りました（Apple M1 Max、Apple Clang 21、`--release` のコンパイラ、前は PR09 の木、交互に 10 標本）。
+
+| 計測 | PR10 の前 | PR10 の後 | 差 |
+| --- | --- | --- | --- |
+| native `-O3` 最小 | 9.291 ms | 9.146 ms | −1.6% |
+| native `-O3` 中央値 | 9.379 ms | 9.211 ms | −1.8% |
+| wasm32 `-O3`（ドライバーの `.wasm`、inline された形、Node.js 20）最小 | 11.783 ms | 11.589 ms | −1.6% |
+| 同 中央値 | 12.049 ms | 12.036 ms | 雑音の範囲 |
+
+Clang `-O3` の後の IR の検査の分岐（`llvm.trap` の塊への `br i1`、`assert` の項を含む）は、native で `compress` 3 → 2・`decode` 2 → 1、wasm32 で `compress` 6 → 2・`decode` 2 → 1 です（残りは `assert`）。AArch64 では `compress` のループの `freqs[b]` の `cmp`＋`b.hi` が消え、LLVM がループを 4 回展開します（命令数 55 → 140）。速度の差が小さいのは、ループが `heads`（256 KiB）の不規則な読み書きと `freqs[b]` の読み・足し・書きの依存で律速され、予測の当たる検査の分岐がもともと安かったためです。`benchmarks/bounds_shapes`・`control`・`length_facts` は `-O0`・`-O3` の object と IR が前後で同じ、`benchmarks/apps` は IR の `llvm.trap` が 274 → 272 で `-O3` の `__text` は同じでした。ビルドの CPU 時間（`apps` の `-O0`）は中央値 0.28 s で変わりません。計測中の load average は 90〜155 で、x86_64 は未計測です。
+
+### 平たい配列の複写と比較（PR12）
+
+PR12 は、平たい `Copy` 要素の配列の複写（スライスの `deref`・`Array.append`・`Array.concat`・`Vec.clone`）を `llvm.memcpy` へ、native の整数配列の `==`・`!=` と `i8u` の配列の大小比較を `memcmp` へ下降します。同じプログラムを、このトレインの前（2026-12-06）の `--release` のコンパイラと、PR12 を含む `--release` のコンパイラで作り、`tsuzuri bench --samples 11` の中央値で比べました（Apple M1 Max、Homebrew Clang 23.1.1、同じ機械で別の作業が動いていた）。比較の行は、各回の前に `Bench.consume 0` でメモリーの障壁を置きます（障壁がないと、LLVM は読むだけの `memcmp` を計測のループの外へ出しますが、前の要素のループは出せません）。
+
+| 計測 | `-O0` 前 | `-O0` 後 | `-O3` 前 | `-O3` 後 |
+| --- | ---: | ---: | ---: | ---: |
+| スライスの `deref`、`ubyte`、64 要素 | 140.5 ns | 34.7 ns | 24.5 ns | 25.1 ns |
+| スライスの `deref`、`ubyte`、65,536 要素 | 89.93 µs | 1.33 µs | 1.36 µs | 1.34 µs |
+| スライスの `deref`、`i64`、65,536 要素 | 94.23 µs | 9.38 µs | 9.52 µs | 9.24 µs |
+| `Array.append`、`ubyte`、32,768 ＋ 32,768 要素 | 256.44 µs | 1.29 µs | 27.13 µs | 1.29 µs |
+| `Array.concat`、`ubyte`、4 × 16,384 要素 | 98.60 µs | 1.32 µs | 1.25 µs | 1.28 µs |
+| `==`、`ubyte`、64 要素（等しい） | 237.1 ns | 10.9 ns | 34.7 ns | 3.0 ns |
+| `==`、`ubyte`、65,536 要素（等しい） | 249.43 µs | 2.06 µs | 29.82 µs | 1.77 µs |
+| `<`、`ubyte`、65,536 要素（最後の要素で決まる） | 244.31 µs | 1.79 µs | 21.51 µs | 1.77 µs |
+| `==`、`i64`、65,536 要素（等しい） | 245.86 µs | 15.83 µs | 30.93 µs | 13.98 µs |
+
+`-O3` の `deref` と `concat` に差がないのは、LLVM の LoopIdiomRecognize が前のループを既に `memcpy` にしていたためです。Clang `-O3` の後の IR では、`Array.append` が 2 回の `memcpy`、各比較が 1 回の `memcmp`（Linux のターゲットでは、結果を 0 とだけ比べる等値の比較を LLVM が `bcmp` にします）になります。wasm32 は `memory.copy` を使い、`memcmp` は呼びません（WebAssembly のモジュールは C のライブラリをリンクしないので、比較は要素のループのままです）。
+
 ## スタックとフレームの大きさ
 
 PM09（2026-10-20）。関数のフレームを小さくする施策（スタックに置く配列とリストのリテラルの領域への寿命の印、関数ごとの合計の上限）と、同じ再帰グループへの末尾呼び出しの保証（`musttail`、WASM は `--wasm-feature tail-call`）を測りました。

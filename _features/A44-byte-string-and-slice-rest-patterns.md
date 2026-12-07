@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [A03](_completed/A03-match-exhaustiveness.md), [C03](_completed/C03-slices.md), ([D06](_completed/D06-compile-time-constants.md)) |
 | 後続 | – |
-| 関連 | [PR12](../_perfs/PR12-flat-array-slice-memcpy-and-memcmp.md), [D19](D19-utf8string-zero-copy-bytes-and-validation.md) |
+| 関連 | [PR12](../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC・IR 比較検証から起票） |
 | 承認 | 要確認（スライス残りパターンの構文 `..rest` / `..` と束縛型 `ref ['a]`、および `"..."B` の借用文脈での静的スライス化の確定） |

@@ -7,8 +7,8 @@
 | 優先度 | P1（言語仕様・API を変えずに既存の全コードの生成命令を改善できる） |
 | 規模 | S |
 | 依存 | [PR01](PR01-ownership-facts.md), [F12](../../_features/_completed/F12-bounds-check-elimination.md) |
-| 後続 | [PR10](../PR10-bounds-check-assert-mask-and-field-length.md), [PR31](../PR31-wasm32-padded-descriptor-reloads.md) |
-| 関連 | [PR02](PR02-integer-ranges.md), [D18](../../_features/D18-unaligned-byte-word-load-store.md) |
+| 後続 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md), [PR31](../PR31-wasm32-padded-descriptor-reloads.md) |
+| 関連 | [PR02](PR02-integer-ranges.md), [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証・ARM64 逆アセンブルから起票） |
 | 承認 | 不要（意味論・トラップ・ABI を変えない内部 LLVM IR の事実付与） |

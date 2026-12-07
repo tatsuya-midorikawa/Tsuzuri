@@ -5,9 +5,9 @@
 | ID | D28 |
 | 優先度 | P1（HTTP クエリ・SSE シグナル・JSON-RPC 等のリクエストごとの JSON 読み取りで発生する数十回のヒープ確保と $O(k^2)$ 重複検査を解消する） |
 | 規模 | M |
-| 依存 | [D08](_completed/D08-json-serialization.md), [C03](_completed/C03-slices.md), [A13](_completed/A13-exclusive-borrow-fields.md), ([D19](D19-utf8string-zero-copy-bytes-and-validation.md)), ([D20](D20-ascii-integer-byte-parse-and-format.md)) |
+| 依存 | [D08](_completed/D08-json-serialization.md), [C03](_completed/C03-slices.md), [A13](_completed/A13-exclusive-borrow-fields.md), ([D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md)), ([D20](D20-ascii-integer-byte-parse-and-format.md)) |
 | 後続 | ([D29](D29-direct-streaming-utf8-json-derive.md)) |
-| 関連 | [C14](C14-vec-bulk-extend-and-slice-views.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
+| 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D25](D25-simd-byte-search-memchr-memmem.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roux-webserver` の `/sse` Datastar JSON シグナル解析における `std/Json.reader` のヒープ確保調査と `std/Json.tz` 精査から起票） |
 | 承認 | 要確認（新規ゼロ確保プル API のシグネチャと既存 `Json.reader` / `Json.next` との互換維持方針の確定） |

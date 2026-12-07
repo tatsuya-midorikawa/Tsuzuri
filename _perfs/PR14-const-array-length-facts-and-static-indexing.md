@@ -6,9 +6,9 @@
 | 分類 | 実行速度（定数ルックアップテーブルの境界検査除去・間接参照削減） |
 | 優先度 | P2（ハッシュ・圧縮・暗号・文字分類・数値近似など `const` テーブルを引く全ホットループに効く） |
 | 規模 | S |
-| 依存 | [D06](../_features/_completed/D06-compile-time-constants.md), [D11](../_features/_completed/D11-const-evaluation.md), [F12](../_features/_completed/F12-bounds-check-elimination.md), ([PR10](PR10-bounds-check-assert-mask-and-field-length.md)) |
+| 依存 | [D06](../_features/_completed/D06-compile-time-constants.md), [D11](../_features/_completed/D11-const-evaluation.md), [F12](../_features/_completed/F12-bounds-check-elimination.md), ([PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)) |
 | 後続 | – |
-| 関連 | [PR02](_completed/PR02-integer-ranges.md), [PR09](PR09-collection-length-nonnegative-facts.md), [PB07](_completed/PB07-incremental-codegen.md) |
+| 関連 | [PR02](_completed/PR02-integer-ranges.md), [PR09](_completed/PR09-collection-length-nonnegative-facts.md), [PB07](_completed/PB07-incremental-codegen.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `DeflateTables` 逆アセンブルと `src/ranges.rs` 調査から起票） |
 | 承認 | 不要（範囲外トラップの位置と有無を変えず、静的に確定済みの `const` 長さを証明器と emitter に渡す内部最適化） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-コンパイル時に要素数が確定しているトップレベル `const` 配列（および `const` 文字列）の長さ情報を `src/ranges.rs` の境界検査証明器と LLVM IR 生成器に伝達し、[PR10](PR10-bounds-check-assert-mask-and-field-length.md) のマスク・区間証明と組み合わせて定数テーブル引きを境界検査ゼロ・静的グローバルへの直接 1 命令ロードへ下降させる。
+コンパイル時に要素数が確定しているトップレベル `const` 配列（および `const` 文字列）の長さ情報を `src/ranges.rs` の境界検査証明器と LLVM IR 生成器に伝達し、[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) のマスク・区間証明と組み合わせて定数テーブル引きを境界検査ゼロ・静的グローバルへの直接 1 命令ロードへ下降させる。
 
 ## 現状
 
@@ -32,7 +32,7 @@
   - `CheckedModule`（またはコンパイル時定数評価結果）から、不変のトップレベル `const` 宣言 `id` ごとの確定要素数 `u64`（`[T]`・`string`・`utf8string`、およびレコード定数の不変配列フィールド）を `ranges.rs` から O(1) で引けるようにする。
 - **2. `RangeFacts` での定数テーブル境界証明**:
   - `array` 式がトップレベル `const` 配列（またはそれを不変 `let` に束縛したローカル）を指す場合、その確定長 `N` を `RangeFacts` の既知長として扱う。
-  - これにより、`for i in 0..<N` ループ、定数添字 `Table[42]`、および [PR10](PR10-bounds-check-assert-mask-and-field-length.md) のマスク添字 `Table[x & 255]`・`ubyte as i64` 添字のすべてで `0 <= index < N` がフロントエンド段階で証明され、`@no_trap` 検査でもトラップなしと判定される。
+  - これにより、`for i in 0..<N` ループ、定数添字 `Table[42]`、および [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) のマスク添字 `Table[x & 255]`・`ubyte as i64` 添字のすべてで `0 <= index < N` がフロントエンド段階で証明され、`@no_trap` 検査でもトラップなしと判定される。
 - **3. 静的配列データへの直接 GEP ロード**:
   - 添字アクセス `const_array[index]` において、`const_array` が直接トップレベル `const` 配列を指し、かつ要素型が借用解決済みの読み取りである場合、`%tz.array` 構造体を構築・`extractvalue` する中間 IR を省き、確定長 `N`（範囲未証明時は定数 `N` との `icmp ult`）と静的データ本体 `@tz.static.data.*` への直接 `getelementptr inbounds` を出力する（PB07 分割ユニットを跨ぐ参照ではユニットキャッシュ独立性を壊さない範囲で定数長比較または `available_externally` 定数を用いる）。
 

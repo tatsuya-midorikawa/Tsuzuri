@@ -6,9 +6,9 @@
 | 分類 | 実行速度（フロントエンド境界検査除去・可変長ストリーム走査ループ） |
 | 優先度 | P1（圧縮・伸長・字句解析・バイナリプロトコルの高速内側ループから残存境界検査を一括消去する） |
 | 規模 | M |
-| 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), ([PR09](PR09-collection-length-nonnegative-facts.md)), ([PR10](PR10-bounds-check-assert-mask-and-field-length.md)) |
+| 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), ([PR09](_completed/PR09-collection-length-nonnegative-facts.md)), ([PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)) |
 | 後続 | – |
-| 関連 | [D18](../_features/D18-unaligned-byte-word-load-store.md), [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) |
+| 関連 | [D18](../_features/_completed/D18-unaligned-byte-word-load-store.md), [F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の高速ループ逆アセンブルと `src/ranges.rs` の条件認識調査から起票） |
 | 承認 | 不要（範囲外トラップの有無・位置・評価順序を一切変えない健全な線形マージン証明の追加） |
@@ -39,8 +39,8 @@
 - **2. 定数オフセット・マルチバイト幅アクセスの証明**:
   - `slack(pos, xs) >= K` かつ `pos >= 0` が有効な地点で、添字式 `pos` または `pos + d`（`d >= 0` の定数）に対する幅 `W` 要素のアクセス：
     - 通常の要素添字 `xs[pos + d]`: `W = 1`
-    - [D18](../_features/D18-unaligned-byte-word-load-store.md) の `Bytes.load_u{16,32,64}_*` / `store_*`: `W = 2, 4, 8`
-    - [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) の `Simd.load` / `Simd.store`: `W = lanes`（`16` または `32` 等）
+    - [D18](../_features/_completed/D18-unaligned-byte-word-load-store.md) の `Bytes.load_u{16,32,64}_*` / `store_*`: `W = 2, 4, 8`
+    - [F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md) の `Simd.load` / `Simd.store`: `W = lanes`（`16` または `32` 等）
     - スライス切り出し `xs[pos + d1 ..< pos + d2]`（`0 <= d1 <= d2 <= K`）
     において **`d + W <= K`**（符号なし加算でオーバーフローなし）ならば、範囲内であることが 100% 証明されるため `BoundsCheck` ガードを省略する。
 - **3. 無効化規則（健全性の核心）**:

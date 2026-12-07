@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C04](C04-bulk-array-api.md), [C08](C08-mutable-slices.md) |
 | 後続 | – |
-| 関連 | [D18](../D18-unaligned-byte-word-load-store.md), [PR09](../../_perfs/PR09-collection-length-nonnegative-facts.md) |
+| 関連 | [D18](D18-unaligned-byte-word-load-store.md), [PR09](../../_perfs/_completed/PR09-collection-length-nonnegative-facts.md) |
 | 状態 | done |
 | 起票 | 2026-12-06（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較検証から起票） |
 | 承認 | 委任で決定（2026-12-07。`Array.copy_within` の引数順は `source_index target_index count values`、LZ77 向けの重複繰り返しコピーは含めない。「実装と検証」の決定 1〜7） |
@@ -37,7 +37,7 @@
     - 境界検査: `count >= 0 && source_index >= 0 && target_index >= 0 && source_index <= values.length - count && target_index <= values.length - count`（違反は `TrapKind::BoundsCheck`）。
     - 重なり（`source_index < target_index < source_index + count` 等）があっても `memmove` と同一の意味（元区間 `[source_index, source_index + count)` のスナップショットを `[target_index, target_index + count)` へ書き込む）を保証する。
     - 平たい `Copy` 型は `@llvm.memmove` へ直接下降し、非平たい `Copy` 型は重なり方向に応じて昇順／降順で複製・旧要素解放を行う。
-- （任意検討・着手時に判断）LZ77 系の「書き込みながら先頭を繰り返す重複コピー」（`target_index > source_index` で前から 1 バイトずつ書いた結果と等価）は、`memmove` と意味論が異なるため `copy_within` に混ぜず、必要なら別名（例: `Bytes.copy_overlapping`）として [D18](../D18-unaligned-byte-word-load-store.md) 側で検討する。→ 含めない（委任で決定。「実装と検証」の決定 6）。
+- （任意検討・着手時に判断）LZ77 系の「書き込みながら先頭を繰り返す重複コピー」（`target_index > source_index` で前から 1 バイトずつ書いた結果と等価）は、`memmove` と意味論が異なるため `copy_within` に混ぜず、必要なら別名（例: `Bytes.copy_overlapping`）として [D18](D18-unaligned-byte-word-load-store.md) 側で検討する。→ 含めない（委任で決定。「実装と検証」の決定 6）。
 
 ## 設計
 
@@ -80,7 +80,7 @@
 3. **組み込みは std の `Array` モジュールに閉じる（`E1022`）。** `bool` を返す契約は std の内部のもので、利用者は `Array.blit`・`fill`・`copy_within` を使えばよい（`Os.__*`・`Net.__*` などと同じ扱い）。
 4. **`copy_within` の範囲の違反は `BoundsCheck`、`blit`・`fill` は従来の `Assert`。** `copy_within` は仕様（案）のとおり組み込みの検査がそのまま範囲の検査になる。`blit`・`fill` は既存の振る舞い（`assertion failed`）を変えない。組み込みは呼び出し元の検査に頼らず常に範囲を検査する（`blit`・`fill` では `assert` の後なので失敗しない）。
 5. **`fill` の値は `ref 'a` で組み込みへ渡す。** `own 'a` にすると、組み込みのあとでループも値を使うので、平たくない要素（`[i64]` など）では呼び出しごとに余分な複製と drop が 1 回増える。
-6. **LZ77 の重なりを繰り返す複写は含めない。** `memmove` と意味が異なり、同じ名前に混ぜると誤用を招く。必要なら [D18](../D18-unaligned-byte-word-load-store.md) 側で別の名前にする。
+6. **LZ77 の重なりを繰り返す複写は含めない。** `memmove` と意味が異なり、同じ名前に混ぜると誤用を招く。必要なら [D18](D18-unaligned-byte-word-load-store.md) 側で別の名前にする。
 7. **`fill` の `memset` は 1 バイトの要素と 0 のビットの数値だけ。** `bool`（LLVM の `i1`）・レコード・タプル・`i128` 以外の幅の整数などは格納のループにした（`i1` のメモリ上の表現をバイト値で書かないため。`-O2` 以上では LLVM のループイディオム認識が定数の値をさらに `memset` にできる）。
 
 ### 既存のテストの変更

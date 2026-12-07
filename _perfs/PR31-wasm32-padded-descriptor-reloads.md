@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [PR09](_completed/PR09-collection-length-nonnegative-facts.md) |
 | 後続 | – |
-| 関連 | [PR10](PR10-bounds-check-assert-mask-and-field-length.md), [PR03](_completed/PR03-zero-cost-abstractions.md) |
+| 関連 | [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR03](_completed/PR03-zero-cost-abstractions.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（PR09 の検証で、wasm32 の `ref Vec<ubyte>` の読み出しだけ `-O3` で境界検査が残ることから起票） |
 | 承認 | 不要（意味論・トラップ・ABI を変えない内部 LLVM IR の形の変更） |

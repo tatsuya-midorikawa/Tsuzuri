@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
-| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [C14](C14-vec-bulk-extend-and-slice-views.md) |
+| 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis デコーダの分割チャンク処理 SLOC 分析と `redis-rs` のバッファ I/O 調査から起票） |
 | 承認 | 要確認（モジュール名 `BufIo` または `Net`/`File` 別・型クラス抽象の有無、および上限サイズ超過時のエラー型の確定） |
@@ -22,7 +22,7 @@
 
 - `std/Net.tz` と `std/File.tz` はすべて生のシステムコール直結であり、Rust の `std::io::{BufReader, BufWriter}` や Go の `bufio.Reader` / `bufio.Writer` に相当するバッファ層が存在しない。
 - 今回の Redis クライアント実装では、TCP の `recv` が `\r` と `\n` の間や数値ヘッダの途中で分割された場合を正しく扱うためだけに、`Decoder.tz` の中に高速パスとは別の 1 バイト状態機械（`step_byte`・`ReadingLine`・`WantBulkCarriageReturn` 等、約 250 SLOC）を実装する必要があった。
-- `bufio.Reader` 相当のバッファ層が未消費データをバッファ先頭へ `copy_within`（[C13](C13-array-bulk-memcpy-and-copy-within.md)）して次チャンクを `read_into` してくれれば、大半のテキスト／バイナリプロトコルはバッファ上の連続スライス `peek` + `consume` だけで完結し、SLOC が 30〜45% 減る。
+- `bufio.Reader` 相当のバッファ層が未消費データをバッファ先頭へ `copy_within`（[C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)）して次チャンクを `read_into` してくれれば、大半のテキスト／バイナリプロトコルはバッファ上の連続スライス `peek` + `consume` だけで完結し、SLOC が 30〜45% 減る。
 - またパイプライン送信側でも、`BufWriter` があれば多数の小さなコマンドを 1 本の送信バッファへ直接書き込んで 1 回の `write_slice` でフラッシュでき、コマンドごとの中間 `[ubyte]` 配列確保が不要になる。
 
 ## 仕様（案）
@@ -45,7 +45,7 @@
 
 ## 設計
 
-1. [C13](C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
+1. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
 2. D-59（ハンドル先頭免除か対象末尾かを `MODULES` 表で明確化）および G34 の実行可能ドキュメント例を整備する。
 3. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 

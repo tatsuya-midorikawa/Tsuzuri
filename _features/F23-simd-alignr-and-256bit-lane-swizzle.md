@@ -5,24 +5,24 @@
 | ID | F23 |
 | 優先度 | P2（Teddy / Fat Teddy マルチパターン検索・スライディングウィンドウ・畳み込みでチャンク境界のスカラーループと命令爆発を解消する） |
 | 規模 | M |
-| 依存 | [F08](_completed/F08-wide-simd-multiversioning.md), [D12](_completed/D12-intrinsic-declaration-duplicates.md), ([F19](F19-simd-bitmask-reduction-and-bounds.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
+| 依存 | [F08](_completed/F08-wide-simd-multiversioning.md), [D12](_completed/D12-intrinsic-declaration-duplicates.md), ([F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)), ([F20](F20-simd-saturating-minmax-and-swizzle.md)) |
 | 後続 | – |
 | 関連 | [D25](D25-simd-byte-search-memchr-memmem.md), [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md), [PR22](../_perfs/PR22-integer-simd-sum-lanes-vector-reduce.md) |
 | 状態 | todo |
-| 起票 | 2026-12-07（`roc-regex` / Rust `aho-corasick` の Teddy 2〜4 byte 窓シフトおよび AVX2 Fat Teddy 調査と、[F19](F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) の対象範囲精査から起票） |
+| 起票 | 2026-12-07（`roc-regex` / Rust `aho-corasick` の Teddy 2〜4 byte 窓シフトおよび AVX2 Fat Teddy 調査と、[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) の対象範囲精査から起票） |
 | 承認 | 要確認（API 名 `Simd.alignr` / `Simd.swizzle_lanes16` とシフト量 `OFFSET` の引数形式の確定） |
-| 改善する劣位 | [F19](F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`）と [F20](F20-simd-saturating-minmax-and-swizzle.md)（16B `Simd.swizzle`）が入っても、(1) 前の 16B チャンク末尾と現在チャンクを跨ぐ `palignr` / `EXT` がないため Teddy 2〜4B 指紋で境界処理コストが残り、(2) 256-bit `i8ux32` での `VPSHUFB`（16B レーン内並列シャッフル）がないため Fat Teddy（最大 16 バケット・32B/step）を組めない |
+| 改善する劣位 | [F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`）と [F20](F20-simd-saturating-minmax-and-swizzle.md)（16B `Simd.swizzle`）が入っても、(1) 前の 16B チャンク末尾と現在チャンクを跨ぐ `palignr` / `EXT` がないため Teddy 2〜4B 指紋で境界処理コストが残り、(2) 256-bit `i8ux32` での `VPSHUFB`（16B レーン内並列シャッフル）がないため Fat Teddy（最大 16 バケット・32B/step）を組めない |
 | 主な影響ファイル | `src/check/builtins.rs`, `src/llvm_simd.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `tests/simd.rs`, `tests/simd.mjs`, `tests/wasm_simd.mjs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
-[F19](F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`）および [F20](F20-simd-saturating-minmax-and-swizzle.md)（16 レーン `Simd.swizzle :: i8ux16 -> i8ux16 -> i8ux16`）と重複しない直交プリミティブとして、SIMD テキスト・信号・画像処理の中核命令である以下の 2 つを導入する：
+[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`）および [F20](F20-simd-saturating-minmax-and-swizzle.md)（16 レーン `Simd.swizzle :: i8ux16 -> i8ux16 -> i8ux16`）と重複しない直交プリミティブとして、SIMD テキスト・信号・画像処理の中核命令である以下の 2 つを導入する：
 1. **`Simd.alignr`（2 ベクトル連結バイト／レーン右シフト：x86 SSSE3 `PALIGNR` / ARM64 NEON `EXT` / WASM `i8x16.shuffle` 1 命令！）**
 2. **`Simd.swizzle_lanes16`（`i8ux32` の上下 16B ブロック独立テーブル参照：x86 AVX2 `VPSHUFB` 1 命令 / ARM64 NEON `TBL`×2 命令！）**
 
-## 現状と [F19](F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) との明確な境界
+## 現状と [F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) との明確な境界
 
-- **[F19](F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) が扱うもの**: マスク抽出 `Simd.to_bitmask`（F19）と 16 レーン 128-bit の `Simd.swizzle`（F20: `i8ux16` 専用で、`idx >= 16` は決定的に `0i8u`）。32 レーン 256-bit シャッフルと 2 ベクトル連結シフトは両チケットに含まれていない。
+- **[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md) が扱うもの**: マスク抽出 `Simd.to_bitmask`（F19）と 16 レーン 128-bit の `Simd.swizzle`（F20: `i8ux16` 専用で、`idx >= 16` は決定的に `0i8u`）。32 レーン 256-bit シャッフルと 2 ベクトル連結シフトは両チケットに含まれていない。
 - **本チケット（F23）が解決する 2 つのギャップ**:
   1. **チャンク跨ぎ窓シフト（`Simd.alignr`）の欠如**:
      - Teddy の 2〜4 バイト指紋検証（`res0 & (res1_shifted_1) & (res2_shifted_2)`）や 1D フィルタでは、「直前の 16B ベクトル `prev` の末尾数バイト」と「現在の 16B ベクトル `curr`」を連結して 1〜15 バイトずらしたベクトルを作る必要がある。
@@ -68,4 +68,4 @@ D-59 で `Simd` は数値・演算式モジュールとして免除されてい�
 
 ## 対象外
 
-- 128-bit 16 レーンの `Simd.swizzle`（[F20](F20-simd-saturating-minmax-and-swizzle.md) の範囲）および `Simd.to_bitmask`（[F19](F19-simd-bitmask-reduction-and-bounds.md) の範囲）。
+- 128-bit 16 レーンの `Simd.swizzle`（[F20](F20-simd-saturating-minmax-and-swizzle.md) の範囲）および `Simd.to_bitmask`（[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md) の範囲）。

@@ -5,7 +5,7 @@
 | ID | F20 |
 | 優先度 | P2（スライド窓更新・ヒストグラム・SIMD Huffman 復号・Base64／varint／JSON 分類カーネルの命令数を大幅に削減する） |
 | 規模 | M |
-| 依存 | [F04](_completed/F04-portable-simd-types.md), [F03](_completed/F03-wasm-simd128.md), ([F08](_completed/F08-wide-simd-multiversioning.md)), ([F19](F19-simd-bitmask-reduction-and-bounds.md)) |
+| 依存 | [F04](_completed/F04-portable-simd-types.md), [F03](_completed/F03-wasm-simd128.md), ([F08](_completed/F08-wide-simd-multiversioning.md)), ([F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)) |
 | 後続 | – |
 | 関連 | [D04](_completed/D04-integer-intrinsics.md), [PR05](../_perfs/_completed/PR05-utf-simd.md) |
 | 状態 | todo |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[F19](F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`・`any`/`all` リダクション・`load`/`store` 境界検査除去）に続き、圧縮・コーデック・文字列／画像処理のホットカーネルでハードウェアが 1 命令で備えている主要ベクトル演算を `Simd` モジュールに追加する。
+[F19](_completed/F19-simd-bitmask-reduction-and-bounds.md)（`Simd.to_bitmask`・`any`/`all` リダクション・`load`/`store` 境界検査除去）に続き、圧縮・コーデック・文字列／画像処理のホットカーネルでハードウェアが 1 命令で備えている主要ベクトル演算を `Simd` モジュールに追加する。
 
 1. 整数ベクトルの飽和加算・飽和減算（**`Simd.saturating_add`**・**`Simd.saturating_sub`**）。
 2. 整数ベクトルのレーン単位最小値・最大値（**`Simd.min`**・**`Simd.max`**、および水平リダクション **`Simd.reduce_min`**・**`Simd.reduce_max`**）。
@@ -26,7 +26,7 @@
 
 - `src/check/builtins.rs`（279〜298 行）の `Simd` 組み込みは基本比較・加減乗除・`select`・`sum_lanes` のみで構成されている。
 - DEFLATE の LZ77 ハッシュ鎖・二分木マッチファインダ（`Matchfinder.tz` / `BtMatchfinder.tz`）では、32 KiB ごとの窓スライドで数万個の `u16` オフセット配列から一括で `32768i16u` を飽和減算（0 未満は 0 にクランプ）する。C の `libdeflate` や `zlib-ng` は ARM NEON `uqsub.8h`／x86 SSE2 `psubusw`／AVX2 `vpsubusw` 1 命令で処理するが、Tsuzuri では `Simd.gt` + `-` + `Simd.select` で書く必要があり命令数が増える。
-- また [F19](F19-simd-bitmask-reduction-and-bounds.md) で将来の別チケット候補として残されたバイト単位シャッフル（`tbl` / `pshufb` / `swizzle`）がないため、ニブル（4-bit）表引きによる高速文字分類、varint デコード、SIMD Huffman／Base64 変換をポータブルに記述できない。
+- また [F19](_completed/F19-simd-bitmask-reduction-and-bounds.md) で将来の別チケット候補として残されたバイト単位シャッフル（`tbl` / `pshufb` / `swizzle`）がないため、ニブル（4-bit）表引きによる高速文字分類、varint デコード、SIMD Huffman／Base64 変換をポータブルに記述できない。
 
 ## 仕様（案）
 
