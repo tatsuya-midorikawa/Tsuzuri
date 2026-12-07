@@ -691,14 +691,14 @@ impl TypeReferences<'_> {
             }
             Record { name, fields } => {
                 self.named(&name.text, name.span);
-                for (_, value) in fields {
-                    self.expression(value);
+                for field in fields {
+                    self.expression(&field.value);
                 }
             }
             RecordUpdate { base, fields } => {
                 self.expression(base);
-                for (_, value) in fields {
-                    self.expression(value);
+                for field in fields {
+                    self.expression(&field.value);
                 }
             }
             Computation(_, body) => self.computation(body),
@@ -832,8 +832,8 @@ impl TypeReferences<'_> {
                 if let Some(name) = name {
                     self.named(&name.text, name.span);
                 }
-                for (_, field) in fields {
-                    self.pattern(field);
+                for field in fields {
+                    self.pattern(&field.pattern);
                 }
             }
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {

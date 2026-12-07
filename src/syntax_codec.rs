@@ -2822,6 +2822,48 @@ impl Wire for Pattern {
     }
 }
 
+impl Wire for RecordField {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let RecordField {
+            name,
+            value,
+            shorthand,
+        } = self;
+        name.put(out)?;
+        value.put(out)?;
+        shorthand.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(RecordField {
+            name: Ident::get(input)?,
+            value: Expr::get(input)?,
+            shorthand: bool::get(input)?,
+        })
+    }
+}
+
+impl Wire for RecordPatternField {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let RecordPatternField {
+            name,
+            pattern,
+            shorthand,
+        } = self;
+        name.put(out)?;
+        pattern.put(out)?;
+        shorthand.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(RecordPatternField {
+            name: Ident::get(input)?,
+            pattern: Pattern::get(input)?,
+            shorthand: bool::get(input)?,
+        })
+    }
+}
+
 impl Wire for PatternKind {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         use PatternKind::*;
@@ -3777,6 +3819,20 @@ add_one 41
             .map(|byte| format!("{byte:02x}"))
             .collect();
         assert_eq!(hex, GOLDEN);
+    }
+
+    #[test]
+    fn round_trips_record_field_punning() {
+        let source = "\
+record Point { x: i64, y: i64 }
+def work :: i64 -> i64 -> Point
+fn work x y =
+    let p = Point { x, y: y + 1 }
+    let q = { p with x, y = 2 }
+    match q with
+    | Point { x, y = b } -> Point { x, y: b }
+";
+        assert!(round_trips(source, 0).is_some());
     }
 
     const GOLDEN: &str = concat!(

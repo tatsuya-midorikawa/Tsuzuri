@@ -11114,7 +11114,7 @@ pub(crate) enum NameTarget {
     Function(usize),
     Record(usize),
     Union(usize),
-    Field(usize, usize),
+    Field(usize, usize, bool),
     Case(usize, usize),
     /// A later OR-pattern alternative binding an earlier alternative's local.
     Local(usize),

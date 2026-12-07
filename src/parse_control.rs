@@ -1080,7 +1080,14 @@ impl Parser<'_> {
             depth: 1,
         };
         let test = Pattern {
-            kind: PatternKind::Record(None, vec![(field, case)]),
+            kind: PatternKind::Record(
+                None,
+                vec![RecordPatternField {
+                    name: field,
+                    pattern: case,
+                    shorthand: false,
+                }],
+            ),
             span,
             depth: 2,
         };
@@ -1892,11 +1899,29 @@ impl Parser<'_> {
         self.expect(&TokenKind::LeftBrace, "'{' in the record pattern")?;
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RightBrace) {
+            let is_ident = matches!(self.current().kind, TokenKind::Ident(_));
             let field = self.field_ident()?;
-            if !self.eat(&TokenKind::Colon) {
-                self.expect(&TokenKind::Equal, "':' or '=' before a field pattern")?;
-            }
-            fields.push((field, self.pattern(0)?));
+            let (pattern, shorthand) = if is_ident
+                && matches!(
+                    self.current().kind,
+                    TokenKind::Comma | TokenKind::Semicolon | TokenKind::RightBrace
+                ) {
+                let span = field.span;
+                (
+                    self.make_pattern(PatternKind::Binding(field.clone()), span, 1)?,
+                    true,
+                )
+            } else {
+                if !self.eat(&TokenKind::Colon) {
+                    self.expect(&TokenKind::Equal, "':' or '=' before a field pattern")?;
+                }
+                (self.pattern(0)?, false)
+            };
+            fields.push(RecordPatternField {
+                name: field,
+                pattern,
+                shorthand,
+            });
             if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
                 break;
             }
@@ -1904,7 +1929,7 @@ impl Parser<'_> {
         let end = self.expect(&TokenKind::RightBrace, "'}' after the record pattern")?;
         let depth = fields
             .iter()
-            .map(|(_, pattern)| pattern.depth)
+            .map(|field| field.pattern.depth)
             .max()
             .unwrap_or(0)
             + 1;

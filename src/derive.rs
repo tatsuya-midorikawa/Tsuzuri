@@ -235,7 +235,7 @@ impl Build<'_> {
                 .max(value.depth),
             Record { fields, .. } => fields
                 .iter()
-                .map(|(_, value)| value.depth)
+                .map(|field| field.value.depth)
                 .max()
                 .unwrap_or(0),
             _ => unreachable!(),
@@ -597,10 +597,12 @@ impl Build<'_> {
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
-                    Ok((
-                        self.ident(&field.name.text),
-                        self.apply("Result.get", vec![self.name(&format!("$field{index}"))?])?,
-                    ))
+                    Ok(RecordField {
+                        name: self.ident(&field.name.text),
+                        value: self
+                            .apply("Result.get", vec![self.name(&format!("$field{index}"))?])?,
+                        shorthand: false,
+                    })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
             let value = self.make(ExprKind::Record {
@@ -694,10 +696,11 @@ impl Build<'_> {
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
-                    Ok((
-                        self.ident(&field.name.text),
-                        self.name(&format!("$f{index}"))?,
-                    ))
+                    Ok(RecordField {
+                        name: self.ident(&field.name.text),
+                        value: self.name(&format!("$f{index}"))?,
+                        shorthand: false,
+                    })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
             let body = self.make(ExprKind::Record {
@@ -717,10 +720,11 @@ impl Build<'_> {
                 .fields
                 .iter()
                 .map(|field| {
-                    Ok((
-                        self.ident(&field.name.text),
-                        self.call("Default", "default", Vec::new())?,
-                    ))
+                    Ok(RecordField {
+                        name: self.ident(&field.name.text),
+                        value: self.call("Default", "default", Vec::new())?,
+                        shorthand: false,
+                    })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
             let body = self.make(ExprKind::Record {

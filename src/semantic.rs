@@ -111,11 +111,18 @@ pub struct SemanticIndex {
     /// Record-typed expressions and the definition of their record.
     pub receivers: Vec<(Span, usize)>,
     pub builtin_references: Vec<(Span, Builtin)>,
+    /// C15: spans of shorthand record fields (`Rec { x }`, `{ r with x }`, `Rec { x }` pattern)
+    /// where one source token names both the field and the local variable.
+    pub shorthand_fields: BTreeSet<(Option<usize>, usize, usize)>,
     /// Set before analysis to request resolved API facts; ordinary indexing leaves this absent.
     pub resolved_api: Option<Result<ResolvedApi, Diagnostic>>,
 }
 
 impl SemanticIndex {
+    pub fn is_shorthand_field(&self, span: Span) -> bool {
+        self.shorthand_fields
+            .contains(&(span.source, span.start, span.end))
+    }
     /// The definition or reference at `offset`, or else one that ends there.
     pub fn occurrence_at(&self, source: usize, offset: usize) -> Option<Reference> {
         let mut touching = None;
@@ -1273,11 +1280,19 @@ pub(super) fn collect(
     index
         .symbols
         .sort_by_key(|symbol| (symbol.selection.source, symbol.selection.start));
+    let shorthands = &index.shorthand_fields;
     let key = |reference: &Reference| {
         (
             reference.span.source,
             reference.span.start,
             reference.span.end,
+            shorthands
+                .contains(&(
+                    reference.span.source,
+                    reference.span.start,
+                    reference.span.end,
+                ))
+                .then_some(reference.definition),
         )
     };
     index.references.sort_by_key(key);
@@ -1573,10 +1588,17 @@ fn index_function(
             ),
             NameTarget::Record(id) => (links.records[id], Role::Read),
             NameTarget::Union(id) => (links.unions[id], Role::Read),
-            NameTarget::Field(id, field) => (
-                links.records[id].map(|record| record + 1 + field),
-                Role::Read,
-            ),
+            NameTarget::Field(id, field, shorthand) => {
+                if shorthand {
+                    index
+                        .shorthand_fields
+                        .insert((span.source, span.start, span.end));
+                }
+                (
+                    links.records[id].map(|record| record + 1 + field),
+                    Role::Read,
+                )
+            }
             NameTarget::Case(id, case) => {
                 (links.unions[id].map(|union| union + 1 + case), Role::Read)
             }
@@ -1658,8 +1680,8 @@ fn pattern_type_tests<'e>(pattern: &'e Pattern, found: &mut Vec<&'e TypeExpr>) {
             }
         }
         Record(_, fields) => {
-            for (_, pattern) in fields {
-                pattern_type_tests(pattern, found);
+            for field in fields {
+                pattern_type_tests(&field.pattern, found);
             }
         }
         Cons(left, right) | Or(left, right) | And(left, right) => {
@@ -1802,6 +1824,7 @@ pub(crate) struct DependencySemantic {
     scopes: Vec<LocalScope>,
     receivers: Vec<(Span, DefKey)>,
     builtin_references: Vec<(Span, Builtin)>,
+    shorthand_fields: BTreeSet<(Option<usize>, usize, usize)>,
 }
 
 pub(crate) fn extract_dependency_semantic(
@@ -1894,6 +1917,14 @@ pub(crate) fn extract_dependency_semantic(
             .filter(|(sp, _)| in_dep(*sp))
             .cloned()
             .collect(),
+        shorthand_fields: index
+            .shorthand_fields
+            .iter()
+            .filter(|&&(source, _, _)| {
+                source.is_some_and(|s| is_dep.get(s).copied().unwrap_or(false))
+            })
+            .copied()
+            .collect(),
     }
 }
 
@@ -1972,6 +2003,12 @@ pub(crate) fn merge_dependency_semantic(
     reduced
         .builtin_references
         .extend(cached.builtin_references.iter().cloned());
+    reduced
+        .shorthand_fields
+        .retain(|&(source, _, _)| !source.is_some_and(|s| is_dep.get(s).copied().unwrap_or(false)));
+    reduced
+        .shorthand_fields
+        .extend(cached.shorthand_fields.iter().copied());
     let old_scopes = std::mem::take(&mut reduced.scopes);
     reduced.scopes = old_scopes
         .into_iter()
@@ -2018,11 +2055,19 @@ pub(crate) fn merge_dependency_semantic(
             })
         }))
         .collect();
+    let shorthands = &reduced.shorthand_fields;
     let ref_key = |reference: &Reference| {
         (
             reference.span.source,
             reference.span.start,
             reference.span.end,
+            shorthands
+                .contains(&(
+                    reference.span.source,
+                    reference.span.start,
+                    reference.span.end,
+                ))
+                .then_some(reference.definition),
         )
     };
     reduced.references.sort_by_key(ref_key);

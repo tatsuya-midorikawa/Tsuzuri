@@ -976,3 +976,16 @@ fn g72_formats_contextual_to_and_downto_idempotently() {
         }
     }
 }
+
+#[test]
+fn c15_formats_record_field_punning_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027] {
+        for source in [
+            "record Point { x: i64, y: i64 }\ndef make :: i64 -> i64 -> Point\nfn make x y = Point { x, y }\n",
+            "record Point { x: i64, y: i64 }\ndef bump :: Point -> i64 -> Point\nfn bump p x =\n    let q = { p with x }\n    let { x, y } = q\n    Point { x, y: y + 1 }\n",
+            "record Point { x: i64, y: i64 }\ndef read :: Point -> i64\nfn read p =\n    match p with\n    | Point { x, y } -> x + y\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+    }
+}

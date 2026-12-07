@@ -9091,7 +9091,7 @@ impl<'a> Checker<'a> {
     pub(in crate::check) fn record_literal(
         &mut self,
         name: &Ident,
-        fields: &[(Ident, Expr)],
+        fields: &[RecordField],
         expected: Option<&Type>,
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
@@ -9114,25 +9114,36 @@ impl<'a> Checker<'a> {
         let field_types = types.record_fields(id, &args);
         let mut seen = BTreeSet::new();
         let mut values = Vec::new();
-        for (field, value) in fields {
-            if !seen.insert(&field.text) {
-                return Err(duplicate(field));
+        for field in fields {
+            if !seen.insert(&field.name.text) {
+                return Err(duplicate(&field.name));
             }
             let index = record
                 .fields
                 .iter()
-                .position(|(name, _)| name == &field.text)
+                .position(|(name, _)| name == &field.name.text)
                 .ok_or_else(|| {
                     let unknown = Diagnostic::of(
                         DiagnosticKind::RecordHasNoField,
-                        format!("record '{}' has no field '{}'", record.name, field.text),
-                        field.span,
+                        format!(
+                            "record '{}' has no field '{}'",
+                            record.name, field.name.text
+                        ),
+                        field.name.span,
                     )
                     .with_help(field_names_help(&record.name, &record.fields));
-                    find::with_suggestions(unknown, &field.text, field.span, &self.field_pool(id))
+                    find::with_suggestions(
+                        unknown,
+                        &field.name.text,
+                        field.name.span,
+                        &self.field_pool(id),
+                    )
                 })?;
-            self.note_name(field, NameTarget::Field(id, index));
-            values.push((index, self.expression(value, Some(&field_types[index]))?));
+            self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
+            values.push((
+                index,
+                self.expression(&field.value, Some(&field_types[index]))?,
+            ));
         }
         let missing: Vec<_> = record
             .fields
@@ -9765,7 +9776,7 @@ impl<'a> Checker<'a> {
     pub(in crate::check) fn record_update(
         &mut self,
         base: &Expr,
-        fields: &[(Ident, Expr)],
+        fields: &[RecordField],
         span: Span,
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         let mut base = self.expression(base, None)?;
@@ -9789,25 +9800,36 @@ impl<'a> Checker<'a> {
         let ty = base.ty.clone();
         let mut values = Vec::new();
         let mut seen = BTreeSet::new();
-        for (field, value) in fields {
-            if !seen.insert(&field.text) {
-                return Err(duplicate(field));
+        for field in fields {
+            if !seen.insert(&field.name.text) {
+                return Err(duplicate(&field.name));
             }
             let index = record
                 .fields
                 .iter()
-                .position(|(name, _)| name == &field.text)
+                .position(|(name, _)| name == &field.name.text)
                 .ok_or_else(|| {
                     let unknown = Diagnostic::of(
                         DiagnosticKind::RecordHasNoField,
-                        format!("record '{}' has no field '{}'", record.name, field.text),
-                        field.span,
+                        format!(
+                            "record '{}' has no field '{}'",
+                            record.name, field.name.text
+                        ),
+                        field.name.span,
                     )
                     .with_help(field_names_help(&record.name, &record.fields));
-                    find::with_suggestions(unknown, &field.text, field.span, &self.field_pool(id))
+                    find::with_suggestions(
+                        unknown,
+                        &field.name.text,
+                        field.name.span,
+                        &self.field_pool(id),
+                    )
                 })?;
-            self.note_name(field, NameTarget::Field(id, index));
-            values.push((index, self.expression(value, Some(&field_types[index]))?));
+            self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
+            values.push((
+                index,
+                self.expression(&field.value, Some(&field_types[index]))?,
+            ));
         }
         Ok((
             TypedExprKind::RecordUpdate {
@@ -9849,7 +9871,7 @@ impl<'a> Checker<'a> {
                     })?;
                 let ty = self.types.record_field(*id, args, index);
                 let id = *id;
-                self.note_name(field, NameTarget::Field(id, index));
+                self.note_name(field, NameTarget::Field(id, index, false));
                 Ok((TypedExprKind::Field(Box::new(value), index), ty))
             }
             Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)

@@ -1631,14 +1631,14 @@ impl Expr {
                 result.visit_mut(visitor);
             }
             Record { fields, .. } => {
-                for (_, value) in fields {
-                    value.visit_mut(visitor);
+                for field in fields {
+                    field.value.visit_mut(visitor);
                 }
             }
             RecordUpdate { base, fields } => {
                 base.visit_mut(visitor);
-                for (_, value) in fields {
-                    value.visit_mut(visitor);
+                for field in fields {
+                    field.value.visit_mut(visitor);
                 }
             }
             Array(values) | List(values) | Tuple(values) => {
@@ -1817,14 +1817,14 @@ impl Expr {
                 result.visit(visitor);
             }
             Record { fields, .. } => {
-                for (_, value) in fields {
-                    value.visit(visitor);
+                for field in fields {
+                    field.value.visit(visitor);
                 }
             }
             RecordUpdate { base, fields } => {
                 base.visit(visitor);
-                for (_, value) in fields {
-                    value.visit(visitor);
+                for field in fields {
+                    field.value.visit(visitor);
                 }
             }
             Array(values) | List(values) | Tuple(values) => {
@@ -1948,11 +1948,11 @@ pub enum ExprKind {
     },
     Record {
         name: Box<Ident>,
-        fields: Vec<(Ident, Expr)>,
+        fields: Vec<RecordField>,
     },
     RecordUpdate {
         base: Box<Expr>,
-        fields: Vec<(Ident, Expr)>,
+        fields: Vec<RecordField>,
     },
     Array(Vec<Expr>),
     List(Vec<Expr>),
@@ -2165,6 +2165,22 @@ pub enum Notation {
     Keyword,
 }
 
+/// One field item in a record literal or record update (`name: value` or punned `name`, C15).
+#[derive(Clone, Debug)]
+pub struct RecordField {
+    pub name: Ident,
+    pub value: Expr,
+    pub shorthand: bool,
+}
+
+/// One field item in a record pattern (`name = pat`, `name: pat`, or punned `name`, C15).
+#[derive(Clone, Debug)]
+pub struct RecordPatternField {
+    pub name: Ident,
+    pub pattern: Pattern,
+    pub shorthand: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Pattern {
     pub kind: PatternKind,
@@ -2180,7 +2196,7 @@ pub enum PatternKind {
     Argument(Box<Expr>),
     Literal(Box<Expr>),
     Tuple(Vec<Pattern>),
-    Record(Option<Ident>, Vec<(Ident, Pattern)>),
+    Record(Option<Ident>, Vec<RecordPatternField>),
     Array(Vec<Pattern>),
     List(Vec<Pattern>),
     Cons(Box<Pattern>, Box<Pattern>),
@@ -2207,8 +2223,8 @@ impl Pattern {
                 }
             }
             Record(_, fields) => {
-                for (_, pattern) in fields {
-                    pattern.visit_expressions_mut(visitor);
+                for field in fields {
+                    field.pattern.visit_expressions_mut(visitor);
                 }
             }
             Cons(left, right) | Or(left, right) | And(left, right) => {
@@ -2230,8 +2246,8 @@ impl Pattern {
                 }
             }
             Record(_, fields) => {
-                for (_, pattern) in fields {
-                    pattern.visit_expressions(visitor);
+                for field in fields {
+                    field.pattern.visit_expressions(visitor);
                 }
             }
             Cons(left, right) | Or(left, right) | And(left, right) => {
@@ -2259,8 +2275,8 @@ impl Pattern {
                 }
             }
             Record(_, fields) => {
-                for (_, pattern) in fields {
-                    pattern.bound_names(out);
+                for field in fields {
+                    field.pattern.bound_names(out);
                 }
             }
             Cons(left, right) | And(left, right) => {

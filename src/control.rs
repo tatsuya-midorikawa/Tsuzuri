@@ -1460,33 +1460,33 @@ impl Checker<'_> {
                 let mut seen = BTreeSet::new();
                 let field_count = self.types.records[id].fields.len();
                 let mut coverage = vec![CoveragePat::Wildcard; field_count];
-                for (name, pattern) in fields {
-                    if !seen.insert(name.text.clone()) {
-                        return Err(duplicate(name));
+                for field in fields {
+                    if !seen.insert(field.name.text.clone()) {
+                        return Err(duplicate(&field.name));
                     }
                     let index = self.types.records[id]
                         .fields
                         .iter()
-                        .position(|(field, _)| field == &name.text)
+                        .position(|(name, _)| name == &field.name.text)
                         .ok_or_else(|| {
                             Diagnostic::of(
                                 DiagnosticKind::RecordHasNoField,
-                                format!("record has no field '{}'", name.text),
-                                name.span,
+                                format!("record has no field '{}'", field.name.text),
+                                field.name.span,
                             )
                         })?;
-                    self.note_name(name, NameTarget::Field(id, index));
+                    self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
                     let ty = self
                         .inference
                         .resolve(&self.types.record_field(id, &arguments, index));
                     let projection = value(
                         TypedExprKind::Field(Box::new(matched.clone()), index),
                         ty,
-                        pattern.span,
+                        field.pattern.span,
                     );
-                    let (next, field) = self.pattern_alternatives(pattern, projection)?;
+                    let (next, pat) = self.pattern_alternatives(&field.pattern, projection)?;
                     alternatives = combine(alternatives, next, pattern.span)?;
-                    coverage[index] = field;
+                    coverage[index] = pat;
                 }
                 CoveragePat::Constructor(
                     Constructor::Record {
@@ -2062,8 +2062,8 @@ impl Checker<'_> {
                 }
             }
             PatternKind::Record(_, fields) => {
-                for (_, pattern) in fields {
-                    self.payload_binders(pattern, binders);
+                for field in fields {
+                    self.payload_binders(&field.pattern, binders);
                 }
             }
             PatternKind::Cons(left, right) | PatternKind::And(left, right) => {
