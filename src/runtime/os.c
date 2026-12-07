@@ -634,17 +634,48 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
 }
 
 static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int64_t data_length) {
+    // E27: writing to a closed pipe must return Result.Error (EPIPE) without changing the
+    // process-wide SIGPIPE disposition (which would race with user or host handlers).
+    sigset_t pipe_mask, previous_mask, pending_before;
+    sigemptyset(&pipe_mask);
+    sigaddset(&pipe_mask, SIGPIPE);
+    int blocked = pthread_sigmask(SIG_BLOCK, &pipe_mask, &previous_mask) == 0;
+    int had_pending = 0;
+    if (blocked) {
+        sigemptyset(&pending_before);
+        had_pending = sigpending(&pending_before) == 0 && sigismember(&pending_before, SIGPIPE) == 1;
+    }
+    int64_t status = 0;
     int64_t offset = 0;
     while (offset < data_length) {
         ssize_t count_written = write(descriptor, data + offset, (size_t)(data_length - offset));
         if (count_written < 0) {
             if (errno == EINTR) continue;
-            return tz_os_error(errno);
+            int write_errno = errno;
+            if (blocked && write_errno == EPIPE && !had_pending) {
+#if defined(__linux__)
+                struct timespec zero = { 0, 0 };
+                while (sigtimedwait(&pipe_mask, NULL, &zero) < 0 && errno == EINTR) {}
+#else
+                sigset_t pending_after;
+                sigemptyset(&pending_after);
+                if (sigpending(&pending_after) == 0 && sigismember(&pending_after, SIGPIPE) == 1) {
+                    int received = 0;
+                    sigwait(&pipe_mask, &received);
+                }
+#endif
+            }
+            status = tz_os_error(write_errno);
+            break;
         }
-        if (count_written == 0) return tz_os_status(TZ_OS_OTHER, EIO);
+        if (count_written == 0) {
+            status = tz_os_status(TZ_OS_OTHER, EIO);
+            break;
+        }
         offset += count_written;
     }
-    return 0;
+    if (blocked) pthread_sigmask(SIG_SETMASK, &previous_mask, NULL);
+    return status;
 }
 
 // op 0 reads up to `count` bytes (none at the end of the file), 1 writes `data` completely, and
