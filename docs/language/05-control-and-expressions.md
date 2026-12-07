@@ -1403,9 +1403,9 @@ let texts = ["a", "bcd"]
 let lengths = texts |> Array.mapr (\t -> t.length)           // [1, 3]
 ```
 
-### Bytes（バイト列のワードの読み書き）
+### Bytes（バイト列のワードの読み書きと検索）
 
-組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数と、同じ整数を `Vec<ubyte>` の末尾へ追記する 6 つの関数（C16）を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器や直列化器が、バイトごとのシフトと論理和を手で書かずに、1 回の検査と 1 回の読み書きで済ませるための関数です。
+組み込みのモジュール `Bytes`（std のファイルを持たない予約モジュール。D18）は、バイト列 `[ubyte]` の任意の位置にある 2・4・8 バイトの符号なし整数を、リトルエンディアン（`_le`）またはビッグエンディアン（`_be`）のバイト順で読み書きする 12 の関数と、同じ整数を `Vec<ubyte>` の末尾へ追記する 6 つの関数（C16）と、バイト列から 1〜3 種類のバイトまたは部分列を検索する 7 つの関数（D25。C の `memchr`・`memrchr`・`memmem` に相当）を提供します。圧縮・暗号・ハッシュ・ネットワークのプロトコル・バイナリ形式の解析器や直列化器が、バイトごとのシフトと論理和を手で書かずに 1 回の検査と 1 回の読み書きで済ませ、区切りや行末（`\r\n`）の探索をベクトルの走査ループを手で書かずに 1 回の呼び出しで済ませるための関数です。
 
 ```text
 let mut header = new [ubyte](8, \_ -> 0)
@@ -1417,6 +1417,14 @@ let signed = (Bytes.load_u16_be 0 header) as i16       // 0x8950 は -30384
 let mut out: Vec<ubyte> = Vec.with_capacity 6
 Bytes.push_u32_be 0x89504E47i32u (ref mut out)         // 89 50 4E 47（長さ 4）
 Bytes.push_u16_le 513i16u (ref mut out)                // 01 02（長さ 6）
+let line: [ubyte] = [71, 69, 84, 32, 47, 13, 10, 72, 111, 115, 116, 13, 10]   // "GET /\r\nHost\r\n"
+let crlf: [ubyte] = [13, 10]
+let space = Bytes.find_byte 32 (ref line)              // Some 3
+let ending = Bytes.find_byte2 13 10 line               // Some 5（\r と \n の早い方）
+let next = Bytes.find_byte_from 6 13 line              // Some 11（位置 6 以降の \r）
+let last = Bytes.rfind_byte 10 line                    // Some 12
+let first_crlf = Bytes.find_slice (ref crlf) (ref line)    // Some 5
+let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 ```
 
 | 関数 | 型 |
@@ -1430,6 +1438,11 @@ Bytes.push_u16_le 513i16u (ref mut out)                // 01 02（長さ 6）
 | `Bytes.push_u16_le`・`Bytes.push_u16_be` | `i16u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u32_le`・`Bytes.push_u32_be` | `i32u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u64_le`・`Bytes.push_u64_be` | `i64u -> ref mut Vec<ubyte> -> unit` |
+| `Bytes.find_byte`・`Bytes.rfind_byte` | `ubyte -> ref [ubyte] -> Maybe<i64>` |
+| `Bytes.find_byte_from` | `i64 -> ubyte -> ref [ubyte] -> Maybe<i64>` |
+| `Bytes.find_byte2` | `ubyte -> ubyte -> ref [ubyte] -> Maybe<i64>` |
+| `Bytes.find_byte3` | `ubyte -> ubyte -> ubyte -> ref [ubyte] -> Maybe<i64>` |
+| `Bytes.find_slice`・`Bytes.rfind_slice` | `ref [ubyte] -> ref [ubyte] -> Maybe<i64>` |
 
 - 引数は位置（`i64`）、書き込みでは値、最後にバイト列の順です（[標準ライブラリの引数の順序](#標準ライブラリの引数の順序)）。読み取りは共有の参照 `ref [ubyte]`（配列全体・スライス・固定長配列 `[ubyte; N]`）を、書き込みは排他スライス `ref mut [ubyte..]` を取ります（`let mut` の配列と `ref mut [ubyte]` の参照は配列全体の排他スライスになります）。バイト列は最後に借用されるので、その前の引数は同じバイト列を読めます（`Bytes.store_u32_le 0 (Bytes.load_u32_be 4 (ref bytes)) (ref mut bytes)`）。パイプはバイト列を先に借りるので、後ろの引数で同じバイト列を読むと `E1014` です。
 - 幅を `W` バイトとすると、すべての引数を左から右へ評価した後に 1 回だけ `W <= length` かつ `0 <= position <= length - W` を検査し、偽なら範囲外（`index out of bounds`）でトラップします。検査は位置を符号なしの値として `length - W` と比べるので、負の位置や `i64` の最大値付近の位置が加算の折り返しで範囲内に見えることはありません。書き込みは検査の後に行うので、範囲外の書き込みは 1 バイトも書き換えません。
@@ -1437,6 +1450,10 @@ Bytes.push_u16_le 513i16u (ref mut out)                // 01 02（長さ 6）
 - 読み取りと書き込みの効果は `trap` だけで、確保も複製もしません。`@no_alloc`・`@no_copy`・`@terminates` の関数と、読み取りは `pure def` からも呼べます（`pure def` は排他参照を受け取れません）。`@no_trap` の関数からの呼び出しは `E1031` です。
 - 生成コードは、検査の後の 1 回の非整列のロード・ストア（LLVM の `load`・`store` の `i16`・`i32`・`i64`、`align 1`）です。対応するすべてのターゲット（x86-64・AArch64・wasm32・wasm64）はリトルエンディアンなので、`_le` はそのまま、`_be` は `@llvm.bswap` を 1 回挟みます。`-O3` では呼び出し元へインライン展開され、AArch64 では `ldr`・`str`（`_be` は `rev` が加わります）、x86-64 では `mov`（`_be` は `bswap` が加わります）、WebAssembly では `align=1` の `i32.load`・`i64.load` などになります（WebAssembly にはバイト順を入れ替える命令がないので、`_be` は数個のシフトと論理演算に展開されます）。結果は最適化の水準と native・WebAssembly のどれでも同じです。
 - 追記（`push_*`）は値、最後に `ref mut Vec<ubyte>` の順で、`W` バイトをそのバイト順で `Vec` の末尾へ追加し、長さを `W` だけ増加させます（`let mut` の `Vec` はそのまま渡しても排他借用になります）。値の式は同じ `Vec` を読めますが、パイプは `Vec` を先に借りるので `E1014` です。容量が十分な（`length + W <= capacity`）ときは比較 1 回・非整列のストア 1 回・長さのストア 1 回だけで、不足するときだけ `Vec.extend_slice` と同じ規則（2 倍、空なら 4、それでも不足なら必要な長さ）で容量を拡張してから書きます。長さの合計が `i64` を超える場合はどの容量にも収まらず、容量の拡張が確保の大きさの検査でトラップします。効果は `alloc` だけで（論理のトラップを持たないので `@no_trap`・`@no_copy`・`@terminates` の関数から呼べます）、`@no_alloc` の関数からの呼び出しは `E1031` です。`Vec.with_capacity` で最終の大きさを確保しておけば、事前のゼロ埋めなしに確保 0 回で書き込めます。`-O3` では呼び出し元へインライン展開され、AArch64・x86-64 のループでは、`ref mut` の引数の `Vec` への追記が容量との比較と分岐・語のストア・長さのストアになり（データの番地と容量はレジスターに残ります。`_be` は `rev`・`bswap` が加わります）、局所の `Vec` では長さもレジスターに残り、長さのストアも除去されます。wasm32 では `Vec` の欄を反復ごとに再読み込みします。
+- 検索（`find_*`・`rfind_*`）は、探すバイト（`find_byte_from` では先頭に開始位置）または探す部分列 `needle`、最後に検索されるバイト列 `ref [ubyte]`（配列全体・スライス・固定長配列）の順です（`Bytes.find_slice needle bytes`）。結果は最初（`rfind_*` は最後）に一致した位置（バイト列の先頭からのバイト数）の `Some`、一致がなければ `None` で、`Array.index_of`・`Utf8String.find` と同じ形です。`find_byte2`・`find_byte3` は 2・3 種類のどれかのバイトが最初に現れる位置です。空の `needle` は `find_slice` では `Some 0`、`rfind_slice` では `Some length` で、バイト列より長い `needle` は `None` です。`find_byte_from start` は位置 `start` 以降だけを検索し、負の `start` は 0 と同じ、`start >= length` は `None` です（Java の `indexOf(ch, fromIndex)` と同じ規則で、トラップしません）。`Vec<ubyte>` は `Vec.as_slice` で渡します。
+- 検索はバイト列の外を読まず、境界の検査・トラップ・確保・複製のどれも持たない純粋な関数です。`pure def` と `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` の関数から呼べます。結果はターゲット（x86-64・AArch64・wasm32・wasm64、simd128 の有無）と最適化の水準によらず同じです。
+- 検索の生成コードは、native と `--wasm-feature simd128` の WebAssembly では 16 バイトのベクトル（`load <16 x i8>`、`align 1`）の走査で、64 バイト以上が残る間は 4 ブロックの比較の論理和を 1 回の `@llvm.vector.reduce.or` で調べ、一致を含むブロックだけビットマスク（`bitcast <16 x i1> to i16`）と `@llvm.cttz`（後方は `@llvm.ctlz`）で位置を求めます。残りは 16 バイトずつ、最後のブロックは直前のブロックと重ねて読み、走査済みの位置をマスクで除きます。16 バイトに満たないバイト列は 1 バイトずつ読みます。simd128 を持たない WebAssembly では、LLVM がベクトルを 1 バイトずつに分解する代わりに、8 バイトの語ごとに一致したバイトを SWAR の厳密なマスク（バイトの間の桁上がりのない形）で求めます。`find_byte` の AArch64 の `-O3` の主ループは 64 バイトあたり `ldp` 2 回・`cmeq` 4 回・`orr` 3 回・`umaxv` 1 回と分岐で、境界の検査を含みません。
+- `find_slice`・`rfind_slice` は Crochemore–Perrin の Two-Way 法（glibc の `memmem` と同じ形）で、`needle` の長さを `m`、バイト列の長さを `n` として最悪でも $O(n + m)$ 時間です（`"aaaa…ab"` のような周期的な入力でも二次時間になりません）。比較する位置について何も分かっていない（Two-Way の記憶が 0 の）とき、`needle` の先頭と末尾のバイトが両方一致する次の位置まで同じベクトルの走査で進みます。50 回の走査の前進が平均 8 バイト未満になった検索では、走査をやめて Two-Way だけで進みます（Rust の `memchr` クレートと同じ規則）。長さ 1 の `needle` は `find_byte`・`rfind_byte` と同じ走査です。`rfind_slice` は、逆順に読んだ `needle` とバイト列に同じ探索を行います。
 - 検査を省く形と、任意のレコードをバイト列として再解釈する形はありません。
 
 ### 標準コレクションの計算量

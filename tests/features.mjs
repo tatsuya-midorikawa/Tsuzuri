@@ -3854,6 +3854,84 @@ const suites = {
       },
     };
   })(),
+  // D25: `Bytes.find_byte`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`.
+  // Every expected checksum comes from the plain JavaScript searches below over the data of
+  // tests/fixtures/bytes_search/Main.tz; with TSUZURI_TEST_WASM_SIMD=1 the WebAssembly builds read vectors too.
+  bytes_search: (() => {
+    const letter = (base, letters, seed, index) => (base + (index * index * 7 + index * 3 + seed) % letters) % 256;
+    const data = (base, letters, seed, length) => Array.from({ length }, (_, index) => letter(base, letters, seed, index));
+    const step = (total, position) => (total * 31 + position + 2) % 1000000007;
+    const first = (bytes, targets, start) => {
+      for (let index = Math.max(start, 0); index < bytes.length; index++) if (targets.includes(bytes[index])) return index;
+      return -1;
+    };
+    const last = (bytes, target) => {
+      for (let index = bytes.length - 1; index >= 0; index--) if (bytes[index] === target) return index;
+      return -1;
+    };
+    const at = (needle, bytes, offset) => needle.every((byte, index) => bytes[offset + index] === byte);
+    const find = (needle, bytes) => {
+      for (let offset = 0; offset <= bytes.length - needle.length; offset++) if (at(needle, bytes, offset)) return offset;
+      return -1;
+    };
+    const rfind = (needle, bytes) => {
+      for (let offset = bytes.length - needle.length; offset >= 0; offset--) if (at(needle, bytes, offset)) return offset;
+      return -1;
+    };
+    const byteScan = (kind, offset, base, letters) => {
+      const bytes = data(base, letters, 7, offset + 216);
+      let total = 0;
+      for (let length = 0; length <= 200; length++) {
+        const view = bytes.slice(offset, offset + length);
+        for (let target = 0; target <= letters; target++) {
+          const [a, b, c] = [0, 1, 3].map((delta) => (base + target + delta) % 256);
+          const start = (length * target) % (length + 3) - 1;
+          total = step(total, [first(view, [a], 0), last(view, a), first(view, [a, b], 0), first(view, [a, b, c], 0),
+            first(view, [a], start)][kind]);
+        }
+      }
+      return BigInt(total);
+    };
+    const sliceScan = (kind, offset, base, letters) => {
+      const bytes = data(base, letters, 11, offset + 216);
+      let total = 0;
+      for (let length = 0; length <= 200; length++) {
+        const view = bytes.slice(offset, offset + length);
+        for (const size of [0, 1, 2, 3, 4, 7, 16, 17, 33, 65]) for (const from of [0, 5, 64, 150]) for (let variant = 0; variant < 3; variant++) {
+          const needle = Array.from({ length: size }, (_, index) => variant === 1 && index === size - 1 ? (base + letters) % 256
+            : variant === 2 ? bytes[from + index % 3] : bytes[from + index]);
+          total = step(total, kind === 0 ? find(needle, view) : rfind(needle, view));
+        }
+      }
+      return BigInt(total);
+    };
+    // The bytes around 0x00, 0x7F/0x80 and 0xFF, dense (2 to 4 letters) and sparse (64 and 200 letters), from slices at
+    // offsets that are not a multiple of 16 too.
+    const byteShapes = [[0, 254, 4], [1, 126, 4], [3, 0, 64], [15, 97, 3], [16, 128, 200]];
+    const sliceShapes = [[0, 97, 2], [1, 97, 4], [7, 254, 3], [16, 120, 16]];
+    const m = 524288n, n = 4194304n;
+    // tests/fixtures/bytes_search/Main.tz `periodic`: the position of the only occurrence, or -1, by construction.
+    const periodic = [[-1n, -1n], [-1n, -1n], [n - m, n - m], [0n, 0n], [-1n, -1n], [4n * m, 4n * m]];
+    return {
+      wasmMemory: 32 * 1024 * 1024,
+      cases: [
+        ...[0, 1, 2, 3, 4].flatMap((kind) => byteShapes.map((shape) => ["byte_scan", [kind, ...shape].map(BigInt), byteScan(kind, ...shape)])),
+        ...[0, 1].flatMap((kind) => sliceShapes.map((shape) => ["slice_scan", [kind, ...shape].map(BigInt), sliceScan(kind, ...shape)])),
+        ...periodic.flatMap((positions, shape) => positions.map((position, reverse) => ["periodic", [BigInt(shape), BigInt(reverse)], position])),
+      ],
+      traps: [],
+      inspect(ir) {
+        // Each search reads 16-byte vectors natively and has no bounds check, trap or allocation of its own.
+        for (const name of ["find_byte", "find_byte_from", "find_byte2", "find_byte3", "rfind_byte", "find_slice", "rfind_slice"]) {
+          const header = `@tz.builtin.Bytes.${name}(`;
+          const body = ir.split("\n}\n").find((text) => text.includes(`define internal %"tz.union.Maybe.Maybe[i64]" ${header}`)) ?? "";
+          assert.match(body, /load <16 x i8>, ptr %v\d+, align 1/, header);
+          assert.match(body, /call i1 @llvm\.vector\.reduce\.or\.v16i1\(/, header);
+          assert.doesNotMatch(body, /@llvm\.trap|@tz\.(alloc|realloc|free)\(/, header);
+        }
+      },
+    };
+  })(),
   display_parse: {
     cases: [
       ["displays", [], 1],

@@ -403,6 +403,13 @@ impl Builtin {
         Self::BytesPushU32Be,
         Self::BytesPushU64Le,
         Self::BytesPushU64Be,
+        Self::BytesFindByte,
+        Self::BytesFindByteFrom,
+        Self::BytesFindByte2,
+        Self::BytesFindByte3,
+        Self::BytesRfindByte,
+        Self::BytesFindSlice,
+        Self::BytesRfindSlice,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -918,6 +925,13 @@ impl Builtin {
             Self::BytesPushU32Be => "Bytes.push_u32_be",
             Self::BytesPushU64Le => "Bytes.push_u64_le",
             Self::BytesPushU64Be => "Bytes.push_u64_be",
+            Self::BytesFindByte => "Bytes.find_byte",
+            Self::BytesFindByteFrom => "Bytes.find_byte_from",
+            Self::BytesFindByte2 => "Bytes.find_byte2",
+            Self::BytesFindByte3 => "Bytes.find_byte3",
+            Self::BytesRfindByte => "Bytes.rfind_byte",
+            Self::BytesFindSlice => "Bytes.find_slice",
+            Self::BytesRfindSlice => "Bytes.rfind_slice",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -2258,6 +2272,30 @@ impl Builtin {
                     Vec::new(),
                 )
             }
+            // D25: the bytes that are searched come last, after the start, the bytes or the needle that they look for.
+            Self::BytesFindByte
+            | Self::BytesFindByteFrom
+            | Self::BytesFindByte2
+            | Self::BytesFindByte3
+            | Self::BytesRfindByte
+            | Self::BytesFindSlice
+            | Self::BytesRfindSlice => {
+                let byte = || Concrete(Type::Integer(8, false));
+                let bytes = || Reference(Box::new(Array(Box::new(byte()))), false);
+                let parameters = match self {
+                    Self::BytesFindByte | Self::BytesRfindByte => vec![byte(), bytes()],
+                    Self::BytesFindByteFrom => vec![Concrete(Type::I64), byte(), bytes()],
+                    Self::BytesFindByte2 => vec![byte(), byte(), bytes()],
+                    Self::BytesFindByte3 => vec![byte(), byte(), byte(), bytes()],
+                    _ => vec![bytes(), bytes()],
+                };
+                let position = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Concrete(Type::I64)],
+                };
+                (parameters, position, Vec::new())
+            }
             Self::MathSqrt
             | Self::MathFloor
             | Self::MathCeil
@@ -3098,6 +3136,20 @@ impl Builtin {
             Self::BytesPushU64Be => (64, true),
             _ => return None,
         })
+    }
+
+    /// Whether this builtin is one of the byte searches of `Bytes` (D25), which `src/llvm_bytes_search.rs` lowers.
+    pub(crate) fn is_bytes_search(self) -> bool {
+        matches!(
+            self,
+            Self::BytesFindByte
+                | Self::BytesFindByteFrom
+                | Self::BytesFindByte2
+                | Self::BytesFindByte3
+                | Self::BytesRfindByte
+                | Self::BytesFindSlice
+                | Self::BytesRfindSlice
+        )
     }
 
     /// Whether this builtin is an `Atomic` operation, which the LLVM lowering emits inline as

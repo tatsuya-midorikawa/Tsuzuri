@@ -764,3 +764,122 @@ test "the std functions copy whole characters once" =
         }
     }
 }
+
+/// D25: `Utf8String.find` and `rfind` are one call of `Bytes.find_slice` and `Bytes.rfind_slice` on the bytes of their
+/// texts, and `split` and `replace` find each match with `Bytes.find_slice` from the end of the one before, so none of
+/// them compares bytes in a loop of its own. The searches neither allocate, copy nor trap: functions that promise so may
+/// call `find`, `rfind` and `contains`.
+#[test]
+fn utf8_searches_call_the_byte_searches() {
+    let ir = accepts(
+        r#"
+export def used :: own i64 -> i64
+fn used count =
+    let text = u8"héllo, wörld"
+    let comma = u8","
+    let at = Maybe.default_value (-1) (Utf8String.find (ref comma) (ref text))
+    let back = Maybe.default_value (-1) (Utf8String.rfind (ref comma) (ref text))
+    let parts = Utf8String.split (ref comma) (ref text)
+    let replaced = Utf8String.replace (ref comma) (ref comma) (ref text)
+    at + back + parts.length + replaced.length + count + (if Utf8String.contains (ref comma) (ref text) then 1 else 0)
+"#,
+    );
+    for (function, search) in [
+        ("find", ".Bytes.find_slice("),
+        ("rfind", ".Bytes.rfind_slice("),
+        ("next_match", ".Bytes.find_slice("),
+    ] {
+        let body = function_body(&ir, &format!("@tz.fn.Utf8String.{function}("));
+        assert!(body.contains(search), "{function}\n{body}");
+        assert!(!body.contains("icmp eq i8"), "{function}\n{body}");
+    }
+    for function in ["split", "replace"] {
+        let body = function_body(&ir, &format!("@tz.fn.Utf8String.{function}("));
+        assert!(
+            body.contains("@tz.fn.Utf8String.next_match("),
+            "{function}\n{body}"
+        );
+        assert!(!body.contains("matches_at"), "{function}\n{body}");
+    }
+    accepts(
+        "@no_alloc @no_copy @no_trap @terminates\ndef has :: ref utf8string -> ref utf8string -> bool\nfn has needle text = Utf8String.contains needle text && Maybe.is_some (ref (Utf8String.rfind needle text))\npure def first :: ref utf8string -> ref utf8string -> i64\nfn first needle text = Maybe.default_value (-1) (Utf8String.find needle text)\nlet text = u8\"abc\"\nlet b = u8\"b\"\nif has (ref b) (ref text) then first (ref b) (ref text) else 0",
+    );
+}
+
+/// D25: on native and WASM at -O0 and -O3, the searches keep the results that the byte-by-byte searches gave (written
+/// out by hand below): the first and last matches, an empty needle at 0 and at the end, the matches of `split` and
+/// `replace` from the left that do not overlap, and the characters of several bytes. A text of 4 MiB with a needle of
+/// 512 KiB that makes a naive search compare about 10^12 bytes is searched too; no test measures time, the run is the
+/// check.
+#[test]
+fn utf8_searches_keep_their_results_and_finish_on_periodic_texts() {
+    let source = r#"
+def at :: Maybe<i64> -> i64
+fn at result = Maybe.default_value (-1) result
+
+test "the searches find what the byte-by-byte searches found" =
+    let text = u8"héllo, wörld, héllo"
+    let hello = u8"héllo"
+    let umlaut = u8"ö"
+    let empty = u8""
+    let missing = u8"x"
+    let longer = u8"héllo, wörld, héllo!"
+    Test.is_true (at (Utf8String.find (ref hello) (ref text)) == 0 && at (Utf8String.rfind (ref hello) (ref text)) == 16 && at (Utf8String.find (ref umlaut) (ref text)) == 9 && at (Utf8String.rfind (ref umlaut) (ref text)) == 9 && at (Utf8String.find (ref empty) (ref text)) == 0 && at (Utf8String.rfind (ref empty) (ref text)) == 22 && at (Utf8String.find (ref missing) (ref text)) == -1 && at (Utf8String.rfind (ref longer) (ref text)) == -1 && at (Utf8String.find (ref text) (ref text)) == 0 && Utf8String.contains (ref umlaut) (ref text) && !Utf8String.contains (ref longer) (ref text) && at (Utf8String.find (ref empty) (ref empty)) == 0 && at (Utf8String.rfind (ref empty) (ref empty)) == 0)
+
+test "split and replace take the matches from the left that do not overlap" =
+    let five = u8"aaaaa"
+    let pair = u8"aa"
+    let b = u8"b"
+    let comma = u8","
+    let edges = u8",a,,b,"
+    let empty = u8""
+    let dash = u8"-"
+    let ae = u8"aé"
+    let text = u8"héllo héllo"
+    let accent = u8"é"
+    let plain = u8"e"
+    let halves = Utf8String.split (ref pair) (ref five)
+    let pieces = Utf8String.split (ref comma) (ref edges)
+    let chars = Utf8String.split (ref empty) (ref ae)
+    let whole = Utf8String.split (ref text) (ref text)
+    let none = Utf8String.split (ref comma) (ref text)
+    Test.is_true (halves.length == 3 && halves[0] == u8"" && halves[1] == u8"" && halves[2] == u8"a" && pieces.length == 5 && pieces[0] == u8"" && pieces[1] == u8"a" && pieces[2] == u8"" && pieces[3] == u8"b" && pieces[4] == u8"" && chars.length == 2 && chars[1] == u8"é" && whole.length == 2 && whole[0] == u8"" && whole[1] == u8"" && none.length == 1 && none[0] == text && Utf8String.replace (ref pair) (ref b) (ref five) == u8"bba" && Utf8String.replace (ref empty) (ref dash) (ref ae) == u8"-a-é-" && Utf8String.replace (ref accent) (ref plain) (ref text) == u8"hello hello" && Utf8String.replace (ref comma) (ref dash) (ref text) == text && Utf8String.replace (ref text) (ref empty) (ref text) == u8"")
+
+test "periodic texts take linear time" =
+    let n = 4194304
+    let m = 524288
+    let text = Maybe.get (Utf8String.from_bytes (new [ubyte](n, \index -> if index == n - 1 then 98ubyte else 97ubyte)))
+    let needle = Maybe.get (Utf8String.from_bytes (new [ubyte](m, \index -> if index == m - 1 then 98ubyte else 97ubyte)))
+    let dense = Maybe.get (Utf8String.from_bytes (new [ubyte](m, \index -> if index == m / 2 then 98ubyte else 97ubyte)))
+    let c = u8"c"
+    let parts = Utf8String.split (ref dense) (ref text)
+    let replaced = Utf8String.replace (ref needle) (ref c) (ref text)
+    Test.is_true (at (Utf8String.find (ref needle) (ref text)) == n - m && at (Utf8String.rfind (ref needle) (ref text)) == n - m && !Utf8String.contains (ref dense) (ref text) && at (Utf8String.rfind (ref dense) (ref text)) == -1 && parts.length == 1 && replaced.length == n - m + 1 && replaced[n - m] == 99ubyte)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

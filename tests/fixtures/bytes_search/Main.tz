@@ -1,0 +1,218 @@
+// D25: the byte searches of `Bytes` (`find_byte`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`,
+// `find_slice`, `rfind_slice`). tests/features.mjs (`bytes_search`) computes the checksums of the exports below with
+// its own JavaScript searches, natively and on WebAssembly (with and without simd128), at -O0 and -O3. tests/bytes.rs
+// runs the tests at the end, which compare with positions known by construction and with the naive searches here,
+// natively and on WebAssembly at -O0 and -O3.
+
+def found :: Maybe<i64> -> i64
+fn found result = Maybe.default_value (-1) result
+
+// Byte `index` of the data of `seed`: one of `letters` bytes from `base` (past 255 it starts again at 0), in a pattern
+// that tests/features.mjs repeats.
+def letter :: own i64 -> own i64 -> own i64 -> own i64 -> ubyte
+fn letter base letters seed index = ((base + (index * index * 7 + index * 3 + seed) % letters) % 256) as ubyte
+
+def data :: own i64 -> own i64 -> own i64 -> own i64 -> [ubyte]
+fn data base letters seed length = new [ubyte](length, \index -> letter base letters seed index)
+
+// The checksum after one more position (-1 for none).
+def step :: own i64 -> own i64 -> i64
+fn step total position = (total * 31 + position + 2) % 1000000007
+
+// Kind 0 `find_byte`, 1 `rfind_byte`, 2 `find_byte2`, 3 `find_byte3` and 4 `find_byte_from`: the checksum of what each
+// finds in the slices `offset ..< offset + length` (length 0 to 200) of the data, for each byte of the alphabet and the
+// one after it. The bytes around a slice hold the alphabet too, so a read past either end would show.
+export def byte_scan :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn byte_scan kind offset base letters =
+    let bytes = data base letters 7 (offset + 216)
+    let mut total = 0
+    for length in 0 ..= 200 do
+        for target in 0 ..= letters do
+            let a = ((base + target) % 256) as ubyte
+            let b = ((base + target + 1) % 256) as ubyte
+            let c = ((base + target + 3) % 256) as ubyte
+            let start = (length * target) % (length + 3) - 1
+            let result =
+                if kind == 0 then Bytes.find_byte a (ref bytes[offset ..< offset + length])
+                elif kind == 1 then Bytes.rfind_byte a (ref bytes[offset ..< offset + length])
+                elif kind == 2 then Bytes.find_byte2 a b (ref bytes[offset ..< offset + length])
+                elif kind == 3 then Bytes.find_byte3 a b c (ref bytes[offset ..< offset + length])
+                else Bytes.find_byte_from start a (ref bytes[offset ..< offset + length])
+            total = step total (found result)
+    total
+
+// A needle cut out of the data at `from`: as it is (variant 0), with its last byte outside the alphabet (1), or its
+// first three bytes repeated (2).
+def needle_byte :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref [ubyte] -> ubyte
+fn needle_byte base letters variant size from index bytes =
+    if variant == 1 && index == size - 1 then ((base + letters) % 256) as ubyte
+    elif variant == 2 then bytes[from + index % 3]
+    else bytes[from + index]
+
+// Kind 0 `find_slice`, 1 `rfind_slice`: the checksum of the positions of the needles in the slices
+// `offset ..< offset + length` (length 0 to 200) of the data.
+export def slice_scan :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn slice_scan kind offset base letters =
+    let bytes = data base letters 11 (offset + 216)
+    let mut total = 0
+    for length in 0 ..= 200 do
+        for size in [0, 1, 2, 3, 4, 7, 16, 17, 33, 65] do
+            for from in [0, 5, 64, 150] do
+                for variant in 0 ..< 3 do
+                    let needle = new [ubyte](size, \index -> needle_byte base letters variant size from index (ref bytes))
+                    let result =
+                        if kind == 0 then Bytes.find_slice (ref needle) (ref bytes[offset ..< offset + length])
+                        else Bytes.rfind_slice (ref needle) (ref bytes[offset ..< offset + length])
+                    total = step total (found result)
+    total
+
+// The inputs that make a naive search quadratic, about 10^12 byte comparisons at these sizes, where Two-Way compares
+// fewer than 2n bytes: a run of the test is its check. Shape 0: a^k b a^(k-1) in a^n, where the first and last bytes
+// match at every position; 1: a^m in (a^(m-1) b)*, a periodic needle; 2: a^(m-1) b in a^(n-1) b; 3: b a^(m-1) in
+// b a^(n-1); 4: (ab)* a a in (ab)*; 5: a^m in four runs of a^(m-1) b, then a^m, then b.
+export def periodic :: own i64 -> own i64 -> i64
+fn periodic shape reverse =
+    let n = 4194304
+    let m = 524288
+    let hay = new [ubyte](n, \index ->
+        if shape == 0 then 97ubyte
+        elif shape == 1 then (if index % m == m - 1 then 98ubyte else 97ubyte)
+        elif shape == 2 then (if index == n - 1 then 98ubyte else 97ubyte)
+        elif shape == 3 then (if index == 0 then 98ubyte else 97ubyte)
+        elif shape == 4 then (if index % 2 == 0 then 97ubyte else 98ubyte)
+        elif index < 4 * m then (if index % m == m - 1 then 98ubyte else 97ubyte)
+        elif index < 5 * m then 97ubyte
+        else 98ubyte)
+    let needle = new [ubyte](m, \index ->
+        if shape == 0 then (if index == m / 2 then 98ubyte else 97ubyte)
+        elif shape == 2 then (if index == m - 1 then 98ubyte else 97ubyte)
+        elif shape == 3 then (if index == 0 then 98ubyte else 97ubyte)
+        elif shape == 4 then (if index == m - 1 || index % 2 == 0 then 97ubyte else 98ubyte)
+        else 97ubyte)
+    if reverse == 0 then found (Bytes.find_slice (ref needle) (ref hay)) else found (Bytes.rfind_slice (ref needle) (ref hay))
+
+// Every length from 0 to 200 of a slice from `offset`, with the byte 7 at every position or nowhere, and 7 in every
+// byte outside the slice: each search must find the position, and nothing outside. A second byte (9, or a second 7) at
+// distances across the blocks checks the first and the last of two.
+def sweep_bytes :: own i64 -> i64
+fn sweep_bytes offset =
+    let mut errors = 0
+    for length in 0 ..= 200 do
+        let mut buffer = new [ubyte](offset + length + 80, \index -> if index >= offset && index < offset + length then 1ubyte else 7ubyte)
+        for hit in -1 ..< length do
+            if hit >= 0 then buffer[offset + hit] = 7ubyte
+            if found (Bytes.find_byte 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
+            if found (Bytes.rfind_byte 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
+            if found (Bytes.find_byte2 3ubyte 5ubyte (ref buffer[offset ..< offset + length])) != -1 then errors = errors + 1
+            for start in -2 ..= length + 2 do
+                let expected = if hit >= start then hit else -1
+                if found (Bytes.find_byte_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
+            for delta in [-65, -17, -16, -15, -1, 1, 15, 16, 17, 63, 64] do
+                let other = hit + delta
+                if hit >= 0 && other >= 0 && other < length then
+                    let first = if hit < other then hit else other
+                    let last = if hit < other then other else hit
+                    buffer[offset + other] = 9ubyte
+                    if found (Bytes.find_byte2 7ubyte 9ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.find_byte2 9ubyte 7ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.find_byte3 3ubyte 9ubyte 7ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.find_byte3 9ubyte 7ubyte 3ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.find_byte3 3ubyte 5ubyte 9ubyte (ref buffer[offset ..< offset + length])) != other then errors = errors + 1
+                    buffer[offset + other] = 7ubyte
+                    if found (Bytes.find_byte 7ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.rfind_byte 7ubyte (ref buffer[offset ..< offset + length])) != last then errors = errors + 1
+                    for start in [first, first + 1, last, last + 1] do
+                        let expected = if first >= start then first elif last >= start then last else -1
+                        if found (Bytes.find_byte_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
+                    buffer[offset + other] = 1ubyte
+            if hit >= 0 then buffer[offset + hit] = 1ubyte
+    errors
+
+def matches_at :: ref [ubyte] -> ref [ubyte] -> own i64 -> bool
+fn matches_at needle bytes offset =
+    let mut index = 0
+    while index < needle.length && needle[index] == bytes[offset + index] do index = index + 1
+    index == needle.length
+
+// The naive searches: every offset from the first (or the last) on.
+def naive_find :: ref [ubyte] -> ref [ubyte] -> i64
+fn naive_find needle bytes =
+    let mut offset = 0
+    let mut result = -1
+    while offset <= bytes.length - needle.length && result < 0 do
+        if matches_at needle bytes offset then result = offset
+        offset = offset + 1
+    result
+
+def naive_rfind :: ref [ubyte] -> ref [ubyte] -> i64
+fn naive_rfind needle bytes =
+    let mut offset = bytes.length - needle.length
+    let mut result = -1
+    while offset >= 0 && result < 0 do
+        if matches_at needle bytes offset then result = offset
+        offset = offset - 1
+    result
+
+// Every haystack of up to `longest` letters a and b against every needle of up to `needles` of them.
+def sweep_binary :: own i64 -> own i64 -> i64
+fn sweep_binary longest needles =
+    let mut errors = 0
+    let mut hay = new [ubyte](longest, \_ -> 97ubyte)
+    let mut needle = new [ubyte](needles, \_ -> 97ubyte)
+    for length in 0 ..= longest do
+        for code in 0 ..< (1 <<< length) do
+            for index in 0 ..< length do hay[index] = if ((code >>> index) &&& 1) == 1 then 98ubyte else 97ubyte
+            for size in 0 ..= needles do
+                for word in 0 ..< (1 <<< size) do
+                    for index in 0 ..< size do needle[index] = if ((word >>> index) &&& 1) == 1 then 98ubyte else 97ubyte
+                    let expected = naive_find (ref needle[0 ..< size]) (ref hay[0 ..< length])
+                    if found (Bytes.find_slice (ref needle[0 ..< size]) (ref hay[0 ..< length])) != expected then errors = errors + 1
+                    let back = naive_rfind (ref needle[0 ..< size]) (ref hay[0 ..< length])
+                    if found (Bytes.rfind_slice (ref needle[0 ..< size]) (ref hay[0 ..< length])) != back then errors = errors + 1
+    errors
+
+// Pseudo-random haystacks of up to 515 bytes over `letters` letters, with needles of up to 63 bytes cut out of them,
+// made periodic, or ending outside the alphabet, searched in four slices.
+def sweep_random :: own i64 -> own i64 -> i64
+fn sweep_random letters rounds =
+    let mut errors = 0
+    let mut state = 12345
+    for _ in 1 ..= rounds do
+        state = (state * 1103515245 + 12345) % 2147483648
+        let length = (state / 65536) % 512
+        let mut hay = new [ubyte](length + 4, \_ -> 0ubyte)
+        for index in 0 ..< length + 4 do
+            state = (state * 1103515245 + 12345) % 2147483648
+            hay[index] = (97 + (state / 65536) % letters) as ubyte
+        for trial in 0 ..< 12 do
+            state = (state * 1103515245 + 12345) % 2147483648
+            let size = ((state / 65536) % 64) % (length + 2)
+            state = (state * 1103515245 + 12345) % 2147483648
+            let from = ((state / 65536) % 1024) % (length + 4 - size + 1)
+            let mut needle = new [ubyte](size, \index -> hay[from + index])
+            if trial % 3 == 1 then
+                state = (state * 1103515245 + 12345) % 2147483648
+                let period = 1 + (state / 65536) % 4
+                for index in 0 ..< size do needle[index] = hay[from + index % period]
+            if trial % 3 == 2 && size > 0 then needle[size - 1] = (97 + letters) as ubyte
+            for start in 0 ..< 4 do
+                let end = length + 4 - start % 2
+                if found (Bytes.find_slice (ref needle) (ref hay[start ..< end])) != naive_find (ref needle) (ref hay[start ..< end]) then errors = errors + 1
+                if found (Bytes.rfind_slice (ref needle) (ref hay[start ..< end])) != naive_rfind (ref needle) (ref hay[start ..< end]) then errors = errors + 1
+    errors
+
+test "the byte searches find every position of every length from every offset" =
+    let mut errors = 0
+    for offset in 0 ..= 16 do errors = errors + sweep_bytes offset
+    Test.equal 0 errors
+
+test "the slice searches agree with the naive ones on every short haystack of two letters" =
+    Test.equal 0 (sweep_binary 10 5)
+
+test "the slice searches agree with the naive ones on pseudo-random haystacks" =
+    Test.equal 0 (sweep_random 2 200 + sweep_random 4 200)
+
+test "periodic inputs take linear time" =
+    let m = 524288
+    let n = 4194304
+    Test.is_true (periodic 0 0 == -1 && periodic 0 1 == -1 && periodic 1 0 == -1 && periodic 1 1 == -1 && periodic 2 0 == n - m && periodic 2 1 == n - m && periodic 3 0 == 0 && periodic 3 1 == 0 && periodic 4 0 == -1 && periodic 4 1 == -1 && periodic 5 0 == 4 * m && periodic 5 1 == 4 * m)
