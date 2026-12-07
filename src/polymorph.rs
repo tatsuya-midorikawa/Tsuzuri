@@ -2310,8 +2310,10 @@ impl Checker<'_> {
                 | Builtin::NetOpen
                 | Builtin::NetAccept
                 | Builtin::NetRead
+                | Builtin::NetReadInto
                 | Builtin::NetWrite
                 | Builtin::NetClose
+                | Builtin::NetOption
                 | Builtin::NetClassify
         ) && !(self.module == "Net" && self.names.origin(self.module) == ModuleOrigin::Std)
         {

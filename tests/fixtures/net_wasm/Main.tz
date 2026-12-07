@@ -610,3 +610,51 @@ fn high_echo port =
 		let! _closed = Net.close stream
 		match outcome with
 		| (count, sum) -> if count == 1024 then sum + Vec.capacity (ref low) / 1073741824 + Vec.capacity (ref high) / 1073741824 else 0 - 2000 - count
+
+/// E22 on wasm32 (`--wasm-feature net`): `read_into`, `write_slice`, `set_nodelay`, and `nodelay` against a
+/// Node echo peer. Returns sum of 256 echoed bytes plus flags encoding nodelay, empty slice, timeout, EOF, and
+/// closed-handle error checks.
+export def buffer_io_nodelay :: own i64 -> i64
+fn buffer_io_nodelay port =
+	let! connected = Net.connect (loopback port) (Maybe.Some 5000)
+	match connected with
+	| Result.Error error -> 0 - 1000 - kind_code error
+	| Result.Ok stream ->
+		let! nd0 = Net.nodelay stream
+		let! set1 = Net.set_nodelay stream true
+		let! nd1 = Net.nodelay stream
+		let! set2 = Net.set_nodelay stream false
+		let! nd2 = Net.nodelay stream
+		let send = pattern 256
+		let mut recv = Array.init 256 (\_ -> 0ubyte)
+		let empty_r = Net.read_into stream (ref mut recv[0..<0]) (Maybe.Some 5000)
+		let empty_w = Net.write_slice stream (ref send[0..<0]) (Maybe.Some 5000)
+		let w = Net.write_slice stream (ref send) (Maybe.Some 5000)
+		let mut got = 0
+		while got < 256 do
+			match Net.read_into stream (ref mut recv[got..<256]) (Maybe.Some 5000) with
+			| Result.Ok n -> if n <= 0 then got = 1000 else got = got + n
+			| Result.Error _ -> got = 1000
+		let sum = sum_of (ref recv)
+		let timed = Net.read_into stream (ref mut recv[0..]) (Maybe.Some 40)
+		let! shut = Net.shutdown stream Net.Write
+		let eof = Net.read_into stream (ref mut recv[0..]) (Maybe.Some 5000)
+		let! closed = Net.close stream
+		let dead_r = Net.read_into stream (ref mut recv[0..]) (Maybe.Some 100)
+		let dead_r0 = Net.read_into stream (ref mut recv[0..<0]) (Maybe.Some 100)
+		let! dead_nd = Net.nodelay stream
+		let ok_nodelay =
+			match (nd0, set1, nd1, set2, nd2) with
+			| (Result.Ok false, Result.Ok _, Result.Ok true, Result.Ok _, Result.Ok false) -> 1
+			| _ -> 0
+		let ok_io =
+			match (empty_r, empty_w, w, timed, shut, eof, closed) with
+			| (Result.Ok 0, Result.Ok _, Result.Ok _, Result.Error t, Result.Ok _, Result.Ok 0, Result.Ok _) ->
+				if got == 256 && kind_code t == 1 then 1 else 0
+			| _ -> 0
+		let ok_dead =
+			match (dead_r, dead_r0, dead_nd) with
+			| (Result.Error e1, Result.Error e2, Result.Error e3) ->
+				if e1.code == e2.code && e2.code == e3.code && e1.code != 0i32 then 1 else 0
+			| _ -> 0
+		if ok_nodelay == 1 && ok_io == 1 && ok_dead == 1 then sum else 0 - 4000 - ok_nodelay * 100 - ok_io * 10 - ok_dead

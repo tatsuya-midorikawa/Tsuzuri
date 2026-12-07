@@ -991,6 +991,11 @@ try {
       ]);
       assert.deepEqual((await run(exe, "shutdown")).lines, [`ok read:0 ok read:3 ${failure("ConnectionReset", "Other", errno.EPIPE)}`, "closed"]);
       assert.deepEqual((await run(exe, "stale")).lines, Array(9).fill(stale));
+      assert.deepEqual((await run(exe, "buffer_io")).lines, [
+        "nodelay: ok true ok false",
+        `io: count:0 ok ok 128 ${128 * 127 / 2} ${timedOut} ok count:0`,
+        `${stale} | ${stale} | ${stale} | ${stale} | ${stale}`,
+      ]);
     }
 
     // PR11: multi-chunk socket table (> 256 concurrent sockets) and concurrent tzroutine I/O + close.
@@ -1341,8 +1346,10 @@ struct tz_net_buffer { unsigned char *data; int64_t length; };
 extern int64_t tsuzuri_net_open(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_accept(struct tz_net_buffer *, int64_t, int64_t);
 extern int64_t tsuzuri_net_read(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_read_into(int64_t, unsigned char *, int64_t, int64_t);
 extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_close(int32_t, int64_t);
+extern int64_t tsuzuri_net_option(int32_t, int64_t, int64_t);
 
 _Atomic int64_t tz_pr11_clock_calls = 0;
 _Atomic int64_t tz_pr11_lock_calls = 0;
@@ -1447,6 +1454,30 @@ int main(void) {
     atomic_store(&tz_pr11_lock_calls, 0);
     assert(tsuzuri_net_read(&bytes, 0, server, 4, 20) == TIMED_OUT);
     assert(atomic_load(&tz_pr11_clock_calls) >= 1 && atomic_load(&tz_pr11_lock_calls) == 0);
+
+    // E22: tsuzuri_net_read_into fast path (0 clock, 0 lock, empty/NULL slice, try-once PENDING) + TCP_NODELAY.
+    assert(tsuzuri_net_option(1, client, 1) == 0);
+    assert(tsuzuri_net_option(0, client, 0) == 1);
+    assert(tsuzuri_net_option(1, client, 0) == 0);
+    assert(tsuzuri_net_option(0, client, 0) == 0);
+    assert(tsuzuri_net_option(1, listener, 1) < 0);
+    assert(tsuzuri_net_option(2, client, 0) == -(INT64_C(4) << 32));
+    assert(tsuzuri_net_option(1, client, 2) == -(INT64_C(4) << 32));
+    atomic_store(&tz_pr11_clock_calls, 0);
+    atomic_store(&tz_pr11_lock_calls, 0);
+    assert(tsuzuri_net_read_into(server, NULL, 0, 5000) == 0);
+    assert(tsuzuri_net_read_into(server, NULL, -1, 5000) == -(INT64_C(4) << 32));
+    unsigned char direct[4] = {0, 0, 0, 0};
+    assert(tsuzuri_net_read_into(server, direct, 4, 0) == -PENDING);
+    assert(tsuzuri_net_write(0, client, ping, 4, 0, 0, 0, 5000) == 0);
+    int64_t direct_got = 0;
+    while (direct_got < 4) {
+        int64_t n = tsuzuri_net_read_into(server, direct + direct_got, 4 - direct_got, 5000);
+        assert(n > 0);
+        direct_got += n;
+    }
+    assert(direct[0] == 'P' && direct[1] == 'I' && direct[2] == 'N' && direct[3] == 'G');
+    assert(atomic_load(&tz_pr11_lock_calls) == 0);
 
     // Multi-chunk growth (> 256 concurrent sockets) + concurrent lock-free readers racing with close/reopen.
     int can_bulk = tz_ensure_nofile(340);

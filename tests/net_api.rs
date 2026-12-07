@@ -171,8 +171,10 @@ fn net_primitives_are_private_to_std() {
         "Net.__open",
         "Net.__accept",
         "Net.__read",
+        "Net.__read_into",
         "Net.__write",
         "Net.__close",
+        "Net.__option",
         "Net.__classify",
     ] {
         let error = analyze(&format!("let call = {name}\n0")).expect_err(name);
@@ -401,7 +403,11 @@ fn types_the_phase_one_api() {
     let resolve: string -> i64 -> IO<Result<[Net.Address], Os.Error>> = Net.resolve
     let connect: Net.Address -> Maybe<i64> -> IO<Result<Net.TcpStream, Os.Error>> = Net.connect
     let read: Net.TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = Net.read
+    let read_into: Net.TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error> = Net.read_into
     let write: Net.TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.write
+    let write_slice: Net.TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_slice
+    let set_nodelay: Net.TcpStream -> bool -> IO<Result<unit, Os.Error>> = Net.set_nodelay
+    let nodelay: Net.TcpStream -> IO<Result<bool, Os.Error>> = Net.nodelay
     let shutdown: Net.TcpStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown
     let close: Net.TcpStream -> IO<Result<unit, Os.Error>> = Net.close
     let local: Net.TcpStream -> Net.Address = Net.stream_local_addr
@@ -729,6 +735,338 @@ def main :: [string] -> i32 = \args ->
         assert_eq!(
             String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
             "pr11-ok\n",
+            "{opt}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn e22_buffer_io_and_nodelay_ir_and_borrow_safety() {
+    // Reaching only `read_into`, `write_slice`, `set_nodelay`, or `nodelay` marks `reaches_net`
+    // and emits effectful declarations without `readnone`/`readonly`/`memory(`.
+    let probe = module(
+        "@no_alloc
+def transfer :: Net.TcpStream -> ref mut [ubyte..] -> ref [ubyte] -> i64
+fn transfer stream dst src =
+    let _w = Net.write_slice stream src (Maybe.Some 5000)
+    match Net.read_into stream dst (Maybe.Some 5000) with
+    | Result.Ok n -> n
+    | Result.Error _ -> -1
+
+def main :: unit -> i32 = \\() ->
+    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
+    let! opened = Net.connect address Maybe.None
+    match opened with
+    | Result.Error _ -> 0
+    | Result.Ok stream ->
+        let! _ = Net.set_nodelay stream true
+        let! _ = Net.nodelay stream
+        let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+        let payload = [1ubyte, 2ubyte]
+        let _n = transfer stream (ref mut buf[0..]) (ref payload)
+        0
+",
+    );
+    assert!(llvm::reaches_net(&probe));
+    for wasm in [false, true] {
+        let text = ir(&probe, llvm::Entry::Library, wasm);
+        assert!(
+            text.contains("declare i64 @tsuzuri_net_read_into(i64, ptr, i64, i64)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("declare i64 @tsuzuri_net_option(i32, i64, i64)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "declare i64 @tsuzuri_net_write(i32, i64, ptr, i64, i64, i64, i64, i64)\n"
+            ),
+            "{text}"
+        );
+        for line in text
+            .lines()
+            .filter(|line| line.contains("@tsuzuri_net_") && line.starts_with("declare "))
+        {
+            for attribute in ["readnone", "readonly", "memory(", "wasm-import"] {
+                assert!(!line.contains(attribute), "{line}");
+            }
+        }
+    }
+
+    // Only `Net.nodelay` / `Net.set_nodelay` / `Net.read_into` / `Net.write_slice` each trigger `reaches_net`.
+    for snippet in [
+        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> IO<Result<bool, Os.Error>>\nfn f s = Net.nodelay s\n",
+        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> IO<Result<unit, Os.Error>>\nfn f s = Net.set_nodelay s true\n",
+        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> ref mut [ubyte..] -> Result<i64, Os.Error>\nfn f s b = Net.read_into s b Maybe.None\n",
+        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> ref [ubyte] -> Result<unit, Os.Error>\nfn f s b = Net.write_slice s b Maybe.None\n",
+    ] {
+        let checked = module(snippet);
+        let text = ir(&checked, llvm::Entry::Library, true);
+        assert!(llvm::reaches_net(&checked), "{snippet}");
+        assert!(llvm::uses_net(&text), "{snippet}\n{text}");
+    }
+
+    // Borrow safety (E22 mandatory): attempting to escape a local array slice inside an unexecuted
+    // `IO` thunk or partial application must be rejected statically (`E1005` `Capture` constraint
+    // for exclusive `ref mut` captures; `E1013` ownership/borrow escape for local slices).
+    for (expected_code, bad) in [
+        // Capturing an exclusive slice `ref mut [ubyte..]` in an `IO` thunk -> E1005 Capture
+        (
+            "E1005",
+            "def escape :: Net.TcpStream -> IO<Result<i64, Os.Error>>
+fn escape stream =
+    let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+    let slice = ref mut buf[0..]
+    IO { return Net.read_into stream slice Maybe.None }
+",
+        ),
+        // Mutably borrowing an outer local inside an `IO` thunk -> E1014 (captures are immutable)
+        (
+            "E1014",
+            "def escape :: Net.TcpStream -> IO<Result<i64, Os.Error>>
+fn escape stream =
+    let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
+    IO { return Net.read_into stream (ref mut buf[0..]) Maybe.None }
+",
+        ),
+        // Partially applying `Net.read_into` with a local exclusive slice -> E1005 Capture
+        (
+            "E1005",
+            "def escape :: Net.TcpStream -> Maybe<i64> -> Result<i64, Os.Error>
+fn escape stream =
+    let mut buf = [0ubyte, 0ubyte]
+    Net.read_into stream (ref mut buf[0..])
+",
+        ),
+        // Capturing a shared slice `ref [ubyte]` of a local array in an escaping `IO` thunk -> E1013
+        (
+            "E1013",
+            "def escape :: Net.TcpStream -> IO<Result<unit, Os.Error>>
+fn escape stream =
+    let buf = [1ubyte, 2ubyte, 3ubyte]
+    let slice = ref buf[0..]
+    IO { return Net.write_slice stream slice Maybe.None }
+",
+        ),
+        // Partially applying `Net.write_slice` with a local shared slice -> E1013
+        (
+            "E1013",
+            "def escape :: Net.TcpStream -> Maybe<i64> -> Result<unit, Os.Error>
+fn escape stream =
+    let buf = [1ubyte, 2ubyte, 3ubyte]
+    Net.write_slice stream (ref buf[0..])
+",
+        ),
+    ] {
+        let err = analyze_modules(&[("Main.tz", bad)]).expect_err(bad);
+        assert_eq!(err.code, expected_code, "{bad}\n{}", err.message);
+    }
+}
+
+#[test]
+fn e22_zero_alloc_read_into_write_slice_and_nodelay() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("tsuzuri-net-e22-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let main_source = r#"def is_invalid :: Os.Error -> bool = \e ->
+    match e.kind with
+    | Os.InvalidInput -> true
+    | _ -> false
+
+def open_pair :: unit -> IO<(Net.TcpStream * Net.TcpStream)> = \() -> IO {
+    let bind_addr = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let! bound = Net.bind bind_addr
+    let listener = Result.get bound
+    let target = Net.local_addr listener
+    let! c_res = Net.connect target (Maybe.Some 5000)
+    let client = Result.get c_res
+    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let server = Result.get s_res
+    let! _ = Net.close_listener listener
+    return (client, server)
+}
+
+def main :: unit -> i32 = \() ->
+    let! (client, server) = open_pair ()
+
+    // 1. TCP_NODELAY get / set round-trip
+    let! nd_on = Net.set_nodelay client true
+    assert (Result.is_ok (ref nd_on))
+    let! nd_v1 = Net.nodelay client
+    assert (Result.get nd_v1 == true)
+    let! nd_off = Net.set_nodelay client false
+    assert (Result.is_ok (ref nd_off))
+    let! nd_v2 = Net.nodelay client
+    assert (Result.get nd_v2 == false)
+    let! nd_on2 = Net.set_nodelay client true
+    assert (Result.is_ok (ref nd_on2))
+    let! nd_v3 = Net.nodelay client
+    assert (Result.get nd_v3 == true)
+    let! nd_srv = Net.set_nodelay server true
+    assert (Result.is_ok (ref nd_srv))
+    let! nd_srv_v = Net.nodelay server
+    assert (Result.get nd_srv_v == true)
+
+    // 2. 1,000 ping-pong rounds reusing one fixed send buffer and one fixed receive buffer: 0 allocations
+    let send_buf = Array.init 64 (\i -> ((i * 7 + 3) % 256) as ubyte)
+    let mut recv_buf = Array.init 64 (\_ -> 0ubyte)
+    let start = Alloc.snapshot ()
+    let mut round = 0
+    while round < 1000 do
+        let w = Net.write_slice client (ref send_buf[0..<64]) (Maybe.Some 5000)
+        assert (Result.is_ok (ref w))
+        let mut got = 0
+        while got < 64 do
+            match Net.read_into server (ref mut recv_buf[got..<64]) (Maybe.Some 5000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                got = got + n
+            | Result.Error _ -> assert false
+        assert (recv_buf[0] == send_buf[0] && recv_buf[63] == send_buf[63])
+        let w2 = Net.write_slice server (ref recv_buf[0..<64]) (Maybe.Some 5000)
+        assert (Result.is_ok (ref w2))
+        let mut got2 = 0
+        while got2 < 64 do
+            match Net.read_into client (ref mut recv_buf[got2..<64]) (Maybe.Some 5000) with
+            | Result.Ok n ->
+                assert (n > 0)
+                got2 = got2 + n
+            | Result.Error _ -> assert false
+        assert (recv_buf[0] == send_buf[0] && recv_buf[63] == send_buf[63])
+        round = round + 1
+    let used = Alloc.since start
+    assert (used.allocs == 0 && used.bytes == 0)
+
+    // 3. Empty slices: Ok 0 / Ok () immediately without blocking even when no data is pending
+    match Net.read_into server (ref mut recv_buf[0..<0]) (Maybe.Some 5000) with
+    | Result.Ok n -> assert (n == 0)
+    | Result.Error _ -> assert false
+    assert (Result.is_ok (ref (Net.write_slice client (ref send_buf[0..<0]) (Maybe.Some 5000))))
+
+    // 4. Chunked sub-slice reads and exact content verification
+    let payload = Array.init 100 (\i -> ((i * 13 + 5) % 256) as ubyte)
+    let mut dst = Array.init 100 (\_ -> 0ubyte)
+    assert (Result.is_ok (ref (Net.write_slice client (ref payload) (Maybe.Some 5000))))
+    let mut off = 0
+    while off < 100 do
+        let stop = if off + 37 < 100 then off + 37 else 100
+        match Net.read_into server (ref mut dst[off..<stop]) (Maybe.Some 5000) with
+        | Result.Ok n ->
+            assert (n > 0 && n <= stop - off)
+            off = off + n
+        | Result.Error _ -> assert false
+    let mut idx = 0
+    while idx < 100 do
+        assert (dst[idx] == payload[idx])
+        idx = idx + 1
+
+    // 5. Invalid timeouts (0, -1, 2147483648) return InvalidInput (code 0)
+    for bad_ms in [0, -1, 2147483648] do
+        match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some bad_ms) with
+        | Result.Error e -> assert (is_invalid e && e.code == 0i32)
+        | Result.Ok _ -> assert false
+        match Net.write_slice client (ref send_buf) (Maybe.Some bad_ms) with
+        | Result.Error e -> assert (is_invalid e && e.code == 0i32)
+        | Result.Ok _ -> assert false
+
+    // 6. Timeout leaves stream usable afterwards
+    match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some 25) with
+    | Result.Error e -> assert (Net.error_kind e == Net.TimedOut)
+    | Result.Ok _ -> assert false
+    assert (Result.is_ok (ref (Net.write_slice client (ref send_buf[0..<4]) (Maybe.Some 5000))))
+    let mut after_to = 0
+    while after_to < 4 do
+        match Net.read_into server (ref mut recv_buf[after_to..<4]) (Maybe.Some 5000) with
+        | Result.Ok n ->
+            assert (n > 0)
+            after_to = after_to + n
+        | Result.Error _ -> assert false
+    assert (recv_buf[0] == send_buf[0] && recv_buf[3] == send_buf[3])
+
+    // 7. EOF via half-close returns Ok 0
+    let! _sh = Net.shutdown client Net.Write
+    match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some 5000) with
+    | Result.Ok n -> assert (n == 0)
+    | Result.Error _ -> assert false
+
+    // 8. Closed handle returns InvalidInput (EBADF) for all new APIs (including empty slice)
+    let! _cl_c = Net.close client
+    let! _cl_s = Net.close server
+    match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some 100) with
+    | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+    | Result.Ok _ -> assert false
+    match Net.read_into server (ref mut recv_buf[0..<0]) (Maybe.Some 100) with
+    | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+    | Result.Ok _ -> assert false
+    match Net.write_slice client (ref send_buf) (Maybe.Some 100) with
+    | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+    | Result.Ok _ -> assert false
+    let! nd_dead_set = Net.set_nodelay client true
+    match nd_dead_set with
+    | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+    | Result.Ok _ -> assert false
+    let! nd_dead_get = Net.nodelay client
+    match nd_dead_get with
+    | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+    | Result.Ok _ -> assert false
+
+    // 9. Concurrent close wakes a tzroutine blocked in Net.read_into (TZ08)
+    let! (c2, s2) = open_pair ()
+    let (ready_tx, ready_rx) = DataChannel.bounded 1
+    let wg = WaitGroup.create ()
+    WaitGroup.go (ref wg) (Owned.function (\() ->
+        let mut tz_buf = Array.init 16 (\_ -> 0ubyte)
+        let _ = DataChannel.send (ref ready_tx) 1i64
+        match Net.read_into s2 (ref mut tz_buf[0..]) (Maybe.Some 5000) with
+        | Result.Error e -> assert (is_invalid e && e.code != 0i32)
+        | Result.Ok _ -> assert false))
+    let _ = DataChannel.recv (ref ready_rx)
+    let! _ = Time.sleep_ms 15
+    let! _cl_s2 = Net.close s2
+    WaitGroup.wait (ref wg)
+    let! _cl_c2 = Net.close c2
+
+    do! IO.writeln $"e22-ok allocs={used.allocs} bytes={used.bytes}"
+    0
+"#;
+    let project = root.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Main.tz"), main_source).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let exe = root.join(format!("e22{opt}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                project.to_str().unwrap(),
+                opt,
+                "--allocator",
+                "counting",
+                "--no-cache",
+                "-o",
+            ])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = Command::new(&exe)
+            .env("TSUZURI_MAXPROCS", "4")
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
+            "e22-ok allocs=0 bytes=0\n",
             "{opt}"
         );
     }

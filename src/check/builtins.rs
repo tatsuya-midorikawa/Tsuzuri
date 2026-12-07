@@ -166,8 +166,10 @@ impl Builtin {
         Self::NetOpen,
         Self::NetAccept,
         Self::NetRead,
+        Self::NetReadInto,
         Self::NetWrite,
         Self::NetClose,
+        Self::NetOption,
         Self::NetClassify,
         Self::UnicodeTableLength,
         Self::UnicodeTableEntry,
@@ -720,8 +722,10 @@ impl Builtin {
             Self::NetOpen => "Net.__open",
             Self::NetAccept => "Net.__accept",
             Self::NetRead => "Net.__read",
+            Self::NetReadInto => "Net.__read_into",
             Self::NetWrite => "Net.__write",
             Self::NetClose => "Net.__close",
+            Self::NetOption => "Net.__option",
             Self::NetClassify => "Net.__classify",
             Self::UnicodeTableLength => "Unicode.__table_length",
             Self::UnicodeTableEntry => "Unicode.__table_entry",
@@ -1369,6 +1373,20 @@ impl Builtin {
                     Vec::new(),
                 )
             }
+            Self::NetReadInto => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                    Concrete(Type::I64),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
             Self::NetWrite => (
                 vec![
                     Concrete(Type::Integer(32, true)),
@@ -1387,6 +1405,15 @@ impl Builtin {
             ),
             Self::NetClose => (
                 vec![Concrete(Type::Integer(32, true)), Concrete(Type::I64)],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::NetOption => (
+                vec![
+                    Concrete(Type::Integer(32, true)),
+                    Concrete(Type::I64),
+                    Concrete(Type::I64),
+                ],
                 Concrete(Type::I64),
                 Vec::new(),
             ),

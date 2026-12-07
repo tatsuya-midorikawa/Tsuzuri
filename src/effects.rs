@@ -780,8 +780,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B18
-        NetClose | NetClassify => facts(
+        // B18 / E22
+        NetClose | NetClassify | NetOption => facts(
             Some(Effect::Net),
             false,
             false,
@@ -790,8 +790,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
-        // B19
-        NetWrite => facts(
+        // B19 / E22
+        NetWrite | NetReadInto => facts(
             Some(Effect::Net),
             false,
             false,

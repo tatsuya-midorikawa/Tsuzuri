@@ -8235,8 +8235,10 @@ pub fn reaches_net(module: &CheckedModule) -> bool {
                         | Builtin::NetOpen
                         | Builtin::NetAccept
                         | Builtin::NetRead
+                        | Builtin::NetReadInto
                         | Builtin::NetWrite
                         | Builtin::NetClose
+                        | Builtin::NetOption
                         | Builtin::NetClassify
                 )
         ) || expression.children().into_iter().any(mentions)
@@ -8958,8 +8960,10 @@ fn emit_builtin(
         | Builtin::NetOpen
         | Builtin::NetAccept
         | Builtin::NetRead
+        | Builtin::NetReadInto
         | Builtin::NetWrite
         | Builtin::NetClose
+        | Builtin::NetOption
         | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
         Builtin::Default => {
             let init = match ty.after_arguments(count) {
@@ -9351,8 +9355,10 @@ fn emit_typed_builtin(
             | Builtin::NetOpen
             | Builtin::NetAccept
             | Builtin::NetRead
+            | Builtin::NetReadInto
             | Builtin::NetWrite
             | Builtin::NetClose
+            | Builtin::NetOption
             | Builtin::NetClassify
     ) {
         emitter.net_builtin(instance.builtin, ty)

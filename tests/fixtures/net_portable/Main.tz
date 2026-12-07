@@ -399,6 +399,56 @@ fn run_stale address = IO {
 	| _ -> do! say "no sockets"
 }
 
+def bool_text :: own Result<bool, Os.Error> -> string
+fn bool_text result =
+	match result with
+	| Result.Ok value -> to_string value
+	| Result.Error error -> failure_text error
+
+def count_text :: own Result<i64, Os.Error> -> string
+fn count_text result =
+	match result with
+	| Result.Ok count -> "count:" + to_string count
+	| Result.Error error -> failure_text error
+
+/// E22: zero-copy `read_into`, borrowed `write_slice`, and `TCP_NODELAY` get/set on a loopback pair.
+def run_buffer_io :: own unit -> IO<unit>
+fn run_buffer_io _unit = IO {
+	let! made = make_pair ()
+	match made with
+	| Maybe.None -> do! say "no pair"
+	| Maybe.Some (listener, client, server) ->
+		let! nd1 = Net.set_nodelay client true
+		let! g1 = Net.nodelay client
+		let! nd2 = Net.set_nodelay client false
+		let! g2 = Net.nodelay client
+		do! say ("nodelay: " + unit_text nd1 + " " + bool_text g1 + " " + unit_text nd2 + " " + bool_text g2)
+		let send = pattern 128
+		let mut recv = Array.init 128 (\_ -> 0ubyte)
+		let empty_r = Net.read_into server (ref mut recv[0..<0]) (Maybe.Some 100)
+		let empty_w = Net.write_slice client (ref send[0..<0]) (Maybe.Some 100)
+		let w = Net.write_slice client (ref send) (Maybe.Some 5000)
+		let mut got = 0
+		while got < 128 do
+			match Net.read_into server (ref mut recv[got..<128]) (Maybe.Some 5000) with
+			| Result.Ok n -> if n <= 0 then got = 1000 else got = got + n
+			| Result.Error _ -> got = 1000
+		let sum = sum_of (ref recv)
+		let timed = Net.read_into server (ref mut recv[0..]) (Maybe.Some 30)
+		let! shut = Net.shutdown client Net.Write
+		let eof = Net.read_into server (ref mut recv[0..]) (Maybe.Some 5000)
+		do! say ("io: " + count_text empty_r + " " + unit_text empty_w + " " + unit_text w + " " + to_string got + " " + to_string sum + " " + count_text timed + " " + unit_text shut + " " + count_text eof)
+		let! _cl_c = Net.close client
+		let! _cl_s = Net.close server
+		let! _cl_l = Net.close_listener listener
+		let dead_r = Net.read_into server (ref mut recv[0..]) (Maybe.Some 100)
+		let dead_r0 = Net.read_into server (ref mut recv[0..<0]) (Maybe.Some 100)
+		let dead_w = Net.write_slice client (ref send) (Maybe.Some 100)
+		let! dead_sn = Net.set_nodelay client true
+		let! dead_gn = Net.nodelay client
+		do! say (count_text dead_r + " | " + count_text dead_r0 + " | " + unit_text dead_w + " | " + unit_text dead_sn + " | " + bool_text dead_gn)
+}
+
 def run_case :: ref string -> own Net.Address -> IO<unit>
 fn run_case name address =
 	match deref name with
@@ -414,6 +464,7 @@ fn run_case name address =
 	| "accept_reset" -> run_accept_reset ()
 	| "shutdown" -> run_shutdown ()
 	| "stale" -> run_stale address
+	| "buffer_io" -> run_buffer_io ()
 	| _ -> say "unknown case"
 
 /// The case name, the port of the peer, and the peer's host come on three lines of the standard input.

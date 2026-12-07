@@ -179,8 +179,8 @@ fn probe port =
       const imports = WebAssembly.Module.imports(module).map(({ module: namespace, name }) => `${namespace}.${name}`).sort();
       const tries = ["tsuzuri_net.try_accept", "tsuzuri_net.try_read"];
       assert.deepEqual(imports.filter(name => !tries.includes(name)), [
-        "tsuzuri.Main.report", "tsuzuri_net.accept", "tsuzuri_net.classify", "tsuzuri_net.close", "tsuzuri_net.open", "tsuzuri_net.read",
-        "tsuzuri_net.resolve", "tsuzuri_net.write",
+        "tsuzuri.Main.report", "tsuzuri_net.accept", "tsuzuri_net.classify", "tsuzuri_net.close", "tsuzuri_net.open", "tsuzuri_net.option", "tsuzuri_net.read",
+        "tsuzuri_net.read_into", "tsuzuri_net.resolve", "tsuzuri_net.write",
       ]);
       if (optimization === "-O0") assert.deepEqual(imports.filter(name => tries.includes(name)), tries);
 
@@ -202,6 +202,16 @@ fn probe port =
         const port = server.address().port;
         assert.equal(await call("echo", port), 130560n, "echo");
         assert.deepEqual(Buffer.concat(received), pattern(1024));
+        await stop(server);
+      }
+
+      // E22: read_into, write_slice, set_nodelay, and nodelay through JSPI.
+      {
+        const received = [];
+        const server = await listen(socket => { socket.on("data", data => { received.push(data); socket.write(data); }); socket.on("end", () => socket.end()); socket.on("error", () => {}); });
+        const port = server.address().port;
+        assert.equal(await call("buffer_io_nodelay", port), 32640n, "buffer_io_nodelay");
+        assert.deepEqual(Buffer.concat(received), pattern(256));
         await stop(server);
       }
 
