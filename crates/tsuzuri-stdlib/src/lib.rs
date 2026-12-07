@@ -331,6 +331,8 @@ pub fn opaque_record(name: &str) -> bool {
             | "Json.Reader"
             | "Json.SliceReader"
             | "Json.Writer"
+            | "Json.DecodeObjectState"
+            | "Json.DecodeUnionState"
             | "Gen.Gen"
             | "Matrix.Matrix"
             | "Net.Address"

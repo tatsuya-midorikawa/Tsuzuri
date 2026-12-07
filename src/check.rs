@@ -2175,6 +2175,9 @@ pub enum Builtin {
     VecPop,
     VecReserve,
     VecTruncate,
+    /// `Vec.__truncate_mut :: i64 -> ref mut Vec<'a> -> unit` shrinks a vector in place to at most
+    /// the given length, keeping its capacity. Private to standard library modules.
+    VecTruncateMut,
     VecClear,
     VecSet,
     VecSwap,

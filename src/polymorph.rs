@@ -2556,6 +2556,16 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::VecTruncateMut
+            && !(matches!(self.module, "Vec" | "Json")
+                && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the Vec primitives are private to the standard library; use Vec.truncate instead",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::VecView

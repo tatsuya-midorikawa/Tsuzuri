@@ -963,3 +963,400 @@ fn cbor_module_is_reserved_and_typed() {
     let unused = ir("def answer :: i64 -> i64\nfn answer x = x + 1\n");
     assert!(!unused.contains("Cbor."), "{unused}");
 }
+
+#[test]
+fn direct_streaming_json_ir_and_opacity() {
+    let source = r#"
+record Signals { delay: Maybe<i64>, count: i64, active: bool } deriving (Encode, Decode)
+union Cmd = Ping | Set of i64 deriving (Encode, Decode)
+
+def enc :: ref Signals -> ref mut Vec<ubyte> -> Result<unit, Json.Error>
+fn enc s out = Json.encode_into s out
+
+def enc_u8 :: ref Cmd -> Result<utf8string, Json.Error>
+fn enc_u8 c = Json.encode_utf8 c
+
+def dec :: ref [ubyte] -> Result<Signals, Json.Error>
+fn dec bytes = Json.decode_bytes bytes
+
+def dec_cmd :: ref utf8string -> Result<Cmd, Json.Error>
+fn dec_cmd text = Json.decode_utf8 text
+"#;
+    let text = ir(source);
+    assert!(text.contains("@tz.fn.Json.write_field_into"), "{text}");
+    assert!(text.contains("@tz.fn.Json.decode_slot"), "{text}");
+    assert!(text.contains("@tz.fn.Json.write_case_into"), "{text}");
+    assert!(text.contains("@tz.fn.Json.decode_union_case"), "{text}");
+    assert!(
+        !text.contains("@tz.fn.Json.parse("),
+        "direct streaming decode must not pull in Value-based parse"
+    );
+    // Verify the generated `encode_into` and `decode_from` bodies never call Value-based helpers.
+    for body in text.split("\ndefine ").filter(|f| {
+        f.lines()
+            .next()
+            .is_some_and(|h| h.contains("encode_into") || h.contains("decode_from"))
+    }) {
+        let fn_ir = body.split("\n}").next().unwrap();
+        assert!(!fn_ir.contains("@tz.fn.Json.encode_field"), "{fn_ir}");
+        assert!(!fn_ir.contains("@tz.fn.Json.decode_field"), "{fn_ir}");
+        assert!(!fn_ir.contains("@tz.fn.Json.parse("), "{fn_ir}");
+    }
+    // Internal streaming decoder states stay opaque.
+    for bad in [
+        "let st = Json.DecodeUnionState { kind: 0, key: Json.Lexeme { start: 0, finish: 0, escaped: false }, problem: None }\n0",
+        "def f :: ref Json.DecodeObjectState -> bool\nfn f s = s.active\n",
+        "def f :: ref Json.DecodeUnionState -> i64\nfn f s = s.kind\n",
+    ] {
+        rejects(bad, "E1022");
+    }
+}
+
+#[test]
+fn direct_streaming_json_zero_alloc_and_rollback() {
+    let source = r#"
+record Signals { delay: Maybe<i64>, count: i64, active: bool } deriving (Eq, Encode, Decode)
+union Event = Ping | Pong of i64 | Pair of i64 * bool deriving (Eq, Encode, Decode)
+record WithFloat { a: i64, b: f64, c: bool } deriving (Encode, Decode)
+record Ints {
+    a: i8, b: i16, c: i32, d: i64, e: i128,
+    f: i8u, g: i16u, h: i32u, i: i64u, j: i128u
+} deriving (Eq, Encode, Decode)
+
+test "Signals encode_into and decode_bytes allocate nothing" =
+    let s1 = Signals { delay: Some 42, count: -9223372036854775808, active: true }
+    let s2 = Signals { delay: None, count: 0, active: false }
+    let mut buf: Vec<ubyte> = Vec.with_capacity 128
+    let start_enc = Alloc.snapshot ()
+    let r1 = Json.encode_into (ref s1) (ref mut buf)
+    let len1 = Vec.length (ref buf)
+    let r2 = Json.encode_into (ref s2) (ref mut buf)
+    let used_enc = Alloc.since start_enc
+    let ok_enc = Result.is_ok (ref r1) && Result.is_ok (ref r2) && used_enc.allocs == 0 && used_enc.reallocs == 0 && used_enc.frees == 0
+    let bytes = Vec.as_slice (ref buf)
+    let slice1 = ref bytes[0 ..< len1]
+    let slice2 = ref bytes[len1 ..< bytes.length]
+    let start_dec = Alloc.snapshot ()
+    let d1: Result<Signals, Json.Error> = Json.decode_bytes slice1
+    let d2: Result<Signals, Json.Error> = Json.decode_bytes slice2
+    let used_dec = Alloc.since start_dec
+    let ok_dec = d1 == Ok s1 && d2 == Ok s2 && used_dec.allocs == 0 && used_dec.reallocs == 0 && used_dec.frees == 0
+    Test.is_true (ok_enc && ok_dec)
+
+test "decode_bytes with reordered keys, omitted Maybe, escaped keys, and unknown nested objects allocates nothing" =
+    let raw = u8"{\"extra1\":[1,{\"k\":true,\"m\":null}],\"active\":true,\"extra2\":99,\"de\\u006cay\":7,\"count\":-1234567890123,\"extra3\":{},\"extra4\":\"ok\"}"
+    let input = Utf8String.as_bytes (ref raw)
+    let omitted = u8"{\"active\":false,\"count\":5}"
+    let omitted_bytes = Utf8String.as_bytes (ref omitted)
+    let start = Alloc.snapshot ()
+    let d1: Result<Signals, Json.Error> = Json.decode_bytes input
+    let d2: Result<Signals, Json.Error> = Json.decode_bytes omitted_bytes
+    let used = Alloc.since start
+    let expect1 = Signals { delay: Some 7, count: -1234567890123, active: true }
+    let expect2 = Signals { delay: None, count: 5, active: false }
+    Test.is_true (d1 == Ok expect1 && d2 == Ok expect2 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0)
+
+test "union, tuple, and anonymous union encode_into and decode_bytes allocate nothing" =
+    let e1 = Ping
+    let e2 = Pong (-77)
+    let e3 = Pair (10, true)
+    let tup: (i64 * bool * i32u) = (-99, false, 4294967295i32u)
+    let anon1: (i64 | bool) = 123456
+    let anon2: (i64 | bool) = false
+    let mut b1: Vec<ubyte> = Vec.with_capacity 64
+    let mut b2: Vec<ubyte> = Vec.with_capacity 64
+    let mut b3: Vec<ubyte> = Vec.with_capacity 64
+    let mut bt: Vec<ubyte> = Vec.with_capacity 64
+    let mut ba1: Vec<ubyte> = Vec.with_capacity 64
+    let mut ba2: Vec<ubyte> = Vec.with_capacity 64
+    let start = Alloc.snapshot ()
+    let ok_e = Result.is_ok (ref (Json.encode_into (ref e1) (ref mut b1)))
+        && Result.is_ok (ref (Json.encode_into (ref e2) (ref mut b2)))
+        && Result.is_ok (ref (Json.encode_into (ref e3) (ref mut b3)))
+        && Result.is_ok (ref (Json.encode_into (ref tup) (ref mut bt)))
+        && Result.is_ok (ref (Json.encode_into (ref anon1) (ref mut ba1)))
+        && Result.is_ok (ref (Json.encode_into (ref anon2) (ref mut ba2)))
+    let r1: Result<Event, Json.Error> = Json.decode_bytes (Vec.as_slice (ref b1))
+    let r2: Result<Event, Json.Error> = Json.decode_bytes (Vec.as_slice (ref b2))
+    let r3: Result<Event, Json.Error> = Json.decode_bytes (Vec.as_slice (ref b3))
+    let rt: Result<(i64 * bool * i32u), Json.Error> = Json.decode_bytes (Vec.as_slice (ref bt))
+    let ra1: Result<(i64 | bool), Json.Error> = Json.decode_bytes (Vec.as_slice (ref ba1))
+    let ra2: Result<(i64 | bool), Json.Error> = Json.decode_bytes (Vec.as_slice (ref ba2))
+    let used = Alloc.since start
+    Test.is_true (ok_e && r1 == Ok e1 && r2 == Ok e2 && r3 == Ok e3 && rt == Ok tup && ra1 == Ok anon1 && ra2 == Ok anon2 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0)
+
+test "all 10 integer types encode and decode boundary values without allocating" =
+    let lo = Ints {
+        a: -128i8, b: -32768i16, c: -2147483648i32, d: -9223372036854775808i64,
+        e: (-170141183460469231731687303715884105727i128) - 1i128,
+        f: 0i8u, g: 0i16u, h: 0i32u, i: 0i64u, j: 0i128u
+    }
+    let hi = Ints {
+        a: 127i8, b: 32767i16, c: 2147483647i32, d: 9223372036854775807i64,
+        e: 170141183460469231731687303715884105727i128,
+        f: 255i8u, g: 65535i16u, h: 4294967295i32u, i: 18446744073709551615i64u,
+        j: 340282366920938463463374607431768211455i128u
+    }
+    let mut b_lo: Vec<ubyte> = Vec.with_capacity 256
+    let mut b_hi: Vec<ubyte> = Vec.with_capacity 256
+    let neg_zero = u8"-0"
+    let start = Alloc.snapshot ()
+    let ok1 = Result.is_ok (ref (Json.encode_into (ref lo) (ref mut b_lo)))
+    let ok2 = Result.is_ok (ref (Json.encode_into (ref hi) (ref mut b_hi)))
+    let d_lo: Result<Ints, Json.Error> = Json.decode_bytes (Vec.as_slice (ref b_lo))
+    let d_hi: Result<Ints, Json.Error> = Json.decode_bytes (Vec.as_slice (ref b_hi))
+    let nz_u64: Result<i64u, Json.Error> = Json.decode_bytes (Utf8String.as_bytes (ref neg_zero))
+    let nz_u128: Result<i128u, Json.Error> = Json.decode_bytes (Utf8String.as_bytes (ref neg_zero))
+    let nz_i64: Result<i64, Json.Error> = Json.decode_bytes (Utf8String.as_bytes (ref neg_zero))
+    let used = Alloc.since start
+    let ser_lo = Json.serialize (ref lo) |> Result.get
+    let ser_hi = Json.serialize (ref hi) |> Result.get
+    let eq_lo = Vec.as_slice (ref b_lo) == Utf8String.as_bytes (ref ser_lo)
+    let eq_hi = Vec.as_slice (ref b_hi) == Utf8String.as_bytes (ref ser_hi)
+    Test.is_true (ok1 && ok2 && d_lo == Ok lo && d_hi == Ok hi && nz_u64 == Ok 0i64u && nz_u128 == Ok 0i128u && nz_i64 == Ok 0 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && eq_lo && eq_hi)
+
+test "encode_into rolls back output length and bytes on NonFinite error" =
+    let mut buf: Vec<ubyte> = Vec.with_capacity 128
+    let prefix = u8"PREFIX:"
+    Vec.extend_slice (Utf8String.as_bytes (ref prefix)) (ref mut buf)
+    let cap_before = Vec.capacity (ref buf)
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    let ninf = -1.0 / 0.0
+    let r1 = Json.encode_into (ref (WithFloat { a: 123, b: nan, c: true })) (ref mut buf)
+    let ok1 = r1 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix)
+    let r2 = Json.encode_into (ref [1.0, inf, 2.0]) (ref mut buf)
+    let ok2 = r2 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix)
+    let r3 = Json.encode_into (ref (1i64, ninf)) (ref mut buf)
+    let ok3 = r3 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix)
+    let mut m: Map<string, f64> = Map.empty()
+    m = Map.insert "ok" 1.5 m
+    m = Map.insert "bad" nan m
+    let r4 = Json.encode_into (ref m) (ref mut buf)
+    let ok4 = r4 == Error (Json.Error { kind: Json.NonFinite, offset: -1 }) && Vec.as_slice (ref buf) == Utf8String.as_bytes (ref prefix) && Vec.capacity (ref buf) == cap_before
+    Test.is_true (ok1 && ok2 && ok3 && ok4)
+"#;
+    runs_everywhere(source, 5);
+}
+
+#[test]
+fn direct_streaming_json_full_parity() {
+    let source = r#"
+record Empty {} deriving (Eq, Encode, Decode)
+record Point { x: i64, y: i64 } deriving (Eq, Encode, Decode)
+record Tagged {
+    @json "a\"b\\c\n" quoted_key: string,
+    @json "café" utf8_key: utf8string,
+    @json "\uD800" lone_key: Maybe<i64>
+} deriving (Eq, Encode, Decode)
+record Node { value: i64, next: Maybe<Node> } deriving (Eq, Encode, Decode)
+union Shape = EmptyShape | @json "c\"1" Circle of f64 | Rect of f64 * f64 deriving (Eq, Encode, Decode)
+record Wide {
+    f0: i64, f1: i64, f2: i64, f3: i64, f4: i64,
+    f5: i64, f6: i64, f7: i64, f8: i64, f9: i64,
+    f10: i64, f11: i64, f12: i64, f13: i64, f14: i64,
+    f15: i64, f16: i64, f17: i64, f18: i64, f19: i64
+} deriving (Eq, Encode, Decode)
+union WideUnion =
+    | U0 | U1 | U2 | U3 | U4 | U5 | U6 | U7 | U8 | U9
+    | U10 | U11 | U12 | U13 | U14 | U15 | U16 | U17 of i64 | U18 of string | U19
+    deriving (Eq, Encode, Decode)
+
+// Hand-written instances implementing ONLY `encode` and `decode` (must fall back seamlessly!).
+record Meters { value: i64 } deriving (Eq)
+instance Encode<Meters> {
+    fn encode m = Encode.encode (ref m.value)
+}
+instance Decode<Meters> {
+    fn decode json =
+        match json with
+        | Json.Null -> Ok (Meters { value: -1 })
+        | _ -> Result.map (\v -> Meters { value: v }) (Decode.decode json)
+}
+record Wrapped { m: Meters, label: string } deriving (Eq, Encode, Decode)
+
+def same_encode :: Encode<'a> => ref 'a -> bool
+fn same_encode value = Json.encode_utf8 value == Json.serialize value
+
+def same_decode :: (Decode<'a>, Eq<'a>) => ref utf8string -> ref 'a -> bool
+fn same_decode text expected =
+    let a: Result<'a, Json.Error> = Json.decode_utf8 text
+    let b: Result<'a, Json.Error> = Json.deserialize text
+    match (a, b) with
+    | (Ok va, Ok vb) -> va == vb && va == deref expected
+    | _ -> false
+
+def same_decode_json :: (Decode<'a>, Encode<'a>) => ref utf8string -> ref 'a -> bool
+fn same_decode_json text expected =
+    let a: Result<'a, Json.Error> = Json.decode_utf8 text
+    let b: Result<'a, Json.Error> = Json.deserialize text
+    match (a, b) with
+    | (Ok va, Ok vb) -> Json.encode_utf8 (ref va) == Json.encode_utf8 (ref vb) && Json.encode_utf8 (ref va) == Json.encode_utf8 expected
+    | _ -> false
+
+def decode_error_parity :: Decode<'a> => ref utf8string -> ref 'a -> bool
+fn decode_error_parity text _witness =
+    let a: Result<'a, Json.Error> = Json.decode_utf8 text
+    let b: Result<'a, Json.Error> = Json.deserialize text
+    match (a, b) with
+    | (Error ea, Error eb) -> ea == eb
+    | _ -> false
+
+test "derived records, @json names (including lone surrogate), recursive, wide (>16), unions, and hand-written instances" =
+    let empty = Empty {}
+    let tagged = Tagged { quoted_key: "hi\n\"\\😀\uD800", utf8_key: u8"café \"q\" \t", lone_key: Some 9 }
+    let node = Node { value: 1, next: Some (Node { value: 2, next: None }) }
+    let shapes = [EmptyShape, Circle 2.5, Rect (3.0, 4.0)]
+    let wide = Wide {
+        f0: 0, f1: 1, f2: 2, f3: 3, f4: 4,
+        f5: 5, f6: 6, f7: 7, f8: 8, f9: 9,
+        f10: 10, f11: 11, f12: 12, f13: 13, f14: 14,
+        f15: 15, f16: 16, f17: 17, f18: 18, f19: 19
+    }
+    let wus = [U0, U17 77, U18 "hi", U19]
+    let wrapped = Wrapped { m: Meters { value: 55 }, label: "km" }
+    let enc_ok = same_encode (ref empty)
+        && same_encode (ref tagged)
+        && same_encode (ref node)
+        && same_encode (ref shapes)
+        && same_encode (ref wide)
+        && same_encode (ref wus)
+        && same_encode (ref wrapped)
+        && same_encode (ref (Meters { value: 9 }))
+    let t_empty = Json.encode_utf8 (ref empty) |> Result.get
+    let t_tagged = Json.encode_utf8 (ref tagged) |> Result.get
+    let t_node = Json.encode_utf8 (ref node) |> Result.get
+    let t_shapes = Json.encode_utf8 (ref shapes) |> Result.get
+    let t_wide = Json.encode_utf8 (ref wide) |> Result.get
+    let t_wus = Json.encode_utf8 (ref wus) |> Result.get
+    let t_wrapped = Json.encode_utf8 (ref wrapped) |> Result.get
+    // Missing field with custom null-accepting Decode<Meters> decodes as Meters { value: -1 }!
+    let t_missing_custom = u8"{\"label\":\"default\"}"
+    let expected_missing = Wrapped { m: Meters { value: -1 }, label: "default" }
+    let dec_ok = same_decode (ref t_empty) (ref empty)
+        && same_decode (ref t_tagged) (ref tagged)
+        && same_decode (ref t_node) (ref node)
+        && same_decode (ref t_shapes) (ref shapes)
+        && same_decode (ref t_wide) (ref wide)
+        && same_decode (ref t_wus) (ref wus)
+        && same_decode (ref t_wrapped) (ref wrapped)
+        && same_decode (ref t_missing_custom) (ref expected_missing)
+    Test.is_true (enc_ok && dec_ok)
+
+test "collections, tuples, maps (string, int, mixed keys), sets, floats, decimals, rationals, and Json.Value parity" =
+    let xs = [1i64, -2, 3]
+    let v = Vec.of_array [u8"a", u8"b\"c", u8"日本"]
+    let lst = [|true, false, true|]
+    let t2 = (1i64, "two")
+    let t3 = (1i64, "two", true)
+    let t4 = (1i8, 2i16, 3i32, 4i64)
+    let mut smap: Map<string, i64> = Map.empty()
+    smap = Map.insert "b" 2 (Map.insert "a" 1 smap)
+    let mut imap: Map<i64, string> = Map.empty()
+    imap = Map.insert 2 "two" (Map.insert 1 "one" imap)
+    let mut mmap: Map<(i64 | string), i64> = Map.empty()
+    let k1: (i64 | string) = "s"
+    let k2: (i64 | string) = 9
+    mmap = Map.insert k2 20 (Map.insert k1 10 mmap)
+    let emap: Map<i64, i64> = Map.empty()
+    let mut hmap: HashMap<string, i64> = HashMap.empty()
+    hmap = HashMap.insert "x" 1 (HashMap.insert "y" 2 hmap)
+    let mut himap: HashMap<i64, bool> = HashMap.empty()
+    himap = HashMap.insert 3 true (HashMap.insert 4 false himap)
+    let mut sset: Set<i64> = Set.empty()
+    sset = Set.insert 3 (Set.insert 1 sset)
+    let mut hset: HashSet<string> = HashSet.empty()
+    hset = HashSet.insert "a" (HashSet.insert "b" hset)
+    let jval = Json.parse (ref u8"{\"a\":[1,true,null,\"hi\"],\"b\":-0}") |> Result.get
+    let fvals = (1.5f16, -0.25f32, 3.141592653589793f64, 1.25d64)
+    let rval: r64 = 1r64 / 3r64
+    let rint: r64 = 4r64
+    let enc_ok = same_encode (ref xs) && same_encode (ref v) && same_encode (ref lst)
+        && same_encode (ref t2) && same_encode (ref t3) && same_encode (ref t4)
+        && same_encode (ref smap) && same_encode (ref imap) && same_encode (ref mmap) && same_encode (ref emap)
+        && same_encode (ref hmap) && same_encode (ref himap)
+        && same_encode (ref sset) && same_encode (ref hset)
+        && same_encode (ref jval) && same_encode (ref fvals) && same_encode (ref rval) && same_encode (ref rint)
+    let dec_ok = same_decode (ref (Json.encode_utf8 (ref xs) |> Result.get)) (ref xs)
+        && same_decode_json (ref (Json.encode_utf8 (ref v) |> Result.get)) (ref v)
+        && same_decode (ref (Json.encode_utf8 (ref lst) |> Result.get)) (ref lst)
+        && same_decode (ref (Json.encode_utf8 (ref t2) |> Result.get)) (ref t2)
+        && same_decode (ref (Json.encode_utf8 (ref t3) |> Result.get)) (ref t3)
+        && same_decode (ref (Json.encode_utf8 (ref t4) |> Result.get)) (ref t4)
+        && same_decode_json (ref (Json.encode_utf8 (ref smap) |> Result.get)) (ref smap)
+        && same_decode_json (ref (Json.encode_utf8 (ref imap) |> Result.get)) (ref imap)
+        && same_decode_json (ref (Json.encode_utf8 (ref mmap) |> Result.get)) (ref mmap)
+        && same_decode_json (ref (Json.encode_utf8 (ref emap) |> Result.get)) (ref emap)
+        && same_decode_json (ref (Json.encode_utf8 (ref hmap) |> Result.get)) (ref hmap)
+        && same_decode_json (ref (Json.encode_utf8 (ref himap) |> Result.get)) (ref himap)
+        && same_decode_json (ref (Json.encode_utf8 (ref sset) |> Result.get)) (ref sset)
+        && same_decode_json (ref (Json.encode_utf8 (ref hset) |> Result.get)) (ref hset)
+        && same_decode (ref (Json.encode_utf8 (ref jval) |> Result.get)) (ref jval)
+        && same_decode (ref (Json.encode_utf8 (ref fvals) |> Result.get)) (ref fvals)
+        && same_decode (ref (Json.encode_utf8 (ref rval) |> Result.get)) (ref rval)
+        && same_decode (ref (Json.encode_utf8 (ref rint) |> Result.get)) (ref rint)
+    Test.is_true (enc_ok && dec_ok)
+
+test "error classification, priority, duplicate keys, trailing tokens, and invalid UTF-8 parity" =
+    let wp = Point { x: 0, y: 0 }
+    let ws = EmptyShape
+    let wt: (i64 * i64) = (0, 0)
+    let wu = u8""
+    let wi = 0i64
+    let wm: Map<string, i64> = Map.empty()
+    let wset: Set<i64> = Set.empty()
+    // Declaration-order MissingField beats later field's type error; syntax error beats type error!
+    let p_ok = decode_error_parity (ref u8"{\"y\":\"bad\"}") (ref wp)
+        && decode_error_parity (ref u8"{\"y\":\"bad\",\"x\":\"bad\"}") (ref wp)
+        && decode_error_parity (ref u8"{\"y\":\"bad\",\"x\":[1,]}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"x\":2,\"y\":3}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"\\u0078\":2,\"y\":3}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":\"bad\",\"x\":2,\"y\":3}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"y\":2,\"u\":1,\"u\":2}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"y\":2,\"u\":{\"a\":1,\"a\":2}}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"y\":2} trailing") (ref wp)
+        && decode_error_parity (ref u8"{\"y\":\"bad\"} trailing") (ref wp)
+        && decode_error_parity (ref u8"[1,]") (ref wp)
+        && decode_error_parity (ref u8"123") (ref wp)
+    // Union error priority: multi-member object beats unknown case / wrong tag / bad payload, dup beats multi-member!
+    let u_ok = decode_error_parity (ref u8"{}") (ref ws)
+        && decode_error_parity (ref u8"\"Unknown\"") (ref ws)
+        && decode_error_parity (ref u8"{\"Unknown\":1}") (ref ws)
+        && decode_error_parity (ref u8"{\"Unknown\":1,\"b\":2}") (ref ws)
+        && decode_error_parity (ref u8"{\"EmptyShape\":1}") (ref ws)
+        && decode_error_parity (ref u8"{\"EmptyShape\":1,\"b\":2}") (ref ws)
+        && decode_error_parity (ref u8"\"c\\\"1\"") (ref ws)
+        && decode_error_parity (ref u8"{\"c\\\"1\":\"bad\",\"b\":2}") (ref ws)
+        && decode_error_parity (ref u8"{\"c\\\"1\":1,\"c\\\"1\":2}") (ref ws)
+        && decode_error_parity (ref u8"123") (ref ws)
+    // Tuple length-before-element priority!
+    let t_ok = decode_error_parity (ref u8"[\"bad\"]") (ref wt)
+        && decode_error_parity (ref u8"[1,\"bad\",3]") (ref wt)
+        && decode_error_parity (ref u8"[\"bad\",2]") (ref wt)
+        && decode_error_parity (ref u8"[1,2,]") (ref wt)
+    // Lone surrogate in utf8string -> LoneSurrogate at -1; integer range/fraction errors; Map & Set duplicates!
+    let s_ok = decode_error_parity (ref u8"\"\\ud800\"") (ref wu)
+        && decode_error_parity (ref u8"9223372036854775808") (ref wi)
+        && decode_error_parity (ref u8"-9223372036854775809") (ref wi)
+        && decode_error_parity (ref u8"1.0") (ref wi)
+        && decode_error_parity (ref u8"1e2") (ref wi)
+        && decode_error_parity (ref u8"{\"a\":1,\"a\":2}") (ref wm)
+        && decode_error_parity (ref u8"[[\"a\",1],[\"a\",2]]") (ref wm)
+        && decode_error_parity (ref u8"[1,2,1]") (ref wset)
+    // Raw invalid UTF-8 bytes to decode_bytes -> InvalidUtf8 at exact byte offset!
+    let bad_utf8: [ubyte] = [34, 0xFF, 34]
+    let bad_r: Result<utf8string, Json.Error> = Json.decode_bytes (ref bad_utf8)
+    let bad_rec: [ubyte] = [123, 34, 120, 34, 58, 49, 44, 34, 121, 34, 58, 34, 0xC0, 0x80, 34, 125]
+    let bad_rec_r: Result<Point, Json.Error> = Json.decode_bytes (ref bad_rec)
+    let utf8_ok = bad_r == Error (Json.Error { kind: Json.InvalidUtf8, offset: 1 })
+        && bad_rec_r == Error (Json.Error { kind: Json.InvalidUtf8, offset: 12 })
+    Test.is_true (p_ok && u_ok && t_ok && s_ok && utf8_ok)
+
+test "more than 16 unknown keys still report earliest duplicate and respect syntax offset" =
+    let dup_first = u8"{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k5\":99,\"k2\":88,\"x\":1,\"y\":2}"
+    let syn_first = u8"{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"z\":[1,],\"k5\":99,\"x\":1,\"y\":2}"
+    let wp = Point { x: 0, y: 0 }
+    Test.is_true (decode_error_parity (ref dup_first) (ref wp) && decode_error_parity (ref syn_first) (ref wp))
+"#;
+    runs_everywhere(source, 4);
+}

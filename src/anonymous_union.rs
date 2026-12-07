@@ -1803,6 +1803,28 @@ pub(super) fn member_call(
     )
 }
 
+/// `function` of member `case` applied to the payload of `reference` followed by `extra`.
+pub(super) fn member_call_with_extra(
+    function: TypedExpr,
+    reference: &TypedExpr,
+    extra: &[TypedExpr],
+    member: &Type,
+    case: usize,
+) -> TypedExpr {
+    let Type::Function(_, result) = &function.ty else {
+        unreachable!("a method of a member is a function")
+    };
+    let (result, span) = ((**result).clone(), function.span);
+    let mut arguments = Vec::with_capacity(1 + extra.len());
+    arguments.push(payload_behind(reference, member, case));
+    arguments.extend(extra.iter().cloned());
+    typed(
+        TypedExprKind::Call(Box::new(function), arguments),
+        result,
+        span,
+    )
+}
+
 /// `if tag == 0 then arm 0 elif tag == 1 then arm 1 ... else arm n-1` for the tag of the
 /// anonymous union behind `reference`, whose members are `members`: the arm of the member that the
 /// value holds. The last member needs no test, since a tag is always the position of a member.
@@ -1889,6 +1911,17 @@ impl JsonKind {
             Self::Text => "Text",
             Self::Array => "Items",
             Self::Object => "Object",
+        }
+    }
+
+    /// The `i64` kind code returned by `Json.peek_kind` for this JSON kind.
+    fn peek_code(self) -> u128 {
+        match self {
+            Self::Boolean => 1,
+            Self::Number => 2,
+            Self::Text => 3,
+            Self::Array => 4,
+            Self::Object => 5,
         }
     }
 }
@@ -2125,6 +2158,284 @@ pub(super) fn decode_body(
         );
     }
     Ok(chain)
+}
+
+/// The body of `Decode.decode_from` of the anonymous union `union` (D29, A26 D7), for parameters
+/// `input: ref [ubyte]` and `reader: ref mut Json.SliceReader` and result `Result<union, Json.Error>`.
+/// Peeks the next token's JSON kind via `Json.peek_kind`, dispatches directly to the matching
+/// member's `Decode.decode_from`, and rejects non-matching kinds via `Json.reject_kind`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decode_from_body(
+    input: &TypedExpr,
+    reader: &TypedExpr,
+    union: &Type,
+    result: &Type,
+    kinds: &[&'static [JsonKind]],
+    decode: usize,
+    names: &Names,
+    types: &TypeContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let span = input.span;
+    let (Type::Union(_, members), Type::Union(result_id, outcome)) = (union, result) else {
+        return Err(std_shape("Json.SliceReader and Result", span));
+    };
+    let [_, error] = outcome.as_ref() else {
+        return Err(std_shape("Result", span));
+    };
+    let case = |union_id: usize, name: &str| {
+        types.unions[union_id]
+            .cases
+            .iter()
+            .position(|(case, _)| case == name)
+            .ok_or_else(|| std_shape(&format!("the case {name}"), span))
+    };
+    let (ok, failed) = (case(*result_id, "Ok")?, case(*result_id, "Error")?);
+    let peek_id = names
+        .local_function("Json", "peek_kind")
+        .ok_or_else(|| std_shape("Json.peek_kind", span))?;
+    let reject_id = names
+        .local_function("Json", "reject_kind")
+        .ok_or_else(|| std_shape("Json.reject_kind", span))?;
+    let construct = |union_id: usize, case_id: usize, payload: TypedExpr, ty: Type| {
+        typed(
+            TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload: Some(Box::new(payload)),
+            },
+            ty,
+            span,
+        )
+    };
+    let tag = Type::Integer(32, true);
+    let tagged = |value: TypedExpr, case_id: usize| {
+        typed(
+            TypedExprKind::Binary(
+                BinaryOp::Equal,
+                Box::new(typed(
+                    TypedExprKind::UnionTag(Box::new(value)),
+                    tag.clone(),
+                    span,
+                )),
+                Box::new(typed(
+                    TypedExprKind::Int(case_id as u128),
+                    tag.clone(),
+                    span,
+                )),
+            ),
+            Type::Bool,
+            span,
+        )
+    };
+    let local = |id: usize, name: &str, ty: &Type, span: Span| Local {
+        id,
+        ty: ty.clone(),
+        name: name.into(),
+        mutable: false,
+        span,
+        provenance: Provenance::Generated,
+    };
+    let binding_span = |ty: &Type| {
+        if ty.is_copy(types) && ty.needs_drop(types) {
+            span
+        } else {
+            Span {
+                start: span.end,
+                ..span
+            }
+        }
+    };
+    let reborrow_mut = |reference: &TypedExpr| {
+        let Type::Reference(inner, true) = &reference.ty else {
+            return reference.clone();
+        };
+        typed(
+            TypedExprKind::Borrow(
+                Box::new(typed(
+                    TypedExprKind::Dereference(Box::new(reference.clone())),
+                    (**inner).clone(),
+                    span,
+                )),
+                true,
+            ),
+            reference.ty.clone(),
+            span,
+        )
+    };
+    let expected_lit = StringLiteral::Utf16(expected_kinds(kinds).encode_utf16().collect());
+    let expected_ref = typed(
+        TypedExprKind::BorrowOperand(Box::new(typed(
+            TypedExprKind::String(expected_lit),
+            Type::String,
+            span,
+        ))),
+        Type::Reference(Box::new(Type::String), false),
+        span,
+    );
+    let reject_fn = typed(
+        TypedExprKind::Function(FunctionRef::User(reject_id)),
+        Type::function(
+            vec![
+                Type::Reference(Box::new(Type::String), false),
+                input.ty.clone(),
+                reader.ty.clone(),
+            ],
+            error.clone(),
+        ),
+        span,
+    );
+    let mismatch = construct(
+        *result_id,
+        failed,
+        typed(
+            TypedExprKind::Call(
+                Box::new(reject_fn),
+                vec![expected_ref, input.clone(), reborrow_mut(reader)],
+            ),
+            error.clone(),
+            span,
+        ),
+        result.clone(),
+    );
+
+    let mut arms = BTreeMap::new();
+    for (member, kinds) in kinds.iter().enumerate() {
+        for kind in *kinds {
+            if arms.insert(*kind, member).is_some() {
+                unreachable!("the JSON kinds of the members are disjoint")
+            }
+        }
+    }
+
+    let peek_type = Type::Union(*result_id, vec![Type::I64, error.clone()].into());
+    let peek_local = local(2, "$peek", &peek_type, span);
+    let kind_local = local(3, "$kind", &Type::I64, binding_span(&Type::I64));
+    let perr_local = local(4, "$perr", error, binding_span(error));
+
+    let mut chain = mismatch;
+    for (index, (kind, member)) in arms.into_iter().enumerate().rev() {
+        let member_type = &members[member];
+        let decoded_type = Type::Union(*result_id, vec![member_type.clone(), error.clone()].into());
+        let decoded = local(5 + 3 * index, "$decoded", &decoded_type, span);
+        let item = local(
+            6 + 3 * index,
+            "$value",
+            member_type,
+            binding_span(member_type),
+        );
+        let problem = local(7 + 3 * index, "$error", error, binding_span(error));
+        let method = typed(
+            TypedExprKind::Method(decode, 1, member_type.clone()),
+            Type::function(
+                vec![input.ty.clone(), reader.ty.clone()],
+                decoded_type.clone(),
+            ),
+            span,
+        );
+        let arm = |case_id: usize, binding: &Local, body: TypedExpr| TypedMatchArm {
+            alternatives: vec![PatternAlternative {
+                steps: vec![PatternStep::Test(tagged(local_value(&decoded), case_id))],
+                bindings: vec![(
+                    binding.clone(),
+                    typed(
+                        TypedExprKind::UnionPayload {
+                            value: Box::new(local_value(&decoded)),
+                            case_id,
+                        },
+                        binding.ty.clone(),
+                        span,
+                    ),
+                )],
+            }],
+            guard: None,
+            body,
+            borrowed: BTreeSet::new(),
+        };
+        let accepted = construct(
+            *result_id,
+            ok,
+            wrap(local_value(&item), union, member),
+            result.clone(),
+        );
+        let rejected = construct(*result_id, failed, local_value(&problem), result.clone());
+        let selected = typed(
+            TypedExprKind::Match {
+                value: Box::new(typed(
+                    TypedExprKind::Call(
+                        Box::new(method),
+                        vec![input.clone(), reborrow_mut(reader)],
+                    ),
+                    decoded_type.clone(),
+                    span,
+                )),
+                arms: vec![arm(ok, &item, accepted), arm(failed, &problem, rejected)],
+                local: decoded,
+            },
+            result.clone(),
+            span,
+        );
+        let cond = typed(
+            TypedExprKind::Binary(
+                BinaryOp::Equal,
+                Box::new(local_value(&kind_local)),
+                Box::new(typed(TypedExprKind::Int(kind.peek_code()), Type::I64, span)),
+            ),
+            Type::Bool,
+            span,
+        );
+        chain = typed(
+            TypedExprKind::If {
+                condition: Box::new(cond),
+                then_branch: Box::new(selected),
+                else_branch: Box::new(chain),
+            },
+            result.clone(),
+            span,
+        );
+    }
+
+    let peek_fn = typed(
+        TypedExprKind::Function(FunctionRef::User(peek_id)),
+        Type::function(vec![input.ty.clone(), reader.ty.clone()], peek_type.clone()),
+        span,
+    );
+    let peek_call = typed(
+        TypedExprKind::Call(Box::new(peek_fn), vec![input.clone(), reborrow_mut(reader)]),
+        peek_type.clone(),
+        span,
+    );
+    let peek_arm = |case_id: usize, binding: &Local, body: TypedExpr| TypedMatchArm {
+        alternatives: vec![PatternAlternative {
+            steps: vec![PatternStep::Test(tagged(local_value(&peek_local), case_id))],
+            bindings: vec![(
+                binding.clone(),
+                typed(
+                    TypedExprKind::UnionPayload {
+                        value: Box::new(local_value(&peek_local)),
+                        case_id,
+                    },
+                    binding.ty.clone(),
+                    span,
+                ),
+            )],
+        }],
+        guard: None,
+        body,
+        borrowed: BTreeSet::new(),
+    };
+    let peek_err = construct(*result_id, failed, local_value(&perr_local), result.clone());
+    Ok(typed(
+        TypedExprKind::Match {
+            value: Box::new(peek_call),
+            arms: vec![
+                peek_arm(ok, &kind_local, chain),
+                peek_arm(failed, &perr_local, peek_err),
+            ],
+            local: peek_local,
+        },
+        result.clone(),
+        span,
+    ))
 }
 
 /// What `Checker::member_fits` lets `finish_expression` adapt in a value whose type is compared with a

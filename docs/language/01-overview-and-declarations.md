@@ -1207,7 +1207,7 @@ instance Eq<'a> => Total<Box<'a>> {}
 | `Default` | `default :: 'a`（`Default.default()` で呼び出し） | 数値の 0、false、unit、空文字列、文字の 0、空配列、空リスト、全要素が Default を満たすタプル |
 | `Elementary` | 初等超越関数用制約（メソッドなし） | f32／f64 のみ（ユーザーによるインスタンス追加は不可） |
 | `Err` | `msg :: ref 'a -> string`（`try` ハンドラの戻り値型に要求） | なし（標準ライブラリの `Exception` がインスタンスを保持。[検査付き算術と例外](#検査付き算術と例外) 参照） |
-| `Encode`／`Decode` | `encode :: ref 'a -> Result<Json.Value, Json.Error>`／`decode :: ref Json.Value -> Result<'a, Json.Error>` | [匿名共用体](#匿名共用体)だけ（`Encode` は要素がすべて持つとき、`Decode` はさらに要素が読む JSON の種類が重ならないとき）。ほかは標準ライブラリの `Json` が bool、全整数型、全浮動小数点型、decimal 型、文字列型、`Maybe`、配列、リスト、`Vec`、`Map`、`Set`、`HashMap`、`HashSet`、2〜4 要素のタプル、`Json.Value` のインスタンスを保持（[Json](#json) 参照） |
+| `Encode`／`Decode` | `encode :: ref 'a -> Result<Json.Value, Json.Error>`・`encode_into :: ref 'a -> ref mut Vec<ubyte> -> Result<unit, Json.Error>`（既定実装あり）／`decode :: ref Json.Value -> Result<'a, Json.Error>`・`decode_from :: ref [ubyte] -> ref mut Json.SliceReader -> Result<'a, Json.Error>`（既定実装あり） | [匿名共用体](#匿名共用体)だけ（`Encode` は全要素が実装するとき、`Decode` はさらに各要素の JSON 値種別が重複しないとき）。ほかは標準ライブラリの `Json` が bool、全整数型、全浮動小数点型、decimal 型、固定小数点型、有理数型、文字列型、`Maybe`、配列、リスト、`Vec`、`Map`、`Set`、`HashMap`、`HashSet`、2〜4 要素のタプル、`Json.Value` のインスタンスを保持（[Json](#json) 参照） |
 | `Drop` | `drop :: ref mut 'a -> unit`（スコープ終了時に drop glue が自動呼び出し。式からは直接参照不可） | なし（ユーザー定義の record や union に対して明示実装。[利用者定義の解放](#利用者定義の解放drop) 参照） |
 
 `Capture` 制約は、排他参照、`Drop` を実装した型、`Owned.Function`、extern ハンドル、`Copy` でない `dyn`、`Rc`、`Atomic`・`Mutex` およびそれらを含む集約値を、再利用可能な関数値へ捕捉することを静的に拒否します。

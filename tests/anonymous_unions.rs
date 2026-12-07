@@ -3849,6 +3849,57 @@ test "generic functions and nested values" =
 }
 
 #[test]
+fn streaming_encode_and_decode_of_anonymous_unions() {
+    let source = r#"record Point { x: i64, y: string } deriving (Eq, Encode, Decode)
+type Doc = (i64 | bool | string | [i64] | Point)
+
+def same_doc :: ref utf8string -> bool = \text ->
+    let a: Result<Doc, Json.Error> = Json.decode_utf8 text
+    let b: Result<Doc, Json.Error> = Json.deserialize text
+    a == b
+
+test "streaming encode_utf8 and decode_utf8 match serialize and deserialize for all kinds" =
+    let docs: [Doc] = [42, true, "hi\"\\", [1, 2, 3], Point { x: 3, y: "b" }]
+    let u1 = Json.encode_utf8 (ref docs)
+    let s1 = Json.serialize (ref docs)
+    assert (u1 == s1)
+    let encoded = Result.get u1
+    let back: Result<[Doc], Json.Error> = Json.decode_utf8 (ref encoded)
+    assert (back == Ok docs)
+    assert (same_doc (ref u8"42"))
+    assert (same_doc (ref u8"true"))
+    assert (same_doc (ref u8"\"x\""))
+    assert (same_doc (ref u8"[1, 2]"))
+    assert (same_doc (ref u8"{\"y\":\"b\",\"x\":3}"))
+    assert (same_doc (ref u8"null"))
+    assert (same_doc (ref u8"nope"))
+    let bad_arr: Result<(i64 | string), Json.Error> = Json.decode_utf8 (ref u8"[1,]")
+    let bad_arr_ref: Result<(i64 | string), Json.Error> = Json.deserialize (ref u8"[1,]")
+    assert (bad_arr == bad_arr_ref)
+    let map_or_int: Result<(i64 | utf8string | Map<string, i64>), Json.Error> = Json.decode_utf8 (ref u8"{\"a\":1,\"b\":2}")
+    let map_or_int_ref: Result<(i64 | utf8string | Map<string, i64>), Json.Error> = Json.deserialize (ref u8"{\"a\":1,\"b\":2}")
+    let m1 = Json.encode_utf8 (ref (Result.get map_or_int))
+    let m2 = Json.encode_utf8 (ref (Result.get map_or_int_ref))
+    assert (m1 == m2 && m1 == Ok u8"{\"a\":1,\"b\":2}")
+    let rat_or_bool: Result<(r64 | bool), Json.Error> = Json.decode_utf8 (ref u8"\"1/3\"")
+    let rat_or_bool_ref: Result<(r64 | bool), Json.Error> = Json.deserialize (ref u8"\"1/3\"")
+    assert (rat_or_bool == rat_or_bool_ref)
+
+test "dyn Encode supports encode_into on anonymous unions" =
+    let word: (i64 | string) = "one"
+    let number: (i64 | string) = 1
+    let stored: [dyn Encode] = [Dyn.of word, Dyn.of number, Dyn.of (1, "one")]
+    let mut buf: Vec<ubyte> = Vec.with_capacity 64
+    for item in stored do
+        assert (Result.is_ok (ref (Json.encode_into item (ref mut buf))))
+        Vec.push_mut 59ubyte (ref mut buf)
+    let text = Utf8String.from_bytes (Vec.to_array buf) |> Maybe.get
+    assert (text == u8"\"one\";1;[1,\"one\"];")
+"#;
+    passes(source, Edition::E2027);
+}
+
+#[test]
 fn decode_overlap_is_rejected() {
     let advice = "so the JSON value does not select one member; decode Json.Value and match on it, or use a union with named cases";
     let open = "is not limited to one kind of JSON value (a Maybe, a union with named cases, Json.Value, or a type with a hand-written Decode can read several)";

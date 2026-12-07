@@ -1266,8 +1266,9 @@ impl Specializer<'_> {
         if let Some(id) = self.intrinsics.get(&key) {
             return self.request(*id, Vec::new(), span);
         }
+        let method_index = method;
         let declaration = &self.classes.declarations[class];
-        let method = &declaration.methods[method];
+        let method = &declaration.methods[method_index];
         let template = method.signature(span)?;
         let substitutions = BTreeMap::from([(declaration.variable.clone(), ty.clone())]);
         let signature = Signature {
@@ -1299,12 +1300,12 @@ impl Specializer<'_> {
             })
         };
         let kind = match method.operation {
-            // A26 Phase 2: `Encode` and `Decode` have no operation, and only an anonymous union has
-            // built-in instances of them.
+            // A26 Phase 2 / D29: `Encode` and `Decode` have no operation, and only an anonymous
+            // union has built-in instances of them.
             None if self.classes.anonymous_union(ty) && self.classes.structural(class, ty) => {
                 let arguments: Vec<_> =
                     parameters.iter().map(|local| *argument(local.id)).collect();
-                self.union_codec(class, ty, &signature.result, &arguments)?
+                self.union_codec(class, method_index, ty, &signature.result, &arguments)?
             }
             None => unreachable!("intrinsic methods have operations"),
             Some(operation)
@@ -1569,6 +1570,7 @@ impl Specializer<'_> {
     pub(in crate::check) fn union_codec(
         &self,
         class: usize,
+        method: usize,
         ty: &Type,
         result: &Type,
         arguments: &[TypedExpr],
@@ -1577,15 +1579,22 @@ impl Specializer<'_> {
         let members = structural_elements(ty);
         if self.classes.declarations[class].name == "Encode" {
             let body = anonymous_union::by_member(&arguments[0], members, |case, member| {
+                let mut params = vec![Type::Reference(Box::new(member.clone()), false)];
+                for extra in &arguments[1..] {
+                    params.push(extra.ty.clone());
+                }
                 let encode = TypedExpr {
-                    kind: TypedExprKind::Method(class, 0, member.clone()),
-                    ty: Type::function(
-                        vec![Type::Reference(Box::new(member.clone()), false)],
-                        result.clone(),
-                    ),
+                    kind: TypedExprKind::Method(class, method, member.clone()),
+                    ty: Type::function(params, result.clone()),
                     span,
                 };
-                anonymous_union::member_call(encode, arguments, member, case)
+                anonymous_union::member_call_with_extra(
+                    encode,
+                    &arguments[0],
+                    &arguments[1..],
+                    member,
+                    case,
+                )
             });
             return Ok(body.kind);
         }
@@ -1606,6 +1615,19 @@ impl Specializer<'_> {
                 ));
             }
         };
+        if method == 1 {
+            return Ok(anonymous_union::decode_from_body(
+                &arguments[0],
+                &arguments[1],
+                ty,
+                result,
+                &kinds,
+                class,
+                self.names,
+                &self.types,
+            )?
+            .kind);
+        }
         Ok(
             anonymous_union::decode_body(&arguments[0], ty, result, &kinds, class, &self.types)?
                 .kind,

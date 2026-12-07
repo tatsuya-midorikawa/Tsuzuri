@@ -490,6 +490,18 @@ fn output_hash index =
     match Json.parse (ref text) with
     | Ok value -> fnv (ref (Json.to_utf8string (ref value)))
     | Error _ -> 0
+
+/// D29: direct streaming \`Json.decode_utf8\` -> \`Json.encode_utf8\` on \`Json.Value\`: FNV-1a hash of output, or error status.
+export def direct_hash :: i64 -> i64
+fn direct_hash index =
+    let text = input index
+    let decoded: Result<Json.Value, Json.Error> = Json.decode_utf8 (ref text)
+    match decoded with
+    | Error error -> error_status (ref error)
+    | Ok value ->
+        match Json.encode_utf8 (ref value) with
+        | Ok encoded -> fnv (ref encoded)
+        | Error error -> error_status (ref error)
 `;
 
 // Pretty printing is compared with JSON.stringify(value, null, indent) at these indents.
@@ -510,7 +522,8 @@ try {
   assert.equal(source, readFileSync(`${ir}.again`, "utf8"), "the IR is deterministic");
   writeFileSync(ir, source.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   const host = join(temporary, "host.c");
-  writeFileSync(host, `#include <assert.h>
+  writeFileSync(host, `#undef NDEBUG
+#include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -548,15 +561,17 @@ ${cases.map(({ status, output, value, cbor, slice }, index) => [
     `    assert(tz_output_hash(INT64_C(${index})) == ${cValue(output)}); assert(live == 0);`,
     `    assert(tz_stream_hash(INT64_C(${index})) == ${cValue(status === -1n ? output : status)}); assert(live == 0);`,
     `    assert(tz_slice_hash(INT64_C(${index})) == ${cValue(slice ?? (status === -1n ? output : status))}); assert(live == 0);`,
+    `    assert(tz_direct_hash(INT64_C(${index})) == ${cValue(status === -1n ? output : status)}); assert(live == 0);`,
     ...cbor === undefined ? [] : [`    assert(tz_cbor_hash(INT64_C(${index})) == ${cValue(cbor)}); assert(live == 0);`],
     ...value === undefined ? [] : indents.map((indent) => `    assert(tz_pretty_hash(INT64_C(${index}), INT64_C(${indent})) == ${cValue(hashText(JSON.stringify(value, null, indent)))}); assert(live == 0);`),
   ].join("\n")).join("\n")}
     return 0;
 }
 `);
+  const isWindows = process.platform === "win32";
   for (const optimization of ["0", "3"]) {
-    const native = join(temporary, `cases-O${optimization}`);
-    execute(clang, [`-O${optimization}`, "-Wno-override-module", "-ffp-contract=off", `-I${temporary}`, ir, host, "-lm", "-o", native]);
+    const native = join(temporary, `cases-O${optimization}${isWindows ? ".exe" : ""}`);
+    execute(clang, [`-O${optimization}`, "-Wno-override-module", "-ffp-contract=off", `-I${temporary}`, ir, host, ...(isWindows ? [] : ["-lm"]), "-o", native]);
     execute(native, []);
     const wasm = join(temporary, `cases-O${optimization}.wasm`);
     execute(compiler, ["build", project, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
@@ -569,6 +584,7 @@ ${cases.map(({ status, output, value, cbor, slice }, index) => [
       assert.equal(exports.tz_output_hash(BigInt(index)), output, `WASM O${optimization} output of ${label}`);
       assert.equal(exports.tz_stream_hash(BigInt(index)), status === -1n ? output : status, `WASM O${optimization} stream of ${label}`);
       assert.equal(exports.tz_slice_hash(BigInt(index)), slice ?? (status === -1n ? output : status), `WASM O${optimization} byte reader of ${label}`);
+      assert.equal(exports.tz_direct_hash(BigInt(index)), status === -1n ? output : status, `WASM O${optimization} direct decode/encode of ${label}`);
       if (cbor !== undefined) assert.equal(exports.tz_cbor_hash(BigInt(index)), cbor, `WASM O${optimization} CBOR of ${label}`);
       if (value !== undefined) {
         for (const indent of indents) {
@@ -579,8 +595,8 @@ ${cases.map(({ status, output, value, cbor, slice }, index) => [
     assert.ok(exports.memory.buffer.byteLength <= 16 * 1024 * 1024, "WASM stays within 16 MiB");
   }
   const accepted = cases.filter((entry) => entry.status === -1n).length;
-  const checks = cases.reduce((total, { value, cbor }) => total + 4 + (cbor === undefined ? 0 : 1) + (value === undefined ? 0 : indents.length), 0);
-  console.log(`json conformance: ${cases.length} inputs (${accepted} accepted, ${cases.length - accepted} rejected), ${checks} checks of parse, output, pull parsers and writer, pretty printing, and CBOR; native and WASM at -O0 and -O3`);
+  const checks = cases.reduce((total, { value, cbor }) => total + 5 + (cbor === undefined ? 0 : 1) + (value === undefined ? 0 : indents.length), 0);
+  console.log(`json conformance: ${cases.length} inputs (${accepted} accepted, ${cases.length - accepted} rejected), ${checks} checks of parse, output, pull parsers and writer, direct decode/encode, pretty printing, and CBOR; native and WASM at -O0 and -O3`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
