@@ -664,9 +664,14 @@ fn push_line(output: &mut String, line: &str, thread_bound: bool) {
     }
 }
 
-/// The runtime's entry that runs the chunks of `Parallel.*` on helper tzroutines
+/// The runtime's entries that run the chunks or workers of `Parallel.*` on helper tzroutines
 /// (src/runtime/tzroutine.c, `src/llvm_parallel.rs`).
 const PARALLEL: &str = "@tsuzuri_tz_parallel";
+const PARALLEL_WORKER: &str = "@tsuzuri_tz_parallel_worker";
+
+fn is_parallel_runtime(name: &str) -> bool {
+    name == PARALLEL || name == PARALLEL_WORKER
+}
 
 /// The declared functions that a helper of `Parallel.*` may call without waiting (TZ14): the C
 /// library's allocator, which `src/runtime/heap-small.ll` and the runtime's other IR call, and its
@@ -710,7 +715,10 @@ fn helper_wait<'a>(lines: &[&'a str], functions: &[Definition<'_>]) -> Option<&'
         if !line.contains(PARALLEL) || body.starts_with("declare ") || body.starts_with(';') {
             continue;
         }
-        let Some(call) = callable(line, false).filter(|call| call.name == PARALLEL) else {
+        if line.contains("@tsuzuri_tz_parallel_worker_limit") {
+            continue;
+        }
+        let Some(call) = callable(line, false).filter(|call| is_parallel_runtime(call.name)) else {
             return Some(line);
         };
         let chunk = line[call.open + 1..call.close]
@@ -748,7 +756,7 @@ fn helper_wait<'a>(lines: &[&'a str], functions: &[Definition<'_>]) -> Option<&'
             if call.name.starts_with("@llvm.") || NEVER_WAITS.contains(&call.name) {
                 continue;
             }
-            if call.name == PARALLEL {
+            if is_parallel_runtime(call.name) {
                 return Some(line);
             }
             match defined.get(call.name) {

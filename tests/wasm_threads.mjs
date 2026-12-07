@@ -482,6 +482,88 @@ fn bulk = {
       assert.equal(heapInstance().tz_exhaust(100n), 99n);
       assert.equal(heapInstance().tz_grow(100n), 100n);
       console.log(`WASM threads O${optimization}: mixed block sizes freed on other threads leave only the worker stacks live, and a full heap traps as an allocation failure`);
+      // F22: Parallel.init_with (zero-copy shared context) and Parallel.init_with_worker
+      // (per-worker lazy state reuse and deterministic Drop) across real WASM worker threads.
+      const f22Dir = join(directory, `f22-${optimization}`);
+      mkdirSync(f22Dir, { recursive: true });
+      const f22Source = join(f22Dir, "Main.tz");
+      writeFileSync(f22Source, `record Worker {
+    buf: [i64],
+    log: Vec<i64>,
+    drops: Arc<Atomic<i64>>,
+}
+instance Drop<Worker> {
+    fn drop w =
+        let _ = Atomic.fetch_add (Arc.get (ref w.drops)) 1
+        ()
+}
+export def init_with_sum :: i64 -> i64
+fn init_with_sum count =
+    let input = new [ubyte](400, \\i -> ((i * 5 + 3) % 251) as ubyte)
+    let out = Parallel.init_with count (ref input) (\\src i -> (src[i * 4] as i64) + (src[i * 4 + 3] as i64) + i)
+    Array.sum (ref out)
+
+export def init_with_worker_check :: i64 -> i64
+fn init_with_worker_check count =
+    let input = new [ubyte](4000, \\i -> ((i * 3 + 7) % 251) as ubyte)
+    let created = Arc.new (Atomic.create 0i64)
+    let dropped = Arc.new (Atomic.create 0i64)
+    let c = Arc.share (ref created)
+    let d = Arc.share (ref dropped)
+    let mk = \\() -> {
+        let _ = Atomic.fetch_add (Arc.get (ref c)) 1;
+        Worker { buf: [0i64], log: Vec.empty(), drops: Arc.share (ref d) }
+    }
+    let out = Parallel.init_with_worker count (ref input) mk (\\src w i -> {
+        Array.write 0 ((src[i] as i64) + i) (ref mut w.buf);
+        Vec.push_mut i (ref mut w.log);
+        w.buf[0]
+    })
+    let k = Atomic.load (Arc.get (ref created))
+    let dr = Atomic.load (Arc.get (ref dropped))
+    let total = Array.sum (ref out)
+    if k != dr then -1 else k * 1000000000 + total
+
+export def worker_inside_mutex :: i64
+fn worker_inside_mutex =
+    let lock = Mutex.create 0i64
+    let input = [1i64, 2i64]
+    Mutex.with_lock (ref lock) (\\_ -> {
+        let out = Parallel.init_with_worker 2 (ref input) (\\() -> 0i64) (\\src _ i -> src[i]);
+        out[0]
+    })
+`);
+      const f22Output = join(directory, `f22-${optimization}.wasm`);
+      cli(["build", f22Source, "--edition", "2027", "--target", "wasm32", "--wasm-feature", "threads", `-O${optimization}`, "-o", f22Output]);
+      const f22Bytes = readFileSync(f22Output);
+      let expectedInitWith100 = 0n;
+      for (let i = 0n; i < 100n; i++) expectedInitWith100 += ((i * 4n * 5n + 3n) % 251n) + (((i * 4n + 3n) * 5n + 3n) % 251n) + i;
+      let expectedWorker1000 = 0n;
+      for (let i = 0n; i < 1000n; i++) expectedWorker1000 += ((i * 3n + 7n) % 251n) + i;
+      for (const workers of [0, 3]) {
+        const f22Pool = await createThreadPool(f22Bytes, { workers });
+        try {
+          assert.equal(f22Pool.call("tz_init_with_sum", 0n), 0n);
+          assert.equal(f22Pool.call("tz_init_with_sum", 100n), expectedInitWith100);
+          assert.equal(f22Pool.call("tz_init_with_worker_check", 0n), 0n);
+          const encoded = f22Pool.call("tz_init_with_worker_check", 1000n);
+          assert.ok(encoded > 0n, `drop mismatch: ${encoded}`);
+          const k = encoded / 1000000000n;
+          const total = encoded % 1000000000n;
+          assert.ok(k >= 1n && k <= BigInt(workers + 1), `expected 1 <= K <= ${workers + 1}, got ${k}`);
+          assert.equal(total, expectedWorker1000);
+          assert.equal(f22Pool.call("tsuzuri_thread_heap_live_bytes"), BigInt(workers) * (262144n + 16n));
+        } finally {
+          await f22Pool.close();
+        }
+      }
+      const f22Locked = await createThreadPool(f22Bytes, { workers: 2 });
+      try {
+        assert.throws(() => f22Locked.call("tz_worker_inside_mutex"), WebAssembly.RuntimeError);
+      } finally {
+        await f22Locked.close();
+      }
+      console.log(`WASM threads O${optimization}: F22 Parallel.init_with and Parallel.init_with_worker reuse/drop worker state across threads and trap inside Mutex`);
       const object = join(directory, `threads-${optimization}.o`);
       const linked = join(directory, `linked-${optimization}.wasm`);
       cli(["build", source, "--target", "wasm32", "--emit", "object", "--wasm-feature", "threads", `-O${optimization}`, "-o", object]);
