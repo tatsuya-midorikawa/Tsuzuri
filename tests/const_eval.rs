@@ -771,3 +771,24 @@ fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
         );
     }
 }
+
+#[test]
+fn const_eval_accepts_unqualified_clone_string_implicit_and_explicit_borrow() {
+    let source = r#"
+const Base: string = "hello"
+const Implicit: string = clone_string "world"
+const Explicit: string = clone_string (ref Base)
+const def dup :: string -> string
+fn dup s = clone_string (ref s)
+const ViaDef: string = dup "ok"
+const TotalLen: i64 = String.length (ref Implicit) + String.length (ref Explicit) + String.length (ref ViaDef)
+export def main_len :: i64
+fn main_len = TotalLen
+"#;
+    let module = analyze_with_edition(source, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(ir.contains("ret i64 12"), "wasm={wasm}\n{ir}");
+    }
+}

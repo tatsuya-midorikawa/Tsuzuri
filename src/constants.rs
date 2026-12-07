@@ -73,7 +73,6 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("String", "from_utf8") => Some("String.from_utf8"),
             ("String", "is_well_formed") => Some("String.is_well_formed"),
             ("String", "to_well_formed") => Some("String.to_well_formed"),
-            ("String", "clone") => Some("String.clone"),
             ("Utf8String", "length") => Some("Utf8String.length"),
             ("Utf8String", "slice") => Some("Utf8String.slice"),
             ("Utf8String", "sub") => Some("Utf8String.sub"),
@@ -111,6 +110,9 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             if text == "not" {
                 return Some("not");
             }
+            if text == "clone_string" {
+                return Some("clone_string");
+            }
             let (module, member) = text.split_once('.')?;
             match_mod_member(module, member)
         }
@@ -132,7 +134,7 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
                 | "String.from_utf8"
                 | "String.is_well_formed"
                 | "String.to_well_formed"
-                | "String.clone"
+                | "clone_string"
                 | "Utf8String.length"
                 | "Utf8String.char_count"
                 | "Utf8String.chars"
