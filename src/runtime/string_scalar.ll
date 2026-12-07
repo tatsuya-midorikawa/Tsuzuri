@@ -1,18 +1,169 @@
+@tz.utf8.dfa = internal unnamed_addr constant [256 x i32] [
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778, i32 3403856778,
+  i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578,
+  i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578, i32 2934988578,
+  i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250,
+  i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250, i32 3220201250,
+  i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794,
+  i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794,
+  i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794,
+  i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794, i32 3213909794,
+  i32 3325136059, i32 3325136059, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167,
+  i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167,
+  i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167,
+  i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167, i32 3415066167,
+  i32 3327548889, i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357,
+  i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357, i32 3368515357, i32 3325237452, i32 3368515357, i32 3368515357,
+  i32 3418025707, i32 3368646437, i32 3368646437, i32 3368646437, i32 3327419729, i32 3325136059, i32 3325136059, i32 3325136059,
+  i32 3325136059, i32 3325136059, i32 3325136059, i32 3325136059, i32 3325136059, i32 3325136059, i32 3325136059, i32 3325136059
+]
+
 define internal i1 @tz.string.validate_utf8(ptr %source, i64 %byte_length) nounwind {
 entry:
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %entry ], [ %next, %decode ]
-  %done = icmp eq i64 %i, %byte_length
-  br i1 %done, label %valid, label %decode
-decode:
-  %item = call { i32, i64 } @tz.string.try_decode_utf8(ptr %source, i64 %byte_length, i64 %i, i1 false)
-  %value = extractvalue { i32, i64 } %item, 0
-  %next = extractvalue { i32, i64 } %item, 1
-  %legal = icmp sge i32 %value, 0
-  br i1 %legal, label %loop, label %invalid
-valid:
-  ret i1 true
+  %is_bulk = icmp uge i64 %byte_length, 32
+  br i1 %is_bulk, label %bulk_loop, label %short_check
+short_check:
+  %has_swar8 = icmp uge i64 %byte_length, 8
+  br i1 %has_swar8, label %swar8_loop, label %tail_loop
+bulk_loop:
+  %bi = phi i64 [ 0, %entry ], [ %ascii_next, %ascii_advance ], [ %dfa_next, %dfa_advance ]
+  %bs = phi i32 [ 2, %entry ], [ 2, %ascii_advance ], [ %s2_b, %dfa_advance ]
+  %brem = sub i64 %byte_length, %bi
+  %benough = icmp uge i64 %brem, 32
+  br i1 %benough, label %check_ascii_state, label %tail_entry
+check_ascii_state:
+  %bs_low = and i32 %bs, 31
+  %at_accept = icmp eq i32 %bs_low, 2
+  br i1 %at_accept, label %ascii_probe, label %dfa_chunk
+ascii_probe:
+  %ap0 = getelementptr inbounds i8, ptr %source, i64 %bi
+  %aw0 = load i64, ptr %ap0, align 1
+  %ah0 = and i64 %aw0, -9187201950435737472
+  %a0_ok = icmp eq i64 %ah0, 0
+  br i1 %a0_ok, label %ascii_rest, label %dfa_chunk
+ascii_rest:
+  %ap1 = getelementptr inbounds i8, ptr %ap0, i64 8
+  %aw1 = load i64, ptr %ap1, align 1
+  %ap2 = getelementptr inbounds i8, ptr %ap0, i64 16
+  %aw2 = load i64, ptr %ap2, align 1
+  %ap3 = getelementptr inbounds i8, ptr %ap0, i64 24
+  %aw3 = load i64, ptr %ap3, align 1
+  %aw12 = or i64 %aw1, %aw2
+  %aw123 = or i64 %aw12, %aw3
+  %ahigh = and i64 %aw123, -9187201950435737472
+  %all_ascii = icmp eq i64 %ahigh, 0
+  br i1 %all_ascii, label %ascii_advance, label %dfa_chunk
+ascii_advance:
+  %ascii_next = add i64 %bi, 32
+  br label %bulk_loop
+dfa_chunk:
+  %ge64 = icmp uge i64 %brem, 64
+  %chunk = select i1 %ge64, i64 64, i64 32
+  %off2 = select i1 %ge64, i64 30, i64 14
+  %steps = select i1 %ge64, i64 34, i64 18
+  %base = getelementptr inbounds i8, ptr %source, i64 %bi
+  %base2 = getelementptr inbounds i8, ptr %base, i64 %off2
+  br label %dfa_loop
+dfa_loop:
+  %j = phi i64 [ 0, %dfa_chunk ], [ %j_next, %dfa_loop ]
+  %s1 = phi i32 [ %bs, %dfa_chunk ], [ %s1_b, %dfa_loop ]
+  %s2 = phi i32 [ 16, %dfa_chunk ], [ %s2_b, %dfa_loop ]
+  %p1_a = getelementptr inbounds i8, ptr %base, i64 %j
+  %b1_a = load i8, ptr %p1_a, align 1
+  %idx1_a = zext i8 %b1_a to i64
+  %e1_a = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx1_a
+  %w1_a = load i32, ptr %e1_a, align 4
+  %sh1_a = and i32 %s1, 31
+  %s1_a = lshr i32 %w1_a, %sh1_a
+  %p2_a = getelementptr inbounds i8, ptr %base2, i64 %j
+  %b2_a = load i8, ptr %p2_a, align 1
+  %idx2_a = zext i8 %b2_a to i64
+  %e2_a = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx2_a
+  %w2_a = load i32, ptr %e2_a, align 4
+  %sh2_a = and i32 %s2, 31
+  %s2_a = lshr i32 %w2_a, %sh2_a
+  %j1 = add i64 %j, 1
+  %p1_b = getelementptr inbounds i8, ptr %base, i64 %j1
+  %b1_b = load i8, ptr %p1_b, align 1
+  %idx1_b = zext i8 %b1_b to i64
+  %e1_b = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx1_b
+  %w1_b = load i32, ptr %e1_b, align 4
+  %sh1_b = and i32 %s1_a, 31
+  %s1_b = lshr i32 %w1_b, %sh1_b
+  %p2_b = getelementptr inbounds i8, ptr %base2, i64 %j1
+  %b2_b = load i8, ptr %p2_b, align 1
+  %idx2_b = zext i8 %b2_b to i64
+  %e2_b = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %idx2_b
+  %w2_b = load i32, ptr %e2_b, align 4
+  %sh2_b = and i32 %s2_a, 31
+  %s2_b = lshr i32 %w2_b, %sh2_b
+  %j_next = add i64 %j, 2
+  %j_done = icmp eq i64 %j_next, %steps
+  br i1 %j_done, label %dfa_check, label %dfa_loop
+dfa_check:
+  %m1 = and i32 %s1_b, 31
+  %v1 = lshr i32 1146724997, %m1
+  %m2 = and i32 %s2_b, 31
+  %v2 = lshr i32 1146724997, %m2
+  %v12 = and i32 %v1, %v2
+  %vbit = and i32 %v12, 1
+  %both_ok = icmp ne i32 %vbit, 0
+  br i1 %both_ok, label %dfa_advance, label %invalid
+dfa_advance:
+  %dfa_next = add i64 %bi, %chunk
+  br label %bulk_loop
+tail_entry:
+  %ts_low = and i32 %bs, 31
+  %tail_accept = icmp eq i32 %ts_low, 2
+  br i1 %tail_accept, label %swar8_loop, label %tail_loop
+swar8_loop:
+  %si = phi i64 [ 0, %short_check ], [ %bi, %tail_entry ], [ %si_next, %swar8_advance ]
+  %srem = sub i64 %byte_length, %si
+  %senough = icmp uge i64 %srem, 8
+  br i1 %senough, label %swar8_check, label %tail_loop
+swar8_check:
+  %sp = getelementptr inbounds i8, ptr %source, i64 %si
+  %sw = load i64, ptr %sp, align 1
+  %shigh = and i64 %sw, -9187201950435737472
+  %swar8_ascii = icmp eq i64 %shigh, 0
+  br i1 %swar8_ascii, label %swar8_advance, label %tail_loop
+swar8_advance:
+  %si_next = add i64 %si, 8
+  br label %swar8_loop
+tail_loop:
+  %ti = phi i64 [ 0, %short_check ], [ %bi, %tail_entry ], [ %si, %swar8_loop ], [ %si, %swar8_check ], [ %ti_next, %tail_step ]
+  %ts = phi i32 [ 2, %short_check ], [ %bs, %tail_entry ], [ 2, %swar8_loop ], [ 2, %swar8_check ], [ %ts_next, %tail_step ]
+  %tdone = icmp eq i64 %ti, %byte_length
+  br i1 %tdone, label %finish, label %tail_step
+tail_step:
+  %tp = getelementptr inbounds i8, ptr %source, i64 %ti
+  %tb = load i8, ptr %tp, align 1
+  %tb_idx = zext i8 %tb to i64
+  %tentry = getelementptr inbounds [256 x i32], ptr @tz.utf8.dfa, i64 0, i64 %tb_idx
+  %tword = load i32, ptr %tentry, align 4
+  %tshift = and i32 %ts, 31
+  %ts_next = lshr i32 %tword, %tshift
+  %ti_next = add i64 %ti, 1
+  br label %tail_loop
+finish:
+  %final_state = and i32 %ts, 31
+  %valid = icmp eq i32 %final_state, 2
+  ret i1 %valid
 invalid:
   ret i1 false
 }
