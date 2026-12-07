@@ -967,6 +967,7 @@ static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd des
         }
         if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
         if (error != 0) {
+            if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) error = TZ_NET_E_CLOSED;
             if (owned) tsuzuri_free(buffer);
             return tz_net_error(error);
         }
