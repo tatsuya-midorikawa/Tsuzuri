@@ -2562,7 +2562,17 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the Vec primitives are private to the standard library; use Vec.truncate instead",
+                "the Vec primitives are private to the standard library; use Vec.truncate_mut instead",
+                span,
+            ));
+        }
+        if builtin == Builtin::VecPushMutStd
+            && !(matches!(self.module, "Vec" | "HashMap")
+                && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the Vec primitives are private to the standard Vec module; use its API instead (Vec.push_mut, ...)",
                 span,
             ));
         }
@@ -2577,6 +2587,10 @@ impl Checker<'_> {
                 | Builtin::VecAsSlice
                 | Builtin::VecAtMut
                 | Builtin::VecExtendFromWithin
+                | Builtin::VecPopMut
+                | Builtin::VecClearMut
+                | Builtin::VecReserveMut
+                | Builtin::VecSetCapacityMut
         ) && !(self.module == "Vec" && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(

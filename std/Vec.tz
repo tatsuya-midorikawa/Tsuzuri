@@ -85,6 +85,77 @@ fn ensure_capacity capacity values =
     let current = Vec.capacity (ref values)
     if current < capacity then Vec.__set_capacity (grown_capacity current capacity) values else values
 
+/// Reserves room in place for at least `additional` more elements, using the same doubling rule as `Vec.reserve`.
+///
+/// @complexity O(k)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=8
+/// let mut values = Vec.of_array [1, 2]
+/// Vec.reserve_mut 5 (ref mut values)
+/// Vec.capacity (ref values)
+/// ```
+def reserve_mut :: own i64 -> ref mut Vec<'a> -> unit
+fn reserve_mut additional values = Vec.__reserve_mut additional values
+
+/// Makes the capacity at least `capacity` elements in place, using the same growth rule as `Vec.ensure_capacity`.
+///
+/// @complexity O(k)
+/// @since 0.1.0
+/// @see Vec.ensure_capacity
+///
+/// ```tsuzuri run=6
+/// let mut values = Vec.of_array [1, 2, 3]
+/// Vec.ensure_capacity_mut 5 (ref mut values)
+/// Vec.capacity (ref values)
+/// ```
+def ensure_capacity_mut :: own i64 -> ref mut Vec<'a> -> unit
+fn ensure_capacity_mut capacity values =
+    assert (capacity >= 0)
+    let current = Vec.capacity values
+    if current < capacity then Vec.__set_capacity_mut (grown_capacity current capacity) values
+
+/// Removes and returns the last element in place, or `None` when the vector is empty; the capacity stays.
+///
+/// @complexity O(1)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=3%202
+/// let mut values = Vec.of_array [1, 2, 3]
+/// let last = Vec.pop_mut (ref mut values) |> Maybe.default_value 0
+/// $"{last} {Vec.length (ref values)}"
+/// ```
+def pop_mut :: ref mut Vec<'a> -> Maybe<'a>
+fn pop_mut values = Vec.__pop_mut values
+
+/// Drops every element in place and sets the length to `0`, keeping the capacity. Flat element types lower to a
+/// single length store with no loop.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=0%204
+/// let mut values = Vec.of_array [1, 2, 3, 4]
+/// Vec.clear_mut (ref mut values)
+/// $"{Vec.length (ref values)} {Vec.capacity (ref values)}"
+/// ```
+def clear_mut :: ref mut Vec<'a> -> unit
+fn clear_mut values = Vec.__clear_mut values
+
+/// Shortens the vector in place to at most `length` elements, dropping any removed elements and keeping the capacity;
+/// a negative length traps. Flat element types lower without a loop.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=[1,%202]
+/// let mut values = Vec.of_array [1, 2, 3, 4]
+/// Vec.truncate_mut 2 (ref mut values)
+/// Vec.to_array values
+/// ```
+def truncate_mut :: own i64 -> ref mut Vec<'a> -> unit
+fn truncate_mut length values = Vec.__truncate_mut length values
+
 /// Shrinks the capacity to the length when the length is below 90% of the capacity.
 ///
 /// @complexity O(n)

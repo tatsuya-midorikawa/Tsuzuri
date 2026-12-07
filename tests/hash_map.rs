@@ -1,5 +1,6 @@
 use tsuzuri::driver::{Target, TestOptions, run_tests};
-use tsuzuri::{analyze, analyze_modules, llvm};
+use tsuzuri::syntax::Edition;
+use tsuzuri::{analyze, analyze_modules, analyze_with_edition, llvm};
 
 fn accepts(source: &str) {
     let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
@@ -435,5 +436,220 @@ fn compact_slots_verify_zero_copy_and_memory_compression() {
             outcome.results[0].failure,
             outcome.results[0].output
         );
+    }
+}
+
+/// C23: A31 stored-borrow soundness for `HashMap.insert_mut`, `HashMap.get_or_insert_mut`,
+/// `HashMap.get_or_insert_with_mut`, `HashMap.get_or_insert_with_ref_mut`, `HashMap.remove_mut`,
+/// and `HashSet.insert_mut`.
+#[test]
+fn hash_mut_apis_enforce_a31_stored_borrow_soundness() {
+    for source in [
+        // Storing a short-lived local borrow into an outer HashMap via `insert_mut` must fail E1013.
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let mut map: HashMap<i64, ref i64> = HashMap.empty()
+    let _ = { let local = 42; let _ = HashMap.insert_mut 1 (ref local) (ref mut map); 0 }
+    deref (deref (HashMap.at 1 (ref map)))
+bad ()"#,
+        // Storing a short-lived local borrow via `get_or_insert_mut` must fail E1013.
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let mut map: HashMap<i64, ref i64> = HashMap.empty()
+    let _ = { let local = 42; let _ = HashMap.get_or_insert_mut 1 (ref local) (ref mut map); 0 }
+    deref (deref (HashMap.at 1 (ref map)))
+bad ()"#,
+        // Storing a short-lived local borrow via `get_or_insert_with_mut` must fail E1013.
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let mut map: HashMap<i64, ref i64> = HashMap.empty()
+    let _ = { let local = 42; let _ = HashMap.get_or_insert_with_mut 1 (\() -> ref local) (ref mut map); 0 }
+    deref (deref (HashMap.at 1 (ref map)))
+bad ()"#,
+        // Storing a short-lived local borrow into an outer HashSet via `insert_mut` must fail E1013.
+        r#"record BorrowedKey { id: i64, ptr: ref i64 }
+instance Eq<BorrowedKey> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Hash<BorrowedKey> { fn hash k = Hash.hash (ref k.id) }
+def bad :: unit -> i64
+fn bad _u =
+    let mut set: HashSet<BorrowedKey> = HashSet.empty()
+    let _ = { let local = 42; let _ = HashSet.insert_mut (BorrowedKey { id: 1, ptr: ref local }) (ref mut set); 0 }
+    HashSet.length (ref set)
+bad ()"#,
+        // Replaced value returned by `insert_mut` retains its referent loan: cannot escape referent.
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let outer = 99
+    let escaped = { let local = 1; let mut map: HashMap<i64, ref i64> = HashMap.empty(); let _ = HashMap.insert_mut 1 (ref local) (ref mut map); HashMap.insert_mut 1 (ref outer) (ref mut map) }
+    match escaped with
+    | Maybe.Some r -> deref r
+    | Maybe.None -> 0
+bad ()"#,
+    ] {
+        rejects(source, "E1013");
+    }
+
+    // Live reference from `get_or_insert_with_ref_mut` blocks conflicting mutation (`E1014`).
+    rejects(
+        r#"let mut map: HashMap<i64, string> = HashMap.empty()
+let r = HashMap.get_or_insert_with_ref_mut 1 (\() -> "one") (ref mut map)
+let _ = HashMap.insert_mut 2 "two" (ref mut map)
+r.length"#,
+        "E1014",
+    );
+
+    // Valid: long-lived borrows stored via `insert_mut`, and replaced value used while map is
+    // mutated further.
+    accepts(
+        r#"def ok :: unit -> i64
+fn ok _u =
+    let a = 10
+    let b = 20
+    let mut map: HashMap<i64, ref i64> = HashMap.empty()
+    let _ = HashMap.insert_mut 1 (ref a) (ref mut map)
+    let old = HashMap.insert_mut 1 (ref b) (ref mut map)
+    let _ = HashMap.insert_mut 2 (ref a) (ref mut map)
+    match old with
+    | Maybe.Some r -> deref r + deref (deref (HashMap.at 1 (ref map)))
+    | Maybe.None -> 0
+ok ()"#,
+    );
+}
+
+/// C23: end-to-end runtime verification of `HashMap` / `HashSet` `ref mut` mutation APIs and
+/// single-probe `get_or_insert*` (callback count = 0 on hit, 1 on miss; growth boundaries
+/// 0 -> 8 -> 16 -> 32; `clear_mut` capacity reuse with 0 reallocs; exact `Drop` counts) on native
+/// and WebAssembly at -O0 and -O3.
+#[test]
+fn hash_mut_and_single_probe_get_or_insert_runtime() {
+    let source = r#"record Tracked { id: i64, drops: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop item =
+        let _ = Atomic.fetch_add (Arc.get (ref item.drops)) 1
+}
+
+record GraphState {
+    id2idx: HashMap<i64, i64>,
+    seen: HashSet<i64>,
+    buckets: HashMap<string, Vec<i64>>,
+    tracked: HashMap<i64, Tracked>,
+}
+
+def update_graph :: ref mut GraphState -> ref Atomic<i64> -> bool
+fn update_graph g calls =
+    // Single-probe `get_or_insert_with_mut` across table growth boundaries (0 -> 8 -> 16 -> 32 -> 64).
+    let mut ok = true
+    for round in 0 ..= 2 do
+        for k in 0 ..= 29 do
+            let id = HashMap.get_or_insert_with_mut k (\() -> Atomic.fetch_add calls 1) (ref mut g.id2idx)
+            ok = ok && id == k
+    let call_count = Atomic.load calls
+    ok = ok && call_count == 30 && HashMap.length (ref g.id2idx) == 30 && HashMap.longest_probe (ref g.id2idx) < 30
+
+    // `get_or_insert_mut` hits existing key and inserts missing key.
+    let existing = HashMap.get_or_insert_mut 5 999 (ref mut g.id2idx)
+    let inserted = HashMap.get_or_insert_mut 100 777 (ref mut g.id2idx)
+    ok = ok && existing == 5 && inserted == 777 && HashMap.length (ref g.id2idx) == 31
+
+    // `clear_mut` keeps capacity so re-inserting 30 keys allocates/reallocates 0 times!
+    HashMap.clear_mut (ref mut g.id2idx)
+    ok = ok && HashMap.is_empty (ref g.id2idx)
+    let start = Alloc.snapshot ()
+    for k in 0 ..= 29 do
+        let _ = HashMap.insert_mut k (k * 2) (ref mut g.id2idx)
+    let used = Alloc.since start
+    ok = ok && used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && deref (HashMap.at 29 (ref g.id2idx)) == 58
+
+    // `HashSet` `reserve_mut`, `insert_mut`, `remove_mut`, `clear_mut` inside `ref mut GraphState`.
+    HashSet.reserve_mut 32 (ref mut g.seen)
+    let set_start = Alloc.snapshot ()
+    let ins1 = HashSet.insert_mut 10 (ref mut g.seen)
+    let ins2 = HashSet.insert_mut 10 (ref mut g.seen)
+    let ins3 = HashSet.insert_mut 20 (ref mut g.seen)
+    let k10 = 10
+    let k99 = 99
+    let rem1 = HashSet.remove_mut (ref k10) (ref mut g.seen)
+    let rem2 = HashSet.remove_mut (ref k99) (ref mut g.seen)
+    let set_used = Alloc.since set_start
+    HashSet.clear_mut (ref mut g.seen)
+    ok = ok && ins1 && !ins2 && ins3 && rem1 && !rem2
+        && HashSet.is_empty (ref g.seen)
+        && set_used.allocs == 0 && set_used.reallocs == 0 && set_used.frees == 0
+
+    // Non-Copy values with `get_or_insert_with_ref_mut` and `insert_mut` / `remove_mut`.
+    let r1 = HashMap.get_or_insert_with_ref_mut "alpha" (\() -> Vec.of_array [1, 2, 3]) (ref mut g.buckets)
+    let len1 = Vec.length r1
+    let r2 = HashMap.get_or_insert_with_ref_mut "alpha" (\() -> Vec.of_array [9]) (ref mut g.buckets)
+    let len2 = Vec.length r2
+    let bk = "alpha"
+    let removed_vec = HashMap.remove_mut (ref bk) (ref mut g.buckets)
+    let removed_len = match removed_vec with | Maybe.Some v -> Vec.length (ref v) | Maybe.None -> -1
+    ok = ok && len1 == 3 && len2 == 3 && removed_len == 3 && HashMap.is_empty (ref g.buckets)
+    ok
+
+test "ref mut GraphState HashMap and HashSet ops" =
+    let calls = Atomic.create 0
+    let mut state = GraphState {
+        id2idx: HashMap.empty(),
+        seen: HashSet.empty(),
+        buckets: HashMap.empty(),
+        tracked: HashMap.empty(),
+    }
+    Test.is_true (update_graph (ref mut state) (ref calls))
+
+test "HashMap insert_mut remove_mut clear_mut exact Drop counts" =
+    let drops = Arc.new (Atomic.create 0)
+    let mut map: HashMap<i64, Tracked> = HashMap.empty()
+    let _ = HashMap.insert_mut 1 (Tracked { id: 1, drops: Arc.share (ref drops) }) (ref mut map)
+    let _ = HashMap.insert_mut 2 (Tracked { id: 2, drops: Arc.share (ref drops) }) (ref mut map)
+    let _ = HashMap.insert_mut 3 (Tracked { id: 3, drops: Arc.share (ref drops) }) (ref mut map)
+    let d0 = Atomic.load (Arc.get (ref drops))
+    // Replacing key 2 returns old value (drops once when returned Maybe drops).
+    let mut replaced_id = -1
+    let _ = { let old = HashMap.insert_mut 2 (Tracked { id: 20, drops: Arc.share (ref drops) }) (ref mut map); match old with | Maybe.Some t -> replaced_id = t.id | Maybe.None -> (); 0 }
+    let d1 = Atomic.load (Arc.get (ref drops))
+    // Removing key 1 returns old value (drops once when returned Maybe drops).
+    let mut removed_id = -1
+    let _ = { let k1 = 1; let old = HashMap.remove_mut (ref k1) (ref mut map); match old with | Maybe.Some t -> removed_id = t.id | Maybe.None -> (); 0 }
+    let d2 = Atomic.load (Arc.get (ref drops))
+    // clear_mut drops remaining 2 entries (keys 2 and 3).
+    HashMap.clear_mut (ref mut map)
+    let d3 = Atomic.load (Arc.get (ref drops))
+    Test.is_true (d0 == 0 && replaced_id == 2 && d1 == 1 && removed_id == 1 && d2 == 2 && d3 == 4 && HashMap.is_empty (ref map))
+
+test "owned get_or_insert and get_or_insert_with pipelines" =
+    let (m1, v1) = HashMap.empty() |> HashMap.get_or_insert "k" 10
+    let (m2, v2) = HashMap.get_or_insert "k" 99 m1
+    let (m3, v3) = HashMap.get_or_insert_with "other" (\() -> 42) m2
+    let (m4, v4) = HashMap.get_or_insert_with "other" (\() -> 0) m3
+    Test.is_true (v1 == 10 && v2 == 10 && v3 == 42 && v4 == 42 && HashMap.length (ref m4) == 2)
+"#;
+    let module = analyze_with_edition(source, Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
     }
 }

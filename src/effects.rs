@@ -512,6 +512,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecCapacity
         | VecIsEmpty
         | VecPop
+        | VecPopMut
+        | VecClearMut
         | VecOfArray
         | VecToArray
         | VecView
@@ -694,7 +696,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
         | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
-        | VecPush | VecPushMut | VecReserve | VecClone | StringToCodeUnits
+        | VecPush | VecPushMut | VecPushMutStd | VecReserve | VecReserveMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
         | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
@@ -1150,6 +1152,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B38: the growing `Vec` operations, which check their index or length (C16: the range that
         // `extend_from_within` copies; D31: `ByteWriter` vec formatters).
         VecSetCapacity
+        | VecSetCapacityMut
         | VecInsert
         | VecSplice
         | VecExtendSlice
@@ -2189,6 +2192,16 @@ impl<'s, 'a> Scan<'s, 'a> {
             }
             K::Function(FunctionRef::Builtin(instance)) => {
                 self.builtin(instance.builtin, span);
+                if matches!(
+                    instance.builtin,
+                    Builtin::VecClearMut | Builtin::VecTruncateMut
+                ) && let Some(element) = instance.types.first()
+                {
+                    if !self.state.module.user_drops.is_empty() {
+                        self.user_drop(element, span);
+                    }
+                    self.objc_release(element, span);
+                }
                 if builtin_facts(instance.builtin).callbacks && !ctx.read {
                     self.unknown(VALUE_CALL, span, "value-call");
                 }

@@ -316,7 +316,6 @@ impl Builtin {
         Self::VecPop,
         Self::VecReserve,
         Self::VecTruncate,
-        Self::VecTruncateMut,
         Self::VecClear,
         Self::VecSet,
         Self::VecSwap,
@@ -334,6 +333,12 @@ impl Builtin {
         Self::VecAsSlice,
         Self::VecAtMut,
         Self::VecExtendFromWithin,
+        Self::VecPopMut,
+        Self::VecClearMut,
+        Self::VecTruncateMut,
+        Self::VecReserveMut,
+        Self::VecSetCapacityMut,
+        Self::VecPushMutStd,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -865,7 +870,6 @@ impl Builtin {
             Self::VecPop => "Vec.pop",
             Self::VecReserve => "Vec.reserve",
             Self::VecTruncate => "Vec.truncate",
-            Self::VecTruncateMut => "Vec.__truncate_mut",
             Self::VecClear => "Vec.clear",
             Self::VecSet => "Vec.set",
             Self::VecSwap => "Vec.swap",
@@ -883,6 +887,12 @@ impl Builtin {
             Self::VecAsSlice => "Vec.__as_slice",
             Self::VecAtMut => "Vec.__at_mut",
             Self::VecExtendFromWithin => "Vec.__extend_from_within",
+            Self::VecPopMut => "Vec.__pop_mut",
+            Self::VecClearMut => "Vec.__clear_mut",
+            Self::VecTruncateMut => "Vec.__truncate_mut",
+            Self::VecReserveMut => "Vec.__reserve_mut",
+            Self::VecSetCapacityMut => "Vec.__set_capacity_mut",
+            Self::VecPushMutStd => "Vec.__push_mut",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -1613,7 +1623,6 @@ impl Builtin {
             | Self::VecPop
             | Self::VecReserve
             | Self::VecTruncate
-            | Self::VecTruncateMut
             | Self::VecClear
             | Self::VecSet
             | Self::VecSwap
@@ -1630,7 +1639,13 @@ impl Builtin {
             | Self::VecInsertSlice
             | Self::VecAsSlice
             | Self::VecAtMut
-            | Self::VecExtendFromWithin => {
+            | Self::VecExtendFromWithin
+            | Self::VecPopMut
+            | Self::VecClearMut
+            | Self::VecTruncateMut
+            | Self::VecReserveMut
+            | Self::VecSetCapacityMut
+            | Self::VecPushMutStd => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -1648,11 +1663,12 @@ impl Builtin {
                     }
                     Self::VecGet | Self::VecAt => vec![Concrete(Type::I64), borrowed()],
                     Self::VecPush => vec![a(), vector()],
-                    Self::VecPushMut => vec![a(), Reference(Box::new(vector()), true)],
+                    Self::VecPushMut | Self::VecPushMutStd => {
+                        vec![a(), Reference(Box::new(vector()), true)]
+                    }
                     Self::VecReserve | Self::VecTruncate | Self::VecSetCapacity => {
                         vec![Concrete(Type::I64), vector()]
                     }
-                    Self::VecTruncateMut => vec![Concrete(Type::I64), exclusive()],
                     Self::VecSet | Self::VecInsert => {
                         vec![Concrete(Type::I64), a(), vector()]
                     }
@@ -1672,18 +1688,26 @@ impl Builtin {
                     Self::VecExtendFromWithin => {
                         vec![Concrete(Type::I64), Concrete(Type::I64), exclusive()]
                     }
+                    Self::VecPopMut | Self::VecClearMut => vec![exclusive()],
+                    Self::VecTruncateMut | Self::VecReserveMut | Self::VecSetCapacityMut => {
+                        vec![Concrete(Type::I64), exclusive()]
+                    }
                     _ => vec![vector()],
                 };
                 let result = match self {
                     Self::VecLength | Self::VecCapacity => Concrete(Type::I64),
                     Self::VecIsEmpty => Concrete(Type::Bool),
                     Self::VecPushMut
-                    | Self::VecTruncateMut
+                    | Self::VecPushMutStd
                     | Self::VecExtendSlice
                     | Self::VecInsertSlice
-                    | Self::VecExtendFromWithin => Concrete(Type::Unit),
+                    | Self::VecExtendFromWithin
+                    | Self::VecClearMut
+                    | Self::VecTruncateMut
+                    | Self::VecReserveMut
+                    | Self::VecSetCapacityMut => Concrete(Type::Unit),
                     Self::VecPop => BuiltinType::Tuple(vec![vector(), option()]),
-                    Self::VecGet => option(),
+                    Self::VecGet | Self::VecPopMut => option(),
                     Self::VecAt => Reference(Box::new(a()), false),
                     Self::VecToArray => Array(Box::new(a())),
                     Self::VecView => {

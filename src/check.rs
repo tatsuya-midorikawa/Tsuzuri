@@ -2175,9 +2175,6 @@ pub enum Builtin {
     VecPop,
     VecReserve,
     VecTruncate,
-    /// `Vec.__truncate_mut :: i64 -> ref mut Vec<'a> -> unit` shrinks a vector in place to at most
-    /// the given length, keeping its capacity. Private to standard library modules.
-    VecTruncateMut,
     VecClear,
     VecSet,
     VecSwap,
@@ -2219,6 +2216,28 @@ pub enum Builtin {
     /// anything changes, and the copy reads from the buffer after the growth (one `llvm.memcpy` for elements that need
     /// no clone). Private to the std `Vec` module (`Vec.extend_from_within`).
     VecExtendFromWithin,
+    /// `Vec.__pop_mut :: ref mut Vec<'a> -> Maybe<'a>` (C23) removes and returns the last element in place, keeping
+    /// capacity. Private to the std `Vec` module (`Vec.pop_mut`).
+    VecPopMut,
+    /// `Vec.__clear_mut :: ref mut Vec<'a> -> unit` (C23) drops all elements in place and sets length to 0 while
+    /// preserving capacity; lowers to a single length store when `!needs_drop`. Private to the std `Vec` module
+    /// (`Vec.clear_mut`).
+    VecClearMut,
+    /// `Vec.__truncate_mut :: i64 -> ref mut Vec<'a> -> unit` (C23) shrinks the vector to at most the given length in
+    /// place (negative traps `BoundsCheck`), dropping truncated elements; lowers to a length store without a loop when
+    /// `!needs_drop`. Private to the std `Vec` module (`Vec.truncate_mut`).
+    VecTruncateMut,
+    /// `Vec.__reserve_mut :: i64 -> ref mut Vec<'a> -> unit` (C23) reserves room for at least `additional` more
+    /// elements in place using the same doubling rule and `AllocationSize` traps as `Vec.reserve`. Private to the std
+    /// `Vec` module (`Vec.reserve_mut`).
+    VecReserveMut,
+    /// `Vec.__set_capacity_mut :: i64 -> ref mut Vec<'a> -> unit` (C23) reallocates the buffer in place to exactly the
+    /// given capacity (`>= length`). Private to the std `Vec` module (`Vec.ensure_capacity_mut`).
+    VecSetCapacityMut,
+    /// `Vec.__push_mut :: 'a -> ref mut Vec<'a> -> unit` (C23) appends an element in place under A31 `store_seed`
+    /// without `Vec.push_mut`'s direct-call `region_slots` restriction, for polymorphic std container writers such as
+    /// `HashMap.insert_mut`. Private to std `Vec` and `HashMap`.
+    VecPushMutStd,
     /// `TensorCodec.__to_bytes :: Numeric<'a> => ref ['a] -> [ubyte]` (NC11) copies the storage of the elements,
     /// in the byte order of the target (little-endian on every supported one). Private to the std `TensorCodec`
     /// module.
