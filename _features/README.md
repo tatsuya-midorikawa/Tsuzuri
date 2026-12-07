@@ -251,7 +251,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D19 | [`Utf8String` と `[ubyte]` のゼロコピー借用・非消費 UTF-8 検証（`as_bytes`・`is_valid`・`from_slice`）](_completed/D19-utf8string-zero-copy-bytes-and-validation.md) | P1 | M | D02, C03, (PR05) | done（2026-12-07。`Utf8String.as_bytes`・`is_valid`・`from_slice`、検証器を PR05 の 1 つに統一） |
 | D20 | [バイトスライス直結のゼロ確保 ASCII 整数パース・フォーマット API（`[ubyte]` 版 `atoi` / `itoa`）](D20-ascii-integer-byte-parse-and-format.md) | P2 | M | D01, C08, (PR04) | todo |
 | D21 | [ハードウェア加速付きチェックサム（CRC-32・CRC-32C・Adler-32）](D21-hardware-checksums-crc32-adler32.md) | P2 | M | C03, D04, F05 | todo |
-| D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | todo |
+| D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | done（2026-12-07。`const def` 内の局所 `let mut` を根とする配列・固定長配列・レコードの要素／フィールド代入・複合代入、および `Int.*` 全 36 種・`not`・`FixedArray.init`・文字列スライス・共有スライス読み取り・`\|>` を解禁。6 経路差分等価性テストを追加） |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
 | D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
 | D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | todo |

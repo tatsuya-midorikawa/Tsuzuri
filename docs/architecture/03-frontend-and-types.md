@@ -306,6 +306,7 @@ VS Code 向け TextMate 文法では、`string.interpolated.tsuzuri`、`meta.emb
 `i128` の checked および saturating 乗算は、64-bit limb の部分積とキャリーフラグを解析して上位 128-bit のオーバーフローを厳密に検出し、符号付き演算では絶対値の許容限界も正確に判定します。これにより、未同梱の外部ランタイムライブラリ（`__muloti4` など）に依存することなく、自己完結したコード生成を実現しています。
 整数のべき乗はバイナリ累乗法（二乗法）で実装され、最後の指数ビットの処理後に不要な二乗算を行わないように最適化されています。
 `i32` の `Int.min`・`Int.max`・`Int.leading_zeros` が使う `llvm.smin.i32`・`llvm.smax.i32`・`llvm.ctlz.i32` は、f64 などの表示や文字列化のために連結する `numeric.ll` も宣言します（整数の表示は `integer.ll` が書き、宣言を持ちません）。同じプログラムでは生成コードの宣言だけが残ります（後述の `unique_declarations`）。`tests/integer_intrinsics.mjs` は、全幅の `Int.*` の参照値との照合に加え、これらを `IO.writeln`・文字列補間・`to_string` と組み合わせたプログラムを、ネイティブと WASM の `-O0`／`-O3` で参照値と照合します。
+また、`const` および `const def` のコンパイル時評価（`src/const_rules.rs`・`src/const_machine.rs`・`src/constants.rs`、D22）でも、全 36 種の `Int.*` 純粋組み込み関数、`not`、`FixedArray.init`、`String.slice`／`String.sub`、`Utf8String.slice`／`Utf8String.sub`、パイプライン演算子 `|>`、共有スライス読み取り（`ref xs[a..<b]`）、および局所 `let mut` 変数を根とする配列・固定長配列・レコードのインプレース要素／フィールド代入・複合代入が受理され、明示スタック評価器上で実行時コード生成と同一の評価順序・境界検査・折り返し／飽和／検査付き算術規則で評価されます（`tests/const_fuzz.rs` がネイティブ・WASM の `-O0`／`-O3` と差分照合します）。
 
 ### バイト列のワード（Bytes、D18）
 

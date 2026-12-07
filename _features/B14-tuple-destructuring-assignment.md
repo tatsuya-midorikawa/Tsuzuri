@@ -43,7 +43,7 @@
 ## 設計
 
 1. `src/parser.rs`・`src/formatter.rs` で `(p1, p2) = expr`（および `_` を含むタプル左辺）をパース・整形できるようにする（通常の括弧付き式 `(x) = expr` やタプル式 `(a, b)` との先読み衝突がないことを確認）。
-2. 型検査・所有権検査・LLVM 下降では、`{ let $rhs = right; lhs_1 = $rhs.0; lhs_2 = $rhs.1; ... }` 相当の型付き構造へ正規化（または専用ノードで同一順序を実装）し、`const def`（[D22](D22-const-def-in-place-mutation-and-pure-builtins.md) 含む）でもそのまま動くようにする。
+2. 型検査・所有権検査・LLVM 下降では、`{ let $rhs = right; lhs_1 = $rhs.0; lhs_2 = $rhs.1; ... }` 相当の型付き構造へ正規化（または専用ノードで同一順序を実装）し、`const def`（[D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) 含む）でもそのまま動くようにする。
 3. 同一の単純変数に対する重複指定 `(x, x) = ...` を検査して診断する。
 4. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 
