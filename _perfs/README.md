@@ -173,6 +173,10 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR19 | [ユーザービルドの PGO 対象拡大（Windows・`--lto thin` 対応）と Linux Post-Link 最適化（BOLT）](PR19-pgo-windows-thinlto-and-bolt.md) | P3 | L | PR07, PB13, PB25, G10 | todo |
 | PR20 | [大サイズ不変 `Copy` 引数（32B 超のレコード・タプル・`[T; N]`）の内部読み取り専用ポインタ渡し昇格](PR20-large-byvalue-readonly-pointer-promotion.md) | P2 | M | PR01, A16, (PR17), (A45) | todo |
 | PR21 | [tzroutine ネットポーラーの OS ネイティブ完了型・高スケーラブル I/O 化（Windows `IOCP`・Linux `io_uring`）](PR21-netpoller-windows-iocp-and-linux-io-uring.md) | P3 | XL | TZ08, E09, (PR11) | todo |
+| PR22 | [整数ベクトル `Simd.sum_lanes` の `@llvm.vector.reduce.add` 直接下降](PR22-integer-simd-sum-lanes-vector-reduce.md) | P1 | S | F04, F03, (F08), (D05) | todo |
+| PR23 | [`Vec.push`・`Vec.push_mut` のホット／コールド分離（再確保スローパスの `cold noinline` アウトライン化と単一比較化）](PR23-vec-push-hot-cold-split-and-single-check.md) | P1 | M | C02, (PB15) | todo |
+| PR24 | [動的ビットマスク上界証明・`else` 枝否定条件接続・`Vec`／文字列添字への境界検査除去拡張](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) | P1 | M | F12, PR02, PR10, (PR15) | todo |
+| PR25 | [不変配列 `[T]`・文字列および `frozen` 共有参照配下の `!invariant.load` 付与（関数呼び出し越しの再ロード除去）](PR25-immutable-array-and-frozen-ref-invariant-loads.md) | P2 | M | PR01, (PR16), (PR23) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -236,15 +240,15 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | --- | --- |
 | [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05 は UTF 処理のカーネルに F08 の仕組みを使う |
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
-| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md) |
-| [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
+| [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、残りマージン関係証明は PR15、動的ビットマスク・`else` 枝否定・`Vec`／文字列添字への拡張は PR24、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・`any`/`all` リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md)、`Simd.sum_lanes` の整数リダクション下降は PR22 |
+| [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、`Vec.push`・`Vec.push_mut` のホット／コールド分離は PR23、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
 | [E09](../_features/_completed/E09-network.md) ネットワーク API | `Net.read_into`・`write_slice`・`set_nodelay` は [E22](../_features/E22-net-buffer-io-and-nodelay.md)、`write_vectored`・Unix ドメインソケットは [E23](../_features/E23-net-vectored-write-and-unix-sockets.md)、バッファ付き I/O は [E24](../_features/E24-buffered-io-reader-and-writer.md)、`src/runtime/net.c` のロックフリー参照と期限時計遅延は PR11、tzroutine ネットポーラーの Windows `IOCP`・Linux `io_uring` 化は PR21 |
 | [F13](../_features/_completed/F13-custom-allocators.md) allocator の差し替え | ホスト提供の allocator は F13、内部 allocator の性能は PM05・PM11、スコープ付き線形バンプアロケータは [C17](../_features/C17-bump-arena-scoped-allocator.md) |
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
 | [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28 |
-| [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01 |
+| [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01、関数呼び出し跨ぎの `frozen` 共有参照・不変配列への不変ロード証明は PR25 |
 | [E12](../_features/_completed/E12-ffi-extensions.md) FFI の拡張 | `extern` の構文とリンク指定は E12、bitcode 出力と言語間 LTO は PR08 |
 | [D07](../_features/_completed/D07-string-interpolation.md) 文字列補間 | 書式指定で `numeric.ll` に関数を足すのは D07（要承認）、数値の表示・解析の高速化は PR04 |
 | [G18](../_features/_completed/G18-bench-coverage.md) 言語内ベンチマーク | 利用者向けの `tsuzuri bench` は G18、リポジトリの計測基盤は PX01–PX03 |
