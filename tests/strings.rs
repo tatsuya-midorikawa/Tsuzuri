@@ -1,3 +1,4 @@
+use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, lexer, llvm};
 
 fn accepts(source: &str) -> String {
@@ -464,4 +465,302 @@ fn string_reference_fixture_lowers_deterministically_for_native_and_wasm() {
 #[test]
 fn programs_without_strings_still_lower_array_and_closure_allocation() {
     accepts(include_str!("fixtures/strings/no_text/Main.tz"));
+}
+
+/// D19: `Utf8String.as_bytes` lends the text's bytes and holds the loan of the text; `from_slice` copies, so its
+/// result does not hold the loan of the bytes. The unchecked constructors are private to the std module.
+#[test]
+fn utf8_byte_views_borrow_the_text_and_copies_do_not() {
+    accepts(
+        r#"
+def keep :: ref utf8string -> ref [ubyte]
+fn keep text = Utf8String.as_bytes text
+let text = u8"héllo"
+let view = keep (ref text)
+let part = Utf8String.from_slice (ref view[1 ..< 3])
+let mut bytes: [ubyte] = [104, 105]
+let copy = Utf8String.from_slice (ref bytes)
+bytes = [1]
+let lent = ref text |> Utf8String.as_bytes |> Utf8String.is_valid
+let numbers = Vec.of_array [104ubyte, 105ubyte]
+let listed = Utf8String.is_valid (Vec.as_slice (ref numbers))
+let as_value: ref [ubyte] -> bool = Utf8String.is_valid
+assert (lent && listed && as_value (ref bytes))
+view.length + (Maybe.get part).length + (Maybe.get copy).length
+"#,
+    );
+    accepts(
+        "let copy = { let bytes: [ubyte] = [104, 105]; Utf8String.from_slice (ref bytes) }\n(Maybe.get copy).length",
+    );
+    for (source, code) in [
+        // A view of a temporary cannot leave the function, nor one of a local leave its block.
+        (
+            "def leak :: ref utf8string -> ref [ubyte]\nfn leak text = Utf8String.as_bytes (Utf8String.clone text)\n0",
+            "E1013",
+        ),
+        (
+            "let view = { let text = u8\"ab\"; Utf8String.as_bytes (ref text) }\nview.length",
+            "E1013",
+        ),
+        // While the view lives, the text is neither replaced nor moved.
+        (
+            "let mut text = u8\"ab\"\nlet view = Utf8String.as_bytes (ref text)\ntext = u8\"cd\"\nview.length",
+            "E1014",
+        ),
+        (
+            "let text = u8\"ab\"\nlet view = Utf8String.as_bytes (ref text)\nlet moved = text\nview.length",
+            "E1014",
+        ),
+        // The view is shared: nothing writes through it.
+        (
+            "let text = u8\"ab\"\nlet view = Utf8String.as_bytes (ref text)\nArray.write 0 1ubyte view\n0",
+            "E1014",
+        ),
+        (
+            "let text = u8\"ab\"\nUtf8String.__from_valid_slice 0 1 (ref text)",
+            "E1022",
+        ),
+        (
+            "let bytes: [ubyte] = [104]\nUtf8String.__from_valid_bytes bytes",
+            "E1022",
+        ),
+        ("let text = \"ab\"\nUtf8String.as_bytes (ref text)", "E1003"),
+    ] {
+        rejects(source, code);
+    }
+}
+
+/// D19: the view and the check neither allocate, copy nor trap, so functions that promise so may call them; the copy
+/// allocates.
+#[test]
+fn utf8_byte_views_keep_the_effect_promises() {
+    accepts(
+        "@no_alloc\n@no_trap\n@no_copy\n@terminates\ndef checked :: ref utf8string -> bool\nfn checked text = Utf8String.is_valid (Utf8String.as_bytes text)\n0",
+    );
+    rejects(
+        "@no_alloc\ndef copied :: ref [ubyte] -> bool\nfn copied bytes = Maybe.is_some (ref (Utf8String.from_slice bytes))\n0",
+        "E1031",
+    );
+}
+
+fn function_body<'a>(ir: &'a str, prefix: &str) -> &'a str {
+    let start = ir
+        .lines()
+        .position(|line| line.starts_with("define") && line.contains(prefix))
+        .unwrap_or_else(|| panic!("no function {prefix}:\n{ir}"));
+    let offset: usize = ir.lines().take(start).map(|line| line.len() + 1).sum();
+    let body = &ir[offset..];
+    &body[..body.find("\n}\n").map_or(body.len(), |end| end + 2)]
+}
+
+/// D19: `is_valid`, `from_slice` and `from_bytes` call the one validator of PR05 (no loop of `try_decode_utf8` of their
+/// own); `from_slice` returns `None` before it allocates and copies with `llvm.memcpy`; the std functions copy whole
+/// characters without a loop of byte pushes and without validating the result again.
+#[test]
+fn utf8_validation_shares_one_validator_and_std_functions_copy_ranges() {
+    let ir = accepts(
+        r#"
+export def used :: own i64 -> i64
+fn used count =
+    let text = u8" héllo, wörld "
+    let comma = u8","
+    let o = u8"ö"
+    let parts = Utf8String.split (ref comma) (ref text)
+    let joined = Utf8String.join (ref comma) (ref parts)
+    let trimmed = Utf8String.trim (ref joined)
+    let left = Utf8String.trim_start (ref text)
+    let right = Utf8String.trim_end (ref text)
+    let lower = Utf8String.to_ascii_lower (ref trimmed)
+    let upper = Utf8String.to_ascii_upper (ref trimmed)
+    let many = Utf8String.repeat count (ref lower)
+    let replaced = Utf8String.replace (ref o) (ref comma) (ref many)
+    let piece = Utf8String.slice 1 3 (ref replaced)
+    let bytes: [ubyte] = [104, 105]
+    let copy = Utf8String.from_slice (ref bytes)
+    let owned = Utf8String.from_bytes (Utf8String.to_bytes (Utf8String.clone (ref text)))
+    let valid = if Utf8String.is_valid (Utf8String.as_bytes (ref text)) then 1 else 0
+    replaced.length + (Maybe.get piece).length + valid + (Maybe.get copy).length + (Maybe.get owned).length +
+        left.length + right.length + upper.length
+"#,
+    );
+    for builtin in [
+        "@tz.builtin.Utf8String.is_valid(",
+        "@tz.builtin.Utf8String.from_slice(",
+        "@tz.builtin.Utf8String.from_bytes(",
+    ] {
+        let body = function_body(&ir, builtin);
+        assert_eq!(
+            body.matches("call i1 @tz.string.validate_utf8(").count(),
+            1,
+            "{body}"
+        );
+        assert!(!body.contains("try_decode_utf8"), "{body}");
+    }
+    let copy = function_body(&ir, "@tz.builtin.Utf8String.from_slice(");
+    let checked = copy.find("@tz.string.validate_utf8(").unwrap();
+    let allocated = copy.find("@tz.utf8string.allocate(").unwrap();
+    assert!(checked < allocated, "{copy}");
+    assert!(copy.contains("call void @llvm.memcpy."), "{copy}");
+    let view = function_body(&ir, "@tz.builtin.Utf8String.as_bytes(");
+    assert!(!view.contains("call "), "{view}");
+    for function in [
+        "slice",
+        "split",
+        "join",
+        "trim",
+        "trim_start",
+        "trim_end",
+        "to_ascii_lower",
+        "to_ascii_upper",
+        "repeat",
+        "replace",
+    ] {
+        let body = function_body(&ir, &format!("@tz.fn.Utf8String.{function}("));
+        assert!(
+            !body.contains("Utf8String.from_bytes") && !body.contains("validate_utf8"),
+            "{body}"
+        );
+    }
+    // No vector of bytes grows one pushed byte at a time.
+    assert!(
+        !ir.lines().any(|line| line.starts_with("define")
+            && line.contains("@tz.fn.$builtin.Vec.push")
+            && line.contains("(i8 ")),
+        "a byte push is left"
+    );
+}
+
+/// D19: on native and WASM at -O0 and -O3, `is_valid`, `from_slice` and `from_bytes` agree with the classes of the
+/// well-formed byte sequences of the Unicode Standard (table 3-7, written out by hand below) at every offset that the
+/// vector and CPU validators split their input at; an invalid slice allocates nothing; `as_bytes` copies nothing; and
+/// the std functions copy whole characters once.
+#[test]
+fn utf8_validation_agrees_on_every_class_and_allocates_only_valid_copies() {
+    let source = r#"
+// Well-formed: ASCII, two, three and four bytes at the ends of each range of table 3-7 (ids 0 to 4). Ill-formed: a
+// continuation byte without a lead (5 to 7), overlong forms (8 to 11), surrogates (12, 13), above U+10FFFF and bytes
+// that never occur (14 to 16), a sequence cut at the end (17 to 19), and a lead without its continuation (20, 21).
+def sample :: own i64 -> [ubyte]
+fn sample id =
+    match id with
+    | 0 -> new [ubyte](0, \index -> 0ubyte)
+    | 1 -> [0x41, 0x00, 0x7F]
+    | 2 -> [0xC2, 0x80, 0xDF, 0xBF]
+    | 3 -> [0xE0, 0xA0, 0x80, 0xED, 0x9F, 0xBF, 0xEE, 0x80, 0x80, 0xEF, 0xBF, 0xBF]
+    | 4 -> [0xF0, 0x90, 0x80, 0x80, 0xF4, 0x8F, 0xBF, 0xBF]
+    | 5 -> [0x80]
+    | 6 -> [0x41, 0xBF, 0x41]
+    | 7 -> [0xC2, 0x80, 0x80]
+    | 8 -> [0xC0, 0x80]
+    | 9 -> [0xC1, 0xBF]
+    | 10 -> [0xE0, 0x9F, 0xBF]
+    | 11 -> [0xF0, 0x8F, 0xBF, 0xBF]
+    | 12 -> [0xED, 0xA0, 0x80]
+    | 13 -> [0xED, 0xBF, 0xBF]
+    | 14 -> [0xF4, 0x90, 0x80, 0x80]
+    | 15 -> [0xF5, 0x80, 0x80, 0x80]
+    | 16 -> [0xFF]
+    | 17 -> [0xC2]
+    | 18 -> [0xE6, 0x97]
+    | 19 -> [0xF0, 0x9F, 0x98]
+    | 20 -> [0xE6, 0x41, 0xA5]
+    | _ -> [0xF0, 0x9F, 0x98, 0x41]
+
+def padded :: own i64 -> own i64 -> ref [ubyte] -> [ubyte]
+fn padded prefix suffix bytes =
+    new [ubyte](prefix + bytes.length + suffix, \index -> if index < prefix then 97ubyte elif index < prefix + bytes.length then bytes[index - prefix] else 122ubyte)
+
+def same_bytes :: ref utf8string -> ref [ubyte] -> bool
+fn same_bytes text bytes =
+    let view = Utf8String.as_bytes text
+    let mut same = view.length == bytes.length
+    let mut index = 0
+    while same && index < view.length do
+        same = view[index] == bytes[index]
+        index = index + 1
+    same
+
+def agrees :: ref [ubyte] -> own bool -> bool
+fn agrees bytes expected =
+    let owned = Utf8String.from_bytes (Array.copy bytes)
+    let copied = match Utf8String.from_slice bytes with
+        | Maybe.Some text -> expected && same_bytes (ref text) bytes
+        | Maybe.None -> !expected
+    Utf8String.is_valid bytes == expected && Maybe.is_some (ref owned) == expected && copied
+
+test "is_valid, from_slice and from_bytes agree on every class of UTF-8" =
+    let mut ok = true
+    for id in 0 ..= 21 do
+        let bytes = sample id
+        for prefix in [0, 1, 15, 16, 31, 32, 33, 64] do
+            for suffix in [0, 17, 40] do
+                let input = padded prefix suffix (ref bytes)
+                ok = ok && agrees (ref input) (id <= 4)
+    Test.is_true ok
+
+test "an invalid slice allocates nothing and a valid one allocates its bytes once" =
+    let bad: [ubyte] = [0x68, 0xED, 0xA0, 0x80]
+    let good: [ubyte] = [0x68, 0xC3, 0xA9]
+    let empty = new [ubyte](0, \index -> 0ubyte)
+    let start = Alloc.snapshot ()
+    let none = Utf8String.from_slice (ref bad)
+    let invalid = Alloc.since start
+    let next = Alloc.snapshot ()
+    let some = Utf8String.from_slice (ref good)
+    let valid = Alloc.since next
+    let last = Alloc.snapshot ()
+    let nothing = Utf8String.from_slice (ref empty)
+    let blank = Alloc.since last
+    Test.is_true (invalid.allocs == 0 && invalid.frees == 0 && Maybe.is_none (ref none) && valid.allocs == 1 && valid.bytes == 3 && Maybe.get some == u8"hé" && blank.allocs == 0 && Maybe.get nothing == u8"")
+
+test "the bytes of a text are lent without a copy" =
+    let text = u8"héllo, wörld"
+    let start = Alloc.snapshot ()
+    let view = Utf8String.as_bytes (ref text)
+    let whole = Utf8String.is_valid view
+    let cut = Utf8String.is_valid (ref view[0 ..< 2])
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 0 && used.frees == 0 && whole && !cut && view.length == 14 && view[1] == 0xC3ubyte)
+
+test "the std functions copy whole characters once" =
+    let text = u8"  héllo, wörld  "
+    let comma = u8","
+    let umlaut = u8"ö"
+    let parts = [u8"a", u8"é", u8"", u8"日"]
+    let start = Alloc.snapshot ()
+    let piece = Utf8String.slice 2 5 (ref text)
+    let inside = Utf8String.slice 2 4 (ref text)
+    let trimmed = Utf8String.trim (ref text)
+    let joined = Utf8String.join (ref comma) (ref parts)
+    let replaced = Utf8String.replace (ref umlaut) (ref comma) (ref trimmed)
+    let repeated = Utf8String.repeat 3 (ref comma)
+    let lower = Utf8String.to_ascii_upper (ref trimmed)
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 6 && used.reallocs == 0 && Maybe.get piece == u8"hé" && Maybe.is_none (ref inside) && trimmed == u8"héllo, wörld" && joined == u8"a,é,,日" && replaced == u8"héllo, w,rld" && repeated == u8",,," && lower == u8"HéLLO, WöRLD")
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
 }

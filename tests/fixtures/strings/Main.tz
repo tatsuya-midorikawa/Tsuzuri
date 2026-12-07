@@ -270,3 +270,44 @@ export def allocation_repair :: i64
 fn allocation_repair =
     let text = "a😀"
     (String.to_well_formed ref text).length
+
+// D19: `count` copies of the character `fill` ('a', 'é', '日' or '😀'), then the `length` bytes of `packed` from its
+// low byte up, then `suffix` bytes 'z': the bytes under test sit before, across and after the blocks of the vector
+// and CPU validators.
+def utf8_fill :: own i64 -> utf8string
+fn utf8_fill which =
+    match which with
+    | 0 -> u8"a"
+    | 1 -> u8"é"
+    | 2 -> u8"日"
+    | _ -> u8"😀"
+
+def utf8_input :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> [ubyte]
+fn utf8_input fill count packed length suffix =
+    let unit = utf8_fill fill
+    let prefix = count * unit.length
+    new [ubyte](prefix + length + suffix, \index -> if index < prefix then unit[index % unit.length] elif index < prefix + length then ((packed >>> (8 * (index - prefix))) &&& 255) as ubyte else 122ubyte)
+
+def utf8_same :: ref utf8string -> ref [ubyte] -> bool
+fn utf8_same text bytes =
+    let view = Utf8String.as_bytes text
+    let mut same = view.length == bytes.length
+    let mut index = 0
+    while same && index < view.length do
+        same = view[index] == bytes[index]
+        index = index + 1
+    same
+
+// D19: 1 when `is_valid` accepts the bytes, plus 2 when `from_slice` copies them unchanged, plus 4 when `from_bytes`
+// accepts them (it frees them otherwise): 7 or 0.
+export def utf8_validity :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn utf8_validity fill count packed length suffix =
+    let bytes = utf8_input fill count packed length suffix
+    let valid = if Utf8String.is_valid (ref bytes) then 1 else 0
+    let copied = match Utf8String.from_slice (ref bytes) with
+        | Maybe.Some text -> if utf8_same (ref text) (ref bytes) then 2 else 8
+        | Maybe.None -> 0
+    let owned = match Utf8String.from_bytes (utf8_input fill count packed length suffix) with
+        | Maybe.Some _ -> 4
+        | Maybe.None -> 0
+    valid + copied + owned

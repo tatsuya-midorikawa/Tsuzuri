@@ -2476,6 +2476,18 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if matches!(
+            builtin,
+            Builtin::Utf8StringFromValidSlice | Builtin::Utf8StringFromValidBytes
+        ) && !(self.module == "Utf8String"
+            && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the unchecked UTF-8 primitives are private to the standard Utf8String module; use Utf8String.from_slice, Utf8String.from_bytes or Utf8String.slice instead",
+                span,
+            ));
+        }
         if builtin == Builtin::FixedScalarDiv
             && !(self.module == "Fixed" && self.names.origin(self.module) == ModuleOrigin::Std)
         {

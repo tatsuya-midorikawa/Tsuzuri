@@ -913,6 +913,7 @@ fn pipelines_pass_the_other_subjects_on() {
         "let text = \"hello world\"\nlet word = text |> String.sub 6 5\nMaybe.get word",
         "let text = \"ab\"\ntext |> String.repeat 3",
         "let bytes = u8\"hello\"\nlet part = bytes |> Utf8String.slice 1 3\nMaybe.get part",
+        "let bytes = u8\"hello\"\nlet copy = ref bytes |> Utf8String.as_bytes |> Utf8String.from_slice\nMaybe.get copy",
         "let text = \"hello world\"\nlet o = \"o\"\nlet found = text |> Text.find o\nMaybe.get found",
         "let bytes = u8\"ab\"\nlet a = u8\"a\"\nlet dash = u8\"-\"\nlet repeated = bytes |> Text.repeat 3\nrepeated |> Text.replace a dash",
         "let matrix = Matrix.of_array 2 2 [1, 2, 3, 4]\nlet cell = matrix |> Matrix.get 1 1\nMaybe.get cell",

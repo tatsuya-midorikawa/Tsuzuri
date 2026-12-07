@@ -300,7 +300,9 @@ UTF-16 バッファの確保時には、文字長が $2^{53} - 1$ 以下であ�
 `utf8string` の辞書順比較は符号なし 8-bit 整数のバイト順に従います。各モジュールの `compare` 関数と比較演算子は同一の型別ヘルパー関数を使用します。
 文字列の検索、構築、およびスライス切り出しは、通常の std ソースコードと `Vec` の単相化機構を用いて実装され、必要なバッファ容量を事前に計算して 1 回で確保します。
 `llvm_bulk.rs` の型付き組み込み関数が、string と `[i16u]` 配列、ならびに utf8string と `[ubyte]` 配列の間で所有記述子をゼロコピーで高速に移送します。
-UTF-8 のバリデーション処理は、デコード失敗を値として返す内部ルーチンを共有しており、`from_bytes` は失敗時にメモリを解放して `None` を返し、厳密な復号 API はトラップを発生させます。
+`Utf8String.as_bytes`（D19）は借用した `%tz.utf8string` の記述子を共有スライスの `%tz.array` へ詰め直すだけで、呼び出しも確保もありません。結果の参照は通常の組み込みと同じく引数の借用を保持します（所有権検査の特別扱いはなく、`from_slice` の結果 `Maybe<utf8string>` は借用を持てない型なので引数の借用を保持しません）。
+`Utf8String.from_bytes`・`is_valid`・`from_slice` は PR05 の `@tz.string.validate_utf8` を 1 回呼び、判定を共有します（native の CPU 経路と portable の 128-bit ベクトル IR、WebAssembly の scalar・simd128。どの runtime の組み立てにも同じ名前の定義があります）。`from_bytes` は失敗時に入力を解放して `None` を返し、`from_slice` は検証の後でだけ `@tz.utf8string.allocate`（長さ 0 は確保なし）と `llvm.memcpy` を行うので、不正な入力では何も確保しません。`decode_at` などの厳密な復号 API は `try_decode_utf8` でトラップを発生させます。
+std の `Utf8String` だけが使う非公開の組み込みが 2 つあります（ほかのモジュールからは `E1022`）。`Utf8String.__from_valid_slice :: i64 -> i64 -> ref utf8string -> utf8string` は `0 <= first <= last <= length` を符号なし比較で検査（違反はトラップ）してから範囲を 1 回の確保と `llvm.memcpy` で複製し、`Utf8String.__from_valid_bytes :: [ubyte] -> utf8string` は所有バッファの記述子を検証なしで `%tz.utf8string` に移します。`slice`・`split`・`trim*` は文字境界（`boundary`・`decode_at` の位置、整形式の区切りの一致の両端、ASCII 空白の隣）を確認済みの範囲に前者を使い、`join`・`replace`・`repeat` は `Vec.extend_slice` と `as_bytes` で文字単位の範囲を連結し、`to_ascii_lower`・`to_ascii_upper` は ASCII だけを変えた配列を作って、後者で包みます。どれも結果の UTF-8 を再検証しません。
 プロジェクト内で使用されていない std 関数は型検査のみを受け、ユーザーコードから実際に呼び出された関数のみが特殊化されるため、未使用の標準ライブラリコードが特殊化予算を無駄に消費することはありません。
 UTF-8 へのエンコーディング変換およびコンソール出力時、孤立サロゲートが検出された場合は安全にトラップし、文字の置換処理は `String.to_well_formed` を明示的に呼び出した場合にのみ行われます。
 所有権管理、スタックフレームからのヒープ移送、クロージャ環境への捕捉複製、およびデストラクタ（drop）のセマンティクスは、両文字列型で完全に統一されています。
