@@ -1874,6 +1874,151 @@ fn counted_base(heap: &str) -> String {
         .replace("@tz.realloc(", "@tz.realloc.base(")
 }
 
+/// On-demand `@tz.calloc(i64 %size)` runtime helper (PR13): uses libc `calloc(1, size)` on native
+/// system/counting/large-small allocations so OS lazy zero pages avoid eager user-space zeroing,
+/// and `@tz.alloc` + `@llvm.memset` for small slabs, `--allocator host`, `--trap-mode return`,
+/// WebAssembly, or programs that declare their own `extern "calloc"`.
+fn emit_calloc_runtime(
+    output: &mut String,
+    wasm: bool,
+    memory64: bool,
+    trap_return: bool,
+    allocator: Allocator,
+    has_extern_calloc: bool,
+) {
+    let width = if wasm && !memory64 { "i32" } else { "i64" };
+    let mut needs_memset = false;
+    let mut needs_libc_calloc = false;
+
+    let emit_alloc_memset = |name: &str, alloc: &str, needs_memset: &mut bool| -> String {
+        *needs_memset = true;
+        let len_instr = if width == "i32" {
+            "  %bytes = trunc i64 %size to i32\n"
+        } else {
+            ""
+        };
+        let len_arg = if width == "i32" { "%bytes" } else { "%size" };
+        format!(
+            "\ndefine internal ptr @{name}(i64 %size) nounwind {{\n\
+entry:\n\
+  %pointer = call ptr @{alloc}(i64 %size)\n\
+{len_instr}  call void @llvm.memset.p0.{width}(ptr %pointer, i8 0, {width} {len_arg}, i1 false)\n\
+  ret ptr %pointer\n\
+}}\n"
+        )
+    };
+
+    let emit_libc_calloc = |name: &str, needs_libc_calloc: &mut bool| -> String {
+        *needs_libc_calloc = true;
+        format!(
+            "\ndefine internal ptr @{name}(i64 %size) nounwind {{\n\
+entry:\n\
+  %pointer = call ptr @calloc(i64 1, i64 %size)\n\
+  %failed = icmp eq ptr %pointer, null\n\
+  br i1 %failed, label %fail, label %ok\n\
+fail:\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+ok:\n\
+  ret ptr %pointer\n\
+}}\n"
+        )
+    };
+
+    let mut body = String::new();
+    match allocator {
+        Allocator::System => {
+            if !wasm && !trap_return && !has_extern_calloc {
+                body.push_str(&emit_libc_calloc("tz.calloc", &mut needs_libc_calloc));
+            } else {
+                body.push_str(&emit_alloc_memset(
+                    "tz.calloc",
+                    "tz.alloc",
+                    &mut needs_memset,
+                ));
+            }
+        }
+        Allocator::Host => {
+            body.push_str(&emit_alloc_memset(
+                "tz.calloc",
+                "tz.alloc",
+                &mut needs_memset,
+            ));
+        }
+        Allocator::Small => {
+            if !has_extern_calloc {
+                needs_memset = true;
+                needs_libc_calloc = true;
+                body.push_str(
+                    "\ndefine internal noalias ptr @tz.calloc(i64 %size) nounwind {\n\
+entry:\n\
+  %small = icmp ule i64 %size, 512\n\
+  br i1 %small, label %slab, label %large\n\
+slab:\n\
+  %p = call ptr @tz.alloc(i64 %size)\n\
+  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %size, i1 false)\n\
+  ret ptr %p\n\
+large:\n\
+  %q = call ptr @calloc(i64 1, i64 %size)\n\
+  %failed = icmp eq ptr %q, null\n\
+  br i1 %failed, label %fail, label %ok\n\
+fail:\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+ok:\n\
+  ret ptr %q\n\
+}\n",
+                );
+            } else {
+                body.push_str(&emit_alloc_memset(
+                    "tz.calloc",
+                    "tz.alloc",
+                    &mut needs_memset,
+                ));
+            }
+        }
+        Allocator::Counting => {
+            if !wasm && !trap_return && !has_extern_calloc {
+                body.push_str(&emit_libc_calloc("tz.calloc.base", &mut needs_libc_calloc));
+            } else {
+                body.push_str(&emit_alloc_memset(
+                    "tz.calloc.base",
+                    "tz.alloc.base",
+                    &mut needs_memset,
+                ));
+            }
+            body.push_str(
+                "\ndefine internal ptr @tz.calloc(i64 %size) nounwind {\n\
+entry:\n\
+  %large = icmp ugt i64 %size, 9223372036854775791\n\
+  br i1 %large, label %fail, label %request\n\
+request:\n\
+  %total = add i64 %size, 16\n\
+  %base = call ptr @tz.calloc.base(i64 %total)\n\
+  store i64 %size, ptr %base, align 16\n\
+  call void @tz.heap.change(i64 0, i64 %size, i64 %size)\n\
+  %pointer = getelementptr inbounds i8, ptr %base, i64 16\n\
+  ret ptr %pointer\n\
+fail:\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+}\n",
+            );
+        }
+    }
+
+    if needs_libc_calloc && !output.contains("declare ptr @calloc(") {
+        output.push_str("\ndeclare ptr @calloc(i64, i64)\n");
+    }
+    if needs_memset && !output.contains(&format!("declare void @llvm.memset.p0.{width}(")) {
+        let _ = writeln!(
+            output,
+            "\ndeclare void @llvm.memset.p0.{width}(ptr writeonly, i8, {width}, i1 immarg)"
+        );
+    }
+    output.push_str(&body);
+}
+
 /// `heap-host.ll` for a WASM module, which imports the three functions from `tsuzuri_heap`.
 fn heap_host_wasm() -> String {
     let mut heap = include_str!("runtime/heap-host.ll").to_owned();
@@ -4137,11 +4282,13 @@ go:\n\
             runtime_symbols.append(&mut output, threads);
         }
     }
+    let needs_calloc = runtime_symbols.contains("tz.calloc");
     if runtime_symbols.prefix("tz.string.")
         || reads_counters
         || runtime_symbols.prefix("tz.utf8string.")
         || runtime_symbols.prefix("tz.free")
         || runtime_symbols.prefix("tz.alloc")
+        || needs_calloc
         || runtime_symbols.prefix("tz.realloc")
     {
         let string_runtime = output.len();
@@ -4224,6 +4371,22 @@ go:\n\
                 }
                 output.push_str(include_str!("runtime/heap-counting.ll"));
             }
+        }
+        if needs_calloc {
+            let has_extern_calloc = module.functions.iter().any(|function| {
+                matches!(
+                    &function.body.kind,
+                    TypedExprKind::HostCall(import, _) if import.native_symbol == "calloc"
+                )
+            }) || globals.data_symbols.contains_key("calloc");
+            emit_calloc_runtime(
+                &mut output,
+                wasm,
+                instrumentation.memory64,
+                instrumentation.trap_return,
+                allocator,
+                has_extern_calloc,
+            );
         }
         // The names of the string and heap runtimes, which the choices above no longer read, keep the set the
         // names of the whole text (PB22).

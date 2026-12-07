@@ -6,10 +6,15 @@
 | 分類 | 実行速度・メモリ効率（配列初期確保時の不要な物理ページゼロ書き込みとスカラー初期化ループの除去） |
 | 優先度 | P1（圧縮・伸長・数値計算・画像／通信バッファの大規模作業配列確保でページフォルトと `_bzero` 時間を大幅に削減する） |
 | 規模 | M |
-| 依存 | [PM05](_completed/PM05-small-allocator.md), [F13](../_features/_completed/F13-custom-allocators.md), ([C13](../_features/_completed/C13-array-bulk-memcpy-and-copy-within.md)) |
+| 依存 | [PM05](PM05-small-allocator.md), [F13](../../_features/_completed/F13-custom-allocators.md), ([C13](../../_features/_completed/C13-array-bulk-memcpy-and-copy-within.md)) |
 | 後続 | – |
+<<<<<<< HEAD:_perfs/PR13-zero-init-array-calloc-and-memset.md
 | 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md) |
 | 状態 | todo |
+=======
+| 関連 | [PM06](PM06-allocation-elimination.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../../_features/C16-vec-extend-from-within-and-word-push.md) |
+| 状態 | done |
+>>>>>>> c0968cea (PR13: lower zero-init and uniform-byte arrays to calloc and memset [skip ci]):_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較・ARM64 逆アセンブルから起票） |
 | 承認 | 不要（観測される配列要素値・確保失敗トラップ・F13 アロケーター統計の契約を一切変えない内部下降最適化） |
 | 改善する劣位 | `Array.zero_create n` や `new [ubyte](n, \_ -> 0ubyte)` が `@tz.alloc`（`@malloc`）＋1 要素ずつの `store` ループへ下降し、`-O3` でも全仮想ページを即座にユーザー空間で `_bzero` して物理ページフォルトを起こし、`-O0`／`--backend fast` では数千万回のスカラー代入ループになる |
@@ -60,9 +65,18 @@
 
 ## 受け入れ条件
 
-- [ ] 全ビット 0 の `NewArray`／`Array.zero_create` がスカラー `store` ループを生成せず `@tz.calloc`（または `@llvm.memset`）へ下降する。
-- [ ] `-0.0` の符号ビット、`length <= 0` の境界動作、`--allocator small` および `Alloc.count`／`Alloc.bytes` の計測値が 100% 維持される。
-- [ ] `sh scripts/check-runtime-includes.sh` と native / WASM（`-O0`・`-O3`・`--backend fast`）の全テストが通過し、IR 出力が決定的である。
+- [x] 全ビット 0 の `NewArray`／`Array.zero_create` がスカラー `store` ループを生成せず `@tz.calloc`（または `@llvm.memset`）へ下降する。
+- [x] `-0.0` の符号ビット、`length <= 0` の境界動作、`--allocator small` および `Alloc.count`／`Alloc.bytes` の計測値が 100% 維持される。
+- [x] `sh scripts/check-runtime-includes.sh` と native / WASM（`-O0`・`-O3`・`--backend fast`）の全テストが通過し、IR 出力が決定的である。
+
+## 実装結果
+
+- **定数初期化配列の直接下降（`src/llvm/emitter_expr.rs`）**: `TypedExprKind::NewArray` において、捕捉・副作用・添字参照を持たない定数初期化子（ワイルドカード `\_ -> expr` が展開する無条件 `Match` および `Default.default()` を含む）を検出し、全ビット 0 表現（整数 `0`・`false`・`+0.0`・`unit`・空配列／空リスト・`drop_flag` 無しの平たいレコード／タプル／固定長配列、`Rational` を除く `Builtin::Default`）を `@tz.calloc` へ、整数・`bool` の非ゼロ均一バイト定数（`0xFFubyte`・`true`・`-1i8` 等）を `@tz.alloc`＋`@llvm.memset` へ直接下降した。`-0.0`（`0x8000000000000000`）・`r64`（`{0, 1}`）・ユーザー `Drop` 付きレコード・添字依存ラムダは確実に除外し、`length < 0`・オーバーフローのトラップと `length == 0` 時の 1 バイト最小確保契約を維持している。
+- **オンデマンド `@tz.calloc` ランタイム（`src/llvm.rs`, `src/llvm_traps.rs`）**: `@tz.calloc` 参照時のみ各ターゲット・アロケーターに応じた `@tz.calloc` を重複宣言なしで連結する（native `system`・`counting`・`small` の 512 バイト超は libc `@calloc(1, size)`、`small` の 512 バイト以下スラブ・`host`／`--freestanding`・`--trap-mode return`・WebAssembly・`extern "calloc"` 共存時は `@tz.alloc`＋`@llvm.memset`）。OOM トラップ分類は `TrapKind::AllocationFailure` に統一。
+- **計測（macOS arm64、64 MiB `Array.zero_create`＋先頭 4 KiB 書込み）**:
+  - 単発確保 RSS: `-O0` で従来スカラー初期化ループ **65.69 MiB**（4,372 page reclaims）→ `@tz.calloc` **1.69 MiB**（276 page reclaims、**-97.4% RSS**）、`-O3` でも **1.70 MiB**（277 page reclaims）。
+  - 64 MiB × 100 反復 `-O0` 実行時間: 24,988 ms → 1,340 ms（**18.6× 高速化**）。
+- **検証**: `tests/arrays.rs`（全ターゲット／全アロケーター IR・`-0.0`・`r64`・ユーザー `Drop`・`extern "calloc"` 共存）、`tests/allocator.mjs`（native／WASM `-O0`・`-O3` の `counting`・`small`・`host` 実行および負長トラップ）、`tests/small_allocator.mjs`、`tests/extern_view.mjs`、`sh scripts/check-runtime-includes.sh` すべて通過。
 
 ## 対象外
 

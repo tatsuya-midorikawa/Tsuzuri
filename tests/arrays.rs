@@ -201,3 +201,199 @@ fn runtime_fixture_lowers_for_both_targets() {
         }
     }
 }
+
+/// PR13: all-bits-zero `NewArray` / `Array.zero_create` lowers directly to `@tz.calloc` and
+/// uniform non-zero byte fills lower to `@llvm.memset`, across all targets and allocators.
+#[test]
+fn zero_init_and_uniform_byte_arrays_lower_to_calloc_and_memset() {
+    let source = "\
+record FlatPair { a: i32u, b: i32u } deriving (Default)
+
+export def zero_u8 :: i64 -> i64
+fn zero_u8 n =
+    let xs: [ubyte] = Array.zero_create n
+    if n > 0 then xs[0] as i64 else xs.length
+
+export def zero_i64 :: i64 -> i64
+fn zero_i64 n =
+    let xs = new [i64](n, \\_ -> 0)
+    if n > 0 then xs[0] else xs.length
+
+export def zero_pos_f64 :: i64 -> f64
+fn zero_pos_f64 n =
+    let xs = new [f64](n, \\_ -> 0.0)
+    if n > 0 then xs[0] else 0.0
+
+export def zero_pair :: i64 -> i64
+fn zero_pair n =
+    let xs: [FlatPair] = Array.zero_create n
+    if n > 0 then xs[0].a as i64 else xs.length
+
+export def zero_tuple :: i64 -> i64
+fn zero_tuple n =
+    let xs: [(i64 * f64)] = Array.zero_create n
+    if n > 0 then match xs[0] with | (a, _) -> a else xs.length
+
+export def fill_ff :: i64 -> i64
+fn fill_ff n =
+    let xs = new [ubyte](n, \\_ -> 0xFFubyte)
+    if n > 0 then xs[0] as i64 else xs.length
+
+export def fill_true :: i64 -> i64
+fn fill_true n =
+    let xs = new [bool](n, \\_ -> true)
+    if n > 0 then (if xs[0] then 1 else 0) else 0
+
+export def fill_neg1_i8 :: i64 -> i64
+fn fill_neg1_i8 n =
+    let xs = new [i8](n, \\_ -> -1i8)
+    if n > 0 then xs[0] as i64 else xs.length
+";
+    let module = analyze(source).unwrap();
+    let fn_body = |ir: &str, name: &str| -> String {
+        let marker = format!("@tz.fn.Main.{name}(");
+        let start = ir.find(&marker).unwrap_or_else(|| panic!("{name} missing"));
+        let line_start = ir[..start].rfind('\n').map_or(0, |i| i + 1);
+        let end = ir[start..]
+            .find("\n}\n")
+            .map_or(ir.len(), |i| start + i + 3);
+        ir[line_start..end].to_owned()
+    };
+    for (wasm, allocator) in [
+        (false, llvm::Allocator::System),
+        (false, llvm::Allocator::Small),
+        (false, llvm::Allocator::Counting),
+        (false, llvm::Allocator::Host),
+        (true, llvm::Allocator::System),
+        (true, llvm::Allocator::Counting),
+        (true, llvm::Allocator::Host),
+    ] {
+        let opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, opts).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, opts).unwrap(),
+            "deterministic IR (wasm={wasm}, allocator={allocator:?})"
+        );
+        assert!(
+            ir.contains("define internal ") && ir.contains("@tz.calloc(i64 %size)"),
+            "wasm={wasm}, allocator={allocator:?}"
+        );
+        assert!(
+            llvm::duplicate_declarations(&ir).is_empty(),
+            "no duplicate declarations (wasm={wasm}, allocator={allocator:?}): {:?}",
+            llvm::duplicate_declarations(&ir)
+        );
+        for name in ["zero_i64", "zero_pos_f64"] {
+            let body = fn_body(&ir, name);
+            assert!(
+                body.contains("call ptr @tz.calloc("),
+                "{name} (wasm={wasm}):\n{body}"
+            );
+            assert!(
+                body.matches(" phi ").count() <= 1,
+                "{name} must have no init loop:\n{body}"
+            );
+        }
+        let memset_intrinsic = if wasm {
+            "@llvm.memset.p0.i32("
+        } else {
+            "@llvm.memset.p0.i64("
+        };
+        for name in ["fill_ff", "fill_true", "fill_neg1_i8"] {
+            let body = fn_body(&ir, name);
+            assert!(
+                body.contains(memset_intrinsic),
+                "{name} (wasm={wasm}):\n{body}"
+            );
+            assert!(
+                body.matches(" phi ").count() <= 1,
+                "{name} must have no init loop:\n{body}"
+            );
+        }
+        if allocator == llvm::Allocator::Host {
+            assert!(
+                !ir.contains("declare ptr @calloc("),
+                "host allocator must not declare libc calloc"
+            );
+        }
+    }
+}
+
+/// PR13 boundary semantics: `-0.0`, `r64` (`Default` = `{0, 1}`), records with user `Drop`,
+/// index-dependent lambdas, and `extern "calloc"` coexistence must preserve exact semantics.
+#[test]
+fn non_zero_bit_patterns_and_index_initializers_keep_store_loop() {
+    let source = "\
+extern def drop_sink :: i64 -> unit
+record Guarded { x: i64 }
+instance Drop<Guarded> { fn drop v = drop_sink v.x }
+
+export def neg_zero_f64 :: i64 -> f64
+fn neg_zero_f64 n =
+    let xs = new [f64](n, \\_ -> -0.0)
+    1.0 / xs[0]
+
+export def neg_zero_f32 :: i64 -> f32
+fn neg_zero_f32 n =
+    let xs = new [f32](n, \\_ -> -0.0f32)
+    1.0f32 / xs[0]
+
+export def zero_r64 :: i64 -> i64
+fn zero_r64 n =
+    let xs: [r64] = Array.zero_create n
+    if n > 0 && xs[0] == 0r64 then 1 else 0
+
+export def indexed :: i64 -> i64
+fn indexed n =
+    let xs = new [i64](n, \\i -> i)
+    if n > 0 then xs[n - 1] else 0
+
+export def guarded :: i64 -> i64
+fn guarded n =
+    let xs = new [Guarded](n, \\_ -> Guarded { x: 0 })
+    xs.length
+";
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(
+            !ir.contains("@tz.calloc("),
+            "none of these cases may use @tz.calloc (wasm={wasm})\n{ir}"
+        );
+        assert!(
+            !ir.contains("@llvm.memset."),
+            "none of these cases may use @llvm.memset (wasm={wasm})\n{ir}"
+        );
+    }
+
+    // Coexistence with an explicit `extern "calloc"` must avoid conflicting `@calloc` declarations.
+    let extern_calloc = "\
+@trusted
+extern \"calloc\" def c_calloc :: i64u -> i64u -> i64
+
+export def both :: i64 -> i64
+fn both n =
+    let xs: [ubyte] = Array.zero_create n
+    let _p = c_calloc 1 8
+    xs.length
+";
+    let module = analyze(extern_calloc).unwrap();
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert!(
+        llvm::duplicate_declarations(&ir).is_empty(),
+        "duplicate declarations: {:?}",
+        llvm::duplicate_declarations(&ir)
+    );
+    assert!(ir.contains("define internal ptr @tz.calloc(i64 %size)"));
+    assert!(ir.contains("declare i64 @calloc(i64, i64)"));
+    assert!(!ir.contains("declare ptr @calloc(i64, i64)"));
+}

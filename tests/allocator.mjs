@@ -253,6 +253,94 @@ int main(void) {
   freestanding("io", "IO { do! IO.writeln 42 }\n", "--freestanding cannot use the standard IO");
   freestanding("parallel", "export def total :: i64 -> i64\nfn total count =\n    let results = Parallel.init 4 (\\index -> index * count)\n    Array.sum (ref results)\n", "--freestanding cannot use tzroutine");
   freestanding("debug", "export def traced :: i64 -> i64\nfn traced value = Debug.trace value\n", "--freestanding cannot use Debug output");
+
+  // PR13: zero-initialized (`Array.zero_create` / `new [T](n, \_ -> 0)`) and uniform-byte arrays
+  // across counting (native & WASM), small, and host allocators, including `-0.0` and `n <= 0`.
+  const zeroDir = join(work, "zero_init");
+  mkdirSync(zeroDir);
+  writeFileSync(join(zeroDir, "Zero.tz"), `
+record Pair { a: i32u, b: i32u } deriving (Default)
+
+export def check_zero :: i64 -> i64
+fn check_zero n =
+    let b: [ubyte] = Array.zero_create n
+    let p: [Pair] = Array.zero_create n
+    let ff = new [ubyte](n, \\_ -> 0xFFubyte)
+    let tr = new [bool](n, \\_ -> true)
+    let nz = new [f64](4, \\_ -> -0.0)
+    let neg_inf = if (1.0 / nz[0]) < 0.0 then 1 else 0
+    if n == 0 then b.length + p.length + ff.length + tr.length + neg_inf
+    else (b[0] as i64) + (b[n - 1] as i64) + (p[n - 1].a as i64) + (ff[0] as i64) + (ff[n - 1] as i64) + (if tr[n - 1] then 1 else 0) + neg_inf
+
+export def neg_len :: i64 -> i64
+fn neg_len n =
+    let xs: [ubyte] = Array.zero_create n
+    xs.length
+`);
+  const zeroSrc = join(zeroDir, "Zero.tz");
+  const zeroHeader = join(work, "zero.h");
+  cli(["build", zeroSrc, "--emit", "header", "--allocator", "counting", "-o", zeroHeader]);
+  const zeroHost = join(work, "zero_counting.c");
+  writeFileSync(zeroHost, `#include <assert.h>
+#include "zero.h"
+int main(void) {
+    tsuzuri_allocation_stats stats;
+    tsuzuri_alloc_stats(&stats);
+    assert(stats.allocations == 0 && stats.live_bytes == 0);
+    assert(tz_check_zero(0) == 1);
+    assert(tz_check_zero(128) == 512);
+    assert(tz_check_zero(2048) == 512);
+    tsuzuri_alloc_stats(&stats);
+    assert(stats.allocations > 0 && stats.allocations == stats.frees && stats.live_bytes == 0);
+    assert(stats.peak_bytes >= 2048 * 8);
+    return 0;
+}
+`);
+  for (const optimization of ["-O0", "-O3"]) {
+    const obj = join(work, `zero-counting${optimization}.o`);
+    cli(["build", zeroSrc, "--emit", "object", "--allocator", "counting", optimization, "--no-cache", "-o", obj]);
+    const bin = join(work, `zero-counting${optimization}`);
+    execute(clang, ["-std=c11", `-I${work}`, zeroHost, obj, "-lm", "-o", bin]);
+    execute(bin, []);
+
+    // Small allocator: exercises both <=512B slab+memset and >512B calloc paths.
+    const smallObj = join(work, `zero-small${optimization}.o`);
+    const smallHeader = join(work, `zero-small${optimization}.h`);
+    cli(["build", zeroSrc, "--emit", "header", "--allocator", "small", "-o", smallHeader]);
+    cli(["build", zeroSrc, "--emit", "object", "--allocator", "small", optimization, "--no-cache", "-o", smallObj]);
+    const smallHost = join(work, `zero_small${optimization}.c`);
+    writeFileSync(smallHost, `#include <assert.h>
+#include "zero-small${optimization}.h"
+int main(int argc, char **argv) {
+    if (argc > 1) return (int)tz_neg_len(-1);
+    assert(tz_check_zero(0) == 1);
+    assert(tz_check_zero(64) == 512);
+    assert(tz_check_zero(2048) == 512);
+    return 0;
+}
+`);
+    const smallBin = join(work, `zero-small${optimization}`);
+    execute(clang, ["-std=c11", `-I${work}`, smallHost, smallObj, "-lm", "-o", smallBin]);
+    execute(smallBin, []);
+    const trapped = execute(smallBin, ["trap"], false);
+    assert.ok(trapped.status !== 0 || trapped.signal, `negative length must trap (${optimization})`);
+
+    // WebAssembly counting: exact allocation stats, zero imports, negative length traps.
+    const zeroWasm = join(work, `zero-counting${optimization}.wasm`);
+    cli(["build", zeroSrc, "--target", "wasm32", "--allocator", "counting", optimization, "--no-cache", "-o", zeroWasm]);
+    const zeroMod = new WebAssembly.Module(readFileSync(zeroWasm));
+    assert.deepEqual(WebAssembly.Module.imports(zeroMod), []);
+    const zapi = new WebAssembly.Instance(zeroMod).exports;
+    assert.equal(zapi.tz_check_zero(0n), 1n);
+    assert.equal(zapi.tz_check_zero(128n), 512n);
+    assert.equal(zapi.tz_check_zero(2048n), 512n);
+    assert.throws(() => zapi.tz_neg_len(-1n));
+    const zbuf = zapi.tsuzuri_alloc(32n);
+    zapi.tsuzuri_alloc_stats(zbuf);
+    const [zallocs, zfrees, zlive, zpeak] = new BigUint64Array(zapi.memory.buffer, zbuf, 4);
+    assert.ok(zallocs > 1n && zallocs - 1n === zfrees && zlive === 32n && zpeak >= 16384n, `${zallocs} ${zfrees} ${zlive} ${zpeak}`);
+    zapi.tsuzuri_free(zbuf);
+  }
   console.log("allocator: ok");
 } finally {
   rmSync(work, { recursive: true, force: true });
