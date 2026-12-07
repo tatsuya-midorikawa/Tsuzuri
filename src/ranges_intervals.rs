@@ -339,10 +339,10 @@ impl RangeFacts {
         depth: u32,
     ) -> Option<Interval> {
         use BinaryOp::*;
-        if integer(&left.ty) != Some(ty) || integer(&right.ty) != Some(ty) {
-            return None;
-        }
         if matches!(operator, ShiftLeft | ShiftRight | ShiftRightUnsigned) {
+            if integer(&left.ty) != Some(ty) || integer(&right.ty).is_none() {
+                return None;
+            }
             // A shift count is cut to the width, which is a power of two.
             let TypedExprKind::Int(count) = right.kind else {
                 return None;
@@ -357,6 +357,9 @@ impl RangeFacts {
                 ShiftRight => interval::shift_right(left, count),
                 _ => interval::shift_right_logical(ty, left, count),
             });
+        }
+        if integer(&left.ty) != Some(ty) || integer(&right.ty) != Some(ty) {
+            return None;
         }
         if !matches!(
             operator,

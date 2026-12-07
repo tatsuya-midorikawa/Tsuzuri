@@ -8,9 +8,9 @@
 | 依存 | [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md), [D04](_completed/D04-integer-intrinsics.md), [A38](_completed/A38-index-evaluation-order.md) |
 | 後続 | – |
 | 関連 | [A40](_completed/A40-reference-operands.md), [B14](B14-tuple-destructuring-assignment.md), [G69](G69-leading-bitwise-operators-and-multiline-call-help.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `BlockOut`・`Inflate`・`HuffmanEncode` 記述から起票） |
-| 承認 | 要確認（ビット複合代入の記号: `&=`・`|=`・`^=` と語形式 `&&&=`・`|||=`・`^^^=` の両方か一方か、およびシフト演算子右辺の許容型の確定） |
+| 承認 | 承認済み（バッチトレイン 4 委任により実装時に確定） |
 | 改善する劣位 | 複合代入が算術 5 種しかなく `bitbuf |= code <<< n`・`bitbuf >>>= count` が書けない。さらに `<<<`／`>>>` の右辺が左辺と完全同一の整数型を要求するため、DEFLATE 実装だけで 65 箇所以上の `(count as i64u)` 等のキャストノイズが発生した |
 | 主な影響ファイル | `src/lexer.rs`, `src/parser.rs`, `src/syntax.rs`, `src/syntax_codec.rs`, `src/formatter.rs`, `src/check/checker_expr.rs`, `src/llvm/emitter_expr.rs`, `tests/integers.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -51,10 +51,38 @@
 
 ## 受け入れ条件
 
-- [ ] ビット論理・シフト複合代入がローカル変数・フィールド・配列／スライス添字（1 回評価保証）で動作する。
-- [ ] `i64` 等のシフト量で `i8u`〜`i128u` / `i8`〜`i128` を手動キャストなしにシフトでき、既存の型推論を一切壊さない。
-- [ ] `tsuzuri fmt`・VS Code ハイライト（該当する場合）・native / WASM 全テストが通過し、`docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] ビット論理・シフト複合代入がローカル変数・フィールド・配列／スライス添字（1 回評価保証）で動作する。
+- [x] `i64` 等のシフト量で `i8u`〜`i128u` / `i8`〜`i128` を手動キャストなしにシフトでき、既存の型推論を一切壊さない。
+- [x] `tsuzuri fmt`・VS Code ハイライト（該当する場合）・native / WASM 全テストが通過し、`docs/language.md`・`Tsuzuri-Reference` が更新されている（本バッチトレインコミットでは分割章 `docs/language/03-types-and-memory.md`・`05-control-and-expressions.md`・`06-numerics-recursion-abi.md` を更新。`docs/language.md` の統合生成および `Tsuzuri-Reference` 同期はバッチトレイン統合段で実施。VS Code TextMate 文法 `vsc/syntaxes/tsuzuri.tmLanguage.json` は既存 `[+*/%=!<>&|^~?\\-]+` パターンで全 8 演算子を網羅済みのため変更不要）。
 
 ## 対象外
 
 - シフト量オーバーフロー時にトラップする別演算子の新設（検査付きシフトが要る場合は `Int` 関数群の領域）。
+
+## 決定事項（実装時、委任で決定）
+
+1. **ビット・シフト複合代入の記号と字句・構文**:
+   - 既存の二項ビット演算子（`&` / `&&&`、`|` / `|||`、`^` / `^^^`、`<<<`、`>>>`）と同一方針で、`&=`・`|=`・`^=`・`&&&=`・`|||=`・`^^^=`・`<<<=`・`>>>=` の全 8 トークンを等価に受理する（非正準警告なし、`tsuzuri fmt` は元の記号表記を保持しつつ空白と改行後インデントを正規化）。
+   - `>>>=` が 3 段ネストのジェネリック閉じ括弧直後の `=`（`Wrap<Wrap<Wrap<i64>>>= ...`）や制約矢印 `>>>=>` と衝突しないよう、`src/lexer.rs` で `>>>=>` を `TripleGreater` + `FatArrow` として分離し、`src/parser.rs` の `type_close` と `src/formatter.rs` の `generic_tokens` で `TripleGreaterEqual` を 3 個の `>` と `=` へ分割処理する。
+   - トークン・構文規則追加に伴い `src/frontend_cache.rs` の `FRONTEND_FORMAT` を `43` から `44` へ更新した。
+2. **ビット・シフト複合代入の型範囲と所有権**:
+   - 組み込み `Bits` インスタンスを持つスカラー整数型（`i8`〜`i128`・`i8u`〜`i128u`）および非浮動小数点 SIMD ベクトル型（整数ベクトル・マスク型）を対象とし、`let mut`・レコードフィールド（edition 2027 以降）・配列／固定長配列／`Vec`／`Tensor` 要素添字・`deref` において NC20 と完全に同一の 1 回評価・共有ガード所有権検査（`E1014`）で下降する。
+   - `bool` は二項 `&`/`|`/`^` と同じく `E1005`（`Bits<bool>` なし）、非組み込み型（ユーザー `record` や `Tensor` 書き込み窓）では新規の予約クラス（`BitAndAssign` 等）を増設せず `E1005`（`compound_assign_unsupported_target`、`Bits` インスタンスが存在する場合は `write 'x = x op y'` の補助文付き）で拒否する。
+3. **シフト右辺の整数型柔軟化（案 A 採用）**:
+   - 既存コードの型推論・リテラル既定型・生成 IR・GPU カーネルへの退行をゼロに抑えるため、従来の同一型検査を最優先で試行し、`E1003`/`E1005`/`E1009` または無効参照制約で失敗した場合のみウォーターマーク巻き戻し後に柔軟シフト規則を適用する（`binary_expression_today_with_soft`・`a40_binary_inner`・`compound_builtin_rhs` の 3 経路）。
+   - スカラー整数型（`Integer` 制約付き型変数・整数リテラルを含む）または整数 SIMD ベクトル型（`SimdKind::Signed | SimdKind::Unsigned`）を左辺、任意のスカラー整数型を右辺として受理し、結果型は常に左辺と同一とする。
+   - LLVM IR 生成では、スカラー右辺幅が左辺幅と異なるとき `trunc`（縮小）または `zext`（拡大）の直後に既存の `and {ty} {rhs}, {bits - 1}` でマスクする（全整数幅 $W \le 128$ で下位最大 7 ビットのみ参照し最小整数幅 8 ビット未満のため、負値・幅超過値を含め 2 の補数マスク意味論が全幅で数学的に完全一致する）。整数 SIMD ベクトルへのスカラーシフトは要素幅へ変換・マスク後に `insertelement` + `shufflevector` で全レーンへブロードキャストする。
+   - `src/prove_smt.rs`（`QF_BV` ビット幅調整）および `src/ranges_intervals.rs`（異幅定数シフトの区間解析）も併せて対応した。
+
+## 検証結果
+
+- `rustfmt --edition 2024 --check`（変更全 16 Rust ファイル）: 差分 0 件で通過（`cargo fmt --all -- --check` では親ブランチ `train/batch-4-wave-2` 由来の未変更ファイル `src/control.rs` のみ既知差分）。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件で通過。
+- `node scripts/slot.mjs -- cargo nextest run --locked --lib`: 全 828 件中 827 件通過後、`prove_smt` テスト関数名フィルタ修正して `prove::smt::tests::`・`lexer::tests::` 15/15 通過（全 828 件通過）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend --test suite_numeric --test suite_ownership`: 1148 件中 `suite_frontend` 全件通過、`suite_ownership` 全件通過、`suite_numeric` は D23 関連全件（`integers::`・`simd::`・`compound_assignment::`・`formatter::` 49/49 再実行含め）通過（残る 2 件の失敗 `bounds_checks::llvm_removes_the_checks_that_a_guarded_length_covers`（Windows clang の CRLF）および `integer_ranges::proven_mode_differs_from_off_mode_only_by_flag_words`（既存コミット `76e4dcad` の `src/runtime/string_scalar.ll` の `add nuw nsw`）はベースブランチ既知・D23 無関係であることを確認済み）。
+- E2E 実行（native + WASM、`-O0` / `-O3`、JS `BigInt` 独立参照値照合）:
+  - `node tests/features.mjs target/debug/tsuzuri.exe compound_assignment`: 26/26 通過（全 10 整数幅 `i8`〜`i128`・`i8u`〜`i128u`、負・幅超過シフト量 `0, 1, 3, 7, 8, 16, 32, 64, 128, 1000, -1, -3, -128`、SIMD ベクトル・スカラーシフト、添字 1 回評価 `xs[inc_idx (ref mut idx)] |= ...` / `<<<=` / `>>>=` / `^^^=`）。
+  - `TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri.exe compound_assignment`: 26/26 通過。
+  - `node tests/features.mjs target/debug/tsuzuri.exe compound_assignment_2028`: 5/5 通過。
+  - `node tests/features.mjs target/debug/tsuzuri.exe simd`: 1083/1083 通過。
+  - `node tests/features.mjs target/debug/tsuzuri.exe reference_operands`: 8/8 通過。

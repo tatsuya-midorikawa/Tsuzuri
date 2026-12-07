@@ -1026,3 +1026,24 @@ fn b16_formats_shorthand_match_lambda_idempotently() {
         );
     }
 }
+
+#[test]
+fn d23_formats_bitwise_shift_compound_assign_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "let mut x = 1\nx &= 3\nx |= 4\nx ^= 1\nx &&&= 7\nx |||= 8\nx ^^^= 2\nx <<<= 2\nx >>>= 1\nx\n",
+            "let mut bitbuf: i64u = 0i64u\nbitbuf |=\n    (1i64u <<< 8)\nbitbuf >>>=\n    2i64\nbitbuf\n",
+            "record Box<'a> { value: 'a }\nlet b: Box<Box<Box<i64>>>= Box { value: Box { value: Box { value: 1 } } }\nb.value.value.value\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "let mut x=1\nx&=3\nx|=4\nx^=1\nx&&&=7\nx|||=8\nx^^^=2\nx<<<=2\nx>>>=1\nx\n",
+                edition
+            ),
+            "let mut x = 1\nx &= 3\nx |= 4\nx ^= 1\nx &&&= 7\nx |||= 8\nx ^^^= 2\nx <<<= 2\nx >>>= 1\nx\n",
+            "{edition:?}"
+        );
+    }
+}

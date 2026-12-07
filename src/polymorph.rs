@@ -3391,9 +3391,7 @@ impl Checker<'_> {
         for (elem_ty, rhs_ty, op, op_span) in std::mem::take(&mut self.undecided_compound_elements)
         {
             let resolved = self.inference.resolve(&elem_ty);
-            if !resolved.contains_error()
-                && !Checker::is_compound_builtin_arithmetic_type(&resolved)
-            {
+            if !resolved.contains_error() && !Checker::is_compound_builtin_type(op, &resolved) {
                 let op_str = op.compound_symbol();
                 let shown = resolved.display_with(self.names);
                 let mut diag = Diagnostic::of(

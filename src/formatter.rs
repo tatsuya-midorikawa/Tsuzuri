@@ -656,6 +656,14 @@ impl Layout {
                                 | TokenKind::StarEqual
                                 | TokenKind::SlashEqual
                                 | TokenKind::PercentEqual
+                                | TokenKind::AmpersandEqual
+                                | TokenKind::PipeEqual
+                                | TokenKind::CaretEqual
+                                | TokenKind::TripleAmpersandEqual
+                                | TokenKind::TriplePipeEqual
+                                | TokenKind::TripleCaretEqual
+                                | TokenKind::TripleLessEqual
+                                | TokenKind::TripleGreaterEqual
                                 | TokenKind::Then
                                 | TokenKind::Do
                                 | TokenKind::Arrow
@@ -809,7 +817,7 @@ fn generic_tokens(tokens: &[crate::lexer::TokenWithTrivia], hints: &mut Hints) -
                 let closing = match token.kind {
                     TokenKind::Greater | TokenKind::GreaterEqual => 1,
                     TokenKind::DoubleGreater => 2,
-                    TokenKind::TripleGreater => 3,
+                    TokenKind::TripleGreater | TokenKind::TripleGreaterEqual => 3,
                     _ => 0,
                 };
                 depth = depth.saturating_sub(closing);

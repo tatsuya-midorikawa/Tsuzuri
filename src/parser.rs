@@ -359,6 +359,8 @@ struct Parser<'a> {
     noncanonical_replace: usize,
     /// The unconsumed suffix of a compound type closer; lexer tokens stay shared.
     type_remainder: Option<Token>,
+    /// Optional trailing `=` left after splitting `>>>=` while closing nested generics (D23).
+    type_trailing: Option<Token>,
     position: usize,
     previous_end: usize,
     nesting: usize,
@@ -446,6 +448,7 @@ impl<'a> Parser<'a> {
             noncanonical: Vec::new(),
             noncanonical_replace: 0,
             type_remainder: None,
+            type_trailing: None,
             position: 0,
             previous_end: 0,
             nesting: 0,
@@ -498,6 +501,7 @@ impl<'a> Parser<'a> {
             noncanonical: Vec::new(),
             noncanonical_replace: 0,
             type_remainder: self.type_remainder.clone(),
+            type_trailing: self.type_trailing.clone(),
             position: self.position,
             previous_end: self.previous_end,
             nesting: self.nesting,
@@ -554,7 +558,9 @@ impl Parser<'_> {
     }
 
     fn remaining_tokens(&self) -> impl Iterator<Item = &Token> {
-        std::iter::once(self.current()).chain(self.tokens[self.position + 1..].iter())
+        std::iter::once(self.current())
+            .chain(self.type_trailing.iter())
+            .chain(self.tokens[self.position + 1..].iter())
     }
 
     fn at(&self, kind: &TokenKind) -> bool {
@@ -564,7 +570,9 @@ impl Parser<'_> {
     fn take(&mut self) -> Token {
         let token = self.current().clone();
         self.previous_end = token.span.end;
-        if !self.at(&TokenKind::End) {
+        if let Some(trailing) = self.type_trailing.take() {
+            self.type_remainder = Some(trailing);
+        } else if !self.at(&TokenKind::End) {
             self.position += 1;
             self.type_remainder = None;
         }
@@ -1719,6 +1727,7 @@ impl Parser<'_> {
     fn recover_top_level_boundary(&mut self, start: usize, resume: usize) {
         let mut delimiters = Vec::new();
         self.type_remainder = None;
+        self.type_trailing = None;
         self.position = self.tokens.len() - 1;
         for index in start..self.tokens.len() {
             let token = &self.tokens[index];
@@ -2929,6 +2938,7 @@ impl Parser<'_> {
                 | TokenKind::GreaterEqual
                 | TokenKind::DoubleGreater
                 | TokenKind::TripleGreater
+                | TokenKind::TripleGreaterEqual
         )
     }
 
@@ -2941,6 +2951,19 @@ impl Parser<'_> {
             TokenKind::GreaterEqual => TokenKind::Equal,
             TokenKind::DoubleGreater => TokenKind::Greater,
             TokenKind::TripleGreater => TokenKind::DoubleGreater,
+            TokenKind::TripleGreaterEqual => {
+                let mut rest = self.current().clone();
+                rest.kind = TokenKind::DoubleGreater;
+                rest.span.start += 1;
+                rest.span.end -= 1;
+                let mut eq = self.current().clone();
+                eq.kind = TokenKind::Equal;
+                eq.span.start = rest.span.end;
+                self.previous_end = rest.span.start;
+                self.type_remainder = Some(rest);
+                self.type_trailing = Some(eq);
+                return Ok(());
+            }
             _ => {
                 return Err(self.error_of(
                     DiagnosticKind::ExpectedTypeClose,
@@ -5057,6 +5080,13 @@ impl Parser<'_> {
                     TokenKind::StarEqual => Some(BinaryOp::Multiply),
                     TokenKind::SlashEqual => Some(BinaryOp::Divide),
                     TokenKind::PercentEqual => Some(BinaryOp::Remainder),
+                    TokenKind::AmpersandEqual | TokenKind::TripleAmpersandEqual => {
+                        Some(BinaryOp::BitAnd)
+                    }
+                    TokenKind::PipeEqual | TokenKind::TriplePipeEqual => Some(BinaryOp::BitOr),
+                    TokenKind::CaretEqual | TokenKind::TripleCaretEqual => Some(BinaryOp::BitXor),
+                    TokenKind::TripleLessEqual => Some(BinaryOp::ShiftLeft),
+                    TokenKind::TripleGreaterEqual => Some(BinaryOp::ShiftRight),
                     _ => None,
                 }
             {
@@ -5559,6 +5589,14 @@ impl Parser<'_> {
                 | TokenKind::StarEqual
                 | TokenKind::SlashEqual
                 | TokenKind::PercentEqual
+                | TokenKind::AmpersandEqual
+                | TokenKind::PipeEqual
+                | TokenKind::CaretEqual
+                | TokenKind::TripleAmpersandEqual
+                | TokenKind::TriplePipeEqual
+                | TokenKind::TripleCaretEqual
+                | TokenKind::TripleLessEqual
+                | TokenKind::TripleGreaterEqual
         )
     }
 
