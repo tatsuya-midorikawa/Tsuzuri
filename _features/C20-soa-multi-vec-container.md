@@ -5,7 +5,7 @@
 | ID | C20 |
 | 優先度 | P3（AST アリーナ・DFA 状態表・ECS・列指向データで「AoS の短い記述」と「SoA のキャッシュ効率・1 回確保」を両立する） |
 | 規模 | XL |
-| 依存 | [C09](_completed/C09-hash-map.md), [A07](_completed/A07-deriving.md), ([PR23](../_perfs/PR23-vec-push-hot-cold-split-and-single-check.md)) |
+| 依存 | [C09](_completed/C09-hash-map.md), [A07](_completed/A07-deriving.md), ([PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)) |
 | 後続 | – |
 | 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [A50](A50-bit-packed-integer-records.md), [PR24](../_perfs/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
 | 状態 | todo |

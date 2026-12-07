@@ -7,16 +7,16 @@
 | 規模 | M |
 | 依存 | [E08](E08-os-api.md), [C08](C08-mutable-slices.md), ([TZ08](TZ08-blocking-calls-netpoller.md)) |
 | 後続 | ([E24](../E24-buffered-io-reader-and-writer.md)) |
-| 関連 | [E22](../E22-net-buffer-io-and-nodelay.md), [E17](E17-io-function-names.md), [PR32](../../_perfs/PR32-io-readln-buffered-unlocked-scan.md) |
+| 関連 | [E22](E22-net-buffer-io-and-nodelay.md), [E17](E17-io-function-names.md), [PR32](../../_perfs/_completed/PR32-io-readln-buffered-unlocked-scan.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` の 55 MiB 標準入力 CSV 読み込み検証における `File.read` の二重確保と `"/dev/stdin"` の非移植性分析から起票） |
 | 承認 | 確定（`File.read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>`・`File.write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error>` を同期ゼロ確保 API として採用し、`File.stdin` / `stdout` / `stderr :: own unit -> Handle` を負の予約識別子 `-1`/`-2`/`-3`・`File.close` 拒否・`stdio` 権限として確定） |
-| 改善する劣位 | ① [E22](../E22-net-buffer-io-and-nodelay.md) が `Net` のみを対象としており `File.read` は毎回新規ヒープ確保＋`memcpy`、`File.write` は所有 `[ubyte]` 消費のまま残っている点、② 標準入出力をバイト列ハンドルとして扱うクロスプラットフォーム手段がなく Windows・WASI で高速な標準入出力ストリーム処理が書けない点 |
+| 改善する劣位 | ① [E22](E22-net-buffer-io-and-nodelay.md) が `Net` のみを対象としており `File.read` は毎回新規ヒープ確保＋`memcpy`、`File.write` は所有 `[ubyte]` 消費のまま残っている点、② 標準入出力をバイト列ハンドルとして扱うクロスプラットフォーム手段がなく Windows・WASI で高速な標準入出力ストリーム処理が書けない点 |
 | 主な影響ファイル | `std/File.tz`, `src/runtime/os.c`, `src/runtime/os-windows.h`, `src/runtime/os-wasi.c`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `src/ownership/call_facts.rs`, `src/capabilities.rs`, `tests/os.mjs`, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `docs/language.md`, `docs/architecture.md` |
 
 ## 目的
 
-[E22](../E22-net-buffer-io-and-nodelay.md)（`Net.read_into`・`Net.write_slice`）の `File` 版および標準入出力ストリーム対応として、`std/File.tz` に以下の 3 機能を追加する：
+[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into`・`Net.write_slice`）の `File` 版および標準入出力ストリーム対応として、`std/File.tz` に以下の 3 機能を追加する：
 
 1. 呼び出し元が用意した排他スライス `ref mut [ubyte..]` へ OS の `read` / `ReadFile` で直接読み込む **`File.read_into`**（ヒープ確保 **0 回**・中間 `memcpy` **0 回**）。
 2. 共有スライス `ref [ubyte]` を消費・複製せずに書き出す **`File.write_slice`**。
@@ -56,7 +56,7 @@
 
 ## 設計
 
-1. [E22](../E22-net-buffer-io-and-nodelay.md) と共通のスライス引数呼び出し規則を確認し、`src/runtime/os.c`・`src/runtime/os-windows.h`・`src/runtime/os-wasi.c` にバッファ直接書き込み `tsuzuri_os_read_into`・直接書き出し `tsuzuri_os_write_slice` および負の予約標準ハンドル（`-1`/`-2`/`-3`）解決を追加する。
+1. [E22](E22-net-buffer-io-and-nodelay.md) と共通のスライス引数呼び出し規則を確認し、`src/runtime/os.c`・`src/runtime/os-windows.h`・`src/runtime/os-wasi.c` にバッファ直接書き込み `tsuzuri_os_read_into`・直接書き出し `tsuzuri_os_write_slice` および負の予約標準ハンドル（`-1`/`-2`/`-3`）解決を追加する。
 2. `TZ08` のブロッキングフック（`TZ_BLOCKING_ENTER` / `TZ_BLOCKING_EXIT`）で囲み、パイプ標準入力待ちの tzroutine がワーカースレッド `P` を手放せるようにする。
 3. `src/capabilities.rs` で `File.stdin` / `stdout` / `stderr` を `stdio`、`File.read_into` / `write_slice` をハンドル元の権限（または `fs` / `stdio` の整合規則）に合わせて分類し、`tests/audit.rs` で検証する。
 4. `tests/std_argument_order.rs`・`tests/std_examples.rs`・`docs/language.md`・`Tsuzuri-Reference` を更新する。
@@ -76,5 +76,5 @@
 
 ## 対象外
 
-- ストリーム上の行分割・先読みバッファ層 `BufReader` / `BufWriter`（本チケットの `File.read_into` / `write_slice` と [E22](../E22-net-buffer-io-and-nodelay.md) の上に [E24](../E24-buffered-io-reader-and-writer.md) が構築する）。
-- `IO.readln` の C ランタイム内部バッファ走査化（[PR32](../../_perfs/PR32-io-readln-buffered-unlocked-scan.md) で扱う）。
+- ストリーム上の行分割・先読みバッファ層 `BufReader` / `BufWriter`（本チケットの `File.read_into` / `write_slice` と [E22](E22-net-buffer-io-and-nodelay.md) の上に [E24](../E24-buffered-io-reader-and-writer.md) が構築する）。
+- `IO.readln` の C ランタイム内部バッファ走査化（[PR32](../../_perfs/_completed/PR32-io-readln-buffered-unlocked-scan.md) で扱う）。

@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [G22](G22-diagnostic-v2.md), [G23](G23-diagnostic-kinds-explain-hints.md), [G05](G05-formatter.md) |
 | 後続 | – |
-| 関連 | [D23](../D23-bitwise-shift-compound-assign-and-shift-rhs.md), [G31](G31-ai-cost-metrics.md) |
+| 関連 | [D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md), [G31](G31-ai-cost-metrics.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装時に実際に踏んだ構文エラー `E0002` と 18 連 `E1003` の分析から起票） |
 | 承認 | 要確認（`leading_operator` に追加する二項演算子トークンの一覧確定） |

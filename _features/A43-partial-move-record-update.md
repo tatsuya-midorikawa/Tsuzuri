@@ -7,7 +7,7 @@
 | 規模 | S |
 | 依存 | [C05](_completed/C05-record-update-syntax.md), [A17](_completed/A17-last-use-move.md), ([B07](_completed/B07-user-drop.md)) |
 | 後続 | – |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C15](C15-record-field-punning.md) |
+| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C15](_completed/C15-record-field-punning.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC 比較検証から起票） |
 | 承認 | 要確認（レコード更新構文の所有権規則の緩和範囲と評価・破棄順序の確定） |

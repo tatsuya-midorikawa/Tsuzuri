@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), [A11](A11-borrowed-comparisons.md), [B01](B01-option-result.md), ([C14](C14-vec-bulk-extend-and-slice-views.md)) |
 | 後続 | – |
-| 関連 | [C06](C06-map-set.md), [C23](../C23-vec-and-hashmap-in-place-mutation-apis.md), [PR33](../../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) |
+| 関連 | [C06](C06-map-set.md), [C23](C23-vec-and-hashmap-in-place-mutation-apis.md), [PR33](../../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 東京道路網 35.4 万頂点・103.5 万辺 × 20 探索の他言語比較検証と手書きヒープ SLOC 分析から起票） |
 | 承認 | 自律確定（`.NET` 準拠の単一 opt-in モジュール `std/PriorityQueue.tz`・`PriorityQueue<'element, 'priority>` を採用） |
@@ -40,7 +40,7 @@ D-59（対象 `queue` が最後の引数）および `.NET` `PriorityQueue<TElem
    - `is_empty :: ref PriorityQueue<'element, 'priority> -> bool`（`@complexity O(1)`）
    - `peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 'priority)>`（または `try_peek` / 要素参照返却、`@complexity O(1)`）
 3. **更新操作（所有権パイプライン版と `ref mut` インプレース版の両立）**:
-   - [C23](../C23-vec-and-hashmap-in-place-mutation-apis.md) と統一し、`|>` パイプライン向けの所有渡し版と、状態レコード内やホットループ内でムーブなしに使える `ref mut` 版の双方を提供する：
+   - [C23](C23-vec-and-hashmap-in-place-mutation-apis.md) と統一し、`|>` パイプライン向けの所有渡し版と、状態レコード内やホットループ内でムーブなしに使える `ref mut` 版の双方を提供する：
      - `enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>`
      - `enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit`
      - `dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>)`
@@ -53,7 +53,7 @@ D-59（対象 `queue` が最後の引数）および `.NET` `PriorityQueue<TElem
 ## 設計
 
 1. 内部ストレージは `Vec`（または平坦配列＋長さ）上に 4 分木ヒープ（インデックス `i` の子が `(i <<< 2) + 1 ..= (i <<< 2) + 4`、親が `(i - 1) >>> 2`）を構成し、非 `Copy` な `'element` / `'priority`（`string`、所有バッファ、ユーザー `Drop` 型）でも要素の複製なしに hole 移動または `Vec` スライス操作で安全に動作させる（`Copy` 要素と非 `Copy` 要素で未初期化スロットや二重 drop が起きないよう既存の `Vec` プリミティブ上に構築する）。
-2. `sift_up`・`sift_down` はスライス参照を受け取る内部補助関数に切り出し、LLVM のレジスタ昇格と [PR33](../../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) の境界検査除去が効く形状にする。
+2. `sift_up`・`sift_down` はスライス参照を受け取る内部補助関数に切り出し、LLVM のレジスタ昇格と [PR33](../../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) の境界検査除去が効く形状にする。
 3. `tests/std_argument_order.rs` の `MODULES`（`subject(&["PriorityQueue"])`）、`tests/std_examples.rs` の `FLOORS`、`docs/language.md`、`Tsuzuri-Reference`（`docs/stdlib/collections/`）を更新する。
 
 ## テスト計画

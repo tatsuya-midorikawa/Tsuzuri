@@ -61,4 +61,4 @@
 ## 対象外
 
 - 連結リスト `[| ... |]` パターンの変更（既に `h :: t` コンスパターンが存在するため対象外）。
-- スライス残りパターンでの排他スライス `ref mut ['a..]` 束縛（[A42](A42-mutable-union-match-binding.md) 完了後に別途必要なら検討）。
+- スライス残りパターンでの排他スライス `ref mut ['a..]` 束縛（[A42](_completed/A42-mutable-union-match-binding.md) 完了後に別途必要なら検討）。

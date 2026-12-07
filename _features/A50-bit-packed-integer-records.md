@@ -5,7 +5,7 @@
 | ID | A50 |
 | 優先度 | P3（DFA 遷移表のタグ埋め込み・Huffman エントリ・Unicode 表・プロトコルヘッダでの手書きシフト＆マスクとビット幅バグを一掃する） |
 | 規模 | M |
-| 依存 | [D04](_completed/D04-integer-intrinsics.md), [A07](_completed/A07-deriving.md), ([D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md)) |
+| 依存 | [D04](_completed/D04-integer-intrinsics.md), [A07](_completed/A07-deriving.md), ([D23](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md)) |
 | 後続 | – |
 | 関連 | [PM01](../_perfs/_completed/PM01-value-layout.md), [D11](_completed/D11-const-evaluation.md) |
 | 状態 | todo |

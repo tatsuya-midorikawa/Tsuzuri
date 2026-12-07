@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [D02](D02-string-library.md), [C03](C03-slices.md), ([PR05](../../_perfs/_completed/PR05-utf-simd.md)) |
 | 後続 | – |
-| 関連 | [D14](D14-text-class.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [E22](../E22-net-buffer-io-and-nodelay.md) |
+| 関連 | [D14](D14-text-class.md), [PR12](../../_perfs/_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [E22](E22-net-buffer-io-and-nodelay.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `std/Utf8String.tz`・`src/llvm_bulk.rs` の調査から起票） |
 | 承認 | 委任で決定（公開関数名はこのチケットの `Utf8String.as_bytes`・`is_valid`・`from_slice` のとおり。2026-12-07） |

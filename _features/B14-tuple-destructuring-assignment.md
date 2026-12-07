@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [NS04](_completed/NS04-irrefutable-binding-patterns.md), [A38](_completed/A38-index-evaluation-order.md), [B07](_completed/B07-user-drop.md) |
 | 後続 | – |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C15](C15-record-field-punning.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md) |
+| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md), [C15](_completed/C15-record-field-punning.md), [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装の `CompressLazy`・`CompressOptimal`・`Inflate` のループ記述から起票） |
 | 承認 | 要確認（許容する左辺要素の形: 任意の代入可能プレース＋`_` ワイルドカード、および評価・エイリアス検査規則の確定） |

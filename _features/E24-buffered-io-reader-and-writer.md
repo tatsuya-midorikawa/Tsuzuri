@@ -5,7 +5,7 @@
 | ID | E24 |
 | 優先度 | P2（細かい送受信のシステムコール回数を激減させ、パケット境界跨ぎの 1 バイト状態機械を手書きせずにプロトコル実装できる） |
 | 規模 | M |
-| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](_completed/D25-simd-byte-search-memchr-memmem.md)) |
+| 依存 | [E08](_completed/E08-os-api.md), [E09](_completed/E09-network.md), [E22](_completed/E22-net-buffer-io-and-nodelay.md), [C08](_completed/C08-mutable-slices.md), ([D25](_completed/D25-simd-byte-search-memchr-memmem.md)) |
 | 後続 | – |
 | 関連 | [E23](E23-net-vectored-write-and-unix-sockets.md), [C14](_completed/C14-vec-bulk-extend-and-slice-views.md) |
 | 状態 | todo |
@@ -16,7 +16,7 @@
 
 ## 目的
 
-[E22](E22-net-buffer-io-and-nodelay.md) の `Net.read_into` / `Net.write_slice`（および `File` のバイト読み書き）の上に、固定長再利用バッファを用いた **`BufReader`**（先読み・未消費スライス覗き見 `peek`・デリミタ読み取り `read_until`・定長読み取り `read_exact`）と **`BufWriter`**（小書き込みのコアレッシング＋`flush`、大チャンクのバイパス送信）を標準提供し、システムコール回数とプロトコルパーサの記述量を大幅に削減する。
+[E22](_completed/E22-net-buffer-io-and-nodelay.md) の `Net.read_into` / `Net.write_slice`（および `File` のバイト読み書き）の上に、固定長再利用バッファを用いた **`BufReader`**（先読み・未消費スライス覗き見 `peek`・デリミタ読み取り `read_until`・定長読み取り `read_exact`）と **`BufWriter`**（小書き込みのコアレッシング＋`flush`、大チャンクのバイパス送信）を標準提供し、システムコール回数とプロトコルパーサの記述量を大幅に削減する。
 
 ## 現状
 
@@ -45,7 +45,7 @@
 
 ## 設計
 
-1. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](_completed/D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
+1. [C13](_completed/C13-array-bulk-memcpy-and-copy-within.md)（`Array.copy_within` / `blit`）・[E22](_completed/E22-net-buffer-io-and-nodelay.md)（`Net.read_into` / `write_slice`）・[D25](_completed/D25-simd-byte-search-memchr-memmem.md)（`Bytes.find_byte`）を組み合わせて純粋な Tsuzuri 標準モジュールとして実装する（ランタイム C コードを増やさずに構築可能）。
 2. D-59（ハンドル先頭免除か対象末尾かを `MODULES` 表で明確化）および G34 の実行可能ドキュメント例を整備する。
 3. `docs/language.md`・`Tsuzuri-Reference` を更新する。
 

@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md), [D25](_completed/D25-simd-byte-search-memchr-memmem.md), [C16](_completed/C16-vec-extend-from-within-and-word-push.md), [G70](_completed/G70-batch-train-workflow-and-ci-sharding.md) |
+| 関連 | [G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md), [D25](_completed/D25-simd-byte-search-memchr-memmem.md), [C16](_completed/C16-vec-extend-from-within-and-word-push.md), [G70](_completed/G70-batch-train-workflow-and-ci-sharding.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（バッチトレイン 3 のセルフレビューで、D25 の `bytes_search` と C16 の `vec_extend_words` のスイートがどのワークフローでも実行されず、チケットの「ほかのホストは CI の `features.mjs` で確かめる」が成り立たないことから起票） |
 | 承認 | 不要（CI の実行範囲を文書の T3 の説明に合わせる変更。言語・生成コードは変えない） |

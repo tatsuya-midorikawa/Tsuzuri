@@ -8,7 +8,7 @@
 | 規模 | XL |
 | 依存 | [TZ08](../../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
-| 関連 | [PR26](PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md), [E22](../../_features/E22-net-buffer-io-and-nodelay.md), [E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) |
+| 関連 | [PR26](PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md), [E22](../../_features/_completed/E22-net-buffer-io-and-nodelay.md), [E23](../../_features/E23-net-vectored-write-and-unix-sockets.md) |
 | 状態 | done |
 | 起票 | 2026-12-07（Redis 検証における `src/runtime/tzroutine.c`・`src/runtime/net.c` のネットポーラー調査から起票） |
 | 承認 | 不要（公開 API・エラー分類・TZ08 並行クローズ契約を変えないランタイム内部実装の改善。段階的に Phase 1 Windows、Phase 2 Linux で実施可） |
