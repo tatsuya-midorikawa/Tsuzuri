@@ -39,3 +39,52 @@ fail:
 done:
   ret ptr %pointer
 }
+
+; PM11: cold slow path and inlineable thread-local free-list fast path for non-closure small
+; allocations at -O1..-O3. Constant sizes <= 512 fold the size check and class index to a
+; constant-offset slot load from @tz_small_tc (slot[32] starts at offset 0 of tz_small_cache),
+; and LLVM CSEs @llvm.threadlocal.address across consecutive allocations in one function.
+; In programs with tzroutine preemption or waiting Parallel.* helpers, llvm_preempt::thread_bound
+; automatically marks @tz.alloc.fast noinline (TZ10/TZ14).
+define internal noalias ptr @tz.alloc.slow(i64 %size) cold noinline nounwind {
+entry:
+  %pointer = call ptr @tz_small_alloc(i64 %size)
+  %failed = icmp eq ptr %pointer, null
+  br i1 %failed, label %fail, label %ok
+fail:
+  call void @llvm.trap()
+  unreachable
+ok:
+  ret ptr %pointer
+}
+
+define internal noalias ptr @tz.alloc.fast(i64 %size) nounwind {
+entry:
+  %small = icmp ule i64 %size, 512
+  br i1 %small, label %check_tc, label %slow
+check_tc:
+  %tc_addr = call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %cache = load ptr, ptr %tc_addr, align 8
+  %has_cache = icmp ne ptr %cache, null
+  br i1 %has_cache, label %pop_check, label %slow
+pop_check:
+  %nz = icmp ne i64 %size, 0
+  %sub = sext i1 %nz to i64
+  %adj = add i64 %size, %sub
+  %cls = lshr i64 %adj, 4
+  %slot = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %cache, i64 0, i64 %cls
+  %block = load ptr, ptr %slot, align 8
+  %has_block = icmp ne ptr %block, null
+  br i1 %has_block, label %pop, label %slow
+pop:
+  %next = load ptr, ptr %block, align 8
+  store ptr %next, ptr %slot, align 8
+  %cnt_ptr = getelementptr inbounds i8, ptr %slot, i64 8
+  %cnt = load i32, ptr %cnt_ptr, align 8
+  %dec = add i32 %cnt, -1
+  store i32 %dec, ptr %cnt_ptr, align 8
+  ret ptr %block
+slow:
+  %p = call ptr @tz.alloc.slow(i64 %size)
+  ret ptr %p
+}

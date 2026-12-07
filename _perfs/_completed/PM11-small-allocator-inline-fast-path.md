@@ -6,10 +6,10 @@
 | 分類 | メモリ・実行速度（小サイズ確保・解放の関数呼び出し・TLS 解決コスト削減） |
 | 優先度 | P2（短命な小バイト配列・共用体ノード・クロージャ環境を多用するプロトコル／AST 処理の確保コストをさらに半減させる） |
 | 規模 | M |
-| 依存 | [PM05](_completed/PM05-small-allocator.md), [F13](../_features/_completed/F13-custom-allocators.md) |
+| 依存 | [PM05](PM05-small-allocator.md), [F13](../../_features/_completed/F13-custom-allocators.md) |
 | 後続 | – |
-| 関連 | [PM02](_completed/PM02-closure-representation.md), [PM06](_completed/PM06-allocation-elimination.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [C18](../_features/C18-small-bytes-and-small-vec.md) |
-| 状態 | todo |
+| 関連 | [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [C18](../../_features/C18-small-bytes-and-small-vec.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装の `--allocator small` 実測と `src/runtime/heap-small.ll` 検査から起票） |
 | 承認 | 不要（公開 ABI・共有ライブラリ境界の解放契約・統計整合性を変えない内部ランタイム IR 改善。既定アロケータ切り替えを伴う場合のみ別途承認） |
 | 改善する劣位 | `src/runtime/heap-small.ll` の `@tz_small_alloc`／`@tz_small_free` が `noinline` であり、512B 以下のフリーリスト hit 時でも毎回関数呼び出しと macOS `_tlv_get_addr` 等の TLS アドレス解決が走る（PM05 で `closure_pipeline` が 1.06× 退行した一因） |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-[PM05](_completed/PM05-small-allocator.md) で導入されたサイズクラスアロケータ（`--allocator small`）について、スレッドローカル・フリーリストに空きスロットがある最頻経路（fast path）の関数呼び出しと冗長な TLS ルックアップを削減し、小サイズ確保・解放のレイテンシを極小化するとともに、PM05 時点で `closure_pipeline` に残っていた僅かな退行（1.06×）の原因を取り除く。
+[PM05](PM05-small-allocator.md) で導入されたサイズクラスアロケータ（`--allocator small`）について、スレッドローカル・フリーリストに空きスロットがある最頻経路（fast path）の関数呼び出しと冗長な TLS ルックアップを削減し、小サイズ確保・解放のレイテンシを極小化するとともに、PM05 時点で `closure_pipeline` に残っていた僅かな退行（1.06×）の原因を取り除く。
 
 ## 現状
 
@@ -49,9 +49,24 @@
 
 ## 受け入れ条件
 
-- [ ] `--allocator small` の定数小サイズ確保でサイズクラス計算が畳み込まれ、fast path が最小命令列に下降する。
-- [ ] マルチスレッド解放・共有ライブラリ独立性・全既存テストが 5 ホストすべてで通過する。
-- [ ] `sh scripts/check-runtime-includes.sh` が通り、hello および標準ベンチマークのバイナリサイズに過度な膨張がない。
+- [x] `--allocator small` の定数小サイズ確保でサイズクラス計算が畳み込まれ、fast path が最小命令列に下降する。
+- [x] マルチスレッド解放・共有ライブラリ独立性・全既存テストが 5 ホストすべてで通過する。
+- [x] `sh scripts/check-runtime-includes.sh` が通り、hello および標準ベンチマークのバイナリサイズに過度な膨張がない。
+
+## 実装結果
+
+- **フリーリスト高速パスの分離とレイアウト改善（`src/runtime/heap-small.c`, `src/runtime/generate_heap.py`, `src/runtime/heap-small.ll`, `src/runtime/heap-small-native.ll`）**:
+  - `struct tz_small_cache` の先頭（オフセット 0）へ `slot[32]` を配置してスロットアドレス計算の `+8` オフセットを除去し、`tz_small_alloc_slow`・`tz_small_free_slow`・`tz_small_flush` へ `cold noinline` を付与した（6 ネイティブターゲットすべてでのアセンブル通過を確認）。
+  - `heap-small-native.ll` へインライン展開可能な `@tz.alloc.fast` と `cold noinline` の `@tz.alloc.slow`（`llvm_traps.rs` で `TrapKind::AllocationFailure` 登録）を追加。定数サイズ `<= 512` ではサイズ上限検査・クラス計算が単一の定数オフセット参照へ畳み込まれ、同一関数内の連続確保では `@llvm.threadlocal.address(@tz_small_tc)` が 1 回へ CSE される。
+- **デッド確保除去・コードサイズ・TZ10/TZ14 安全性との両立（`src/llvm.rs`, `src/llvm_traps.rs`）**:
+  - `-O1`〜`-O3` の `--allocator small` ビルドでのみ非クロージャ確保経路を `@tz.alloc.fast` へ切り替え、クロージャ環境（`@tz.env.*`・`@tz.apply.*`）・ホスト ABI ラッパー・`-O0`/`-Os`/`-Oz`・ライブラリ `emit_with_options` は `@tz.alloc`（`noinline allockind`）を維持した。これにより LLVM の未使用確保除去（`record_sort` および `probe_pair`）と `-O0`/`-Os`/`-Oz` バイナリサイズを損なわず、spawn・待機 `Parallel.*` プログラムでは `llvm_preempt::thread_bound` が `@tz.alloc.fast` を自動で `noinline` 化してスレッド跨ぎ TLS キャッシュを防止する。
+- **実測（macOS arm64、Apple M1 Max、`-O3`、`benchmarks/run-small.mjs --rounds 5`）**:
+  - `tree_transform`: 8.080 ms → **7.252 ms**（**-10.2%**、対 system 0.352×）
+  - `binary_trees`: 11.92 ms → **10.88 ms**（**-8.7%**、対 system 0.414×）
+  - `tokenize`: 6.838 ms → **6.696 ms**（**-2.1%**、対 system 0.575×）
+  - `record_sort`: 25.14 ms → **24.98 ms**（退行なし、対 system 0.292×）
+  - `examples/hello` バイナリサイズ: `-O3` 51,464 B（system 比 +816 B）、`-Oz` 51,560 B（system 比 +464 B、fast path 非展開）、`-O0` 53,144 B（system 比 +448 B）。
+  - ARM64 逆アセンブル（`build_tree`）および `tests/small_allocator.mjs` の `cse_three` で定数オフセットロード・`cold` フォールバック・TLS 解決の 1 回化を確認。
 
 ## 対象外
 

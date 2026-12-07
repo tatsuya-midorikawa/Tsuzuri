@@ -62,8 +62,8 @@ struct tz_small_slot {
 };
 
 struct tz_small_cache {
-    struct tz_small_cache *next;
     struct tz_small_slot slot[TZ_SMALL_CLASSES];
+    struct tz_small_cache *next;
 };
 
 /* One class of the central state. Padded so that two classes never share a cache line. */
@@ -207,7 +207,7 @@ static struct tz_small_cache *tz_small_cache_new(void) {
     return cache;
 }
 
-__attribute__((noinline)) static void *tz_small_alloc_slow(tz_small_usize size) {
+__attribute__((noinline, cold)) static void *tz_small_alloc_slow(tz_small_usize size) {
     tz_small_u32 class_index = tz_small_class_of(size);
     struct tz_small_cache *cache = tz_small_tc ? tz_small_tc : tz_small_cache_new();
     void *chain = cache ? tz_small_take(class_index) : 0;
@@ -219,7 +219,7 @@ __attribute__((noinline)) static void *tz_small_alloc_slow(tz_small_usize size) 
 }
 
 /* Gives the newest `batch` blocks of a cache that holds more than 2 * batch of them to the central stack. */
-__attribute__((noinline)) static void tz_small_flush(struct tz_small_slot *slot, tz_small_u32 class_index) {
+__attribute__((noinline, cold)) static void tz_small_flush(struct tz_small_slot *slot, tz_small_u32 class_index) {
     struct tz_small_class *state = &tz_small_shared->classes[class_index];
     if (!tz_small_try_lock(state)) return;
     tz_small_u32 batch = slot->limit / 2;
@@ -235,7 +235,7 @@ __attribute__((noinline)) static void tz_small_flush(struct tz_small_slot *slot,
     tz_small_unlock(state);
 }
 
-__attribute__((noinline)) static void tz_small_free_slow(void *pointer, tz_small_u32 class_index) {
+__attribute__((noinline, cold)) static void tz_small_free_slow(void *pointer, tz_small_u32 class_index) {
     struct tz_small_cache *cache = tz_small_cache_new();
     if (!cache) return;
     struct tz_small_slot *slot = &cache->slot[class_index];

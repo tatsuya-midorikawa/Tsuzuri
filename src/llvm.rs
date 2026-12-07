@@ -1244,7 +1244,7 @@ pub fn emit_with_options(
     module: &CheckedModule,
     options: EmitOptions,
 ) -> Result<String, Diagnostic> {
-    emit_finished(module, options, Finish::default()).map(|(ir, _)| ir)
+    emit_finished_inner(module, options, Finish::default(), false).map(|(ir, _)| ir)
 }
 
 /// [`emit_with_options`] for the driver, with what `finish` asks, and the names of the text.
@@ -1252,6 +1252,15 @@ pub(crate) fn emit_finished(
     module: &CheckedModule,
     options: EmitOptions,
     finish: Finish,
+) -> Result<(String, Option<crate::runtime_cache::RuntimeSymbols>), Diagnostic> {
+    emit_finished_inner(module, options, finish, !finish.suppress_closure_inlining)
+}
+
+fn emit_finished_inner(
+    module: &CheckedModule,
+    options: EmitOptions,
+    finish: Finish,
+    inline_small_allocator: bool,
 ) -> Result<(String, Option<crate::runtime_cache::RuntimeSymbols>), Diagnostic> {
     let tests = runner_selection(module, options.entry);
     emit_program_tracked(
@@ -1266,6 +1275,7 @@ pub(crate) fn emit_finished(
             wasm_simd128: options.wasm_simd128,
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
+            inline_small_allocator,
             notes: finish.notes,
             ..Instrumentation::default()
         },
@@ -1366,6 +1376,7 @@ pub(crate) fn emit_with_trap_info_finished(
             allocator: options.allocator,
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
+            inline_small_allocator: !finish.suppress_closure_inlining,
             notes: finish.notes,
             ..Instrumentation::default()
         },
@@ -1448,6 +1459,7 @@ pub(crate) fn emit_with_debug_info_finished(
             allocator: options.allocator,
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
+            inline_small_allocator: !finish.suppress_closure_inlining,
             notes: finish.notes,
             ..Instrumentation::default()
         },
@@ -1532,6 +1544,7 @@ pub(crate) fn emit_native_sections_with_inlining(
             executable_roots: options.entry == Entry::Console,
             normalize_names: options.entry == Entry::Console,
             suppress_closure_inlining,
+            inline_small_allocator: !suppress_closure_inlining,
             ..Instrumentation::default()
         },
         concurrency,
@@ -1649,6 +1662,7 @@ fn emit_native_inner(
             executable_roots,
             normalize_names: executable_roots,
             suppress_closure_inlining,
+            inline_small_allocator: !suppress_closure_inlining,
             ..Instrumentation::default()
         },
     )?;
@@ -1874,6 +1888,38 @@ fn counted_base(heap: &str) -> String {
         .replace("@tz.realloc(", "@tz.realloc.base(")
 }
 
+/// PM11: for `-O1`..`-O3` `--allocator small` builds, rewrites `@tz.alloc(` calls in non-closure
+/// functions to the inlineable free-list fast path `@tz.alloc.fast(`. Closure adapters (`@tz.env.*`,
+/// `@tz.apply.*`), allocator helpers, and host ABI wrappers stay on `@tz.alloc(` so LLVM's
+/// `allockind("alloc,uninitialized")` dead-allocation elimination keeps removing unused temporary
+/// closure environments.
+fn inline_small_alloc_fast_paths(ir: &mut String) {
+    let mut out = String::with_capacity(ir.len() + 256);
+    let mut eligible = false;
+    let mut changed = false;
+    for line in ir.split_inclusive('\n') {
+        if line.starts_with("define ") {
+            eligible = !line.contains("@tz.alloc(")
+                && !line.contains("@tz.alloc.fast(")
+                && !line.contains("@tz.alloc.slow(")
+                && !line.contains("@tz.calloc(")
+                && !line.contains("@tz.env.")
+                && !line.contains("@tz.apply.")
+                && !line.contains("@tsuzuri_alloc(")
+                && !line.contains("@tz.abi.alloc(");
+            out.push_str(line);
+        } else if eligible && line.contains(" ptr @tz.alloc(") {
+            changed = true;
+            out.push_str(&line.replace(" ptr @tz.alloc(", " ptr @tz.alloc.fast("));
+        } else {
+            out.push_str(line);
+        }
+    }
+    if changed {
+        *ir = out;
+    }
+}
+
 /// On-demand `@tz.calloc(i64 %size)` runtime helper (PR13): uses libc `calloc(1, size)` on native
 /// system/counting/large-small allocations so OS lazy zero pages avoid eager user-space zeroing,
 /// and `@tz.alloc` + `@llvm.memset` for small slabs, `--allocator host`, `--trap-mode return`,
@@ -2084,6 +2130,7 @@ pub(crate) fn emit_wasm_build(
             executable_roots,
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
+            inline_small_allocator: false,
             notes,
         },
     )?;
@@ -2409,6 +2456,9 @@ struct Instrumentation<'a> {
     normalize_names: bool,
     /// Omit closure/lambda `alwaysinline` directly during emission (`-O0` / `-Os` / `-Oz`, PB10).
     suppress_closure_inlining: bool,
+    /// PM11: route non-closure `--allocator small` allocations through the inlineable free-list
+    /// fast path `@tz.alloc.fast` at `-O1`..`-O3` (off at `-O0`/`-Os`/`-Oz` and library `emit`).
+    inline_small_allocator: bool,
     /// The notes of a WebAssembly build that open the text (PB22).
     notes: WasmNotes,
 }
@@ -4361,6 +4411,14 @@ go:\n\
             Allocator::Small => {
                 output.push_str(include_str!("runtime/heap-small.ll"));
                 output.push_str(include_str!("runtime/heap-small-native.ll"));
+                if instrumentation.inline_small_allocator {
+                    if let Some(sec) = sections_out.as_deref_mut() {
+                        for part in sec.iter_mut() {
+                            inline_small_alloc_fast_paths(part);
+                        }
+                    }
+                    inline_small_alloc_fast_paths(&mut output);
+                }
             }
             Allocator::Counting => {
                 // The threads wrappers above already call the unlocked heap; they are the base.

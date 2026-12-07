@@ -178,6 +178,7 @@ fn runtime_kind(function: &str) -> TrapKind {
     } else if matches!(
         function,
         "@tz.alloc"
+            | "@tz.alloc.slow"
             | "@tz.calloc"
             | "@tz.realloc"
             | "@tz.alloc.base"

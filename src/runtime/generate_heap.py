@@ -19,7 +19,7 @@ shared_functions = ["tz_small_stats"]
 shared_globals = ["tz_small_shared"]
 # libc, and the intrinsics that the C builtins become.
 allowed_declarations = {"malloc", "realloc", "free"}
-kept_attributes = ("noinline", "nounwind")
+kept_attributes = ("cold", "noinline", "nounwind")
 
 result = subprocess.run(
     [clang, "--target=x86_64-unknown-linux-gnu", "-std=c11", "-O1", "-ffreestanding", "-fno-builtin",
