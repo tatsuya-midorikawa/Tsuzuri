@@ -172,6 +172,8 @@ const MODULES: &[(&str, Kind)] = &[
     ("Seq", subject(&["Seq"])),
     ("Set", subject(&["Set"])),
     ("Slice", subject(&["Axis", "Sel"])),
+    ("SmallBytes", subject(&["SmallBytes"])),
+    ("SmallVec", subject(&["SmallVec"])),
     ("String", text(&["string", "[string]"], &["text", "parts"])),
     // A concurrent map is a resource that tzroutines share, like Mutex: the map comes first.
     ("SyncMap", Exempt(HANDLE)),

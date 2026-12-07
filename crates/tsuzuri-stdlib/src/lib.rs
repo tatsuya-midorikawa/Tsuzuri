@@ -61,6 +61,11 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("std/Result.tc", include_str!("../../../std/Result.tc")),
     ("std/Seq.tz", include_str!("../../../std/Seq.tz")),
     ("std/Set.tz", include_str!("../../../std/Set.tz")),
+    (
+        "std/SmallBytes.tz",
+        include_str!("../../../std/SmallBytes.tz"),
+    ),
+    ("std/SmallVec.tz", include_str!("../../../std/SmallVec.tz")),
     ("std/String.tz", include_str!("../../../std/String.tz")),
     ("std/Test.tz", include_str!("../../../std/Test.tz")),
     ("std/Time.tz", include_str!("../../../std/Time.tz")),
@@ -169,6 +174,8 @@ pub const RESERVED_MODULES: &[&str] = &[
     "HashMap",
     "HashSet",
     "PriorityQueue",
+    "SmallBytes",
+    "SmallVec",
     "Seq",
     "Test",
     "Gpu",
@@ -289,6 +296,8 @@ pub fn opaque_record(name: &str) -> bool {
             | "HashSet.HashSet"
             | "PriorityQueue.PriorityQueue"
             | "PriorityQueue.Entry"
+            | "SmallBytes.SmallBytes"
+            | "SmallVec.SmallVec"
             | "Seq.Seq"
             | "Gpu.Device"
             | "Gpu.Buffer"
