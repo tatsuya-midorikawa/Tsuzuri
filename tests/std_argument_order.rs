@@ -152,6 +152,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("Parallel", SingleArgument),
     ("Path", subject(&["string"])),
     ("Polynomial", subject(&["Tensor.View", "Tensor", "[]"])),
+    ("PriorityQueue", subject(&["PriorityQueue"])),
     ("Process", Exempt(HANDLE)),
     ("Random", subject(&["Pcg", "Pcg64", "SeedSequence"])),
     (

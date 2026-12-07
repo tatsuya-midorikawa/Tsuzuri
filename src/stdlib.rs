@@ -65,6 +65,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "PriorityQueue",
+        names: &["PriorityQueue"],
+        aliases: &[],
+        uses: &[],
+    },
+    OptIn {
         module: "Regex",
         names: &["Regex", "RegexText"],
         aliases: &[],
