@@ -210,8 +210,10 @@ function host(project) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static int64_t live;
 void *tracked_alloc(uint64_t size) { uint64_t *header = malloc(size + 16); if (!header) abort(); header[0] = size; live += (int64_t)size; return header + 2; }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) { if (pointer) { uint64_t *header = (uint64_t *)pointer - 2; live -= (int64_t)header[0]; free(header); } }
 void *tracked_realloc(void *pointer, uint64_t size) {
   if (!pointer) return size ? tracked_alloc(size) : NULL;
@@ -248,7 +250,7 @@ function build(name, optimization) {
   const ir = join(project.path, "module.ll");
   cli(["build", project.path, "--emit", "llvm", "-o", ir]);
   const tracked = join(project.path, "tracked.ll");
-  writeFileSync(tracked, readFileSync(ir, "utf8").replaceAll("@malloc(", "@tracked_alloc(").replaceAll("@free(", "@tracked_free(").replaceAll("@realloc(", "@tracked_realloc("));
+  writeFileSync(tracked, readFileSync(ir, "utf8").replaceAll("@malloc(", "@tracked_alloc(").replaceAll("@calloc(", "@tracked_calloc(").replaceAll("@free(", "@tracked_free(").replaceAll("@realloc(", "@tracked_realloc("));
   const hostPath = join(project.path, "host.c");
   writeFileSync(hostPath, host(project));
   const program = join(project.path, `host-${optimization}`);

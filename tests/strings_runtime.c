@@ -214,6 +214,7 @@ void runtime_trap_case(unsigned index) {
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static uint64_t live;
 
@@ -226,6 +227,7 @@ void *tracked_alloc(uint64_t size) {
     return p + 2;
 }
 
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *p = (uint64_t *)value - 2;

@@ -33,7 +33,7 @@ try {
   execute(compiler, ["build", fixture, "--emit", "header", "-o", join(root, "tz-user-drop.h")]);
   const irPath = join(root, "user_drop.ll");
   execute(compiler, ["build", fixture, "--emit", "llvm", "-o", irPath]);
-  const ir = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+  const ir = readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   writeFileSync(irPath, ir);
   // The tzroutine runtime, when the IR calls it (Parallel, Mutex, DataChannel or a tzroutine).
   const scheduler = /@tsuzuri_(tz|channel)_/.test(ir) ? ["src/runtime/tzroutine.c"] : [];

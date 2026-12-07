@@ -5486,7 +5486,7 @@ function run(name, suite) {
     suite.inspect?.(sourceIr, readFileSync(headerPath, "utf8"));
     // The host allocator's IR calls only tsuzuri_host_*, so nothing is renamed.
     if (hostAllocator) assert.ok(!/@(malloc|free|realloc)\(/.test(sourceIr), `${name}: the host allocator replaces the C library`);
-    let trackedIr = hostAllocator ? sourceIr : sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
+    let trackedIr = hostAllocator ? sourceIr : sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
     if (sanitizerKind) trackedIr = trackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, ` nounwind sanitize_${sanitizerKind}`);
     writeFileSync(ir, trackedIr);
     const traps = suite.traps ?? [];
@@ -5503,6 +5503,7 @@ function run(name, suite) {
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include "tz-${name}.h"
 static _Atomic uint64_t live;
 ${smallAllocator && sourceIr.includes("@tz_small_stats(") ? `void tz_small_stats(uint64_t *out);
@@ -5521,6 +5522,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return p + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *value) {
     if (!value) return;
     uint64_t *p = (uint64_t *)value - 2;

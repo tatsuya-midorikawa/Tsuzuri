@@ -28,6 +28,7 @@ fn host_buffers_and_records_roundtrip_on_native_and_wasm() {
     fs::write(
         &native_ir,
         ir.replace("@malloc", "@tracked_alloc")
+            .replace("@calloc", "@tracked_calloc")
             .replace("@free", "@tracked_free"),
     )
     .unwrap();
@@ -48,6 +49,7 @@ void *tracked_alloc(uint64_t size) {
     ++allocations;
     return memory + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *memory = (uint64_t *)pointer - 2;

@@ -2519,7 +2519,7 @@ def main :: unit -> i32 = \\() ->
   tracked(optimizations[0]);
   const irPath = join(root, "tracked.ll");
   execute(compiler, ["build", join(root, "project-tracked"), "--emit", "llvm", "-o", irPath]);
-  writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
+  writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   const harness = join(root, "tracked-host.c");
   writeFileSync(harness, `#include <assert.h>
 #include <stdint.h>
@@ -2536,6 +2536,7 @@ void *tracked_alloc(uint64_t size) {
     live += size;
     return value + 2;
 }
+void *tracked_calloc(uint64_t count, uint64_t size) { uint64_t total = count * size; void *p = tracked_alloc(total); if (p) memset(p, 0, (size_t)total); return p; }
 void tracked_free(void *pointer) {
     if (!pointer) return;
     uint64_t *value = (uint64_t *)pointer - 2;
