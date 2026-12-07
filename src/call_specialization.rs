@@ -400,6 +400,8 @@ pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
             | Builtin::IntWrappingSub
             | Builtin::IntWrappingMul
             | Builtin::IntWrappingNeg
+            | Builtin::BoolLikely
+            | Builtin::BoolUnlikely
     ) && arguments.len() == function.parameters.len()
         && arguments.iter().zip(&function.parameters).all(|(argument, parameter)| {
             matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id)

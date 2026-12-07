@@ -1685,3 +1685,26 @@ fn const_def_mutation_and_builtin_negative_cases() {
     .unwrap_err();
     assert_eq!(shadowed_err.code, "E1026", "{shadowed_err:?}");
 }
+
+#[test]
+fn bool_likely_and_unlikely_evaluate_as_identity_in_const() {
+    let module = analyze(
+        "const A: bool = Bool.likely true\n\
+         const B: bool = Bool.likely false\n\
+         const C: bool = Bool.unlikely true\n\
+         const D: bool = Bool.unlikely false\n\
+         const E: bool = true |> Bool.unlikely\n\
+         const F: bool = false |> Bool.likely\n\
+         const def check_hint :: bool -> bool = \\b -> Bool.likely b && Bool.unlikely (not b)\n\
+         const G: bool = check_hint true\n\
+         const H: i64 = if A && not B && C && not D && E && not F && not G then 42 else 0\n\
+         H\n",
+    )
+    .unwrap();
+    let entry = &module.functions[module.entry.unwrap()];
+    let result = match &entry.body.kind {
+        TypedExprKind::Block { result, .. } => &result.kind,
+        other => other,
+    };
+    assert!(matches!(result, TypedExprKind::Int(42)), "{result:?}");
+}

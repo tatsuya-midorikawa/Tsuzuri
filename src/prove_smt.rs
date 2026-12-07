@@ -785,6 +785,9 @@ impl<'a> Translator<'a> {
                     (Builtin::Not, [Value::Bool(value)]) => {
                         Ok(Value::Bool(self.boolean(format!("(not {value})"), span)?))
                     }
+                    (Builtin::BoolLikely | Builtin::BoolUnlikely, [Value::Bool(value)]) => {
+                        Ok(Value::Bool(value.clone()))
+                    }
                     (
                         Builtin::IntMin | Builtin::IntMax,
                         [Value::Bits(a, width), Value::Bits(b, _)],

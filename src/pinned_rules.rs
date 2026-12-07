@@ -418,6 +418,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::OwnedFunction
         | Builtin::OwnedCall
         | Builtin::Not
+        | Builtin::BoolLikely
+        | Builtin::BoolUnlikely
         | Builtin::Ignore
         | Builtin::ArenaNextId
         | Builtin::BenchNow

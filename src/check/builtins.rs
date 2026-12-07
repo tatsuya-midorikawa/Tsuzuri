@@ -416,6 +416,8 @@ impl Builtin {
         Self::OwnedFunction,
         Self::OwnedCall,
         Self::Not,
+        Self::BoolLikely,
+        Self::BoolUnlikely,
         Self::Ignore,
         Self::ArenaNextId,
         Self::BenchNow,
@@ -940,6 +942,8 @@ impl Builtin {
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
             Self::Not => "not",
+            Self::BoolLikely => "Bool.likely",
+            Self::BoolUnlikely => "Bool.unlikely",
             Self::Ignore => "ignore",
             Self::ArenaNextId => "Arena.__next_id",
             Self::RoutineScope => "Routine.scope",
@@ -2822,7 +2826,9 @@ impl Builtin {
                     ),
                 }
             }
-            Self::Not => (vec![Concrete(Type::Bool)], Concrete(Type::Bool), Vec::new()),
+            Self::Not | Self::BoolLikely | Self::BoolUnlikely => {
+                (vec![Concrete(Type::Bool)], Concrete(Type::Bool), Vec::new())
+            }
             Self::OwnedFunction | Self::OwnedCall => {
                 let run = BuiltinType::Function(vec![a()], Box::new(Var("b")));
                 let owned = BuiltinType::Std {

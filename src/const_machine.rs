@@ -2075,6 +2075,13 @@ impl<'a> Run<'a, '_> {
             };
             return Ok(Value::leaf(TypedExprKind::Bool(!value), template));
         }
+        if matches!(instance.builtin, BoolLikely | BoolUnlikely) {
+            let [operand] = <[Value; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let TypedExprKind::Bool(value) = operand.expr.kind else {
+                return Err(unsupported(span));
+            };
+            return Ok(Value::leaf(TypedExprKind::Bool(value), template));
+        }
         let Some(&Type::Integer(bits, is_signed)) = instance.types.first() else {
             return Err(unsupported(span));
         };
