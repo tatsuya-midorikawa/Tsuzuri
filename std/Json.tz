@@ -19,40 +19,36 @@ fn is_space byte = byte == 32ubyte || byte == 10ubyte || byte == 13ubyte || byte
 private def is_digit :: own ubyte -> bool
 fn is_digit byte = byte >= 48ubyte && byte <= 57ubyte
 
-private def skip_space :: ref utf8string -> own i64 -> i64
-fn skip_space text start =
+private def skip_space :: ref [ubyte] -> own i64 -> i64
+fn skip_space input start =
 	let mut index = start
-	let mut scanning = true
-	while scanning do
-		if index < text.length && is_space text[index] then index = index + 1 else scanning = false
+	while index < input.length && is_space input[index] do index = index + 1
 	index
 
-private def digits_end :: ref utf8string -> own i64 -> i64
-fn digits_end text start =
+private def digits_end :: ref [ubyte] -> own i64 -> i64
+fn digits_end input start =
 	let mut index = start
-	let mut scanning = true
-	while scanning do
-		if index < text.length && is_digit text[index] then index = index + 1 else scanning = false
+	while index < input.length && is_digit input[index] do index = index + 1
 	index
 
 /// The end of the number that starts at `start`, or the first byte that breaks the number grammar.
-private def scan_number :: ref utf8string -> own i64 -> Result<i64, Error>
-fn scan_number text start =
-	let length = text.length
+private def scan_number :: ref [ubyte] -> own i64 -> Result<i64, Error>
+fn scan_number input start =
+	let length = input.length
 	let mut index = start
 	let mut bad = -1
-	if index < length && text[index] == 45ubyte then index = index + 1
-	if index < length && text[index] == 48ubyte then index = index + 1
-	elif index < length && is_digit text[index] then index = digits_end text index
+	if index < length && input[index] == 45ubyte then index = index + 1
+	if index < length && input[index] == 48ubyte then index = index + 1
+	elif index < length && is_digit input[index] then index = digits_end input index
 	else bad = index
-	if bad < 0 && index < length && text[index] == 46ubyte then
+	if bad < 0 && index < length && input[index] == 46ubyte then
 		let first = index + 1
-		index = digits_end text first
+		index = digits_end input first
 		if index == first then bad = first
-	if bad < 0 && index < length && (text[index] == 101ubyte || text[index] == 69ubyte) then
+	if bad < 0 && index < length && (input[index] == 101ubyte || input[index] == 69ubyte) then
 		let mut first = index + 1
-		if first < length && (text[first] == 43ubyte || text[first] == 45ubyte) then first = first + 1
-		index = digits_end text first
+		if first < length && (input[first] == 43ubyte || input[first] == 45ubyte) then first = first + 1
+		index = digits_end input first
 		if index == first then bad = first
 	if bad < 0 then Result.Ok index
 	elif bad >= length then Result.Error (failure UnexpectedEnd length)
@@ -76,9 +72,10 @@ fn escape_unit byte =
 	else -1
 
 /// The string whose opening quote is at `start` with its escapes resolved, and the offset after its closing quote.
-private def parse_string :: ref utf8string -> own i64 -> Result<(string * i64), Error>
-fn parse_string text start =
-	let length = text.length
+/// `input` holds the bytes of a `utf8string`, so a byte from 0x80 starts a well-formed sequence.
+private def parse_string :: ref [ubyte] -> own i64 -> Result<(string * i64), Error>
+fn parse_string input start =
+	let length = input.length
 	let mut units = Vec.empty()
 	let mut index = start + 1
 	let mut problem = Maybe.None
@@ -88,7 +85,7 @@ fn parse_string text start =
 			problem = Maybe.Some (failure UnexpectedEnd length)
 			open = false
 		else
-			let byte = text[index]
+			let byte = input[index]
 			if byte == 34ubyte then
 				index = index + 1
 				open = false
@@ -96,11 +93,11 @@ fn parse_string text start =
 				if index + 1 >= length then
 					problem = Maybe.Some (failure UnexpectedEnd length)
 					open = false
-				elif text[index + 1] == 117ubyte then
+				elif input[index + 1] == 117ubyte then
 					let mut unit = 0
 					let mut digit = index + 2
-					while digit < index + 6 && digit < length && hex_value text[digit] >= 0 do
-						unit = unit * 16 + hex_value text[digit]
+					while digit < index + 6 && digit < length && hex_value input[digit] >= 0 do
+						unit = unit * 16 + hex_value input[digit]
 						digit = digit + 1
 					if digit == index + 6 then
 						units = Vec.push_owned (unit as i16u) units
@@ -112,7 +109,7 @@ fn parse_string text start =
 						problem = Maybe.Some (failure InvalidEscape digit)
 						open = false
 				else
-					let unit = escape_unit text[index + 1]
+					let unit = escape_unit input[index + 1]
 					if unit < 0 then
 						problem = Maybe.Some (failure InvalidEscape (index + 1))
 						open = false
@@ -126,15 +123,15 @@ fn parse_string text start =
 				units = Vec.push_owned (byte as i16u) units
 				index = index + 1
 			elif byte < 224ubyte then
-				let point = ((byte as i64) &&& 31) <<< 6 ||| ((text[index + 1] as i64) &&& 63)
+				let point = ((byte as i64) &&& 31) <<< 6 ||| ((input[index + 1] as i64) &&& 63)
 				units = Vec.push_owned (point as i16u) units
 				index = index + 2
 			elif byte < 240ubyte then
-				let point = ((byte as i64) &&& 15) <<< 12 ||| ((text[index + 1] as i64) &&& 63) <<< 6 ||| ((text[index + 2] as i64) &&& 63)
+				let point = ((byte as i64) &&& 15) <<< 12 ||| ((input[index + 1] as i64) &&& 63) <<< 6 ||| ((input[index + 2] as i64) &&& 63)
 				units = Vec.push_owned (point as i16u) units
 				index = index + 3
 			else
-				let point = ((byte as i64) &&& 7) <<< 18 ||| ((text[index + 1] as i64) &&& 63) <<< 12 ||| ((text[index + 2] as i64) &&& 63) <<< 6 ||| ((text[index + 3] as i64) &&& 63)
+				let point = ((byte as i64) &&& 7) <<< 18 ||| ((input[index + 1] as i64) &&& 63) <<< 12 ||| ((input[index + 2] as i64) &&& 63) <<< 6 ||| ((input[index + 3] as i64) &&& 63)
 				let above = point - 65536
 				units = Vec.push_owned ((56320 + (above &&& 1023)) as i16u) (Vec.push_owned ((55296 + (above >>> 10)) as i16u) units)
 				index = index + 4
@@ -142,45 +139,94 @@ fn parse_string text start =
 	| Maybe.Some error -> Result.Error error
 	| Maybe.None -> Result.Ok (String.from_code_units (Vec.to_array units), index)
 
-/// `word` when the input spells it at `start`; it ends at the first byte that differs.
-private def keyword :: ref utf8string -> own i64 -> own utf8string -> own Value -> Result<(Value * i64), Error>
-fn keyword text start word value =
+/// The end of `word` when the input spells it at `start`; it ends at the first byte that differs.
+private def keyword :: ref [ubyte] -> own i64 -> ref utf8string -> Result<i64, Error>
+fn keyword input start word =
 	let mut index = 0
-	let mut scanning = true
-	while scanning do
-		if index < word.length && start + index < text.length && text[start + index] == word[index] then index = index + 1 else scanning = false
-	if index == word.length then Result.Ok (value, start + index)
-	elif start + index >= text.length then Result.Error (failure UnexpectedEnd text.length)
+	while index < word.length && start + index < input.length && input[start + index] == word[index] do index = index + 1
+	if index == word.length then Result.Ok (start + index)
+	elif start + index >= input.length then Result.Error (failure UnexpectedEnd input.length)
 	else Result.Error (failure Syntax (start + index))
 
-/// The member index of the first key that repeats an earlier key of the object, or -1.
+/// `value` and the end of the literal that `keyword` read.
+private def literal_value :: own Result<i64, Error> -> own Value -> Result<(Value * i64), Error>
+fn literal_value word value =
+	match word with
+	| Result.Ok next -> Result.Ok (value, next)
+	| Result.Error error -> Result.Error error
+
+/// Whether members `left` and `right` have the same key.
+private def same_key :: ref Vec<(string * Value)> -> own i64 -> own i64 -> bool
+fn same_key members left right =
+	match members[left] with
+	| (key, _) ->
+		match members[right] with
+		| (other, _) -> key == other
+
+/// Whether the key of member `left` comes before the key of member `right` in the order of `key_order`: shorter keys
+/// first, and keys of one length by their code units.
+private def key_less :: ref Vec<(string * Value)> -> own i64 -> own i64 -> bool
+fn key_less members left right =
+	match members[left] with
+	| (key, _) ->
+		match members[right] with
+		| (other, _) ->
+			if key.length != other.length then key.length < other.length
+			else
+				let mut index = 0
+				while index < key.length && key[index] == other[index] do index = index + 1
+				index < key.length && (key[index] as i64) < (other[index] as i64)
+
+/// The member indices sorted by key, stably, so that equal keys are adjacent and in document order: a bottom-up merge
+/// sort into two arrays, with no closure.
+private def key_order :: ref Vec<(string * Value)> -> [i64]
+fn key_order members =
+	let count = Vec.length members
+	let mut source = new [i64](count, \index -> index)
+	let mut target = new [i64](count, \_index -> 0)
+	let mut width = 1
+	while width < count do
+		let mut left = 0
+		while left < count do
+			let middle = if left + width < count then left + width else count
+			let right = if middle + width < count then middle + width else count
+			let mut first = left
+			let mut second = middle
+			let mut index = left
+			while index < right do
+				if second < right && (first >= middle || key_less members source[second] source[first]) then
+					target[index] = source[second]
+					second = second + 1
+				else
+					target[index] = source[first]
+					first = first + 1
+				index = index + 1
+			left = right
+		let sorted = target
+		target = source
+		source = sorted
+		width = width * 2
+	source
+
+/// The member index of the first key that repeats an earlier key of the object, or -1. Up to 16 members compare
+/// each key with the earlier ones; more sort the member indices by key, so that the check takes O(k log k)
+/// comparisons and copies no key.
 private def first_duplicate :: ref Vec<(string * Value)> -> i64
 fn first_duplicate members =
 	let count = Vec.length members
 	let mut found = -1
-	if count <= 32 then
+	if count <= 16 then
 		let mut index = 1
 		while found < 0 && index < count do
 			let mut earlier = 0
 			while found < 0 && earlier < index do
-				match members[index] with
-				| (key, _) ->
-					match members[earlier] with
-					| (other, _) -> if key == other then found = index
+				if same_key members earlier index then found = index
 				earlier = earlier + 1
 			index = index + 1
 	else
-		let mut keys = Vec.with_capacity count
-		for index in 0 ..= (count - 1) do
-			match members[index] with
-			| (key, _) -> keys = Vec.push_owned (clone_string key, index) keys
-		let mut sorted = Vec.to_array keys
-		Array.sort_in_place (ref mut sorted)
-		for index in 1 ..= (count - 1) do
-			match sorted[index] with
-			| (key, position) ->
-				match sorted[index - 1] with
-				| (other, _) -> if key == other && (found < 0 || position < found) then found = position
+		let order = key_order members
+		for index in 1 ..< count do
+			if (found < 0 || order[index] < found) && same_key members order[index - 1] order[index] then found = order[index]
 	found
 
 private def repeated :: ref Vec<(string * Value)> -> own i64 -> own i64 -> Maybe<Error>
@@ -188,12 +234,30 @@ fn repeated members duplicate offset =
 	match members[duplicate] with
 	| (key, _) -> Maybe.Some (failure (DuplicateKey (clone_string key)) offset)
 
-/// The error of an object: the earlier of a repeated key among `members` and `problem`.
-private def object_failure :: ref Vec<(string * Value)> -> ref Vec<i64> -> own Maybe<Error> -> Maybe<Error>
-fn object_failure members offsets problem =
+/// The offset of the opening quote of the key of member `member` of the object whose `{` is at `start`. The members
+/// before it parsed, so reading them again cannot fail; only an object with a repeated key reads them again.
+private def key_offset :: ref [ubyte] -> own i64 -> own i64 -> i64
+fn key_offset input start member =
+	let mut reader = SliceReader { position: start + 1, depth: 1, objects: 1i64u, deeper: 0i64u, state: 4 }
+	let mut seen = 0
+	let mut offset = -1
+	while offset < 0 do
+		match step input (ref mut reader) with
+		| Result.Ok (KeyToken token) ->
+			if seen == member then offset = token.start - 1
+			else
+				ignore (colon input (ref mut reader))
+				ignore (skip_value input (ref mut reader))
+				seen = seen + 1
+		| _ -> unreachable ()
+	offset
+
+/// The error of the object whose `{` is at `start`: the earlier of a repeated key among `members` and `problem`.
+private def object_failure :: ref [ubyte] -> own i64 -> ref Vec<(string * Value)> -> own Maybe<Error> -> Maybe<Error>
+fn object_failure input start members problem =
 	let duplicate = first_duplicate members
 	if duplicate < 0 then problem else
-		let offset = offsets[duplicate]
+		let offset = key_offset input start duplicate
 		match problem with
 		| Maybe.Some error -> if offset < error.offset then repeated members duplicate offset else Maybe.Some error
 		| Maybe.None -> repeated members duplicate offset
@@ -204,49 +268,49 @@ fn replace_last members value =
 	| (rest, Maybe.Some (key, _)) -> Vec.push_owned (key, value) rest
 	| (rest, Maybe.None) -> rest
 
-private def rec parse_value :: ref utf8string -> own i64 -> own i64 -> Result<(Value * i64), Error>
-private def and parse_items :: ref utf8string -> own i64 -> own i64 -> Result<(Value * i64), Error>
-private def and parse_object :: ref utf8string -> own i64 -> own i64 -> Result<(Value * i64), Error>
-fn rec parse_value text start depth =
-	if start >= text.length then Result.Error (failure UnexpectedEnd text.length) else
-		let byte = text[start]
-		if byte == 123ubyte then parse_object text start depth
-		elif byte == 91ubyte then parse_items text start depth
+private def rec parse_value :: ref [ubyte] -> own i64 -> own i64 -> Result<(Value * i64), Error>
+private def and parse_items :: ref [ubyte] -> own i64 -> own i64 -> Result<(Value * i64), Error>
+private def and parse_object :: ref [ubyte] -> own i64 -> own i64 -> Result<(Value * i64), Error>
+fn rec parse_value input start depth =
+	if start >= input.length then Result.Error (failure UnexpectedEnd input.length) else
+		let byte = input[start]
+		if byte == 123ubyte then parse_object input start depth
+		elif byte == 91ubyte then parse_items input start depth
 		elif byte == 34ubyte then
-			match parse_string text start with
+			match parse_string input start with
 			| Result.Ok (content, next) -> Result.Ok (Text content, next)
 			| Result.Error error -> Result.Error error
-		elif byte == 116ubyte then keyword text start u8"true" (Bool true)
-		elif byte == 102ubyte then keyword text start u8"false" (Bool false)
-		elif byte == 110ubyte then keyword text start u8"null" Null
+		elif byte == 116ubyte then literal_value (keyword input start (ref u8"true")) (Bool true)
+		elif byte == 102ubyte then literal_value (keyword input start (ref u8"false")) (Bool false)
+		elif byte == 110ubyte then literal_value (keyword input start (ref u8"null")) Null
 		elif byte == 45ubyte || is_digit byte then
-			match scan_number text start with
-			| Result.Ok finish -> Result.Ok (Number (Numeral { text: Maybe.get (Utf8String.slice start finish text) }), finish)
+			match scan_number input start with
+			| Result.Ok finish -> Result.Ok (Number (Numeral { text: Maybe.get (Utf8String.from_slice (ref input[start ..< finish])) }), finish)
 			| Result.Error error -> Result.Error error
 		else Result.Error (failure Syntax start)
-and parse_items text start depth =
+and parse_items input start depth =
 	if depth >= 128 then Result.Error (failure TooDeep start) else
-		let length = text.length
+		let length = input.length
 		let mut items = Vec.empty()
-		let mut index = skip_space text (start + 1)
+		let mut index = skip_space input (start + 1)
 		let mut problem = Maybe.None
 		let mut open = true
-		if index < length && text[index] == 93ubyte then
+		if index < length && input[index] == 93ubyte then
 			index = index + 1
 			open = false
 		while open do
-			match parse_value text index (depth + 1) with
+			match parse_value input index (depth + 1) with
 			| Result.Error error ->
 				problem = Maybe.Some error
 				open = false
 			| Result.Ok (item, next) ->
 				items = Vec.push_owned item items
-				let separator = skip_space text next
+				let separator = skip_space input next
 				if separator >= length then
 					problem = Maybe.Some (failure UnexpectedEnd length)
 					open = false
-				elif text[separator] == 44ubyte then index = skip_space text (separator + 1)
-				elif text[separator] == 93ubyte then
+				elif input[separator] == 44ubyte then index = skip_space input (separator + 1)
+				elif input[separator] == 93ubyte then
 					index = separator + 1
 					open = false
 				else
@@ -255,58 +319,56 @@ and parse_items text start depth =
 		match problem with
 		| Maybe.Some error -> Result.Error error
 		| Maybe.None -> Result.Ok (Items (Vec.to_array items), index)
-and parse_object text start depth =
+and parse_object input start depth =
 	if depth >= 128 then Result.Error (failure TooDeep start) else
-		let length = text.length
+		let length = input.length
 		let mut members = Vec.empty()
-		let mut offsets = Vec.empty()
-		let mut index = skip_space text (start + 1)
+		let mut index = skip_space input (start + 1)
 		let mut problem = Maybe.None
 		let mut open = true
-		if index < length && text[index] == 125ubyte then
+		if index < length && input[index] == 125ubyte then
 			index = index + 1
 			open = false
 		while open do
 			if index >= length then
 				problem = Maybe.Some (failure UnexpectedEnd length)
 				open = false
-			elif text[index] != 34ubyte then
+			elif input[index] != 34ubyte then
 				problem = Maybe.Some (failure Syntax index)
 				open = false
 			else
-				match parse_string text index with
+				match parse_string input index with
 				| Result.Error error ->
 					problem = Maybe.Some error
 					open = false
 				| Result.Ok (key, after) ->
 					members = Vec.push_owned (key, Null) members
-					offsets = Vec.push_owned index offsets
-					let colon = skip_space text after
+					let colon = skip_space input after
 					if colon >= length then
 						problem = Maybe.Some (failure UnexpectedEnd length)
 						open = false
-					elif text[colon] != 58ubyte then
+					elif input[colon] != 58ubyte then
 						problem = Maybe.Some (failure Syntax colon)
 						open = false
 					else
-						match parse_value text (skip_space text (colon + 1)) (depth + 1) with
+						match parse_value input (skip_space input (colon + 1)) (depth + 1) with
 						| Result.Error error ->
 							problem = Maybe.Some error
 							open = false
 						| Result.Ok (item, next) ->
 							members = replace_last members item
-							let separator = skip_space text next
+							let separator = skip_space input next
 							if separator >= length then
 								problem = Maybe.Some (failure UnexpectedEnd length)
 								open = false
-							elif text[separator] == 44ubyte then index = skip_space text (separator + 1)
-							elif text[separator] == 125ubyte then
+							elif input[separator] == 44ubyte then index = skip_space input (separator + 1)
+							elif input[separator] == 125ubyte then
 								index = separator + 1
 								open = false
 							else
 								problem = Maybe.Some (failure Syntax separator)
 								open = false
-		match object_failure (ref members) (ref offsets) problem with
+		match object_failure input start (ref members) problem with
 		| Maybe.Some error -> Result.Error error
 		| Maybe.None -> Result.Ok (Object (Vec.to_array members), index)
 
@@ -321,17 +383,18 @@ and parse_object text start depth =
 /// ```
 def parse :: ref utf8string -> Result<Value, Error>
 fn parse text =
-	if text.length > 67108864 then Result.Error (failure TooLarge 0) else
-		match parse_value text (skip_space text 0) 0 with
+	let input = Utf8String.as_bytes text
+	if input.length > 67108864 then Result.Error (failure TooLarge 0) else
+		match parse_value input (skip_space input 0) 0 with
 		| Result.Error error -> Result.Error error
 		| Result.Ok (value, next) ->
-			let finish = skip_space text next
-			if finish < text.length then Result.Error (failure Syntax finish) else Result.Ok value
+			let finish = skip_space input next
+			if finish < input.length then Result.Error (failure Syntax finish) else Result.Ok value
 
 private def is_numeral :: ref utf8string -> bool
 fn is_numeral text =
 	if text.length == 0 then false else
-		match scan_number text 0 with
+		match scan_number (Utf8String.as_bytes text) 0 with
 		| Result.Ok finish -> finish == text.length
 		| Result.Error _ -> false
 
@@ -1338,12 +1401,17 @@ fn rec decode_payload value =
 /// for a number they are its lexeme.
 record Lexeme { start: i64, finish: i64, escaped: bool } deriving (Eq)
 
-/// What `next` read. A key is followed by its value; `EndOfInput` repeats once the text is done.
+/// What `next` or `next_token` read. A key is followed by its value; `EndOfInput` repeats once the text is done.
 union Event = ObjectStart | ObjectEnd | ArrayStart | ArrayEnd | KeyToken of Lexeme | TextToken of Lexeme | NumberToken of Lexeme | BoolToken of bool | NullToken | EndOfInput deriving (Eq)
 
-/// The state of a pull parse of one input; every `next` takes the same input again. `keys` holds
-/// the keys of the open objects, from `marks[i]` for the i-th open object.
-record Reader { position: i64, containers: Vec<bool>, keys: Vec<Lexeme>, marks: Vec<i64>, state: i64 }
+/// The state of a pull parse of bytes, which `next_token` and `skip_value` update in place without allocating: the
+/// next byte, the open arrays and objects (one bit each, so 128 fit in `objects` and `deeper`), and what may come
+/// next. Opaque.
+record SliceReader { position: i64, depth: i64, objects: i64u, deeper: i64u, state: i64 }
+
+/// The state of a pull parse of one input; every `next` takes the same input again. `cursor` reads its bytes, and
+/// `keys` holds the keys of the open objects, from `marks[i]` for the i-th open object.
+record Reader { cursor: SliceReader, keys: Vec<Lexeme>, marks: Vec<i64> }
 
 /// A pull parse of `text`: `TooLarge` above 64 MiB, otherwise a reader before the first token.
 ///
@@ -1356,13 +1424,47 @@ record Reader { position: i64, containers: Vec<bool>, keys: Vec<Lexeme>, marks: 
 def reader :: ref utf8string -> Result<Reader, Error>
 fn reader text =
 	if text.length > 67108864 then Result.Error (failure TooLarge 0)
-	else Result.Ok (Reader { position: 0, containers: Vec.empty(), keys: Vec.empty(), marks: Vec.empty(), state: 0 })
+	else Result.Ok (Reader { cursor: SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }, keys: Vec.empty(), marks: Vec.empty() })
+
+/// A pull parse of the bytes `input`, which need not be a `utf8string`: `TooLarge` above 64 MiB, otherwise a reader
+/// before the first token. `next_token` and `skip_value` move it in place.
+///
+/// ```tsuzuri run=true
+/// let text = u8"[true]"
+/// let input = Utf8String.as_bytes text
+/// let mut reader = Json.slice_reader input |> Result.get
+/// match Json.next_token input (ref mut reader) with
+/// | Ok event -> event == Json.ArrayStart
+/// | Error _ -> false
+/// ```
+def slice_reader :: ref [ubyte] -> Result<SliceReader, Error>
+fn slice_reader input =
+	if input.length > 67108864 then Result.Error (failure TooLarge 0)
+	else Result.Ok (SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 })
+
+/// The end of the UTF-8 sequence whose lead byte (from 0x80) is at `index`, or `-1 - bad` for the first byte `bad`
+/// that no well-formed sequence (RFC 3629) allows there: the length of the input when the input ends inside it.
+private def utf8_end :: ref [ubyte] -> own i64 -> i64
+fn utf8_end input index =
+	let lead = input[index]
+	let count = if lead >= 0xC2ubyte && lead <= 0xDFubyte then 1 elif lead >= 0xE0ubyte && lead <= 0xEFubyte then 2 elif lead >= 0xF0ubyte && lead <= 0xF4ubyte then 3 else 0
+	let low = if lead == 0xE0ubyte then 0xA0ubyte elif lead == 0xF0ubyte then 0x90ubyte else 0x80ubyte
+	let high = if lead == 0xEDubyte then 0x9Fubyte elif lead == 0xF4ubyte then 0x8Fubyte else 0xBFubyte
+	let mut position = index + 1
+	let mut bad = if count == 0 then index else -1
+	while bad < 0 && position <= index + count do
+		if position >= input.length then bad = position
+		else
+			let byte = input[position]
+			let first = position == index + 1
+			if byte < (if first then low else 0x80ubyte) || byte > (if first then high else 0xBFubyte) then bad = position else position = position + 1
+	if bad < 0 then position else -1 - bad
 
 /// The end and the escapes of the string whose opening quote is at `start`, checked as `parse`
-/// checks it but not decoded.
-private def scan_string :: ref utf8string -> own i64 -> Result<(Lexeme * i64), Error>
-fn scan_string text start =
-	let length = text.length
+/// checks it, and its UTF-8 as well, but not decoded.
+private def scan_string :: ref [ubyte] -> own i64 -> Result<(Lexeme * i64), Error>
+fn scan_string input start =
+	let length = input.length
 	let mut index = start + 1
 	let mut escaped = false
 	let mut problem = Maybe.None
@@ -1372,16 +1474,16 @@ fn scan_string text start =
 			problem = Maybe.Some (failure UnexpectedEnd length)
 			open = false
 		else
-			let byte = text[index]
+			let byte = input[index]
 			if byte == 34ubyte then open = false
 			elif byte == 92ubyte then
 				escaped = true
 				if index + 1 >= length then
 					problem = Maybe.Some (failure UnexpectedEnd length)
 					open = false
-				elif text[index + 1] == 117ubyte then
+				elif input[index + 1] == 117ubyte then
 					let mut digit = index + 2
-					while digit < index + 6 && digit < length && hex_value text[digit] >= 0 do digit = digit + 1
+					while digit < index + 6 && digit < length && hex_value input[digit] >= 0 do digit = digit + 1
 					if digit == index + 6 then index = digit
 					elif digit >= length then
 						problem = Maybe.Some (failure UnexpectedEnd length)
@@ -1389,14 +1491,21 @@ fn scan_string text start =
 					else
 						problem = Maybe.Some (failure InvalidEscape digit)
 						open = false
-				elif escape_unit text[index + 1] < 0 then
+				elif escape_unit input[index + 1] < 0 then
 					problem = Maybe.Some (failure InvalidEscape (index + 1))
 					open = false
 				else index = index + 2
 			elif byte < 32ubyte then
 				problem = Maybe.Some (failure ControlCharacter index)
 				open = false
-			else index = index + 1
+			elif byte < 128ubyte then index = index + 1
+			else
+				let finish = utf8_end input index
+				if finish >= 0 then index = finish
+				else
+					let bad = -1 - finish
+					problem = Maybe.Some (if bad >= length then failure UnexpectedEnd length else failure InvalidUtf8 bad)
+					open = false
 	match problem with
 	| Maybe.Some error -> Result.Error error
 	| Maybe.None -> Result.Ok (Lexeme { start: start + 1, finish: index, escaped: escaped }, index + 1)
@@ -1407,7 +1516,7 @@ fn repeated_key text keys first last =
 	let mut members = Vec.with_capacity (last - first)
 	for index in first ..= (last - 1) do
 		let token = keys[index]
-		match parse_string text (token.start - 1) with
+		match parse_string (Utf8String.as_bytes text) (token.start - 1) with
 		| Result.Ok (key, _) -> members = Vec.push_owned (key, Null) members
 		| Result.Error _ -> members = Vec.push_owned ("", Null) members
 	let duplicate = first_duplicate (ref members)
@@ -1429,78 +1538,121 @@ fn reader_failure text reader error =
 		| Maybe.None -> ()
 	Result.Error best
 
-private def after_value :: own Reader -> own i64 -> Reader
+/// Whether the innermost open container is an object.
+private def in_object :: ref SliceReader -> bool
+fn in_object reader =
+	let level = reader.depth - 1
+	if level < 64 then ((reader.objects >>> (level as i64u)) &&& 1i64u) == 1i64u
+	else ((reader.deeper >>> ((level - 64) as i64u)) &&& 1i64u) == 1i64u
+
+private def after_value :: ref mut SliceReader -> own i64 -> unit
 fn after_value reader position =
-	let state = if Vec.is_empty (ref reader.containers) then 7 else 1
-	Reader { position: position, containers: reader.containers, keys: reader.keys, marks: reader.marks, state: state }
+	reader.position = position
+	reader.state = if reader.depth == 0 then 7 else 1
 
-private def open_container :: ref utf8string -> own Reader -> own i64 -> own bool -> Result<(Event * Reader), Error>
-fn open_container text reader index object =
-	if Vec.length (ref reader.containers) >= 128 then reader_failure text (ref reader) (failure TooDeep index) else
-		let marks = if object then Vec.push_owned (Vec.length (ref reader.keys)) reader.marks else reader.marks
-		let state = if object then 4 else 2
-		let opened = Reader { position: index + 1, containers: Vec.push_owned object reader.containers, keys: reader.keys, marks: marks, state: state }
-		Result.Ok ((if object then ObjectStart else ArrayStart), opened)
+private def open_container :: ref mut SliceReader -> own i64 -> own bool -> Result<Event, Error>
+fn open_container reader index object =
+	let level = reader.depth
+	if level >= 128 then Result.Error (failure TooDeep index) else
+		if level < 64 then
+			let bit = 1i64u <<< (level as i64u)
+			reader.objects = if object then reader.objects ||| bit else reader.objects &&& ~~~bit
+		else
+			let bit = 1i64u <<< ((level - 64) as i64u)
+			reader.deeper = if object then reader.deeper ||| bit else reader.deeper &&& ~~~bit
+		reader.depth = level + 1
+		reader.position = index + 1
+		reader.state = if object then 4 else 2
+		Result.Ok (if object then ObjectStart else ArrayStart)
 
-private def close_container :: ref utf8string -> own Reader -> own i64 -> own bool -> Result<(Event * Reader), Error>
-fn close_container text reader index object =
-	let first = if object then reader.marks[Vec.length (ref reader.marks) - 1] else Vec.length (ref reader.keys)
-	let repeated = if object then repeated_key text (ref reader.keys) first (Vec.length (ref reader.keys)) else Maybe.None
-	match repeated with
-	| Maybe.Some error -> reader_failure text (ref reader) error
-	| Maybe.None ->
-		let containers = match Vec.pop reader.containers with
-			| (rest, _) -> rest
-		let marks = if object then (match Vec.pop reader.marks with | (rest, _) -> rest) else reader.marks
-		let closed = Reader { position: index + 1, containers: containers, keys: Vec.truncate first reader.keys, marks: marks, state: 1 }
-		Result.Ok ((if object then ObjectEnd else ArrayEnd), after_value closed (index + 1))
+private def close_container :: ref mut SliceReader -> own i64 -> Result<Event, Error>
+fn close_container reader index =
+	let object = in_object reader
+	reader.depth = reader.depth - 1
+	after_value reader (index + 1)
+	Result.Ok (if object then ObjectEnd else ArrayEnd)
 
-private def read_literal :: ref utf8string -> own Reader -> own i64 -> Result<(Event * Reader), Error>
-fn read_literal text reader index =
-	let byte = text[index]
-	if byte == 116ubyte then
-		match keyword text index u8"true" Null with
-		| Result.Ok (_, next) -> Result.Ok (BoolToken true, after_value reader next)
-		| Result.Error error -> reader_failure text (ref reader) error
-	elif byte == 102ubyte then
-		match keyword text index u8"false" Null with
-		| Result.Ok (_, next) -> Result.Ok (BoolToken false, after_value reader next)
-		| Result.Error error -> reader_failure text (ref reader) error
-	elif byte == 110ubyte then
-		match keyword text index u8"null" Null with
-		| Result.Ok (_, next) -> Result.Ok (NullToken, after_value reader next)
-		| Result.Error error -> reader_failure text (ref reader) error
-	else reader_failure text (ref reader) (failure Syntax index)
+/// `event` after the `true`, `false` or `null` that `keyword` read. (A `Json.Value` with a payload is a heap node,
+/// so the reader makes none.)
+private def literal :: ref mut SliceReader -> own Result<i64, Error> -> own Event -> Result<Event, Error>
+fn literal reader word event =
+	match word with
+	| Result.Ok next ->
+		after_value reader next
+		Result.Ok event
+	| Result.Error error -> Result.Error error
 
-private def read_value :: ref utf8string -> own Reader -> own i64 -> Result<(Event * Reader), Error>
-fn read_value text reader index =
-	if index >= text.length then reader_failure text (ref reader) (failure UnexpectedEnd text.length) else
-		let byte = text[index]
-		if byte == 123ubyte then open_container text reader index true
-		elif byte == 91ubyte then open_container text reader index false
+private def read_value :: ref [ubyte] -> ref mut SliceReader -> own i64 -> Result<Event, Error>
+fn read_value input reader index =
+	if index >= input.length then Result.Error (failure UnexpectedEnd input.length) else
+		let byte = input[index]
+		if byte == 123ubyte then open_container reader index true
+		elif byte == 91ubyte then open_container reader index false
 		elif byte == 34ubyte then
-			match scan_string text index with
-			| Result.Ok (token, next) -> Result.Ok (TextToken token, after_value reader next)
-			| Result.Error error -> reader_failure text (ref reader) error
+			match scan_string input index with
+			| Result.Ok (token, next) ->
+				after_value reader next
+				Result.Ok (TextToken token)
+			| Result.Error error -> Result.Error error
 		elif byte == 45ubyte || is_digit byte then
-			match scan_number text index with
-			| Result.Ok finish -> Result.Ok (NumberToken (Lexeme { start: index, finish: finish, escaped: false }), after_value reader finish)
-			| Result.Error error -> reader_failure text (ref reader) error
-		else read_literal text reader index
+			match scan_number input index with
+			| Result.Ok finish ->
+				after_value reader finish
+				Result.Ok (NumberToken (Lexeme { start: index, finish: finish, escaped: false }))
+			| Result.Error error -> Result.Error error
+		elif byte == 116ubyte then literal reader (keyword input index (ref u8"true")) (BoolToken true)
+		elif byte == 102ubyte then literal reader (keyword input index (ref u8"false")) (BoolToken false)
+		elif byte == 110ubyte then literal reader (keyword input index (ref u8"null")) NullToken
+		else Result.Error (failure Syntax index)
 
-private def read_key :: ref utf8string -> own Reader -> own i64 -> Result<(Event * Reader), Error>
-fn read_key text reader index =
-	if index >= text.length then reader_failure text (ref reader) (failure UnexpectedEnd text.length)
-	elif text[index] != 34ubyte then reader_failure text (ref reader) (failure Syntax index)
+/// A key; the reader stays before its colon.
+private def read_key :: ref [ubyte] -> ref mut SliceReader -> own i64 -> Result<Event, Error>
+fn read_key input reader index =
+	if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
+	elif input[index] != 34ubyte then Result.Error (failure Syntax index)
 	else
-		match scan_string text index with
-		| Result.Error error -> reader_failure text (ref reader) error
+		match scan_string input index with
 		| Result.Ok (token, after) ->
-			let colon = skip_space text after
-			let keyed = Reader { position: reader.position, containers: reader.containers, keys: Vec.push_owned token reader.keys, marks: reader.marks, state: reader.state }
-			if colon >= text.length then reader_failure text (ref keyed) (failure UnexpectedEnd text.length)
-			elif text[colon] != 58ubyte then reader_failure text (ref keyed) (failure Syntax colon)
-			else Result.Ok (KeyToken token, Reader { position: colon + 1, containers: keyed.containers, keys: keyed.keys, marks: keyed.marks, state: 6 })
+			reader.position = after
+			reader.state = 5
+			Result.Ok (KeyToken token)
+		| Result.Error error -> Result.Error error
+
+/// The colon after a key.
+private def colon :: ref [ubyte] -> ref mut SliceReader -> Result<unit, Error>
+fn colon input reader =
+	let index = skip_space input reader.position
+	if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
+	elif input[index] != 58ubyte then Result.Error (failure Syntax index)
+	else
+		reader.position = index + 1
+		reader.state = 6
+		Result.Ok ()
+
+/// The next token; a key leaves the reader before its colon. The state is what may come next: 0 the value of the
+/// input, 1 a `,` or the end of the container after a value, 2 a value or `]`, 4 a key or `}`, 5 the colon of a key,
+/// 6 the value of a key, 7 only white space. Only success moves the reader.
+private def step :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>
+fn step input reader =
+	let index = skip_space input reader.position
+	let state = reader.state
+	if state == 7 then
+		if index < input.length then Result.Error (failure Syntax index) else
+			reader.position = index
+			Result.Ok EndOfInput
+	elif state == 1 then
+		let object = in_object reader
+		if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
+		elif input[index] == 44ubyte then
+			let after = skip_space input (index + 1)
+			if object then read_key input reader after else read_value input reader after
+		elif (input[index] == 93ubyte && !object) || (input[index] == 125ubyte && object) then close_container reader index
+		else Result.Error (failure Syntax index)
+	elif state == 4 then
+		if index < input.length && input[index] == 125ubyte then close_container reader index else read_key input reader index
+	elif state == 2 then
+		if index < input.length && input[index] == 93ubyte then close_container reader index else read_value input reader index
+	else read_value input reader index
 
 /// The next token of `text`. The reader checks the text as `parse` does and fails with the same
 /// error kinds and offsets; a repeated key is reported when its object ends or the text fails.
@@ -1514,24 +1666,96 @@ fn read_key text reader index =
 /// ```
 def next :: ref utf8string -> own Reader -> Result<(Event * Reader), Error>
 fn next text reader =
-	let index = skip_space text reader.position
-	let state = reader.state
-	if state == 7 then
-		if index < text.length then Result.Error (failure Syntax index) else Result.Ok (EndOfInput, after_value reader index)
-	elif state == 1 then
-		let object = reader.containers[Vec.length (ref reader.containers) - 1]
-		if index >= text.length then reader_failure text (ref reader) (failure UnexpectedEnd text.length)
-		elif text[index] == 44ubyte then
-			let after = skip_space text (index + 1)
-			if object then read_key text reader after else read_value text reader after
-		elif text[index] == 93ubyte && !object then close_container text reader index false
-		elif text[index] == 125ubyte && object then close_container text reader index true
-		else reader_failure text (ref reader) (failure Syntax index)
-	elif state == 4 then
-		if index < text.length && text[index] == 125ubyte then close_container text reader index true else read_key text reader index
-	elif state == 2 then
-		if index < text.length && text[index] == 93ubyte then close_container text reader index false else read_value text reader index
-	else read_value text reader index
+	let input = Utf8String.as_bytes text
+	let mut cursor = reader.cursor
+	match step input (ref mut cursor) with
+	| Result.Error error -> reader_failure text (ref reader) error
+	| Result.Ok event ->
+		match event with
+		| KeyToken token ->
+			let keyed = Reader { cursor: cursor, keys: Vec.push_owned token reader.keys, marks: reader.marks }
+			match colon input (ref mut cursor) with
+			| Result.Ok _ -> Result.Ok (event, Reader { cursor: cursor, keys: keyed.keys, marks: keyed.marks })
+			| Result.Error error -> reader_failure text (ref keyed) error
+		| ObjectStart ->
+			let marks = Vec.push_owned (Vec.length (ref reader.keys)) reader.marks
+			Result.Ok (event, Reader { cursor: cursor, keys: reader.keys, marks: marks })
+		| ObjectEnd ->
+			let first = reader.marks[Vec.length (ref reader.marks) - 1]
+			match repeated_key text (ref reader.keys) first (Vec.length (ref reader.keys)) with
+			| Maybe.Some error -> reader_failure text (ref reader) error
+			| Maybe.None ->
+				let marks = match Vec.pop reader.marks with
+					| (rest, _) -> rest
+				Result.Ok (event, Reader { cursor: cursor, keys: Vec.truncate first reader.keys, marks: marks })
+		| _ -> Result.Ok (event, Reader { cursor: cursor, keys: reader.keys, marks: reader.marks })
+
+/// The next token of the bytes `input`, with `reader` moved past it in place. It checks the input as `parse` does,
+/// and its UTF-8 as well (`InvalidUtf8` at the first byte that no well-formed sequence allows), with the same error
+/// kinds and offsets, but it does not look for repeated keys. After an error `reader` stays where it was. It
+/// allocates nothing.
+///
+/// ```tsuzuri run=12
+/// let text = u8"{\"id\": 12}"
+/// let input = Utf8String.as_bytes text
+/// let mut reader = Json.slice_reader input |> Result.get
+/// let mut number = u8"?"
+/// let mut going = true
+/// while going do
+///     match Json.next_token input (ref mut reader) with
+///     | Ok (Json.NumberToken token) -> number = Utf8String.from_slice (ref input[token.start ..< token.finish]) |> Maybe.get
+///     | Ok Json.EndOfInput -> going = false
+///     | Ok _ -> ()
+///     | Error _ -> going = false
+/// number
+/// ```
+def next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>
+fn next_token input reader =
+	let saved = deref reader
+	let result = match step input reader with
+		| Result.Ok (KeyToken token) ->
+			match colon input reader with
+			| Result.Ok _ -> Result.Ok (KeyToken token)
+			| Result.Error error -> Result.Error error
+		| other -> other
+	if Result.is_error (ref result) then deref reader = saved
+	result
+
+/// Skips the next value of the bytes `input` (an array or an object with everything in it) and returns its first
+/// token; where no value comes next (a key, the end of a container, or the end of the input), it reads that one token.
+/// It checks what it skips as `next_token` does, and after an error `reader` stays where it was. It allocates nothing.
+///
+/// ```tsuzuri run=true
+/// let text = u8"{\"skip\": {\"a\": [1, {}]}, \"id\": 7}"
+/// let input = Utf8String.as_bytes text
+/// let mut reader = Json.slice_reader input |> Result.get
+/// ignore (Json.next_token input (ref mut reader))
+/// ignore (Json.next_token input (ref mut reader))
+/// ignore (Json.skip_value input (ref mut reader))
+/// match Json.next_token input (ref mut reader) with
+/// | Ok (Json.KeyToken token) -> Json.token_equals u8"id" input token
+/// | _ -> false
+/// ```
+def skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error>
+fn skip_value input reader =
+	let saved = deref reader
+	let first = next_token input reader
+	let nested = match first with
+		| Result.Ok ObjectStart -> true
+		| Result.Ok ArrayStart -> true
+		| _ -> false
+	let target = reader.depth - 1
+	let mut problem = Maybe.None
+	if nested then
+		while Maybe.is_none (ref problem) && reader.depth > target do
+			match next_token input reader with
+			| Result.Ok _ -> ()
+			| Result.Error error -> problem = Maybe.Some error
+	match problem with
+	| Maybe.Some error ->
+		deref reader = saved
+		Result.Error error
+	| Maybe.None -> first
 
 /// The text of a `KeyToken` or `TextToken` of `text` with its escapes resolved. A token that is not
 /// a string of `text` gives `Syntax` at its start.
@@ -1548,7 +1772,7 @@ fn token_text text token =
 	if token.start < 1 || token.finish < token.start || token.finish >= text.length || text[token.start - 1] != 34ubyte then
 		Result.Error (failure Syntax token.start)
 	else
-		match parse_string text (token.start - 1) with
+		match parse_string (Utf8String.as_bytes text) (token.start - 1) with
 		| Result.Ok (value, after) -> if after == token.finish + 1 then Result.Ok value else Result.Error (failure Syntax token.start)
 		| Result.Error error -> Result.Error error
 
@@ -1610,6 +1834,139 @@ fn token_numeral text token =
 		match Utf8String.slice token.start token.finish text with
 		| Maybe.Some candidate -> if is_numeral (ref candidate) then Result.Ok (Numeral { text: candidate }) else Result.Error (failure Syntax token.start)
 		| Maybe.None -> Result.Error (failure Syntax token.start)
+
+/// The value of the four hexadecimal digits at `index`.
+private def hex_unit :: ref [ubyte] -> own i64 -> i64
+fn hex_unit input index = hex_value input[index] * 4096 + hex_value input[index + 1] * 256 + hex_value input[index + 2] * 16 + hex_value input[index + 3]
+
+/// The code point of the escape whose `\` is at `index` in a checked string, and the index after it: a surrogate pair
+/// is one code point, and a surrogate without its pair is -1.
+private def escape_point :: ref [ubyte] -> own i64 -> (i64 * i64)
+fn escape_point input index =
+	if input[index + 1] != 117ubyte then (escape_unit input[index + 1], index + 2) else
+		let unit = hex_unit input (index + 2)
+		if unit >= 55296 && unit <= 56319 && input[index + 6] == 92ubyte && input[index + 7] == 117ubyte then
+			let low = hex_unit input (index + 8)
+			if low >= 56320 && low <= 57343 then (65536 + ((unit - 55296) <<< 10) + (low - 56320), index + 12) else (-1, index + 6)
+		elif unit >= 55296 && unit <= 57343 then (-1, index + 6)
+		else (unit, index + 6)
+
+/// The number of bytes of `point` in UTF-8.
+private def utf8_length :: own i64 -> i64
+fn utf8_length point = if point < 128 then 1 elif point < 2048 then 2 elif point < 65536 then 3 else 4
+
+/// Byte `k` of the `count` bytes of `point` in UTF-8.
+private def utf8_byte :: own i64 -> own i64 -> own i64 -> ubyte
+fn utf8_byte point count k =
+	if k > 0 then (128 ||| ((point >>> (6 * (count - 1 - k))) &&& 63)) as ubyte
+	elif count == 1 then point as ubyte
+	elif count == 2 then (192 ||| (point >>> 6)) as ubyte
+	elif count == 3 then (224 ||| (point >>> 12)) as ubyte
+	else (240 ||| (point >>> 18)) as ubyte
+
+/// The `\` of the first escaped surrogate without its pair in the checked string `input[start..finish)`, or -1.
+private def lone_surrogate :: ref [ubyte] -> own i64 -> own i64 -> i64
+fn lone_surrogate input start finish =
+	let mut index = start
+	let mut found = -1
+	while found < 0 && index < finish do
+		if input[index] == 92ubyte then
+			match escape_point input index with
+			| (point, next) ->
+				if point < 0 then found = index
+				index = next
+		else index = index + 1
+	found
+
+/// Whether the checked string `input[start..finish)`, with its escapes resolved, is the UTF-8 `expected`.
+private def decoded_equals :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64 -> bool
+fn decoded_equals expected input start finish =
+	let mut index = start
+	let mut at = 0
+	let mut same = true
+	while same && index < finish do
+		if input[index] == 92ubyte then
+			match escape_point input index with
+			| (point, next) ->
+				let count = utf8_length point
+				same = point >= 0 && at + count <= expected.length
+				let mut k = 0
+				while same && k < count do
+					same = expected[at + k] == utf8_byte point count k
+					k = k + 1
+				at = at + count
+				index = next
+		else
+			same = at < expected.length && expected[at] == input[index]
+			at = at + 1
+			index = index + 1
+	same && at == expected.length
+
+/// Whether the string token `token` of the bytes `input` (a `KeyToken` or `TextToken` of `next_token`) spells
+/// `expected` once its escapes are resolved. It compares in place and allocates nothing; a token that is not a string
+/// of `input` is not equal.
+///
+/// ```tsuzuri run=true%20false
+/// let text = u8"{\"caf\\u00e9\": 1}"
+/// let input = Utf8String.as_bytes text
+/// let mut reader = Json.slice_reader input |> Result.get
+/// ignore (Json.next_token input (ref mut reader))
+/// match Json.next_token input (ref mut reader) with
+/// | Ok (Json.KeyToken token) -> $"{Json.token_equals u8"café" input token} {Json.token_equals u8"cafe" input token}"
+/// | _ -> "not a key"
+/// ```
+def token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool
+fn token_equals expected input token =
+	let bytes = Utf8String.as_bytes expected
+	if token.start < 1 || token.finish < token.start || token.finish >= input.length then false
+	elif !token.escaped then token.finish - token.start == bytes.length && ref input[token.start ..< token.finish] == bytes
+	elif input[token.start - 1] != 34ubyte then false
+	else
+		match scan_string input (token.start - 1) with
+		| Result.Ok (checked, _) -> checked.finish == token.finish && decoded_equals bytes input token.start token.finish
+		| Result.Error _ -> false
+
+/// Appends to `output` the UTF-8 text of the string token `token` of the bytes `input`, with its escapes resolved:
+/// `LoneSurrogate` at its `\` for an escaped surrogate without its pair, which UTF-8 cannot hold, and `Syntax` at its
+/// start for a token that is not a string of `input`. After an error `output` is unchanged; with room in `output` it
+/// allocates nothing.
+///
+/// ```tsuzuri run=say%20"hi"
+/// let text = u8"[\"say \\\"hi\\\"\"]"
+/// let input = Utf8String.as_bytes text
+/// let mut reader = Json.slice_reader input |> Result.get
+/// let mut text = Vec.with_capacity 16
+/// ignore (Json.next_token input (ref mut reader))
+/// match Json.next_token input (ref mut reader) with
+/// | Ok (Json.TextToken token) -> ignore (Json.unescape_into input token (ref mut text))
+/// | _ -> ()
+/// Utf8String.from_bytes (Vec.to_array text) |> Maybe.get
+/// ```
+def unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error>
+fn unescape_into input token output =
+	if token.start < 1 || token.finish < token.start || token.finish >= input.length || input[token.start - 1] != 34ubyte then
+		Result.Error (failure Syntax token.start)
+	else
+		match scan_string input (token.start - 1) with
+		| Result.Error error -> Result.Error error
+		| Result.Ok (checked, _) ->
+			if checked.finish != token.finish then Result.Error (failure Syntax token.start) else
+				let lone = lone_surrogate input token.start token.finish
+				if lone >= 0 then Result.Error (failure LoneSurrogate lone) else
+					let mut index = token.start
+					while index < token.finish do
+						if input[index] == 92ubyte then
+							match escape_point input index with
+							| (point, next) ->
+								let count = utf8_length point
+								for k in 0 ..< count do Vec.push_mut (utf8_byte point count k) output
+								index = next
+						else
+							let mut run = index + 1
+							while run < token.finish && input[run] != 92ubyte do run = run + 1
+							Vec.extend_slice (ref input[index ..< run]) output
+							index = run
+					Result.Ok ()
 
 /// An incremental writer of one JSON text without white space. Opaque.
 record Writer { bytes: Vec<ubyte>, containers: Vec<bool>, state: i64 }

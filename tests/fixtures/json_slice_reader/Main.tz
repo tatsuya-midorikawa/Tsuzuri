@@ -1,0 +1,23 @@
+/// D28: the byte reader of `Json`, so that each of its public functions has an instance in the corpus that
+/// `tests/effects_alloc_conservative.rs` compares with the IR. The program only has to build.
+
+/// `extra` plus the members named `id` and the bytes of the texts, read with the byte reader; other members are skipped.
+export def summary :: i64 -> i64
+fn summary extra =
+    let text = u8"{\"id\":\"a\\u0062\",\"skip\":[1,{\"x\":null}],\"id\":2}"
+    let input = Utf8String.as_bytes (ref text)
+    match Json.slice_reader input with
+    | Error _ -> -1
+    | Ok start ->
+        let mut reader = start
+        let mut texts = Vec.with_capacity 16
+        let mut total = extra
+        let mut going = true
+        while going do
+            match Json.next_token input (ref mut reader) with
+            | Ok (Json.KeyToken key) -> if Json.token_equals u8"id" input key then total = total + 1 else ignore (Json.skip_value input (ref mut reader))
+            | Ok (Json.TextToken token) -> ignore (Json.unescape_into input token (ref mut texts))
+            | Ok Json.EndOfInput -> going = false
+            | Ok _ -> ()
+            | Error _ -> going = false
+        total + Vec.length (ref texts)

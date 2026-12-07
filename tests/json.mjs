@@ -104,8 +104,9 @@ assert.equal(hexOf(cborNumber("-18446744073709551617")), "c349010000000000000000
 
 // Inputs are JavaScript strings of Unicode scalars; the program sees their UTF-8 bytes.
 const cases = [];
-// Rejected inputs with the error kind and the byte offset that RFC 8259 and D08 define.
-const rejected = (text, kind, offset) => cases.push({ text, status: status(kind, offset), output: 0n, cbor: status(kind, offset) });
+// Rejected inputs with the error kind and the byte offset that RFC 8259 and D08 define. The byte reader
+// (`Json.slice_reader`, D28) does not look for repeated keys: `slice` is what it gives for those inputs instead.
+const rejected = (text, kind, offset, slice) => cases.push({ text, status: status(kind, offset), output: 0n, cbor: status(kind, offset), slice });
 // Accepted inputs whose numbers JavaScript writes back unchanged and whose keys are not array
 // indices (JSON.stringify moves those first): the output equals JSON.stringify(JSON.parse(text)).
 const javascript = (text) => {
@@ -171,11 +172,11 @@ rejected("\"😀\nb\"", ControlCharacter, 5);
 rejected("\"\u001f\"", ControlCharacter, 1);
 rejected("\"\u0000\"", ControlCharacter, 1);
 rejected("[\"\\ud800\" x", Syntax, 10);
-rejected("{\"a\":1,\"a\":2}", DuplicateKey, 7);
-rejected("{\"a\":1,\"\\u0061\":2}", DuplicateKey, 7);
-rejected("{\"a\":{\"b\":1,\"b\":2},\"a\":3}", DuplicateKey, 12);
-rejected("{\"a\":1,\"a\":[1,]}", DuplicateKey, 7);
-rejected("{\"a\":1,\"a\":2", DuplicateKey, 7);
+rejected("{\"a\":1,\"a\":2}", DuplicateKey, 7, hashText("{\"a\":1,\"a\":2}"));
+rejected("{\"a\":1,\"\\u0061\":2}", DuplicateKey, 7, hashText("{\"a\":1,\"a\":2}"));
+rejected("{\"a\":{\"b\":1,\"b\":2},\"a\":3}", DuplicateKey, 12, hashText("{\"a\":{\"b\":1,\"b\":2},\"a\":3}"));
+rejected("{\"a\":1,\"a\":[1,]}", DuplicateKey, 7, status(Syntax, 14));
+rejected("{\"a\":1,\"a\":2", DuplicateKey, 7, status(UnexpectedEnd, 12));
 rejected("[".repeat(129) + "]".repeat(129), TooDeep, 128);
 rejected("[".repeat(100000), TooDeep, 128);
 rejected("{\"a\":".repeat(129) + "1" + "}".repeat(129), TooDeep, 640);
@@ -185,9 +186,9 @@ const wide = (count) => Array.from({ length: count }, (_, index) => `"k${index}"
   const members = wide(40);
   members.splice(35, 0, "\"k3\":0", "\"k1\":0");
   const text = `{${members.join(",")}}`;
-  rejected(text, DuplicateKey, text.indexOf("\"k3\":0"));
+  rejected(text, DuplicateKey, text.indexOf("\"k3\":0"), hashText(text));
   const late = `{${wide(40).join(",")},"k7":[1,],"k1":1}`;
-  rejected(late, DuplicateKey, late.indexOf("\"k7\":["));
+  rejected(late, DuplicateKey, late.indexOf("\"k7\":["), status(Syntax, late.indexOf("[1,]") + 3));
   const syntax = `{${wide(40).join(",")},"z":[1,]}`;
   rejected(syntax, Syntax, syntax.indexOf("]}"));
 }
@@ -399,6 +400,71 @@ fn stream_hash index =
                 reader = Ok after
     result
 
+/// Whether \`unescape_into\` and \`token_equals\` of a string token of the byte reader agree with \`token_text\`
+/// of the text reader: the same UTF-8, or \`LoneSurrogate\` for text that UTF-8 cannot hold.
+def agrees :: ref utf8string -> ref [ubyte] -> ref Json.Event -> bool
+fn agrees text bytes event =
+    let token = match deref event with
+        | Json.KeyToken token -> Some token
+        | Json.TextToken token -> Some token
+        | _ -> None
+    match token with
+    | None -> true
+    | Some lexeme ->
+        match Json.token_text text (ref lexeme) with
+        | Error _ -> false
+        | Ok decoded ->
+            let mut buffer = Vec.empty()
+            let unescaped = Json.unescape_into bytes (ref lexeme) (ref mut buffer)
+            if String.is_well_formed (ref decoded) then
+                let expected = Utf8String.to_bytes (Utf8String.from_string (ref decoded))
+                let utf8 = Utf8String.from_string (ref decoded)
+                let other = Utf8String.from_string (ref (decoded + "x"))
+                let same = match unescaped with
+                    | Ok _ -> Vec.to_array buffer == expected
+                    | Error _ -> false
+                same && Json.token_equals (ref utf8) bytes (ref lexeme) && !(Json.token_equals (ref other) bytes (ref lexeme))
+            else
+                match unescaped with
+                | Error error -> error.kind == Json.LoneSurrogate && Vec.length (ref buffer) == 0
+                | Ok _ -> false
+
+/// The byte reader's events written again with the incremental writer: the FNV-1a hash of the output, the
+/// status of the reader's error, 7777 if the writer refuses an event, or 8888 if \`agrees\` fails.
+export def slice_hash :: i64 -> i64
+fn slice_hash index =
+    let text = input index
+    let bytes = Utf8String.as_bytes (ref text)
+    match Json.slice_reader bytes with
+    | Error error -> error_status (ref error)
+    | Ok start ->
+        let mut reader = start
+        let mut writer = Ok (Json.writer ())
+        let mut result = 0
+        let mut going = true
+        while going do
+            match Json.next_token bytes (ref mut reader) with
+            | Error error ->
+                result = error_status (ref error)
+                going = false
+            | Ok event ->
+                if !(agrees (ref text) bytes (ref event)) then
+                    result = 8888
+                    going = false
+                else
+                    writer = match writer with
+                        | Ok open -> replay (ref text) (ref event) open
+                        | Error error -> Error error
+                    if event == Json.EndOfInput then
+                        result = match writer with
+                            | Ok done -> match Json.finish done with
+                                | Ok output -> fnv (ref output)
+                                | Error _ -> 7777
+                            | Error _ -> 7777
+                        writer = Ok (Json.writer ())
+                        going = false
+        result
+
 /// CBOR of the parsed value (FNV-1a hash), checked to decode and encode again to the same bytes;
 /// the status of the first error otherwise.
 export def cbor_hash :: i64 -> i64
@@ -475,10 +541,11 @@ void *tracked_realloc(void *value, uint64_t size) {
     return next + 2;
 }
 int main(void) {
-${cases.map(({ status, output, value, cbor }, index) => [
+${cases.map(({ status, output, value, cbor, slice }, index) => [
     `    assert(tz_status(INT64_C(${index})) == ${cValue(status)}); assert(live == 0);`,
     `    assert(tz_output_hash(INT64_C(${index})) == ${cValue(output)}); assert(live == 0);`,
     `    assert(tz_stream_hash(INT64_C(${index})) == ${cValue(status === -1n ? output : status)}); assert(live == 0);`,
+    `    assert(tz_slice_hash(INT64_C(${index})) == ${cValue(slice ?? (status === -1n ? output : status))}); assert(live == 0);`,
     ...cbor === undefined ? [] : [`    assert(tz_cbor_hash(INT64_C(${index})) == ${cValue(cbor)}); assert(live == 0);`],
     ...value === undefined ? [] : indents.map((indent) => `    assert(tz_pretty_hash(INT64_C(${index}), INT64_C(${indent})) == ${cValue(hashText(JSON.stringify(value, null, indent)))}); assert(live == 0);`),
   ].join("\n")).join("\n")}
@@ -494,11 +561,12 @@ ${cases.map(({ status, output, value, cbor }, index) => [
     const module = new WebAssembly.Module(readFileSync(wasm));
     assert.deepEqual(WebAssembly.Module.imports(module), [], "WASM has no imports");
     const exports = new WebAssembly.Instance(module).exports;
-    for (const [index, { text, status, output, value, cbor }] of cases.entries()) {
+    for (const [index, { text, status, output, value, cbor, slice }] of cases.entries()) {
       const label = JSON.stringify(text).slice(0, 80);
       assert.equal(exports.tz_status(BigInt(index)), status, `WASM O${optimization} status of ${label}`);
       assert.equal(exports.tz_output_hash(BigInt(index)), output, `WASM O${optimization} output of ${label}`);
       assert.equal(exports.tz_stream_hash(BigInt(index)), status === -1n ? output : status, `WASM O${optimization} stream of ${label}`);
+      assert.equal(exports.tz_slice_hash(BigInt(index)), slice ?? (status === -1n ? output : status), `WASM O${optimization} byte reader of ${label}`);
       if (cbor !== undefined) assert.equal(exports.tz_cbor_hash(BigInt(index)), cbor, `WASM O${optimization} CBOR of ${label}`);
       if (value !== undefined) {
         for (const indent of indents) {
@@ -509,8 +577,8 @@ ${cases.map(({ status, output, value, cbor }, index) => [
     assert.ok(exports.memory.buffer.byteLength <= 16 * 1024 * 1024, "WASM stays within 16 MiB");
   }
   const accepted = cases.filter((entry) => entry.status === -1n).length;
-  const checks = cases.reduce((total, { value, cbor }) => total + 3 + (cbor === undefined ? 0 : 1) + (value === undefined ? 0 : indents.length), 0);
-  console.log(`json conformance: ${cases.length} inputs (${accepted} accepted, ${cases.length - accepted} rejected), ${checks} checks of parse, output, pull parser and writer, pretty printing, and CBOR; native and WASM at -O0 and -O3`);
+  const checks = cases.reduce((total, { value, cbor }) => total + 4 + (cbor === undefined ? 0 : 1) + (value === undefined ? 0 : indents.length), 0);
+  console.log(`json conformance: ${cases.length} inputs (${accepted} accepted, ${cases.length - accepted} rejected), ${checks} checks of parse, output, pull parsers and writer, pretty printing, and CBOR; native and WASM at -O0 and -O3`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

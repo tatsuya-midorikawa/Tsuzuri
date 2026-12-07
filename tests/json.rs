@@ -481,6 +481,459 @@ fn streaming_reader_and_writer_type_check() {
 }
 
 #[test]
+fn byte_reader_type_checks_and_stays_opaque() {
+    accepts(
+        "def count :: ref [ubyte] -> i64\nfn count input =\n    let mut total = 0\n    match Json.slice_reader input with\n    | Ok start ->\n        let mut reader = start\n        let mut text = Vec.with_capacity 16\n        let mut going = true\n        while going do\n            match Json.next_token input (ref mut reader) with\n            | Ok (Json.KeyToken key) -> if Json.token_equals (ref u8\"id\") input (ref key) then total = total + 1 else ignore (Json.skip_value input (ref mut reader))\n            | Ok (Json.TextToken token) -> ignore (Json.unescape_into input (ref token) (ref mut text))\n            | Ok Json.EndOfInput -> going = false\n            | Ok _ -> ()\n            | Error _ -> going = false\n        total + Vec.length (ref text)\n    | Error _ -> -1\n",
+    );
+    for source in [
+        "let reader = Json.SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }\n0",
+        "let bytes: [ubyte] = [49]\nlet reader = Result.get (Json.slice_reader (ref bytes))\nreader.position",
+    ] {
+        rejects(source, "E1022");
+    }
+}
+
+/// `text` as a Tsuzuri `u8"..."` literal: `"` and `\` escaped, control characters as `\u{...}`.
+fn literal(text: &str) -> String {
+    let mut out = String::from("u8\"");
+    for character in text.chars() {
+        match character {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(character);
+            }
+            c if (c as u32) < 0x20 => write!(out, "\\u{{{:x}}}", c as u32).unwrap(),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Runs the tests of `source` on native and WASM at -O0 and -O3 and checks that all `count` of them pass.
+fn runs_everywhere(source: &str, count: usize) {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), count);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+const SYNTAX: i64 = 1;
+const UNEXPECTED_END: i64 = 2;
+const INVALID_ESCAPE: i64 = 3;
+const CONTROL_CHARACTER: i64 = 4;
+const DUPLICATE_KEY: i64 = 5;
+const TOO_DEEP: i64 = 6;
+const LONE_SURROGATE: i64 = 13;
+const INVALID_UTF8: i64 = 14;
+
+/// The status that `first_error` gives: the error kind times 2^40 plus its offset.
+fn status(kind: i64, offset: usize) -> i64 {
+    kind * (1 << 40) + offset as i64
+}
+
+/// The helpers of the byte reader tests: the number of a kind, the first error of an input, and the fields of a request.
+const BYTE_READER_HELPERS: &str = r#"
+def kind_number :: ref Json.ErrorKind -> i64
+fn kind_number kind =
+    match kind with
+    | Json.Syntax -> 1
+    | Json.UnexpectedEnd -> 2
+    | Json.InvalidEscape -> 3
+    | Json.ControlCharacter -> 4
+    | Json.DuplicateKey _ -> 5
+    | Json.TooDeep -> 6
+    | Json.LoneSurrogate -> 13
+    | Json.InvalidUtf8 -> 14
+    | _ -> 99
+
+def code :: ref Json.Error -> i64
+fn code error = kind_number (ref error.kind) * 1099511627776 + error.offset
+
+/// The status of the first error of the byte reader over `input`, or -1 once it reads the whole input; an error
+/// leaves the reader where it was, so a second call gives the same error (-3 otherwise).
+def first_error :: ref [ubyte] -> i64
+fn first_error input =
+    match Json.slice_reader input with
+    | Error error -> code (ref error)
+    | Ok start ->
+        let mut reader = start
+        let mut result = -2
+        while result == -2 do
+            match Json.next_token input (ref mut reader) with
+            | Error error ->
+                result = match Json.next_token input (ref mut reader) with
+                    | Error same -> if same == error then code (ref error) else -3
+                    | Ok _ -> -3
+            | Ok Json.EndOfInput ->
+                result = match Json.next_token input (ref mut reader) with
+                    | Ok Json.EndOfInput -> -1
+                    | _ -> -4
+            | Ok _ -> ()
+        result
+
+/// The number that the digits of `token` spell.
+def digits :: ref [ubyte] -> ref Json.Lexeme -> i64
+fn digits input token =
+    let mut value = 0
+    let mut index = token.start
+    while index < token.finish do
+        value = value * 10 + ((input[index] as i64) - 48)
+        index = index + 1
+    value
+
+/// `delay` plus `min_price` plus 1000 times the length of `search`, read with the byte reader; other members are
+/// skipped. A negative number when the input is not what it expects.
+def fields :: ref [ubyte] -> i64
+fn fields input =
+    match Json.slice_reader input with
+    | Error _ -> -1
+    | Ok start ->
+        let mut reader = start
+        let mut total = 0
+        let mut going = true
+        while going do
+            match Json.next_token input (ref mut reader) with
+            | Error _ ->
+                total = -1
+                going = false
+            | Ok (Json.KeyToken key) ->
+                if Json.token_equals u8"delay" input key || Json.token_equals u8"min_price" input key then
+                    match Json.next_token input (ref mut reader) with
+                    | Ok (Json.NumberToken number) -> total = total + digits input (ref number)
+                    | _ -> total = -1000000
+                elif Json.token_equals u8"search" input key then
+                    match Json.next_token input (ref mut reader) with
+                    | Ok (Json.TextToken text) -> total = total + 1000 * (text.finish - text.start)
+                    | _ -> total = -1000000
+                else
+                    match Json.skip_value input (ref mut reader) with
+                    | Ok _ -> ()
+                    | Error _ -> total = -2000000
+            | Ok Json.EndOfInput -> going = false
+            | Ok _ -> ()
+        total
+
+/// The first token of each `skip_value` and the token after them, as numbers: 1 `{`, 2 `}`, 3 `[`, 4 `]`, 5 a key,
+/// 6 a text, 7 a number, 8 a literal, 9 the end, 0 an error.
+def kind_of :: ref Result<Json.Event, Json.Error> -> i64
+fn kind_of result =
+    match result with
+    | Ok Json.ObjectStart -> 1
+    | Ok Json.ObjectEnd -> 2
+    | Ok Json.ArrayStart -> 3
+    | Ok Json.ArrayEnd -> 4
+    | Ok (Json.KeyToken _) -> 5
+    | Ok (Json.TextToken _) -> 6
+    | Ok (Json.NumberToken _) -> 7
+    | Ok Json.EndOfInput -> 9
+    | Ok _ -> 8
+    | Error _ -> 0
+"#;
+
+#[test]
+fn byte_reader_allocates_nothing_and_checks_as_parse_does() {
+    let mut source = String::from(BYTE_READER_HELPERS);
+    source.push_str(r#"
+test "the byte reader reads the fields of a request without allocating" =
+    let text = u8"{\"delay\":0,\"search\":\"hat\",\"min_price\":10}"
+    let input = Utf8String.as_bytes (ref text)
+    let start = Alloc.snapshot ()
+    let total = fields input
+    let used = Alloc.since start
+    Test.is_true (total == 3010 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0)
+
+test "skipping unknown members and comparing escaped keys allocate nothing" =
+    let text = u8"{\"extra\":[1,{\"x\":null,\"y\":[true,false,\"\\u00e9\"]}],\"de\\u006cay\":7,\"more\":{\"deep\":[[[]]]},\"search\":\"\",\"min_price\":12}"
+    let input = Utf8String.as_bytes (ref text)
+    let start = Alloc.snapshot ()
+    let total = fields input
+    let used = Alloc.since start
+    Test.is_true (total == 19 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0)
+
+test "unescape_into resolves every escape into a buffer with room without allocating" =
+    let text = u8"[\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\" \\/\\b\\f\\n\\r\\t\\\\\", \"plain\"]"
+    let input = Utf8String.as_bytes (ref text)
+    let mut reader = Result.get (Json.slice_reader input)
+    let mut buffer = Vec.with_capacity 64
+    ignore (Json.next_token input (ref mut reader))
+    let first = Json.next_token input (ref mut reader)
+    let second = Json.next_token input (ref mut reader)
+    let start = Alloc.snapshot ()
+    let a = match first with
+        | Ok (Json.TextToken token) -> Result.is_ok (ref (Json.unescape_into input (ref token) (ref mut buffer)))
+        | _ -> false
+    let b = match second with
+        | Ok (Json.TextToken token) -> Result.is_ok (ref (Json.unescape_into input (ref token) (ref mut buffer)))
+        | _ -> false
+    let used = Alloc.since start
+    let expected = u8"café 😀 \"q\" /\u{8}\u{c}\n\r\t\\plain"
+    Test.is_true (a && b && used.allocs == 0 && used.reallocs == 0 && Vec.to_array buffer == Utf8String.to_bytes expected)
+
+test "a lone surrogate cannot become UTF-8 and leaves the buffer as it was" =
+    let text = u8"[\"ab\\ud800x\", \"\\udc00\", \"\\ud800\\u0041\"]"
+    let input = Utf8String.as_bytes (ref text)
+    let mut reader = Result.get (Json.slice_reader input)
+    let mut buffer = Vec.empty()
+    ignore (Json.next_token input (ref mut reader))
+    let mut offsets = Vec.empty()
+    while Vec.length (ref offsets) < 3 do
+        match Json.next_token input (ref mut reader) with
+        | Ok (Json.TextToken token) ->
+            match Json.unescape_into input (ref token) (ref mut buffer) with
+            | Error error -> offsets = Vec.push_owned (code (ref error)) offsets
+            | Ok _ -> offsets = Vec.push_owned 0 offsets
+        | _ -> offsets = Vec.push_owned (-1) offsets
+    Test.is_true (Vec.to_array offsets == [LONE_4, LONE_15, LONE_25] && Vec.length (ref buffer) == 0)
+
+test "token_equals and unescape_into refuse a token that is not a string of the input" =
+    let text = u8"[12, \"a\\u0062\"]"
+    let input = Utf8String.as_bytes (ref text)
+    let number = Json.Lexeme { start: 1, finish: 3, escaped: false }
+    let forged = Json.Lexeme { start: 6, finish: 12, escaped: true }
+    let beyond = Json.Lexeme { start: 6, finish: 99, escaped: true }
+    let mut buffer = Vec.empty()
+    let refused = match Json.unescape_into input (ref number) (ref mut buffer) with
+        | Error error -> code (ref error) == SYNTAX_1
+        | Ok _ -> false
+    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_error (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && Vec.length (ref buffer) == 0)
+
+test "skip_value skips one value or reads the one token that comes instead" =
+    let text = u8"{\"a\":[1,2,{\"b\":null}],\"c\":{},\"d\":[]}"
+    let input = Utf8String.as_bytes (ref text)
+    let mut reader = Result.get (Json.slice_reader input)
+    let whole = Json.skip_value input (ref mut reader)
+    let after = Json.next_token input (ref mut reader)
+    let mut inside = Result.get (Json.slice_reader input)
+    let opened = Json.next_token input (ref mut inside)
+    let key = Json.skip_value input (ref mut inside)
+    let array = Json.skip_value input (ref mut inside)
+    let next_key = Json.next_token input (ref mut inside)
+    let object = Json.skip_value input (ref mut inside)
+    let last_key = Json.next_token input (ref mut inside)
+    let empty = Json.next_token input (ref mut inside)
+    let closing = Json.skip_value input (ref mut inside)
+    let outer = Json.skip_value input (ref mut inside)
+    let finished = Json.skip_value input (ref mut inside)
+    let kinds = [kind_of (ref whole), kind_of (ref after), kind_of (ref opened), kind_of (ref key), kind_of (ref array), kind_of (ref next_key), kind_of (ref object), kind_of (ref last_key), kind_of (ref empty), kind_of (ref closing), kind_of (ref outer), kind_of (ref finished)]
+    Test.is_true (kinds == [1, 9, 1, 5, 3, 5, 1, 5, 3, 4, 2, 9])
+
+test "a failed skip_value leaves the reader where it was" =
+    let text = u8"{\"a\":[1,}"
+    let input = Utf8String.as_bytes (ref text)
+    let mut reader = Result.get (Json.slice_reader input)
+    ignore (Json.next_token input (ref mut reader))
+    ignore (Json.next_token input (ref mut reader))
+    let failed = Json.skip_value input (ref mut reader)
+    let again = Json.next_token input (ref mut reader)
+    let code_of = match failed with
+        | Error error -> code (ref error)
+        | Ok _ -> 0
+    Test.is_true (code_of == SYNTAX_8 && kind_of (ref again) == 3)
+"#);
+    let source = source
+        .replace("LONE_4", &status(LONE_SURROGATE, 4).to_string())
+        .replace("LONE_15", &status(LONE_SURROGATE, 15).to_string())
+        .replace("LONE_25", &status(LONE_SURROGATE, 25).to_string())
+        .replace("SYNTAX_1", &status(SYNTAX, 1).to_string())
+        .replace("SYNTAX_8", &status(SYNTAX, 8).to_string());
+    let mut source = source;
+    // Inputs as bytes, with the status of the first error that RFC 8259, RFC 3629 and the offsets of `parse` give.
+    let deep = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    // Arrays at even levels and objects at odd ones, so that both words of the bit stack hold both kinds.
+    let mixed = |levels: usize, wrong: Option<usize>| {
+        let mut text = String::new();
+        for level in 0..levels {
+            text.push_str(if level % 2 == 0 { "[" } else { "{\"k\":" });
+        }
+        text.push('1');
+        for level in (0..levels).rev() {
+            let object = level % 2 == 1;
+            let close = if Some(level) == wrong {
+                !object
+            } else {
+                object
+            };
+            text.push(if close { '}' } else { ']' });
+        }
+        text
+    };
+    let wrong_at = |levels: usize, wrong: usize| {
+        let text = mixed(levels, Some(wrong));
+        let opened = (0..levels)
+            .map(|level| if level % 2 == 0 { 1 } else { 5 })
+            .sum::<usize>();
+        (text, opened + 1 + (levels - 1 - wrong))
+    };
+    let (wrong64, at64) = wrong_at(128, 64);
+    let (wrong65, at65) = wrong_at(128, 65);
+    let quoted = |inner: &[u8]| [&b"\""[..], inner, &b"\""[..]].concat();
+    let cases: Vec<(Vec<u8>, i64)> = vec![
+        (
+            b"{\"delay\":0,\"search\":\"hat\",\"min_price\":10}".to_vec(),
+            -1,
+        ),
+        (b"  { \"a\" : [ 1 , true , null ] }  ".to_vec(), -1),
+        (quoted(b"h\xC3\xA9"), -1),
+        (quoted(b"\xC0\x80"), status(INVALID_UTF8, 1)),
+        (quoted(b"\xC1\xBF"), status(INVALID_UTF8, 1)),
+        (quoted(b"\x80"), status(INVALID_UTF8, 1)),
+        (quoted(b"\xF5\x80\x80\x80"), status(INVALID_UTF8, 1)),
+        (quoted(b"\xFF"), status(INVALID_UTF8, 1)),
+        (quoted(b"\xC3\x41"), status(INVALID_UTF8, 2)),
+        (quoted(b"\xE0\x80\x80"), status(INVALID_UTF8, 2)),
+        (quoted(b"\xE0\xA0\x80"), -1),
+        (quoted(b"\xED\xA0\x80"), status(INVALID_UTF8, 2)),
+        (quoted(b"\xED\x9F\xBF"), -1),
+        (quoted(b"\xEE\x80\x80"), -1),
+        (quoted(b"\xF0\x8F\xBF\xBF"), status(INVALID_UTF8, 2)),
+        (quoted(b"\xF0\x90\x80\x80"), -1),
+        (quoted(b"\xF4\x8F\xBF\xBF"), -1),
+        (quoted(b"\xF4\x90\x80\x80"), status(INVALID_UTF8, 2)),
+        (quoted(b"\xE2\x82"), status(INVALID_UTF8, 3)),
+        (b"\"\xE2\x82".to_vec(), status(UNEXPECTED_END, 3)),
+        (b"\"\xF0\x9F\x98".to_vec(), status(UNEXPECTED_END, 4)),
+        (b"{\"\xFF\":1}".to_vec(), status(INVALID_UTF8, 2)),
+        (quoted(b"\xFF\x01"), status(INVALID_UTF8, 1)),
+        (quoted(b"\x01\xFF"), status(CONTROL_CHARACTER, 1)),
+        (b"[\xC3\xA9]".to_vec(), status(SYNTAX, 1)),
+        (b"\xEF\xBB\xBF1".to_vec(), status(SYNTAX, 0)),
+        (quoted(b"\x00"), status(CONTROL_CHARACTER, 1)),
+        (quoted(b"\x1F"), status(CONTROL_CHARACTER, 1)),
+        (quoted(b"a\tb"), status(CONTROL_CHARACTER, 2)),
+        (quoted(b"a\x7F"), -1),
+        (quoted(b"\\x"), status(INVALID_ESCAPE, 2)),
+        (quoted(b"\\u12G4"), status(INVALID_ESCAPE, 5)),
+        (b"\"\\u".to_vec(), status(UNEXPECTED_END, 3)),
+        (quoted(b"\\ud800"), -1),
+        (b"01".to_vec(), status(SYNTAX, 1)),
+        (b"-01".to_vec(), status(SYNTAX, 2)),
+        (b"-".to_vec(), status(UNEXPECTED_END, 1)),
+        (b"1.".to_vec(), status(UNEXPECTED_END, 2)),
+        (b"1.e5".to_vec(), status(SYNTAX, 2)),
+        (b"1e+".to_vec(), status(UNEXPECTED_END, 3)),
+        (b"[-0, 1E5, 0.5e-3, -12.25E+2]".to_vec(), -1),
+        (b"[1,2,]".to_vec(), status(SYNTAX, 5)),
+        (b"{\"a\":1,}".to_vec(), status(SYNTAX, 7)),
+        (b"{\"a\" 1}".to_vec(), status(SYNTAX, 5)),
+        (b"{\"a\"".to_vec(), status(UNEXPECTED_END, 4)),
+        (b"tru".to_vec(), status(UNEXPECTED_END, 3)),
+        (b"trUe".to_vec(), status(SYNTAX, 2)),
+        (b"[1] x".to_vec(), status(SYNTAX, 4)),
+        (b"".to_vec(), status(UNEXPECTED_END, 0)),
+        (b"{\"a\":1,\"a\":2}".to_vec(), -1),
+        (deep(128).into_bytes(), -1),
+        (deep(129).into_bytes(), status(TOO_DEEP, 128)),
+        (
+            format!("{}1{}", "{\"a\":".repeat(129), "}".repeat(129)).into_bytes(),
+            status(TOO_DEEP, 640),
+        ),
+        (mixed(128, None).into_bytes(), -1),
+        (wrong64.into_bytes(), status(SYNTAX, at64)),
+        (wrong65.into_bytes(), status(SYNTAX, at65)),
+    ];
+    for (index, (bytes, expected)) in cases.iter().enumerate() {
+        let items: Vec<String> = bytes.iter().map(u8::to_string).collect();
+        write!(
+            source,
+            "\ntest \"byte reader case {index}\" =\n    let input: [ubyte] = [{}]\n    Test.is_true (first_error (ref input) == {expected})\n",
+            items.join(", ")
+        )
+        .unwrap();
+    }
+    runs_everywhere(&source, 7 + cases.len());
+}
+
+#[test]
+fn duplicate_keys_of_large_objects_report_the_first_offset() {
+    let members = |count: usize| {
+        (0..count)
+            .map(|index| format!("\"k{index}\":{index}"))
+            .collect::<Vec<_>>()
+    };
+    let mut source = String::from(BYTE_READER_HELPERS);
+    source.push_str("\ndef parse_status :: ref utf8string -> i64\nfn parse_status text =\n    match Json.parse text with\n    | Ok (Json.Object members) -> members.length\n    | Ok _ -> -5\n    | Error error -> code (ref error)\n");
+    let mut cases: Vec<(String, i64)> = Vec::new();
+    let wide = format!("{{{}}}", members(1000).join(","));
+    cases.push((wide.clone(), 1000));
+    let trailing = format!("{{{},\"k500\":1}}", members(1000).join(","));
+    cases.push((
+        trailing.clone(),
+        status(DUPLICATE_KEY, trailing.rfind("\"k500\"").unwrap()),
+    ));
+    // In key order `k2` comes before `k5`, but `k5` repeats first in the document.
+    // 16 and 17 members are the last that compare each key and the first that sort them.
+    for count in [10, 14, 15, 40] {
+        let mut keys = members(count);
+        keys.push("\"k5\":0".to_owned());
+        keys.push("\"k2\":0".to_owned());
+        let text = format!("{{{}}}", keys.join(","));
+        let offset = text.rfind("\"k5\"").unwrap();
+        cases.push((text, status(DUPLICATE_KEY, offset)));
+    }
+    // A repeated key before a syntax error wins; a syntax error before the repeated key wins.
+    let late = format!("{{{},\"k7\":1,\"z\":[1,]}}", members(30).join(","));
+    let late_offset = late.rfind("\"k7\"").unwrap();
+    cases.push((late, status(DUPLICATE_KEY, late_offset)));
+    let early = format!("{{{},\"z\":[1,],\"k7\":1}}", members(30).join(","));
+    let early_offset = early.find("[1,]").unwrap() + 3;
+    cases.push((early, status(SYNTAX, early_offset)));
+    // The value of the repeated key fails after the key: the key comes first.
+    let failing = format!("{{{},\"k3\":[1,]}}", members(20).join(","));
+    let failing_offset = failing.rfind("\"k3\"").unwrap();
+    cases.push((failing, status(DUPLICATE_KEY, failing_offset)));
+    let nested = format!(
+        "{{\"outer\":{{{},\"k9\":0}},\"outer\":1}}",
+        members(20).join(",")
+    );
+    let nested_offset = nested.rfind("\"k9\"").unwrap();
+    cases.push((nested, status(DUPLICATE_KEY, nested_offset)));
+    cases.push((
+        "{\"a\":1,\"b\":2,\"\\u0061\":3}".to_owned(),
+        status(DUPLICATE_KEY, 13),
+    ));
+    cases.push(("{\"a\":1}".to_owned(), 1));
+    cases.push(("{}".to_owned(), 0));
+    for (index, (text, expected)) in cases.iter().enumerate() {
+        write!(
+            source,
+            "\ntest \"duplicate key case {index}\" =\n    let text = {}\n    Test.is_true (parse_status (ref text) == {expected})\n",
+            literal(text)
+        )
+        .unwrap();
+    }
+    write!(
+        source,
+        "\ntest \"the message names the first repeated key\" =\n    let text = {}\n    match Json.parse (ref text) with\n    | Error error -> Test.is_true (error.kind == Json.DuplicateKey \"k500\")\n    | Ok _ -> Test.is_true false\n",
+        literal(&trailing)
+    )
+    .unwrap();
+    runs_everywhere(&source, cases.len() + 1);
+}
+
+#[test]
 fn cbor_module_is_reserved_and_typed() {
     let error = analyze_modules(&[
         ("Cbor.tz", "def answer :: i64\nfn answer = 1"),
