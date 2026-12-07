@@ -2130,10 +2130,10 @@ fn integer_kernels(harness: &Harness) {
         }
         executed += 1;
     }
-    // five 32-bit kernels, and four that need shaderInt64
+    // eight 32-bit kernels, and four that need shaderInt64
     assert_eq!(
         executed,
-        if int64.status == 0 { 9 } else { 5 },
+        if int64.status == 0 { 12 } else { 8 },
         "{}",
         harness.label
     );

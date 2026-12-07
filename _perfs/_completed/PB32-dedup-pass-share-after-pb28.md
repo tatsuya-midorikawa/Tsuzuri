@@ -77,7 +77,7 @@
 macOS 27.2.1（Apple M1 Max）、Apple Clang 21.0.0。基準は `main` の最新の `ci.yml`。
 
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`: 差分・警告 0 件。
-- `cargo nextest run --locked --workspace`: 4,152 件のうち 4,151 件が通過。残る 1 件（`gpu_spirv::integer_kernels_match_the_reference_on_a_vulkan_device`）は、Vulkan の device がある機械での `main` の既存の失敗で、G67 が足した 32 bit のカーネル 3 件を期待値が数えていない。PB32 は GPU のカーネルと検査を変えていないので、[G71](../../_features/G71-gpu-spirv-integer-kernel-count-after-g67.md) に起票した。
+- `cargo nextest run --locked --workspace`: 4,152 件のうち 4,151 件が通過。残る 1 件（`gpu_spirv::integer_kernels_match_the_reference_on_a_vulkan_device`）は、Vulkan の device がある機械での `main` の既存の失敗で、G67 が足した 32 bit のカーネル 3 件を期待値が数えていない。PB32 は GPU のカーネルと検査を変えていないので、[G71](../../_features/_completed/G71-gpu-spirv-integer-kernel-count-after-g67.md) に起票した。
 - `cargo nextest run --locked --lib`（統合と字句の単体テスト）: 17 件。`cargo nextest run --locked --test suite_types polymorphism::`: 44 件。
 - `node tests/codegen_units.mjs target/debug/tsuzuri`: 32 件（DWARF の検査は `llvm-dwarfdump` がないので skip）。
 - 出力の同一性: 上の「受け入れ条件の結果」。比べたコンパイラは計測と同じ 2 つ。
