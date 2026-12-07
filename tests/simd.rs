@@ -326,6 +326,9 @@ for i in 0 ..< 16 do
     )
     .unwrap();
     assert!(hw_ir.contains("<8 x half>") && hw_ir.contains("<16 x half>"));
+    // Direct SIMD comparisons lower inline, avoiding `<8 x i1>` call returns that hit
+    // an LLVM 21 x86-64 AVX-512 FastISel physreg copy crash at `-O0`.
+    assert!(!hw_ir.contains("call <8 x i1>"));
 
     let conv_ir = llvm::emit_with_options(
         &module,

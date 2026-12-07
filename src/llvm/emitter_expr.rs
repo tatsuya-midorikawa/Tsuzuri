@@ -3505,6 +3505,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return value;
         }
+        // Emit direct SIMD comparison calls (`Simd.eq`/`ne`/`lt`/`le`/`gt`/`ge`) inline, matching
+        // SIMD arithmetic operators and avoiding `<N x i1>` call returns that crash LLVM 21's
+        // x86-64 AVX-512 FastISel at `-O0`.
+        if let Some((builtin, vector)) =
+            Self::simd_compare_target(self.module, callee, arguments.len())
+        {
+            let left = self.expression(&arguments[0]);
+            let right = self.expression(&arguments[1]);
+            let value = self.simd_compare(builtin, vector, &left, &right);
+            if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                self.cover_call(id);
+            }
+            return value;
+        }
         if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
             let function = &self.module.functions[id];
             if arguments.len() == 1 && call_specialization::is_identity(function) {

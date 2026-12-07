@@ -1111,7 +1111,7 @@ fn rec tick n acc = if n == 0 then acc else tock (n - 1) (acc + 1)
 and tock n _x = if n == 0 then 100 else tick (n - 1) 5
 `,
   "One.tz": String.raw`def run :: i64 -> i64
-fn run n = Lib.hop n 7 + Lib.tock n 7
+fn run n = Lib.hop n 7 + Lib.tock n 7i64
 
 def local :: i64 -> i64
 fn local n =
@@ -1125,7 +1125,7 @@ fn frames n =
     List.fold (\s v -> s + v) 0 xs + List.length xs
 `,
   "Two.tz": String.raw`def run :: i64 -> i64
-fn run n = Lib.skip n 9 + Lib.tock (n + 1) 9
+fn run n = Lib.skip n 9 + Lib.tock (n + 1) 9i64
 
 def local :: i64 -> i64
 fn local n =
