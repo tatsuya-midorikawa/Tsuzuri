@@ -1648,3 +1648,478 @@ fn a_condition_that_assigns_the_position_keeps_every_check() {
         assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
     }
 }
+
+// PR33: indirect `for idx in beg ..< fin` (CSR traversal, `min` clamp) and monotone shrinking /
+// inductively bounded mutable indices (`sift_up`, `sift_down`, shift/division shrinking).
+const PR33_PROVEN: [(&str, &str); 6] = [
+    (
+        "csr indirect half-open",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape edges beg fin =
+    assert (beg >= 0 && fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..< fin do
+        total = total + edges[idx]
+    total
+",
+    ),
+    (
+        "min clamped child range",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape data c0 n =
+    assert (n >= 0 && n <= data.length && c0 >= 0 && c0 < n)
+    let c_end = if c0 + 4 < n then c0 + 4 else n
+    let mut total = 0
+    for c in c0 + 1 ..< c_end do
+        total = total + data[c]
+    total
+",
+    ),
+    (
+        "4-ary heap sift_up",
+        r"def sift_up :: ref mut [i64u..] -> own i64 -> own i64u -> unit
+fn sift_up data start_i v =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    while i > 0 do
+        let p = (i - 1) >>> 2
+        let pv = data[p]
+        if pv <= v then break
+        data[i] = pv
+        i = p
+    data[i] = v
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count > 0)
+    let mut heap = new [i64u](count, \k -> ((count - k) * 10) as i64u)
+    sift_up (ref mut heap) (count - 1) 1i64u
+    heap.length
+",
+    ),
+    (
+        "4-ary heap sift_down",
+        r"def sift_down :: ref mut [i64..] -> own i64 -> own i64 -> unit
+fn sift_down data n start_i =
+    assert (n >= 0 && n <= data.length)
+    assert (start_i >= 0 && start_i < n)
+    let mut i = start_i
+    let mut going = true
+    while going do
+        let c0 = (i <<< 2) + 1
+        if c0 >= 0 && c0 < n then
+            let c_end = if c0 + 4 < n then c0 + 4 else n
+            let mut best = c0
+            for c in c0 + 1 ..< c_end do
+                if data[c] < data[best] then best = c
+            if data[best] < data[i] then
+                let tmp = data[i]
+                data[i] = data[best]
+                data[best] = tmp
+                i = best
+            else
+                going = false
+        else
+            going = false
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count > 0)
+    let mut heap = new [i64](count, \k -> count - k)
+    sift_down (ref mut heap) count 0
+    heap.length
+",
+    ),
+    (
+        "division shrinking",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        let p = (i - 1) / 4
+        total = total + data[p] + data[i]
+        i = p
+    total + data[i]
+",
+    ),
+    (
+        "shift shrinking",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        total = total + data[i]
+        i = i >>> 1
+    total + data[i]
+",
+    ),
+];
+
+const PR33_RETAINED: [(&str, &str, &str); 9] = [
+    (
+        "negative start unguarded",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape edges beg fin =
+    assert (fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..< fin do
+        total = total + edges[idx]
+    total
+",
+        "edges[idx]",
+    ),
+    (
+        "closed range off by one",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape edges beg fin =
+    assert (beg >= 0 && fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..= fin do
+        total = total + edges[idx]
+    total
+",
+        "edges[idx]",
+    ),
+    (
+        "c0 plus 1 may wrap without c0 < n",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape data c0 n =
+    assert (c0 >= 0 && n <= data.length)
+    let c_end = if c0 + 4 < n then c0 + 4 else n
+    let mut total = 0
+    for c in c0 + 1 ..< c_end do
+        total = total + data[c]
+    total
+",
+        "data[c]",
+    ),
+    (
+        "while i >= 0 yields -1 on shift",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i >= 0 do
+        let p = (i - 1) >>> 2
+        total = total + data[p]
+        i = p
+    total
+",
+        "data[p]",
+    ),
+    (
+        "upward mutation breaks induction",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        let p = (i - 1) >>> 2
+        total = total + data[p] + data[i]
+        if data[p] == 0 then i = i + 1 else i = p
+    total + data[i]
+",
+        "data[i]",
+    ),
+    (
+        "refutation chain propagates",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut a = start_i
+    let mut b = a
+    let mut total = 0
+    while a > 0 do
+        a = b
+        b = b + 1
+        total = total + data[a]
+    total
+",
+        "data[a]",
+    ),
+    (
+        "stale floor after reassignment",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        i = (i - 1) >>> 2
+        let q = (i - 1) >>> 2
+        total = total + data[q]
+    total
+",
+        "data[q]",
+    ),
+    (
+        "temporal def alias across mutation",
+        r"export def shape :: ref [i64] -> i64 -> i64 -> i64
+fn shape data start_i other =
+    assert (start_i >= 0 && start_i < data.length && other >= 0 && other < data.length)
+    let mut i = start_i
+    let q = (i - 1) >>> 2
+    i = other
+    if i > 0 then data[q] else 0
+",
+        "data[q]",
+    ),
+    (
+        "division by negative divisor",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start_i =
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        total = total + data[i]
+        i = i / (-2)
+    total
+",
+        "data[i]",
+    ),
+];
+
+#[test]
+fn indirect_for_range_and_shrinking_loops_emit_no_bounds_guard() {
+    for (name, source) in PR33_PROVEN {
+        let sites: Vec<String> = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028))
+            .into_iter()
+            .filter(|site| site != "shape" && site != "(ref mut heap)")
+            .collect();
+        assert_eq!(sites, Vec::<String>::new(), "{name}");
+        // PR33 adds no `llvm.assume` or `!range` beyond PR09's length facts, in any flag mode.
+        let module = tsuzuri::analyze_with_edition(source, Edition::E2028).unwrap();
+        for flags in [RangeFlags::Off, RangeFlags::Proven] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: tsuzuri::llvm::Allocator::System,
+                f16: tsuzuri::llvm::F16Path::Soft,
+            };
+            let ir = emit_with_range_flags(&module, options, flags).unwrap();
+            assert!(!ir.contains("!range"), "{name} {flags:?}: !range");
+            assert_eq!(
+                assumes_beyond_lengths(&ir),
+                Vec::<String>::new(),
+                "{name} {flags:?}"
+            );
+        }
+    }
+    // `@no_trap` reads the same `RangeFacts::proven` verdicts.
+    const NO_TRAP: &str = r"@no_trap
+def csr_sum :: ref [i64] -> i64 -> i64 -> i64
+fn csr_sum edges beg fin =
+    let mut total = 0
+    if beg >= 0 && fin <= edges.length then
+        for idx in beg ..< fin do
+            total = total + edges[idx]
+    total
+
+@no_trap
+def heap_up :: ref mut [i64..] -> own i64 -> own i64 -> unit
+fn heap_up data start_i v =
+    if start_i >= 0 && start_i < data.length then
+        let mut i = start_i
+        while i > 0 do
+            let p = (i - 1) >>> 2
+            let pv = data[p]
+            if pv <= v then break
+            data[i] = pv
+            i = p
+        data[i] = v
+
+0
+";
+    tsuzuri::analyze_with_edition(NO_TRAP, Edition::E2028)
+        .unwrap_or_else(|error| panic!("@no_trap failed: {}: {}", error.code, error.message));
+}
+
+#[test]
+fn unsound_indirect_ranges_and_shrinking_loops_keep_bounds_guards() {
+    for (name, source, read) in PR33_RETAINED {
+        let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+    }
+}
+
+#[test]
+fn pr33_runtime_values_and_traps_agree_on_native_and_wasm_at_o0_and_o3() {
+    use std::process::Command;
+
+    const PROG: &str = r"export def csr_ok :: own i64 -> own i64 -> i64
+fn csr_ok beg fin =
+    let edges = [10, 20, 30, 40, 50]
+    assert (beg >= 0 && fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..< fin do
+        total = total + edges[idx]
+    total
+
+export def sift_ok :: own i64 -> own i64 -> i64
+fn sift_ok count val =
+    assert (count > 0)
+    let mut heap = new [i64](count, \k -> (k + 1) * 10)
+    let mut i = count - 1
+    while i > 0 do
+        let p = (i - 1) >>> 2
+        let pv = heap[p]
+        if pv <= val then break
+        heap[i] = pv
+        i = p
+    heap[i] = val
+    heap[0] * 1000 + heap[count - 1]
+
+export def neg_start_trap :: own i64 -> own i64 -> i64
+fn neg_start_trap beg fin =
+    let edges = [10, 20, 30]
+    assert (fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..< fin do
+        total = total + edges[idx]
+    total
+
+export def closed_oob_trap :: own i64 -> own i64 -> i64
+fn closed_oob_trap beg fin =
+    let edges = [10, 20, 30]
+    assert (beg >= 0 && fin <= edges.length)
+    let mut total = 0
+    for idx in beg ..= fin do
+        total = total + edges[idx]
+    total
+
+export def ge_zero_trap :: own i64 -> i64
+fn ge_zero_trap start_i =
+    let data = [10, 20, 30]
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i >= 0 do
+        let p = (i - 1) >>> 2
+        total = total + data[p]
+        i = p
+    total
+
+export def wrap_c0_trap :: own i64 -> own i64 -> i64
+fn wrap_c0_trap c0 n =
+    let data = [10, 20, 30]
+    assert (c0 >= 0 && n <= data.length)
+    let c_end = if c0 + 4 < n then c0 + 4 else n
+    let mut total = 0
+    for c in c0 + 1 ..< c_end do
+        total = total + data[c]
+    total
+
+export def upward_trap :: own i64 -> i64
+fn upward_trap start_i =
+    let data = [0, 0, 0]
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    let mut total = 0
+    while i > 0 do
+        let p = (i - 1) >>> 2
+        total = total + data[p] + data[i]
+        if data[p] == 0 then i = i + 1 else i = p
+    total + data[i]
+";
+
+    let root = std::env::temp_dir().join(format!("tsuzuri-pr33-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let wasm_dir = root.join("wasm");
+    let native_dir = root.join("native");
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    std::fs::create_dir_all(&native_dir).unwrap();
+    let cache = root.join("cache");
+    let lib_src = wasm_dir.join("Main.tz");
+    std::fs::write(&lib_src, PROG).unwrap();
+
+    // 1. WebAssembly execution at -O0 and -O3 via Node.js.
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const exp = new WebAssembly.Instance(mod).exports;
+assert.equal(exp.tz_csr_ok(1n, 4n), 90n);
+assert.equal(exp.tz_csr_ok(3n, 3n), 0n);
+assert.equal(exp.tz_sift_ok(6n, 5n), 5020n);
+assert.throws(() => exp.tz_neg_start_trap(-1n, 1n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_closed_oob_trap(0n, 3n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_ge_zero_trap(0n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_wrap_c0_trap(9223372036854775807n, 1n), WebAssembly.RuntimeError);
+assert.throws(() => exp.tz_upward_trap(1n), WebAssembly.RuntimeError);
+"#;
+    let runner_path = root.join("run_wasm.cjs");
+    std::fs::write(&runner_path, wasm_runner).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let wasm_out = root.join(format!("pr33{opt}.wasm"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--target", "wasm32", opt, "-o"])
+            .arg(&wasm_out)
+            .arg(&lib_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("node")
+            .arg(&runner_path)
+            .arg(&wasm_out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 2. Native executables at -O0 and -O3: verify values and retained bounds traps.
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let native_prog = format!(
+        "{}\ndef main :: own [string] -> i32\nfn main args =\n    let k = args.length - 1\n    let out =\n        if args[k] == \"ok\" then csr_ok 1 4 + sift_ok 6 5\n        elif args[k] == \"neg_start\" then neg_start_trap (-1) 1\n        elif args[k] == \"closed_oob\" then closed_oob_trap 0 3\n        elif args[k] == \"ge_zero\" then ge_zero_trap 0\n        elif args[k] == \"wrap_c0\" then wrap_c0_trap 9223372036854775807 1\n        else upward_trap 1\n    if out == 5110 then 0i32 else 2i32\n",
+        PROG.replace("export def ", "def ")
+    );
+    let native_src = native_dir.join("Main.tz");
+    std::fs::write(&native_src, native_prog).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let bin = root.join(format!("pr33{opt}{exe_suffix}"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", opt, "-o"])
+            .arg(&bin)
+            .arg(&native_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "native build {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin).arg("ok").output().unwrap();
+        assert_eq!(run.status.code(), Some(0), "native ok {opt} failed");
+        for mode in ["neg_start", "closed_oob", "ge_zero", "wrap_c0", "upward"] {
+            let run = Command::new(&bin).arg(mode).output().unwrap();
+            assert!(
+                !run.status.success() && run.status.code() != Some(2),
+                "native trap {mode} {opt} did NOT trap (status={:?})",
+                run.status
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
