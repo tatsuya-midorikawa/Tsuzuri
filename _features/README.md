@@ -258,6 +258,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D29 | [`deriving (Encode, Decode)` の中間 `Json.Value` AST 廃止（UTF-8 バイトバッファ直結シリアライズ／プルデシリアライズ）](D29-direct-streaming-utf8-json-derive.md) | P1 | L | D08, D28, (C14), (D20) | todo |
 | D30 | [`Bytes` のゼロコピー分割・接頭辞／接尾辞・空白除去・SWAR/SIMD 大文字小文字無視 ASCII 比較 API](D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) | P2 | S | C03, D18, D25 | todo |
 | D31 | [ゼロ確保インメモリバイト書式ライタ（`ByteWriter`）と SIMD 高速エスケープ書き出し（HTML・JSON・URL）](D31-byte-writer-and-simd-escaping-primitives.md) | P2 | M | C08, C14, D20, (D25) | todo |
+| D32 | [UTF-8 エラー位置特定・ゼロコピー借用検証・Lossy 置換（`U+FFFD`）・チャンク跨ぎストリーミングデコード API](D32-utf8-error-offset-lossy-and-streaming-decoder.md) | P2 | M | D02, C03, D19, (PR29) | todo |
 
 ### E. モジュール・ホスト連携
 

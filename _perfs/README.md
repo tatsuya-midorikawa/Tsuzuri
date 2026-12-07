@@ -180,6 +180,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR26 | [POSIX ネットポーラー（`kqueue`・`epoll`）の常設エッジトリガ化・バッチ起床・ソケット期限タイマーの大域ロック競合解消](PR26-posix-netpoller-edge-triggered-batch-wakeup-and-local-timers.md) | P2 | L | TZ08, E09, (PR11) | todo |
 | PR27 | [高階組み込み関数（`Array.update`・`Mutex.with_lock`・`RwMutex.with_*`・`Anchor.*`・`OnceValue.get`・`Routine.with_locked_thread`・`Domain.run` 等）における非エスケープラムダの直接展開と捕捉環境スタック化](PR27-higher-order-builtin-direct-call-and-stack-env.md) | P1 | M | PR03, PM06, PM02 | todo |
 | PR28 | [文字列・バイト列リテラル群に対する `match` の「長さ `switch` ＋ 非整列 2/4/8B ワード比較決定木（Trie）」への自動下降](PR28-string-and-byte-literal-match-word-trie-lowering.md) | P2 | M | A03, C03, (A44), (D18) | todo |
+| PR29 | [UTF-8 検証・変換ランタイムの 32-bit Shift-DFA スカラー高速化と SIMD 窓境界跨ぎ継続](PR29-utf8-shift-dfa-and-simd-boundary-continuation.md) | P1 | M | PR05, (D19) | todo |
+| PR30 | [検証済み `utf8string` の無検証 UTF-16 高速計数・変換と標準 I/O・CBOR の UTF-8 二重検証解消](PR30-validated-utf8string-fast-decode-and-single-pass-io.md) | P2 | M | PR05, PM03, (D19), (PR29) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -243,7 +245,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 | 機能チケット | 分担 |
 | --- | --- |
-| [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05 は UTF 処理のカーネルに F08 の仕組みを使う |
+| [F08](../_features/_completed/F08-wide-simd-multiversioning.md) 256-bit SIMD と CPU 多版化 | PR05・PR29・PR30 は UTF 処理のカーネルに F08 の仕組みを使う。[D19](../_features/D19-utf8string-zero-copy-bytes-and-validation.md) は `Utf8String.as_bytes`・`is_valid`・`from_slice` と `std/Utf8String.tz` 内の二重検証除去、[D32](../_features/D32-utf8-error-offset-lossy-and-streaming-decoder.md) はエラー位置・ゼロコピー借用検証・`U+FFFD` Lossy 置換・ストリーミングデコードの公開 API、PR29 は 32-bit Shift-DFA スカラー検証と SIMD 窓跨ぎ継続、PR30 は検証済み `utf8string` の無検証 UTF-16 変換と標準 I/O・CBOR の二重検証除去を分担する |
 | [F11](../_features/_completed/F11-wasm-memory-limit.md) WASM メモリ上限 | PM05 の WASM allocator は F11 の上限設定と整合させる |
 | [F12](../_features/_completed/F12-bounds-check-elimination.md) 境界検査の除去 | 境界検査の基礎は F12、整数範囲と算術フラグは PR02、長さ非負の LLVM 伝達は PR09、`assert`・定数マスク・レコード内不変長配列フィールドの境界検査除去は PR10、残りマージン関係証明は PR15、動的ビットマスク・`else` 枝否定・`Vec`／文字列添字への拡張は PR24、`Simd.load`/`store` の境界検査除去と `Simd.to_bitmask`・`any`/`all` リダクション下降は [F19](../_features/F19-simd-bitmask-reduction-and-bounds.md)、`Simd.sum_lanes` の整数リダクション下降は PR22 |
 | [C13](../_features/C13-array-bulk-memcpy-and-copy-within.md) 配列一括操作 | `Array.blit`・`Array.fill`・`Array.copy_within` は C13、`Vec` の一括追記・借用ビューは [C14](../_features/C14-vec-bulk-extend-and-slice-views.md)、`Vec.push`・`Vec.push_mut` のホット／コールド分離は PR23、スライス `deref`／配列複製の `@llvm.memcpy` 化と構造的 `Eq`/`Ord` の `@memcmp` 化は PR12 |
