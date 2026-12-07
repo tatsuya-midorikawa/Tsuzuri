@@ -2303,6 +2303,67 @@ if (isMain) {
   assert.doesNotMatch(unresolvedExeErr.message, /install LLVM\/Clang/);
   console.log("Windows MSVC: W05 --emit shared (.dll + .lib + .pdb + cache + tzroutine threads) passed");
 
+  // F21: `@cpu` multiversioning (SSE4.2+POPCNT / AVX2+BMI1+BMI2+LZCNT / AVX-512) and runtime
+  // CPUID/XGETBV dispatch on Windows x64 match portable/WASM output across -O0 and -O3.
+  const winCpuDir = join(directory, "win-cpu-dispatch");
+  mkdirSync(winCpuDir);
+  writeFileSync(join(winCpuDir, "Main.tz"), [
+    '@cpu ["sse4.2", "avx2", "avx512"]',
+    "export def bit_mix :: i64u -> i64u -> i64u",
+    "fn bit_mix bitbuf n =",
+    "    let bits = n & 63i64u",
+    "    let masked = bitbuf & ((1i64u <<< bits) - 1i64u)",
+    "    let shifted = bitbuf >>> bits",
+    "    let tz = (Int.trailing_zeros bitbuf) as i64u",
+    "    let lz = (Int.leading_zeros bitbuf) as i64u",
+    "    let pop = (Int.count_ones bitbuf) as i64u",
+    "    let a: i32x8 = Simd.splat ((masked & 0xFFFFi64u) as i32)",
+    "    let b: i32x8 = Simd.splat ((shifted & 0xFFFFi64u) as i32)",
+    "    let lane_sum = (Simd.sum_lanes (a + b)) as i64u",
+    "    masked ^ shifted ^ (tz * 131i64u) ^ (lz * 257i64u) ^ (pop * 521i64u) ^ lane_sum",
+    "",
+    "export def check_all :: i64",
+    "fn check_all =",
+    "    let mut acc = 0i64u",
+    "    let mut state = 0x9E3779B97F4A7C15i64u",
+    "    for i in 0 .. 63 do",
+    "        let v = if i == 0 then 0i64u elif i == 1 then 1i64u else state",
+    "        acc = (acc * 1000003i64u) ^ (bit_mix v (i as i64u))",
+    "        state = state * 6364136223846793005i64u + 1442695040888963407i64u",
+    "    acc as i64",
+    "",
+    "check_all()",
+    "",
+  ].join("\n"));
+  const winCpuWasm = join(directory, "win-cpu.wasm");
+  cli(["build", winCpuDir, "--target", "wasm32", "-O3", "--no-cache", "-o", winCpuWasm]);
+  const winCpuExpected = String(new WebAssembly.Instance(new WebAssembly.Module(readFileSync(winCpuWasm))).exports.tz_check_all());
+  for (const optimization of ["-O0", "-O3"]) {
+    const winCpuExe = join(directory, `win-cpu${optimization}.exe`);
+    cli(["build", winCpuDir, "--no-cache", optimization, "-o", winCpuExe]);
+    assert.equal(execute(winCpuExe, []).stdout.trim(), winCpuExpected, `F21 Windows default ${optimization}`);
+    assert.equal(execute(winCpuExe, [], true, { TSUZURI_CPU_FORCE: "baseline" }).stdout.trim(), winCpuExpected, `F21 Windows baseline ${optimization}`);
+    if (process.arch === "x64") {
+      for (const variant of ["sse4.2", "avx2", "avx512"]) {
+        const res = execute(winCpuExe, [], false, { TSUZURI_CPU_FORCE: variant });
+        if (res.status === 0) assert.equal(res.stdout.trim(), winCpuExpected, `F21 Windows ${variant} ${optimization}`);
+        else assert.match(res.stderr, /requested variant is unavailable or unknown/, `F21 Windows ${variant} ${optimization}`);
+      }
+      const badVariant = execute(winCpuExe, [], false, { TSUZURI_CPU_FORCE: "sve" });
+      assert.notEqual(badVariant.status, 0, `F21 Windows sve must fail ${optimization}`);
+      assert.match(badVariant.stderr, /requested variant is unavailable or unknown/);
+    }
+  }
+  const winCpuRtExe = join(directory, "win-cpu-runtime.exe");
+  execute(clang, [...cCompileFlags(clang), "-O3", join(repository, "tests/cpu_runtime.c"), "-o", winCpuRtExe]);
+  const winCpuRtOut = execute(winCpuRtExe, []).stdout.trim();
+  const winCpuMatch = winCpuRtOut.match(/^features=(\d+) variant=(\d+)$/);
+  assert.ok(winCpuMatch, `unexpected cpu_runtime output: ${winCpuRtOut}`);
+  if (process.arch === "x64") {
+    assert.ok((Number(winCpuMatch[1]) & 1) !== 0, `Windows x64 must detect SSE4.2+POPCNT: ${winCpuRtOut}`);
+  }
+  console.log(`Windows MSVC: F21 @cpu multiversioning & CPUID dispatch passed (${winCpuRtOut})`);
+
   runGuiStage(compiler, clang, directory);
   console.log("Windows MSVC: native O0/O3, tzroutines and Parallel, linked IR, UTF-8, hardlinks, atomic replacement, object ABI and WASM passed");
     }

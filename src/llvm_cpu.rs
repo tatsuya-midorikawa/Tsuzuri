@@ -11,12 +11,15 @@ use crate::syntax::CPU_TARGETS;
 pub(super) const MARK: &str = "\"tz-cpu\"=";
 
 /// The LLVM target features of a level of `CPU_TARGETS`.
-/// Levels 2 (`avx2`) and 3 (`avx512`) also carry `+fma`, gated in `cpu.c` on CPUID FMA3 (NC13 Phase 1).
+/// Every feature listed here is strictly gated by `tz_cpu_decode` in `src/runtime/cpu.c`
+/// (F08, NC13 Phase 1, F21 x86-64-v3/v4 alignment).
 fn features(level: u8) -> &'static str {
     match level {
-        1 => "+sse4.2",
-        2 => "+avx2,+fma",
-        3 => "+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+fma",
+        1 => "+sse4.2,+popcnt",
+        2 => "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt",
+        3 => {
+            "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl"
+        }
         4 => "+sve",
         _ => "+sve2",
     }
@@ -59,9 +62,9 @@ fn level_name(level: u8) -> &'static str {
         .map_or("baseline", |(name, _)| name)
 }
 
-/// The levels `src/runtime/cpu.c` detects on the target of the IR being emitted: x86-64 outside
-/// Windows, and AArch64 on a Linux kernel. Elsewhere a `@cpu` function keeps only its portable
-/// version.
+/// The levels `src/runtime/cpu.c` detects on the target of the IR being emitted: x86-64
+/// (Linux and Windows), and AArch64 on a Linux kernel. Elsewhere a `@cpu` function keeps only
+/// its portable version.
 pub(super) fn host_levels() -> u8 {
     crate::target::current_platform().cpu_levels()
 }

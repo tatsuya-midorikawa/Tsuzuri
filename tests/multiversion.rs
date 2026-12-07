@@ -102,19 +102,30 @@ fn cpu_functions_get_a_version_per_detected_level_and_a_stub() {
     }
     assert!(stub.contains("tail call double @\"tz.fn.Main.dot.cpu.baseline\"("));
     assert!(ir.contains("@\"tz.fn.Main.dot.cpu\" = internal global i32 -1"));
-    let avx2 = definition(&ir, "@\"tz.fn.Main.dot.cpu.avx2\"");
+    let sse42 = definition(&ir, "@\"tz.fn.Main.dot.cpu.sse4.2\"");
     assert!(
-        avx2.lines()
+        sse42
+            .lines()
             .next()
             .unwrap()
-            .ends_with("nounwind \"target-features\"=\"+avx2,+fma\" {")
+            .ends_with("nounwind \"target-features\"=\"+sse4.2,+popcnt\" {")
     );
+    let avx2 = definition(&ir, "@\"tz.fn.Main.dot.cpu.avx2\"");
+    const AVX2_FEATURES: &str = "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt";
+    const AVX512_FEATURES: &str = "+sse4.2,+popcnt,+avx,+avx2,+fma,+bmi,+bmi2,+lzcnt,+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl";
+    assert!(avx2.lines().next().unwrap().ends_with(&format!(
+        "nounwind \"target-features\"=\"{AVX2_FEATURES}\" {{"
+    )));
+    let avx512 = definition(&ir, "@\"tz.fn.Main.dot.cpu.avx512\"");
+    assert!(avx512.lines().next().unwrap().ends_with(&format!(
+        "nounwind \"target-features\"=\"{AVX512_FEATURES}\" {{"
+    )));
     // The builtins that pass `<4 x double>` run with the same instruction set.
     assert!(avx2.contains(".cpu.avx2\"(%tz.array"), "{avx2}");
     assert!(ir.lines().any(|line| {
         line.starts_with("define internal <4 x double> @\"tz.fn.$builtin.Simd.load.")
             && line.contains(".cpu.avx2\"(")
-            && line.ends_with("\"target-features\"=\"+avx2,+fma\" {")
+            && line.ends_with(&format!("\"target-features\"=\"{AVX2_FEATURES}\" {{"))
     }));
     assert!(!ir.contains("cpu.sve") && !ir.contains("tz-cpu"));
     assert_eq!(
@@ -268,6 +279,95 @@ fn cpu_versions_compile_for_their_instruction_sets() {
         let ir = build_entry(&program, llvm::Entry::Console, Some(true), true, levels);
         assert!(ir.contains("call i32 @tsuzuri_cpu_pick("));
         assert!(assembly(&ir, target).contains(".debug_info"));
+    }
+}
+
+#[test]
+fn x86_64_v3_bitops_and_windows_x64_multiversioning() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+    // F21: `@cpu ["avx2"]` / `["avx512"]` carry BMI1/BMI2/LZCNT/POPCNT on both Linux x64 and
+    // Windows x64, lowering bit-mask/variable-shift/bit-count and 256-bit SIMD to single hardware
+    // instructions while baseline remains pure SSE2.
+    let source = "\
+@cpu [\"sse4.2\", \"avx2\", \"avx512\"]
+export def bit_mix :: i64u -> i64u -> ref [i32] -> ref [i32] -> i64u
+fn bit_mix bitbuf n xs ys =
+    let bits = n & 63i64u
+    let masked = bitbuf & ((1i64u <<< bits) - 1i64u)
+    let shifted = bitbuf >>> bits
+    let tz = (Int.trailing_zeros bitbuf) as i64u
+    let lz = (Int.leading_zeros bitbuf) as i64u
+    let pop = (Int.count_ones bitbuf) as i64u
+    let a: i32x8 = Simd.load xs 0
+    let b: i32x8 = Simd.load ys 0
+    let lane_sum = (Simd.sum_lanes (a + b)) as i64u
+    masked + shifted + tz + lz + pop + lane_sum
+";
+    let module = analyze(source).unwrap_or_else(|error| panic!("{error:?}"));
+    for (triple, clang_target) in [
+        (Triple::X86_64LinuxGnu, "x86_64-unknown-linux-gnu"),
+        (Triple::X86_64WindowsMsvc, "x86_64-pc-windows-msvc"),
+    ] {
+        let ir = {
+            let _scope = PlatformScope::enter(Platform::new(Some(triple)));
+            llvm::emit_native_build(
+                &module,
+                options(llvm::Entry::Library),
+                &sources(source),
+                None,
+                false,
+            )
+            .unwrap()
+            .ir
+        };
+        assert!(
+            ir.contains("call i32 @tsuzuri_cpu_pick(i64 14)"),
+            "{}: missing dispatch stub\n{ir}",
+            triple.name()
+        );
+        let asm = assembly(&ir, clang_target);
+        let slice_fn = |name: &str| -> &str {
+            let begin = asm
+                .find(&format!("\n{name}:"))
+                .or_else(|| asm.find(&format!("\n\"{name}\":")))
+                .map(|at| at + 1)
+                .unwrap_or_else(|| panic!("{}: {name} has no label\n{asm}", triple.name()));
+            let end = asm[begin..]
+                .find("# -- End function")
+                .map_or(asm.len(), |off| begin + off);
+            &asm[begin..end]
+        };
+        for level in ["avx2", "avx512"] {
+            let body = slice_fn(&format!("tz.fn.Main.bit_mix.cpu.{level}"));
+            for mnemonic in ["bzhi", "shrx", "tzcnt", "lzcnt", "popcnt", "vpaddd"] {
+                assert!(
+                    body.contains(mnemonic),
+                    "{} {level} expected {mnemonic}:\n{body}",
+                    triple.name()
+                );
+            }
+        }
+        let sse42 = slice_fn("tz.fn.Main.bit_mix.cpu.sse4.2");
+        assert!(
+            sse42.contains("popcnt"),
+            "{} sse4.2:\n{sse42}",
+            triple.name()
+        );
+        for forbidden in ["bzhi", "shrx", "vpaddd"] {
+            assert!(
+                !sse42.contains(forbidden),
+                "{} sse4.2 must not use {forbidden}:\n{sse42}",
+                triple.name()
+            );
+        }
+        let baseline = slice_fn("tz_bit_mix");
+        for forbidden in ["bzhi", "shrx", "tzcnt", "lzcnt", "popcnt", "vpaddd"] {
+            assert!(
+                !baseline.contains(forbidden),
+                "{} baseline must not use {forbidden}:\n{baseline}",
+                triple.name()
+            );
+        }
     }
 }
 
