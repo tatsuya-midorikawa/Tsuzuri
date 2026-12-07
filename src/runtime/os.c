@@ -593,16 +593,66 @@ TZ_OS_API int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64
     return status;
 }
 
+// Reserved standard-stream handle ids (E27). User-opened handles are strictly positive
+// `(generation << 32) | (slot + 1)`, so these never collide and `tz_os_close_now` rejects them.
+#define TZ_OS_HANDLE_STDIN (-1)
+#define TZ_OS_HANDLE_STDOUT (-2)
+#define TZ_OS_HANDLE_STDERR (-3)
+
+static int tz_os_is_std_handle(int64_t handle) {
+    return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
+}
+
+// Resolves a user-opened or reserved standard-stream handle into `*out`.
+static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
+    if (handle == TZ_OS_HANDLE_STDIN) {
+        out->descriptor = STDIN_FILENO;
+        out->generation = 0;
+        out->readable = 1;
+        out->writable = 0;
+        return 1;
+    }
+    if (handle == TZ_OS_HANDLE_STDOUT) {
+        out->descriptor = STDOUT_FILENO;
+        out->generation = 0;
+        out->readable = 0;
+        out->writable = 1;
+        return 1;
+    }
+    if (handle == TZ_OS_HANDLE_STDERR) {
+        out->descriptor = STDERR_FILENO;
+        out->generation = 0;
+        out->readable = 0;
+        out->writable = 1;
+        return 1;
+    }
+    pthread_mutex_lock(&tz_os_files_lock);
+    struct tz_os_file *entry = tz_os_file_of(handle);
+    if (entry != NULL) *out = *entry;
+    pthread_mutex_unlock(&tz_os_files_lock);
+    return entry != NULL;
+}
+
+static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int64_t data_length) {
+    int64_t offset = 0;
+    while (offset < data_length) {
+        ssize_t count_written = write(descriptor, data + offset, (size_t)(data_length - offset));
+        if (count_written < 0) {
+            if (errno == EINTR) continue;
+            return tz_os_error(errno);
+        }
+        if (count_written == 0) return tz_os_status(TZ_OS_OTHER, EIO);
+        offset += count_written;
+    }
+    return 0;
+}
+
 // op 0 reads up to `count` bytes (none at the end of the file), 1 writes `data` completely, and
 // 2 flushes, which only checks the handle because nothing is buffered.
 static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     tz_os_clear(output);
-    pthread_mutex_lock(&tz_os_files_lock);
-    struct tz_os_file *entry = tz_os_file_of(handle);
     struct tz_os_file copy;
-    if (entry != NULL) copy = *entry;
-    pthread_mutex_unlock(&tz_os_files_lock);
-    if (entry == NULL) return tz_os_bad_handle();
+    if (!tz_os_resolve_file(handle, &copy)) return tz_os_bad_handle();
     const struct tz_os_file *file = &copy;
     switch (operation) {
     case 0: {
@@ -629,18 +679,15 @@ static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, 
     }
     case 1: {
         if (!file->writable) return tz_os_bad_handle();
-        int64_t offset = 0;
-        while (offset < data_length) {
-            ssize_t count_written = write(file->descriptor, data + offset, (size_t)(data_length - offset));
-            if (count_written < 0) {
-                if (errno == EINTR) continue;
-                return tz_os_error(errno);
-            }
-            offset += count_written;
+        if (data_length == 0 && tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) {
+            return tz_os_error(errno);
         }
-        return 0;
+        return tz_os_write_fd_all(file->descriptor, data, data_length);
     }
     case 2:
+        if (tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) {
+            return tz_os_error(errno);
+        }
         return 0;
     default:
         return tz_os_invalid_input();
@@ -655,8 +702,56 @@ TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operati
     return status;
 }
 
+// E27: reads directly into caller-owned storage with zero heap allocation and zero extra copies.
+// Returns bytes read (0 at EOF) or the negated error status.
+static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return -tz_os_bad_handle();
+    if (!file.readable) return -tz_os_bad_handle();
+    if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_os_invalid_input();
+    for (;;) {
+        ssize_t received = read(file.descriptor, data, (size_t)data_length);
+        if (received < 0) {
+            if (errno == EINTR) continue;
+            return -tz_os_error(errno);
+        }
+        return (int64_t)received;
+    }
+}
+
+// TZ08: a tzroutine in this call lets its P go.
+TZ_OS_API int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int64_t data_length) {
+    TZ_BLOCKING_ENTER();
+    int64_t status = tz_os_read_into_now(handle, data, data_length);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
+// E27: writes all bytes of a borrowed slice directly to a handle with zero allocation or copy.
+static int64_t tz_os_write_slice_now(int64_t handle, const unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    if (!tz_os_resolve_file(handle, &file)) return tz_os_bad_handle();
+    if (!file.writable) return tz_os_bad_handle();
+    if (data_length < 0) return tz_os_invalid_input();
+    if (data_length == 0) {
+        if (tz_os_is_std_handle(handle) && fcntl(file.descriptor, F_GETFD) < 0) return tz_os_error(errno);
+        return 0;
+    }
+    return tz_os_write_fd_all(file.descriptor, data, data_length);
+}
+
+// TZ08: a tzroutine in this call lets its P go.
+TZ_OS_API int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *data, int64_t data_length) {
+    TZ_BLOCKING_ENTER();
+    int64_t status = tz_os_write_slice_now(handle, data, data_length);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
 // Closes a file; the handle is invalid afterwards even when the system reports a failure.
+// Reserved standard-stream handles cannot be closed.
 static int64_t tz_os_close_now(int64_t handle) {
+    if (tz_os_is_std_handle(handle)) return tz_os_invalid_input();
     pthread_mutex_lock(&tz_os_files_lock);
     struct tz_os_file *file = tz_os_file_of(handle);
     int descriptor = file != NULL ? file->descriptor : -1;

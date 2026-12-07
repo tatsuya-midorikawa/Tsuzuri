@@ -730,6 +730,16 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             false,
             Some("host_status"),
         ),
+        // E27: direct buffer read/write on a handle allocates nothing and may block on pipes/FIFOs.
+        OsReadInto | OsWriteSlice => facts(
+            Some(Effect::Os),
+            false,
+            false,
+            true,
+            false,
+            false,
+            Some("host_status"),
+        ),
         // B17: `Os.__write` and `Os.__open` copy the path into a buffer of the C heap, and opening
         // a FIFO waits for its other end (review of #63).
         OsRead | OsHandle | OsSpawn | OsWrite | OsOpen | OsMap => facts(

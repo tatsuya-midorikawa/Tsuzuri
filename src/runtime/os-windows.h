@@ -640,6 +640,7 @@ static int64_t tz_os_write_all(HANDLE h, const unsigned char *data, int64_t leng
         if (!WriteFile(h, data + offset, chunk, &wrote, NULL)) {
             return tz_os_win_error(GetLastError());
         }
+        if (wrote == 0) return tz_os_win_error(ERROR_WRITE_FAULT);
         offset += (int64_t)wrote;
     }
     return 0;
@@ -831,14 +832,57 @@ TZ_OS_API int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64
     return status;
 }
 
-static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
-    tz_os_clear(output);
+// Reserved standard-stream handle ids (E27). Win32 GetStdHandle + ReadFile/WriteFile operates
+// directly on raw bytes without CRT text-mode CRLF or Ctrl-Z translation.
+#define TZ_OS_HANDLE_STDIN (-1)
+#define TZ_OS_HANDLE_STDOUT (-2)
+#define TZ_OS_HANDLE_STDERR (-3)
+
+static int tz_os_is_std_handle(int64_t handle) {
+    return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
+}
+
+static int64_t tz_os_check_std_handle(HANDLE h) {
+    SetLastError(NO_ERROR);
+    if (GetFileType(h) == FILE_TYPE_UNKNOWN) {
+        DWORD err = GetLastError();
+        if (err != NO_ERROR) return tz_os_win_error(err);
+    }
+    return 0;
+}
+
+static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out, int64_t *status) {
+    if (tz_os_is_std_handle(handle)) {
+        DWORD std_id = handle == TZ_OS_HANDLE_STDIN
+            ? STD_INPUT_HANDLE
+            : handle == TZ_OS_HANDLE_STDOUT ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
+        HANDLE std_handle = GetStdHandle(std_id);
+        if (std_handle == NULL || std_handle == INVALID_HANDLE_VALUE) {
+            *status = tz_os_bad_handle();
+            return 0;
+        }
+        out->handle = std_handle;
+        out->generation = 0;
+        out->readable = handle == TZ_OS_HANDLE_STDIN ? 1 : 0;
+        out->writable = handle == TZ_OS_HANDLE_STDIN ? 0 : 1;
+        return 1;
+    }
     AcquireSRWLockExclusive(&tz_os_files_lock);
     struct tz_os_file *entry = tz_os_file_of(handle);
-    struct tz_os_file copy;
-    if (entry != NULL) copy = *entry;
+    if (entry != NULL) *out = *entry;
     ReleaseSRWLockExclusive(&tz_os_files_lock);
-    if (entry == NULL) return tz_os_bad_handle();
+    if (entry == NULL) {
+        *status = tz_os_bad_handle();
+        return 0;
+    }
+    return 1;
+}
+
+static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
+    tz_os_clear(output);
+    struct tz_os_file copy;
+    int64_t resolve_status = 0;
+    if (!tz_os_resolve_file(handle, &copy, &resolve_status)) return resolve_status;
     const struct tz_os_file *file = &copy;
     switch (operation) {
     case 0: {
@@ -863,9 +907,15 @@ static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, 
     }
     case 1: {
         if (!file->writable) return tz_os_bad_handle();
+        if (data_length == 0 && tz_os_is_std_handle(handle)) {
+            return tz_os_check_std_handle(file->handle);
+        }
         return tz_os_write_all(file->handle, data, data_length);
     }
     case 2:
+        if (tz_os_is_std_handle(handle)) {
+            return tz_os_check_std_handle(file->handle);
+        }
         return 0;
     default:
         return tz_os_invalid_input();
@@ -879,7 +929,50 @@ TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operati
     return status;
 }
 
+static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    int64_t resolve_status = 0;
+    if (!tz_os_resolve_file(handle, &file, &resolve_status)) return -resolve_status;
+    if (!file.readable) return -tz_os_bad_handle();
+    if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_os_invalid_input();
+    DWORD got = 0;
+    if (!ReadFile(file.handle, data, (DWORD)data_length, &got, NULL)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_BROKEN_PIPE) return 0;
+        return -tz_os_win_error(err);
+    }
+    return (int64_t)got;
+}
+
+TZ_OS_API int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int64_t data_length) {
+    TZ_BLOCKING_ENTER();
+    int64_t status = tz_os_read_into_now(handle, data, data_length);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
+static int64_t tz_os_write_slice_now(int64_t handle, const unsigned char *data, int64_t data_length) {
+    struct tz_os_file file;
+    int64_t resolve_status = 0;
+    if (!tz_os_resolve_file(handle, &file, &resolve_status)) return resolve_status;
+    if (!file.writable) return tz_os_bad_handle();
+    if (data_length < 0) return tz_os_invalid_input();
+    if (data_length == 0) {
+        if (tz_os_is_std_handle(handle)) return tz_os_check_std_handle(file.handle);
+        return 0;
+    }
+    return tz_os_write_all(file.handle, data, data_length);
+}
+
+TZ_OS_API int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *data, int64_t data_length) {
+    TZ_BLOCKING_ENTER();
+    int64_t status = tz_os_write_slice_now(handle, data, data_length);
+    TZ_BLOCKING_EXIT();
+    return status;
+}
+
 static int64_t tz_os_close_now(int64_t handle) {
+    if (tz_os_is_std_handle(handle)) return tz_os_invalid_input();
     AcquireSRWLockExclusive(&tz_os_files_lock);
     struct tz_os_file *file = tz_os_file_of(handle);
     HANDLE os_handle = file != NULL ? file->handle : INVALID_HANDLE_VALUE;

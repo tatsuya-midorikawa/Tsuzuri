@@ -162,6 +162,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::OsSleep
         | Builtin::OsOpen
         | Builtin::OsHandle
+        | Builtin::OsReadInto
+        | Builtin::OsWriteSlice
         | Builtin::OsClose
         | Builtin::OsMap
         | Builtin::OsUnmap

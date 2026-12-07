@@ -1909,6 +1909,11 @@ pub enum Builtin {
     OsOpen,
     /// `Os.__handle :: i32 -> i64 -> i64 -> ref [ubyte] -> (i64 * [ubyte])`: reads, writes, or flushes an open file.
     OsHandle,
+    /// `Os.__read_into :: i64 -> ref mut [ubyte..] -> i64` (E27): reads directly into a caller-provided buffer;
+    /// a non-negative result is the byte count read (0 is EOF), and a negative result is the negated error status.
+    OsReadInto,
+    /// `Os.__write_slice :: i64 -> ref [ubyte] -> i64` (E27): writes all bytes of a borrowed slice directly to a handle.
+    OsWriteSlice,
     /// `Os.__close :: i64 -> i64`: closes an open file.
     OsClose,
     /// `Os.__spawn :: ref utf8string -> ref [ubyte] -> ref [ubyte] -> (i64 * [ubyte])`: runs a program without a

@@ -90,6 +90,8 @@ impl FunctionEmitter<'_, '_> {
             Builtin::OsSleep => ("sleep", "i64"),
             Builtin::OsOpen => ("open", "i32, ptr, i64"),
             Builtin::OsHandle => ("handle", "ptr, i32, i64, i64, ptr, i64"),
+            Builtin::OsReadInto => ("read_into", "i64, ptr, i64"),
+            Builtin::OsWriteSlice => ("write_slice", "i64, ptr, i64"),
             Builtin::OsClose => ("close", "i64"),
             Builtin::OsSpawn => ("spawn", "ptr, ptr, i64, ptr, i64, ptr, i64"),
             Builtin::OsMap => ("map", "ptr, ptr, i64"),
@@ -178,6 +180,20 @@ impl FunctionEmitter<'_, '_> {
                     )
                 }
             }
+            Builtin::OsReadInto | Builtin::OsWriteSlice => {
+                // Both `ref mut [ubyte..]` and `ref [ubyte]` are passed as `%tz.array` descriptors.
+                let data_pointer = self.value("extractvalue %tz.array %arg1, 0");
+                let data_length = self.value("extractvalue %tz.array %arg1, 1");
+                if builtin == Builtin::OsReadInto {
+                    format!(
+                        "call i64 @tsuzuri_os_read_into(i64 %arg0, ptr {data_pointer}, i64 {data_length})"
+                    )
+                } else {
+                    format!(
+                        "call i64 @tsuzuri_os_write_slice(i64 %arg0, ptr {data_pointer}, i64 {data_length})"
+                    )
+                }
+            }
             Builtin::OsSpawn => {
                 let text = self.value("load %tz.utf8string, ptr %arg0");
                 let program = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
@@ -199,10 +215,16 @@ impl FunctionEmitter<'_, '_> {
         if builtin == Builtin::OsClock {
             return result;
         }
-        // A handle is not an error status; only the negated status of a failure is checked.
-        let status = if builtin == Builtin::OsOpen {
+        // A handle or read byte count is not an error status; only the negated status of a failure is checked.
+        let status = if matches!(builtin, Builtin::OsOpen | Builtin::OsReadInto) {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let negated = self.value(format!("sub i64 0, {result}"));
+            if builtin == Builtin::OsReadInto {
+                let data_length = self.value("extractvalue %tz.array %arg1, 1");
+                let in_bounds = self.value(format!("icmp sle i64 {result}, {data_length}"));
+                let ok_length = self.value(format!("or i1 {failed}, {in_bounds}"));
+                self.guard(&ok_length, TrapKind::BoundsCheck);
+            }
             self.value(format!("select i1 {failed}, i64 {negated}, i64 0"))
         } else {
             result.clone()
