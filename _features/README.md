@@ -167,6 +167,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A43 | [部分ムーブ済みレコードに対するレコード更新構文 `{ r with f = v }` の受理](A43-partial-move-record-update.md) | P2 | S | C05, A17, (B07) | todo |
 | A44 | [バイト列リテラル `"..."B` のパターン対応・静的定数化とスライス残りパターン `[head, ..rest]`](A44-byte-string-and-slice-rest-patterns.md) | P2 | M | A03, C03, (D06) | todo |
 | A45 | [固定長配列 `[T; N]` の長さへの定数式対応と `1,024` 要素上限のバイト基準化](A45-fixed-array-const-expr-length-and-byte-limit.md) | P2 | M | A16, D06, (D11) | todo |
+| A46 | [共用体（`union`）宣言への名前付き region 対応によるゼロコピー値表現](A46-union-named-regions.md) | P1 | L | A02, A09, A12, A31 | todo |
 
 ### B. エラー処理・制御
 
@@ -186,6 +187,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | todo |
 | B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | todo |
 | B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
+| B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |
+| B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | todo |
 
 ### C. コレクション・データ
 
@@ -207,6 +210,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C14 | [`Vec` のゼロコピー一括追記とスライス・要素排他借用ビュー（`Vec.extend_slice`・`as_slice`・`as_mut_slice`・`at_mut`）](C14-vec-bulk-extend-and-slice-views.md) | P1 | M | C02, C08, A31, (C13) | todo |
 | C15 | [レコード生成式・レコードパターンにおける同名フィールド省略記法（Field Punning）](C15-record-field-punning.md) | P2 | S | A01, C05, (NS04) | todo |
 | C16 | [`Vec` の自己履歴コピー `Vec.extend_from_within` と `Vec<ubyte>` へのワード直接追記](C16-vec-extend-from-within-and-word-push.md) | P1 | M | C02, C14, D18 | todo |
+| C17 | [一括リセット可能なスコープ付き線形バンプアロケータ（`BumpArena`）](C17-bump-arena-scoped-allocator.md) | P1 | L | A09, C08, A31, (A46) | todo |
+| C18 | [短バイト列・小要素列のインライン保持コンテナ（`SmallBytes`・`SmallVec`）](C18-small-bytes-and-small-vec.md) | P2 | M | A16, C02, C08, (A41), (A45) | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -236,6 +241,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D22 | [`const def` における局所 `let mut` 配列・レコードの要素更新と純粋組み込み関数の解禁](D22-const-def-in-place-mutation-and-pure-builtins.md) | P2 | M | D06, D11, D04, (A16) | todo |
 | D23 | [ビット・シフト複合代入演算子とシフト量の整数型柔軟化](D23-bitwise-shift-compound-assign-and-shift-rhs.md) | P2 | M | NC20, D04, A38 | todo |
 | D24 | [分岐なし条件選択組み込み `Int.select` と LZ77 短距離周期重複コピー `Bytes.copy_within_repeat`](D24-branchless-select-and-periodic-repeat-copy.md) | P2 | M | D04, C08, D18, (C13), (F20) | todo |
+| D25 | [SIMD バイト・部分列検索標準 API（`Bytes.find_byte`・`find_byte2`・`find_byte3`・`find_slice` = `memchr` / `memmem` 族）](D25-simd-byte-search-memchr-memmem.md) | P1 | M | C03, F04, (D18), (F19) | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -264,6 +270,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E21 | [自分の共用体と同じ名前のモジュールがサブディレクトリにあると、無修飾の `Union.Case` が自分の共用体のケースに戻らない](_completed/E21-own-union-beside-subdirectory-module.md) | P3 | S | E20 | done（`case_path` が、無修飾の `Module.name` かどうかをモジュールのキーの形より先に判定する。キーに `.` を含むモジュール（サブディレクトリ、既定の外の名前空間）の隣でも、モジュールのケース、自分の同名の共用体のケースの順序で解決し、キーの先頭部分をモジュールとして読まない。自分の共用体にないケースの名前がモジュールのアクティブパターンなら、そのパターンに届く） |
 | E22 | [`Net` のバッファ再利用送受信（`Net.read_into`・`Net.write_slice`）と `TCP_NODELAY` 設定](E22-net-buffer-io-and-nodelay.md) | P1 | M | E09, C08 | todo |
 | E23 | [スキャッタ・ギャザー送信 `Net.write_vectored`（`writev` / `WSASend`）と Unix ドメインソケット（`AF_UNIX`）](E23-net-vectored-write-and-unix-sockets.md) | P2 | L | E09, (E22) | todo |
+| E24 | [ストリーム共通のバッファ付き I/O 層（`BufReader`・`BufWriter`）](E24-buffered-io-reader-and-writer.md) | P2 | M | E08, E09, E22, C08, (D25) | todo |
 
 ### F. 並列・性能バックエンド
 
