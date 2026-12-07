@@ -33,6 +33,59 @@ impl FunctionEmitter<'_, '_> {
             let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
             return self.value(format!("call {{ i32, i64 }} @tz.string.decode_utf8(ptr {data}, i64 {length}, i64 %arg0, i1 false)"));
         }
+        if instance.builtin == Utf8StringAsBytes {
+            // The bytes of the text, lent as they are: the same pointer and length.
+            let text = self.value("load %tz.utf8string, ptr %arg0");
+            let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+            let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+            let view = self.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+            ));
+            return self.value(format!("insertvalue %tz.array {view}, i64 {length}, 1"));
+        }
+        if instance.builtin == Utf8StringIsValid {
+            let data = self.value("extractvalue %tz.array %arg0, 0");
+            let length = self.value("extractvalue %tz.array %arg0, 1");
+            return self.value(format!(
+                "call i1 @tz.string.validate_utf8(ptr {data}, i64 {length})"
+            ));
+        }
+        if matches!(
+            instance.builtin,
+            Utf8StringFromSlice | Utf8StringFromValidSlice
+        ) {
+            let (source, count) = if instance.builtin == Utf8StringFromSlice {
+                let data = self.value("extractvalue %tz.array %arg0, 0");
+                let length = self.value("extractvalue %tz.array %arg0, 1");
+                // Invalid bytes give `None` before anything is allocated.
+                self.return_none_unless_utf8(&result, &data, &length, false);
+                (data, length)
+            } else {
+                // (first, last, text): the caller checked the character boundaries, and the range is checked here.
+                let text = self.value("load %tz.utf8string, ptr %arg2");
+                let length = self.value(format!("extractvalue %tz.utf8string {text}, 1"));
+                // Unsigned comparisons reject a negative position as well as one past the end.
+                let ordered = self.value("icmp ule i64 %arg0, %arg1");
+                let inside = self.value(format!("icmp ule i64 %arg1, {length}"));
+                let valid = self.value(format!("and i1 {ordered}, {inside}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let data = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+                let from = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 %arg0"));
+                let count = self.value("sub i64 %arg1, %arg0");
+                (from, count)
+            };
+            // One block of exactly the bytes (none for an empty text), filled by one `llvm.memcpy`.
+            let text = self.value(format!(
+                "call %tz.utf8string @tz.utf8string.allocate(i64 {count})"
+            ));
+            let target = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+            self.vector_copy_slots(&Type::Integer(8, false), &target, &source, &count, false);
+            return if instance.builtin == Utf8StringFromSlice {
+                self.integer_some(&result, &Type::Utf8String, &text)
+            } else {
+                text
+            };
+        }
         let input_type = self.ty(&parameters[0]);
         let mut input = "%arg0".to_owned();
         if instance.builtin == StringToCodeUnits && self.globals.strings == StringForm::Compact {
@@ -52,39 +105,8 @@ impl FunctionEmitter<'_, '_> {
             }
         }
         if instance.builtin == Utf8StringFromBytes {
-            let index_slot = self.spill(&Type::I64, "0");
-            let test = self.label();
-            let decode = self.label();
-            let invalid = self.label();
-            let advance = self.label();
-            let done = self.label();
-            self.jump(&test);
-            self.begin(&test);
-            let index = self.value(format!("load i64, ptr {index_slot}"));
-            let more = self.value(format!("icmp ult i64 {index}, {length}"));
-            self.branch(&more, &decode, &done);
-            self.begin(&decode);
-            let decoded = self.value(format!("call {{ i32, i64 }} @tz.string.try_decode_utf8(ptr {data}, i64 {length}, i64 {index}, i1 false)"));
-            let scalar = self.value(format!("extractvalue {{ i32, i64 }} {decoded}, 0"));
-            let valid = self.value(format!("icmp sge i32 {scalar}, 0"));
-            self.branch(&valid, &advance, &invalid);
-            self.begin(&invalid);
-            self.instruction(format!("call void @tz.free(ptr {data})"));
-            let Type::Union(id, _) = &result else {
-                unreachable!()
-            };
-            let none = self.module.unions[*id]
-                .cases
-                .iter()
-                .position(|(name, _)| name == "None")
-                .unwrap();
-            let empty = self.construct_value(&result, none, None);
-            self.instruction(format!("ret {} {empty}", self.ty(&result)));
-            self.begin(&advance);
-            let next = self.value(format!("extractvalue {{ i32, i64 }} {decoded}, 1"));
-            self.instruction(format!("store i64 {next}, ptr {index_slot}"));
-            self.jump(&test);
-            self.begin(&done);
+            // The validator of `is_valid` and `from_slice`; invalid bytes are freed.
+            self.return_none_unless_utf8(&result, &data, &length, true);
         }
         let value_type = if instance.builtin == Utf8StringFromBytes {
             Type::Utf8String
@@ -104,6 +126,33 @@ impl FunctionEmitter<'_, '_> {
         } else {
             value
         }
+    }
+
+    /// D19: returns `None` (a `Maybe<utf8string>`) from the builtin unless the bytes are well-formed UTF-8, after
+    /// freeing them when the builtin owns them (`Utf8String.from_bytes`); the PR05 validator, which every target and
+    /// form of the runtime defines.
+    fn return_none_unless_utf8(&mut self, result: &Type, data: &str, length: &str, owned: bool) {
+        let valid = self.value(format!(
+            "call i1 @tz.string.validate_utf8(ptr {data}, i64 {length})"
+        ));
+        let invalid = self.label();
+        let done = self.label();
+        self.branch(&valid, &done, &invalid);
+        self.begin(&invalid);
+        if owned {
+            self.instruction(format!("call void @tz.free(ptr {data})"));
+        }
+        let Type::Union(id, _) = result else {
+            unreachable!()
+        };
+        let none = self.module.unions[*id]
+            .cases
+            .iter()
+            .position(|(name, _)| name == "None")
+            .unwrap();
+        let empty = self.construct_value(result, none, None);
+        self.instruction(format!("ret {} {empty}", self.ty(result)));
+        self.begin(&done);
     }
 
     /// NC11: the storage of numeric elements as bytes (`TensorCodec.__to_bytes`) and back

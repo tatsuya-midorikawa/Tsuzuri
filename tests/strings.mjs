@@ -101,6 +101,42 @@ cases.push(
   ["allocation_baseline", [], 3n], ["allocation_move", [], 3n], ["allocation_repair", [], 3n],
 );
 traps.push(["utf8_byte", [-1n]], ["utf8_byte", [BigInt(legacy.length)]]);
+// D19: `Utf8String.is_valid`, `from_slice` and `from_bytes` against the WHATWG decoder in fatal mode, which rejects
+// a continuation byte without a lead, overlong forms, surrogates, scalars above U+10FFFF and cut sequences. The bytes
+// under test follow `count` characters of a fill and precede `suffix` ASCII bytes.
+const utf8Fills = ["a", "é", "日", "😀"];
+const utf8Vectors = [
+  [], [0x41], [0x00], [0x7f], [0xc2, 0x80], [0xdf, 0xbf], [0xe0, 0xa0, 0x80], [0xed, 0x9f, 0xbf], [0xee, 0x80, 0x80],
+  [0xef, 0xbf, 0xbf], [0xf0, 0x90, 0x80, 0x80], [0xf4, 0x8f, 0xbf, 0xbf], [0xe6, 0x97, 0xa5, 0xf0, 0x9f, 0x98, 0x80],
+  [0x80], [0xbf], [0x41, 0x80], [0xc2, 0x80, 0x80],
+  [0xc0, 0x80], [0xc1, 0xbf], [0xe0, 0x80, 0x80], [0xe0, 0x9f, 0xbf], [0xf0, 0x80, 0x80, 0x80], [0xf0, 0x8f, 0xbf, 0xbf],
+  [0xed, 0xa0, 0x80], [0xed, 0xbf, 0xbf], [0xed, 0xa0, 0x80, 0xed, 0xb0, 0x80],
+  [0xf4, 0x90, 0x80, 0x80], [0xf5, 0x80, 0x80, 0x80], [0xf7, 0xbf, 0xbf, 0xbf], [0xf8, 0x88, 0x80, 0x80, 0x80],
+  [0xfe], [0xff],
+  [0xc2], [0xe0, 0xa0], [0xe6], [0xf0, 0x9f, 0x98], [0xf4], [0x41, 0xe6, 0x97],
+  [0xc2, 0x41], [0xe6, 0x41, 0xa5], [0xe6, 0x97, 0x41], [0xf0, 0x9f, 0x41, 0x80], [0xf0, 0x9f, 0x98, 0x41],
+  [0xc2, 0xc2, 0x80],
+];
+const utf8Layouts = [
+  [0, 0, 0], [0, 1, 0], [0, 15, 0], [0, 16, 0], [0, 31, 0], [0, 32, 0], [0, 33, 40], [0, 64, 64], [0, 0, 40],
+  [1, 8, 0], [1, 16, 17], [2, 5, 0], [2, 11, 40], [3, 4, 0], [3, 8, 17],
+];
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+const utf8Cases = [];
+for (const [fill, count, suffix] of utf8Layouts) {
+  for (const vector of utf8Vectors) {
+    const bytes = Buffer.concat([
+      Buffer.from(utf8Fills[fill].repeat(count), "utf8"), Buffer.from(vector), Buffer.alloc(suffix, 0x7a),
+    ]);
+    let valid = true;
+    try { strictUtf8.decode(bytes); } catch { valid = false; }
+    const packed = vector.reduce((sum, byte, index) => sum | (BigInt(byte) << BigInt(8 * index)), 0n);
+    utf8Cases.push(["utf8_validity", [BigInt(fill), BigInt(count), packed, BigInt(vector.length), BigInt(suffix)],
+      valid ? 7n : 0n]);
+  }
+}
+assert.ok(utf8Cases.some(([, , expected]) => expected === 7n) && utf8Cases.some(([, , expected]) => expected === 0n));
+cases.push(...utf8Cases);
 
 try {
   cli(["check", fixture]);
@@ -337,6 +373,13 @@ int main(void) { assert(tz_value() == 42); return 0; }
     const api = new WebAssembly.Instance(module).exports;
     for (const [name, args, expected] of cases) {
       assert.equal(api[`tz_${name}`](...args), expected, `WASM O${optimization}: ${name}(${args})`);
+    }
+    // D19: the 128-bit vector validator of WebAssembly gives the same answers as the scalar one above.
+    const simd = join(scratch, `strings-simd128-O${optimization}.wasm`);
+    cli(["build", fixture, "--target", "wasm32", "--wasm-feature", "simd128", `-O${optimization}`, "-o", simd]);
+    const simdApi = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(simd))).exports;
+    for (const [name, args, expected] of utf8Cases) {
+      assert.equal(simdApi[`tz_${name}`](...args), expected, `WASM simd128 O${optimization}: ${name}(${args})`);
     }
     const before = api.memory.buffer.byteLength;
     assert.equal(api.tz_owned_paths(16384n), 16384n * 42n);

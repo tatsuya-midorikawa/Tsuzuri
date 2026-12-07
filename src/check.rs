@@ -2201,6 +2201,23 @@ pub enum Builtin {
     StringFromCodeUnits,
     Utf8StringToBytes,
     Utf8StringFromBytes,
+    /// `Utf8String.as_bytes :: ref utf8string -> ref [ubyte]` (D19) lends the bytes of the text as a shared slice:
+    /// the same pointer and length, no copy. The result holds the loan of the text.
+    Utf8StringAsBytes,
+    /// `Utf8String.is_valid :: ref [ubyte] -> bool` (D19): whether the bytes are well-formed UTF-8, with the
+    /// validator of `Utf8String.from_bytes` (PR05).
+    Utf8StringIsValid,
+    /// `Utf8String.from_slice :: ref [ubyte] -> Maybe<utf8string>` (D19) copies valid bytes into a new text with one
+    /// allocation and `llvm.memcpy`; invalid bytes give `None` without allocating.
+    Utf8StringFromSlice,
+    /// `Utf8String.__from_valid_slice :: i64 -> i64 -> ref utf8string -> utf8string` (D19) copies the bytes of the text
+    /// from `first` up to `last` without validating them: the caller checked that both are character boundaries. A
+    /// range outside the text traps. Private to the std `Utf8String` module.
+    Utf8StringFromValidSlice,
+    /// `Utf8String.__from_valid_bytes :: [ubyte] -> utf8string` (D19) takes over a buffer that the caller built from
+    /// valid UTF-8 (ASCII changes, copies of whole characters) without validating it. Private to the std
+    /// `Utf8String` module.
+    Utf8StringFromValidBytes,
     Utf8StringDecodeAt,
     StringCompare,
     Utf8StringCompare,

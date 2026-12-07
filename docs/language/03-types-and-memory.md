@@ -568,16 +568,31 @@ UTF-8 バイト順序は Unicode スカラー値の昇順と完全に一致し�
 部分文字列の検索処理は、追加のアロケーションを伴わないダイレクト走査で行われ、最悪計算量は $O(\text{text.length} \times \text{needle.length})$ です（現時点で SIMD や並列処理による自動高速化は保証されません）。
 パターンによる検索・置換・分割は [Regex](#regex)、Unicode の文字データ（一般カテゴリーと大文字小文字の畳み込み）は [Unicode](#unicode) です。
 連結、`join`、`replace`、および `repeat` は、結果全体の長さを事前に厳密に検証したうえで、非空の結果バッファを 1 回だけまとめてヒープ確保します（メモリ制限超過時は安全にトラップします）。
+`Utf8String` の `slice`・`sub`・`split`・`trim`・`trim_start`・`trim_end`・`join`・`concat`・`replace`・`repeat`・`to_ascii_lower`・`to_ascii_upper` は、入力が整形式であることと文字境界の確認から結果も整形式と分かるので、文字単位の範囲を一括複製（`llvm.memcpy`）して結果を作り、UTF-8 を再検証しません（D19）。
 
 | 所有権移送 API | 型シグネチャおよび仕様契約 |
 |---|---|
 | `String.to_code_units`／`from_code_units` | `string -> [i16u]`／`[i16u] -> string`。孤立サロゲートコード単位も忠実に保持 |
 | `Utf8String.to_bytes` | `utf8string -> [ubyte]` |
-| `Utf8String.from_bytes` | `[ubyte] -> Maybe<utf8string>`。$O(\text{bytes})$ で UTF-8 の正当性を検証し、不正データであれば入力を安全に解放して `None` を返却 |
+| `Utf8String.from_bytes` | `[ubyte] -> Maybe<utf8string>`。$O(\text{bytes})$ で UTF-8 の正当性を検証し（`Utf8String.is_valid` と同じ検証器）、不正データであれば入力を安全に解放して `None` を返却 |
 
 これらの所有権移送 API は入力引数の所有権を消費します。すでにヒープ領域上に確保されている所有バッファを渡した場合は、余分なメモリコピーや新規確保を発生させることなく、バッファポインタをそのまま $O(1)$ で安全に移送します。
 スタック上や静的バイナリ領域に配置されたデータに対して適用する場合は、事前に通常のヒープ昇格処理が行われます。なお、これらはデータ構造の表現を変換するのみであり、内部の文字エンコーディング変換を行うものではありません。
 ただし `TSUZURI_STRINGS=compact` で内部が Latin-1 の文字列を `String.to_code_units` へ渡す場合と、全要素が 0xFF 以下の配列を `String.from_code_units` へ渡す場合は、全単位を広げる（バッファを `realloc` で 2 倍にして、その場で広げる。伸ばせなければ新しいバッファへ移る）・狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になります（結果の値は変わりません）。
+
+`[ubyte]` を消費せずに検証・複製する API と、`utf8string` のバイト列を複製せずに借りる API もあります（D19）。
+
+| 借用・非消費検証 API | 型シグネチャおよび仕様契約 |
+|---|---|
+| `Utf8String.as_bytes` | `ref utf8string -> ref [ubyte]`。文字列と同じバッファ・同じ長さを指す共有スライスを返却。確保・複製・トラップなし |
+| `Utf8String.is_valid` | `ref [ubyte] -> bool`。整形式 UTF-8 なら `true`。確保・複製・トラップなし |
+| `Utf8String.from_slice` | `ref [ubyte] -> Maybe<utf8string>`。整形式なら 1 回の確保と一括複製で新しい独立所有値を `Some` で返却し、不正なら確保せずに `None` を返却 |
+
+`as_bytes` の結果は元の `utf8string` の共有借用を保持します（配列のスライスと同じ規則）。結果を一時値の借用のまま関数やブロックの外へ返すと `E1013`、結果が生きている間に元の文字列を置き換える・移動する・排他的に借用すると `E1014` です。共有スライスなので、`Array.write` などで書き込むことはできません（`E1014`）。
+`from_slice` は結果へバイトを複製するので、結果は引数のスライスの借用を保持しません（結果を返した後は元の配列を置き換えられます）。
+`is_valid`・`from_slice`・`from_bytes` の判定は、どの入力・ターゲット・最適化レベルでも完全に一致します。整形式は Unicode 標準の表 3-7 のとおりで、先頭バイトのない継続バイト、過長符号（`0xC0 0x80`・`0xE0 0x80 0x80` など）、サロゲート符号位置 U+D800〜U+DFFF の符号（`0xED 0xA0 0x80` など）、U+10FFFF を超える符号（`0xF4 0x90 0x80 0x80`・`0xF5` 以上の先頭バイトなど）、末尾で途切れた列、継続バイトが続かない先頭バイトはすべて不正です。
+3 つは同じ UTF-8 検証器（native は 32 バイト以上で CPU の SIMD 経路、それ未満と `--wasm-feature simd128` の WebAssembly は 128-bit ベクトル IR、既定の WebAssembly はスカラー経路）を呼びます。
+`as_bytes` と `is_valid` は `@no_alloc`・`@no_copy`・`@no_trap` を表明した関数から呼べ、`from_slice` は確保するので `@no_alloc` の関数からは呼べません（`E1031`）。
 
 | エンコーディング相互変換・検証 API | 型シグネチャおよび仕様契約 |
 |---|---|
