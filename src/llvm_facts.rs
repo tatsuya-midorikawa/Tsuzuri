@@ -138,11 +138,69 @@ enum Origin {
     Buffer(usize),
     Allocation,
     Descriptor(usize),
+    /// PR16: the record that the parameter root borrows: the parameter or a reload of it.
+    Record(usize),
+    /// PR16: exactly the slot of the field at LLVM position `.1` of that record.
+    Field(usize, usize),
+    /// PR16: another place inside that record: a GEP whose first index is 0 from one of these.
+    Inside(usize),
 }
 
 struct Root {
     storage: String,
     exclusive: bool,
+    /// PR16: the record parameter and the field position of the array whose buffer this is.
+    field: Option<(usize, usize)>,
+}
+
+/// PR16: at most this many array fields get a scope of their own in one function, the first in
+/// the order of the parameters and the positions of the fields.
+const FIELD_SCOPES: usize = 16;
+
+/// PR16: a borrowed record whose storage, and the buffers of whose arrays, no other root reaches
+/// while the call runs: it holds no loan and no hidden or shared state, and under a shared borrow
+/// nothing in it changes (the condition of `noalias` in `parameter_facts`).
+fn record_root(target: &Type, exclusive: bool, module: &CheckedModule) -> bool {
+    let types = module.types();
+    matches!(target, Type::Record(..))
+        && !target.carries_loans(&types)
+        && !types.reaches(target, |ty| hidden(ty, module))
+        && (exclusive || target.is_frozen(&types))
+}
+
+/// PR16: the origin of `getelementptr inbounds {ty}, ptr {base}{indices}` from a pointer into a
+/// borrowed record. A first index of 0 keeps the address inside the object at the base (the
+/// emitter types each step by the value that it is in); `{record}, ptr %pN, i32 0, i32 K` is the
+/// slot of field K. Any other step has no origin, and the scan of `provenance` counts it as an
+/// escape of the record.
+fn record_step(
+    ty: &str,
+    indices: &str,
+    base: Origin,
+    record: &str,
+    fields: usize,
+) -> Option<Origin> {
+    let (Origin::Record(root) | Origin::Field(root, _) | Origin::Inside(root)) = base else {
+        return None;
+    };
+    let mut indices = indices.split(", ").skip(1);
+    if !matches!(indices.next(), Some("i32 0" | "i64 0")) {
+        return None;
+    }
+    if base != Origin::Record(root) {
+        return Some(Origin::Inside(root));
+    }
+    if ty != record {
+        return None;
+    }
+    let field = indices
+        .next()
+        .and_then(|index| index.strip_prefix("i32 ")?.parse::<usize>().ok())
+        .filter(|field| *field < fields);
+    Some(match (field, indices.next()) {
+        (Some(field), None) => Origin::Field(root, field),
+        _ => Origin::Inside(root),
+    })
 }
 
 fn instruction(line: &str) -> (Option<&str>, &str) {
@@ -408,9 +466,13 @@ fn scopes(
         format!("distinct !{{!{domain}, !\"Tsuzuri loans\"}}")
     });
     let mut nodes = BTreeMap::new();
-    for index in roots.keys() {
+    for (index, root) in roots {
+        let name = match root.field {
+            Some((parameter, field)) => format!("argument {parameter} field {field}"),
+            None => format!("argument {index}"),
+        };
         let node = metadata_distinct(globals, |node| {
-            format!("distinct !{{!{node}, !{domain}, !\"argument {index}\"}}")
+            format!("distinct !{{!{node}, !{domain}, !\"{name}\"}}")
         });
         nodes.insert(*index, node);
     }
@@ -434,7 +496,9 @@ fn scopes(
 
 /// A small, closed SSA grammar over the emitter's own instructions. In particular a loaded
 /// pointer is NOT based on the pointer it was loaded through. Only a private single-store spill
-/// forwards an already-proven value; arbitrary loads, phi/select and pointer casts do not.
+/// forwards an already-proven value; arbitrary loads, phi/select and pointer casts do not. The one
+/// other load that yields a root is that of the descriptor of an array that stays in a field of a
+/// borrowed record for the whole call (PR16).
 fn provenance(
     function: &CheckedFunction,
     module: &CheckedModule,
@@ -443,6 +507,8 @@ fn provenance(
 ) -> (BTreeMap<String, Origin>, BTreeMap<usize, Root>) {
     let mut values = BTreeMap::new();
     let mut roots = BTreeMap::new();
+    // PR16: the LLVM type of each borrowed record, and the types of its fields in LLVM order.
+    let mut records = BTreeMap::new();
     for (index, parameter) in function.parameters.iter().enumerate() {
         let ty = &parameter.ty;
         let Type::Reference(target, exclusive) = ty else {
@@ -455,6 +521,17 @@ fn provenance(
             (llvm_type(element, module), Origin::Descriptor(index))
         } else if scalar(target) {
             (llvm_type(target, module), Origin::Argument(index))
+        } else if record_root(target, *exclusive, module) {
+            let fields: Vec<_> = layout::physical_fields(target, module)
+                .into_iter()
+                .map(|(_, field)| {
+                    let storage = llvm_type(&field, module);
+                    (field, storage)
+                })
+                .collect();
+            records.insert(index, (llvm_type(target, module), fields));
+            // A record is no scalar storage, so its accesses get no TBAA tag.
+            (String::new(), Origin::Record(index))
         } else {
             continue;
         };
@@ -463,6 +540,7 @@ fn provenance(
             Root {
                 storage,
                 exclusive: *exclusive,
+                field: None,
             },
         );
         values.insert(format!("%p{index}"), origin);
@@ -516,64 +594,175 @@ fn provenance(
                     || rhs.starts_with("getelementptr inbounds ")
                     || rhs.starts_with("extractvalue %tz.array ")
                     || rhs.starts_with("insertvalue %tz.array ")
+                    || rhs.starts_with("load %tz.array, ptr ")
                     || access(rhs)
                         .is_some_and(|(_, address, store)| !store && stored.contains_key(address)))
         })
         .collect();
-    for _ in 0..8 {
-        let previous = values.len();
-        for &(value, rhs) in &candidates {
-            let value = value.unwrap();
-            if values.contains_key(value) {
-                continue;
-            }
-            let origin = if rhs.starts_with("call ptr @tz.alloc(") {
-                Some(Origin::Allocation)
-            } else if let Some(gep) = rhs.strip_prefix("getelementptr inbounds ") {
-                gep.split_once(", ptr ")
-                    .and_then(|(_, pointer)| values.get(operand(pointer)).copied())
-                    .filter(|origin| !matches!(origin, Origin::Descriptor(_)))
-            } else if let Some(extract) = rhs.strip_prefix("extractvalue %tz.array ") {
-                extract.split_once(", ").and_then(|(descriptor, index)| {
-                    if index != "0" {
-                        return None;
-                    }
-                    match values.get(descriptor) {
-                        Some(Origin::Descriptor(root)) => Some(Origin::Buffer(*root)),
+    // `buffers` maps a field that keeps its array to the root of the array's buffer (PR16).
+    let propagate = |values: &mut BTreeMap<String, Origin>,
+                     buffers: &BTreeMap<(usize, usize), usize>| {
+        for _ in 0..8 {
+            let previous = values.len();
+            for &(value, rhs) in &candidates {
+                let value = value.unwrap();
+                if values.contains_key(value) {
+                    continue;
+                }
+                let origin = if rhs.starts_with("call ptr @tz.alloc(") {
+                    Some(Origin::Allocation)
+                } else if let Some(gep) = rhs.strip_prefix("getelementptr inbounds ") {
+                    gep.split_once(", ptr ").and_then(|(ty, pointer)| {
+                        let base = operand(pointer);
+                        match values.get(base).copied()? {
+                            Origin::Descriptor(_) => None,
+                            origin @ (Origin::Record(root)
+                            | Origin::Field(root, _)
+                            | Origin::Inside(root)) => {
+                                let (record, fields) = &records[&root];
+                                record_step(
+                                    ty,
+                                    &pointer[base.len()..],
+                                    origin,
+                                    record,
+                                    fields.len(),
+                                )
+                            }
+                            origin => Some(origin),
+                        }
+                    })
+                } else if let Some(extract) = rhs.strip_prefix("extractvalue %tz.array ") {
+                    extract.split_once(", ").and_then(|(descriptor, index)| {
+                        if index != "0" {
+                            return None;
+                        }
+                        match values.get(descriptor) {
+                            Some(Origin::Descriptor(root)) => Some(Origin::Buffer(*root)),
+                            _ => None,
+                        }
+                    })
+                } else if let Some(insert) = rhs.strip_prefix("insertvalue %tz.array ") {
+                    insert.split_once(", ").and_then(|(descriptor, field)| {
+                        if let Some(data) = field.strip_prefix("ptr ")
+                            && let Some((data, "0")) = data.split_once(", ")
+                            && let Some(Origin::Buffer(root)) = values.get(data)
+                        {
+                            return Some(Origin::Descriptor(*root));
+                        }
+                        if field.starts_with("i64 ") && field.ends_with(", 1") {
+                            return values
+                                .get(descriptor)
+                                .copied()
+                                .filter(|origin| matches!(origin, Origin::Descriptor(_)));
+                        }
+                        None
+                    })
+                } else if let Some((_, address, false)) = access(rhs) {
+                    match (stored.get(address), values.get(address)) {
+                        (Some(source), _) => source
+                            .as_ref()
+                            .and_then(|source| values.get(source).copied()),
+                        (None, Some(Origin::Field(root, field)))
+                            if rhs.starts_with("load %tz.array, ptr ") =>
+                        {
+                            buffers
+                                .get(&(*root, *field))
+                                .copied()
+                                .map(Origin::Descriptor)
+                        }
                         _ => None,
                     }
-                })
-            } else if let Some(insert) = rhs.strip_prefix("insertvalue %tz.array ") {
-                insert.split_once(", ").and_then(|(descriptor, field)| {
-                    if let Some(data) = field.strip_prefix("ptr ")
-                        && let Some((data, "0")) = data.split_once(", ")
-                        && let Some(Origin::Buffer(root)) = values.get(data)
-                    {
-                        return Some(Origin::Descriptor(*root));
-                    }
-                    if field.starts_with("i64 ") && field.ends_with(", 1") {
-                        return values
-                            .get(descriptor)
-                            .copied()
-                            .filter(|origin| matches!(origin, Origin::Descriptor(_)));
-                    }
+                } else {
                     None
-                })
-            } else if let Some((_, address, false)) = access(rhs) {
-                stored
-                    .get(address)
-                    .and_then(|source| source.as_ref())
-                    .and_then(|source| values.get(source).copied())
-            } else {
-                None
-            };
-            if let Some(origin) = origin {
-                values.insert(value.to_owned(), origin);
+                };
+                if let Some(origin) = origin {
+                    values.insert(value.to_owned(), origin);
+                }
+            }
+            if values.len() == previous {
+                break;
             }
         }
-        if values.len() == previous {
-            break;
+    };
+    propagate(&mut values, &BTreeMap::new());
+    if records.is_empty() {
+        return (values, roots);
+    }
+    // PR16: an array keeps the buffer that its field held at the call for the whole call when
+    // nothing writes the field's slot: no store to the slot, no other store into the record (it
+    // may cover the slot), and no use of a pointer into the record except as the address of a
+    // load or store, the base of a GEP that stays inside, or the value of the one store of a
+    // private slot. A callee or a merged pointer that gets the slot of field K can replace only
+    // field K's array (there is no pointer arithmetic in the language). Otherwise the old and the
+    // new buffer of a replaced array, or a buffer swapped in from another field, would share one
+    // scope. `(root, None)` stands for every field of the record.
+    let mut replaced = BTreeSet::new();
+    let inside = |token: &str| match values.get(token) {
+        Some(Origin::Record(root) | Origin::Inside(root)) => Some((*root, None)),
+        Some(Origin::Field(root, field)) => Some((*root, Some(*field))),
+        _ => None,
+    };
+    for &(value, rhs) in instructions {
+        let memory = access(rhs);
+        let gep = rhs
+            .strip_prefix("getelementptr inbounds ")
+            .and_then(|gep| gep.split_once(", ptr "))
+            .map(|(_, pointer)| operand(pointer));
+        let mut allowed = match memory {
+            Some((_, address, _)) => Some(address),
+            None => gep.filter(|_| value.and_then(inside).is_some()),
+        };
+        for token in
+            rhs.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '[' | ']'))
+        {
+            let Some((root, field)) = inside(token) else {
+                continue;
+            };
+            if allowed == Some(token) {
+                allowed = None;
+                if let Some((ty, _, true)) = memory {
+                    let slot = field.filter(|field| records[&root].1[*field].1 == ty);
+                    replaced.insert((root, slot));
+                }
+            } else if gep == Some(token) {
+                // A step that leaves the record: its result has no origin to follow.
+                replaced.insert((root, None));
+            } else if !memory
+                .is_some_and(|(_, address, store)| store && stored.contains_key(address))
+            {
+                replaced.insert((root, field));
+            }
         }
+    }
+    let mut kept = BTreeMap::new();
+    for &(_, rhs) in instructions {
+        if let Some(address) = rhs.strip_prefix("load %tz.array, ptr ")
+            && let Some(&Origin::Field(root, field)) = values.get(operand(address))
+            && !replaced.contains(&(root, None))
+            && !replaced.contains(&(root, Some(field)))
+            && let Type::Array(element) = &records[&root].1[field].0
+            && scalar(element)
+        {
+            kept.entry((root, field))
+                .or_insert_with(|| llvm_type(element, module));
+        }
+    }
+    let mut buffers = BTreeMap::new();
+    for ((root, field), storage) in kept.into_iter().take(FIELD_SCOPES) {
+        let key = function.parameters.len() + buffers.len();
+        let exclusive = roots[&root].exclusive;
+        roots.insert(
+            key,
+            Root {
+                storage,
+                exclusive,
+                field: Some((root, field)),
+            },
+        );
+        buffers.insert((root, field), key);
+    }
+    if !buffers.is_empty() {
+        propagate(&mut values, &buffers);
     }
     (values, roots)
 }
@@ -748,8 +937,9 @@ pub(super) fn apply(
     }
     let summarize_memory = memory_summarizable(&instructions);
     let has_roots = function.parameters.iter().any(|parameter| {
-        matches!(&parameter.ty, Type::Reference(target, _) if scalar(target)
-            || parameter.ty.slice_element().is_some_and(scalar))
+        matches!(&parameter.ty, Type::Reference(target, exclusive) if scalar(target)
+            || parameter.ty.slice_element().is_some_and(scalar)
+            || record_root(target, *exclusive, module))
     });
     let metadata_needed = has_roots
         || instructions
@@ -798,7 +988,12 @@ pub(super) fn apply(
         if let Some((ty, address, store)) = access(rhs)
             && let Some(origin) = values.get(address)
         {
-            if let Origin::Argument(root) | Origin::Buffer(root) = origin
+            // The storage of a record root is empty: its accesses get a scope but no TBAA tag.
+            if let Origin::Argument(root)
+            | Origin::Buffer(root)
+            | Origin::Record(root)
+            | Origin::Field(root, _)
+            | Origin::Inside(root) = origin
                 && !callbacks
             {
                 if let Some((own, other)) = scope.get(root) {
@@ -1479,6 +1674,72 @@ mod tests {
                     .any(|line| line.contains("!tbaa") || line.contains("!nonnull"))
             );
         }
+    }
+
+    #[test]
+    fn field_buffers_need_a_slot_that_nothing_but_loads_and_contained_steps_use() {
+        // PR16: field 0's descriptor is read from its slot, and an element of its buffer written.
+        let source = "record S { a: [i64], b: [i64] }\n\
+                      def f :: ref mut S -> ref mut [i64..] -> unit = \\s out -> ()";
+        let module = crate::analyze(source).unwrap();
+        let record = module.records.iter().position(|r| r.name == "Main.S");
+        let ty = Type::Record(record.unwrap(), Box::default());
+        assert_eq!(llvm_type(&ty, &module), "%tz.record.Main.S");
+        let base = [
+            "%a = getelementptr inbounds %tz.record.Main.S, ptr %p0, i32 0, i32 0",
+            "%da = load %tz.array, ptr %a",
+            "%ba = extractvalue %tz.array %da, 0",
+            "%ea = getelementptr inbounds i64, ptr %ba, i64 1",
+            "store i64 7, ptr %ea",
+            "%bo = extractvalue %tz.array %p1, 0",
+            "store i64 1, ptr %bo",
+        ];
+        let element = |allocas: &[&str], extra: &[&str]| {
+            let instructions: Vec<_> = extra.iter().chain(&base).copied().collect();
+            let lines = annotate(source, allocas, &instructions);
+            let line = |start: &str| lines.iter().find(|line| line.starts_with(start)).unwrap();
+            // The record's own storage keeps its scope in every case.
+            assert!(line("%da = ").contains("!alias.scope"), "{lines:?}");
+            line("store i64 7,").contains("!alias.scope")
+        };
+        assert!(element(&[], &[]));
+        // A store to the other field's slot, and a reload of the record from a private slot.
+        assert!(element(
+            &[],
+            &[
+                "%b = getelementptr inbounds %tz.record.Main.S, ptr %p0, i32 0, i32 1",
+                "store %tz.array zeroinitializer, ptr %b",
+            ]
+        ));
+        let spilled = [
+            "store ptr %p0, ptr %slot",
+            "%r = load ptr, ptr %slot",
+            "%a2 = getelementptr inbounds %tz.record.Main.S, ptr %r, i32 0, i32 0",
+            "%d2 = load %tz.array, ptr %a2",
+        ];
+        assert!(element(&["%slot = alloca ptr, align 16"], &spilled));
+        for extra in [
+            // The slot of field 0 is written, or written with another type.
+            &["store %tz.array zeroinitializer, ptr %a"][..],
+            &["store i64 0, ptr %a"],
+            // A step that may leave the record, or one through another type.
+            &["%x = getelementptr inbounds i8, ptr %p0, i64 16"],
+            &["%x = getelementptr inbounds %tz.array, ptr %p0, i32 0, i32 0"],
+            // The record or the slot escapes.
+            &["call void @g(ptr %p0)"],
+            &["%q = phi ptr [ %a, %entry ]"],
+            &["store ptr %a, ptr %outside"],
+            // A store elsewhere in the record.
+            &[
+                "%i = getelementptr inbounds %tz.array, ptr %a, i32 0, i32 1",
+                "store i64 0, ptr %i",
+            ],
+        ] {
+            assert!(!element(&[], extra), "{extra:?}");
+        }
+        // The record escapes through a slot that is not private.
+        let exposed = ["store ptr %p0, ptr %slot", "call void @g(ptr %slot)"];
+        assert!(!element(&["%slot = alloca ptr, align 16"], &exposed));
     }
 
     #[test]

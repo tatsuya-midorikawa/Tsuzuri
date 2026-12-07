@@ -1,7 +1,21 @@
-use tsuzuri::{analyze, llvm};
+use tsuzuri::syntax::Edition;
+use tsuzuri::{analyze, analyze_with_edition, llvm};
 
 fn emit(source: &str, wasm: bool) -> String {
     let module = analyze(source)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+    assert_eq!(
+        ir,
+        llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+    );
+    ir
+}
+
+/// `emit` in the 2028 convention, in which a field of a borrowed record is written and lent like
+/// a local.
+fn emit_2028(source: &str, wasm: bool) -> String {
+    let module = analyze_with_edition(source, Edition::E2028)
         .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
     let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
     assert_eq!(
@@ -20,6 +34,48 @@ fn function<'a>(ir: &'a str, name: &str) -> &'a str {
 
 fn header<'a>(ir: &'a str, name: &str) -> &'a str {
     function(ir, name).lines().next().unwrap()
+}
+
+/// The text of the metadata node `!{id}`.
+fn node<'a>(ir: &'a str, id: &str) -> &'a str {
+    let definition = format!("\n!{id} = ");
+    let start = ir.find(&definition).unwrap_or_else(|| panic!("!{id}")) + definition.len();
+    ir[start..].lines().next().unwrap()
+}
+
+/// The names of the scopes in the list `!{id}` (`argument 2`, `argument 2 field 1`, PR16).
+fn scope_list(ir: &str, id: &str) -> Vec<String> {
+    node(ir, id)
+        .trim_start_matches("!{")
+        .trim_end_matches('}')
+        .split(", ")
+        .map(|scope| {
+            let scope = node(ir, scope.trim_start_matches('!'));
+            scope.rsplit('"').nth(1).unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// The scopes that `name` declares, in order.
+fn scope_names(ir: &str, name: &str) -> Vec<String> {
+    function(ir, name)
+        .split("noalias.scope.decl(metadata !")
+        .skip(1)
+        .flat_map(|rest| scope_list(ir, rest.split(')').next().unwrap()))
+        .collect()
+}
+
+/// The scope of an annotated access or call and the scopes that it does not alias.
+fn scopes_of(ir: &str, line: &str) -> (Vec<String>, Vec<String>) {
+    let list = |key: &str| {
+        line.split(key).nth(1).map_or_else(Vec::new, |rest| {
+            scope_list(
+                ir,
+                rest.split(|c: char| !c.is_ascii_digit()).next().unwrap(),
+            )
+        })
+    };
+    (list("!alias.scope !"), list("!noalias !"))
 }
 
 #[test]
@@ -315,5 +371,226 @@ fn captured_workers_and_tzroutine_bodies_keep_their_existing_contracts() {
         assert!(excluded >= 2);
         assert!(ir.contains("@tz.fn.$lambda."));
         assert!(ir.contains("@tz.fn.$once."));
+    }
+}
+
+#[test]
+fn record_slots_and_kept_array_fields_get_disjoint_scopes() {
+    // PR16: the kernel of the ticket. The storage of the borrowed record and the buffer of each of
+    // its arrays that only element writes change are regions of their own, disjoint from each
+    // other and from the slices.
+    let source = r#"
+record State { tab: [i16u], freqs1: [i32u], freqs2: [i32u] }
+
+def compress :: ref [ubyte] -> ref mut [ubyte..] -> ref mut State -> i64
+fn compress input out st =
+    let mut written = 0i64
+    for index in 0i64 ..= (input.length - 1) do
+        let byte = input[index]
+        let slot = (byte as i64) & 255
+        let previous = st.tab[slot]
+        Array.write slot (previous + 1i16u) st.tab
+        st.freqs1[slot] = st.freqs1[slot] + 1i32u
+        st.freqs2[(previous as i64) & 255] = st.freqs2[(previous as i64) & 255] + 1i32u
+        Array.write written (byte ^ 0x5Ai8u) out
+        written = written + 1
+    written
+
+def shared :: ref mut [ubyte..] -> ref State -> unit
+fn shared out st = Array.write 0 (st.tab[0] as ubyte) out
+"#;
+    for wasm in [false, true] {
+        let ir = emit_2028(source, wasm);
+        let names = scope_names(&ir, "compress");
+        assert_eq!(
+            names,
+            [
+                "argument 0",
+                "argument 1",
+                "argument 2",
+                "argument 2 field 0",
+                "argument 2 field 1",
+                "argument 2 field 2"
+            ]
+        );
+        assert!(header(&ir, "compress").contains("ptr noalias nocapture noundef nonnull"));
+        let compress = function(&ir, "compress");
+        let slots: Vec<_> = compress
+            .lines()
+            .filter(|line| {
+                line.contains(
+                    "= getelementptr inbounds %tz.record.Main.State, ptr %p2, i32 0, i32 ",
+                )
+            })
+            .map(|line| line.trim().split(' ').next().unwrap())
+            .collect();
+        let (mut descriptors, mut elements, mut calls) = (0, 0, 0);
+        for line in compress.lines() {
+            let (own, others) = scopes_of(&ir, line);
+            if own.is_empty() {
+                continue;
+            }
+            // `input` is the only shared root, so every access excludes all the other regions.
+            assert_eq!(own.len(), 1, "{line}");
+            let mut expected: Vec<_> = names.iter().filter(|name| **name != own[0]).collect();
+            expected.sort();
+            let mut others: Vec<_> = others.iter().collect();
+            others.sort();
+            assert_eq!(others, expected, "{line}");
+            if slots
+                .iter()
+                .any(|slot| line.contains(&format!("load %tz.array, ptr {slot}")))
+            {
+                assert_eq!(own, ["argument 2"], "{line}");
+                assert!(!line.contains("!tbaa"), "{line}");
+                descriptors += 1;
+            }
+            if own[0].contains(" field ") && (line.contains("load i") || line.contains("store i")) {
+                assert!(line.contains("!tbaa"), "{line}");
+                elements += 1;
+            }
+            if line.contains("Array.write") {
+                calls += 1;
+            }
+        }
+        // Each descriptor read and each element access of the three fields, and both writes.
+        assert_eq!(
+            descriptors,
+            compress
+                .lines()
+                .filter(|line| slots
+                    .iter()
+                    .any(|slot| line.contains(&format!("load %tz.array, ptr {slot}"))))
+                .count()
+        );
+        assert!(descriptors >= 3 && elements >= 5, "{compress}");
+        assert_eq!(calls, 2, "{compress}");
+        // A shared record and its arrays exclude only the exclusive slice.
+        assert_eq!(
+            scope_names(&ir, "shared"),
+            ["argument 0", "argument 1", "argument 1 field 0"]
+        );
+        for line in function(&ir, "shared").lines() {
+            let (own, others) = scopes_of(&ir, line);
+            if own.iter().any(|name| name.starts_with("argument 1")) {
+                assert_eq!(others, ["argument 0"], "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn record_scopes_need_an_isolated_record_and_arrays_that_stay() {
+    // PR16: no scope for a record that may share or borrow memory, and none for the buffer of an
+    // array that the function may replace: by an assignment to the field, by lending the field or
+    // the record to a callee that may assign it, or by a store anywhere else in the record.
+    let source = r#"
+record Counted { values: Rc<[i64]>, total: i64 }
+record Atomically { values: Arc<[i64]>, total: i64 }
+record Viewed {r} { values: ref {r} [i64], total: i64 }
+record Called { step: i64 -> i64, values: [i64] }
+record Celled { cell: Atomic<i64>, values: [i64] }
+record Inner { level: i64, extra: [i64] }
+record State { tab: [i16u], freqs: [i32u], count: i64, inner: Inner, fixed: [i64; 4] }
+record Wide { f0: [i64], f1: [i64], f2: [i64], f3: [i64], f4: [i64], f5: [i64], f6: [i64], f7: [i64], f8: [i64], f9: [i64], f10: [i64], f11: [i64], f12: [i64], f13: [i64], f14: [i64], f15: [i64], f16: [i64], f17: [i64] }
+def counted :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Counted -> unit =
+    \input out c -> Array.write 0 (input[0] + (c.total as ubyte)) out
+def atomically :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Atomically -> unit =
+    \input out c -> Array.write 0 (input[0] + (c.total as ubyte)) out
+def viewed {r} :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Viewed {r} -> unit =
+    \input out v -> Array.write 0 (input[0] + (v.values[0] as ubyte)) out
+def called :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Called -> unit =
+    \input out c -> Array.write 0 (input[0] + (c.values[0] as ubyte)) out
+def celled :: ref [ubyte] -> ref mut [ubyte..] -> ref Celled -> unit =
+    \input out c -> Array.write 0 (input[0] + (c.values[0] as ubyte)) out
+def fill :: ref mut [i16u] -> unit = \values -> deref values = new [i16u](8, \_i -> 7i16u)
+def bump :: ref mut State -> unit = \st -> st.count = st.count + 1
+def replaced :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    st.tab = new [i16u](4, \i -> i as i16u);
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def lent_field :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    fill (ref mut st.tab);
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def lent_record :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    bump (ref mut st);
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def scalar_field :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.count = st.count + 1;
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def nested_read :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.freqs[0] = st.freqs[0] + (st.inner.level as i32u) + (st.fixed[1] as i32u);
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def nested_write :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.inner.level = 3;
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def fixed_write :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    st.fixed[1] = 3;
+    st.freqs[0] = st.freqs[0] + 1i32u;
+    Array.write 0 (st.tab[0] as ubyte) out
+}
+def whole :: ref mut [ubyte..] -> ref mut State -> unit = \out st -> {
+    Array.write 0 (st.tab[0] as ubyte) out;
+    deref st = State { tab: [], freqs: [], count: 0, inner: Inner { level: 0, extra: [] }, fixed: [0, 0, 0, 0] }
+}
+def shared_only :: ref [ubyte] -> ref State -> i64 = \input st -> (input[0] as i64) + (st.freqs[0] as i64)
+def wide :: ref mut [i64..] -> ref Wide -> unit = \out w ->
+    Array.write 0 (w.f0[0] + w.f1[0] + w.f2[0] + w.f3[0] + w.f4[0] + w.f5[0] + w.f6[0] + w.f7[0] + w.f8[0] + w.f9[0] + w.f10[0] + w.f11[0] + w.f12[0] + w.f13[0] + w.f14[0] + w.f15[0] + w.f16[0] + w.f17[0]) out
+"#;
+    // `tab` is field 0 and `freqs` field 1 of `State`; the out slice is argument 0 or 1.
+    let kept = [
+        "argument 0",
+        "argument 1",
+        "argument 1 field 0",
+        "argument 1 field 1",
+    ];
+    for wasm in [false, true] {
+        let ir = emit_2028(source, wasm);
+        assert!(ir.contains("%tz.record.Main.State = type { %tz.array, %tz.array, i64,"));
+        for (name, expected) in [
+            // Shared or hidden state anywhere in a parameter keeps the function without scopes.
+            ("counted", &[][..]),
+            ("atomically", &[]),
+            ("called", &[]),
+            ("celled", &[]),
+            // A record that holds a borrow is no root; the slices keep theirs.
+            ("viewed", &kept[..2]),
+            (
+                "replaced",
+                &["argument 0", "argument 1", "argument 1 field 1"],
+            ),
+            (
+                "lent_field",
+                &["argument 0", "argument 1", "argument 1 field 1"],
+            ),
+            ("lent_record", &kept[..2]),
+            ("scalar_field", &kept),
+            ("nested_read", &kept),
+            ("nested_write", &kept[..2]),
+            ("fixed_write", &kept[..2]),
+            ("whole", &kept[..2]),
+            // Two shared roots need no scope.
+            ("shared_only", &[]),
+        ] {
+            assert_eq!(scope_names(&ir, name), expected, "{name}");
+        }
+        for name in ["counted", "atomically", "called", "celled", "shared_only"] {
+            assert!(!function(&ir, name).contains("!alias.scope"), "{name}");
+        }
+        // At most 16 arrays of one function get a scope: the first fields.
+        let wide = scope_names(&ir, "wide");
+        assert_eq!(wide.len(), 2 + 16, "{wide:?}");
+        assert_eq!(wide[2], "argument 1 field 0");
+        assert_eq!(wide[17], "argument 1 field 15");
     }
 }
