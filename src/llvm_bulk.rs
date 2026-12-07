@@ -229,6 +229,9 @@ impl FunctionEmitter<'_, '_> {
                     1
                 };
                 let size = self.value(format!("extractvalue %tz.vec {value}, {part}"));
+                if instance.builtin == VecLength {
+                    self.assume_length(&size);
+                }
                 if instance.builtin == VecIsEmpty {
                     self.value(format!("icmp eq i64 {size}, 0"))
                 } else {

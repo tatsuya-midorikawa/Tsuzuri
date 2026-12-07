@@ -156,6 +156,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // A14: the parameters pass on to the slot, which owns them; nothing drops here.
             self.dyn_dispatch(slot, slots);
         } else {
+            self.assume_parameter_lengths();
             for (index, parameter) in self.function.parameters.iter().enumerate() {
                 self.bind_local(parameter, &format!("%p{index}"));
             }
@@ -1732,6 +1733,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Length(array) => {
                 let (value, frames) = self.read_operand(array);
                 let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
+                self.assume_length(&length);
                 self.release_operand(array, &value, &frames);
                 length
             }
@@ -1747,7 +1749,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return length;
                 }
                 let (value, frames) = self.read_operand(string);
-                let length = self.string_length(&string.ty, &value);
+                let word = self.string_word(&string.ty, &value);
+                self.assume_length(&word);
+                let length = self.string_count(&string.ty, &word);
                 self.release_operand(string, &value, &frames);
                 length
             }
