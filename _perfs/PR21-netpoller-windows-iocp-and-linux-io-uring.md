@@ -6,7 +6,7 @@
 | 分類 | 実行速度・並行スケーラビリティ（多数の並行ソケット待機・送受信のシステムコールと起床コスト削減） |
 | 優先度 | P3（Windows での多数接続時の $O(N)$ `WSAPoll` ボトルネックを解消し、Linux での並列ソケット I/O のシステムコール遷移を削減する） |
 | 規模 | XL |
-| 依存 | [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
+| 依存 | [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../_features/_completed/E09-network.md), ([PR11](_completed/PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
 | 関連 | [E22](../_features/E22-net-buffer-io-and-nodelay.md), [E23](../_features/E23-net-vectored-write-and-unix-sockets.md) |
 | 状態 | todo |
