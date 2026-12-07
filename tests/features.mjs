@@ -1344,6 +1344,11 @@ const suites = {
           return [`bitmask_${name}`, [pattern], bits * 4n + (bits !== 0n ? 2n : 0n) + (bits === full ? 1n : 0n)];
         });
       }),
+      // G73: standalone `mask8x32` `Simd.any` and `Simd.all` across empty, single low/high lane, half-only, and all-true patterns.
+      ...[0n, 1n, -1n, 0x80000000n, 0x0000ffffn, 0xffff0000n, 0x8000n, 0x10000n, 0xfffffffen, 0x7fffffffn].map((pattern) => {
+        const bits = BigInt.asUintN(32, pattern);
+        return ["any_all_8x32", [pattern], (bits !== 0n ? 2n : 0n) + (bits === 0xffffffffn ? 1n : 0n)];
+      }),
       ...[[-1n, -1n], [0n, -1n], [-1n, 31n], [5n, 9n], [9n, 5n], [7n, 7n], [31n, 0n], [32n, 40n], [-5n, 16n]].map(([cr, lf]) => {
         const hits = [cr, lf].filter((at) => at >= 0n && at < 32n);
         return ["line_end", [cr, lf], hits.length === 0 ? -1n : hits.reduce((low, at) => at < low ? at : low)];

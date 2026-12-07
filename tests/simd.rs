@@ -461,17 +461,50 @@ fn mask_bits_and_reductions_lower_to_one_operation() {
         );
         for (mask, _, lanes) in masks {
             let ty = format!("<{lanes} x i1>");
-            for operation in ["and", "or"] {
-                let declaration =
-                    format!("declare i1 @llvm.vector.reduce.{operation}.v{lanes}i1({ty})");
-                assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
-            }
-            for builtin in ["Simd.any", "Simd.all"] {
-                let body = function_body(&ir, &format!("@tz.builtin.{builtin}.{mask}"));
-                assert!(
-                    body.contains("@llvm.vector.reduce.") && !body.contains("extractelement"),
-                    "{body}"
-                );
+            if lanes == 32 && wasm_simd128 {
+                // G73: each 16-lane half uses `@llvm.wasm.{anytrue,alltrue}.v16i8` directly instead of
+                // `@llvm.vector.reduce.{or,and}.v32i1` so LLVM 21-22's 256-bit bitcast combine cannot run.
+                for operation in ["and", "or"] {
+                    let declaration =
+                        format!("declare i1 @llvm.vector.reduce.{operation}.v{lanes}i1({ty})");
+                    assert_eq!(ir.matches(&declaration).count(), 0, "{declaration}");
+                }
+                for (builtin, intrinsic, combine) in [
+                    ("Simd.any", "@llvm.wasm.anytrue.v16i8", "or"),
+                    ("Simd.all", "@llvm.wasm.alltrue.v16i8", "and"),
+                ] {
+                    let body = function_body(&ir, &format!("@tz.builtin.{builtin}.{mask}"));
+                    assert!(body.contains("sext <32 x i1> %arg0 to <32 x i8>"), "{body}");
+                    assert_eq!(
+                        body.matches(&format!("call i32 {intrinsic}(")).count(),
+                        2,
+                        "{body}"
+                    );
+                    assert!(body.contains(&format!("{combine} i32 ")), "{body}");
+                    assert!(
+                        body.contains("icmp ne i32 ") && body.contains(", 0"),
+                        "{body}"
+                    );
+                    assert!(
+                        !body.contains("@llvm.vector.reduce.") && !body.contains("extractelement"),
+                        "{body}"
+                    );
+                }
+            } else {
+                for operation in ["and", "or"] {
+                    let declaration =
+                        format!("declare i1 @llvm.vector.reduce.{operation}.v{lanes}i1({ty})");
+                    assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+                }
+                for builtin in ["Simd.any", "Simd.all"] {
+                    let body = function_body(&ir, &format!("@tz.builtin.{builtin}.{mask}"));
+                    assert!(
+                        body.contains("@llvm.vector.reduce.")
+                            && !body.contains("extractelement")
+                            && !body.contains("@llvm.wasm."),
+                        "{body}"
+                    );
+                }
             }
             let body = function_body(&ir, &format!("@tz.builtin.Simd.to_bitmask.{mask}"));
             assert!(body.lines().next().unwrap().contains(" i32 @"), "{body}");
@@ -497,11 +530,18 @@ fn mask_bits_and_reductions_lower_to_one_operation() {
                 assert!(!body.contains("@llvm.wasm."), "{body}");
             }
         }
-        assert_eq!(
-            ir.matches("declare i32 @llvm.wasm.bitmask.v16i8(<16 x i8>)")
-                .count(),
-            usize::from(wasm_simd128)
-        );
+        for intrinsic in [
+            "@llvm.wasm.bitmask.v16i8",
+            "@llvm.wasm.anytrue.v16i8",
+            "@llvm.wasm.alltrue.v16i8",
+        ] {
+            assert_eq!(
+                ir.matches(&format!("declare i32 {intrinsic}(<16 x i8>)"))
+                    .count(),
+                usize::from(wasm_simd128),
+                "{intrinsic}"
+            );
+        }
     }
     for source in [
         "let value: i32x4 = Simd.splat 1i32\nSimd.to_bitmask value",

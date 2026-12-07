@@ -537,12 +537,7 @@ impl FunctionEmitter<'_, '_> {
         let scalar = self.ty(&element);
         let lanes = vector.lanes();
         match instance.builtin {
-            SimdSplat => {
-                let first = self.value(format!("insertelement {ty} poison, {scalar} %arg0, i32 0"));
-                self.value(format!(
-                    "shufflevector {ty} {first}, {ty} poison, <{lanes} x i32> zeroinitializer"
-                ))
-            }
+            SimdSplat => self.simd_splat(vector, "%arg0"),
             SimdOfLanes2 | SimdOfLanes4 | SimdOfLanes8 | SimdOfLanes16 | SimdOfLanes32 => {
                 let mut result = "poison".to_owned();
                 for index in 0..lanes {
@@ -581,6 +576,31 @@ impl FunctionEmitter<'_, '_> {
                     self.instruction(format!("store {ty} %arg2, ptr {pointer}, align 1"));
                     "0".to_owned()
                 }
+            }
+            SimdAll | SimdAny if lanes == 32 && self.globals.wasm_simd128 => {
+                // G73: LLVM 22 and older miscompile `@llvm.vector.reduce.{and,or}.v32i1` on WebAssembly simd128 via
+                // the same buggy 256-bit bitcast combine that F19 bypassed in `SimdToBitmask`. Reduce each 16-lane
+                // half with `@llvm.wasm.{alltrue,anytrue}.v16i8` directly instead.
+                let bytes = self.value(format!("sext {ty} %arg0 to <32 x i8>"));
+                let (name, combine) = if instance.builtin == SimdAll {
+                    ("@llvm.wasm.alltrue.v16i8", "and")
+                } else {
+                    ("@llvm.wasm.anytrue.v16i8", "or")
+                };
+                self.intrinsics
+                    .insert(format!("declare i32 {name}(<16 x i8>)"));
+                let halves = [0, 16].map(|first| {
+                    let indices = (first..first + 16)
+                        .map(|index| format!("i32 {index}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let half = self.value(format!(
+                        "shufflevector <32 x i8> {bytes}, <32 x i8> poison, <16 x i32> <{indices}>"
+                    ));
+                    self.value(format!("call i32 {name}(<16 x i8> {half})"))
+                });
+                let combined = self.value(format!("{combine} i32 {}, {}", halves[0], halves[1]));
+                self.value(format!("icmp ne i32 {combined}, 0"))
             }
             SimdAll | SimdAny => {
                 // F19: one horizontal reduction (`umaxv`/`uminv`, `pmovmskb`, `v128.any_true`/`all_true`), which LLVM
@@ -661,6 +681,53 @@ impl FunctionEmitter<'_, '_> {
             }
             operation => self.simd_compare(operation, vector, "%arg0", "%arg1"),
         }
+    }
+
+    /// The mask vector type of a full 1-argument `Simd.splat` call, directly or through its
+    /// `$builtin` wrapper, so direct mask splats do not return `<N x i1>` across a call boundary
+    /// (which hits an LLVM 21-22 x86-64 AVX-512 FastISel physreg copy crash at `-O0`).
+    pub(super) fn simd_mask_splat_target(
+        module: &CheckedModule,
+        callee: &TypedExpr,
+        count: usize,
+    ) -> Option<SimdType> {
+        if count != 1 {
+            return None;
+        }
+        let instance = match &callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance,
+            TypedExprKind::Function(FunctionRef::User(id))
+                if module.functions.get(*id)?.module == "$builtin" =>
+            {
+                let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind else {
+                    return None;
+                };
+                let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
+                    return None;
+                };
+                instance
+            }
+            _ => return None,
+        };
+        if instance.builtin != Builtin::SimdSplat {
+            return None;
+        }
+        match instance.types.first() {
+            Some(Type::Simd(vector)) if vector.kind == SimdKind::Mask => Some(*vector),
+            _ => None,
+        }
+    }
+
+    pub(super) fn simd_splat(&mut self, vector: SimdType, value: &str) -> String {
+        let ty = self.ty(&Type::Simd(vector));
+        let scalar = self.ty(&vector.element());
+        let lanes = vector.lanes();
+        let first = self.value(format!(
+            "insertelement {ty} poison, {scalar} {value}, i32 0"
+        ));
+        self.value(format!(
+            "shufflevector {ty} {first}, {ty} poison, <{lanes} x i32> zeroinitializer"
+        ))
     }
 
     /// The built-in and vector type of a full 2-argument call to a SIMD comparison
