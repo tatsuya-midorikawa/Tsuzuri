@@ -913,21 +913,21 @@ impl Session {
                 } else {
                     Vec::new()
                 };
-                let Some(entry) = state
+                let entry = state
                     .index
                     .as_ref()
-                    .and_then(|index| index.at(source_id, offset))
-                else {
-                    // A program with errors has no index; the diagnostics under the cursor remain.
-                    let Some(first) = hovered.first() else {
-                        return Ok(Value::Null);
-                    };
-                    return Ok(json!({
-                        "contents": {"kind": "markdown", "value": diagnostic_hover(&hovered)},
-                        "range": state.mappers[source_id].range(&source.text, first.span),
-                    }));
-                };
+                    .and_then(|index| index.at(source_id, offset));
                 if method.ends_with("hover") {
+                    let Some(entry) = entry else {
+                        // A program with errors has no index; the diagnostics under the cursor remain.
+                        let Some(first) = hovered.first() else {
+                            return Ok(Value::Null);
+                        };
+                        return Ok(json!({
+                            "contents": {"kind": "markdown", "value": diagnostic_hover(&hovered)},
+                            "range": state.mappers[source_id].range(&source.text, first.span),
+                        }));
+                    };
                     let mut markdown = String::new();
                     if !hovered.is_empty() {
                         markdown = diagnostic_hover(&hovered);
@@ -955,7 +955,26 @@ impl Session {
                         json!({"contents": {"kind": "markdown", "value": markdown}, "range": state.mappers[source_id].range(&source.text, entry.span)}),
                     );
                 }
-                let Some(target) = entry.target else {
+                let field_occurrence = state.index.as_ref().and_then(|index| {
+                    let occ = index.occurrence_at(source_id, offset)?;
+                    (occ.span.start <= offset && offset < occ.span.end)
+                        .then_some((occ, index.definitions[occ.definition].span))
+                });
+                let target = match (entry, field_occurrence) {
+                    (Some(entry), Some((occ, def_span)))
+                        if entry.target.is_none()
+                            || (state.index.as_ref().is_some_and(|index| {
+                                index.definitions[occ.definition].kind == SymbolKind::Field
+                            }) && occ.span.end - occ.span.start
+                                < entry.span.end - entry.span.start) =>
+                    {
+                        Some(def_span)
+                    }
+                    (Some(entry), _) => entry.target,
+                    (None, Some((_, def_span))) => Some(def_span),
+                    (None, None) => None,
+                };
+                let Some(target) = target else {
                     return Ok(Value::Null);
                 };
                 let target_id = target.source.unwrap_or(source_id);
@@ -990,7 +1009,7 @@ impl Session {
                     let name = params["newName"]
                         .as_str()
                         .ok_or_else(|| invalid("newName is required"))?;
-                    if !is_identifier(name) {
+                    if !is_identifier(name) && !is_contextual_member_keyword(name) {
                         return Err(invalid(&format!(
                             "'{name}' is not a valid identifier; use letters, digits and '_' and avoid keywords"
                         )));
@@ -1225,6 +1244,11 @@ impl Session {
         let target = rename_target(state, source_id, offset)?;
         let index = state.index.as_ref().expect("a rename target has an index");
         let definition = &index.definitions[target.definition];
+        if !is_valid_rename_name(definition.kind, new_name) {
+            return Err(invalid(&format!(
+                "'{new_name}' is not a valid identifier; use letters, digits and '_' and avoid keywords"
+            )));
+        }
         if new_name == definition.name {
             return Ok(json!({"changes": {}}));
         }
@@ -2044,6 +2068,18 @@ fn is_identifier(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+fn is_contextual_member_keyword(name: &str) -> bool {
+    matches!(name, "to" | "downto")
+}
+
+fn is_valid_rename_name(kind: SymbolKind, name: &str) -> bool {
+    is_identifier(name)
+        || (matches!(
+            kind,
+            SymbolKind::Field | SymbolKind::Function | SymbolKind::Method
+        ) && is_contextual_member_keyword(name))
+}
+
 fn rename_target(
     state: &ProjectState,
     source: usize,
@@ -2654,7 +2690,7 @@ fn path_chain(tokens: &[Token], last: usize) -> Vec<usize> {
     let mut at = last;
     while at >= 2
         && path_separator(tokens, at - 1)
-        && matches!(tokens[at - 2].kind, TokenKind::Ident(_))
+        && name_token(tokens, at - 2)
         && adjacent(&tokens[at - 2], &tokens[at - 1])
         && adjacent(&tokens[at - 1], &tokens[at])
     {
@@ -2686,6 +2722,8 @@ fn ident(token: &Token) -> &str {
         TokenKind::Yield => "yield",
         TokenKind::Union => "union",
         TokenKind::New => "new",
+        TokenKind::To => "to",
+        TokenKind::Downto => "downto",
         _ => "",
     }
 }
@@ -2696,7 +2734,11 @@ fn name_token(tokens: &[Token], at: usize) -> bool {
             && tokens[at - 1].kind == TokenKind::Dot
             && matches!(
                 tokens[at].kind,
-                TokenKind::Yield | TokenKind::Union | TokenKind::New
+                TokenKind::Yield
+                    | TokenKind::Union
+                    | TokenKind::New
+                    | TokenKind::To
+                    | TokenKind::Downto
             ))
 }
 
@@ -2734,7 +2776,7 @@ fn completion(view: Option<&View<'_>>, text: &str, offset: usize) -> Value {
         .then(|| &tokens[before - 1])
         .filter(|separator| {
             path_separator(&tokens, before - 1)
-                && matches!(tokens[before - 2].kind, TokenKind::Ident(_))
+                && name_token(&tokens, before - 2)
                 && adjacent(&tokens[before - 2], separator)
                 && tokens
                     .get(before)

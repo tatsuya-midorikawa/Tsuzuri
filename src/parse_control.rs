@@ -1507,7 +1507,7 @@ impl Parser<'_> {
                 }
                 TokenKind::Colon if self.type_test_at(index) => {
                     let hole = (index > self.position
-                        && matches!(self.tokens[index - 1].kind, TokenKind::Ident(_)))
+                        && Self::is_field_ident(&self.tokens[index - 1].kind))
                         || self.tokens.get(index + 2).is_some_and(|after| {
                             matches!(
                                 after.kind,
@@ -1892,7 +1892,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LeftBrace, "'{' in the record pattern")?;
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RightBrace) {
-            let field = self.ident()?;
+            let field = self.field_ident()?;
             if !self.eat(&TokenKind::Colon) {
                 self.expect(&TokenKind::Equal, "':' or '=' before a field pattern")?;
             }

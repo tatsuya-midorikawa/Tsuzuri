@@ -963,3 +963,16 @@ fn g69_formats_leading_bitwise_operators_idempotently() {
         }
     }
 }
+
+#[test]
+fn g72_formats_contextual_to_and_downto_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027] {
+        for source in [
+            "record Edge { to: [i32], downto: i32 }\nlet e = Edge { to: [1i32, 2i32], downto: 0i32 }\nlet e2 = { e with to = [3i32], downto = 1i32 }\nlet first = e.to[0]\nmatch e2 with\n| Edge { to = xs, downto = d } -> xs[0] + d + first\n",
+            "fn to(x: i32) -> i32 {\n    x\n}\ndef downto :: i32 -> i32\nfn downto x = x\n",
+            "record Edge { to: i64 }\nlet edge = Edge { to: 1 }\nlet ch: Channel<i64> = Channel.make 1\nselect\n| send edge.to to ch -> 1\n| default -> 0\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+    }
+}

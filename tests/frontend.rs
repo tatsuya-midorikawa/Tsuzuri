@@ -160,3 +160,120 @@ fn g69_leading_bitwise_and_shift_continuation_operators() {
     let err = analyze("let x =\n    1\n    | 2\nx\n").expect_err("single leading pipe");
     assert_eq!(err.code, "E0002", "{}", err.message);
 }
+
+#[test]
+fn g72_contextual_to_and_downto_in_fields_members_and_declarations() {
+    // Record fields (including `to` as first field), record literal, update, named & anonymous
+    // patterns, field projection, array element projection, deriving, and `downto`.
+    let record_src = "\
+record Edge { to: i32, from: i32, dist: i32, downto: i32 } deriving (Eq, Display)
+
+let e = Edge { to: 2i32, from: 1i32, dist: 10i32, downto: 0i32 }
+let e2 = { e with to = 3i32, downto: 1i32 }
+let edges = [e, e2]
+let d = match edges[1] with
+    | Edge { to = dst, downto = dn, from = _, dist = _ } -> dst + dn
+let { to = first_to, from = _, dist = _, downto = _ } = edges[0]
+first_to + d + edges[0].to + edges[1].downto
+";
+    for edition in [
+        tsuzuri::syntax::Edition::E2026,
+        tsuzuri::syntax::Edition::E2027,
+    ] {
+        let module = tsuzuri::analyze_with_edition(record_src, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}\n{}: {}", e.code, e.message));
+        for wasm in [false, true] {
+            let ir =
+                tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Console, wasm).unwrap();
+            assert_eq!(
+                ir,
+                tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Console, wasm).unwrap()
+            );
+        }
+    }
+
+    // Edition 2027 mutable record field write (`e.to = ...`) and `ref mut e.to`.
+    let mut_field = "\
+record Edge { to: i32, dist: i32 }
+let mut e = Edge { to: 1i32, dist: 5i32 }
+e.to = 4i32
+let r = ref mut e.to
+deref r = 7i32
+e.to
+";
+    tsuzuri::analyze_with_edition(mut_field, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Module `def`/`fn` and `class`/`instance` method named `to` / `downto`, accessed via `.to` / `.downto`.
+    let step_class = "\
+class Step<'a> {
+    def to :: 'a -> i64
+}
+";
+    let range_mod = "\
+def to :: i64 -> i64
+fn to n = n + 1
+def downto :: i64 -> i64 = \\n -> n - 1
+instance Step.Step<i64> {
+    fn to n = n * 2
+}
+";
+    let main_mod = "RangeMod.to 4 + RangeMod.downto 10 + Step.Step.to 3i64\n";
+    let module = analyze_modules(&[
+        ("Step.tt", step_class),
+        ("RangeMod.tz", range_mod),
+        ("Main.tz", main_mod),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).is_ok());
+
+    // Critical non-interference: `select` with `| send edge.to to ch -> ...` stays LL(1) unambiguous.
+    let select_src = "\
+record Edge { to: i64, dist: i64 }
+let edge = Edge { to: 42i64, dist: 5i64 }
+let ch: Channel<i64> = Channel.make 1
+select
+| send edge.to to ch -> 1
+| default -> 0
+";
+    let module = analyze(select_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).is_ok());
+
+    // Critical non-interference: `for i = a to b` / `downto` still work (including `.to` bounds!)
+    // across editions, and edition 2027 bare `..` (`E0004`) is unaffected.
+    let counted_for = "\
+record Span { from: i64, to: i64 }
+let s = Span { from: 0, to: 5 }
+let mut acc = 0
+for i = s.from to s.to do
+    acc = acc + i
+for j = s.to downto s.from do
+    acc = acc + j
+acc
+";
+    for edition in [
+        tsuzuri::syntax::Edition::E2026,
+        tsuzuri::syntax::Edition::E2027,
+    ] {
+        tsuzuri::analyze_with_edition(counted_for, edition)
+            .unwrap_or_else(|e| panic!("{edition:?}: {}: {}", e.code, e.message));
+    }
+
+    let bare_range_ed27 = "\
+record Span { from: i64, to: i64 }
+let s = Span { from: 0, to: 5 }
+let mut acc = 0
+for i in s.from .. s.to do
+    acc = acc + i
+acc
+";
+    let err = tsuzuri::analyze_with_edition(bare_range_ed27, tsuzuri::syntax::Edition::E2027)
+        .expect_err(bare_range_ed27);
+    assert_eq!(err.code, "E0004", "{}", err.message);
+
+    // Bare expression/local variable `to` and `downto` remain reserved (`E0002`).
+    for bad in ["let to = 1\nto\n", "let downto = 1\ndownto\n"] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, "E0002", "{bad}: {}", err.message);
+    }
+}
