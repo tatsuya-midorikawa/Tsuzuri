@@ -321,8 +321,8 @@ TZ12 は `task { }`・`Task<T>`・`Task.run`・`Task.parallel`・`Task.parallel_
 置き換えは、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、失敗を集める `ErrGroup`（std の Tsuzuri）、tzroutine と `WaitGroup`・`Channel` です。
 
 `Parallel` の完全適用は専用の `TypedExprKind::Parallel` として扱われ、通常の関数呼び出しへ消去される前にコールバックおよび結果の所有環境が静的に検査されます。
-カリー化されたコールバックにおける 1 引数／2 引数の適用段階が区別され、mapper-first API は入力型を先行推論しますが、実行時の引数受け渡し順序は変更しません。
-`llvm_parallel.rs` は 4096 要素を目標値とし、最大 1024 チャンクに分割する計算式と `void(ptr, i64)` コールバックを生成し、チャンクの数を渡してランタイムを 1 回呼びます（`parallel_call`）。コールバック関数の C 言語境界は `(void *context, uint64_t index)` のみに限定されており、集約値の内部 ABI を C 側に露出させることはありません。
+カリー化されたコールバックにおける 1 引数／2 引数／3 引数の適用段階が区別され（`closed_result: [bool; 3]`）、`Parallel.init_with_worker` の `ref mut 'w` 引数は A31 ストア追跡でスコープ付き借用（`Arg::locked`）として扱い外部記憶への脱出を禁止します。mapper-first API は入力型を先行推論しますが、実行時の引数受け渡し順序は変更しません。
+`llvm_parallel.rs` は 4096 要素を目標値とし、最大 1024 チャンクに分割する計算式（`Parallel.init_with` は粗粒度チャンク向けに最大 $\min(\text{count}, 1024)$ ジョブ、`Parallel.init_with_worker` は共有 atomic カウンタによる動的取得ループ）と `void(ptr, i64)` コールバックを生成し、ランタイムを 1 回呼びます（`parallel_call` / `tsuzuri_tz_parallel_worker` / `tsuzuri_task_parallel_worker`）。コールバック関数の C 言語境界は `(void *context, uint64_t index)` のみに限定されており、集約値の内部 ABI を C 側に露出させることはありません。
 副作用のない非消費コールバックであることが証明されている場合は既存の特殊化関数を直接呼び出し、それ以外の場合はチャンクごとに保持したスナップショットと完全適用ごとのクローンを使用します。
 入力データや初期値（identity）は必要な箇所でのみ `clone_value` され、結果メモリ領域はチャンクを走らせる前に一括確保されます。リダクション処理における最終結合はチャンクのインデックス順序に厳密に従って行われます。
 コンテキスト構造体を含め、反復処理で使用されるスタックメモリ（alloca）は関数のエントリーブロックに集約して確保されます。
@@ -331,7 +331,7 @@ TZ12 は `task { }`・`Task<T>`・`Task.run`・`Task.parallel`・`Task.parallel_
 呼び出し元と手伝いの tzroutine（呼び出し元が tzroutine なら `min(n, P) - 1` 個、P を持たない擬似 G（`main` のトップレベルや、`export` を呼んだホストのスレッド）なら `min(n, P)` 個。P は `TSUZURI_MAXPROCS`、既定はオンラインの CPU 数で 256 まで）が、呼び出し元のスタックの上の次の添字を atomic の加算で 1 つずつ取り、呼び出し元は手伝いがすべて終わるまで parking lot で待ちます（tzroutine の呼び出し元は待つあいだ P を手放すので、入れ子の `Parallel.*` でスレッドが尽きることはありません）。
 空の入力は手伝いを起動せず、トラップの境界の中（`Domain.run` と `--trap-mode return` の呼び出し）では手伝いを起動せずに、呼び出し元が添字の順に走らせます。結果、チャンクの分け方、`reduce` の結合順は TZ12 より前の常駐プールと同じです。
 `Routine.scope` は、子ごとに 1 つの tzroutine を作る `tsuzuri_tz_scope_run` で、子どうしは互いを待てます。誰も起こせない待ちの状態 2 は assert のトラップです。
-WebAssembly は `tsuzuri_task_parallel` を呼び、既定は `task-wasm.ll` が同一のコールバック関数を添字順に逐次呼び出し、ホスト環境のスレッド機能を要求しません。`--wasm-feature threads` は `task-wasm-threads.c` の Worker プールです（上の WASM threads の節）。WebAssembly に tzroutine はないので、`Routine.scope` は `E2000` です。
+WebAssembly は `tsuzuri_task_parallel`（`Parallel.init_with_worker` は `tsuzuri_task_parallel_worker`）を呼び、既定は `task-wasm.ll` が同一のコールバック関数を添字順に逐次呼び出し（`init_with_worker` はワーカー 1 個で全添字を再利用）、ホスト環境のスレッド機能を要求しません。`--wasm-feature threads` は `task-wasm-threads.c` の Worker プールです（上の WASM threads の節。`tsuzuri_task_parallel_worker` は `min(count, thread_count())` ワーカーを投入し、`Mutex.with_lock` 内からの呼び出しは `@tz.mutex.parallel_worker` がトラップします）。WebAssembly に tzroutine はないので、`Routine.scope` は `E2000` です。
 独立したチャンク同士の実行順序は言語仕様上未規定ですが、各チャンク内部における評価順序、および結果配列内の要素順序は完全に保持されます。
 
 C ランタイムの外部シンボル名は `tsuzuri_` で始まり、公開 ABI のプレフィックス `tz_` との衝突を防止しています。

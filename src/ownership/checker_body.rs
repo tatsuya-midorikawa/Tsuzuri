@@ -9358,12 +9358,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                             // The replaced part holds all that the local holds.
                             let mut new = value.clone();
                             new.regions = None;
-                            new.closed_result = [false; 2];
+                            new.closed_result = [false; 3];
                             Some(std::mem::replace(stored, new))
                         } else {
                             join(stored, value.clone());
                             stored.regions = None;
-                            stored.closed_result = [false; 2];
+                            stored.closed_result = [false; 3];
                             None
                         };
                         // A31: the old value is dropped, and a value that may run code when it
@@ -9549,17 +9549,32 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             E::Parallel(operation, arguments) => {
+                use crate::check::Builtin;
                 let callback = operation.parallel_callback();
                 let scope = operation.is_scope();
-                let chunk_with = *operation == crate::check::Builtin::ParallelForEachChunkWith;
-                let input = if *operation == crate::check::Builtin::ParallelInit || scope {
+                let chunk_with = *operation == Builtin::ParallelForEachChunkWith;
+                let init_with = *operation == Builtin::ParallelInitWith;
+                let init_with_worker = *operation == Builtin::ParallelInitWithWorker;
+                let shared_arg = chunk_with || init_with || init_with_worker;
+                let input = if matches!(
+                    operation,
+                    Builtin::ParallelInit
+                        | Builtin::ParallelInitWith
+                        | Builtin::ParallelInitWithWorker
+                        | Builtin::RoutineScope
+                ) {
                     None
                 } else {
                     Some(arguments.len() - 1)
                 };
-                // The callbacks of `reduce` and `Routine.scope` take two arguments.
-                let result_arity =
-                    usize::from(*operation == crate::check::Builtin::ParallelReduce || scope);
+                // `closed_result` is indexed by `arity - 1` (0 for 1-arg, 1 for 2-arg, 2 for 3-arg).
+                let result_arity = match operation {
+                    Builtin::ParallelInitWithWorker => 2,
+                    Builtin::ParallelReduce | Builtin::ParallelInitWith | Builtin::RoutineScope => {
+                        1
+                    }
+                    _ => 0,
+                };
                 let base = self.held.len();
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.eval(argument, Use::Consume, &during)?;
@@ -9579,20 +9594,23 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 argument.span,
                             ));
                         }
-                    } else if chunk_with && index == 1 {
-                        // NC15: plain shared borrows (`ref [f64]`, `Tensor.View`, tuples thereof)
-                        // live for the synchronous call; only function/closure environments must
-                        // be proven owned.
+                    } else if shared_arg && index == 1 {
+                        // NC15 / F22: plain shared borrows (`ref [f64]`, `Tensor.View`, tuples
+                        // thereof) live for the synchronous call; only function/closure
+                        // environments must be proven owned.
                         let referent = argument
                             .ty
                             .dereferenced()
-                            .expect("Parallel.for_each_chunk_with shares a borrow");
+                            .expect("parallel shared operation shares a borrow");
                         if referent.reaches_unproven_function(&self.module.types())
                             && self.shares_borrowed_environment(argument, &value)
                         {
                             return Err(error(
                                 DiagnosticKind::TaskScopeSharesBorrowedEnvironment,
-                                "Parallel.for_each_chunk_with can share only values whose function environments are proven owned",
+                                format!(
+                                    "{} can share only values whose function environments are proven owned",
+                                    operation.name()
+                                ),
                                 argument.span,
                             ));
                         }
@@ -9615,6 +9633,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                             argument.span,
                         ));
                     }
+                    if init_with_worker
+                        && index == 2
+                        && let Type::Function(_, worker_ty) = &argument.ty
+                        && worker_ty.carries_loans(&self.module.types())
+                        && !value.closed_result[0]
+                    {
+                        return Err(error(DiagnosticKind::ParallelResultRetainsBorrow,
+                            "parallel callback results must be proven free of borrowed environments",
+                            argument.span,
+                        ));
+                    }
                     if index == callback
                         && expression.ty.carries_loans(&self.module.types())
                         && !value.closed_result[result_arity]
@@ -9627,11 +9656,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.held.push(value);
                 }
                 // A31: the callback runs with what the other arguments reach (the chunks of an
-                // exclusive slice, the elements of the input).
+                // exclusive slice, the elements of the input, and for `init_with_worker` a scoped
+                // exclusive worker borrow that ends before the call returns).
                 if self.tracks_stores() && callback < arguments.len() {
+                    if init_with_worker && arguments.len() == 4 {
+                        let make_callee =
+                            Arg::of(Some(&arguments[2]), self.held[base + 2].clone());
+                        let make_sources = vec![Arg::of(None, Value::default())];
+                        self.apply_higher(&make_callee, &make_sources, expression.span, 0);
+                    }
                     let mut others = Value::default();
                     for (index, value) in self.held[base..].iter().enumerate() {
-                        if index != callback {
+                        if !operation.is_parallel_callback(index) {
                             others.absorb(value);
                         }
                     }
@@ -9653,11 +9689,38 @@ impl<'a, 'run> Checker<'a, 'run> {
                             Arg::of(None, Value::default()),
                             Arg::of(Some(&arguments[3]), self.held[base + 3].clone()),
                         ]
-                    } else if chunk_with && arguments.len() > 1 {
-                        let shared_arg = Arg::of(Some(&arguments[1]), Value::default());
+                    } else if init_with && arity == 2 && arguments.len() == 3 {
+                        vec![
+                            Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
+                            Arg::of(None, Value::default()),
+                        ]
+                    } else if init_with_worker && arity == 3 && arguments.len() == 4 {
+                        let mut worker_arg = Arg {
+                            lent: true,
+                            locked: true,
+                            ..Arg::of(None, Value::default())
+                        };
+                        if let Type::Function(params, _) = &arguments[3].ty
+                            && let Some(ty) = params.get(1)
+                        {
+                            let (target, hides) = self.argument_type(ty);
+                            worker_arg.target = target;
+                            worker_arg.hides = hides;
+                        }
+                        vec![
+                            Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
+                            worker_arg,
+                            Arg::of(None, Value::default()),
+                        ]
+                    } else if shared_arg && arguments.len() > 1 {
+                        let shared_source = Arg::of(Some(&arguments[1]), Value::default());
                         let mut merged = Arg::of(None, others);
-                        merged.temporary |= shared_arg.temporary;
-                        merged.dying |= shared_arg.dying;
+                        merged.temporary |= shared_source.temporary;
+                        merged.dying |= shared_source.dying;
+                        if init_with_worker {
+                            merged.lent = true;
+                            merged.locked = true;
+                        }
                         vec![merged; arity]
                     } else {
                         vec![Arg::of(None, others); arity]

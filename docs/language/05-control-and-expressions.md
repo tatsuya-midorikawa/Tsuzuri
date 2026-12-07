@@ -506,12 +506,14 @@ Json.deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error>
 
 ### データ並列 API
 
-`Parallel.init length initializer` は並列に初期化された新しい配列を生成し、`Parallel.map mapper input` および `Parallel.map_ref mapper input` は共有配列またはスライス参照を受け取って並列要素変換を実行します。
+`Parallel.init length initializer` は並列に初期化された新しい配列を生成し、`Parallel.init_with count shared body` は共有参照 `ref 's`（`Sync<'s>`）を複製せずに各タスクへ貸し出して新しい配列を並列構築し、`Parallel.init_with_worker count shared make_worker step` は実行ワーカーごとに最大 1 回だけ作業状態 `'w` を遅延初期化して `ref mut 'w` を再利用しながら新しい配列を並列構築します。`Parallel.map mapper input` および `Parallel.map_ref mapper input` は共有配列またはスライス参照を受け取って並列要素変換を実行します。
 `Parallel.reduce identity reducer input`、`Parallel.sum input`、および `Parallel.fold input`（`Monoid` の instance による還元。下の「逐次との同一と `Monoid`」）は、固定のチャンク分割順序に従って決定論的な並列集約を行います。`Parallel.for_each_chunk size body values` は排他スライスを `size` 要素ずつの互いに素な排他スライスへ分け、各チャンクの開始添字とスライスを `body` へ並列に渡します。これらはすべて同期的な API であり、呼び出し元へ制御が戻った時点で、すべてのチャンクの処理が完全に完了していることが保証されます。
 
 | 提供 API | 型シグネチャおよびトレイト制約 |
 |---|---|
 | `init` | `Send<'a> => i64 -> (i64 -> 'a) -> ['a]` |
+| `init_with` | `(Sync<'s>, Send<'a>) => i64 -> ref 's -> (ref 's -> i64 -> 'a) -> ['a]` |
+| `init_with_worker` | `(Sync<'s>, Send<'w>, Send<'a>) => i64 -> ref 's -> (unit -> 'w) -> (ref 's -> ref mut 'w -> i64 -> 'a) -> ['a]` |
 | `map` | `(Copy<'a>, Send<'a>, Send<'b>) => ('a -> 'b) -> ref ['a] -> ['b]` |
 | `map_ref` | `(Send<'a>, Send<'b>) => (ref 'a -> 'b) -> ref ['a] -> ['b]` |
 | `reduce` | `(Copy<'a>, Send<'a>) => 'a -> ('a -> 'a -> 'a) -> ref ['a] -> 'a` |
@@ -520,12 +522,16 @@ Json.deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error>
 | `for_each_chunk` | `Send<'a> => i64 -> (i64 -> ref mut ['a..] -> unit) -> ref mut ['a..] -> unit` |
 | `for_each_chunk_with` | `(Sync<'s>, Send<'a>) => i64 -> ref 's -> (ref 's -> i64 -> ref mut ['a..] -> unit) -> ref mut ['a..] -> unit` |
 
+`init_with` および `init_with_worker` は、`count < 0` でトラップし（`allocation size overflow`）、`count == 0` で空配列 `[]` を返します（コールバックは一度も呼ばれません）。両者とも構築関数（D-59 の対象なしコンストラクタ）であり、`shared: ref 's`（`ref [ubyte]`、`Tensor.View<f64>`、それらのタプルなど。関数値を含む型は所有環境が証明されたものに限る）を同期区間のあいだ複製なしで各タスクへ貸し出します。戻り値 `'a` および `init_with_worker` の作業状態 `'w` はいずれも `Send` かつ借用を含まない所有値でなければならず、`shared` や `ref mut 'w` に由来する借用を戻り値・クロージャ環境・共有ミューテックス等の外部記憶へ脱出させるコードは借用検査で拒否されます（`E1013` / `E1005`）。
+`init_with` のジョブ数は $\min(\text{count}, 1024)$ であり、`count \le 1024` の粗粒度チャンク処理では 1 インデックス単位で動的に負荷分散されます。
+`init_with_worker` では、実際にインデックスを取得したワーカー（最大 $\min(\text{count}, W)$ 個。ネイティブでは $W = \text{TSUZURI\_MAXPROCS}$、トラップ境界内および既定のシングルスレッド WebAssembly では $W = 1$、`--wasm-feature threads` では $W = \text{ワーカー数} + 1$）が最初のインデックス取得時にだけ `make_worker ()` を 1 回呼び出して非 `Copy` を含む任意の `Send` 型 `'w` を生成し、そのワーカーが担当するすべてのインデックスに対して `step shared (ref mut worker) i` を逐次実行し、全インデックス完了後・呼び出し復帰前に生成済みのすべての `'w` を決定的に `Drop` 解放します。出力配列は常にインデックス順 `0 ..< count` で格納されます。`step` が `'w` を各タスクで初期化し直すスクラッチバッファとして使用する場合は出力が決定的になりますが、前のタスクの残留状態に依存する処理を書いた場合はワーカー割当に依存しうるため、`init_with_worker` は `pure def` では使用できず（`E1029`）、F15 の純粋性報告（`check --report parallel`）の対象外として区別されます。
+
 `for_each_chunk`・`for_each_chunk_with` のチャンク境界は利用者が指定した `size` だけで決まり（最後のチャンクだけが短くなります）、`size` が 0 以下の場合はトラップし、空の入力に対しては `body` を呼びません。`for_each_chunk_with` は同期区間のあいだ読み取り専用の共有借用 `ref 's`（`ref [f64]`、`Tensor.View<f64>`、それらのタプルなど。関数値を含む型は所有環境が証明されたものに限る）を各チャンクへ複製なしで渡します。各 `body` が触れられるのは自分のチャンクだけであり、入力への排他借用はフォーク・ジョインの実行区間に閉じ込められます。
 並列の仕事（ジョブ）は他の並列操作と同じく最大 1024 個で、チャンクが 1024 個を超える場合は各ジョブが連続するチャンクを順に処理します（チャンク番号の範囲は下の分割式の $n$ をチャンク数に置き換えたもの）。そのため `size` が小さくても、コールバックの複製はジョブの数までです。
 
 `map` は各要素を値として複製してコールバックへ引き渡します。Copy 型であっても配列や関数ポインタ値にはディープコピーのコストが伴うため、非 Copy な要素や巨大なデータを扱う際は共有借用で処理する `map_ref` を使用することが推奨されます。
 コールバック関数が外部スコープから借用参照を不正にキャプチャしている場合、戻り値に借用参照が含まれている場合、あるいは所有環境を静的に証明できない未知のコールバック関数や関数要素が渡された場合は、コンパイルエラー `E1013` として安全に拒否されます。
-現バージョンにおける `init`、`map`、`map_ref`、`reduce`、`for_each_chunk`、および `for_each_chunk_with` は直接の完全適用呼び出しが必須であり、これらの並列プリミティブ自身を高階関数として関数値化したり部分適用したりすることは未対応です。
+現バージョンにおける `init`、`init_with`、`init_with_worker`、`map`、`map_ref`、`reduce`、`for_each_chunk`、および `for_each_chunk_with` は直接の完全適用呼び出しが必須であり、これらの並列プリミティブ自身を高階関数として関数値化したり部分適用したりすることは未対応です。
 コールバック引数には、所有環境が静的に証明された通常の関数ポインタ値、部分適用関数、および無名ラムダ式を自由に引き渡すことができます。入力引数 `input` に対する共有借用はフォーク・ジョインの実行区間の内部に完全に閉じ込められます。
 引数式はソースコードの記述順序に従って 1 回だけ正格評価され、後続引数の評価に伴う副作用によって先行生成されたコールバックのスナップショットが汚染される心配はありません。
 
@@ -549,7 +555,8 @@ Json.deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error>
 | API | 結果 | 条件 |
 |---|---|---|
 | `fold` | `Array.fold_monoid` と同一 | `Monoid` の法則と、`empty`・`combine` に作用がないこと |
-| `map`・`map_ref`・`init` | `Array.map`・`Array.mapr`・`new [T](n, f)` と同一 | コールバックが純粋 |
+| `map`・`map_ref`・`init`・`init_with` | `Array.map`・`Array.mapr`・`new [T](n, f)` と同一 | コールバックが純粋 |
+| `init_with_worker` | スクラッチ用途では決定的（F15 純粋性報告とは区別） | `step` が前タスクの残留状態に依存しないこと（依存する場合はワーカー割当に依存しうる） |
 | `for_each_chunk` | チャンクを先頭から順に処理する逐次のループと同一 | `body` が純粋 |
 | `sum`（整数） | `Array.sum` と同一 | 整数の加算は折り返しても結合的 |
 | `sum`（浮動小数点） | 決定的だが `Array.sum` と異なりうる | `Array.sum_pairwise`・`Array.sum_kahan` が順序を固定する |

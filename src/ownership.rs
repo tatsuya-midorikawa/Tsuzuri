@@ -151,7 +151,7 @@ struct Value {
     /// A12: the loans of each region slot of a record with several regions; `None` lets every
     /// loan belong to every slot. Read only through `Checker::slots`, which validates it.
     regions: Option<Box<[BTreeSet<usize>]>>,
-    closed_result: [bool; 2],
+    closed_result: [bool; 3],
     /// A31: the loans of `loans` that the value holds only as what it read through a reference
     /// parameter (`read_places`): they stand for the borrows inside the parameter's target, not
     /// for the reference itself (`Part::Contents`). A loan is in it only when every way the value

@@ -3300,6 +3300,53 @@ TZR_API int32_t tsuzuri_tz_parallel(void (*cb)(void *, uint64_t), void *ctx, uin
     return 0;
 }
 
+/* Parallel.init_with_worker (F22): runs `cb(ctx, worker_id)` once on each of `min(n, P)` workers
+ * (the caller with worker_id 0 and `min(n, P) - 1` helper tzroutines with distinct worker_ids in
+ * `1 .. min(n, P) - 1`). Inside a trap boundary the caller runs alone with worker_id 0. */
+typedef struct tzr_parallel_worker {
+    void (*cb)(void *, uint64_t);
+    void *ctx;
+    _Atomic uint64_t next_worker;
+    _Atomic uint64_t remaining;
+} tzr_parallel_worker;
+
+static void tzr_parallel_worker_helper(void *arg) {
+    tzr_parallel_worker *job = arg;
+    uint64_t worker_id = atomic_fetch_add_explicit(&job->next_worker, 1, memory_order_relaxed);
+    job->cb(job->ctx, worker_id);
+    if (atomic_fetch_sub_explicit(&job->remaining, 1, memory_order_acq_rel) == 1) tzr_addr_wake(&job->remaining, 1);
+}
+
+TZR_API int64_t tsuzuri_tz_parallel_worker_limit(void) {
+    if (tzr_trap_boundary()) return 1;
+    tzr_start();
+    return tzr_sched.nprocs;
+}
+
+TZR_API int32_t tsuzuri_tz_parallel_worker(void (*cb)(void *, uint64_t), void *ctx, uint64_t n) {
+    if (n == 0) return 0;
+    if (tzr_trap_boundary()) {
+        cb(ctx, 0);
+        return 0;
+    }
+    tzr_start();
+    tzr_g *g = tzr_current();
+    uint64_t procs = (uint64_t)tzr_sched.nprocs;
+    uint64_t workers = n < procs ? n : procs;
+    uint64_t helpers = workers - 1;
+    if (helpers == 0) {
+        cb(ctx, 0);
+        return 0;
+    }
+    tzr_parallel_worker job = {cb, ctx, 1, helpers};
+    tzr_scope *scope = tzr_spawn_scope(g);
+    for (uint64_t k = 0; k < helpers; k++) tzr_spawn(scope, tzr_parallel_worker_helper, &job, 0);
+    cb(ctx, 0);
+    for (uint64_t r; (r = atomic_load_explicit(&job.remaining, memory_order_acquire)) != 0;)
+        if (tzr_addr_wait(&job.remaining, r, 1, "Parallel")) TZR_TRAP();
+    return 0;
+}
+
 /* Routine.scope: child i calls cb(ctx, i) on a tzroutine of its own, and the call returns when
  * every child, and every tzroutine that they spawned, has finished. Its scope is no boundary: the
  * timers that the children make belong to the caller's boundary, as the caller's own do. Returns

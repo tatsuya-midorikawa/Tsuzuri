@@ -2220,6 +2220,23 @@ static void nested_outer(void *ctx, uint64_t i) {
     (void)i;
     CHECK(tsuzuri_tz_parallel(nested_inner, NULL, 100) == 0);
 }
+typedef struct {
+    uint64_t n;
+    _Atomic uint64_t next;
+    _Atomic uint64_t active;
+    _Atomic uint64_t seen[256];
+} worker_claim_ctx;
+static void worker_claim(void *raw, uint64_t worker_id) {
+    worker_claim_ctx *c = raw;
+    CHECK(worker_id < 256);
+    CHECK(atomic_fetch_add(&c->seen[worker_id], 1) == 0);
+    uint64_t i = atomic_fetch_add_explicit(&c->next, 1, memory_order_relaxed);
+    if (i >= c->n) return;
+    atomic_fetch_add(&c->active, 1);
+    do {
+        claim(claims, i);
+    } while ((i = atomic_fetch_add_explicit(&c->next, 1, memory_order_relaxed)) < c->n);
+}
 #if !defined(_WIN32)
 static void *test_owner(void) { return &nested_total; }
 static _Atomic int64_t ordered_next;
@@ -2229,6 +2246,11 @@ static void ordered(void *ctx, uint64_t i) {
     CHECK(ctx == claims && (int64_t)i == atomic_fetch_add(&ordered_next, 1));
     CHECK(pthread_equal(pthread_self(), ordered_thread));
     claim(ctx, i);
+}
+static void worker_claim_boundary(void *raw, uint64_t worker_id) {
+    CHECK(worker_id == 0);
+    CHECK(pthread_equal(pthread_self(), ordered_thread));
+    worker_claim(raw, worker_id);
 }
 #endif
 static void test_parallel(void) {
@@ -2250,6 +2272,42 @@ static void test_parallel(void) {
     CHECK(tsuzuri_tz_parallel(ordered, claims, 50) == 0);
     CHECK(atomic_load(&ordered_next) == 50);
     tsuzuri_trap_hooks.owner = NULL;
+    check_claims(50);
+#endif
+    /* F22: tsuzuri_tz_parallel_worker launches min(n, P) workers with unique worker_ids and
+     * honors the trap boundary (1 worker on calling thread). */
+    worker_claim_ctx wctx;
+    uint64_t wsizes[] = {0, 1, 7, 1000};
+    int64_t limit = tsuzuri_tz_parallel_worker_limit();
+    CHECK(limit >= 1 && limit <= 256);
+    for (int k = 0; k < 4; k++) {
+        wctx.n = wsizes[k];
+        atomic_store(&wctx.next, 0);
+        atomic_store(&wctx.active, 0);
+        for (int s = 0; s < 256; s++) atomic_store(&wctx.seen[s], 0);
+        CHECK(tsuzuri_tz_parallel_worker(worker_claim, &wctx, wsizes[k]) == 0);
+        check_claims(wsizes[k]);
+        uint64_t max_w = wsizes[k] < (uint64_t)limit ? wsizes[k] : (uint64_t)limit;
+        uint64_t act = atomic_load(&wctx.active);
+        if (wsizes[k] == 0) {
+            CHECK(act == 0);
+        } else {
+            CHECK(act >= 1 && act <= max_w);
+            for (uint64_t s = 0; s < max_w; s++) CHECK(atomic_load(&wctx.seen[s]) <= 1);
+        }
+    }
+#if !defined(_WIN32)
+    tsuzuri_trap_hooks.owner = test_owner;
+    CHECK(tsuzuri_tz_parallel_worker_limit() == 1);
+    wctx.n = 50;
+    atomic_store(&wctx.next, 0);
+    atomic_store(&wctx.active, 0);
+    for (int s = 0; s < 256; s++) atomic_store(&wctx.seen[s], 0);
+    ordered_thread = pthread_self();
+    CHECK(tsuzuri_tz_parallel_worker(worker_claim_boundary, &wctx, 50) == 0);
+    tsuzuri_trap_hooks.owner = NULL;
+    CHECK(atomic_load(&wctx.active) == 1);
+    CHECK(atomic_load(&wctx.seen[0]) == 1);
     check_claims(50);
 #endif
     printf("parallel: ok\n");

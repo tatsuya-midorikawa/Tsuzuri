@@ -323,7 +323,7 @@ Copy 型の配列や関数値を捕捉するときは、既存の所有権規則
 
 ### 実行バックエンドと失敗
 
-ネイティブでは、すべてのプログラムの `Parallel.*` が tzroutine のスケジューラー（`src/runtime/tzroutine.c`）の `tsuzuri_tz_parallel` で走ります（TZ11 で tzroutine を使うプログラム、TZ12 ですべてのネイティブのプログラム）。呼び出し元と、`min(チャンク数, P) - 1` 個（呼び出し元が tzroutine でないスレッドなら `min(チャンク数, P)` 個）の手伝いの tzroutine が、チャンクの添字を atomic な加算で 1 つずつ取ります。
+ネイティブでは、すべてのプログラムの `Parallel.*` が tzroutine のスケジューラー（`src/runtime/tzroutine.c`）の `tsuzuri_tz_parallel`（`Parallel.init_with_worker` は `tsuzuri_tz_parallel_worker`）で走ります（TZ11 で tzroutine を使うプログラム、TZ12 ですべてのネイティブのプログラム）。呼び出し元と、`min(チャンク数, P) - 1` 個（`tsuzuri_tz_parallel` で呼び出し元が tzroutine でないスレッドなら `min(チャンク数, P)` 個、`tsuzuri_tz_parallel_worker` では呼び出し元を含め常に合計 `min(count, P)` 個）の手伝いの tzroutine が、チャンクまたは要素の添字を atomic な加算で 1 つずつ取ります。
 P は `TSUZURI_MAXPROCS`（1〜256。既定はオンラインの CPU 数で、256 まで）です。呼び出し元も自分でチャンクを処理し、そのあと手伝いの終わりを待ちます。tzroutine の呼び出し元は待つ間 P を手放し、tzroutine でないスレッド（`main` のトップレベル、`export` を呼んだホストのスレッド）はそのスレッドで眠ります。
 チャンクの分け方、結果、還元の順序、トラップの扱いは、手伝いの数によらず同じです。0 件の呼び出しは手伝いを起動しません。TZ12 より前の常駐スレッドプール（`min(オンラインの CPU 数, 32) - 1` 個のワーカー）はなくなりました。
 失敗の領域（`Domain.run`）の中と、`--trap-mode return` で作った export の呼び出しの中では、トラップの frame がそのスレッドのものなので、`Parallel.*` は手伝いを起動せず、すべてのチャンクを呼び出したスレッドで添字の順に走らせます。結果は同じですが、並列には走りません。

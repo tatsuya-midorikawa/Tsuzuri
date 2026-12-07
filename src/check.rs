@@ -1875,6 +1875,10 @@ pub enum Builtin {
     StringIsWellFormed,
     StringToWellFormed,
     ParallelInit,
+    /// `Parallel.init_with :: (Sync<'s>, Send<'a>) => i64 -> ref 's -> (ref 's -> i64 -> 'a) -> ['a]` (F22).
+    ParallelInitWith,
+    /// `Parallel.init_with_worker :: (Sync<'s>, Send<'w>, Send<'a>) => i64 -> ref 's -> (unit -> 'w) -> (ref 's -> ref mut 'w -> i64 -> 'a) -> ['a]` (F22).
+    ParallelInitWithWorker,
     ParallelMap,
     ParallelMapRef,
     ParallelReduce,

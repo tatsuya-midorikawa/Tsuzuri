@@ -3766,13 +3766,20 @@ entry:\n\
     let mutex = runtime_symbols.contains("tsuzuri_mutex_lock");
     let channel = runtime_symbols.prefix("tsuzuri_channel_");
     let parallel = runtime_symbols.contains("tsuzuri_task_parallel");
+    let parallel_worker = runtime_symbols.contains("tsuzuri_task_parallel_worker");
     if mutex && parallel {
         output = output.replace(
             "call void @tsuzuri_task_parallel(",
             "call void @tz.mutex.parallel(",
         );
     }
-    if parallel || mutex || channel {
+    if mutex && parallel_worker {
+        output = output.replace(
+            "call void @tsuzuri_task_parallel_worker(",
+            "call void @tz.mutex.parallel_worker(",
+        );
+    }
+    if parallel || parallel_worker || mutex || channel {
         // The runtime pieces end with a newline (TZ15); this keeps the declarations on lines of
         // their own after any text above that does not.
         if (mutex || channel) && !output.ends_with('\n') {
@@ -3782,13 +3789,21 @@ entry:\n\
         // TZ09: the DataChannel of a WebAssembly program that spawns is the one of the tzroutine
         // runtime of JSPI (tzroutine.c's, as natively), whose waits suspend the G.
         let wasm_channel = channel && sequential && !spawning;
-        if parallel && sequential {
+        if (parallel || parallel_worker) && sequential {
             runtime_symbols.append(&mut output, include_str!("runtime/task-wasm.ll"));
-        } else if parallel {
-            runtime_symbols.append(
-                &mut output,
-                "declare void @tsuzuri_task_parallel(ptr, ptr, i64)\n",
-            );
+        } else {
+            if parallel {
+                runtime_symbols.append(
+                    &mut output,
+                    "declare void @tsuzuri_task_parallel(ptr, ptr, i64)\n",
+                );
+            }
+            if parallel_worker {
+                runtime_symbols.append(
+                    &mut output,
+                    "declare void @tsuzuri_task_parallel_worker(ptr, ptr, i64)\n",
+                );
+            }
         }
         if (mutex && sequential) || wasm_channel {
             runtime_symbols.append(&mut output, include_str!("runtime/sync-wasm.ll"));
@@ -3813,6 +3828,23 @@ entry:\n\
         }
         if mutex && parallel {
             runtime_symbols.append(&mut output, include_str!("runtime/sync.ll"));
+        }
+        if mutex && parallel_worker {
+            runtime_symbols.append(
+                &mut output,
+                "define internal void @tz.mutex.parallel_worker(ptr %run, ptr %context, i64 %length) nounwind {\n\
+entry:\n\
+  %free = call i32 @tsuzuri_mutex_parallel_ok()\n\
+  %start = icmp ne i32 %free, 0\n\
+  br i1 %start, label %go, label %locked\n\
+locked:\n\
+  call void @llvm.trap()\n\
+  unreachable\n\
+go:\n\
+  call void @tsuzuri_task_parallel_worker(ptr %run, ptr %context, i64 %length)\n\
+  ret void\n\
+}\n",
+            );
         }
     }
     if runtime_symbols.prefix("tz.debug.write") {

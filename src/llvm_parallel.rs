@@ -122,8 +122,9 @@ impl FunctionEmitter<'_, '_> {
             ("i64".to_owned(), data.length.to_owned()),
             ("i64".into(), data.chunks.into()),
             (
-                // The shared borrow of a scope is a `%tz.array` when it borrows a slice.
-                if kernel.operation.is_scope() {
+                // The shared borrow of `Routine.scope` or `Parallel.init_with` is a `%tz.array`
+                // when it borrows a slice.
+                if kernel.operation.is_scope() || kernel.operation == Builtin::ParallelInitWith {
                     self.ty(kernel.input)
                 } else {
                     "ptr".into()
@@ -385,42 +386,47 @@ impl FunctionEmitter<'_, '_> {
         };
         emitter.array_loop(&count, |emitter, offset| {
             let index = emitter.value(format!("add i64 {first}, {offset}"));
-            let (argument_type, argument) = if kernel.operation == Builtin::ParallelInit {
-                (Type::I64, index.clone())
-            } else {
-                let pointer = emitter.value(format!(
-                    "getelementptr inbounds {}, ptr {}, i64 {index}",
-                    emitter.ty(kernel.input),
-                    loaded[2]
-                ));
-                if kernel.operation == Builtin::ParallelMapRef {
-                    let value = if matches!(kernel.input, Type::Array(_)) {
-                        emitter.value(format!("load %tz.array, ptr {pointer}"))
-                    } else {
-                        pointer
-                    };
-                    (
-                        Type::Reference(Box::new(kernel.input.clone()), false),
-                        value,
-                    )
-                } else {
-                    let value =
-                        emitter.value(format!("load {}, ptr {pointer}", emitter.ty(kernel.input)));
-                    (
-                        kernel.input.clone(),
-                        emitter.clone_value(kernel.input, &value),
-                    )
-                }
-            };
             let mut arguments = Vec::new();
-            if let Some(accumulator) = &accumulator {
-                let before = emitter.value(format!(
-                    "load {}, ptr {accumulator}",
-                    emitter.ty(kernel.element)
-                ));
-                arguments.push((kernel.element.clone(), before));
+            if kernel.operation == Builtin::ParallelInitWith {
+                arguments.push((kernel.input.clone(), loaded[2].clone()));
+                arguments.push((Type::I64, index.clone()));
+            } else {
+                let (argument_type, argument) = if kernel.operation == Builtin::ParallelInit {
+                    (Type::I64, index.clone())
+                } else {
+                    let pointer = emitter.value(format!(
+                        "getelementptr inbounds {}, ptr {}, i64 {index}",
+                        emitter.ty(kernel.input),
+                        loaded[2]
+                    ));
+                    if kernel.operation == Builtin::ParallelMapRef {
+                        let value = if matches!(kernel.input, Type::Array(_)) {
+                            emitter.value(format!("load %tz.array, ptr {pointer}"))
+                        } else {
+                            pointer
+                        };
+                        (
+                            Type::Reference(Box::new(kernel.input.clone()), false),
+                            value,
+                        )
+                    } else {
+                        let value = emitter
+                            .value(format!("load {}, ptr {pointer}", emitter.ty(kernel.input)));
+                        (
+                            kernel.input.clone(),
+                            emitter.clone_value(kernel.input, &value),
+                        )
+                    }
+                };
+                if let Some(accumulator) = &accumulator {
+                    let before = emitter.value(format!(
+                        "load {}, ptr {accumulator}",
+                        emitter.ty(kernel.element)
+                    ));
+                    arguments.push((kernel.element.clone(), before));
+                }
+                arguments.push((argument_type, argument));
             }
-            arguments.push((argument_type, argument));
             let value = emitter.parallel_apply(callback, kernel.callback, direct, &arguments);
             let pointer = if let Some(accumulator) = &accumulator {
                 accumulator.clone()
@@ -464,6 +470,12 @@ impl FunctionEmitter<'_, '_> {
             Builtin::ParallelForEachChunk | Builtin::ParallelForEachChunkWith
         ) {
             return self.parallel_chunks(operation, arguments);
+        }
+        if operation == Builtin::ParallelInitWith {
+            return self.parallel_init_with(arguments, result_type);
+        }
+        if operation == Builtin::ParallelInitWithWorker {
+            return self.parallel_init_with_worker(arguments, result_type);
         }
         if operation.is_scope() {
             return self.parallel_scope(operation, arguments, result_type);
@@ -792,5 +804,394 @@ impl FunctionEmitter<'_, '_> {
         }
         self.release_operands(operands);
         "0".into()
+    }
+
+    /// `Parallel.init_with count shared body` (F22): builds a new array of `count` elements in
+    /// parallel, lending `shared` (`Sync`) without copying it to every job. Jobs are capped at
+    /// `min(count, 1024)` so coarse chunked workloads (`count <= 1024`) balance dynamically across
+    /// workers while huge counts stay bounded.
+    fn parallel_init_with(&mut self, arguments: &[TypedExpr], result_type: &Type) -> String {
+        let shared_type = &arguments[1].ty;
+        let callback_type = &arguments[2].ty;
+        let count = self.expression(&arguments[0]);
+        let mut operands = Vec::new();
+        let shared = if let TypedExprKind::BorrowOperand(operand) = &arguments[1].kind {
+            self.operand_borrow(&arguments[1], operand, &mut operands)
+        } else {
+            self.expression(&arguments[1])
+        };
+        let direct = self.prepare_known_call(&arguments[2], 2);
+        let callback = if direct.is_some() {
+            String::new()
+        } else {
+            self.expression(&arguments[2])
+        };
+        for value in [&count, &shared, &callback] {
+            self.forget_temporary(value);
+        }
+        let Type::Array(element) = result_type else {
+            unreachable!("Parallel.init_with returns an array")
+        };
+        let (result, output) = self.allocate_array(element, &count);
+        let bounded = self.value(format!("icmp ugt i64 {count}, 1024"));
+        let jobs = self.value(format!("select i1 {bounded}, i64 1024, i64 {count}"));
+        self.parallel_launch(
+            Kernel {
+                operation: Builtin::ParallelInitWith,
+                input: shared_type,
+                element,
+                callback: callback_type,
+                direct: direct.as_ref(),
+            },
+            Data {
+                length: &count,
+                chunks: &jobs,
+                input: &shared,
+                output: &output,
+                identity: "0",
+                callback: &callback,
+            },
+        );
+        if let Some(call) = &direct {
+            self.finish_borrowed_call(call);
+        }
+        if !callback.is_empty() {
+            self.drop_value(callback_type, &callback);
+        }
+        self.release_operands(operands);
+        result
+    }
+
+    /// `Parallel.init_with_worker count shared make_worker step` (F22): launches up to
+    /// `min(count, workers)` worker executions, each of which lazily initializes one per-worker
+    /// state `'w` on its first claimed index, reuses `ref mut 'w` across every index it claims,
+    /// and deterministically drops `'w` before returning.
+    fn parallel_init_with_worker(&mut self, arguments: &[TypedExpr], result_type: &Type) -> String {
+        let shared_type = &arguments[1].ty;
+        let make_type = &arguments[2].ty;
+        let step_type = &arguments[3].ty;
+        let Type::Function(_, worker_type) = make_type else {
+            unreachable!("Parallel.init_with_worker make_worker has function type")
+        };
+        let worker_type = worker_type.as_ref();
+        let worker_ref_type = Type::Reference(Box::new(worker_type.clone()), true);
+        let Type::Array(element) = result_type else {
+            unreachable!("Parallel.init_with_worker returns an array")
+        };
+
+        let count = self.expression(&arguments[0]);
+        let mut operands = Vec::new();
+        let shared = if let TypedExprKind::BorrowOperand(operand) = &arguments[1].kind {
+            self.operand_borrow(&arguments[1], operand, &mut operands)
+        } else {
+            self.expression(&arguments[1])
+        };
+
+        let make_target =
+            call_specialization::target(&arguments[2], &self.known_closures, self.module).filter(
+                |target| {
+                    target.bound + 1 == self.module.functions[target.function].parameters.len()
+                },
+            );
+        let mut make_direct = None;
+        let mut make_materialized = None;
+        if make_target.is_some_and(|target| {
+            target.bound == 0 || !Self::is_place(self.skip_identity_calls(&arguments[2]))
+        }) {
+            make_direct = self.prepare_known_call(&arguments[2], 1);
+        } else {
+            make_materialized = make_target;
+        }
+        let make_callback = if make_direct.is_some() {
+            String::new()
+        } else {
+            self.expression(&arguments[2])
+        };
+
+        let step_direct = self.prepare_known_call(&arguments[3], 3);
+        let step_callback = if step_direct.is_some() {
+            String::new()
+        } else {
+            self.expression(&arguments[3])
+        };
+        if let Some(target) = make_materialized {
+            make_direct = self.parallel_materialized_call(target, &make_callback);
+        }
+        for value in [&count, &shared, &make_callback, &step_callback] {
+            self.forget_temporary(value);
+        }
+
+        let (result, output) = self.allocate_array(element, &count);
+        let work = self.label();
+        let done = self.label();
+        let nonempty = self.value(format!("icmp ne i64 {count}, 0"));
+        self.branch(&nonempty, &work, &done);
+        self.begin(&work);
+
+        let (make_snapshots, step_snapshots) = if make_direct.is_none() || step_direct.is_none() {
+            let limit = if self.globals.wasm {
+                "32".to_owned()
+            } else {
+                self.intrinsics
+                    .insert("declare i64 @tsuzuri_tz_parallel_worker_limit()".into());
+                self.value("call i64 @tsuzuri_tz_parallel_worker_limit()")
+            };
+            let fewer = self.value(format!("icmp ult i64 {count}, {limit}"));
+            let slots = self.value(format!("select i1 {fewer}, i64 {count}, i64 {limit}"));
+            let snapshot_for = |emitter: &mut Self, cb_ty: &Type, cb_val: &str| {
+                let (array, pointer) = emitter.allocate_array(cb_ty, &slots);
+                emitter.array_loop(&slots, |emitter, slot_index| {
+                    let cloned = emitter.clone_value(cb_ty, cb_val);
+                    let slot = emitter.value(format!(
+                        "getelementptr inbounds %tz.closure, ptr {pointer}, i64 {slot_index}"
+                    ));
+                    emitter.instruction(format!("store %tz.closure {cloned}, ptr {slot}"));
+                });
+                (array, pointer)
+            };
+            let make_snap = make_direct
+                .is_none()
+                .then(|| snapshot_for(self, make_type, &make_callback));
+            let step_snap = step_direct
+                .is_none()
+                .then(|| snapshot_for(self, step_type, &step_callback));
+            (make_snap, step_snap)
+        } else {
+            (None, None)
+        };
+
+        let mut fields = vec![
+            ("i64".to_owned(), "0".to_owned()),
+            ("i64".to_owned(), count.clone()),
+            (self.ty(shared_type), shared.clone()),
+            ("ptr".to_owned(), output.clone()),
+            (
+                "ptr".to_owned(),
+                make_snapshots
+                    .as_ref()
+                    .map_or("null", |(_, pointer)| pointer)
+                    .to_owned(),
+            ),
+            (
+                "ptr".to_owned(),
+                step_snapshots
+                    .as_ref()
+                    .map_or("null", |(_, pointer)| pointer)
+                    .to_owned(),
+            ),
+        ];
+        let make_captures_start = fields.len();
+        if let Some(call) = &make_direct {
+            fields.extend(
+                call.captures
+                    .iter()
+                    .zip(
+                        &self.module.functions[call.target.function]
+                            .signature
+                            .parameters,
+                    )
+                    .map(|(value, ty)| (self.ty(ty), value.clone())),
+            );
+        }
+        let step_captures_start = fields.len();
+        if let Some(call) = &step_direct {
+            fields.extend(
+                call.captures
+                    .iter()
+                    .zip(
+                        &self.module.functions[call.target.function]
+                            .signature
+                            .parameters,
+                    )
+                    .map(|(value, ty)| (self.ty(ty), value.clone())),
+            );
+        }
+        let context_type = format!(
+            "{{ {} }}",
+            fields
+                .iter()
+                .map(|(ty, _)| ty.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let context = self.fresh();
+        self.allocas
+            .push(format!("{context} = alloca {context_type}, align 16"));
+        for (index, (ty, value)) in fields.iter().enumerate() {
+            let pointer = self.value(format!(
+                "getelementptr inbounds {context_type}, ptr {context}, i32 0, i32 {index}"
+            ));
+            self.instruction(format!("store {ty} {value}, ptr {pointer}"));
+        }
+
+        let id = self.globals.parallel_kernels;
+        self.globals.parallel_kernels += 1;
+        let symbol = format!("@tz.parallel.chunk.{id}");
+        let span = self.current_span;
+        if let Some(marks) = &mut self.globals.traps {
+            marks.sources.insert(symbol.clone(), (span, false));
+        }
+
+        let mut emitter = FunctionEmitter::new(
+            self.module,
+            self.function,
+            self.function_id,
+            self.builtins,
+            self.intrinsics,
+            self.globals,
+            self.specializations,
+        );
+        emitter.current_span = span;
+        let next_ptr = emitter.value(format!(
+            "getelementptr inbounds {context_type}, ptr %context, i32 0, i32 0"
+        ));
+        // Field 0 is the shared atomic counter and must never be read non-atomically.
+        let mut loaded = vec![String::new()];
+        for (index, (ty, _)) in fields.iter().enumerate().skip(1) {
+            let pointer = emitter.value(format!(
+                "getelementptr inbounds {context_type}, ptr %context, i32 0, i32 {index}"
+            ));
+            loaded.push(emitter.value(format!("load {ty}, ptr {pointer}")));
+        }
+        let worker_make_direct = make_direct.as_ref().map(|call| BorrowedCall {
+            target: call.target,
+            symbol: call.symbol.clone(),
+            captures: loaded[make_captures_start..step_captures_start].to_vec(),
+            cleanup: Vec::new(),
+        });
+        let worker_step_direct = step_direct.as_ref().map(|call| BorrowedCall {
+            target: call.target,
+            symbol: call.symbol.clone(),
+            captures: loaded[step_captures_start..].to_vec(),
+            cleanup: Vec::new(),
+        });
+
+        let w_slot = emitter.slot(worker_type);
+        let idx_slot = emitter.slot(&Type::I64);
+        let first = emitter.value(format!(
+            "atomicrmw add ptr {next_ptr}, i64 1 monotonic, align 8"
+        ));
+        let has_work = emitter.value(format!("icmp ult i64 {first}, {}", loaded[1]));
+        let init_label = emitter.label();
+        let loop_label = emitter.label();
+        let cont_label = emitter.label();
+        let cleanup_label = emitter.label();
+        let exit_label = emitter.label();
+        emitter.branch(&has_work, &init_label, &exit_label);
+
+        emitter.begin(&init_label);
+        let (make_cb, make_snap_ptr) = if worker_make_direct.is_none() {
+            let pointer = emitter.value(format!(
+                "getelementptr inbounds %tz.closure, ptr {}, i64 %worker_id",
+                loaded[4]
+            ));
+            let cb = emitter.value(format!("load %tz.closure, ptr {pointer}"));
+            (cb, Some(pointer))
+        } else {
+            (String::new(), None)
+        };
+        let (step_cb, step_snap_ptr) = if worker_step_direct.is_none() {
+            let pointer = emitter.value(format!(
+                "getelementptr inbounds %tz.closure, ptr {}, i64 %worker_id",
+                loaded[5]
+            ));
+            let cb = emitter.value(format!("load %tz.closure, ptr {pointer}"));
+            (cb, Some(pointer))
+        } else {
+            (String::new(), None)
+        };
+        let worker_init = emitter.parallel_apply(
+            &make_cb,
+            make_type,
+            worker_make_direct.as_ref(),
+            &[(Type::Unit, "0".to_owned())],
+        );
+        if let Some(pointer) = make_snap_ptr {
+            emitter.drop_value(make_type, &make_cb);
+            emitter.instruction(format!("store %tz.closure zeroinitializer, ptr {pointer}"));
+        }
+        emitter.instruction(format!(
+            "store {} {worker_init}, ptr {w_slot}",
+            emitter.ty(worker_type)
+        ));
+        emitter.instruction(format!("store i64 {first}, ptr {idx_slot}"));
+        emitter.jump(&loop_label);
+
+        emitter.begin(&loop_label);
+        let index = emitter.value(format!("load i64, ptr {idx_slot}"));
+        let value = emitter.parallel_apply(
+            &step_cb,
+            step_type,
+            worker_step_direct.as_ref(),
+            &[
+                (shared_type.clone(), loaded[2].clone()),
+                (worker_ref_type, w_slot.clone()),
+                (Type::I64, index.clone()),
+            ],
+        );
+        let out_ptr = emitter.element_pointer(element, &loaded[3], &index);
+        emitter.instruction(format!(
+            "store {} {value}, ptr {out_ptr}",
+            emitter.ty(element)
+        ));
+        let next_index = emitter.value(format!(
+            "atomicrmw add ptr {next_ptr}, i64 1 monotonic, align 8"
+        ));
+        let more = emitter.value(format!("icmp ult i64 {next_index}, {}", loaded[1]));
+        emitter.branch(&more, &cont_label, &cleanup_label);
+
+        emitter.begin(&cont_label);
+        emitter.instruction(format!("store i64 {next_index}, ptr {idx_slot}"));
+        emitter.jump(&loop_label);
+
+        emitter.begin(&cleanup_label);
+        let final_worker = emitter.value(format!("load {}, ptr {w_slot}", emitter.ty(worker_type)));
+        emitter.drop_value(worker_type, &final_worker);
+        if let Some(pointer) = step_snap_ptr {
+            emitter.drop_value(step_type, &step_cb);
+            emitter.instruction(format!("store %tz.closure zeroinitializer, ptr {pointer}"));
+        }
+        emitter.jump(&exit_label);
+
+        emitter.begin(&exit_label);
+        emitter.instruction("ret void");
+        let definition = emitter.auxiliary(&format!("void {symbol}(ptr %context, i64 %worker_id)"));
+        self.intrinsics.insert(definition);
+
+        if self.globals.wasm {
+            self.instruction(format!(
+                "call void @tsuzuri_task_parallel_worker(ptr {symbol}, ptr {context}, i64 {count})"
+            ));
+        } else {
+            self.intrinsics
+                .insert("declare i32 @tsuzuri_tz_parallel_worker(ptr, ptr, i64)".into());
+            self.instruction(format!(
+                "call i32 @tsuzuri_tz_parallel_worker(ptr {symbol}, ptr {context}, i64 {count})"
+            ));
+        }
+
+        if let Some((snapshots, _)) = make_snapshots {
+            self.drop_value(&Type::Array(Box::new(make_type.clone())), &snapshots);
+        }
+        if let Some((snapshots, _)) = step_snapshots {
+            self.drop_value(&Type::Array(Box::new(step_type.clone())), &snapshots);
+        }
+        self.jump(&done);
+        self.begin(&done);
+
+        if let Some(call) = &step_direct {
+            self.finish_borrowed_call(call);
+        }
+        if !step_callback.is_empty() {
+            self.drop_value(step_type, &step_callback);
+        }
+        if let Some(call) = &make_direct {
+            self.finish_borrowed_call(call);
+        }
+        if !make_callback.is_empty() {
+            self.drop_value(make_type, &make_callback);
+        }
+        self.release_operands(operands);
+        result
     }
 }

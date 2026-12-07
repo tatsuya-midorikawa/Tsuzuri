@@ -13,3 +13,15 @@ body:
 exit:
   ret void
 }
+
+; Standalone WASM runs `Parallel.init_with_worker` with one worker reusing its state across all indices.
+define internal void @tsuzuri_task_parallel_worker(ptr %run, ptr %context, i64 %length) nounwind {
+entry:
+  %empty = icmp eq i64 %length, 0
+  br i1 %empty, label %exit, label %run_one
+run_one:
+  call void %run(ptr %context, i64 0)
+  br label %exit
+exit:
+  ret void
+}
