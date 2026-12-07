@@ -33,8 +33,10 @@ struct tz_net_buffer {
 extern int64_t tsuzuri_net_open(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_accept(struct tz_net_buffer *, int64_t, int64_t);
 extern int64_t tsuzuri_net_read(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_read_into(int64_t, unsigned char *, int64_t, int64_t);
 extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_close(int32_t, int64_t);
+extern int64_t tsuzuri_net_option(int32_t, int64_t, int64_t);
 extern int64_t tsuzuri_net_resolve(struct tz_net_buffer *, const unsigned char *, int64_t, int64_t);
 
 static atomic_int_fast64_t live;
@@ -436,6 +438,43 @@ static void test_resolve(void) {
     }
 }
 
+static void test_read_into_and_nodelay(void) {
+    int port;
+    int64_t listener = listen_on_loopback(&port), client, server;
+    pair_on(listener, port, &client, &server);
+    assert(tsuzuri_net_option(1, client, 1) == 0);
+    assert(tsuzuri_net_option(0, client, 0) == 1);
+    assert(tsuzuri_net_option(1, client, 0) == 0);
+    assert(tsuzuri_net_option(0, client, 0) == 0);
+    assert(tsuzuri_net_option(1, listener, 1) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_option(2, client, 0) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_option(1, client, 2) == -(INVALID_INPUT << 32));
+
+    unsigned char buf[16];
+    assert(tsuzuri_net_read_into(server, NULL, 0, 5000) == 0);
+    assert(tsuzuri_net_read_into(server, buf, -1, 5000) == -(INVALID_INPUT << 32));
+    assert(tsuzuri_net_read_into(server, buf, 16, 0) == -PENDING);
+    assert(tsuzuri_net_read_into(server, buf, 16, 20) == -TIMED_OUT);
+    const unsigned char msg[5] = {'h', 'e', 'l', 'l', 'o'};
+    assert(tsuzuri_net_write(0, client, msg, 5, 0, 0, 0, 5000) == 0);
+    int64_t got = 0;
+    while (got < 5) {
+        int64_t n = tsuzuri_net_read_into(server, buf + got, 5 - got, 5000);
+        assert(n > 0);
+        got += n;
+    }
+    assert(memcmp(buf, msg, 5) == 0);
+    assert(tsuzuri_net_close(2, client) == 0);
+    assert(tsuzuri_net_read_into(server, buf, 16, 5000) == 0);
+    assert(tsuzuri_net_close(0, client) == 0);
+    assert(tsuzuri_net_close(0, server) == 0);
+    assert(tsuzuri_net_close(0, listener) == 0);
+    assert(tsuzuri_net_read_into(server, buf, 16, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_read_into(server, NULL, 0, 5000) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_option(0, client, 0) == -((INVALID_INPUT << 32) | EBADF));
+    assert(tsuzuri_net_option(1, client, 1) == -((INVALID_INPUT << 32) | EBADF));
+}
+
 int main(void) {
     // The first socket may make the system or a sanitizer open something of its own, which is not a leak.
     int port;
@@ -455,6 +494,7 @@ int main(void) {
     test_try_once();
     test_timeout();
     test_stale();
+    test_read_into_and_nodelay();
     test_accept_reset();
     test_datagram_after_closed_port();
     test_stress();

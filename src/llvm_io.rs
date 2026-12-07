@@ -254,19 +254,22 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
-    /// The network primitives of the standard `Net` module (E09). Each declares a C function that
+    /// The network primitives of the standard `Net` module (E09, E22). Each declares a C function that
     /// `src/runtime/net.c` defines when the program reaches it. A status of 0 is success; otherwise it
     /// is `(kind << 32) | code` with `kind` in 1..=7, and any other value traps like `os_builtin`.
-    /// `Net.__open` and `Net.__accept` return a handle (positive) or the negated status, and
-    /// `Net.__classify` an index below 7.
+    /// `Net.__open` and `Net.__accept` return a handle (positive) or the negated status, `Net.__read_into`
+    /// returns bytes read (`0..=buffer.length`) or the negated status, `Net.__option` returns `0`/`1` or
+    /// the negated status, and `Net.__classify` an index below 7.
     pub(super) fn net_builtin(&mut self, builtin: Builtin, signature: &Type) -> String {
         let (name, parameters) = match builtin {
             Builtin::NetResolve => ("resolve", "ptr, ptr, i64, i64"),
             Builtin::NetOpen => ("open", "ptr, i32, i64, i64, i64, i64"),
             Builtin::NetAccept => ("accept", "ptr, i64, i64"),
             Builtin::NetRead => ("read", "ptr, i32, i64, i64, i64"),
+            Builtin::NetReadInto => ("read_into", "i64, ptr, i64, i64"),
             Builtin::NetWrite => ("write", "i32, i64, ptr, i64, i64, i64, i64, i64"),
             Builtin::NetClose => ("close", "i32, i64"),
+            Builtin::NetOption => ("option", "i32, i64, i64"),
             Builtin::NetClassify => ("classify", "i32"),
             _ => unreachable!(),
         };
@@ -278,6 +281,7 @@ impl FunctionEmitter<'_, '_> {
         );
         let bytes = Type::Array(Box::new(Type::Integer(8, false)));
         let slot = owned.then(|| self.host_result_slot(&bytes));
+        let mut read_into_length = None;
         let call = match builtin {
             Builtin::NetResolve => {
                 let text = self.value("load %tz.utf8string, ptr %arg0");
@@ -306,6 +310,15 @@ impl FunctionEmitter<'_, '_> {
                 "ptr, i32, i64, i64",
                 "%arg3",
             ),
+            Builtin::NetReadInto => {
+                // An exclusive byte slice is passed by value as its `%tz.array` descriptor `{ ptr, i64 }`.
+                let data = self.value("extractvalue %tz.array %arg1, 0");
+                let length = self.value("extractvalue %tz.array %arg1, 1");
+                read_into_length = Some(length.clone());
+                format!(
+                    "call i64 @tsuzuri_net_read_into(i64 %arg0, ptr {data}, i64 {length}, i64 %arg2)"
+                )
+            }
             Builtin::NetWrite => {
                 // A shared array is passed as its descriptor, not as a pointer to it.
                 let data = self.value("extractvalue %tz.array %arg2, 0");
@@ -315,6 +328,9 @@ impl FunctionEmitter<'_, '_> {
                 )
             }
             Builtin::NetClose => "call i64 @tsuzuri_net_close(i32 %arg0, i64 %arg1)".to_owned(),
+            Builtin::NetOption => {
+                "call i64 @tsuzuri_net_option(i32 %arg0, i64 %arg1, i64 %arg2)".to_owned()
+            }
             _ => "call i64 @tsuzuri_net_classify(i32 %arg0)".to_owned(),
         };
         let result = self.value(call);
@@ -323,8 +339,11 @@ impl FunctionEmitter<'_, '_> {
             self.guard(&valid, TrapKind::BoundsCheck);
             return result;
         }
-        // A handle or a count is not an error status; only the negated status of a failure is checked.
-        let status = if matches!(builtin, Builtin::NetOpen | Builtin::NetAccept) {
+        // A handle, count, or option flag is not an error status; only the negated status of a failure is checked.
+        let status = if matches!(
+            builtin,
+            Builtin::NetOpen | Builtin::NetAccept | Builtin::NetReadInto | Builtin::NetOption
+        ) {
             let failed = self.value(format!("icmp slt i64 {result}, 0"));
             let negated = self.value(format!("sub i64 0, {result}"));
             self.value(format!("select i1 {failed}, i64 {negated}, i64 0"))
@@ -337,6 +356,20 @@ impl FunctionEmitter<'_, '_> {
         let known = self.value(format!("icmp ult i64 {offset}, 7"));
         let valid = self.value(format!("or i1 {succeeded}, {known}"));
         self.guard(&valid, TrapKind::BoundsCheck);
+        if let Some(length) = read_into_length {
+            let failed = self.value(format!("icmp slt i64 {result}, 0"));
+            let within = self.value(format!("icmp sle i64 {result}, {length}"));
+            let ok = self.value(format!("or i1 {failed}, {within}"));
+            self.guard(&ok, TrapKind::BoundsCheck);
+            return result;
+        }
+        if builtin == Builtin::NetOption {
+            let failed = self.value(format!("icmp slt i64 {result}, 0"));
+            let flag = self.value(format!("icmp ult i64 {result}, 2"));
+            let ok = self.value(format!("or i1 {failed}, {flag}"));
+            self.guard(&ok, TrapKind::BoundsCheck);
+            return result;
+        }
         let Some(slot) = slot else {
             return result;
         };

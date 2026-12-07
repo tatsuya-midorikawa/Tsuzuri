@@ -414,6 +414,24 @@ fn read_with stream count timeout =
 		| (0, bytes) -> Result.Ok bytes
 		| (status, _) -> failed status
 
+private def read_into_with :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
+fn read_into_with stream buffer timeout =
+	let wait = wait_of timeout
+	if wait == -2 then Result.Error (invalid ())
+	else
+		let count = Net.__read_into stream.id buffer wait
+		if count >= 0 then Result.Ok count else failed (0 - count)
+
+private def set_nodelay_with :: own TcpStream -> own bool -> Result<unit, Os.Error>
+fn set_nodelay_with stream enabled =
+	let outcome = Net.__option 1i32 stream.id (if enabled then 1 else 0)
+	if outcome >= 0 then Result.Ok () else failed (0 - outcome)
+
+private def nodelay_with :: own TcpStream -> Result<bool, Os.Error>
+fn nodelay_with stream =
+	let outcome = Net.__option 0i32 stream.id 0
+	if outcome >= 0 then Result.Ok (outcome != 0) else failed (0 - outcome)
+
 private def write_with :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
 fn write_with stream data timeout =
 	let wait = wait_of timeout
@@ -547,6 +565,66 @@ fn read stream count timeout = IO.map (\() -> read_with stream count timeout) (I
 /// ```
 def write :: own TcpStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, Os.Error>>
 fn write stream data timeout = IO.map (\() -> write_with stream (ref data) timeout) (IO.pure ())
+
+/// Reads what has arrived directly into `buffer` without allocating or copying: one receive, returning the
+/// number of bytes written (`0` at the end of the stream, or immediately when `buffer` is empty on an open
+/// stream). The timeout is for the whole call and behaves like `read`. Runs directly rather than returning an
+/// `IO` action so that the exclusive borrow of `buffer` ends with the call and cannot escape in an unexecuted
+/// thunk.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let mut buffer = Array.init 4096 (\_ -> 0ubyte)
+/// match Net.read_into stream (ref mut buffer[0..]) (Maybe.Some 5000) with
+/// | Result.Ok count -> IO.writeln (if count == 0 then "end of stream" else to_string count + " bytes")
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def read_into :: own TcpStream -> ref mut [ubyte..] -> own Maybe<i64> -> Result<i64, Os.Error>
+fn read_into stream buffer timeout = read_into_with stream buffer timeout
+
+/// Writes all the bytes of `data` without consuming the slice, within the timeout of the whole call.
+/// Runs directly like `read_into` with zero Tsuzuri-heap allocations (zero-copy on native hosts; on
+/// `--wasm-feature net`, the Node.js JSPI host snapshots non-empty slices into a host buffer before
+/// async `socket.write` to remain safe across linear-memory growth and timeouts).
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let payload = Utf8String.to_bytes u8"ping"
+/// match Net.write_slice stream (ref payload) (Maybe.Some 5000) with
+/// | Result.Ok _ -> IO.writeln "sent"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def write_slice :: own TcpStream -> ref [ubyte] -> own Maybe<i64> -> Result<unit, Os.Error>
+fn write_slice stream data timeout = write_with stream data timeout
+
+/// Sets the `TCP_NODELAY` option on `stream` (`true` disables Nagle's algorithm for lower latency on small
+/// writes; `false` re-enables it). A closed handle is `InvalidInput`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! updated = Net.set_nodelay stream true
+/// match updated with
+/// | Result.Ok _ -> IO.writeln "nodelay enabled"
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def set_nodelay :: own TcpStream -> own bool -> IO<Result<unit, Os.Error>>
+fn set_nodelay stream enabled = IO.map (\() -> set_nodelay_with stream enabled) (IO.pure ())
+
+/// Returns whether the `TCP_NODELAY` option is enabled on `stream`. A closed handle is `InvalidInput`.
+///
+/// ```tsuzuri
+/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
+/// # let stream = Result.get connected
+/// let! enabled = Net.nodelay stream
+/// match enabled with
+/// | Result.Ok value -> IO.writeln (to_string value)
+/// | Result.Error error -> IO.writeln (Os.message error)
+/// ```
+def nodelay :: own TcpStream -> IO<Result<bool, Os.Error>>
+fn nodelay stream = IO.map (\() -> nodelay_with stream) (IO.pure ())
 
 private def shutdown_number :: own Shutdown -> i32
 fn shutdown_number how =

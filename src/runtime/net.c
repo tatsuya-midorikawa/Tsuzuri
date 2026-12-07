@@ -48,6 +48,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -222,6 +223,7 @@ enum { TZ_NET_STREAM = 1, TZ_NET_LISTENER = 2, TZ_NET_DATAGRAM = 3 };
 #define TZ_NET_MAX_DATAGRAM 65536
 #define TZ_NET_MAX_RESOLVED 64
 #define TZ_NET_MAX_SEND (INT64_C(1) << 30)
+#define TZ_NET_MAX_RECV (INT64_C(1) << 30)
 
 // An error number that no system reports: a call that was told not to wait would have had to.
 #define TZ_NET_E_PENDING (-1)
@@ -861,12 +863,15 @@ TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t hand
 }
 
 // One receive on a stream into `buffer`: the count, or -1 and the error number.
+// Clamps to TZ_NET_MAX_RECV (1 GiB <= INT_MAX) so slices larger than INT_MAX never truncate on
+// Windows or fail with EINVAL on macOS / Linux MAX_RW_COUNT.
 static int64_t tz_net_receive(tz_net_fd descriptor, unsigned char *buffer, size_t length) {
+    size_t chunk = length > (size_t)TZ_NET_MAX_RECV ? (size_t)TZ_NET_MAX_RECV : length;
 #if defined(_WIN32)
-    int count = recv(descriptor, (char *)buffer, length > INT_MAX ? INT_MAX : (int)length, 0);
+    int count = recv(descriptor, (char *)buffer, (int)chunk, 0);
     return count == SOCKET_ERROR ? -1 : count;
 #else
-    return (int64_t)recv(descriptor, buffer, length, 0);
+    return (int64_t)recv(descriptor, buffer, chunk, 0);
 #endif
 }
 
@@ -986,6 +991,35 @@ TZ_NET_API int64_t tsuzuri_net_read(struct tz_net_buffer *output, int32_t operat
                           : tz_net_receive_stream(output, socket_entry.descriptor, maximum, timeout, handle);
 }
 
+// Receives from a stream directly into caller-owned `buffer` (up to `length` bytes) with zero heap
+// allocations and zero intermediate copies (E22). Returns bytes read (>= 0; 0 on EOF or when
+// `length == 0` on an open stream) or the negated status (< 0) on failure.
+TZ_NET_API int64_t tsuzuri_net_read_into(int64_t handle, unsigned char *buffer, int64_t length, int64_t timeout) {
+    if (length < 0) return -tz_net_invalid_input();
+    struct tz_net_socket socket_entry;
+    if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
+    if (length == 0) return 0;
+    if (buffer == NULL) return -tz_net_invalid_input();
+    size_t cap = length > TZ_NET_MAX_RECV ? (size_t)TZ_NET_MAX_RECV : (size_t)length;
+    struct tz_net_timer timer = {timeout, -1};
+    for (;;) {
+        int64_t count = tz_net_receive(socket_entry.descriptor, buffer, cap);
+        if (count >= 0) return count;
+        int error = tz_net_errno();
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                return -tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
+            continue;
+        }
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(socket_entry.descriptor, TZ_NET_POLL_READ, &timer, handle);
+        if (error != 0) {
+            if (handle != 0 && !tz_net_still_open(handle, (intptr_t)socket_entry.descriptor)) error = TZ_NET_E_CLOSED;
+            return -tz_net_error(error);
+        }
+    }
+}
+
 // Sends `length` bytes of a stream once: the count, or -1 and the error number.
 static int64_t tz_net_send_stream(tz_net_fd descriptor, const unsigned char *data, size_t length) {
 #if defined(_WIN32)
@@ -1079,6 +1113,28 @@ TZ_NET_API int64_t tsuzuri_net_close(int32_t operation, int64_t handle) {
     if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return tz_net_bad_handle();
     int how = operation == 1 ? TZ_NET_SHUTDOWN_READ : operation == 2 ? TZ_NET_SHUTDOWN_WRITE : TZ_NET_SHUTDOWN_BOTH;
     return shutdown(socket_entry.descriptor, how) == 0 ? 0 : tz_net_error(tz_net_errno());
+}
+
+// op 0 gets TCP_NODELAY on a stream (0 or 1); op 1 sets TCP_NODELAY (`value` 0 or 1, returns 0).
+// Returns the negated status (< 0) on failure (E22).
+TZ_NET_API int64_t tsuzuri_net_option(int32_t operation, int64_t handle, int64_t value) {
+    if (operation != 0 && operation != 1) return -tz_net_invalid_input();
+    if (operation == 1 && value != 0 && value != 1) return -tz_net_invalid_input();
+    struct tz_net_socket socket_entry;
+    if (!tz_net_find(handle, TZ_NET_STREAM, &socket_entry)) return -tz_net_bad_handle();
+    if (operation == 0) {
+        int flag = 0;
+        socklen_t size = (socklen_t)sizeof flag;
+        if (getsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, &size) != 0) {
+            return -tz_net_error(tz_net_errno());
+        }
+        return flag != 0 ? 1 : 0;
+    }
+    int flag = value != 0 ? 1 : 0;
+    if (setsockopt(socket_entry.descriptor, IPPROTO_TCP, TCP_NODELAY, (const char *)&flag, (socklen_t)sizeof flag) != 0) {
+        return -tz_net_error(tz_net_errno());
+    }
+    return 0;
 }
 
 // ---- Error classes and name resolution ----

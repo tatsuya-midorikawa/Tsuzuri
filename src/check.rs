@@ -1940,10 +1940,16 @@ pub enum Builtin {
     NetAccept,
     /// `Net.__read :: i32 -> i64 -> i64 -> i64 -> (i64 * [ubyte])`: one TCP receive or one datagram (with its source first).
     NetRead,
+    /// `Net.__read_into :: i64 -> ref mut [ubyte..] -> i64 -> i64` (E22): one TCP receive directly into the caller's slice;
+    /// bytes read (`>= 0`) or the negated status.
+    NetReadInto,
     /// `Net.__write :: i32 -> i64 -> ref [ubyte] -> i64 -> i64 -> i64 -> i64 -> i64`: all of a TCP stream or one datagram.
     NetWrite,
     /// `Net.__close :: i32 -> i64 -> i64`: closes a socket or shuts one direction down.
     NetClose,
+    /// `Net.__option :: i32 -> i64 -> i64 -> i64` (E22): gets (0) or sets (1) `TCP_NODELAY` on a TCP stream;
+    /// `0`/`1` on success or the negated status.
+    NetOption,
     /// `Net.__classify :: i32 -> i64`: an `errno` as the declaration-order index of `Net.ErrorKind`.
     NetClassify,
     /// `Unicode.__table_length :: i64 -> i64`: the number of entries of a generated Unicode table

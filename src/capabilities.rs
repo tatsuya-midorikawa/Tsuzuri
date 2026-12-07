@@ -484,8 +484,8 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         | "Context.__with_timeout"
         | "Context.__with_deadline" => Time,
         "Os.__spawn" => Process,
-        "Net.__resolve" | "Net.__open" | "Net.__accept" | "Net.__read" | "Net.__write"
-        | "Net.__close" => Net,
+        "Net.__resolve" | "Net.__open" | "Net.__accept" | "Net.__read" | "Net.__read_into"
+        | "Net.__write" | "Net.__close" | "Net.__option" => Net,
         "Gpu.__open" | "Gpu.__features" | "Gpu.__run" | "Gpu.__select" | "Gpu.__select_op"
         | "Gpu.__run_map2" | "Gpu.__run_reduce" | "Gpu.__run_matmul" | "Gpu.__last"
         | "Gpu.__surface" | "Gpu.__resize" | "Gpu.__present" => Gpu,

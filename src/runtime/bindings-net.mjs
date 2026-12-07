@@ -198,7 +198,7 @@
     // ---- Sockets ----
     // The entry of a stream. It starts with one hold, which its maker releases when it is open.
     function streamEntry(socket, family) {
-      const entry = { kind: 1, socket, family, holds: 1, waiters: new Set(), chunks: [], queued: 0, ended: false, error: undefined, reported: false, readShut: false, writeShut: false, names: undefined };
+      const entry = { kind: 1, socket, family, holds: 1, waiters: new Set(), chunks: [], queued: 0, ended: false, error: undefined, reported: false, readShut: false, writeShut: false, noDelay: false, names: undefined };
       socket.on("data", (chunk) => {
         if (entry.readShut) return;
         entry.chunks.push(chunk);
@@ -253,6 +253,37 @@
         return failed(entry.error);
       }
       if (entry.ended) return new Uint8Array(0);
+      return undefined;
+    }
+    // Drains up to `maximum` queued bytes directly into WASM memory without allocating an
+    // intermediate `Uint8Array` (E22): returns bytes copied (>= 0; 0 on readShut/EOF), a BigInt
+    // error status, or undefined when no data is ready yet.
+    function takeStreamInto(entry, destination, maximum) {
+      if (entry.chunks.length > 0) {
+        let copied = 0;
+        while (copied < maximum && entry.chunks.length > 0) {
+          const head = entry.chunks[0];
+          const remaining = maximum - copied;
+          if (head.length <= remaining) {
+            destination.set(head, copied);
+            copied += head.length;
+            entry.chunks.shift();
+          } else {
+            destination.set(head.subarray(0, remaining), copied);
+            entry.chunks[0] = head.subarray(remaining);
+            copied += remaining;
+          }
+        }
+        entry.queued -= copied;
+        if (entry.queued < LIMIT / 2) entry.socket.resume();
+        return copied;
+      }
+      if (entry.readShut) return 0;
+      if (entry.error !== undefined && !entry.reported) {
+        entry.reported = true;
+        return failed(entry.error);
+      }
+      if (entry.ended) return 0;
       return undefined;
     }
     function takeDatagram(entry, maximum) {
@@ -452,6 +483,29 @@
       }
     }
 
+    async function readInto(handle, pointer, length, timeout) {
+      pointer >>>= 0;
+      if (length < 0n) return -INVALID;
+      const entry = find(handle, 1);
+      if (entry === undefined) return -BAD_HANDLE;
+      if (length === 0n) return 0n;
+      if (pointer === 0) return -INVALID;
+      const maximum = length > 1073741824n ? 1073741824 : Number(length);
+      const deadline = deadlineOf(timeout);
+      for (;;) {
+        if (find(handle, 1) !== entry) return -BAD_HANDLE;
+        if (!owner.alive) return -INVALID;
+        const memory = memoryOf(owner);
+        if (pointer > memory.byteLength || maximum > memory.byteLength - pointer) return -INVALID;
+        const destination = new Uint8Array(memory, pointer, maximum);
+        const result = takeStreamInto(entry, destination, maximum);
+        if (typeof result === "bigint") return -result;
+        if (result !== undefined) return BigInt(result);
+        if (timeout === 0n) return -PENDING;
+        if (!(await sleep(entry, deadline))) return -TIMED_OUT;
+      }
+    }
+
     // Hands a datagram to Node, which sends it in a later turn and then says how it went: `done` gets the status. `inflight`
     // counts the sends that Node still has, because a datagram socket that is closed drops a send that has not left yet.
     function sendDatagram(entry, bytes, meta, high, low, done) {
@@ -528,6 +582,18 @@
       return 0n;
     }
 
+    function option(operation, handle, value) {
+      if (operation !== 0 && operation !== 1) return -INVALID;
+      if (operation === 1 && value !== 0n && value !== 1n) return -INVALID;
+      const entry = find(handle, 1);
+      if (entry === undefined) return -BAD_HANDLE;
+      if (operation === 0) return entry.noDelay ? 1n : 0n;
+      const enabled = value !== 0n;
+      entry.socket.setNoDelay(enabled);
+      entry.noDelay = enabled;
+      return 0n;
+    }
+
     function classify(code) {
       switch (codeNames.get(code)) {
         case "ETIMEDOUT": return 0n;
@@ -588,10 +654,12 @@
       open: suspending(guardAsync(open, negated)),
       accept: suspending(guardAsync(accept, negated)),
       read: suspending(guardAsync(read, failed)),
+      read_into: suspending(guardAsync(readInto, negated)),
       write: suspending(guardAsync(write, failed)),
       try_accept: guard(tryAccept, negated),
       try_read: guard(tryRead, failed),
       close: guard(close, failed),
+      option: guard(option, negated),
       classify,
     });
   }
