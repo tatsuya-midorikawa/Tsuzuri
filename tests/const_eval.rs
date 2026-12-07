@@ -1,0 +1,773 @@
+//! D26: compile-time local `Vec<T>` construction, `string`/`utf8string` scanning, `Unicode`
+//! classification, and static `.rodata` emission for frozen immutable arrays and structs holding
+//! `[T]` (automata / lookup tables).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tsuzuri::syntax::Edition;
+use tsuzuri::{analyze, analyze_with_edition, check::TypedExprKind, llvm};
+
+fn scratch_dir(label: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("scratch")
+        .join(format!("d26-const-eval-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn entry_int(source: &str, edition: Edition) -> u128 {
+    let module = analyze_with_edition(source, edition)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let body = &module.functions[module.entry.unwrap()].body;
+    let kind = match &body.kind {
+        TypedExprKind::Block { bindings, result } if bindings.is_empty() => &result.kind,
+        kind => kind,
+    };
+    match kind {
+        TypedExprKind::Int(v) => *v,
+        other => panic!("{source}\nexpected Int, got {other:?}"),
+    }
+}
+
+fn static_lines(source: &str, edition: Edition) -> (String, Vec<String>) {
+    let module = analyze_with_edition(source, edition)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    let wasm = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap(),
+        "native IR must be deterministic"
+    );
+    assert_eq!(
+        wasm,
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap(),
+        "wasm IR must be deterministic"
+    );
+    let extract = |ir: &str| -> Vec<String> {
+        ir.lines()
+            .filter(|line| line.starts_with("@tz.static."))
+            .map(str::to_owned)
+            .collect()
+    };
+    let native_statics = extract(&native);
+    let wasm_statics = extract(&wasm);
+    assert_eq!(
+        native_statics, wasm_statics,
+        "native and wasm static globals must match identically"
+    );
+    for line in &native_statics {
+        assert!(
+            line.contains(" = private unnamed_addr constant "),
+            "static global must be private unnamed_addr constant: {line}"
+        );
+    }
+    (native, native_statics)
+}
+
+#[test]
+fn local_vec_construction_mutation_and_freeze_to_array() {
+    let source = r#"
+record Builder { items: Vec<i64>, tag: i64 }
+
+const def build_sequence :: i64 -> [i64]
+fn build_sequence n =
+    let mut v: Vec<i64> = Vec.with_capacity 4
+    let initially_empty = Vec.is_empty (ref v)
+    let init_cap = Vec.capacity (ref v)
+    let empty_v: Vec<i64> = Vec.empty()
+    let (v_empty_popped, empty_pop) = Vec.pop empty_v
+    let empty_pop_ok = match empty_pop with | Maybe.None -> Vec.length (ref v_empty_popped) | Maybe.Some _ -> 99
+    for i in 0 ..< n do
+        if i % 2 == 0 then Vec.push_mut (i * 10) (ref mut v)
+        else Vec.push (i * 10) (ref mut v)
+    v[1] = 111
+    v[2] += 5
+    // Iterating over `v` borrows it without moving it.
+    let mut loop_sum = 0
+    for x in v do
+        loop_sum += x
+    let g1 = match Vec.get 1 (ref v) with | Maybe.Some x -> x | Maybe.None -> -1
+    let g_oob = match Vec.get 99 (ref v) with | Maybe.Some x -> x | Maybe.None -> 7
+    let mut cloned = Vec.clone (ref v)
+    cloned = Vec.reserve 10 cloned
+    let reserved_cap_ok = if Vec.capacity (ref cloned) >= 15 then 1 else 0
+    cloned = Vec.swap 0 1 cloned
+    cloned = Vec.set 0 (cloned[0] + 1) cloned
+    cloned = Vec.push_owned 999 cloned
+    let popped = match Vec.pop cloned with
+        | (rest, Maybe.Some x) when x < 500 -> (rest, -999)
+        | (rest, Maybe.Some x) -> (rest, x)
+        | (rest, Maybe.None) -> (rest, 0)
+    let (rest, pop_val) = popped
+    let mut trimmed = Vec.truncate 2 rest
+    trimmed = Vec.clear trimmed
+    let after_clear = Vec.length (ref trimmed)
+    let mut builder = Builder { items: Vec.of_array [3, 4], tag: 5 }
+    Vec.push_mut 6 (ref mut builder.items)
+    let b_arr = Vec.to_array builder.items
+    Vec.push_mut (if initially_empty then 1 else 0) (ref mut v)
+    Vec.push_mut init_cap (ref mut v)
+    Vec.push_mut loop_sum (ref mut v)
+    Vec.push_mut g1 (ref mut v)
+    Vec.push_mut g_oob (ref mut v)
+    Vec.push_mut pop_val (ref mut v)
+    Vec.push_mut (after_clear + empty_pop_ok + reserved_cap_ok) (ref mut v)
+    Vec.push_mut (b_arr[0] + b_arr[1] + b_arr[2] + builder.tag) (ref mut v)
+    Vec.to_array v
+
+const BuiltSeq: [i64] = build_sequence 5
+const Check: i64 = BuiltSeq.length * 1000000 + BuiltSeq[1] * 1000 + BuiltSeq[2] + BuiltSeq[5] * 10 + BuiltSeq[6] + BuiltSeq[7] + BuiltSeq[8] + BuiltSeq[9] + BuiltSeq[10] + BuiltSeq[11] + BuiltSeq[12]
+Check
+"#;
+    // Initial items after edits: [0, 111, 25, 30, 40], loop_sum = 206
+    // Seq = [0, 111, 25, 30, 40, 1, 4, 206, 111, 7, 999, 1, 18] (len 13)
+    let expected = 13 * 1_000_000 + 111 * 1000 + 25 + 10 + 4 + 206 + 111 + 7 + 999 + 1 + 18;
+    assert_eq!(entry_int(source, Edition::E2028), expected as u128);
+}
+
+#[test]
+fn string_and_utf8string_scanning_in_const_and_const_def() {
+    let source = r#"
+const Utf8Len: i64 = Utf8String.length u8"aéあ😀"
+const Utf8Chars: i64 = Utf8String.char_count u8"aéあ😀"
+const Utf16Len: i64 = String.length "aéあ😀"
+const Utf8Bytes: [ubyte] = Utf8String.to_bytes u8"ab"
+const Cmp: i64 = Utf8String.compare u8"abc" u8"abd"
+
+const def scan_utf8 :: utf8string -> [i64]
+fn scan_utf8 text =
+    let mut out: Vec<i64> = Vec.empty()
+    let mut offset = 0
+    while offset < Utf8String.length (ref text) do
+        let (ch, next) = Utf8String.decode_at offset (ref text)
+        let code = Utf8Char.to_u32 ch as i64
+        let upper = Utf8Char.to_u32 (Utf8Char.to_ascii_upper ch) as i64
+        Vec.push_mut (code * 10 + (next - offset)) (ref mut out)
+        if Utf8Char.is_ascii_lower ch then
+            Vec.push_mut upper (ref mut out)
+        offset = next
+    let bs = Utf8String.as_bytes (ref text)
+    Vec.push_mut (if Utf8String.is_valid bs then bs.length else -1) (ref mut out)
+    let roundtrip = match Utf8String.from_slice bs with
+        | Maybe.Some s -> Utf8String.compare (ref s) (ref text)
+        | Maybe.None -> 99
+    Vec.push_mut roundtrip (ref mut out)
+    let u16 = String.from_utf8 (ref text)
+    let (first_c, next_u16) = String.decode_at 0 (ref u16)
+    Vec.push_mut ((Char.to_u16 first_c as i64) * 10 + next_u16) (ref mut out)
+    let units = String.to_code_units u16
+    let rebuilt = String.from_code_units units
+    Vec.push_mut (if String.is_well_formed (ref rebuilt) then rebuilt.length else -1) (ref mut out)
+    let back8 = Utf8String.from_string (ref rebuilt)
+    Vec.push_mut (Utf8String.length (ref back8)) (ref mut out)
+    Vec.to_array out
+
+const Scanned: [i64] = scan_utf8 u8"aéあ😀"
+const Total: i64 = Utf8Len * 10000 + Utf8Chars * 1000 + Utf16Len * 100 + (Utf8Bytes[0] as i64) + (Utf8Bytes[1] as i64) + Cmp + Scanned.length + Scanned[0] + Scanned[1] + Scanned[2] + Scanned[3] + Scanned[4] + Scanned[5] + Scanned[6] + Scanned[7] + Scanned[8] + Scanned[9]
+Total
+"#;
+    // "aéあ😀": bytes = 1 + 2 + 3 + 4 = 10, chars = 4, UTF-16 units = 1 + 1 + 1 + 2 = 5
+    // Scanned = [97*10+1, 65, 233*10+2, 12354*10+3, 128512*10+4, 10, 0, 97*10+1, 5, 10] (len 10)
+    let expected = 10 * 10000
+        + 4 * 1000
+        + 5 * 100
+        + 97
+        + 98
+        + (-1)
+        + 10
+        + 971
+        + 65
+        + 2332
+        + 123_543
+        + 1_285_124
+        + 10
+        + 971
+        + 5
+        + 10;
+    assert_eq!(entry_int(source, Edition::E2028), expected as u128);
+}
+
+#[test]
+fn unicode_classification_and_table_generation_in_const_def() {
+    let source = r#"
+const Ver: string = Unicode.version ()
+const CatA: Unicode.Category = Unicode.category u8'A'
+const FoldSigma: utf8char = Unicode.simple_case_fold u8'Σ'
+const JoinRanges: Maybe<[(i64 * i64)]> = Unicode.property_ranges "Join_Control"
+const NdRanges: Maybe<[(i64 * i64)]> = Unicode.property_ranges "Nd"
+const BadRanges: Maybe<[(i64 * i64)]> = Unicode.property_ranges "NoSuchProp"
+
+private const def build_ascii_class_table :: [ubyte]
+fn build_ascii_class_table =
+    let mut table: Vec<ubyte> = Vec.with_capacity 128
+    for code in 0 ..< 128 do
+        let ch = Utf8Char.of_u32_unchecked (code as i32u)
+        let mut flags: ubyte = 0ubyte
+        if Unicode.is_alphabetic ch then flags = flags | 1ubyte
+        if Unicode.is_whitespace ch then flags = flags | 2ubyte
+        if Unicode.is_cased ch then flags = flags | 4ubyte
+        match Unicode.category ch with
+        | Unicode.Nd -> flags = (flags | 8ubyte)
+        | _ -> ()
+        Vec.push_mut flags (ref mut table)
+    Vec.to_array table
+
+const AsciiClasses: [ubyte] = build_ascii_class_table()
+
+private const def check_unicode :: i64
+fn check_unicode =
+    let cat_ok = match CatA with | Unicode.Lu -> 1 | _ -> 0
+    let fold_ok = if FoldSigma == u8'σ' then 1 else 0
+    let join_ok = if Unicode.is_join_control u8'\u{200D}' && !(Unicode.is_join_control u8'A') then 1 else 0
+    let ign_ok = if Unicode.is_case_ignorable u8'\u{0301}' && !(Unicode.is_case_ignorable u8'A') then 1 else 0
+    let ranges_ok = match JoinRanges with
+        | Maybe.Some rs ->
+            let (lo, hi) = rs[0]
+            if rs.length == 1 && lo == 8204 && hi == 8205 then 1 else 0
+        | Maybe.None -> 0
+    let nd_ok = match NdRanges with
+        | Maybe.Some rs ->
+            let (lo, hi) = rs[0]
+            if rs.length > 50 && lo == 48 && hi == 57 then 1 else 0
+        | Maybe.None -> 0
+    let bad_ok = match BadRanges with | Maybe.None -> 1 | Maybe.Some _ -> 0
+    let folds = Unicode.simple_case_folding ()
+    let (f0, f1) = folds[0]
+    let folding_ok = if folds.length > 1000 && f0 == 65 && f1 == 97 then 1 else 0
+    let cls_a = AsciiClasses[65] as i64 // alphabetic(1) | cased(4) = 5
+    let cls_sp = AsciiClasses[32] as i64 // whitespace(2) = 2
+    let cls_7 = AsciiClasses[55] as i64 // Nd(8) = 8
+    cat_ok + fold_ok + join_ok + ign_ok + ranges_ok + nd_ok + bad_ok + folding_ok + Ver.length * 10 + cls_a * 100 + cls_sp * 1000 + cls_7 * 10000
+
+const ResultVal: i64 = check_unicode()
+export def read_class :: i64 -> i64
+fn read_class idx = (AsciiClasses[idx] as i64) + ResultVal
+read_class 65
+"#;
+    let expected = 8 + 6 * 10 + 5 * 100 + 2 * 1000 + 8 * 10000;
+    // Also verify compile-time Unicode evaluation leaves zero runtime unicode tables linked!
+    let (ir, statics) = static_lines(source, Edition::E2028);
+    assert!(
+        !ir.contains("@tz.unicode.table."),
+        "compile-time-only Unicode usage must not link runtime unicode tables:\n{ir}"
+    );
+    assert!(
+        statics.iter().any(|line| line.contains("[128 x i8]")),
+        "AsciiClasses should be emitted as static 128-byte .rodata global: {statics:?}"
+    );
+    // Check that ResultVal folded to the exact expected integer literal in the IR.
+    assert!(
+        ir.contains(&expected.to_string()),
+        "expected folded ResultVal {expected} in IR"
+    );
+}
+
+#[test]
+fn static_rodata_automaton_and_nested_arrays_emit_zero_alloc_ir() {
+    let source = r#"
+record Automaton {
+    transitions: [i32],
+    accept: [bool],
+    classes: [ubyte; 256],
+    state_count: i64,
+    start: i64,
+}
+
+// Compiles a literal/class pattern (`\d`, `\w`, `\s`, or literal ASCII byte) into a flat DFA
+// stored entirely in `.rodata` via `const`.
+const def compile_dfa :: utf8string -> Automaton
+fn compile_dfa pattern =
+    let mut classes: [ubyte; 256] = FixedArray.init (\i ->
+        let ch = Utf8Char.of_u32_unchecked (i as i32u)
+        let mut mask: ubyte = 0ubyte
+        if Unicode.is_alphabetic ch then mask = mask | 1ubyte
+        if Unicode.is_whitespace ch then mask = mask | 2ubyte
+        if Utf8Char.is_ascii_digit ch then mask = mask | 4ubyte
+        mask
+    )
+    let mut states: Vec<i32> = Vec.empty()
+    let mut accept: Vec<bool> = Vec.empty()
+    let mut state_count = 1
+    let mut offset = 0
+    // Pre-allocate state 0 transitions (256 entries initialized to -1).
+    for _ in 0 ..< 256 do
+        Vec.push_mut (-1i32) (ref mut states)
+    Vec.push_mut false (ref mut accept)
+
+    let mut cur = 0
+    while offset < Utf8String.length (ref pattern) do
+        let b = pattern[offset]
+        let next_state = state_count
+        state_count += 1
+        for _ in 0 ..< 256 do
+            Vec.push_mut (-1i32) (ref mut states)
+        Vec.push_mut false (ref mut accept)
+        if b == 92ubyte && offset + 1 < Utf8String.length (ref pattern) then
+            let kind = pattern[offset + 1]
+            for c in 0 ..< 256 do
+                let ok =
+                    if kind == 100ubyte then (classes[c] & 4ubyte) != 0ubyte
+                    elif kind == 115ubyte then (classes[c] & 2ubyte) != 0ubyte
+                    else (classes[c] & 1ubyte) != 0ubyte
+                if ok then states[cur * 256 + c] = next_state as i32
+            offset += 2
+        else
+            states[cur * 256 + (b as i64)] = next_state as i32
+            offset += 1
+        cur = next_state
+    accept[cur] = true
+    Automaton {
+        transitions: Vec.to_array states,
+        accept: Vec.to_array accept,
+        classes: classes,
+        state_count: state_count,
+        start: 0,
+    }
+
+const Dfa: Automaton = compile_dfa u8"ab\\d"
+const Matrix: [[i32]] = [[10i32, 20i32], [], [30i32, 40i32, 50i32]]
+const SomeTable: Maybe<[i32]> = Maybe.Some [7i32, 8i32, 9i32]
+const NoneTable: Maybe<[i32]> = Maybe.None
+
+def get_dfa :: unit -> ref Automaton
+fn get_dfa _ = ref Dfa
+
+def get_transitions :: unit -> ref [i32]
+fn get_transitions _ = ref Dfa.transitions
+
+def get_row :: unit -> ref [i32]
+fn get_row _ = ref Matrix[2]
+
+export def dfa_accepts :: ref utf8string -> bool
+fn dfa_accepts input =
+    let dfa = get_dfa ()
+    let mut state = dfa.start
+    for i in 0 ..< input.length do
+        let byte = input[i] as i64
+        let next = dfa.transitions[state * 256 + byte] as i64
+        if next < 0 then
+            state = -1
+            break
+        state = next
+    state >= 0 && dfa.accept[state]
+
+export def matrix_probe :: i64 -> i64
+fn matrix_probe idx =
+    let row = get_row ()
+    let trans = get_transitions ()
+    let m0 = Matrix[0][1] as i64
+    let r = row[idx] as i64
+    let opt = if Maybe.is_some (ref SomeTable) then 1 else 0
+    let none = if Maybe.is_none (ref NoneTable) then 1 else 0
+    m0 + r + trans.length + opt + none
+
+export def maybe_table_owned :: i64
+fn maybe_table_owned =
+    let opt = match ref SomeTable with
+        | Maybe.Some xs -> xs[0] as i64
+        | Maybe.None -> 0
+    let none = match ref NoneTable with
+        | Maybe.Some xs -> xs.length
+        | Maybe.None -> 1
+    opt + none
+"#;
+    let (ir, statics) = static_lines(source, Edition::E2028);
+    // Must contain backing `.sub.<k>.data` globals AND struct/nested globals in `.rodata`.
+    assert!(
+        statics
+            .iter()
+            .any(|l| l.contains(".sub.") && l.contains(".data = private unnamed_addr constant")),
+        "nested array backing globals missing:\n{}",
+        statics.join("\n")
+    );
+    assert!(
+        statics
+            .iter()
+            .any(|l| l.contains("%tz.record.Main.Automaton")),
+        "Automaton struct static global missing:\n{}",
+        statics.join("\n")
+    );
+    assert!(
+        statics.iter().any(|l| l.contains("{ ptr null, i64 -1 }")),
+        "Maybe.None negative-length niche static missing:\n{}",
+        statics.join("\n")
+    );
+    // Inspect the emitted `dfa_accepts` and `matrix_probe` functions: ZERO `@tz.alloc` / `@tz.free`!
+    for fn_marker in ["@tz.fn.Main.dfa_accepts(", "@tz.fn.Main.matrix_probe("] {
+        let start = ir
+            .find(fn_marker)
+            .unwrap_or_else(|| panic!("missing {fn_marker} in IR"));
+        let rest = &ir[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        let fn_ir = &rest[..end];
+        assert!(
+            !fn_ir.contains("@tz.alloc") && !fn_ir.contains("@tz.free"),
+            "{fn_marker} must allocate and free 0 times:\n{fn_ir}"
+        );
+    }
+}
+
+#[test]
+fn native_and_wasm_dfa_zero_alloc_drop_safety_and_concurrency() {
+    let dir = scratch_dir("e2e");
+    let native_dir = dir.join("native");
+    let wasm_dir = dir.join("wasm");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    let manifest = "[package]\nname = \"d26-e2e\"\nversion = \"0.1.0\"\nedition = \"2028\"\n";
+    std::fs::write(native_dir.join("Tsuzuri.toml"), manifest).unwrap();
+    std::fs::write(wasm_dir.join("Tsuzuri.toml"), manifest).unwrap();
+
+    let shared_lib = r#"
+record Automaton {
+    transitions: [i32],
+    accept: [bool],
+    classes: [ubyte; 256],
+    state_count: i64,
+    start: i64,
+}
+
+const def compile_dfa :: utf8string -> Automaton
+fn compile_dfa pattern =
+    let classes: [ubyte; 256] = FixedArray.init (\i ->
+        let ch = Utf8Char.of_u32_unchecked (i as i32u)
+        let mut mask: ubyte = 0ubyte
+        if Unicode.is_alphabetic ch then mask = mask | 1ubyte
+        if Unicode.is_whitespace ch then mask = mask | 2ubyte
+        if Utf8Char.is_ascii_digit ch then mask = mask | 4ubyte
+        mask
+    )
+    let mut states: Vec<i32> = Vec.empty()
+    let mut accept: Vec<bool> = Vec.empty()
+    let mut state_count = 1
+    for _ in 0 ..< 256 do
+        Vec.push_mut (-1i32) (ref mut states)
+    Vec.push_mut false (ref mut accept)
+    let mut cur = 0
+    let mut offset = 0
+    while offset < Utf8String.length (ref pattern) do
+        let b = pattern[offset]
+        let next_state = state_count
+        state_count += 1
+        for _ in 0 ..< 256 do
+            Vec.push_mut (-1i32) (ref mut states)
+        Vec.push_mut false (ref mut accept)
+        if b == 92ubyte && offset + 1 < Utf8String.length (ref pattern) then
+            let kind = pattern[offset + 1]
+            for c in 0 ..< 256 do
+                let ok =
+                    if kind == 100ubyte then (classes[c] & 4ubyte) != 0ubyte
+                    elif kind == 115ubyte then (classes[c] & 2ubyte) != 0ubyte
+                    else (classes[c] & 1ubyte) != 0ubyte
+                if ok then states[cur * 256 + c] = next_state as i32
+            offset += 2
+        else
+            states[cur * 256 + (b as i64)] = next_state as i32
+            offset += 1
+        cur = next_state
+    accept[cur] = true
+    Automaton {
+        transitions: Vec.to_array states,
+        accept: Vec.to_array accept,
+        classes: classes,
+        state_count: state_count,
+        start: 0,
+    }
+
+const Dfa: Automaton = compile_dfa u8"t\\w\\s\\d"
+const Matrix: [[i32]] = [[1i32, 2i32], [], [3i32, 4i32, 5i32]]
+const MaybeTbl: Maybe<[i32]> = Maybe.Some [10i32, 20i32, 30i32]
+const NoneTbl: Maybe<[i32]> = Maybe.None
+const ConstCatA: Unicode.Category = Unicode.category u8'A'
+const ConstAlphaKanji: bool = Unicode.is_alphabetic u8'漢'
+const ConstSpaceIdeographic: bool = Unicode.is_whitespace u8'\u{3000}'
+const ConstFoldSigma: utf8char = Unicode.simple_case_fold u8'Σ'
+const ConstJoinRanges: Maybe<[(i64 * i64)]> = Unicode.property_ranges "Join_Control"
+
+def dfa_match :: ref Automaton -> ref utf8string -> bool
+fn dfa_match dfa input =
+    let mut state = dfa.start
+    for i in 0 ..< input.length do
+        let byte = input[i] as i64
+        let next = dfa.transitions[state * 256 + byte] as i64
+        if next < 0 then
+            state = -1
+            break
+        state = next
+    state >= 0 && dfa.accept[state]
+
+def clone_and_drop_owned :: i64 -> i64
+fn clone_and_drop_owned seed =
+    let owned_dfa = deref (ref Dfa)
+    let owned_trans = Dfa.transitions
+    let owned_row = Matrix[2]
+    let owned_opt = deref (ref MaybeTbl)
+    let owned_none = deref (ref NoneTbl)
+    let opt_sum = match owned_opt with
+        | Maybe.Some xs -> (xs[0] + xs[1] + xs[2]) as i64
+        | Maybe.None -> 0
+    let none_flag = match owned_none with
+        | Maybe.Some _ -> 0
+        | Maybe.None -> 1
+    owned_dfa.state_count + owned_trans.length + (owned_row[seed % 3] as i64) + opt_sum + none_flag
+
+export def verify_all :: i64 -> i64
+fn verify_all seed =
+    // 1. Compare compile-time `const Dfa` against runtime `compile_dfa` on matching & non-matching inputs.
+    let pat = if seed >= 0 then u8"t\\w\\s\\d" else u8""
+    let rt_dfa = compile_dfa pat
+    let s1 = u8"ta 7"
+    let s2 = u8"tZ\t0"
+    let s3 = u8"t9 7"
+    let s4 = u8"ta 7x"
+    let s5 = u8"ta "
+    let m_ok =
+        (dfa_match (ref Dfa) (ref s1) == dfa_match (ref rt_dfa) (ref s1))
+        && dfa_match (ref Dfa) (ref s1)
+        && (dfa_match (ref Dfa) (ref s2) == dfa_match (ref rt_dfa) (ref s2))
+        && dfa_match (ref Dfa) (ref s2)
+        && (dfa_match (ref Dfa) (ref s3) == dfa_match (ref rt_dfa) (ref s3))
+        && !(dfa_match (ref Dfa) (ref s3))
+        && !(dfa_match (ref Dfa) (ref s4))
+        && !(dfa_match (ref Dfa) (ref s5))
+    // 2. Compare compile-time Unicode results against runtime Unicode calls.
+    let rt_cat = Unicode.category (if seed >= 0 then u8'A' else u8'B')
+    let rt_alpha = Unicode.is_alphabetic (if seed >= 0 then u8'漢' else u8'0')
+    let rt_ws = Unicode.is_whitespace (if seed >= 0 then u8'\u{3000}' else u8'x')
+    let rt_fold = Unicode.simple_case_fold (if seed >= 0 then u8'Σ' else u8'a')
+    let rt_jr = Unicode.property_ranges (if seed >= 0 then "Join_Control" else "")
+    let jr_eq = match (ConstJoinRanges, rt_jr) with
+        | (Maybe.Some a, Maybe.Some b) ->
+            let (a0, a1) = a[0]
+            let (b0, b1) = b[0]
+            a.length == b.length && a0 == b0 && a1 == b1
+        | _ -> false
+    let u_ok = (ConstCatA == rt_cat) && (ConstAlphaKanji == rt_alpha) && (ConstSpaceIdeographic == rt_ws) && (ConstFoldSigma == rt_fold) && jr_eq
+    // 3. Matrix & clone/drop safety check.
+    let mat_sum = (Matrix[0][0] + Matrix[0][1] + Matrix[2][0] + Matrix[2][1] + Matrix[2][2]) as i64 + Matrix[1].length
+    let owned_sum = clone_and_drop_owned seed
+    if m_ok && u_ok then mat_sum * 10000 + owned_sum else -1
+"#;
+
+    // Native harness checks:
+    // - exact result of `verify_all`,
+    // - `Alloc.measure` proves 0 allocs and 0 frees for `dfa_match (ref Dfa)` & `Matrix` reads,
+    // - `Alloc.measure` proves `allocs > 0 && allocs == frees && live == 0` for `clone_and_drop_owned`,
+    // - concurrent read-only sharing across `Parallel.init` (4 workers x 200 lookups) has zero races.
+    let native_src = format!(
+        r#"{shared_lib}
+def main :: [string] -> i32
+fn main args =
+    let seed = args.length
+    let base = verify_all seed
+    let sample = u8"ta 7"
+    let (search_stats, matched) = Alloc.measure (\() ->
+        let mut hits = 0
+        for _ in 0 ..< 50 do
+            if dfa_match (ref Dfa) (ref sample) then hits += 1
+            hits += (Matrix[2][1] as i64)
+        hits
+    )
+    let (clone_stats, owned_res) = Alloc.measure (\() -> clone_and_drop_owned seed)
+    let worker_sums = Parallel.init 4 (\w ->
+        let mut acc = 0
+        for i in 0 ..< 200 do
+            acc += (Dfa.transitions[(i % 256)] as i64) + (Dfa.classes[(i + w) % 256] as i64) + (Matrix[2][i % 3] as i64)
+        acc
+    )
+    let ch: Channel<i64> = Channel.make 4
+    for w in 0 ..< 4 do
+        let tx = Channel.share (ref ch)
+        tzroutine {{
+            let s = u8"ta 7"
+            let mut count = 0
+            for i in 0 ..< 25 do
+                if dfa_match (ref Dfa) (ref s) then count += 1
+                let owned_copy = deref (ref Dfa)
+                let trans_copy = Dfa.transitions
+                count += owned_copy.state_count + trans_copy.length - 1285
+            Channel.send (ref tx) (count + w - w)
+        }}
+    let mut routine_total = 0
+    for _ in 0 ..< 4 do
+        routine_total += Maybe.default_value 0 (Channel.recv (ref ch))
+    let workers_ok = worker_sums.length == 4 && routine_total == 100
+    // Expected: mat_sum = 1+2+3+4+5+0 = 15; owned_sum = 5 + 1280 + 3 + 60 + 1 = 1349 -> base = 151349
+    let ok =
+        base == 151349
+        && matched == 50 * 5
+        && search_stats.allocs == 0
+        && search_stats.frees == 0
+        && clone_stats.allocs > 0
+        && clone_stats.allocs == clone_stats.frees
+        && owned_res == 1349
+        && workers_ok
+    if ok then 0i32 else 1i32
+"#
+    );
+
+    std::fs::write(native_dir.join("Main.tz"), &native_src).unwrap();
+    std::fs::write(wasm_dir.join("Main.tz"), shared_lib).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+
+    for opt in ["-O0", "-O3"] {
+        let exe = dir.join(if cfg!(windows) {
+            format!("d26{opt}.exe")
+        } else {
+            format!("d26{opt}")
+        });
+        let build = Command::new(bin)
+            .args(["build", "--no-cache", "--allocator", "counting", opt, "-o"])
+            .arg(&exe)
+            .arg(&native_dir)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "native build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "native run {opt} failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        let wasm = dir.join(format!("d26{opt}.wasm"));
+        let wasm_build = Command::new(bin)
+            .args(["build", "--target", "wasm32", "--no-cache", opt, "-o"])
+            .arg(&wasm)
+            .arg(&wasm_dir)
+            .output()
+            .unwrap();
+        assert!(
+            wasm_build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&wasm_build.stderr)
+        );
+        let js = "const fs=require('node:fs');\
+             const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));\
+             if(WebAssembly.Module.imports(m).length!==0)process.exit(2);\
+             const r=new WebAssembly.Instance(m).exports.tz_verify_all(0n);\
+             process.stdout.write(String(r));";
+        let wasm_run = Command::new("node")
+            .args(["-e", js])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(
+            wasm_run.status.success(),
+            "wasm run {opt} failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+            wasm_run.status.code(),
+            String::from_utf8_lossy(&wasm_run.stdout),
+            String::from_utf8_lossy(&wasm_run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&wasm_run.stdout).trim(),
+            "151349",
+            "wasm {opt} mismatch"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
+    // 1. Exposing Vec in a `const` or `const def` signature is rejected with `E1026`.
+    for (source, expected) in [
+        ("const Bad: Vec<i64> = Vec.empty()\n0", "phase-1 const"),
+        ("const Bad: [Vec<i64>] = []\n0", "freeze Vec"),
+        (
+            "record HasVec { v: Vec<i64> }\nconst Bad: Maybe<HasVec> = Maybe.None\n0",
+            "freeze Vec",
+        ),
+        (
+            "const def bad :: i64 -> Vec<i64>\nfn bad n = Vec.with_capacity n\n0",
+            "plain values",
+        ),
+        // 2. Virtual Vec element count (> 262,144) and virtual byte limit (> 16 MiB) trigger E1026.
+        (
+            "const def huge_cap :: [i64]\nfn huge_cap =\n    let v: Vec<i64> = Vec.with_capacity 300000\n    Vec.to_array v\nconst V: [i64] = huge_cap()\nV.length",
+            "compiler limit",
+        ),
+        (
+            "const def huge_bytes :: [[i64; 16]]\nfn huge_bytes =\n    let v: Vec<[i64; 16]> = Vec.with_capacity 200000\n    Vec.to_array v\nconst V: [[i64; 16]] = huge_bytes()\nV.length",
+            "compiler limit",
+        ),
+        (
+            "const def runaway_push :: [i64]\nfn runaway_push =\n    let mut v: Vec<i64> = Vec.empty()\n    while true do\n        Vec.push_mut 1 (ref mut v)\n    Vec.to_array v\nconst V: [i64] = runaway_push()\nV.length",
+            "compiler limit",
+        ),
+        // 3. Vec / string / char runtime traps become compile-time E1026 diagnostics.
+        (
+            "const def neg_cap :: [i64]\nfn neg_cap =\n    let v: Vec<i64> = Vec.with_capacity (-1)\n    Vec.to_array v\nconst V: [i64] = neg_cap()\nV.length",
+            "negative Vec capacity",
+        ),
+        (
+            "const def oob_vec :: i64\nfn oob_vec =\n    let mut v: Vec<i64> = Vec.of_array [1, 2]\n    v[5]\nconst V: i64 = oob_vec()\nV",
+            "index out of bounds",
+        ),
+        (
+            "const def oob_vec_write :: i64\nfn oob_vec_write =\n    let mut v: Vec<i64> = Vec.of_array [1, 2]\n    v[2] = 9\n    v[0]\nconst V: i64 = oob_vec_write()\nV",
+            "index out of bounds",
+        ),
+        (
+            "const def bad_utf8_boundary :: i64\nfn bad_utf8_boundary =\n    let s = u8\"é\"\n    let (_, next) = Utf8String.decode_at 1 (ref s)\n    next\nconst V: i64 = bad_utf8_boundary()\nV",
+            "UTF-8",
+        ),
+        (
+            "const def bad_utf8_oob :: i64\nfn bad_utf8_oob =\n    let s = u8\"a\"\n    let (_, next) = Utf8String.decode_at 5 (ref s)\n    next\nconst V: i64 = bad_utf8_oob()\nV",
+            "index out of bounds",
+        ),
+        (
+            "const def bad_scalar :: utf8char\nfn bad_scalar = Utf8Char.of_u32_unchecked 0xD800i32u\nconst V: utf8char = bad_scalar()\n0",
+            "invalid Unicode scalar",
+        ),
+    ] {
+        let error = analyze_with_edition(source, Edition::E2028).expect_err(source);
+        assert_eq!(error.code, "E1026", "{source}\n{error:?}");
+        assert!(
+            error.message.contains(expected),
+            "{source}\nexpected '{expected}', got: {}",
+            error.message
+        );
+    }
+
+    // 4. Use-after-move of local `Vec` and mutating immutable `let v` report ownership errors.
+    let uam = analyze_with_edition(
+        "const def bad_uam :: i64\nfn bad_uam =\n    let v: Vec<i64> = Vec.empty()\n    let a = Vec.to_array v\n    let b = Vec.to_array v\n    a.length + b.length\nconst V: i64 = bad_uam()\nV",
+        Edition::E2028,
+    )
+    .expect_err("use-after-move must fail");
+    assert_eq!(uam.code, "E1012", "{uam:?}");
+
+    let immut_push = analyze_with_edition(
+        "const def bad_immut :: [i64]\nfn bad_immut =\n    let v: Vec<i64> = Vec.empty()\n    Vec.push_mut 1 (ref mut v)\n    Vec.to_array v\nconst V: [i64] = bad_immut()\nV.length",
+        Edition::E2028,
+    )
+    .expect_err("push_mut on immutable let must fail");
+    assert!(
+        matches!(immut_push.code, "E1012" | "E1014"),
+        "{immut_push:?}"
+    );
+
+    // 5. Exclusive borrow / mutation of a static automaton is rejected.
+    for source in [
+        "record A { xs: [i32] }\nconst D: A = A { xs: [1i32, 2i32] }\nlet r = ref mut D\nr.xs.length",
+        "record A { xs: [i32] }\nconst D: A = A { xs: [1i32, 2i32] }\nD.xs[0] = 9i32\nD.xs[0]",
+    ] {
+        let err = analyze(source).expect_err(source);
+        assert!(
+            matches!(err.code, "E1012" | "E1013" | "E1014"),
+            "{source}\n{err:?}"
+        );
+    }
+}

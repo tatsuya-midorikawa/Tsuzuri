@@ -1,10 +1,11 @@
-//! Read-only static data for constants of plain data (D11 Phase 2).
+//! Read-only static data for compile-time constants (D11 Phase 2, D26).
 //!
-//! A constant whose value is plain data (numbers, characters, tuples, records, fixed-length
-//! arrays, unions whose payloads share one type, and, as the whole constant, a heap array of
-//! those) is kept once in the binary. The uses that read it in place or borrow it do not rebuild
-//! the value: `fold` rewrites them to the one `Static` object, behind a shared borrow that never
-//! drops. Every other use of the constant keeps its value semantics and gets its own copy.
+//! A constant whose value is Copy static-eligible data (numbers, characters, tuples, records,
+//! fixed-length arrays, unions whose payloads share one type, and immutable arrays `[T]` at top
+//! level or nested inside aggregates) is kept once in the binary as `.rodata`. Uses that read it
+//! in place or borrow it do not rebuild the value: `fold` rewrites them to the `Static` object
+//! behind a shared borrow that never drops. Taking an owned value clones any contained arrays into
+//! fresh heap storage so `@tz.free` never sees a `.rodata` pointer.
 
 use super::*;
 
@@ -12,14 +13,11 @@ use super::*;
 /// above it is an error, not a silent fallback to copies.
 pub(in super::super) const MAX_STATIC_BYTES: usize = 4 << 20;
 
-/// Whether the constant of type `ty` is kept as static data where it is read in place or borrowed:
-/// its value is plain data with nothing to drop. A heap array counts only as the whole constant.
+/// Whether the constant of type `ty` is kept as static `.rodata` where it is read in place or
+/// borrowed: Copy data composed of scalars, aggregates, single-payload unions, and immutable
+/// arrays `[T]` without user `Drop` or non-Copy resources (`string`/`utf8string`/`Vec`).
 pub(super) fn eligible(ty: &Type, types: &TypeContext<'_>) -> bool {
-    let stored = match ty {
-        Type::Array(element) => element,
-        _ => ty,
-    };
-    !stored.needs_drop(types) && types.stored_all(stored, |part| plain(part, types))
+    ty.is_copy(types) && !ty.has_user_drop(types) && types.stored_all(ty, |part| plain(part, types))
 }
 
 fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
@@ -32,6 +30,7 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Unit
         | Type::Char
         | Type::Utf8Char
+        | Type::Array(_)
         | Type::Tuple(_) => true,
         Type::FixedArray(_, length) => matches!(**length, Type::Length(_)),
         Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
@@ -39,7 +38,7 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
             let record = &types.records[*id];
             !record.user_drop && !record.opaque() && !ty.is_noncopy_record(types)
         }
-        // A union is a bare tag, or a tag and one payload type that every case shares.
+        // A union is a bare tag, or a tag/niche and one payload type that every case shares.
         Type::Union(id, arguments) => {
             let mut payloads = types.union_payloads(*id, arguments).into_iter().flatten();
             let first = payloads.next();
@@ -49,7 +48,6 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
         }
         Type::String
         | Type::Utf8String
-        | Type::Array(_)
         | Type::List(_)
         | Type::Vec(_)
         | Type::Simd(_)
@@ -70,7 +68,12 @@ fn plain(ty: &Type, types: &TypeContext<'_>) -> bool {
     }
 }
 
-/// The size and the alignment of a plain type in its LLVM layout, on the targets whose `i128` is
+/// Conservative element byte-size bound for virtual `Vec` memory accounting in `const_machine`.
+pub(super) fn element_size_bound(ty: &Type, types: &TypeContext<'_>) -> usize {
+    layout(ty, types).0.max(1)
+}
+
+/// The size and the alignment of a type in its LLVM layout, on the targets whose `i128` is
 /// 16-byte aligned; narrower alignments make the real size no larger.
 fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
     let aggregate = |fields: Vec<(usize, usize)>| {
@@ -96,6 +99,8 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),
         Type::Utf8Char => (4, 4),
+        Type::Array(_) | Type::String | Type::Utf8String | Type::List(_) => (16, 8),
+        Type::Vec(_) => (24, 8),
         Type::FixedArray(element, _) => {
             let (size, align) = layout(element, types);
             let length = usize::try_from(ty.fixed_length().unwrap_or(0)).unwrap_or(usize::MAX);
@@ -109,22 +114,20 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
                 .map(|ty| layout(ty, types))
                 .collect(),
         ),
-        Type::Union(id, arguments) => match types
-            .union_payloads(*id, arguments)
-            .into_iter()
-            .flatten()
-            .next()
-        {
-            Some(payload) => aggregate(vec![(4, 4), layout(&payload, types)]),
-            None => (4, 4),
-        },
-        // A plain constant holds none of these.
-        Type::String
-        | Type::Utf8String
-        | Type::Array(_)
-        | Type::List(_)
-        | Type::Vec(_)
-        | Type::Simd(_)
+        Type::Union(id, arguments) => {
+            let payloads = types.union_payloads(*id, arguments);
+            let non_empty: Vec<_> = payloads.iter().flatten().collect();
+            if payloads.len() == 2 && non_empty.len() == 1 && matches!(non_empty[0], Type::Array(_))
+            {
+                return (16, 8);
+            }
+            match non_empty.first() {
+                Some(payload) => aggregate(vec![(4, 4), layout(payload, types)]),
+                None => (4, 4),
+            }
+        }
+        // A static-eligible constant holds none of these.
+        Type::Simd(_)
         | Type::Once(_)
         | Type::Handle(..)
         | Type::FnPtr(_)
@@ -142,14 +145,61 @@ fn layout(ty: &Type, types: &TypeContext<'_>) -> (usize, usize) {
     }
 }
 
-/// The bytes of the static data of a constant's value.
+/// Sum of element backing buffer sizes for every nested `[T]` inside `value`.
+fn nested_array_bytes(value: &TypedExpr, types: &TypeContext<'_>) -> usize {
+    let mut total = 0usize;
+    let mut stack = Vec::new();
+    match &value.kind {
+        TypedExprKind::Array(items) | TypedExprKind::Tuple(items) => {
+            stack.extend(items.iter());
+        }
+        TypedExprKind::Record(fields) => {
+            stack.extend(fields.iter().map(|(_, field)| field));
+        }
+        TypedExprKind::Construct {
+            payload: Some(payload),
+            ..
+        } => {
+            stack.push(payload.as_ref());
+        }
+        _ => {}
+    }
+    while let Some(node) = stack.pop() {
+        match (&node.ty, &node.kind) {
+            (Type::Array(element), TypedExprKind::Array(items)) => {
+                total = total.saturating_add(layout(element, types).0.saturating_mul(items.len()));
+                stack.extend(items.iter());
+            }
+            (_, TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) => {
+                stack.extend(items.iter());
+            }
+            (_, TypedExprKind::Record(fields)) => {
+                stack.extend(fields.iter().map(|(_, field)| field));
+            }
+            (
+                _,
+                TypedExprKind::Construct {
+                    payload: Some(payload),
+                    ..
+                },
+            ) => {
+                stack.push(payload.as_ref());
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
+/// The bytes of the static data of a constant's value, including nested array buffers.
 fn bytes(value: &TypedExpr, types: &TypeContext<'_>) -> usize {
-    match (&value.ty, &value.kind) {
+    let top = match (&value.ty, &value.kind) {
         (Type::Array(element), TypedExprKind::Array(items)) => {
             layout(element, types).0.saturating_mul(items.len())
         }
         (ty, _) => layout(ty, types).0,
-    }
+    };
+    top.saturating_add(nested_array_bytes(value, types))
 }
 
 /// The constant that `expression` names, when it is one of the `eligible` constants.
@@ -157,10 +207,28 @@ fn plain_constant(expression: &TypedExpr, eligible: &BTreeSet<usize>) -> Option<
     constant_id(expression).filter(|id| eligible.contains(id))
 }
 
+/// Whether `expression` is a field or index chain rooted at an eligible constant.
+fn is_eligible_constant_part(expression: &TypedExpr, eligible: &BTreeSet<usize>) -> bool {
+    match &expression.kind {
+        TypedExprKind::Field(base, _) => {
+            plain_constant(base, eligible).is_some() || is_eligible_constant_part(base, eligible)
+        }
+        TypedExprKind::Index(base, _) => {
+            matches!(
+                base.ty,
+                Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+            ) && (plain_constant(base, eligible).is_some()
+                || is_eligible_constant_part(base, eligible))
+        }
+        _ => false,
+    }
+}
+
 /// Rewrites the uses of an eligible constant that read it in place or borrow it, in `body` and
 /// below, and notes the constants in `used`:
 ///
-/// * `ref C` (and `&C`, and a constant passed to a `ref` parameter) borrows `Static(C)`;
+/// * `ref C` (and `&C`, and a constant or its field/element passed to a `ref` parameter) borrows
+///   `Static(C)`;
 /// * `C[i]`, `C.length`, `C.field`, and `ref C[a..b]` read `*(ref Static(C))` in place.
 ///
 /// Any other use of `C`, such as `let t = C` or passing it by value, is left for `inline`, which
@@ -188,6 +256,15 @@ pub(super) fn mark_uses(
             operand.kind = K::Static(id);
             expression.kind = K::Borrow(operand, false);
             continue;
+        }
+        if let K::BorrowOperand(operand) = &expression.kind
+            && is_eligible_constant_part(operand, eligible)
+        {
+            let K::BorrowOperand(operand) = std::mem::replace(&mut expression.kind, K::Error)
+            else {
+                unreachable!("matched BorrowOperand")
+            };
+            expression.kind = K::Borrow(operand, false);
         }
         let shared = !expression.ty.is_view();
         let base = match &mut expression.kind {
@@ -427,10 +504,17 @@ mod tests {
             &element(Type::Tuple(vec![Type::Char, Type::Decimal(128)])),
             &types
         ));
-        // Heap storage, strings, and nested arrays are not plain data.
+        // D26: nested immutable arrays and aggregates holding `[T]` are static-eligible.
+        assert!(eligible(&element(element(Type::I64)), &types));
+        assert!(eligible(
+            &Type::Tuple(vec![element(Type::I32), Type::I64]),
+            &types
+        ));
+        // Strings, Vec, lists, and references are not static-eligible.
         assert!(!eligible(&Type::String, &types));
         assert!(!eligible(&element(Type::String), &types));
-        assert!(!eligible(&element(element(Type::I64)), &types));
+        assert!(!eligible(&Type::Vec(Box::new(Type::I64)), &types));
+        assert!(!eligible(&Type::List(Box::new(Type::I64)), &types));
         assert!(!eligible(
             &Type::Tuple(vec![Type::I64, Type::Utf8String]),
             &types
@@ -439,5 +523,29 @@ mod tests {
             &Type::Reference(Box::new(Type::I64), false),
             &types
         ));
+    }
+
+    #[test]
+    fn nested_array_static_bytes_count_inner_buffers() {
+        let types = TypeContext {
+            records: &[],
+            unions: &[],
+        };
+        let span = Span::default();
+        let inner = array(100_000); // 1,600,000 bytes of i128u elements
+        let tuple = TypedExpr {
+            kind: TypedExprKind::Tuple(vec![inner.clone(), inner.clone(), inner]),
+            ty: Type::Tuple(vec![
+                Type::Array(Box::new(Type::Integer(128, false))),
+                Type::Array(Box::new(Type::Integer(128, false))),
+                Type::Array(Box::new(Type::Integer(128, false))),
+            ]),
+            span,
+        };
+        // 3 * 1,600,000 + 48 > 4 MiB, so collect rejects it.
+        let mut values = BTreeMap::new();
+        values.insert(0, Value::measured(tuple));
+        let used: BTreeSet<usize> = [0].into();
+        assert_eq!(collect(&used, &values, &types).err(), Some(0));
     }
 }

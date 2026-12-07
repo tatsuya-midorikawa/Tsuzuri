@@ -13,7 +13,7 @@ private const SimpleFoldingRuns: i64 = 4
 /// ```tsuzuri run=17.0.0
 /// Unicode.version ()
 /// ```
-def version :: own unit -> string
+const def version :: own unit -> string
 fn version _unit = "17.0.0"
 
 /// The general categories that a `\p{...}` name selects, as a bit set over the category numbers
@@ -44,7 +44,7 @@ private def named :: ref string -> own string -> bool
 fn named name expected = Eq.eq name (ref expected)
 
 /// The ranges of the scalars whose general category is in `mask`, ascending and merged.
-private def category_ranges :: own i64 -> [(i64 * i64)]
+private const def category_ranges :: own i64 -> [(i64 * i64)]
 fn category_ranges mask =
 	let count = Unicode.__table_length CategoryRuns
 	let mut output: Vec<(i64 * i64)> = Vec.empty()
@@ -89,7 +89,7 @@ fn property_ranges name =
 /// let pairs = Unicode.simple_case_folding ()
 /// pairs[0]
 /// ```
-def simple_case_folding :: own unit -> [(i64 * i64)]
+const def simple_case_folding :: own unit -> [(i64 * i64)]
 fn simple_case_folding _unit =
 	let runs = Unicode.__table_length SimpleFoldingRuns / 4
 	let mut output: Vec<(i64 * i64)> = Vec.with_capacity 1600
@@ -129,7 +129,7 @@ union Category = Lu | Ll | Lt | Lm | Lo | Mn | Mc | Me | Nd | Nl | No | Pc | Pd 
 union NormalizationForm = Nfc | Nfd | Nfkc | Nfkd deriving (Eq, Display)
 
 /// How many of the ascending entries `table[offset + stride * i]` are at most `key`.
-private def rank :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+private const def rank :: own i64 -> own i64 -> own i64 -> own i64 -> i64
 fn rank table stride offset key =
 	let mut low = 0
 	let mut high = Unicode.__table_length table / stride
@@ -139,18 +139,18 @@ fn rank table stride offset key =
 	low
 
 /// The value of the run that holds `code` in a table of `start << shift | value` runs from 0.
-private def run_value :: own i64 -> own i64 -> own i64 -> i64
+private const def run_value :: own i64 -> own i64 -> own i64 -> i64
 fn run_value table shift code =
 	let mask = (1 <<< shift) - 1
 	Unicode.__table_entry table (rank table 1 0 (code * (mask + 1) + mask) - 1) &&& mask
 
-private def in_ranges :: own i64 -> own i64 -> bool
+private const def in_ranges :: own i64 -> own i64 -> bool
 fn in_ranges table code =
 	let index = rank table 2 0 code - 1
 	index >= 0 && Unicode.__table_entry table (2 * index + 1) >= code
 
 /// `code` mapped by a table of `start, count, stride, delta` runs, or -1 when no run holds it.
-private def run_map :: own i64 -> own i64 -> i64
+private const def run_map :: own i64 -> own i64 -> i64
 fn run_map table code =
 	let run = 4 * (rank table 4 0 code - 1)
 	let offset = if run < 0 then -1 else code - Unicode.__table_entry table run
@@ -162,7 +162,7 @@ fn run_map table code =
 /// ```tsuzuri run=Lu%20Nd%20Lo
 /// $"{Unicode.category u8'A'} {Unicode.category u8'7'} {Unicode.category u8'あ'}"
 /// ```
-def category :: own utf8char -> Category
+const def category :: own utf8char -> Category
 fn category scalar =
 	match run_value CategoryRuns 5 (Utf8Char.to_u32 scalar as i64) with
 	| 0 -> Lu
@@ -195,6 +195,58 @@ fn category scalar =
 	| 27 -> Cs
 	| 28 -> Co
 	| _ -> Cn
+
+/// Whether `scalar` has the Unicode `Alphabetic` property.
+///
+/// ```tsuzuri run=true%20true%20false
+/// $"{Unicode.is_alphabetic u8'A'} {Unicode.is_alphabetic u8'あ'} {Unicode.is_alphabetic u8'7'}"
+/// ```
+const def is_alphabetic :: own utf8char -> bool
+fn is_alphabetic scalar = in_ranges AlphabeticRanges (Utf8Char.to_u32 scalar as i64)
+
+/// Whether `scalar` has the Unicode `White_Space` property.
+///
+/// ```tsuzuri run=true%20true%20false
+/// $"{Unicode.is_whitespace u8' '} {Unicode.is_whitespace u8'\u{3000}'} {Unicode.is_whitespace u8'A'}"
+/// ```
+const def is_whitespace :: own utf8char -> bool
+fn is_whitespace scalar = in_ranges WhiteSpaceRanges (Utf8Char.to_u32 scalar as i64)
+
+/// Whether `scalar` has the Unicode `Cased` property.
+///
+/// ```tsuzuri run=true%20true%20false
+/// $"{Unicode.is_cased u8'A'} {Unicode.is_cased u8'é'} {Unicode.is_cased u8'あ'}"
+/// ```
+const def is_cased :: own utf8char -> bool
+fn is_cased scalar = in_ranges CasedRanges (Utf8Char.to_u32 scalar as i64)
+
+/// Whether `scalar` has the Unicode `Case_Ignorable` property.
+///
+/// ```tsuzuri run=true%20false
+/// $"{Unicode.is_case_ignorable u8'\u{0301}'} {Unicode.is_case_ignorable u8'A'}"
+/// ```
+const def is_case_ignorable :: own utf8char -> bool
+fn is_case_ignorable scalar = in_ranges CaseIgnorableRanges (Utf8Char.to_u32 scalar as i64)
+
+/// Whether `scalar` has the Unicode `Join_Control` property (`U+200C` or `U+200D`).
+///
+/// ```tsuzuri run=true%20false
+/// $"{Unicode.is_join_control u8'\u{200D}'} {Unicode.is_join_control u8'A'}"
+/// ```
+const def is_join_control :: own utf8char -> bool
+fn is_join_control scalar = in_ranges JoinControlRanges (Utf8Char.to_u32 scalar as i64)
+
+/// The simple case folding (`CaseFolding.txt` statuses C and S) of `scalar`, or `scalar` itself
+/// when it has none.
+///
+/// ```tsuzuri run=a%20%CF%83%20%C3%9F
+/// $"{Unicode.simple_case_fold u8'A'} {Unicode.simple_case_fold u8'Σ'} {Unicode.simple_case_fold u8'ß'}"
+/// ```
+const def simple_case_fold :: own utf8char -> utf8char
+fn simple_case_fold scalar =
+	let code = Utf8Char.to_u32 scalar as i64
+	let mapped = run_map SimpleFoldingRuns code
+	if mapped >= 0 then Utf8Char.of_u32_unchecked (mapped as i32u) else scalar
 
 /// The scalars of a text and the offset of each one in code units (or bytes), then the length of the text.
 /// A lone surrogate of a `string` is one scalar.
@@ -243,7 +295,7 @@ fn encode8 codes =
 			for shift in 1 ..= count do bytes = Vec.push_owned ((128 + (code >>> (6 * (count - shift))) % 64) as ubyte) bytes
 	Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
 
-private def combining_class :: own i64 -> i64
+private const def combining_class :: own i64 -> i64
 fn combining_class code = if code < 768 then 0 else run_value CombiningRuns 8 code
 
 /// Appends the full canonical (or, when `compatible`, compatibility) decomposition of `code`.

@@ -12,6 +12,8 @@ pub(crate) mod common;
 mod compound_assignment;
 #[path = "computations.rs"]
 mod computations;
+#[path = "const_eval.rs"]
+mod const_eval;
 #[path = "const_fuzz.rs"]
 mod const_fuzz;
 #[path = "constants.rs"]

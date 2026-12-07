@@ -851,26 +851,26 @@ const Greeting: string = "hello"
 const Table: [i64] = [20, 22]
 ```
 
-定数の初期化式には、リテラル値（UTF-16／UTF-8 文字列および文字を含む）、配列、タプル、レコード、他の定数への参照とそのフィールド・添字参照、共有スライス読み取り（`ref xs[a..<b]`・`deref (ref xs[a..<b])`・`String.slice`／`String.sub`・`Utf8String.slice`／`Utf8String.sub`）、単項・二項の基本演算子（文字列連結 `+` およびパイプライン演算子 `|>` を含む）、`if` 条件式、数値型キャスト、`FixedArray.init`、`Int` モジュールの純粋関数群（`not` を含む）、および `const def` 関数の呼び出し（後述。引数に union の case を書けます）が使用可能です。
+定数の初期化式には、リテラル値（UTF-16／UTF-8 文字列および文字を含む）、配列、タプル、レコード、他の定数への参照とそのフィールド・添字参照、共有スライス読み取り（`ref xs[a..<b]`・`deref (ref xs[a..<b])`・`String.slice`／`String.sub`・`Utf8String.slice`／`Utf8String.sub`）、単項・二項の基本演算子（文字列連結 `+` およびパイプライン演算子 `|>` を含む）、`if` 条件式、数値型キャスト、`FixedArray.init`、`Int` モジュールの純粋関数群（`not` を含む）、`String`／`Utf8String`／`Char`／`Utf8Char` の純粋読み取り・変換関数、`Unicode` モジュールの純粋分類・テーブル参照関数、および `const def` 関数の呼び出し（後述。引数に union の case を書けます）が使用可能です。
 条件分岐はコンパイル時に両分岐が静的型検査を受け、`if`、`&&`、`||` の実際の評価処理においては選択された側の式のみが評価されます。整数演算はビット幅に応じて厳密に折り返し処理され、ビットシフト量はビット幅に合わせてマスクされます。
 整数のゼロ除算、`MIN / -1` によるオーバーフロー、定数同士の循環参照、および未対応の式が出現した場合は `E1026` エラーとなります。binary 浮動小数点は各ビット幅の最近接偶数丸め規則に従ってコンパイル時に正確に計算され、NaN、符号付きゼロ、非正規化数（subnormal）の意味論が忠実に保持されます。`f16` と `f128` の `+ - * /` が NaN を返すときは、同梱の整数ベース実装（`tz_soft_op`）と同じ規則の NaN（`+`・`-` は左辺の符号、`*`・`/` は両辺の符号の排他的論理和、ペイロードなし）で、実行時と符号まで一致します。`f32` と `f64` の NaN の符号は実行時には機械の命令が決めるので、定数は NaN であることだけを決めています。
 浮動小数点数から整数へのキャストは、実行時と完全に同一のゼロ方向切り捨て、飽和演算、および NaN から 0 への変換が行われます。
 decimal 型については、リテラル、符号反転、および同一型間の恒等キャストのみが許可され、四則演算、比較演算、および他形式との相互キャストはコンパイル時評価では拒否されます。
-許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。
+許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。また、トップレベル `const` の最終型に `Vec<T>` を含めることはできません（`const def` 内で `Vec.to_array` により不変配列 `[T]` へ凍結して返却します）。
 
 定数を値として使う箇所（`let t = Table`、値の引数、`Greeting + Greeting` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `Greeting + Greeting` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
 `String.length (&Greeting)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、平たいデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = Greeting` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
 
 #### 読み取り専用の静的データ
 
-値が「平たいデータ」だけでできた定数は、バイナリに読み取り専用の 1 つの実体（静的データ）として置かれます。読むだけの使い方と `ref` での借用は、定数を作り直さずにその実体を直接指します。
+値が「Copy な静的対象データ」だけでできた定数は、バイナリに読み取り専用の 1 つの実体（`.rodata` 静的データ）として置かれます。読むだけの使い方と `ref` での借用は、定数を作り直さずにその実体を直接指します。
 
-- **平たいデータの型:** 整数、`f16`〜`f128` と decimal を含む浮動小数点、`bool`、`char`、`utf8char`、`unit`、それらだけからなるタプルとレコード（利用者の `Drop` を持たないもの）、固定長配列 `[T; N]`、`payload` がない case か、すべての case が同じ型の payload を持つ union です。定数の値が配列 `[T]` のときだけ、その要素にも同じ型を使えます（配列の配列は対象外）。`string`・`utf8string`・リスト・`Vec` を含む定数は対象外で、従来どおり値として展開します。
-- **静的データを指す使い方:** `ref C`・`&C`、`ref` 引数へ渡す `C`（`Array.length C` など）、文字列補間の穴、添字 `C[i]`、`C.length`、フィールド `C.field`、スライス `ref C[a..b]`、固定長配列の定数を `ref [T]` 引数へ渡す `Array.sum Grid`、配列の定数を回す `for x in C` です。
-- **値のままの使い方:** `let t = C`、`C` を値の引数や戻り値にする、`match C`、`C == D` は、これまでどおり評価済みの値の複製です。複製は独立した所有値で、静的データに触れません。
+- **静的対象データの型:** 整数、`f16`〜`f128` と decimal を含む浮動小数点、`bool`、`char`、`utf8char`、`unit`、不変配列 `[T]`（ネスト配列 `[[T]]` を含む）、およびそれらだけからなるタプル・レコード（利用者の `Drop` や非 Copy 制約を持たないもの）・固定長配列 `[T; N]`・単一ペイロード型または列挙型／負長ニッチ表現の union（`Maybe<[T]>` 等）です。オートマトン構造体のように `[T]` フィールドを複数含むレコードも静的データとして昇格します。非 Copy である `string`・`utf8string`・リスト・`Vec` を含む定数は対象外で、従来どおり値として展開します。
+- **静的データを指す使い方:** `ref C`・`&C`、`ref C.field`・`ref C[i]`、`ref` 引数へ渡す `C` や `C.field`（`Array.length C`、`Array.sum C.table` など）、文字列補間の穴、添字 `C[i]`・`C.field[i]`、`C.length`、フィールド `C.field`、スライス `ref C[a..b]`、固定長配列の定数を `ref [T]` 引数へ渡す `Array.sum Grid`、配列の定数を回す `for x in C` です。
+- **値のままの使い方:** `let t = C`、`C` を値の引数や戻り値にする、`match C`、`C == D` は、これまでどおり評価済みの値の複製です。また、`let copy = deref (ref C)` や `let t = C.table` のように静的データから所有値を複製する場合は、`clone_value` が新しいヒープ領域へ複製するため、スコープ終了時の解放（`@tz.free`）が `.rodata` 領域へ到達することはありません。
 - **借用の寿命:** 静的データへの借用は実行全体で有効です。関数の戻り値にする、`ref` フィールドを持つレコードへ格納する、ほかの関数へ渡す、クロージャーの本体で名前から読む、といった使い方が `E1013` にならず、借用どうしや書き込みと衝突しません。静的データは `ref mut` で借用できず（`E1013`）、move も書き込みもできません。`Routine.scope`・`Parallel.*` の結果が借用を持つこと、tzroutine が借用を持つ変数を捕捉すること（`E1013`）は変わりません。静的データの借用は region の検査を受けませんが、`'static` のような名前付きの region や lifetime の記法は追加していません。
-- **上限:** 静的データはプログラム全体で合計 4 MiB（4,194,304 バイト）までです。超えると、超えた定数の宣言を指して `E1026` になり、複製へ黙って戻ることはありません。評価前の定数の値は従来の予算（1,048,576 ノード）に数えます。
-- **生成物:** 値は `@tz.static.<N>` の `private unnamed_addr constant` で、配列は要素を `@tz.static.<N>.data`（`align 16`）に置いて、`{ ptr, i64 }` の借用がそれを指します。`N` は定数の宣言の番号で、定数ごとに 1 つ、使われたときだけ定義します。静的データは実行時の確保を必要とせず、ネイティブと WASM のどちらでも、読み取り専用のデータとして置かれます。WASM では線形メモリのデータ領域に入るので、ヒープに使える範囲（`__heap_base` から 16 MiB の番地まで）をその分だけ狭めます（`--wasm-max-memory` が小さすぎると、wasm-ld がリンクで失敗します）。import は増えず、threads でもワーカーが同じ読み取り専用のデータを読みます。静的データを使わないプログラムの IR は変わりません。
+- **上限:** 静的データは入れ子配列の要素バッファも含めプログラム全体で合計 4 MiB（4,194,304 バイト）までです。超えると、超えた定数の宣言を指して `E1026` になり、複製へ黙って戻ることはありません。評価前の定数の値は従来の予算（1,048,576 ノード）に数えます。
+- **生成物:** 値は `@tz.static.<N>` の `private unnamed_addr constant` で、トップレベル配列は要素を `@tz.static.<N>.data`（`align 16`）に置き、レコード・タプル・ネスト配列・`Maybe<[T]>` の内部にある非空 `[T]` は `@tz.static.<N>.sub.<K>.data`（`align 16`）へ出力し、`%tz.array { ptr, i64 }` ヘッダで参照します（空配列は `zeroinitializer`、`Maybe.None` は `{ ptr null, i64 -1 }`）。`N` は到達順の連番で、定数ごとに 1 つ、使われたときだけ定義します。静的データは実行時の確保（`@tz.alloc`）を必要とせず、ネイティブと WASM のどちらでも読み取り専用データ（`.rodata`）として配置されます。WASM では線形メモリのデータ領域に入るので、ヒープに使える範囲（`__heap_base` から 16 MiB の番地まで）をその分だけ狭めます（`--wasm-max-memory` が小さすぎると、wasm-ld がリンクで失敗します）。import は増えず、threads や複数 `tzroutine` からロックなしで同時に読み取り・安全に複製できます。静的データを使わないプログラムの IR は変わりません。
 定数間の依存参照のネスト深度は最大 128、1 つの定数の探索範囲は最大 1024 件、定数の評価は全体で最大 1,048,576 ノード（評価する式と値の複製ごとに数える）に制限されており、値として使う箇所への展開も 1 つの関数につき最大 1,048,576 ノードです。これらを超過した場合はコンパイラ上限を示す `E1026` エラーとなります。展開の上限は関数ごとに数えるので、大きな値を多くの関数が値として使うと、全体のメモリは関数の数に比例して増えます（静的データの読み出しと借用は複製しないので、この上限に数えません）。
 
 #### コンパイル時に評価する関数（`const def`）
@@ -899,11 +899,11 @@ const CrcTable: [i32u] = crc_table()
 
 | 分類 | 使えるもの | 使えないもの（`E1026`） |
 | --- | --- | --- |
-| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、共有スライス読み取り `ref xs[a..<b]`（`deref` による複製・添字・長さ・`for` 反復を含む）、他の定数への参照 | リスト `[\|..\|]`、`Vec`、共有スライス以外の `ref`・`&` 束縛、`ref mut`・`&mut` の排他借用・排他スライス、文字列補間 |
+| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、局所 `Vec<T>`（`const def` 実行フレーム内でのみ保持でき、`Vec.to_array` で凍結してから返却する）、共有スライス読み取り `ref xs[a..<b]`（`deref` による複製・添字・長さ・`for` 反復を含む）、他の定数への参照 | リスト `[\|..\|]`、共有スライスおよび許可された読み取り／局所 `Vec` 更新引数以外の `ref`・`&`・`ref mut`・`&mut` 束縛、排他スライス、文字列補間 |
 | 演算 | 算術（文字列連結 `+` を含む）、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、パイプライン演算子 `\|>`、数値型の `as`、文字列の `.length`・添字（UTF-16 コード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`@checked`、`try` |
-| 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` を根とする配列・固定長配列要素／レコードフィールドへの代入・複合代入（edition 2027 以降：`arr[i] = v`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
-| 配列 | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数） | 上記以外のラムダ、関数値、部分適用 |
-| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String.slice`／`String.sub`、`Utf8String.slice`／`Utf8String.sub`（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`String.length`、`to_string` など）、型クラスメソッド、`extern` |
+| 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` を根とする配列・固定長配列・`Vec` 要素／レコードフィールドへの代入・複合代入（edition 2027 以降：`arr[i] = v`、`v[i] = x`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・`Vec`・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
+| 配列・`Vec` | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数）、局所 `Vec` 操作（`Vec.empty`、`Vec.with_capacity`、`Vec.of_array`、`Vec.to_array`、`Vec.length`、`Vec.capacity`、`Vec.is_empty`、`Vec.push`／`Vec.push_mut`／`Vec.push_owned`、`Vec.pop`、`Vec.clear`、`Vec.truncate`、`Vec.reserve`、`Vec.set`、`Vec.swap`、`Vec.get`、`Vec.clone` 等） | 上記以外のラムダ、関数値、部分適用、`Vec` を `const`／`const def` の引数や最終結果として露出すること |
+| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String`／`Utf8String` の読み取り・変換関数（`length`・`slice`・`sub`・`decode_at`・`char_count`・`chars`・`to_code_units`・`from_code_units`・`to_bytes`・`as_bytes`・`from_bytes`・`from_slice`・`is_valid`・`compare`・`from_utf8`・`from_string`・`is_well_formed`・`to_well_formed`・`clone`）、`Char`／`Utf8Char` 変換・ASCII 判定、`Unicode` の純粋分類・テーブル参照（`version`・`category`・`is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`・`simple_case_folding`・`property_ranges`）（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`to_string` など）、型クラスメソッド、`extern` |
 
 ループの変数、`match` の束縛、再代入および局所 `let mut` 要素・フィールド更新の意味は実行時と同じです（別のローカル束縛が保持する配列やレコードは値意味論を保ち、更新の影響を受けません）。評価順序も実行時と同じで、引数は左から右、`e |> f a` は `e` の後に `a`、要素代入 `p[i] = v` は右辺 `v` の後に場所・添字、複合代入 `p[i] += v` は場所・添字を 1 回評価してから右辺 `v` を評価、`&&`・`||` は短絡、`if` は選んだ枝だけ、範囲は start・step・finish を一度ずつ、配列の `for` は添字の昇順、`match` は arm の順（ガードが偽なら次の arm）です。
 
@@ -921,9 +921,12 @@ const CrcTable: [i32u] = crc_table()
 | 範囲外・負の添字またはスライス境界 | `const evaluation trapped: index out of bounds` |
 | 範囲の step が 0 | `const evaluation trapped: range step is zero` |
 | `new [T](n, f)` の `n` が負 | `const evaluation trapped: negative array length` |
+| `Vec.with_capacity n` の `n` が負 | `const evaluation trapped: negative Vec capacity` |
+| `Utf8String.decode_at` のオフセットが文字境界外 | `const evaluation trapped: invalid UTF-8 character boundary` |
+| `Utf8Char.of_u32_unchecked` の不正なスカラー値 | `const evaluation trapped: invalid Unicode scalar value` |
 | どの arm にも一致しない（`for` の分解パターンなど） | `const evaluation trapped: no pattern matched` |
 
-資源上限は、評価全体で 1 つの予算（1,048,576。評価する式 1 個と、値 1 個の複製ごとにその値のノード数を引きます）、`const def` の呼び出しの深さ 128、値の入れ子 128、配列の長さは残りの予算以下です。評価器は Rust の再帰を使わないので、再帰の深さでコンパイラの stack を使い切ることはありません。超過は `E1026`（`compiler limit` または `128 nested const def calls`）です。予算はプログラム全体の全定数で共有するので、大きな表の後に宣言した定数で超過することがあります。
+資源上限は、評価全体で 1 つの予算（1,048,576。評価する式 1 個と、値 1 個の複製ごとにその値のノード数を引きます）、`const def` の呼び出しの深さ 128、値の入れ子 128、配列の長さは残りの予算以下、さらに 1 回の定数評価における局所 `Vec` の仮想確保総バイト数は 16 MiB（16,777,216 バイト）・単一 `Vec` の要素数／容量上限は 262,144 要素です。評価器は Rust の再帰を使わないので、再帰の深さでコンパイラの stack を使い切ることはありません。超過は `E1026`（`compiler limit` または `128 nested const def calls`）です。予算はプログラム全体の全定数で共有するので、大きな表の後に宣言した定数で超過することがあります。
 
 | コード | 条件 |
 | --- | --- |

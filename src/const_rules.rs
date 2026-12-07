@@ -5,13 +5,21 @@
 
 use super::*;
 
-/// Whether the compile-time evaluator builds values of `ty`: plain data held in a literal tree.
+/// Whether the compile-time evaluator builds values of `ty` as final constants or `const def`
+/// signature parameters/results: plain data held in a literal tree.
 /// A record or union with a user `Drop` instance is out, because the evaluator never runs drops.
 pub(super) fn value_type(ty: &Type, types: &TypeContext<'_>) -> bool {
-    types.stored_all(ty, |ty| value_part(ty, types))
+    types.stored_all(ty, |ty| value_part(ty, types, false))
 }
 
-fn value_part(ty: &Type, types: &TypeContext<'_>) -> bool {
+/// Whether an intermediate expression inside a `const def` body may have type `ty`:
+/// everything allowed by [`value_type`], plus local mutable `Vec<T>` buffers (D26) that must be
+/// frozen (e.g. via `Vec.to_array`) before returning from the `const def` or `const`.
+pub(super) fn body_value_type(ty: &Type, types: &TypeContext<'_>) -> bool {
+    types.stored_all(ty, |ty| value_part(ty, types, true))
+}
+
+fn value_part(ty: &Type, types: &TypeContext<'_>, allow_vec: bool) -> bool {
     match ty {
         Type::Integer(..)
         | Type::Binary(_)
@@ -25,6 +33,7 @@ fn value_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         | Type::Utf8String
         | Type::Array(_)
         | Type::Tuple(_) => true,
+        Type::Vec(_) => allow_vec,
         Type::FixedArray(_, length) => matches!(**length, Type::Length(_)),
         Type::FixedPoint(_, scale) => matches!(**scale, Type::Length(_)),
         Type::Record(id, _) => !types.records[*id].user_drop && !types.records[*id].opaque(),
@@ -33,7 +42,6 @@ fn value_part(ty: &Type, types: &TypeContext<'_>) -> bool {
         Type::Simd(_)
         // Collections of other shapes, handles, and values with behavior have no literal form.
         | Type::List(_)
-        | Type::Vec(_)
         | Type::Once(_)
         | Type::Handle(..)
         | Type::FnPtr(_)
@@ -86,32 +94,66 @@ pub(in super::super) fn check_signature(
 
 /// The part of an expression that decides how its children are judged.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Position {
+pub(super) enum Position {
     /// A value that the evaluator computes.
     Value,
-    /// The base of a field, element, length, or tag read: a borrow of a place is read through.
+    /// The base of a field, element, length, tag, or borrowed read: a shared borrow of a place is read through.
     Place,
+    /// An exclusive borrow (`ref mut <local-place>`) passed to a local mutating `Vec` builtin.
+    MutPlace,
     /// The right-hand side of `left |> right`, which supplies one final argument to `right`.
     PipeCallee,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConstStdStringOp {
+pub(super) enum ConstStdOp {
+    StringLength,
     StringSlice,
     StringSub,
+    StringDecodeAt,
+    StringCharCount,
+    StringChars,
+    Utf8StringLength,
     Utf8StringSlice,
     Utf8StringSub,
+    Utf8StringCharCount,
+    Utf8StringChars,
+    UnicodePropertyRanges,
 }
 
-pub(super) fn const_std_string_op(function: &CheckedFunction) -> Option<ConstStdStringOp> {
+impl ConstStdOp {
+    pub(super) fn arity(self) -> usize {
+        match self {
+            Self::StringLength
+            | Self::StringCharCount
+            | Self::StringChars
+            | Self::Utf8StringLength
+            | Self::Utf8StringCharCount
+            | Self::Utf8StringChars
+            | Self::UnicodePropertyRanges => 1,
+            Self::StringDecodeAt => 2,
+            Self::StringSlice | Self::StringSub | Self::Utf8StringSlice | Self::Utf8StringSub => 3,
+        }
+    }
+}
+
+pub(super) fn const_std_op(function: &CheckedFunction) -> Option<ConstStdOp> {
     if function.origin.module != ModuleOrigin::Std {
         return None;
     }
     match (function.module.as_str(), function.name.as_str()) {
-        ("String", "slice") => Some(ConstStdStringOp::StringSlice),
-        ("String", "sub") => Some(ConstStdStringOp::StringSub),
-        ("Utf8String", "slice") => Some(ConstStdStringOp::Utf8StringSlice),
-        ("Utf8String", "sub") => Some(ConstStdStringOp::Utf8StringSub),
+        ("String", "length") => Some(ConstStdOp::StringLength),
+        ("String", "slice") => Some(ConstStdOp::StringSlice),
+        ("String", "sub") => Some(ConstStdOp::StringSub),
+        ("String", "decode_at") => Some(ConstStdOp::StringDecodeAt),
+        ("String", "char_count") => Some(ConstStdOp::StringCharCount),
+        ("String", "chars") => Some(ConstStdOp::StringChars),
+        ("Utf8String", "length") => Some(ConstStdOp::Utf8StringLength),
+        ("Utf8String", "slice") => Some(ConstStdOp::Utf8StringSlice),
+        ("Utf8String", "sub") => Some(ConstStdOp::Utf8StringSub),
+        ("Utf8String", "char_count") => Some(ConstStdOp::Utf8StringCharCount),
+        ("Utf8String", "chars") => Some(ConstStdOp::Utf8StringChars),
+        ("Unicode", "property_ranges") => Some(ConstStdOp::UnicodePropertyRanges),
         _ => None,
     }
 }
@@ -159,6 +201,91 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::IntCheckedLcm
             | Builtin::IntDivFloor
             | Builtin::IntRemFloor
+            // D26: character, string, Unicode table, and local Vec builtins.
+            | Builtin::CharToU16
+            | Builtin::CharOfU16
+            | Builtin::Utf8CharToU32
+            | Builtin::Utf8CharOfU32
+            | Builtin::Utf8CharOfU32Unchecked
+            | Builtin::CloneString
+            | Builtin::CloneUtf8String
+            | Builtin::StringFromUtf8
+            | Builtin::Utf8StringFromString
+            | Builtin::StringIsWellFormed
+            | Builtin::StringToWellFormed
+            | Builtin::StringToCodeUnits
+            | Builtin::StringFromCodeUnits
+            | Builtin::StringCompare
+            | Builtin::Utf8StringToBytes
+            | Builtin::Utf8StringFromBytes
+            | Builtin::Utf8StringAsBytes
+            | Builtin::Utf8StringIsValid
+            | Builtin::Utf8StringFromSlice
+            | Builtin::Utf8StringFromValidSlice
+            | Builtin::Utf8StringFromValidBytes
+            | Builtin::Utf8StringDecodeAt
+            | Builtin::Utf8StringCompare
+            | Builtin::UnicodeTableLength
+            | Builtin::UnicodeTableEntry
+            | Builtin::VecEmpty
+            | Builtin::VecWithCapacity
+            | Builtin::VecLength
+            | Builtin::VecCapacity
+            | Builtin::VecIsEmpty
+            | Builtin::VecPush
+            | Builtin::VecPushMut
+            | Builtin::VecPop
+            | Builtin::VecReserve
+            | Builtin::VecTruncate
+            | Builtin::VecClear
+            | Builtin::VecSet
+            | Builtin::VecSwap
+            | Builtin::VecGet
+            | Builtin::VecClone
+            | Builtin::VecOfArray
+            | Builtin::VecToArray
+            | Builtin::VecSetCapacity
+            | Builtin::VecInsert
+            | Builtin::VecSplice
+            | Builtin::VecExtendSlice
+            | Builtin::VecInsertSlice
+            | Builtin::VecAsSlice
+    )
+}
+
+pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
+    use Builtin::*;
+    match (builtin, index) {
+        (VecPushMut, 1) | (VecExtendSlice, 1) | (VecInsertSlice, 2) => Position::MutPlace,
+        (
+            VecLength | VecCapacity | VecIsEmpty | VecClone | VecAsSlice | VecExtendSlice
+            | CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
+            | StringIsWellFormed | StringToWellFormed | Utf8StringAsBytes | Utf8StringIsValid
+            | Utf8StringFromSlice | StringCompare | Utf8StringCompare,
+            0,
+        )
+        | (VecGet | VecInsertSlice | Utf8StringDecodeAt | StringCompare | Utf8StringCompare, 1)
+        | (Utf8StringFromValidSlice, 2) => Position::Place,
+        _ => Position::Value,
+    }
+}
+
+pub(super) fn is_mutating_vec_builtin(builtin: Builtin) -> bool {
+    matches!(
+        builtin,
+        Builtin::VecPushMut | Builtin::VecExtendSlice | Builtin::VecInsertSlice
+    )
+}
+
+pub(super) fn is_borrowed_vec_read_builtin(builtin: Builtin) -> bool {
+    matches!(
+        builtin,
+        Builtin::VecLength
+            | Builtin::VecCapacity
+            | Builtin::VecIsEmpty
+            | Builtin::VecGet
+            | Builtin::VecClone
+            | Builtin::VecAsSlice
     )
 }
 
@@ -225,7 +352,8 @@ fn validate_initializer<'a>(
         K::Function(FunctionRef::Builtin(instance))
             if is_const_builtin(instance.builtin)
                 && instance.builtin != Builtin::FixedArrayInit
-                && instance.builtin.scheme().parameters.len() == 1 => {}
+                && instance.builtin.scheme().parameters.len() == 1
+                && builtin_arg_position(instance.builtin, 0) == Position::Value => {}
         K::Function(FunctionRef::User(callee)) if !constants.contains(callee) => {
             return Err(if const_functions.contains(callee) {
                 partial(initializer.span)
@@ -259,14 +387,78 @@ fn is_fixed_array_init_callee(expression: &TypedExpr) -> bool {
     )
 }
 
-fn pipe_takes_borrowed_text(right: &TypedExpr, functions: &[CheckedFunction]) -> bool {
-    if let TypedExprKind::Call(callee, pre_args) = &right.kind
-        && pre_args.len() == 2
-        && let TypedExprKind::Function(FunctionRef::User(callee_id)) = callee.kind
-    {
-        return const_std_string_op(&functions[callee_id]).is_some();
+fn pipe_left_position(right: &TypedExpr, functions: &[CheckedFunction]) -> Position {
+    use TypedExprKind as K;
+    match &right.kind {
+        K::Function(FunctionRef::User(callee_id)) => {
+            if let Some(op) = const_std_op(&functions[*callee_id])
+                && op.arity() == 1
+            {
+                return Position::Place;
+            }
+        }
+        K::Function(FunctionRef::Builtin(instance)) => {
+            if is_const_builtin(instance.builtin) && instance.builtin.scheme().parameters.len() == 1
+            {
+                return builtin_arg_position(instance.builtin, 0);
+            }
+        }
+        K::Call(callee, pre_args) => match &callee.kind {
+            K::Function(FunctionRef::User(callee_id))
+                if const_std_op(&functions[*callee_id])
+                    .is_some_and(|op| pre_args.len() + 1 == op.arity()) =>
+            {
+                return Position::Place;
+            }
+            K::Function(FunctionRef::Builtin(instance))
+                if is_const_builtin(instance.builtin)
+                    && pre_args.len() + 1 == instance.builtin.scheme().parameters.len() =>
+            {
+                return builtin_arg_position(instance.builtin, pre_args.len());
+            }
+            _ => {}
+        },
+        _ => {}
     }
-    false
+    Position::Value
+}
+
+fn validate_local_place_chain<'a>(
+    target: &'a TypedExpr,
+    pending: &mut Vec<(&'a TypedExpr, Position)>,
+) -> Result<(), Diagnostic> {
+    use TypedExprKind as K;
+    let mut current = target;
+    let mut indices = Vec::new();
+    loop {
+        match &current.kind {
+            K::Local(_) => break,
+            K::Field(base, _) if matches!(base.ty, Type::Record(..) | Type::Tuple(_)) => {
+                current = base;
+            }
+            K::Index(base, index)
+                if matches!(
+                    base.ty,
+                    Type::Array(_) | Type::FixedArray(..) | Type::Vec(_)
+                ) =>
+            {
+                indices.push(index.as_ref());
+                current = base;
+            }
+            _ => {
+                return Err(failure(
+                    DiagnosticKind::ConstAssignmentTarget,
+                    target.span,
+                    "a const def assigns only to a 'let mut' variable or its fields and elements",
+                ));
+            }
+        }
+    }
+    for index in indices {
+        pending.push((index, Position::Value));
+    }
+    pending.push((current, Position::Value));
+    Ok(())
 }
 
 /// Checks the body of the `const def` `id` before anything is evaluated, so that a function that
@@ -299,6 +491,17 @@ pub(super) fn validate_expr(
     let mut pending = vec![(root, Position::Value)];
     while let Some((expression, position)) = pending.pop() {
         let span = expression.span;
+        if position == Position::MutPlace {
+            if let K::Borrow(place, true) = &expression.kind {
+                validate_local_place_chain(place, &mut pending)?;
+                continue;
+            }
+            return Err(failure(
+                DiagnosticKind::ConstAssignmentTarget,
+                span,
+                "a const def mutates only a 'let mut' variable or its fields and elements",
+            ));
+        }
         if position == Position::PipeCallee {
             match &expression.kind {
                 K::CaseConstructor { .. } => {}
@@ -310,9 +513,12 @@ pub(super) fn validate_expr(
                     }
                 }
                 K::Function(FunctionRef::User(callee_id))
-                    if const_std_string_op(&functions[*callee_id]).is_some() =>
+                    if const_std_op(&functions[*callee_id]).is_some() =>
                 {
-                    return Err(partial(span));
+                    let op = const_std_op(&functions[*callee_id]).unwrap();
+                    if op.arity() != 1 {
+                        return Err(partial(span));
+                    }
                 }
                 K::Function(FunctionRef::User(callee_id)) | K::GenericFunction(callee_id, _) => {
                     return Err(not_const_def(span, &functions[*callee_id].name));
@@ -337,9 +543,10 @@ pub(super) fn validate_expr(
                         }
                     }
                     K::Function(FunctionRef::User(callee_id))
-                        if const_std_string_op(&functions[*callee_id]).is_some() =>
+                        if const_std_op(&functions[*callee_id]).is_some() =>
                     {
-                        if pre_args.len() + 1 != 3 {
+                        let op = const_std_op(&functions[*callee_id]).unwrap();
+                        if pre_args.len() + 1 != op.arity() {
                             return Err(partial(span));
                         }
                         for argument in pre_args.iter().rev() {
@@ -359,9 +566,16 @@ pub(super) fn validate_expr(
                         {
                             return Err(partial(span));
                         }
-                        for argument in pre_args.iter().rev() {
-                            pending.push((argument, Position::Value));
+                        for (index, argument) in pre_args.iter().enumerate().rev() {
+                            pending.push((argument, builtin_arg_position(instance.builtin, index)));
                         }
+                    }
+                    K::Method(..) => {
+                        return Err(failure(
+                            DiagnosticKind::ConstCalleeNotConst,
+                            span,
+                            "a type class method is not a const def; compute the value at runtime",
+                        ));
                     }
                     _ => {
                         return Err(failure(
@@ -371,6 +585,13 @@ pub(super) fn validate_expr(
                         ));
                     }
                 },
+                K::Method(..) => {
+                    return Err(failure(
+                        DiagnosticKind::ConstCalleeNotConst,
+                        span,
+                        "a type class method is not a const def; compute the value at runtime",
+                    ));
+                }
                 _ => {
                     return Err(failure(
                         DiagnosticKind::ConstCalleeNotConst,
@@ -487,11 +708,7 @@ pub(super) fn validate_expr(
                         &mut pending,
                     )?;
                 } else {
-                    let left_pos = if pipe_takes_borrowed_text(right, functions) {
-                        Position::Place
-                    } else {
-                        Position::Value
-                    };
+                    let left_pos = pipe_left_position(right, functions);
                     pending.push((right, Position::PipeCallee));
                     pending.push((left, left_pos));
                 }
@@ -544,47 +761,22 @@ pub(super) fn validate_expr(
                 }
             }
             K::ForEach { source, body, .. } => {
-                if !matches!(source.ty, Type::Array(_) | Type::String | Type::Utf8String) {
+                if !matches!(
+                    source.ty,
+                    Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String
+                ) {
                     return Err(failure(
                         DiagnosticKind::ConstForLoopForm,
                         source.span,
-                        "a for loop in a const def enumerates an array, a string, or a utf8string, or counts a range; move other loops to a runtime def",
+                        "a for loop in a const def enumerates an array, a Vec, a string, or a utf8string, or counts a range; move other loops to a runtime def",
                     ));
                 }
                 pending.push((body, Position::Value));
                 pending.push((source, Position::Value));
             }
             K::Assign(target, value) => {
-                let mut current = target.as_ref();
-                let mut indices = Vec::new();
-                loop {
-                    match &current.kind {
-                        K::Local(_) => break,
-                        K::Field(base, _)
-                            if matches!(base.ty, Type::Record(..) | Type::Tuple(_)) =>
-                        {
-                            current = base;
-                        }
-                        K::Index(base, index)
-                            if matches!(base.ty, Type::Array(_) | Type::FixedArray(..)) =>
-                        {
-                            indices.push(index.as_ref());
-                            current = base;
-                        }
-                        _ => {
-                            return Err(failure(
-                                DiagnosticKind::ConstAssignmentTarget,
-                                target.span,
-                                "a const def assigns only to a 'let mut' variable or its fields and elements",
-                            ));
-                        }
-                    }
-                }
                 pending.push((value, Position::Value));
-                for index in indices {
-                    pending.push((index, Position::Value));
-                }
-                pending.push((current, Position::Value));
+                validate_local_place_chain(target, &mut pending)?;
             }
             K::NewArray(length, initializer) => {
                 validate_initializer(
@@ -610,14 +802,17 @@ pub(super) fn validate_expr(
                     }
                 }
                 K::Function(FunctionRef::User(callee_id))
-                    if const_std_string_op(&functions[*callee_id]).is_some() =>
+                    if const_std_op(&functions[*callee_id]).is_some() =>
                 {
-                    if arguments.len() != 3 {
+                    let op = const_std_op(&functions[*callee_id]).unwrap();
+                    if arguments.len() != op.arity() {
                         return Err(partial(span));
                     }
-                    pending.push((&arguments[2], Position::Place));
-                    pending.push((&arguments[1], Position::Value));
-                    pending.push((&arguments[0], Position::Value));
+                    let last = arguments.len() - 1;
+                    pending.push((&arguments[last], Position::Place));
+                    for argument in arguments[..last].iter().rev() {
+                        pending.push((argument, Position::Value));
+                    }
                 }
                 K::Function(FunctionRef::User(callee_id)) | K::GenericFunction(callee_id, _) => {
                     return Err(not_const_def(span, &functions[*callee_id].name));
@@ -638,14 +833,25 @@ pub(super) fn validate_expr(
                             const_functions,
                             &mut pending,
                         )?;
+                    } else if instance.builtin == Builtin::VecEmpty {
+                        if !arguments.is_empty() {
+                            return Err(partial(span));
+                        }
                     } else {
                         if arguments.len() != instance.builtin.scheme().parameters.len() {
                             return Err(partial(span));
                         }
-                        for argument in arguments.iter().rev() {
-                            pending.push((argument, Position::Value));
+                        for (index, argument) in arguments.iter().enumerate().rev() {
+                            pending.push((argument, builtin_arg_position(instance.builtin, index)));
                         }
                     }
+                }
+                K::Method(..) => {
+                    return Err(failure(
+                        DiagnosticKind::ConstCalleeNotConst,
+                        span,
+                        "a type class method is not a const def; compute the value at runtime",
+                    ));
                 }
                 _ => {
                     return Err(failure(
@@ -700,8 +906,9 @@ pub(super) fn validate_expr(
             | K::DynDispatch { .. }
             | K::Static(_) => return Err(rejected(span)),
         }
-        // What every accepted expression yields is plain data. A borrow of a place or a shared
-        // slice is read through, so its reference type is not a standalone value.
+        // What every accepted expression yields is plain data or a local `Vec<T>` (which must be
+        // frozen before returning from the `const def`). A borrow of a place or a shared slice is
+        // read through, so its reference type is not a standalone value.
         let shared_slice = !expression.ty.is_view()
             && expression
                 .ty
@@ -711,11 +918,14 @@ pub(super) fn validate_expr(
             expression.kind,
             K::Borrow(..) | K::BorrowOperand(_) | K::Dereference(_) | K::ReferenceOperand(_)
         ) || (shared_slice
-            && matches!(expression.kind, K::Slice { .. } | K::Local(_)));
+            && matches!(
+                expression.kind,
+                K::Slice { .. } | K::Local(_) | K::Call(..) | K::Binary(BinaryOp::Pipe, ..)
+            ));
         if !read_through
             && !*cache
                 .entry(&expression.ty)
-                .or_insert_with(|| value_type(&expression.ty, types))
+                .or_insert_with(|| body_value_type(&expression.ty, types))
         {
             return Err(failure(
                 DiagnosticKind::ConstUnbuildableType,

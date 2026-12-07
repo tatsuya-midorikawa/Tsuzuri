@@ -8,6 +8,12 @@
 
 use super::*;
 
+/// Maximum cumulative virtual bytes allocated by local `Vec<T>` buffers during a single `const`
+/// evaluation (D26).
+pub(super) const MAX_CONST_VIRTUAL_BYTES: usize = 16 << 20;
+/// Maximum capacity / element count of a single local `Vec<T>` during `const` evaluation (D26).
+pub(super) const MAX_CONST_VEC_ELEMENTS: usize = 1 << 18;
+
 /// A value of the evaluator: a literal tree of `Int`, `Float`, `String`, `Bool`, `Unit`, `Array`,
 /// `Tuple`, `Record`, and `Construct` nodes, and its measures.
 #[derive(Clone)]
@@ -45,6 +51,118 @@ impl Value {
     }
 }
 
+/// An evaluator-local mutable `Vec<T>` buffer (D26). Never escapes into a final `const` value.
+#[derive(Clone)]
+struct ConstVec {
+    items: Rc<Vec<EvalValue>>,
+    capacity: usize,
+    max_elem_depth: usize,
+    ty: Type,
+}
+
+impl ConstVec {
+    fn element_ty(&self) -> Option<&Type> {
+        match &self.ty {
+            Type::Vec(elem) => Some(elem),
+            _ => None,
+        }
+    }
+
+    fn recompute_depth(&mut self) {
+        self.max_elem_depth = self.items.iter().map(EvalValue::depth).max().unwrap_or(0);
+    }
+}
+
+/// Internal runtime value during `const` / `const def` evaluation: either a frozen plain `Value`
+/// literal tree, a local `Vec<T>`, an aggregate temporarily holding a `Vec<T>`, or `Moved`.
+#[derive(Clone)]
+enum EvalValue {
+    Expr(Box<Value>),
+    Vec(ConstVec),
+    Tuple {
+        items: Vec<EvalValue>,
+        depth: usize,
+    },
+    Record {
+        fields: Vec<(usize, EvalValue)>,
+        depth: usize,
+    },
+    Array {
+        items: Vec<EvalValue>,
+        depth: usize,
+    },
+    Construct {
+        case_id: usize,
+        payload: Option<Box<EvalValue>>,
+        depth: usize,
+    },
+    Moved,
+}
+
+impl EvalValue {
+    fn leaf(kind: TypedExprKind, template: &TypedExpr) -> Self {
+        Self::Expr(Box::new(Value::leaf(kind, template)))
+    }
+
+    fn expr(value: Value) -> Self {
+        Self::Expr(Box::new(value))
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            Self::Expr(v) => v.depth,
+            Self::Vec(cv) => 1 + cv.max_elem_depth,
+            Self::Tuple { depth, .. }
+            | Self::Record { depth, .. }
+            | Self::Array { depth, .. }
+            | Self::Construct { depth, .. } => *depth,
+            Self::Moved => 1,
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::Expr(v) => v.size,
+            Self::Vec(cv) => 1 + cv.items.iter().map(Self::size).sum::<usize>(),
+            Self::Tuple { items, .. } | Self::Array { items, .. } => {
+                1 + items.iter().map(Self::size).sum::<usize>()
+            }
+            Self::Record { fields, .. } => 1 + fields.iter().map(|(_, v)| v.size()).sum::<usize>(),
+            Self::Construct { payload, .. } => 1 + payload.as_deref().map_or(0, Self::size),
+            Self::Moved => 0,
+        }
+    }
+
+    fn relabel(self, template: &TypedExpr) -> Self {
+        match self {
+            Self::Expr(v) => Self::Expr(Box::new((*v).relabel(template))),
+            Self::Vec(mut cv) => {
+                cv.ty = template.ty.clone();
+                Self::Vec(cv)
+            }
+            other => other,
+        }
+    }
+
+    fn as_expr(&self) -> Option<&TypedExpr> {
+        match self {
+            Self::Expr(v) => Some(&v.expr),
+            _ => None,
+        }
+    }
+
+    fn into_frozen(self, span: Span) -> Result<Value, Diagnostic> {
+        match self {
+            Self::Expr(v) => Ok(*v),
+            _ => Err(failure(
+                DiagnosticKind::ConstUnbuildableType,
+                span,
+                "a const value cannot contain a Vec; freeze it with Vec.to_array",
+            )),
+        }
+    }
+}
+
 /// The nodes and the levels of a literal tree.
 fn measure(expression: &TypedExpr) -> (usize, usize) {
     let (mut size, mut depth) = (0, 0);
@@ -57,15 +175,60 @@ fn measure(expression: &TypedExpr) -> (usize, usize) {
     (size, depth)
 }
 
+/// Lazily parsed Unicode 17.0.0 runtime tables from `src/runtime/unicode.ll` (single source of
+/// truth shared with the runtime, D26).
+fn unicode_tables() -> &'static [Vec<i32>] {
+    static TABLES: std::sync::OnceLock<Vec<Vec<i32>>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let ir = include_str!("runtime/unicode.ll");
+        let mut tables: Vec<Vec<i32>> = vec![Vec::new(); 19];
+        let mut expected_lens = [0usize; 19];
+        let mut current: Option<usize> = None;
+        for line in ir.lines() {
+            if let Some(rest) = line.strip_prefix("@tz.unicode.table.") {
+                if let Some((num_str, tail)) = rest.split_once(' ')
+                    && let Ok(id) = num_str.parse::<usize>()
+                    && id < tables.len()
+                {
+                    if let Some((_, bracket)) = tail.split_once('[')
+                        && let Some((len_str, _)) = bracket.split_once(" x ")
+                        && let Ok(cap) = len_str.trim().parse::<usize>()
+                    {
+                        expected_lens[id] = cap;
+                        tables[id].reserve(cap);
+                    }
+                    current = Some(id);
+                }
+                continue;
+            }
+            let Some(id) = current else { continue };
+            if line.trim() == "]" {
+                debug_assert_eq!(tables[id].len(), expected_lens[id], "unicode table {id}");
+                current = None;
+                continue;
+            }
+            for token in line.split(',') {
+                if let Some(num) = token.trim().strip_prefix("i32 ")
+                    && let Ok(v) = num.trim().parse::<i32>()
+                {
+                    tables[id].push(v);
+                }
+            }
+        }
+        tables
+    })
+}
+
 struct Frame {
-    locals: BTreeMap<usize, Value>,
+    locals: BTreeMap<usize, EvalValue>,
     /// The height of the value stack when the call began, without its arguments.
     stack: usize,
+    function_id: Option<usize>,
 }
 
 /// The elements that a `for` loop still enumerates.
 enum Source {
-    Items(std::vec::IntoIter<TypedExpr>),
+    Items(std::vec::IntoIter<EvalValue>),
     Units(std::vec::IntoIter<u16>),
     Bytes(std::vec::IntoIter<u8>),
 }
@@ -112,6 +275,10 @@ enum Task<'a> {
     Assign(usize, &'a TypedExpr),
     /// Stores the value on the stack into a field or element of a local and pushes unit.
     AssignPlace(&'a TypedExpr),
+    /// Mutates a local `Vec` place in place (`Vec.push_mut`, `Vec.__extend_slice`, `Vec.__insert_slice`).
+    MutVecCall(&'a TypedExpr),
+    /// Reads a local `Vec` place in place (`Vec.length`, `Vec.capacity`, `Vec.is_empty`, `Vec.get`, `Vec.clone`, `Vec.__as_slice`).
+    ReadVecPlace(&'a TypedExpr),
     /// Finishes `left |> right` once `left` and any pre-applied arguments of `right` are on the stack.
     FinishPipe(&'a TypedExpr),
     /// Evaluates a shared slice of a local place without cloning the whole container.
@@ -132,6 +299,8 @@ enum Task<'a> {
     WhileTest(&'a TypedExpr),
     RangeStart(&'a TypedExpr),
     EachStart(&'a TypedExpr),
+    /// Starts a `for x in vec` loop by reading the local `Vec` in place without moving it.
+    EachPlaceStart(&'a TypedExpr),
     /// Starts `new [T](n, f)` with the length on the stack.
     FillStart(&'a TypedExpr),
     /// Computes element `next` of `new [T](n, f)` or `FixedArray.init f`; elements so far are above `base`.
@@ -165,6 +334,12 @@ enum Step<'a> {
     Index(&'a TypedExpr),
 }
 
+enum PlaceTarget<'v> {
+    Eval(&'v EvalValue),
+    Expr(&'v TypedExpr),
+    Scalar(u128),
+}
+
 pub(super) struct Machine<'a> {
     pub(super) functions: &'a [CheckedFunction],
     pub(super) constants: &'a BTreeSet<usize>,
@@ -178,8 +353,9 @@ pub(super) struct Machine<'a> {
 struct Run<'a, 'm> {
     machine: &'m mut Machine<'a>,
     tasks: Vec<Task<'a>>,
-    stack: Vec<Value>,
+    stack: Vec<EvalValue>,
     frames: Vec<Frame>,
+    virtual_bytes: usize,
 }
 
 fn trapped(span: Span, message: &str) -> Diagnostic {
@@ -187,6 +363,14 @@ fn trapped(span: Span, message: &str) -> Diagnostic {
         DiagnosticKind::ConstEvaluationTrapped,
         span,
         format!("const evaluation trapped: {message}"),
+    )
+}
+
+fn virtual_limit(span: Span) -> Diagnostic {
+    failure(
+        DiagnosticKind::ConstLimitExceeded,
+        span,
+        "const evaluation exceeds the compiler limit for virtual Vec memory (16 MiB) or element count (262144); reduce the intermediate buffer size",
     )
 }
 
@@ -208,14 +392,18 @@ impl<'a> Machine<'a> {
             frames: vec![Frame {
                 locals: BTreeMap::new(),
                 stack: 0,
+                function_id: None,
             }],
+            virtual_bytes: 0,
         };
         while let Some(task) = run.tasks.pop() {
             run.step(task)?;
         }
         let value = run.stack.pop();
         debug_assert!(run.stack.is_empty() && run.frames.len() == 1);
-        value.ok_or_else(|| unsupported(body.span))
+        value
+            .ok_or_else(|| unsupported(body.span))?
+            .into_frozen(body.span)
     }
 }
 
@@ -230,11 +418,45 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    fn pop(&mut self, span: Span) -> Result<Value, Diagnostic> {
+    fn charge_virtual(
+        &mut self,
+        count: usize,
+        element_ty: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if count > MAX_CONST_VEC_ELEMENTS {
+            return Err(virtual_limit(span));
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let elem_bytes = statics::element_size_bound(element_ty, &self.machine.types);
+        let added = count.saturating_mul(elem_bytes);
+        self.virtual_bytes = self.virtual_bytes.saturating_add(added);
+        if self.virtual_bytes > MAX_CONST_VIRTUAL_BYTES {
+            return Err(virtual_limit(span));
+        }
+        Ok(())
+    }
+
+    fn moved_error(&self, span: Span) -> Diagnostic {
+        if let Some(fn_id) = self.frames.last().and_then(|frame| frame.function_id)
+            && let Err(diag) = check_constant_lambdas_ownership(
+                &[fn_id],
+                self.machine.functions,
+                &self.machine.types,
+            )
+        {
+            return diag;
+        }
+        unsupported(span)
+    }
+
+    fn pop(&mut self, span: Span) -> Result<EvalValue, Diagnostic> {
         self.stack.pop().ok_or_else(|| unsupported(span))
     }
 
-    fn take(&mut self, count: usize) -> Vec<Value> {
+    fn take(&mut self, count: usize) -> Vec<EvalValue> {
         let start = self.stack.len() - count;
         self.stack.split_off(start)
     }
@@ -262,6 +484,8 @@ impl<'a> Run<'a, '_> {
                 Ok(())
             }
             Task::AssignPlace(expression) => self.assign_place(expression),
+            Task::MutVecCall(expression) => self.mut_vec_call(expression),
+            Task::ReadVecPlace(expression) => self.read_vec_place(expression),
             Task::FinishPipe(expression) => self.finish_pipe(expression),
             Task::SlicePlace(expression) => self.slice_place(expression),
             Task::SliceConst(expression, id) => self.slice_const(expression, id),
@@ -282,6 +506,7 @@ impl<'a> Run<'a, '_> {
             Task::WhileTest(expression) => self.while_test(expression),
             Task::RangeStart(expression) => self.range_start(expression),
             Task::EachStart(expression) => self.each_start(expression),
+            Task::EachPlaceStart(expression) => self.each_place_start(expression),
             Task::FillStart(expression) => self.fill_start(expression),
             Task::Fill {
                 expression,
@@ -302,12 +527,13 @@ impl<'a> Run<'a, '_> {
         self.frames.last_mut().expect("the root frame stays")
     }
 
-    fn bind(&mut self, id: usize, value: Value) {
+    fn bind(&mut self, id: usize, value: EvalValue) {
         self.frame().locals.insert(id, value);
     }
 
     fn unit(&mut self, template: &TypedExpr) {
-        self.stack.push(Value::leaf(TypedExprKind::Unit, template));
+        self.stack
+            .push(EvalValue::leaf(TypedExprKind::Unit, template));
     }
 
     #[inline(never)]
@@ -321,7 +547,7 @@ impl<'a> Run<'a, '_> {
         match &expression.kind {
             K::Int(_) | K::Float(_) | K::Rational(_) | K::String(_) | K::Bool(_) | K::Unit => {
                 self.stack
-                    .push(Value::leaf(expression.kind.clone(), expression));
+                    .push(EvalValue::leaf(expression.kind.clone(), expression));
             }
             // A literal whose type inference settled; specialization would write it like this.
             K::GenericInteger(value, negative) => {
@@ -333,7 +559,7 @@ impl<'a> Run<'a, '_> {
                     span,
                     &self.machine.types,
                 )?;
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::GenericFloat(value) => {
                 let kind = if let Some((bits, scale)) = expression.ty.fixed_point_scale() {
@@ -351,18 +577,24 @@ impl<'a> Run<'a, '_> {
                         span,
                     )?)
                 };
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::Local(id) => {
-                let size = self
-                    .frame()
-                    .locals
-                    .get(id)
-                    .map(|value| value.size)
-                    .ok_or_else(|| unsupported(span))?;
-                self.charge(size, span)?;
-                let value = self.frame().locals[id].clone();
-                self.stack.push(value.relabel(expression));
+                let kind_and_size = match self.frame().locals.get(id) {
+                    Some(EvalValue::Expr(v)) => Ok((false, v.size)),
+                    Some(EvalValue::Moved) => Err(self.moved_error(span)),
+                    Some(_) => Ok((true, 0)),
+                    None => Err(unsupported(span)),
+                }?;
+                if kind_and_size.0 {
+                    let slot = self.frame().locals.get_mut(id).expect("local present");
+                    let moved = std::mem::replace(slot, EvalValue::Moved);
+                    self.stack.push(moved.relabel(expression));
+                } else {
+                    self.charge(kind_and_size.1, span)?;
+                    let value = self.frame().locals[id].clone();
+                    self.stack.push(value.relabel(expression));
+                }
             }
             K::Unary(_, operand)
             | K::Cast(operand)
@@ -377,6 +609,53 @@ impl<'a> Run<'a, '_> {
                     && instance.builtin == Builtin::FixedArrayInit
                 {
                     return self.start_fixed_array_init(expression, left);
+                }
+                if let K::Call(callee, pre_args) = &right.kind
+                    && let K::Function(FunctionRef::Builtin(instance)) = &callee.kind
+                    && rules::is_mutating_vec_builtin(instance.builtin)
+                    && let K::Borrow(target_place, true) = &left.kind
+                    && let Some((_, steps)) = Self::assign_steps(target_place)
+                {
+                    self.tasks.push(Task::MutVecCall(expression));
+                    for argument in pre_args.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    return Ok(());
+                }
+                let piped_vec_read = match &right.kind {
+                    K::Function(FunctionRef::Builtin(instance))
+                        if rules::is_borrowed_vec_read_builtin(instance.builtin) =>
+                    {
+                        Some((&[][..], true))
+                    }
+                    K::Call(callee, pre_args) => match &callee.kind {
+                        K::Function(FunctionRef::Builtin(instance))
+                            if rules::is_borrowed_vec_read_builtin(instance.builtin) =>
+                        {
+                            Some((pre_args.as_slice(), true))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((pre_args, _)) = piped_vec_read
+                    && let Some((_, steps, Read::Value)) = Self::place_of(left)
+                {
+                    self.tasks.push(Task::ReadVecPlace(expression));
+                    for argument in pre_args.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    return Ok(());
                 }
                 self.tasks.push(Task::FinishPipe(expression));
                 if let K::Call(_, pre_args) = &right.kind {
@@ -423,8 +702,19 @@ impl<'a> Run<'a, '_> {
                 self.tasks.push(Task::Eval(start));
             }
             K::ForEach { source, .. } => {
-                self.tasks.push(Task::EachStart(expression));
-                self.tasks.push(Task::Eval(source));
+                if matches!(source.ty, Type::Vec(_))
+                    && let Some((_, steps, Read::Value)) = Self::place_of(source)
+                {
+                    self.tasks.push(Task::EachPlaceStart(expression));
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                } else {
+                    self.tasks.push(Task::EachStart(expression));
+                    self.tasks.push(Task::Eval(source));
+                }
             }
             K::Match { value, .. } => {
                 self.tasks.push(Task::Subject(expression));
@@ -465,8 +755,8 @@ impl<'a> Run<'a, '_> {
                     }
                 }
                 K::Function(FunctionRef::User(id))
-                    if rules::const_std_string_op(&self.machine.functions[*id]).is_some()
-                        && arguments.len() == 3 =>
+                    if rules::const_std_op(&self.machine.functions[*id])
+                        .is_some_and(|op| arguments.len() == op.arity()) =>
                 {
                     self.tasks.push(Task::Finish(expression));
                     for argument in arguments.iter().rev() {
@@ -477,6 +767,43 @@ impl<'a> Run<'a, '_> {
                     if instance.builtin == Builtin::FixedArrayInit && arguments.len() == 1 =>
                 {
                     return self.start_fixed_array_init(expression, &arguments[0]);
+                }
+                K::Function(FunctionRef::Builtin(instance))
+                    if rules::is_mutating_vec_builtin(instance.builtin)
+                        && arguments.len() == instance.builtin.scheme().parameters.len() =>
+                {
+                    let Some(K::Borrow(target_place, true)) = arguments.last().map(|arg| &arg.kind)
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    let Some((_, steps)) = Self::assign_steps(target_place) else {
+                        return Err(unsupported(span));
+                    };
+                    self.tasks.push(Task::MutVecCall(expression));
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    for argument in arguments[..arguments.len() - 1].iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                K::Function(FunctionRef::Builtin(instance))
+                    if rules::is_borrowed_vec_read_builtin(instance.builtin)
+                        && arguments.len() == instance.builtin.scheme().parameters.len()
+                        && let Some(last) = arguments.last()
+                        && let Some((_, steps, Read::Value)) = Self::place_of(last) =>
+                {
+                    self.tasks.push(Task::ReadVecPlace(expression));
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    for argument in arguments[..arguments.len() - 1].iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
                 }
                 K::Function(FunctionRef::Builtin(instance))
                     if rules::is_const_builtin(instance.builtin)
@@ -603,7 +930,7 @@ impl<'a> Run<'a, '_> {
         };
         let value = value.clone();
         self.charge(value.size, span)?;
-        self.stack.push(value);
+        self.stack.push(EvalValue::expr(value));
         Ok(())
     }
 
@@ -614,17 +941,17 @@ impl<'a> Run<'a, '_> {
         let span = expression.span;
         match &expression.kind {
             K::Unary(operator, _) => {
-                let operand = self.pop(span)?;
+                let operand = self.pop(span)?.into_frozen(span)?;
                 let kind = unary(*operator, &operand.expr, span)?;
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::Cast(_) => {
-                let operand = self.pop(span)?;
+                let operand = self.pop(span)?.into_frozen(span)?;
                 let kind = cast(&operand.expr, &expression.ty, span)?;
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::SaturatingIndex(_) => {
-                let operand = self.pop(span)?;
+                let operand = self.pop(span)?.into_frozen(span)?;
                 let (TypedExprKind::Int(value), Type::Integer(bits, signed_type)) =
                     (&operand.expr.kind, &operand.expr.ty)
                 else {
@@ -637,13 +964,13 @@ impl<'a> Run<'a, '_> {
                 };
                 let index = wide.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
                 let kind = TypedExprKind::Int(index as u128 & mask(64));
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::Binary(operator, ..) => {
-                let right = self.pop(span)?;
-                let left = self.pop(span)?;
+                let right = self.pop(span)?.into_frozen(span)?;
+                let left = self.pop(span)?.into_frozen(span)?;
                 let kind = binary(*operator, &left.expr, &right.expr, span)?;
-                self.stack.push(Value::leaf(kind, expression));
+                self.stack.push(EvalValue::leaf(kind, expression));
             }
             K::NewLiteral(_) => {
                 let value = self.pop(span)?;
@@ -651,43 +978,53 @@ impl<'a> Run<'a, '_> {
             }
             K::Array(values) => {
                 let items = self.take(values.len());
-                let value = self.aggregate(expression, items, TypedExprKind::Array)?;
+                let value = self.aggregate_array(expression, items)?;
                 self.stack.push(value);
             }
             K::Tuple(values) => {
                 let items = self.take(values.len());
-                let value = self.aggregate(expression, items, TypedExprKind::Tuple)?;
+                let value = self.aggregate_tuple(expression, items)?;
                 self.stack.push(value);
             }
             K::Record(fields) => {
                 let items = self.take(fields.len());
                 let indices: Vec<usize> = fields.iter().map(|(index, _)| *index).collect();
-                let value = self.aggregate(expression, items, |children| {
-                    TypedExprKind::Record(indices.into_iter().zip(children).collect())
-                })?;
+                let value = self.aggregate_record(expression, indices, items)?;
                 self.stack.push(value);
             }
             K::RecordUpdate { fields, .. } => {
                 let updates = self.take(fields.len());
                 let base = self.pop(span)?;
-                let TypedExprKind::Record(existing) = base.expr.kind else {
-                    return Err(unsupported(span));
-                };
-                let mut updates: BTreeMap<usize, Value> = fields
+                let mut updates: BTreeMap<usize, EvalValue> = fields
                     .iter()
                     .map(|(index, _)| *index)
                     .zip(updates)
                     .collect();
-                let (indices, items): (Vec<usize>, Vec<Value>) = existing
-                    .into_iter()
-                    .map(|(index, value)| match updates.remove(&index) {
-                        Some(update) => (index, update),
-                        None => (index, Value::measured(value)),
-                    })
-                    .unzip();
-                let value = self.aggregate(expression, items, |children| {
-                    TypedExprKind::Record(indices.into_iter().zip(children).collect())
-                })?;
+                let (indices, items): (Vec<usize>, Vec<EvalValue>) = match base {
+                    EvalValue::Expr(v) => {
+                        let TypedExprKind::Record(existing) = v.expr.kind else {
+                            return Err(unsupported(span));
+                        };
+                        existing
+                            .into_iter()
+                            .map(|(index, value)| match updates.remove(&index) {
+                                Some(update) => (index, update),
+                                None => (index, EvalValue::expr(Value::measured(value))),
+                            })
+                            .unzip()
+                    }
+                    EvalValue::Record {
+                        fields: existing, ..
+                    } => existing
+                        .into_iter()
+                        .map(|(index, value)| match updates.remove(&index) {
+                            Some(update) => (index, update),
+                            None => (index, value),
+                        })
+                        .unzip(),
+                    _ => return Err(unsupported(span)),
+                };
+                let value = self.aggregate_record(expression, indices, items)?;
                 self.stack.push(value);
             }
             K::Construct {
@@ -696,13 +1033,8 @@ impl<'a> Run<'a, '_> {
                 payload,
             } => {
                 let items = self.take(usize::from(payload.is_some()));
-                let (union_id, case_id, present) = (*union_id, *case_id, payload.is_some());
-                let value =
-                    self.aggregate(expression, items, |mut children| TypedExprKind::Construct {
-                        union_id,
-                        case_id,
-                        payload: present.then(|| Box::new(children.remove(0))),
-                    })?;
+                let payload = items.into_iter().next();
+                let value = self.aggregate_construct(expression, *union_id, *case_id, payload)?;
                 self.stack.push(value);
             }
             K::Call(callee, arguments) => match &callee.kind {
@@ -712,29 +1044,35 @@ impl<'a> Run<'a, '_> {
                     self.stack.push(value);
                 }
                 K::Function(FunctionRef::User(id)) => {
-                    let Some(op) = rules::const_std_string_op(&self.machine.functions[*id]) else {
+                    let Some(op) = rules::const_std_op(&self.machine.functions[*id]) else {
                         return Err(unsupported(span));
                     };
                     let args = self.take(arguments.len());
-                    let value = self.eval_std_string_op(op, args, expression)?;
+                    let value = self.eval_std_op(op, args, expression)?;
                     self.stack.push(value);
                 }
                 _ => return Err(unsupported(span)),
             },
             K::Slice { start, end, .. } => {
                 let raw_end = match end {
-                    Some(_) => {
-                        Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?)
-                    }
+                    Some(_) => Some(
+                        self.pop(span)?
+                            .as_expr()
+                            .and_then(integer)
+                            .ok_or_else(|| unsupported(span))?,
+                    ),
                     None => None,
                 };
                 let raw_start = match start {
-                    Some(_) => {
-                        Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?)
-                    }
+                    Some(_) => Some(
+                        self.pop(span)?
+                            .as_expr()
+                            .and_then(integer)
+                            .ok_or_else(|| unsupported(span))?,
+                    ),
                     None => None,
                 };
-                let base = self.pop(span)?;
+                let base = self.pop(span)?.into_frozen(span)?;
                 let (K::Array(items) | K::Tuple(items)) = base.expr.kind else {
                     return Err(unsupported(span));
                 };
@@ -746,13 +1084,13 @@ impl<'a> Run<'a, '_> {
                     items.len(),
                     span,
                 )?;
-                let selected: Vec<Value> = items
+                let selected: Vec<EvalValue> = items
                     .into_iter()
                     .skip(lo)
                     .take(hi - lo)
-                    .map(Value::measured)
+                    .map(|e| EvalValue::expr(Value::measured(e)))
                     .collect();
-                let value = self.aggregate(expression, selected, TypedExprKind::Array)?;
+                let value = self.aggregate_array(expression, selected)?;
                 self.stack.push(value);
             }
             K::Index(..)
@@ -766,33 +1104,158 @@ impl<'a> Run<'a, '_> {
         Ok(())
     }
 
-    /// An aggregate of `items`, whose tree may not nest deeper than the compiler allows.
-    fn aggregate(
+    fn aggregate_array(
         &mut self,
         expression: &TypedExpr,
-        items: Vec<Value>,
-        make: impl FnOnce(Vec<TypedExpr>) -> TypedExprKind,
-    ) -> Result<Value, Diagnostic> {
-        let depth = 1 + items.iter().map(|item| item.depth).max().unwrap_or(0);
+        items: Vec<EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
+        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
         if depth > MAX_NESTING {
             return Err(limit(expression.span));
         }
-        let size = 1 + items.iter().map(|item| item.size).sum::<usize>();
-        let children = items.into_iter().map(|item| item.expr).collect();
-        Ok(Value {
-            expr: TypedExpr {
-                kind: make(children),
-                ty: expression.ty.clone(),
-                span: expression.span,
-            },
-            size,
-            depth,
-        })
+        if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
+            let mut size = 1usize;
+            let mut children = Vec::with_capacity(items.len());
+            for item in items {
+                let EvalValue::Expr(v) = item else {
+                    unreachable!()
+                };
+                size += v.size;
+                children.push(v.expr);
+            }
+            Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Array(children),
+                    ty: expression.ty.clone(),
+                    span: expression.span,
+                },
+                size,
+                depth,
+            }))
+        } else {
+            Ok(EvalValue::Array { items, depth })
+        }
+    }
+
+    fn aggregate_tuple(
+        &mut self,
+        expression: &TypedExpr,
+        items: Vec<EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
+        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+        if depth > MAX_NESTING {
+            return Err(limit(expression.span));
+        }
+        if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
+            let mut size = 1usize;
+            let mut children = Vec::with_capacity(items.len());
+            for item in items {
+                let EvalValue::Expr(v) = item else {
+                    unreachable!()
+                };
+                size += v.size;
+                children.push(v.expr);
+            }
+            Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Tuple(children),
+                    ty: expression.ty.clone(),
+                    span: expression.span,
+                },
+                size,
+                depth,
+            }))
+        } else {
+            Ok(EvalValue::Tuple { items, depth })
+        }
+    }
+
+    fn aggregate_record(
+        &mut self,
+        expression: &TypedExpr,
+        indices: Vec<usize>,
+        items: Vec<EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
+        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+        if depth > MAX_NESTING {
+            return Err(limit(expression.span));
+        }
+        if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
+            let mut size = 1usize;
+            let mut children = Vec::with_capacity(items.len());
+            for (index, item) in indices.into_iter().zip(items) {
+                let EvalValue::Expr(v) = item else {
+                    unreachable!()
+                };
+                size += v.size;
+                children.push((index, v.expr));
+            }
+            Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Record(children),
+                    ty: expression.ty.clone(),
+                    span: expression.span,
+                },
+                size,
+                depth,
+            }))
+        } else {
+            Ok(EvalValue::Record {
+                fields: indices.into_iter().zip(items).collect(),
+                depth,
+            })
+        }
+    }
+
+    fn aggregate_construct(
+        &mut self,
+        expression: &TypedExpr,
+        union_id: usize,
+        case_id: usize,
+        payload: Option<EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
+        let depth = 1 + payload.as_ref().map_or(0, EvalValue::depth);
+        if depth > MAX_NESTING {
+            return Err(limit(expression.span));
+        }
+        match payload {
+            None => Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Construct {
+                        union_id,
+                        case_id,
+                        payload: None,
+                    },
+                    ty: expression.ty.clone(),
+                    span: expression.span,
+                },
+                size: 1,
+                depth: 1,
+            })),
+            Some(EvalValue::Expr(v)) => Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Construct {
+                        union_id,
+                        case_id,
+                        payload: Some(Box::new(v.expr)),
+                    },
+                    ty: expression.ty.clone(),
+                    span: expression.span,
+                },
+                size: 1 + v.size,
+                depth,
+            })),
+            Some(other) => Ok(EvalValue::Construct {
+                case_id,
+                payload: Some(Box::new(other)),
+                depth,
+            }),
+        }
     }
 
     fn truth(&mut self, span: Span) -> Result<bool, Diagnostic> {
-        match self.pop(span)?.expr.kind {
-            TypedExprKind::Bool(value) => Ok(value),
+        match self.pop(span)?.as_expr().map(|e| &e.kind) {
+            Some(TypedExprKind::Bool(value)) => Ok(*value),
             _ => Err(failure(
                 DiagnosticKind::ConstConditionNotBool,
                 span,
@@ -826,8 +1289,9 @@ impl<'a> Run<'a, '_> {
         };
         let left = self.pop(expression.span)?;
         let decided = matches!(
-            (operator, &left.expr.kind),
-            (BinaryOp::And, TypedExprKind::Bool(false)) | (BinaryOp::Or, TypedExprKind::Bool(true))
+            (operator, left.as_expr().map(|e| &e.kind)),
+            (BinaryOp::And, Some(TypedExprKind::Bool(false)))
+                | (BinaryOp::Or, Some(TypedExprKind::Bool(true)))
         );
         if decided {
             self.stack.push(left.relabel(expression));
@@ -849,7 +1313,7 @@ impl<'a> Run<'a, '_> {
         self.call(id, arguments, expression.span)
     }
 
-    fn call(&mut self, id: usize, arguments: Vec<Value>, span: Span) -> Result<(), Diagnostic> {
+    fn call(&mut self, id: usize, arguments: Vec<EvalValue>, span: Span) -> Result<(), Diagnostic> {
         if self.frames.len() > MAX_NESTING {
             return Err(failure(
                 DiagnosticKind::ConstCallDepthLimit,
@@ -870,6 +1334,7 @@ impl<'a> Run<'a, '_> {
         self.frames.push(Frame {
             locals,
             stack: self.stack.len(),
+            function_id: Some(id),
         });
         self.tasks.push(Task::Return);
         self.tasks.push(Task::Eval(&function.body));
@@ -928,7 +1393,7 @@ impl<'a> Run<'a, '_> {
                 }
                 self.bind(
                     local.id,
-                    Value::leaf(
+                    EvalValue::leaf(
                         TypedExprKind::Int(current),
                         &TypedExpr {
                             kind: TypedExprKind::Unit,
@@ -957,9 +1422,9 @@ impl<'a> Run<'a, '_> {
                 };
                 let mut source = source;
                 let item = match &mut source {
-                    Source::Items(items) => items.next().map(Value::measured),
+                    Source::Items(items) => items.next(),
                     Source::Units(units) => units.next().map(|unit| {
-                        Value::leaf(
+                        EvalValue::leaf(
                             TypedExprKind::Int(u128::from(unit)),
                             &TypedExpr {
                                 kind: TypedExprKind::Unit,
@@ -969,7 +1434,7 @@ impl<'a> Run<'a, '_> {
                         )
                     }),
                     Source::Bytes(bytes) => bytes.next().map(|byte| {
-                        Value::leaf(
+                        EvalValue::leaf(
                             TypedExprKind::Int(u128::from(byte)),
                             &TypedExpr {
                                 kind: TypedExprKind::Unit,
@@ -1022,9 +1487,15 @@ impl<'a> Run<'a, '_> {
             return Err(unsupported(expression.span));
         };
         let (Some(finish), Some(step), Some(start)) = (
-            self.stack.pop().and_then(|value| integer(&value.expr)),
-            self.stack.pop().and_then(|value| integer(&value.expr)),
-            self.stack.pop().and_then(|value| integer(&value.expr)),
+            self.stack
+                .pop()
+                .and_then(|value| value.as_expr().and_then(integer)),
+            self.stack
+                .pop()
+                .and_then(|value| value.as_expr().and_then(integer)),
+            self.stack
+                .pop()
+                .and_then(|value| value.as_expr().and_then(integer)),
         ) else {
             return Err(unsupported(expression.span));
         };
@@ -1086,17 +1557,69 @@ impl<'a> Run<'a, '_> {
 
     fn each_start(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
         let source = self.pop(expression.span)?;
-        let source = match source.expr.kind {
-            TypedExprKind::Array(items) => Source::Items(items.into_iter()),
-            TypedExprKind::String(StringLiteral::Utf16(units)) => Source::Units(units.into_iter()),
-            TypedExprKind::String(StringLiteral::Utf8(text)) => {
-                Source::Bytes(text.into_bytes().into_iter())
+        let source = match source {
+            EvalValue::Expr(v) => match v.expr.kind {
+                TypedExprKind::Array(items) => Source::Items(
+                    items
+                        .into_iter()
+                        .map(|e| EvalValue::expr(Value::measured(e)))
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                ),
+                TypedExprKind::String(StringLiteral::Utf16(units)) => {
+                    Source::Units(units.into_iter())
+                }
+                TypedExprKind::String(StringLiteral::Utf8(text)) => {
+                    Source::Bytes(text.into_bytes().into_iter())
+                }
+                _ => return Err(unsupported(expression.span)),
+            },
+            EvalValue::Vec(cv) => {
+                let items = Rc::try_unwrap(cv.items).unwrap_or_else(|rc| (*rc).clone());
+                Source::Items(items.into_iter())
             }
+            EvalValue::Array { items, .. } => Source::Items(items.into_iter()),
             _ => return Err(unsupported(expression.span)),
         };
         let height = self.stack.len();
         self.tasks
             .push(Task::Loop(Loop::Each { expression, source }, height));
+        Ok(())
+    }
+
+    fn each_place_start(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        let span = expression.span;
+        let TypedExprKind::ForEach { source, .. } = &expression.kind else {
+            return Err(unsupported(span));
+        };
+        let Some((root, steps, Read::Value)) = Self::place_of(source) else {
+            return Err(unsupported(span));
+        };
+        let operands = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let indices = self.take(operands);
+        let items = {
+            let target = self.resolve_place_ref(root, &steps, indices, span)?;
+            let PlaceTarget::Eval(EvalValue::Vec(cv)) = target else {
+                return Err(unsupported(span));
+            };
+            let cost = cv.items.len();
+            if cost > *self.machine.remaining {
+                return Err(limit(span));
+            }
+            (cv.items.as_ref().clone(), cost)
+        };
+        self.charge(items.1, span)?;
+        let height = self.stack.len();
+        self.tasks.push(Task::Loop(
+            Loop::Each {
+                expression,
+                source: Source::Items(items.0.into_iter()),
+            },
+            height,
+        ));
         Ok(())
     }
 
@@ -1130,7 +1653,7 @@ impl<'a> Run<'a, '_> {
             return Err(unsupported(span));
         };
         let length = self.pop(span)?;
-        let Some(length) = integer(&length.expr) else {
+        let Some(length) = length.as_expr().and_then(integer) else {
             return Err(unsupported(span));
         };
         if length >> 63 != 0 {
@@ -1166,12 +1689,11 @@ impl<'a> Run<'a, '_> {
         let span = expression.span;
         if next == length {
             let items = self.stack.split_off(base);
-            let make = if fixed {
-                TypedExprKind::Tuple
+            let value = if fixed {
+                self.aggregate_tuple(expression, items)?
             } else {
-                TypedExprKind::Array
+                self.aggregate_array(expression, items)?
             };
-            let value = self.aggregate(expression, items, make)?;
             self.stack.push(value);
             return Ok(());
         }
@@ -1187,7 +1709,7 @@ impl<'a> Run<'a, '_> {
             TypedExprKind::Lambda {
                 parameters, body, ..
             } if parameters.len() == 1 => {
-                let index = Value::leaf(
+                let index = EvalValue::leaf(
                     TypedExprKind::Int(next as u128),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
@@ -1202,7 +1724,7 @@ impl<'a> Run<'a, '_> {
             TypedExprKind::Function(FunctionRef::User(id))
                 if self.machine.const_functions.contains(id) =>
             {
-                let index = Value::leaf(
+                let index = EvalValue::leaf(
                     TypedExprKind::Int(next as u128),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
@@ -1223,7 +1745,7 @@ impl<'a> Run<'a, '_> {
                 }) else {
                     return Err(unsupported(span));
                 };
-                let index = Value::leaf(
+                let index = EvalValue::leaf(
                     TypedExprKind::Int(next as u128),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
@@ -1427,6 +1949,147 @@ impl<'a> Run<'a, '_> {
         Ok(())
     }
 
+    fn resolve_place_ref<'v>(
+        &'v self,
+        root: usize,
+        steps: &[Step<'a>],
+        indices: Vec<EvalValue>,
+        span: Span,
+    ) -> Result<PlaceTarget<'v>, Diagnostic> {
+        let mut indices = indices.into_iter();
+        let frame = self.frames.last().expect("the root frame stays");
+        let Some(local) = frame.locals.get(&root) else {
+            return Err(unsupported(span));
+        };
+        let mut current = match local {
+            EvalValue::Moved => return Err(self.moved_error(span)),
+            EvalValue::Expr(v) => PlaceTarget::Expr(&v.expr),
+            other => PlaceTarget::Eval(other),
+        };
+        for step in steps {
+            match current {
+                PlaceTarget::Scalar(_) => return Err(unsupported(span)),
+                PlaceTarget::Eval(eval) => match (step, eval) {
+                    (_, EvalValue::Moved) => return Err(self.moved_error(span)),
+                    (step, EvalValue::Expr(v)) => {
+                        current = Self::step_expr(&v.expr, step, &mut indices, span)?;
+                    }
+                    (Step::Field(index), EvalValue::Record { fields, .. }) => {
+                        let Some((_, field)) = fields.iter().find(|(field, _)| field == index)
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        current = PlaceTarget::Eval(field);
+                    }
+                    (Step::Field(index), EvalValue::Tuple { items, .. }) => {
+                        let Some(item) = items.get(*index) else {
+                            return Err(unsupported(span));
+                        };
+                        current = PlaceTarget::Eval(item);
+                    }
+                    (
+                        Step::Payload,
+                        EvalValue::Construct {
+                            payload: Some(payload),
+                            ..
+                        },
+                    ) => current = PlaceTarget::Eval(payload),
+                    (Step::Index(index_expr), EvalValue::Vec(ConstVec { items, .. })) => {
+                        let Some(index) =
+                            indices.next().and_then(|v| v.as_expr().and_then(integer))
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) = usize::try_from(pos).ok().and_then(|idx| items.get(idx))
+                        else {
+                            return Err(out_of_bounds(span));
+                        };
+                        current = PlaceTarget::Eval(item);
+                    }
+                    (
+                        Step::Index(index_expr),
+                        EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. },
+                    ) => {
+                        let Some(index) =
+                            indices.next().and_then(|v| v.as_expr().and_then(integer))
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) = usize::try_from(pos).ok().and_then(|idx| items.get(idx))
+                        else {
+                            return Err(out_of_bounds(span));
+                        };
+                        current = PlaceTarget::Eval(item);
+                    }
+                    _ => return Err(unsupported(span)),
+                },
+                PlaceTarget::Expr(expr) => {
+                    current = Self::step_expr(expr, step, &mut indices, span)?;
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    fn step_expr<'v>(
+        expr: &'v TypedExpr,
+        step: &Step<'a>,
+        indices: &mut std::vec::IntoIter<EvalValue>,
+        span: Span,
+    ) -> Result<PlaceTarget<'v>, Diagnostic> {
+        match (step, &expr.kind) {
+            (Step::Field(index), TypedExprKind::Record(fields)) => {
+                let Some((_, field)) = fields.iter().find(|(field, _)| field == index) else {
+                    return Err(unsupported(span));
+                };
+                Ok(PlaceTarget::Expr(field))
+            }
+            (Step::Field(index), TypedExprKind::Tuple(items)) => {
+                let Some(item) = items.get(*index) else {
+                    return Err(unsupported(span));
+                };
+                Ok(PlaceTarget::Expr(item))
+            }
+            (
+                Step::Payload,
+                TypedExprKind::Construct {
+                    payload: Some(payload),
+                    ..
+                },
+            ) => Ok(PlaceTarget::Expr(payload)),
+            (Step::Index(index_expr), kind) => {
+                let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer)) else {
+                    return Err(unsupported(span));
+                };
+                match kind {
+                    TypedExprKind::Array(items) | TypedExprKind::Tuple(items) => {
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) = usize::try_from(pos).ok().and_then(|idx| items.get(idx))
+                        else {
+                            return Err(out_of_bounds(span));
+                        };
+                        Ok(PlaceTarget::Expr(item))
+                    }
+                    TypedExprKind::String(text) => {
+                        let pos = resolve_bound(index_expr, index, string_length(text));
+                        let unit = usize::try_from(pos).ok().and_then(|idx| match text {
+                            StringLiteral::Utf16(units) => units.get(idx).map(|u| u128::from(*u)),
+                            StringLiteral::Utf8(s) => s.as_bytes().get(idx).map(|b| u128::from(*b)),
+                        });
+                        match unit {
+                            Some(unit) => Ok(PlaceTarget::Scalar(unit)),
+                            None => Err(out_of_bounds(span)),
+                        }
+                    }
+                    _ => Err(unsupported(span)),
+                }
+            }
+            _ => Err(unsupported(span)),
+        }
+    }
+
     fn read_place(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
         let span = expression.span;
         let Some((root, steps, read)) = Self::place_of(expression) else {
@@ -1436,94 +2099,106 @@ impl<'a> Run<'a, '_> {
             .iter()
             .filter(|step| matches!(step, Step::Index(_)))
             .count();
-        let mut indices = self.take(operands).into_iter();
-        let frame = self.frames.last().expect("the root frame stays");
-        let Some(local) = frame.locals.get(&root) else {
-            return Err(unsupported(span));
-        };
-        let mut current = &local.expr;
-        let mut scalar: Option<TypedExpr> = None;
-        for step in &steps {
-            if scalar.is_some() {
-                return Err(unsupported(span));
-            }
-            match (step, &current.kind) {
-                (Step::Field(index), TypedExprKind::Record(fields)) => {
-                    let Some((_, field)) = fields.iter().find(|(field, _)| field == index) else {
-                        return Err(unsupported(span));
-                    };
-                    current = field;
-                }
-                (Step::Field(index), TypedExprKind::Tuple(items)) => {
-                    let Some(item) = items.get(*index) else {
-                        return Err(unsupported(span));
-                    };
-                    current = item;
-                }
-                (
-                    Step::Payload,
-                    TypedExprKind::Construct {
-                        payload: Some(payload),
-                        ..
-                    },
-                ) => current = payload,
-                (Step::Index(index_expr), kind) => {
-                    let index = indices.next().and_then(|value| integer(&value.expr));
-                    let Some(index) = index else {
-                        return Err(unsupported(span));
-                    };
-                    match kind {
-                        // A fixed-length array literal is a tuple-like node of the array type.
-                        TypedExprKind::Array(items) | TypedExprKind::Tuple(items) => {
-                            let pos = resolve_bound(index_expr, index, items.len());
-                            let Some(item) =
-                                usize::try_from(pos).ok().and_then(|index| items.get(index))
-                            else {
-                                return Err(out_of_bounds(span));
-                            };
-                            current = item;
-                        }
-                        TypedExprKind::String(text) => {
-                            let pos = resolve_bound(index_expr, index, string_length(text));
-                            scalar = Some(string_unit(text, u128::from(pos), expression)?);
-                        }
-                        _ => return Err(unsupported(span)),
-                    }
-                }
-                _ => return Err(unsupported(span)),
-            }
-        }
+        let indices = self.take(operands);
         let budget = *self.machine.remaining;
-        let (value, cost) = match (scalar, read) {
-            (Some(unit), Read::Value) => (Value::leaf(unit.kind, expression), 0),
-            (Some(_), _) => return Err(unsupported(span)),
-            (None, read) => match (read, &current.kind) {
-                (Read::Value, _) => {
-                    let (size, depth) = measure(current);
-                    if size > budget {
-                        return Err(limit(span));
-                    }
-                    let value = Value {
-                        expr: current.clone(),
-                        size,
-                        depth,
-                    };
-                    (value.relabel(expression), size)
+        let (value, cost) = {
+            let target = self.resolve_place_ref(root, &steps, indices, span)?;
+            match (target, read) {
+                (PlaceTarget::Scalar(unit), Read::Value) => {
+                    (EvalValue::leaf(TypedExprKind::Int(unit), expression), 0)
                 }
-                (Read::Length, TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) => (
-                    Value::leaf(TypedExprKind::Int(items.len() as u128), expression),
-                    0,
-                ),
-                (Read::StringLength, TypedExprKind::String(text)) => (
-                    Value::leaf(TypedExprKind::Int(string_length(text) as u128), expression),
-                    0,
-                ),
-                (Read::Tag, TypedExprKind::Construct { case_id, .. }) => (
-                    Value::leaf(TypedExprKind::Int(*case_id as u128), expression),
-                    0,
-                ),
-                _ => return Err(unsupported(span)),
-            },
+                (PlaceTarget::Scalar(_), _) => return Err(unsupported(span)),
+                (PlaceTarget::Expr(current), read) => match (read, &current.kind) {
+                    (Read::Value, _) => {
+                        let (size, depth) = measure(current);
+                        if size > budget {
+                            return Err(limit(span));
+                        }
+                        let value = Value {
+                            expr: current.clone(),
+                            size,
+                            depth,
+                        };
+                        (EvalValue::expr(value.relabel(expression)), size)
+                    }
+                    (Read::Length, TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) => (
+                        EvalValue::leaf(TypedExprKind::Int(items.len() as u128), expression),
+                        0,
+                    ),
+                    (Read::StringLength, TypedExprKind::String(text)) => (
+                        EvalValue::leaf(
+                            TypedExprKind::Int(string_length(text) as u128),
+                            expression,
+                        ),
+                        0,
+                    ),
+                    (Read::Tag, TypedExprKind::Construct { case_id, .. }) => (
+                        EvalValue::leaf(TypedExprKind::Int(*case_id as u128), expression),
+                        0,
+                    ),
+                    _ => return Err(unsupported(span)),
+                },
+                (PlaceTarget::Eval(current), read) => match (read, current) {
+                    (_, EvalValue::Moved) => return Err(self.moved_error(span)),
+                    (Read::Value, EvalValue::Expr(v)) => {
+                        if v.size > budget {
+                            return Err(limit(span));
+                        }
+                        (EvalValue::expr((**v).clone().relabel(expression)), v.size)
+                    }
+                    (Read::Value, EvalValue::Vec(cv)) => {
+                        // O(1) Rc handle clone (safe across failing match guards).
+                        (EvalValue::Vec(cv.clone()).relabel(expression), 0)
+                    }
+                    (Read::Value, other) => {
+                        let size = other.size();
+                        if size > budget {
+                            return Err(limit(span));
+                        }
+                        (other.clone().relabel(expression), size)
+                    }
+                    (Read::Length, EvalValue::Vec(cv)) => (
+                        EvalValue::leaf(TypedExprKind::Int(cv.items.len() as u128), expression),
+                        0,
+                    ),
+                    (
+                        Read::Length,
+                        EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. },
+                    ) => (
+                        EvalValue::leaf(TypedExprKind::Int(items.len() as u128), expression),
+                        0,
+                    ),
+                    (Read::Tag, EvalValue::Construct { case_id, .. }) => (
+                        EvalValue::leaf(TypedExprKind::Int(*case_id as u128), expression),
+                        0,
+                    ),
+                    (Read::Length, EvalValue::Expr(v)) => match &v.expr.kind {
+                        TypedExprKind::Array(items) | TypedExprKind::Tuple(items) => (
+                            EvalValue::leaf(TypedExprKind::Int(items.len() as u128), expression),
+                            0,
+                        ),
+                        _ => return Err(unsupported(span)),
+                    },
+                    (Read::StringLength, EvalValue::Expr(v)) => match &v.expr.kind {
+                        TypedExprKind::String(text) => (
+                            EvalValue::leaf(
+                                TypedExprKind::Int(string_length(text) as u128),
+                                expression,
+                            ),
+                            0,
+                        ),
+                        _ => return Err(unsupported(span)),
+                    },
+                    (Read::Tag, EvalValue::Expr(v)) => match &v.expr.kind {
+                        TypedExprKind::Construct { case_id, .. } => (
+                            EvalValue::leaf(TypedExprKind::Int(*case_id as u128), expression),
+                            0,
+                        ),
+                        _ => return Err(unsupported(span)),
+                    },
+                    _ => return Err(unsupported(span)),
+                },
+            }
         };
         self.charge(cost, span)?;
         self.stack.push(value);
@@ -1539,76 +2214,137 @@ impl<'a> Run<'a, '_> {
             K::Index(_, index_expr) => {
                 let index = self.pop(span)?;
                 let base = self.pop(span)?;
-                let Some(index) = integer(&index.expr) else {
+                let Some(index) = index.as_expr().and_then(integer) else {
                     return Err(unsupported(span));
                 };
-                match base.expr.kind {
-                    K::Array(items) | K::Tuple(items) => {
-                        let pos = resolve_bound(index_expr, index, items.len());
-                        let Some(item) = usize::try_from(pos)
-                            .ok()
-                            .and_then(|index| items.into_iter().nth(index))
+                match base {
+                    EvalValue::Expr(v) => match v.expr.kind {
+                        K::Array(items) | K::Tuple(items) => {
+                            let pos = resolve_bound(index_expr, index, items.len());
+                            let Some(item) = usize::try_from(pos)
+                                .ok()
+                                .and_then(|idx| items.into_iter().nth(idx))
+                            else {
+                                return Err(out_of_bounds(span));
+                            };
+                            EvalValue::expr(Value::measured(item).relabel(expression))
+                        }
+                        K::String(text) => {
+                            let pos = resolve_bound(index_expr, index, string_length(&text));
+                            EvalValue::leaf(
+                                string_unit(&text, u128::from(pos), expression)?.kind,
+                                expression,
+                            )
+                        }
+                        _ => return Err(unsupported(span)),
+                    },
+                    EvalValue::Vec(cv) => {
+                        let pos = resolve_bound(index_expr, index, cv.items.len());
+                        let Some(item) =
+                            usize::try_from(pos).ok().and_then(|idx| cv.items.get(idx))
                         else {
                             return Err(out_of_bounds(span));
                         };
-                        Value::measured(item).relabel(expression)
+                        item.clone().relabel(expression)
                     }
-                    K::String(text) => {
-                        let pos = resolve_bound(index_expr, index, string_length(&text));
-                        Value::leaf(
-                            string_unit(&text, u128::from(pos), expression)?.kind,
-                            expression,
-                        )
+                    EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. } => {
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(item) = usize::try_from(pos)
+                            .ok()
+                            .and_then(|idx| items.into_iter().nth(idx))
+                        else {
+                            return Err(out_of_bounds(span));
+                        };
+                        item.relabel(expression)
                     }
                     _ => return Err(unsupported(span)),
                 }
             }
             K::Field(_, index) => {
                 let base = self.pop(span)?;
-                let child = match base.expr.kind {
-                    K::Record(fields) => fields
-                        .into_iter()
-                        .find(|(field, _)| field == index)
-                        .map(|(_, field)| field),
-                    K::Tuple(items) => items.into_iter().nth(*index),
-                    _ => None,
-                };
-                let Some(child) = child else {
-                    return Err(unsupported(span));
-                };
-                Value::measured(child).relabel(expression)
+                match base {
+                    EvalValue::Expr(v) => {
+                        let child = match v.expr.kind {
+                            K::Record(fields) => fields
+                                .into_iter()
+                                .find(|(field, _)| field == index)
+                                .map(|(_, field)| field),
+                            K::Tuple(items) => items.into_iter().nth(*index),
+                            _ => None,
+                        };
+                        let Some(child) = child else {
+                            return Err(unsupported(span));
+                        };
+                        EvalValue::expr(Value::measured(child).relabel(expression))
+                    }
+                    EvalValue::Record { fields, .. } => {
+                        let Some((_, field)) = fields.into_iter().find(|(field, _)| field == index)
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        field.relabel(expression)
+                    }
+                    EvalValue::Tuple { items, .. } => {
+                        let Some(item) = items.into_iter().nth(*index) else {
+                            return Err(unsupported(span));
+                        };
+                        item.relabel(expression)
+                    }
+                    _ => return Err(unsupported(span)),
+                }
             }
             K::UnionPayload { case_id, .. } => {
                 let base = self.pop(span)?;
-                match base.expr.kind {
-                    K::Construct {
+                match base {
+                    EvalValue::Expr(v) => match v.expr.kind {
+                        K::Construct {
+                            case_id: held,
+                            payload: Some(payload),
+                            ..
+                        } if held == *case_id => {
+                            EvalValue::expr(Value::measured(*payload).relabel(expression))
+                        }
+                        _ => return Err(unsupported(span)),
+                    },
+                    EvalValue::Construct {
                         case_id: held,
                         payload: Some(payload),
                         ..
-                    } if held == *case_id => Value::measured(*payload).relabel(expression),
+                    } if held == *case_id => payload.relabel(expression),
                     _ => return Err(unsupported(span)),
                 }
             }
             K::Length(_) => {
                 let base = self.pop(span)?;
-                let (K::Array(items) | K::Tuple(items)) = base.expr.kind else {
-                    return Err(unsupported(span));
+                let len = match base {
+                    EvalValue::Expr(v) => match v.expr.kind {
+                        K::Array(items) | K::Tuple(items) => items.len(),
+                        _ => return Err(unsupported(span)),
+                    },
+                    EvalValue::Vec(cv) => cv.items.len(),
+                    EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. } => items.len(),
+                    _ => return Err(unsupported(span)),
                 };
-                Value::leaf(K::Int(items.len() as u128), expression)
+                EvalValue::leaf(K::Int(len as u128), expression)
             }
             K::StringLength(_) => {
-                let base = self.pop(span)?;
+                let base = self.pop(span)?.into_frozen(span)?;
                 let K::String(text) = base.expr.kind else {
                     return Err(unsupported(span));
                 };
-                Value::leaf(K::Int(string_length(&text) as u128), expression)
+                EvalValue::leaf(K::Int(string_length(&text) as u128), expression)
             }
             K::UnionTag(_) => {
                 let base = self.pop(span)?;
-                let K::Construct { case_id, .. } = base.expr.kind else {
-                    return Err(unsupported(span));
+                let case_id = match base {
+                    EvalValue::Expr(v) => match v.expr.kind {
+                        K::Construct { case_id, .. } => case_id,
+                        _ => return Err(unsupported(span)),
+                    },
+                    EvalValue::Construct { case_id, .. } => case_id,
+                    _ => return Err(unsupported(span)),
                 };
-                Value::leaf(K::Int(case_id as u128), expression)
+                EvalValue::leaf(K::Int(case_id as u128), expression)
             }
             _ => return Err(unsupported(span)),
         };
@@ -1651,11 +2387,23 @@ impl<'a> Run<'a, '_> {
             .iter()
             .filter(|step| matches!(step, Step::Index(_)))
             .count();
-        let mut indices = self.take(operands).into_iter();
+        let indices = self.take(operands);
         let rhs = self.pop(span)?;
-        if steps.len() + rhs.depth > MAX_NESTING {
+        if steps.len() + rhs.depth() > MAX_NESTING {
             return Err(limit(span));
         }
+        let moved = matches!(
+            self.frames
+                .last()
+                .expect("the root frame stays")
+                .locals
+                .get(&root),
+            Some(EvalValue::Moved)
+        );
+        if moved {
+            return Err(self.moved_error(target.span));
+        }
+        let budget = *self.machine.remaining;
         let Some(local) = self
             .frames
             .last_mut()
@@ -1665,17 +2413,309 @@ impl<'a> Run<'a, '_> {
         else {
             return Err(unsupported(span));
         };
-        let mut current = &mut local.expr;
-        for step in &steps {
-            match (step, &mut current.kind) {
-                (Step::Field(index), TypedExprKind::Record(fields)) => {
+        let mut extra_cost = 0usize;
+        Self::assign_into_eval(
+            local,
+            &steps,
+            &mut indices.into_iter(),
+            rhs,
+            target.span,
+            budget,
+            &mut extra_cost,
+        )?;
+        self.charge(extra_cost, span)?;
+        self.unit(expression);
+        Ok(())
+    }
+
+    fn assign_into_eval(
+        slot: &mut EvalValue,
+        steps: &[Step<'a>],
+        indices: &mut std::vec::IntoIter<EvalValue>,
+        rhs: EvalValue,
+        target_span: Span,
+        budget: usize,
+        extra_cost: &mut usize,
+    ) -> Result<(), Diagnostic> {
+        let Some((first, rest)) = steps.split_first() else {
+            *slot = rhs;
+            return Ok(());
+        };
+        match slot {
+            EvalValue::Expr(local) => {
+                let rhs = rhs.into_frozen(target_span)?;
+                let mut current = &mut local.expr;
+                for step in steps {
+                    match (step, &mut current.kind) {
+                        (Step::Field(index), TypedExprKind::Record(fields)) => {
+                            let Some((_, field)) =
+                                fields.iter_mut().find(|(field, _)| field == index)
+                            else {
+                                return Err(unsupported(target_span));
+                            };
+                            current = field;
+                        }
+                        (Step::Field(index), TypedExprKind::Tuple(items)) => {
+                            let Some(item) = items.get_mut(*index) else {
+                                return Err(unsupported(target_span));
+                            };
+                            current = item;
+                        }
+                        (
+                            Step::Index(index_expr),
+                            TypedExprKind::Array(items) | TypedExprKind::Tuple(items),
+                        ) => {
+                            let Some(index) =
+                                indices.next().and_then(|v| v.as_expr().and_then(integer))
+                            else {
+                                return Err(unsupported(target_span));
+                            };
+                            let pos = resolve_bound(index_expr, index, items.len());
+                            let Some(item) =
+                                usize::try_from(pos).ok().and_then(|idx| items.get_mut(idx))
+                            else {
+                                return Err(out_of_bounds(target_span));
+                            };
+                            current = item;
+                        }
+                        _ => return Err(unsupported(target_span)),
+                    }
+                }
+                let (old_size, old_depth) = measure(current);
+                *current = rhs.expr;
+                local.size = local.size - old_size + rhs.size;
+                if rhs.depth >= old_depth {
+                    local.depth = local.depth.max(steps.len() + rhs.depth);
+                } else if steps.len() + old_depth == local.depth {
+                    local.depth = measure(&local.expr).1;
+                }
+                Ok(())
+            }
+            EvalValue::Vec(cv) => {
+                let Step::Index(index_expr) = first else {
+                    return Err(unsupported(target_span));
+                };
+                let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer)) else {
+                    return Err(unsupported(target_span));
+                };
+                let pos = resolve_bound(index_expr, index, cv.items.len());
+                let Some(idx) = usize::try_from(pos).ok().filter(|&i| i < cv.items.len()) else {
+                    return Err(out_of_bounds(target_span));
+                };
+                if Rc::strong_count(&cv.items) > 1 {
+                    let copy_cost = cv.items.len();
+                    *extra_cost = extra_cost.saturating_add(copy_cost);
+                    if *extra_cost > budget {
+                        return Err(limit(target_span));
+                    }
+                }
+                let vec = Rc::make_mut(&mut cv.items);
+                Self::assign_into_eval(
+                    &mut vec[idx],
+                    rest,
+                    indices,
+                    rhs,
+                    target_span,
+                    budget,
+                    extra_cost,
+                )?;
+                let elem_depth = vec[idx].depth();
+                if elem_depth > cv.max_elem_depth {
+                    cv.max_elem_depth = elem_depth;
+                }
+                Ok(())
+            }
+            EvalValue::Record { fields, depth, .. } => {
+                let Step::Field(index) = first else {
+                    return Err(unsupported(target_span));
+                };
+                let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index) else {
+                    return Err(unsupported(target_span));
+                };
+                Self::assign_into_eval(field, rest, indices, rhs, target_span, budget, extra_cost)?;
+                *depth = 1 + fields.iter().map(|(_, v)| v.depth()).max().unwrap_or(0);
+                Ok(())
+            }
+            EvalValue::Tuple { items, depth, .. } => {
+                let idx = match first {
+                    Step::Field(index) => *index,
+                    Step::Index(index_expr) => {
+                        let Some(index) =
+                            indices.next().and_then(|v| v.as_expr().and_then(integer))
+                        else {
+                            return Err(unsupported(target_span));
+                        };
+                        let pos = resolve_bound(index_expr, index, items.len());
+                        let Some(i) = usize::try_from(pos).ok().filter(|&i| i < items.len()) else {
+                            return Err(out_of_bounds(target_span));
+                        };
+                        i
+                    }
+                    Step::Payload => return Err(unsupported(target_span)),
+                };
+                let Some(item) = items.get_mut(idx) else {
+                    return Err(unsupported(target_span));
+                };
+                Self::assign_into_eval(item, rest, indices, rhs, target_span, budget, extra_cost)?;
+                *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+                Ok(())
+            }
+            EvalValue::Array { items, depth, .. } => {
+                let Step::Index(index_expr) = first else {
+                    return Err(unsupported(target_span));
+                };
+                let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer)) else {
+                    return Err(unsupported(target_span));
+                };
+                let pos = resolve_bound(index_expr, index, items.len());
+                let Some(item) = usize::try_from(pos).ok().and_then(|i| items.get_mut(i)) else {
+                    return Err(out_of_bounds(target_span));
+                };
+                Self::assign_into_eval(item, rest, indices, rhs, target_span, budget, extra_cost)?;
+                *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+                Ok(())
+            }
+            EvalValue::Construct { .. } | EvalValue::Moved => Err(unsupported(target_span)),
+        }
+    }
+
+    fn mut_vec_call(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        use TypedExprKind as K;
+        let span = expression.span;
+        let (instance, value_args, target_place, piped) = match &expression.kind {
+            K::Call(callee, arguments) => {
+                let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                    return Err(unsupported(span));
+                };
+                let Some(K::Borrow(place, true)) = arguments.last().map(|a| &a.kind) else {
+                    return Err(unsupported(span));
+                };
+                (instance, arguments.len() - 1, place.as_ref(), false)
+            }
+            K::Binary(BinaryOp::Pipe, left, right) => {
+                let K::Call(callee, pre_args) = &right.kind else {
+                    return Err(unsupported(span));
+                };
+                let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                    return Err(unsupported(span));
+                };
+                let K::Borrow(place, true) = &left.kind else {
+                    return Err(unsupported(span));
+                };
+                (instance, pre_args.len(), place.as_ref(), true)
+            }
+            _ => return Err(unsupported(span)),
+        };
+        let Some((root, steps)) = Self::assign_steps(target_place) else {
+            return Err(unsupported(span));
+        };
+        let index_count = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let (args, indices) = if piped {
+            let args = self.take(value_args);
+            let indices = self.take(index_count);
+            (args, indices)
+        } else {
+            let indices = self.take(index_count);
+            let args = self.take(value_args);
+            (args, indices)
+        };
+        let moved = matches!(
+            self.frames
+                .last()
+                .expect("the root frame stays")
+                .locals
+                .get(&root),
+            Some(EvalValue::Moved)
+        );
+        if moved {
+            return Err(self.moved_error(target_place.span));
+        }
+        // Take the target ConstVec temporarily? No, we can mutate it through a helper that
+        // computes growth charges before/after.
+        let mut target_vec = {
+            let Some(local) = self
+                .frames
+                .last_mut()
+                .expect("the root frame stays")
+                .locals
+                .get_mut(&root)
+            else {
+                return Err(unsupported(span));
+            };
+            let target_ref =
+                Self::resolve_place_mut_vec(local, &steps, &mut indices.clone().into_iter(), span)?;
+            std::mem::replace(
+                target_ref,
+                ConstVec {
+                    items: Rc::new(Vec::new()),
+                    capacity: 0,
+                    max_elem_depth: 0,
+                    ty: Type::Unit,
+                },
+            )
+        };
+        let result = match instance.builtin {
+            Builtin::VecPushMut => {
+                let [item] = <[EvalValue; 1]>::try_from(args).map_err(|_| unsupported(span))?;
+                self.vec_push_into(&mut target_vec, item, span)
+            }
+            Builtin::VecExtendSlice => {
+                let [slice] = <[EvalValue; 1]>::try_from(args).map_err(|_| unsupported(span))?;
+                let items = self.slice_elements(slice, span)?;
+                let at = target_vec.items.len();
+                self.vec_insert_items(&mut target_vec, at, items, span)
+            }
+            Builtin::VecInsertSlice => {
+                let [idx_val, slice] =
+                    <[EvalValue; 2]>::try_from(args).map_err(|_| unsupported(span))?;
+                let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let len = target_vec.items.len();
+                let Some(idx) = usize::try_from(idx_raw).ok().filter(|&i| i <= len) else {
+                    return Err(out_of_bounds(span));
+                };
+                let items = self.slice_elements(slice, span)?;
+                self.vec_insert_items(&mut target_vec, idx, items, span)
+            }
+            _ => Err(unsupported(span)),
+        };
+        // Always restore the vector before propagating any error.
+        if let Some(local) = self
+            .frames
+            .last_mut()
+            .expect("the root frame stays")
+            .locals
+            .get_mut(&root)
+            && let Ok(target_ref) =
+                Self::resolve_place_mut_vec(local, &steps, &mut indices.into_iter(), span)
+        {
+            *target_ref = target_vec;
+        }
+        result?;
+        self.unit(expression);
+        Ok(())
+    }
+
+    fn resolve_place_mut_vec<'v>(
+        mut current: &'v mut EvalValue,
+        steps: &[Step<'a>],
+        indices: &mut std::vec::IntoIter<EvalValue>,
+        span: Span,
+    ) -> Result<&'v mut ConstVec, Diagnostic> {
+        for step in steps {
+            match (step, current) {
+                (Step::Field(index), EvalValue::Record { fields, .. }) => {
                     let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index)
                     else {
                         return Err(unsupported(span));
                     };
                     current = field;
                 }
-                (Step::Field(index), TypedExprKind::Tuple(items)) => {
+                (Step::Field(index), EvalValue::Tuple { items, .. }) => {
                     let Some(item) = items.get_mut(*index) else {
                         return Err(unsupported(span));
                     };
@@ -1683,32 +2723,91 @@ impl<'a> Run<'a, '_> {
                 }
                 (
                     Step::Index(index_expr),
-                    TypedExprKind::Array(items) | TypedExprKind::Tuple(items),
+                    EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. },
                 ) => {
-                    let Some(index) = indices.next().and_then(|value| integer(&value.expr)) else {
+                    let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
+                    else {
                         return Err(unsupported(span));
                     };
                     let pos = resolve_bound(index_expr, index, items.len());
-                    let Some(item) = usize::try_from(pos)
-                        .ok()
-                        .and_then(|index| items.get_mut(index))
+                    let Some(item) = usize::try_from(pos).ok().and_then(|i| items.get_mut(i))
                     else {
-                        return Err(out_of_bounds(target.span));
+                        return Err(out_of_bounds(span));
                     };
                     current = item;
+                }
+                (Step::Index(index_expr), EvalValue::Vec(cv)) => {
+                    let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    let pos = resolve_bound(index_expr, index, cv.items.len());
+                    let Some(idx) = usize::try_from(pos).ok().filter(|&i| i < cv.items.len())
+                    else {
+                        return Err(out_of_bounds(span));
+                    };
+                    let vec = Rc::make_mut(&mut cv.items);
+                    current = &mut vec[idx];
                 }
                 _ => return Err(unsupported(span)),
             }
         }
-        let (old_size, old_depth) = measure(current);
-        *current = rhs.expr;
-        local.size = local.size - old_size + rhs.size;
-        if rhs.depth >= old_depth {
-            local.depth = local.depth.max(steps.len() + rhs.depth);
-        } else if steps.len() + old_depth == local.depth {
-            local.depth = measure(&local.expr).1;
+        match current {
+            EvalValue::Vec(cv) => Ok(cv),
+            _ => Err(unsupported(span)),
         }
-        self.unit(expression);
+    }
+
+    fn read_vec_place(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        use TypedExprKind as K;
+        let span = expression.span;
+        let (instance, pre_count, vec_place, piped) = match &expression.kind {
+            K::Call(callee, arguments) => {
+                let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                    return Err(unsupported(span));
+                };
+                let Some(last) = arguments.last() else {
+                    return Err(unsupported(span));
+                };
+                (instance, arguments.len() - 1, last, false)
+            }
+            K::Binary(BinaryOp::Pipe, left, right) => match &right.kind {
+                K::Function(FunctionRef::Builtin(instance)) => (instance, 0, left.as_ref(), true),
+                K::Call(callee, pre_args) => {
+                    let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                        return Err(unsupported(span));
+                    };
+                    (instance, pre_args.len(), left.as_ref(), true)
+                }
+                _ => return Err(unsupported(span)),
+            },
+            _ => return Err(unsupported(span)),
+        };
+        let Some((root, steps, Read::Value)) = Self::place_of(vec_place) else {
+            return Err(unsupported(span));
+        };
+        let index_count = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let (args, indices) = if piped {
+            let args = self.take(pre_count);
+            let indices = self.take(index_count);
+            (args, indices)
+        } else {
+            let indices = self.take(index_count);
+            let args = self.take(pre_count);
+            (args, indices)
+        };
+        let cv_ref = {
+            let target = self.resolve_place_ref(root, &steps, indices, span)?;
+            let PlaceTarget::Eval(EvalValue::Vec(cv)) = target else {
+                return Err(unsupported(span));
+            };
+            cv.clone()
+        };
+        let value = self.eval_borrowed_vec_read(instance, &cv_ref, args, expression)?;
+        self.stack.push(value);
         Ok(())
     }
 
@@ -1729,12 +2828,12 @@ impl<'a> Run<'a, '_> {
             K::CaseConstructor {
                 union_id, case_id, ..
             } if arguments.len() == 1 => {
-                let (union_id, case_id) = (*union_id, *case_id);
-                let value = self.aggregate(expression, arguments, |mut children| K::Construct {
-                    union_id,
-                    case_id,
-                    payload: Some(Box::new(children.remove(0))),
-                })?;
+                let value = self.aggregate_construct(
+                    expression,
+                    *union_id,
+                    *case_id,
+                    arguments.into_iter().next(),
+                )?;
                 self.stack.push(value);
                 Ok(())
             }
@@ -1745,11 +2844,11 @@ impl<'a> Run<'a, '_> {
                 self.call(*id, arguments, span)
             }
             K::Function(FunctionRef::User(id))
-                if rules::const_std_string_op(&self.machine.functions[*id]).is_some()
-                    && arguments.len() == 3 =>
+                if rules::const_std_op(&self.machine.functions[*id])
+                    .is_some_and(|op| arguments.len() == op.arity()) =>
             {
-                let op = rules::const_std_string_op(&self.machine.functions[*id]).unwrap();
-                let value = self.eval_std_string_op(op, arguments, expression)?;
+                let op = rules::const_std_op(&self.machine.functions[*id]).unwrap();
+                let value = self.eval_std_op(op, arguments, expression)?;
                 self.stack.push(value);
                 Ok(())
             }
@@ -1797,7 +2896,7 @@ impl<'a> Run<'a, '_> {
             return Err(limit(span));
         }
         self.charge(total_size, span)?;
-        self.stack.push(Value {
+        self.stack.push(EvalValue::expr(Value {
             expr: TypedExpr {
                 kind: TypedExprKind::Array(selected),
                 ty: expression.ty.clone(),
@@ -1805,7 +2904,7 @@ impl<'a> Run<'a, '_> {
             },
             size: total_size,
             depth: 1 + max_child_depth,
-        });
+        }));
         Ok(())
     }
 
@@ -1815,11 +2914,21 @@ impl<'a> Run<'a, '_> {
             return Err(unsupported(span));
         };
         let raw_end = match end {
-            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            Some(_) => Some(
+                self.pop(span)?
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?,
+            ),
             None => None,
         };
         let raw_start = match start {
-            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            Some(_) => Some(
+                self.pop(span)?
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?,
+            ),
             None => None,
         };
         let Some(constant) = self.machine.values.get(&id) else {
@@ -1866,64 +2975,33 @@ impl<'a> Run<'a, '_> {
             return Err(unsupported(span));
         };
         let raw_end = match end {
-            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            Some(_) => Some(
+                self.pop(span)?
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?,
+            ),
             None => None,
         };
         let raw_start = match start {
-            Some(_) => Some(integer(&self.pop(span)?.expr).ok_or_else(|| unsupported(span))?),
+            Some(_) => Some(
+                self.pop(span)?
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?,
+            ),
             None => None,
         };
         let operands = steps
             .iter()
             .filter(|step| matches!(step, Step::Index(_)))
             .count();
-        let mut indices = self.take(operands).into_iter();
+        let indices = self.take(operands);
         let selected = {
-            let frame = self.frames.last().expect("the root frame stays");
-            let Some(local) = frame.locals.get(&root) else {
+            let target = self.resolve_place_ref(root, &steps, indices, span)?;
+            let PlaceTarget::Expr(current) = target else {
                 return Err(unsupported(span));
             };
-            let mut current = &local.expr;
-            for step in &steps {
-                match (step, &current.kind) {
-                    (Step::Field(index), TypedExprKind::Record(fields)) => {
-                        let Some((_, field)) = fields.iter().find(|(field, _)| field == index)
-                        else {
-                            return Err(unsupported(span));
-                        };
-                        current = field;
-                    }
-                    (Step::Field(index), TypedExprKind::Tuple(items)) => {
-                        let Some(item) = items.get(*index) else {
-                            return Err(unsupported(span));
-                        };
-                        current = item;
-                    }
-                    (
-                        Step::Payload,
-                        TypedExprKind::Construct {
-                            payload: Some(payload),
-                            ..
-                        },
-                    ) => current = payload,
-                    (
-                        Step::Index(index_expr),
-                        TypedExprKind::Array(items) | TypedExprKind::Tuple(items),
-                    ) => {
-                        let Some(index) = indices.next().and_then(|v| integer(&v.expr)) else {
-                            return Err(unsupported(span));
-                        };
-                        let pos = resolve_bound(index_expr, index, items.len());
-                        let Some(item) =
-                            usize::try_from(pos).ok().and_then(|index| items.get(index))
-                        else {
-                            return Err(out_of_bounds(value.span));
-                        };
-                        current = item;
-                    }
-                    _ => return Err(unsupported(span)),
-                }
-            }
             let (TypedExprKind::Array(items) | TypedExprKind::Tuple(items)) = &current.kind else {
                 return Err(unsupported(span));
             };
@@ -1950,8 +3028,8 @@ impl<'a> Run<'a, '_> {
     fn maybe_value(
         &mut self,
         template: &TypedExpr,
-        payload: Option<Value>,
-    ) -> Result<Value, Diagnostic> {
+        payload: Option<EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
         let Type::Union(union_id, _) = &template.ty else {
             return Err(unsupported(template.span));
         };
@@ -1962,98 +3040,1140 @@ impl<'a> Run<'a, '_> {
                 let Some(case_id) = cases.iter().position(|(name, _)| name == "None") else {
                     return Err(unsupported(template.span));
                 };
-                Ok(Value::leaf(
-                    TypedExprKind::Construct {
-                        union_id,
-                        case_id,
-                        payload: None,
-                    },
-                    template,
-                ))
+                self.aggregate_construct(template, union_id, case_id, None)
             }
             Some(value) => {
                 let Some(case_id) = cases.iter().position(|(name, _)| name == "Some") else {
                     return Err(unsupported(template.span));
                 };
-                self.aggregate(template, vec![value], |mut children| {
-                    TypedExprKind::Construct {
-                        union_id,
-                        case_id,
-                        payload: Some(Box::new(children.remove(0))),
-                    }
-                })
+                self.aggregate_construct(template, union_id, case_id, Some(value))
             }
         }
     }
 
-    fn eval_std_string_op(
+    fn slice_elements(
         &mut self,
-        op: rules::ConstStdStringOp,
-        arguments: Vec<Value>,
-        template: &TypedExpr,
-    ) -> Result<Value, Diagnostic> {
-        use rules::ConstStdStringOp as Op;
-        let span = template.span;
-        let [first_val, second_val, text_val] =
-            <[Value; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
-        let (Some(first_raw), Some(second_raw)) =
-            (integer(&first_val.expr), integer(&second_val.expr))
-        else {
-            return Err(unsupported(span));
+        slice: EvalValue,
+        span: Span,
+    ) -> Result<Vec<EvalValue>, Diagnostic> {
+        match slice {
+            EvalValue::Expr(v) => match v.expr.kind {
+                TypedExprKind::Array(items) => Ok(items
+                    .into_iter()
+                    .map(|e| EvalValue::expr(Value::measured(e)))
+                    .collect()),
+                _ => Err(unsupported(span)),
+            },
+            EvalValue::Array { items, .. } => Ok(items),
+            _ => Err(unsupported(span)),
+        }
+    }
+
+    fn vec_reserve_capacity(
+        &mut self,
+        cv: &mut ConstVec,
+        additional: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let len = cv.items.len();
+        let Some(required) = len.checked_add(additional) else {
+            return Err(trapped(span, "allocation size overflow"));
         };
-        let first = signed(first_raw, 64) as i64;
-        let second = signed(second_raw, 64) as i64;
-        let (first, last) = match op {
-            Op::StringSlice | Op::Utf8StringSlice => (first, second),
-            Op::StringSub | Op::Utf8StringSub => {
-                if first < 0 || second < 0 || first > i64::MAX - second {
-                    return self.maybe_value(template, None);
-                }
-                (first, first + second)
+        if required > i64::MAX as usize {
+            return Err(trapped(span, "allocation size overflow"));
+        }
+        if required <= cv.capacity {
+            return Ok(());
+        }
+        let mut next = if cv.capacity == 0 { 4 } else { cv.capacity };
+        while next < required {
+            if next > (i64::MAX as usize) / 2 {
+                return Err(trapped(span, "allocation size overflow"));
             }
+            next *= 2;
+        }
+        let elem_ty = cv.element_ty().cloned().ok_or_else(|| unsupported(span))?;
+        self.charge_virtual(next, &elem_ty, span)?;
+        cv.capacity = next;
+        Ok(())
+    }
+
+    fn vec_grow_capacity(
+        &mut self,
+        cv: &mut ConstVec,
+        required: usize,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if required > i64::MAX as usize {
+            return Err(trapped(span, "allocation size overflow"));
+        }
+        if required <= cv.capacity {
+            return Ok(());
+        }
+        let doubled = if cv.capacity == 0 {
+            4
+        } else if cv.capacity <= (i64::MAX as usize) / 2 {
+            cv.capacity * 2
+        } else {
+            required
         };
-        match (op, &text_val.expr.kind) {
-            (
-                Op::StringSlice | Op::StringSub,
-                TypedExprKind::String(StringLiteral::Utf16(units)),
-            ) => {
-                let len = units.len() as i64;
-                if first < 0 || last < first || last > len {
-                    return self.maybe_value(template, None);
+        let next = required.max(doubled);
+        let elem_ty = cv.element_ty().cloned().ok_or_else(|| unsupported(span))?;
+        self.charge_virtual(next, &elem_ty, span)?;
+        cv.capacity = next;
+        Ok(())
+    }
+
+    fn vec_make_mut<'v>(
+        &mut self,
+        cv: &'v mut ConstVec,
+        span: Span,
+    ) -> Result<&'v mut Vec<EvalValue>, Diagnostic> {
+        if Rc::strong_count(&cv.items) > 1 {
+            let cost = cv.items.len();
+            self.charge(cost, span)?;
+        }
+        Ok(Rc::make_mut(&mut cv.items))
+    }
+
+    fn vec_push_into(
+        &mut self,
+        cv: &mut ConstVec,
+        item: EvalValue,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let item_depth = item.depth();
+        if 1 + item_depth > MAX_NESTING {
+            return Err(limit(span));
+        }
+        self.vec_reserve_capacity(cv, 1, span)?;
+        let vec = self.vec_make_mut(cv, span)?;
+        vec.push(item);
+        cv.max_elem_depth = cv.max_elem_depth.max(item_depth);
+        Ok(())
+    }
+
+    fn vec_insert_items(
+        &mut self,
+        cv: &mut ConstVec,
+        index: usize,
+        items: Vec<EvalValue>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let count = items.len();
+        let Some(next_len) = cv.items.len().checked_add(count) else {
+            return Err(trapped(span, "allocation size overflow"));
+        };
+        let mut max_added_depth = 0usize;
+        for item in &items {
+            max_added_depth = max_added_depth.max(item.depth());
+        }
+        if 1 + max_added_depth > MAX_NESTING {
+            return Err(limit(span));
+        }
+        self.vec_grow_capacity(cv, next_len, span)?;
+        let vec = self.vec_make_mut(cv, span)?;
+        vec.splice(index..index, items);
+        cv.max_elem_depth = cv.max_elem_depth.max(max_added_depth);
+        Ok(())
+    }
+
+    fn eval_borrowed_vec_read(
+        &mut self,
+        instance: &BuiltinInstance,
+        cv: &ConstVec,
+        arguments: Vec<EvalValue>,
+        template: &TypedExpr,
+    ) -> Result<EvalValue, Diagnostic> {
+        use Builtin::*;
+        let span = template.span;
+        match instance.builtin {
+            VecLength => Ok(EvalValue::leaf(
+                TypedExprKind::Int(cv.items.len() as u128),
+                template,
+            )),
+            VecCapacity => Ok(EvalValue::leaf(
+                TypedExprKind::Int(cv.capacity as u128),
+                template,
+            )),
+            VecIsEmpty => Ok(EvalValue::leaf(
+                TypedExprKind::Bool(cv.items.is_empty()),
+                template,
+            )),
+            VecGet => {
+                let [idx_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                match usize::try_from(idx_raw)
+                    .ok()
+                    .and_then(|idx| cv.items.get(idx))
+                {
+                    Some(item) => {
+                        let cost = item.size();
+                        self.charge(cost, span)?;
+                        self.maybe_value(template, Some(item.clone()))
+                    }
+                    None => self.maybe_value(template, None),
                 }
-                let slice = units[first as usize..last as usize].to_vec();
-                let payload = Value::leaf(
-                    TypedExprKind::String(StringLiteral::Utf16(slice)),
+            }
+            VecClone => {
+                let len = cv.items.len();
+                let cost = 1 + cv.items.iter().map(EvalValue::size).sum::<usize>();
+                self.charge(cost, span)?;
+                let elem_ty = cv.element_ty().cloned().ok_or_else(|| unsupported(span))?;
+                self.charge_virtual(len, &elem_ty, span)?;
+                Ok(EvalValue::Vec(ConstVec {
+                    items: Rc::new(cv.items.as_ref().clone()),
+                    capacity: len,
+                    max_elem_depth: cv.max_elem_depth,
+                    ty: template.ty.clone(),
+                }))
+            }
+            VecAsSlice => {
+                let cost = 1 + cv.items.iter().map(EvalValue::size).sum::<usize>();
+                self.charge(cost, span)?;
+                self.aggregate_array(template, cv.items.as_ref().clone())
+            }
+            _ => Err(unsupported(span)),
+        }
+    }
+
+    fn eval_std_op(
+        &mut self,
+        op: rules::ConstStdOp,
+        arguments: Vec<EvalValue>,
+        template: &TypedExpr,
+    ) -> Result<EvalValue, Diagnostic> {
+        use rules::ConstStdOp as Op;
+        let span = template.span;
+        match op {
+            Op::StringLength | Op::StringCharCount => {
+                let [text_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(units.len() as u128),
+                    template,
+                ))
+            }
+            Op::Utf8StringLength => {
+                let [text_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(text.len() as u128),
+                    template,
+                ))
+            }
+            Op::Utf8StringCharCount => {
+                let [text_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(text.chars().count() as u128),
+                    template,
+                ))
+            }
+            Op::StringChars => {
+                let [text_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                self.charge(1 + units.len(), span)?;
+                let elem_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Char,
+                    span,
+                };
+                let items: Vec<EvalValue> = units
+                    .iter()
+                    .map(|&u| EvalValue::leaf(TypedExprKind::Int(u128::from(u)), &elem_tpl))
+                    .collect();
+                self.aggregate_array(template, items)
+            }
+            Op::Utf8StringChars => {
+                let [text_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let elem_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Utf8Char,
+                    span,
+                };
+                let items: Vec<EvalValue> = text
+                    .chars()
+                    .map(|ch| EvalValue::leaf(TypedExprKind::Int(u128::from(ch as u32)), &elem_tpl))
+                    .collect();
+                self.charge(1 + items.len(), span)?;
+                self.aggregate_array(template, items)
+            }
+            Op::StringDecodeAt => {
+                let [offset_val, text_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(offset_raw) = offset_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let Some(&unit) = usize::try_from(offset_raw)
+                    .ok()
+                    .and_then(|idx| units.get(idx))
+                else {
+                    return Err(out_of_bounds(span));
+                };
+                let ch_val = EvalValue::leaf(
+                    TypedExprKind::Int(u128::from(unit)),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
-                        ty: Type::String,
+                        ty: Type::Char,
                         span,
                     },
                 );
-                self.maybe_value(template, Some(payload))
+                let next_val = EvalValue::leaf(
+                    TypedExprKind::Int((offset_raw as u64).wrapping_add(1) as u128),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::I64,
+                        span,
+                    },
+                );
+                self.aggregate_tuple(template, vec![ch_val, next_val])
             }
-            (
-                Op::Utf8StringSlice | Op::Utf8StringSub,
-                TypedExprKind::String(StringLiteral::Utf8(text)),
-            ) => {
-                let len = text.len() as i64;
-                if first < 0 || last < first || last > len {
-                    return self.maybe_value(template, None);
+            Op::UnicodePropertyRanges => {
+                let [name_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    name_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                self.eval_unicode_property_ranges(units, template)
+            }
+            Op::StringSlice | Op::StringSub | Op::Utf8StringSlice | Op::Utf8StringSub => {
+                let [first_val, second_val, text_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(first_raw), Some(second_raw)) = (
+                    first_val.as_expr().and_then(integer),
+                    second_val.as_expr().and_then(integer),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let first = signed(first_raw, 64) as i64;
+                let second = signed(second_raw, 64) as i64;
+                let (first, last) = match op {
+                    Op::StringSlice | Op::Utf8StringSlice => (first, second),
+                    Op::StringSub | Op::Utf8StringSub => {
+                        if first < 0 || second < 0 || first > i64::MAX - second {
+                            return self.maybe_value(template, None);
+                        }
+                        (first, first + second)
+                    }
+                    _ => unreachable!(),
+                };
+                match (op, text_val.as_expr().map(|e| &e.kind)) {
+                    (
+                        Op::StringSlice | Op::StringSub,
+                        Some(TypedExprKind::String(StringLiteral::Utf16(units))),
+                    ) => {
+                        let len = units.len() as i64;
+                        if first < 0 || last < first || last > len {
+                            return self.maybe_value(template, None);
+                        }
+                        let slice = units[first as usize..last as usize].to_vec();
+                        let payload = EvalValue::leaf(
+                            TypedExprKind::String(StringLiteral::Utf16(slice)),
+                            &TypedExpr {
+                                kind: TypedExprKind::Unit,
+                                ty: Type::String,
+                                span,
+                            },
+                        );
+                        self.maybe_value(template, Some(payload))
+                    }
+                    (
+                        Op::Utf8StringSlice | Op::Utf8StringSub,
+                        Some(TypedExprKind::String(StringLiteral::Utf8(text))),
+                    ) => {
+                        let len = text.len() as i64;
+                        if first < 0 || last < first || last > len {
+                            return self.maybe_value(template, None);
+                        }
+                        let (lo, hi) = (first as usize, last as usize);
+                        if !text.is_char_boundary(lo) || !text.is_char_boundary(hi) {
+                            return self.maybe_value(template, None);
+                        }
+                        let slice = text[lo..hi].to_owned();
+                        let payload = EvalValue::leaf(
+                            TypedExprKind::String(StringLiteral::Utf8(slice)),
+                            &TypedExpr {
+                                kind: TypedExprKind::Unit,
+                                ty: Type::Utf8String,
+                                span,
+                            },
+                        );
+                        self.maybe_value(template, Some(payload))
+                    }
+                    _ => Err(unsupported(span)),
+                }
+            }
+        }
+    }
+
+    fn eval_unicode_property_ranges(
+        &mut self,
+        name_units: &[u16],
+        template: &TypedExpr,
+    ) -> Result<EvalValue, Diagnostic> {
+        let span = template.span;
+        let Ok(name) = String::from_utf16(name_units) else {
+            return self.maybe_value(template, None);
+        };
+        let mask: u64 = match name.as_str() {
+            "L" => 31,
+            "M" => 224,
+            "N" => 1792,
+            "P" => 260_096,
+            "S" => 3_932_160,
+            "Z" => 29_360_128,
+            "C" => 1_040_187_392,
+            "LC" => 7,
+            other if other.len() == 2 => {
+                const NAMES: [&str; 30] = [
+                    "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd",
+                    "Ps", "Pe", "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So", "Zs", "Zl", "Zp", "Cc",
+                    "Cf", "Cs", "Co", "Cn",
+                ];
+                NAMES
+                    .iter()
+                    .position(|&entry| entry == other)
+                    .map_or(0, |idx| 1u64 << idx)
+            }
+            _ => 0,
+        };
+        let tables = unicode_tables();
+        let pairs: Vec<(i64, i64)> = if mask != 0 {
+            let mut out = Vec::new();
+            let mut open: i64 = -1;
+            for &entry in &tables[0] {
+                let entry = i64::from(entry);
+                let start = entry >> 5;
+                let selected = ((mask >> (entry & 31)) & 1) == 1;
+                if selected && open < 0 {
+                    open = start;
+                } else if !selected && open >= 0 {
+                    out.push((open, start - 1));
+                    open = -1;
+                }
+            }
+            if open >= 0 {
+                out.push((open, 1_114_111));
+            }
+            out
+        } else {
+            let table_id = match name.as_str() {
+                "Alphabetic" => 1,
+                "White_Space" => 2,
+                "Join_Control" => 3,
+                _ => return self.maybe_value(template, None),
+            };
+            tables[table_id]
+                .chunks_exact(2)
+                .map(|pair| (i64::from(pair[0]), i64::from(pair[1])))
+                .collect()
+        };
+        self.charge(1 + pairs.len() * 3, span)?;
+        let pair_ty = Type::Tuple(vec![Type::I64, Type::I64]);
+        let pair_tpl = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: pair_ty.clone(),
+            span,
+        };
+        let i64_tpl = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::I64,
+            span,
+        };
+        let array_tpl = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::Array(Box::new(pair_ty)),
+            span,
+        };
+        let mut items = Vec::with_capacity(pairs.len());
+        for (lo, hi) in pairs {
+            let a = EvalValue::leaf(TypedExprKind::Int((lo as u64) as u128), &i64_tpl);
+            let b = EvalValue::leaf(TypedExprKind::Int((hi as u64) as u128), &i64_tpl);
+            items.push(self.aggregate_tuple(&pair_tpl, vec![a, b])?);
+        }
+        let array = self.aggregate_array(&array_tpl, items)?;
+        self.maybe_value(template, Some(array))
+    }
+
+    #[inline(never)]
+    fn eval_vec_or_text_builtin(
+        &mut self,
+        instance: &BuiltinInstance,
+        arguments: Vec<EvalValue>,
+        template: &TypedExpr,
+    ) -> Result<EvalValue, Diagnostic> {
+        use Builtin::*;
+        let span = template.span;
+        match instance.builtin {
+            CharToU16 | CharOfU16 => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(raw) = v.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(raw & mask(16)),
+                    template,
+                ))
+            }
+            Utf8CharToU32 => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(raw) = v.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(raw & mask(32)),
+                    template,
+                ))
+            }
+            Utf8CharOfU32 | Utf8CharOfU32Unchecked => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(raw) = v.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let code = (raw & mask(32)) as u32;
+                let valid = !(0xD800..=0xDFFF).contains(&code) && code <= 0x10_FFFF;
+                if instance.builtin == Utf8CharOfU32 {
+                    let payload = valid.then(|| {
+                        EvalValue::leaf(
+                            TypedExprKind::Int(u128::from(code)),
+                            &TypedExpr {
+                                kind: TypedExprKind::Unit,
+                                ty: Type::Utf8Char,
+                                span,
+                            },
+                        )
+                    });
+                    return self.maybe_value(template, payload);
+                }
+                if !valid {
+                    return Err(trapped(span, "invalid Unicode scalar value"));
+                }
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(u128::from(code)),
+                    template,
+                ))
+            }
+            CloneString | CloneUtf8String => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                Ok(v.relabel(template))
+            }
+            StringFromUtf8 => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let units: Vec<u16> = text.encode_utf16().collect();
+                self.charge(1 + units.len(), span)?;
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(units)),
+                    template,
+                ))
+            }
+            Utf8StringFromString => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let text: String = char::decode_utf16(units.iter().copied())
+                    .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect();
+                self.charge(1 + text.len(), span)?;
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf8(text)),
+                    template,
+                ))
+            }
+            StringIsWellFormed => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let ok = char::decode_utf16(units.iter().copied()).all(|r| r.is_ok());
+                Ok(EvalValue::leaf(TypedExprKind::Bool(ok), template))
+            }
+            StringToWellFormed => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let mut repaired = Vec::with_capacity(units.len());
+                let mut buf = [0u16; 2];
+                for item in char::decode_utf16(units.iter().copied()) {
+                    match item {
+                        Ok(ch) => repaired.extend_from_slice(ch.encode_utf16(&mut buf)),
+                        Err(_) => repaired.push(0xFFFD),
+                    }
+                }
+                self.charge(1 + repaired.len(), span)?;
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(repaired)),
+                    template,
+                ))
+            }
+            StringToCodeUnits => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                self.charge(1 + units.len(), span)?;
+                let u16_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Integer(16, false),
+                    span,
+                };
+                let items = units
+                    .iter()
+                    .map(|&u| EvalValue::leaf(TypedExprKind::Int(u128::from(u)), &u16_tpl))
+                    .collect();
+                self.aggregate_array(template, items)
+            }
+            StringFromCodeUnits => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                if items.len() > 9_007_199_254_740_991 {
+                    return Err(trapped(span, "string length exceeds limit"));
+                }
+                let mut units = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(u) = integer(item) else {
+                        return Err(unsupported(span));
+                    };
+                    units.push(u as u16);
+                }
+                self.charge(1 + units.len(), span)?;
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(units)),
+                    template,
+                ))
+            }
+            Utf8StringToBytes | Utf8StringAsBytes => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    v.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                self.charge(1 + text.len(), span)?;
+                let u8_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Integer(8, false),
+                    span,
+                };
+                let items = text
+                    .as_bytes()
+                    .iter()
+                    .map(|&b| EvalValue::leaf(TypedExprKind::Int(u128::from(b)), &u8_tpl))
+                    .collect();
+                self.aggregate_array(template, items)
+            }
+            Utf8StringIsValid => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Bool(std::str::from_utf8(&bytes).is_ok()),
+                    template,
+                ))
+            }
+            Utf8StringFromBytes | Utf8StringFromSlice | Utf8StringFromValidBytes => {
+                let [v] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::Array(items)) = v.as_expr().map(|e| &e.kind) else {
+                    return Err(unsupported(span));
+                };
+                let bytes = extract_bytes(items, span)?;
+                self.charge(1 + bytes.len(), span)?;
+                let text = String::from_utf8(bytes);
+                if instance.builtin == Utf8StringFromValidBytes {
+                    let Ok(s) = text else {
+                        return Err(trapped(span, "invalid UTF-8 bytes"));
+                    };
+                    return Ok(EvalValue::leaf(
+                        TypedExprKind::String(StringLiteral::Utf8(s)),
+                        template,
+                    ));
+                }
+                let payload = text.ok().map(|s| {
+                    EvalValue::leaf(
+                        TypedExprKind::String(StringLiteral::Utf8(s)),
+                        &TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Utf8String,
+                            span,
+                        },
+                    )
+                });
+                self.maybe_value(template, payload)
+            }
+            Utf8StringFromValidSlice => {
+                let [first_val, last_val, text_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(first_raw), Some(last_raw)) = (
+                    first_val.as_expr().and_then(integer),
+                    last_val.as_expr().and_then(integer),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let first = first_raw as u64;
+                let last = last_raw as u64;
+                if first > last || last > text.len() as u64 {
+                    return Err(out_of_bounds(span));
                 }
                 let (lo, hi) = (first as usize, last as usize);
                 if !text.is_char_boundary(lo) || !text.is_char_boundary(hi) {
-                    return self.maybe_value(template, None);
+                    return Err(trapped(span, "invalid UTF-8 boundary"));
                 }
                 let slice = text[lo..hi].to_owned();
-                let payload = Value::leaf(
+                self.charge(1 + slice.len(), span)?;
+                Ok(EvalValue::leaf(
                     TypedExprKind::String(StringLiteral::Utf8(slice)),
+                    template,
+                ))
+            }
+            Utf8StringDecodeAt => {
+                let [offset_val, text_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(offset_raw) = offset_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let Some(TypedExprKind::String(StringLiteral::Utf8(text))) =
+                    text_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let Some(offset) = usize::try_from(offset_raw)
+                    .ok()
+                    .filter(|&idx| idx < text.len())
+                else {
+                    return Err(out_of_bounds(span));
+                };
+                if !text.is_char_boundary(offset) {
+                    return Err(trapped(span, "invalid UTF-8 character boundary"));
+                }
+                let ch = text[offset..].chars().next().expect("valid UTF-8 char");
+                let next = offset + ch.len_utf8();
+                let ch_val = EvalValue::leaf(
+                    TypedExprKind::Int(u128::from(ch as u32)),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
-                        ty: Type::Utf8String,
+                        ty: Type::Utf8Char,
                         span,
                     },
                 );
-                self.maybe_value(template, Some(payload))
+                let next_val = EvalValue::leaf(
+                    TypedExprKind::Int(next as u128),
+                    &TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::I64,
+                        span,
+                    },
+                );
+                self.aggregate_tuple(template, vec![ch_val, next_val])
+            }
+            StringCompare => {
+                let [a, b] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf16(left))),
+                    Some(TypedExprKind::String(StringLiteral::Utf16(right))),
+                ) = (a.as_expr().map(|e| &e.kind), b.as_expr().map(|e| &e.kind))
+                else {
+                    return Err(unsupported(span));
+                };
+                let ord: i64 = match left.cmp(right) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int((ord as u64) as u128),
+                    template,
+                ))
+            }
+            Utf8StringCompare => {
+                let [a, b] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (
+                    Some(TypedExprKind::String(StringLiteral::Utf8(left))),
+                    Some(TypedExprKind::String(StringLiteral::Utf8(right))),
+                ) = (a.as_expr().map(|e| &e.kind), b.as_expr().map(|e| &e.kind))
+                else {
+                    return Err(unsupported(span));
+                };
+                let ord: i64 = match left.as_bytes().cmp(right.as_bytes()) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int((ord as u64) as u128),
+                    template,
+                ))
+            }
+            UnicodeTableLength => {
+                let [table_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(table_raw) = table_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let tables = unicode_tables();
+                let Some(table) = usize::try_from(table_raw)
+                    .ok()
+                    .and_then(|id| tables.get(id))
+                else {
+                    return Err(trapped(span, "Unicode table index out of bounds"));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int(table.len() as u128),
+                    template,
+                ))
+            }
+            UnicodeTableEntry => {
+                let [table_val, index_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(table_raw), Some(index_raw)) = (
+                    table_val.as_expr().and_then(integer),
+                    index_val.as_expr().and_then(integer),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let tables = unicode_tables();
+                let Some(&entry) = usize::try_from(table_raw)
+                    .ok()
+                    .and_then(|id| tables.get(id))
+                    .and_then(|t| usize::try_from(index_raw).ok().and_then(|i| t.get(i)))
+                else {
+                    return Err(trapped(span, "Unicode table entry out of bounds"));
+                };
+                Ok(EvalValue::leaf(
+                    TypedExprKind::Int((i64::from(entry) as u64) as u128),
+                    template,
+                ))
+            }
+            VecEmpty => Ok(EvalValue::Vec(ConstVec {
+                items: Rc::new(Vec::new()),
+                capacity: 0,
+                max_elem_depth: 0,
+                ty: template.ty.clone(),
+            })),
+            VecWithCapacity => {
+                let [cap_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(cap_raw) = cap_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                if cap_raw >> 63 != 0 {
+                    return Err(trapped(
+                        span,
+                        "negative Vec capacity; use a capacity of at least 0",
+                    ));
+                }
+                let cap = usize::try_from(cap_raw).map_err(|_| virtual_limit(span))?;
+                let elem_ty = instance.types.first().ok_or_else(|| unsupported(span))?;
+                self.charge_virtual(cap, elem_ty, span)?;
+                Ok(EvalValue::Vec(ConstVec {
+                    items: Rc::new(Vec::with_capacity(cap)),
+                    capacity: cap,
+                    max_elem_depth: 0,
+                    ty: template.ty.clone(),
+                }))
+            }
+            VecOfArray => {
+                let [arr_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let items = self.slice_elements(arr_val, span)?;
+                let len = items.len();
+                let elem_ty = instance.types.first().ok_or_else(|| unsupported(span))?;
+                self.charge_virtual(len, elem_ty, span)?;
+                let max_elem_depth = items.iter().map(EvalValue::depth).max().unwrap_or(0);
+                Ok(EvalValue::Vec(ConstVec {
+                    items: Rc::new(items),
+                    capacity: len,
+                    max_elem_depth,
+                    ty: template.ty.clone(),
+                }))
+            }
+            VecToArray => {
+                let [vec_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let EvalValue::Vec(cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let items = Rc::try_unwrap(cv.items).unwrap_or_else(|rc| (*rc).clone());
+                self.aggregate_array(template, items)
+            }
+            VecLength | VecCapacity | VecIsEmpty | VecGet | VecClone | VecAsSlice => {
+                let mut args = arguments;
+                let Some(EvalValue::Vec(cv)) = args.pop() else {
+                    return Err(unsupported(span));
+                };
+                self.eval_borrowed_vec_read(instance, &cv, args, template)
+            }
+            VecPush => {
+                let [item, vec_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                self.vec_push_into(&mut cv, item, span)?;
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecPop => {
+                let [vec_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let Type::Tuple(parts) = &template.ty else {
+                    return Err(unsupported(span));
+                };
+                let maybe_tpl = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: parts[1].clone(),
+                    span,
+                };
+                let popped = if cv.items.is_empty() {
+                    None
+                } else {
+                    let vec = self.vec_make_mut(&mut cv, span)?;
+                    let item = vec.pop();
+                    cv.recompute_depth();
+                    item
+                };
+                let opt = self.maybe_value(&maybe_tpl, popped)?;
+                self.aggregate_tuple(template, vec![EvalValue::Vec(cv), opt])
+            }
+            VecClear => {
+                let [vec_val] =
+                    <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                if !cv.items.is_empty() {
+                    let vec = self.vec_make_mut(&mut cv, span)?;
+                    vec.clear();
+                    cv.max_elem_depth = 0;
+                }
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecTruncate => {
+                let [len_val, vec_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(len_raw) = len_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                if len_raw >> 63 != 0 {
+                    return Err(out_of_bounds(span));
+                }
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let target = usize::try_from(len_raw).unwrap_or(usize::MAX);
+                if target < cv.items.len() {
+                    let vec = self.vec_make_mut(&mut cv, span)?;
+                    vec.truncate(target);
+                    cv.recompute_depth();
+                }
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecReserve => {
+                let [add_val, vec_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(add_raw) = add_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                if add_raw >> 63 != 0 {
+                    return Err(trapped(span, "allocation size overflow"));
+                }
+                let additional = usize::try_from(add_raw).map_err(|_| virtual_limit(span))?;
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                self.vec_reserve_capacity(&mut cv, additional, span)?;
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecSetCapacity => {
+                let [cap_val, vec_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(cap_raw) = cap_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                if cap_raw >> 63 != 0 {
+                    return Err(out_of_bounds(span));
+                }
+                let cap = usize::try_from(cap_raw).map_err(|_| virtual_limit(span))?;
+                if cap < cv.items.len() {
+                    return Err(out_of_bounds(span));
+                }
+                if cap != cv.capacity {
+                    let elem_ty = cv.element_ty().cloned().ok_or_else(|| unsupported(span))?;
+                    self.charge_virtual(cap, &elem_ty, span)?;
+                    cv.capacity = cap;
+                }
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecSet => {
+                let [idx_val, item, vec_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let Some(idx) = usize::try_from(idx_raw)
+                    .ok()
+                    .filter(|&i| i < cv.items.len())
+                else {
+                    return Err(out_of_bounds(span));
+                };
+                let item_depth = item.depth();
+                if 1 + item_depth > MAX_NESTING {
+                    return Err(limit(span));
+                }
+                let vec = self.vec_make_mut(&mut cv, span)?;
+                vec[idx] = item;
+                cv.max_elem_depth = cv.max_elem_depth.max(item_depth);
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecSwap => {
+                let [i_val, j_val, vec_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(i_raw), Some(j_raw)) = (
+                    i_val.as_expr().and_then(integer),
+                    j_val.as_expr().and_then(integer),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let len = cv.items.len();
+                let (Some(i), Some(j)) = (
+                    usize::try_from(i_raw).ok().filter(|&x| x < len),
+                    usize::try_from(j_raw).ok().filter(|&x| x < len),
+                ) else {
+                    return Err(out_of_bounds(span));
+                };
+                if i != j {
+                    let vec = self.vec_make_mut(&mut cv, span)?;
+                    vec.swap(i, j);
+                }
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecInsert => {
+                let [idx_val, item, vec_val] =
+                    <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
+                    return Err(unsupported(span));
+                };
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let Some(idx) = usize::try_from(idx_raw)
+                    .ok()
+                    .filter(|&i| i <= cv.items.len())
+                else {
+                    return Err(out_of_bounds(span));
+                };
+                self.vec_insert_items(&mut cv, idx, vec![item], span)?;
+                Ok(EvalValue::Vec(cv).relabel(template))
+            }
+            VecSplice => {
+                let [idx_val, count_val, arr_val, vec_val] =
+                    <[EvalValue; 4]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let (Some(idx_raw), Some(count_raw)) = (
+                    idx_val.as_expr().and_then(integer),
+                    count_val.as_expr().and_then(integer),
+                ) else {
+                    return Err(unsupported(span));
+                };
+                let EvalValue::Vec(mut cv) = vec_val else {
+                    return Err(unsupported(span));
+                };
+                let len = cv.items.len();
+                let Some(idx) = usize::try_from(idx_raw).ok().filter(|&i| i <= len) else {
+                    return Err(out_of_bounds(span));
+                };
+                let Some(count) = usize::try_from(count_raw).ok().filter(|&c| c <= len - idx)
+                else {
+                    return Err(out_of_bounds(span));
+                };
+                let items = self.slice_elements(arr_val, span)?;
+                let kept = len - count;
+                let Some(next_len) = kept.checked_add(items.len()) else {
+                    return Err(trapped(span, "allocation size overflow"));
+                };
+                let mut max_added_depth = 0usize;
+                for item in &items {
+                    max_added_depth = max_added_depth.max(item.depth());
+                }
+                if 1 + max_added_depth > MAX_NESTING {
+                    return Err(limit(span));
+                }
+                self.vec_grow_capacity(&mut cv, next_len, span)?;
+                let vec = self.vec_make_mut(&mut cv, span)?;
+                vec.splice(idx..idx + count, items);
+                cv.recompute_depth();
+                Ok(EvalValue::Vec(cv).relabel(template))
             }
             _ => Err(unsupported(span)),
         }
@@ -2063,24 +4183,27 @@ impl<'a> Run<'a, '_> {
     fn eval_builtin(
         &mut self,
         instance: &BuiltinInstance,
-        arguments: Vec<Value>,
+        arguments: Vec<EvalValue>,
         template: &TypedExpr,
-    ) -> Result<Value, Diagnostic> {
+    ) -> Result<EvalValue, Diagnostic> {
         use Builtin::*;
         let span = template.span;
         if instance.builtin == Not {
-            let [operand] = <[Value; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
-            let TypedExprKind::Bool(value) = operand.expr.kind else {
+            let [operand] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let Some(TypedExprKind::Bool(value)) = operand.as_expr().map(|e| &e.kind) else {
                 return Err(unsupported(span));
             };
-            return Ok(Value::leaf(TypedExprKind::Bool(!value), template));
+            return Ok(EvalValue::leaf(TypedExprKind::Bool(!value), template));
         }
         if matches!(instance.builtin, BoolLikely | BoolUnlikely) {
-            let [operand] = <[Value; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
-            let TypedExprKind::Bool(value) = operand.expr.kind else {
+            let [operand] = <[EvalValue; 1]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let Some(TypedExprKind::Bool(value)) = operand.as_expr().map(|e| &e.kind) else {
                 return Err(unsupported(span));
             };
-            return Ok(Value::leaf(TypedExprKind::Bool(value), template));
+            return Ok(EvalValue::leaf(TypedExprKind::Bool(*value), template));
+        }
+        if !instance.builtin.name().starts_with("Int.") {
+            return self.eval_vec_or_text_builtin(instance, arguments, template);
         }
         let Some(&Type::Integer(bits, is_signed)) = instance.types.first() else {
             return Err(unsupported(span));
@@ -2134,9 +4257,9 @@ impl<'a> Run<'a, '_> {
             }
         };
         let elem_ty = Type::Integer(bits, is_signed);
-        let maybe_int = |this: &mut Self, value: Option<u128>| -> Result<Value, Diagnostic> {
+        let maybe_int = |this: &mut Self, value: Option<u128>| -> Result<EvalValue, Diagnostic> {
             let payload = value.map(|v| {
-                Value::leaf(
+                EvalValue::leaf(
                     TypedExprKind::Int(v & m),
                     &TypedExpr {
                         kind: TypedExprKind::Unit,
@@ -2149,7 +4272,7 @@ impl<'a> Run<'a, '_> {
         };
         let ints: Vec<u128> = arguments
             .iter()
-            .map(|arg| integer(&arg.expr))
+            .map(|arg| arg.as_expr().and_then(integer))
             .collect::<Option<_>>()
             .ok_or_else(|| unsupported(span))?;
         let raw = match (instance.builtin, ints.as_slice()) {
@@ -2242,7 +4365,7 @@ impl<'a> Run<'a, '_> {
             },
             (IntIsPowerOfTwo, &[a]) => {
                 let v = a & m;
-                return Ok(Value::leaf(
+                return Ok(EvalValue::leaf(
                     TypedExprKind::Bool(v != 0 && (v & (v - 1)) == 0),
                     template,
                 ));
@@ -2425,8 +4548,19 @@ impl<'a> Run<'a, '_> {
             }
             _ => return Err(unsupported(span)),
         };
-        Ok(Value::leaf(TypedExprKind::Int(raw), template))
+        Ok(EvalValue::leaf(TypedExprKind::Int(raw), template))
     }
+}
+
+fn extract_bytes(items: &[TypedExpr], span: Span) -> Result<Vec<u8>, Diagnostic> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(b) = integer(item) else {
+            return Err(unsupported(span));
+        };
+        out.push(b as u8);
+    }
+    Ok(out)
 }
 
 fn bound_inner(expression: &TypedExpr) -> &TypedExpr {
