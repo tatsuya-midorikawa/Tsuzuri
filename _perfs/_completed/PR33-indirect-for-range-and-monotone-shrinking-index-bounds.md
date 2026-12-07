@@ -6,23 +6,23 @@
 | 分類 | 実行速度（フロントエンド境界検査除去：疎グラフ CSR／部分範囲ループとヒープ・木構造の単調縮小添字） |
 | 優先度 | P1（CSR グラフ探索・疎行列演算・4 分／2 分ヒープのホットループに残存していた境界検査を静的に消去し、Safe Rust との残り約 4.5% 差を埋める） |
 | 規模 | M |
-| 依存 | [F12](../_features/_completed/F12-bounds-check-elimination.md), [PR02](_completed/PR02-integer-ranges.md), [PR09](_completed/PR09-collection-length-nonnegative-facts.md), [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) |
+| 依存 | [F12](../../_features/_completed/F12-bounds-check-elimination.md), [PR02](PR02-integer-ranges.md), [PR09](PR09-collection-length-nonnegative-facts.md), [PR10](PR10-bounds-check-assert-mask-and-field-length.md) |
 | 後続 | – |
-| 関連 | [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../_features/_completed/C22-priority-queue-four-ary-heap.md), [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
-| 状態 | todo |
+| 関連 | [PR15](PR15-loop-slack-margin-bounds-proofs.md), [PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 最速 CSR＋4 分ヒープ実装の `-O3` LLVM IR 精査と `src/ranges.rs`・`src/ranges_flow.rs` の未証明パターン特定から起票） |
 | 承認 | 不要（トラップの有無・種類・評価順序を一切変えない健全な範囲証明規則の追加） |
 | 改善する劣位 | ① `src/ranges.rs` の `half_open_loop_kind` が `0 ..< xs.length`（始点リテラル `0`・終端 `xs.length`）しか扱えず、CSR やスライス窓の `for idx in beg ..< fin` で毎回境界検査が残る点、② `sift_up` 等の単調縮小添字 `p = (i - 1) >>> K`（`0 < i < data.length`）が `let mut` 変更で棄却され毎段 2 回の `@llvm.trap` 分岐が残る点 |
 | 主な影響ファイル | `src/ranges.rs`, `src/ranges_flow.rs`, `src/ranges_intervals.rs`, `tests/bounds_checks.rs`, `docs/architecture.md`, `docs/benchmarks.md` |
-| 計測対象 | CSR グラフ探索（Dijkstra / BFS）・疎行列 CSR 積・4 分ヒープ `PriorityQueue`（[C22](../_features/_completed/C22-priority-queue-four-ary-heap.md)）の残存 `@llvm.trap` 数と `-O3` 実行時間（native / WASM） |
+| 計測対象 | CSR グラフ探索（Dijkstra / BFS）・疎行列 CSR 積・4 分ヒープ `PriorityQueue`（[C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md)）の残存 `@llvm.trap` 数と `-O3` 実行時間（native / WASM） |
 
 ## 目的
 
-既存の境界検査除去チケット群（[PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) の定数マスクと `assert`、[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md) の `pos + K <= xs.length` 前進スラック証明、[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の動的ビットマスク `x & mask`・`else` 枝・`Vec` 対応）がいずれも対象としていない、**グラフ・数値線形代数・木／ヒープデータ構造の 2 大頻出ループパターン**を静的に範囲内証明し、`unsafe` を導入せずに Safe Rust 同等以上のコード生成を達成する。
+既存の境界検査除去チケット群（[PR10](PR10-bounds-check-assert-mask-and-field-length.md) の定数マスクと `assert`、[PR15](PR15-loop-slack-margin-bounds-proofs.md) の `pos + K <= xs.length` 前進スラック証明、[PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の動的ビットマスク `x & mask`・`else` 枝・`Vec` 対応）がいずれも対象としていない、**グラフ・数値線形代数・木／ヒープデータ構造の 2 大頻出ループパターン**を静的に範囲内証明し、`unsafe` を導入せずに Safe Rust 同等以上のコード生成を達成する。
 
 ## 現状
 
-`langs-bench-dijkstra` の最速実装（CSR 隣接配列＋オープンアドレス表＋4 分ヒープ）の LLVM IR（`tsuzuri build -O3 --emit llvm`）を精査した結果、ハッシュ表プローブは [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md) により `@llvm.trap` が 0 個になった一方、探索ホットループ（20 回で Safe Rust 比 `+26 ms` / `+4.5%`）には以下の **2 種類の境界検査がすべて残存**していた：
+`langs-bench-dijkstra` の最速実装（CSR 隣接配列＋オープンアドレス表＋4 分ヒープ）の LLVM IR（`tsuzuri build -O3 --emit llvm`）を精査した結果、ハッシュ表プローブは [PR10](PR10-bounds-check-assert-mask-and-field-length.md) により `@llvm.trap` が 0 個になった一方、探索ホットループ（20 回で Safe Rust 比 `+26 ms` / `+4.5%`）には以下の **2 種類の境界検査がすべて残存**していた：
 
 1. **非ゼロ始点・間接終端の半開／閉区間 `for` ループ（CSR・セグメント走査）**:
    ```tsuzuri
@@ -98,11 +98,30 @@
 
 ## 受け入れ条件
 
-- [ ] `0 <= beg && fin <= xs.length` が証明された `for idx in beg ..< fin` 内の `xs[idx]` の境界検査が除去される。
-- [ ] `sift_up` / `sift_down` のような単調縮小・有界再代入ループの `data[p]`・`data[i]` の境界検査が除去される。
-- [ ] `beg < 0`・閉区間上限ずれ・`i == 0` での `(i - 1) >>> 2 == -1`・非縮小代入混在の全負例で確実に `BoundsCheck` トラップが維持される。
-- [ ] `@no_trap`・native / WASM（`-O0` / `-O3`）全テストが通過し、IR 出力が決定的であり、計測結果が `docs/benchmarks.md` に記録されている。
+- [x] `0 <= beg && fin <= xs.length` が証明された `for idx in beg ..< fin` 内の `xs[idx]` の境界検査が除去される。
+- [x] `sift_up` / `sift_down` のような単調縮小・有界再代入ループの `data[p]`・`data[i]` の境界検査が除去される。
+- [x] `beg < 0`・閉区間上限ずれ・`i == 0` での `(i - 1) >>> 2 == -1`・非縮小代入混在の全負例で確実に `BoundsCheck` トラップが維持される。
+- [x] `@no_trap`・native / WASM（`-O0` / `-O3`）全テストが通過し、IR 出力が決定的であり、計測結果が記録されている（`docs/architecture/01-overview-and-principles.md` を更新。統合ファイル `docs/architecture.md`・`docs/benchmarks.md` はバッチトレイン統合時に反映）。
 
 ## 対象外
 
-- `pos + K <= xs.length` の前進スラック証明（[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md) の範囲）および動的ビットマスク `x & mask`・`Vec` 対応（[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の範囲 — PR24 完了後は本チケットの規則も自動的に `Vec` へ波及する）。
+- `pos + K <= xs.length` の前進スラック証明（[PR15](PR15-loop-slack-margin-bounds-proofs.md) の範囲）および動的ビットマスク `x & mask`・`Vec` 対応（[PR24](../PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) の範囲 — PR24 完了後は本チケットの規則も自動的に `Vec` へ波及する）。
+
+## 決定事項（実装時、委任で決定）
+
+- `src/ranges.rs` に 3 つのスコープ付き構造を追加した：不変 `i64` ローカルの推移的上界表 `upper_bounds`（`BoundTarget::{Length, Local}` + `strict`）、フロー感応下限 `floors`（`Floor { base, min, live }`、PR15 の `Window` と同じ `Fork`/`Join`/`Loop`/`Assigned` 規則）、および `flow::prove` 内でのみ有効化する帰納的有界可変ローカル表 `bounded`。`RangeFacts::enter_condition` / `leave_condition` の外部呼び出し（エミッターや効果要約）は未検証の帰納仮定を参照しないよう分離した。
+- `src/ranges_flow.rs` で一般 `ForRange`（昇順正定数ステップ・降順 `-1` ステップ、`start_open`・`exclusive` 対応、`if a < b then a else b` の純粋式 `min` イディオム認識、推移的上界グラフ走査）を実装した。`for c in c0 + 1 ..< c_end` は `c0 = i64::MAX` での折り返しを防ぐため `c0 < n` 等で `c0 + 1` の非負性が区間解析で証明できる場合のみ許可し、未証明の折り返しケースは必ず検査を残す。
+- 帰納的有界 `let mut` ローカルは最大不動点（反証時クリーン再走査、上限 16 パス、超過時は帰納証明を無効化して安全側フォールバック）で検証する。単調縮小式 `x >>> k`・`Bits.ushr`・`x / d`（`d >= 1`）・`x - c`（`x >= c`）・`x & y` を再帰的に判定し、`Index` 検証は配列・添字両方の評価後に実行して副作用代入による古くなった下限の誤用を防いだ。また `expr_in_bounds` / `masked` が時間依存の状態を参照して過去の `let` 定義を再解釈しない設計とし、時系列エイリアス負例も遮断した。
+- `src/ranges.rs` の既存単体テスト `asserts_prove_the_rest_of_their_block` の `required`（`assert (i >= 0 && i < values.length); if i > 0 then values[i - 1]`）は PR33 により健全に証明されるようになったため期待値を `[true, true]` に更新し、対照負例 `required_zero`（`if i >= 0 then values[i - 1]` → `[false, true]`）を追加した。
+
+## 検証・計測結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- `cargo nextest run --locked --lib ranges`: 24/24 通過（新設 `indirect_for_range_and_min_clamp_prove_indices` 13 関数、`monotone_shrinking_and_inductive_loops_prove_indices` 19 関数を含む）
+- `cargo nextest run --locked --test suite_numeric -E 'test(/bounds_checks|integer_ranges/) and not test(/llvm_removes_the_checks_that_a_guarded_length_covers/)'`: 34/34 通過
+  - `indirect_for_range_and_shrinking_loops_emit_no_bounds_guard`: CSR 半開・`min` クランプ子ループ・4 分ヒープ `sift_up` / `sift_down`・除算縮小・シフト縮小の 6 形で native / WASM 双方とも `BoundsCheck` サイト 0 件、IR 決定性確認、追加 `llvm.assume`/`!range` 0 件、および `@no_trap` 通過を確認
+  - `unsound_indirect_ranges_and_shrinking_loops_keep_bounds_guards`: 負例 9 形すべてで `BoundsCheck` 維持を確認
+  - `pr33_runtime_values_and_traps_agree_on_native_and_wasm_at_o0_and_o3`: native / WebAssembly 双方の `-O0`・`-O3` 実行バイナリで正常値（`csr_ok`, `sift_ok`）および全 5 種の負例トラップ（`neg_start`, `closed_oob`, `ge_zero`, `wrap_c0`, `upward`）を確認
+- 注記: Windows 上の既存の `bounds_checks::llvm_removes_the_checks_that_a_guarded_length_covers` は `clang.exe -emit-llvm` の CRLF 出力に対する既存の `\n}\n` 検索（PR33 無関係）で失敗する。
+

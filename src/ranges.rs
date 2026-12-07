@@ -46,6 +46,31 @@ struct Window {
     counted: bool,
 }
 
+/// An upper bound of an immutable `i64` local (`fixed`): `local <= target` (`strict == false`) or
+/// `local < target` (`strict == true`) (PR33).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BoundTarget {
+    Length(Target),
+    Local(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UpperBound {
+    local: usize,
+    target: BoundTarget,
+    strict: bool,
+}
+
+/// `base >= min`, from an enclosing condition or earlier `assert` (PR33). For a non-`fixed` tracked
+/// local, it dies at any assignment of `base`, at the start of a loop, and across branches where
+/// any arm kills it (just like `Window` in PR15).
+#[derive(Clone, Debug)]
+struct Floor {
+    base: usize,
+    min: i64,
+    live: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RangeFacts {
     /// Loop local -> array; the local lies in `[0, len(array) - 1]` (R1, R2).
@@ -78,6 +103,14 @@ pub(crate) struct RangeFacts {
     proven: BTreeSet<usize>,
     /// The windows of the enclosing conditions and earlier `assert`s, innermost last (F19).
     windows: Vec<Window>,
+    /// Upper bounds on `fixed` `i64` locals from conditions, `assert`s, `let` bindings and `min`
+    /// expressions, innermost last (PR33).
+    upper_bounds: Vec<UpperBound>,
+    /// Flow-sensitive lower bounds `base >= min` on tracked `i64` locals, innermost last (PR33).
+    floors: Vec<Floor>,
+    /// `(local, array)` pairs for mutable tracked `i64` locals whose active scope inductively
+    /// maintains `0 <= local < len(array)` (PR33, populated only inside `flow::prove`).
+    bounded: Vec<(usize, Target)>,
     /// The `let mut` integer locals that start at a literal `>= 0` and change only by `i = i + c`
     /// with a literal `c >= 0`, and that nothing borrows mutably (F19). The walk of `flow` proves
     /// that each `i = i + c` runs inside a window of `i` with `slack >= c`, so that `i` stays in
@@ -104,6 +137,9 @@ pub(crate) struct Entered {
     narrowed: usize,
     lengths: usize,
     windows: usize,
+    upper_bounds: usize,
+    floors: usize,
+    bounded: usize,
 }
 
 /// The facts of `function`. The integer intervals (PR02) are tracked only when `intervals` is set,
@@ -244,6 +280,87 @@ impl RangeFacts {
             .any(|(index, target)| *index == local && target == array)
     }
 
+    /// Whether an active inductive scope proves `0 <= local < len(array)` for a mutable tracked
+    /// local (PR33).
+    fn bounded_mut(&self, local: usize, array: &Target) -> bool {
+        self.bounded
+            .iter()
+            .any(|(index, target)| *index == local && target == array)
+    }
+
+    /// Whether a live `Floor` proves `local >= min` here (PR33).
+    fn floor_at(&self, local: usize, min: i64) -> bool {
+        self.floors
+            .iter()
+            .any(|floor| floor.live && floor.base == local && floor.min >= min)
+    }
+
+    /// Whether `local >= 0` is already established here (PR33).
+    fn non_negative_local(&self, local: usize) -> bool {
+        self.values
+            .get(&local)
+            .is_some_and(|values| values.low >= 0)
+            || self.floor_at(local, 0)
+            || self.below_length.contains_key(&local)
+            || self.guards.iter().any(|(index, _)| *index == local)
+            || self.bounded.iter().any(|(index, _)| *index == local)
+            || self
+                .windows
+                .iter()
+                .any(|window| window.live && window.base == local && !window.counted)
+    }
+
+    /// Every length-stable array `arr` such that `start_local <= len(arr)` (or `< len(arr)` when
+    /// `strict_required` is true), following `upper_bounds`, `guards` and `below_length`
+    /// transitively (PR33).
+    fn upper_bound_arrays(&self, start_local: usize, strict_required: bool) -> Vec<Target> {
+        let mut arrays = BTreeSet::new();
+        let mut best: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut queue = vec![(start_local, false)];
+        best.insert(start_local, false);
+        while let Some((current, strict_so_far)) = queue.pop() {
+            if let Some(arr) = self.below_length.get(&current) {
+                arrays.insert(arr.clone());
+            }
+            for (guarded, arr) in &self.guards {
+                if *guarded == current {
+                    arrays.insert(arr.clone());
+                }
+            }
+            for bound in &self.upper_bounds {
+                if bound.local != current {
+                    continue;
+                }
+                let next_strict = strict_so_far || bound.strict;
+                match &bound.target {
+                    BoundTarget::Length(arr) => {
+                        if !strict_required || next_strict {
+                            arrays.insert(arr.clone());
+                        }
+                    }
+                    BoundTarget::Local(other) => {
+                        let improves = match best.get(other) {
+                            None => true,
+                            Some(&prev) => next_strict && !prev,
+                        };
+                        if improves && best.len() < 64 {
+                            best.insert(*other, next_strict);
+                            queue.push((*other, next_strict));
+                        }
+                    }
+                }
+            }
+        }
+        arrays.into_iter().collect()
+    }
+
+    /// Whether `upper_bounds` (and `guards`/`below_length`) prove `local <= len(array)` (or
+    /// `< len(array)` when `strict_required` is true) (PR33).
+    fn has_upper_bound(&self, local: usize, array: &Target, strict_required: bool) -> bool {
+        self.upper_bound_arrays(local, strict_required)
+            .contains(array)
+    }
+
     /// Records what `condition` proves inside the `then` branch and returns what it pushed.
     pub(crate) fn enter_condition(
         &mut self,
@@ -254,6 +371,7 @@ impl RangeFacts {
         let mut below = Vec::new();
         let mut bounds = Vec::new();
         let mut windows = Vec::new();
+        let mut comparisons = Vec::new();
         let mut terms = vec![condition];
         while let Some(term) = terms.pop() {
             let TypedExprKind::Binary(operator, left, right) = &term.kind else {
@@ -268,6 +386,7 @@ impl RangeFacts {
             below.extend(upper_term(module, *operator, left, right));
             bounds.extend(length_term(module, *operator, left, right));
             windows.extend(window_term(module, *operator, left, right));
+            comparisons.push((*operator, left.as_ref(), right.as_ref()));
         }
         // F19: `b + k` must not wrap, which the interval of `b` before this condition shows.
         let mut unwrapped = Vec::with_capacity(windows.len());
@@ -307,14 +426,100 @@ impl RangeFacts {
                 self.min_lengths.push((array, least));
             }
         }
+        let upper_before = self.upper_bounds.len();
+        let floors_before = self.floors.len();
         let open = self.windows.len();
         // Each term compares a local when it runs, so a local that the condition itself assigns
-        // can have another value where the condition ends: it gets no window from it (PR15 D12).
-        let assigned = if unwrapped.is_empty() {
+        // can have another value where the condition ends: it gets no window or floor from it
+        // (PR15 D12, PR33).
+        let assigned = if unwrapped.is_empty() && comparisons.is_empty() {
             BTreeSet::new()
         } else {
             assigned_locals(condition)
         };
+        let mut nonzero = Vec::new();
+        for &(operator, left, right) in &comparisons {
+            if operator == BinaryOp::NotEqual {
+                if matches!(right.kind, TypedExprKind::Int(0))
+                    && let Some(id) = index_local(left)
+                {
+                    nonzero.push(id);
+                } else if matches!(left.kind, TypedExprKind::Int(0))
+                    && let Some(id) = index_local(right)
+                {
+                    nonzero.push(id);
+                }
+                continue;
+            }
+            let pairs: [Option<(&TypedExpr, &TypedExpr, bool)>; 2] = match operator {
+                BinaryOp::Less => [Some((left, right, true)), None],
+                BinaryOp::LessEqual => [Some((left, right, false)), None],
+                BinaryOp::Greater => [Some((right, left, true)), None],
+                BinaryOp::GreaterEqual => [Some((right, left, false)), None],
+                BinaryOp::Equal => [Some((left, right, false)), Some((right, left, false))],
+                _ => [None, None],
+            };
+            for (small, large, strict) in pairs.into_iter().flatten() {
+                // Upper bounds on fixed `i64` locals (PR33).
+                if let Some(x) = index_local(small)
+                    && self.fixed.contains(&x)
+                {
+                    if let Some(array) = length_root(module, large)
+                        && self.length_stable(&array)
+                    {
+                        self.upper_bounds.push(UpperBound {
+                            local: x,
+                            target: BoundTarget::Length(array),
+                            strict,
+                        });
+                    } else if let Some(array) = last_index_root(module, large)
+                        && self.length_stable(&array)
+                    {
+                        self.upper_bounds.push(UpperBound {
+                            local: x,
+                            target: BoundTarget::Length(array),
+                            strict: true,
+                        });
+                    } else if let Some(y) = index_local(large)
+                        && self.fixed.contains(&y)
+                        && y != x
+                    {
+                        self.upper_bounds.push(UpperBound {
+                            local: x,
+                            target: BoundTarget::Local(y),
+                            strict,
+                        });
+                    }
+                }
+                // Flow-sensitive lower bounds `large >= min` on tracked `i64` locals (PR33).
+                if let Some(base) = index_local(large)
+                    && self.tracked.contains(&base)
+                    && !assigned.contains(&base)
+                    && let Some(values) = self.interval(module, small)
+                {
+                    let min = values.low.saturating_add(i128::from(strict));
+                    if let Ok(min @ 0..) = i64::try_from(min) {
+                        self.floors.push(Floor {
+                            base,
+                            min,
+                            live: true,
+                        });
+                    }
+                }
+            }
+        }
+        for base in nonzero {
+            if self.tracked.contains(&base)
+                && !assigned.contains(&base)
+                && self.non_negative_local(base)
+            {
+                self.floors.push(Floor {
+                    base,
+                    min: 1,
+                    live: true,
+                });
+            }
+        }
         for (base, array, slack) in unwrapped {
             if assigned.contains(&base) {
                 continue;
@@ -345,6 +550,9 @@ impl RangeFacts {
             narrowed,
             lengths: self.min_lengths.len() - lengths,
             windows: self.windows.len() - open,
+            upper_bounds: self.upper_bounds.len() - upper_before,
+            floors: self.floors.len() - floors_before,
+            bounded: 0,
         }
     }
 
@@ -387,6 +595,9 @@ impl RangeFacts {
             narrowed: 0,
             lengths: 0,
             windows: 0,
+            upper_bounds: 0,
+            floors: 0,
+            bounded: 0,
         }
     }
 
@@ -396,6 +607,10 @@ impl RangeFacts {
         self.min_lengths
             .truncate(self.min_lengths.len() - entered.lengths);
         self.windows.truncate(self.windows.len() - entered.windows);
+        self.upper_bounds
+            .truncate(self.upper_bounds.len() - entered.upper_bounds);
+        self.floors.truncate(self.floors.len() - entered.floors);
+        self.bounded.truncate(self.bounded.len() - entered.bounded);
     }
 }
 
@@ -1117,7 +1332,9 @@ mod tests {
             def replaced :: i64 -> i64 -> i64\n\
             fn replaced count i =\n    let mut values = new [i64](count, \\k -> k)\n    assert (i >= 0 && i < values.length)\n    values = [0]\n    values[i]\n\
             def required :: ref [i64] -> i64 -> i64\n\
-            fn required values i =\n    assert (i >= 0 && i < values.length)\n    if i > 0 then values[i - 1] else values[i]";
+            fn required values i =\n    assert (i >= 0 && i < values.length)\n    if i > 0 then values[i - 1] else values[i]\n\
+            def required_zero :: ref [i64] -> i64 -> i64\n\
+            fn required_zero values i =\n    assert (i >= 0 && i < values.length)\n    if i >= 0 then values[i - 1] else values[i]";
         expect_verdicts(
             source,
             &[
@@ -1130,8 +1347,9 @@ mod tests {
                 ("other", &[false]),
                 ("moved", &[false]),
                 ("replaced", &[false]),
-                // `i - 1` is in `[0, len - 2]`, but no rule relates it to the length: it keeps its check.
-                ("required", &[false, true]),
+                // PR33: `0 <= i < len` and `i > 0` (`i >= 1`) prove `0 <= i - 1 < len`; `i >= 0` does not.
+                ("required", &[true, true]),
+                ("required_zero", &[false, true]),
             ],
         );
     }
@@ -1915,6 +2133,127 @@ mod tests {
         assert_eq!(
             facts.interval(&module, &function.body),
             Some(Interval::new(3, 48))
+        );
+    }
+
+    #[test]
+    fn indirect_for_range_and_min_clamp_prove_indices() {
+        let source = "def csr :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn csr edges beg fin =\n    assert (beg >= 0 && fin <= edges.length)\n    let mut total = 0\n    for idx in beg ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def csr_closed :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn csr_closed edges beg fin =\n    assert (beg >= 0 && fin < edges.length)\n    let mut total = 0\n    for idx in beg ..= fin do\n        total = total + edges[idx]\n    total\n\
+            def csr_step :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn csr_step edges beg fin =\n    assert (beg >= 0 && fin <= edges.length)\n    let mut total = 0\n    for idx in beg .. 2 ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def csr_min :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn csr_min edges beg raw =\n    assert (beg >= 0)\n    let fin = if raw < edges.length then raw else edges.length\n    let mut total = 0\n    for idx in beg ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def min_transitive :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn min_transitive data c0 n =\n    assert (n >= 0 && n <= data.length && c0 >= 0 && c0 < n)\n    let c_end = if c0 + 4 < n then c0 + 4 else n\n    let mut total = 0\n    for c in c0 + 1 ..< c_end do\n        total = total + data[c]\n    total\n\
+            def csr_if :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn csr_if edges beg fin =\n    let mut total = 0\n    if beg >= 0 && fin <= edges.length then\n        for idx in beg ..< fin do\n            total = total + edges[idx]\n    total\n\
+            def csr_u32 :: ref [i32u] -> ref [i64] -> i64 -> i64\n\
+            fn csr_u32 head edges u =\n    assert (u >= 0 && u < head.length - 1)\n    let beg = head[u] as i64\n    let fin = head[u + 1] as i64\n    assert (fin <= edges.length)\n    let mut total = 0\n    for idx in beg ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def neg_start :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn neg_start edges beg fin =\n    assert (fin <= edges.length)\n    let mut total = 0\n    for idx in beg ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def closed_off_by_one :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn closed_off_by_one edges beg fin =\n    assert (beg >= 0 && fin <= edges.length)\n    let mut total = 0\n    for idx in beg ..= fin do\n        total = total + edges[idx]\n    total\n\
+            def wrap_c0_plus_1 :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn wrap_c0_plus_1 data c0 n =\n    assert (c0 >= 0 && n <= data.length)\n    let c_end = if c0 + 4 < n then c0 + 4 else n\n    let mut total = 0\n    for c in c0 + 1 ..< c_end do\n        total = total + data[c]\n    total\n\
+            def max_not_min :: ref [i64] -> i64 -> i64 -> i64 -> i64\n\
+            fn max_not_min data beg raw n =\n    assert (beg >= 0 && n <= data.length)\n    let c_end = if raw < n then n else raw\n    let mut total = 0\n    for c in beg ..< c_end do\n        total = total + data[c]\n    total\n\
+            def var_step :: ref [i64] -> i64 -> i64 -> i64 -> i64\n\
+            fn var_step edges beg fin step =\n    assert (beg >= 0 && fin <= edges.length)\n    let mut total = 0\n    for idx in beg .. step ..< fin do\n        total = total + edges[idx]\n    total\n\
+            def other_array :: ref [i64] -> ref [i64] -> i64 -> i64 -> i64\n\
+            fn other_array a b beg fin =\n    assert (beg >= 0 && fin <= a.length)\n    let mut total = 0\n    for idx in beg ..< fin do\n        total = total + b[idx]\n    total";
+        expect_verdicts(
+            source,
+            &[
+                ("csr", &[true]),
+                ("csr_closed", &[true]),
+                ("csr_step", &[true]),
+                ("csr_min", &[true]),
+                ("min_transitive", &[true]),
+                ("csr_if", &[true]),
+                // PR15 proves `head[u]` and `head[u + 1]` from `u < head.length - 1`, and PR33 proves `edges[idx]`.
+                ("csr_u32", &[true, true, true]),
+                ("neg_start", &[false]),
+                ("closed_off_by_one", &[false]),
+                // Without `c0 < n`, `c0 = i64::MAX` wraps `c0 + 1` to `i64::MIN` and `c0 + 4` to negative `< n`.
+                ("wrap_c0_plus_1", &[false]),
+                ("max_not_min", &[false]),
+                ("var_step", &[false]),
+                ("other_array", &[false]),
+            ],
+        );
+    }
+
+    #[test]
+    fn monotone_shrinking_and_inductive_loops_prove_indices() {
+        let source = "def sift_up :: ref mut [i64u..] -> own i64 -> own i64u -> unit\n\
+            fn sift_up data start_i v =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    while i > 0 do\n        let p = (i - 1) >>> 2\n        let pv = data[p]\n        if pv <= v then break\n        data[i] = pv\n        i = p\n    data[i] = v\n\
+            def sift_up_div :: ref mut [i64..] -> own i64 -> own i64 -> unit\n\
+            fn sift_up_div data start_i v =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    while i > 0 do\n        let p = (i - 1) / 4\n        let pv = data[p]\n        if pv <= v then break\n        data[i] = pv\n        i = p\n    data[i] = v\n\
+            def sift_up_nonzero :: ref mut [i64..] -> own i64 -> own i64 -> unit\n\
+            fn sift_up_nonzero data start_i v =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    while i != 0 do\n        let p = (i - 1) >>> 1\n        let pv = data[p]\n        if pv <= v then break\n        data[i] = pv\n        i = p\n    data[i] = v\n\
+            def shrink_shift :: ref [i64] -> i64 -> i64\n\
+            fn shrink_shift data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        total = total + data[i]\n        i = i >>> 1\n    total + data[i]\n\
+            def shrink_div :: ref [i64] -> i64 -> i64\n\
+            fn shrink_div data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        total = total + data[i]\n        i = i / 2\n    total + data[i]\n\
+            def sift_down :: ref mut [i64..] -> own i64 -> own i64 -> unit\n\
+            fn sift_down data n start_i =\n    assert (n >= 0 && n <= data.length)\n    assert (start_i >= 0 && start_i < n)\n    let mut i = start_i\n    let mut going = true\n    while going do\n        let c0 = (i <<< 2) + 1\n        if c0 >= 0 && c0 < n then\n            let c_end = if c0 + 4 < n then c0 + 4 else n\n            let mut best = c0\n            for c in c0 + 1 ..< c_end do\n                if data[c] < data[best] then best = c\n            if data[best] < data[i] then\n                let tmp = data[i]\n                data[i] = data[best]\n                data[best] = tmp\n                i = best\n            else\n                going = false\n        else\n            going = false\n\
+            def assert_after_mut :: ref [i64] -> i64 -> i64\n\
+            fn assert_after_mut data start_i =\n    let mut i = start_i\n    assert (i >= 0 && i < data.length)\n    let mut total = 0\n    while i > 0 do\n        let p = (i - 1) >>> 2\n        total = total + data[p] + data[i]\n        i = p\n    total + data[i]\n\
+            def while_ge_zero :: ref [i64] -> i64 -> i64\n\
+            fn while_ge_zero data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i >= 0 do\n        let p = (i - 1) >>> 2\n        total = total + data[p]\n        i = p\n    total\n\
+            def upward_mix :: ref mut [i64..] -> own i64 -> own i64 -> unit\n\
+            fn upward_mix data start_i v =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    while i > 0 do\n        let p = (i - 1) >>> 2\n        let pv = data[p]\n        data[i] = pv\n        if pv == 0 then i = i + 1 else i = p\n    data[i] = v\n\
+            def refutation_chain :: ref [i64] -> i64 -> i64\n\
+            fn refutation_chain data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut a = start_i\n    let mut b = a\n    let mut total = 0\n    while a > 0 do\n        a = b\n        b = b + 1\n        total = total + data[a]\n    total\n\
+            def stale_floor :: ref [i64] -> i64 -> i64\n\
+            fn stale_floor data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        i = (i - 1) >>> 2\n        let q = (i - 1) >>> 2\n        total = total + data[q]\n    total\n\
+            def temporal_def_alias :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn temporal_def_alias data start_i other =\n    assert (start_i >= 0 && start_i < data.length && other >= 0 && other < data.length)\n    let mut i = start_i\n    let q = (i - 1) >>> 2\n    i = other\n    if i > 0 then data[q] else 0\n\
+            def temporal_mask_alias :: ref [i64] -> i64 -> i64\n\
+            fn temporal_mask_alias data bits =\n    let mut x = -1\n    let m = x\n    x = 0\n    if x >= 0 && x < data.length then data[bits & m] else 0\n\
+            def div_unknown :: ref [i64] -> i64 -> i64 -> i64\n\
+            fn div_unknown data start_i d =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        total = total + data[i]\n        i = i / d\n    total\n\
+            def div_negative :: ref [i64] -> i64 -> i64\n\
+            fn div_negative data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        total = total + data[i]\n        i = i / (-2)\n    total\n\
+            def signed_shift_neg :: ref [i64] -> i64 -> i64\n\
+            fn signed_shift_neg data raw =\n    assert (raw < data.length)\n    let p = raw >>> 2\n    data[p]\n\
+            def nested_loop_floor :: ref [i64] -> i64 -> i64\n\
+            fn nested_loop_floor data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        for k in 0 ..< 2 do\n            let p = (i - 1) >>> 2\n            total = total + data[p] + k\n            i = p\n    total\n\
+            def branch_kills_floor :: ref [i64] -> i64 -> bool -> i64\n\
+            fn branch_kills_floor data start_i flag =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        if flag then i = (i - 1) >>> 2 else ()\n        let q = (i - 1) >>> 2\n        total = total + data[q]\n    total\n\
+            def bump :: ref mut i64 -> unit\n\
+            fn bump p = { deref p = deref p + 1; }\n\
+            def lent_mut :: ref [i64] -> i64 -> i64\n\
+            fn lent_mut data start_i =\n    assert (start_i >= 0 && start_i < data.length)\n    let mut i = start_i\n    let mut total = 0\n    while i > 0 do\n        bump (ref mut i)\n        total = total + data[i]\n        i = (i - 1) >>> 2\n    total";
+        expect_verdicts(
+            source,
+            &[
+                ("sift_up", &[true, true, true]),
+                ("sift_up_div", &[true, true, true]),
+                ("sift_up_nonzero", &[true, true, true]),
+                ("shrink_shift", &[true, true]),
+                ("shrink_div", &[true, true]),
+                (
+                    "sift_down",
+                    &[true, true, true, true, true, true, true, true],
+                ),
+                ("assert_after_mut", &[true, true, true]),
+                ("while_ge_zero", &[false]),
+                ("upward_mix", &[false, false, false]),
+                ("refutation_chain", &[false]),
+                ("stale_floor", &[false]),
+                ("temporal_def_alias", &[false]),
+                ("temporal_mask_alias", &[false]),
+                ("div_unknown", &[false]),
+                ("div_negative", &[false]),
+                ("signed_shift_neg", &[false]),
+                ("nested_loop_floor", &[false]),
+                ("branch_kills_floor", &[false]),
+                ("lent_mut", &[false]),
+            ],
         );
     }
 }
