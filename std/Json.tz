@@ -1927,12 +1927,12 @@ fn plain_text bytes =
 def token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool
 fn token_equals expected input token =
 	let bytes = Utf8String.as_bytes expected
-	let length = token.finish - token.start
-	// Resolving escapes never makes a text longer, so a token shorter than `expected` cannot spell it.
-	if token.start < 1 || length < bytes.length || token.finish >= input.length || input[token.start - 1] != 34ubyte then false
+	// Resolving escapes never makes a text longer, so a token shorter than `expected` cannot spell it. The length is
+	// taken only after `finish >= start >= 1`, so the subtraction cannot overflow.
+	if token.start < 1 || token.finish < token.start || token.finish - token.start < bytes.length || token.finish >= input.length || input[token.start - 1] != 34ubyte then false
 	// Of the same length only the same bytes without escapes can; with no `"`, `\` or control byte and `"` after them,
 	// they are a whole string literal.
-	elif length == bytes.length then input[token.finish] == 34ubyte && ref input[token.start ..< token.finish] == bytes && plain_text bytes
+	elif token.finish - token.start == bytes.length then input[token.finish] == 34ubyte && ref input[token.start ..< token.finish] == bytes && plain_text bytes
 	// A longer token needs escapes, and up to its first escape a string is its own bytes.
 	elif bytes.length > 0 && input[token.start] != 92ubyte && input[token.start] != bytes[0] then false
 	else

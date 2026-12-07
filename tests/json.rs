@@ -714,11 +714,12 @@ test "token_equals and unescape_into refuse a token that is not a string of the 
     let number = Json.Lexeme { start: 1, finish: 3, escaped: false }
     let forged = Json.Lexeme { start: 6, finish: 12, escaped: true }
     let beyond = Json.Lexeme { start: 6, finish: 99, escaped: true }
+    let reversed = Json.Lexeme { start: 9223372036854775807, finish: -9223372036854775808, escaped: false }
     let mut buffer = Vec.empty()
     let refused = match Json.unescape_into input (ref number) (ref mut buffer) with
         | Error error -> code (ref error) == SYNTAX_1
         | Ok _ -> false
-    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_error (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && Vec.length (ref buffer) == 0)
+    Test.is_true (refused && !(Json.token_equals u8"b" input (ref forged)) && !(Json.token_equals u8"ab" input (ref beyond)) && Result.is_error (ref (Json.unescape_into input (ref beyond) (ref mut buffer))) && !(Json.token_equals u8"a" input (ref reversed)) && Result.is_error (ref (Json.unescape_into input (ref reversed) (ref mut buffer))) && Vec.length (ref buffer) == 0)
 
 test "token_equals holds only for a string token of the input that spells the text" =
     let text = u8"[12, \"a\\u0062\", \"plain\"]"
