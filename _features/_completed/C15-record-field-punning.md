@@ -5,10 +5,10 @@
 | ID | C15 |
 | 優先度 | P2（設定構造体・状態レコードの構築と分解での `field: field` 反復をなくし可読性と SLOC を改善する） |
 | 規模 | S |
-| 依存 | [A01](_completed/A01-generic-records.md), [C05](_completed/C05-record-update-syntax.md), ([NS04](_completed/NS04-irrefutable-binding-patterns.md)) |
+| 依存 | [A01](A01-generic-records.md), [C05](C05-record-update-syntax.md), ([NS04](NS04-irrefutable-binding-patterns.md)) |
 | 後続 | – |
-| 関連 | [A43](A43-partial-move-record-update.md), [G05](_completed/G05-formatter.md), [G07](_completed/G07-lsp.md) |
-| 状態 | todo |
+| 関連 | [A43](../A43-partial-move-record-update.md), [G05](G05-formatter.md), [G07](G07-lsp.md), [G72](G72-contextual-keywords-in-member-and-field-names.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と SLOC 比較検証から起票） |
 | 承認 | 要確認（生成式・更新式・パターンの全位置で省略記法を認めるかと、`tsuzuri fmt` の正規化方針の確定） |
 | 改善する劣位 | レコード生成 `State { limits: limits, offset: offset, stack: stack, ... }` とパターン分解 `State { limits = limits, offset = offset }` の双方で同名識別子の反復が必須であり、Rust や Roc に比べて状態遷移・設定初期化コードが冗長になる |
@@ -22,7 +22,7 @@
 
 - `src/parser.rs` のレコードリテラル／更新式、および `src/parse_control.rs`（1735 行）の `record_pattern` は、すべてのフィールド項目で `:` または `=` を必須としている。
 - `roc-redis` と Tsuzuri 製 Redis クライアントの SLOC を比較した際、`Decoder.tz` や `Main.tz`（`BenchConfig`・`State`・`LineState`・`ArrayFrame`）で `host: host, port: port, iterations: iterations, warmup: warmup, samples: samples, batch: batch, timeout_ms: timeout_ms, key_prefix: key_prefix` のような同名列挙が多発した。
-- [NS04](_completed/NS04-irrefutable-binding-patterns.md) Phase 2 により通常の `let` でも `let Point { x = x, y = y } = p` と分解できるようになったため、パターン側の `let Point { x, y } = p` が書ければ分解の簡潔さも大きく向上する。
+- [NS04](NS04-irrefutable-binding-patterns.md) Phase 2 により通常の `let` でも `let Point { x = x, y = y } = p` と分解できるようになったため、パターン側の `let Point { x, y } = p` が書ければ分解の簡潔さも大きく向上する。
 
 ## 仕様（案）
 
@@ -52,9 +52,25 @@
 
 ## 受け入れ条件
 
-- [ ] レコード生成式・更新式・分解パターンのすべてで同名フィールド省略記法が動作し、明示記法と同一の型・所有権・IR になる。
-- [ ] `tsuzuri fmt` と LSP（定義ジャンプ・ホバー・リネーム）が省略記法を正しく扱う。
-- [ ] `docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] レコード生成式・更新式・分解パターンのすべてで同名フィールド省略記法が動作し、明示記法と同一の型・所有権・IR になる。
+- [x] `tsuzuri fmt` と LSP（定義ジャンプ・ホバー・リネーム）が省略記法を正しく扱う。
+- [x] `docs/language.md`（分割ソース `docs/language/01-overview-and-declarations.md`・`docs/language/05-control-and-expressions.md`）が更新されている（`Tsuzuri-Reference` はワークスペース外リポジトリのため同期対象として記録）。
+
+## 決定事項（実装時、委任で決定）
+
+- レコードリテラル（`Rec { x, y: e }`）、レコード更新（`{ base with x, y = e }`）、およびレコードパターン（`Rec { x, y = p }`・無名 `{ x, y: p }`：`match`・`if let`・`let`・ラムダ引数・`for` 全位置）のすべてで同名フィールド省略記法を実装した。
+- G72 との整合として、文脈キーワード `to`・`downto` は裸のローカル変数名になれないため明示記法（`{ to: v }` 等）のみを受理し、通常識別子（`TokenKind::Ident`）に限定して省略記法を受理する。また単一識別子ブロック `Builder { x }` がコンピュテーション式ビルダーである場合は `src/computation.rs` 側で既存 `Choice {}` と同じ規則により計算式へ降格させ、ビルダー構文との互換性を維持した。
+- `src/syntax.rs` に `RecordField`／`RecordPatternField`（`shorthand: bool` 付き）を導入し、`src/syntax_codec.rs` のシリアライズ対応および `src/frontend_cache.rs` の `FRONTEND_FORMAT` を `41` → `42` へ更新した。`tsuzuri fmt` は省略形を勝手に展開せず往復べき等性を保持する。
+- `src/semantic.rs` の `SemanticIndex`（および `DependencySemantic`）に `shorthand_fields` を追加し、`dedup_by_key` が省略フィールドの 2 重参照（フィールド参照＋ローカル参照／宣言）を潰さないようにした。`src/lsp.rs` では、リテラル／更新の省略フィールド上の定義ジャンプはローカル定義へ、パターン上の省略フィールドはレコードフィールド定義へ移動し、`textDocument/rename` ではローカル改名時に `x: x2`、フィールド改名時に `x2: x` へ安全に展開し、`verify_edits` で両側の束縛保存を厳密検証する。
+- 外部リポジトリ `Tsuzuri-Reference` ではレコードリテラル／更新・パターンマッチのページへフィールド省略記法（および `to`/`downto` の明示記法条件）を同期する必要がある。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 成功（警告 0 件）
+- `cargo nextest run --locked --lib`: 814 件中 814 件通過（新規 `syntax_codec::tests::round_trips_record_field_punning`、更新済み `parser::tests::distinguishes_record_updates_from_blocks_and_matches`、`pins_encoding_format` を含む）
+- `cargo nextest run --locked --test suite_frontend --test suite_tooling --test suite_types`: 計 1,649 件全通過（`suite_frontend` 545 件、`suite_tooling` 542 件、`suite_types` 562 件。新規 `generic_records::c15_record_field_punning_matches_explicit_ir_and_diagnostics`（native／WASM 双方で明示記法と byte 同一の LLVM IR を検証）・`formatter::c15_formats_record_field_punning_idempotently`・`lsp::c15_record_field_punning_lsp_hover_definition_and_rename` を含む）
+
 
 ## 対象外
 

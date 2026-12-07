@@ -294,7 +294,7 @@ pub(super) fn validate(
             .try_for_each(|value| validate(value, const_names)),
         Expr::Record { fields, .. } => fields
             .iter()
-            .try_for_each(|(_, value)| validate(value, const_names)),
+            .try_for_each(|field| validate(&field.value, const_names)),
         Expr::Block { bindings, result } if bindings.is_empty() => validate(result, const_names),
         Expr::Call(callee, _) if is_fnptr_of(callee) => Err(failure(
             DiagnosticKind::ConstFnptr,

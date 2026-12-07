@@ -689,6 +689,127 @@ fn answer = (norm (Point { x: 3.0, y: 4.0 })) as i64
     assert!(!ir.contains("%\"tz.record."));
 }
 
+#[test]
+fn c15_record_field_punning_matches_explicit_ir_and_diagnostics() {
+    // Shorthand punning across record literals, single-field records, generic records,
+    // record updates, and record patterns (match, if let, let, lambda params, for).
+    let punned = "\
+record Point { x: i64, y: i64 }
+record Boxed<'a> { value: 'a }
+record Pair<'a, 'b> { first: 'a, second: 'b }
+
+def work :: i64 -> i64 -> i64
+fn work x y =
+    let p = Point { x, y }
+    let p2 = Point { x, y: y + 1 }
+    let value = p2.x
+    let b = Boxed { value }
+    let q = { p with x, y = b.value }
+    let r = { q with y }
+    let first = r.x
+    let second = r.y
+    let pair = Pair { first, second }
+    let { first, second } = pair
+    let Point { x, y } = r
+    let m = match q with
+        | Point { x, y: b2 } -> x + b2
+    let il = if let Point { x, y = _ } = p then x else 0
+    let sum_fn = \\(Point { x, y }) -> x + y
+    let mut acc = 0
+    for Point { x, y } in [p, q] do
+        acc = acc + x + y
+    first + second + x + y + m + il + sum_fn r + acc
+
+work 10 20
+";
+    let explicit = "\
+record Point { x: i64, y: i64 }
+record Boxed<'a> { value: 'a }
+record Pair<'a, 'b> { first: 'a, second: 'b }
+
+def work :: i64 -> i64 -> i64
+fn work x y =
+    let p = Point { x: x, y: y }
+    let p2 = Point { x: x, y: y + 1 }
+    let value = p2.x
+    let b = Boxed { value: value }
+    let q = { p with x = x, y = b.value }
+    let r = { q with y = y }
+    let first = r.x
+    let second = r.y
+    let pair = Pair { first: first, second: second }
+    let { first = first, second = second } = pair
+    let Point { x = x, y = y } = r
+    let m = match q with
+        | Point { x = x, y: b2 } -> x + b2
+    let il = if let Point { x = x, y = _ } = p then x else 0
+    let sum_fn = \\(Point { x = x, y = y }) -> x + y
+    let mut acc = 0
+    for Point { x = x, y = y } in [p, q] do
+        acc = acc + x + y
+    first + second + x + y + m + il + sum_fn r + acc
+
+work 10 20
+";
+    let m_pun = analyze(punned).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let m_exp = analyze(explicit).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir_pun = llvm::emit_target(&m_pun, llvm::Entry::Console, wasm).unwrap();
+        let ir_exp = llvm::emit_target(&m_exp, llvm::Entry::Console, wasm).unwrap();
+        assert_eq!(
+            ir_pun, ir_exp,
+            "LLVM IR must be byte-identical (wasm={wasm})"
+        );
+    }
+
+    // Ownership error span (`E1012`) on moved variable in shorthand pun points at the punned token.
+    let moved_src = "\
+record Wrap { text: string }
+def take :: own string -> i64
+fn take s = s.length
+def run :: unit -> i64
+fn run _u =
+    let text = \"hello\"
+    let _n = take text
+    let w = Wrap { text }
+    w.text.length
+";
+    let err = rejects(moved_src, "E1012");
+    assert_eq!(&moved_src[err.span.start..err.span.end], "text");
+
+    // Unknown local (`E1002`), unknown field (`E1007`), duplicate field (`E1001`), duplicate binding (`E1001`).
+    rejects("record P { x: i64 }\nlet p = P { x }\np.x\n", "E1002");
+    rejects(
+        "record P { x: i64 }\nlet z = 1\nlet p = P { z }\np.x\n",
+        "E1007",
+    );
+    rejects(
+        "record P { x: i64 }\nlet x = 1\nlet p = P { x, x: 2 }\np.x\n",
+        "E1001",
+    );
+    rejects(
+        "record P { x: i64 }\nlet p = P { x: 1 }\nlet x = 2\nlet _ = { p with x, x = 3 }\n0\n",
+        "E1001",
+    );
+    rejects(
+        "record P { x: i64, y: i64 }\nlet p = P { x: 1, y: 2 }\nmatch p with\n| P { x, x } -> x\n",
+        "E1001",
+    );
+
+    // G72 interaction: bare `to` is not a local variable, so `{ to: v, dist }` works while `{ to }` is E0002.
+    accepts(
+        "record Edge { to: i64, dist: i64 }\nlet dist = 10\nlet e = Edge { to: 2, dist }\ne.to + e.dist\n",
+    );
+    for bad in [
+        "record Edge { to: i64 }\nEdge { to }\n",
+        "record Edge { to: i64 }\nlet e = Edge { to: 1 }\n{ e with to }\n",
+        "record Edge { to: i64 }\nlet e = Edge { to: 1 }\nmatch e with\n| Edge { to } -> 0\n",
+    ] {
+        let err = parser::parse(bad).expect_err(bad);
+        assert_eq!(err.code, "E0002", "{bad}: {}", err.message);
+    }
+}
+
 /// Each `@tz.fn.…` function that `ir` calls is defined in it.
 fn assert_called_functions_are_defined(ir: &str) {
     for (index, _) in ir.match_indices("call ") {

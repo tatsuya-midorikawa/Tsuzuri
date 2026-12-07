@@ -1209,16 +1209,16 @@ impl Canonical {
             }
             Record { name, fields } => {
                 self.ident(name);
-                for (name, value) in fields {
-                    self.ident(name);
-                    self.expression(value);
+                for field in fields {
+                    self.ident(&mut field.name);
+                    self.expression(&mut field.value);
                 }
             }
             RecordUpdate { base, fields } => {
                 self.expression(base);
-                for (name, value) in fields {
-                    self.ident(name);
-                    self.expression(value);
+                for field in fields {
+                    self.ident(&mut field.name);
+                    self.expression(&mut field.value);
                 }
             }
             Computation(name, body) => {
@@ -1380,9 +1380,9 @@ impl Canonical {
                 if let Some(name) = name {
                     self.ident(name);
                 }
-                for (name, field) in fields {
-                    self.ident(name);
-                    self.pattern(field);
+                for field in fields {
+                    self.ident(&mut field.name);
+                    self.pattern(&mut field.pattern);
                 }
             }
             Apply(name, patterns) => {
