@@ -348,3 +348,142 @@ fn bulk_writers_lower_plain_elements_to_memory_intrinsics() {
         }
     }
 }
+
+/// The body of the function `@{name}(` in `ir`.
+fn function_body<'a>(ir: &'a str, name: &str) -> &'a str {
+    let start = ir
+        .match_indices(&format!(" @{name}("))
+        .map(|(at, _)| ir[..at].rfind('\n').map_or(0, |line| line + 1))
+        .find(|&line| ir[line..].starts_with("define "))
+        .unwrap_or_else(|| panic!("no body of {name}\n{ir}"));
+    &ir[start..start + ir[start..].find("\n}").unwrap()]
+}
+
+/// PR12: a copy of an array of plain elements (they own nothing and hold no loan) moves the elements with
+/// `llvm.memcpy`, guarded so that no bytes read nothing: `Array.append` (two copies into one allocation),
+/// `Array.concat` (one per row), `Vec.clone` and a slice's `deref`. Rows of arrays clone each row instead, and no
+/// `memcpy` copies their headers. The length is the pointer width of the target, and the intrinsic is declared once.
+#[test]
+fn copies_of_plain_elements_lower_to_memcpy() {
+    let source = "def run :: ref [ubyte] -> ref [(i32 * i64)] -> ref [[i64]] -> ref [[[i64]]] -> ref Vec<f64> -> i64\nfn run bytes pairs rows nested numbers =\n    let a = Array.append bytes bytes\n    let b = Array.append pairs pairs\n    let c = Array.append rows rows\n    let d = Array.concat rows\n    let e = Array.concat nested\n    let f = Vec.clone numbers\n    let g = deref (ref bytes[1..<2])\n    a.length + b.length + c.length + d.length + e.length + Vec.length (ref f) + g.length\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let header_copy = "ptrtoint (ptr getelementptr (%tz.array, ptr null, i32 1) to i64)\n";
+    for (wasm, width) in [(false, "i64"), (true, "i32")] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let memcpy = format!("call void @llvm.memcpy.p0.p0.{width}(ptr ");
+        assert_eq!(
+            ir.matches(&format!("declare void @llvm.memcpy.p0.p0.{width}("))
+                .count(),
+            1
+        );
+        for (name, copies) in [
+            ("tz.builtin.Array.__append.i8u", 2),
+            ("tz.builtin.Array.__append.tuple$Li32$Ci64$R", 2),
+            ("tz.builtin.Array.concat.i64", 1),
+            ("tz.builtin.Vec.clone.f64", 1),
+        ] {
+            let body = function_body(&ir, name);
+            assert_eq!(body.matches(&memcpy).count(), copies, "{body}");
+            assert!(body.contains("icmp ne i64 %v"), "{body}");
+            // Concat loops over its rows, but no copy loops over elements.
+            assert_eq!(
+                body.contains("phi i64 [ 0, %"),
+                name.contains("concat"),
+                "{body}"
+            );
+        }
+        for name in [
+            "tz.builtin.Array.__append.array$Li64$R",
+            "tz.builtin.Array.concat.array$Li64$R",
+        ] {
+            let body = function_body(&ir, name);
+            assert!(
+                body.contains("phi i64 [ 0, %") && !body.contains(&format!(", {header_copy}")),
+                "{body}"
+            );
+        }
+        let run = function_body(&ir, "tz.fn.Main.run");
+        assert!(run.contains(&memcpy), "{run}");
+        assert!(!ir.contains(&format!(", {header_copy}")), "{ir}");
+    }
+}
+
+/// PR12: natively, `==` and `!=` of arrays of integers and characters, and the order of `ubyte` arrays, compare the
+/// common prefix with the C library's `memcmp` (declared once). A float (NaN, -0.0), a bool, a tuple (padding), a
+/// record with its own `Eq`, and the order of signed or wider integers (whose bytes order otherwise) keep the
+/// element loop, and WebAssembly, which has no C library, keeps it for every element type. `Array.equal` is the same
+/// comparison.
+#[test]
+fn structural_comparisons_read_bytes_only_where_the_bytes_order_as_the_values() {
+    let named = "record Named { key: i64 }\n\ninstance Eq<Named> {\n    fn eq left right = left.key == right.key\n    fn ne left right = left.key != right.key\n}\n\nrecord Derived { key: i64 } deriving (Eq, Ord)\n\n";
+    for (element, operator, bytes) in [
+        ("ubyte", "Eq.eq", true),
+        ("ubyte", "Eq.ne", true),
+        ("ubyte", "Ord.lt", true),
+        ("ubyte", "Ord.le", true),
+        ("ubyte", "Ord.gt", true),
+        ("ubyte", "Ord.ge", true),
+        ("i8", "Eq.eq", true),
+        ("i8", "Ord.lt", false),
+        ("i16u", "Eq.ne", true),
+        ("i16u", "Ord.le", false),
+        ("i32", "Eq.eq", true),
+        ("i32u", "Ord.gt", false),
+        ("i64", "Eq.eq", true),
+        ("i64", "Ord.ge", false),
+        ("i128", "Eq.ne", true),
+        ("char", "Eq.eq", true),
+        ("char", "Ord.lt", false),
+        ("utf8char", "Eq.eq", true),
+        ("utf8char", "Ord.lt", false),
+        ("f64", "Eq.eq", false),
+        ("f32", "Eq.ne", false),
+        ("f64", "Ord.lt", false),
+        ("bool", "Eq.eq", false),
+        ("(i8 * i64)", "Eq.eq", false),
+        ("(ubyte * ubyte)", "Ord.lt", false),
+        ("Named", "Eq.eq", false),
+        ("Derived", "Eq.eq", false),
+        ("Derived", "Ord.lt", false),
+        ("[f64]", "Eq.eq", false),
+    ] {
+        let source = format!(
+            "{named}def compare :: ref [{element}] -> ref [{element}] -> bool\nfn compare left right = {operator} left right\n"
+        );
+        let module = analyze(&source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+            let expected = usize::from(bytes && !wasm);
+            assert_eq!(
+                ir.matches("call i32 @memcmp(").count(),
+                expected,
+                "{element} {operator} wasm={wasm}"
+            );
+            assert_eq!(
+                ir.matches("declare i32 @memcmp(ptr, ptr, i64)").count(),
+                expected,
+                "{element} {operator} wasm={wasm}"
+            );
+        }
+    }
+    // Several comparisons share the one declaration; a borrowed array and an owned one take the same path.
+    let source = "def run :: ref [ubyte] -> [i64] -> [i64] -> bool\nfn run bytes left right = Eq.eq bytes bytes && Ord.lt bytes bytes && left == right && Array.equal bytes bytes\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(ir.matches("call i32 @memcmp(").count(), 3, "{ir}");
+    assert_eq!(ir.matches("declare i32 @memcmp(").count(), 1);
+    // `Array.equal` is that comparison, without a `while` loop.
+    analyze("@terminates\ndef same :: ref [f64] -> ref [f64] -> bool\nfn same left right = Array.equal left right\n")
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+}

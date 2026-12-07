@@ -2120,6 +2120,10 @@ pub enum Builtin {
     ListCons,
     ListTail,
     ArrayConcat,
+    /// `Array.__append :: Copy<'a> => ref ['a] -> ref ['a] -> ['a]` (PR12) is the body of the std `Array.append`, which
+    /// asserts first that the total length is an `i64`: one allocation, then each array copied in (`llvm.memcpy` for a
+    /// plain element type, a clone of each element for the others).
+    ArrayAppend,
     ArrayToList,
     /// `Array.__sort_with :: Copy<'a> => (ref 'a -> ref 'a -> i64) -> ref ['a] -> ['a]` is the stable merge sort behind
     /// the std `Array` sorts, which give it by-value comparers and keys. It is private to the std `Array` module.

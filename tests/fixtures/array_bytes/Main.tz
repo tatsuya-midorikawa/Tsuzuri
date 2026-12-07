@@ -1,0 +1,266 @@
+// PR12: copies of arrays and their structural comparisons. An element that owns nothing and holds no borrow
+// (numbers, booleans, a record of numbers) is copied with `memcpy` by a slice's `deref`, `Array.copy`,
+// `Array.append`, `Array.concat` and `Vec.clone`; the others (nested arrays, a record that holds an array,
+// functions) are cloned one at a time. Natively, `==` and `!=` of integer and character arrays and the order of
+// `ubyte` arrays call `memcmp`; every other element type, and every comparison on WebAssembly, compares element by
+// element. `tests/features.mjs` computes each result in JavaScript.
+
+record Pair { tag: i32, weight: i64 }
+
+record Bag { id: i64, items: [i64] }
+
+// ---- Copies: each element is made from an origin index, as in tests/fixtures/array_copy ----
+
+def make_i64 :: own i64 -> i64
+fn make_i64 origin = if origin % 5 == 4 then 0 else origin * 3 + 1
+
+def key_i64 :: own i64 -> i64
+fn key_i64 value = value
+
+def make_byte :: own i64 -> ubyte
+fn make_byte origin = if origin % 5 == 4 then 0ubyte else ((origin * 7 + 1) % 256) as ubyte
+
+def key_byte :: own ubyte -> i64
+fn key_byte value = value as i64
+
+def make_word :: own i64 -> i32u
+fn make_word origin = if origin % 5 == 4 then 0i32u else (origin * 1000003 + 5) as i32u
+
+def key_word :: own i32u -> i64
+fn key_word value = value as i64
+
+def make_float :: own i64 -> f64
+fn make_float origin =
+    if origin % 5 == 4 then 0.0
+    elif origin % 5 == 3 then -0.0
+    else (origin as f64) + 0.5
+
+def key_float :: own f64 -> i64
+fn key_float value = ((value * 2.0) as i64) * 2 + (if Math.signbit value then 1 else 0)
+
+def make_flag :: own i64 -> bool
+fn make_flag origin = origin % 3 == 0
+
+def key_flag :: own bool -> i64
+fn key_flag value = if value then 1 else 0
+
+def make_pair :: own i64 -> Pair
+fn make_pair origin = Pair { tag: (origin % 5) as i32, weight: origin * 11 }
+
+def key_pair :: own Pair -> i64
+fn key_pair value = (value.tag as i64) * 1000 + value.weight
+
+def make_wide :: own i64 -> i128
+fn make_wide origin =
+    if origin % 5 == 4 then 0i128
+    else (origin as i128) * 18446744073709551616i128 + (origin as i128) + 1i128
+
+def key_wide :: own i128 -> i64
+fn key_wide value = ((value / 18446744073709551616i128) as i64) * 1000 + ((value % 18446744073709551616i128) as i64)
+
+def make_row :: own i64 -> [i64]
+fn make_row origin = new [i64](origin % 3 + 1, \k -> origin * 10 + k)
+
+def key_row :: own [i64] -> i64
+fn key_row value = value[0] * 10 + value.length
+
+def make_bag :: own i64 -> Bag
+fn make_bag origin = Bag { id: origin, items: new [i64](origin % 2 + 1, \k -> k) }
+
+def key_bag :: own Bag -> i64
+fn key_bag value = value.id * 10 + value.items.length
+
+def make_thunk :: own i64 -> (unit -> i64)
+fn make_thunk origin = \() -> origin * 5
+
+def key_thunk :: own (unit -> i64) -> i64
+fn key_thunk value = value ()
+
+// The sum of (position + 1) * key over the elements, plus the length times 1,000,000.
+def checksum :: Copy<'a> => own ('a -> i64) -> ref ['a] -> i64
+fn checksum key values =
+    let mut total = values.length * 1000000
+    let mut index = 0
+    while index < values.length do
+        total = total + (index + 1) * key values[index]
+        index = index + 1
+    total
+
+// `deref` of a slice that starts at `start`, and `Array.copy` of the whole array.
+def run_slice :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> i64
+fn run_slice make key length start count =
+    let values = new ['a](length, make)
+    let view = ref values[start..<start + count]
+    let part = deref view
+    let whole = Array.copy (ref values)
+    checksum key (ref part) + checksum key (ref whole) * 7
+
+def run_sub :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> i64
+fn run_sub make key length start count =
+    let values = new ['a](length, make)
+    let part = Array.sub start count (ref values)
+    checksum key (ref part)
+
+// The right array starts at origin 100.
+def run_append :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> i64
+fn run_append make key left_length right_length =
+    let left = new ['a](left_length, make)
+    let right = new ['a](right_length, \j -> make (100 + j))
+    let joined = Array.append (ref left) (ref right)
+    checksum key (ref joined)
+
+// Rows of the lengths `first`, `second` and `third`, from the origins 0, 100 and 200.
+def run_concat :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> own i64 -> own i64 -> i64
+fn run_concat make key first second third =
+    let rows = [new ['a](first, make), new ['a](second, \j -> make (100 + j)), new ['a](third, \j -> make (200 + j))]
+    let joined = Array.concat (ref rows)
+    checksum key (ref joined)
+
+def run_vec :: Copy<'a> => own (i64 -> 'a) -> own ('a -> i64) -> own i64 -> i64
+fn run_vec make key length =
+    let values = Vec.of_array (new ['a](length, make))
+    let copied = Vec.to_array (Vec.clone (ref values))
+    checksum key (ref copied)
+
+// `kind`: 0 i64, 1 ubyte, 2 i32u, 3 f64, 4 bool, 5 a record of numbers, 6 i128, 7 [i64], 8 a record that holds an
+// array, 9 a function.
+export def sliced :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn sliced kind length start count =
+    if kind == 0 then run_slice make_i64 key_i64 length start count
+    elif kind == 1 then run_slice make_byte key_byte length start count
+    elif kind == 2 then run_slice make_word key_word length start count
+    elif kind == 3 then run_slice make_float key_float length start count
+    elif kind == 4 then run_slice make_flag key_flag length start count
+    elif kind == 5 then run_slice make_pair key_pair length start count
+    elif kind == 6 then run_slice make_wide key_wide length start count
+    elif kind == 7 then run_slice make_row key_row length start count
+    elif kind == 8 then run_slice make_bag key_bag length start count
+    else run_slice make_thunk key_thunk length start count
+
+export def subbed :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn subbed kind length start count =
+    if kind == 0 then run_sub make_i64 key_i64 length start count
+    elif kind == 1 then run_sub make_byte key_byte length start count
+    elif kind == 7 then run_sub make_row key_row length start count
+    else run_sub make_thunk key_thunk length start count
+
+export def appended :: own i64 -> own i64 -> own i64 -> i64
+fn appended kind left right =
+    if kind == 0 then run_append make_i64 key_i64 left right
+    elif kind == 1 then run_append make_byte key_byte left right
+    elif kind == 2 then run_append make_word key_word left right
+    elif kind == 3 then run_append make_float key_float left right
+    elif kind == 4 then run_append make_flag key_flag left right
+    elif kind == 5 then run_append make_pair key_pair left right
+    elif kind == 6 then run_append make_wide key_wide left right
+    elif kind == 7 then run_append make_row key_row left right
+    elif kind == 8 then run_append make_bag key_bag left right
+    else run_append make_thunk key_thunk left right
+
+export def concatenated :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn concatenated kind first second third =
+    if kind == 0 then run_concat make_i64 key_i64 first second third
+    elif kind == 1 then run_concat make_byte key_byte first second third
+    elif kind == 2 then run_concat make_word key_word first second third
+    elif kind == 3 then run_concat make_float key_float first second third
+    elif kind == 4 then run_concat make_flag key_flag first second third
+    elif kind == 5 then run_concat make_pair key_pair first second third
+    elif kind == 6 then run_concat make_wide key_wide first second third
+    elif kind == 7 then run_concat make_row key_row first second third
+    elif kind == 8 then run_concat make_bag key_bag first second third
+    else run_concat make_thunk key_thunk first second third
+
+export def vec_cloned :: own i64 -> own i64 -> i64
+fn vec_cloned kind length =
+    if kind == 0 then run_vec make_i64 key_i64 length
+    elif kind == 1 then run_vec make_byte key_byte length
+    elif kind == 3 then run_vec make_float key_float length
+    elif kind == 5 then run_vec make_pair key_pair length
+    elif kind == 7 then run_vec make_row key_row length
+    else run_vec make_thunk key_thunk length
+
+// ---- Comparisons: an element is made from a code ----
+
+def code_byte :: own i64 -> ubyte
+fn code_byte code = code as ubyte
+
+def code_signed :: own i64 -> i8
+fn code_signed code = code as i8
+
+def code_word :: own i64 -> i32
+fn code_word code = code as i32
+
+def code_i64 :: own i64 -> i64
+fn code_i64 code = code
+
+// 1000001 is NaN, 1000002 is -0.0.
+def code_float :: own i64 -> f64
+fn code_float code =
+    if code == 1000001 then 0.0 / 0.0
+    elif code == 1000002 then -0.0
+    else code as f64
+
+def code_char :: own i64 -> char
+fn code_char code = Char.of_u16 (code as i16u)
+
+def code_scalar :: own i64 -> utf8char
+fn code_scalar code = Maybe.get (Utf8Char.of_u32 (code as i32u))
+
+def code_flag :: own i64 -> bool
+fn code_flag code = code % 2 != 0
+
+// A byte and a word: the tuple has padding between them.
+def code_padded :: own i64 -> (i8 * i64)
+fn code_padded code = (code as i8, code / 256)
+
+def code_wide :: own i64 -> i128
+fn code_wide code = (code as i128) * 18446744073709551616i128 + (code as i128)
+
+def code_short :: own i64 -> i16u
+fn code_short code = code as i16u
+
+def bit :: own bool -> own i64 -> i64
+fn bit flag value = if flag then value else 0
+
+// The arrays have the lengths `left_length + 1` and `right_length + 1`; the element at `index` is made from code
+// `index + 10`, except that position `position` of the compared range holds `left_code` on the left and
+// `right_code` on the right. Index 0 differs on the two sides (codes 1 and 2) and lies outside the compared slices,
+// which start at 1. The result has one bit per comparison: 1 `Eq.eq`, 2 `Eq.ne`, 4 `Ord.lt`, 8 `Ord.le`, 16
+// `Ord.gt`, 32 `Ord.ge` of the slices, 64 `Array.equal` of the slices, and 128 `<` of copies of the slices.
+def run_compare :: (Ord<'a>, Copy<'a>) => own (i64 -> 'a) -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn run_compare make left_length right_length position left_code right_code =
+    let left_values = new ['a](left_length + 1, \index ->
+        if index == 0 then make 1 elif index == position + 1 then make left_code else make (index + 10))
+    let right_values = new ['a](right_length + 1, \index ->
+        if index == 0 then make 2 elif index == position + 1 then make right_code else make (index + 10))
+    let left = ref left_values[1..<left_length + 1]
+    let right = ref right_values[1..<right_length + 1]
+    let equal = bit (Eq.eq left right) 1 + bit (Eq.ne left right) 2 + bit (Array.equal left right) 64
+    let order = bit (Ord.lt left right) 4 + bit (Ord.le left right) 8 + bit (Ord.gt left right) 16
+    equal + order + bit (Ord.ge left right) 32 + bit (deref left < deref right) 128
+
+// The same for an element type with `Eq` only.
+def run_equal :: (Eq<'a>, Copy<'a>) => own (i64 -> 'a) -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn run_equal make left_length right_length position left_code right_code =
+    let left_values = new ['a](left_length + 1, \index ->
+        if index == 0 then make 1 elif index == position + 1 then make left_code else make (index + 10))
+    let right_values = new ['a](right_length + 1, \index ->
+        if index == 0 then make 2 elif index == position + 1 then make right_code else make (index + 10))
+    let left = ref left_values[1..<left_length + 1]
+    let right = ref right_values[1..<right_length + 1]
+    bit (Eq.eq left right) 1 + bit (Eq.ne left right) 2 + bit (Array.equal left right) 64
+
+// `kind`: 0 ubyte, 1 i8, 2 i32, 3 i64, 4 f64, 5 char, 6 utf8char, 7 bool, 8 (i8 * i64), 9 i128, 10 i16u.
+export def compared :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn compared kind left_length right_length position left_code right_code =
+    if kind == 0 then run_compare code_byte left_length right_length position left_code right_code
+    elif kind == 1 then run_compare code_signed left_length right_length position left_code right_code
+    elif kind == 2 then run_compare code_word left_length right_length position left_code right_code
+    elif kind == 3 then run_compare code_i64 left_length right_length position left_code right_code
+    elif kind == 4 then run_compare code_float left_length right_length position left_code right_code
+    elif kind == 5 then run_compare code_char left_length right_length position left_code right_code
+    elif kind == 6 then run_compare code_scalar left_length right_length position left_code right_code
+    elif kind == 7 then run_equal code_flag left_length right_length position left_code right_code
+    elif kind == 8 then run_compare code_padded left_length right_length position left_code right_code
+    elif kind == 9 then run_compare code_wide left_length right_length position left_code right_code
+    else run_compare code_short left_length right_length position left_code right_code

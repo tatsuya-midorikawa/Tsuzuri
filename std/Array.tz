@@ -1402,11 +1402,7 @@ fn index_of target values =
 /// Array.equal [1, 2] [1, 2, 3]
 /// ```
 def equal :: Eq<'a> => ref ['a] -> ref ['a] -> bool
-fn equal left right =
-    if left.length != right.length then false else
-        let mut index = 0
-        while index < left.length && left[index] == right[index] do index = index + 1
-        index == left.length
+fn equal left right = Eq.eq left right
 
 /// The first position of `target` in `values`, which must be sorted in ascending order, or `None` when it is not
 /// there.
@@ -1460,7 +1456,7 @@ fn rev values = new ['a](values.length, \index -> values[values.length - 1 - ind
 def append :: Copy<'a> => ref ['a] -> ref ['a] -> ['a]
 fn append left right =
     assert (left.length <= 9223372036854775807 - right.length)
-    new ['a](left.length + right.length, \index -> if index < left.length then left[index] else right[index - left.length])
+    Array.__append left right
 
 /// The pairs of the elements at each position of `left` and `right`; traps when their lengths differ.
 ///

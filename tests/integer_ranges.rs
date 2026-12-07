@@ -675,7 +675,9 @@ fn the_loop_shapes_that_the_structural_proofs_rely_on() {
 }
 
 /// Structural comparison of arrays and of lists (R5): the generated `Eq.eq` and `Ord.lt` methods.
-const ARRAY_COMPARE: &str = "def same :: [i64] -> [i64] -> bool\nfn same a b = a == b\n";
+/// The array elements are `f64`: native `==` of integer arrays compares their bytes with `memcmp`
+/// (PR12) and has no element loop.
+const ARRAY_COMPARE: &str = "def same :: [f64] -> [f64] -> bool\nfn same a b = a == b\n";
 const LIST_COMPARE: &str = "def before :: [|i64|] -> [|i64|] -> bool\nfn before a b = a < b\n";
 
 /// The bodies of the functions of `ir` whose name starts with `prefix`, in `function_ir` form.

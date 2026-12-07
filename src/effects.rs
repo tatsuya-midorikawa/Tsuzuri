@@ -670,7 +670,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // new buffer when the program's strings are compact; the rule does not depend on the form.
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
         | Utf8StringFromSlice | StringToWellFormed | ToString | Display | Parse | DisplayQuoted
-        | ListCons | ArrayConcat | ArrayToList | ListReverse | ListToArray | VecWithCapacity
+        | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
         | VecPush | VecPushMut | VecReserve | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes => {
             facts(None, true, false, false, false, false, None)

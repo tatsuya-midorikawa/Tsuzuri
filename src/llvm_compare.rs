@@ -163,6 +163,31 @@ impl FunctionEmitter<'_, '_> {
                             );
                         },
                     );
+                } else if !self.globals.wasm && compares_as_bytes(element, equality) {
+                    let order = self.compare_bytes(element, &left_data, &right_data, &length);
+                    let same = self.value(format!("icmp eq i32 {order}, 0"));
+                    if equality {
+                        let compared = if operator == BinaryOp::Equal {
+                            same
+                        } else {
+                            self.value(format!("xor i1 {same}, true"))
+                        };
+                        self.instruction(format!("store i1 {compared}, ptr {result}"));
+                    } else {
+                        // The first differing byte decides; equal prefixes leave it to the lengths below.
+                        let prefix = self.label();
+                        let different = self.label();
+                        self.branch(&same, &prefix, &different);
+                        self.begin(&different);
+                        let predicate = match operator {
+                            BinaryOp::Less | BinaryOp::LessEqual => "slt",
+                            _ => "sgt",
+                        };
+                        let compared = self.value(format!("icmp {predicate} i32 {order}, 0"));
+                        self.instruction(format!("store i1 {compared}, ptr {result}"));
+                        self.jump(&done);
+                        self.begin(&prefix);
+                    }
                 } else {
                     let start = self.block.clone();
                     let test = self.label();
@@ -214,5 +239,45 @@ impl FunctionEmitter<'_, '_> {
         }
         self.begin(&done);
         self.value(format!("load i1, ptr {result}"))
+    }
+
+    /// The C library's `memcmp` of the first `count` elements of `element` from `left` and `right` (PR12), an `i32`
+    /// whose sign orders the first differing bytes as unsigned numbers; 0, without a call, for no bytes, so the
+    /// pointers may be null then. Native targets only: a WebAssembly module has no C library and imports nothing.
+    fn compare_bytes(&mut self, element: &Type, left: &str, right: &str, count: &str) -> String {
+        let ty = self.ty(element);
+        let bytes = self.value(format!(
+            "mul i64 {count}, ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
+        ));
+        let some = self.value(format!("icmp ne i64 {bytes}, 0"));
+        let empty = self.block.clone();
+        let compare = self.label();
+        let done = self.label();
+        self.branch(&some, &compare, &done);
+        self.begin(&compare);
+        self.intrinsics
+            .insert("declare i32 @memcmp(ptr, ptr, i64)".to_owned());
+        let order = self.value(format!(
+            "call i32 @memcmp(ptr {left}, ptr {right}, i64 {bytes})"
+        ));
+        self.jump(&done);
+        self.begin(&done);
+        self.value(format!("phi i32 [ 0, %{empty} ], [ {order}, %{compare} ]"))
+    }
+}
+
+/// Whether two arrays of `element` compare as their bytes (PR12). Equality reads integers and characters, whose every
+/// bit belongs to the value and whose `Eq` is the builtin one (E1016 forbids another instance); order reads only
+/// `i8u`, whose bytes order as unsigned numbers as its values do (a signed or wider integer does not, little-endian).
+/// A float (NaN, -0.0), a bool (an `i1`, whose other bits in memory are unspecified), and every aggregate (padding,
+/// instances of its own) compare element by element.
+fn compares_as_bytes(element: &Type, equality: bool) -> bool {
+    if equality {
+        matches!(
+            element,
+            Type::Integer(8 | 16 | 32 | 64 | 128, _) | Type::Char | Type::Utf8Char
+        )
+    } else {
+        *element == Type::Integer(8, false)
     }
 }

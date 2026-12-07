@@ -8880,6 +8880,7 @@ fn emit_builtin(
         | Builtin::ListCons
         | Builtin::ListTail => emit_typed_builtin(instance, ty, module, intrinsics, globals),
         Builtin::ArrayConcat
+        | Builtin::ArrayAppend
         | Builtin::ArrayToList
         | Builtin::ArraySortBy
         | Builtin::ListMap
