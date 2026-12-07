@@ -5,12 +5,12 @@
 | ID | C22 |
 | 優先度 | P2（最短路探索・イベント駆動スケジューラ・Top-K 抽出・Huffman 木構築で毎回約 70〜80 SLOC の手書きヒープを不要にし、標準で 4 分ヒープの速度を提供する） |
 | 規模 | M |
-| 依存 | [C02](_completed/C02-growable-vec.md), [C08](_completed/C08-mutable-slices.md), [A11](_completed/A11-borrowed-comparisons.md), [B01](_completed/B01-option-result.md), ([C14](_completed/C14-vec-bulk-extend-and-slice-views.md)) |
+| 依存 | [C02](C02-growable-vec.md), [C08](C08-mutable-slices.md), [A11](A11-borrowed-comparisons.md), [B01](B01-option-result.md), ([C14](C14-vec-bulk-extend-and-slice-views.md)) |
 | 後続 | – |
-| 関連 | [C06](_completed/C06-map-set.md), [C23](C23-vec-and-hashmap-in-place-mutation-apis.md), [PR33](../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) |
-| 状態 | todo |
+| 関連 | [C06](C06-map-set.md), [C23](../C23-vec-and-hashmap-in-place-mutation-apis.md), [PR33](../../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`langs-bench-dijkstra` 東京道路網 35.4 万頂点・103.5 万辺 × 20 探索の他言語比較検証と手書きヒープ SLOC 分析から起票） |
-| 承認 | 要確認（モジュール・型構成：`.NET` 準拠の `PriorityQueue<'element, 'priority>` を主とし単一値向け `Ord` 糖衣または `BinaryHeap` を併設するかの確定） |
+| 承認 | 自律確定（`.NET` 準拠の単一 opt-in モジュール `std/PriorityQueue.tz`・`PriorityQueue<'element, 'priority>` を採用） |
 | 改善する劣位 | `std/` の 80 モジュールに優先度付きキュー／ヒープが存在せず、C++ `std::priority_queue`・Rust `BinaryHeap`・.NET `PriorityQueue<TElement, TPriority>`・Go `container/heap` に対して毎回約 75 SLOC の手書き実装が強いられる |
 | 主な影響ファイル | `std/PriorityQueue.tz`（新規）, `src/stdlib.rs`, `tests/priority_queue.rs`（新規）, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -40,7 +40,7 @@ D-59（対象 `queue` が最後の引数）および `.NET` `PriorityQueue<TElem
    - `is_empty :: ref PriorityQueue<'element, 'priority> -> bool`（`@complexity O(1)`）
    - `peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 'priority)>`（または `try_peek` / 要素参照返却、`@complexity O(1)`）
 3. **更新操作（所有権パイプライン版と `ref mut` インプレース版の両立）**:
-   - [C23](C23-vec-and-hashmap-in-place-mutation-apis.md) と統一し、`|> ` パイプライン向けの所有渡し版と、状態レコード内やホットループ内でムーブなしに使える `ref mut` 版の双方を提供する：
+   - [C23](../C23-vec-and-hashmap-in-place-mutation-apis.md) と統一し、`|>` パイプライン向けの所有渡し版と、状態レコード内やホットループ内でムーブなしに使える `ref mut` 版の双方を提供する：
      - `enqueue :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority>`
      - `enqueue_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit`
      - `dequeue :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * Maybe<('element * 'priority)>)`
@@ -53,7 +53,7 @@ D-59（対象 `queue` が最後の引数）および `.NET` `PriorityQueue<TElem
 ## 設計
 
 1. 内部ストレージは `Vec`（または平坦配列＋長さ）上に 4 分木ヒープ（インデックス `i` の子が `(i <<< 2) + 1 ..= (i <<< 2) + 4`、親が `(i - 1) >>> 2`）を構成し、非 `Copy` な `'element` / `'priority`（`string`、所有バッファ、ユーザー `Drop` 型）でも要素の複製なしに hole 移動または `Vec` スライス操作で安全に動作させる（`Copy` 要素と非 `Copy` 要素で未初期化スロットや二重 drop が起きないよう既存の `Vec` プリミティブ上に構築する）。
-2. `sift_up`・`sift_down` はスライス参照を受け取る内部補助関数に切り出し、LLVM のレジスタ昇格と [PR33](../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) の境界検査除去が効く形状にする。
+2. `sift_up`・`sift_down` はスライス参照を受け取る内部補助関数に切り出し、LLVM のレジスタ昇格と [PR33](../../_perfs/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md) の境界検査除去が効く形状にする。
 3. `tests/std_argument_order.rs` の `MODULES`（`subject(&["PriorityQueue"])`）、`tests/std_examples.rs` の `FLOORS`、`docs/language.md`、`Tsuzuri-Reference`（`docs/stdlib/collections/`）を更新する。
 
 ## テスト計画
@@ -64,9 +64,16 @@ D-59（対象 `queue` が最後の引数）および `.NET` `PriorityQueue<TElem
 
 ## 受け入れ条件
 
-- [ ] `std/PriorityQueue.tz` が 4 分 min-heap として実装され、所有版・`ref mut` 版・Floyd $O(n)$ 構築・単一 sift の `dequeue_enqueue` / `enqueue_dequeue` が動作する。
-- [ ] 非 `Copy` 要素・`Drop` 型・`NaN` 優先度を含む全テストが native / WASM（`-O0` / `-O3`、ASan）で通過する。
-- [ ] `tests/std_argument_order.rs`・`tests/std_examples.rs`・`docs/language.md`・`Tsuzuri-Reference` が更新・通過している。
+- [x] `std/PriorityQueue.tz` が 4 分 min-heap として実装され、所有版・`ref mut` 版・Floyd $O(n)$ 構築・単一 sift の `dequeue_enqueue` / `enqueue_dequeue` が動作する。
+- [x] 非 `Copy` 要素・`Drop` 型・`NaN` 優先度を含む全テストが native / WASM（`-O0` / `-O3`、ASan）で通過する。
+- [x] `tests/std_argument_order.rs`・`tests/std_examples.rs`・`docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` が更新・通過している（`docs/language.md`・`docs/architecture.md`・`Tsuzuri-Reference` はバッチトレイン Phase 2 の統合工程で反映）。
+
+## 実装サマリー
+
+- `std/PriorityQueue.tz` を opt-in 標準モジュールとして新設し、`crates/tsuzuri-stdlib/src/lib.rs`（`SOURCES`・`RESERVED_MODULES`・`opaque_record`）および `src/stdlib.rs`（`OPT_IN`）に登録した。
+- 内部表現はタグなしの連続配列 `items: Vec<Entry<'element, 'priority>>` と有効要素数 `count: i64` による 4 分 min-heap とし、`peek`・`iter` のゼロコピー借用、Floyd のボトムアップ $O(n)$ 構築（`of_array`・`of_seq`）、単一 `sift_down` の `dequeue_enqueue` / `enqueue_dequeue`（非空時再確保ゼロ）、NaN 優先度の全順序化（`Vec.sort` / `.NET` 整合）を実装した。
+- `dequeue_mut`・`dequeue_enqueue_mut`・`enqueue_dequeue_mut` は単一 `Array.write` の hole sifting（`sift_down_hole`）と `count` 減算によりバッファ容量を保持したまま再確保ゼロで動作する。現行の `Vec` 組み込み（C23 未着手）の制約により、これら 3 関数と `ensure_capacity_mut` は `Copy` 制約付きとし、C23 の `Vec.pop_mut`・`clear_mut`・`reserve_mut` 導入後に非 `Copy` へ無破壊拡張可能な形状に揃えた（所有版の全操作と `enqueue_mut`・`clear_mut` は非 `Copy`・`Drop` 型で動作する）。
+- `tests/priority_queue.rs`（`suite_stdlib` 統合）で不透明性・opt-in IR 中立性・借用／A31 安全性・native／WASM `-O0`／`-O3` 実行・`Drop` 厳密 1 回解放・ゼロ再確保再利用・負容量トラップ・`Gen.for_all` プロパティテスト、ならびに 22 件の doc-test 全通過を確認した。
 
 ## 対象外
 

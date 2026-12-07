@@ -74,6 +74,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("Parallel", 1),
     ("Path", 4),
     ("Polynomial", 23),
+    ("PriorityQueue", 22),
     ("Process", 1),
     ("Random", 28),
     ("RandomTensor", 21),
