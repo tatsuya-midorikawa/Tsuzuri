@@ -3505,11 +3505,23 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return value;
         }
-        // Emit direct SIMD comparison calls (`Simd.eq`/`ne`/`lt`/`le`/`gt`/`ge`) inline, matching
-        // SIMD arithmetic operators and avoiding `<N x i1>` call returns that crash LLVM 21's
-        // x86-64 AVX-512 FastISel at `-O0`.
-        if let Some((builtin, vector)) =
-            Self::simd_compare_target(self.module, callee, arguments.len())
+        if !self.globals.wasm
+            && let Some(vector) = Self::simd_mask_splat_target(self.module, callee, arguments.len())
+        {
+            let scalar = self.expression(&arguments[0]);
+            let value = self.simd_splat(vector, &scalar);
+            if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                self.cover_call(id);
+            }
+            return value;
+        }
+        // Emit direct SIMD comparison calls (`Simd.eq`/`ne`/`lt`/`le`/`gt`/`ge`) inline on native
+        // targets, matching SIMD arithmetic operators and avoiding `<N x i1>` call returns that
+        // crash LLVM 21-22's x86-64 AVX-512 FastISel at `-O0` (while avoiding LLVM 22's WebAssembly
+        // simd128 FastISel bug that miscompiles inline `fcmp <4 x float>` to `f32.eq` at `-O0`).
+        if !self.globals.wasm
+            && let Some((builtin, vector)) =
+                Self::simd_compare_target(self.module, callee, arguments.len())
         {
             let left = self.expression(&arguments[0]);
             let right = self.expression(&arguments[1]);
