@@ -115,7 +115,16 @@ const MODULES: &[(&str, Kind)] = &[
     (
         "Json",
         Subject {
-            heads: &["Value", "Writer", "Reader", "Numeral", "Lexeme"],
+            // `unescape_into` writes its `Vec<ubyte>`, which comes last as the written one does.
+            heads: &[
+                "Value",
+                "Writer",
+                "Reader",
+                "SliceReader",
+                "Numeral",
+                "Lexeme",
+                "Vec",
+            ],
             names: &[],
             except: &[("decode_field", DERIVED), ("case_index", DERIVED)],
         },

@@ -298,6 +298,7 @@ pub fn opaque_record(name: &str) -> bool {
             | "Arena.Slot"
             | "Regex.Regex"
             | "Json.Reader"
+            | "Json.SliceReader"
             | "Json.Writer"
             | "Gen.Gen"
             | "Matrix.Matrix"
