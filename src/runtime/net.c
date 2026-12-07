@@ -228,8 +228,6 @@ enum { TZ_NET_STREAM = 1, TZ_NET_LISTENER = 2, TZ_NET_DATAGRAM = 3 };
 // What tz_net_wait returns when the handle that it waited for was closed meanwhile (TZ08): the call
 // reports the closed handle, as the next call on it would.
 #define TZ_NET_E_CLOSED (-3)
-// The deadline of a call that must not wait (a timeout of 0), apart from -1 for no deadline.
-#define TZ_NET_ATTEMPT (-2)
 
 #if defined(TZ_NET_E_WOULDBLOCK_ALSO)
 #define TZ_NET_WOULD_BLOCK(error) ((error) == TZ_NET_E_WOULDBLOCK || (error) == TZ_NET_E_WOULDBLOCK_ALSO)
@@ -373,21 +371,39 @@ static int64_t tz_net_deliver(struct tz_net_buffer *output, const unsigned char 
     return 0;
 }
 
-// ---- The table of open sockets, and the lock that guards it ----
+// ---- The segmented table of open sockets (PR11) ----
+//
+// Slots live in non-moving fixed-size chunks so lock-free readers (`tz_net_find` and `tz_net_still_open`)
+// never race with `realloc`. Chunk 0 is static BSS (zero heap allocations up to 256 concurrent sockets);
+// higher chunks are allocated under `tz_net_table_lock` and published with release semantics. Each slot
+// packs `(generation << 32) | (family << 8) | kind` in `state` (`kind == 0` when closed) and pairs an
+// acquire-read of `state`, an acquire-read of `descriptor`, and a second acquire-read of `state` with
+// release-stores in `tz_net_register` and `tz_net_forget`.
+
+#define TZ_NET_CHUNK_BITS 8u
+#define TZ_NET_CHUNK_SIZE (1u << TZ_NET_CHUNK_BITS)
+#define TZ_NET_CHUNK_MASK (TZ_NET_CHUNK_SIZE - 1u)
+#define TZ_NET_MAX_CHUNKS 16384u
+#define TZ_NET_MAX_SLOTS (TZ_NET_MAX_CHUNKS * TZ_NET_CHUNK_SIZE)
 
 struct tz_net_socket {
     tz_net_fd descriptor;
-    int kind; // 0 when the slot is free
+    int kind;
     int family;
     int64_t generation;
-    size_t next_free; // for a free slot: the next free slot + 1, or 0
+};
+
+struct tz_net_slot {
+    _Atomic uintptr_t descriptor;
+    _Atomic uint64_t state;
+    uint32_t next_free; // guarded by tz_net_table_lock: the next free 1-based slot, or 0
 };
 
 static tz_net_mutex tz_net_table_lock = TZ_NET_MUTEX_INIT;
-static struct tz_net_socket *tz_net_sockets = NULL;
-static size_t tz_net_capacity = 0;
-static size_t tz_net_free_head = 0; // the first free slot + 1, or 0
-static size_t tz_net_open_count = 0;
+static struct tz_net_slot tz_net_chunk0[TZ_NET_CHUNK_SIZE];
+static _Atomic(struct tz_net_slot *) tz_net_chunks[TZ_NET_MAX_CHUNKS];
+static uint32_t tz_net_allocated_slots = 0;
+static uint32_t tz_net_free_head = 0; // the first free 1-based slot, or 0
 static int64_t tz_net_generation = 0;
 
 static void tz_net_acquire(void) {
@@ -398,99 +414,137 @@ static void tz_net_release(void) {
     tz_net_mutex_unlock(&tz_net_table_lock);
 }
 
+static struct tz_net_slot *tz_net_slot_mut(uint32_t index) {
+    uint32_t chunk_index = index >> TZ_NET_CHUNK_BITS;
+    struct tz_net_slot *chunk = chunk_index == 0
+        ? tz_net_chunk0
+        : atomic_load_explicit(&tz_net_chunks[chunk_index], memory_order_relaxed);
+    return &chunk[index & TZ_NET_CHUNK_MASK];
+}
+
 // Opens a slot for `descriptor`: 0 and the handle, or an error number (the descriptor stays the caller's).
 static int tz_net_register(tz_net_fd descriptor, int kind, int family, int64_t *handle) {
     int status = 0;
+    uint32_t slot_one = 0;
+    struct tz_net_slot *entry = NULL;
     tz_net_acquire();
-    if (tz_net_free_head == 0) {
-        size_t next = tz_net_capacity == 0 ? 8 : tz_net_capacity * 2;
-        struct tz_net_socket *larger = NULL;
-        if (next <= UINT32_MAX && next > tz_net_capacity) larger = realloc(tz_net_sockets, next * sizeof(struct tz_net_socket));
-        if (larger == NULL) {
-            status = next > UINT32_MAX ? TZ_NET_E_MFILE : TZ_NET_E_NOMEM;
-        } else {
-            for (size_t index = tz_net_capacity; index < next; index++) {
-                larger[index].kind = 0;
-                larger[index].next_free = index + 1 < next ? index + 2 : 0;
+    if (tz_net_free_head != 0) {
+        slot_one = tz_net_free_head;
+        entry = tz_net_slot_mut(slot_one - 1u);
+        tz_net_free_head = entry->next_free;
+        entry->next_free = 0;
+    } else if (tz_net_allocated_slots >= TZ_NET_MAX_SLOTS) {
+        status = TZ_NET_E_MFILE;
+    } else {
+        uint32_t index = tz_net_allocated_slots;
+        uint32_t chunk_index = index >> TZ_NET_CHUNK_BITS;
+        struct tz_net_slot *chunk = chunk_index == 0
+            ? tz_net_chunk0
+            : atomic_load_explicit(&tz_net_chunks[chunk_index], memory_order_relaxed);
+        if (chunk == NULL) {
+            chunk = (struct tz_net_slot *)malloc(TZ_NET_CHUNK_SIZE * sizeof(struct tz_net_slot));
+            if (chunk == NULL) {
+                status = TZ_NET_E_NOMEM;
+            } else {
+                for (uint32_t item = 0; item < TZ_NET_CHUNK_SIZE; item++) {
+                    atomic_init(&chunk[item].descriptor, 0);
+                    atomic_init(&chunk[item].state, 0);
+                    chunk[item].next_free = 0;
+                }
+                atomic_store_explicit(&tz_net_chunks[chunk_index], chunk, memory_order_release);
             }
-            tz_net_sockets = larger;
-            tz_net_free_head = tz_net_capacity + 1;
-            tz_net_capacity = next;
+        }
+        if (status == 0) {
+            tz_net_allocated_slots = index + 1u;
+            slot_one = index + 1u;
+            entry = &chunk[index & TZ_NET_CHUNK_MASK];
         }
     }
     if (status == 0) {
-        size_t slot = tz_net_free_head - 1;
-        struct tz_net_socket *entry = &tz_net_sockets[slot];
-        tz_net_free_head = entry->next_free;
         tz_net_generation = tz_net_generation >= INT32_MAX ? 1 : tz_net_generation + 1;
-        entry->descriptor = descriptor;
-        entry->kind = kind;
-        entry->family = family;
-        entry->generation = tz_net_generation;
-        entry->next_free = 0;
-        tz_net_open_count++;
-        *handle = (entry->generation << 32) | (int64_t)(slot + 1);
+        uint64_t packed = ((uint64_t)(uint32_t)tz_net_generation << 32)
+            | (((uint64_t)(uint16_t)family & 0xffffu) << 8)
+            | ((uint64_t)(uint8_t)kind & 0xffu);
+        atomic_store_explicit(&entry->descriptor, (uintptr_t)descriptor, memory_order_release);
+        atomic_store_explicit(&entry->state, packed, memory_order_release);
+        *handle = (tz_net_generation << 32) | (int64_t)slot_one;
     }
     tz_net_release();
     return status;
 }
 
-// Finds the open socket of `handle` that is of `kind` (0 for any) and copies it: 1 when found. The copy
-// outlives the lock, so a concurrent open cannot move the table under a caller.
+// Finds the open socket of `handle` that is of `kind` (0 for any) without taking `tz_net_table_lock`: 1 when found.
 static int tz_net_find(int64_t handle, int kind, struct tz_net_socket *found) {
-    int present = 0;
-    if (handle > 0) {
-        uint64_t slot = (uint64_t)handle & UINT64_C(0xffffffff);
-        int64_t generation = handle >> 32;
-        tz_net_acquire();
-        if (slot != 0 && slot <= tz_net_capacity) {
-            const struct tz_net_socket *entry = &tz_net_sockets[slot - 1];
-            if (entry->kind != 0 && entry->generation == generation && (kind == 0 || entry->kind == kind)) {
-                *found = *entry;
-                present = 1;
-            }
-        }
-        tz_net_release();
-    }
-    return present;
+    if (handle <= 0) return 0;
+    uint64_t raw = (uint64_t)handle;
+    uint32_t slot_one = (uint32_t)(raw & UINT64_C(0xffffffff));
+    uint64_t generation = raw >> 32;
+    if (slot_one == 0 || generation == 0) return 0;
+    uint32_t index = slot_one - 1u;
+    uint32_t chunk_index = index >> TZ_NET_CHUNK_BITS;
+    if (chunk_index >= TZ_NET_MAX_CHUNKS) return 0;
+    const struct tz_net_slot *chunk = chunk_index == 0
+        ? tz_net_chunk0
+        : atomic_load_explicit(&tz_net_chunks[chunk_index], memory_order_acquire);
+    if (chunk == NULL) return 0;
+    const struct tz_net_slot *entry = &chunk[index & TZ_NET_CHUNK_MASK];
+    uint64_t s1 = atomic_load_explicit(&entry->state, memory_order_acquire);
+    int entry_kind = (int)(s1 & 0xffu);
+    if (entry_kind == 0 || (s1 >> 32) != generation || (kind != 0 && entry_kind != kind)) return 0;
+    uintptr_t desc = atomic_load_explicit(&entry->descriptor, memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&entry->state, memory_order_acquire);
+    if (s1 != s2) return 0;
+    found->descriptor = (tz_net_fd)desc;
+    found->kind = entry_kind;
+    found->family = (int)((s1 >> 8) & 0xffffu);
+    found->generation = (int64_t)generation;
+    return 1;
 }
 
-// Frees the slot of `handle`: 1 and its descriptor when the handle was open. The table itself is freed when
-// no socket is open.
+// Frees the slot of `handle`: 1 and its descriptor when the handle was open.
 static int tz_net_forget(int64_t handle, tz_net_fd *descriptor) {
+    if (handle <= 0) return 0;
+    uint64_t raw = (uint64_t)handle;
+    uint32_t slot_one = (uint32_t)(raw & UINT64_C(0xffffffff));
+    uint64_t generation = raw >> 32;
+    if (slot_one == 0 || generation == 0) return 0;
     int present = 0;
-    if (handle > 0) {
-        uint64_t slot = (uint64_t)handle & UINT64_C(0xffffffff);
-        int64_t generation = handle >> 32;
-        tz_net_acquire();
-        if (slot != 0 && slot <= tz_net_capacity) {
-            struct tz_net_socket *entry = &tz_net_sockets[slot - 1];
-            if (entry->kind != 0 && entry->generation == generation) {
-                *descriptor = entry->descriptor;
-                entry->kind = 0;
-                entry->next_free = tz_net_free_head;
-                tz_net_free_head = slot;
-                present = 1;
-                if (--tz_net_open_count == 0) {
-                    free(tz_net_sockets);
-                    tz_net_sockets = NULL;
-                    tz_net_capacity = 0;
-                    tz_net_free_head = 0;
-                }
-            }
+    tz_net_acquire();
+    if (slot_one <= tz_net_allocated_slots) {
+        struct tz_net_slot *entry = tz_net_slot_mut(slot_one - 1u);
+        uint64_t state = atomic_load_explicit(&entry->state, memory_order_relaxed);
+        if ((state & 0xffu) != 0 && (state >> 32) == generation) {
+            *descriptor = (tz_net_fd)atomic_load_explicit(&entry->descriptor, memory_order_relaxed);
+            atomic_store_explicit(&entry->state, 0, memory_order_release);
+            entry->next_free = tz_net_free_head;
+            tz_net_free_head = slot_one;
+            present = 1;
         }
-        tz_net_release();
     }
+    tz_net_release();
     return present;
 }
 
 // ---- Deadlines and blocking waits ----
 
-// The deadline of a call that may wait `timeout` milliseconds: -1 for none, TZ_NET_ATTEMPT for 0.
-static int64_t tz_net_deadline(int64_t timeout) {
-    if (timeout < 0) return -1;
-    if (timeout == 0) return TZ_NET_ATTEMPT;
-    return tz_net_now() + timeout * INT64_C(1000000);
+// Lazy deadline state (PR11): `tz_net_now()` is not queried when the first non-blocking attempt
+// completes the whole call; a partial stream write or retry anchors `deadline` before continuing,
+// and a first-attempt wait initializes and reuses the single clock sample.
+struct tz_net_timer {
+    int64_t timeout_ms; // < 0: no deadline, 0: try once without waiting, > 0: milliseconds
+    int64_t deadline;   // -1 until initialized
+};
+
+static int64_t tz_net_timer_remaining(struct tz_net_timer *timer) {
+    int64_t now = tz_net_now();
+    if (timer->deadline < 0) {
+        int64_t budget = timer->timeout_ms > (INT64_MAX - now) / INT64_C(1000000)
+            ? INT64_MAX - now
+            : timer->timeout_ms * INT64_C(1000000);
+        timer->deadline = now + budget;
+        return budget;
+    }
+    return timer->deadline - now;
 }
 
 // Whether `handle` is still open with `descriptor`. The netpoller asks it under the lock that the close hook takes,
@@ -507,24 +561,23 @@ static int32_t tz_net_still_open(int64_t handle, intptr_t descriptor) {
 // instead, and only the tzroutine waits (TZ08); it leaves the wait to poll when it cannot take it. Such a wait
 // may end because another tzroutine closed the socket, or not start because it was closed already: when
 // `handle` (0 for none) is no longer open with this descriptor, the result is TZ_NET_E_CLOSED.
-static int tz_net_wait(tz_net_fd descriptor, short events, int64_t deadline, int64_t handle) {
-    if (deadline == TZ_NET_ATTEMPT) return TZ_NET_E_PENDING;
+static int tz_net_wait(tz_net_fd descriptor, short events, struct tz_net_timer *timer, int64_t handle) {
+    if (timer->timeout_ms == 0) return TZ_NET_E_PENDING;
     int32_t (*netpoll)(intptr_t, int32_t, int64_t, int32_t (*)(int64_t, intptr_t), int64_t) =
         atomic_load_explicit(&tsuzuri_net_wait_hook, memory_order_acquire);
     for (;;) {
         int timeout = -1;
         int64_t remaining = -1;
-        if (deadline >= 0) {
-            remaining = deadline - tz_net_now();
+        if (timer->timeout_ms > 0) {
+            remaining = tz_net_timer_remaining(timer);
             if (remaining <= 0) return TZ_NET_E_TIMEDOUT;
-            int64_t milliseconds = (remaining + 999999) / 1000000;
+            int64_t milliseconds = remaining > INT64_MAX - 999999 ? INT_MAX : (remaining + 999999) / 1000000;
             timeout = milliseconds > INT_MAX ? INT_MAX : (int)milliseconds;
         }
         if (netpoll != NULL) {
             int32_t waited = netpoll((intptr_t)descriptor, events == TZ_NET_POLL_WRITE, remaining, tz_net_still_open, handle);
             if (waited == 0) {
-                struct tz_net_socket open;
-                if (handle != 0 && (!tz_net_find(handle, 0, &open) || open.descriptor != descriptor)) return TZ_NET_E_CLOSED;
+                if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) return TZ_NET_E_CLOSED;
                 return 0;
             }
             if (waited == 1) return TZ_NET_E_TIMEDOUT;
@@ -538,6 +591,7 @@ static int tz_net_wait(tz_net_fd descriptor, short events, int64_t deadline, int
         int ready = tz_net_poll(&entry, 1, timeout);
         int error = ready < 0 ? tz_net_errno() : 0;
         TZ_BLOCKING_EXIT();
+        if (handle != 0 && !tz_net_still_open(handle, (intptr_t)descriptor)) return TZ_NET_E_CLOSED;
         if (ready > 0) return 0;
         if (ready < 0 && error != TZ_NET_E_INTR) return error;
     }
@@ -713,12 +767,12 @@ TZ_NET_API int64_t tsuzuri_net_open(struct tz_net_buffer *output, int32_t operat
     tz_net_fd descriptor = tz_net_create(family, operation == 2 ? SOCK_DGRAM : SOCK_STREAM);
     if (descriptor == TZ_NET_NO_FD) return -tz_net_error(tz_net_errno());
     if (operation == 0) {
-        int64_t deadline = tz_net_deadline(timeout);
         if (connect(descriptor, (struct sockaddr *)&target, length) != 0) {
             error = tz_net_errno();
             // An interrupted or slow connect goes on by itself; it is finished when the socket can be written.
             if (TZ_NET_CONNECT_PENDING(error)) {
-                error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, deadline, 0);
+                struct tz_net_timer timer = {timeout, -1};
+                error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, 0);
                 if (error == 0) {
                     int pending = 0;
                     socklen_t size = sizeof pending;
@@ -760,7 +814,7 @@ TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t hand
     tz_net_clear(output);
     struct tz_net_socket listener;
     if (!tz_net_find(handle, TZ_NET_LISTENER, &listener)) return -tz_net_bad_handle();
-    int64_t deadline = tz_net_deadline(timeout);
+    struct tz_net_timer timer = {timeout, -1};
     struct sockaddr_storage peer;
     for (;;) {
         socklen_t peer_length = sizeof peer;
@@ -778,13 +832,17 @@ TZ_NET_API int64_t tsuzuri_net_accept(struct tz_net_buffer *output, int64_t hand
             // macOS refuses a socket option (EINVAL) on a connection that the peer has already reset: like
             // ECONNABORTED (and WSAECONNRESET on Windows), that is a connection that is gone, and the next one is the answer.
             if (error != TZ_NET_E_INVAL && !TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
             continue;
         }
         int error = tz_net_errno();
         // A connection that the peer gave up before this call is not an error for the next one.
-        if (error == TZ_NET_E_INTR || TZ_NET_GONE_BEFORE_ACCEPT(error)) continue;
+        if (error == TZ_NET_E_INTR || TZ_NET_GONE_BEFORE_ACCEPT(error)) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
         if (!TZ_NET_WOULD_BLOCK(error)) return -tz_net_error(error);
-        error = tz_net_wait(listener.descriptor, TZ_NET_POLL_READ, deadline, handle);
+        error = tz_net_wait(listener.descriptor, TZ_NET_POLL_READ, &timer, handle);
         if (error != 0) return -tz_net_error(error);
     }
 }
@@ -843,10 +901,11 @@ static int64_t tz_net_receive_from(tz_net_fd descriptor, unsigned char *buffer, 
 }
 
 // A datagram: its source address record, then its bytes. A datagram longer than `maximum` is consumed and EMSGSIZE.
-static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t deadline, int64_t handle) {
+static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle) {
     // No datagram is longer than 65,535 bytes, so a bigger buffer never fills.
     size_t capacity = maximum < TZ_NET_MAX_DATAGRAM ? (size_t)maximum : TZ_NET_MAX_DATAGRAM;
     unsigned char packet[TZ_NET_RECORD + TZ_NET_MAX_DATAGRAM];
+    struct tz_net_timer timer = {timeout, -1};
     for (;;) {
         struct sockaddr_storage source;
         int truncated;
@@ -857,34 +916,46 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
             return tz_net_deliver(output, packet, TZ_NET_RECORD + (size_t)count);
         }
         int error = tz_net_errno();
-        if (error == TZ_NET_E_INTR) continue;
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
 #if defined(_WIN32)
         // The report of an earlier send to a closed port (see tz_net_create): it says nothing about this receive, so it is
         // skipped, and the datagram that is there, or the wait, comes next.
-        if (error == TZ_NET_E_CONNRESET) continue;
+        if (error == TZ_NET_E_CONNRESET) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return tz_net_error(TZ_NET_E_TIMEDOUT);
+            continue;
+        }
 #endif
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-        error = tz_net_wait(descriptor, TZ_NET_POLL_READ, deadline, handle);
+        error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
         if (error != 0) return tz_net_error(error);
     }
 }
 
 // What has arrived on a stream, at most `maximum` bytes, none at the end of the stream. A small read lands on
 // the stack and is copied exactly; a big one lands in the memory it is delivered in.
-static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t deadline, int64_t handle) {
+static int64_t tz_net_receive_stream(struct tz_net_buffer *output, tz_net_fd descriptor, int64_t maximum, int64_t timeout, int64_t handle) {
     unsigned char stack[TZ_NET_STACK_READ];
     int owned = maximum > TZ_NET_STACK_READ;
     unsigned char *buffer = owned ? tsuzuri_alloc(maximum) : stack;
+    struct tz_net_timer timer = {timeout, -1};
     for (;;) {
         int64_t count = tz_net_receive(descriptor, buffer, (size_t)maximum);
         if (count >= 0) return tz_net_finish_read(output, buffer, owned, maximum, (size_t)count);
         int error = tz_net_errno();
-        if (error != TZ_NET_E_INTR) {
-            if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, deadline, handle);
-            if (error != 0) {
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
                 if (owned) tsuzuri_free(buffer);
-                return tz_net_error(error);
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
             }
+            continue;
+        }
+        if (TZ_NET_WOULD_BLOCK(error)) error = tz_net_wait(descriptor, TZ_NET_POLL_READ, &timer, handle);
+        if (error != 0) {
+            if (owned) tsuzuri_free(buffer);
+            return tz_net_error(error);
         }
     }
 }
@@ -897,9 +968,8 @@ TZ_NET_API int64_t tsuzuri_net_read(struct tz_net_buffer *output, int32_t operat
     if ((operation != 0 && operation != 1) || maximum < 1 || maximum > TZ_NET_MAX_READ) return tz_net_invalid_input();
     struct tz_net_socket socket_entry;
     if (!tz_net_find(handle, operation == 0 ? TZ_NET_STREAM : TZ_NET_DATAGRAM, &socket_entry)) return tz_net_bad_handle();
-    int64_t deadline = tz_net_deadline(timeout);
-    return operation == 1 ? tz_net_receive_datagram(output, socket_entry.descriptor, maximum, deadline, handle)
-                          : tz_net_receive_stream(output, socket_entry.descriptor, maximum, deadline, handle);
+    return operation == 1 ? tz_net_receive_datagram(output, socket_entry.descriptor, maximum, timeout, handle)
+                          : tz_net_receive_stream(output, socket_entry.descriptor, maximum, timeout, handle);
 }
 
 // Sends `length` bytes of a stream once: the count, or -1 and the error number.
@@ -932,28 +1002,37 @@ TZ_NET_API int64_t tsuzuri_net_write(int32_t operation, int64_t handle, const un
         if (length > TZ_NET_MAX_DATAGRAM) return tz_net_error(TZ_NET_E_MSGSIZE);
         struct sockaddr_storage target;
         socklen_t size = tz_net_address(&target, meta, high, low);
+        struct tz_net_timer timer = {-1, -1};
         for (;;) {
             if (tz_net_send_datagram(descriptor, data, (size_t)length, (struct sockaddr *)&target, size) == 0) return 0;
             int error = tz_net_errno();
             if (error == TZ_NET_E_INTR) continue;
             if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-            error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, -1, handle);
+            error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, handle);
             if (error != 0) return tz_net_error(error);
         }
     }
-    int64_t deadline = tz_net_deadline(timeout);
+    struct tz_net_timer timer = {timeout, -1};
     int64_t sent = 0;
     while (sent < length) {
         int64_t chunk = length - sent < TZ_NET_MAX_SEND ? length - sent : TZ_NET_MAX_SEND;
         int64_t count = tz_net_send_stream(descriptor, data + sent, (size_t)chunk);
         if (count > 0) {
             sent += count;
+            if (sent < length && timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
             continue;
         }
         int error = count < 0 ? tz_net_errno() : TZ_NET_E_WOULDBLOCK;
-        if (error == TZ_NET_E_INTR) continue;
+        if (error == TZ_NET_E_INTR) {
+            if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) {
+                return tz_net_error(TZ_NET_E_TIMEDOUT);
+            }
+            continue;
+        }
         if (!TZ_NET_WOULD_BLOCK(error)) return tz_net_error(error);
-        error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, deadline, handle);
+        error = tz_net_wait(descriptor, TZ_NET_POLL_WRITE, &timer, handle);
         if (error != 0) return tz_net_error(error);
     }
     return 0;

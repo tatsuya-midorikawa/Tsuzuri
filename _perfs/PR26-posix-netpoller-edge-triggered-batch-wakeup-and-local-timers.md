@@ -6,7 +6,7 @@
 | 分類 | 実行速度・並行スケーラビリティ（POSIX ソケット待機のシステムコール半減とマルチコアロック競合の解消） |
 | 優先度 | P2（`std/Net` + `tzroutine` サーバーと生 `kqueue` 実装の間に残る 16〜31% のスループット差の主因を解消する） |
 | 規模 | L |
-| 依存 | [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../_features/_completed/E09-network.md), ([PR11](PR11-net-sync-io-fast-path.md)) |
+| 依存 | [TZ08](../_features/_completed/TZ08-blocking-calls-netpoller.md), [E09](../_features/_completed/E09-network.md), ([PR11](_completed/PR11-net-sync-io-fast-path.md)) |
 | 後続 | – |
 | 関連 | [PR21](PR21-netpoller-windows-iocp-and-linux-io-uring.md), [E22](../_features/E22-net-buffer-io-and-nodelay.md), [E25](../_features/E25-net-listen-options-keepalive-and-context-cancel.md) |
 | 状態 | todo |

@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E09](_completed/E09-network.md), [C08](_completed/C08-mutable-slices.md) |
 | 後続 | ([E23](E23-net-vectored-write-and-unix-sockets.md)) |
-| 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), [PR11](../_perfs/PR11-net-sync-io-fast-path.md) |
+| 関連 | [C14](_completed/C14-vec-bulk-extend-and-slice-views.md), [D19](_completed/D19-utf8string-zero-copy-bytes-and-validation.md), [PR11](../_perfs/_completed/PR11-net-sync-io-fast-path.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `std/Net.tz`・`src/runtime/net.c` の検証から起票） |
 | 承認 | 要確認（公開 API 名 `Net.read_into`・`Net.write_slice`・`Net.set_nodelay` / `nodelay` と引数順の確定） |

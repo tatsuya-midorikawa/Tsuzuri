@@ -7,7 +7,7 @@
 | 規模 | L |
 | 依存 | [E09](_completed/E09-network.md), ([E22](E22-net-buffer-io-and-nodelay.md)) |
 | 後続 | – |
-| 関連 | [PR11](../_perfs/PR11-net-sync-io-fast-path.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md) |
+| 関連 | [PR11](../_perfs/_completed/PR11-net-sync-io-fast-path.md), [TZ08](_completed/TZ08-blocking-calls-netpoller.md) |
 | 状態 | todo |
 | 起票 | 2026-12-07（`roc-redis` を参考にした Redis 実装と `hiredis`・`redis-rs` の I/O 比較から起票） |
 | 承認 | 要確認（Unix ソケットの型設計: 別型 `UnixStream` / `UnixListener` か `TcpStream` 共有か、および `write_vectored` の引数型の確定） |
