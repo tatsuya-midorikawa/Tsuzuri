@@ -356,13 +356,24 @@ pub(crate) fn tool_identity(
     cpu: crate::driver::Cpu,
 ) -> io::Result<ToolIdentity> {
     let tool = crate::driver::resolve_tool(variable, fallback).1;
-    let invoked = invoked_path(&tool)?;
+    let cpu_native = variable == "TSUZURI_CLANG" && cpu == crate::driver::Cpu::Native;
+    tool_identity_with_path(&tool, cpu_native)
+}
+
+pub(crate) fn tool_identity_of(tool: &std::ffi::OsStr) -> io::Result<ToolIdentity> {
+    tool_identity_with_path(tool, false)
+}
+
+fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Result<ToolIdentity> {
+    let invoked = invoked_path(tool)?;
     let path = real_path(&invoked)?;
-    let launcher = path.file_stem().is_some_and(|name| name == "tsuzuri-clang");
+    let launcher = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("tsuzuri-clang"));
     // An override points the launcher at tools outside the distribution, which a remembered identity cannot see.
     let overridden = std::env::var_os("TSUZURI_LLVM_CLANG").is_some()
         || std::env::var_os("TSUZURI_ZIG").is_some();
-    let cpu_native = variable == "TSUZURI_CLANG" && cpu == crate::driver::Cpu::Native;
     if !launcher
         && is_native_binary_file(&invoked)
         && is_native_binary_file(&path)
@@ -632,9 +643,14 @@ pub(crate) fn runtime_key(
 /// What the object of every codegen unit of a build has in common (PB07): the Clang that compiles the units, the
 /// arguments of that compile, and the environment that Clang reads. The compiler itself is not part of it: an
 /// object is what that Clang makes of the text of the unit with those arguments.
+///
+/// When `profile` is `Some((tag, bytes))` (PR19 `--lto thin` + PGO), any volatile `-fprofile-use=<staged>`
+/// temporary path argument is replaced in the hash by `(tag, bytes)` (the indexed profile's SHA-256) so
+/// distinct builds using the same profile share cached bitcode units while different profiles stay isolated.
 pub(crate) fn unit_key_prefix(
     args: &[std::ffi::OsString],
     clang: &ToolIdentity,
+    profile: Option<(&str, &[u8])>,
 ) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
     hash.field("format", &UNIT_FORMAT.to_le_bytes());
@@ -642,7 +658,13 @@ pub(crate) fn unit_key_prefix(
     hash.field("host-os", std::env::consts::OS.as_bytes());
     hash.field("host-arch", std::env::consts::ARCH.as_bytes());
     for arg in args {
+        if profile.is_some() && arg.as_encoded_bytes().starts_with(b"-fprofile-use=") {
+            continue;
+        }
         hash.field("arg", arg.as_encoded_bytes());
+    }
+    if let Some((tag, bytes)) = profile {
+        hash.field(tag, bytes);
     }
     for &variable in KEY_ENVIRONMENT {
         let value = std::env::var_os(variable);
@@ -953,6 +975,7 @@ pub(crate) fn build_key(
     links: &crate::driver::LinkInputs,
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
+    bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
     windows_resources: Option<&[u8]>,
 ) -> io::Result<String> {
     build_key_chunks(
@@ -964,6 +987,7 @@ pub(crate) fn build_key(
         links,
         clang,
         profile,
+        bolt,
         windows_resources,
     )
 }
@@ -978,6 +1002,7 @@ pub(crate) fn build_key_chunks(
     links: &crate::driver::LinkInputs,
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
+    bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
     windows_resources: Option<&[u8]>,
 ) -> io::Result<String> {
     use crate::driver::{Emit, Target};
@@ -994,6 +1019,11 @@ pub(crate) fn build_key_chunks(
     // The profile that Clang reads, or the directory that an instrumented program writes to (PR07). A
     // build without one adds nothing, so its key is the one that there was before.
     if let Some((tag, bytes)) = profile {
+        hash.field(tag, bytes);
+    }
+    // The BOLT fdata profile that `llvm-bolt` reads (PR19 Phase 2). Omitted when unset so existing keys
+    // stay identical.
+    if let Some((tag, bytes, _)) = bolt {
         hash.field(tag, bytes);
     }
     if let Some(bytes) = windows_resources {
@@ -1083,6 +1113,9 @@ pub(crate) fn build_key_chunks(
             tool_identity(variable, fallback, options.cpu)?.hash_into(&mut hash);
         }
     }
+    if let Some((_, _, bolt_tool)) = bolt {
+        tool_identity_of(bolt_tool)?.hash_into(&mut hash);
+    }
     Ok(hash.hex())
 }
 
@@ -1155,14 +1188,34 @@ fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32
     out
 }
 
-/// Directory under `<cache>/thinlto/` used by LLD / `ld64` / `wasm-ld` / `tsuzuri-clang` for ThinLTO
-/// incremental backend object caching (PB13 Phase 2).
-pub(crate) fn thinlto_cache_dir() -> Option<PathBuf> {
+/// Directory under `<cache>/thinlto/` scoped to `profile` when PGO is active (PR19).
+/// Without a profile, returns `<cache>/thinlto` unchanged. With `--profile-use`, namespaces under
+/// `<cache>/thinlto/pgo-use-<sha256>` so the indexed profile SHA-256 is part of the ThinLTO cache key
+/// across all linkers (`lld-link`, `ld.lld`, `ld64`, `wasm-ld`). With `--profile-generate`, namespaces
+/// under `<cache>/thinlto/pgo-gen-<sha256(dir)>`.
+pub(crate) fn thinlto_cache_dir_for(profile: Option<(&str, &[u8])>) -> Option<PathBuf> {
     let root = default_root()?;
     BuildCache::open(&root).ok()?;
-    let dir = root.join("thinlto");
+    let dir = thinlto_subdir(&root, profile);
     fs::create_dir_all(&dir).ok()?;
     real_path(&dir).ok()
+}
+
+fn thinlto_subdir(root: &Path, profile: Option<(&str, &[u8])>) -> PathBuf {
+    match profile {
+        None => root.join("thinlto"),
+        Some(("profile-use-sha256", digest)) => {
+            let hex = hex_encode(&digest[..digest.len().min(16)]);
+            root.join("thinlto").join(format!("pgo-use-{hex}"))
+        }
+        Some((tag, bytes)) => {
+            let mut hash = Sha256::new();
+            hash.field(tag, bytes);
+            let digest = hash.finalize();
+            let hex = hex_encode(&digest[..16]);
+            root.join("thinlto").join(format!("pgo-gen-{hex}"))
+        }
+    }
 }
 
 pub(crate) const DIST_THINLTO_MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -1472,6 +1525,14 @@ pub(crate) fn real_path(path: &Path) -> io::Result<PathBuf> {
         .filter(|plain| fs::canonicalize(plain).is_ok_and(|again| again == real))
         .map(PathBuf::from);
     Ok(plain.unwrap_or(real))
+}
+
+/// Removes a Windows verbatim prefix (`\\?\` or `\\?\UNC\`) from `path` without requiring the path to
+/// exist on disk, so child tools such as Clang and `llvm-profdata` never receive verbatim paths.
+pub(crate) fn strip_verbatim_path(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(plain_path)
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
 /// The path that a verbatim path stands for: `\\?\C:\dir` is `C:\dir`, and `\\?\UNC\server\share\dir`
@@ -2600,7 +2661,7 @@ mod tests {
         let links = crate::driver::LinkInputs::default();
         let out = Path::new("app.exe");
         let without = build_key(
-            &project, options, "build", "; ir", out, &links, None, None, None,
+            &project, options, "build", "; ir", out, &links, None, None, None, None,
         )
         .unwrap();
         let res_a = build_key(
@@ -2610,6 +2671,7 @@ mod tests {
             "; ir",
             out,
             &links,
+            None,
             None,
             None,
             Some(&[1, 2, 3]),
@@ -2622,6 +2684,7 @@ mod tests {
             "; ir",
             out,
             &links,
+            None,
             None,
             None,
             Some(&[1, 2, 4]),
@@ -2640,9 +2703,75 @@ mod tests {
                 &links,
                 None,
                 None,
+                None,
                 Some(&[1, 2, 3]),
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn strip_verbatim_path_removes_windows_prefixes_without_requiring_existence() {
+        assert_eq!(
+            strip_verbatim_path(Path::new(r"\\?\C:\nonexistent\prof")),
+            PathBuf::from(r"C:\nonexistent\prof")
+        );
+        assert_eq!(
+            strip_verbatim_path(Path::new(r"\\?\UNC\server\share\prof")),
+            PathBuf::from(r"\\server\share\prof")
+        );
+        assert_eq!(
+            strip_verbatim_path(Path::new("/tmp/plain/prof")),
+            PathBuf::from("/tmp/plain/prof")
+        );
+    }
+
+    #[test]
+    fn unit_key_prefix_and_thinlto_subdir_follow_profile_digest() {
+        let clang = ToolIdentity::new(vec![("tool-path", b"/usr/bin/clang".to_vec())], None);
+        let args_a = [
+            std::ffi::OsString::from("-O3"),
+            std::ffi::OsString::from("-flto=thin"),
+            std::ffi::OsString::from("-fprofile-use=/tmp/run-1/profile.profdata"),
+        ];
+        let args_b = [
+            std::ffi::OsString::from("-O3"),
+            std::ffi::OsString::from("-flto=thin"),
+            std::ffi::OsString::from("-fprofile-use=/tmp/run-2/profile.profdata"),
+        ];
+        let digest_a = [0xAAu8; 32];
+        let digest_b = [0xBBu8; 32];
+        // Volatile temp paths with the same profile digest yield the same unit key prefix.
+        assert_eq!(
+            unit_key_prefix(&args_a, &clang, Some(("profile-use-sha256", &digest_a))),
+            unit_key_prefix(&args_b, &clang, Some(("profile-use-sha256", &digest_a))),
+        );
+        // Different profile digests yield different unit key prefixes.
+        assert_ne!(
+            unit_key_prefix(&args_a, &clang, Some(("profile-use-sha256", &digest_a))),
+            unit_key_prefix(&args_a, &clang, Some(("profile-use-sha256", &digest_b))),
+        );
+        // ThinLTO cache subdirectories isolate PGO profiles by SHA-256 and leave non-PGO unchanged.
+        let root = Path::new("/cache");
+        assert_eq!(thinlto_subdir(root, None), root.join("thinlto"));
+        let use_a = thinlto_subdir(root, Some(("profile-use-sha256", &digest_a)));
+        let use_b = thinlto_subdir(root, Some(("profile-use-sha256", &digest_b)));
+        assert_eq!(
+            use_a,
+            root.join("thinlto")
+                .join(format!("pgo-use-{}", "aa".repeat(16)))
+        );
+        assert_ne!(use_a, use_b);
+        let gen_a = thinlto_subdir(root, Some(("profile-generate-dir", b"/prof-a")));
+        let gen_b = thinlto_subdir(root, Some(("profile-generate-dir", b"/prof-b")));
+        assert!(
+            gen_a
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("pgo-gen-")
+        );
+        assert_ne!(gen_a, gen_b);
+        assert_ne!(gen_a, use_a);
     }
 }

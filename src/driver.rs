@@ -30,7 +30,7 @@ pub use bindgen_driver::{HeaderWarning, bindgen, bindgen_objc, bindgen_winmd};
 
 #[path = "profile.rs"]
 mod profile;
-pub use profile::Profile;
+pub use profile::{BoltProfile, Profile};
 
 /// The target attributes and the checks of `--emit bitcode` (PR08).
 pub mod lto;
@@ -973,6 +973,10 @@ pub struct BuildOptions {
     /// `--debug-map` (PB23): a macOS `-g` executable leaves its DWARF in the objects of its codegen units, which
     /// the build cache keeps, and gets no `<output>.dwarf`. Omitted from `Debug` when unset, like `lto`.
     pub debug_map: bool,
+    /// `--emit-relocs` (PR19 Phase 2): pass `-Wl,--emit-relocs` when linking a Linux ELF native
+    /// executable so post-link optimizers (`llvm-bolt` / `perf2bolt`) can rewrite it. Omitted from
+    /// `Debug` when unset so existing cache keys stay unchanged.
+    pub emit_relocs: bool,
 }
 
 impl std::fmt::Debug for BuildOptions {
@@ -1013,6 +1017,9 @@ impl std::fmt::Debug for BuildOptions {
         if self.debug_map {
             s.field("debug_map", &self.debug_map);
         }
+        if self.emit_relocs {
+            s.field("emit_relocs", &self.emit_relocs);
+        }
         s.finish()
     }
 }
@@ -1051,6 +1058,7 @@ impl Default for BuildOptions {
             macos_min_version: None,
             lto: LtoMode::Full,
             debug_map: false,
+            emit_relocs: false,
         }
     }
 }
@@ -1094,6 +1102,26 @@ impl BuildOptions {
                 return Err(driver_error_of(
                     DiagnosticKind::OptionRequiresBuild,
                     "--debug-map requires --debug-info (-g)",
+                ));
+            }
+        }
+        if self.emit_relocs {
+            if self.backend == Backend::Fast {
+                return Err(driver_error_of(
+                    DiagnosticKind::FastBackendUnsupportedOption,
+                    "--backend fast does not support --emit-relocs; remove --emit-relocs or use --backend llvm",
+                ));
+            }
+            if self.target != Target::Native || self.emit != Emit::Executable {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionRequiresBuild,
+                    "--emit-relocs requires Linux ELF native executable output (--emit exe); remove it for other targets or output kinds",
+                ));
+            }
+            if !self.platform().linux() {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionUnsupportedPlatform,
+                    "--emit-relocs is only supported for Linux ELF targets (*-unknown-linux-gnu, *-unknown-linux-musl); build for Linux or remove it",
                 ));
             }
         }
@@ -1477,7 +1505,14 @@ impl BuildOptions {
             macos_min_version: _,
             lto,
             debug_map: _,
+            emit_relocs,
         } = self;
+        if emit_relocs {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedOption,
+                "--backend fast does not support --emit-relocs; remove --emit-relocs or use --backend llvm",
+            ));
+        }
         if lto == LtoMode::Thin {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnsupportedOption,
@@ -3102,11 +3137,35 @@ pub fn build_profiled(
     links: &LinkInputs,
     profile: &Profile,
 ) -> Result<Vec<String>, Diagnostic> {
+    build_with_profiles(
+        module,
+        project,
+        output,
+        options,
+        links,
+        profile,
+        &BoltProfile::None,
+    )
+}
+
+/// Like [`build_profiled`], additionally applying Linux Post-Link Optimization (`--bolt-use`, PR19 Phase 2).
+pub fn build_with_profiles(
+    module: &CheckedModule,
+    project: &Project,
+    output: &Path,
+    options: BuildOptions,
+    links: &LinkInputs,
+    profile: &Profile,
+    bolt: &BoltProfile,
+) -> Result<Vec<String>, Diagnostic> {
     if options.emit == Emit::App {
+        bolt.validate(options)?;
         return crate::app_bundle::build_app(module, project, output, options, links, profile);
     }
-    build_complete(module, project, output, options, links, "build", profile)
-        .map(|(messages, _, _)| messages)
+    build_complete(
+        module, project, output, options, links, "build", profile, bolt,
+    )
+    .map(|(messages, _, _)| messages)
 }
 
 /// The executable of an application bundle (M15): a `build` of `options`, which are those of `--emit exe`,
@@ -3131,6 +3190,7 @@ pub(crate) fn build_bundle_executable(
         links,
         "build",
         profile,
+        &BoltProfile::None,
     )
     .map(|(messages, _, _)| messages)
 }
@@ -3645,6 +3705,7 @@ pub fn diagnose_failed_cached_run(
         &LinkInputs::default(),
         "run",
         &Profile::None,
+        &BoltProfile::None,
     )
     .map(|(_, sites, _)| sites)
     .unwrap_or_default();
@@ -3714,6 +3775,7 @@ pub fn diagnose_failed_cached_run(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_complete(
     module: &CheckedModule,
     project: &Project,
@@ -3722,9 +3784,10 @@ fn build_complete(
     links: &LinkInputs,
     action: &str,
     profile: &Profile,
+    bolt: &BoltProfile,
 ) -> Result<Built, Diagnostic> {
     build_complete_keyed(
-        module, project, output, output, options, links, action, profile,
+        module, project, output, output, options, links, action, profile, bolt,
     )
 }
 
@@ -3740,10 +3803,12 @@ fn build_complete_keyed(
     links: &LinkInputs,
     action: &str,
     profile: &Profile,
+    bolt: &BoltProfile,
 ) -> Result<Built, Diagnostic> {
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
     options.validate()?;
     profile.validate(options)?;
+    bolt.validate(options)?;
     profile.require_llvm_clang()?;
     // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
     // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
@@ -4757,6 +4822,8 @@ fn build_complete_keyed(
         &temporary.path,
         &mut messages,
     )?;
+    // Stage the BOLT `.fdata` profile and locate `llvm-bolt` before compiling or checking the cache.
+    let staged_bolt = profile::prepare_bolt(bolt, &temporary.path)?;
     let staged_sidecar = temporary.path.join("sites.json");
     let staged_overflow = temporary.path.join("overflow.json");
     let staged_dwarf = temporary.path.join("symbols.dwarf");
@@ -4839,6 +4906,10 @@ fn build_complete_keyed(
         let prepared = (|| -> io::Result<_> {
             let root = crate::cache::default_root()
                 .ok_or_else(|| io::Error::other("no cache directory is configured"))?;
+            let bolt_key = staged_bolt.as_ref().map(|bolt| {
+                let (tag, bytes) = bolt.cache_field();
+                (tag, bytes, bolt.tool())
+            });
             let key = match &direct_sections {
                 Some(secs) => {
                     let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
@@ -4853,6 +4924,7 @@ fn build_complete_keyed(
                         staged_profile
                             .as_ref()
                             .map(profile::PreparedProfile::cache_field),
+                        bolt_key,
                         staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
                     )?
                 }
@@ -4867,6 +4939,7 @@ fn build_complete_keyed(
                     staged_profile
                         .as_ref()
                         .map(profile::PreparedProfile::cache_field),
+                    bolt_key,
                     staged_resources.as_ref().map(|(_, bytes)| bytes.as_slice()),
                 )?,
             };
@@ -5126,6 +5199,9 @@ fn build_complete_keyed(
                 if can_split_thinlto {
                     args.push("-flto=thin".into());
                 }
+                if let Some(staged) = &staged_profile {
+                    args.extend(staged.args().into_iter().map(OsStr::to_owned));
+                }
                 if options.debug_info {
                     args.push("-g".into());
                 }
@@ -5152,14 +5228,20 @@ fn build_complete_keyed(
                     .filter(|name| !name.starts_with('$'))
                     .collect();
                 let names: Vec<&str> = names.into_iter().collect();
+                let base_unit_hint = cross_hint(
+                    platform,
+                    "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+                );
+                let unit_hint = match &staged_profile {
+                    Some(staged) => staged.hint(base_unit_hint),
+                    None => base_unit_hint,
+                };
                 let backend = units::CompileBackend::Clang {
                     clang: tool("TSUZURI_CLANG", "clang"),
                     args,
-                    hint: cross_hint(
-                        platform,
-                        "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
-                    ),
+                    hint: unit_hint,
                     identity: clang_identity.as_ref(),
+                    profile: staged_profile.as_ref(),
                 };
                 let bucket_cap = can_split_thinlto.then_some(units::THINLTO_MODULE_BUCKETS);
                 let built = match &direct_sections {
@@ -5739,7 +5821,7 @@ fn build_complete_keyed(
                 .arg(options.optimization.flag());
         }
         if let Some(staged) = &staged_profile {
-            clang.args(staged.args());
+            clang.args(staged.link_args(relative_thinlto_units));
         }
         if options.debug_info {
             clang.arg("-g");
@@ -5756,15 +5838,20 @@ fn build_complete_keyed(
             }
             // The run that links reads the target's libraries; a compile of IR alone reads none.
             if options.emit == Emit::Executable && dwarf_sidecar.is_none() {
+                let clang_prog = tool("TSUZURI_CLANG", "clang");
+                let thinlto_args = thinlto_native_link_args(
+                    options,
+                    platform,
+                    &clang_prog,
+                    unit_objects.is_some(),
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
+                );
                 clang
                     .args(sdk_args(platform)?)
                     .args(final_link_args(platform)?)
-                    .args(thinlto_native_link_args(
-                        options,
-                        platform,
-                        &tool("TSUZURI_CLANG", "clang"),
-                        unit_objects.is_some(),
-                    ))
+                    .args(&thinlto_args)
                     .args(subsystem_link_args(
                         options.subsystem,
                         msvc_linker_for(platform),
@@ -5776,6 +5863,22 @@ fn build_complete_keyed(
                         options.cet_compat,
                         options.cf_guard,
                     ));
+                // On Windows Arm64 MSVC, Microsoft link.exe inserts 3 zero padding bytes between
+                // `.lprfn$A` and `.lprfn$M`, corrupting LLVM's profile runtime on exit
+                // (rust-lang/rust#156675, llvm/llvm-project#243922). Prefer lld-link when present.
+                if platform.msvc()
+                    && platform.aarch64()
+                    && staged_profile
+                        .as_ref()
+                        .is_some_and(profile::PreparedProfile::instruments)
+                    && !thinlto_args.iter().any(|arg| arg == "-fuse-ld=lld")
+                    && has_lld_link_for_msvc(&clang_prog)
+                {
+                    clang.arg("-fuse-ld=lld");
+                }
+                if platform.linux() && (options.emit_relocs || staged_bolt.is_some()) {
+                    clang.arg("-Wl,--emit-relocs");
+                }
             } else {
                 clang.args(no_sdk_args(platform));
             }
@@ -5930,6 +6033,14 @@ fn build_complete_keyed(
             if options.emit == Emit::Bitcode {
                 lto::check_bitcode(&artifact, &tool("TSUZURI_CLANG", "clang"))?;
             }
+            if let Some(bolt) = &staged_bolt {
+                bolt.optimize(
+                    &artifact,
+                    &temporary.path,
+                    options.debug_info,
+                    &mut messages,
+                )?;
+            }
         }
         if let Some(symbols) = &shared_symbols {
             link_shared(
@@ -5995,15 +6106,19 @@ fn build_complete_keyed(
                     platform,
                     &clang_prog,
                     unit_objects.is_some(),
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
                 ))
                 .arg(&module_input)
                 .args(["-g", "-lm"]);
-            // The link of an instrumented program reads Clang's profile runtime, which the compile did not.
+            // The link of an instrumented program reads Clang's profile runtime, and ThinLTO
+            // profile-use links propagate the staged profile flag to the linker.
             if let Some(staged) = staged_profile
                 .as_ref()
-                .filter(|staged| staged.instruments())
+                .filter(|staged| staged.instruments() || relative_thinlto_units)
             {
-                linker.arg(staged.flag());
+                linker.args(staged.link_args(relative_thinlto_units));
             }
             if native_runtime {
                 linker.arg(&runtime_object);
@@ -6029,13 +6144,19 @@ fn build_complete_keyed(
                 links.add_to(&mut linker, link_extras)?;
             }
             linker.arg("-o").arg(&artifact);
-            let linked = run_tool(
-                &mut linker,
-                &linker_hint(cross_hint(
-                    platform,
-                    "native debug executables require the Clang linker",
-                )),
-            )?;
+            let base_link_hint = linker_hint(cross_hint(
+                platform,
+                "native debug executables require the Clang linker",
+            ));
+            let debug_link_hint = match &staged_profile {
+                Some(staged) => staged.hint(base_link_hint),
+                None => base_link_hint,
+            };
+            let linked =
+                run_tool(&mut linker, &debug_link_hint).map_err(|error| match &staged_profile {
+                    Some(staged) => staged.clang_error(error),
+                    None => error,
+                })?;
             // The link of an instrumented program is where Apple's linker notes the alignment of the profile sections.
             collect_message(
                 &mut messages,
@@ -6160,7 +6281,11 @@ fn build_complete_keyed(
             if options.lto == LtoMode::Thin && unit_objects.is_some() {
                 linker.arg(format!("--thinlto-jobs={}", units::jobs()));
                 if options.cache
-                    && let Some(cache_dir) = crate::cache::thinlto_cache_dir()
+                    && let Some(cache_dir) = crate::cache::thinlto_cache_dir_for(
+                        staged_profile
+                            .as_ref()
+                            .map(profile::PreparedProfile::cache_field),
+                    )
                 {
                     linker.arg(format!("--thinlto-cache-dir={}", cache_dir.display()));
                     linker.arg(
@@ -6699,7 +6824,8 @@ pub(crate) fn msvc_linker() -> bool {
 fn bundled_launcher(clang: &OsStr) -> bool {
     Path::new(clang)
         .file_stem()
-        .is_some_and(|stem| stem == "tsuzuri-clang")
+        .and_then(OsStr::to_str)
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("tsuzuri-clang"))
 }
 
 /// Whether the `-g` output for `platform` also carries CodeView: for an MSVC target on whichever
@@ -7430,6 +7556,30 @@ pub fn run_profiled(
     arguments: &[OsString],
     profile: &Profile,
 ) -> Result<Vec<String>, Diagnostic> {
+    run_with_profiles(
+        module,
+        project,
+        options,
+        links,
+        json,
+        arguments,
+        profile,
+        &BoltProfile::None,
+    )
+}
+
+/// Like [`run_profiled`], additionally applying Linux Post-Link Optimization (`--bolt-use`, PR19 Phase 2).
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_profiles(
+    module: &CheckedModule,
+    project: &Project,
+    options: BuildOptions,
+    links: &LinkInputs,
+    json: bool,
+    arguments: &[OsString],
+    profile: &Profile,
+    bolt: &BoltProfile,
+) -> Result<Vec<String>, Diagnostic> {
     run_process(
         module,
         project,
@@ -7437,6 +7587,7 @@ pub fn run_profiled(
         links,
         RunStdio::Inherit { json, arguments },
         profile,
+        bolt,
     )
     .map(|(messages, _)| messages)
 }
@@ -7465,6 +7616,7 @@ pub fn run_captured(
             echo: true,
         },
         &Profile::None,
+        &BoltProfile::None,
     )
 }
 
@@ -7488,6 +7640,7 @@ pub fn run_captured_quiet(
             echo: false,
         },
         &Profile::None,
+        &BoltProfile::None,
     )
 }
 
@@ -7517,6 +7670,7 @@ fn run_process(
     links: &LinkInputs,
     stdio: RunStdio<'_>,
     profile: &Profile,
+    bolt: &BoltProfile,
 ) -> Result<(Vec<String>, Vec<u8>), Diagnostic> {
     if options.target != Target::Native || options.emit != Emit::Executable {
         return Err(driver_error_of(
@@ -7527,6 +7681,8 @@ fn run_process(
     let platform = options.platform();
     // A target this machine cannot run needs the user's runner, and a missing one is no reason to build first.
     options.validate()?;
+    profile.validate(options)?;
+    bolt.validate(options)?;
     let runner = foreign_runner(platform, "programs", "the program")?;
     let temporary = TemporaryDirectory::new(&env::temp_dir())?;
     let output = temporary.path.join(if platform.windows() {
@@ -7553,6 +7709,7 @@ fn run_process(
         links,
         "run",
         profile,
+        bolt,
     )?;
     let started = std::time::SystemTime::now();
     let json = matches!(stdio, RunStdio::Inherit { json: true, .. });
@@ -8116,14 +8273,41 @@ fn has_lld_for_elf(clang: &OsStr) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2): selects LLD where the
+fn has_lld_link_for_msvc(clang: &OsStr) -> bool {
+    let resolved = crate::cache::executable_path(clang).ok();
+    for parent in [
+        resolved.as_deref().and_then(Path::parent),
+        Path::new(clang)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for name in ["lld-link.exe", "lld-link"] {
+            if parent.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    Command::new("lld-link")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2, PR19): selects LLD where the
 /// system default linker cannot read LLVM bitcode (`lld-link` on Windows MSVC, `ld.lld` on ELF when
-/// available), passes `--thinlto-jobs=<N>`, and wires `<cache>/thinlto/` with per-linker flag syntax.
+/// available), passes `--thinlto-jobs=<N>`, and wires `<cache>/thinlto/` (namespaced by profile SHA-256
+/// when PGO is active) with per-linker flag syntax.
 fn thinlto_native_link_args(
     options: BuildOptions,
     platform: Platform,
     clang: &OsStr,
     has_units: bool,
+    profile_key: Option<(&str, &[u8])>,
 ) -> Vec<OsString> {
     if options.lto != LtoMode::Thin || !has_units {
         return Vec::new();
@@ -8131,7 +8315,7 @@ fn thinlto_native_link_args(
     let jobs = units::jobs();
     let cache_dir = options
         .cache
-        .then(crate::cache::thinlto_cache_dir)
+        .then(|| crate::cache::thinlto_cache_dir_for(profile_key))
         .flatten();
     let mut args: Vec<OsString> = vec![options.optimization.flag().into(), "-flto=thin".into()];
     if bundled_launcher(clang) {

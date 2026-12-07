@@ -1,22 +1,34 @@
-// PR07: profile-guided optimization. `--profile-generate DIR` builds a program that writes raw profiles under DIR when it
-// exits normally, and `--profile-use PATH` builds with an indexed profile or with the merge of a directory of raw
-// profiles. Clang does the work, so the sections that need its profile runtime and an llvm-profdata skip where there is
-// none, unless TSUZURI_PGO_STRICT=1 or LLVM_PREFIX (a toolchain that CI installs on purpose) turns a skip into a failure.
+// PR07 / PR19: profile-guided optimization (`--profile-generate DIR`, `--profile-use PATH`, Windows MSVC, `--lto thin`)
+// and Linux Post-Link Optimization (`--emit-relocs`, `--bolt-use PATH`). Clang does the PGO work, so the sections that
+// need its profile runtime and an llvm-profdata skip where there is none, unless TSUZURI_PGO_STRICT=1 or LLVM_PREFIX
+// (a toolchain that CI installs on purpose) turns a skip into a failure.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { artifactFingerprint } from "../benchmarks/metrics.mjs";
 
-const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
-const fixtures = resolve("tests/fixtures/pgo");
 const windows = process.platform === "win32";
+const linux = process.platform === "linux";
+const exeExt = windows ? ".exe" : "";
+const objExt = windows ? ".obj" : ".o";
+const mathLibs = windows ? [] : ["-lm"];
+const compiler = resolve(process.argv[2] ?? (windows ? "target/release/tsuzuri.exe" : "target/release/tsuzuri"));
+const fixtures = resolve("tests/fixtures/pgo");
 const strict = process.env.TSUZURI_PGO_STRICT === "1" || Boolean(process.env.LLVM_PREFIX);
-const realClang = process.env.TSUZURI_CLANG ?? "clang";
-const root = realpathSync(mkdtempSync(join(tmpdir(), "tsuzuri-pgo-")));
+function findTool(name) {
+  if (name && existsSync(name)) return resolve(name);
+  const found = spawnSync(windows ? "where.exe" : "which", [name], { encoding: "utf8" });
+  return found.status === 0 ? found.stdout.split(/\r?\n/)[0].trim() || name : name;
+}
+const realClang = findTool(process.env.TSUZURI_CLANG ?? "clang");
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tsuzuri-pgo-")));
 const total = "3699964\n";
+const lf = (text) => text.replace(/\r\n/g, "\n");
+const sha256Hex = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const baseEnv = { ...process.env, TSUZURI_CACHE_DIR: join(root, "cache") };
 delete baseEnv.LLVM_PROFILE_FILE;
@@ -38,22 +50,85 @@ function project(name) {
   }
   return copies.get(name);
 }
-const executable = (name) => join(root, name);
+const executable = (name) => join(root, `${name}${exeExt}`);
 const build = (name, args, output, options) => tz(["build", project(name), ...args, "-o", output], options);
 const profraws = (directory) => (existsSync(directory) ? readdirSync(directory).filter((file) => file.endsWith(".profraw")).sort() : []);
 const files = (directory) => profraws(directory).map((file) => join(directory, file));
 
+// On Windows, child tools must be native `.exe` binaries rather than `#!` scripts. Compile one small
+// shim launcher that executes `<self>.js` under Node.js with the exact original command-line tail.
+let winShimExe = null;
+function ensureWinShim() {
+  if (!windows) return null;
+  if (winShimExe) return winShimExe;
+  const src = join(root, "win-js-shim.c");
+  const out = join(root, "win-js-shim.exe");
+  const nodeEscaped = process.execPath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  writeFileSync(src, `#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <stdio.h>
+#include <wchar.h>
+
+int wmain(void) {
+    wchar_t self[32768], script[32768];
+    DWORD len = GetModuleFileNameW(NULL, self, 32768);
+    if (len == 0 || len >= 32760) return 127;
+    swprintf(script, 32768, L"%ls.js", self);
+    const wchar_t *cmdline = GetCommandLineW();
+    int in_q = 0;
+    while (*cmdline) {
+        if (*cmdline == L'"') in_q = !in_q;
+        else if (!in_q && (*cmdline == L' ' || *cmdline == L'\\t')) break;
+        cmdline++;
+    }
+    size_t cap = wcslen(cmdline) + wcslen(script) + 1024;
+    wchar_t *full = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, cap * sizeof(wchar_t));
+    if (!full) return 127;
+    const wchar_t *node = L"${nodeEscaped}";
+    swprintf(full, cap, L"\\"%ls\\" \\"%ls\\"%ls", node, script, cmdline);
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    if (!CreateProcessW(node, full, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        HeapFree(GetProcessHeap(), 0, full);
+        return 126;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    HeapFree(GetProcessHeap(), 0, full);
+    return (int)code;
+}
+`);
+  const built = spawnSync(realClang, ["-O1", src, "-o", out], { encoding: "utf8" });
+  if (built.status !== 0) skip(`cannot compile Windows wrapper shim with ${realClang}: ${built.stderr}`);
+  winShimExe = out;
+  return winShimExe;
+}
+
+function makeScriptTool(path, body) {
+  const target = windows && !path.toLowerCase().endsWith(".exe") ? `${path}.exe` : path;
+  mkdirSync(dirname(target), { recursive: true });
+  if (windows) {
+    copyFileSync(ensureWinShim(), target);
+    writeFileSync(`${target}.js`, body);
+  } else {
+    writeFileSync(target, `#!${process.execPath}\n${body}`);
+    chmodSync(target, 0o755);
+  }
+  return target;
+}
+
 function wrapper(path, name, real) {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `#!${process.execPath}
-const { appendFileSync, readFileSync } = require("node:fs");
+  return makeScriptTool(path, `const { appendFileSync, readFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const args = process.argv.slice(2);
 if (process.env.PGO_LOG) appendFileSync(process.env.PGO_LOG, JSON.stringify([${JSON.stringify(name)}, ...args]) + "\\n");
 // The raw profiles that llvm-profdata merges are in a file that the build deletes, so the log keeps its lines.
 for (const argument of args) {
   if (process.env.PGO_LOG && argument.startsWith("--input-files=")) {
-    const lines = readFileSync(argument.slice("--input-files=".length), "utf8").split("\\n").filter(Boolean);
+    const lines = readFileSync(argument.slice("--input-files=".length), "utf8").split(/\\r?\\n/).filter(Boolean);
     appendFileSync(process.env.PGO_LOG, JSON.stringify(["input-files", ...lines]) + "\\n");
   }
 }
@@ -67,21 +142,20 @@ const linking = args.some((argument) => argument.startsWith("-fprofile-generate"
 if (process.env.PGO_NOISE && linking) process.stderr.write(JSON.parse(process.env.PGO_NOISE).join("\\n") + "\\n");
 process.exitCode = result.status ?? 1;
 `);
-  chmodSync(path, 0o755);
-  return path;
 }
-const logged = (log) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+const logged = (log) => (existsSync(log) ? readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)) : []);
 const compiles = (log) => logged(log).filter(([name, ...args]) => name === "clang" && args.some((argument) => basename(argument) === "module.ll"));
+const unitCompiles = (log) => logged(log).filter(([name, ...args]) => name === "clang" && args.some((argument) => /^u\d+\.ll$/.test(basename(argument))));
 const merges = (log) => logged(log).filter(([name]) => name === "llvm-profdata");
 
 // The llvm-profdata that the compiler is expected to find, found the same way: the variable, beside Clang, or in Clang's toolchain.
 function realProfdata() {
   if (process.env.TSUZURI_LLVM_PROFDATA) return process.env.TSUZURI_LLVM_PROFDATA;
-  const located = realClang.includes("/") ? realClang : spawnSync("which", [realClang], { encoding: "utf8" }).stdout.trim();
+  const toolName = `llvm-profdata${exeExt}`;
   const candidates = [];
-  if (located) candidates.push(join(dirname(realpathSync(located)), "llvm-profdata"));
+  if (existsSync(realClang)) candidates.push(join(dirname(realpathSync(realClang)), toolName));
   const resource = spawnSync(realClang, ["-print-resource-dir"], { encoding: "utf8" }).stdout?.trim();
-  if (resource) candidates.push(join(dirname(dirname(dirname(resource))), "bin", "llvm-profdata"));
+  if (resource) candidates.push(join(dirname(dirname(dirname(resource))), "bin", toolName));
   return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
@@ -115,10 +189,10 @@ function trained() {
     const exe = executable("training-exe");
     const built = build("branch", ["--profile-generate", directory], exe, { status: null });
     if (built.status !== 0) {
-      const lines = built.stderr.split("\n").filter((line) => line && !line.startsWith(" "));
+      const lines = built.stderr.split(/\r?\n/).filter((line) => line && !line.startsWith(" "));
       training = { error: lines.slice(0, 2).map((line) => line.replace(/^.*?(error\[)/, "$1")).join(" | ") };
     } else {
-      assert.equal(execute(exe, []).stdout, total);
+      assert.equal(lf(execute(exe, []).stdout), total);
       training = { directory, exe };
     }
   }
@@ -132,17 +206,7 @@ function needProfdata() {
 }
 // The counts of `tz_total`, the function of the library fixture that the tests of the wasm32 writer read back, in a raw or an indexed profile.
 const functionCounts = (profdata, file) =>
-  execute(profdata, ["show", "--all-functions", "--counts", file]).stdout.match(/tz_total:\n\s+Hash: \S+\n\s+Counters: \d+\n\s+Block counts: (\[[^\]]*\])/)?.[1];
-
-if (windows) {
-  section("Windows rejects the profile options", () => {
-    for (const args of [["--profile-generate", join(root, "prof")], ["--profile-use", join(root, "prof")]]) {
-      const result = tz(["build", project("branch"), ...args], { status: 2 });
-      assert.ok(result.stderr.includes("error[E2000]: --profile-generate and --profile-use are not supported on Windows yet"), result.stderr);
-    }
-  });
-  finish();
-}
+  lf(execute(profdata, ["show", "--all-functions", "--counts", file]).stdout).match(/tz_total:\n\s+Hash: \S+\n\s+Counters: \d+\n\s+Block counts: (\[[^\]]*\])/)?.[1];
 
 section("option errors need no tool", () => {
   const env = { ...baseEnv, TSUZURI_CLANG: join(root, "no-such-clang") };
@@ -161,13 +225,15 @@ section("option errors need no tool", () => {
     [["--profile-generate", "a", "--target", "wasm32", "--wasm-opt"], "--profile-generate cannot be combined with --wasm-opt"],
     [["--profile-generate", "a", "--emit", "llvm"], "profile-guided optimization needs --emit exe or object"],
     [["--profile-use", "a", "--emit", "shared"], "profile-guided optimization needs --emit exe or object"],
-    [["--profile-generate", "a", "--emit", "bitcode"], "profile-guided optimization needs --emit exe or object"],
-    [["--profile-use", "a", "--emit", "bitcode"], "profile-guided optimization needs --emit exe or object"],
+    ...(!windows ? [
+      [["--profile-generate", "a", "--emit", "bitcode"], "profile-guided optimization needs --emit exe or object"],
+      [["--profile-use", "a", "--emit", "bitcode"], "profile-guided optimization needs --emit exe or object"],
+    ] : []),
     [["--profile-generate", "a", "--target", "wasm32", "--emit", "bitcode"], "profile-guided optimization needs --emit wasm for WebAssembly"],
     [["--profile-use", "a", "--target", "wasm32", "--emit", "bitcode"], "profile-guided optimization needs --emit wasm for WebAssembly"],
     [["--profile-generate", "a", "--emit", "object", "--freestanding", "--allocator", "host"], "--profile-generate cannot be combined with --freestanding"],
     [["--profile-generate", join(root, "100%")], "--profile-generate directory must not contain '%'"],
-    [["--profile-use", "a", "--target", "x86_64-pc-windows-msvc"], "--profile-generate and --profile-use are not supported on Windows yet"],
+    [["--profile-use", "a", "--target", "x86_64-pc-windows-gnu"], "--profile-generate and --profile-use"],
     [["--profile-generate", "a", "--target", cross], `--profile-generate and --profile-use apply to the machine that builds; remove --target ${cross}`],
     [["--profile-use", "a", "--target", cross], `--profile-generate and --profile-use apply to the machine that builds; remove --target ${cross}`],
   ];
@@ -211,9 +277,9 @@ section("the bundled launcher is refused", () => {
   const directory = join(root, "launcher");
   mkdirSync(directory, { recursive: true });
   const marker = join(directory, "ran");
-  const launcher = join(directory, "tsuzuri-clang");
-  writeFileSync(launcher, `#!/bin/sh\necho ran > "${marker}"\nexit 99\n`);
-  chmodSync(launcher, 0o755);
+  const launcher = join(directory, `tsuzuri-clang${exeExt}`);
+  writeFileSync(launcher, windows ? "stub" : `#!/bin/sh\necho ran > "${marker}"\nexit 99\n`);
+  if (!windows) chmodSync(launcher, 0o755);
   for (const action of ["build", "run"]) {
     for (const args of [["--profile-generate", join(directory, "prof")], ["--profile-use", join(directory, "prof")]]) {
       const result = tz([action, project("branch"), ...args], { env: { ...baseEnv, TSUZURI_CLANG: launcher }, status: 1 });
@@ -286,7 +352,8 @@ section("a program that traps reports the same trap with and without a profile",
     const exe = executable(`trap-${name}`);
     const built = build("trap", [...common, ...extra], exe);
     const result = execute(exe, [], { status: null });
-    assert.ok(result.signal, `${name} ends with a signal`);
+    if (windows) assert.ok(result.status !== 0 && result.status !== null, `${name} traps with nonzero exit`);
+    else assert.ok(result.signal, `${name} ends with a signal`);
     return { exe, built, result, sidecar: readFileSync(`${exe}.trap.json`) };
   };
   const plain = trap("plain", []);
@@ -294,6 +361,7 @@ section("a program that traps reports the same trap with and without a profile",
   assert.ok(plain.result.stderr.includes("Main.tz:1:43"), plain.result.stderr);
   const generated = trap("generate", ["--profile-generate", profile]);
   assert.equal(generated.result.signal, plain.result.signal);
+  assert.equal(generated.result.status, plain.result.status);
   assert.equal(generated.result.stderr, plain.result.stderr, "the same message at the same place");
   assert.deepEqual(generated.sidecar, plain.sidecar, "the trap table is byte-identical");
   // With an argument the program divides by one and ends normally, which writes the profile of this program.
@@ -302,7 +370,7 @@ section("a program that traps reports the same trap with and without a profile",
   // `run` reports the trap with its location and the source line, whatever the profile option.
   const reported = (extra) => tz(["run", project("trap"), "-O3", ...extra], { status: 1 }).stderr;
   const expected = reported([]);
-  assert.ok(expected.includes("error[E2005]: program terminated with signal"), expected);
+  assert.ok(expected.includes("error[E2005]: program terminated with"), expected);
   assert.ok(expected.includes("Main.tz:1:43"), expected);
   assert.equal(reported(["--profile-generate", join(root, "trap-run-profile")]), expected);
   // Using the profile merges it, which needs llvm-profdata.
@@ -310,6 +378,7 @@ section("a program that traps reports the same trap with and without a profile",
   const used = trap("use", ["--profile-use", profile]);
   assert.equal(used.built.stderr, "", "the profile matches the program");
   assert.equal(used.result.signal, plain.result.signal);
+  assert.equal(used.result.status, plain.result.status);
   assert.equal(used.result.stderr, plain.result.stderr, "the same message at the same place");
   assert.deepEqual(used.sidecar, plain.sidecar, "the trap table is byte-identical");
   assert.equal(reported(["--profile-use", profile]), expected);
@@ -326,7 +395,7 @@ section("run builds with the profile options and runs the program", () => {
   // A trap ends the run before the profile is written, and the trap is reported as usual.
   const trapProfile = join(root, "run-trap-profile");
   const trapped = tz(["run", project("trap"), "--profile-generate", trapProfile], { status: 1 });
-  assert.ok(trapped.stderr.includes("error[E2005]: program terminated with signal"), trapped.stderr);
+  assert.ok(trapped.stderr.includes("error[E2005]: program terminated with"), trapped.stderr);
   assert.deepEqual(profraws(trapProfile), []);
   // A directory that cannot be written is reported once the program has ended normally.
   const unwritable = join(root, "not-a-directory");
@@ -380,27 +449,27 @@ section("the linker's note on the alignment of the profile sections is not shown
 section("an object takes the profile runtime from the final link", () => {
   trained();
   const profile = join(root, "object-profile");
-  const object = join(root, "library-generate.o");
+  const object = join(root, `library-generate${objExt}`);
   build("library", ["--emit", "object", "--profile-generate", profile], object);
   const host = join(fixtures, "host.c");
   const exe = executable("library-generate");
-  execute(realClang, [host, object, "-o", exe, `-fprofile-generate=${profile}`, "-lm"]);
-  assert.equal(execute(exe, []).stdout, total);
+  execute(realClang, [host, object, "-o", exe, `-fprofile-generate=${profile}`, ...mathLibs]);
+  assert.equal(lf(execute(exe, []).stdout), total);
   assert.equal(profraws(profile).length, 1);
   if (process.platform === "darwin") {
-    const unlinked = execute(realClang, [host, object, "-o", executable("library-unlinked"), "-lm"], { status: null });
+    const unlinked = execute(realClang, [host, object, "-o", executable("library-unlinked"), ...mathLibs], { status: null });
     assert.notEqual(unlinked.status, 0);
     assert.ok(unlinked.stderr.includes("__llvm_profile_runtime"), unlinked.stderr);
   }
   needProfdata();
-  const used = join(root, "library-use.o");
+  const used = join(root, `library-use${objExt}`);
   build("library", ["--emit", "object", "--profile-use", profile], used);
-  const plain = join(root, "library-plain.o");
+  const plain = join(root, `library-plain${objExt}`);
   build("library", ["--emit", "object"], plain);
   assert.notEqual(artifactFingerprint(used), artifactFingerprint(plain));
   const optimized = executable("library-use");
-  execute(realClang, [host, used, "-o", optimized, "-lm"]);
-  assert.equal(execute(optimized, []).stdout, total);
+  execute(realClang, [host, used, "-o", optimized, ...mathLibs]);
+  assert.equal(lf(execute(optimized, []).stdout), total);
 });
 
 section("a wasm32 module is instrumented, and the writer beside it saves the profile", () => {
@@ -483,10 +552,10 @@ console.log(JSON.stringify(await Promise.all([start(), start(), start(), start()
   // The counts of the module are the counts of the native program of the same source.
   const counts = (file) => functionCounts(profdata, file);
   const nativeDirectory = join(root, "wasm-oracle-profile");
-  const object = join(root, "wasm-oracle.o");
+  const object = join(root, `wasm-oracle${objExt}`);
   build("library", ["--emit", "object", "--profile-generate", nativeDirectory], object);
   const oracle = executable("wasm-oracle");
-  execute(realClang, [join(fixtures, "host.c"), object, "-o", oracle, `-fprofile-generate=${nativeDirectory}`, "-lm"]);
+  execute(realClang, [join(fixtures, "host.c"), object, "-o", oracle, `-fprofile-generate=${nativeDirectory}`, ...mathLibs]);
   execute(oracle, []);
   assert.equal(counts(trained_.written), "[100000, 1, 33333, 33334]");
   assert.equal(counts(trained_.written), counts(files(nativeDirectory)[0]));
@@ -738,14 +807,18 @@ section("a directory of raw profiles and its merge build the same program", () =
 section("a directory of thousands of raw profiles is merged through a list", () => {
   const { directory } = trained();
   needProfdata();
-  // Together the paths are longer than the arguments of a process (1 MiB on macOS, 2 MiB on Linux). The name of the
-  // directory has a comma and a space, which a plain list of paths would misread.
+  // Together the paths are longer than the arguments of a process (32 KiB on Windows CreateProcessW,
+  // 1 MiB on macOS, 2 MiB on Linux). The name of the directory has a comma and a space, which a plain list
+  // of paths would misread.
   const many = join(root, "many, raw profiles");
   mkdirSync(many, { recursive: true });
   const [raw] = files(directory);
+  const fileCount = windows ? 1_000 : 10_000;
+  const padLen = windows ? 40 : 230;
+  const minTotalBytes = windows ? 64 * 1024 : 2 ** 21;
   let place = linkSync;
-  for (let index = 0; index < 10_000; index += 1) {
-    const target = join(many, `${String(index).padStart(5, "0")}-${"x".repeat(230)}.profraw`);
+  for (let index = 0; index < fileCount; index += 1) {
+    const target = join(many, `${String(index).padStart(5, "0")}-${"x".repeat(padLen)}.profraw`);
     try {
       place(raw, target);
     } catch {
@@ -754,8 +827,8 @@ section("a directory of thousands of raw profiles is merged through a list", () 
     }
   }
   const paths = files(many);
-  assert.equal(paths.length, 10_000);
-  assert.ok(paths.reduce((size, path) => size + path.length + 1, 0) > 2 ** 21, "the paths are longer than any limit of arguments");
+  assert.equal(paths.length, fileCount);
+  assert.ok(paths.reduce((size, path) => size + path.length + 1, 0) > minTotalBytes, "the paths are longer than the command-line limit");
   const exe = executable("many");
   const built = build("branch", ["--profile-use", many, "--no-cache"], exe);
   assert.equal(built.stderr, "");
@@ -881,17 +954,16 @@ section("llvm-profdata is found beside Clang or in its toolchain, and never on P
   const decoy = join(root, "decoy");
   mkdirSync(decoy, { recursive: true });
   const ran = join(root, "decoy-ran");
-  writeFileSync(join(decoy, "llvm-profdata"), `#!/bin/sh\necho ran > "${ran}"\nexit 1\n`);
-  chmodSync(join(decoy, "llvm-profdata"), 0o755);
-  use([], { env: { ...env, PATH: `${decoy}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}` } });
+  makeScriptTool(join(decoy, "llvm-profdata"), `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran\\n"); process.exit(1);\n`);
+  use([], { env: { ...env, PATH: `${decoy}${windows ? ";" : ":"}${process.env.PATH}` } });
   assert.ok(!existsSync(ran), "PATH is not searched");
 
   // Beside Clang's executable, in front of the toolchain that Clang reports.
   rmSync(log, { force: true });
   const beside = join(root, "beside");
-  wrapper(join(beside, "clang"), "clang", realClang);
+  const besideClang = wrapper(join(beside, "clang"), "clang", realClang);
   wrapper(join(beside, "llvm-profdata"), "llvm-profdata", real);
-  use([], { env: { ...env, TSUZURI_CLANG: join(beside, "clang") } });
+  use([], { env: { ...env, TSUZURI_CLANG: besideClang } });
   assert.equal(merges(log).length, 1, "the llvm-profdata beside Clang merges");
 
   // Nothing beside it: the toolchain that Clang reports for itself.
@@ -915,12 +987,318 @@ section("the merge is timed as a tool", () => {
   const { directory } = trained();
   const real = needProfdata();
   const env = { ...baseEnv, TSUZURI_TIME_PASSES: "1" };
-  const phases = (result) => JSON.parse(result.stderr.split("\n").filter((line) => line.startsWith("{\"time_passes\"")).at(-1)).phases.map(({ name }) => name);
+  const phases = (result) => JSON.parse(result.stderr.split(/\r?\n/).filter((line) => line.startsWith("{\"time_passes\"")).at(-1)).phases.map(({ name }) => name);
   assert.ok(phases(tz(["build", project("branch"), "--profile-use", directory, "-o", executable("timed")], { env })).includes("tool.llvm-profdata"));
   const merged = join(root, "timed.profdata");
   execute(real, ["merge", "-o", merged, ...files(directory)]);
   assert.ok(!phases(tz(["build", project("branch"), "--profile-use", merged, "-o", executable("timed")], { env })).includes("tool.llvm-profdata"));
 });
+
+section("--lto thin works with --profile-generate and --profile-use, keeps matching hashes, and keys <cache>/thinlto/ by profile SHA-256", () => {
+  trained();
+  const profdata = needProfdata();
+  const multi = join(root, "project-thinlto-pgo");
+  mkdirSync(multi, { recursive: true });
+  writeFileSync(join(multi, "Classify.tz"), `def classify :: i64 -> i64 = \\n ->
+    match n % 3 with
+    | 0 -> 1
+    | 1 -> 10
+    | _ -> 100
+`);
+  writeFileSync(join(multi, "Accum.tz"), `def sum_range :: i64 -> i64 = \\limit ->
+    let mut acc = 0
+    let mut i = 0
+    while i < limit do
+        acc = acc + Classify.classify i
+        i = i + 1
+    acc
+`);
+  writeFileSync(join(multi, "Main.tz"), `Accum.sum_range 100000\n`);
+
+  const thinCache = join(root, "cache-thinlto-pgo");
+  const spy = wrapper(join(root, "thin-spy", "clang"), "clang", realClang);
+  const log = join(root, "thin-spy.log");
+  const env = { ...baseEnv, TSUZURI_CACHE_DIR: thinCache, TSUZURI_CLANG: spy, PGO_LOG: log };
+
+  // Plain --lto thin baseline.
+  const plainExe = executable("thin-plain");
+  const plainBuilt = tz(["build", multi, "-O3", "--lto", "thin", "-o", plainExe], { env });
+  assert.equal(plainBuilt.stderr, "");
+  assert.equal(execute(plainExe, []).stdout, total);
+  assert.ok(unitCompiles(log).length > 0, "--lto thin compiles bitcode units");
+
+  // Instrumented --lto thin build.
+  const profDir = join(root, "thin-prof");
+  const genExe = executable("thin-gen");
+  const genBuilt = tz(["build", multi, "-O3", "--lto", "thin", "--profile-generate", profDir, "-o", genExe], { env });
+  assert.equal(genBuilt.stderr, "");
+  assert.equal(execute(genExe, []).stdout, total);
+  assert.equal(profraws(profDir).length, 1);
+  // Every unit compile for --profile-generate carried -fprofile-generate= and no verbatim \\?\ prefix.
+  const genUnitCalls = unitCompiles(log).filter(([, ...args]) => args.some((a) => a.startsWith("-fprofile-generate=")));
+  assert.ok(genUnitCalls.length > 0, "--lto thin propagates -fprofile-generate to unit compiles");
+  for (const [, ...args] of genUnitCalls) {
+    const flag = args.find((a) => a.startsWith("-fprofile-generate="));
+    assert.ok(!flag.includes("\\\\?\\"), `no Windows verbatim path in ${flag}`);
+  }
+  const thinLtoDir = join(thinCache, "thinlto");
+  assert.ok(existsSync(thinLtoDir), "<cache>/thinlto/ exists");
+  assert.ok(readdirSync(thinLtoDir).some((name) => name.startsWith("pgo-gen-")), `<cache>/thinlto/ has pgo-gen-* subdir: ${readdirSync(thinLtoDir)}`);
+
+  // Apply merged profile with --lto thin: zero W2001 hash mismatches!
+  const merged = join(root, "thin-merged.profdata");
+  execute(profdata, ["merge", "-o", merged, ...files(profDir)]);
+  const expectedSubdir = `pgo-use-${sha256Hex(merged).slice(0, 32)}`;
+  const useExe = executable("thin-use");
+  const useBuilt = tz(["build", multi, "-O3", "--lto", "thin", "--profile-use", profDir, "-o", useExe], { env });
+  assert.equal(useBuilt.stderr, "", `no spurious W2001 under --lto thin: ${useBuilt.stderr}`);
+  assert.equal(execute(useExe, []).stdout, total);
+  assert.notEqual(artifactFingerprint(useExe), artifactFingerprint(plainExe), "profiled ThinLTO binary differs from plain ThinLTO");
+  assert.ok(existsSync(join(thinLtoDir, expectedSubdir)), `<cache>/thinlto/${expectedSubdir} created with indexed profile SHA-256`);
+
+  // Rebuilding with the merged .profdata hits whole-build & unit caches (no new unit compiles).
+  const beforeHitCount = unitCompiles(log).length;
+  const useMergedExe = executable("thin-use-merged");
+  const hitBuilt = tz(["build", multi, "-O3", "--lto", "thin", "--profile-use", merged, "-o", useMergedExe], { env });
+  assert.equal(hitBuilt.stderr, "");
+  assert.equal(unitCompiles(log).length, beforeHitCount, "merged .profdata with identical SHA-256 hits cache");
+  assert.equal(artifactFingerprint(useMergedExe), artifactFingerprint(useExe));
+
+  // A profile with different counts creates a distinct <cache>/thinlto/pgo-use-<other_sha256> subdir.
+  const profDir2 = join(root, "thin-prof-2");
+  const genExe2 = executable("thin-gen-2");
+  tz(["build", multi, "-O3", "--lto", "thin", "--profile-generate", profDir2, "-o", genExe2], { env });
+  for (const tag of ["a", "b", "c"]) execute(genExe2, [], { env: { ...baseEnv, LLVM_PROFILE_FILE: join(profDir2, `${tag}.profraw`) } });
+  const merged2 = join(root, "thin-merged-2.profdata");
+  execute(profdata, ["merge", "-o", merged2, ...files(profDir2)]);
+  const expectedSubdir2 = `pgo-use-${sha256Hex(merged2).slice(0, 32)}`;
+  assert.notEqual(expectedSubdir2, expectedSubdir);
+  const useExe2 = executable("thin-use-2");
+  const useBuilt2 = tz(["build", multi, "-O3", "--lto", "thin", "--profile-use", profDir2, "-o", useExe2], { env });
+  assert.equal(useBuilt2.stderr, "");
+  assert.ok(existsSync(join(thinLtoDir, expectedSubdir2)), `<cache>/thinlto/${expectedSubdir2} created for distinct profile`);
+
+  // Editing one module changes its CFG hash -> single summarized W2001 across ThinLTO units.
+  const edited = join(root, "project-thinlto-pgo-edited");
+  cpSync(multi, edited, { recursive: true });
+  writeFileSync(join(edited, "Classify.tz"), `def classify :: i64 -> i64 = \\n ->
+    match n % 3 with
+    | 0 -> 1
+    | 1 -> 10
+    | 2 -> 100
+    | _ -> 1000
+`);
+  const staleExe = executable("thin-stale");
+  const staleBuilt = tz(["build", edited, "-O3", "--lto", "thin", "--profile-use", profDir, "-o", staleExe], { env });
+  const staleLines = staleBuilt.stderr.split(/\r?\n/).filter(Boolean);
+  assert.equal(staleLines.length, 1, staleBuilt.stderr);
+  assert.match(staleLines[0], /^profile data does not match \d+ function\(s\) in this build; they are optimized without profile data\./);
+  assert.equal(execute(staleExe, []).stdout, total);
+
+  // Also check wasm32 --lto thin + PGO when wasm-ld is available.
+  const wasmProbe = build("library", ["--target", "wasm32", "-O3", "--lto", "thin"], join(root, "thin-wasm-probe.wasm"), { status: null });
+  if (wasmProbe.status === 0) {
+    const wDir = join(root, "thin-wasm-prof");
+    const wGen = join(root, "thin-wasm-gen.wasm");
+    const wGenBuilt = build("library", ["--target", "wasm32", "-O3", "--lto", "thin", "--profile-generate", wDir], wGen, { env });
+    assert.equal(wGenBuilt.stderr, "");
+    const wWriter = `${wGen}.profile.mjs`;
+    assert.ok(existsSync(wWriter), "wasm32 --lto thin publishes profile writer");
+    const wRun = execute(process.execPath, ["--input-type=module", "-e", `import { readFileSync } from "node:fs";
+import { writeProfile } from ${JSON.stringify(pathToFileURL(wWriter).href)};
+const { instance } = await WebAssembly.instantiate(readFileSync(${JSON.stringify(wGen)}), {});
+console.log(String(instance.exports.tz_total(100000n)));
+await writeProfile(instance);
+`]);
+    assert.equal(wRun.stdout.trim(), "3699964");
+    assert.equal(profraws(wDir).length, 1);
+    const wUse = join(root, "thin-wasm-use.wasm");
+    const wUseBuilt = build("library", ["--target", "wasm32", "-O3", "--lto", "thin", "--profile-use", wDir], wUse, { env });
+    assert.equal(wUseBuilt.stderr, "", "wasm32 --lto thin --profile-use has zero W2001 warnings");
+    const wEval = execute(process.execPath, ["-e", `const mod = new WebAssembly.Module(require("node:fs").readFileSync(${JSON.stringify(wUse)}));
+console.log(String(new WebAssembly.Instance(mod, {}).exports.tz_total(100000n)));`]);
+    assert.equal(wEval.stdout.trim(), "3699964");
+  }
+});
+
+section("--emit-relocs and --bolt-use validate options, targets, fdata files, and missing llvm-bolt", () => {
+  const noClangEnv = { ...baseEnv, TSUZURI_CLANG: join(root, "no-such-clang") };
+  const cases = [
+    [["--emit-relocs", "--emit-relocs"], "emit-relocs specified more than once"],
+    [["--bolt-use"], "--bolt-use needs a value"],
+    [["--bolt-use", ""], "--bolt-use needs a value"],
+    [["--bolt-use", "a.fdata", "--bolt-use", "b.fdata"], "bolt-use specified more than once"],
+    [["--target", "wasm32", "--emit-relocs"], "--emit-relocs requires Linux ELF native executable output"],
+    [["--target", "wasm32", "--bolt-use", "a.fdata"], "--bolt-use requires Linux ELF native executable output"],
+    [["--target", "x86_64-unknown-linux-gnu", "--emit", "object", "--emit-relocs"], "--emit-relocs requires Linux ELF native executable output"],
+    [["--target", "x86_64-unknown-linux-gnu", "--emit", "shared", "--bolt-use", "a.fdata"], "--bolt-use requires Linux ELF native executable output"],
+    [["--target", "x86_64-unknown-linux-gnu", "--emit", "llvm", "--bolt-use", "a.fdata"], "--bolt-use requires Linux ELF native executable output"],
+    [["--target", "x86_64-pc-windows-msvc", "--emit-relocs"], "--emit-relocs is only supported for Linux ELF targets"],
+    [["--target", "aarch64-apple-darwin", "--bolt-use", "a.fdata"], "--bolt-use is only supported for Linux ELF targets"],
+  ];
+  if (!linux) {
+    cases.push(
+      [["--emit-relocs"], "--emit-relocs is only supported for Linux ELF targets"],
+      [["--bolt-use", "a.fdata"], "--bolt-use is only supported for Linux ELF targets"],
+    );
+  }
+  for (const [args, message] of cases) {
+    const result = tz(["build", project("branch"), ...args], { env: noClangEnv, status: 2 });
+    assert.ok(result.stderr.includes(`error[E2000]: ${message}`), `${args.join(" ")}\n${result.stderr}`);
+  }
+  for (const action of ["check", "test", "bench", "fmt"]) {
+    const r1 = tz([action, project("branch"), "--emit-relocs"], { env: noClangEnv, status: 2 });
+    assert.ok(r1.stderr.includes("error[E2000]: --emit-relocs is only valid with build or run"), r1.stderr);
+    const r2 = tz([action, project("branch"), "--bolt-use", "a.fdata"], { env: noClangEnv, status: 2 });
+    assert.ok(r2.stderr.includes("error[E2000]: --bolt-use is only valid with build or run"), r2.stderr);
+  }
+  // File validation and missing llvm-bolt (tested via Linux target on every host).
+  const linuxTarget = ["--target", "x86_64-unknown-linux-gnu"];
+  const missingFdata = join(root, "missing.fdata");
+  const missingRes = tz(["build", project("branch"), ...linuxTarget, "--bolt-use", missingFdata], { env: noClangEnv, status: 1 });
+  assert.ok(missingRes.stderr.includes(`error[E2001]: cannot read BOLT profile '${missingFdata}'`), missingRes.stderr);
+
+  const dirFdata = join(root, "dir.fdata");
+  mkdirSync(dirFdata, { recursive: true });
+  const dirRes = tz(["build", project("branch"), ...linuxTarget, "--bolt-use", dirFdata], { env: noClangEnv, status: 1 });
+  assert.ok(dirRes.stderr.includes("error[E2000]: --bolt-use expects a BOLT profile file (.fdata)"), dirRes.stderr);
+
+  const emptyFdata = join(root, "empty.fdata");
+  writeFileSync(emptyFdata, "");
+  const emptyRes = tz(["build", project("branch"), ...linuxTarget, "--bolt-use", emptyFdata], { env: noClangEnv, status: 1 });
+  assert.ok(emptyRes.stderr.includes("error[E2000]: --bolt-use profile") && emptyRes.stderr.includes("is empty"), emptyRes.stderr);
+
+  const validFdata = join(root, "valid.fdata");
+  writeFileSync(validFdata, "1 main 0 1 main 10 0 100\n");
+  const badTool = tz(["build", project("branch"), ...linuxTarget, "--bolt-use", validFdata], {
+    env: { ...noClangEnv, TSUZURI_LLVM_BOLT: join(root, "no-such-bolt") },
+    status: 1,
+  });
+  assert.ok(badTool.stderr.includes("error[E2002]: cannot execute"), badTool.stderr);
+  assert.ok(badTool.stderr.includes("TSUZURI_LLVM_BOLT"), badTool.stderr);
+
+  const absentBolt = tz(["build", project("branch"), ...linuxTarget, "--bolt-use", validFdata], {
+    env: { ...noClangEnv, TSUZURI_LLVM_BOLT: "", PATH: "" },
+    status: 1,
+  });
+  assert.ok(absentBolt.stderr.includes("error[E2002]: cannot find llvm-bolt"), absentBolt.stderr);
+});
+
+if (linux) {
+  section("Linux --emit-relocs and --bolt-use link with relocations and invoke llvm-bolt atomically", () => {
+    const spy = wrapper(join(root, "bolt-spy", "clang"), "clang", realClang);
+    const log = join(root, "bolt-spy.log");
+    const env = { ...baseEnv, TSUZURI_CACHE_DIR: join(root, "cache-bolt"), TSUZURI_CLANG: spy, PGO_LOG: log };
+
+    // 1. --emit-relocs passes -Wl,--emit-relocs and preserves execution and trap semantics.
+    const plainExe = executable("bolt-plain");
+    const relocsExe = executable("bolt-relocs");
+    tz(["build", project("branch"), "-O3", "-o", plainExe], { env });
+    const relocsBuilt = tz(["build", project("branch"), "-O3", "--emit-relocs", "-o", relocsExe], { env });
+    assert.equal(relocsBuilt.stderr, "");
+    assert.equal(execute(relocsExe, []).stdout, total);
+    const relocCalls = logged(log).filter(([name, ...args]) => name === "clang" && args.includes("-Wl,--emit-relocs"));
+    assert.equal(relocCalls.length, 1, "--emit-relocs passes -Wl,--emit-relocs to Clang link");
+    assert.notEqual(artifactFingerprint(relocsExe), artifactFingerprint(plainExe), "--emit-relocs changes ELF binary and cache key");
+
+    // Trap semantics match with --emit-relocs.
+    const trapPlain = executable("bolt-trap-plain");
+    const trapRelocs = executable("bolt-trap-relocs");
+    build("trap", ["-O3", "--trap-info"], trapPlain, { env });
+    build("trap", ["-O3", "--trap-info", "--emit-relocs"], trapRelocs, { env });
+    const rPlain = execute(trapPlain, [], { status: null });
+    const rRelocs = execute(trapRelocs, [], { status: null });
+    assert.equal(rRelocs.signal, rPlain.signal);
+    assert.equal(rRelocs.stderr, rPlain.stderr);
+    assert.deepEqual(readFileSync(`${trapRelocs}.trap.json`), readFileSync(`${trapPlain}.trap.json`));
+
+    // 2. --bolt-use links with -Wl,--emit-relocs, invokes llvm-bolt with exact optimization flags,
+    //    suppresses BOLT-INFO, preserves BOLT-WARNING, updates cache keys, and never corrupts output on failure.
+    const boltLog = join(root, "bolt-tool.log");
+    const mockBolt = makeScriptTool(join(root, "mock-bolt", "llvm-bolt"), `const { appendFileSync, copyFileSync, chmodSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("LLVM BOLT mock 21.0"); process.exit(0); }
+if (process.env.BOLT_LOG) appendFileSync(process.env.BOLT_LOG, JSON.stringify(args) + "\\n");
+if (process.env.BOLT_FAIL === "1") {
+  console.error("BOLT-ERROR: simulated failure on " + args.find((a) => a.startsWith("-data=")));
+  process.exit(1);
+}
+const outIndex = args.indexOf("-o");
+const outPath = args[outIndex + 1];
+copyFileSync(args[0], outPath);
+chmodSync(outPath, 0o755);
+console.log("BOLT-INFO: Target architecture: x86_64");
+if (process.env.BOLT_WARN === "1") {
+  console.error("BOLT-WARNING: stale profile " + args.find((a) => a.startsWith("-data=")));
+}
+`);
+    const fdata1 = join(root, "bolt-1.fdata");
+    const fdata2 = join(root, "bolt-2.fdata");
+    writeFileSync(fdata1, "1 main 0 1 main 10 0 100\n");
+    writeFileSync(fdata2, "1 main 0 1 main 10 0 200\n");
+    const boltEnv = { ...env, TSUZURI_LLVM_BOLT: mockBolt, BOLT_LOG: boltLog };
+
+    const boltExe = executable("bolt-opt");
+    const boltBuilt = tz(["build", project("branch"), "-O3", "--bolt-use", fdata1, "-o", boltExe], { env: boltEnv });
+    assert.equal(boltBuilt.stderr, "", "BOLT-INFO lines are suppressed on clean build");
+    assert.equal(execute(boltExe, []).stdout, total);
+    const boltCalls = () => logged(boltLog);
+    assert.equal(boltCalls().length, 1);
+    const firstArgs = boltCalls()[0];
+    for (const required of ["-reorder-blocks=ext-tsp", "-reorder-functions=cdsort", "-split-functions", "-split-all-cold", "-icf=1"]) {
+      assert.ok(firstArgs.includes(required), `llvm-bolt missing ${required}: ${firstArgs.join(" ")}`);
+    }
+    assert.ok(!firstArgs.includes("-update-debug-sections"), "no -update-debug-sections without -g");
+    assert.ok(firstArgs.some((a) => a.startsWith("-data=") && a.endsWith("profile.fdata")), firstArgs.join(" "));
+
+    // Cache hit with same fdata content (no second llvm-bolt call).
+    const boltExeHit = executable("bolt-opt-hit");
+    tz(["build", project("branch"), "-O3", "--bolt-use", fdata1, "-o", boltExeHit], { env: boltEnv });
+    assert.equal(boltCalls().length, 1, "same fdata hits build cache");
+
+    // Different fdata content invalidates build cache and runs llvm-bolt again.
+    const boltExe2 = executable("bolt-opt-2");
+    const warnBuilt = tz(["build", project("branch"), "-O3", "-g", "--bolt-use", fdata2, "-o", boltExe2], {
+      env: { ...boltEnv, BOLT_WARN: "1" },
+    });
+    assert.equal(boltCalls().length, 2, "different fdata invalidates build cache");
+    assert.ok(boltCalls()[1].includes("-update-debug-sections"), "-g passes -update-debug-sections to llvm-bolt");
+    assert.ok(warnBuilt.stderr.includes(`BOLT-WARNING: stale profile -data=${fdata2}`), warnBuilt.stderr);
+    assert.ok(!warnBuilt.stderr.includes("BOLT-INFO:"), warnBuilt.stderr);
+
+    // Failing llvm-bolt reports E2002 naming user's fdata path and leaves existing output file intact.
+    const existingSentinel = "existing-binary-sentinel\n";
+    const protectedOut = executable("bolt-protected");
+    writeFileSync(protectedOut, existingSentinel);
+    const failed = tz(["build", project("branch"), "-O3", "--no-cache", "--bolt-use", fdata1, "-o", protectedOut], {
+      env: { ...boltEnv, BOLT_FAIL: "1" },
+      status: 1,
+    });
+    assert.ok(failed.stderr.includes("error[E2002]"), failed.stderr);
+    assert.ok(failed.stderr.includes(fdata1), failed.stderr);
+    assert.ok(!failed.stderr.includes("profile.fdata"), "staged copy path is not leaked");
+    assert.equal(readFileSync(protectedOut, "utf8"), existingSentinel, "failed llvm-bolt never overwrites output");
+
+    // 3. If real llvm-bolt is installed on this Linux machine, run an end-to-end real BOLT optimization.
+    const realBolt = findTool(process.env.TSUZURI_LLVM_BOLT ?? "llvm-bolt");
+    if (spawnSync(realBolt, ["--version"], { stdio: "ignore" }).status === 0) {
+      const boltInst = executable("real-bolt-inst");
+      const boltFdata = join(root, "real-bolt.fdata");
+      const inst = spawnSync(realBolt, [relocsExe, "-instrument", `--instrumentation-file=${boltFdata}`, "-o", boltInst], { encoding: "utf8" });
+      if (inst.status === 0) {
+        assert.equal(execute(boltInst, []).stdout, total);
+        if (existsSync(boltFdata)) {
+          const realBoltExe = executable("real-bolt-opt");
+          const realBuilt = tz(["build", project("branch"), "-O3", "--no-cache", "--bolt-use", boltFdata, "-o", realBoltExe], {
+            env: { ...baseEnv, TSUZURI_LLVM_BOLT: realBolt },
+          });
+          assert.equal(realBuilt.stderr, "");
+          assert.equal(execute(realBoltExe, []).stdout, total);
+        }
+      }
+    }
+  });
+}
 
 finish();
 
