@@ -578,3 +578,146 @@ fn net_is_opt_in_and_costs_other_programs_nothing() {
         error.message
     );
 }
+
+#[test]
+fn sync_io_fast_path_multi_chunk_and_concurrent_close() {
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("tsuzuri-net-pr11-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let main_source = r#"def is_invalid :: Os.Error -> bool = \e ->
+    match e.kind with
+    | Os.InvalidInput -> true
+    | _ -> false
+
+def open_pair :: unit -> IO<(Net.TcpStream * Net.TcpStream)> = \() -> IO {
+    let bind_addr = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let! bound = Net.bind bind_addr
+    let listener = Result.get bound
+    let target = Net.local_addr listener
+    let! c_res = Net.connect target (Maybe.Some 5000)
+    let client = Result.get c_res
+    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let server = Result.get s_res
+    let! _ = Net.close_listener listener
+    return (client, server)
+}
+
+def main :: unit -> i32 = \() ->
+    // 1. Multi-chunk socket table growth (> 256 concurrent sockets across chunk 0 and chunk 1)
+    let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let mut sockets: Vec<Net.UdpSocket> = Vec.with_capacity 280
+    for _i in 0 .. 279 do
+        let! opened = Net.bind_udp any_udp
+        Vec.push_mut (Result.get opened) (ref mut sockets)
+    let first_sock = sockets[0]
+    let last_sock = sockets[279]
+    let msg = Utf8String.to_bytes u8"chunk1"
+    let! sent_udp = Net.send_to first_sock msg (Net.udp_local_addr last_sock)
+    assert (Result.is_ok (ref sent_udp))
+    let! got_udp = Net.recv_from last_sock 64 (Maybe.Some 5000)
+    match got_udp with
+    | Result.Ok (bytes, _from) -> assert (bytes.length == 6)
+    | Result.Error _ -> assert false
+    for k in 0 .. 279 do
+        let! closed = Net.close_udp sockets[k]
+        assert (Result.is_ok (ref closed))
+    // Stale handles in both chunk 0 and chunk 1 fail with InvalidInput (EBADF)
+    let! stale0 = Net.recv_from first_sock 16 (Maybe.Some 5000)
+    let! stale1 = Net.recv_from last_sock 16 (Maybe.Some 5000)
+    match (stale0, stale1) with
+    | (Result.Error e0, Result.Error e1) ->
+        assert (is_invalid e0)
+        assert (is_invalid e1)
+    | _ -> assert false
+
+    // 2. Zero / negative / short timeout semantics + immediate completion recovery
+    let! (c0, s0) = open_pair ()
+    let! zero_r = Net.read s0 4 (Maybe.Some 0)
+    let! neg_r = Net.read s0 4 (Maybe.Some (-1))
+    let! zero_w = Net.write c0 msg (Maybe.Some 0)
+    let! neg_w = Net.write c0 msg (Maybe.Some (-5))
+    match (zero_r, neg_r, zero_w, neg_w) with
+    | (Result.Error a, Result.Error b, Result.Error c, Result.Error d) ->
+        assert (is_invalid a)
+        assert (is_invalid b)
+        assert (is_invalid c)
+        assert (is_invalid d)
+    | _ -> assert false
+    let! timed = Net.read s0 4 (Maybe.Some 25)
+    match timed with
+    | Result.Error err -> assert (Net.error_kind err == Net.TimedOut)
+    | Result.Ok _ -> assert false
+    let! ok_w = Net.write c0 msg (Maybe.Some 5000)
+    assert (Result.is_ok (ref ok_w))
+    let! ok_r = Net.read s0 6 (Maybe.Some 5000)
+    assert (Result.get ok_r == msg)
+    let! _ = Net.close c0
+    let! _ = Net.close s0
+
+    // 3. Concurrent tzroutine read/write across independent sockets + concurrent close wakeup
+    let! (ca, sa) = open_pair ()
+    let! (cb, sb) = open_pair ()
+    let! (cc, sc) = open_pair ()
+    let (close_ready_tx, close_ready_rx) = DataChannel.bounded 1
+    let wg = WaitGroup.create ()
+    for pair in [(ca, sa), (cb, sb)] do
+        let (cw, sw) = pair
+        let frame = msg
+        WaitGroup.go (ref wg) (Owned.function (\() ->
+            for _round in 0 .. 99 do
+                let! w = Net.write cw frame (Maybe.Some 5000)
+                assert (Result.is_ok (ref w))
+                let! r = Net.read sw 6 (Maybe.Some 5000)
+                assert ((Result.get r).length == 6)))
+    WaitGroup.go (ref wg) (Owned.function (\() ->
+        let _ = DataChannel.send (ref close_ready_tx) 1i64
+        let! woken = Net.read sc 16 (Maybe.Some 5000)
+        match woken with
+        | Result.Error err -> assert (is_invalid err)
+        | Result.Ok _ -> assert false))
+    let _ = DataChannel.recv (ref close_ready_rx)
+    let! _ = Time.sleep_ms 15
+    let! closed_sc = Net.close sc
+    assert (Result.is_ok (ref closed_sc))
+    WaitGroup.wait (ref wg)
+    let! _ = Net.close ca
+    let! _ = Net.close sa
+    let! _ = Net.close cb
+    let! _ = Net.close sb
+    let! _ = Net.close cc
+    do! IO.writeln "pr11-ok"
+    0
+"#;
+    let project = root.join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Main.tz"), main_source).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let exe = root.join(format!("pr11{opt}{}", std::env::consts::EXE_SUFFIX));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", project.to_str().unwrap(), opt, "--no-cache", "-o"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = Command::new(&exe)
+            .env("TSUZURI_MAXPROCS", "4")
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
+            "pr11-ok\n",
+            "{opt}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

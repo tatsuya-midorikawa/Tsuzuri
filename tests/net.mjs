@@ -37,7 +37,10 @@ const errno = process.platform === "win32"
   }
   : os.constants.errno;
 const optimizations = ["-O0", "-O3"];
-const wanted = name => selected === undefined || selected === name;
+const posixOnlyBlocks = new Set(["sockets", "alloc"]);
+const wanted = name => selected === undefined
+  ? (process.platform !== "win32" || !posixOnlyBlocks.has(name))
+  : selected === name;
 
 function execute(program, args, options = {}, success = true) {
   // The corpus of the address block is a 3,200-element literal: one wasm32 -O3 build of it took longer than 180 s on a macOS runner.
@@ -779,6 +782,41 @@ try {
       assert.deepEqual((await run(exe, "shutdown")).lines, [`ok read:0 ok read:3 ${failure("ConnectionReset", "Other", errno.EPIPE)}`, "closed"]);
       assert.deepEqual((await run(exe, "stale")).lines, Array(9).fill(stale));
     }
+
+    // PR11: multi-chunk socket table (> 256 concurrent sockets) and concurrent tzroutine I/O + close.
+    const pr11Portable = join(root, "pr11-portable");
+    mkdirSync(pr11Portable, { recursive: true });
+    writeFileSync(join(pr11Portable, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let mut list: Vec<Net.UdpSocket> = Vec.with_capacity 270
+    for _i in 0 .. 269 do
+        let! opened = Net.bind_udp any_udp
+        Vec.push_mut (Result.get opened) (ref mut list)
+    let payload = Utf8String.to_bytes u8"ping"
+    let! sent = Net.send_to list[0] payload (Net.udp_local_addr list[269])
+    assert (Result.is_ok (ref sent))
+    let! got = Net.recv_from list[269] 16 (Maybe.Some 5000)
+    match got with
+    | Result.Ok (bytes, _) -> assert (bytes.length == 4)
+    | Result.Error _ -> assert false
+    for k in 0 .. 269 do
+        let! closed = Net.close_udp list[k]
+        assert (Result.is_ok (ref closed))
+    let! dead = Net.recv_from list[269] 16 (Maybe.Some 5000)
+    match dead with
+    | Result.Error err ->
+        match err.kind with
+        | Os.InvalidInput -> ()
+        | _ -> assert false
+    | Result.Ok _ -> assert false
+    do! IO.writeln "pr11-chunks-ok"
+    0
+`);
+    for (const optimization of optimizations) {
+      const pr11Exe = build(pr11Portable, optimization);
+      const outcome = execute(pr11Exe, []);
+      assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "pr11-chunks-ok\n", `pr11 portable ${optimization}`);
+    }
     console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, and closing passed at -O0 and -O3");
   }
 
@@ -1004,15 +1042,204 @@ ${marker}`));
     // (tests/net_runtime.c): plain, with ASan and UBSan, and (TSUZURI_TSAN=1) with ThreadSanitizer (none of them with
     // TSUZURI_NO_SANITIZERS=1).
     const configurations = [["", []]];
-    if (sanitized) configurations.push(["address-undefined", ["-fsanitize=address,undefined"]]);
-    if (threadSanitized) configurations.push(["thread", ["-fsanitize=thread"]]);
-    for (const [name, flags] of configurations) {
-      for (const optimization of ["-O1", "-O3"]) {
-        const executable = join(root, `net-runtime-${name}${optimization}`);
-        execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", optimization, "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", "tests/net_runtime.c", "src/runtime/net.c", "-o", executable]);
-        const result = execute(executable, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
-        assert.match(result.stdout, /net runtime: tries once, timeouts, stale handles, and threads that churn sockets passed/);
+    if (sanitized && process.platform !== "win32") configurations.push(["address-undefined", ["-fsanitize=address,undefined"]]);
+    if (threadSanitized && process.platform !== "win32") configurations.push(["thread", ["-fsanitize=thread"]]);
+    if (process.platform !== "win32") {
+      for (const [name, flags] of configurations) {
+        for (const optimization of ["-O1", "-O3"]) {
+          const executable = join(root, `net-runtime-${name}${optimization}`);
+          execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", optimization, "-g", "-fno-omit-frame-pointer", ...flags, "-pthread", "tests/net_runtime.c", "src/runtime/net.c", "-o", executable]);
+          const result = execute(executable, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
+          assert.match(result.stdout, /net runtime: tries once, timeouts, stale handles, and threads that churn sockets passed/);
+        }
       }
+    }
+
+    // PR11: verify zero clock syscalls and zero table mutex locks on immediate sync I/O, single-sample
+    // lazy deadline initialization on wait, and lock-free multi-chunk concurrent churn (POSIX + Windows).
+    const fastpathNet = join(root, "net-pr11-instrumented.c");
+    const netText = readFileSync("src/runtime/net.c", "utf8");
+    const clockTarget = "static int64_t tz_net_now(void) {";
+    const lockTarget = "tz_net_mutex_lock(&tz_net_table_lock);";
+    assert.equal(netText.split(clockTarget).length - 1, 2);
+    assert.ok(netText.includes(lockTarget));
+    const instrumentedBody = netText
+      .replaceAll(clockTarget, `${clockTarget}\n    atomic_fetch_add_explicit(&tz_pr11_clock_calls, 1, memory_order_relaxed);`)
+      .replace(lockTarget, `atomic_fetch_add_explicit(&tz_pr11_lock_calls, 1, memory_order_relaxed);\n    ${lockTarget}`);
+    const atomicInclude = "#include <stdatomic.h>";
+    assert.ok(instrumentedBody.includes(atomicInclude));
+    writeFileSync(fastpathNet, instrumentedBody.replace(
+      atomicInclude,
+      `${atomicInclude}\n#include <stdint.h>\nextern _Atomic int64_t tz_pr11_clock_calls;\nextern _Atomic int64_t tz_pr11_lock_calls;`,
+    ));
+    const fastpathHarness = join(root, "net-pr11-harness.c");
+    writeFileSync(fastpathHarness, `#undef NDEBUG
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+typedef pthread_t tz_thread;
+static void tz_yield_os(void) { sched_yield(); }
+#define TZ_TIMED_OUT_CODE ETIMEDOUT
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <windows.h>
+typedef HANDLE tz_thread;
+static void tz_yield_os(void) { SwitchToThread(); }
+#define TZ_TIMED_OUT_CODE WSAETIMEDOUT
+#endif
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+struct tz_net_buffer { unsigned char *data; int64_t length; };
+extern int64_t tsuzuri_net_open(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_accept(struct tz_net_buffer *, int64_t, int64_t);
+extern int64_t tsuzuri_net_read(struct tz_net_buffer *, int32_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_write(int32_t, int64_t, const unsigned char *, int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t tsuzuri_net_close(int32_t, int64_t);
+
+_Atomic int64_t tz_pr11_clock_calls = 0;
+_Atomic int64_t tz_pr11_lock_calls = 0;
+void *tsuzuri_alloc(int64_t size) { return malloc((size_t)size); }
+void tsuzuri_free(void *pointer) { free(pointer); }
+
+#define LOOPBACK INT64_C(0x7f000001)
+#define PENDING (INT64_C(7) << 32)
+#define TIMED_OUT ((INT64_C(7) << 32) | TZ_TIMED_OUT_CODE)
+
+struct reader_ctx { _Atomic int64_t *slot; _Atomic int *stop; };
+
+#if defined(_WIN32)
+static DWORD WINAPI reader_thread(LPVOID arg) {
+#else
+static void *reader_thread(void *arg) {
+#endif
+    struct reader_ctx *ctx = (struct reader_ctx *)arg;
+    while (!atomic_load_explicit(ctx->stop, memory_order_acquire)) {
+        int64_t h = atomic_load_explicit(ctx->slot, memory_order_acquire);
+        if (h > 0) {
+            struct tz_net_buffer buf;
+            int64_t st = tsuzuri_net_read(&buf, 0, h, 16, 0);
+            if (st == 0) tsuzuri_free(buf.data);
+        }
+        tz_yield_os();
+    }
+    return 0;
+}
+
+int main(void) {
+    struct tz_net_buffer names, bytes;
+    int64_t listener = tsuzuri_net_open(&names, 1, 0, 0, LOOPBACK, -1);
+    assert(listener > 0);
+    int port = (names.data[2] << 8) | names.data[3];
+    tsuzuri_free(names.data);
+
+    int64_t client = tsuzuri_net_open(&names, 0, port, 0, LOOPBACK, 5000);
+    assert(client > 0);
+    tsuzuri_free(names.data);
+
+    // 3-way handshake completed before tsuzuri_net_open returned, so accept succeeds immediately:
+    // 1 lock call (tz_net_register for the accepted socket) and 0 clock calls.
+    atomic_store(&tz_pr11_clock_calls, 0);
+    atomic_store(&tz_pr11_lock_calls, 0);
+    int64_t server = tsuzuri_net_accept(&names, listener, 5000);
+    assert(server > 0);
+    tsuzuri_free(names.data);
+    assert(atomic_load(&tz_pr11_clock_calls) == 0);
+    assert(atomic_load(&tz_pr11_lock_calls) == 1);
+
+    // Send 1 + 64*4 bytes in one segment and read the 1-byte header so the remaining 256 bytes are
+    // guaranteed to sit in server's receive buffer with no timing dependency.
+    unsigned char seeded[1 + 64 * 4];
+    for (size_t idx = 0; idx < sizeof seeded; idx++) seeded[idx] = (unsigned char)(idx & 0xff);
+    assert(tsuzuri_net_write(0, client, seeded, (int64_t)sizeof seeded, 0, 0, 0, 5000) == 0);
+    assert(tsuzuri_net_read(&bytes, 0, server, 1, 5000) == 0 && bytes.length == 1);
+    tsuzuri_free(bytes.data);
+
+    // Immediate write + read with positive timeout: 0 clock calls and 0 lock calls!
+    const unsigned char ping[4] = {'P', 'I', 'N', 'G'};
+    atomic_store(&tz_pr11_clock_calls, 0);
+    atomic_store(&tz_pr11_lock_calls, 0);
+    for (int i = 0; i < 64; i++) {
+        assert(tsuzuri_net_write(0, server, ping, 4, 0, 0, 0, 5000) == 0);
+        assert(tsuzuri_net_read(&bytes, 0, server, 4, 5000) == 0 && bytes.length == 4);
+        tsuzuri_free(bytes.data);
+    }
+    assert(atomic_load(&tz_pr11_clock_calls) == 0);
+    assert(atomic_load(&tz_pr11_lock_calls) == 0);
+    assert(tsuzuri_net_read(&bytes, 0, client, 256, 5000) == 0 && bytes.length == 256);
+    tsuzuri_free(bytes.data);
+
+    // timeout == 0 (try once) on empty socket: 0 clock calls and 0 lock calls!
+    assert(tsuzuri_net_read(&bytes, 0, server, 4, 0) == PENDING);
+    assert(atomic_load(&tz_pr11_clock_calls) == 0);
+    assert(atomic_load(&tz_pr11_lock_calls) == 0);
+
+    // Real timeout (20 ms): lazy deadline initializes on first wait, 0 table lock calls.
+    assert(tsuzuri_net_read(&bytes, 0, server, 4, 20) == TIMED_OUT);
+    assert(atomic_load(&tz_pr11_clock_calls) >= 1 && atomic_load(&tz_pr11_lock_calls) == 0);
+
+    // Multi-chunk growth (> 256 concurrent sockets) + concurrent lock-free readers racing with close/reopen.
+    int64_t bulk[280];
+    for (int i = 0; i < 280; i++) {
+        bulk[i] = tsuzuri_net_open(&names, 2, 0, 0, LOOPBACK, -1);
+        assert(bulk[i] > 0);
+        tsuzuri_free(names.data);
+    }
+    _Atomic int64_t shared_slot = server;
+    _Atomic int stop = 0;
+    tz_thread readers[4];
+    struct reader_ctx ctx = {&shared_slot, &stop};
+    for (int t = 0; t < 4; t++) {
+#if defined(_WIN32)
+        readers[t] = CreateThread(NULL, 0, reader_thread, &ctx, 0, NULL);
+        assert(readers[t] != NULL);
+#else
+        assert(pthread_create(&readers[t], NULL, reader_thread, &ctx) == 0);
+#endif
+    }
+    for (int round = 0; round < 60; round++) {
+        int64_t c2 = tsuzuri_net_open(&names, 0, port, 0, LOOPBACK, 5000);
+        assert(c2 > 0);
+        tsuzuri_free(names.data);
+        int64_t s2 = tsuzuri_net_accept(&names, listener, 5000);
+        assert(s2 > 0);
+        tsuzuri_free(names.data);
+        int64_t prev = atomic_exchange_explicit(&shared_slot, s2, memory_order_acq_rel);
+        assert(tsuzuri_net_close(0, prev) == 0);
+        assert(tsuzuri_net_write(0, c2, ping, 4, 0, 0, 0, 5000) == 0);
+        assert(tsuzuri_net_close(0, c2) == 0);
+    }
+    atomic_store_explicit(&stop, 1, memory_order_release);
+    for (int t = 0; t < 4; t++) {
+#if defined(_WIN32)
+        assert(WaitForSingleObject(readers[t], INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(readers[t]);
+#else
+        assert(pthread_join(readers[t], NULL) == 0);
+#endif
+    }
+    assert(tsuzuri_net_close(0, atomic_load(&shared_slot)) == 0);
+    for (int i = 0; i < 280; i++) assert(tsuzuri_net_close(0, bulk[i]) == 0);
+    assert(tsuzuri_net_close(0, client) == 0);
+    assert(tsuzuri_net_close(0, listener) == 0);
+    printf("pr11 fastpath runtime passed\\n");
+    return 0;
+}
+`);
+    const fastpathLibs = process.platform === "win32" ? ["-lws2_32"] : ["-pthread"];
+    for (const [name, flags] of configurations) {
+      const exe = join(root, `net-pr11-${name || "plain"}${process.platform === "win32" ? ".exe" : ""}`);
+      execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g", "-fno-omit-frame-pointer", ...flags, ...fastpathLibs, fastpathHarness, fastpathNet, "-o", exe]);
+      const result = execute(exe, [], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
+      assert.match(result.stdout, /pr11 fastpath runtime passed/);
     }
     console.log(`Net runtime: tries once, timeouts, stale handles, and churn from four threads passed (${configurations.map(([name]) => name || "plain").join(", ")})`);
   }
