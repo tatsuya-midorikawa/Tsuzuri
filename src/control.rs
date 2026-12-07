@@ -889,7 +889,7 @@ impl Checker<'_> {
                 arms: Vec::new(),
                 append_at: arms
                     .last()
-                    .filter(|_| origin == MatchOrigin::Explicit)
+                    .filter(|_| matches!(origin, MatchOrigin::Explicit | MatchOrigin::MatchLambda))
                     .map(|arm| arm.body.span.end),
             });
             self.coverage.len() - 1

@@ -184,6 +184,23 @@ def judgeScore :: i32 -> i32 -> string = \left -> \right ->
 宣言されたすべての束縛変数は、そのガードブロック内のすべての条件式および結果式から参照可能であり、その有効スコープはこの関数ガード本体ブロックの内部に厳格に限定されます。型推論、所有権の移動、借用検査、および生存期間の規則は、通常のローカル `let` 束縛と完全に同一です。
 なお、整数の絶対値を計算する際は `Int.abs` を明示的に呼び出してください（無修飾の `abs` は従来どおり `f64` 浮動小数点型専用です）。
 
+### パターンマッチ短縮ラムダ（`\match`）
+
+既存の `\` と予約語 `match` を結合した **`\match | p1 -> e1 | p2 -> e2`** により、仮引数名と `match ... with` を省略した 1 引数の無名ケース関数を記述できます（新たな予約語は追加されません）。単一行パイプライン形式およびインデントされた複数行形式の双方に対応します。
+
+```text
+// 単一行パイプライン形式
+items |> Array.map (\match | Maybe.Some x -> x | Maybe.None -> 0)
+
+// 複数行形式
+Request.new cmd (\match
+    | Resp.SimpleString "OK"B -> Result.Ok ()
+    | Resp.ErrorReply err -> Result.Error (ServerError err)
+    | actual -> Result.Error (Unexpected actual))
+```
+
+意味論・型推論・Edition 2027 以降の呼び出し規約推論（期待される関数型が `[Read]`／`ref T -> U` か `own T -> U` かに応じた借用・所有権規則）・網羅性検査（`E1021`）・到達不能アーム警告（`W1003`）・`when` ガード・生成 LLVM IR は、ユーザーコードから参照できない一意の合成仮引数を用いた `\<fresh> -> match <fresh> with | ...` と完全に同一です。アームが 0 個の場合は通常の `match` 式と同様に構文エラー `E0002` となります。`tsuzuri fmt` は `\match` 表記を保持し、単一行および複数行アームを通常の `match` 式と同じ整列規則で整形します。
+
 ### アクティブパターン
 
 ```text

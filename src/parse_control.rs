@@ -638,6 +638,9 @@ impl Parser<'_> {
         let at_site = self.contract_site == Some(self.position);
         self.enter()?;
         let start = self.take().span;
+        if self.at(&TokenKind::Match) {
+            return self.match_lambda(start, at_site);
+        }
         let mut parameters = Vec::new();
         let mut patterns = Vec::new();
         let mut guard = None;
@@ -752,6 +755,49 @@ impl Parser<'_> {
         let arms = self.match_arms(None)?;
         self.nesting -= 1;
         self.make_match(value, arms, start, MatchOrigin::Explicit)
+    }
+
+    /// `\match | p1 -> e1 | p2 -> e2` (B16): sugar for `\<fresh> -> match <fresh> with | ...`.
+    fn match_lambda(&mut self, start: Span, at_site: bool) -> Result<Expr, Diagnostic> {
+        let match_span = self.take().span;
+        if at_site {
+            self.contract_site = None;
+        }
+        let outer = self.in_routine;
+        self.in_routine = false;
+        let arms = self.match_arms(None);
+        self.in_routine = outer;
+        let arms = arms?;
+        let parameter = Ident {
+            text: format!("$case{}", start.start),
+            span: start.through(match_span),
+            provenance: Provenance::Generated,
+        };
+        // Empty span at `match` keeps hover/go-to-definition off the synthetic read while
+        // giving the formatter `start < value.span.start` so `\` anchors aligned `|` arms.
+        let value_span = Span {
+            start: match_span.start,
+            end: match_span.start,
+            source: match_span.source,
+        };
+        let value = self.make(
+            ExprKind::Name(Ident {
+                text: parameter.text.clone(),
+                span: value_span,
+                provenance: Provenance::Generated,
+            }),
+            value_span,
+            1,
+        )?;
+        let matched = self.make_match(value, arms, start, MatchOrigin::MatchLambda)?;
+        let span = matched.span;
+        let depth = matched.depth + 1;
+        self.nesting -= 1;
+        self.make(
+            ExprKind::Lambda(vec![(parameter, false)], Box::new(matched)),
+            span,
+            depth,
+        )
     }
 
     /// Whether `@requires` or `@ensures` starts at the current token (A21).

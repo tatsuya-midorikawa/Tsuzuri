@@ -989,3 +989,40 @@ fn c15_formats_record_field_punning_idempotently() {
         }
     }
 }
+
+#[test]
+fn b16_formats_shorthand_match_lambda_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027] {
+        // Already canonical single-line, multiline indented, aligned, and nested forms stay fixed.
+        for source in [
+            "let xs = [Maybe.Some 1, Maybe.None]\nxs |> Array.map (\\match | Maybe.Some x -> x | Maybe.None -> 0)\n",
+            "let out = apply cmd (\\match\n    | Maybe.Some x -> x + 1\n    | Maybe.None -> 0)\nout\n",
+            "def decode :: Maybe<i64> -> i64 = \\match\n    | Maybe.Some x ->\n        let y = x + 1\n        y\n    | Maybe.None -> 0\n",
+            "let f = \\match\n    | true -> \\match\n        | Maybe.Some x -> x\n        | Maybe.None -> 0\n    | false -> \\match\n        | _ -> 0\nf\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        // Sloppy spacing, 2-space indentation, and `\`-aligned arms normalize cleanly and idempotently.
+        assert_eq!(
+            formatted_in("items|>Array.map (\\ match |Some x->x|None->0)\n", edition),
+            "items |> Array.map (\\match | Some x -> x | None -> 0)\n",
+            "{edition:?}"
+        );
+        assert_eq!(
+            formatted_in(
+                "Request.new cmd (\\match\n  |SimpleString s->Ok s\n  |ErrorReply err->Error err)\n",
+                edition
+            ),
+            "Request.new cmd (\\match\n    | SimpleString s -> Ok s\n    | ErrorReply err -> Error err)\n",
+            "{edition:?}"
+        );
+        assert_eq!(
+            formatted_in(
+                "def choose::bool->i64=\\match\n                      |true->1\n                      |false->0\n",
+                edition
+            ),
+            "def choose :: bool -> i64 = \\match\n                            | true -> 1\n                            | false -> 0\n",
+            "{edition:?}"
+        );
+    }
+}

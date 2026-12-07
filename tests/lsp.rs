@@ -4210,3 +4210,91 @@ fn read p =
         "{renamed_field}"
     );
 }
+
+#[test]
+fn b16_shorthand_match_lambda_lsp_hover_definition_rename_and_completion() {
+    use serde_json::json;
+    let source = "\
+def decode :: Maybe<i64> -> i64 = \\match
+    | Maybe.Some value -> value + 1
+    | Maybe.None -> 0
+def run :: [Maybe<i64>] -> i64 = \\items ->
+    let mapped = items |> Array.map (\\match | Maybe.Some n -> n | Maybe.None -> 0)
+    decode (Maybe.Some (Array.sum mapped))
+";
+    let responses = scripted(&[("Main.tz", source)], "utf-16", |uri| {
+        let main = uri("Main.tz");
+        vec![
+            // 0: hover on `match` in `def decode ... = \match`
+            json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "match\n", "utf-16")}}),
+            // 1: hover on `\match` in pipeline `(\match | Maybe.Some n -> n ...)`
+            json!({"id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "match | Maybe.Some n", "utf-16")}}),
+            // 2: definition on `match` keyword does not jump to a synthetic parameter
+            json!({"id": 3, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "match | Maybe.Some n", "utf-16")}}),
+            // 3: hover on pattern-bound `value` in arm body
+            json!({"id": 4, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(source, "value + 1", "utf-16")}}),
+            // 4: definition from `value` in arm body jumps to `| Maybe.Some value`
+            json!({"id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": main}, "position": position(source, "value + 1", "utf-16")}}),
+            // 5: rename `value` -> `num`
+            rename_request(6, &main, source, "value + 1", "num"),
+            // 6: completions inside arm body do not leak `$case`
+            json!({"id": 7, "method": "textDocument/completion", "params": {"textDocument": {"uri": main}, "position": position(source, "value + 1", "utf-16")}}),
+            // 7: signatureHelp for `decode (` uses `arg1`, not `$case`
+            json!({"id": 8, "method": "textDocument/signatureHelp", "params": {"textDocument": {"uri": main}, "position": position(source, "(Maybe.Some (Array.sum", "utf-16")}}),
+        ]
+    });
+
+    // 0 & 1: hover never leaks `$case` and reports sensible types
+    for idx in [0, 1] {
+        let text = responses[idx]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            !text.contains("$case"),
+            "response {idx}: {}",
+            responses[idx]
+        );
+        assert!(!text.is_empty(), "response {idx}: {}", responses[idx]);
+    }
+    // 2: no bogus definition jump on synthetic parameter
+    assert!(responses[2]["result"].is_null(), "{}", responses[2]);
+    // 3: hover on `value` shows `value: i64`
+    assert!(
+        responses[3]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("value: i64"),
+        "{}",
+        responses[3]
+    );
+    // 4: definition jumps to `value` on line 1
+    assert_eq!(
+        responses[4]["result"]["range"]["start"]["line"],
+        json!(1),
+        "{}",
+        responses[4]
+    );
+    // 5: rename updates both pattern binding and body reference
+    let edits = responses[5]["result"]["changes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let renamed = apply_text_edits(source, edits);
+    assert!(renamed.contains("| Maybe.Some num -> num + 1"), "{renamed}");
+    // 6: completion list never exposes synthetic `$case` parameter
+    let completion_text = responses[6]["result"].to_string();
+    assert!(
+        !completion_text.contains("$case"),
+        "leaked synthetic parameter in completion: {completion_text}"
+    );
+    // 7: signatureHelp hides synthetic name
+    let sig_text = responses[7]["result"].to_string();
+    assert!(
+        !sig_text.contains("$case") && sig_text.contains("arg1"),
+        "unexpected signatureHelp: {sig_text}"
+    );
+}
