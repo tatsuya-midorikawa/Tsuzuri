@@ -494,7 +494,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 53] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 57] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -515,6 +515,10 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 53] = [
     "Vec.__set_capacity",
     "Vec.__insert",
     "Vec.__splice",
+    "Vec.__extend_slice",
+    "Vec.__insert_slice",
+    "Vec.__as_slice",
+    "Vec.__at_mut",
     "Arena.__next_id",
     "DataChannel.__close_sender",
     "DataChannel.__close_receiver",

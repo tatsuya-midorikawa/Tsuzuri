@@ -30,7 +30,8 @@ const BUILTINS: [&str; 17] = [
 
 /// Every public member of `List<T>` (.NET 10), with the functions of `Vec` that stand for it. An overload that is a
 /// separate function has its own row; the second name of a row is the form that borrows (`r`) or reads another source.
-const MEMBERS: [(&str, &[&str]); 59] = [
+/// The span helpers of `List<T>` in `CollectionExtensions` and `CollectionsMarshal` (C14) have rows of their own.
+const MEMBERS: [(&str, &[&str]); 62] = [
     ("List<T>()", &["empty"]),
     ("List<T>(Int32)", &["with_capacity"]),
     (
@@ -44,6 +45,12 @@ const MEMBERS: [(&str, &[&str]); 59] = [
     ("Item[Int32] (set)", &["set"]),
     ("Add", &["add"]),
     ("AddRange", &["add_range", "add_range_seq", "append"]),
+    (
+        "CollectionExtensions.AddRange(List<T>, ReadOnlySpan<T>)",
+        &["extend_slice"],
+    ),
+    ("CollectionsMarshal.AsSpan", &["as_slice", "as_mut_slice"]),
+    ("ref CollectionsMarshal.AsSpan(list)[index]", &["at_mut"]),
     ("BinarySearch(T)", &["binary_search", "binary_searchr"]),
     (
         "BinarySearch(T, IComparer<T>)",
@@ -497,13 +504,17 @@ fn updates_consume_the_vec_and_loans_block_them() {
     accepts(
         "let values = Vec.of_array [1]\nlet mut target = [0]\nVec.copy_to target values\ntarget[0]",
     );
-    // The primitives of std/Vec.tz (a mutable view of the elements, the capacity setter, and the two bulk moves) are
-    // private to that module: a user module reaches the same work through the public API.
+    // The primitives of std/Vec.tz (the views of the elements, the capacity setter, the bulk moves and the copies from a
+    // slice) are private to that module: a user module reaches the same work through the public API.
     for call in [
         "Vec.__view (ref mut values)",
         "Vec.__set_capacity 4 values",
         "Vec.__insert 0 3 values",
         "Vec.__splice 0 0 [] values",
+        "Vec.__extend_slice (ref values) (ref mut values)",
+        "Vec.__insert_slice 0 (ref values) (ref mut values)",
+        "Vec.__as_slice (ref values)",
+        "Vec.__at_mut 0 (ref mut values)",
     ] {
         rejects(
             &format!("let values = Vec.of_array [2, 1]\nlet result = {call}\n0"),
@@ -592,7 +603,7 @@ fn shifts_lower_to_memmove_and_copies_to_memcpy() {
     let strings = "export def owned :: i64\nfn owned =\n    let values = Vec.of_array [\"a\" + \"b\", \"c\" + \"d\"]\n    let values = Vec.insert 1 (\"e\" + \"f\") values\n    let values = Vec.remove_range 0 2 values\n    (Vec.at 0 (ref values)).length\n";
     for wasm in [false, true] {
         let width = if wasm { "i32" } else { "i64" };
-        for source in [shifts, copies, strings] {
+        for source in [shifts, strings] {
             let ir = library_ir(source, wasm);
             // One declaration per width, whatever the number of shifts.
             assert_eq!(
@@ -606,11 +617,14 @@ fn shifts_lower_to_memmove_and_copies_to_memcpy() {
             );
             assert_eq!(ir, library_ir(source, wasm));
         }
+        // C14: appending copies the slice into the end of the buffer, so nothing moves there.
         let ir = library_ir(copies, wasm);
         assert!(
             ir.contains(&format!("declare void @llvm.memcpy.p0.p0.{width}(")),
             "{ir}"
         );
+        assert!(!ir.contains("@llvm.memmove"), "{ir}");
+        assert_eq!(ir, library_ir(copies, wasm));
     }
     // Reversing and sorting work on the buffer through a view: they move nothing else.
     let views = "export def viewed :: i64\nfn viewed =\n    let values = Vec.of_array [3, 1, 2]\n    let values = Vec.sort values\n    let values = Vec.reverse values\n    values[0]\n";

@@ -6055,7 +6055,8 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// A31: the stores of a direct call of `builtin` with the argument values on `held` from
     /// `start` (the callee first): `Array.write` stores its value where its view reaches, and
     /// `SyncMap.__replace` its value where its `ref mut` reaches, when the value's type may hold a
-    /// loan; a builtin that runs a callback runs it with what its other arguments reach (the locks
+    /// loan (`Vec.__extend_slice` and `Vec.__insert_slice` store what their slice's elements
+    /// hold); a builtin that runs a callback runs it with what its other arguments reach (the locks
     /// lend their contents), and with what the callback itself holds when its result comes back
     /// as an argument of a later call (the state of `List.foldr`); `Owned.call` runs the owned
     /// function with its input. The other builtins store nothing that may hold a loan (the audit
@@ -6074,15 +6075,23 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         let value = |checker: &Self, index: usize| checker.held[start + 1 + index].clone();
-        if let Some((from, to)) = store_seed(builtin) {
+        if let Some((from, part, to)) = store_seed(builtin) {
             let parameter = match &callee.ty {
                 Type::Function(parameters, _) => parameters.get(from),
                 _ => None,
             };
-            if parameter
-                .is_none_or(|ty| ty.carries_loans(&self.module.types()) || ty.contains_unknown())
-            {
-                let (stored, target) = (value(self, from), value(self, to));
+            if parameter.is_none_or(|ty| {
+                let ty = seed_stored_type(ty, part);
+                ty.carries_loans(&self.module.types()) || ty.contains_unknown()
+            }) {
+                let stored = match part {
+                    Part::Value => value(self, from),
+                    // The elements of the slice are copied (`Vec.__extend_slice`): what its target
+                    // holds, or a borrowed temporary's own value, not the borrow of the slice.
+                    Part::Contents => self
+                        .argument_part(&Arg::of(Some(&arguments[from]), value(self, from)), part),
+                };
+                let target = value(self, to);
                 self.apply_store(&stored, &target, span);
             }
             return;
