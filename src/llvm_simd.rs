@@ -659,67 +659,122 @@ impl FunctionEmitter<'_, '_> {
                 let mask = self.ty(&Type::Simd(vector.mask()));
                 self.value(format!("select {mask} %arg0, {ty} %arg1, {ty} %arg2"))
             }
-            operation => {
-                let float = vector.kind == SimdKind::Float;
-                let prefix = if float {
-                    "o"
-                } else if vector.kind == SimdKind::Signed {
-                    "s"
-                } else {
-                    "u"
-                };
-                let predicate = match operation {
-                    SimdEq => {
-                        if float {
-                            "oeq".to_owned()
-                        } else {
-                            "eq".to_owned()
-                        }
-                    }
-                    SimdNe => {
-                        if float {
-                            "une".to_owned()
-                        } else {
-                            "ne".to_owned()
-                        }
-                    }
-                    SimdLt => format!("{prefix}lt"),
-                    SimdLe => format!("{prefix}le"),
-                    SimdGt => format!("{prefix}gt"),
-                    SimdGe => format!("{prefix}ge"),
-                    _ => unreachable!("SIMD builtin"),
-                };
-                if float && vector.bits == 16 {
-                    return match self.globals.f16 {
-                        F16Path::Hardware => {
-                            let hty = format!("<{lanes} x half>");
-                            let ha = self.value(format!("bitcast {ty} %arg0 to {hty}"));
-                            let hb = self.value(format!("bitcast {ty} %arg1 to {hty}"));
-                            self.value(format!("fcmp {predicate} {hty} {ha}, {hb}"))
-                        }
-                        F16Path::Conversions => {
-                            let hty = format!("<{lanes} x half>");
-                            let fty = format!("<{lanes} x float>");
-                            let ha = self.value(format!("bitcast {ty} %arg0 to {hty}"));
-                            let hb = self.value(format!("bitcast {ty} %arg1 to {hty}"));
-                            let fa = self.value(format!("fpext {hty} {ha} to {fty}"));
-                            let fb = self.value(format!("fpext {hty} {hb} to {fty}"));
-                            self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
-                        }
-                        F16Path::Soft => {
-                            let fty = format!("<{lanes} x float>");
-                            let fa = self.f16_vec_to_f32_soft(lanes, "%arg0");
-                            let fb = self.f16_vec_to_f32_soft(lanes, "%arg1");
-                            self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
-                        }
-                    };
-                }
-                self.value(format!(
-                    "{} {predicate} {ty} %arg0, %arg1",
-                    if float { "fcmp" } else { "icmp" }
-                ))
-            }
+            operation => self.simd_compare(operation, vector, "%arg0", "%arg1"),
         }
+    }
+
+    /// The built-in and vector type of a full 2-argument call to a SIMD comparison
+    /// (`Simd.eq`/`ne`/`lt`/`le`/`gt`/`ge`), directly or through its `$builtin` wrapper.
+    pub(super) fn simd_compare_target(
+        module: &CheckedModule,
+        callee: &TypedExpr,
+        count: usize,
+    ) -> Option<(Builtin, SimdType)> {
+        if count != 2 {
+            return None;
+        }
+        let instance = match &callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance,
+            TypedExprKind::Function(FunctionRef::User(id))
+                if module.functions.get(*id)?.module == "$builtin" =>
+            {
+                let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind else {
+                    return None;
+                };
+                let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
+                    return None;
+                };
+                instance
+            }
+            _ => return None,
+        };
+        if !matches!(
+            instance.builtin,
+            Builtin::SimdEq
+                | Builtin::SimdNe
+                | Builtin::SimdLt
+                | Builtin::SimdLe
+                | Builtin::SimdGt
+                | Builtin::SimdGe
+        ) {
+            return None;
+        }
+        match instance.types.first() {
+            Some(Type::Simd(vector)) => Some((instance.builtin, *vector)),
+            _ => None,
+        }
+    }
+
+    /// Lowers a SIMD comparison inline so direct calls never cross a `<N x i1>` call boundary
+    /// (which hits an LLVM 21 x86-64 AVX-512 FastISel physreg copy crash at `-O0`).
+    pub(super) fn simd_compare(
+        &mut self,
+        operation: Builtin,
+        vector: SimdType,
+        left: &str,
+        right: &str,
+    ) -> String {
+        use Builtin::*;
+        let ty = self.ty(&Type::Simd(vector));
+        let lanes = vector.lanes();
+        let float = vector.kind == SimdKind::Float;
+        let prefix = if float {
+            "o"
+        } else if vector.kind == SimdKind::Signed {
+            "s"
+        } else {
+            "u"
+        };
+        let predicate = match operation {
+            SimdEq => {
+                if float {
+                    "oeq".to_owned()
+                } else {
+                    "eq".to_owned()
+                }
+            }
+            SimdNe => {
+                if float {
+                    "une".to_owned()
+                } else {
+                    "ne".to_owned()
+                }
+            }
+            SimdLt => format!("{prefix}lt"),
+            SimdLe => format!("{prefix}le"),
+            SimdGt => format!("{prefix}gt"),
+            SimdGe => format!("{prefix}ge"),
+            _ => unreachable!("SIMD comparison builtin"),
+        };
+        if float && vector.bits == 16 {
+            return match self.globals.f16 {
+                F16Path::Hardware => {
+                    let hty = format!("<{lanes} x half>");
+                    let ha = self.value(format!("bitcast {ty} {left} to {hty}"));
+                    let hb = self.value(format!("bitcast {ty} {right} to {hty}"));
+                    self.value(format!("fcmp {predicate} {hty} {ha}, {hb}"))
+                }
+                F16Path::Conversions => {
+                    let hty = format!("<{lanes} x half>");
+                    let fty = format!("<{lanes} x float>");
+                    let ha = self.value(format!("bitcast {ty} {left} to {hty}"));
+                    let hb = self.value(format!("bitcast {ty} {right} to {hty}"));
+                    let fa = self.value(format!("fpext {hty} {ha} to {fty}"));
+                    let fb = self.value(format!("fpext {hty} {hb} to {fty}"));
+                    self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
+                }
+                F16Path::Soft => {
+                    let fty = format!("<{lanes} x float>");
+                    let fa = self.f16_vec_to_f32_soft(lanes, left);
+                    let fb = self.f16_vec_to_f32_soft(lanes, right);
+                    self.value(format!("fcmp {predicate} {fty} {fa}, {fb}"))
+                }
+            };
+        }
+        self.value(format!(
+            "{} {predicate} {ty} {left}, {right}",
+            if float { "fcmp" } else { "icmp" }
+        ))
     }
 }
 
