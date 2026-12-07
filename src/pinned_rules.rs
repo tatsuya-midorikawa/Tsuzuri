@@ -185,6 +185,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ArrayUpdate
         | Builtin::ArraySwap
         | Builtin::ArrayWrite
+        | Builtin::ArrayBlit
+        | Builtin::ArrayFill
+        | Builtin::ArrayCopyWithin
         | Builtin::ArraySwapIn
         | Builtin::ArraySplitAtMut
         | Builtin::ArrayPrefetchRead

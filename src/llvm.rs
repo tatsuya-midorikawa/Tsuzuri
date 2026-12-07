@@ -8869,6 +8869,9 @@ fn emit_builtin(
         | Builtin::ArrayUpdate
         | Builtin::ArraySwap
         | Builtin::ArrayWrite
+        | Builtin::ArrayBlit
+        | Builtin::ArrayFill
+        | Builtin::ArrayCopyWithin
         | Builtin::ArraySwapIn
         | Builtin::ArraySplitAtMut
         | Builtin::ArrayPrefetchRead
@@ -9272,6 +9275,9 @@ fn emit_typed_builtin(
                     emitter.instruction(format!("store {element_type} %arg1, ptr {first}"));
                 }
                 "0".to_owned()
+            }
+            Builtin::ArrayBlit | Builtin::ArrayFill | Builtin::ArrayCopyWithin => {
+                emitter.array_bulk_write(instance.builtin, element)
             }
             Builtin::ArraySplitAtMut => {
                 // (index, slice)

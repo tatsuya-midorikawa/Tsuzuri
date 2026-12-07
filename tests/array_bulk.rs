@@ -207,3 +207,144 @@ fn prefetch_hints_lower_to_the_intrinsic_natively_and_to_nothing_on_wasm() {
     assert!(!wasm.contains("prefetch.p0"), "{wasm}");
     assert!(wasm.contains("@tz.builtin.Array.prefetch_read.i64(i64 %arg0, %tz.array %arg1) nounwind {\nentry:\n  ret i8 0\n}"));
 }
+
+/// C13: `Array.copy_within source_index target_index count slice` takes the indices in the order of `blit` and the
+/// slice last, also in a pipeline and on a slice of an array. It needs `Copy` elements and an exclusive slice, and
+/// the builtins behind it and behind `blit` and `fill` are private to the std `Array` module.
+#[test]
+fn copy_within_takes_the_slice_last_and_copy_elements() {
+    for source in [
+        "let mut xs = [1, 2, 3, 4]\nArray.copy_within 0 1 3 xs\nxs[3]",
+        "let mut xs = [1, 2, 3, 4]\nArray.copy_within 2 0 2 (ref mut xs)\nxs[0]",
+        "let mut xs = [1, 2, 3, 4]\nref mut xs |> Array.copy_within 1 0 2\nxs[0]",
+        "let mut xs = [1, 2, 3, 4]\nArray.copy_within 0 1 2 (ref mut xs[1..<4])\nxs[2]",
+        "let mut rows = [[1], [2, 3]]\nArray.copy_within 1 0 1 rows\nrows[0].length",
+        "let a = 1\nlet b = 2\nlet mut refs = [ref a, ref b]\nArray.copy_within 1 0 1 refs\nderef refs[0]",
+        "def shift :: Copy<'a> => ref mut ['a..] -> unit\nfn shift values = Array.copy_within 0 1 (values.length - 1) values\nlet mut xs = [1, 2, 3]\nshift (ref mut xs)\nxs[2]",
+    ] {
+        analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    }
+    for (source, code) in [
+        (
+            "let mut texts = [\"a\", \"b\"]\nArray.copy_within 0 1 1 texts\n0",
+            "E1005",
+        ),
+        (
+            "let xs = [1, 2]\nArray.copy_within 0 1 1 (ref xs)\n0",
+            "E1003",
+        ),
+        ("let xs = [1, 2]\nArray.copy_within 0 1 1 xs\n0", "E1014"),
+        (
+            "let mut xs = [1, 2]\nArray.copy_within (ref mut xs) 0 1 1\n0",
+            "E1003",
+        ),
+        // The bulk paths behind the std functions are private to the std Array module.
+        (
+            "let mut xs = [1, 2]\nlet wrote = Array.__copy_within 0 1 1 xs\n0",
+            "E1022",
+        ),
+        (
+            "let mut xs = [1, 2]\nlet wrote = Array.__fill 0 1 (ref 7) xs\n0",
+            "E1022",
+        ),
+        (
+            "let mut xs = [1, 2]\nlet wrote = Array.__blit 0 0 1 (ref [3]) xs\n0",
+            "E1022",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+}
+
+/// The body of the builtin `Array.{name}` in `ir`.
+fn bulk_body<'a>(ir: &'a str, name: &str) -> &'a str {
+    let start = ir
+        .find(&format!("define internal i1 @tz.builtin.Array.{name}("))
+        .unwrap_or_else(|| panic!("no body of Array.{name}\n{ir}"));
+    &ir[start..start + ir[start..].find("\n}").unwrap()]
+}
+
+/// C13: an element that owns nothing and holds no loan moves as bytes after one range check: `blit` with
+/// `llvm.memcpy`, `copy_within` with `llvm.memmove`, `fill` with `llvm.memset` for a one-byte element and for a
+/// number whose bits are zero (a float compares its bits, so -0.0 is stored), else with a store loop. The length is
+/// the pointer width of the target (`i32` on wasm32), and each intrinsic is declared once. Every other element (an
+/// array, a function, a borrow) declines with `false`, writing nothing, and the std loop clones it.
+#[test]
+fn bulk_writers_lower_plain_elements_to_memory_intrinsics() {
+    let source = "def run :: ref [i64] -> ref mut [i64..] -> ref mut [ubyte..] -> ref mut [f64..] -> ref mut [bool..] -> ref mut [(i32 * i64)..] -> ref mut [[i64]..] -> ref mut [(unit -> i64)..] -> i64\nfn run source numbers bytes floats flags pairs rows thunks =\n    Array.blit 0 0 1 source numbers\n    Array.copy_within 0 1 1 numbers\n    Array.fill 0 1 0 numbers\n    Array.fill 0 1 7ubyte bytes\n    Array.copy_within 1 0 1 bytes\n    Array.fill 0 1 (-0.0) floats\n    Array.blit 0 0 0 (ref [1.0]) floats\n    Array.fill 0 1 true flags\n    Array.fill 0 1 (1i32, 2) pairs\n    Array.copy_within 0 1 1 pairs\n    Array.fill 0 1 [5] rows\n    Array.copy_within 0 1 1 rows\n    Array.blit 0 0 1 (ref [[6]]) rows\n    Array.fill 0 1 (\\() -> 8) thunks\n    Array.copy_within 0 1 1 thunks\n    numbers[0]\n";
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for (wasm, width) in [(false, "i64"), (true, "i32")] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        for declaration in [
+            format!("declare void @llvm.memcpy.p0.p0.{width}("),
+            format!("declare void @llvm.memmove.p0.p0.{width}("),
+            format!("declare void @llvm.memset.p0.{width}("),
+        ] {
+            assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+        }
+        let blit = bulk_body(&ir, "__blit.i64");
+        assert!(
+            blit.contains("call void @llvm.trap()")
+                && blit.contains(&format!("call void @llvm.memcpy.p0.p0.{width}(ptr ")),
+            "{blit}"
+        );
+        for name in [
+            "__copy_within.i64",
+            "__copy_within.i8u",
+            "__copy_within.tuple$Li32$Ci64$R",
+        ] {
+            let body = bulk_body(&ir, name);
+            assert!(
+                body.contains(&format!("call void @llvm.memmove.p0.p0.{width}(ptr ")),
+                "{body}"
+            );
+        }
+        let bytes = bulk_body(&ir, "__fill.i8u");
+        assert!(
+            bytes.contains("load i8, ptr %arg2")
+                && bytes.contains(&format!("call void @llvm.memset.p0.{width}(ptr ")),
+            "{bytes}"
+        );
+        let numbers = bulk_body(&ir, "__fill.i64");
+        assert!(
+            numbers.contains("icmp eq i64 %v")
+                && numbers.contains(", i8 0, ")
+                && numbers.contains("store i64 %v"),
+            "{numbers}"
+        );
+        let floats = bulk_body(&ir, "__fill.f64");
+        assert!(
+            floats.contains("bitcast double %v") && floats.contains("store double %v"),
+            "{floats}"
+        );
+        for name in ["__fill.bool", "__fill.tuple$Li32$Ci64$R"] {
+            let body = bulk_body(&ir, name);
+            assert!(
+                !body.contains("llvm.memset") && body.contains("ret i1 true"),
+                "{body}"
+            );
+        }
+        for name in [
+            "__fill.array$Li64$R",
+            "__copy_within.array$Li64$R",
+            "__blit.array$Li64$R",
+            "__fill.fn$Lunit$Ai64$R",
+            "__copy_within.fn$Lunit$Ai64$R",
+        ] {
+            let body = bulk_body(&ir, name);
+            assert!(
+                body.contains("call void @llvm.trap()")
+                    && body.contains("ret i1 false")
+                    && !body.contains("llvm.mem"),
+                "{body}"
+            );
+        }
+    }
+}

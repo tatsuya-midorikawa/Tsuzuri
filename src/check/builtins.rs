@@ -177,6 +177,9 @@ impl Builtin {
         Self::ArrayUpdate,
         Self::ArraySwap,
         Self::ArrayWrite,
+        Self::ArrayBlit,
+        Self::ArrayFill,
+        Self::ArrayCopyWithin,
         Self::ArraySwapIn,
         Self::ArraySplitAtMut,
         Self::ArrayPrefetchRead,
@@ -668,6 +671,9 @@ impl Builtin {
             Self::ArrayUpdate => "Array.update",
             Self::ArraySwap => "Array.swap",
             Self::ArrayWrite => "Array.write",
+            Self::ArrayBlit => "Array.__blit",
+            Self::ArrayFill => "Array.__fill",
+            Self::ArrayCopyWithin => "Array.__copy_within",
             Self::ArraySwapIn => "Array.swap_in",
             Self::ArraySplitAtMut => "Array.split_at_mut",
             Self::ArrayPrefetchRead => "Array.prefetch_read",
@@ -1657,6 +1663,32 @@ impl Builtin {
                         Vec::new(),
                     ),
                 }
+            }
+            // C13: the bulk paths of the std `blit`, `fill` and `copy_within`, with the written slice
+            // last. The value of a fill is borrowed, so the std loop that runs when the path declines
+            // an element type does not clone it once more.
+            Self::ArrayBlit | Self::ArrayFill | Self::ArrayCopyWithin => {
+                let view = Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true);
+                let i64 = || Concrete(Type::I64);
+                let parameters = match self {
+                    Self::ArrayBlit => vec![
+                        i64(),
+                        i64(),
+                        i64(),
+                        Reference(Box::new(Array(Box::new(a()))), false),
+                        view,
+                    ],
+                    Self::ArrayFill => vec![i64(), i64(), Reference(Box::new(a()), false), view],
+                    _ => vec![i64(), i64(), i64(), view],
+                };
+                (
+                    parameters,
+                    Concrete(Type::Bool),
+                    vec![BuiltinConstraint {
+                        class: "Copy",
+                        ty: a(),
+                    }],
+                )
             }
             // F17: the array comes last; the hint for writing asks for the exclusive slice that a
             // write would need.
