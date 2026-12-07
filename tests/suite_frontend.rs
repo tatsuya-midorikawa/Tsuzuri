@@ -54,6 +54,8 @@ mod match_exhaustiveness;
 mod modules;
 #[path = "name_suggestions.rs"]
 mod name_suggestions;
+#[path = "pattern_matching.rs"]
+mod pattern_matching;
 #[path = "range_family.rs"]
 mod range_family;
 #[path = "range_forms.rs"]

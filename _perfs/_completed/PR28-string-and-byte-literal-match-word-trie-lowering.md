@@ -6,10 +6,10 @@
 | 分類 | 実行速度（HTTP メソッド・パス・ヘッダ名・予約語ディスパッチの $O(K)$ 線形比較から $O(1)$ レジスタ比較木への変換） |
 | 優先度 | P2（手書きのバイト長分岐＋1 バイトずつの `&&` 比較ボイラープレートを不要にし、直感的な `match` 式で C 最速手書きコードと同等の機械語を得る） |
 | 規模 | M |
-| 依存 | [A03](../_features/_completed/A03-match-exhaustiveness.md), [C03](../_features/_completed/C03-slices.md), ([A44](../_features/A44-byte-string-and-slice-rest-patterns.md)), ([D18](../_features/_completed/D18-unaligned-byte-word-load-store.md)) |
+| 依存 | [A03](../../_features/_completed/A03-match-exhaustiveness.md), [C03](../../_features/_completed/C03-slices.md), ([A44](../../_features/A44-byte-string-and-slice-rest-patterns.md)), ([D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md)) |
 | 後続 | – |
-| 関連 | [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [PM03](_completed/PM03-compact-strings.md) |
-| 状態 | todo |
+| 関連 | [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [PM03](PM03-compact-strings.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roux-webserver` の HTTP ルーティング・メソッド判定・JSON キー照合の機械語分析から起票） |
 | 承認 | 不要（`match` の評価順序・ガード式・フォールスルー意味論を一切変えない `src/llvm_control.rs` の内部下降最適化） |
 | 改善する劣位 | `src/llvm_control.rs` が文字列／バイト列リテラルパターンの `match` を上から順の `@tz.string.eq` / 要素比較の `if-else` 連鎖へ下降するため、腕が 5〜20 個あるルータやレキサで毎回関数呼び出しと線形比較が発生する |
@@ -18,7 +18,7 @@
 
 ## 目的
 
-`string`・`utf8string`・および `[ubyte]` / `ref [ubyte]`（[A44](../_features/A44-byte-string-and-slice-rest-patterns.md) の `"..."B` パターンおよび固定長バイト配列パターン `[71ubyte, 69ubyte, 84ubyte]`）に対する複数リテラル腕の `match` 式を、コンパイラ（`src/llvm_control.rs`）が自動的に **「① 長さによる LLVM `switch` 分岐 → ② 同一長グループ内での非整列 2/4/8 バイト整数ロード比較（または識別バイト位置での `switch` 決定木）」** へ下降する。
+`string`・`utf8string`・および `[ubyte]` / `ref [ubyte]`（[A44](../../_features/A44-byte-string-and-slice-rest-patterns.md) の `"..."B` パターンおよび固定長バイト配列パターン `[71ubyte, 69ubyte, 84ubyte]`）に対する複数リテラル腕の `match` 式を、コンパイラ（`src/llvm_control.rs`）が自動的に **「① 長さによる LLVM `switch` 分岐 → ② 同一長グループ内での非整列 2/4/8 バイト整数ロード比較（または識別バイト位置での `switch` 決定木）」** へ下降する。
 
 これにより、利用者は次のように最も読みやすい宣言的な `match` を書くだけで、手書きの長さチェック＋`Bytes.load_u64_le` 定数比較と同じ **1〜2 レジスタ比較・関数呼び出しゼロ** の機械語を得られる：
 
@@ -34,7 +34,7 @@ match path with
 ## 現状
 
 - `roux-webserver` 検証では、`/plaintext`（10B）・`/catalog`（8B）・`/echo`（5B）・`/sse`（4B）や `"GET"` / `"POST"`、JSON フィールド名 `"category"` / `"search"` / `"min_price"` を高速に振り分けるため、`if len == 10 && buf[0] == 47ubyte && ...` のような低水準バイト比較を数十行手書きする必要があった。
-- 現行の `src/llvm_control.rs` では、文字列リテラルパターンはアームごとに `@tz.string.eq`（または `utf8string` 比較）を順番に呼ぶ線形 `br` 連鎖を生成する。また [A44](../_features/A44-byte-string-and-slice-rest-patterns.md) 単体でもアームごとの `@memcmp` 呼び出しになるため、例えば 12 個のヘッダ／ルート名があると不一致パスで最大 12 回の長さ比較・ポインタ比較が直列に走る。
+- 現行の `src/llvm_control.rs` では、文字列リテラルパターンはアームごとに `@tz.string.eq`（または `utf8string` 比較）を順番に呼ぶ線形 `br` 連鎖を生成する。また [A44](../../_features/A44-byte-string-and-slice-rest-patterns.md) 単体でもアームごとの `@memcmp` 呼び出しになるため、例えば 12 個のヘッダ／ルート名があると不一致パスで最大 12 回の長さ比較・ポインタ比較が直列に走る。
 - Clang / LLVM は整数 `switch` はジャンプテーブル／二分探索へ最適化できるが、`@tz.string.eq` 呼び出し連鎖や別々の基本ブロックに分かれた可変長 `@memcmp` 連鎖を後から長さ別ワード Trie へ組み替えることはできない（特に `PM03` のコンパクト文字列モードでは `utf16` / `latin1` タグ分岐が混ざるためフロントエンドでの構造化が不可欠）。
 
 ## 仕様（案）
@@ -67,10 +67,10 @@ match path with
 
 ## 受け入れ条件
 
-- [ ] `utf8string`・`string`・バイト列リテラルの `match` が長さ `switch` ＋ 範囲内ワード比較木へ下降し、32B 以下のリテラル照合に関数呼び出しが発生しない。
-- [ ] `when` ガード順序・重複アーム優先順位・`TSUZURI_STRINGS=compact`・ASan（1 バイトのオーバーリードもなし）・WASM のすべてで意味が 100% 保たれる。
-- [ ] 生成 IR が決定的であり、HTTP ルータ／トークナイザ型ベンチマークで線形 `if-else` 連鎖に対する高速化が確認される。
+- [x] `utf8string`・`string`・バイト列リテラルの `match` が長さ `switch` ＋ 範囲内ワード比較木へ下降し、32B 以下のリテラル照合に関数呼び出しが発生しない。
+- [x] `when` ガード順序・重複アーム優先順位・`TSUZURI_STRINGS=compact`・ASan（1 バイトのオーバーリードもなし）・WASM のすべてで意味が 100% 保たれる。
+- [x] 生成 IR が決定的であり、HTTP ルータ／トークナイザ型ベンチマークで線形 `if-else` 連鎖に対する高速化が確認される。
 
 ## 対象外
 
-- 大文字小文字を区別しないパターン照合（[D30](../_features/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) の `Bytes.eq_ignore_ascii_case` で扱う）。
+- 大文字小文字を区別しないパターン照合（[D30](../../_features/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) の `Bytes.eq_ignore_ascii_case` で扱う）。
