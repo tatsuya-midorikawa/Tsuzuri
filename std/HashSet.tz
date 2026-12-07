@@ -93,6 +93,24 @@ fn try_randomized _unit = IO.map (\made ->
 def randomized :: own unit -> IO<HashSet<'key>>
 fn randomized _unit = IO.map (\made -> Result.get made) (try_randomized ())
 
+/// Adds `key` in place; returns `true` when `key` was newly added and `false` when it was already present.
+///
+/// @complexity amortized O(1), worst O(n * n)
+/// @since 0.1.0
+/// @see HashSet.insert
+///
+/// ```tsuzuri run=true%20false%201
+/// let mut set: HashSet<string> = HashSet.empty()
+/// let first = HashSet.insert_mut "tea" (ref mut set)
+/// let second = HashSet.insert_mut "tea" (ref mut set)
+/// $"{first} {second} {HashSet.length (ref set)}"
+/// ```
+def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> ref mut HashSet<'key> -> bool
+fn insert_mut key set =
+	match HashMap.insert_mut key () (ref mut set.map) with
+	| Maybe.None -> true
+	| Maybe.Some _ -> false
+
 /// Adds `key`; a set that has it already comes back unchanged.
 ///
 /// @complexity amortized O(1), worst O(n * n)
@@ -103,6 +121,56 @@ fn randomized _unit = IO.map (\made -> Result.get made) (try_randomized ())
 /// ```
 def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own HashSet<'key> -> HashSet<'key>
 fn insert key set = HashSet { map: HashMap.insert key () set.map }
+
+/// Removes `key` (which is borrowed) in place; returns `true` when `key` was present and removed.
+///
+/// @complexity expected O(1), worst O(n)
+/// @since 0.1.0
+/// @see HashSet.remove_ref
+///
+/// ```tsuzuri run=true%20false%200
+/// let mut set = HashSet.empty() |> HashSet.insert "tea"
+/// let key = "tea"
+/// let first = HashSet.remove_mut (ref key) (ref mut set)
+/// let second = HashSet.remove_mut (ref key) (ref mut set)
+/// $"{first} {second} {HashSet.length (ref set)}"
+/// ```
+def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashSet<'key> -> bool
+fn remove_mut key set =
+	match HashMap.remove_mut key (ref mut set.map) with
+	| Maybe.Some _ -> true
+	| Maybe.None -> false
+
+/// Removes every key in place while keeping the allocated capacity.
+///
+/// @complexity O(k)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=0%201
+/// let mut set = HashSet.empty() |> HashSet.insert "a" |> HashSet.insert "b"
+/// HashSet.clear_mut (ref mut set)
+/// let before = HashSet.length (ref set)
+/// let _ = HashSet.insert_mut "c" (ref mut set)
+/// $"{before} {HashSet.length (ref set)}"
+/// ```
+def clear_mut :: ref mut HashSet<'key> -> unit
+fn clear_mut set = HashMap.clear_mut (ref mut set.map)
+
+/// Reserves room in place for at least `additional` more keys without further table growth.
+///
+/// @complexity O(k)
+/// @since 0.1.0
+/// @see HashSet.with_capacity
+///
+/// ```tsuzuri run=2
+/// let mut set: HashSet<i64> = HashSet.empty()
+/// HashSet.reserve_mut 32 (ref mut set)
+/// let _ = HashSet.insert_mut 1 (ref mut set)
+/// let _ = HashSet.insert_mut 2 (ref mut set)
+/// HashSet.length (ref set)
+/// ```
+def reserve_mut :: own i64 -> ref mut HashSet<'key> -> unit
+fn reserve_mut additional set = HashMap.reserve_mut additional (ref mut set.map)
 
 /// Removes `key`, which is borrowed; a set without it comes back unchanged.
 ///

@@ -355,7 +355,7 @@ impl FunctionEmitter<'_, '_> {
                 self.clone_vector_exactly(element, &value)
             }
             VecReserve => self.reserve_vector(element, "%arg1", "%arg0"),
-            VecPush | VecPushMut => {
+            VecPush | VecPushMut | VecPushMutStd => {
                 // PR23: hot path is a single `length < capacity` unsigned comparison with zero
                 // allocas and zero calls. Since `0 <= length <= capacity <= i64::MAX`, `length <
                 // capacity` guarantees `length + 1 <= capacity <= i64::MAX` without a separate
@@ -365,7 +365,7 @@ impl FunctionEmitter<'_, '_> {
                 let elem_ty = self.ty(element);
                 let elem_size =
                     format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
-                if instance.builtin == VecPushMut {
+                if matches!(instance.builtin, VecPushMut | VecPushMutStd) {
                     let vector = self.value("load %tz.vec, ptr %arg1");
                     let data = self.value(format!("extractvalue %tz.vec {vector}, 0"));
                     let length = self.value(format!("extractvalue %tz.vec {vector}, 1"));
@@ -506,13 +506,11 @@ impl FunctionEmitter<'_, '_> {
                     _ => unreachable!(),
                 }
             }
-            VecTruncate | VecTruncateMut | VecClear => {
+            VecTruncate | VecClear => {
                 let (requested, vector) = if instance.builtin == VecClear {
-                    ("0", "%arg0".to_owned())
-                } else if instance.builtin == VecTruncateMut {
-                    ("%arg0", self.value("load %tz.vec, ptr %arg1"))
+                    ("0", "%arg0")
                 } else {
-                    ("%arg0", "%arg1".to_owned())
+                    ("%arg0", "%arg1")
                 };
                 let valid = self.value(format!("icmp sge i64 {requested}, 0"));
                 self.guard(&valid, TrapKind::BoundsCheck);
@@ -536,15 +534,9 @@ impl FunctionEmitter<'_, '_> {
                         ));
                     });
                 }
-                let result = self.value(format!(
+                self.value(format!(
                     "insertvalue %tz.vec {vector}, i64 {next_length}, 1"
-                ));
-                if instance.builtin == VecTruncateMut {
-                    self.instruction(format!("store %tz.vec {result}, ptr %arg1"));
-                    "0".into()
-                } else {
-                    result
-                }
+                ))
             }
             // An exclusive or a shared slice of the initialized elements: the same pointer and length.
             VecView | VecAsSlice => {
@@ -771,6 +763,129 @@ impl FunctionEmitter<'_, '_> {
                     self.ty(&result),
                     self.ty(option)
                 ))
+            }
+            VecPopMut => {
+                let option = signature.after_arguments(1);
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let zero = self.value(format!("icmp eq i64 {length}, 0"));
+                let empty = self.label();
+                let populated = self.label();
+                self.branch(&zero, &empty, &populated);
+                self.begin(&empty);
+                let Type::Union(id, _) = &option else {
+                    unreachable!()
+                };
+                let none = self.module.unions[*id]
+                    .cases
+                    .iter()
+                    .position(|(name, _)| name == "None")
+                    .unwrap();
+                let none = self.construct_value(&option, none, None);
+                self.instruction(format!("ret {} {none}", self.ty(&option)));
+                self.begin(&populated);
+                let index = self.value(format!("sub i64 {length}, 1"));
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let pointer = self.element_pointer(element, &data, &index);
+                let value = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+                if element.needs_drop(&self.module.types()) {
+                    self.instruction(format!(
+                        "store {} zeroinitializer, ptr {pointer}",
+                        self.ty(element)
+                    ));
+                }
+                self.instruction(format!("store i64 {index}, ptr {len_field}"));
+                self.integer_some(&option, element, &value)
+            }
+            VecClearMut => {
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 1");
+                if element.needs_drop(&self.module.types()) {
+                    let length = self.value(format!("load i64, ptr {len_field}"));
+                    let data_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                    let data = self.value(format!("load ptr, ptr {data_field}"));
+                    self.instruction(format!("store i64 0, ptr {len_field}"));
+                    self.array_loop(&length, |emitter, index| {
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        let value =
+                            emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                        emitter.instruction(format!(
+                            "store {} zeroinitializer, ptr {pointer}",
+                            emitter.ty(element)
+                        ));
+                        emitter.drop_value(element, &value);
+                    });
+                } else {
+                    self.instruction(format!("store i64 0, ptr {len_field}"));
+                }
+                "0".into()
+            }
+            VecTruncateMut => {
+                let valid = self.value("icmp sge i64 %arg0, 0");
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let shorter = self.value(format!("icmp ult i64 %arg0, {length}"));
+                let next_length =
+                    self.value(format!("select i1 {shorter}, i64 %arg0, i64 {length}"));
+                if element.needs_drop(&self.module.types()) {
+                    let data_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                    let data = self.value(format!("load ptr, ptr {data_field}"));
+                    let count = self.value(format!("sub i64 {length}, {next_length}"));
+                    self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
+                    self.array_loop(&count, |emitter, index| {
+                        let index = emitter.value(format!("add i64 {next_length}, {index}"));
+                        let pointer = emitter.element_pointer(element, &data, &index);
+                        let value =
+                            emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                        emitter.instruction(format!(
+                            "store {} zeroinitializer, ptr {pointer}",
+                            emitter.ty(element)
+                        ));
+                        emitter.drop_value(element, &value);
+                    });
+                } else {
+                    self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
+                }
+                "0".into()
+            }
+            VecReserveMut => {
+                let vector = self.value("load %tz.vec, ptr %arg1");
+                let grown = self.reserve_vector(element, &vector, "%arg0");
+                self.instruction(format!("store %tz.vec {grown}, ptr %arg1"));
+                "0".into()
+            }
+            VecSetCapacityMut => {
+                let vector = self.value("load %tz.vec, ptr %arg1");
+                let length = self.value(format!("extractvalue %tz.vec {vector}, 1"));
+                let capacity = self.value(format!("extractvalue %tz.vec {vector}, 2"));
+                let valid = self.value(format!("icmp sge i64 %arg0, {length}"));
+                self.guard(&valid, TrapKind::BoundsCheck);
+                let same = self.value(format!("icmp eq i64 %arg0, {capacity}"));
+                let unchanged = self.label();
+                let resize = self.label();
+                let done = self.label();
+                self.branch(&same, &unchanged, &resize);
+                self.begin(&unchanged);
+                self.jump(&done);
+                self.begin(&resize);
+                let data = self.value(format!("extractvalue %tz.vec {vector}, 0"));
+                let old_size = self.allocation_size(&self.ty(element), &capacity);
+                let new_size = self.allocation_size(&self.ty(element), "%arg0");
+                let data = self.value(format!(
+                    "call ptr @tz.realloc(ptr {data}, i64 {old_size}, i64 {new_size})"
+                ));
+                let resized = self.make_vector(&data, &length, "%arg0");
+                self.instruction(format!("store %tz.vec {resized}, ptr %arg1"));
+                self.jump(&done);
+                self.begin(&done);
+                "0".into()
             }
             _ => unreachable!("vector builtins only"),
         }

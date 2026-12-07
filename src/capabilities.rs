@@ -494,7 +494,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 86] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 92] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -546,6 +546,13 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 86] = [
     "Vec.__at_mut",
     // C16: the copy within a vector touches only that vector.
     "Vec.__extend_from_within",
+    // C23: in-place vector mutations touch only that vector's storage.
+    "Vec.__pop_mut",
+    "Vec.__clear_mut",
+    "Vec.__truncate_mut",
+    "Vec.__reserve_mut",
+    "Vec.__set_capacity_mut",
+    "Vec.__push_mut",
     "Arena.__next_id",
     // C17: BumpArena allocates and reuses heap chunks in memory only.
     "BumpArena.__new",

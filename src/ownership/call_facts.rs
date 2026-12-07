@@ -603,10 +603,11 @@ pub(in crate::ownership) struct JointFacts {
 /// A31: the builtins that store a value that they get where an exclusive reference that they get
 /// reaches: (stored argument, the part of it that is stored, target argument). `Array.write` (which
 /// `Array.set`, `Array.fill`, `Array.blit` and the other std functions that write in place call),
-/// `SyncMap.__replace` (through the `ref mut` that `RwMutex.with_write` lends) and `Vec.push_mut`,
-/// whose region slots add the pushed value's loans to the vector's owner only at a direct call
-/// (`store_arguments`), not when a lock or another function calls it, store the value itself
-/// (`Part::Value`). `Vec.__extend_slice` and `Vec.__insert_slice` (C14) copy the elements of the
+/// `SyncMap.__replace` (through the `ref mut` that `RwMutex.with_write` lends), `Vec.push_mut`
+/// (whose region slots add the pushed value's loans to the vector's owner only at a direct call,
+/// not when a lock or another function calls it) and `Vec.__push_mut` (C23: the std-only A31 seed
+/// for polymorphic containers such as `HashMap.insert_mut`) store the value itself (`Part::Value`).
+/// `Vec.__extend_slice` and `Vec.__insert_slice` (C14) copy the elements of the
 /// shared slice that they get into the vector, so they store what the slice's target holds
 /// (`Part::Contents`), not the borrow of the slice: the source stays free once the call returns.
 ///
@@ -631,7 +632,9 @@ pub(in crate::ownership) struct JointFacts {
 ///   element types that hold no loan and decline the others, which the std loop that runs then
 ///   writes with `Array.write`.
 /// - Store nothing that they get: `Vec.__extend_from_within` (C16: copies elements of the vector
-///   into the same vector, whose owner already holds their loans), `Array.swap_in` (exchanges two
+///   into the same vector, whose owner already holds their loans), `Vec.__pop_mut`, `Vec.__clear_mut`,
+///   `Vec.__truncate_mut`, `Vec.__reserve_mut` and `Vec.__set_capacity_mut` (C23: shrink or resize the
+///   buffer without inserting any external value), `Array.swap_in` (exchanges two
 ///   elements of the same view),
 ///   `Array.split_at_mut`, `Vec.__view` and `Vec.__at_mut` (return views of what they get),
 ///   `RwMutex.with_read` (lends a shared reference), `Rc.ptr_eq` and `Arc.ptr_eq` (compare), and
@@ -654,11 +657,11 @@ pub(in crate::ownership) fn store_seed(
     builtin: crate::check::Builtin,
 ) -> Option<(usize, Part, usize)> {
     use crate::check::Builtin::{
-        ArrayWrite, SyncMapReplace, VecExtendSlice, VecInsertSlice, VecPushMut,
+        ArrayWrite, SyncMapReplace, VecExtendSlice, VecInsertSlice, VecPushMut, VecPushMutStd,
     };
     match builtin {
         ArrayWrite => Some((1, Part::Value, 2)),
-        SyncMapReplace | VecPushMut => Some((0, Part::Value, 1)),
+        SyncMapReplace | VecPushMut | VecPushMutStd => Some((0, Part::Value, 1)),
         VecExtendSlice => Some((0, Part::Contents, 1)),
         VecInsertSlice => Some((1, Part::Contents, 2)),
         _ => None,
@@ -969,10 +972,23 @@ pub(in crate::ownership) fn joint_facts(
             .any(|drop| candidates.may_store[*drop] || candidates.top[*drop]);
     let mut contents_targets: BTreeSet<usize> = (0..count)
         .filter(|id| {
-            module.functions[*id]
+            let function = &module.functions[*id];
+            let result_may_carry = function.signature.result.carries_loans(&types)
+                || (infer && function.signature.result.contains_unknown());
+            function
                 .origin
                 .index_method
                 .is_some_and(crate::check::IndexMethodKind::is_view)
+                || (result_may_carry
+                    && function.parameters.iter().any(|parameter| {
+                        matches!(
+                            &parameter.ty,
+                            Type::Reference(target, true)
+                                if (target.carries_loans(&types)
+                                    || (infer && target.contains_unknown()))
+                                    && !target.reaches_exclusive(&types)
+                        )
+                    }))
         })
         .collect();
     let mut pending_contents: Vec<usize> = contents_targets.iter().copied().collect();
@@ -1154,6 +1170,7 @@ pub(in crate::ownership) fn joint_facts(
             .get(&id)
             .into_iter()
             .flatten()
+            .chain(contents_callees.get(&id).into_iter().flatten())
             .chain(&candidates.mentions[id])
         {
             if first.insert(callee) {
@@ -2806,8 +2823,19 @@ pub(in crate::ownership) fn check_facts(
     growth: Option<&std::cell::RefCell<SettledLoopGrowth>>,
 ) -> FactsOutcome {
     let function = &module.functions[id];
+    let types = module.types();
     let retention = retention && !facts.lending.no_facts(id);
-    let contents = contents && !facts.lending.no_reads(id);
+    let shared_contents = contents && !facts.lending.no_reads(id);
+    let mut_contents = contents
+        && function.parameters.iter().any(|parameter| {
+            matches!(
+                &parameter.ty,
+                Type::Reference(target, true)
+                    if (target.carries_loans(&types) || (infer && target.contains_unknown()))
+                        && !target.reaches_exclusive(&types)
+            )
+        });
+    let contents = shared_contents || mut_contents;
     if !retention && !contents && !stores && !revocable {
         return FactsOutcome {
             retained: None,
@@ -2929,11 +2957,19 @@ pub(in crate::ownership) fn check_facts(
         let dropped = checker.dropped.as_ref();
         let mut flags = vec![false; function.parameters.len()];
         for (index, parameter) in function.parameters.iter().enumerate() {
-            let carries = matches!(
-                &parameter.ty,
-                Type::Reference(target, false)
-                    if target.carries_loans(&types) && !target.reaches_exclusive(&types)
-            );
+            let carries = match &parameter.ty {
+                Type::Reference(target, false) => {
+                    shared_contents
+                        && target.carries_loans(&types)
+                        && !target.reaches_exclusive(&types)
+                }
+                Type::Reference(target, true) => {
+                    mut_contents
+                        && (target.carries_loans(&types) || (infer && target.contains_unknown()))
+                        && !target.reaches_exclusive(&types)
+                }
+                _ => false,
+            };
             let param_root = usize::MAX - parameter.id;
             let mut reaches_param = false;
             let mut all_contents = true;
@@ -2945,8 +2981,13 @@ pub(in crate::ownership) fn check_facts(
             if facts.drops_write
                 && let Some(dropped_set) = dropped
             {
-                for &l in dropped_set {
-                    pending.push((l, false));
+                let mut_contents_safe = matches!(&parameter.ty, Type::Reference(_, true))
+                    && !found.top
+                    && !found.hidden.contains(&(index, Part::Value));
+                if !mut_contents_safe {
+                    for &l in dropped_set {
+                        pending.push((l, false));
+                    }
                 }
             }
             let mut seen = BTreeSet::new();

@@ -1,6 +1,7 @@
 use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+use tsuzuri::syntax::Edition;
 use tsuzuri::trap::{TrapKind, TrapSource, side_table};
-use tsuzuri::{analyze, analyze_modules, check::Type, llvm};
+use tsuzuri::{analyze, analyze_modules, analyze_with_edition, check::Type, llvm};
 
 #[test]
 fn vec_types_are_parametric_owned_and_noncopy() {
@@ -990,4 +991,385 @@ m3:\n\
             .arg(&sites_json));
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// C23: flat-element `Vec.clear_mut` lowers to a single `store i64 0` on the length field with
+/// zero branches/loops, and flat-element `Vec.truncate_mut` lowers without an element drop loop.
+/// Private `__*_mut` primitives remain inaccessible outside `std/Vec.tz` (`E1022`).
+#[test]
+fn vec_mut_ops_lower_flat_clear_and_truncate_without_loops() {
+    for bad in [
+        "let mut v = Vec.of_array [1]\nVec.__pop_mut (ref mut v)",
+        "let mut v = Vec.of_array [1]\nVec.__clear_mut (ref mut v)",
+        "let mut v = Vec.of_array [1]\nVec.__truncate_mut 0 (ref mut v)",
+        "let mut v = Vec.of_array [1]\nVec.__reserve_mut 4 (ref mut v)",
+        "let mut v = Vec.of_array [1]\nVec.__set_capacity_mut 4 (ref mut v)",
+        "let mut v = Vec.of_array [1]\nVec.__push_mut 2 (ref mut v)",
+    ] {
+        rejects(bad, "E1022");
+    }
+
+    let source = r#"export def flat_ops :: i64
+fn flat_ops =
+    let mut v: Vec<i64> = Vec.with_capacity 8
+    Vec.push_mut 1 (ref mut v)
+    Vec.push_mut 2 (ref mut v)
+    Vec.truncate_mut 1 (ref mut v)
+    Vec.clear_mut (ref mut v)
+    Vec.length (ref v)
+"#;
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let clear = function_body(&ir, "@tz.builtin.Vec.__clear_mut.");
+        assert!(
+            !clear.contains("br "),
+            "flat clear_mut must not branch/loop:\n{clear}"
+        );
+        assert!(
+            !clear.contains("phi "),
+            "flat clear_mut must not loop:\n{clear}"
+        );
+        assert!(clear.contains("store i64 0, ptr "), "{clear}");
+
+        let truncate = function_body(&ir, "@tz.builtin.Vec.__truncate_mut.");
+        assert!(
+            !truncate.contains("phi "),
+            "flat truncate_mut must not emit an element drop loop:\n{truncate}"
+        );
+        assert!(truncate.contains("select i1 "), "{truncate}");
+    }
+}
+
+/// C23: `Vec.pop_mut` moves out an owned element whose loans are only the contents of the Vec
+/// (protecting the referent from mutation/escape while releasing the exclusive borrow on the Vec).
+#[test]
+fn vec_pop_mut_preserves_content_loans_and_releases_vec_borrow() {
+    // Popping a `ref i64` allows subsequent mutation of the Vec while the popped item is live.
+    accepts(
+        r#"def ok :: unit -> i64
+fn ok _u =
+    let x = 10
+    let y = 20
+    let mut v: Vec<ref i64> = Vec.empty()
+    Vec.push_mut (ref x) (ref mut v)
+    let popped = Vec.pop_mut (ref mut v)
+    Vec.push_mut (ref y) (ref mut v)
+    match popped with
+    | Maybe.Some r -> deref r + deref (Vec.at 0 (ref v))
+    | Maybe.None -> 0
+ok ()"#,
+    );
+    // The popped item still borrows `x`, so `x` cannot be mutated or die while `popped` is live.
+    rejects(
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let mut x = 10
+    let mut v: Vec<ref i64> = Vec.empty()
+    Vec.push_mut (ref x) (ref mut v)
+    let popped = Vec.pop_mut (ref mut v)
+    x = 99
+    match popped with
+    | Maybe.Some r -> deref r
+    | Maybe.None -> 0
+bad ()"#,
+        "E1014",
+    );
+    rejects(
+        r#"def bad :: unit -> Maybe<ref i64>
+fn bad _u =
+    let x = 10
+    let mut v: Vec<ref i64> = Vec.empty()
+    Vec.push_mut (ref x) (ref mut v)
+    Vec.pop_mut (ref mut v)
+0"#,
+        "E1013",
+    );
+    // Soundness: a helper that pushes a local borrow via A31 `extend_slice` and immediately pops
+    // it must not allow the popped borrow to escape the local's block.
+    rejects(
+        r#"def push_and_pop :: ref i64 -> ref mut Vec<ref i64> -> Maybe<ref i64>
+fn push_and_pop item v =
+    let one = [item]
+    Vec.extend_slice (ref one) v
+    Vec.pop_mut v
+def bad :: unit -> i64
+fn bad _u =
+    let escaped = { let local = 42; let mut v: Vec<ref i64> = Vec.empty(); push_and_pop (ref local) (ref mut v) }
+    match escaped with
+    | Maybe.Some r -> deref r
+    | Maybe.None -> 0
+bad ()"#,
+        "E1013",
+    );
+    // Piped parity: `(ref mut v) |> Vec.pop_mut` and `(ref mut m) |> HashMap.insert_mut k val`
+    // release the container borrow while preserving content loans, matching direct calls.
+    let piped_ok = r#"let x = 10
+let y = 20
+let mut v: Vec<ref i64> = Vec.empty()
+Vec.push_mut (ref x) (ref mut v)
+let popped = (ref mut v) |> Vec.pop_mut
+Vec.push_mut (ref y) (ref mut v)
+let mut m: HashMap<i64, ref i64> = HashMap.empty()
+let _ = (ref mut m) |> HashMap.insert_mut 1 (ref x)
+let prev = (ref mut m) |> HashMap.insert_mut 1 (ref y)
+let _ = HashMap.insert_mut 2 (ref y) (ref mut m)
+(match popped with | Maybe.Some r -> deref r | Maybe.None -> 0) + (match prev with | Maybe.Some r -> deref r | Maybe.None -> 0)"#;
+    analyze(piped_ok).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    rejects(
+        r#"def bad_pipe :: unit -> i64
+fn bad_pipe _u =
+    let escaped = { let local = 42; let mut v: Vec<ref i64> = Vec.empty(); Vec.push_mut (ref local) (ref mut v); (ref mut v) |> Vec.pop_mut }
+    match escaped with
+    | Maybe.Some r -> deref r
+    | Maybe.None -> 0
+bad_pipe ()"#,
+        "E1013",
+    );
+}
+
+/// C23: `pop_mut`, `clear_mut`, `truncate_mut`, `reserve_mut`, `ensure_capacity_mut` work through
+/// `ref mut State` fields with exact `Drop` invocation counts and zero reallocations on reuse.
+#[test]
+fn vec_mut_ops_preserve_capacity_and_drop_counts() {
+    let source = r#"record Tracked { id: i64, drops: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop item =
+        let _ = Atomic.fetch_add (Arc.get (ref item.drops)) 1
+}
+
+record State {
+    nums: Vec<i64>,
+    words: Vec<string>,
+    tracked: Vec<Tracked>,
+}
+
+def reuse_state :: ref mut State -> Arc<Atomic<i64>> -> bool
+fn reuse_state s counter =
+    Vec.reserve_mut 16 (ref mut s.nums)
+    Vec.ensure_capacity_mut 8 (ref mut s.words)
+    let cap_nums = Vec.capacity (ref s.nums)
+    let cap_words = Vec.capacity (ref s.words)
+    let start = Alloc.snapshot ()
+    for i in 0 ..= 7 do
+        Vec.push_mut (i * 10) (ref mut s.nums)
+    Vec.truncate_mut 100 (ref mut s.nums)
+    let len_after_noop_trunc = Vec.length (ref s.nums)
+    Vec.truncate_mut 5 (ref mut s.nums)
+    let p1 = Vec.pop_mut (ref mut s.nums) |> Maybe.default_value (-1)
+    Vec.clear_mut (ref mut s.nums)
+    let empty_pop = Maybe.is_none (ref (Vec.pop_mut (ref mut s.nums)))
+    let used = Alloc.since start
+
+    for i in 0 ..= 4 do
+        Vec.push_mut (Tracked { id: i, drops: Arc.share (ref counter) }) (ref mut s.tracked)
+    let d0 = Atomic.load (Arc.get (ref counter))
+    // pop_mut moves element 4 out without dropping it until `popped` goes out of scope.
+    let mut popped_id = -1
+    let mut d_while_live = -1
+    let _ = { let popped = Vec.pop_mut (ref mut s.tracked); d_while_live = Atomic.load (Arc.get (ref counter)); match popped with | Maybe.Some t -> popped_id = t.id | Maybe.None -> (); 0 }
+    let d_after_pop = Atomic.load (Arc.get (ref counter))
+    // truncate_mut 2 drops elements 2 and 3 (2 drops).
+    Vec.truncate_mut 2 (ref mut s.tracked)
+    let d_after_trunc = Atomic.load (Arc.get (ref counter))
+    // clear_mut drops remaining elements 0 and 1 (2 drops).
+    Vec.clear_mut (ref mut s.tracked)
+    let d_after_clear = Atomic.load (Arc.get (ref counter))
+    // Second clear_mut drops nothing.
+    Vec.clear_mut (ref mut s.tracked)
+    let d_after_clear2 = Atomic.load (Arc.get (ref counter))
+
+    cap_nums >= 16
+        && cap_words >= 8
+        && Vec.capacity (ref s.nums) == cap_nums
+        && len_after_noop_trunc == 8
+        && p1 == 40
+        && empty_pop
+        && Vec.is_empty (ref s.nums)
+        && used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+        && d0 == 0 && d_while_live == 0 && popped_id == 4 && d_after_pop == 1
+        && d_after_trunc == 3 && d_after_clear == 5 && d_after_clear2 == 5
+
+test "ref mut State Vec ops keep capacity and exact Drop counts" =
+    let counter = Arc.new (Atomic.create 0)
+    let mut state = State { nums: Vec.empty(), words: Vec.empty(), tracked: Vec.empty() }
+    let ok = reuse_state (ref mut state) (Arc.share (ref counter))
+    Test.is_true ok
+
+test "string Vec pop_mut truncate_mut clear_mut drop cleanly" =
+    let mut words: Vec<string> = Vec.with_capacity 8
+    Vec.push_mut ("a" + "1") (ref mut words)
+    Vec.push_mut ("b" + "2") (ref mut words)
+    Vec.push_mut ("c" + "3") (ref mut words)
+    Vec.push_mut ("d" + "4") (ref mut words)
+    let last = Vec.pop_mut (ref mut words) |> Maybe.default_value ""
+    Vec.truncate_mut 2 (ref mut words)
+    let mid = deref (Vec.at 1 (ref words)) == "b2"
+    Vec.clear_mut (ref mut words)
+    Test.is_true (last == "d4" && mid && Vec.is_empty (ref words) && Vec.capacity (ref words) == 8)
+"#;
+    let module = analyze_with_edition(source, Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Trap contract tests: negative truncate_mut / reserve_mut / ensure_capacity_mut and
+    // overflowing reserve_mut (`AllocationSize`).
+    let traps = r#"test "negative truncate_mut traps" =
+    let mut v = Vec.of_array [1, 2]
+    Vec.truncate_mut (-1) (ref mut v)
+
+test "negative reserve_mut traps" =
+    let mut v = Vec.of_array [1, 2]
+    Vec.reserve_mut (-1) (ref mut v)
+
+test "overflowing reserve_mut traps" =
+    let mut v = Vec.of_array [1, 2]
+    Vec.reserve_mut 9223372036854775807 (ref mut v)
+
+test "negative ensure_capacity_mut traps" =
+    let mut v = Vec.of_array [1, 2]
+    Vec.ensure_capacity_mut (-1) (ref mut v)
+"#;
+    let trap_module =
+        analyze(traps).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for (target, optimization) in [(Target::Native, 0), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &trap_module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 4);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "{target:?} -O{optimization} {} did not trap",
+                result.case.name
+            );
+        }
+    }
+}
+
+/// C23: `Vec.clear_mut` and `Vec.truncate_mut` (and `HashMap.clear_mut` through them) run element
+/// destructors through `ref mut`, so `@no_trap`, `@no_alloc`, and `@terminates` must see element
+/// `Drop.drop` effects while still accepting flat elements like `i64`.
+#[test]
+fn vec_clear_and_truncate_mut_propagate_element_drop_effects() {
+    let ok = r#"@no_trap
+@no_alloc
+@terminates
+def clear_ints :: ref mut Vec<i64> -> unit = \v -> Vec.clear_mut v
+
+let mut v: Vec<i64> = Vec.empty()
+clear_ints (ref mut v)
+0"#;
+    analyze(ok).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+
+    for (label, source, expected_effect) in [
+        (
+            "Vec.clear_mut trapping drop",
+            r#"record Bomb { id: i64 }
+instance Drop<Bomb> {
+    fn drop _b = assert false
+}
+@no_trap
+def clear_bombs :: ref mut Vec<Bomb> -> unit = \v -> Vec.clear_mut v
+let mut v: Vec<Bomb> = Vec.empty()
+clear_bombs (ref mut v)
+0"#,
+            "trap",
+        ),
+        (
+            "Vec.truncate_mut trapping drop",
+            r#"record Bomb { id: i64 }
+instance Drop<Bomb> {
+    fn drop _b = assert false
+}
+@no_trap
+def trunc_bombs :: ref mut Vec<Bomb> -> unit = \v -> Vec.truncate_mut 0 v
+let mut v: Vec<Bomb> = Vec.empty()
+trunc_bombs (ref mut v)
+0"#,
+            "trap",
+        ),
+        (
+            "Vec.clear_mut allocating drop",
+            r#"record AllocDrop { id: i64 }
+instance Drop<AllocDrop> {
+    fn drop item = ignore (to_string item.id)
+}
+@no_alloc
+def clear_alloc :: ref mut Vec<AllocDrop> -> unit = \v -> Vec.clear_mut v
+let mut v: Vec<AllocDrop> = Vec.empty()
+clear_alloc (ref mut v)
+0"#,
+            "alloc",
+        ),
+        (
+            "Vec.clear_mut diverging drop",
+            r#"record SpinDrop { id: i64 }
+instance Drop<SpinDrop> {
+    fn drop _item =
+        let mut x = 1
+        while x > 0 do x = x + 1
+}
+@terminates
+def clear_spin :: ref mut Vec<SpinDrop> -> unit = \v -> Vec.clear_mut v
+let mut v: Vec<SpinDrop> = Vec.empty()
+clear_spin (ref mut v)
+0"#,
+            "may not terminate",
+        ),
+        (
+            "HashMap.clear_mut trapping drop",
+            r#"record Bomb { id: i64 }
+instance Drop<Bomb> {
+    fn drop _b = assert false
+}
+@no_trap
+def clear_map_bombs :: ref mut HashMap<i64, Bomb> -> unit = \m -> HashMap.clear_mut m
+let mut m: HashMap<i64, Bomb> = HashMap.empty()
+clear_map_bombs (ref mut m)
+0"#,
+            "trap",
+        ),
+    ] {
+        let error = analyze(source).expect_err(label);
+        assert_eq!(error.code, "E1031", "{label}: {}", error.message);
+        assert!(
+            error.message.contains(expected_effect),
+            "{label}: expected '{expected_effect}' in '{}'",
+            error.message
+        );
+    }
 }

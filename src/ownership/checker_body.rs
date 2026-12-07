@@ -3709,6 +3709,79 @@ impl<'a, 'run> Checker<'a, 'run> {
         value
     }
 
+    /// C23: whether `callee` is `Vec.__pop_mut` or its direct forwarding wrapper `Vec.pop_mut`
+    /// (`fn pop_mut values = Vec.__pop_mut values`), which moves one owned element out without
+    /// dropping anything or borrowing the vector's storage.
+    pub(in crate::ownership) fn is_vec_pop_mut(&self, callee: &TypedExpr) -> bool {
+        if self.builtin_called(callee) == Some(crate::check::Builtin::VecPopMut) {
+            return true;
+        }
+        let Some(id) = direct_callee(callee) else {
+            return false;
+        };
+        let function = &self.module.functions[id];
+        function.parameters.len() == 1
+            && matches!(
+                &function.body.kind,
+                E::Call(inner, args)
+                    if args.len() == 1
+                        && matches!(args[0].kind, E::Local(local) if local == function.parameters[0].id)
+                        && self.builtin_called(inner) == Some(crate::check::Builtin::VecPopMut)
+            )
+    }
+
+    /// C23: the loans of an owned value moved out of the target of `references` (e.g.
+    /// `Vec.__pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`). For a local owner this is its
+    /// stored loans (releasing the exclusive borrow of the container itself); for an external
+    /// reference parameter this walks to the parameter's root loan marked `through`, so later
+    /// field borrows through that parameter do not conflict with the moved-out element.
+    pub(in crate::ownership) fn pop_contents_value(&self, references: &Value) -> Value {
+        let mut value = Value::default();
+        for &id in &references.loans {
+            let place = &self.loans[id].place;
+            if is_static_root(place.root) {
+                value.hold([id]);
+            } else if let Some((_, owner)) = self.state.locals.get(&place.root) {
+                value.absorb(&Value {
+                    loans: owner.loans.clone(),
+                    through: owner.through.clone(),
+                    ..Value::default()
+                });
+            } else if let Some(slot) = self
+                .slots
+                .get(&(place.root, place_slot(place)))
+                .filter(|slot| !slot.target.is_empty())
+            {
+                value.hold(slot.target.iter().copied());
+            } else {
+                let root = place.root;
+                let mut root_loans = BTreeSet::new();
+                let mut pending = vec![id];
+                let mut seen = BTreeSet::new();
+                while let Some(cur) = pending.pop() {
+                    if !seen.insert(cur) {
+                        continue;
+                    }
+                    let loan = &self.loans[cur];
+                    if loan.place.root == root && unmarked_fields(&loan.place).is_empty() {
+                        root_loans.insert(cur);
+                    } else {
+                        pending.extend(loan.parents.iter().copied());
+                    }
+                }
+                if root_loans.is_empty() {
+                    root_loans.insert(id);
+                }
+                value.absorb(&Value {
+                    loans: root_loans.clone(),
+                    through: root_loans,
+                    ..Value::default()
+                });
+            }
+        }
+        value
+    }
+
     pub(in crate::ownership) fn part_value(&self, value: &Value, part: Part) -> Value {
         match part {
             Part::Value => Value {
@@ -8670,6 +8743,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         };
         current.regions = region_sources.and_then(call_slots);
         self.held.push(value);
+        let mut deferred_contents: Vec<usize> = Vec::new();
         let compound_call_meta = self
             .module
             .compound_assigns
@@ -8929,6 +9003,28 @@ impl<'a, 'run> Checker<'a, 'run> {
                     let shares = self.share_loans(&value.loans);
                     current.hold(shares);
                 }
+                // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
+                // element out of the vector without dropping anything, returning only the loans
+                // stored in the vector's contents rather than borrowing the vector.
+                None if index == 0 && self.is_vec_pop_mut(callee) => {
+                    let popped = self.pop_contents_value(&value);
+                    current.absorb(&popped);
+                }
+                // C23: a function proven to return only contents behind a `ref mut` parameter
+                // (`Vec.pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`, ...) reads the
+                // target's stored loans right after `apply_facts` so stores made by the same call
+                // are included.
+                None if boundary.is_some_and(|b| index < b)
+                    && known.is_some_and(|id| {
+                        self.facts.returns_contents(id, index)
+                            && matches!(
+                                self.module.functions[id].parameters[index].ty,
+                                Type::Reference(_, true)
+                            )
+                    }) =>
+                {
+                    deferred_contents.push(index);
+                }
                 None => current.absorb(&value),
             }
             self.held.push(value);
@@ -8950,6 +9046,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                         held.push(self.argument(argument, value, &during));
                     }
                     self.apply_facts(id, &held, expression.span, 0);
+                }
+                for &arg_index in &deferred_contents {
+                    let popped = self.pop_contents_value(&self.held[start + 1 + arg_index]);
+                    current.absorb(&popped);
                 }
                 if self.facts.closed[id]
                     || !callee
@@ -9935,9 +10035,38 @@ impl<'a, 'run> Checker<'a, 'run> {
                             result.loans = self.share_loans(&result.loans);
                             result.through.clear();
                             result.absorb(&callee);
+                        } else if self.facts.returns_contents(id, piped)
+                            && matches!(
+                                self.module.functions[id].parameters[piped].ty,
+                                Type::Reference(_, true)
+                            )
+                        {
+                            // C23: piped calls such as `(ref mut v) |> Vec.pop_mut` and
+                            // `(ref mut m) |> HashMap.insert_mut k val` release the exclusive
+                            // container borrow just like direct calls (`pipe_stores` ran above).
+                            result = self.pop_contents_value(&result);
+                            result.absorb(&callee);
                         } else {
                             result.absorb(&callee);
                         }
+                    } else if self.is_vec_pop_mut(right) {
+                        result = self.pop_contents_value(&result);
+                        result.absorb(&callee);
+                    } else if let Some(id) = {
+                        let (head, args) = piped_application(right);
+                        direct_callee(head).filter(|&id| {
+                            let piped = args.len();
+                            piped + 1 == self.module.functions[id].parameters.len()
+                                && self.facts.returns_contents(id, piped)
+                                && matches!(
+                                    self.module.functions[id].parameters[piped].ty,
+                                    Type::Reference(_, true)
+                                )
+                        })
+                    } {
+                        let _ = id;
+                        result = self.pop_contents_value(&result);
+                        result.absorb(&callee);
                     } else if !owned_call {
                         result.absorb(&callee);
                     }
