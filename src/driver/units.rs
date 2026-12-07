@@ -114,11 +114,11 @@ pub(super) fn eligible(
 /// modules keep 1 module per unit; larger projects hash deterministically into 64 module buckets.
 pub(crate) const THINLTO_MODULE_BUCKETS: u64 = 64;
 
-/// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13).
+/// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13, PR19).
 pub(super) fn thinlto_eligible(
     options: BuildOptions,
     _platform: Platform,
-    profile: &Profile,
+    _profile: &Profile,
     facts: Facts,
 ) -> bool {
     let kind = match (options.target, options.emit) {
@@ -133,7 +133,6 @@ pub(super) fn thinlto_eligible(
         && !options.trap_return
         && !options.freestanding
         && !options.wasm_threads
-        && matches!(profile, Profile::None)
 }
 
 /// Whether `mode` cuts an eligible build whose IR text has `bytes` bytes.
@@ -154,6 +153,8 @@ pub(crate) enum CompileBackend<'a> {
         hint: String,
         /// The identity of the Clang when the unit cache is enabled.
         identity: Option<&'a ToolIdentity>,
+        /// Active PGO profile when compiling `--lto thin` units with `--profile-generate`/`--profile-use` (PR19).
+        profile: Option<&'a super::profile::PreparedProfile>,
     },
     #[cfg_attr(not(feature = "fast-backend"), allow(dead_code))]
     Fast {
@@ -421,10 +422,18 @@ fn compile_split_units(
         .collect();
 
     let units_time = crate::timings::Phase::start("units");
+    let clang_profile = match &backend {
+        CompileBackend::Clang { profile, .. } => *profile,
+        CompileBackend::Fast { .. } => None,
+    };
     let prefix_opt = match &backend {
-        CompileBackend::Clang { args, identity, .. } => {
-            identity.and_then(|id| cache::unit_key_prefix(args, id))
-        }
+        CompileBackend::Clang {
+            args,
+            identity,
+            profile,
+            ..
+        } => identity
+            .and_then(|id| cache::unit_key_prefix(args, id, profile.map(|p| p.cache_field()))),
         CompileBackend::Fast {
             platform,
             wasm_multivalue,
@@ -557,7 +566,11 @@ fn compile_split_units(
                     crate::timings::finish(&format!("tool.{stem}"), started);
                 }
                 for (bundle, outcome) in bundles.into_iter().zip(outcomes) {
-                    compiled.push((bundle, outcome?));
+                    let message = outcome.map_err(|error| match clang_profile {
+                        Some(profile) => profile.clang_error(error),
+                        None => error,
+                    })?;
+                    compiled.push((bundle, message));
                 }
                 let expects_bitcode = args.iter().any(|arg| arg == "-flto=thin");
                 for (bundle, _) in &compiled {
@@ -715,8 +728,21 @@ fn compile_split_units(
             drop(units_time);
         }
     }
-    for (_, message) in compiled {
-        collect_message(messages, message);
+    if let Some(profile) = clang_profile {
+        let mut combined = String::new();
+        for (_, message) in compiled {
+            if !message.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&message);
+            }
+        }
+        collect_message(messages, profile.clang_output(combined));
+    } else {
+        for (_, message) in compiled {
+            collect_message(messages, message);
+        }
     }
     let mut localize: Vec<String> = units
         .iter()
@@ -1135,6 +1161,29 @@ mod tests {
         // A named target is built from one module, even the machine's own.
         let named = Platform::new(Triple::parse("x86_64-pc-windows-msvc"));
         assert!(!ok(base, named, &Profile::None));
+        // PR19: `--lto thin` stays eligible with PGO on native executables and wasm32 modules.
+        let thin_native = BuildOptions {
+            optimization: OptLevel::O3,
+            lto: super::super::LtoMode::Thin,
+            ..BuildOptions::default()
+        };
+        let thin_wasm = BuildOptions {
+            target: Target::Wasm32,
+            emit: Emit::Wasm,
+            ..thin_native
+        };
+        for opts in [thin_native, thin_wasm] {
+            for profile in [
+                Profile::None,
+                Profile::Generate("profiles".into()),
+                Profile::Use("merged.profdata".into()),
+            ] {
+                assert!(
+                    thinlto_eligible(opts, host, &profile, Facts::default()),
+                    "{opts:?} {profile:?}"
+                );
+            }
+        }
     }
 
     #[test]
