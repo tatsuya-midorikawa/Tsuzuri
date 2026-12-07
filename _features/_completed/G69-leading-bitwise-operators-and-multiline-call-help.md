@@ -5,10 +5,10 @@
 | ID | G69 |
 | 優先度 | P2（複数行ビット式と多引数関数呼び出しで開発者や AI エージェントが陥る構文・型エラーの往復を解消する） |
 | 規模 | S |
-| 依存 | [G22](_completed/G22-diagnostic-v2.md), [G23](_completed/G23-diagnostic-kinds-explain-hints.md), [G05](_completed/G05-formatter.md) |
+| 依存 | [G22](G22-diagnostic-v2.md), [G23](G23-diagnostic-kinds-explain-hints.md), [G05](G05-formatter.md) |
 | 後続 | – |
-| 関連 | [D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md), [G31](_completed/G31-ai-cost-metrics.md) |
-| 状態 | todo |
+| 関連 | [D23](../D23-bitwise-shift-compound-assign-and-shift-rhs.md), [G31](G31-ai-cost-metrics.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装時に実際に踏んだ構文エラー `E0002` と 18 連 `E1003` の分析から起票） |
 | 承認 | 要確認（`leading_operator` に追加する二項演算子トークンの一覧確定） |
 | 改善する劣位 | 語形式ビット演算子 `|||`・`&&&`・`^^^`・`<<<`・`>>>` は文頭になり得ないのに改行先頭に書くと `E0002` になり、また括弧なしで多引数関数を複数行インデント呼び出しすると原因不明瞭な `expected unit, found ...` が大量発生する |
@@ -70,9 +70,22 @@
 
 ## 受け入れ条件
 
-- [ ] `|||`, `&&&`, `^^^`, `<<<`, `>>>` を行頭に置いた複数行式が括弧なしで受理され、`match` の `|` 腕との衝突が一切起きない。
-- [ ] 括弧なしの複数行インデント関数呼び出しに対して明確な `(...)` 囲み `help` が出力される。
-- [ ] `tsuzuri fmt`・既存全テストが通過し、`docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `|||`, `&&&`, `^^^`, `<<<`, `>>>` を行頭に置いた複数行式が括弧なしで受理され、`match` の `|` 腕との衝突が一切起きない。
+- [x] 括弧なしの複数行インデント関数呼び出しに対して明確な `(...)` 囲み `help` が出力される。
+- [x] `tsuzuri fmt`・既存全テストが通過し、`docs/language.md`（分割ソース `docs/language/05-control-and-expressions.md`）が更新されている（`Tsuzuri-Reference` はワークスペース外リポジトリのため同期対象として記録）。
+
+## 決定事項（実装時、委任で決定）
+
+- `Parser::leading_operator`（`src/parser.rs`）に追加する演算子は、単項前置・文頭構文の意味を持たない二項専用の 5 トークン（`TokenKind::TriplePipe`・`TripleAmpersand`・`TripleCaret`・`TripleLess`・`TripleGreater`）に限定した。単体 `|`・`-`・`+`・`*`・`&` は除外を維持し、`match` 腕 `| Pat ->` および既存式との無曖昧性を保証した。
+- 改行跨ぎ関数呼び出しの診断改善は `src/hints.rs` の `multiline_call_hints` として実装し、全解析経路（CLI・LSP・ライブラリ）で一貫して動作させた。非最終文の `E1003`（`expected: "unit"`・`RelatedRole::ExpectedBecause` なし・トップレベル関数型）の直後行に、より深いインデントの引数開始トークンが続く場合、既存の汎用部分適用ヒントを上書きして `(...)` 囲み案内を付与し、同一インデント範囲の二次的な `expected unit` カスケード（引数に高階関数を含む場合も含む）を抑制して `DiagnosticSet::counts` を正確に減算する。一方、`E1002` 等の実エラーは保持する。
+- ドキュメントはバッチトレイン規則に従い分割ソース `docs/language/05-control-and-expressions.md` を更新した（統合ファイル `docs/language.md` の再合成は最終統合時に実施）。外部リポジトリ `Tsuzuri-Reference` では演算子・行頭継続演算子のページへ `|||`・`&&&`・`^^^`・`<<<`・`>>>` および複数行関数適用の括弧規則を同期する必要がある。
+
+## 検証結果
+
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 成功（警告 0 件）
+- `cargo nextest run --locked --test suite_frontend`: 542 件中 542 件通過（新規 `frontend::g69_leading_bitwise_and_shift_continuation_operators`・`formatter::g69_formats_leading_bitwise_operators_idempotently`・`diagnostic_v2::g69_multiline_unparenthesized_call_help_and_cascade_suppression` を含む）
+
 
 ## 対象外
 

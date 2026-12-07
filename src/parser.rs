@@ -5074,7 +5074,8 @@ impl Parser<'_> {
     }
 
     /// Whether the token that starts a new line continues the expression before it:
-    /// `|>`, `>>`, `<<`, `||`, and `&&` cannot start a statement.
+    /// `|>`, `>>`, `<<`, `||`, `&&`, `|||`, `&&&`, `^^^`, `<<<`, and `>>>` cannot start a
+    /// statement (G69). Single `|` is intentionally excluded so `match`/`union` arms stay unambiguous.
     fn leading_operator(&self) -> bool {
         matches!(
             self.current().kind,
@@ -5083,6 +5084,11 @@ impl Parser<'_> {
                 | TokenKind::DoubleLess
                 | TokenKind::OrOr
                 | TokenKind::AndAnd
+                | TokenKind::TriplePipe
+                | TokenKind::TripleAmpersand
+                | TokenKind::TripleCaret
+                | TokenKind::TripleLess
+                | TokenKind::TripleGreater
         )
     }
 

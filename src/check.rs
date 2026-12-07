@@ -4993,9 +4993,11 @@ pub(crate) fn check_modules_with_capture(
         contracts,
         editor,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_modules_with_capture_std(
     modules: &[ModuleInput<'_>],
     semantic: Option<&mut semantic::SemanticIndex>,
@@ -5004,8 +5006,10 @@ pub(crate) fn check_modules_with_capture_std(
     contracts: contracts::ContractMode,
     editor: Option<&mut EditorCheck>,
     embedded_std_from: Option<usize>,
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
 ) -> Result<CheckedModule, DiagnosticSet> {
     let mut diagnostics = Diagnostics::new(0);
+    let mut multiline_candidates = Vec::new();
     match check_modules_collect(
         modules,
         &mut diagnostics,
@@ -5017,10 +5021,18 @@ pub(crate) fn check_modules_with_capture_std(
         editor,
         embedded_std_from,
         None,
+        source_inputs.is_some().then_some(&mut multiline_candidates),
     ) {
         Ok(module) => Ok(module),
         Err(error) => {
             diagnostics.push(error);
+            if let Some(inputs) = source_inputs {
+                crate::hints::apply_multiline_call_hints(
+                    &mut diagnostics,
+                    &multiline_candidates,
+                    inputs,
+                );
+            }
             Err(diagnostics.finish())
         }
     }
@@ -5071,6 +5083,7 @@ fn build_std_template_inner(
         None,
         None,
         Some(&mut slot),
+        None,
     )
     .ok()?;
     if !diagnostics.is_empty() {
@@ -5092,6 +5105,7 @@ fn check_modules_collect(
     editor: Option<&mut EditorCheck>,
     embedded_std_from: Option<usize>,
     std_template_out: Option<&mut Option<std_template::StdCheckedTemplate>>,
+    mut multiline_candidates: Option<&mut Vec<crate::hints::MultilineCallCandidate>>,
 ) -> Result<CheckedModule, Diagnostic> {
     let check_time = std_template_out
         .is_none()
@@ -7595,10 +7609,13 @@ fn check_modules_collect(
             if diagnostics.is_full() {
                 return ControlFlow::Break(());
             }
-            let Some((recovered, checked, checker)) = outcome.get() else {
+            let Some((recovered, checked, mut checker)) = outcome.get() else {
                 return ControlFlow::Continue(());
             };
             diagnostics.extend(recovered);
+            if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                candidates.extend(std::mem::take(&mut checker.multiline_candidates));
+            }
             match checked {
                 Ok(function) if !checker.poisoned => {
                     functions.push(function);
@@ -7689,6 +7706,9 @@ fn check_modules_collect(
             })
         })();
         diagnostics.extend(std::mem::take(&mut checker.recovered));
+        if let Some(candidates) = multiline_candidates.as_deref_mut() {
+            candidates.extend(std::mem::take(&mut checker.multiline_candidates));
+        }
         match checked {
             Ok(function) if !checker.poisoned => {
                 entry = Some(if std_remap.is_some() {
@@ -7718,10 +7738,13 @@ fn check_modules_collect(
             if diagnostics.is_full() {
                 break;
             }
-            if let Some((recovered, checked, checker)) =
+            if let Some((recovered, checked, mut checker)) =
                 body_ctx.check_one(std_id, &mut function_declarations[std_id])
             {
                 diagnostics.extend(recovered);
+                if let Some(candidates) = multiline_candidates.as_deref_mut() {
+                    candidates.extend(std::mem::take(&mut checker.multiline_candidates));
+                }
                 match checked {
                     Ok(f) if !checker.poisoned => combined.push((std_id, f, checker)),
                     Ok(f) => recovered_functions.push((std_id, f, checker)),
@@ -11196,6 +11219,9 @@ struct Checker<'a> {
     /// NC19: when `Some(class_id)`, the expected type passed into the next `expression` call is a
     /// soft operator hint for arithmetic class `class_id` (Specification §3.1).
     pub(super) soft_hint_class: Option<usize>,
+    /// G69: AST-exact sibling statement spans for non-final function-valued block statements that
+    /// failed `expected unit`.
+    multiline_candidates: Vec<crate::hints::MultilineCallCandidate>,
 }
 
 #[path = "check/checker_expr.rs"]
