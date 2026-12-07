@@ -6,6 +6,10 @@ import { join, resolve } from "node:path";
 
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const clang = process.env.TSUZURI_CLANG ?? "clang";
+const isWin = process.platform === "win32";
+const exeSuffix = isWin ? ".exe" : "";
+const mathLink = isWin ? [] : ["-lm"];
+const sanitizerFlags = isWin ? [] : ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"];
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-io-"));
 const probeRoot = mkdtempSync(join(tmpdir(), "tsuzuri-io-probe-"));
 const source = join(root, "Main.tz");
@@ -98,16 +102,31 @@ IO {
   const input = "hello\0\u65e5\u672c\ud83d\ude00\r\n";
   const expected = `Name: ${input.slice(0, -2)}\n`;
   for (const optimization of ["-O0", "-O3"]) {
-    const executable = join(root, `io${optimization}`);
+    const executable = join(root, `io${optimization}${exeSuffix}`);
     execute(compiler, ["build", source, optimization, "-o", executable]);
     const native = execute(executable, [], { input });
     assert.equal(native.stdout, expected);
     assert.equal(native.stderr, "note\n");
-    for (const [input, line] of [
-      ["", "<eof>"], ["\n", ""], ["\r\n", ""], ["tail", "tail"], ["tail\r", "tail\r"],
+    for (const [caseInput, line] of [
+      ["", "<eof>"], ["\n", ""], ["\r\n", ""], ["\r", "\r"], ["\r\r\n", "\r"],
+      ["tail", "tail"], ["tail\r", "tail\r"], ["a\rb\n", "a\rb"], ["a\r\rb\r\n", "a\r\rb"],
+      ["\0\n", "\0"], ["a\0b\0c\r\n", "a\0b\0c"], ["\0\r\0", "\0\r\0"],
+      ["a".repeat(1023) + "\n", "a".repeat(1023)],
+      ["a".repeat(1023) + "\r\n", "a".repeat(1023)],
+      ["b".repeat(1024) + "\n", "b".repeat(1024)],
+      ["b".repeat(1024) + "\r\n", "b".repeat(1024)],
+      ["b".repeat(1024) + "\r", "b".repeat(1024) + "\r"],
+      ["c".repeat(1025) + "\n", "c".repeat(1025)],
+      ["c".repeat(1025) + "\r\n", "c".repeat(1025)],
+      ["d".repeat(1026) + "\n", "d".repeat(1026)],
+      ["d".repeat(1026) + "\r\n", "d".repeat(1026)],
+      ["e".repeat(2048) + "\r\n", "e".repeat(2048)],
+      ["p".repeat(600) + "\0" + "q".repeat(600) + "\0\r\n", "p".repeat(600) + "\0" + "q".repeat(600) + "\0"],
       ["x".repeat(131_072) + "\u65e5\ud83d\ude00\n", "x".repeat(131_072) + "\u65e5\ud83d\ude00"],
+      ["m".repeat(1_048_577) + "\n", "m".repeat(1_048_577)],
+      ["m".repeat(1_048_577) + "\r\n", "m".repeat(1_048_577)],
     ]) {
-      assert.equal(execute(executable, [], { input }).stdout, `Name: ${line}\n`);
+      assert.equal(execute(executable, [], { input: caseInput }).stdout, `Name: ${line}\n`);
     }
     for (const extra of [[], ["--json"]]) {
       const cli = execute(compiler, ["run", source, optimization, ...extra], { input });
@@ -149,15 +168,18 @@ IO {
   writeFileSync(harness, '#include "io.h"\nint main(void) { return tsuzuri_main(); }\n');
   execute(compiler, ["build", source, "--emit", "header", "-o", header]);
   assert.match(readFileSync(header, "utf8"), /int32_t tsuzuri_main\(void\);/);
-  for (const optimization of ["-O0", "-O3"]) {
-    const object = join(root, `io${optimization}.o`);
-    const linked = join(root, `linked${optimization}`);
-    execute(compiler, ["build", source, "--emit", "object", optimization, "-o", object]);
-    execute(clang, [optimization, object, harness, "-lm", "-o", linked]);
-    assert.equal(execute(linked, [], { input }).stdout, expected);
+  if (!isWin) {
+    for (const optimization of ["-O0", "-O3"]) {
+      const object = join(root, `io${optimization}.o`);
+      const linked = join(root, `linked${optimization}${exeSuffix}`);
+      execute(compiler, ["build", source, "--emit", "object", optimization, "-o", object]);
+      execute(clang, [optimization, object, harness, ...mathLink, "-o", linked]);
+      assert.equal(execute(linked, [], { input }).stdout, expected);
+    }
   }
 
-  writeFileSync(harness, `#include <assert.h>
+  writeFileSync(harness, `#undef NDEBUG
+#include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,20 +222,149 @@ int main(void) {
   execute(compiler, ["build", source, "--emit", "llvm", "-o", irPath]);
   writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
   for (const optimization of ["-O0", "-O3"]) {
-    const tracked = join(root, `tracked${optimization}`);
-    execute(clang, [optimization, "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-Wno-override-module", irPath, "src/runtime/io.c", harness, "-lm", "-o", tracked]);
+    const tracked = join(root, `tracked${optimization}${exeSuffix}`);
+    execute(clang, [optimization, ...sanitizerFlags, "-Wno-override-module", irPath, "src/runtime/io.c", harness, ...mathLink, "-o", tracked]);
     assert.equal(execute(tracked, [], { input: input.repeat(256) }).stdout, expected.repeat(256));
   }
 
+  // PR32: verify allocation counts (0 for empty lines, 1 exact-sized for <= 1 KiB),
+  // stream-position preservation (fgetc sees the byte immediately after '\n'), embedded NULs,
+  // lone CR, 1 KiB boundaries, and > 1 MiB lines directly against src/runtime/io.c.
+  const runtimeCheckSrc = join(root, "pr32_readln.c");
+  writeFileSync(runtimeCheckSrc, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct tz_io_buffer {
+    unsigned char *data;
+    int64_t length;
+};
+int32_t tsuzuri_io_read_line(struct tz_io_buffer *output);
+
+static uint64_t live = 0;
+static uint64_t alloc_calls = 0;
+static int64_t last_alloc_size = -1;
+
+void *tsuzuri_alloc(int64_t size) {
+    assert(size >= 0);
+    uint64_t *slot = malloc((size_t)size + 16);
+    assert(slot != NULL);
+    slot[0] = (uint64_t)size;
+    slot[1] = UINT64_C(0x51a110ca7e);
+    live += (uint64_t)size;
+    alloc_calls++;
+    last_alloc_size = size;
+    return slot + 2;
+}
+
+void tsuzuri_free(void *pointer) {
+    if (!pointer) return;
+    uint64_t *slot = (uint64_t *)pointer - 2;
+    assert(slot[1] == UINT64_C(0x51a110ca7e) && live >= slot[0]);
+    live -= slot[0];
+    slot[1] = 0;
+    free(slot);
+}
+
+static void expect_line(const unsigned char *expected, int64_t expected_len, uint64_t expected_allocs, int64_t expected_alloc_size) {
+    struct tz_io_buffer out = { (unsigned char *)0x1, -1 };
+    alloc_calls = 0;
+    last_alloc_size = -1;
+    int32_t status = tsuzuri_io_read_line(&out);
+    assert(status == 0);
+    assert(out.length == expected_len);
+    if (expected_len == 0) {
+        assert(out.data == NULL);
+    } else {
+        assert(out.data != NULL);
+        assert(memcmp(out.data, expected, (size_t)expected_len) == 0);
+    }
+    assert(alloc_calls == expected_allocs);
+    if (expected_alloc_size >= 0) {
+        assert(last_alloc_size == expected_alloc_size);
+    }
+    tsuzuri_free(out.data);
+    assert(live == 0);
+}
+
+int main(void) {
+    unsigned char b1023[1023], b1024[1024], b1025[1025], b1026[1026];
+    memset(b1023, 'a', sizeof b1023);
+    memset(b1024, 'b', sizeof b1024);
+    memset(b1025, 'c', sizeof b1025);
+    memset(b1026, 'd', sizeof b1026);
+    const size_t huge_len = 1048577;
+    unsigned char *huge = malloc(huge_len);
+    assert(huge != NULL);
+    memset(huge, 'm', huge_len);
+    huge[0] = 0;
+    huge[500000] = 0;
+    huge[1048575] = '\\r';
+    huge[1048576] = 'z';
+
+    expect_line(NULL, 0, 0, -1);
+    expect_line(NULL, 0, 0, -1);
+    const unsigned char nul_line[] = { 'a', 0, '\\r', 'b', 0 };
+    expect_line(nul_line, 5, 1, 5);
+    expect_line(b1023, 1023, 1, 1023);
+    expect_line(b1024, 1024, 1, 1024);
+    expect_line(b1024, 1024, 1, 1024);
+    expect_line(b1025, 1025, 1, 1025);
+    expect_line(b1026, 1026, 1, 2048);
+    expect_line(huge, (int64_t)huge_len, 11, -1);
+    /* Stream-position check: fgetc must see the exact first byte after '\\n'. */
+    expect_line((const unsigned char *)"line1", 5, 1, 5);
+    assert(fgetc(stdin) == 'Z');
+    expect_line((const unsigned char *)"line2", 5, 1, 5);
+    /* Final line without trailing newline, keeping lone '\\r'. */
+    expect_line((const unsigned char *)"tail\\r", 5, 1, 5);
+    /* True EOF: status 1, zero allocations. */
+    struct tz_io_buffer eof_out = { (unsigned char *)0x1, -1 };
+    alloc_calls = 0;
+    assert(tsuzuri_io_read_line(&eof_out) == 1);
+    assert(eof_out.data == NULL && eof_out.length == 0 && alloc_calls == 0 && live == 0);
+    free(huge);
+    return 0;
+}
+`);
+  const hugePayload = Buffer.alloc(1_048_577, "m".charCodeAt(0));
+  hugePayload[0] = 0;
+  hugePayload[500_000] = 0;
+  hugePayload[1_048_575] = 0x0d;
+  hugePayload[1_048_576] = "z".charCodeAt(0);
+  const runtimeCheckInput = Buffer.concat([
+    Buffer.from("\n"),
+    Buffer.from("\r\n"),
+    Buffer.from([0x61, 0x00, 0x0d, 0x62, 0x00, 0x0d, 0x0a]),
+    Buffer.alloc(1023, "a"), Buffer.from("\n"),
+    Buffer.alloc(1024, "b"), Buffer.from("\r\n"),
+    Buffer.alloc(1024, "b"), Buffer.from("\n"),
+    Buffer.alloc(1025, "c"), Buffer.from("\n"),
+    Buffer.alloc(1026, "d"), Buffer.from("\r\n"),
+    hugePayload, Buffer.from("\r\n"),
+    Buffer.from("line1\nZline2\ntail\r"),
+  ]);
+  for (const optimization of ["-O0", "-O3"]) {
+    const checkExe = join(root, `pr32_readln${optimization}${exeSuffix}`);
+    execute(clang, ["-std=c11", optimization, ...sanitizerFlags, "src/runtime/io.c", runtimeCheckSrc, ...mathLink, "-o", checkExe]);
+    execute(checkExe, [], { input: runtimeCheckInput });
+  }
+  console.log("IO: PR32 readln runtime allocation counts, stream position, NUL/CR/1KiB/>1MiB boundaries passed");
+
   writeFileSync(source, `IO {
-    for _index in [0, 1, 2, 3, 4] do {
+    for _index in [0, 1, 2, 3, 4, 5, 6, 7, 8] do {
         let! line = IO.readln ()
         do! IO.writeln (Maybe.default_value "<eof>" line)
     }
 }
 `);
+  const multiInput = "first\r\n\n\r\na\0b\rc\n" + "x".repeat(1024) + "\r\n" + "y".repeat(1025) + "\ntail-no-nl";
+  const multiExpected = "first\n\n\na\0b\rc\n" + "x".repeat(1024) + "\n" + "y".repeat(1025) + "\ntail-no-nl\n<eof>\n<eof>\n";
   for (const optimization of ["-O0", "-O3"]) {
-    assert.equal(execute(compiler, ["run", source, optimization], { input: "first\r\n\nlast" }).stdout, "first\n\nlast\n<eof>\n<eof>\n");
+    assert.equal(execute(compiler, ["run", source, optimization], { input: multiInput }).stdout, multiExpected);
   }
 
   // Every try_ writer: an isolated surrogate is InvalidEncoding and writes nothing, a write to a
@@ -253,7 +404,7 @@ IO {
 `);
   const reports = (read, stdout) => `${read}\nencoding\n${stdout}\nencoding\n${stdout}\nencoding\nerr:written\nencoding\nerrln\nwritten\n`;
   for (const optimization of ["-O0", "-O3"]) {
-    const executable = join(root, `errors${optimization}`);
+    const executable = join(root, `errors${optimization}${exeSuffix}`);
     execute(compiler, ["build", source, optimization, "-o", executable]);
     for (const bytes of [Buffer.from([0x80, 10]), Buffer.from([0xc0, 0xaf, 10]), Buffer.from([0xed, 0xa0, 0x80, 10]), Buffer.from([0xf0, 0x90])]) {
       const result = execute(executable, [], { input: bytes });
@@ -358,7 +509,7 @@ IO {
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
-      const executable = join(root, `trap-${name}${optimization}`);
+      const executable = join(root, `trap-${name}${optimization}${exeSuffix}`);
       execute(compiler, ["build", source, optimization, "-o", executable]);
       const native = execute(executable, [], {}, false);
       assert.notEqual(native.status, 0, name);
@@ -392,7 +543,7 @@ IO {
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
-      const executable = join(root, `closed-${name}${optimization}`);
+      const executable = join(root, `closed-${name}${optimization}${exeSuffix}`);
       execute(compiler, ["build", source, optimization, "-o", executable]);
       const open = execute(executable, [], {}, false);
       assert.equal(open.status, 0, `${name} open stdout`);
@@ -631,7 +782,7 @@ do! IO.writeln (Helpers.functions())
   for (const [name, text, successOutput, eofOutput] of implicitCases) {
     writeFileSync(source, text);
     for (const optimization of ["-O0", "-O3"]) {
-      const executable = join(root, `implicit-${name}${optimization}`);
+      const executable = join(root, `implicit-${name}${optimization}${exeSuffix}`);
       execute(compiler, ["build", source, optimization, "-o", executable]);
       assert.equal(execute(executable, [], { input: "hello\n" }).stdout, successOutput, name);
       assert.equal(execute(executable, [], { input: "" }).stdout, eofOutput, `${name} EOF`);
@@ -654,8 +805,8 @@ do! IO.writeln (Helpers.functions())
       if (name === "drop") {
         execute(compiler, ["build", source, "--emit", "llvm", "-o", irPath]);
         writeFileSync(irPath, readFileSync(irPath, "utf8").replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc"));
-        const tracked = join(root, `implicit-tracked${optimization}`);
-        execute(clang, [optimization, "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-Wno-override-module", irPath, "src/runtime/io.c", harness, "-lm", "-o", tracked]);
+        const tracked = join(root, `implicit-tracked${optimization}${exeSuffix}`);
+        execute(clang, [optimization, ...sanitizerFlags, "-Wno-override-module", irPath, "src/runtime/io.c", harness, ...mathLink, "-o", tracked]);
         execute(tracked, [], { input: "hello\n".repeat(256) });
         execute(tracked, [], { input: "" });
       }

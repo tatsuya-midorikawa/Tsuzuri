@@ -1,3 +1,13 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,6 +18,9 @@
 #include <io.h>
 #include <stdlib.h>
 #define TZ_IO_API
+#define TZ_IO_LOCK(stream) _lock_file(stream)
+#define TZ_IO_UNLOCK(stream) _unlock_file(stream)
+#define TZ_IO_GETC(stream) _getc_nolock(stream)
 static void __cdecl tz_io_quiet(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned int line, uintptr_t reserved) {
     (void)expr;
     (void)func;
@@ -20,6 +33,9 @@ _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_
 #include <fcntl.h>
 #include <unistd.h>
 #define TZ_IO_API __attribute__((weak, visibility("hidden")))
+#define TZ_IO_LOCK(stream) flockfile(stream)
+#define TZ_IO_UNLOCK(stream) funlockfile(stream)
+#define TZ_IO_GETC(stream) getc_unlocked(stream)
 #endif
 
 /* W08: whether the standard stream `fd` does not exist, asked only after a read or write on it failed. */
@@ -75,45 +91,81 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
 #if defined(_WIN32)
     if (_setmode(0, _O_BINARY) == -1) return tz_io_absent(0) ? 3 : 2;
 #endif
-    int64_t capacity = 0;
+    /* PR32: lock stdin once per line and stage up to 1 KiB (plus a possible CR before LF) on the
+     * stack so lines <= 1 KiB take one exact-sized tsuzuri_alloc and empty lines take none. */
+    unsigned char stack_buf[1025];
+    unsigned char *buf = stack_buf;
+    int64_t length = 0;
+    int64_t capacity = (int64_t)(sizeof stack_buf);
+    int on_heap = 0;
+    int read_error = 0;
+    int32_t status = 0;
+
+    TZ_IO_LOCK(stdin);
+    errno = 0;
     for (;;) {
-        errno = 0;
-        int value = fgetc(stdin);
+        int value = TZ_IO_GETC(stdin);
         if (value == EOF) {
             if (ferror(stdin)) {
                 if (errno == EINTR) {
                     clearerr(stdin);
+                    errno = 0;
                     continue;
                 }
-                tsuzuri_free(output->data);
-                output->data = NULL;
-                output->length = 0;
-                return tz_io_absent(0) ? 3 : 2;
+                read_error = 1;
+                break;
             }
-            return output->length == 0 ? 1 : 0;
+            status = length == 0 ? 1 : 0;
+            break;
         }
         if (value == '\n') {
-            if (output->length > 0 && output->data[output->length - 1] == '\r') {
-                output->length--;
+            if (length > 0 && buf[length - 1] == '\r') {
+                length--;
             }
-            return 0;
+            break;
         }
-        if (output->length == capacity) {
-            if (capacity > INT64_MAX / 2) {
-                tsuzuri_free(output->data);
-                output->data = NULL;
-                output->length = 0;
-                return 2;
+        if (length == capacity) {
+            if (on_heap && capacity > INT64_MAX / 2) {
+                status = 2;
+                break;
             }
-            int64_t next_capacity = capacity == 0 ? 256 : capacity * 2;
+            int64_t next_capacity = on_heap ? capacity * 2 : 2048;
+            TZ_IO_UNLOCK(stdin);
             unsigned char *next = tsuzuri_alloc(next_capacity);
-            if (output->length > 0) memcpy(next, output->data, (size_t)output->length);
-            tsuzuri_free(output->data);
-            output->data = next;
+            memcpy(next, buf, (size_t)length);
+            if (on_heap) tsuzuri_free(buf);
+            buf = next;
             capacity = next_capacity;
+            on_heap = 1;
+            TZ_IO_LOCK(stdin);
+            errno = 0;
         }
-        output->data[output->length++] = (unsigned char)value;
+        buf[length++] = (unsigned char)value;
     }
+    TZ_IO_UNLOCK(stdin);
+
+    if (read_error) {
+        if (on_heap) tsuzuri_free(buf);
+        return tz_io_absent(0) ? 3 : 2;
+    }
+    if (status != 0) {
+        if (on_heap) tsuzuri_free(buf);
+        return status;
+    }
+    if (length == 0) {
+        if (on_heap) tsuzuri_free(buf);
+        return 0;
+    }
+    if (on_heap) {
+        output->data = buf;
+        output->length = length;
+        return 0;
+    }
+    unsigned char *result = tsuzuri_alloc(length);
+    memcpy(result, stack_buf, (size_t)length);
+    output->data = result;
+    output->length = length;
+    return 0;
 }
 
 static int32_t tz_io_read_line_now(struct tz_io_buffer *output) {
