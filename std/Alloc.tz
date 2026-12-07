@@ -8,9 +8,9 @@ record Stats { allocs: i64, reallocs: i64, frees: i64, bytes: i64 }
 /// ```tsuzuri test
 /// test "a new array is one block" =
 ///     let start = Alloc.snapshot ()
-///     let values = new [i64](4, \i -> i)
+///     let values = new [i64](256, \i -> i)
 ///     let used = Alloc.since start
-///     Test.is_true (used.allocs == 1 && used.bytes == 32 && values.length == 4)
+///     Test.is_true (used.allocs == 1 && used.bytes == 2048 && values.length == 256)
 /// ```
 def snapshot :: unit -> Stats
 fn snapshot _unit =

@@ -560,7 +560,11 @@ fn optimized(ir: &str, wasm: bool, arguments: &[&str], name: &str) -> String {
             if reader {
                 format!(
                     "{}\n",
-                    line.replacen(") nounwind", ") nounwind noinline", 1)
+                    line.replacen("define internal ", "define ", 1).replacen(
+                        ") nounwind",
+                        ") nounwind noinline",
+                        1
+                    )
                 )
             } else {
                 format!("{line}\n")
