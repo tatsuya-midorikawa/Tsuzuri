@@ -513,3 +513,122 @@ fn mask_bits_and_reductions_lower_to_one_operation() {
         "E1005"
     );
 }
+
+/// Whether `body` adds the lanes of `%arg0` in one chain from lane 0 upward: `((v0 + v1) + v2) + ...`.
+fn adds_lanes_in_order(body: &str, ty: &str, scalar: &str, opcode: &str, lanes: u16) -> bool {
+    let (mut total, mut next, mut lane) = (None, None, 0);
+    for (value, operation) in body
+        .lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+    {
+        if let Some(index) = operation.strip_prefix(&format!("extractelement {ty} %arg0, i32 ")) {
+            if index != lane.to_string() {
+                return false;
+            }
+            lane += 1;
+            if total.is_none() {
+                total = Some(value);
+            } else if next.replace(value).is_some() {
+                return false;
+            }
+        } else if let (Some(operands), Some(left), Some(right)) = (
+            operation.strip_prefix(&format!("{opcode} {scalar} ")),
+            total,
+            next.take(),
+        ) {
+            if operands != format!("{left}, {right}") {
+                return false;
+            }
+            total = Some(value);
+        } else {
+            return false;
+        }
+    }
+    lane == lanes && next.is_none()
+}
+
+#[test]
+fn integer_lane_sums_of_8_lanes_or_more_reduce_once_on_native_targets() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+
+    // PR22: an integer vector of 8 lanes or more sums in one `@llvm.vector.reduce.add` natively, which signed and
+    // unsigned vectors of a shape share. Floats, integer vectors of 2 or 4 lanes and every vector on WebAssembly add
+    // the lanes in one chain from lane 0 upward. The rows are the vector, its lane type, lanes and LLVM lane type.
+    let vectors = [
+        ("i8x16", "i8", 16, "i8"),
+        ("i8ux16", "ubyte", 16, "i8"),
+        ("i8x32", "i8", 32, "i8"),
+        ("i8ux32", "ubyte", 32, "i8"),
+        ("i16x8", "i16", 8, "i16"),
+        ("i16ux8", "i16u", 8, "i16"),
+        ("i16x16", "i16", 16, "i16"),
+        ("i16ux16", "i16u", 16, "i16"),
+        ("i32x4", "i32", 4, "i32"),
+        ("i32ux4", "i32u", 4, "i32"),
+        ("i32x8", "i32", 8, "i32"),
+        ("i32ux8", "i32u", 8, "i32"),
+        ("i64x2", "i64", 2, "i64"),
+        ("i64ux2", "i64u", 2, "i64"),
+        ("i64x4", "i64", 4, "i64"),
+        ("i64ux4", "i64u", 4, "i64"),
+        ("f32x4", "f32", 4, "float"),
+        ("f32x8", "f32", 8, "float"),
+        ("f64x2", "f64", 2, "double"),
+        ("f64x4", "f64", 4, "double"),
+    ];
+    let mut source = String::new();
+    for (vector, lane, ..) in vectors {
+        source.push_str(&format!(
+            "def total_{vector} :: {vector} -> {lane}\nfn total_{vector} values = Simd.sum_lanes values\n"
+        ));
+    }
+    source.push('0');
+    let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+    for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
+        let ir = llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap()
+        );
+        for (vector, _, lanes, scalar) in vectors {
+            let ty = format!("<{lanes} x {scalar}>");
+            let body = function_body(&ir, &format!("@tz.builtin.Simd.sum_lanes.{vector}"));
+            let reduction = format!("@llvm.vector.reduce.add.v{lanes}{scalar}");
+            let declaration = format!("declare {scalar} {reduction}({ty})");
+            let integer = scalar.starts_with('i');
+            if integer && lanes >= 8 && !wasm {
+                assert!(
+                    body.contains(&format!("call {scalar} {reduction}({ty} %arg0)"))
+                        && !body.contains("extractelement"),
+                    "{body}"
+                );
+                assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+            } else {
+                let opcode = if integer { "add" } else { "fadd" };
+                assert!(
+                    adds_lanes_in_order(body, &ty, scalar, opcode, lanes),
+                    "{body}"
+                );
+                assert!(!integer || !ir.contains(&declaration), "{declaration}");
+            }
+        }
+    }
+    // The check rejects a tree, which adds the same lanes in another order.
+    let tree = "  %v0 = extractelement <4 x float> %arg0, i32 0\n  %v1 = extractelement <4 x float> %arg0, i32 1\n  %v2 = fadd float %v0, %v1\n  %v3 = extractelement <4 x float> %arg0, i32 2\n  %v4 = extractelement <4 x float> %arg0, i32 3\n  %v5 = fadd float %v3, %v4\n  %v6 = fadd float %v2, %v5\n";
+    assert!(!adds_lanes_in_order(
+        tree,
+        "<4 x float>",
+        "float",
+        "fadd",
+        4
+    ));
+}

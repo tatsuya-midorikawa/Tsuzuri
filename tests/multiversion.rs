@@ -176,6 +176,12 @@ fn cpu_versions_drop_debug_information_and_keep_trap_sites() {
         !avx2.contains("!dbg") && !avx2.contains("llvm.dbg."),
         "{avx2}"
     );
+    // PR22 lowers the 256-bit integer `Simd.sum_lanes` (versioned with `scale`) to an intrinsic call,
+    // which is not an ABI boundary for the `@cpu` versions.
+    assert!(
+        ir.contains("call i32 @llvm.vector.reduce.add.v8i32("),
+        "{ir}"
+    );
     // The stub has a subprogram of its own and locates its calls in it.
     let stub = definition(&ir, "@tz.fn.Main.scale");
     assert_ne!(subprogram(stub), subprogram(portable));
