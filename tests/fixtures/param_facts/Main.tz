@@ -174,3 +174,103 @@ fn trap_discarded =
 
 export def trap_loop :: unit
 fn trap_loop = while true do assert false
+
+// PR16: the storage of a borrowed record and the buffers of its arrays that only element writes
+// change get scopes of their own, beside the input and output slices.
+record CodecState { tab: [i16u], freqs1: [i32u], freqs2: [i32u] }
+
+def new_codec :: own i64 -> CodecState
+fn new_codec seed =
+    CodecState { tab: new [i16u](256, \index -> (index + seed) as i16u), freqs1: new [i32u](256, \_index -> 0i32u), freqs2: new [i32u](256, \_index -> 0i32u) }
+
+def codec_sum :: own i64 -> ref [ubyte] -> ref CodecState -> i64
+fn codec_sum written out st =
+    let mut sum = written
+    for index in 0i64 ..= (out.length - 1) do sum = sum * 31 + (out[index] as i64)
+    for index in 0i64 ..= 255 do sum = sum * 7 + (st.tab[index] as i64) + (st.freqs1[index] as i64) * 3 + (st.freqs2[index] as i64) * 5
+    sum
+
+def encode_chunk :: ref [ubyte] -> ref mut [ubyte..] -> ref mut CodecState -> i64
+fn encode_chunk input out st =
+    let mut written = 0i64
+    for index in 0i64 ..= (input.length - 1) do
+        let byte = input[index]
+        let slot = (byte as i64) & 255
+        let previous = st.tab[slot]
+        Array.write slot (previous + 1i16u) st.tab
+        st.freqs1[slot] = st.freqs1[slot] + 1i32u
+        st.freqs2[(previous as i64) & 255] = st.freqs2[(previous as i64) & 255] + 1i32u
+        Array.write written (byte ^ (previous as ubyte)) out
+        written = written + 1
+    written
+
+export def record_fields :: own i64 -> i64
+fn record_fields count =
+    let input = new [ubyte](count, \index -> (index * 7) as ubyte)
+    let mut out = new [ubyte](count, \_index -> 0i8u)
+    let mut st = new_codec 3
+    let written = encode_chunk (ref input) (ref mut out) (ref mut st)
+    codec_sum written (ref out) (ref st)
+
+// The array of a field is replaced in the middle of the loop: the old and the new buffer must not
+// share a scope (the old one is freed).
+def replace_midway :: ref [ubyte] -> ref mut [ubyte..] -> ref mut CodecState -> i64
+fn replace_midway input out st =
+    let mut total = 0i64
+    for index in 0i64 ..= (input.length - 1) do
+        let slot = (input[index] as i64) & 255
+        st.tab[slot] = st.tab[slot] + 1i16u
+        if index == input.length / 2 then st.tab = new [i16u](256, \position -> (position * 3) as i16u)
+        st.freqs1[slot] = st.freqs1[slot] + (st.tab[slot] as i32u)
+        Array.write index (st.tab[slot] as ubyte) out
+        total = total + (st.tab[slot] as i64)
+    total
+
+export def replaced_field :: own i64 -> i64
+fn replaced_field count =
+    let input = new [ubyte](count, \index -> (index * 5 + 1) as ubyte)
+    let mut out = new [ubyte](count, \_index -> 0i8u)
+    let mut st = new_codec 1
+    let total = replace_midway (ref input) (ref mut out) (ref mut st)
+    codec_sum total (ref out) (ref st)
+
+// A callee that gets the record may replace any of its arrays.
+def regrow :: ref mut CodecState -> unit
+fn regrow st = st.freqs2 = new [i32u](256, \position -> position as i32u)
+
+def lend_midway :: ref [ubyte] -> ref mut [ubyte..] -> ref mut CodecState -> i64
+fn lend_midway input out st =
+    let mut total = 0i64
+    for index in 0i64 ..= (input.length - 1) do
+        let slot = (input[index] as i64) & 255
+        st.freqs2[slot] = st.freqs2[slot] + 1i32u
+        if index == 3 then regrow (ref mut st)
+        Array.write index (st.freqs2[slot] as ubyte) out
+        total = total + (st.freqs2[slot] as i64)
+    total
+
+export def lent_record :: own i64 -> i64
+fn lent_record count =
+    let input = new [ubyte](count, \index -> (index * 11) as ubyte)
+    let mut out = new [ubyte](count, \_index -> 0i8u)
+    let mut st = new_codec 2
+    let total = lend_midway (ref input) (ref mut out) (ref mut st)
+    codec_sum total (ref out) (ref st)
+
+// A shared record beside an exclusive output.
+def score :: ref [ubyte] -> ref mut [ubyte..] -> ref CodecState -> i64
+fn score input out st =
+    let mut total = 0i64
+    for index in 0i64 ..= (input.length - 1) do
+        let value = st.tab[(input[index] as i64) & 255]
+        Array.write index (value as ubyte) out
+        total = total + (value as i64)
+    total
+
+export def shared_record :: own i64 -> i64
+fn shared_record count =
+    let input = new [ubyte](count, \index -> (index * 13) as ubyte)
+    let mut out = new [ubyte](count, \_index -> 0i8u)
+    let st = new_codec 9
+    let total = score (ref input) (ref mut out) (ref st)
+    codec_sum total (ref out) (ref st)

@@ -489,6 +489,49 @@ function fieldTable(count) {
   return slots.reduce((sum, value) => BigInt.asIntN(64, sum + value), 0n);
 }
 
+// PR16 (param_facts): the codec exports of the fixture, with the wrapping of their integer types.
+function codecReference(kind, count) {
+  const [seed, multiplier, offset] = { record: [3, 7, 0], replaced: [1, 5, 1], lent: [2, 11, 0], shared: [9, 13, 0] }[kind];
+  const n = Number(count);
+  const input = Array.from({ length: n }, (_, index) => (index * multiplier + offset) & 255);
+  const out = new Array(n).fill(0);
+  let tab = Array.from({ length: 256 }, (_, index) => (index + seed) & 0xFFFF);
+  const freqs1 = new Array(256).fill(0);
+  let freqs2 = new Array(256).fill(0);
+  let result = 0n;
+  for (let index = 0; index < n; index++) {
+    const slot = input[index];
+    if (kind === "record") {
+      const previous = tab[slot];
+      tab[slot] = (previous + 1) & 0xFFFF;
+      freqs1[slot] = (freqs1[slot] + 1) >>> 0;
+      freqs2[previous & 255] = (freqs2[previous & 255] + 1) >>> 0;
+      out[index] = input[index] ^ (previous & 255);
+      result += 1n;
+    } else if (kind === "replaced") {
+      tab[slot] = (tab[slot] + 1) & 0xFFFF;
+      if (index === Math.floor(n / 2)) tab = Array.from({ length: 256 }, (_, position) => (position * 3) & 0xFFFF);
+      freqs1[slot] = (freqs1[slot] + tab[slot]) >>> 0;
+      out[index] = tab[slot] & 255;
+      result += BigInt(tab[slot]);
+    } else if (kind === "lent") {
+      freqs2[slot] = (freqs2[slot] + 1) >>> 0;
+      if (index === 3) freqs2 = Array.from({ length: 256 }, (_, position) => position);
+      out[index] = freqs2[slot] & 255;
+      result += BigInt(freqs2[slot]);
+    } else {
+      out[index] = tab[slot] & 255;
+      result += BigInt(tab[slot]);
+    }
+  }
+  let sum = result;
+  for (const byte of out) sum = BigInt.asIntN(64, sum * 31n + BigInt(byte));
+  for (let index = 0; index < 256; index++) {
+    sum = BigInt.asIntN(64, sum * 7n + BigInt(tab[index]) + BigInt(freqs1[index]) * 3n + BigInt(freqs2[index]) * 5n);
+  }
+  return sum;
+}
+
 const suites = {
   range_forms: {
     cases: (() => {
@@ -974,6 +1017,8 @@ const suites = {
       ]),
       ...[0n, 1n, 2n, 17n, 1000n].map(count => ["buffer_loop", [count], count + 3n * count * (count - 1n) / 2n]),
       ["overlapping_slices", [], 23n], ["disjoint_siblings", [], 4534n], ["byte_buffer", [], 255n],
+      ...[0n, 1n, 2n, 5n, 17n, 1000n].flatMap(count => [["record_fields", "record"], ["replaced_field", "replaced"],
+        ["lent_record", "lent"], ["shared_record", "shared"]].map(([name, kind]) => [name, [count], codecReference(kind, count)])),
     ],
     inspect(ir) {
       assert.match(ir, /!alias\.scope !\d+/);
@@ -989,6 +1034,13 @@ const suites = {
       assert.doesNotMatch(body("first_pair"), /!noalias|!alias\.scope/);
       assert.doesNotMatch(body("copy_byte"), /!tbaa/);
       assert.doesNotMatch(body("read_mixed"), /!tbaa/);
+      // PR16: the slices, the record's storage and each array that stays have scopes; the replaced `tab` and the
+      // arrays of a lent record have none.
+      const scopes = name => (body(name).match(/noalias\.scope\.decl/g) ?? []).length;
+      assert.equal(scopes("encode_chunk"), 6);
+      assert.equal(scopes("replace_midway"), 4);
+      assert.equal(scopes("lend_midway"), 3);
+      assert.equal(scopes("score"), 4);
     },
   },
   higher_kinds: {

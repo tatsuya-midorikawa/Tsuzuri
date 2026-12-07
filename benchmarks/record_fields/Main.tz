@@ -1,0 +1,96 @@
+// PR16: kernels that keep their tables in the arrays of a `ref mut` record and write a slice.
+// `tokens` is the kernel of the ticket: a table of the last value of each byte, two frequency
+// tables and one output byte per input byte. `filter_up` is the "up" filter of PNG with the row
+// above in the record. `quantize` scales each byte by the factor of the current level, which an
+// array of the record holds, and counts the symbols. `columns` writes the deltas of a column of
+// time stamps and the notional values of three more columns into two columns of the record, the
+// shape of a columnar serializer.
+record Codec { tab: [i16u], freqs1: [i32u], freqs2: [i32u], previous: [ubyte], scales: [i32u], level: i64 }
+
+def tokens :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Codec -> i64
+fn tokens input out st =
+    assert (st.tab.length >= 256 && st.freqs1.length >= 256 && st.freqs2.length >= 256)
+    assert (out.length == input.length)
+    let mut written = 0
+    for index in 0 ..< input.length do
+        let byte = input[index]
+        let slot = byte as i64
+        let previous = st.tab[slot]
+        st.tab[slot] = previous + 1i16u
+        st.freqs1[slot] = st.freqs1[slot] + 1i32u
+        st.freqs2[(previous as i64) & 255] = st.freqs2[(previous as i64) & 255] + 1i32u
+        out[index] = byte ^ (previous as ubyte)
+        written = written + 1
+    written
+
+def filter_up :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Codec -> unit
+fn filter_up row out st =
+    assert (st.previous.length == row.length && out.length == row.length)
+    for index in 0 ..< row.length do
+        out[index] = row[index] - st.previous[index]
+        st.previous[index] = row[index]
+
+def quantize :: ref [ubyte] -> ref mut [ubyte..] -> ref mut Codec -> unit
+fn quantize input out st =
+    assert (out.length == input.length && st.freqs1.length >= 256)
+    for index in 0 ..< input.length do
+        let symbol = (((input[index] as i32u) * st.scales[st.level]) >>> 8) as ubyte
+        st.freqs1[symbol as i64] = st.freqs1[symbol as i64] + 1i32u
+        out[index] = symbol
+
+record Batch { times: [i64], prices: [i32], sizes: [i32], fees: [i32], deltas: [i64], notional: [i64] }
+
+def columns :: ref mut Batch -> unit
+fn columns st =
+    let n = st.times.length
+    assert (st.prices.length == n && st.sizes.length == n && st.fees.length == n && st.deltas.length == n && st.notional.length == n)
+    for i in 1 ..< n do
+        st.deltas[i] = st.times[i] - st.times[i - 1]
+        st.notional[i] = (st.prices[i] as i64) * (st.sizes[i] as i64) - (st.fees[i] as i64)
+
+def codec :: i64 -> Codec
+fn codec width =
+    Codec { tab: new [i16u](256, \_ -> 0i16u), freqs1: new [i32u](256, \_ -> 0i32u), freqs2: new [i32u](256, \_ -> 0i32u),
+            previous: new [ubyte](width, \_ -> 0i8u), scales: new [i32u](4, \i -> (i as i32u + 1i32u) * 77i32u), level: 2 }
+
+def sum :: ref [ubyte] -> ref Codec -> i64
+fn sum out st =
+    let mut total = 0
+    for index in 0 ..< out.length do total = total * 31 + (out[index] as i64)
+    for index in 0 ..< 256 do total = total * 7 + (st.tab[index] as i64) + (st.freqs1[index] as i64) + (st.freqs2[index] as i64)
+    total
+
+export def run_tokens :: ref [ubyte] -> i64
+fn run_tokens data =
+    let mut out = new [ubyte](data.length, \_ -> 0i8u)
+    let mut st = codec 1
+    let written = tokens data (ref mut out) (ref mut st)
+    written + sum (ref out) (ref st)
+
+export def run_filter :: ref [ubyte] -> i64 -> i64
+fn run_filter data width =
+    let mut out = new [ubyte](data.length, \_ -> 0i8u)
+    let mut st = codec width
+    for row in 0 ..< data.length / width do
+        filter_up (ref data[row * width ..< (row + 1) * width]) (ref mut out[row * width ..< (row + 1) * width]) (ref mut st)
+    sum (ref out) (ref st)
+
+export def run_quantize :: ref [ubyte] -> i64
+fn run_quantize data =
+    let mut out = new [ubyte](data.length, \_ -> 0i8u)
+    let mut st = codec 1
+    quantize data (ref mut out) (ref mut st)
+    sum (ref out) (ref st)
+
+/// `columns` `rounds` times over one batch built from `data`, so that a measurement can subtract
+/// the building.
+export def run_columns :: ref [ubyte] -> i64 -> i64
+fn run_columns data rounds =
+    let n = data.length
+    let mut st = Batch { times: new [i64](n, \i -> i * 3 + (data[i] as i64)), prices: new [i32](n, \i -> data[i] as i32 + 100i32),
+                         sizes: new [i32](n, \i -> (data[i] as i32) & 15i32), fees: new [i32](n, \i -> (data[i] as i32) & 3i32),
+                         deltas: new [i64](n, \_ -> 0), notional: new [i64](n, \_ -> 0) }
+    for _round in 0 ..< rounds do columns (ref mut st)
+    let mut total = 0
+    for i in 0 ..< n do total = total * 31 + st.deltas[i] + st.notional[i]
+    total
