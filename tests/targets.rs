@@ -114,9 +114,8 @@ fn native_ir_follows_the_target_it_is_emitted_for() {
             triple.name()
         );
         // `@cpu` functions get the versions that `src/runtime/cpu.c` detects on the target: SSE4.2
-        // and AVX2 with CPUID on x86-64 off Windows, SVE with the auxiliary vector on a Linux kernel.
+        // and AVX2 with CPUID on x86-64 (Linux and Windows, F21), SVE with the auxiliary vector on a Linux kernel.
         let expected: &[&str] = match (triple.arch(), triple.os()) {
-            (Arch::X86_64, Os::Windows) => &[],
             (Arch::X86_64, _) => &["sse4.2", "avx2"],
             (Arch::Aarch64, Os::Linux) => &["sve"],
             _ => &[],

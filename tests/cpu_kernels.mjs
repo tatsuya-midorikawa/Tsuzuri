@@ -166,8 +166,8 @@ ${types.map(([name, bits, signed]) => `    for (int pattern = 0; pattern < 5; ++
 
   // The runtime's own checks of every kernel and level against scalar references.
   for (const optimization of ["-O0", "-O3"]) {
-    const binary = join(work, `cpu_runtime${optimization}`);
-    execute(clang, ["-std=c11", optimization, "-pthread", "tests/cpu_runtime.c", "-o", binary]);
+    const binary = join(work, `cpu_runtime${optimization}${process.platform === "win32" ? ".exe" : ""}`);
+    execute(clang, ["-std=c11", optimization, ...(process.platform === "win32" ? [] : ["-pthread"]), "tests/cpu_runtime.c", "-o", binary]);
     assert.match(execute(binary, []).stdout, /^features=\d+ variant=\d+\n$/);
   }
 

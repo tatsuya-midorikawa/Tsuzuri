@@ -22,7 +22,7 @@
 #error "Tsuzuri CPU runtime requires Clang vector builtins"
 #endif
 
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(_WIN32)
+#if defined(__x86_64__) || defined(__i386__)
 #define TZ_CPU_X86 1
 #include <cpuid.h>
 #else
@@ -58,12 +58,22 @@ unsigned long getauxval(unsigned long type);
 #define TZ_CPU_HAS_SVE (UINT64_C(1) << 16)
 #define TZ_CPU_HAS_SVE2 (UINT64_C(1) << 17)
 
-/* AVX-512 is F, BW, CD, DQ, and VL (x86-64-v4) with the opmask and ZMM state enabled by the OS.
-   Level 2 (AVX2) also requires FMA3 (CPUID.01H:ECX bit 12) so @cpu ["avx2" | "avx512"] clones can
-   lower Math.fma to hardware vfmadd* instructions (NC13 Phase 1). */
-static uint64_t tz_cpu_decode(unsigned features, unsigned extended, uint64_t xcr0) {
-    uint64_t result = (features & (1u << 20)) ? TZ_CPU_HAS_SSE42 : 0;
-    if ((features & (1u << 12)) && (features & (1u << 27)) && (features & (1u << 28)) && (xcr0 & 6) == 6 && (extended & (1u << 5))) {
+/* Strict CPUID + XCR0 feature bit decoding for x86-64 levels (F08, NC13 Phase 1, F21):
+   - Level 1 (sse4.2): CPUID.01H:ECX SSE4.2 (bit 20) and POPCNT (bit 23).
+   - Level 2 (avx2, x86-64-v3): Level 1 plus FMA3 (01H:ECX bit 12), OSXSAVE (bit 27), AVX (bit 28),
+     XCR0 XMM+YMM (0x6), CPUID.07H:EBX BMI1 (bit 3), AVX2 (bit 5), BMI2 (bit 8), and
+     CPUID.80000001H:ECX LZCNT (bit 5).
+   - Level 3 (avx512, x86-64-v4): Level 2 plus CPUID.07H:EBX AVX-512 F/DQ/CD/BW/VL and XCR0 0xE6. */
+static uint64_t tz_cpu_decode(unsigned features, unsigned extended, unsigned ext_features, uint64_t xcr0) {
+    unsigned sse42_bits = (1u << 20) | (1u << 23);
+    if ((features & sse42_bits) != sse42_bits) return 0;
+    uint64_t result = TZ_CPU_HAS_SSE42;
+    unsigned avx_ecx = (1u << 12) | (1u << 27) | (1u << 28);
+    unsigned avx2_ebx = (1u << 3) | (1u << 5) | (1u << 8);
+    if ((features & avx_ecx) == avx_ecx
+        && (xcr0 & 6) == 6
+        && (extended & avx2_ebx) == avx2_ebx
+        && (ext_features & (1u << 5)) != 0) {
         result |= TZ_CPU_HAS_AVX2;
         unsigned avx512 = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
         if ((extended & avx512) == avx512 && (xcr0 & 0xE6) == 0xE6) result |= TZ_CPU_HAS_AVX512;
@@ -87,6 +97,7 @@ TZ_CPU_API uint64_t tsuzuri_cpu_features(void) {
     if (value != UINT64_MAX) return value;
     unsigned features = 0;
     unsigned extended = 0;
+    unsigned ext_features = 0;
     uint64_t xcr0 = 0;
 #if TZ_CPU_X86
     unsigned eax, ebx, ecx, edx;
@@ -101,8 +112,13 @@ TZ_CPU_API uint64_t tsuzuri_cpu_features(void) {
         }
     }
     if (maximum >= 7) { __cpuid_count(7, 0, eax, ebx, ecx, edx); extended = ebx; }
+    unsigned ext_maximum = __get_cpuid_max(0x80000000u, NULL);
+    if (ext_maximum >= 0x80000001u) {
+        __cpuid_count(0x80000001u, 0, eax, ebx, ecx, edx);
+        ext_features = ecx;
+    }
 #endif
-    value = tz_cpu_decode(features, extended, xcr0);
+    value = tz_cpu_decode(features, extended, ext_features, xcr0);
 #if TZ_CPU_ARM_LINUX
     value |= tz_cpu_decode_arm(getauxval(16), getauxval(26));
 #endif
@@ -297,9 +313,9 @@ static int tz_cpu_within(int level, int forced) {
 TZ_CPU_LEVEL_KERNELS(baseline, 16, __attribute__((noinline)))
 
 #if TZ_CPU_X86
-#define TZ_CPU_TARGET_SSE42 __attribute__((target("sse4.2"), noinline))
-#define TZ_CPU_TARGET_AVX2 __attribute__((target("avx2"), noinline))
-#define TZ_CPU_TARGET_AVX512 __attribute__((target("avx512f,avx512bw,avx512cd,avx512dq,avx512vl"), noinline))
+#define TZ_CPU_TARGET_SSE42 __attribute__((target("sse4.2,popcnt"), noinline))
+#define TZ_CPU_TARGET_AVX2 __attribute__((target("sse4.2,popcnt,avx,avx2,fma,bmi,bmi2,lzcnt"), noinline))
+#define TZ_CPU_TARGET_AVX512 __attribute__((target("sse4.2,popcnt,avx,avx2,fma,bmi,bmi2,lzcnt,avx512f,avx512bw,avx512cd,avx512dq,avx512vl"), noinline))
 TZ_CPU_LEVEL_KERNELS(sse42, 16, TZ_CPU_TARGET_SSE42)
 TZ_CPU_LEVEL_KERNELS(avx2, 32, TZ_CPU_TARGET_AVX2)
 TZ_CPU_LEVEL_KERNELS(avx512, 64, TZ_CPU_TARGET_AVX512)
