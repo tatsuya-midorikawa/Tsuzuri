@@ -143,7 +143,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.staying = if self.native_windows {
             BTreeSet::new()
         } else {
-            escape::staying_locals(&self.function.body)
+            escape::staying_locals_in(
+                &self.function.body,
+                self.module,
+                &self.specializations.eligible,
+            )
         };
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         self.ranges = crate::ranges::analyze(
@@ -1404,6 +1408,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
                 if matches!(callee.kind, TypedExprKind::Function(_)) {
                     return self.call(callee, std::slice::from_ref(argument.as_ref()));
+                }
+                if let TypedExprKind::Call(inner, partial) = &callee.kind
+                    && let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind
+                    && let Some(instance) =
+                        call_specialization::builtin_wrapper(&self.module.functions[id])
+                    && call_specialization::is_inline_higher_order_builtin(instance.builtin)
+                    && partial.len() + 1 == self.module.functions[id].parameters.len()
+                {
+                    return self.higher_order_builtin_pipe(instance, &inner.ty, argument, partial);
                 }
                 if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                     // `temp |> f` borrows the temporary until `f` returns.
@@ -2833,21 +2846,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let Type::Function(parameters, _) = ty else {
                     unreachable!("builtin has function type")
                 };
-                // TZ08: a native G stays on its M from the lock to the unlock; WebAssembly runs one
-                // thread, so the function is just called there.
-                let native = !self.globals.wasm;
-                if native {
-                    self.intrinsics
-                        .insert("declare void @tsuzuri_tz_lock_thread()".into());
-                    self.intrinsics
-                        .insert("declare void @tsuzuri_tz_unlock_thread()".into());
-                    self.instruction("call void @tsuzuri_tz_lock_thread()");
-                }
-                let (value, _) =
-                    self.apply_value("%arg0", &parameters[0], Some((&Type::Unit, "0")), true);
-                if native {
-                    self.instruction("call void @tsuzuri_tz_unlock_thread()");
-                }
+                let value = self.emit_routine_with_locked_thread(|emitter| {
+                    emitter
+                        .apply_value("%arg0", &parameters[0], Some((&Type::Unit, "0")), true)
+                        .0
+                });
                 self.drop_value(&parameters[0], "%arg0");
                 return value;
             }
@@ -2886,6 +2889,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         self.intrinsics.insert(declaration.into());
         self.value(format!("call i64 {call}()"))
+    }
+
+    pub(in crate::llvm) fn emit_routine_with_locked_thread(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> String,
+    ) -> String {
+        // TZ08: a native G stays on its M from the lock to the unlock; WebAssembly runs one
+        // thread, so the function is just called there.
+        let native = !self.globals.wasm;
+        if native {
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_lock_thread()".into());
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_unlock_thread()".into());
+            self.instruction("call void @tsuzuri_tz_lock_thread()");
+        }
+        let value = body(self);
+        if native {
+            self.instruction("call void @tsuzuri_tz_unlock_thread()");
+        }
+        value
     }
 
     /// The code pointer and the environment of the function value `closure`. The code is the first
@@ -3027,6 +3051,29 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &self.module.functions[id].signature.result,
                 );
             }
+        }
+        if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+            let function = &self.module.functions[id];
+            if arguments.len() == 1
+                && call_specialization::is_domain_run_wrapper(function)
+                && self.specializations.eligible[id].contains(&0)
+                && let Some(value) = self.domain_run_call(id, &arguments[0])
+            {
+                return value;
+            }
+            if let Some(instance) = call_specialization::builtin_wrapper(function)
+                && call_specialization::is_inline_higher_order_builtin(instance.builtin)
+                && arguments.len() == function.parameters.len()
+            {
+                return self.higher_order_builtin_call(instance, &callee.ty, arguments);
+            }
+        }
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && call_specialization::is_inline_higher_order_builtin(instance.builtin)
+            && arguments.len() == instance.builtin.scheme().parameters.len()
+            && (!self.known_closures.is_empty() || !self.borrowed_locals.is_empty())
+        {
+            return self.higher_order_builtin_call(instance, &callee.ty, arguments);
         }
         if arguments
             .iter()

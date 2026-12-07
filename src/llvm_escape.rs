@@ -1,9 +1,49 @@
 use super::*;
 
 pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
+    staying_locals_with(body, None)
+}
+
+/// Codegen-time staying locals (PM06 + PR27): also recognizes non-escaping closure arguments
+/// passed directly to synchronous higher-order builtins or eligible specialized functions.
+pub(super) fn staying_locals_in(
+    body: &TypedExpr,
+    module: &CheckedModule,
+    eligible: &[BTreeSet<usize>],
+) -> BTreeSet<usize> {
+    staying_locals_with(body, Some((module, eligible)))
+}
+
+fn staying_locals_with(
+    body: &TypedExpr,
+    context: Option<(&CheckedModule, &[BTreeSet<usize>])>,
+) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
     let mut pending = vec![(body, false)];
+    let non_escaping_callback = |callee_id: usize,
+                                 index: usize,
+                                 argument: &TypedExpr,
+                                 later: &[TypedExpr],
+                                 module: &CheckedModule,
+                                 eligible: &[BTreeSet<usize>]| {
+        if !matches!(argument.ty, Type::Function(..)) {
+            return false;
+        }
+        let function = &module.functions[callee_id];
+        let inline_builtin =
+            call_specialization::builtin_wrapper(function).is_some_and(|instance| {
+                call_specialization::inline_builtin_callback_params(instance.builtin)
+                    .contains(&index)
+            });
+        let eligible_callback = eligible
+            .get(callee_id)
+            .is_some_and(|slots| slots.contains(&index));
+        (inline_builtin || eligible_callback)
+            && !later
+                .iter()
+                .any(|item| call_specialization::may_mutate(item, module))
+    };
     while let Some((expression, inspected)) = pending.pop() {
         if let TypedExprKind::Local(id) = expression.kind {
             if !inspected {
@@ -36,9 +76,81 @@ pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
                 pending.push((left, true));
                 pending.push((right, true));
             }
+            TypedExprKind::Binary(BinaryOp::Pipe, left, right) => {
+                if let Some((module, eligible)) = context {
+                    match &right.kind {
+                        TypedExprKind::Function(FunctionRef::User(id))
+                            if module.functions[*id].parameters.len() == 1
+                                && non_escaping_callback(*id, 0, left, &[], module, eligible) =>
+                        {
+                            pending.push((left, true));
+                            pending.push((right, true));
+                            continue;
+                        }
+                        TypedExprKind::Call(inner, partial)
+                            if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(id))
+                            if partial.len() + 1 == module.functions[id].parameters.len()
+                                && call_specialization::builtin_wrapper(&module.functions[id])
+                                    .is_some_and(|instance| {
+                                        call_specialization::is_inline_higher_order_builtin(
+                                            instance.builtin,
+                                        )
+                                    })) =>
+                        {
+                            let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
+                                unreachable!()
+                            };
+                            pending.push((
+                                left,
+                                non_escaping_callback(
+                                    id,
+                                    partial.len(),
+                                    left,
+                                    &[],
+                                    module,
+                                    eligible,
+                                ),
+                            ));
+                            pending.push((inner, true));
+                            for (index, item) in partial.iter().enumerate() {
+                                let stays = non_escaping_callback(
+                                    id,
+                                    index,
+                                    item,
+                                    &partial[index + 1..],
+                                    module,
+                                    eligible,
+                                );
+                                pending.push((item, stays));
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                pending.push((left, false));
+                pending.push((right, false));
+            }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
-                pending.extend(arguments.iter().map(|argument| (argument, false)));
+                if let Some((module, eligible)) = context
+                    && let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
+                    && arguments.len() == module.functions[id].parameters.len()
+                {
+                    for (index, argument) in arguments.iter().enumerate() {
+                        let stays = non_escaping_callback(
+                            id,
+                            index,
+                            argument,
+                            &arguments[index + 1..],
+                            module,
+                            eligible,
+                        );
+                        pending.push((argument, stays));
+                    }
+                } else {
+                    pending.extend(arguments.iter().map(|argument| (argument, false)));
+                }
             }
             _ => pending.extend(
                 expression

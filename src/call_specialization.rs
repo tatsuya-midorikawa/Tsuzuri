@@ -46,13 +46,16 @@ impl Specializations {
             .functions
             .iter()
             .map(|function| {
+                let once_value_get = builtin_wrapper(function)
+                    .is_some_and(|instance| instance.builtin == Builtin::OnceValueGet);
                 function
                     .parameters
                     .iter()
                     .enumerate()
-                    .filter(|(_, parameter)| {
+                    .filter(|(index, parameter)| {
                         matches!(parameter.ty, Type::Function(..))
-                            && !function.signature.result.carries_loans(&module.types())
+                            && (!function.signature.result.carries_loans(&module.types())
+                                || (once_value_get && *index == 1))
                     })
                     .map(|(index, _)| index)
                     .collect()
@@ -381,10 +384,9 @@ pub(super) fn intrinsic_operation(function: &CheckedFunction) -> Option<BinaryOp
     .then_some(*operator)
 }
 
-/// The `Int.wrapping_*` builtin that a `$builtin` wrapper applies to its parameters in order
-/// (A23 D8). Every use of a builtin calls such a wrapper, so a direct call of it is the builtin's
-/// one instruction, which the emitter writes instead of the call, as for `Add.add`.
-pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
+/// The builtin instance that a generated `$builtin` wrapper forwards all of its parameters to in
+/// order.
+pub(super) fn builtin_wrapper(function: &CheckedFunction) -> Option<&BuiltinInstance> {
     if function.module != "$builtin" {
         return None;
     }
@@ -394,7 +396,59 @@ pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
     let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
         return None;
     };
-    (matches!(
+    (arguments.len() == function.parameters.len()
+        && arguments.iter().zip(&function.parameters).all(|(argument, parameter)| {
+            matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id)
+        }))
+    .then_some(instance)
+}
+
+/// Callback parameter positions of synchronous higher-order builtins whose callbacks never escape
+/// the call and do not require dropping before an inner boundary (such as an autorelease pool pop).
+pub(super) fn builtin_callback_params(builtin: Builtin) -> &'static [usize] {
+    match builtin {
+        Builtin::ArrayUpdate
+        | Builtin::MutexWith
+        | Builtin::RwMutexWithRead
+        | Builtin::RwMutexWithWrite
+        | Builtin::OnceValueGet => &[1],
+        Builtin::AnchorRead
+        | Builtin::AnchorReadShared
+        | Builtin::AnchorUpdate
+        | Builtin::RoutineWithLockedThread
+        | Builtin::DomainRun => &[0],
+        Builtin::CondWaitWith => &[2, 3],
+        _ => &[],
+    }
+}
+
+/// Callback parameter positions of higher-order builtins that `FunctionEmitter` lowers inline at
+/// full call sites (including `ObjC.with_autorelease_pool`, which drops captures before pool pop).
+pub(super) fn inline_builtin_callback_params(builtin: Builtin) -> &'static [usize] {
+    match builtin {
+        Builtin::ObjcWithAutoreleasePool => &[0],
+        _ => builtin_callback_params(builtin),
+    }
+}
+
+pub(super) fn is_inline_higher_order_builtin(builtin: Builtin) -> bool {
+    !inline_builtin_callback_params(builtin).is_empty()
+}
+
+/// Whether `function` is `std/Domain.tz`'s `Domain.run` wrapper over `Domain.__run`.
+pub(super) fn is_domain_run_wrapper(function: &CheckedFunction) -> bool {
+    function.module == "Domain"
+        && (function.name == "run" || function.name.starts_with("run.$mono."))
+        && function.parameters.len() == 1
+        && matches!(function.parameters[0].ty, Type::Function(..))
+}
+
+/// The `Int.wrapping_*` builtin that a `$builtin` wrapper applies to its parameters in order
+/// (A23 D8). Every use of a builtin calls such a wrapper, so a direct call of it is the builtin's
+/// one instruction, which the emitter writes instead of the call, as for `Add.add`.
+pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
+    let instance = builtin_wrapper(function)?;
+    matches!(
         instance.builtin,
         Builtin::IntWrappingAdd
             | Builtin::IntWrappingSub
@@ -402,10 +456,7 @@ pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
             | Builtin::IntWrappingNeg
             | Builtin::BoolLikely
             | Builtin::BoolUnlikely
-    ) && arguments.len() == function.parameters.len()
-        && arguments.iter().zip(&function.parameters).all(|(argument, parameter)| {
-            matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id)
-        }))
+    )
     .then_some(instance.builtin)
 }
 
@@ -497,10 +548,40 @@ fn non_escaping(
             matches!(&callee.ty, Type::Function(parameters, _) if parameters.len() == 1)
                 && non_escaping(argument, local, eligible, module)
         }
-        Binary(BinaryOp::Pipe, argument, callee) if matches!(argument.kind, Local(id) if id == local) =>
+        Binary(BinaryOp::Pipe, argument, callee) if matches!(argument.kind, Local(id) if id == local) => {
+            match &callee.kind {
+                Function(FunctionRef::User(id)) => {
+                    module.functions[*id].parameters.len() == 1 && eligible[*id].contains(&0)
+                }
+                Call(inner, partial) => matches!(inner.kind, Function(FunctionRef::User(id))
+                    if partial.len() + 1 == module.functions[id].parameters.len()
+                        && eligible[id].contains(&partial.len())
+                        && partial.iter().all(|item| non_escaping(item, local, eligible, module))),
+                _ => false,
+            }
+        }
+        Binary(BinaryOp::Pipe, argument, callee)
+            if matches!(
+                &callee.kind,
+                Call(inner, partial)
+                    if matches!(inner.kind, Function(FunctionRef::User(id))
+                        if partial.len() + 1 == module.functions[id].parameters.len())
+            ) =>
         {
-            matches!(callee.kind, Function(FunctionRef::User(id))
-                if module.functions[id].parameters.len() == 1 && eligible[id].contains(&0))
+            let Call(inner, partial) = &callee.kind else {
+                unreachable!()
+            };
+            let Function(FunctionRef::User(id)) = inner.kind else {
+                unreachable!()
+            };
+            non_escaping(argument, local, eligible, module)
+                && partial.iter().enumerate().all(|(index, item)| {
+                    if matches!(item.kind, Local(id) if id == local) {
+                        eligible[id].contains(&index)
+                    } else {
+                        non_escaping(item, local, eligible, module)
+                    }
+                })
         }
         NewArray(length, initializer) | NewList(length, initializer) if matches!(initializer.kind, Local(id) if id == local) => {
             non_escaping(length, local, eligible, module)
@@ -509,9 +590,17 @@ fn non_escaping(
             non_escaping(callee, local, eligible, module)
                 && arguments.iter().enumerate().all(|(index, argument)| {
                     if matches!(argument.kind, Local(id) if id == local) {
-                        matches!(callee.kind, Function(FunctionRef::User(id))
-                            if arguments.len() == module.functions[id].parameters.len()
-                                && eligible[id].contains(&index))
+                        match &callee.kind {
+                            Function(FunctionRef::User(id)) => {
+                                arguments.len() == module.functions[*id].parameters.len()
+                                    && eligible[*id].contains(&index)
+                            }
+                            Function(FunctionRef::Builtin(instance)) => {
+                                arguments.len() == instance.builtin.scheme().parameters.len()
+                                    && builtin_callback_params(instance.builtin).contains(&index)
+                            }
+                            _ => false,
+                        }
                     } else {
                         non_escaping(argument, local, eligible, module)
                     }

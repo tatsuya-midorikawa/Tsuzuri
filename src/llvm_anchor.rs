@@ -93,123 +93,175 @@ impl FunctionEmitter<'_, '_> {
             Builtin::AnchorRead | Builtin::AnchorReadShared => {
                 let value_ty = codegen_identity(&instance.types[0]);
                 let out_ty = &instance.types[1];
-                let mangled = mangled_type(&value_ty, self.module);
-                self.globals.anchor_types.insert(value_ty.clone());
-                self.intrinsics.insert(ANCHOR_END.into());
-                let box_slot = self.fresh();
-                self.allocas
-                    .push(format!("{box_slot} = alloca ptr, align 8"));
-                self.instruction(format!("store ptr null, ptr {box_slot}"));
-                // A shared read begins on any thread; its end is the end of a read (M09 Phase 3).
-                let status = if instance.builtin == Builtin::AnchorReadShared {
-                    self.intrinsics.insert(ANCHOR_BEGIN_SHARED.into());
-                    self.value(format!(
-                        "call i32 @tsuzuri_tz_anchor_begin_shared(i64 %arg1, ptr @tz.anchor.type.{mangled}, ptr {box_slot})"
-                    ))
-                } else {
-                    self.intrinsics.insert(ANCHOR_BEGIN.into());
-                    self.value(format!(
-                        "call i32 @tsuzuri_tz_anchor_begin(i64 %arg1, ptr @tz.anchor.type.{mangled}, i32 0, ptr {box_slot})"
-                    ))
-                };
-                let ok_cond = self.value(format!("icmp eq i32 {status}, 0"));
-                let ok_bb = self.label();
-                let err_bb = self.label();
-                let join_bb = self.label();
-                self.branch(&ok_cond, &ok_bb, &err_bb);
-
-                self.begin(&ok_bb);
-                let box_ptr = self.value(format!("load ptr, ptr {box_slot}"));
-                let borrow_ty = Type::Reference(Box::new(value_ty), false);
-                let (produced, _) =
-                    self.apply_value("%arg0", &parameters[0], Some((&borrow_ty, &box_ptr)), false);
-                let _alive = self.value("call i32 @tsuzuri_tz_anchor_end(i64 %arg1, i32 0)");
-                let (ok_case, err_case) = self.anchor_result_cases(&result);
-                let ok_result =
-                    self.construct_value(&result, ok_case, Some((produced, self.ty(out_ty))));
-                let ok_end = self.block.clone();
-                self.jump(&join_bb);
-
-                self.begin(&err_bb);
-                if parameters[0].needs_drop(&self.module.types()) {
-                    self.drop_value(&parameters[0], "%arg0");
-                }
-                let err_result = self.anchor_error_result(&result, err_case, &status);
-                let err_end = self.block.clone();
-                self.jump(&join_bb);
-
-                self.begin(&join_bb);
-                self.value(format!(
-                    "phi {} [ {ok_result}, %{ok_end} ], [ {err_result}, %{err_end} ]",
-                    self.ty(&result)
-                ))
+                self.emit_anchor_read(
+                    instance.builtin == Builtin::AnchorReadShared,
+                    &value_ty,
+                    out_ty,
+                    &result,
+                    "%arg1",
+                    |emitter, borrow_ty, box_ptr| {
+                        emitter
+                            .apply_value("%arg0", &parameters[0], Some((borrow_ty, box_ptr)), false)
+                            .0
+                    },
+                    |emitter| {
+                        if parameters[0].needs_drop(&emitter.module.types()) {
+                            emitter.drop_value(&parameters[0], "%arg0");
+                        }
+                    },
+                )
             }
             Builtin::AnchorUpdate => {
                 let value_ty = codegen_identity(&instance.types[0]);
-                let mangled = mangled_type(&value_ty, self.module);
-                self.globals.anchor_types.insert(value_ty.clone());
-                self.intrinsics.insert(ANCHOR_BEGIN.into());
-                self.intrinsics.insert(ANCHOR_END.into());
-                let box_slot = self.fresh();
-                self.allocas
-                    .push(format!("{box_slot} = alloca ptr, align 8"));
-                self.instruction(format!("store ptr null, ptr {box_slot}"));
-                let status = self.value(format!(
-                    "call i32 @tsuzuri_tz_anchor_begin(i64 %arg1, ptr @tz.anchor.type.{mangled}, i32 1, ptr {box_slot})"
-                ));
-                let ok_cond = self.value(format!("icmp eq i32 {status}, 0"));
-                let ok_bb = self.label();
-                let err_bb = self.label();
-                let join_bb = self.label();
-                self.branch(&ok_cond, &ok_bb, &err_bb);
-
-                let (ok_case, err_case) = self.anchor_result_cases(&result);
-
-                self.begin(&ok_bb);
-                let box_ptr = self.value(format!("load ptr, ptr {box_slot}"));
-                let llvm_val = self.ty(&value_ty);
-                let old_val = self.value(format!("load {llvm_val}, ptr {box_ptr}"));
-                let (new_val, _) =
-                    self.apply_value("%arg0", &parameters[0], Some((&value_ty, &old_val)), false);
-                let alive = self.value("call i32 @tsuzuri_tz_anchor_end(i64 %arg1, i32 1)");
-                let live_cond = self.value(format!("icmp ne i32 {alive}, 0"));
-                let store_bb = self.label();
-                let stale_bb = self.label();
-                self.branch(&live_cond, &store_bb, &stale_bb);
-
-                self.begin(&store_bb);
-                self.instruction(format!("store {llvm_val} {new_val}, ptr {box_ptr}"));
-                let ok_result =
-                    self.construct_value(&result, ok_case, Some(("0".to_owned(), "i8".to_owned())));
-                let store_end = self.block.clone();
-                self.jump(&join_bb);
-
-                self.begin(&stale_bb);
-                if value_ty.needs_drop(&self.module.types()) {
-                    self.drop_value(&value_ty, &new_val);
-                }
-                self.instruction(format!("call void @tz.free(ptr {box_ptr})"));
-                let stale_status = "1";
-                let stale_result = self.anchor_error_result(&result, err_case, stale_status);
-                let stale_end = self.block.clone();
-                self.jump(&join_bb);
-
-                self.begin(&err_bb);
-                if parameters[0].needs_drop(&self.module.types()) {
-                    self.drop_value(&parameters[0], "%arg0");
-                }
-                let err_result = self.anchor_error_result(&result, err_case, &status);
-                let err_end = self.block.clone();
-                self.jump(&join_bb);
-
-                self.begin(&join_bb);
-                self.value(format!(
-                    "phi {} [ {ok_result}, %{store_end} ], [ {stale_result}, %{stale_end} ], [ {err_result}, %{err_end} ]",
-                    self.ty(&result)
-                ))
+                self.emit_anchor_update(
+                    &value_ty,
+                    &result,
+                    "%arg1",
+                    |emitter, val_ty, old_val| {
+                        emitter
+                            .apply_value("%arg0", &parameters[0], Some((val_ty, old_val)), false)
+                            .0
+                    },
+                    |emitter| {
+                        if parameters[0].needs_drop(&emitter.module.types()) {
+                            emitter.drop_value(&parameters[0], "%arg0");
+                        }
+                    },
+                )
             }
             _ => unreachable!("not an Anchor builtin"),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_anchor_read(
+        &mut self,
+        shared: bool,
+        value_ty: &Type,
+        out_ty: &Type,
+        result: &Type,
+        token: &str,
+        run: impl FnOnce(&mut Self, &Type, &str) -> String,
+        on_error: impl FnOnce(&mut Self),
+    ) -> String {
+        let mangled = mangled_type(value_ty, self.module);
+        self.globals.anchor_types.insert(value_ty.clone());
+        self.intrinsics.insert(ANCHOR_END.into());
+        let box_slot = self.fresh();
+        self.allocas
+            .push(format!("{box_slot} = alloca ptr, align 8"));
+        self.instruction(format!("store ptr null, ptr {box_slot}"));
+        // A shared read begins on any thread; its end is the end of a read (M09 Phase 3).
+        let status = if shared {
+            self.intrinsics.insert(ANCHOR_BEGIN_SHARED.into());
+            self.value(format!(
+                "call i32 @tsuzuri_tz_anchor_begin_shared(i64 {token}, ptr @tz.anchor.type.{mangled}, ptr {box_slot})"
+            ))
+        } else {
+            self.intrinsics.insert(ANCHOR_BEGIN.into());
+            self.value(format!(
+                "call i32 @tsuzuri_tz_anchor_begin(i64 {token}, ptr @tz.anchor.type.{mangled}, i32 0, ptr {box_slot})"
+            ))
+        };
+        let ok_cond = self.value(format!("icmp eq i32 {status}, 0"));
+        let ok_bb = self.label();
+        let err_bb = self.label();
+        let join_bb = self.label();
+        self.branch(&ok_cond, &ok_bb, &err_bb);
+
+        self.begin(&ok_bb);
+        let box_ptr = self.value(format!("load ptr, ptr {box_slot}"));
+        let borrow_ty = Type::Reference(Box::new(value_ty.clone()), false);
+        let produced = run(self, &borrow_ty, &box_ptr);
+        let _alive = self.value(format!(
+            "call i32 @tsuzuri_tz_anchor_end(i64 {token}, i32 0)"
+        ));
+        let (ok_case, err_case) = self.anchor_result_cases(result);
+        let ok_result = self.construct_value(result, ok_case, Some((produced, self.ty(out_ty))));
+        let ok_end = self.block.clone();
+        self.jump(&join_bb);
+
+        self.begin(&err_bb);
+        on_error(self);
+        let err_result = self.anchor_error_result(result, err_case, &status);
+        let err_end = self.block.clone();
+        self.jump(&join_bb);
+
+        self.begin(&join_bb);
+        self.value(format!(
+            "phi {} [ {ok_result}, %{ok_end} ], [ {err_result}, %{err_end} ]",
+            self.ty(result)
+        ))
+    }
+
+    pub(super) fn emit_anchor_update(
+        &mut self,
+        value_ty: &Type,
+        result: &Type,
+        token: &str,
+        run: impl FnOnce(&mut Self, &Type, &str) -> String,
+        on_error: impl FnOnce(&mut Self),
+    ) -> String {
+        let mangled = mangled_type(value_ty, self.module);
+        self.globals.anchor_types.insert(value_ty.clone());
+        self.intrinsics.insert(ANCHOR_BEGIN.into());
+        self.intrinsics.insert(ANCHOR_END.into());
+        let box_slot = self.fresh();
+        self.allocas
+            .push(format!("{box_slot} = alloca ptr, align 8"));
+        self.instruction(format!("store ptr null, ptr {box_slot}"));
+        let status = self.value(format!(
+            "call i32 @tsuzuri_tz_anchor_begin(i64 {token}, ptr @tz.anchor.type.{mangled}, i32 1, ptr {box_slot})"
+        ));
+        let ok_cond = self.value(format!("icmp eq i32 {status}, 0"));
+        let ok_bb = self.label();
+        let err_bb = self.label();
+        let join_bb = self.label();
+        self.branch(&ok_cond, &ok_bb, &err_bb);
+
+        let (ok_case, err_case) = self.anchor_result_cases(result);
+
+        self.begin(&ok_bb);
+        let box_ptr = self.value(format!("load ptr, ptr {box_slot}"));
+        let llvm_val = self.ty(value_ty);
+        let old_val = self.value(format!("load {llvm_val}, ptr {box_ptr}"));
+        let new_val = run(self, value_ty, &old_val);
+        let alive = self.value(format!(
+            "call i32 @tsuzuri_tz_anchor_end(i64 {token}, i32 1)"
+        ));
+        let live_cond = self.value(format!("icmp ne i32 {alive}, 0"));
+        let store_bb = self.label();
+        let stale_bb = self.label();
+        self.branch(&live_cond, &store_bb, &stale_bb);
+
+        self.begin(&store_bb);
+        self.instruction(format!("store {llvm_val} {new_val}, ptr {box_ptr}"));
+        let ok_result =
+            self.construct_value(result, ok_case, Some(("0".to_owned(), "i8".to_owned())));
+        let store_end = self.block.clone();
+        self.jump(&join_bb);
+
+        self.begin(&stale_bb);
+        if value_ty.needs_drop(&self.module.types()) {
+            self.drop_value(value_ty, &new_val);
+        }
+        self.instruction(format!("call void @tz.free(ptr {box_ptr})"));
+        let stale_status = "1";
+        let stale_result = self.anchor_error_result(result, err_case, stale_status);
+        let stale_end = self.block.clone();
+        self.jump(&join_bb);
+
+        self.begin(&err_bb);
+        on_error(self);
+        let err_result = self.anchor_error_result(result, err_case, &status);
+        let err_end = self.block.clone();
+        self.jump(&join_bb);
+
+        self.begin(&join_bb);
+        self.value(format!(
+            "phi {} [ {ok_result}, %{store_end} ], [ {stale_result}, %{stale_end} ], [ {err_result}, %{err_end} ]",
+            self.ty(result)
+        ))
     }
 
     fn anchor_result_cases(&self, result: &Type) -> (usize, usize) {

@@ -87,37 +87,50 @@ impl FunctionEmitter<'_, '_> {
                 let Type::Reference(record, false) = &parameters[0] else {
                     unreachable!("Mutex.with_lock borrows the mutex")
                 };
-                let tuple = Type::Tuple(vec![Type::Integer(32, false), value.clone()]);
-                let cell = self.shared_cell(record, "%arg0");
-                // TZ06, TZ12: a native program, and a WebAssembly one that uses the tzroutine
-                // runtime, lock with the runtime's lock, which belongs to the G: a holder may wait,
-                // and only the same mutex again traps.
-                if self.globals.tzroutine || !self.globals.wasm {
-                    self.runtime_lock("tsuzuri_tz_mutex32_lock", &cell, 4);
-                } else {
-                    // The status is zero unless this thread holds a mutex already; the runtime has
-                    // told the user why, and the trap goes through the usual path so that a
-                    // boundary of `--trap-mode return` still catches it.
-                    let status = self.value(format!("call i32 @tsuzuri_mutex_lock(ptr {cell})"));
-                    let acquired = self.value(format!("icmp eq i32 {status}, 0"));
-                    self.guard(&acquired, TrapKind::Assert);
-                }
-                let pointer = self.value(format!(
-                    "getelementptr inbounds {}, ptr {cell}, i32 0, i32 1",
-                    self.ty(&tuple)
-                ));
-                let borrow = Type::Reference(Box::new(value), true);
-                let (output, _) =
-                    self.apply_value("%arg1", &parameters[1], Some((&borrow, &pointer)), false);
-                if self.globals.tzroutine || !self.globals.wasm {
-                    self.runtime_unlock("tsuzuri_tz_mutex32_unlock", &cell);
-                } else {
-                    self.instruction(format!("call void @tsuzuri_mutex_unlock(ptr {cell})"));
-                }
-                output
+                self.emit_mutex_with(record, &value, "%arg0", |emitter, borrow, pointer| {
+                    emitter
+                        .apply_value("%arg1", &parameters[1], Some((borrow, pointer)), false)
+                        .0
+                })
             }
             _ => unreachable!("not an Atomic or Mutex builtin"),
         }
+    }
+
+    pub(super) fn emit_mutex_with(
+        &mut self,
+        record: &Type,
+        value: &Type,
+        mutex_ref: &str,
+        body: impl FnOnce(&mut Self, &Type, &str) -> String,
+    ) -> String {
+        let tuple = Type::Tuple(vec![Type::Integer(32, false), value.clone()]);
+        let cell = self.shared_cell(record, mutex_ref);
+        // TZ06, TZ12: a native program, and a WebAssembly one that uses the tzroutine
+        // runtime, lock with the runtime's lock, which belongs to the G: a holder may wait,
+        // and only the same mutex again traps.
+        if self.globals.tzroutine || !self.globals.wasm {
+            self.runtime_lock("tsuzuri_tz_mutex32_lock", &cell, 4);
+        } else {
+            // The status is zero unless this thread holds a mutex already; the runtime has
+            // told the user why, and the trap goes through the usual path so that a
+            // boundary of `--trap-mode return` still catches it.
+            let status = self.value(format!("call i32 @tsuzuri_mutex_lock(ptr {cell})"));
+            let acquired = self.value(format!("icmp eq i32 {status}, 0"));
+            self.guard(&acquired, TrapKind::Assert);
+        }
+        let pointer = self.value(format!(
+            "getelementptr inbounds {}, ptr {cell}, i32 0, i32 1",
+            self.ty(&tuple)
+        ));
+        let borrow = Type::Reference(Box::new(value.clone()), true);
+        let output = body(self, &borrow, &pointer);
+        if self.globals.tzroutine || !self.globals.wasm {
+            self.runtime_unlock("tsuzuri_tz_mutex32_unlock", &cell);
+        } else {
+            self.instruction(format!("call void @tsuzuri_mutex_unlock(ptr {cell})"));
+        }
+        output
     }
 
     /// One `Atomic` operation on the cell of the shared borrow `%arg0`.

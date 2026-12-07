@@ -258,17 +258,30 @@ impl FunctionEmitter<'_, '_> {
                 return self.frame_concat(left, right);
             }
         }
-        if let TypedExprKind::Closure(id, captures) = &expression.kind {
+        let closure_captures = match &expression.kind {
+            TypedExprKind::Closure(id, captures) => Some((*id, captures.as_slice())),
+            TypedExprKind::Call(callee, captures)
+                if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id))
+                    if captures.len() < self.module.functions[id].parameters.len()) =>
+            {
+                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+                    unreachable!()
+                };
+                Some((id, captures.as_slice()))
+            }
+            _ => None,
+        };
+        if let Some((id, captures)) = closure_captures {
             if matches!(expression.ty, Type::Function(..))
                 && !captures.is_empty()
-                && !immediate_capture(&self.module.functions[*id], captures.len(), self.globals)
+                && !immediate_capture(&self.module.functions[id], captures.len(), self.globals)
             {
-                let bytes = self.module.functions[*id].signature.parameters[..captures.len()]
+                let bytes = self.module.functions[id].signature.parameters[..captures.len()]
                     .iter()
                     .map(|ty| storage_layout(ty, self.module).0.next_multiple_of(16))
                     .sum::<usize>();
                 if bytes <= MAX_ENVIRONMENT_BYTES && self.reserve_buffer(bytes) {
-                    return self.frame_closure(*id, captures, expression.span);
+                    return self.frame_closure(id, captures, expression.span);
                 }
             }
         }

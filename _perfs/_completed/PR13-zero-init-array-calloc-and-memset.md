@@ -8,13 +8,8 @@
 | 規模 | M |
 | 依存 | [PM05](PM05-small-allocator.md), [F13](../../_features/_completed/F13-custom-allocators.md), ([C13](../../_features/_completed/C13-array-bulk-memcpy-and-copy-within.md)) |
 | 後続 | – |
-<<<<<<< HEAD:_perfs/PR13-zero-init-array-calloc-and-memset.md
-| 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md) |
-| 状態 | todo |
-=======
-| 関連 | [PM06](PM06-allocation-elimination.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../../_features/C16-vec-extend-from-within-and-word-push.md) |
+| 関連 | [PM06](PM06-allocation-elimination.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [C16](../../_features/_completed/C16-vec-extend-from-within-and-word-push.md) |
 | 状態 | done |
->>>>>>> c0968cea (PR13: lower zero-init and uniform-byte arrays to calloc and memset [skip ci]):_perfs/_completed/PR13-zero-init-array-calloc-and-memset.md
 | 起票 | 2026-12-07（`roc-deflate` を参考にした DEFLATE 実装と `libdeflate` v1.25 の比較・ARM64 逆アセンブルから起票） |
 | 承認 | 不要（観測される配列要素値・確保失敗トラップ・F13 アロケーター統計の契約を一切変えない内部下降最適化） |
 | 改善する劣位 | `Array.zero_create n` や `new [ubyte](n, \_ -> 0ubyte)` が `@tz.alloc`（`@malloc`）＋1 要素ずつの `store` ループへ下降し、`-O3` でも全仮想ページを即座にユーザー空間で `_bzero` して物理ページフォルトを起こし、`-O0`／`--backend fast` では数千万回のスカラー代入ループになる |

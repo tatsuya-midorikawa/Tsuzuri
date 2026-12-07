@@ -237,33 +237,47 @@ impl FunctionEmitter<'_, '_> {
                     unreachable!("an RwMutex operation borrows the lock")
                 };
                 let value = instance.types[0].clone();
-                let tuple = Type::Tuple(vec![Type::Integer(64, false), value.clone()]);
-                let cell = self.shared_cell(record, "%arg0");
                 let write = builtin == Builtin::RwMutexWithWrite;
-                let (lock, unlock) = if write {
-                    ("tsuzuri_tz_rw_write_lock", "tsuzuri_tz_rw_write_unlock")
-                } else {
-                    ("tsuzuri_tz_rw_read_lock", "tsuzuri_tz_rw_read_unlock")
-                };
-                self.runtime_lock(lock, &cell, RW_MUTEX_AGAIN);
-                let pointer = self.value(format!(
-                    "getelementptr inbounds {}, ptr {cell}, i32 0, i32 1",
-                    self.ty(&tuple)
-                ));
-                // A shared borrow of an array is its slice value; an exclusive one is its place.
-                let lent = if write {
-                    pointer
-                } else {
-                    self.borrowed_element(&value, &pointer)
-                };
-                let borrow = Type::Reference(Box::new(value), write);
-                let (output, _) =
-                    self.apply_value("%arg1", &parameters[1], Some((&borrow, &lent)), false);
-                self.runtime_unlock(unlock, &cell);
-                output
+                self.emit_rw_mutex_with(record, &value, write, "%arg0", |emitter, borrow, lent| {
+                    emitter
+                        .apply_value("%arg1", &parameters[1], Some((borrow, lent)), false)
+                        .0
+                })
             }
             _ => unreachable!("not a sync builtin of TZ06"),
         }
+    }
+
+    pub(super) fn emit_rw_mutex_with(
+        &mut self,
+        record: &Type,
+        value: &Type,
+        write: bool,
+        rw_ref: &str,
+        body: impl FnOnce(&mut Self, &Type, &str) -> String,
+    ) -> String {
+        let tuple = Type::Tuple(vec![Type::Integer(64, false), value.clone()]);
+        let cell = self.shared_cell(record, rw_ref);
+        let (lock, unlock) = if write {
+            ("tsuzuri_tz_rw_write_lock", "tsuzuri_tz_rw_write_unlock")
+        } else {
+            ("tsuzuri_tz_rw_read_lock", "tsuzuri_tz_rw_read_unlock")
+        };
+        self.runtime_lock(lock, &cell, RW_MUTEX_AGAIN);
+        let pointer = self.value(format!(
+            "getelementptr inbounds {}, ptr {cell}, i32 0, i32 1",
+            self.ty(&tuple)
+        ));
+        // A shared borrow of an array is its slice value; an exclusive one is its place.
+        let lent = if write {
+            pointer
+        } else {
+            self.borrowed_element(value, &pointer)
+        };
+        let borrow = Type::Reference(Box::new(value.clone()), write);
+        let output = body(self, &borrow, &lent);
+        self.runtime_unlock(unlock, &cell);
+        output
     }
 
     /// Takes the runtime's lock `function` of the word at `cell`: 1 is the lock taken again by
@@ -381,39 +395,66 @@ impl FunctionEmitter<'_, '_> {
             unreachable!("OnceValue.get borrows the cell")
         };
         let value = instance.types[0].clone();
+        self.emit_once_value_get(
+            record,
+            &value,
+            "%arg0",
+            |emitter| {
+                emitter
+                    .apply_value("%arg1", &parameters[1], Some((&Type::Unit, "0")), true)
+                    .0
+            },
+            |emitter| emitter.drop_value(&parameters[1], "%arg1"),
+            |emitter| emitter.drop_value(&parameters[1], "%arg1"),
+        )
+    }
+
+    pub(super) fn emit_once_value_get(
+        &mut self,
+        record: &Type,
+        value: &Type,
+        cell_ref: &str,
+        make_value: impl FnOnce(&mut Self) -> String,
+        finish_called: impl FnOnce(&mut Self),
+        finish_uncalled: impl FnOnce(&mut Self),
+    ) -> String {
         let maybe = self.once_value_maybe(record);
         let tuple = Type::Tuple(vec![Type::Integer(64, false), maybe.clone()]);
         let tuple_type = self.ty(&tuple);
-        let cell = self.shared_cell(record, "%arg0");
+        let cell = self.shared_cell(record, cell_ref);
         let state = self.value(format!("load atomic i64, ptr {cell} acquire, align 8"));
         let done = self.value(format!("icmp eq i64 {state}, 2"));
         let start = self.label();
         let make = self.label();
+        let skip = self.label();
         let ready = self.label();
-        self.branch(&done, &ready, &start);
+        self.branch(&done, &skip, &start);
         self.begin(&start);
         self.declare_wait("declare i32 @tsuzuri_tz_once_begin(ptr)");
         self.declare_wait("declare void @tsuzuri_tz_once_end(ptr)");
         let status = self.value(format!("call i32 @tsuzuri_tz_once_begin(ptr {cell})"));
         self.channel_not_deadlocked(&status);
         let first = self.value(format!("icmp eq i32 {status}, 1"));
-        self.branch(&first, &make, &ready);
+        self.branch(&first, &make, &skip);
         self.begin(&make);
-        let (made, _) = self.apply_value("%arg1", &parameters[1], Some((&Type::Unit, "0")), true);
-        let some = self.channel_case(&maybe, "Some", Some((&value, &made)));
+        let made = make_value(self);
+        let some = self.channel_case(&maybe, "Some", Some((value, &made)));
         let slot = self.value(format!(
             "getelementptr inbounds {tuple_type}, ptr {cell}, i32 0, i32 1"
         ));
         self.instruction(format!("store {} {some}, ptr {slot}", self.ty(&maybe)));
         self.instruction(format!("call void @tsuzuri_tz_once_end(ptr {cell})"));
+        finish_called(self);
+        self.jump(&ready);
+        self.begin(&skip);
+        finish_uncalled(self);
         self.jump(&ready);
         self.begin(&ready);
-        self.drop_value(&parameters[1], "%arg1");
         let slot = self.value(format!(
             "getelementptr inbounds {tuple_type}, ptr {cell}, i32 0, i32 1"
         ));
         let payload = self.payload_pointer(&maybe, &slot);
-        self.borrowed_element(&value, &payload)
+        self.borrowed_element(value, &payload)
     }
 
     /// `Cond.wait_with cond lock ready body`: under the lock, reads the condition's sequence
@@ -421,13 +462,49 @@ impl FunctionEmitter<'_, '_> {
     /// the number to change and takes the lock again. Then the body runs under the lock. The
     /// predicate is borrowed for each call and dropped at the end.
     fn cond_wait_with(&mut self, instance: &BuiltinInstance, parameters: &[Type]) -> String {
-        let Type::Reference(lock, false) = &parameters[1] else {
+        let Type::Reference(cond_record, false) = &parameters[0] else {
+            unreachable!("Cond.wait_with borrows the condition")
+        };
+        let Type::Reference(lock_record, false) = &parameters[1] else {
             unreachable!("Cond.wait_with borrows the mutex")
         };
         let value = instance.types[0].clone();
+        self.emit_cond_wait_with(
+            cond_record,
+            lock_record,
+            &value,
+            "%arg0",
+            "%arg1",
+            |emitter, shared, viewed| {
+                emitter
+                    .apply_value("%arg2", &parameters[2], Some((shared, viewed)), true)
+                    .0
+            },
+            |emitter| emitter.drop_value(&parameters[2], "%arg2"),
+            |emitter, exclusive, pointer| {
+                emitter
+                    .apply_value("%arg3", &parameters[3], Some((exclusive, pointer)), false)
+                    .0
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_cond_wait_with(
+        &mut self,
+        cond_record: &Type,
+        lock_record: &Type,
+        value: &Type,
+        cond_ref: &str,
+        lock_ref: &str,
+        mut check_ready: impl FnMut(&mut Self, &Type, &str) -> String,
+        finish_ready: impl FnOnce(&mut Self),
+        run_body: impl FnOnce(&mut Self, &Type, &str) -> String,
+    ) -> String {
         let tuple = Type::Tuple(vec![Type::Integer(32, false), value.clone()]);
-        let sequence = self.handle_word(&parameters[0]);
-        let cell = self.shared_cell(lock, "%arg1");
+        let (cond_block, _) = self.channel_block(cond_record, cond_ref);
+        let sequence = self.block_field(&cond_block, WORD);
+        let cell = self.shared_cell(lock_record, lock_ref);
         self.runtime_lock("tsuzuri_tz_mutex32_lock", &cell, MUTEX_AGAIN);
         let pointer = self.value(format!(
             "getelementptr inbounds {}, ptr {cell}, i32 0, i32 1",
@@ -440,8 +517,8 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&check);
         let observed = self.value(format!("load atomic i64, ptr {sequence} acquire, align 8"));
         let shared = Type::Reference(Box::new(value.clone()), false);
-        let viewed = self.borrowed_element(&value, &pointer);
-        let (holds, _) = self.apply_value("%arg2", &parameters[2], Some((&shared, &viewed)), true);
+        let viewed = self.borrowed_element(value, &pointer);
+        let holds = check_ready(self, &shared, &viewed);
         self.branch(&holds, &run, &wait);
         self.begin(&wait);
         self.declare_wait("declare i32 @tsuzuri_tz_cond_wait(ptr, ptr, i64)");
@@ -451,10 +528,9 @@ impl FunctionEmitter<'_, '_> {
         self.channel_trap_unless_ok(&status, MUTEX_AGAIN);
         self.jump(&check);
         self.begin(&run);
-        self.drop_value(&parameters[2], "%arg2");
-        let exclusive = Type::Reference(Box::new(value), true);
-        let (output, _) =
-            self.apply_value("%arg3", &parameters[3], Some((&exclusive, &pointer)), false);
+        finish_ready(self);
+        let exclusive = Type::Reference(Box::new(value.clone()), true);
+        let output = run_body(self, &exclusive, &pointer);
         self.runtime_unlock("tsuzuri_tz_mutex32_unlock", &cell);
         output
     }
