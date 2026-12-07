@@ -35,6 +35,10 @@ fn map transform action = IO { work: \() -> transform (action.work ()) }
 private def run :: own IO<'a> -> 'a
 fn run action = action.work ()
 
+/// Wraps a direct-execution thunk as the `IO` action of an explicit `IO { ... }` block.
+private def thunk :: own (unit -> 'a) -> IO<'a>
+fn thunk work = IO { work: work }
+
 def Return :: Capture<'a> => own 'a -> IO<'a>
 fn Return value = pure value
 

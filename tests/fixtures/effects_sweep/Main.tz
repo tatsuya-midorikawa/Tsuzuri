@@ -59,6 +59,7 @@ export def io_actions :: i64 -> i64 = \_n ->
     let _at = IO.ReturnFrom (IO.Return 1)
     let _au = IO.While (\() -> false) (IO.writeln 1)
     let _av = IO.Using (\k -> k 1) (\x -> IO.Return (x + 1))
+    let _av2 = IO.Bind (IO.Zero()) (\() -> IO.Return 1)
     let _zs = ZString.of "hi"
     let _zstr = match _zs with | Result.Ok z -> ZString.to_string (ref z) | Result.Error _ -> ""
     let _zu = ZUtf8String.of u8"hi"

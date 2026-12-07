@@ -191,7 +191,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B09 | [ローカルな再帰関数（let rec）](_completed/B09-local-let-rec.md) | P2 | L | – | done |
 | B10 | [トラップのバックトレースとクラッシュレポート、純粋関数の失敗の閉じ込め（`Domain`）](_completed/B10-trap-backtrace-and-domains.md) | P2 | XL | E14, (A19) | done（全 Phase） |
 | B11 | [通常関数での早期リターン（構造的な早期脱出）](B11-function-early-return.md) | P2 | M | B03, B07 | todo |
-| B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | todo |
+| B12 | [`IO { ... }` コンピュテーション式内の `while` / `for` における可変ローカル更新の解禁](_completed/B12-io-builder-mutable-loops.md) | P2 | M | B05, A31 | done（2026-12-07。標準 `std::IO` に一意解決される明示 `IO { ... }`／`std::IO { ... }` を単一サンク `IO.thunk (\_ -> ...)` 内の直接制御フローへ下降し、内部 `let mut` ローカルの `while`／`for` 更新・`ref mut` 借用・`break`／`continue` を解禁。複数回実行の独立フレーム状態と外側捕捉規則を保持） |
 | B13 | [`Maybe<'a>` と `Result<'a, 'e>` の標準型クラスインスタンス（`Eq`・`Ord`・`Display`・`Hash`・`Default`）](_completed/B13-maybe-result-standard-instances.md) | P1 | S | B01, A06, A07, D01 | done（2026-12-07。std の `deriving` で `Eq`・`Ord`・`Display`・`Hash` と `Maybe` の `Default` を提供） |
 | B14 | [既存の可変プレース群へのタプル一括代入 `(a, b) = expr`](B14-tuple-destructuring-assignment.md) | P2 | M | NS04, A38, B07 | todo |
 | B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | todo |

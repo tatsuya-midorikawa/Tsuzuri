@@ -1622,3 +1622,205 @@ fn direct_body_trailing_bare_do_requires_unit() {
         accepts(source);
     }
 }
+
+#[test]
+fn io_builder_mutable_loops_and_capture_safety() {
+    let resource_header = "record Resource { id: i64 }\ninstance Drop<Resource> {\n    fn drop _value = ()\n}\ndef make_resource :: i64 -> Resource = \\id -> Resource { id: id }\n";
+
+    for source in [
+        // Copy + non-Copy (`Vec`, `string`, record, union) mutable locals across `while` and `for`
+        // with `let!`, `do!`, `and!`, `match!`, `if let`, `break`, `continue`, `return`, `return!`.
+        "record Decoder { buffer: string, count: i64 }
+union Step = | Keep of i64 | Skip | Stop
+def stream_sum :: i64 -> IO<i64> = \\limit -> IO {
+    let mut acc: Vec<i64> = Vec.with_capacity 4
+    let mut dec = Decoder { buffer: \"\", count: 0 }
+    let mut idx = 0
+    while idx < limit do
+        idx = idx + 1
+        let! step = IO.pure (if idx == 2 then Skip elif idx > 5 then Stop else Keep (idx * 10))
+        match step with
+        | Skip -> continue
+        | Stop -> break
+        | Keep value ->
+            acc = Vec.push value acc
+            let next_buf = dec.buffer + to_string value + \",\"
+            dec = Decoder { buffer: next_buf, count: dec.count + 1 }
+    for item in [1i64, 2i64, 3i64] do
+        if item == 2 then continue
+        let! delta = IO.pure item
+        Vec.push_mut delta (ref mut acc)
+    let! left = IO.pure 5i64
+    and! right = IO.pure 7i64
+    let mut total = left + right + dec.count + dec.buffer.length
+    for pos in 0 .. Vec.length (ref acc) - 1 do
+        total = total + acc[pos]
+    return total
+}
+def run_twice :: IO<i64> = IO {
+    let act = stream_sum 8
+    let! first = act
+    let! second = act
+    return! IO.pure (first * 1000 + second)
+}
+run_twice",
+        // `std::IO` spelling and local variable named `IO` do not break direct lowering.
+        "def qualified_io :: IO<i64> =
+    let IO = 10i64
+    std::IO {
+        let mut sum = IO
+        for i in 1i64 ..= 4i64 do
+            let! v = std::IO.pure i
+            if v == 4 then break
+            sum = sum + v
+        return sum
+    }
+qualified_io",
+        // `use` and `use!` with `Drop` values inside `IO { ... }` across `let!`, `while`, `break`, `continue`,
+        // plus explicit `IO.Using`.
+        &format!(
+            "{resource_header}def open_resource :: i64 -> IO<Resource> = \\id -> IO {{ return make_resource id }}
+def with_resources :: IO<i64> = IO {{
+    use outer = make_resource 10
+    use! fetched = open_resource 20
+    let mut total = outer.id + fetched.id
+    let mut n = 0
+    while n < 4 do
+        n = n + 1
+        use iter_guard = make_resource n
+        do! IO.pure ()
+        if n == 2 then continue
+        if n == 4 then break
+        total = total + iter_guard.id
+    let! via_using = IO.Using (\\k -> k 12) (\\x -> IO {{ return x + 1 }})
+    return total + via_using
+}}
+with_resources"
+        ),
+        // Snapshot capture of an outer `Vec<i64>` moved once per invocation inside `IO { ... }` and run twice.
+        "def snapshot_twice :: IO<i64> =
+    let seed = Vec.of_array [10i64, 20i64]
+    let act = IO {
+        let mut local_vec = seed
+        let! extra = IO.pure 5i64
+        local_vec = Vec.push extra local_vec
+        return Vec.length (ref local_vec)
+    }
+    IO {
+        let! a = act
+        let! b = act
+        return a * 10 + b
+    }
+snapshot_twice",
+        // Empty `IO {}` and `std::IO {}`.
+        "IO {\n    do! IO {}\n    do! std::IO {}\n}",
+    ] {
+        let module = analyze_modules(&[("Main.tz", source)])
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+        let formatted =
+            tsuzuri::formatter::format_source("Main.tz", source, tsuzuri::syntax::SourceKind::Code)
+                .unwrap();
+        analyze_modules(&[("Main.tz", &formatted.formatted)]).unwrap();
+    }
+
+    // Namespace shadowing: custom `App/IO.tc` keeps custom builder expansion, while `std::IO` uses std::IO.
+    let custom_io = "namespace App\n\ndef Return :: 'a -> i64\nfn Return _value = 99\ndef Bind :: i64 -> (i64 -> i64) -> i64\nfn Bind value next = next value\n";
+    let shadowed_ok = "namespace App\n\ndef custom_val :: i64 = IO { let! x = 1; return x }\ndef std_val :: std::IO<i64> = std::IO {\n    let mut s = 0\n    while s < 3 do\n        let! step = std::IO.pure 1\n        s = s + step\n    return s + custom_val()\n}\n0\n";
+    analyze_modules(&[("App/IO.tc", custom_io), ("Main.tz", shadowed_ok)]).unwrap();
+
+    // Custom `App/IO.tc` does NOT get direct-IO loop lowering (`While` missing -> E1018).
+    let shadowed_while = analyze_modules(&[
+        ("App/IO.tc", custom_io),
+        (
+            "Main.tz",
+            "namespace App\n\nIO { while false do return () }\n",
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(shadowed_while.code, "E1018");
+
+    // Non-builder `App/IO.tz` shadows `IO` so `IO { ... }` is rejected with E1018 while `std::IO { ... }` works.
+    let non_builder_io = "namespace App\n\ndef helper :: i64 = 1\n";
+    let shadowed_non_builder = analyze_modules(&[
+        ("App/IO.tz", non_builder_io),
+        ("Main.tz", "namespace App\n\nIO { return 1 }\n"),
+    ])
+    .unwrap_err();
+    assert_eq!(shadowed_non_builder.code, "E1018");
+    analyze_modules(&[
+        ("App/IO.tz", non_builder_io),
+        (
+            "Main.tz",
+            "namespace App\n\nlet _act = std::IO { return IO.helper() }\n0\n",
+        ),
+    ])
+    .unwrap();
+
+    // Ownership & boundary rejections.
+    let drop_capture = format!(
+        "{resource_header}let res = make_resource 1\nlet act = IO {{\n    let moved = res\n    return moved.id\n}}\nIO {{\n    let! a = act\n    let! b = act\n    return a + b\n}}\n"
+    );
+    for (source, code) in [
+        // Outer non-Capture `Drop` resource captured & moved inside `IO` and run twice -> E1005.
+        (drop_capture.as_str(), "E1005"),
+        // Outer `Owned.Function` captured inside `IO` -> E1005.
+        (
+            "let work = Owned.function (\\() -> 42)\nlet act = IO { return Owned.call (ref work) () }\nIO { let! a = act; let! b = act; return a + b }",
+            "E1005",
+        ),
+        // Outer non-Copy `Vec` moved into `IO` cannot be used again in outer scope -> E1012.
+        (
+            "let v = Vec.of_array [1i64, 2i64]\nlet act1 = IO { let w = v; return Vec.length (ref w) }\nlet act2 = IO { let w = v; return Vec.length (ref w) }\n(act1, act2)",
+            "E1012",
+        ),
+        // Outer non-Copy `Vec` moved inside a `while` loop inside `IO` -> E1012.
+        (
+            "let v = Vec.of_array [1i64, 2i64]\nlet act = IO {\n    let mut n = 0\n    while n < 2 do\n        let w = v\n        n = n + Vec.length (ref w)\n    return n\n}\nIO { let! a = act; let! b = act; return a + b }",
+            "E1012",
+        ),
+        // Outer `let mut` variable mutated or `ref mut`-borrowed inside `IO` -> E1014.
+        (
+            "let mut v: Vec<i64> = Vec.empty()\nIO {\n    while false do\n        Vec.push_mut 1i64 (ref mut v)\n    return 0\n}",
+            "E1014",
+        ),
+        // A31: returning borrow of local declared inside `IO` -> E1013.
+        ("IO { let x = 1i64; return ref x }", "E1013"),
+        // A31: mutating borrowed outer variable while `IO` holding its borrow is live -> E1014.
+        (
+            "let mut n = 1i64\nlet r = ref n\nlet act = IO { return deref r }\nn = 2i64\nact",
+            "E1014",
+        ),
+        // `break` cannot cross an `IO` boundary to an enclosing loop -> E1023.
+        (
+            "def main :: unit -> i32 = \\() ->\n    while true do\n        let _ = IO { break }\n    0",
+            "E1023",
+        ),
+        (
+            "IO {\n    while true do\n        do! IO { break }\n}",
+            "E1023",
+        ),
+        // Non-IO builders (`Maybe`) preserve closure-based loop semantics -> E1014.
+        (
+            "Maybe {\n    let mut v: Vec<i64> = Vec.empty()\n    while false do\n        Vec.push_mut 1i64 (ref mut v)\n        do! Some ()\n    return 0i64\n}",
+            "E1014",
+        ),
+        // Missing operation (`yield`), non-unit plain tail, and non-unit `do!` inside `IO`.
+        ("IO { yield 1 }", "E1018"),
+        ("IO { 42 }", "E1003"),
+        ("let act = IO { do! IO.pure 42 }\n()", "E1003"),
+    ] {
+        let error = analyze_modules(&[("Main.tz", source)]).expect_err(source);
+        assert_eq!(
+            error.code, code,
+            "{source}\n{}: {}",
+            error.code, error.message
+        );
+    }
+}

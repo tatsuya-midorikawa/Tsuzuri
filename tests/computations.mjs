@@ -11,6 +11,8 @@ const clang = process.env.TSUZURI_CLANG ?? "clang";
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-computations-"));
 const fixture = join(root, "tests/fixtures/computations");
 const sanitizer = process.env.TSUZURI_ASAN === "1" ? ["-fsanitize=address"] : [];
+const exeSuffix = process.platform === "win32" ? ".exe" : "";
+const nativeLibraries = process.platform === "win32" ? [] : ["-lm"];
 
 function execute(program, args, success = true) {
   const result = spawnSync(program, args, {
@@ -185,18 +187,18 @@ int main(int argc, char **argv) {
 }
 `);
   for (const optimization of [0, 3]) {
-    const native = join(temporary, `native-${optimization}`);
+    const native = join(temporary, `native-${optimization}${exeSuffix}`);
     execute(clang, ["-std=c11", `-O${optimization}`, "-Wno-override-module", "-DTRACKING", ...sanitizer,
-      host, ir, "-lm", "-o", native]);
+      host, ir, ...nativeLibraries, "-o", native]);
     execute(native, []);
     for (const [index, name] of traps.entries()) {
       assert.notEqual(execute(native, [String(index)], false).status, 0, `native ${name}`);
     }
 
     const object = join(temporary, `computations-${optimization}.o`);
-    const linked = join(temporary, `object-host-${optimization}`);
+    const linked = join(temporary, `object-host-${optimization}${exeSuffix}`);
     cli(["build", fixture, "--emit", "object", `-O${optimization}`, "-o", object]);
-    execute(clang, ["-std=c11", ...sanitizer, host, object, "-lm", "-o", linked]);
+    execute(clang, ["-std=c11", ...sanitizer, host, object, ...nativeLibraries, "-o", linked]);
     execute(linked, []);
 
     const wasm = join(temporary, `computations-${optimization}.wasm`);
@@ -215,7 +217,7 @@ int main(int argc, char **argv) {
     const repeated = join(temporary, `repeated-${optimization}.wasm`);
     cli(["build", fixture, "--target", "wasm32", `-O${optimization}`, "-o", repeated]);
     assert.deepEqual(readFileSync(repeated), readFileSync(wasm));
-    assert.equal(cli(["run", "examples/computations", `-O${optimization}`]).stdout, "42\n");
+    assert.equal(cli(["run", "examples/computations", `-O${optimization}`]).stdout.replace(/\r\n/g, "\n"), "42\n");
     console.log(`Computations -O${optimization}: ${cases.length} native/WASM results, ${traps.length} traps, deterministic output, owned memory reclaimed`);
   }
 
@@ -356,7 +358,7 @@ int main(int argc, char **argv) {
   const nested = (count) => "Flow { return ".repeat(count) + "42" + " }".repeat(count);
   writeFileSync(depthMain, `export def depth :: i64\nfn depth = ${nested(25)}\ndepth()`);
   for (const optimization of [0, 3]) {
-    assert.equal(cli(["run", depthProject, `-O${optimization}`]).stdout, "42\n");
+    assert.equal(cli(["run", depthProject, `-O${optimization}`]).stdout.replace(/\r\n/g, "\n"), "42\n");
     const wasm = join(temporary, `depth-${optimization}.wasm`);
     cli(["build", depthProject, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
     const { instance } = await WebAssembly.instantiate(readFileSync(wasm));
@@ -387,7 +389,7 @@ budget 1
   writeFileSync(join(budgetProject, "Main.tz"), budgetSource);
   const expectedBudget = 520n * 521n / 2n;
   for (const optimization of [0, 3]) {
-    assert.equal(cli(["run", budgetProject, `-O${optimization}`]).stdout, `${expectedBudget}\n`);
+    assert.equal(cli(["run", budgetProject, `-O${optimization}`]).stdout.replace(/\r\n/g, "\n"), `${expectedBudget}\n`);
     const wasm = join(temporary, `budget-${optimization}.wasm`);
     cli(["build", budgetProject, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
     const { instance } = await WebAssembly.instantiate(readFileSync(wasm));
@@ -430,7 +432,7 @@ chains 5
     return total;
   };
   for (const optimization of [0, 3]) {
-    assert.equal(cli(["run", chainsProject, `-O${optimization}`]).stdout, `${chainTotal(5n)}\n`);
+    assert.equal(cli(["run", chainsProject, `-O${optimization}`]).stdout.replace(/\r\n/g, "\n"), `${chainTotal(5n)}\n`);
     const wasm = join(temporary, `chains-${optimization}.wasm`);
     cli(["build", chainsProject, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
     const { instance } = await WebAssembly.instantiate(readFileSync(wasm));
@@ -449,13 +451,232 @@ chains 5
 ce_array_for 262144 42 == direct_array_for 262144 42 &&
 ce_owned_capture 262144 42 == direct_owned_capture 262144 42
 `);
-  assert.equal(cli(["run", largeProject, "-O3"]).stdout, "true\n");
+  assert.equal(cli(["run", largeProject, "-O3"]).stdout.replace(/\r\n/g, "\n"), "true\n");
   const largeWasm = join(temporary, "large.wasm");
   cli(["build", largeProject, "--target", "wasm32", "-O3", "-o", largeWasm]);
   const { instance } = await WebAssembly.instantiate(readFileSync(largeWasm));
   for (const name of ["array_for", "owned_capture"]) {
     assert.equal(instance.exports[`tz_ce_${name}`](262144n, 42n), instance.exports[`tz_direct_${name}`](262144n, 42n));
   }
+
+  // B12: mutable locals (`Copy` and non-`Copy` `Vec`, `string`, records, unions), `break` / `continue`,
+  // `use` / `use!` `Drop` cleanup, and multi-run isolation inside `std::IO { ... }` on native & WASM (-O0/-O3).
+  const b12Project = join(temporary, "b12-io-loops");
+  mkdirSync(b12Project);
+  const b12Main = join(b12Project, "Main.tz");
+  writeFileSync(b12Main, `
+record Guard { tag: string }
+instance Drop<Guard> {
+    fn drop g = Debug.print g.tag
+}
+def guard :: own string -> Guard = \\tag -> Guard { tag: tag }
+def open_guard :: own string -> IO<Guard> = \\tag -> IO { return guard tag }
+def (|Stamped|) :: i64 -> i64 = \\v ->
+    Debug.print "match"
+    v + 10
+
+record State { text: string, items: Vec<i64>, steps: i64 }
+
+union Action =
+    | Emit of i64
+    | SkipOne
+    | Finish
+
+def build_stream :: i64 -> IO<i64>
+fn build_stream seed = IO {
+    use _outer = guard "drop:outer"
+    use! _opened = open_guard "drop:opened"
+    let mut state = State { text: "", items: Vec.empty(), steps: 0 }
+    let mut cursor = 0
+    while cursor < 8 do
+        cursor = cursor + 1
+        use _iter = guard $"drop:w{cursor}"
+        let! next = IO.pure (
+            if cursor == 2 then SkipOne
+            elif cursor == 6 then Finish
+            else Emit (seed + cursor * 10)
+        )
+        match next with
+        | SkipOne -> continue
+        | Finish -> break
+        | Emit value ->
+            let items = Vec.push_owned value state.items
+            let updated_text = state.text + to_string value + ";"
+            state = State { text: updated_text, items: items, steps: state.steps + 1 }
+    for bonus in [3i64, 4i64, 5i64] do
+        use _for_guard = guard $"drop:f{bonus}"
+        if bonus == 4 then continue
+        let! extra = IO.pure bonus
+        Vec.push_mut extra (ref mut state.items)
+        let next_steps = state.steps + 1
+        state = { state with steps = next_steps }
+    let mut sum = state.steps * 1000 + state.text.length
+    for idx in 0 .. Vec.length (ref state.items) - 1 do
+        sum = sum + state.items[idx]
+    return sum
+}
+
+let reusable = build_stream 2
+let seed_vec = Vec.of_array [10i64, 20i64]
+let captured_once = IO {
+    let mut local_copy = seed_vec
+    let! extra = IO.pure 5i64
+    Vec.push_mut extra (ref mut local_copy)
+    return local_copy[0] + local_copy[1] + local_copy[2]
+}
+let! first = reusable
+let! second = reusable
+let! snap1 = captured_once
+let! snap2 = captured_once
+let! via_using = IO.Using (\\k -> k 7i64) (\\x -> IO { return x * 3 })
+let and_order = IO {
+    let! Stamped left = IO {
+        Debug.print "first"
+        return 1i64
+    }
+    and! right = IO {
+        Debug.print "second"
+        return 2i64
+    }
+    return left + right
+}
+let! ordered_sum = and_order
+do! IO.writeln $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
+`);
+  // Expected for seed = 2:
+  // cursor 1 -> Emit 12 ("12;"), cursor 2 -> SkipOne, cursor 3 -> Emit 32 ("12;32;"),
+  // cursor 4 -> Emit 42 ("12;32;42;"), cursor 5 -> Emit 52 ("12;32;42;52;"), cursor 6 -> Finish.
+  // bonus 3 -> +3, bonus 4 -> continue, bonus 5 -> +5.
+  // steps = 6, text = "12;32;42;52;" (len 12), items sum = 12+32+42+52+3+5 = 146 -> 6000 + 12 + 146 = 6158.
+  for (const optimization of [0, 3]) {
+    const ran = cli(["run", b12Project, `-O${optimization}`]);
+    assert.equal(ran.stdout.replace(/\r\n/g, "\n"), "6158,6158,35,35,21,13\n");
+    const drops = ran.stderr.trim().split(/\r?\n/);
+    // `reusable` runs twice; then `and_order` runs both IO actions ("first", "second") before active pattern ("match")!
+    const expectedOneRun = [
+      "drop:w1", "drop:w2", "drop:w3", "drop:w4", "drop:w5", "drop:w6",
+      "drop:f3", "drop:f4", "drop:f5", "drop:opened", "drop:outer",
+    ];
+    assert.deepEqual(drops, [...expectedOneRun, ...expectedOneRun, "first", "second", "match"], `B12 Drop and and! order at -O${optimization}`);
+  }
+
+  // Also verify B12 on WASM (-O0 and -O3) and native tracked_alloc (`live == 0`) via export.
+  const b12WasmDir = join(temporary, "b12-wasm");
+  mkdirSync(b12WasmDir);
+  writeFileSync(join(b12WasmDir, "Main.tz"), `
+def run_io :: own IO<i64> -> i64
+fn run_io act =
+    let! v = act
+    v
+
+export def b12_entry :: i64 -> i64
+fn b12_entry seed =
+    let act = IO {
+        let mut acc: Vec<i64> = Vec.empty()
+        let mut i = 0
+        while i < 6 do
+            i = i + 1
+            if i == 2 then continue
+            if i == 5 then break
+            let! item = IO.pure (seed + i * 10)
+            acc = Vec.push_owned item acc
+        for extra in [1i64, 2i64] do
+            let! v = IO.pure extra
+            Vec.push_mut v (ref mut acc)
+        let mut total = 0
+        for k in 0 .. Vec.length (ref acc) - 1 do
+            total = total + acc[k]
+        return total
+    }
+    run_io act * 1000 + run_io act
+`);
+  // Wait: `run_io` with `let! v = act; v` has return type `i64` (no builder produces `i64`!), so `run_io` IS a direct-context function!
+  // For seed = 3: i=1 (13), i=2 (skip), i=3 (33), i=4 (43), i=5 (break), extra=1,2 -> sum = 13+33+43+1+2 = 92 -> 92092!
+  const b12Ir = join(temporary, "b12-wasm-native.ll");
+  const b12Header = join(temporary, "b12-wasm-native.h");
+  cli(["build", b12WasmDir, "--emit", "header", "-o", b12Header]);
+  cli(["build", b12WasmDir, "--emit", "llvm", "-o", b12Ir]);
+  let b12TrackedIr = readFileSync(b12Ir, "utf8")
+    .replaceAll("@malloc", "@tracked_alloc")
+    .replaceAll("@free", "@tracked_free")
+    .replaceAll("@realloc", "@tracked_realloc");
+  if (sanitizer.length) b12TrackedIr = b12TrackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");
+  writeFileSync(b12Ir, b12TrackedIr);
+  const b12Host = join(temporary, "b12-host.c");
+  writeFileSync(b12Host, `
+#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "b12-wasm-native.h"
+static uint64_t live;
+void *tracked_alloc(uint64_t size) {
+    uint64_t *p = malloc((size_t)size + 16);
+    assert(p);
+    p[0] = size;
+    p[1] = UINT64_C(0x51a110ca7e);
+    live += size;
+    return p + 2;
+}
+void tracked_free(void *v) {
+    if (!v) return;
+    uint64_t *p = (uint64_t *)v - 2;
+    assert(p[1] == UINT64_C(0x51a110ca7e));
+    p[1] = 0;
+    assert(live >= p[0]);
+    live -= p[0];
+    free(p);
+}
+void *tracked_realloc(void *v, uint64_t size) {
+    if (!v) return size ? tracked_alloc(size) : NULL;
+    if (!size) { tracked_free(v); return NULL; }
+    uint64_t *p = (uint64_t *)v - 2;
+    assert(p[1] == UINT64_C(0x51a110ca7e));
+    uint64_t old = p[0];
+    p = realloc(p, (size_t)size + 16);
+    assert(p);
+    p[0] = size;
+    live = live - old + size;
+    return p + 2;
+}
+int main(void) {
+    assert(tz_b12_entry(INT64_C(3)) == INT64_C(92092));
+    assert(live == 0);
+    return 0;
+}
+`);
+  for (const optimization of [0, 3]) {
+    const b12Bin = join(temporary, `b12-native-${optimization}${process.platform === "win32" ? ".exe" : ""}`);
+    execute(clang, ["-std=c11", `-O${optimization}`, "-Wno-override-module", `-I${temporary}`, ...sanitizer,
+      b12Host, b12Ir, ...(process.platform === "win32" ? [] : ["-lm"]), "-o", b12Bin]);
+    execute(b12Bin, []);
+
+    const b12Wasm = join(temporary, `b12-${optimization}.wasm`);
+    cli(["build", b12WasmDir, "--target", "wasm32", `-O${optimization}`, "-o", b12Wasm]);
+    const b12Mod = await WebAssembly.compile(readFileSync(b12Wasm));
+    assert.deepEqual(WebAssembly.Module.imports(b12Mod), []);
+    const b12Inst = await WebAssembly.instantiate(b12Mod);
+    assert.equal(b12Inst.exports.tz_b12_entry(3n), 92092n, `B12 WASM -O${optimization}`);
+  }
+
+  // Negative check via CLI: moving an outer non-Capture resource inside `IO { ... }` and running twice is rejected.
+  const b12NegDir = join(temporary, "b12-neg");
+  mkdirSync(b12NegDir);
+  writeFileSync(join(b12NegDir, "Main.tz"), `
+record Ticket { id: i64 }
+instance Drop<Ticket> { fn drop _t = () }
+let outer_ticket = Ticket { id: 1 }
+let act = IO {
+    let moved = outer_ticket
+    return moved.id
+}
+let! a = act
+let! b = act
+do! IO.writeln (a + b)
+`);
+  const b12Neg = cli(["check", b12NegDir, "--json"], false);
+  assert.equal(b12Neg.status, 1);
+  assert.equal(JSON.parse(b12Neg.stderr.split(/\r?\n/)[0]).code, "E1005");
 
   // PR03: a return slot must not turn the tail calls of a union-returning recursion into frames. At -O2 and
   // -O3 LLVM compiles them to jumps, so 1e8 levels fit in the stack; -O0 and -O1 do not, and a sanitizer keeps

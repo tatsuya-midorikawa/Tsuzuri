@@ -86,6 +86,7 @@ fn break_continue_in_bodies_that_run_io_directly() {
         "tzroutine {\n    let mut n = 0\n    while true do\n        n = n + 1\n        do! IO.writeln \"bg\"\n        if n == 2 then break\n}\n0\n",
         "do! IO.writeln \"start\"\nlet mut n = 0\nwhile true do\n    n = n + 1\n    if n == 3 then break\nn\n",
         "def main :: unit -> i32 = \\() ->\n    let mut total = 0\n    for i in 1 ..= 3 do\n        do! IO.writeln \"outer\"\n        let mut j = 0\n        while true do\n            j = j + 1\n            do! IO.writeln \"inner\"\n            if j == i then break\n        total = total + j\n    total as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO {\n        while true do\n            do! IO.writeln \"x\"\n            break\n    }\n    0\n",
     ] {
         analyze(source)
             .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -93,7 +94,7 @@ fn break_continue_in_bodies_that_run_io_directly() {
 
     for source in [
         "def run :: unit -> IO<unit> = \\() ->\n    do! IO.pure ()\n    while true do\n        do! IO.writeln \"x\"\n        break\nrun ()\n",
-        "def main :: unit -> i32 = \\() ->\n    do! IO {\n        while true do\n            do! IO.writeln \"x\"\n            break\n    }\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    while true do\n        do! IO {\n            do! IO.writeln \"x\"\n            break\n        }\n    0\n",
         "def pick :: unit -> Maybe<i64> = \\() ->\n    let! _seed = Some 0\n    while true do\n        let! _x = Some 1\n        break\n    return 0\npick ()\n",
         "def main :: unit -> i32 = \\() ->\n    while true do\n        tzroutine {\n            do! IO.writeln \"x\"\n            break\n        }\n    0\n",
         "def main :: unit -> i32 = \\() ->\n    while true do\n        let f = \\() -> break\n        f ()\n    do! IO.writeln \"x\"\n    0\n",
