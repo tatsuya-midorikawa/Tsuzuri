@@ -1115,3 +1115,135 @@ export def f :: i64 -> i64 = \\x -> x + 1
         );
     }
 }
+
+#[test]
+fn private_extern_classes_categories_and_protocols_keep_synthesized_sends_private() {
+    // 1. Plain `private extern class` whose members name `Self` or the class directly.
+    analyze(
+        "\
+private extern class C : ObjC.Object {
+    \"value\" value :: unit -> Self
+    \"pairWith:\" pair_with :: ref C -> Maybe<C>
+}
+def main :: unit -> i32 = \\() -> 0
+",
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // 2. `private extern class export` whose member returns `Self` (`= imp`).
+    analyze(
+        "\
+@trusted
+extern class NSObject : ObjC.Object {
+    @returns_not_retained
+    \"self\" myself :: unit -> Self
+}
+private extern class export C : NSObject {
+    \"value\" value :: unit -> Self = imp
+}
+private def imp :: ref C -> i64 -> C = \\self _state -> ObjC.retain self
+def main :: unit -> i32 = \\() -> 0
+",
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // 3. `private extern category`, a category on a `private extern class`, and `private extern protocol`.
+    analyze(
+        "\
+extern class Pub : ObjC.Object
+private extern class Hidden : ObjC.Object
+private extern category PrivCat : Pub {
+    \"makeHidden\" make_hidden :: unit -> Hidden
+}
+extern category OnHidden : Hidden {
+    \"cloneSelf\" clone_self :: unit -> Self
+}
+private extern protocol PrivProto {
+    \"selfVal\" self_val :: unit -> Self
+}
+def main :: unit -> i32 = \\() -> 0
+",
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // 4. G63 remaining case: a `private extern class` conforming to a public protocol from another
+    // module whose required member returns `Self`, plus calling an inherited method from another module.
+    analyze_modules(&[
+        (
+            "Proto.tz",
+            "\
+@trusted
+extern class NSObject : ObjC.Object {
+    \"hash\" hash :: unit -> i64u
+}
+extern protocol P {
+    \"value\" value :: unit -> Self
+}
+",
+        ),
+        (
+            "Main.tz",
+            "\
+@trusted
+private extern class C : Proto.NSObject with Proto.P {
+    \"value\" value :: unit -> Self
+}
+private def round_trip :: ref C -> i64u = \\c ->
+    let v = C.value c
+    C.hash (ref v)
+def main :: unit -> i32 = \\() -> 0
+",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // 5. Naming a `private extern class` from another module still fails visibility checking (`E1022`),
+    // and a `public extern class` / `public extern category` mentioning a `private` type still reports `E1022`.
+    let cross_mod = analyze_modules(&[
+        (
+            "HiddenMod.tz",
+            "private extern class C : ObjC.Object {\n    \"value\" value :: unit -> Self\n}\n",
+        ),
+        ("Main.tz", "def leak :: ref HiddenMod.C -> i64 = \\_ -> 0\n"),
+    ])
+    .expect_err("private extern class must stay hidden from other modules");
+    assert_eq!(cross_mod.code, "E1022", "{cross_mod:?}");
+
+    for source in [
+        "\
+private extern class Secret : ObjC.Object
+extern class PublicClass : ObjC.Object {
+    \"secret\" secret :: unit -> Secret
+}
+0
+",
+        "\
+private extern class Secret : ObjC.Object
+extern class PublicClass : ObjC.Object
+extern category PublicCat : PublicClass {
+    \"secret\" secret :: unit -> Secret
+}
+0
+",
+    ] {
+        rejects(source, DiagnosticKind::PrivateTypeInPublicApi);
+    }
+
+    // 6. Public class emitted `apple_ir` is byte-for-byte unchanged by unrelated private declarations.
+    let public_only = "\
+@trusted
+extern class NSObject : ObjC.Object
+@trusted
+extern class PublicItem : NSObject {
+    class \"shared\" shared :: unit -> Self
+    \"tag\" tag :: unit -> i64
+}
+export def read_tag :: i64 = \\() ->
+    let item = PublicItem.shared ()
+    PublicItem.tag (ref item)
+";
+    let with_private = format!(
+        "{public_only}\n@trusted\nprivate extern class PrivateHelper : NSObject {{\n    \"value\" value :: unit -> Self\n}}\n"
+    );
+    assert_eq!(apple_ir(public_only), apple_ir(&with_private));
+}
