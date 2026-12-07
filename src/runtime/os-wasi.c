@@ -21,6 +21,7 @@ TZ_WASI_IMPORT(environ_sizes_get) uint32_t tz_wasi_environ_sizes_get(uint32_t *c
 TZ_WASI_IMPORT(environ_get) uint32_t tz_wasi_environ_get(char **variables, char *buffer);
 TZ_WASI_IMPORT(clock_time_get) uint32_t tz_wasi_clock_time_get(uint32_t clock, uint64_t precision, uint64_t *time);
 TZ_WASI_IMPORT(fd_close) uint32_t tz_wasi_fd_close(uint32_t descriptor);
+TZ_WASI_IMPORT(fd_fdstat_get) uint32_t tz_wasi_fd_fdstat_get(uint32_t descriptor, void *status);
 TZ_WASI_IMPORT(fd_filestat_get) uint32_t tz_wasi_fd_filestat_get(uint32_t descriptor, void *status);
 TZ_WASI_IMPORT(fd_prestat_get) uint32_t tz_wasi_fd_prestat_get(uint32_t descriptor, void *status);
 TZ_WASI_IMPORT(fd_prestat_dir_name) uint32_t tz_wasi_fd_prestat_dir_name(uint32_t descriptor, char *path, uint32_t length);
@@ -773,6 +774,13 @@ static int tz_is_std_handle(int64_t handle) {
     return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
 }
 
+static int64_t tz_validate_std_descriptor(int64_t handle, uint32_t descriptor) {
+    if (!tz_is_std_handle(handle)) return 0;
+    uint64_t stat[3];
+    uint32_t error = tz_wasi_fd_fdstat_get(descriptor, stat);
+    return error != 0 ? tz_error(error) : 0;
+}
+
 static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
     if (handle == TZ_OS_HANDLE_STDIN) {
         out->descriptor = 0;
@@ -826,9 +834,12 @@ int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_
     }
     case 1:
         if (!file->writable) return tz_bad_handle();
+        if (data_length == 0) {
+            return tz_validate_std_descriptor(handle, file->descriptor);
+        }
         return tz_write_all(file->descriptor, data, data_length);
     case 2:
-        return 0;
+        return tz_validate_std_descriptor(handle, file->descriptor);
     default:
         return tz_invalid_input();
     }
@@ -854,6 +865,9 @@ int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *data, int64_
     if (!tz_os_resolve_file(handle, &file)) return tz_bad_handle();
     if (!file.writable) return tz_bad_handle();
     if (data_length < 0) return tz_invalid_input();
+    if (data_length == 0) {
+        return tz_validate_std_descriptor(handle, file.descriptor);
+    }
     return tz_write_all(file.descriptor, data, data_length);
 }
 
