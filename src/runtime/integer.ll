@@ -84,6 +84,15 @@ d18_20:
   ret i64 %r18_20
 }
 
+; Loads the 2 ASCII digits of `index` (0..99) from a pair table via an SSA base pointer so
+; LLVM 21's WebAssembly FastISel does not mis-fold a global symbol offset across wasm32/wasm64.
+define internal i16 @tz.integer.pair(ptr %table, i64 %index) nounwind alwaysinline {
+entry:
+  %slot = getelementptr inbounds i16, ptr %table, i64 %index
+  %value = load i16, ptr %slot, align 2
+  ret i16 %value
+}
+
 ; Writes the decimal digits of an unsigned number before `%end`, with leading zeros up to `%least`
 ; digits (at least 1), and returns how many bytes it wrote. Two digits at a time via the 200-byte
 ; lookup table while the number has more than two; when `%least <= 1`, the final one or two digits
@@ -101,11 +110,8 @@ wide.step:
   %big.rest = udiv i64 %big, 100
   %big.times = mul i64 %big.rest, 100
   %big.pair = sub i64 %big, %big.times
-  %big.pair32 = trunc i64 %big.pair to i32
-  %big.offset = shl i32 %big.pair32, 1
-  %pair.ptr = getelementptr inbounds [200 x i8], ptr @tz.integer.pairs, i32 0, i32 %big.offset
-  %chars.small = load i16, ptr %pair.ptr, align 2
-  %big.slot = getelementptr inbounds i8, ptr %big.at, i32 -2
+  %chars.small = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %big.pair)
+  %big.slot = getelementptr inbounds i8, ptr %big.at, i64 -2
   store i16 %chars.small, ptr %big.slot, align 1
   %big.count.next = add i32 %big.count, 2
   br label %wide
@@ -116,11 +122,8 @@ tail:
   %two = icmp uge i64 %big, 10
   br i1 %two, label %tail.two, label %tail.one
 tail.two:
-  %tail.pair32 = trunc i64 %big to i32
-  %tail.offset = shl i32 %tail.pair32, 1
-  %tail.ptr = getelementptr inbounds [200 x i8], ptr @tz.integer.pairs, i32 0, i32 %tail.offset
-  %tail.pair = load i16, ptr %tail.ptr, align 2
-  %tail.slot = getelementptr inbounds i8, ptr %big.at, i32 -2
+  %tail.pair = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %big)
+  %tail.slot = getelementptr inbounds i8, ptr %big.at, i64 -2
   store i16 %tail.pair, ptr %tail.slot, align 1
   %tail.two.count = add i32 %big.count, 2
   ret i32 %tail.two.count

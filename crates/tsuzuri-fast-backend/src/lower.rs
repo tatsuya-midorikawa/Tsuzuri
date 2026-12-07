@@ -83,6 +83,9 @@ pub(crate) struct Lower<'w, 'a> {
     /// The slot that holds a large aggregate phi, by the phi's value number.
     pub(super) phi_slots: FxMap<u32, StackSlot>,
     pub(super) sret: Option<Value>,
+    /// A 1-byte stack slot allocated only under `-g` to anchor debug line entries on
+    /// unconditional branches (`break`, etc.) that Cranelift would otherwise emit as 0 bytes.
+    debug_anchor: Option<StackSlot>,
 }
 
 pub(super) fn imm32(value: i64) -> Option<i32> {
@@ -122,6 +125,7 @@ pub(crate) fn lower_function<'a>(
         gvs: FxMap::default(),
         phi_slots: FxMap::default(),
         sret: None,
+        debug_anchor: None,
     };
     lower.run()?;
     lower.b.seal_all_blocks();
@@ -150,6 +154,7 @@ impl<'w, 'a> Lower<'w, 'a> {
             }
             self.bind_phis(id)?;
             let block = &func.blocks[id as usize];
+            let mut prev_loc = NONE;
             for index in block.first..block.last {
                 let inst = func.insts[index as usize];
                 if matches!(inst, Inst::Phi { .. }) {
@@ -161,6 +166,20 @@ impl<'w, 'a> Lower<'w, 'a> {
                     } else {
                         SourceLoc::new(location)
                     });
+                    // Keep debug line anchors for unconditional branches (such as `break` lines)
+                    // that Cranelift would otherwise elide as 0-byte fallthroughs or empty jumps.
+                    if location != NONE && location != prev_loc && matches!(inst, Inst::Br { .. }) {
+                        let slot = *self.debug_anchor.get_or_insert_with(|| {
+                            self.b.create_sized_stack_slot(StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                1,
+                                0,
+                            ))
+                        });
+                        let zero = self.b.ins().iconst(ir::types::I8, 0);
+                        self.b.ins().stack_store(zero, slot, 0);
+                    }
+                    prev_loc = location;
                 }
                 // A `musttail call` is one instruction with the `ret` after it.
                 if let Inst::Call {

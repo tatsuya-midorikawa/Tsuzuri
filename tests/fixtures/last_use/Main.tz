@@ -159,7 +159,7 @@ export def borrow_call_move :: own i64 -> i64 = \n ->
     ys[0] + ys[1] * 10 + len * 100
 
 export def slice_write_move :: own i64 -> i64 = \n ->
-    let mut out = new [i64](4, \i -> i + n)
+    let mut out = new [i64](256, \i -> i + n)
     Array.write 0 55 (ref mut out[0 ..])
     out[0] + out[2] * 10
 
