@@ -400,3 +400,116 @@ for i in 0 ..< 16 do
         }
     }
 }
+
+/// The IR of the generated function `symbol`.
+fn function_body<'a>(ir: &'a str, symbol: &str) -> &'a str {
+    let start = ir
+        .match_indices("\ndefine ")
+        .map(|(at, _)| at + 1)
+        .find(|&at| {
+            ir[at..]
+                .lines()
+                .next()
+                .unwrap()
+                .contains(&format!(" {symbol}("))
+        })
+        .unwrap_or_else(|| panic!("no {symbol}"));
+    let end = start + ir[start..].find("\n}").unwrap();
+    &ir[start..end]
+}
+
+#[test]
+fn mask_bits_and_reductions_lower_to_one_operation() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+
+    // F19: every mask type, lane i to bit i, zero above the lanes; `any`/`all` are one reduction.
+    let masks = [
+        ("mask64x2", "i64x2", 2),
+        ("mask32x4", "f32x4", 4),
+        ("mask64x4", "i64x4", 4),
+        ("mask16x8", "i16x8", 8),
+        ("mask32x8", "i32ux8", 8),
+        ("mask8x16", "i8x16", 16),
+        ("mask16x16", "f16x16", 16),
+        ("mask8x32", "i8ux32", 32),
+    ];
+    let mut source = String::new();
+    for (mask, vector, _) in masks {
+        source.push_str(&format!(
+            "@no_alloc\n@no_copy\n@no_trap\n@terminates\npure def bits_{mask} :: {vector} -> {vector} -> i64\nfn bits_{mask} left right =\n    let mask: {mask} = Simd.lt left right\n    let bits: i32u = Simd.to_bitmask mask\n    (bits as i64) + (if Simd.any mask then 1 else 0) + (if Simd.all mask then 2 else 0)\n"
+        ));
+    }
+    source.push('0');
+    let module = analyze(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+    for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
+        let ir = llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, options(wasm, wasm_simd128)).unwrap()
+        );
+        for (mask, _, lanes) in masks {
+            let ty = format!("<{lanes} x i1>");
+            for operation in ["and", "or"] {
+                let declaration =
+                    format!("declare i1 @llvm.vector.reduce.{operation}.v{lanes}i1({ty})");
+                assert_eq!(ir.matches(&declaration).count(), 1, "{declaration}");
+            }
+            for builtin in ["Simd.any", "Simd.all"] {
+                let body = function_body(&ir, &format!("@tz.builtin.{builtin}.{mask}"));
+                assert!(
+                    body.contains("@llvm.vector.reduce.") && !body.contains("extractelement"),
+                    "{body}"
+                );
+            }
+            let body = function_body(&ir, &format!("@tz.builtin.Simd.to_bitmask.{mask}"));
+            assert!(body.lines().next().unwrap().contains(" i32 @"), "{body}");
+            if lanes == 32 && wasm_simd128 {
+                // Each half is one `i8x16.bitmask`, lanes 0..15 in the low bits.
+                assert_eq!(
+                    body.matches("call i32 @llvm.wasm.bitmask.v16i8(").count(),
+                    2,
+                    "{body}"
+                );
+                assert!(body.contains("shl i32 ") && body.contains(", 16"), "{body}");
+                assert!(!body.contains("bitcast"), "{body}");
+            } else {
+                assert!(
+                    body.contains(&format!("bitcast {ty} %arg0 to i{lanes}")),
+                    "{body}"
+                );
+                assert_eq!(
+                    body.contains(&format!("zext i{lanes} ")),
+                    lanes < 32,
+                    "{body}"
+                );
+                assert!(!body.contains("@llvm.wasm."), "{body}");
+            }
+        }
+        assert_eq!(
+            ir.matches("declare i32 @llvm.wasm.bitmask.v16i8(<16 x i8>)")
+                .count(),
+            usize::from(wasm_simd128)
+        );
+    }
+    for source in [
+        "let value: i32x4 = Simd.splat 1i32\nSimd.to_bitmask value",
+        "let value: mask32x4 = Simd.splat true\nlet bits: i64 = Simd.to_bitmask value\nbits",
+    ] {
+        assert!(analyze(source).is_err(), "{source}");
+    }
+    assert_eq!(
+        analyze("let value: i32x4 = Simd.splat 1i32\nSimd.to_bitmask value")
+            .unwrap_err()
+            .code,
+        "E1005"
+    );
+}

@@ -1090,11 +1090,40 @@ const suites = {
         return ["simd_store", [index], data.reduce((total, value) => total * 3n + value, 0n)];
       }),
       ...[[0n, 53n], [1n, 530n], [2n, 5300n]].map(([index, expected]) => ["simd_store_narrow", [index], expected]),
+      // F19: lane i of the mask is bit `i` of the pattern; the result is `bits * 4 + any * 2 + all`.
+      ...[["8x16", 16], ["8x32", 32], ["16x8", 8], ["16x16", 16], ["32x4", 4], ["32x8", 8], ["64x2", 2], ["64x4", 4]].flatMap(([name, lanes]) => {
+        const full = (1n << BigInt(lanes)) - 1n;
+        const single = Array.from({ length: lanes }, (_, lane) => 1n << BigInt(lane));
+        const patterns = [0n, full, -1n, 0x5555555555555555n, -0x5a5a5a5a5a5a5a5bn, 0x0123456789abcdefn, -0x7edcba9876543211n,
+          ...single, ...single.map((bit) => full ^ bit)];
+        return patterns.map((pattern) => {
+          const bits = BigInt.asUintN(lanes, pattern);
+          return [`bitmask_${name}`, [pattern], bits * 4n + (bits !== 0n ? 2n : 0n) + (bits === full ? 1n : 0n)];
+        });
+      }),
+      ...[[-1n, -1n], [0n, -1n], [-1n, 31n], [5n, 9n], [9n, 5n], [7n, 7n], [31n, 0n], [32n, 40n], [-5n, 16n]].map(([cr, lf]) => {
+        const hits = [cr, lf].filter((at) => at >= 0n && at < 32n);
+        return ["line_end", [cr, lf], hits.length === 0 ? -1n : hits.reduce((low, at) => at < low ? at : low)];
+      }),
+      ...[-1n, 0n, 1n, 15n, 16n, 17n, 31n, 47n, 48n, 63n, 64n].map((position) => ["first_newline", [position], position >= 0n && position < 64n ? position : -1n]),
+      ...[0n, 1n, 15n, 63n, 64n, 65n, 127n, 128n, 200n, 1000n].flatMap((count) => {
+        let found = 0n, total = 0n;
+        const stored = count - count % 4n;
+        for (let index = 0n; index < count; index++) {
+          if (index % 7n === 3n) found++;
+          total += index + (index < stored ? 100n : 0n);
+        }
+        return [["window_scan", [count], found], ["window_store", [count], total]];
+      }),
+      ...[[0n, 10n], [4n, 26n], [5n, -1n], [-1n, -1n], [9223372036854775806n, -1n]].map(([start, expected]) => ["fixed_window", [start], expected]),
+      ...[[0n, 10n], [4n, 26n], [5n, -1n], [-1n, -1n]].map(([start, expected]) => ["wrapped_window", [start], expected]),
     ],
     traps: [
       ["simd_extract_trap", [-1n]], ["simd_extract_trap", [4n]], ["simd_load", [-1n]], ["simd_load", [5n]], ["simd_load", [9223372036854775807n]],
       ["wide_load", [-1n]], ["wide_load", [5n]], ["simd_store", [-1n]], ["simd_store", [3n]], ["simd_store", [9223372036854775807n]],
       ["simd_store_narrow", [3n]], ["simd_store_narrow", [-1n]],
+      // F19: `start + 4` wraps below the length, and the load that it guards still traps.
+      ["wrapped_window", [9223372036854775806n]], ["wrapped_window", [9223372036854775807n]],
     ],
     inspect(ir) {
       for (const type of ["<16 x i8>", "<8 x i16>", "<4 x i32>", "<2 x i64>", "<4 x float>", "<2 x double>", "<4 x i1>", "<32 x i8>", "<16 x i16>", "<8 x i32>", "<4 x i64>", "<8 x float>", "<4 x double>", "<32 x i1>"]) assert.ok(ir.includes(type), type);
@@ -1103,6 +1132,15 @@ const suites = {
       for (const [line] of ir.matchAll(/^\s*(?:store <(?:32 x i8|16 x i16|8 x i32|4 x i64|8 x float|4 x double)> |%\S+ = load <(?:32 x i8|16 x i16|8 x i32|4 x i64|8 x float|4 x double)>, ).*$/gm)) {
         assert.match(line, /, align (?:1|2|4|8|16)(?:, !|$)/, line);
       }
+      // F19: a mask reduces in one intrinsic, and its bits are one bitcast.
+      for (const lanes of [2, 4, 8, 16, 32]) {
+        for (const operation of ["and", "or"]) assert.match(ir, new RegExp(`call i1 @llvm\\.vector\\.reduce\\.${operation}\\.v${lanes}i1\\(<${lanes} x i1> %arg0\\)`));
+        assert.match(ir, new RegExp(`bitcast <${lanes} x i1> %arg0 to i${lanes}`));
+      }
+      // F19: the proved loops call no checked load or store; the one whose `start + 4` may wrap does.
+      const body = (name) => ir.match(new RegExp(`^define [^\\n]*@tz\\.fn\\.Main\\.${name}\\([^]*?^}`, "m"))[0];
+      for (const name of ["window_scan", "window_store", "fixed_window"]) assert.doesNotMatch(body(name), /call [^\n]*\$builtin\.Simd\.(?:load|store)/, name);
+      assert.match(body("wrapped_window"), /call [^\n]*\$builtin\.Simd\.load/);
     },
   },
   borrowed_records: {

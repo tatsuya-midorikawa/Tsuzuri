@@ -2155,6 +2155,7 @@ pub enum Builtin {
     SimdSelect,
     SimdAll,
     SimdAny,
+    SimdToBitmask,
     VecWithCapacity,
     VecLength,
     VecCapacity,

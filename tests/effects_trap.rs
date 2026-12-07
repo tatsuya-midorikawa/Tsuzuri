@@ -406,3 +406,15 @@ fn matches_do_not_trap() {
         "def f :: Maybe<i64> -> i64 = \\m ->\n    match m with\n    | Some x -> x\n    | None -> 0",
     );
 }
+
+#[test]
+fn simd_accesses_in_windows_are_trap_free() {
+    // F19: the emitter writes these accesses without their check.
+    no_trap(
+        "def f :: ref [ubyte] -> i64 = \\data ->\n    let mut count = 0\n    let mut hits = 0\n    while count <= data.length - 32 do\n        let low: i8ux16 = Simd.load data count\n        let high: i8ux16 = Simd.load data (count + 16)\n        if Simd.any (Simd.eq low high) then hits = hits + 1\n        count = count + 32\n    hits",
+    );
+    trap(
+        "def f :: ref [ubyte] -> i64 = \\data ->\n    let mut count = 0\n    let mut hits = 0\n    while count <= data.length - 16 do\n        let low: i8ux16 = Simd.load data count\n        let high: i8ux16 = Simd.load data (count + 16)\n        if Simd.any (Simd.eq low high) then hits = hits + 1\n        count = count + 32\n    hits",
+        "Simd.load",
+    );
+}

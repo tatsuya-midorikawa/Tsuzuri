@@ -507,6 +507,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | SimdSelect
         | SimdAll
         | SimdAny
+        | SimdToBitmask
         | VecLength
         | VecCapacity
         | VecIsEmpty
@@ -2263,6 +2264,20 @@ impl<'s, 'a> Scan<'s, 'a> {
                         self.environment_copies.remove(&position(target.span));
                         self.environment_copies.remove(&position(callee.span));
                     }
+                }
+                // F19: a `Simd.load`/`Simd.store` that the range facts prove in range cannot trap,
+                // as the emitter writes it without its check; the call does nothing else.
+                if crate::ranges::simd_access(self.state.module, callee, arguments.len()).is_some()
+                    && self
+                        .facts
+                        .as_ref()
+                        .is_some_and(|facts| facts.simd_access_in_bounds(&arguments[1]))
+                {
+                    self.exempt(Effect::Trap, span, "proven-simd-access");
+                    for value in arguments.iter().rev() {
+                        stack.push(Item::Node(value, read(false)));
+                    }
+                    return true;
                 }
                 let values: Vec<&'a TypedExpr> = arguments.iter().collect();
                 if let K::Function(FunctionRef::User(id)) = &callee.kind {

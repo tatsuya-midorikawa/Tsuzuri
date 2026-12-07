@@ -80,7 +80,7 @@ UTF-8 .tz / .tt / .tc files below one project root (application entry: root/Main
 | `std/Json.tz` | JSON（RFC 8259）の解析・出力、`Json.Value`、組み込みクラス `Encode`／`Decode` の std インスタンスと導出用の補助関数。コンパイラは 2 クラスの登録（`Classes::collect`、シグネチャは std の `Json.Value`／`Json.Error`／`Result` から引き、std に無ければ使用時に `E1004`）、導出（`src/derive.rs`）、匿名共用体の組み込みのインスタンス（`Specializer::union_codec`。型付き IR の関数で、std の関数は呼ばない）だけを持ち、専用の `Type`・builtin・ランタイムはない |
 | `std/Cbor.tz` | `Json.Value` の CBOR（RFC 8949）。決定的な符号化と、JSON のデータモデルに限った厳密な復号。浮動小数点のビット列は 2 のべきの厳密な拡大・縮小で求め、専用の builtin を使わない |
 | `std/Format.tz` / `src/runtime/format.ll` | 文字列補間の書式指定。`Format.parse`／`Format.pad` と、パディング処理のランタイム補助（文字列結合は `src/llvm_display.rs`） |
-| `src/simd.rs` / `src/llvm_simd.rs` | 128-bit・256-bit の vector/mask 型、lane 型族、境界検査、LLVM vector への lowering、256-bit の load／store の `align 16` |
+| `src/simd.rs` / `src/llvm_simd.rs` | 128-bit・256-bit の vector/mask 型、lane 型族、境界検査、LLVM vector への lowering、マスクの縮約（`@llvm.vector.reduce.and`・`or`）と `Simd.to_bitmask`（F19）、256-bit の load／store の `align 16` |
 | `src/llvm_cpu.rs` | `@cpu` 関数の level ごとの版、版を選ぶ stub、256-bit ベクトルを渡す呼び出し先の版（F08 Phase 3）。x86-64 の版の `target-features` には、f16 の経路が要る `+f16c`・`+avx512fp16` も足す（D10） |
 | `src/llvm_control.rs` | 直接反復・switch・定数テーブル生成、パターンマッチ手順の分岐展開と全経路での解放処理 |
 | `src/llvm_bulk.rs` | 配列連結・リストの一括走査・安定なマージソート（merge sort）の型付き builtin lowering |
@@ -262,6 +262,8 @@ kernel の本体は Clang のベクトル拡張と `__builtin_reduce_*`・`__bui
 公開ランタイムのエントリーシンボルは weak かつ hidden 属性となっています。
 
 256-bit の SIMD 型（F08 Phase 2）は LLVM では 32 バイト境界ですが、heap・配列要素・frame・union の payload は 16 バイト境界までしか揃えないため、`llvm_simd::with_vector_alignment` が `emit_program` の最後に 256-bit ベクトルを含む型（名前付き型は推移的に判定）の load／store へ `align 16` を明示します。256-bit ベクトルを含まない IR は変わりません。テキストは 6 つのベクトル型を検索して当たった行だけを読み、書き換える行がなければ複写しません（PB22。native の文字列ランタイム `string_v128.ll` は `<16 x i16>` を持ちますが、その load／store は境界を明示済みです）。名前付き型の定義の行に当たったときだけ、従来どおり全行を読みます。
+
+マスクの `Simd.all`・`Simd.any`（F19）は `@llvm.vector.reduce.and`・`@llvm.vector.reduce.or` を 1 回呼び、宣言は `intrinsics` で 1 回だけ出します。`extractelement` と `and`/`or` の連鎖は、LLVM 23 の InstCombine では同じ `icmp ne (bitcast <L x i1> to iL), 0` に正規化されますが、CI の LLVM 21 の AArch64 では、その連鎖が定数の重みと `ext`・`zip1`・`addv.8h` の movemask の模倣になり、縮約の intrinsic は `umaxv` になりました。`Simd.to_bitmask` は `bitcast <L x i1> to iL`（L < 32 なら `zext` で `i32`）です。例外は WebAssembly の simd128 の 32 レーン（`mask8x32`）だけで、LLVM 23.1 の WebAssembly バックエンドは、256-bit 比較の bitcast を 2 つの `i8x16.bitmask` へ下げる組み合わせ（`performBitcastCombine`）でレーン 0〜15 を上位 16 ビットへ置き、その組み合わせが働かない形では 32 個の `extract_lane` へスカラー化します。純粋な IR で半分ずつに分けても InstCombine が 1 つの bitcast に戻すので、`Globals::wasm_simd128`（`--wasm-feature simd128` の WebAssembly ビルドだけ真。builtin を生成する局所の `Globals` へも写します）のときは、マスクを `<32 x i8>` へ符号拡張し、半分ずつ `@llvm.wasm.bitmask.v16i8` を呼んで上位を 16 ビットずらして結合します。simd128 のない WebAssembly でこの intrinsic は選択できないため、そちらは通常の bitcast（スカラーの比較とシフト）のままです。`tests/simd.rs` の `mask_bits_and_reductions_lower_to_one_operation` が 8 種のマスクの生成 IR を native・WASM・WASM simd128 で、E2E suite `simd`（`tests/simd.mjs` が scalar の WASM と simd128 の両方で実行）が全ゼロ・全 1・単一レーン・単一レーンだけ偽・不規則な模様の結果を、native と WASM の `-O0`／`-O3` で BigInt の参照と照合します。
 
 外部関数インターフェイス（`extern`）は `Program.externs` にシグネチャを持ち、通常関数呼び出しと同様に型付きの `HostCall` ラッパーへ lowering されます。外部 ABI は型検査時に具体的な型として確定され、通常の関数値、部分適用、所有権モデル、および呼び出し特殊化の最適化機構をそのまま共有します。
 `HostCall` は副作用を持つ式として登録され、extern ラッパー関数自体はデッドコード削除のルート（到達性ルート）から除外されます。

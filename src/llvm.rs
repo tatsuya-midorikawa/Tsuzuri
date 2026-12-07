@@ -3063,6 +3063,7 @@ fn emit_program_in_sections(
     };
     let mut globals = Globals {
         wasm,
+        wasm_simd128: wasm && instrumentation.wasm_simd128,
         spawns: concurrency.spawns,
         scheduler: !wasm && (concurrency.spawns || concurrency.parallel),
         waits: concurrency.waits,
@@ -4743,6 +4744,7 @@ struct WorkerGlobalsTemplate {
     tzroutine: bool,
     blocking_externs: bool,
     wasm: bool,
+    wasm_simd128: bool,
     memory64: bool,
     traps: bool,
     cpu_dispatch: bool,
@@ -4774,6 +4776,7 @@ impl WorkerGlobalsTemplate {
             tzroutine: self.tzroutine,
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
+            wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.then(traps::Marks::default),
             cpu_dispatch: self.cpu_dispatch,
@@ -5143,6 +5146,8 @@ struct Globals {
     next_metadata: usize,
     facts: facts::Metadata,
     wasm: bool,
+    /// A WebAssembly build with `--wasm-feature simd128`: `Simd.to_bitmask` of 32 lanes uses `i8x16.bitmask` (F19).
+    wasm_simd128: bool,
     memory64: bool,
     traps: Option<traps::Marks>,
     debug: Option<debug::DebugContext>,
@@ -5231,6 +5236,7 @@ impl Globals {
             tzroutine: self.tzroutine,
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
+            wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.is_some(),
             cpu_dispatch: self.cpu_dispatch,
@@ -5341,6 +5347,7 @@ impl Default for Globals {
             next_metadata,
             facts: facts::Metadata::default(),
             wasm: false,
+            wasm_simd128: false,
             memory64: false,
             traps: None,
             debug: None,
@@ -9006,6 +9013,7 @@ fn emit_typed_builtin(
     let separate = shared_globals.traps.is_none();
     let mut local_globals = Globals {
         wasm: shared_globals.wasm,
+        wasm_simd128: shared_globals.wasm_simd128,
         memory64: shared_globals.memory64,
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
