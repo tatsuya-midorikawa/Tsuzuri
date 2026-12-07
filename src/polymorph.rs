@@ -2588,6 +2588,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin.is_byte_writer()
+            && !(self.module == "ByteWriter" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the numeric writers are private to the standard ByteWriter module; use ByteWriter.write_* or ByteWriter.slice_write_* instead",
+                span,
+            ));
+        }
         // A dyn value is built only where its type is known, so `Dyn.of` is never a value (A14 D9).
         if builtin == Builtin::DynOf && !std::mem::take(&mut self.dyn_callee) {
             return Err(Diagnostic::of(

@@ -1531,6 +1531,23 @@ let last_crlf = Bytes.rfind_slice (ref crlf) (ref line)    // Some 11
 - **範囲検査と書出し**: `write_*_ascii` は必要バイト数 `written` を先に算出し、`written <= bytes.length` かつ `0 <= position <= bytes.length - written` を 1 回だけ符号なし比較で検査します。容量不足や `position < 0`・加算折り返し境界は `BoundsCheck`（`index out of bounds`）でトラップし、トラップ時は 1 バイトも書き換えません。10 進出力は `integer.ll` の 200 バイト 2 桁ルックアップテーブル（`@tz.integer.pairs`）で 2 桁単位に高速書き出しされ、`to_string`／書式指定 `{v:x}`・`{v:X}` と全 5 ホストおよび WebAssembly の `-O0`・`-O3` で完全に一致します。
 - **効果保証**: 全 13 関数がヒープ確保 0 回・`@no_alloc`・`@no_copy`・`@terminates` を満たし、パース系 6 関数と桁数系 3 関数は `pure def` かつ `@no_trap` も満たします。書出し系 4 関数は `BoundsCheck` でトラップし得るため `@no_trap` の関数からは呼べません（`E1031`）。
 
+### ByteWriter（ゼロ確保インメモリバイト書式ライタと SIMD 高速エスケープ）
+
+オプトインの予約モジュール `ByteWriter`（`std/ByteWriter.tz`、D31）は、伸長可能な `ref mut Vec<ubyte>` および固定容量カーソル `ByteWriter.SliceWriter { r }`（`ref mut { r } [ubyte..]` と現在位置 `pos: i64` を保持）に対し、中間 UTF-16 `string` や一時 `utf8string` を一切確保せずにリテラル・整数・浮動小数点・UTF-16 文字列・HTML/JSON/URL エスケープ済みテキストを直接追記する標準ライブラリです。すべての関数が D-59 に従い書き込み先（`ref mut Vec<ubyte>` または `ref mut SliceWriter { r }`）を最後の引数に取ります。
+
+- **型**: `ByteWriter.Error`（`BufferFull`｜`InvalidPercentEscape`、`Eq` 導出）、`ByteWriter.SliceWriter { r } { buf: ref mut { r } [ubyte..], pos: i64 }`。
+- **`Vec<ubyte>` 書出し（容量事前確保時はヒープ確保 0 回）**:
+  - バイト・文字列: `write_byte`・`write_bytes`・`write_utf8`（ゼロコピー `Vec.extend_slice`）・`write_string`（UTF-16 直接 UTF-8 変換、サロゲートペアは 4 バイト UTF-8、孤立サロゲートは U+FFFD）。
+  - 数値: `write_i64`・`write_u64`・`write_hex_lower`・`write_hex_upper`（`integer.ll` で `Vec` 空き領域へ直接書出し）・`write_f64`・`write_f64_fixed`（`precision: 0..=4096`、`numeric.ll` の標準 `Format` と同一の最近接偶数丸めおよび `nan`・`inf`・`-inf`・`-0` 処理、範囲外精度はトラップ）。
+  - 16 バイト SIMD 高速エスケープ・エンコード:
+    - HTML5/OWASP: `write_html_escaped_bytes`・`write_html_escaped_utf8`・`write_html_escaped_string`（`&`→`&amp;`・`<`→`&lt;`・`>`→`&gt;`・`"`→`&quot;`・`'`→`&#39;`）。
+    - JSON 文字列内容（RFC 8259、外側の `"` は含まない）: `write_json_escaped_bytes`・`write_json_escaped_utf8`・`write_json_escaped_string`（`"`・`\`・制御文字 `0x00..=0x1F` を `\b`/`\f`/`\n`/`\r`/`\t`/`\u00XX` へ変換、`write_json_escaped_string` は孤立サロゲートを `\uXXXX` へ変換）。
+    - URL パーセント符号化（RFC 3986）: `write_url_encoded`（非予約文字 `A-Z a-z 0-9 - _ . ~` は 16 バイト SIMD レンジ通過、その他は大文字 `%XX`）・`decode_url_into`（`plus_as_space: bool` でクエリ用 `+`→`' '` を切替、不正な `%` 列は出力を一切変更せず `Error InvalidPercentEscape`）。
+- **固定容量 `SliceWriter { r }` カーソル**:
+  - `slice_writer`・`slice_written`・`slice_remaining`・`slice_as_bytes`・`slice_write_{byte,bytes,utf8,string,i64,u64,hex_lower,hex_upper,f64,f64_fixed,html_escaped_bytes,json_escaped_bytes,url_encoded}`。
+  - 容量不足時はトラップせず `Result.Error BufferFull` を返し、`pos` を呼び出し前の位置へ復元します（ヒープ確保 0 回）。
+- **移植性**: SIMD スキャンは現行のポータブル 128-bit `Simd` 組み込み（`i8ux16`・`mask8x16`・`Simd.to_bitmask`・`Int.trailing_zeros`）と 16 バイト未満末尾スカラー処理で構成され、全 5 ネイティブホストおよび WebAssembly（`-O0`/`-O3`）で完全に同一の出力を生成します。
+
 ### 標準コレクションの計算量
 
 計算量は 1 回の呼び出しの最悪の時間で、コールバックの呼び出し・`Eq.eq`・`Ord.lt`・`Hash.hash`・要素 1 つの `Copy` の複製をそれぞれ $O(1)$ と数えます（入れ子のコレクションを持つ要素の複製は、その大きさの分かかります）。`n` は主な入力の要素数、`m` はもう 1 つの入力の要素数、`k` は結果の要素数です（結果が入れ子のコレクションなら入れ子の要素もすべて数え、`with_capacity` などの容量を指定する関数では確保する容量、`longest_probe` では表の大きさです）。`Seq` を返す関数は `Seq` を返すまでの時間で、取り出しは 1 要素ごとに $O(1)$ です。規則は [構造化タグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/doc-comments.md) にあります。表は `std/` の `@complexity` から `node scripts/gen-docs.mjs` が作ります。平均・償却の値は、キーのハッシュが一様に分散するときのものです。`Hash.hash` や `Eq.eq` のコスト（例えば長い文字列キーの比較）は含みません。組み込みの操作（`Vec.push`・`Array.write`・`List.cons` など）は、各モジュールのページの手書きの表にあります。`String` の `n` は `text` のコード単位数、`m` は `needle`・`separator`・`prefix`・`suffix` のコード単位数です。

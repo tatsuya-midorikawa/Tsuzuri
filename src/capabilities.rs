@@ -494,7 +494,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 79] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 86] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -520,6 +520,14 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 79] = [
     "Bytes.__write_i64_ascii",
     "Bytes.__write_u64_ascii",
     "Bytes.__write_u64_hex_ascii",
+    // D31: the numeric formatters write ASCII digits directly into memory buffers.
+    "ByteWriter.__format_f64",
+    "ByteWriter.__format_f64_fixed",
+    "ByteWriter.__write_vec_i64",
+    "ByteWriter.__write_vec_u64",
+    "ByteWriter.__write_vec_hex",
+    "ByteWriter.__write_vec_f64",
+    "ByteWriter.__write_vec_f64_fixed",
     "Array.__set",
     "Array.__sort_with",
     // PR12: the body of `Array.append` copies the two arrays it borrows into a new one.

@@ -781,6 +781,150 @@ impl FunctionEmitter<'_, '_> {
         }
         end_offset
     }
+
+    /// `ByteWriter.__format_f64*` and `ByteWriter.__write_vec_*` (D31): zero-allocation numeric
+    /// ASCII formatters writing either into an exclusive byte slice (`-1` on overflow) or directly
+    /// into a `ref mut Vec<ubyte>`'s spare capacity (growing only if capacity is insufficient).
+    pub(in crate::llvm) fn byte_writer_builtin(&mut self, builtin: Builtin) -> String {
+        match builtin {
+            Builtin::ByteWriterFormatF64 | Builtin::ByteWriterFormatF64Fixed => {
+                self.byte_writer_format_f64(builtin == Builtin::ByteWriterFormatF64Fixed)
+            }
+            Builtin::ByteWriterWriteVecI64 => {
+                let negative = self.value("icmp slt i64 %arg0, 0");
+                let negated = self.value("sub i64 0, %arg0");
+                let magnitude =
+                    self.value(format!("select i1 {negative}, i64 {negated}, i64 %arg0"));
+                let mag_digits =
+                    self.value(format!("call i64 @tz.integer.digits_u64(i64 {magnitude})"));
+                let sign_len = self.value(format!("zext i1 {negative} to i64"));
+                let digits = self.value(format!("add i64 {mag_digits}, {sign_len}"));
+                let (_, end) = self.append_byte_vec_tail("%arg1", &digits);
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.format(ptr {end}, i64 %arg0, i1 true)"
+                ));
+                "0".to_owned()
+            }
+            Builtin::ByteWriterWriteVecU64 => {
+                let digits = self.value("call i64 @tz.integer.digits_u64(i64 %arg0)");
+                let (_, end) = self.append_byte_vec_tail("%arg1", &digits);
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.digits(ptr {end}, i64 %arg0, i32 1)"
+                ));
+                "0".to_owned()
+            }
+            Builtin::ByteWriterWriteVecHex => {
+                self.intrinsics
+                    .insert("declare i64 @llvm.ctlz.i64(i64, i1)".into());
+                let lz = self.value("call i64 @llvm.ctlz.i64(i64 %arg0, i1 false)");
+                let is_zero = self.value("icmp eq i64 %arg0, 0");
+                let span = self.value(format!("sub i64 67, {lz}"));
+                let nonzero = self.value(format!("lshr i64 {span}, 2"));
+                let digits = self.value(format!("select i1 {is_zero}, i64 1, i64 {nonzero}"));
+                let (_, end) = self.append_byte_vec_tail("%arg2", &digits);
+                let _ = self.value(format!(
+                    "call i32 @tz.integer.radix(ptr {end}, i64 0, i64 %arg0, i32 4, i1 %arg1)"
+                ));
+                "0".to_owned()
+            }
+            Builtin::ByteWriterWriteVecF64 | Builtin::ByteWriterWriteVecF64Fixed => {
+                let fixed = builtin == Builtin::ByteWriterWriteVecF64Fixed;
+                let (value_arg, target_ptr, capacity) = if fixed {
+                    let non_negative = self.value("icmp sge i64 %arg0, 0");
+                    let within = self.value("icmp sle i64 %arg0, 4096");
+                    let ok = self.value(format!("and i1 {non_negative}, {within}"));
+                    self.guard(&ok, TrapKind::NumericRuntime);
+                    ("%arg1", "%arg2", 4432usize)
+                } else {
+                    ("%arg0", "%arg1", 128usize)
+                };
+                let operand = self.fresh();
+                self.allocas
+                    .push(format!("{operand} = alloca double, align 8"));
+                self.instruction(format!("store double {value_arg}, ptr {operand}"));
+                let buffer = self.fresh();
+                self.allocas
+                    .push(format!("{buffer} = alloca [{capacity} x i8], align 16"));
+                let count32 = if fixed {
+                    let precision = self.value("trunc i64 %arg0 to i32");
+                    self.value(format!(
+                        "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+                    ))
+                } else {
+                    self.value(format!(
+                        "call i32 @tz_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
+                    ))
+                };
+                let count = self.value(format!("zext i32 {count32} to i64"));
+                let (start, _) = self.append_byte_vec_tail(target_ptr, &count);
+                self.vector_copy_slots(&Type::Integer(8, false), &start, &buffer, &count, false);
+                "0".to_owned()
+            }
+            _ => unreachable!("a ByteWriter builtin"),
+        }
+    }
+
+    fn append_byte_vec_tail(&mut self, target_ptr: &str, count: &str) -> (String, String) {
+        let byte_ty = Type::Integer(8, false);
+        let value = self.value(format!("load %tz.vec, ptr {target_ptr}"));
+        let length = self.value(format!("extractvalue %tz.vec {value}, 1"));
+        let room = self.value(format!("sub i64 9223372036854775807, {length}"));
+        let fits = self.value(format!("icmp ule i64 {count}, {room}"));
+        self.guard(&fits, TrapKind::AllocationSize);
+        let next_length = self.value(format!("add i64 {length}, {count}"));
+        let grown = self.grow_vector(&byte_ty, &value, &next_length);
+        let data = self.value(format!("extractvalue %tz.vec {grown}, 0"));
+        let start = self.value(format!(
+            "getelementptr inbounds i8, ptr {data}, i64 {length}"
+        ));
+        let end = self.value(format!(
+            "getelementptr inbounds i8, ptr {data}, i64 {next_length}"
+        ));
+        let updated = self.value(format!("insertvalue %tz.vec {grown}, i64 {next_length}, 1"));
+        self.instruction(format!("store %tz.vec {updated}, ptr {target_ptr}"));
+        (start, end)
+    }
+
+    fn byte_writer_format_f64(&mut self, fixed: bool) -> String {
+        let (value_arg, target_arg, capacity) = if fixed {
+            let non_negative = self.value("icmp sge i64 %arg0, 0");
+            let within = self.value("icmp sle i64 %arg0, 4096");
+            let ok = self.value(format!("and i1 {non_negative}, {within}"));
+            self.guard(&ok, TrapKind::NumericRuntime);
+            ("%arg1", "%arg2", 4432usize)
+        } else {
+            ("%arg0", "%arg1", 128usize)
+        };
+        let operand = self.fresh();
+        self.allocas
+            .push(format!("{operand} = alloca double, align 8"));
+        self.instruction(format!("store double {value_arg}, ptr {operand}"));
+        let buffer = self.fresh();
+        self.allocas
+            .push(format!("{buffer} = alloca [{capacity} x i8], align 16"));
+        let count32 = if fixed {
+            let precision = self.value("trunc i64 %arg0 to i32");
+            self.value(format!(
+                "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+            ))
+        } else {
+            self.value(format!(
+                "call i32 @tz_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
+            ))
+        };
+        let count = self.value(format!("zext i32 {count32} to i64"));
+        let length = self.value(format!("extractvalue %tz.array {target_arg}, 1"));
+        let fits = self.value(format!("icmp ule i64 {count}, {length}"));
+        let copy_blk = self.label();
+        let short_blk = self.label();
+        self.branch(&fits, &copy_blk, &short_blk);
+        self.begin(&short_blk);
+        self.instruction("ret i64 -1");
+        self.begin(&copy_blk);
+        let data = self.value(format!("extractvalue %tz.array {target_arg}, 0"));
+        self.vector_copy_slots(&Type::Integer(8, false), &data, &buffer, &count, false);
+        count
+    }
 }
 
 pub(in crate::llvm) fn emit_character_conversion(

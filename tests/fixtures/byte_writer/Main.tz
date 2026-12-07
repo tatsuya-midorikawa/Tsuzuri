@@ -1,0 +1,123 @@
+// D31: End-to-end differential tests for ByteWriter (`Vec<ubyte>` + `SliceWriter` + SIMD HTML/JSON/URL
+// escaping + UTF-16 transcoding + f64/f64_fixed formatting) against independent JavaScript references.
+
+def fnv64 :: ref [ubyte] -> i64
+fn fnv64 bytes =
+    let mut hash = 14695981039346656037i64u
+    for i in 0 ..< bytes.length do
+        hash = (hash ^^^ (bytes[i] as i64u)) * 1099511628211i64u
+    hash as i64
+
+def sample_utf8 :: own i64 -> utf8string
+fn sample_utf8 which =
+    match which with
+    | 0 -> u8""
+    | 1 -> u8"plain ascii text without any escapes across 64 bytes 0123456789abcdef"
+    | 2 -> u8"&<>\"'"
+    | 3 -> u8"0123456789abcde&0123456789abcde<0123456789abcde>"
+    | 4 -> u8"line1\nline2\r\n\t\"quoted\"\\slash\u{08}\u{0c}"
+    | 5 -> u8"https://example.com/search?q=a b+c&lang=ja~_.-"
+    | 6 -> u8"hello+world%20%2f%2F%7e%3D%2B"
+    | _ -> u8"日本語と😀絵文字 & <\"'>"
+
+// mode: 0 = html_utf8, 1 = json_utf8, 2 = url_encode, 3 = url_decode_path, 4 = url_decode_query
+export def escape_hash :: own i64 -> own i64 -> i64
+fn escape_hash mode which =
+    let text = sample_utf8 which
+    let mut out: Vec<ubyte> = Vec.with_capacity 256
+    let mut ok = true
+    if mode == 0 then ByteWriter.write_html_escaped_utf8 (ref text) (ref mut out)
+    elif mode == 1 then ByteWriter.write_json_escaped_utf8 (ref text) (ref mut out)
+    elif mode == 2 then ByteWriter.write_url_encoded (Utf8String.as_bytes (ref text)) (ref mut out)
+    elif mode == 3 then
+        match ByteWriter.decode_url_into false (Utf8String.as_bytes (ref text)) (ref mut out) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> ok = false
+    else
+        match ByteWriter.decode_url_into true (Utf8String.as_bytes (ref text)) (ref mut out) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> ok = false
+    if ok then fnv64 (Vec.as_slice (ref out)) else -1
+
+// Verify JSON control bytes 0x00..=0x1F (32 bytes crossing two 16B SIMD lanes).
+export def json_controls_hash :: own i64 -> i64
+fn json_controls_hash mode =
+    let controls = new [ubyte](32, \i -> i as ubyte)
+    if mode == 0 then
+        let mut out: Vec<ubyte> = Vec.with_capacity 256
+        ByteWriter.write_json_escaped_bytes (ref controls) (ref mut out)
+        fnv64 (Vec.as_slice (ref out))
+    else
+        let mut buf = new [ubyte](256, \_ -> 0ubyte)
+        let mut sw = ByteWriter.slice_writer (ref mut buf)
+        match ByteWriter.slice_write_json_escaped_bytes (ref controls) (ref mut sw) with
+        | Result.Ok _ -> fnv64 (ByteWriter.slice_as_bytes (ref sw))
+        | Result.Error _ -> -1
+
+// Verify SliceWriter matches Vec<ubyte> hash identically for HTML/JSON/URL.
+export def slice_escape_hash :: own i64 -> own i64 -> i64
+fn slice_escape_hash mode which =
+    let text = sample_utf8 which
+    let mut buf = new [ubyte](512, \_ -> 0ubyte)
+    let mut sw = ByteWriter.slice_writer (ref mut buf)
+    let res =
+        if mode == 0 then ByteWriter.slice_write_html_escaped_bytes (Utf8String.as_bytes (ref text)) (ref mut sw)
+        elif mode == 1 then ByteWriter.slice_write_json_escaped_bytes (Utf8String.as_bytes (ref text)) (ref mut sw)
+        else ByteWriter.slice_write_url_encoded (Utf8String.as_bytes (ref text)) (ref mut sw)
+    match res with
+    | Result.Ok _ -> fnv64 (ByteWriter.slice_as_bytes (ref sw))
+    | Result.Error _ -> -1
+
+// Verify invalid percent escapes reject without modifying output.
+export def url_decode_invalid :: own i64 -> i64
+fn url_decode_invalid which =
+    let bad =
+        match which with
+        | 0 -> u8"%"
+        | 1 -> u8"abc%2"
+        | 2 -> u8"0123456789abcdef%ZZ"
+        | 3 -> u8"0123456789abcdef%2g"
+        | _ -> u8"0123456789abcdef%"
+    let mut out: Vec<ubyte> = Vec.with_capacity 64
+    let prefix = u8"kept"
+    ByteWriter.write_utf8 (ref prefix) (ref mut out)
+    match ByteWriter.decode_url_into true (Utf8String.as_bytes (ref bad)) (ref mut out) with
+    | Result.Error ByteWriter.InvalidPercentEscape ->
+        if Vec.length (ref out) == 4 then 1 else 0
+    | _ -> 0
+
+// Verify f64 and f64_fixed formatting (shortest + fixed precision + NaN/Inf/-Inf/-0.0 + ties-to-even).
+export def float_hash :: own i64 -> own i64 -> i64
+fn float_hash which precision =
+    let value =
+        match which with
+        | 0 -> 0.0
+        | 1 -> -0.0
+        | 2 -> 3.141592653589793
+        | 3 -> -19.95
+        | 4 -> 0.0 / 0.0
+        | 5 -> 1.0 / 0.0
+        | 6 -> -1.0 / 0.0
+        | 7 -> 1.25
+        | _ -> 1.35
+    let mut out: Vec<ubyte> = Vec.with_capacity 128
+    if precision < 0 then ByteWriter.write_f64 value (ref mut out)
+    else ByteWriter.write_f64_fixed precision value (ref mut out)
+    let mut buf = new [ubyte](128, \_ -> 0ubyte)
+    let mut sw = ByteWriter.slice_writer (ref mut buf)
+    let res =
+        if precision < 0 then ByteWriter.slice_write_f64 value (ref mut sw)
+        else ByteWriter.slice_write_f64_fixed precision value (ref mut sw)
+    match res with
+    | Result.Ok _ ->
+        let h1 = fnv64 (Vec.as_slice (ref out))
+        let h2 = fnv64 (ByteWriter.slice_as_bytes (ref sw))
+        if h1 == h2 then h1 else -1
+    | Result.Error _ -> -2
+
+// Precision outside 0..=4096 must trap.
+export def bad_precision :: own i64 -> i64
+fn bad_precision precision =
+    let mut out: Vec<ubyte> = Vec.with_capacity 64
+    ByteWriter.write_f64_fixed precision 1.5 (ref mut out)
+    Vec.length (ref out)

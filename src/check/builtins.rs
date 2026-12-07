@@ -417,6 +417,13 @@ impl Builtin {
         Self::BytesWriteI64Ascii,
         Self::BytesWriteU64Ascii,
         Self::BytesWriteU64HexAscii,
+        Self::ByteWriterFormatF64,
+        Self::ByteWriterFormatF64Fixed,
+        Self::ByteWriterWriteVecI64,
+        Self::ByteWriterWriteVecU64,
+        Self::ByteWriterWriteVecHex,
+        Self::ByteWriterWriteVecF64,
+        Self::ByteWriterWriteVecF64Fixed,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -958,6 +965,13 @@ impl Builtin {
             Self::BytesWriteI64Ascii => "Bytes.__write_i64_ascii",
             Self::BytesWriteU64Ascii => "Bytes.__write_u64_ascii",
             Self::BytesWriteU64HexAscii => "Bytes.__write_u64_hex_ascii",
+            Self::ByteWriterFormatF64 => "ByteWriter.__format_f64",
+            Self::ByteWriterFormatF64Fixed => "ByteWriter.__format_f64_fixed",
+            Self::ByteWriterWriteVecI64 => "ByteWriter.__write_vec_i64",
+            Self::ByteWriterWriteVecU64 => "ByteWriter.__write_vec_u64",
+            Self::ByteWriterWriteVecHex => "ByteWriter.__write_vec_hex",
+            Self::ByteWriterWriteVecF64 => "ByteWriter.__write_vec_f64",
+            Self::ByteWriterWriteVecF64Fixed => "ByteWriter.__write_vec_f64_fixed",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -2402,6 +2416,101 @@ impl Builtin {
                 Concrete(Type::I64),
                 Vec::new(),
             ),
+            // D31: private zero-allocation `f64` ASCII formatters for `std/ByteWriter.tz`.
+            Self::ByteWriterFormatF64 => (
+                vec![
+                    Concrete(Type::Binary(64)),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::ByteWriterFormatF64Fixed => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::Binary(64)),
+                    Reference(
+                        Box::new(BuiltinType::ArrayView(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::I64),
+                Vec::new(),
+            ),
+            Self::ByteWriterWriteVecI64 => (
+                vec![
+                    Concrete(Type::I64),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::ByteWriterWriteVecU64 => (
+                vec![
+                    Concrete(Type::Integer(64, false)),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::ByteWriterWriteVecHex => (
+                vec![
+                    Concrete(Type::Integer(64, false)),
+                    Concrete(Type::Bool),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::ByteWriterWriteVecF64 => (
+                vec![
+                    Concrete(Type::Binary(64)),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
+            Self::ByteWriterWriteVecF64Fixed => (
+                vec![
+                    Concrete(Type::I64),
+                    Concrete(Type::Binary(64)),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::Integer(
+                            8, false,
+                        ))))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                Vec::new(),
+            ),
             Self::MathSqrt
             | Self::MathFloor
             | Self::MathCeil
@@ -3408,6 +3517,20 @@ impl Builtin {
         matches!(
             self,
             Self::BytesWriteI64Ascii | Self::BytesWriteU64Ascii | Self::BytesWriteU64HexAscii
+        )
+    }
+
+    /// Whether this builtin is one of the D31 private numeric formatters of `ByteWriter`.
+    pub(crate) fn is_byte_writer(self) -> bool {
+        matches!(
+            self,
+            Self::ByteWriterFormatF64
+                | Self::ByteWriterFormatF64Fixed
+                | Self::ByteWriterWriteVecI64
+                | Self::ByteWriterWriteVecU64
+                | Self::ByteWriterWriteVecHex
+                | Self::ByteWriterWriteVecF64
+                | Self::ByteWriterWriteVecF64Fixed
         )
     }
 

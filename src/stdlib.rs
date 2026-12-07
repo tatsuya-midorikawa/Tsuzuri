@@ -125,6 +125,12 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     OptIn {
+        module: "ByteWriter",
+        names: &["ByteWriter"],
+        aliases: &[],
+        uses: &["Bytes"],
+    },
+    OptIn {
         module: "Gen",
         names: &["Gen", "Arbitrary"],
         aliases: &[],
