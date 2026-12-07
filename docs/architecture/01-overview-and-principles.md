@@ -90,8 +90,8 @@ UTF-8 .tz / .tt / .tc files below one project root (application entry: root/Main
 | `src/llvm_math.rs` / `src/runtime/math.c` / `src/runtime/musl/` | Float 基本数学演算と型別 Elementary 関数、固定バージョンの移植可能な数学関数実装。f16 を LLVM の `half` 命令で計算する経路の生成（`half_binary`・`half_sqrt`・`half_cast`、D10） |
 | `src/recursive.rs` / `src/llvm_recursive.rs` / `src/runtime/recursive.ll` | 具体型ごとの再帰成分、所有ノード、追加確保を伴わないスタックレス解放と反復複製 |
 | `src/llvm_layout.rs` | 値のレイアウト（PM01）。union のタグ幅と `General` の領域・niche、record のフィールドの格納順（`record_slots`・`field_slot`・`physical_fields`）、サイズの上下限モデル（`layout_bound`／`storage_layout`）、タグの読み書き（`tag_value`・`load_tag`・`construct_value`）、`target_scope` と `union_layout`・`record_slots` の memo。レイアウトに依存する処理はここを通す |
-| `src/llvm_frame.rs` | `new` を伴わないリテラル・小さな文字列連結・局所の捕捉環境のスタック配置、実行時アドレス判定、スコープ外移動時のヒープ移送、フレームを考慮した解放 |
-| `src/llvm_escape.rs` | immutable な局所の使用位置による滞在判定と、関数・lift 済み閉包の参照グラフの循環判定。PM06 の領域選択だけに使い、正しさは frame の移送・解放で保証 |
+| `src/llvm_frame.rs` | `new` を伴わないリテラル・小さな文字列連結・局所の捕捉環境・非エスケープ小定数長配列（`new [T](N, ...)`・`Array.zero_create N`・`Array.create N v`・`Array.init N f`、PM12）のスタック配置、実行時アドレス判定、スコープ外移動時のヒープ移送、フレームを考慮した解放 |
+| `src/llvm_escape.rs` | immutable な局所の使用位置による滞在判定、排他スライスを許す非エスケープ配列局所判定（PM12）、および関数・lift 済み閉包の参照グラフの循環判定。PM06／PM12 の領域選択だけに使い、正しさは frame の移送・解放で保証 |
 | `src/llvm_facts.rs` | 内部参照の属性、上限付き SSA provenance、scoped alias（スカラーの参照・スライスの引数と、借用したレコードの記憶域・配列フィールドのバッファ。PR16）・限定した scalar TBAA、値と memory effects の証明、記述子の長さが負でない事実（PR09 の `llvm.assume`）。`llvm.rs` の portable layout 下界と共有 metadata 番号を使い、不変性は `Type::is_frozen` で判定。opaque std・共有可変状態・隠れた環境を不変と推測しない |
 | `src/llvm_return_slot.rs` | PR03 の戻り値 slot。再帰しない、tag と payload を持つ union（`UnionLayout::is_aggregate()`、`Common` と `General`）を返す関数の複数の `ret` を、入口の alloca への store と 1 つの `tz.return` ブロックの load・`ret` に書き換える post-pass（`facts::apply` の後）。tag だけの enum と、payload そのものの niche union（`Maybe<string>`・ネイティブの `Maybe<ref T>`）は対象外で、平文の `ret` を保つ。slot は 1 KiB 以下。呼び出しの結果を返しうる exit（呼び出し・パイプ・引数でない局所、それらの欄）が 1 つでもあれば全 exit を平文の `ret` のまま残し、LLVM の末尾呼び出しを守る |
 | `src/last_use.rs` | 具体化 IR の後方生存解析 `LastUses`。所有権検査の State／loan とは独立に型付き IR と具体型だけから借用の期間（B1〜B5: 結果が loan を持たず格納先のない呼び出しで終わる借用 B1、呼び出し実行時点での生存記録 B2、B1 のみで使われ利用者 `Drop` を持たない局所窓 `let L = ...` の生存区間 B3、それ以外の借用の関数全体除外 B4、訪問 100,000 回・深さ 128 の予算超過時の空 fallback B5。PM10）とループ・match の固定点を扱い、生成と `copies::sites` が結果を共有。全体 Local の最後の使用と、所有する match 束縛の非重複射影を判定し、一般の Field 根には単一使用の証明だけを使う |
@@ -170,7 +170,7 @@ UTF-8 .tz / .tt / .tc files below one project root (application entry: root/Main
 新しい組み込み関数や標準ライブラリを設計する際は、要素ごとの汎用的な関数呼び出しを基本実装とせず、要素型・メモリ連続性・データサイズを静的に把握できる一括操作（バルク操作）として設計してください。必ず厳密で正確な基準実装（リファレンス）を用意し、スカラー、SIMD、並列 CPU、GPU の各経路で同一の契約が満たされているかを検証します。既存の所有権・借用・不変性の情報から別名関係（エイリアス）の不在や独立性を論理的に証明できる場合にのみ最適化を適用し、根拠のない `noalias` 属性などを安易に付与してはなりません。
 
 文字列の連結では、リテラルだけの木を一つの定数に畳み、長さだけを使う場合は overflow とサイズの検査を残して結果の確保を省きます。
-PM06 の追加スタック領域は入口ブロックに置き、連結 1 箇所 256 bytes、環境 1 KiB 以下、関数あたり合計 4 KiB です。
+PM06／PM12 の追加スタック領域は入口ブロックに置き、連結 1 箇所 256 bytes、捕捉環境および非エスケープ定数長配列 1 件あたり 1 KiB 以下（ヘッダ 16 bytes を含む）、関数あたり合計 4 KiB です。
 tzroutine の本体と、関数・閉包の参照グラフの循環に入る関数では使いません。`Frame::Buffer` は結果の buffer と空でない長さ、
 `Frame::Environment` は記述子の環境 pointer をアドレス比較して識別し、移動時にはヒープへ移送します。
 環境のスタック解放は捕捉を宣言順で drop し、環境自体は free しません。

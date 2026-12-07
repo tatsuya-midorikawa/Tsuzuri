@@ -13,14 +13,17 @@ use crate::check::{MAX_FRAME_BYTES, MAX_VALUE_BYTES};
 
 const STRING_BUFFER_BYTES: usize = 256;
 const MAX_ENVIRONMENT_BYTES: usize = 1024;
+const MAX_PROMOTED_ARRAY_BYTES: usize = 1024;
 const MAX_FUNCTION_BUFFER_BYTES: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub(super) enum Frame {
-    /// Array elements stored in the alloca `buffer`; one candidate list per element. `bytes` is the
-    /// size of every alloca here, the extent of its lifetime markers (see `lifetime`).
+    /// Array elements stored in the alloca `buffer`; `elements` is empty when no element owns
+    /// nested stack storage, else has length `length` with one candidate list per element. `bytes`
+    /// is the size of every alloca here, the extent of its lifetime markers (see `lifetime`).
     Array {
         buffer: String,
+        length: usize,
         elements: Vec<Vec<Frame>>,
         bytes: Option<usize>,
     },
@@ -285,6 +288,11 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
         }
+        if let Some(promoted) = self.promoted_array(expression)
+            && let Some(result) = self.frame_promoted_array(expression, promoted)
+        {
+            return result;
+        }
         match &expression.kind {
             TypedExprKind::Array(elements) if !elements.is_empty() => {
                 self.frame_array(expression, elements)
@@ -385,6 +393,249 @@ impl FunctionEmitter<'_, '_> {
         }
         self.buffer_bytes += bytes;
         true
+    }
+
+    /// Reserves stack buffer budget for a PM12 constant-length promoted array on all hosts and
+    /// WebAssembly (sharing `MAX_FUNCTION_BUFFER_BYTES` and `MAX_FRAME_BYTES` with `reserve_buffer`).
+    fn reserve_array_buffer(&mut self, bytes: usize) -> bool {
+        if self.array_heap_initializer
+            || self.function.is_once
+            || self
+                .globals
+                .recursive_functions
+                .get(self.function_id)
+                .copied()
+                .unwrap_or(true)
+            || self.buffer_bytes.saturating_add(bytes) > MAX_FUNCTION_BUFFER_BYTES
+            || bytes > self.frame_bytes_left()
+        {
+            return false;
+        }
+        self.buffer_bytes += bytes;
+        true
+    }
+
+    fn promoted_array<'e>(&self, expression: &'e TypedExpr) -> Option<PromotedArray<'e>> {
+        if !matches!(expression.ty, Type::Array(_)) {
+            return None;
+        }
+        let std_array = |id: usize| -> Option<&str> {
+            let function = self.module.functions.get(id)?;
+            if function.module != "Array" || function.origin.module != ModuleOrigin::Std {
+                return None;
+            }
+            Some(
+                function
+                    .name
+                    .split(".$mono.")
+                    .next()
+                    .unwrap_or(&function.name),
+            )
+        };
+        match &expression.kind {
+            TypedExprKind::NewArray(length, initializer) => Some(PromotedArray::Init {
+                count: constant_array_length(length)?,
+                initializer,
+            }),
+            TypedExprKind::Call(callee, arguments) => {
+                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+                    return None;
+                };
+                match (std_array(id)?, arguments.as_slice()) {
+                    ("zero_create", [count]) => Some(PromotedArray::ZeroCreate {
+                        count: constant_array_length(count)?,
+                        wrapper_id: id,
+                    }),
+                    ("create" | "replicate", [count, value]) => Some(PromotedArray::Fill {
+                        count: constant_array_length(count)?,
+                        value,
+                    }),
+                    ("init", [count, initializer]) => Some(PromotedArray::Init {
+                        count: constant_array_length(count)?,
+                        initializer,
+                    }),
+                    _ => None,
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => match &callee.kind {
+                TypedExprKind::Function(FunctionRef::User(id))
+                    if std_array(*id) == Some("zero_create") =>
+                {
+                    Some(PromotedArray::ZeroCreate {
+                        count: constant_array_length(argument)?,
+                        wrapper_id: *id,
+                    })
+                }
+                TypedExprKind::Call(inner, partial)
+                    if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(_)))
+                        && partial.len() == 1 =>
+                {
+                    let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
+                        unreachable!()
+                    };
+                    let count = constant_array_length(&partial[0])?;
+                    match std_array(id)? {
+                        "create" | "replicate" => Some(PromotedArray::Fill {
+                            count,
+                            value: argument,
+                        }),
+                        "init" => Some(PromotedArray::Init {
+                            count,
+                            initializer: argument,
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn frame_promoted_array(
+        &mut self,
+        expression: &TypedExpr,
+        promoted: PromotedArray<'_>,
+    ) -> Option<(String, Vec<Frame>)> {
+        if self.array_heap_initializer
+            || self.function.is_once
+            || self
+                .globals
+                .recursive_functions
+                .get(self.function_id)
+                .copied()
+                .unwrap_or(true)
+        {
+            return None;
+        }
+        let Type::Array(element) = &expression.ty else {
+            unreachable!()
+        };
+        let count = match promoted {
+            PromotedArray::Init { count, .. }
+            | PromotedArray::ZeroCreate { count, .. }
+            | PromotedArray::Fill { count, .. } => count,
+        };
+        if count == 0 {
+            match promoted {
+                PromotedArray::ZeroCreate { .. } => {}
+                PromotedArray::Fill { value, .. } => {
+                    let evaluated = self.expression(value);
+                    self.drop_value(element, &evaluated);
+                }
+                PromotedArray::Init { initializer, .. } => {
+                    if let Some(call) = self.prepare_known_call(initializer, 1) {
+                        self.finish_borrowed_call(&call);
+                    } else {
+                        let (callee, frames) = self.take_operand(initializer);
+                        self.drop_framed(&initializer.ty, &callee, &frames);
+                    }
+                }
+            }
+            return Some(("zeroinitializer".to_owned(), Vec::new()));
+        }
+        let (elem_size, elem_align) = storage_layout(element, self.module);
+        let stride = elem_size.next_multiple_of(elem_align.max(1));
+        let total_bytes = count
+            .checked_mul(stride)
+            .and_then(|bytes| bytes.checked_add(16))?;
+        if total_bytes > MAX_PROMOTED_ARRAY_BYTES {
+            return None;
+        }
+        // For non-zero-bit `Default` types in `Array.zero_create`, verify the wrapper carries a
+        // zero-capture initializer lambda before consuming buffer budget.
+        let zero_init_lambda = match promoted {
+            PromotedArray::ZeroCreate { wrapper_id, .. } if !is_zero_bit_default(element) => {
+                let TypedExprKind::NewArray(_, init) = &self.module.functions[wrapper_id].body.kind
+                else {
+                    return None;
+                };
+                let TypedExprKind::Closure(lambda_id, captures) = &init.kind else {
+                    return None;
+                };
+                if !captures.is_empty() {
+                    return None;
+                }
+                Some(*lambda_id)
+            }
+            _ => None,
+        };
+        if !self.reserve_array_buffer(total_bytes) {
+            return None;
+        }
+        let ty = self.ty(element);
+        let buffer = self.fresh();
+        self.allocas
+            .push(format!("{buffer} = alloca [{count} x {ty}], align 16"));
+        let bytes = self.slots_bytes((0, 1), element, count);
+        let count_text = count.to_string();
+        match promoted {
+            PromotedArray::ZeroCreate { .. } => {
+                self.lifetime(true, &buffer, bytes);
+                if let Some(lambda_id) = zero_init_lambda {
+                    let symbol = format!("@tz.fn.{}", self.globals.function_name(lambda_id));
+                    self.array_loop(&count_text, |emitter, index| {
+                        let value = emitter.value(format!("call {ty} {symbol}(i64 {index})"));
+                        let pointer = emitter.element_pointer(element, &buffer, index);
+                        emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
+                    });
+                } else {
+                    let byte_len = self.value(format!(
+                        "mul i64 {count}, ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
+                    ));
+                    self.memset_bytes(&buffer, "0", &byte_len);
+                }
+            }
+            PromotedArray::Fill { value, .. } => {
+                let evaluated = self.expression(value);
+                self.lifetime(true, &buffer, bytes);
+                if element.needs_drop(&self.module.types()) {
+                    self.array_loop(&count_text, |emitter, index| {
+                        let cloned = emitter.clone_value(element, &evaluated);
+                        let pointer = emitter.element_pointer(element, &buffer, index);
+                        emitter.instruction(format!("store {ty} {cloned}, ptr {pointer}"));
+                    });
+                    self.drop_value(element, &evaluated);
+                } else {
+                    self.fill_slots(element, &buffer, &evaluated, &count_text);
+                }
+            }
+            PromotedArray::Init { initializer, .. } => {
+                let direct = self.prepare_known_call(initializer, 1);
+                let dynamic = direct.is_none().then(|| self.take_operand(initializer));
+                self.lifetime(true, &buffer, bytes);
+                self.array_loop(&count_text, |emitter, index| {
+                    let value = if let Some(call) = &direct {
+                        emitter.emit_borrowed_call(call, &[index.to_owned()])
+                    } else {
+                        let (callee, _) = dynamic.as_ref().unwrap();
+                        emitter
+                            .apply_value(callee, &initializer.ty, Some((&Type::I64, index)), true)
+                            .0
+                    };
+                    let pointer = emitter.element_pointer(element, &buffer, index);
+                    emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
+                });
+                if let Some(call) = &direct {
+                    self.finish_borrowed_call(call);
+                } else if let Some((callee, frames)) = &dynamic {
+                    self.drop_framed(&initializer.ty, callee, frames);
+                }
+            }
+        }
+        let array = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {buffer}, 0"
+        ));
+        let array = self.value(format!("insertvalue %tz.array {array}, i64 {count}, 1"));
+        Some((
+            array,
+            vec![Frame::Array {
+                buffer,
+                length: count,
+                elements: Vec::new(),
+                bytes,
+            }],
+        ))
     }
 
     /// `layout_bound` for the target: 32-bit pointers on wasm32, the 64-bit layout everywhere else
@@ -576,11 +827,13 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue %tz.array {array}, i64 {}, 1",
             elements.len()
         ));
+        let has_nested = frames.iter().any(|candidates| !candidates.is_empty());
         (
             array,
             vec![Frame::Array {
                 buffer,
-                elements: frames,
+                length: elements.len(),
+                elements: if has_nested { frames } else { Vec::new() },
                 bytes,
             }],
         )
@@ -694,7 +947,9 @@ impl FunctionEmitter<'_, '_> {
     /// Reads an operand that is only inspected; temporaries may use stack storage.
     pub(super) fn read_operand(&mut self, expression: &TypedExpr) -> (String, Vec<Frame>) {
         let previous = std::mem::replace(&mut self.heap_initializer, false);
+        let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
         let result = self.read_frame_operand(expression);
+        self.array_heap_initializer = previous_array;
         self.heap_initializer = previous;
         result
     }
@@ -713,7 +968,9 @@ impl FunctionEmitter<'_, '_> {
     /// Takes an operand that is destroyed, or only lent out, before this frame's storage is reused.
     pub(super) fn take_operand(&mut self, expression: &TypedExpr) -> (String, Vec<Frame>) {
         let previous = std::mem::replace(&mut self.heap_initializer, false);
+        let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
         let result = self.take_frame_operand(expression);
+        self.array_heap_initializer = previous_array;
         self.heap_initializer = previous;
         result
     }
@@ -790,9 +1047,7 @@ impl FunctionEmitter<'_, '_> {
             _ => {}
         }
         let (address, length) = match frame {
-            Frame::Array {
-                buffer, elements, ..
-            } => (buffer.as_str(), elements.len() as u64),
+            Frame::Array { buffer, length, .. } => (buffer.as_str(), *length as u64),
             Frame::List {
                 storage, elements, ..
             } => (storage.as_str(), elements.len() as u64),
@@ -811,9 +1066,15 @@ impl FunctionEmitter<'_, '_> {
 
     /// Moves the stack parts of the array place `value` to the heap before an exclusive slice of
     /// it lets callees drop and replace its elements, which may own stack storage too (C08).
+    /// When no element holds nested stack storage (`elements.is_empty()`), an exclusive slice can
+    /// safely overwrite and drop elements in place without relocating the backing `alloca` (PM12).
     pub(super) fn own_heap_storage(&mut self, value: &TypedExpr) {
         let frames = self.frame_of_place(value);
-        if frames.is_empty() {
+        if frames.is_empty()
+            || frames
+                .iter()
+                .all(|frame| matches!(frame, Frame::Array { elements, .. } if elements.is_empty()))
+        {
             return;
         }
         let slot = self.place(value);
@@ -893,10 +1154,13 @@ impl FunctionEmitter<'_, '_> {
             (
                 Type::Array(element),
                 Frame::Array {
-                    buffer, elements, ..
+                    buffer,
+                    length,
+                    elements,
+                    ..
                 },
             ) => {
-                let length = elements.len().to_string();
+                let length = length.to_string();
                 let (array, data) = self.allocate_array(element, &length);
                 let llvm = self.ty(element);
                 self.array_loop(&length, |emitter, index| {
@@ -1051,15 +1315,18 @@ impl FunctionEmitter<'_, '_> {
             (
                 Type::Array(element),
                 Frame::Array {
-                    buffer, elements, ..
+                    buffer,
+                    length,
+                    elements,
+                    ..
                 },
             ) => {
                 if !element.needs_drop(&self.module.types()) {
                     return;
                 }
                 let llvm = self.ty(element);
-                if elements.iter().all(Vec::is_empty) {
-                    self.array_loop(&elements.len().to_string(), |emitter, index| {
+                if elements.is_empty() {
+                    self.array_loop(&length.to_string(), |emitter, index| {
                         let pointer = emitter.element_pointer(element, buffer, index);
                         let value = emitter.value(format!("load {llvm}, ptr {pointer}"));
                         emitter.drop_value(element, &value);
@@ -1103,4 +1370,48 @@ impl FunctionEmitter<'_, '_> {
             _ => unreachable!("frame kinds follow their value types"),
         }
     }
+}
+
+enum PromotedArray<'a> {
+    Init {
+        count: usize,
+        initializer: &'a TypedExpr,
+    },
+    ZeroCreate {
+        count: usize,
+        wrapper_id: usize,
+    },
+    Fill {
+        count: usize,
+        value: &'a TypedExpr,
+    },
+}
+
+fn constant_array_length(expression: &TypedExpr) -> Option<usize> {
+    match &expression.kind {
+        TypedExprKind::Int(value) if expression.ty == Type::I64 && *value <= i64::MAX as u128 => {
+            usize::try_from(*value).ok()
+        }
+        TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
+            constant_array_length(result)
+        }
+        _ => None,
+    }
+}
+
+/// Types whose built-in `Default.default()` is bitwise all-zero (`zeroinitializer`).
+fn is_zero_bit_default(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool
+            | Type::Char
+            | Type::Utf8Char
+            | Type::Integer(..)
+            | Type::Binary(..)
+            | Type::FixedPoint(..)
+            | Type::String
+            | Type::Utf8String
+            | Type::Array(_)
+            | Type::List(_)
+    )
 }

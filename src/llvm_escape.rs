@@ -164,6 +164,90 @@ fn staying_locals_with(
     candidates
 }
 
+/// Codegen-time non-escaping array locals (PM12): includes both `let` and `let mut` bindings
+/// because exclusive slices (`ref mut arr[a..b]` / `ref mut arr`) mutate elements in place without
+/// moving, freeing, or replacing the array descriptor. Reassignment (`arr = ...`), bare whole-array
+/// mutable borrows (`ref mut arr` as `ref mut [T]`), returns, moves, and captures mark a local as
+/// escaping so it keeps heap storage without wasted stack-to-heap relocation.
+pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
+    let mut candidates = BTreeSet::new();
+    let mut escaping = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    while let Some((expression, inspected)) = pending.pop() {
+        if let TypedExprKind::Local(id) = expression.kind {
+            if !inspected {
+                escaping.insert(id);
+            }
+            continue;
+        }
+        if let TypedExprKind::Block { bindings, .. } = &expression.kind {
+            candidates.extend(bindings.iter().map(|(local, _)| local.id));
+        }
+        match &expression.kind {
+            TypedExprKind::Length(value)
+            | TypedExprKind::StringLength(value)
+            | TypedExprKind::Borrow(value, false)
+            | TypedExprKind::ReferenceOperand(value) => pending.push((value, true)),
+            TypedExprKind::BorrowOperand(value)
+                if matches!(expression.ty, Type::Reference(_, false)) =>
+            {
+                pending.push((value, true));
+            }
+            TypedExprKind::Field(value, _) if inspected => pending.push((value, true)),
+            TypedExprKind::Index(value, index) => {
+                pending.push((value, true));
+                pending.push((index, false));
+            }
+            TypedExprKind::Slice { value, start, end } => {
+                let source = match &value.kind {
+                    TypedExprKind::Dereference(inner)
+                        if matches!(inner.kind, TypedExprKind::Borrow(_, true)) =>
+                    {
+                        let TypedExprKind::Borrow(target, true) = &inner.kind else {
+                            unreachable!()
+                        };
+                        target.as_ref()
+                    }
+                    _ => value.as_ref(),
+                };
+                pending.push((source, true));
+                if let Some(start) = start {
+                    pending.push((start, false));
+                }
+                if let Some(end) = end {
+                    pending.push((end, false));
+                }
+            }
+            TypedExprKind::Assign(place, value)
+                if matches!(place.kind, TypedExprKind::Index(..)) =>
+            {
+                let TypedExprKind::Index(target, index) = &place.kind else {
+                    unreachable!()
+                };
+                pending.push((target, true));
+                pending.push((index, false));
+                pending.push((value, false));
+            }
+            TypedExprKind::ForEach { source, body, .. } => {
+                pending.push((source, true));
+                pending.push((body, false));
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                pending.push((callee, true));
+                pending.extend(arguments.iter().map(|argument| (argument, false)));
+            }
+            _ => pending.extend(
+                expression
+                    .children()
+                    .into_iter()
+                    .map(|child| (child, false)),
+            ),
+        }
+    }
+    candidates.retain(|id| !escaping.contains(id));
+    candidates
+}
+
 /// The locals that keep a slot whatever their type (PB16): the root of a place that `body` borrows
 /// or assigns, whose storage it names, and a local that a closure captures. A capture that is
 /// read from its slot in both branches of an `if` keeps LLVM from merging the two closures into
@@ -342,6 +426,43 @@ mod tests {
         let staying = staying_locals(&function.body);
         assert!(staying.contains(&bindings[0].0.id));
         assert!(!staying.contains(&bindings[1].0.id));
+    }
+
+    #[test]
+    fn staying_array_locals_allow_exclusive_slices_and_reject_reassignment_or_escape() {
+        let module = crate::analyze(
+            "def f :: [ubyte]
+             fn f = {
+                 let mut sliced: [ubyte] = Array.zero_create 16;
+                 Array.write 0 1ubyte (ref mut sliced[0..<16]);
+                 let mut reassigned: [ubyte] = Array.zero_create 16;
+                 reassigned = Array.zero_create 16;
+                 let returned: [ubyte] = Array.zero_create 16;
+                 let _ = sliced[0] as i64 + reassigned.length;
+                 returned
+             }",
+        )
+        .unwrap();
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == "f")
+            .unwrap();
+        let TypedExprKind::Block { bindings, .. } = &function.body.kind else {
+            panic!()
+        };
+        let id = |name: &str| {
+            bindings
+                .iter()
+                .find(|(local, _)| local.name == name)
+                .unwrap()
+                .0
+                .id
+        };
+        let staying = staying_array_locals(&function.body);
+        assert!(staying.contains(&id("sliced")));
+        assert!(!staying.contains(&id("reassigned")));
+        assert!(!staying.contains(&id("returned")));
     }
 
     #[test]

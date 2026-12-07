@@ -8774,6 +8774,7 @@ struct FunctionEmitter<'a, 'b> {
     last_uses: last_use::LastUses,
     moving_bindings: BTreeSet<usize>,
     staying: BTreeSet<usize>,
+    staying_arrays: BTreeSet<usize>,
     buffer_bytes: usize,
     /// The estimated bytes of the literals that `frame_value` has put on the stack so far.
     frame_bytes_used: usize,
@@ -8781,6 +8782,7 @@ struct FunctionEmitter<'a, 'b> {
     /// an assignment; they get no lifetime markers (see `slots_bytes`).
     unmarked_frames: usize,
     heap_initializer: bool,
+    array_heap_initializer: bool,
     ranges: crate::ranges::RangeFacts,
     borrowed_worker: bool,
     builtins: &'b mut Builtins,

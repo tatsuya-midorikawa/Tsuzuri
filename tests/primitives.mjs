@@ -183,7 +183,14 @@ const storage = [
   ["delivered_match(1)", "23", 0, (api) => api.tz_delivered_match(1n), 23n],
   ["delivered_match(2)", "0", 0, (api) => api.tz_delivered_match(2n), 0n],
   ["scrutinee_moves()", "602", 6, (api) => api.tz_scrutinee_moves(), 602n],
-  ["lent_capture()", "616", 1, (api) => api.tz_lent_capture(), 616n],
+  ["lent_capture()", "616", 0, (api) => api.tz_lent_capture(), 616n],
+  ["promoted_zero_create()", "235", 0, (api) => api.tz_promoted_zero_create(), 235n],
+  ["promoted_create()", "114", 0, (api) => api.tz_promoted_create(), 114n],
+  ["promoted_new_array()", "129", 0, (api) => api.tz_promoted_new_array(), 129n],
+  ["promoted_loop_rezero(20)", "20", 0, (api) => api.tz_promoted_loop_rezero(20n), 20n],
+  ["promoted_oversized()", "4096", 1, (api) => api.tz_promoted_oversized(), 4096n],
+  ["promoted_escape()", "32", 1, (api) => api.tz_promoted_escape(), 32n],
+  ["promoted_budget()", "4500", 1, (api) => api.tz_promoted_budget(), 4500n],
 ];
 
 try {
