@@ -61,10 +61,39 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
             ("FixedArray", "init") => Some("FixedArray.init"),
             ("Bool", "likely") => Some("Bool.likely"),
             ("Bool", "unlikely") => Some("Bool.unlikely"),
+            ("String", "length") => Some("String.length"),
             ("String", "slice") => Some("String.slice"),
             ("String", "sub") => Some("String.sub"),
+            ("String", "decode_at") => Some("String.decode_at"),
+            ("String", "char_count") => Some("String.char_count"),
+            ("String", "chars") => Some("String.chars"),
+            ("String", "to_code_units") => Some("String.to_code_units"),
+            ("String", "from_code_units") => Some("String.from_code_units"),
+            ("String", "compare") => Some("String.compare"),
+            ("String", "from_utf8") => Some("String.from_utf8"),
+            ("String", "is_well_formed") => Some("String.is_well_formed"),
+            ("String", "to_well_formed") => Some("String.to_well_formed"),
+            ("String", "clone") => Some("String.clone"),
+            ("Utf8String", "length") => Some("Utf8String.length"),
             ("Utf8String", "slice") => Some("Utf8String.slice"),
             ("Utf8String", "sub") => Some("Utf8String.sub"),
+            ("Utf8String", "char_count") => Some("Utf8String.char_count"),
+            ("Utf8String", "chars") => Some("Utf8String.chars"),
+            ("Utf8String", "to_bytes") => Some("Utf8String.to_bytes"),
+            ("Utf8String", "from_bytes") => Some("Utf8String.from_bytes"),
+            ("Utf8String", "as_bytes") => Some("Utf8String.as_bytes"),
+            ("Utf8String", "is_valid") => Some("Utf8String.is_valid"),
+            ("Utf8String", "from_slice") => Some("Utf8String.from_slice"),
+            ("Utf8String", "decode_at") => Some("Utf8String.decode_at"),
+            ("Utf8String", "compare") => Some("Utf8String.compare"),
+            ("Utf8String", "from_string") => Some("Utf8String.from_string"),
+            ("Utf8String", "clone") => Some("Utf8String.clone"),
+            ("Char", "to_u16") => Some("Char.to_u16"),
+            ("Char", "of_u16") => Some("Char.of_u16"),
+            ("Utf8Char", "to_u32") => Some("Utf8Char.to_u32"),
+            ("Utf8Char", "of_u32") => Some("Utf8Char.of_u32"),
+            ("Utf8Char", "of_u32_unchecked") => Some("Utf8Char.of_u32_unchecked"),
+            ("Unicode", "property_ranges") => Some("Unicode.property_ranges"),
             ("Int", member) => Builtin::ALL
                 .iter()
                 .copied()
@@ -93,6 +122,38 @@ fn qualified_const_callee(callee: &Expr) -> Option<&'static str> {
     }
 }
 
+fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
+    matches!(
+        (name, total, index),
+        (
+            "String.length"
+                | "String.char_count"
+                | "String.chars"
+                | "String.from_utf8"
+                | "String.is_well_formed"
+                | "String.to_well_formed"
+                | "String.clone"
+                | "Utf8String.length"
+                | "Utf8String.char_count"
+                | "Utf8String.chars"
+                | "Utf8String.as_bytes"
+                | "Utf8String.is_valid"
+                | "Utf8String.from_slice"
+                | "Utf8String.from_string"
+                | "Utf8String.clone"
+                | "Unicode.property_ranges",
+            1,
+            0,
+        ) | ("String.decode_at" | "Utf8String.decode_at", 2, 1)
+            | ("String.compare" | "Utf8String.compare", 2, 0 | 1)
+            | (
+                "String.slice" | "String.sub" | "Utf8String.slice" | "Utf8String.sub",
+                3,
+                2,
+            )
+    )
+}
+
 fn is_allowed_const_callee(callee: &Expr, const_names: &BTreeSet<String>) -> bool {
     !is_fnptr_of(callee)
         && (callee_name(callee).is_some_and(|name| const_names.contains(name))
@@ -116,13 +177,6 @@ fn validate_text_arg(arg: &Expr, const_names: &BTreeSet<String>) -> Result<(), D
         ExprKind::Borrow(inner, false, _) => validate(inner, const_names),
         _ => validate(arg, const_names),
     }
-}
-
-fn is_syntactic_string_slice(callee: &Expr) -> bool {
-    matches!(
-        qualified_const_callee(callee),
-        Some("String.slice" | "String.sub" | "Utf8String.slice" | "Utf8String.sub")
-    )
 }
 
 /// Checks the initializer of a constant as written: a call is allowed when it names a `const def`
@@ -188,16 +242,31 @@ pub(super) fn validate(
             }
             match &right.kind {
                 Expr::Call(callee, arguments) if is_allowed_const_callee(callee, const_names) => {
-                    if is_syntactic_string_slice(callee) && arguments.len() == 2 {
+                    let total = arguments.len() + 1;
+                    let qname = qualified_const_callee(callee);
+                    if qname.is_some_and(|name| syntactic_borrow_arg(name, arguments.len(), total))
+                    {
                         validate_text_arg(left, const_names)?;
                     } else {
                         validate(left, const_names)?;
                     }
-                    arguments
-                        .iter()
-                        .try_for_each(|argument| validate(argument, const_names))
+                    arguments.iter().enumerate().try_for_each(|(i, argument)| {
+                        if qname.is_some_and(|name| syntactic_borrow_arg(name, i, total)) {
+                            validate_text_arg(argument, const_names)
+                        } else {
+                            validate(argument, const_names)
+                        }
+                    })
                 }
-                _ if is_allowed_const_callee(right, const_names) => validate(left, const_names),
+                _ if is_allowed_const_callee(right, const_names) => {
+                    if qualified_const_callee(right)
+                        .is_some_and(|name| syntactic_borrow_arg(name, 0, 1))
+                    {
+                        validate_text_arg(left, const_names)
+                    } else {
+                        validate(left, const_names)
+                    }
+                }
                 _ => Err(failure(
                     DiagnosticKind::ConstExpressionNotAllowed,
                     expression.span,
@@ -242,15 +311,15 @@ pub(super) fn validate(
             }
         }
         Expr::Call(callee, arguments) if is_allowed_const_callee(callee, const_names) => {
-            if is_syntactic_string_slice(callee) && arguments.len() == 3 {
-                validate(&arguments[0], const_names)?;
-                validate(&arguments[1], const_names)?;
-                validate_text_arg(&arguments[2], const_names)
-            } else {
-                arguments
-                    .iter()
-                    .try_for_each(|argument| validate(argument, const_names))
-            }
+            let qname = qualified_const_callee(callee);
+            let total = arguments.len();
+            arguments.iter().enumerate().try_for_each(|(i, argument)| {
+                if qname.is_some_and(|name| syntactic_borrow_arg(name, i, total)) {
+                    validate_text_arg(argument, const_names)
+                } else {
+                    validate(argument, const_names)
+                }
+            })
         }
         _ => Err(failure(
             DiagnosticKind::ConstExpressionNotAllowed,
@@ -403,6 +472,16 @@ pub(super) fn fold_saving(
     }
     let mut constants_with_lambdas = Vec::new();
     for &id in constants {
+        if !rules::value_type(&functions[id].signature.result, types) {
+            return Err(failure(
+                DiagnosticKind::ConstUnbuildableType,
+                functions[id].span,
+                format!(
+                    "a const declaration must have a plain value type; '{}' cannot be a const value (freeze Vec with Vec.to_array)",
+                    functions[id].signature.result.display(types)
+                ),
+            ));
+        }
         let mut has_lambda = false;
         let mut stack = vec![&functions[id].body];
         while let Some(node) = stack.pop() {
@@ -414,7 +493,7 @@ pub(super) fn fold_saving(
                 TypedExprKind::Function(FunctionRef::User(callee)) => {
                     if !constants.contains(callee)
                         && !const_functions.contains(callee)
-                        && rules::const_std_string_op(&functions[*callee]).is_none()
+                        && rules::const_std_op(&functions[*callee]).is_none()
                     {
                         return Err(rules::not_const_def(node.span, &functions[*callee].name));
                     }
@@ -651,7 +730,7 @@ impl Checker<'_> {
         // the call is applied and whatever it returns (D11 Phase 2).
         let (plain, borrowed): (Vec<_>, Vec<_>) = borrowed.into_iter().partition(|index| {
             matches!(operand_kind(&mut arguments[*index]), TypedExprKind::Borrow(value, _)
-                if self.plain_constant(value))
+                if self.plain_constant(value) || self.constant_part(value))
         });
         for index in plain {
             make_operand(&mut arguments[index]);

@@ -29,7 +29,7 @@ pub(crate) enum Niche {
 
 impl Niche {
     /// The constant that stands for the nullary case.
-    fn nullary(self) -> &'static str {
+    pub(super) fn nullary(self) -> &'static str {
         match self {
             Niche::NegativeLength => "{ ptr null, i64 -1 }",
             Niche::NullPointer => "null",

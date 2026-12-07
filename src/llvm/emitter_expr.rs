@@ -1589,7 +1589,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Static(id) => {
                 // Only a borrow names static data, so a heap array's header is lent, never taken;
-                // any other plain value is loaded from its global.
+                // any other static value is loaded from its global and cloned if taken by value.
                 let operand = self.static_operand(*id);
                 if matches!(expression.ty, Type::Array(_)) {
                     if take {
@@ -1598,7 +1598,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         operand
                     }
                 } else {
-                    self.value(format!("load {}, ptr {operand}", self.ty(&expression.ty)))
+                    let loaded =
+                        self.value(format!("load {}, ptr {operand}", self.ty(&expression.ty)));
+                    if take && expression.ty.needs_drop(&self.module.types()) {
+                        self.clone_value(&expression.ty, &loaded)
+                    } else {
+                        loaded
+                    }
                 }
             }
             TypedExprKind::Borrow(value, mutable) => {

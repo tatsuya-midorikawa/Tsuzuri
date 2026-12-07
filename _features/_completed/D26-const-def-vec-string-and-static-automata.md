@@ -8,9 +8,9 @@
 | 依存 | [D11](_completed/D11-const-evaluation.md), [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md) |
 | 後続 | – |
 | 関連 | [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md) |
-| 状態 | todo |
+| 状態 | done（2026-12-07） |
 | 起票 | 2026-12-07（`roc-regex` / Rust `regex` との起動コスト比較および `src/const_rules.rs`・`src/const_machine.rs` の機能境界調査から起票） |
-| 承認 | 要確認（`const` 評価器内でのローカル仮想 `Vec` の最大要素数／メモリ上限と、`const` の最終戻り値型として静的スライス／不変配列への昇格を認める範囲の確定） |
+| 承認 | 確定（① 1 回の定数評価あたり局所仮想 `Vec` の累積確保上限を `16 MiB`・単一 `Vec` の最大要素数／容量を `262,144` 要素とし超過時は `E1026`、② 静的 `.rodata` 昇格範囲は不変 `[T]`・ネスト配列 `[[T]]`・および `[T]` を含む Copy レコード／タプル／固定長配列／単一ペイロードまたは負長ニッチ union（`Maybe<[T]>` 等）とし、非 Copy の `string`／`utf8string`・`Vec`・`Drop` 型は除外、③ 局所 `Vec` API は Tsuzuri 既存の `.NET` 準拠組み込み群 `Vec.empty` / `with_capacity` / `of_array` / `to_array` / `push`・`push_mut`・`push_owned` / `pop` / `clear` / `truncate` / `reserve` / `set` / `swap` / `get` / `clone` / `length` / `capacity` / `is_empty` および `v[i]`・`v[i] = x`・`for x in v` に対応） |
 | 改善する劣位 | 現行の `const def`（D11 / D22 予定分を含む）では `Vec`・`String`/`Utf8String` のバイト／コード単位走査・`Unicode` 分類が `E1025` で禁止されているため、コンパイル時正規表現コンパイルや複雑な静的ルックアップ表を Tsuzuri 自身のコードで生成できない |
 | 主な影響ファイル | `src/const_rules.rs`, `src/const_machine.rs`, `src/llvm/constants.rs`, `src/llvm/emitter_expr.rs`, `std/Unicode.tz`, `tests/const_eval.rs`, `docs/language.md`, `docs/architecture.md` |
 
@@ -53,10 +53,22 @@
 
 ## 受け入れ条件
 
-- [ ] `const def` 内でローカル `Vec`・文字列走査・`Unicode` 分類を用いたコンパイル時テーブル／オートマトン構築が動作する。
-- [ ] 生成された不変配列・構造体が `.rodata` 静的定数に出力され、実行時確保 0 回かつ RC / Drop と衝突しない（ASan / TSan 通過）。
-- [ ] 5 ホスト＋WASM で生成 IR と実行結果が 100% 一致し、`docs/language.md`・`Tsuzuri-Reference` が更新されている。
+- [x] `const def` 内でローカル `Vec`・文字列走査・`Unicode` 分類を用いたコンパイル時テーブル／オートマトン構築が動作する。
+- [x] 生成された不変配列・構造体が `.rodata` 静的定数に出力され、実行時確保 0 回かつ RC / Drop と衝突しない（ASan / TSan 通過）。
+- [x] 5 ホスト＋WASM で生成 IR と実行結果が 100% 一致し、`docs/language.md`・`Tsuzuri-Reference` が更新されている（バッチトレイン統合前に分割章 `docs/language/01-overview-and-declarations.md`・`docs/architecture/{01,03,04}-*.md` を更新済み）。
 
 ## 対象外
 
 - `const def` 内でのファイル I/O・環境変数参照・非決定的処理。
+
+## 実装と検証（2026-12-07）
+
+- **設計確定事項**:
+  - 局所仮想 `Vec<T>` 上限: 1 回の定数評価あたり累積仮想確保上限 `MAX_CONST_VIRTUAL_BYTES = 16 MiB`（16,777,216 バイト）、単一 `Vec` の要素数／容量上限 `MAX_CONST_VEC_ELEMENTS = 262,144` 要素（既存の総ステップ上限 1,048,576・再帰深度 128・静的データ総量 4 MiB と併用）。超過時は `E1026`（`ConstLimitExceeded`）で停止。
+  - 最終戻り値の静的 `.rodata` 昇格範囲: Copy な `[T]`・ネスト配列 `[[T]]`・および `[T]` を含む Copy レコード／タプル／固定長配列／単一ペイロードまたは負長ニッチ union（`Maybe<[T]>` 等）。`Vec<T>` を `const`／`const def` の型または最終値として露出する記述は `E1026` で拒否し、`Vec.to_array` での凍結を強制。
+  - 解放安全性: Tsuzuri の所有権モデル（線形所有＋借用非解放・Copy 複製時のみヒープ確保）に従い、静的 `.rodata` 構造体・配列は `ref` 借用・添字・フィールド参照・`for` 反復で実行時確保 0 回・解放 0 回とし、所有値取得時（`deref (ref C)` や `let t = C.field` 等）のみ `clone_value` が新規ヒープへ複製するため `@tz.free` が `.rodata` ポインタへ到達しない。
+- **主な実装変更**:
+  - `src/const_rules.rs`・`src/constants.rs`・`src/const_machine.rs`: `body_value_type` で `const def` フレーム内限定の `Vec<T>` を受理し、`EvalValue`（`Rc<Vec<EvalValue>>` ベースの `ConstVec`、局所 `Vec` の O(1) ムーブ、借用読み取り・`ref mut` インプレース更新、失敗マッチガード保全、使用後ムーブ時の `E1012` 診断フォールバック）を実装。全 `Vec.*` 組み込み・`String`/`Utf8String`/`Char`/`Utf8Char` 読み取り変換・`Unicode.__table_length`/`__table_entry`/`property_ranges`（`src/runtime/unicode.ll` を `OnceLock` で遅延パースしランタイムと単一ソース共有）に対応。
+  - `src/const_static.rs`・`src/llvm/constants.rs`（新規）・`src/llvm.rs`・`src/llvm_layout.rs`・`src/llvm/emitter_expr.rs`: 入れ子 `[T]` 含有構造体・ネスト配列・`Maybe<[T]>` を `@tz.static.<id>.sub.<k>.data` ＋ `@tz.static.<id>` の `private unnamed_addr constant` へ決定的に出力し、静的バイト数計数へ入れ子配列バッファを算入。`emitter_expr.rs` の `TypedExprKind::Static` に所有値取得時の複製ガードを追加。
+  - `std/Unicode.tz`・`std/Utf8Char.tz`: `Unicode.version`・`category`・`simple_case_folding` および内部テーブル探索関数を `const def` 化し、純粋スカラー分類関数 `is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`（各 doctest 付き）を `const def` として追加。`Utf8Char` の ASCII 判定・変換 6 関数も `const def` 化。
+  - `tests/const_eval.rs`（`tests/suite_frontend.rs` に統合）: 局所 `Vec` 構築→`to_array` 凍結、UTF-8／UTF-16 走査、`Unicode` 分類テーブル生成（ランタイム表未リンク確認）、コンパイル時 DFA オートマトン＋ネスト配列＋`Maybe<[T]>` の `.rodata` IR 検査（`@tz.alloc`/`@tz.free` 0 回・native/WASM IR 一致）、ネイティブ `-O0`/`-O3`（`--allocator counting` による `Alloc.measure` 確保 0 回・複製/Drop の `allocs == frees`・4 `tzroutine` ＋ `Parallel.init 4` 並列読み取り複製）および `wasm32` `-O0`/`-O3` 実行一致、負例診断（`Vec` 露出・16 MiB／262,144 上限・各種トラップ・`E1012`/`E1014`）を検証。

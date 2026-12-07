@@ -60,12 +60,12 @@ UTF-8 .tz / .tt / .tc files below one project root (application entry: root/Main
 | `src/closures_rec.rs` | ローカルな `let rec`（`and` のグループを含む）のリフト。グループの捕捉の和、値渡しと借用の分類、本体ごとのフレーム（どの `let rec` 関数を直接呼べるか）、予約した id、直接呼び出しへの書き換え（closures の子モジュール） |
 | `src/numeric.rs` | プリミティブ型名、整数・浮動小数点接尾辞、binary／decimal リテラルの丸めとエンコーディング |
 | `src/constants.rs` | 定数の依存順評価、型ごとの演算とリソース上限、既存リテラルへの展開、定数・一時値の借用引数管理（`temporary_borrows`） |
-| `src/const_rules.rs` / `src/const_machine.rs` / `src/const_static.rs` | `const def` のコンパイル時評価と静的データ（`constants` の子モジュール）。`const_rules` は署名の値型の検査と、本体の式（`TypedExprKind`）ごとの受理・拒否の網羅的な振り分け、`const_machine` は明示的なスタックを持つ評価器（`Machine`）で、呼び出しも反復も Rust の再帰を使いません。`const_static` は平たいデータの定数を判定し、読み出しと借用を `Static` の借用へ書き換え、静的データの大きさを数えます |
+| `src/const_rules.rs` / `src/const_machine.rs` / `src/const_static.rs` | `const def` のコンパイル時評価と静的データ（`constants` の子モジュール）。`const_rules` は署名の値型（`value_type`）と本体局所型（`body_value_type`、局所 `Vec<T>` 許可）の検査および `TypedExprKind` の網羅的振り分け、`const_machine` は明示スタック評価器（`Machine`）で局所 `Vec<T>`（仮想メモリ 16 MiB・262,144 要素上限）・文字列走査・`src/runtime/unicode.ll` 共有テーブル参照を Rust 再帰なしで評価、`const_static` は不変配列 `[T]` および `[T]` を含む Copy 構造体／ネスト配列／単一ペイロード・ニッチ union の静的昇格を判定して `Static` 借用へ書き換え、入れ子配列バッファを含む静的データ総量（4 MiB 上限）を計数します |
 | `src/exceptions.rs` / `src/llvm_exception.rs` / `std/Exception.tz` | `try ... with ... finally`・`@checked`・単項 `+` の型検査（check の子モジュール）と lowering、`**` の lowering、std の `Exception`／`ExceptionKind` と `Err` の instance 実装 |
 | `std/BigInt.tz` | `bigint` 実装。符号と、下位から並べた $10^9$ 進の桁（`[i64]`）による標準ライブラリ（std）ソースのみの多倍長整数（不透明 record）。コンパイラは型名 `bigint` を `BigInt` に、`I` 接尾辞のリテラルを桁配列を渡す `BigInt.make` 呼び出しへ展開するのみ |
 | `src/ownership.rs`、`src/ownership/{call_facts,checker_body,tests}.rs` | 部分 move、借用の競合、最後の使用位置の特定、分岐の合流、参照の生存期間（lifetime）検証 |
 | `src/ownership_control.rs` | ループ反復の不動点解析、ガード節の読み取り専用別名、分岐・認識器の一時値の寿命管理 |
-| `src/llvm.rs`、`src/llvm/{emitter_expr,emitter_builtins,tests}.rs` | SSA 形式への変換、phi ノード、末尾再帰のループ化、所有値の解放、借用追跡、ホスト呼び出しラッパー、C ヘッダー生成 |
+| `src/llvm.rs`、`src/llvm/{constants,emitter_expr,emitter_builtins,tests}.rs` | SSA 形式への変換、phi ノード、末尾再帰のループ化、静的 `.rodata` 定数出力（`constants.rs`）、所有値の解放、借用追跡、ホスト呼び出しラッパー、C ヘッダー生成 |
 | `src/llvm_debug.rs` | 共通採番による DWARF メタデータ生成、型・変数・関数と式のソース位置情報の付与 |
 | `src/llvm_imports.rs` | extern 関数の ABI ラッパー生成、リンク名と WASM import 属性、コールバック引数、所有結果の受領時検証 |
 | `src/bindings.rs` / `src/runtime/bindings-core.mjs` / `bindings.mjs` / `bindings-threads.mjs` | 公開 ABI の記述子の表（export・到達する import・record の C 配置）と、それを読む型付きホスト バインディングの生成（E13）。`--emit bindings-js` は表と固定ランタイム（共通部 + 1 スレッドの `load` か、`--wasm-feature threads` の Web Worker プール）を連結した ES module と `.d.mts` |
