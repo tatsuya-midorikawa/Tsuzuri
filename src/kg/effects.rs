@@ -118,10 +118,12 @@ pub(crate) fn scan(
 
 /// The effects of every final function with their evidence (algorithm A6): the effects that a
 /// function has directly, and those of the functions it names, through any number of references.
-/// `names` is the node or std ID of each final function, for the chains.
+/// `names` is the node or std ID of each final function, for the chains; `tie_keys` orders
+/// same-span callees deterministically without relying on sequential function indices (PB29).
 pub(crate) fn summarize(
     scans: &[Scan],
     names: &[Option<String>],
+    tie_keys: &[(&str, &str)],
 ) -> Vec<BTreeMap<&'static str, Evidence>> {
     let count = scans.len();
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); count];
@@ -174,7 +176,13 @@ pub(crate) fn summarize(
                         *callee < count
                             && distance[*callee].checked_add(1) == Some(distance[function])
                     })
-                    .min_by_key(|(callee, span)| (order(*span), *callee))
+                    .min_by_key(|(callee, span)| {
+                        (
+                            order(*span),
+                            tie_keys.get(*callee).copied().unwrap_or(("", "")),
+                            *callee,
+                        )
+                    })
                     .expect("a function at a distance names one nearer");
                 Evidence {
                     span,
@@ -289,7 +297,7 @@ mod tests {
             Some("B".to_owned()),
             Some("C".to_owned()),
         ];
-        let effects = summarize(&scans, &names);
+        let effects = summarize(&scans, &names, &[]);
         let via = |function: usize| via(&effects, &names, "io", &effects[function]["io"], 10);
         assert_eq!(effects[0]["io"].span, span(20));
         assert_eq!(via(0), (vec!["C".to_owned()], 0));
@@ -321,7 +329,7 @@ mod tests {
         let names: Vec<Option<String>> = (0..count)
             .map(|function| (function % 10 != 0).then(|| format!("F{function}")))
             .collect();
-        let effects = summarize(&scans, &names);
+        let effects = summarize(&scans, &names, &[]);
         // Functions 1..count, without the 999 multiples of ten among them.
         assert_eq!(effects[0]["io"].length, count - 1 - 999);
         let (chain, left_out) = via(&effects, &names, "io", &effects[0]["io"], 5);

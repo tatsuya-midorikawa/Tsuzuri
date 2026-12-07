@@ -8321,6 +8321,7 @@ fn check_modules_collect(
                     final_module: final_for_snap,
                     final_semantic: snap_semantic,
                     ownership_facts: facts,
+                    summary_counts: crate::package_summary::counts(),
                 });
                 let result = direct_return.unwrap_or_else(|| snap.check_only_shell());
                 let bytes = snap.approx_bytes();

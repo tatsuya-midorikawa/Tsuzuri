@@ -787,36 +787,34 @@ fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
     );
 }
 
-/// The rows of a generic declaration of a dependency collect the instances that the bodies of
-/// the root ask for, so a root that can name one, and a dependency with a generic type or
-/// instance, are analyzed whole when the graph is written.
+/// PB29 Phase 2: generic functions and generic types in a dependency package still use reduced
+/// analysis when writing the knowledge graph, merging saved `S_dep` specialization facts and
+/// layouts with those requested by the root package.
 #[test]
-fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis() {
+fn a_graph_that_follows_the_bodies_of_the_root_uses_reduced_analysis() {
     let scratch = project("graph-generics");
-    // `MAIN` calls the generic function `Shapes.twice` of the dependency, here also with an
-    // instance that nothing else asks for: the graph of this analysis records no rows.
     let instance = main_with("do! IO.writeln (to_string (Sdk::Shapes.twice 1.5))");
     scratch.write("app/Main.tz", &instance);
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
-    assert_eq!(scratch.recorded_graphs(), 0);
-    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: 5"));
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
-    // The diagnostics alone do not follow the instances: the summary still serves them.
-    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
-    // Without the call, a full analysis records the rows, and the next graph takes them.
-    scratch.write("app/Main.tz", PLAIN);
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     assert_eq!(scratch.recorded_graphs(), 1);
+    // Dropping the `1.5` instantiation in `Main.tz` runs reduced analysis and drops the stale
+    // specialization count from `Sdk::Shapes.twice` identically to a cold full analysis.
+    scratch.write("app/Main.tz", &MAIN.replace("left: 1", "left: 5"));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    scratch.write("app/Main.tz", PLAIN);
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 5"));
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
-    // An instance of the generic function changes the row of the dependency.
+    // Re-adding `twice 1.5` updates the specialization facts in reduced mode.
     scratch.write("app/Main.tz", &instance);
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     scratch.write("app/Main.tz", PLAIN);
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
-    // A generic type of a dependency: its layouts follow the types that the root builds.
+    // A generic type of a dependency: its layouts merge `S_dep` with root instantiations.
     scratch.write("sdk/Boxed.tz", "record Crate<'a> { value: 'a }\n");
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
     scratch.write(
         "app/Main.tz",
         &PLAIN.replace(
@@ -824,20 +822,25 @@ fn a_graph_that_follows_the_bodies_of_the_root_is_built_from_the_full_analysis()
             "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.writeln (to_string (String.length boxed.value))\n    0\n",
         ),
     );
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     let edited = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
     scratch.write("app/Main.tz", &edited.replace("\"text\"", "\"texts\""));
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
-    // A graph that is up to date is not written: the check then only prints diagnostics.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    // Switching `Crate<string>` to `Crate<bool>` drops the stale `Crate<string>` layout row.
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace(
+            "    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: true }\n    do! IO.writeln (if boxed.value then \"y\" else \"n\")\n    0\n",
+        ),
+    );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
 }
 
-/// The operations of a computation builder are generic functions that a block calls without
-/// spelling their names (`Sdk::Identity { return 1 }` calls `Identity.Return`), and so is an
-/// active recognizer for a pattern: a dependency with a generic one records no rows, and the
-/// graph is built from the full analysis.
+/// PB29 Phase 2: computation builders (`Identity.Return`, `Identity.Bind`) and generic active
+/// recognizers (`(|Present|_|)`) in dependency packages record `.tzg` and use reduced analysis.
 #[test]
-fn a_dependency_with_a_generic_builder_or_recognizer_records_no_rows_of_the_graph() {
+fn a_dependency_with_a_generic_builder_or_recognizer_uses_reduced_analysis() {
     let scratch = project("graph-builder");
     scratch.write(
         "sdk/Identity.tc",
@@ -853,11 +856,10 @@ fn a_dependency_with_a_generic_builder_or_recognizer_records_no_rows_of_the_grap
     };
     scratch.write("app/Main.tz", &block("1"));
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
-    assert_eq!(scratch.recorded_graphs(), 0);
+    assert_eq!(scratch.recorded_graphs(), 1);
     // Another instance of `Return`, whose name no text of the root spells.
     scratch.write("app/Main.tz", &block("1.5"));
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
-    // The diagnostics alone do not follow the instances: the summary still serves them.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     // A generic active recognizer is a generated function that a pattern calls by its case.
     fs::remove_file(scratch.path("sdk/Identity.tc")).unwrap();
@@ -875,19 +877,19 @@ fn a_dependency_with_a_generic_builder_or_recognizer_records_no_rows_of_the_grap
     };
     scratch.write("app/Main.tz", &matched(""));
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
-    assert_eq!(scratch.recorded_graphs(), 0);
+    assert_eq!(scratch.recorded_graphs(), 1);
     scratch.write(
         "app/Main.tz",
         &matched("    let flag = match true with\n        | Sdk::Present.Present value -> value\n        | _ -> false\n"),
     );
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
 }
 
-/// A function of the dependency that spells a name of the root stays in the reduced analysis
-/// (Phase 3), and its facts follow what it reaches in the root: the graph is built from the full
-/// analysis, while the diagnostics alone still leave the other functions out.
+/// PB29 Phase 2: a dependency function that spells a name of the root (`Summary::reaching`) is
+/// retained and checked fresh in reduced analysis, so its facts follow edits to the root body
+/// without falling back to full analysis.
 #[test]
-fn a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analysis() {
+fn a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis() {
     let scratch = project("graph-reaching");
     scratch.write(
         "sdk/Near.tz",
@@ -902,13 +904,14 @@ fn a_graph_with_a_dependency_that_reaches_the_root_is_built_from_the_full_analys
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     // The body of the root that `near` calls adds an effect and an allocation to its facts.
     scratch.write(
         "app/Tools.tz",
         "def helper :: unit -> i64 = \\() ->\n    let values = [1, 2, 3]\n    Debug.print \"helper\"\n    values[0]\n",
     );
-    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
 }
 
@@ -1264,4 +1267,570 @@ def main :: unit -> i32 = \\() ->
         scratch.graph("kg-off-cached-2"),
         scratch.graph("kg-off-plain-2")
     );
+}
+
+/// PB29 Phase 2: generic classes with default methods, generic unions, generic instances, generic
+/// operators, and competing effect-site specializations in a dependency package merge
+/// deterministically, independent of root function declaration order.
+#[test]
+fn generic_dependency_graph_merges_independently_of_root_function_order() {
+    let scratch = project("pb29-generic-order");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    scratch.write(
+        "sdk/Traits.tt",
+        "\
+class Emit<'a> {
+    def emit_tag :: ref 'a -> string = \\_ ->
+        Debug.print \"default-tag\"
+        \"tag\"
+}
+",
+    );
+    scratch.write(
+        "sdk/Poly.tz",
+        "\
+record Boxed<'a> { v: 'a }
+
+instance Add<'a> => Add<Boxed<'a>, 'a, Boxed<'a>> {
+    fn add l r = Boxed { v: l.v + deref r }
+}
+
+union Choice<'a> = Empty | One of 'a
+
+instance Display<'a> => Display<Choice<'a>> {
+    fn display c =
+        match c with
+        | Empty -> \"empty\"
+        | One v -> Display.display v
+}
+
+record DepZ { n: i64 }
+
+instance Traits.Emit<DepZ> {
+    fn emit_tag v =
+        Debug.print \"z\"
+        to_string v.n
+}
+
+def trace_item :: Traits.Emit<'a> => ref 'a -> string = \\item -> Traits.Emit.emit_tag item
+
+def unused_dep :: i64 -> string = \\n ->
+    let b = (Boxed { v: n }) + 1
+    let z = DepZ { n: b.v }
+    let c = One n
+    Display.display c + trace_item (ref z)
+",
+    );
+    let main_order = |swapped: bool, lit: i64| {
+        let fn_alpha = format!(
+            "private def call_alpha :: i64 -> string = \\n ->\n\
+                 let a = Alpha {{ v: n + {lit} }}\n\
+                 Sdk::Poly.trace_item (ref a)\n"
+        );
+        let fn_beta = format!(
+            "private def call_beta :: i64 -> string = \\n ->\n\
+                 let b = Beta {{ v: n + {lit} }}\n\
+                 let ch = Sdk::Poly.One b.v\n\
+                 Display.display ch + Sdk::Poly.trace_item (ref b)\n"
+        );
+        let (first, second) = if swapped {
+            (fn_beta, fn_alpha)
+        } else {
+            (fn_alpha, fn_beta)
+        };
+        format!(
+            "\
+record Alpha {{ v: i64 }}
+record Beta {{ v: i64 }}
+
+instance Sdk::Traits.Emit<Alpha> {{
+    fn emit_tag x =
+        Debug.print \"alpha\"
+        to_string x.v
+}}
+
+instance Sdk::Traits.Emit<Beta> {{}}
+
+{first}
+{second}
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {lit}, right: 2 }})
+    let boxed = (Sdk::Poly.Boxed {{ v: pair.left as f64 }}) + 1.5
+    let combined = pair.left + (boxed.v as i64)
+    do! IO.writeln (call_alpha combined + call_beta combined)
+    0
+"
+        )
+    };
+    scratch.write("app/Main.tz", &main_order(false, 1));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+    assert_eq!(scratch.recorded_graphs(), 1);
+
+    scratch.write("app/Main.tz", &main_order(false, 9));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    let poly_facts_ab = fs::read_to_string(scratch.path("kg-cached/facts/Sdk.Poly.jsonl")).unwrap();
+
+    // Reordering `call_beta` before `call_alpha` changes root interfaces (so re-records once),
+    // then reduced body edit produces the exact same `Sdk.Poly.jsonl` facts row regardless of
+    // declaration / specialization numbering!
+    scratch.write("app/Main.tz", &main_order(true, 1));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
+    scratch.write("app/Main.tz", &main_order(true, 9));
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    let poly_facts_ba = fs::read_to_string(scratch.path("kg-cached/facts/Sdk.Poly.jsonl")).unwrap();
+    assert_eq!(poly_facts_ab, poly_facts_ba);
+}
+
+/// Minimal LSP JSON-RPC client for black-box parity verification (PB29 Phase 3).
+struct LspPeer {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    next_id: i64,
+    inbox: Vec<serde_json::Value>,
+}
+
+impl LspPeer {
+    fn spawn(root: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("lsp")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut peer = Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+            inbox: Vec::new(),
+        };
+        let uri = tsuzuri::lsp::file_uri(root).unwrap();
+        let init = peer.request(
+            "initialize",
+            serde_json::json!({
+                "processId": std::process::id(),
+                "rootUri": uri,
+                "workspaceFolders": [{"uri": uri, "name": "app"}],
+                "capabilities": {}
+            }),
+        );
+        assert!(init.get("error").is_none(), "{init}");
+        peer.notify("initialized", serde_json::json!({}));
+        peer
+    }
+
+    fn send(&mut self, msg: &serde_json::Value) {
+        tsuzuri::lsp::write_message(&mut self.stdin, msg).unwrap();
+        use std::io::Write;
+        self.stdin.flush().unwrap();
+    }
+
+    fn read_one(&mut self) -> serde_json::Value {
+        tsuzuri::lsp::read_message(&mut self.stdout)
+            .unwrap()
+            .expect("unexpected EOF from lsp")
+            .expect("invalid JSON-RPC message from lsp")
+    }
+
+    fn notify(&mut self, method: &str, params: serde_json::Value) {
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(
+            &serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+        loop {
+            let msg = self.read_one();
+            if msg.get("id") == Some(&serde_json::json!(id)) && msg.get("method").is_none() {
+                return msg;
+            }
+            self.inbox.push(msg);
+        }
+    }
+
+    fn wait_diagnostics(&mut self, uri: &str) -> serde_json::Value {
+        if let Some(pos) = self.inbox.iter().rposition(|msg| {
+            msg.get("method") == Some(&serde_json::json!("textDocument/publishDiagnostics"))
+                && msg["params"]["uri"] == uri
+        }) {
+            let found = self.inbox.remove(pos);
+            self.inbox.retain(|msg| {
+                !(msg.get("method") == Some(&serde_json::json!("textDocument/publishDiagnostics"))
+                    && msg["params"]["uri"] == uri)
+            });
+            return found["params"]["diagnostics"].clone();
+        }
+        loop {
+            let msg = self.read_one();
+            if msg.get("method") == Some(&serde_json::json!("textDocument/publishDiagnostics"))
+                && msg["params"]["uri"] == uri
+            {
+                return msg["params"]["diagnostics"].clone();
+            }
+            self.inbox.push(msg);
+        }
+    }
+
+    fn shutdown(mut self) {
+        let _ = self.request("shutdown", serde_json::Value::Null);
+        self.notify("exit", serde_json::Value::Null);
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// PB29 Phase 3: when no dependency-package file is open, `tsuzuri lsp` uses reduced dependency
+/// analysis and merges the cached dependency `SemanticIndex` slice so diagnostics, completion,
+/// workspace symbols, references (including inside skipped bodies), rename, and semantic tokens
+/// match a full cold LSP session 100%, and opening a dependency file falls back to full analysis.
+#[test]
+fn language_server_reuses_dependency_summary_with_identical_responses() {
+    let scratch = project("pb29-lsp");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    let app_dir = scratch.path("app").canonicalize().unwrap();
+    let sdk_dir = scratch.path("sdk").canonicalize().unwrap();
+    let main_path = app_dir.join("Main.tz");
+    let extra_path = sdk_dir.join("Extra.tz");
+    let main_uri = tsuzuri::lsp::file_uri(&main_path).unwrap();
+    let extra_uri = tsuzuri::lsp::file_uri(&extra_path).unwrap();
+
+    // Warm server opens `Main.tz` (v1: full analysis populates `dep_cache`), then `didChange` v2
+    // edits `Main.tz` so `refresh` runs reduced analysis + `DependencySemantic` merge!
+    let mut warm = LspPeer::spawn(&app_dir);
+    warm.notify(
+        "textDocument/didOpen",
+        serde_json::json!({
+            "textDocument": {"uri": main_uri, "languageId": "tsuzuri", "version": 1, "text": MAIN}
+        }),
+    );
+    let _ = warm.wait_diagnostics(&main_uri);
+
+    let edited_main = "\
+def main :: unit -> i32 = \\() ->
+    let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 9, right: 2 })
+    let handle = Sdk::Held.open (Sdk::Extra.old 3)
+    let _ = Sdk::Extra.next 4
+    do! IO.writeln (to_string (Sdk::Shapes.twice pair.left + handle.id))
+    do! IO.writeln (Display.display pair)
+    0
+";
+    fs::write(&main_path, edited_main).unwrap();
+    warm.notify(
+        "textDocument/didChange",
+        serde_json::json!({
+            "textDocument": {"uri": main_uri, "version": 2},
+            "contentChanges": [{"text": edited_main}]
+        }),
+    );
+    let warm_diags = warm.wait_diagnostics(&main_uri);
+
+    // Cold reference server starts fresh on `edited_main` (v1 = full analysis).
+    let mut cold = LspPeer::spawn(&app_dir);
+    cold.notify(
+        "textDocument/didOpen",
+        serde_json::json!({
+            "textDocument": {"uri": main_uri, "languageId": "tsuzuri", "version": 1, "text": edited_main}
+        }),
+    );
+    let cold_diags = cold.wait_diagnostics(&main_uri);
+    assert_eq!(warm_diags, cold_diags);
+    assert!(
+        warm_diags
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "W1005"),
+        "expected W1005 deprecation diagnostic on Sdk::Extra.old: {warm_diags}"
+    );
+
+    // 1. Semantic tokens on `Main.tz`.
+    let req_tokens = serde_json::json!({"textDocument": {"uri": main_uri}});
+    assert_eq!(
+        warm.request("textDocument/semanticTokens/full", req_tokens.clone())["result"],
+        cold.request("textDocument/semanticTokens/full", req_tokens)["result"]
+    );
+
+    // 2. Workspace symbols (`""` and `"lonely"`, which is an unreferenced dependency function!).
+    for query in ["", "lonely", "unused", "Pair"] {
+        let params = serde_json::json!({"query": query});
+        let w = warm.request("workspace/symbol", params.clone())["result"].clone();
+        let c = cold.request("workspace/symbol", params)["result"].clone();
+        assert_eq!(w, c, "workspace/symbol mismatch for query {query:?}");
+        if query == "lonely" {
+            assert_eq!(w.as_array().unwrap().len(), 1);
+        }
+    }
+
+    // 3. Completion after `Sdk::Extra.` (must include elided `lonely`, `inside`, `reach` as well as `old`, `next`).
+    let pos_after_extra_dot = {
+        let mapper =
+            tsuzuri::lsp::PositionMapper::new(edited_main, tsuzuri::lsp::PositionEncoding::Utf16);
+        let offset = edited_main.find("Sdk::Extra.next").unwrap() + "Sdk::Extra.".len();
+        mapper.position(edited_main, offset).unwrap()
+    };
+    let comp_params = serde_json::json!({
+        "textDocument": {"uri": main_uri},
+        "position": pos_after_extra_dot
+    });
+    let warm_comp = warm.request("textDocument/completion", comp_params.clone())["result"].clone();
+    let cold_comp = cold.request("textDocument/completion", comp_params)["result"].clone();
+    assert_eq!(warm_comp, cold_comp);
+    let labels: Vec<&str> = warm_comp["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    for expected in ["old", "next", "inside", "reach", "lonely"] {
+        assert!(
+            labels.contains(&expected),
+            "missing {expected} in {labels:?}"
+        );
+    }
+
+    // 4. Find-references and rename on `Sdk::Extra.old` (referenced in `Main.tz` AND inside the
+    // elided dependency function `Sdk::Extra.inside`!).
+    let pos_on_old = {
+        let mapper =
+            tsuzuri::lsp::PositionMapper::new(edited_main, tsuzuri::lsp::PositionEncoding::Utf16);
+        let offset = edited_main.find("Sdk::Extra.old").unwrap() + "Sdk::Extra.".len() + 1;
+        mapper.position(edited_main, offset).unwrap()
+    };
+    let ref_params = serde_json::json!({
+        "textDocument": {"uri": main_uri},
+        "position": pos_on_old,
+        "context": {"includeDeclaration": true}
+    });
+    let warm_refs = warm.request("textDocument/references", ref_params.clone())["result"].clone();
+    let cold_refs = cold.request("textDocument/references", ref_params)["result"].clone();
+    assert_eq!(warm_refs, cold_refs);
+    // Declaration + `def` head in `Extra.tz`, call inside elided `Extra.inside`, call in `Main.tz` => 3 locations.
+    assert_eq!(warm_refs.as_array().unwrap().len(), 3, "{warm_refs}");
+
+    let rename_params = serde_json::json!({
+        "textDocument": {"uri": main_uri},
+        "position": pos_on_old,
+        "newName": "legacy_old"
+    });
+    assert_eq!(
+        warm.request("textDocument/rename", rename_params.clone())["result"],
+        cold.request("textDocument/rename", rename_params)["result"]
+    );
+
+    // 5. Opening a dependency buffer (`sdk/Extra.tz`) with an in-memory edit falls back to full
+    // analysis immediately, catching errors inside unreferenced `lonely`.
+    let broken_extra = EXTRA.replace("let spare = 3", "let spare: string = 3");
+    warm.notify(
+        "textDocument/didOpen",
+        serde_json::json!({
+            "textDocument": {"uri": extra_uri, "languageId": "tsuzuri", "version": 1, "text": broken_extra}
+        }),
+    );
+    // Trigger analysis via request on `Main.tz` and verify rename refuses while project has error.
+    let err_rename = warm.request(
+        "textDocument/prepareRename",
+        serde_json::json!({
+            "textDocument": {"uri": main_uri},
+            "position": pos_on_old
+        }),
+    );
+    assert!(
+        err_rename["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cannot rename while the project has errors"),
+        "{err_rename}"
+    );
+    warm.notify(
+        "textDocument/didClose",
+        serde_json::json!({"textDocument": {"uri": extra_uri}}),
+    );
+    let ok_rename = warm.request(
+        "textDocument/prepareRename",
+        serde_json::json!({
+            "textDocument": {"uri": main_uri},
+            "position": pos_on_old
+        }),
+    );
+    assert_eq!(ok_rename["result"]["placeholder"], "old");
+
+    warm.shutdown();
+    cold.shutdown();
+}
+
+/// PB29 Phase 4: `tsuzuri serve` retains a `ResidentSnapshot` for reduced dependency analyses
+/// (`resident_bytes > 0` even when starting from a warm summary) and produces identical outputs
+/// and KG files across monomorphic body edits and plan-switching edits.
+#[test]
+fn resident_server_keeps_snapshot_of_reduced_analysis() {
+    let scratch = project("pb29-serve-snapshot");
+    fs::remove_file(scratch.path("sdk/Counter.tz")).unwrap();
+    // PB11 snapshots apply to projects without `@deprecated` attributes.
+    scratch.write(
+        "sdk/Extra.tz",
+        &EXTRA.replace("/// @deprecated use next\n", ""),
+    );
+    scratch.write("app/Main.tz", PLAIN);
+    // Record the summary and `.tzg` before starting `serve`.
+    assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
+
+    // Keep socket directory short (`< 104` bytes on macOS `/private/tmp`, `< 108` on Linux).
+    static SERVE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[cfg(unix)]
+    let server_base = PathBuf::from("/tmp");
+    #[cfg(not(unix))]
+    let server_base = std::env::temp_dir();
+    let server_dir = server_base.join(format!(
+        "tz29-{}-{}",
+        std::process::id(),
+        SERVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&server_dir);
+    fs::create_dir_all(&server_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&server_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let app_dir = scratch.path("app");
+    let cache_dir = scratch.path("cache");
+    let run_cli = |args: &[&str], use_cache: bool, kg_dir: Option<&str>| -> Outcome {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        cmd.args(args)
+            .current_dir(&app_dir)
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR");
+        match kg_dir {
+            Some(dir) => {
+                cmd.arg("--kg").arg("--kg-dir").arg(scratch.path(dir));
+            }
+            None => {
+                if args.first() == Some(&"check") {
+                    cmd.arg("--no-kg");
+                }
+            }
+        }
+        if use_cache {
+            cmd.env("TSUZURI_SERVER_DIR", &server_dir)
+                .env("TSUZURI_CACHE_DIR", &cache_dir);
+        } else {
+            cmd.env("TSUZURI_SERVER_DIR", "")
+                .env("TSUZURI_CACHE_DIR", "");
+        }
+        let out = cmd.output().unwrap();
+        Outcome {
+            status: out.status.code(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+        }
+    };
+
+    struct ServerGuard {
+        child: std::process::Child,
+        app_dir: PathBuf,
+        server_dir: PathBuf,
+        cache_dir: PathBuf,
+    }
+    impl Drop for ServerGuard {
+        fn drop(&mut self) {
+            let _ = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["serve", "--stop", "."])
+                .current_dir(&self.app_dir)
+                .env("TSUZURI_SERVER_DIR", &self.server_dir)
+                .env("TSUZURI_CACHE_DIR", &self.cache_dir)
+                .output();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_dir_all(&self.server_dir);
+        }
+    }
+
+    let log_file = fs::File::create(scratch.path("server.log")).unwrap();
+    let _daemon = ServerGuard {
+        child: Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["serve", "."])
+            .current_dir(&app_dir)
+            .env("TSUZURI_SERVER_DIR", &server_dir)
+            .env("TSUZURI_CACHE_DIR", &cache_dir)
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .stderr(std::process::Stdio::from(log_file))
+            .spawn()
+            .unwrap(),
+        app_dir: app_dir.clone(),
+        server_dir: server_dir.clone(),
+        cache_dir: cache_dir.clone(),
+    };
+    let mut ready = false;
+    for _ in 0..200 {
+        if run_cli(&["serve", "--status", "."], true, None).status == Some(0) {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        ready,
+        "serve did not become ready:\n{}",
+        fs::read_to_string(scratch.path("server.log")).unwrap_or_default()
+    );
+
+    // 1. First `check` inside `serve` runs reduced analysis and stores a reduced `ResidentSnapshot`.
+    scratch.write("app/Main.tz", &PLAIN.replace("left: 1", "left: 11"));
+    assert_eq!(
+        run_cli(&["check", "."], true, None),
+        run_cli(&["check", "."], false, None)
+    );
+    let status_1: serde_json::Value =
+        serde_json::from_str(&run_cli(&["serve", "--status", "."], true, None).stdout).unwrap();
+    assert_eq!(status_1["served"], 1, "{status_1}");
+    assert!(
+        status_1["resident_bytes"].as_u64().unwrap() > 0,
+        "reduced analysis in serve must retain a ResidentSnapshot: {status_1}"
+    );
+
+    // 2. Consecutive monomorphic body edits (including length-changing edits and KG checks) hit
+    // the reduced `ResidentSnapshot` with identical output and KG files.
+    for (step, lit) in ["12", "12345", "7"].into_iter().enumerate() {
+        scratch.write(
+            "app/Main.tz",
+            &PLAIN.replace("left: 1", &format!("left: {lit}")),
+        );
+        let plain_kg = format!("srv-plain-{step}");
+        let cached_kg = format!("srv-cached-{step}");
+        let expected = run_cli(&["check", "."], false, Some(&plain_kg));
+        let actual = run_cli(&["check", "."], true, Some(&cached_kg));
+        assert_eq!(actual, expected);
+        assert_eq!(scratch.graph(&cached_kg), scratch.graph(&plain_kg));
+    }
+
+    // 3. Plan-changing edit (calling `Sdk::Extra.reach`) switches `PlanScope` key cleanly.
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace("    0\n", "    Sdk::Extra.reach 2 |> ignore\n    0\n"),
+    );
+    assert_eq!(
+        run_cli(&["check", "."], true, None),
+        run_cli(&["check", "."], false, None)
+    );
+    scratch.write(
+        "app/Main.tz",
+        &PLAIN.replace("    0\n", "    Sdk::Extra.reach 99 |> ignore\n    0\n"),
+    );
+    assert_eq!(
+        run_cli(&["check", "."], true, None),
+        run_cli(&["check", "."], false, None)
+    );
+
+    let status_end: serde_json::Value =
+        serde_json::from_str(&run_cli(&["serve", "--status", "."], true, None).stdout).unwrap();
+    assert!(status_end["served"].as_u64().unwrap() >= 6, "{status_end}");
+    assert_eq!(status_end["refused"], 0, "{status_end}");
+    drop(_daemon);
 }

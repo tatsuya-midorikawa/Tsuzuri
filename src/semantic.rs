@@ -159,8 +159,18 @@ impl SemanticIndex {
 
     /// Keeps only references whose source text spells their definition or its owning alias.
     pub(crate) fn retain_spelled(&mut self, texts: &[&str]) {
+        self.retain_spelled_subset(texts, None);
+    }
+
+    /// `retain_spelled`, skipping sources marked `true` in `skip_sources`.
+    pub(crate) fn retain_spelled_subset(&mut self, texts: &[&str], skip_sources: Option<&[bool]>) {
         let definitions = &self.definitions;
         self.references.retain(|reference| {
+            if let (Some(skip), Some(source)) = (skip_sources, reference.span.source)
+                && skip.get(source).copied().unwrap_or(false)
+            {
+                return false;
+            }
             let spelling = reference
                 .span
                 .source
@@ -1729,6 +1739,298 @@ fn type_entry(
     }
 }
 
+/// Stable cross-run identity of a `Definition` when merging a cached dependency-package semantic
+/// slice into a reduced analysis's `SemanticIndex` (PB29 Phase 3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DefKey {
+    /// A definition inside a dependency source: exact span, kind, and name.
+    Dep {
+        source: usize,
+        start: usize,
+        end: usize,
+        kind: SymbolKind,
+        name: String,
+    },
+    /// A top-level definition in a root or std source: `(module, kind, container_name, name)` so
+    /// line-offset shifts in root files still bind references from retained dependency bodies.
+    External {
+        module: String,
+        kind: SymbolKind,
+        container: Option<String>,
+        name: String,
+    },
+}
+
+fn def_key_of(defs: &[Definition], index: usize, is_dep: &[bool]) -> DefKey {
+    let def = &defs[index];
+    if let Some(source) = def
+        .span
+        .source
+        .filter(|&s| is_dep.get(s).copied().unwrap_or(false))
+    {
+        DefKey::Dep {
+            source,
+            start: def.span.start,
+            end: def.span.end,
+            kind: def.kind,
+            name: def.name.clone(),
+        }
+    } else {
+        let container = def
+            .container
+            .and_then(|c| defs.get(c))
+            .map(|parent| parent.name.clone());
+        DefKey::External {
+            module: def.module.clone(),
+            kind: def.kind,
+            container,
+            name: def.name.clone(),
+        }
+    }
+}
+
+/// Cached dependency-package portion of `SemanticIndex` extracted from a full editor analysis
+/// (`PB29` Phase 3): preserves all dependency definitions, references inside skipped bodies,
+/// workspace symbols, documentation, scopes, hover entries, receivers, and builtin references.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DependencySemantic {
+    entries: Vec<(SemanticEntry, Option<DefKey>)>,
+    symbols: Vec<DocumentSymbol>,
+    documentation: Vec<(Span, String)>,
+    definitions: Vec<Definition>,
+    references: Vec<(Span, DefKey, Role)>,
+    scopes: Vec<LocalScope>,
+    receivers: Vec<(Span, DefKey)>,
+    builtin_references: Vec<(Span, Builtin)>,
+}
+
+pub(crate) fn extract_dependency_semantic(
+    index: &SemanticIndex,
+    is_dep: &[bool],
+) -> DependencySemantic {
+    let in_dep = |span: Span| {
+        span.source
+            .is_some_and(|s| is_dep.get(s).copied().unwrap_or(false))
+    };
+    let mut old_to_dep: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut ext_target_defs: BTreeMap<(Option<usize>, usize, usize), usize> = BTreeMap::new();
+    let mut definitions = Vec::new();
+    for (old_idx, def) in index.definitions.iter().enumerate() {
+        if in_dep(def.span) {
+            let local_idx = definitions.len();
+            old_to_dep.insert(old_idx, local_idx);
+            definitions.push(def.clone());
+        } else {
+            ext_target_defs
+                .entry((def.span.source, def.span.start, def.span.end))
+                .or_insert(old_idx);
+        }
+    }
+    for def in &mut definitions {
+        def.container = def.container.and_then(|c| old_to_dep.get(&c).copied());
+    }
+    let references = index
+        .references
+        .iter()
+        .filter(|r| in_dep(r.span))
+        .map(|r| {
+            (
+                r.span,
+                def_key_of(&index.definitions, r.definition, is_dep),
+                r.role,
+            )
+        })
+        .collect();
+    let scopes = index
+        .scopes
+        .iter()
+        .filter(|sc| in_dep(sc.visible))
+        .filter_map(|sc| {
+            Some(LocalScope {
+                definition: *old_to_dep.get(&sc.definition)?,
+                visible: sc.visible,
+            })
+        })
+        .collect();
+    let receivers = index
+        .receivers
+        .iter()
+        .filter(|(span, _)| in_dep(*span))
+        .map(|&(span, def)| (span, def_key_of(&index.definitions, def, is_dep)))
+        .collect();
+    DependencySemantic {
+        entries: index
+            .entries
+            .iter()
+            .filter(|e| in_dep(e.span))
+            .map(|e| {
+                let ext_key = e
+                    .target
+                    .filter(|t| !in_dep(*t))
+                    .and_then(|t| ext_target_defs.get(&(t.source, t.start, t.end)).copied())
+                    .map(|def_idx| def_key_of(&index.definitions, def_idx, is_dep));
+                (e.clone(), ext_key)
+            })
+            .collect(),
+        symbols: index
+            .symbols
+            .iter()
+            .filter(|s| in_dep(s.selection))
+            .cloned()
+            .collect(),
+        documentation: index
+            .documentation
+            .iter()
+            .filter(|(sp, _)| in_dep(*sp))
+            .cloned()
+            .collect(),
+        definitions,
+        references,
+        scopes,
+        receivers,
+        builtin_references: index
+            .builtin_references
+            .iter()
+            .filter(|(sp, _)| in_dep(*sp))
+            .cloned()
+            .collect(),
+    }
+}
+
+pub(crate) fn merge_dependency_semantic(
+    reduced: &mut SemanticIndex,
+    cached: &DependencySemantic,
+    is_dep: &[bool],
+) {
+    let in_dep = |span: Span| {
+        span.source
+            .is_some_and(|s| is_dep.get(s).copied().unwrap_or(false))
+    };
+    let old_defs = std::mem::take(&mut reduced.definitions);
+    let mut reduced_remap: Vec<Option<usize>> = vec![None; old_defs.len()];
+    let mut new_defs: Vec<Definition> =
+        Vec::with_capacity(old_defs.len() + cached.definitions.len());
+    for (old_idx, def) in old_defs.iter().enumerate() {
+        if !in_dep(def.span) {
+            let new_idx = new_defs.len();
+            reduced_remap[old_idx] = Some(new_idx);
+            new_defs.push(def.clone());
+        }
+    }
+    for def in &mut new_defs {
+        def.container = def
+            .container
+            .and_then(|c| reduced_remap.get(c).copied().flatten());
+    }
+    let dep_base = new_defs.len();
+    for def in &cached.definitions {
+        let mut cloned = def.clone();
+        cloned.container = cloned.container.map(|c| dep_base + c);
+        new_defs.push(cloned);
+    }
+    let mut lookup: BTreeMap<DefKey, usize> = BTreeMap::new();
+    for idx in 0..new_defs.len() {
+        lookup
+            .entry(def_key_of(&new_defs, idx, is_dep))
+            .or_insert(idx);
+    }
+    for (old_idx, def) in old_defs.iter().enumerate() {
+        if in_dep(def.span) {
+            let key = def_key_of(&old_defs, old_idx, is_dep);
+            reduced_remap[old_idx] = lookup.get(&key).copied();
+        }
+    }
+    reduced.definitions = new_defs;
+    reduced.entries.retain(|e| !in_dep(e.span));
+    reduced
+        .entries
+        .extend(cached.entries.iter().map(|(entry, ext_key)| {
+            let mut cloned = entry.clone();
+            if let Some(key) = ext_key {
+                cloned.target = lookup.get(key).map(|&idx| reduced.definitions[idx].span);
+            }
+            cloned
+        }));
+    reduced.entries.sort_by_key(|entry| {
+        (
+            entry.span.source,
+            entry.span.start,
+            entry.span.end,
+            entry.priority,
+        )
+    });
+    reduced.symbols.retain(|s| !in_dep(s.selection));
+    reduced.symbols.extend(cached.symbols.iter().cloned());
+    reduced
+        .symbols
+        .sort_by_key(|symbol| (symbol.selection.source, symbol.selection.start));
+    reduced.documentation.retain(|(sp, _)| !in_dep(*sp));
+    reduced
+        .documentation
+        .extend(cached.documentation.iter().cloned());
+    reduced.builtin_references.retain(|(sp, _)| !in_dep(*sp));
+    reduced
+        .builtin_references
+        .extend(cached.builtin_references.iter().cloned());
+    let old_scopes = std::mem::take(&mut reduced.scopes);
+    reduced.scopes = old_scopes
+        .into_iter()
+        .filter(|sc| !in_dep(sc.visible))
+        .filter_map(|sc| {
+            Some(LocalScope {
+                definition: reduced_remap.get(sc.definition).copied().flatten()?,
+                visible: sc.visible,
+            })
+        })
+        .chain(cached.scopes.iter().map(|sc| LocalScope {
+            definition: dep_base + sc.definition,
+            visible: sc.visible,
+        }))
+        .collect();
+    let old_receivers = std::mem::take(&mut reduced.receivers);
+    reduced.receivers = old_receivers
+        .into_iter()
+        .filter(|(sp, _)| !in_dep(*sp))
+        .filter_map(|(sp, def)| Some((sp, reduced_remap.get(def).copied().flatten()?)))
+        .chain(
+            cached
+                .receivers
+                .iter()
+                .filter_map(|(sp, key)| Some((*sp, *lookup.get(key)?))),
+        )
+        .collect();
+    let old_refs = std::mem::take(&mut reduced.references);
+    reduced.references = old_refs
+        .into_iter()
+        .filter(|r| !in_dep(r.span))
+        .filter_map(|r| {
+            Some(Reference {
+                span: r.span,
+                definition: reduced_remap.get(r.definition).copied().flatten()?,
+                role: r.role,
+            })
+        })
+        .chain(cached.references.iter().filter_map(|(span, key, role)| {
+            Some(Reference {
+                span: *span,
+                definition: *lookup.get(key)?,
+                role: *role,
+            })
+        }))
+        .collect();
+    let ref_key = |reference: &Reference| {
+        (
+            reference.span.source,
+            reference.span.start,
+            reference.span.end,
+        )
+    };
+    reduced.references.sort_by_key(ref_key);
+    reduced
+        .references
+        .dedup_by_key(|reference| ref_key(reference));
+}
+
 #[cfg(test)]
 mod migration_tests {
     use super::*;
@@ -1749,5 +2051,94 @@ mod migration_tests {
         assert!(index.builtin_references.iter().any(|(span, builtin)| {
             *builtin == Builtin::VecPush && &source[span.start..span.end] == "Vec.push"
         }));
+    }
+
+    #[test]
+    fn dependency_semantic_rebinds_external_entry_targets_on_root_offset_shift() {
+        let dep_src = "def call_back :: i64 -> i64 = \\x -> Main.root_helper x\ndef unused_fn :: i64 -> i64 = \\x -> x * 2\n";
+        let main_v1 =
+            "def root_helper :: i64 -> i64 = \\n -> n + 10\ndef main :: unit -> i32 = \\() -> 0\n";
+        let main_v2 = "// line 1\n// line 2\n// line 3\ndef root_helper :: i64 -> i64 = \\n -> n + 10\ndef main :: unit -> i32 = \\() ->\n    let _ = Dep.call_back 3\n    0\n";
+        let sdk_pkg = crate::package::PackageId {
+            name: "sdk".into(),
+            root: std::path::PathBuf::from("sdk"),
+        };
+        let inputs_v1 = [
+            crate::SourceInput {
+                path: "Main.tz",
+                text: main_v1,
+                origin: ModuleOrigin::User,
+                namespace: "",
+                edition: crate::syntax::Edition::E2027,
+                package: None,
+            },
+            crate::SourceInput {
+                path: "Dep.tz",
+                text: dep_src,
+                origin: ModuleOrigin::User,
+                namespace: "",
+                edition: crate::syntax::Edition::E2027,
+                package: Some(&sdk_pkg),
+            },
+        ];
+        let mut cache = Vec::new();
+        let mut warm_v1 = SemanticIndex::default();
+        crate::analyze_inputs_for_editor_cached(
+            &inputs_v1,
+            &mut warm_v1,
+            crate::parallel::Parallelism::SEQUENTIAL,
+            true,
+            &mut cache,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(cache.len(), 1);
+
+        let inputs_v2 = [
+            crate::SourceInput {
+                path: "Main.tz",
+                text: main_v2,
+                origin: ModuleOrigin::User,
+                namespace: "",
+                edition: crate::syntax::Edition::E2027,
+                package: None,
+            },
+            crate::SourceInput {
+                path: "Dep.tz",
+                text: dep_src,
+                origin: ModuleOrigin::User,
+                namespace: "",
+                edition: crate::syntax::Edition::E2027,
+                package: Some(&sdk_pkg),
+            },
+        ];
+        let mut warm_v2 = SemanticIndex::default();
+        crate::analyze_inputs_for_editor_cached(
+            &inputs_v2,
+            &mut warm_v2,
+            crate::parallel::Parallelism::SEQUENTIAL,
+            true,
+            &mut cache,
+            |_, _| {},
+        )
+        .unwrap();
+        let mut cold_v2 = SemanticIndex::default();
+        let mut empty = Vec::new();
+        crate::analyze_inputs_for_editor_cached(
+            &inputs_v2,
+            &mut cold_v2,
+            crate::parallel::Parallelism::SEQUENTIAL,
+            false,
+            &mut empty,
+            |_, _| {},
+        )
+        .unwrap();
+        let call_offset = dep_src.find("Main.root_helper").unwrap() + "Main.".len();
+        let warm_target = warm_v2.at(1, call_offset).and_then(|e| e.target);
+        let cold_target = cold_v2.at(1, call_offset).and_then(|e| e.target);
+        assert!(warm_target.is_some());
+        assert_eq!(warm_target, cold_target);
+        let expected_start = main_v2.find("root_helper").unwrap();
+        assert_eq!(warm_target.unwrap().start, expected_start);
     }
 }

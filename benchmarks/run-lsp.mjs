@@ -3,7 +3,7 @@
 //
 //   node benchmarks/lsp/workloads.mjs target/perf/PB08/projects          (once: the workloads)
 //   node benchmarks/run-lsp.mjs target/release/tsuzuri --out target/perf/PB08-after
-//       [--workloads target/perf/PB08/projects] [--projects hello,big,syn200] [--threads unset,1,8]
+//       [--workloads target/perf/PB08/projects] [--projects hello,big,syn200,packages] [--threads unset,1,8]
 //       [--samples 11] [--parts refresh,publish,codeaction,cli] [--quick]
 //
 // Parts (the ticket's 目標と指標):
@@ -30,14 +30,43 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { loadavg, platform } from "node:os";
 import { join, resolve } from "node:path";
+import { moduleSource } from "./build/generate.mjs";
 import { connect, endPosition, isDiagnostics, uriOf } from "./lsp/client.mjs";
 import { readWorkloads } from "./lsp/workloads.mjs";
 import { captureRun, makeRecord, measureProcess, processRecords, writeRecords } from "./metrics.mjs";
 
+// PB29: a root package (`packages`) using 3 modules of a 500-module path dependency (`packages-sdk`).
+function ensurePackagesWorkload(directory, { modules = 500, used = 3 } = {}) {
+  const sdk = join(directory, "packages-sdk"), app = join(directory, "packages");
+  if (!existsSync(join(app, "Main.tz"))) {
+    mkdirSync(sdk, { recursive: true });
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(sdk, "Tsuzuri.toml"), `[package]\nname = "sdk"\nversion = "0.1.0"\n`);
+    for (let index = 0; index < modules; index++) writeFileSync(join(sdk, `Module${index}.tz`), moduleSource(index));
+    writeFileSync(join(app, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "../packages-sdk" }\n`);
+    const picks = Array.from({ length: used }, (_, pick) => Math.floor(pick * modules / used));
+    writeFileSync(join(app, "Main.tz"), `using Sdk
+
+private def total :: i64u -> i64u = \\seed ->
+    let mut sum = 1i64u
+${picks.map((index) => `    sum = sum + Module${index}.run seed`).join("\n")}
+    sum
+
+def main :: unit -> i32 = \\() ->
+    let! line = IO.readln ()
+    let text = Maybe.default_value "" line
+    let seed = String.length text as i64u
+    do! IO.writeln (to_string (total seed))
+    0
+`);
+  }
+  return app;
+}
+
 const args = process.argv.slice(2);
-const compiler = resolve(args.shift() ?? "target/release/tsuzuri");
-let out, workloads = resolve("target/perf/PB08/projects"), projects = ["hello", "big", "syn200"];
-let threadSettings = ["unset", "1", "8"], samples = 11, parts = ["refresh", "publish", "codeaction", "cli"], quick = false;
+const compiler = resolve(args.shift() ?? (platform() === "win32" ? "target/release/tsuzuri.exe" : "target/release/tsuzuri"));
+let out, workloads = resolve("target/perf/PB08/projects"), projects = ["hello", "big", "syn200", "packages"];
+let threadSettings = ["unset", "1", "8"], samples = 11, parts = ["refresh", "publish", "codeaction", "cli"], explicitParts = false, quick = false;
 while (args.length) {
   const name = args.shift();
   if (name === "--quick") { quick = true; continue; }
@@ -48,7 +77,7 @@ while (args.length) {
   else if (name === "--projects") projects = value.split(",");
   else if (name === "--threads") threadSettings = value.split(",");
   else if (name === "--samples") samples = Number(value);
-  else if (name === "--parts") parts = value.split(",");
+  else if (name === "--parts") { parts = value.split(","); explicitParts = true; }
   else throw new Error(`unknown option ${name}`);
 }
 assert.ok(out, "--out is required");
@@ -57,8 +86,18 @@ if (quick) samples = Math.min(samples, 3);
 assert.ok(Number.isSafeInteger(samples) && samples > 0);
 assert.ok(threadSettings.every((threads) => threads === "unset" || /^[1-9][0-9]*$/.test(threads)), "--threads takes unset or counts");
 assert.ok(parts.every((part) => ["refresh", "publish", "codeaction", "cli"].includes(part)), `unknown part in ${parts}`);
-const all = readWorkloads(workloads);
+const all = existsSync(join(workloads, "workloads.json")) ? readWorkloads(workloads) : {};
+if (projects.includes("packages")) {
+  all.packages ??= ensurePackagesWorkload(
+    existsSync(join(workloads, "workloads.json")) ? workloads : join(out, "workloads"),
+    { modules: quick ? 20 : 500, used: 3 },
+  );
+}
 for (const project of projects) assert.ok(all[project], `unknown workload ${project}`);
+if (parts.includes("codeaction")) {
+  if (!explicitParts && !projects.includes("big")) parts = parts.filter((part) => part !== "codeaction");
+  else assert.ok(all.big, "unknown workload big (required by codeaction)");
+}
 mkdirSync(out, { recursive: true });
 const context = captureRun(out, { compiler, mode: quick ? "quick" : "benchmark" });
 const records = [];

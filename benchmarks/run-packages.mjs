@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureRun, parseTimeOutput, processRecords, writeRecords } from "./metrics.mjs";
+import { captureRun, makeRecord, parseTimeOutput, parseTimePasses, processRecords, writeRecords } from "./metrics.mjs";
 import { moduleSource } from "./build/generate.mjs";
 
 // PB20: a small root package (`app`) that uses a few modules of a large dependency package
@@ -12,13 +12,14 @@ import { moduleSource } from "./build/generate.mjs";
 // the caches of the dependency are warm and the root is new each time.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
-const compiler = resolve(args.shift() ?? "target/release/tsuzuri");
-let out, modules = 500, used = 3, quick = false;
+const compiler = resolve(args.shift() ?? (platform() === "win32" ? "target/release/tsuzuri.exe" : "target/release/tsuzuri"));
+let out, modules = 500, used = 3, quick = false, selectedVariants = null;
 while (args.length) {
   const option = args.shift();
   if (option === "--out") out = resolve(args.shift());
   else if (option === "--modules") modules = Number(args.shift());
   else if (option === "--used") used = Number(args.shift());
+  else if (option === "--variants") selectedVariants = args.shift().split(",");
   else if (option === "--quick") quick = true;
   else throw new Error(`unknown option ${option}`);
 }
@@ -26,7 +27,8 @@ assert.ok(out, "--out is required");
 if (quick) modules = Math.min(modules, 20);
 assert.ok(Number.isSafeInteger(modules) && modules > 0 && modules <= 1000);
 assert.ok(Number.isSafeInteger(used) && used > 0 && used <= modules);
-assert.ok(["darwin", "linux"].includes(platform()), "RSS measurement requires macOS or Linux");
+const hasTime = ["darwin", "linux"].includes(platform());
+assert.ok(hasTime || platform() === "win32", `unsupported platform ${platform()}`);
 // A directory that an earlier run wrote to holds its projects and its cache.
 for (const name of ["packages.jsonl", "projects", "cache"]) assert.ok(!existsSync(join(out, name)), `EEXIST: ${join(out, name)}`);
 mkdirSync(out, { recursive: true });
@@ -62,8 +64,8 @@ def main :: unit -> i32 = \\() ->
 // The knowledge graph is the project's default (in its own directory), whatever the shell sets.
 const { TSUZURI_KG: _kg, TSUZURI_KG_DIR: _kgDirectory, ...environment } = process.env;
 const cache = join(out, "cache");
-const executable = join(out, "app.out");
-const variants = [
+const executable = join(out, platform() === "win32" ? "app.exe" : "app.out");
+const allVariants = [
   // `check` as a developer runs it: with the caches and the knowledge graph of the project.
   ["check", ["check", app], cache, "none"],
   ["check-no-kg", ["check", app, "--no-kg"], cache, "none"],
@@ -72,6 +74,10 @@ const variants = [
   ["build-o0", ["build", app, "-O0", "-o", executable], cache, "O0"],
   ["build-o3", ["build", app, "-O3", "-o", executable], cache, "O3"],
 ];
+const variants = selectedVariants
+  ? allVariants.filter(([name]) => selectedVariants.includes(name))
+  : allVariants;
+assert.ok(!selectedVariants || variants.length === selectedVariants.length, `unknown variant in ${selectedVariants}`);
 const workload = `sdk-${modules}-used-${used}`;
 const records = [];
 const manifests = [];
@@ -81,14 +87,17 @@ for (const [variant, command, cacheDirectory, opt] of variants) {
   for (let sample = 0; sample <= (quick ? 1 : 9); ++sample) {
     edit();
     const report = join(out, `${variant}-${sample}.time`);
+    const env = { ...environment, LC_ALL: "C", TSUZURI_CACHE_DIR: cacheDirectory, TSUZURI_TIME_PASSES: "1" };
     const start = process.hrtime.bigint();
-    const child = spawnSync("/usr/bin/time", [platform() === "darwin" ? "-l" : "-v", "-o", report, compiler, ...command], {
-      cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 256 * 1024 * 1024,
-      detached: true,
-      env: { ...environment, LC_ALL: "C", TSUZURI_CACHE_DIR: cacheDirectory, TSUZURI_TIME_PASSES: "1" },
-    });
+    const child = hasTime
+      ? spawnSync("/usr/bin/time", [platform() === "darwin" ? "-l" : "-v", "-o", report, compiler, ...command], {
+          cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 256 * 1024 * 1024, detached: true, env,
+        })
+      : spawnSync(compiler, command, {
+          cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 256 * 1024 * 1024, env,
+        });
     const wall = Number(process.hrtime.bigint() - start) / 1e6;
-    if (child.error && child.pid) {
+    if (hasTime && child.error && child.pid) {
       try { process.kill(-child.pid, "SIGKILL"); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
     }
@@ -103,16 +112,28 @@ for (const [variant, command, cacheDirectory, opt] of variants) {
     }
     // The first sample fills the caches.
     if (sample === 0) continue;
-    const timing = parseTimeOutput(readFileSync(report, "utf8"), platform());
     samples.wall_ms.push(wall);
-    samples.user_ms.push(timing.user_ms);
-    samples.sys_ms.push(timing.sys_ms);
-    samples.peak_rss_bytes.push(timing.peak_rss_bytes);
     samples.stderr.push(child.stderr);
+    if (hasTime) {
+      const timing = parseTimeOutput(readFileSync(report, "utf8"), platform());
+      samples.user_ms.push(timing.user_ms);
+      samples.sys_ms.push(timing.sys_ms);
+      samples.peak_rss_bytes.push(timing.peak_rss_bytes);
+    }
   }
-  records.push(...processRecords(context, {
-    suite: "packages", workload, size: modules, language: "tsuzuri", variant, target: "native", opt,
-  }, samples));
+  const fields = { suite: "packages", workload, size: modules, language: "tsuzuri", variant, target: "native", opt };
+  if (hasTime) {
+    records.push(...processRecords(context, fields, samples));
+  } else {
+    records.push(makeRecord(context, { ...fields, metric: "wall_time", samples: samples.wall_ms }));
+    const reports = samples.stderr.map(parseTimePasses);
+    const names = reports[0].phases.map((phase) => phase.name);
+    for (const report of reports) assert.deepEqual(report.phases.map((phase) => phase.name), names, "timing phases changed between samples");
+    for (const [index, name] of names.entries()) records.push(makeRecord(context, {
+      ...fields, metric: "phase_time", phase: name, samples: reports.map((report) => report.phases[index].ms),
+    }));
+    records.push(makeRecord(context, { ...fields, metric: "phase_time", phase: "total", samples: reports.map((report) => report.total_ms) }));
+  }
   manifests.push({ workload, variant, command: [compiler, ...command], cache: cacheDirectory === "" ? "disabled" : "warm" });
   console.log(`${workload}/${variant}: ${samples.wall_ms.length} samples`);
 }

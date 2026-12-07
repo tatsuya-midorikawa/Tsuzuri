@@ -218,6 +218,7 @@ struct Kg<'a> {
     data: &'a KgData,
     rows: std::cell::OnceCell<BTreeMap<&'a str, Vec<&'a Node>>>,
     dependencies: std::cell::OnceCell<BTreeMap<&'a str, BTreeSet<&'a str>>>,
+    reverse_dependencies: std::cell::OnceCell<BTreeMap<&'a str, Vec<&'a str>>>,
 }
 
 impl<'a> Kg<'a> {
@@ -226,6 +227,7 @@ impl<'a> Kg<'a> {
             data,
             rows: std::cell::OnceCell::new(),
             dependencies: std::cell::OnceCell::new(),
+            reverse_dependencies: std::cell::OnceCell::new(),
         }
     }
 
@@ -266,10 +268,22 @@ impl<'a> Kg<'a> {
     }
 
     /// Module → the modules that its declarations depend on through the dependency relations.
-    fn dependencies(&self) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    fn dependencies(&self) -> &BTreeMap<&'a str, BTreeSet<&'a str>> {
         self.dependencies
             .get_or_init(|| self.compute_dependencies())
-            .clone()
+    }
+
+    /// Module → the modules whose declarations depend on it, sorted.
+    fn reverse_dependencies(&self) -> &BTreeMap<&'a str, Vec<&'a str>> {
+        self.reverse_dependencies.get_or_init(|| {
+            let mut reverse: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+            for (&from, targets) in self.dependencies() {
+                for &to in targets {
+                    reverse.entry(to).or_default().push(from);
+                }
+            }
+            reverse
+        })
     }
 
     fn compute_dependencies(&self) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
@@ -446,13 +460,13 @@ fn l0_of(kg: &Kg<'_>, limit: usize) -> String {
         card.block(
             Some("## Dependencies"),
             kg.dependencies()
-                .into_iter()
+                .iter()
                 .map(|(module, uses)| {
                     (
                         clip(
                             &format!(
                                 "- {module} -> {}",
-                                uses.into_iter().collect::<Vec<_>>().join(", ")
+                                uses.iter().copied().collect::<Vec<_>>().join(", ")
                             ),
                             200,
                         ),
@@ -618,16 +632,16 @@ fn l1_of(kg: &Kg<'_>, module: &str, limit: usize) -> Option<String> {
         true,
     );
     if kg.has_graph() {
-        let dependencies = kg.dependencies();
-        let uses: Vec<&str> = dependencies
+        let uses: Vec<&str> = kg
+            .dependencies()
             .get(module)
             .map(|uses| uses.iter().copied().collect())
             .unwrap_or_default();
-        let used_by: Vec<&str> = dependencies
-            .iter()
-            .filter(|(_, uses)| uses.contains(module))
-            .map(|(other, _)| *other)
-            .collect();
+        let used_by: Vec<&str> = kg
+            .reverse_dependencies()
+            .get(module)
+            .cloned()
+            .unwrap_or_default();
         let mut lines = Vec::new();
         if !uses.is_empty() {
             lines.push((clip(&format!("uses: {}", uses.join(", ")), 200), 3));
@@ -799,6 +813,58 @@ pub fn l2_file_ids(data: &KgData) -> (Vec<String>, usize) {
     (ids, omitted)
 }
 
+/// Dependency modules and nodes whose rows, facts and adjacent edges match a previous KG
+/// directory, so their brief cards can be carried over without re-rendering (PB29 Phase 1).
+pub(crate) struct ReusableBriefs<'a> {
+    pub(crate) dir: &'a std::path::Path,
+    pub(crate) files: &'a BTreeMap<String, String>,
+    pub(crate) clean_modules: BTreeSet<String>,
+    pub(crate) clean_nodes: BTreeSet<String>,
+}
+
+/// Unchanged dependency brief cards deferred until `publish` needs fallback bytes.
+pub(crate) enum DeferredCard {
+    L1(String),
+    L2(String),
+}
+
+pub(crate) struct DeferredBriefs {
+    data: KgData,
+    cards: BTreeMap<String, DeferredCard>,
+    rendered: std::sync::OnceLock<BTreeMap<String, Vec<u8>>>,
+}
+
+impl DeferredBriefs {
+    pub(crate) fn new(data: KgData, cards: BTreeMap<String, DeferredCard>) -> Option<Self> {
+        (!cards.is_empty()).then_some(Self {
+            data,
+            cards,
+            rendered: std::sync::OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.cards.contains_key(path)
+    }
+
+    pub(crate) fn render(&self, path: &str) -> Vec<u8> {
+        let all = self.rendered.get_or_init(|| {
+            let kg = Kg::new(&self.data);
+            self.cards
+                .iter()
+                .map(|(rel, card)| {
+                    let text = match card {
+                        DeferredCard::L1(id) => l1_of(&kg, id, L1_LIMIT).unwrap_or_default(),
+                        DeferredCard::L2(id) => l2_of(&kg, id, L2_LIMIT).unwrap_or_default(),
+                    };
+                    (rel.clone(), text.into_bytes())
+                })
+                .collect()
+        });
+        all.get(path).cloned().unwrap_or_default()
+    }
+}
+
 /// Adds the cards of the graph in `files` (whose manifest says `manifest`) to `files`: L0, an L1
 /// for every module, and the L2 files. Returns (L2 cards written, L2 cards omitted).
 pub fn add_cards(
@@ -806,21 +872,64 @@ pub fn add_cards(
     modules: &[(String, String)],
     files: &mut super::write::Files,
 ) -> (u64, u64) {
+    add_cards_reusing(
+        data,
+        modules,
+        None,
+        files,
+        &mut BTreeMap::new(),
+        &mut BTreeMap::new(),
+    )
+}
+
+/// `add_cards`, reusing unchanged dependency L1 and L2 cards from `reusable` without opening or
+/// re-rendering them unless `publish` falls back from hard linking.
+pub(crate) fn add_cards_reusing(
+    data: &KgData,
+    modules: &[(String, String)],
+    reusable: Option<&ReusableBriefs<'_>>,
+    files: &mut super::write::Files,
+    reused_digests: &mut BTreeMap<String, String>,
+    deferred: &mut BTreeMap<String, DeferredCard>,
+) -> (u64, u64) {
     let kg = Kg::new(data);
     files.put("brief/L0.md", l0_of(&kg, L0_LIMIT).into_bytes());
     let keys: Vec<String> = modules.iter().map(|(_, key)| key.clone()).collect();
     let names = super::write::unique_names(&keys);
     for (id, key) in modules {
+        let path = format!("brief/L1/{}.md", names[key]);
+        if let Some(prev) = reusable
+            && prev.clean_modules.contains(id)
+            && let Some(sha) = prev.files.get(&path)
+            && std::fs::symlink_metadata(prev.dir.join(&path)).is_ok_and(|meta| meta.is_file())
+        {
+            reused_digests.insert(path.clone(), sha.clone());
+            deferred.insert(path.clone(), DeferredCard::L1(id.clone()));
+            files.put(path, Vec::new());
+            continue;
+        }
         if let Some(card) = l1_of(&kg, id, L1_LIMIT) {
-            files.put(format!("brief/L1/{}.md", names[key]), card.into_bytes());
+            files.put(path, card.into_bytes());
         }
     }
     let (ids, omitted) = l2_file_ids(data);
     let names = super::write::unique_names(&ids);
     let mut written = 0;
     for id in &ids {
+        let path = format!("brief/L2/{}.md", names[id]);
+        if let Some(prev) = reusable
+            && prev.clean_nodes.contains(id)
+            && let Some(sha) = prev.files.get(&path)
+            && std::fs::symlink_metadata(prev.dir.join(&path)).is_ok_and(|meta| meta.is_file())
+        {
+            reused_digests.insert(path.clone(), sha.clone());
+            deferred.insert(path.clone(), DeferredCard::L2(id.clone()));
+            files.put(path, Vec::new());
+            written += 1;
+            continue;
+        }
         if let Some(card) = l2_of(&kg, id, L2_LIMIT) {
-            files.put(format!("brief/L2/{}.md", names[id]), card.into_bytes());
+            files.put(path, card.into_bytes());
             written += 1;
         }
     }

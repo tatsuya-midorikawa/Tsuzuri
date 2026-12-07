@@ -10,7 +10,7 @@ use super::build::current_stamp;
 use super::emit::emit;
 use super::manifest::{Manifest, ModuleEntry, SCHEMA, compiler};
 use super::store::{KgData, StdSource};
-use super::write::{Files, MANIFEST, publish};
+use super::write::{Files, MANIFEST};
 use crate::cache::Sha256;
 use crate::check::ModuleOrigin;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
@@ -144,7 +144,7 @@ pub fn build(force: bool) -> Result<(PathBuf, usize), Diagnostic> {
         return Ok((dir, 0));
     }
     let stamp = current_stamp()?;
-    let written = publish(&dir, &files()?, &stamp)?;
+    let written = super::write::publish_with(&dir, &files()?, &stamp, !force)?;
     prune();
     Ok((dir, written))
 }

@@ -97,12 +97,24 @@ fn concrete(ty: &Type) -> bool {
 
 /// The layout rows of the graph's modules, by module key and type ID.
 pub(crate) fn build(module: &CheckedModule, capture: &Capture) -> BTreeMap<String, Vec<LayoutRow>> {
+    build_subset(module, capture, None, None)
+}
+
+/// `build`, scanning only functions selected by `fn_mask` and keeping only modules in
+/// `module_filter` when given (PB29 Phase 2).
+pub(crate) fn build_subset(
+    module: &CheckedModule,
+    capture: &Capture,
+    fn_mask: Option<&[bool]>,
+    module_filter: Option<&BTreeSet<&str>>,
+) -> BTreeMap<String, Vec<LayoutRow>> {
     let _target = layout::target_scope(false);
     let types = module.types();
     let keys: BTreeSet<&str> = capture
         .modules
         .iter()
         .map(|module| module.key.as_str())
+        .filter(|key| module_filter.is_none_or(|wanted| wanted.contains(key)))
         .collect();
     let declarations: BTreeSet<&str> = capture
         .nodes
@@ -111,7 +123,10 @@ pub(crate) fn build(module: &CheckedModule, capture: &Capture) -> BTreeMap<Strin
         .map(|node| node.id.as_str())
         .collect();
     let mut found = BTreeSet::new();
-    for function in &module.functions {
+    for (index, function) in module.functions.iter().enumerate() {
+        if fn_mask.is_some_and(|mask| !mask.get(index).copied().unwrap_or(false)) {
+            continue;
+        }
         for ty in function
             .signature
             .parameters

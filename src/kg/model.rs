@@ -3,10 +3,11 @@
 //! `to`, then position), equal rows are written once, and a row whose position is not in a source
 //! is not written.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-use super::dependency::{DependencyGraph, DependencyRows, EdgeKey};
+use super::dependency::{DependencyGraph, DependencyRows, EdgeKey, Ticket};
 use super::json::{self, Object};
 use crate::SourceInput;
 use crate::check::CheckedModule;
@@ -261,20 +262,20 @@ pub struct EffectSite {
 pub struct CopySiteRow {
     pub span: Location,
     pub ty: String,
-    pub kind: &'static str,
-    pub cost: &'static str,
+    pub kind: Cow<'static, str>,
+    pub cost: Cow<'static, str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AllocSite {
     pub span: Location,
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TrapSite {
     pub span: Location,
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
     pub proven: bool,
 }
 
@@ -282,7 +283,7 @@ pub struct TrapSite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnershipRow {
     pub span: Location,
-    pub event: &'static str,
+    pub event: Cow<'static, str>,
     pub var: String,
     pub to: Option<String>,
 }
@@ -291,7 +292,7 @@ impl OwnershipRow {
     fn rank(&self) -> usize {
         ["move", "borrow", "borrow_mut", "reborrow", "drop", "copy"]
             .iter()
-            .position(|event| *event == self.event)
+            .position(|event| *event == self.event.as_ref())
             .unwrap_or(6)
     }
 }
@@ -327,7 +328,7 @@ impl PartialOrd for OwnershipRow {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LoopRow {
     pub span: Location,
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
 }
 
 /// An entry of `check --report parallel` (F15) in the function that holds the call: a suggestion
@@ -335,8 +336,8 @@ pub struct LoopRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParallelRow {
     pub span: Location,
-    pub kind: &'static str,
-    pub call: &'static str,
+    pub kind: Cow<'static, str>,
+    pub call: Cow<'static, str>,
     pub parallel_safe: bool,
     pub reason: Option<String>,
 }
@@ -348,8 +349,8 @@ impl Ord for ParallelRow {
             &self.span.path,
             self.span.start,
             self.span.end,
-            self.kind != "suggestion",
-            self.call,
+            self.kind.as_ref() != "suggestion",
+            self.call.as_ref(),
             self.parallel_safe,
             &self.reason,
         )
@@ -357,8 +358,8 @@ impl Ord for ParallelRow {
                 &other.span.path,
                 other.span.start,
                 other.span.end,
-                other.kind != "suggestion",
-                other.call,
+                other.kind.as_ref() != "suggestion",
+                other.call.as_ref(),
                 other.parallel_safe,
                 &other.reason,
             ))
@@ -383,7 +384,7 @@ pub struct FactsRow {
     pub alloc_complete: bool,
     pub trap_sites: Vec<TrapSite>,
     pub ownership: Vec<OwnershipRow>,
-    pub recursion: &'static str,
+    pub recursion: Cow<'static, str>,
     pub loops: Vec<LoopRow>,
     pub specializations: usize,
     /// F15: the entries of `check --report parallel` in the node's functions.
@@ -404,27 +405,27 @@ impl FactsRow {
             Object::new()
                 .raw("span", &site.span.json())
                 .string("type", &site.ty)
-                .string("kind", site.kind)
-                .string("cost", site.cost)
+                .string("kind", &site.kind)
+                .string("cost", &site.cost)
                 .finish()
         }));
         let alloc_sites = json::array(self.alloc_sites.iter().map(|site| {
             Object::new()
                 .raw("span", &site.span.json())
-                .string("kind", site.kind)
+                .string("kind", &site.kind)
                 .finish()
         }));
         let trap_sites = json::array(self.trap_sites.iter().map(|site| {
             Object::new()
                 .raw("span", &site.span.json())
-                .string("kind", site.kind)
+                .string("kind", &site.kind)
                 .boolean("proven", site.proven)
                 .finish()
         }));
         let ownership = json::array(self.ownership.iter().map(|event| {
             let object = Object::new()
                 .string("var", &event.var)
-                .string("event", event.event);
+                .string("event", &event.event);
             let object = match &event.to {
                 Some(to) => object.string("to", to),
                 None => object,
@@ -433,14 +434,14 @@ impl FactsRow {
         }));
         let loops = json::array(self.loops.iter().map(|row| {
             Object::new()
-                .string("kind", row.kind)
+                .string("kind", &row.kind)
                 .raw("span", &row.span.json())
                 .finish()
         }));
         let parallel = json::array(self.parallel.iter().map(|row| {
             let object = Object::new()
-                .string("call", row.call)
-                .string("kind", row.kind)
+                .string("call", &row.call)
+                .string("kind", &row.kind)
                 .boolean("parallel_safe", row.parallel_safe);
             let object = match &row.reason {
                 Some(reason) => object.string("reason", reason),
@@ -465,7 +466,7 @@ impl FactsRow {
             .boolean("alloc_complete", self.alloc_complete)
             .raw("trap_sites", &trap_sites)
             .raw("ownership", &ownership)
-            .string("recursion", self.recursion)
+            .string("recursion", &self.recursion)
             .raw("loops", &loops)
             .uint("specializations", self.specializations)
             .raw("parallel", &parallel)
@@ -605,14 +606,40 @@ fn write_merged<'a, K: Ord>(
     }
 }
 
+fn in_reduced_dependency_node(id: &str, kind: &str, reaching: &BTreeSet<String>) -> bool {
+    matches!(kind, "test" | "bench") || reaching.contains(id)
+}
+
+fn in_reduced_dependency_edge(edge: &EdgeRow, reaching: &BTreeSet<String>) -> bool {
+    edge.rel == "tested_by"
+        || edge.from.starts_with("test:")
+        || edge.from.starts_with("bench:")
+        || reaching.contains(&edge.from)
+        || (edge.rel == "contains"
+            && (edge.to.starts_with("test:")
+                || edge.to.starts_with("bench:")
+                || reaching.contains(&edge.to)))
+}
+
 impl KgModel {
     /// The graph of the analysis whose final module is `module` and whose declaration view the
     /// checker captured in `capture`, with locations from `inputs`.
     pub(crate) fn build(
         inputs: &[SourceInput<'_>],
         module: &CheckedModule,
-        mut capture: Capture,
+        capture: Capture,
     ) -> Self {
+        Self::build_with_ticket(inputs, module, capture, None).0
+    }
+
+    /// `build`, also computing the `DependencyGraph` for `ticket` when recording a full analysis
+    /// (PB27, PB29 Phase 2).
+    pub(crate) fn build_with_ticket(
+        inputs: &[SourceInput<'_>],
+        module: &CheckedModule,
+        mut capture: Capture,
+        ticket: Option<&Ticket>,
+    ) -> (Self, Option<DependencyGraph>) {
         let recorded = capture.spliced.take();
         let table = SpanTable::new(inputs);
         let mut modules: Vec<ModuleInfo> = capture
@@ -692,13 +719,41 @@ impl KgModel {
             .iter()
             .map(|module| (module.id.as_str(), module.key.as_str()))
             .collect();
-        let mut facts: BTreeMap<String, Vec<FactsRow>> = BTreeMap::new();
         let module_of: BTreeMap<&str, &str> = capture
             .nodes
             .iter()
             .map(|node| (node.id.as_str(), node.module.as_str()))
             .collect();
-        let (rows, scanned) = super::facts::build(module, &capture, &table);
+        let reaching_nodes: BTreeSet<String> = ticket
+            .map(|ticket| {
+                let by_source: BTreeMap<usize, &str> =
+                    modules.iter().map(|m| (m.source, m.id.as_str())).collect();
+                ticket
+                    .reaching
+                    .iter()
+                    .filter_map(|(source, name)| {
+                        let module_id = by_source.get(source)?;
+                        Some(super::ids::item_id(module_id, name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let dep_seed_nodes: Option<BTreeSet<String>> = ticket.map(|_| {
+            capture
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.origin.starts_with("dependency:")
+                        && node.function.is_some()
+                        && matches!(node.kind, "def" | "extern" | "method")
+                        && !reaching_nodes.contains(&node.id)
+                })
+                .map(|node| node.id.clone())
+                .collect()
+        });
+        let (rows, scanned, mut collected) =
+            super::facts::collect(module, &capture, &table, dep_seed_nodes.as_ref());
+        let mut facts: BTreeMap<String, Vec<FactsRow>> = BTreeMap::new();
         for (id, row) in rows {
             if let Some(key) = module_of
                 .get(id.as_str())
@@ -708,12 +763,20 @@ impl KgModel {
             }
         }
         let layouts = super::layout::build(module, &capture);
-        let dependency_paths = modules
+        let dependency_paths: BTreeSet<String> = modules
             .iter()
             .filter(|module| module.origin.starts_with("dependency:"))
             .filter_map(|module| inputs.get(module.source))
             .map(|input| input.path.replace('\\', "/"))
             .collect();
+        let dep_layouts = collected.dep_reachable_fns.as_deref().map(|mask| {
+            let dep_keys: BTreeSet<&str> = modules
+                .iter()
+                .filter(|m| m.origin.starts_with("dependency:"))
+                .map(|m| m.key.as_str())
+                .collect();
+            super::layout::build_subset(module, &capture, Some(mask), Some(&dep_keys))
+        });
         let mut model = Self {
             modules,
             nodes,
@@ -726,10 +789,19 @@ impl KgModel {
             dependency: None,
             overflows: false,
         };
+        let recorded_out = if ticket.is_some() {
+            Some(model.build_dependency_graph(
+                reaching_nodes,
+                &mut collected,
+                dep_layouts.unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
         if let Some(recorded) = recorded {
-            model.splice(*recorded);
+            model.splice(*recorded, collected);
         }
-        model
+        (model, recorded_out)
     }
 
     /// The keys of the modules of the dependency packages.
@@ -740,55 +812,118 @@ impl KgModel {
             .map(|module| module.key.as_str())
     }
 
-    /// The rows of the dependency sources of this graph, which must be the graph of a full
-    /// analysis (PB27): the nodes and edges whose span is in such a source, and the facts and
-    /// layouts of the modules of the dependencies. The tests are not among them: a reduced
-    /// analysis keeps every test, and their indices count over the whole program.
-    pub(crate) fn dependency_graph(&self, generics: Vec<(String, String)>) -> DependencyGraph {
+    /// Builds `DependencyGraph` from a full analysis (PB27, PB29 Phase 2), saving `S_dep`-only
+    /// specialization facts and concrete layouts so later root body edits merge cleanly.
+    fn build_dependency_graph(
+        &self,
+        reaching_nodes: BTreeSet<String>,
+        collected: &mut super::facts::CollectedFacts,
+        dep_layouts: BTreeMap<String, Vec<LayoutRow>>,
+    ) -> DependencyGraph {
         debug_assert!(self.dependency.is_none());
         let owned = |span: &Location| self.dependency_paths.contains(&span.path);
-        let file = |write: &dyn Fn(&mut Vec<u8>) -> std::io::Result<()>| {
-            let mut bytes = Vec::new();
-            // Writing to a vector does not fail.
-            let _ = write(&mut bytes);
-            bytes
-        };
+        let mut dep_only = collected.dep_only_instances.take().unwrap_or_default();
         let mut rows = DependencyRows {
             nodes: self
                 .nodes
                 .iter()
-                .filter(|node| owned(&node.span))
+                .filter(|node| {
+                    owned(&node.span)
+                        && !in_reduced_dependency_node(&node.id, node.kind, &reaching_nodes)
+                })
                 .map(|node| (node.id.clone(), node.json()))
                 .collect(),
             edges: self
                 .edges
                 .iter()
-                .filter(|edge| owned(&edge.span))
+                .filter(|edge| {
+                    owned(&edge.span) && !in_reduced_dependency_edge(edge, &reaching_nodes)
+                })
                 .map(|edge| (edge.owned_key(), edge.json()))
                 .collect(),
+            reaching_nodes,
             ..DependencyRows::default()
         };
-        for key in self.dependency_modules() {
-            if !self.facts(key).is_empty() {
-                rows.facts
-                    .insert(key.to_owned(), file(&|out| self.write_facts(key, out)));
+        let mut nodes_by_module_key: BTreeMap<&str, Vec<&NodeRow>> = BTreeMap::new();
+        let key_by_id: BTreeMap<&str, &str> = self
+            .modules
+            .iter()
+            .map(|m| (m.id.as_str(), m.key.as_str()))
+            .collect();
+        for node in &self.nodes {
+            if let Some(&key) = key_by_id.get(node.module.as_str()) {
+                nodes_by_module_key.entry(key).or_default().push(node);
             }
-            if !self.layouts(key).is_empty() {
-                rows.layouts
-                    .insert(key.to_owned(), file(&|out| self.write_layout(key, out)));
+        }
+        for key in self.dependency_modules() {
+            let mod_nodes = nodes_by_module_key
+                .get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut has_reduced_kept_fn = false;
+            let mut decl_list = Vec::new();
+            let mut inst_map = BTreeMap::new();
+            for node in mod_nodes {
+                if !matches!(node.kind, "def" | "extern" | "test" | "bench" | "method") {
+                    continue;
+                }
+                if in_reduced_dependency_node(&node.id, node.kind, &rows.reaching_nodes) {
+                    has_reduced_kept_fn = true;
+                    continue;
+                }
+                if let Some(decl) = collected.decls.remove(&node.id) {
+                    decl_list.push((node.id.clone(), decl));
+                }
+                if let Some(specs) = dep_only.remove(&node.id) {
+                    inst_map.insert(node.id.clone(), specs);
+                }
+            }
+            if !has_reduced_kept_fn && !decl_list.is_empty() {
+                let mut bytes = Vec::new();
+                let _ = write_lines(
+                    &mut bytes,
+                    decl_list.iter().map(|(node_id, decl)| {
+                        super::facts::row_from_parts(node_id, decl, inst_map.get(node_id)).json()
+                    }),
+                );
+                if !bytes.is_empty() {
+                    rows.base_facts.insert(key.to_owned(), bytes);
+                }
+            }
+            if !decl_list.is_empty() {
+                rows.decls.insert(key.to_owned(), decl_list);
+            }
+            if !inst_map.is_empty() {
+                rows.instances.insert(key.to_owned(), inst_map);
+            }
+            if let Some(layout_list) = dep_layouts.get(key)
+                && !layout_list.is_empty()
+            {
+                let mut map = BTreeMap::new();
+                let mut bytes = Vec::new();
+                for row in layout_list {
+                    let line = row.json();
+                    bytes.extend_from_slice(line.as_bytes());
+                    bytes.push(b'\n');
+                    map.insert(row.id.clone(), line);
+                }
+                rows.base_layouts.insert(key.to_owned(), bytes);
+                rows.layout_rows.insert(key.to_owned(), map);
             }
         }
         DependencyGraph {
-            generics,
             visited: self.visited,
             rows,
         }
     }
 
-    /// Replaces the rows of the dependency sources, which the analysis of this graph did not
-    /// compute for the functions that it left out, with the ones that a full analysis recorded.
-    /// The tests stay: the analysis of this graph has all of them, with their indices.
-    fn splice(&mut self, recorded: DependencyGraph) {
+    /// Merges the recorded dependency rows and `S_dep` specialization facts with the reduced
+    /// analysis's own rows, specializations and layouts (PB27, PB29 Phase 2).
+    fn splice(
+        &mut self,
+        mut recorded: DependencyGraph,
+        mut collected: super::facts::CollectedFacts,
+    ) {
         let limit = crate::check::kg_capture::VIEW_NODES as u64;
         self.overflows = self
             .visited
@@ -796,11 +931,114 @@ impl KgModel {
             .zip(&recorded.visited)
             .any(|(own, full)| own.saturating_add(*full) >= limit);
         let paths = &self.dependency_paths;
-        self.nodes.retain(|node| !paths.contains(&node.span.path));
-        self.edges.retain(|edge| !paths.contains(&edge.span.path));
-        let keys: BTreeSet<String> = self.dependency_modules().map(str::to_owned).collect();
-        self.facts.retain(|key, _| !keys.contains(key));
-        self.layouts.retain(|key, _| !keys.contains(key));
+        let reaching = &recorded.rows.reaching_nodes;
+        self.nodes.retain(|node| {
+            !paths.contains(&node.span.path)
+                || in_reduced_dependency_node(&node.id, node.kind, reaching)
+        });
+        self.edges.retain(|edge| {
+            !paths.contains(&edge.span.path) || in_reduced_dependency_edge(edge, reaching)
+        });
+        let key_by_id: BTreeMap<&str, &str> = self
+            .modules
+            .iter()
+            .map(|m| (m.id.as_str(), m.key.as_str()))
+            .collect();
+        let mut kept_dep_nodes_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for node in &self.nodes {
+            if paths.contains(&node.span.path)
+                && matches!(node.kind, "def" | "extern" | "test" | "bench" | "method")
+                && let Some(&key) = key_by_id.get(node.module.as_str())
+            {
+                kept_dep_nodes_by_key
+                    .entry(key.to_owned())
+                    .or_default()
+                    .push(node.id.clone());
+            }
+        }
+        let keys: Vec<String> = self.dependency_modules().map(str::to_owned).collect();
+        for key in &keys {
+            self.facts.remove(key);
+            let kept_ids = kept_dep_nodes_by_key
+                .get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let rec_decls = recorded
+                .rows
+                .decls
+                .get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let has_reduced_instances = rec_decls
+                .iter()
+                .any(|(id, _)| collected.instances.contains_key(id))
+                || kept_ids
+                    .iter()
+                    .any(|id| collected.instances.contains_key(id));
+            if kept_ids.is_empty() && !has_reduced_instances {
+                // Fast path: module has zero kept test/bench/reaching nodes and zero
+                // specializations in the reduced analysis, so `base_facts[key]` is exact.
+                continue;
+            }
+            recorded.rows.base_facts.remove(key);
+            let mut all_decls: BTreeMap<String, super::facts::DeclFacts> = rec_decls
+                .iter()
+                .map(|(id, decl)| (id.clone(), decl.clone()))
+                .collect();
+            for id in kept_ids {
+                if let Some(decl) = collected.decls.remove(id) {
+                    all_decls.insert(id.clone(), decl);
+                }
+            }
+            if all_decls.is_empty() {
+                continue;
+            }
+            let rec_insts = recorded.rows.instances.get(key);
+            let mut built = Vec::with_capacity(all_decls.len());
+            for (node_id, decl) in &all_decls {
+                let from_rec = rec_insts.and_then(|m| m.get(node_id));
+                let from_red = collected.instances.remove(node_id);
+                let row = match (from_rec, from_red) {
+                    (Some(rec_map), None) => {
+                        super::facts::row_from_parts(node_id, decl, Some(rec_map))
+                    }
+                    (None, Some(red_map)) => {
+                        super::facts::row_from_parts(node_id, decl, Some(&red_map))
+                    }
+                    (Some(rec_map), Some(mut red_map)) => {
+                        for (sig_key, inst) in rec_map {
+                            red_map
+                                .entry(sig_key.clone())
+                                .or_insert_with(|| inst.clone());
+                        }
+                        super::facts::row_from_parts(node_id, decl, Some(&red_map))
+                    }
+                    (None, None) => super::facts::row_from_parts(node_id, decl, None),
+                };
+                built.push(row);
+            }
+            self.facts.insert(key.clone(), built);
+        }
+        for key in &keys {
+            if let Some(reduced_rows) = self.layouts.remove(key) {
+                let existing = recorded.rows.layout_rows.get(key);
+                let has_new = reduced_rows
+                    .iter()
+                    .any(|row| !existing.is_some_and(|m| m.contains_key(&row.id)));
+                if has_new {
+                    let mut merged = existing.cloned().unwrap_or_default();
+                    for row in reduced_rows {
+                        merged.insert(row.id.clone(), row.json());
+                    }
+                    let mut bytes = Vec::new();
+                    for line in merged.values() {
+                        bytes.extend_from_slice(line.as_bytes());
+                        bytes.push(b'\n');
+                    }
+                    recorded.rows.base_layouts.insert(key.clone(), bytes);
+                }
+            }
+        }
         self.dependency = Some(recorded.rows);
     }
 
@@ -886,7 +1124,12 @@ impl KgModel {
 
     /// The keys of the modules that have facts rows, ascending.
     pub fn fact_modules(&self) -> Vec<&str> {
-        let recorded = self.dependency.iter().flat_map(|rows| rows.facts.keys());
+        let recorded = self
+            .dependency
+            .iter()
+            .flat_map(|rows| rows.base_facts.iter())
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .map(|(key, _)| key);
         let mut keys: Vec<&str> = self
             .facts
             .iter()
@@ -896,6 +1139,7 @@ impl KgModel {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
+        keys.dedup();
         keys
     }
 
@@ -903,7 +1147,7 @@ impl KgModel {
         match self
             .dependency
             .as_ref()
-            .and_then(|rows| rows.facts.get(module))
+            .and_then(|rows| rows.base_facts.get(module))
         {
             Some(recorded) => out.write_all(recorded),
             None => write_lines(out, self.facts(module).iter().map(FactsRow::json)),
@@ -912,7 +1156,12 @@ impl KgModel {
 
     /// The keys of the modules that have layout rows, ascending.
     pub fn layout_modules(&self) -> Vec<&str> {
-        let recorded = self.dependency.iter().flat_map(|rows| rows.layouts.keys());
+        let recorded = self
+            .dependency
+            .iter()
+            .flat_map(|rows| rows.base_layouts.iter())
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .map(|(key, _)| key);
         let mut keys: Vec<&str> = self
             .layouts
             .iter()
@@ -922,6 +1171,7 @@ impl KgModel {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
+        keys.dedup();
         keys
     }
 
@@ -929,7 +1179,7 @@ impl KgModel {
         match self
             .dependency
             .as_ref()
-            .and_then(|rows| rows.layouts.get(module))
+            .and_then(|rows| rows.base_layouts.get(module))
         {
             Some(recorded) => out.write_all(recorded),
             None => write_lines(out, self.layouts(module).iter().map(LayoutRow::json)),
@@ -973,10 +1223,13 @@ mod tests {
                 "def main :: unit -> i32 = \\() ->\n    do! IO.writeln \"text\"\n    0\n",
             )])
             .unwrap();
-            model.splice(DependencyGraph {
-                visited: recorded,
-                ..DependencyGraph::default()
-            });
+            model.splice(
+                DependencyGraph {
+                    visited: recorded,
+                    ..DependencyGraph::default()
+                },
+                crate::kg::facts::CollectedFacts::default(),
+            );
             model
         };
         let visited = spliced([0; 3]).visited;
