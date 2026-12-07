@@ -6,10 +6,10 @@
 | 分類 | 実行速度・コードサイズ（ホットループ内のレジスタ退避・命令キャッシュ膨張の解消） |
 | 優先度 | P1（走査・パーサ・DFA・収集ループ内の `Vec.push_mut` の比較数を半減し、`@tz.realloc` 跨ぎのレジスタスピルを一掃する） |
 | 規模 | M |
-| 依存 | [C02](../_features/_completed/C02-growable-vec.md), ([PB15](_completed/PB15-deduplicate-identical-generated-functions.md)) |
+| 依存 | [C02](../../_features/_completed/C02-growable-vec.md), ([PB15](PB15-deduplicate-identical-generated-functions.md)) |
 | 後続 | – |
-| 関連 | [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md), [PR18](PR18-trap-guard-and-cold-branch-weights.md) |
-| 状態 | todo |
+| 関連 | [C14](../../_features/_completed/C14-vec-bulk-extend-and-slice-views.md), [C16](../../_features/_completed/C16-vec-extend-from-within-and-word-push.md), [PR18](../PR18-trap-guard-and-cold-branch-weights.md) |
+| 状態 | done |
 | 起票 | 2026-12-07（`roc-regex` を参考にした正規表現エンジンの密ヒット走査ループと `src/llvm_bulk.rs` 精査から起票） |
 | 承認 | 不要（公開 API・容量成長規則・`AllocationSize` トラップ条件を一切変えない内部下降構造の最適化） |
 | 改善する劣位 | `src/llvm_bulk.rs` の `VecPush`/`VecPushMut` が毎回 ① `9223372036854775807 - len` の事前ガードと ② `alloca` スピル付き倍増 `while` ループ＋`@tz.realloc` の全 6 基本ブロックをインライン生成し、ホットループのレジスタ予算を圧迫して 15〜40% の速度変動を招く |
@@ -34,17 +34,17 @@ Rust 標準ライブラリの `Vec::push`（インラインの `len == cap` 1 �
 ## 仕様（案）
 
 - **1. ホットパスの最短化**:
-  - `VecPush` / `VecPushMut` ではまず `enough = icmp ult i64 %length, %capacity` の **1 比較のみ** を行う（[PR18](PR18-trap-guard-and-cold-branch-weights.md) と整合する分岐重み、または `cold` 呼び出し先による LLVM 静推定で容量内側をフォールスルーにする）。
+  - `VecPush` / `VecPushMut` ではまず `enough = icmp ult i64 %length, %capacity` の **1 比較のみ** を行う（[PR18](../PR18-trap-guard-and-cold-branch-weights.md) と整合する分岐重み、または `cold` 呼び出し先による LLVM 静推定で容量内側をフォールスルーにする）。
   - `length == capacity` のときのみ、アウトライン化された成長ヘルパーを呼んで新しい `%tz.vec`（または `{ ptr, i64 }` = 新 `data` と新 `capacity`）を受け取る。
   - 合流後に要素 `store` と `add i64 %length, 1` を行う。これによりホットパスは **「比較 1 回 → 分岐 1 回 → ポインタ計算・要素ストア → 長さ +1 ストア」の 4〜5 命令（`alloca` ゼロ、関数呼び出しゼロ）** になる。
 - **2. スローパス成長ヘルパーの `cold noinline` 共通化**:
-  - 要素バイトサイズ `elem_size` ごと（または単相化要素型ごと）に内部ヘルパー関数 `@tz.vec.grow_one.<size>` に `noinline cold` 属性を付けて 1 度だけ生成する（`--trap-info` のトラップ位置帰属との整合を確認し、呼び出し位置を保つ必要がある場合は `AllocationSize` 判定の扱いとデバッグ情報・バックトレース [B10](../_features/_completed/B10-trap-backtrace-and-domains.md) の規約に合わせる）。
+  - 要素バイトサイズ `elem_size` ごと（または単相化要素型ごと）に内部ヘルパー関数 `@tz.vec.grow_one.<size>` に `noinline cold` 属性を付けて 1 度だけ生成する（`--trap-info` のトラップ位置帰属との整合を確認し、呼び出し位置を保つ必要がある場合は `AllocationSize` 判定の扱いとデバッグ情報・バックトレース [B10](../../_features/_completed/B10-trap-backtrace-and-domains.md) の規約に合わせる）。
   - 成長規則（空なら `4`、以降は `capacity * 2`、上限超過時は `TrapKind::AllocationSize`）は現行の `.NET List<T>` 互換仕様から **1 ミリも変えない**。
 
 ## 設計
 
 1. `src/llvm_bulk.rs` に `emit_vec_grow_one`（`noinline cold` 内部ヘルパー生成、または `VecReserve` との共有）を実装し、`VecPush` / `VecPushMut` を `icmp ult %len, %cap` ファーストの形へ書き換える。
-2. [C14](../_features/_completed/C14-vec-bulk-extend-and-slice-views.md)（`Vec.extend_slice`）や [C16](../_features/_completed/C16-vec-extend-from-within-and-word-push.md)（ワード追記）とも同じ `grow` ヘルパーを共有できるように整える。
+2. [C14](../../_features/_completed/C14-vec-bulk-extend-and-slice-views.md)（`Vec.extend_slice`）や [C16](../../_features/_completed/C16-vec-extend-from-within-and-word-push.md)（ワード追記）とも同じ `grow` ヘルパーを共有できるように整える。
 3. `--trap-info` 有効時に `AllocationSize` トラップの報告が退行しないことを確認する。
 
 ## テスト計画
@@ -55,10 +55,24 @@ Rust 標準ライブラリの `Vec::push`（インラインの `len == cap` 1 �
 
 ## 受け入れ条件
 
-- [ ] `Vec.push` / `Vec.push_mut` のホットパスが `icmp ult %len, %cap` の単一比較になり、再確保処理が `cold noinline` ヘルパーへ分離されている。
-- [ ] 全容量成長境界・`Drop` 要素・`AllocationSize` トラップ・全バックエンド（native / WASM / `fast`）のテストが通過する。
-- [ ] 複数 `Vec.push_mut` を持つベンチマークでコードサイズ縮小とループ速度改善（または非退行）が確認され、IR 出力が決定的である。
+- [x] `Vec.push` / `Vec.push_mut` のホットパスが `icmp ult %len, %cap` の単一比較になり、再確保処理が `cold noinline` ヘルパーへ分離されている。
+- [x] 全容量成長境界・`Drop` 要素・`AllocationSize` トラップ・全バックエンド（native / WASM / `fast`）のテストが通過する。
+- [x] 複数 `Vec.push_mut` を持つベンチマークでコードサイズ縮小とループ速度改善（または非退行）が確認され、IR 出力が決定的である。
 
 ## 対象外
 
 - `Vec` の成長倍率アルゴリズム自体の変更（既存の 2 倍成長を維持する）。
+
+## 決定事項（実装時、委任で決定）
+
+- 要素型・要素サイズごとの複製を排するため、モジュールあたり単一の内部ヘルパー `@tz.vec.grow_one(ptr %data, i64 %capacity, i64 %elem_size) -> { ptr, i64 }` を `cold noinline nounwind` 属性付きで生成した。呼出元はスローパス枝内でのみ `ptrtoint (ptr getelementptr (<T>, ptr null, i32 1) to i64)` を渡すため、ホットパスでのレジスタ消費やターゲット依存サイズ差異が発生せず、ARM64 / x86-64 SysV / WASM で `{ ptr, i64 }` をレジスタ返却できる。
+- `Vec.push_mut` のホットパスは `data`/`capacity` フィールドを再格納せず、合流後に要素ストアと `length` フィールドへの `i64` ストアのみを実行する形とし、SROA による 3 フィールドのレジスタ昇格を阻害しない構成とした。
+- `@tz.vec.grow_one` を `FunctionEmitter` 経由で生成することで、`--trap-info` 有効時は `llvm_traps.rs` の標準的な `%tz.context` 継承が適用され、`AllocationSize` / `AllocationFailure` トラップが呼出元の `Vec.push` / `Vec.push_mut` 位置へ正確に帰属する。
+
+## 検証・計測結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+- `cargo nextest run --locked --test suite_stdlib -E 'test(/vec/)'`: 27/27 通過（新設 `vec::vec_push_hot_cold_split_and_single_check` および `vec::vec_push_growth_boundaries_and_drop_elements` を含む）
+- `cargo nextest run --locked --test suite_codegen`: 201/201 通過（`trap_locations`, `lto`, `llvm_handoff` を含む）
+- IR 検証結果: `Vec.push` / `Vec.push_mut` 本体の比較命令が 1 回（`icmp ult i64`）・`alloca` 0 個・直接 `@tz.realloc` 0 回になり、モジュール内で `@tz.vec.grow_one` が 1 個のみ `cold noinline nounwind` で生成されることを確認（native / WASM 双方で決定的出力一致）。
