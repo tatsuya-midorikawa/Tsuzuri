@@ -1754,6 +1754,68 @@ pub(in crate::check) struct ObjcMemberCheck {
     pub(in crate::check) export: bool,
 }
 
+fn qualify_objc_type_from(
+    expression: &mut TypeExpr,
+    from_module: &str,
+    to_module: &str,
+    names: &Names,
+) {
+    match &mut expression.kind {
+        TypeExprKind::Named(name) => {
+            if !name.starts_with(KEY_PATH)
+                && crate::numeric::primitive(name).is_none()
+                && crate::numeric::fixed_point_bits(name).is_none()
+                && let Some(named) = names.quiet_named_type(from_module, name, expression.span)
+                && named.info().visible_from(to_module)
+            {
+                *name = key_path(&named.info().name);
+            }
+        }
+        TypeExprKind::Apply(head, args) => {
+            if !head.text.starts_with(KEY_PATH)
+                && !builtin_type_head(&head.text)
+                && !head.text.starts_with('\'')
+                && crate::numeric::primitive(&head.text).is_none()
+                && crate::numeric::fixed_point_bits(&head.text).is_none()
+                && let Ok(TypeHead::Type(named)) = names.type_head(from_module, head)
+                && named.info().visible_from(to_module)
+            {
+                head.text = key_path(&named.info().name);
+            }
+            for arg in args.iter_mut() {
+                qualify_objc_type_from(arg, from_module, to_module, names);
+            }
+        }
+        TypeExprKind::Variable(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => {}
+        TypeExprKind::Regions(inner, _)
+        | TypeExprKind::Own(inner)
+        | TypeExprKind::Mut(inner)
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Quantified(_, inner)
+        | TypeExprKind::Reference(inner, _)
+        | TypeExprKind::Array(inner)
+        | TypeExprKind::ArrayView(inner)
+        | TypeExprKind::FixedArray(inner, _)
+        | TypeExprKind::List(inner) => qualify_objc_type_from(inner, from_module, to_module, names),
+        TypeExprKind::Tuple(items) => {
+            for item in items.iter_mut() {
+                qualify_objc_type_from(item, from_module, to_module, names);
+            }
+        }
+        TypeExprKind::AnonymousUnion(items) => {
+            for item in items.iter_mut() {
+                qualify_objc_type_from(item, from_module, to_module, names);
+            }
+        }
+        TypeExprKind::Function(params, ret) => {
+            for param in params.iter_mut() {
+                qualify_objc_type_from(param, from_module, to_module, names);
+            }
+            qualify_objc_type_from(ret, from_module, to_module, names);
+        }
+    }
+}
+
 /// M02: declares the functions that stand for message sends. A member `m` of the class `D` is
 /// called as `C.m` for `D` and every class `C` that derives from it, with `Self` and the receiver
 /// typed as `C`; each pair `(C, m)` is one function whose body is a `HostCall` that lowers to
@@ -1861,11 +1923,19 @@ pub(in crate::check) fn declare_objc_sends(
                          declaring: String,
                          trusted: bool,
                          own: bool,
+                         public: bool,
                          class_method_runtime: Option<String>,
                          super_class: Option<String>,
                          main_thread: bool| {
         let declaration = &member.declaration;
         let span = declaration.name.span;
+        let decl_module = if public {
+            member.module.clone()
+        } else {
+            owner
+                .rsplit_once('.')
+                .map_or_else(|| member.module.clone(), |(module, _)| module.to_owned())
+        };
         let this = |span: Span| named(key_path(&receiver_type), span);
         let instancetype = |result: &TypeExpr| match &result.kind {
             TypeExprKind::Named(word) if word == "Self" => this(result.span),
@@ -1885,7 +1955,7 @@ pub(in crate::check) fn declare_objc_sends(
             }
             _ => result.clone(),
         };
-        let result = match &declaration.result.kind {
+        let mut result = match &declaration.result.kind {
             TypeExprKind::Apply(head, arguments)
                 if arguments.len() == 2
                     && (head.text == "Result"
@@ -1905,11 +1975,14 @@ pub(in crate::check) fn declare_objc_sends(
             }
             _ => instancetype(&declaration.result),
         };
+        if decl_module != member.module {
+            qualify_objc_type_from(&mut result, &member.module, &decl_module, names);
+        }
         // Clang's `ObjCMethodDecl::getMethodFamily` requires `isObjCObjectPointerType()`, which
         // excludes `BlockPointerType`: `alloc`/`new`/`copy`/`mutableCopy` methods returning a
         // Block pointer return `+0` autoreleased under `-fobjc-arc` unless `NS_RETURNS_RETAINED`
         // (`@returns_retained`) is written explicitly.
-        let result_object = resolve_type(&result, &member.module, names).is_ok_and(|ty| {
+        let result_object = resolve_type(&result, &decl_module, names).is_ok_and(|ty| {
             let payload = crate::abi::objc_boundary_payload(&ty, &types).unwrap_or(&ty);
             crate::abi::objc_object_result(payload, &types)
         });
@@ -1940,7 +2013,12 @@ pub(in crate::check) fn declare_objc_sends(
             [TypeExpr { kind: TypeExprKind::Named(word), .. }] if word == "unit"
         );
         if member.class_method || !takes_nothing {
-            parameters.extend(declaration.parameters.iter().cloned());
+            for mut param in declaration.parameters.iter().cloned() {
+                if decl_module != member.module {
+                    qualify_objc_type_from(&mut param, &member.module, &decl_module, names);
+                }
+                parameters.push(param);
+            }
         }
         let id = function_declarations.len();
         let short = |qualified: &str| qualified.rsplit('.').next().unwrap_or(qualified).to_owned();
@@ -2021,7 +2099,7 @@ pub(in crate::check) fn declare_objc_sends(
             format!("$objc${}${}", owner.replace('.', "$"), member.name)
         };
         function_declarations.push((
-            member.module.clone(),
+            decl_module,
             FunctionDecl {
                 doc: None,
                 name: Ident {
@@ -2031,7 +2109,11 @@ pub(in crate::check) fn declare_objc_sends(
                 },
                 regions: Vec::new(),
                 recursion: None,
-                visibility: Visibility::Public,
+                visibility: if public {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                },
                 exported: false,
                 constant: false,
                 pure: false,
@@ -2079,6 +2161,12 @@ pub(in crate::check) fn declare_objc_sends(
                 .classes
                 .get(&category.class)
                 .is_some_and(|info| info.main);
+            let public = category.public
+                && names
+                    .objc
+                    .classes
+                    .get(&category.class)
+                    .is_none_or(|info| info.public);
             emit_send(
                 names,
                 owner.clone(),
@@ -2087,6 +2175,7 @@ pub(in crate::check) fn declare_objc_sends(
                 owner,
                 category.trusted,
                 true,
+                public,
                 member.class_method.then_some(runtime_name),
                 None,
                 main_thread,
@@ -2105,6 +2194,11 @@ pub(in crate::check) fn declare_objc_sends(
             if member.class_method && !own {
                 continue;
             }
+            let public = names
+                .objc
+                .protocols
+                .get(&owner)
+                .is_some_and(|info| info.public);
             emit_send(
                 names,
                 owner.clone(),
@@ -2113,6 +2207,7 @@ pub(in crate::check) fn declare_objc_sends(
                 declaring_proto.name,
                 declaring_proto.trusted,
                 own,
+                public,
                 member
                     .class_method
                     .then(|| declaring_proto.runtime_name.clone()),
@@ -2136,6 +2231,11 @@ pub(in crate::check) fn declare_objc_sends(
                 continue;
             };
             let main_thread = names.objc.classes.get(&owner).is_some_and(|info| info.main);
+            let public = names
+                .objc
+                .classes
+                .get(&owner)
+                .is_some_and(|info| info.public);
             emit_send(
                 names,
                 owner.clone(),
@@ -2144,6 +2244,7 @@ pub(in crate::check) fn declare_objc_sends(
                 declaring_class.name,
                 declaring_class.trusted,
                 own,
+                public,
                 member.class_method.then_some(runtime_name),
                 None,
                 main_thread,
@@ -2172,6 +2273,11 @@ pub(in crate::check) fn declare_objc_sends(
             .get(&export_class)
             .is_some_and(|info| info.trusted)
             && declaring_base.trusted;
+        let public = names
+            .objc
+            .classes
+            .get(&export_class)
+            .is_some_and(|info| info.public);
         emit_send(
             names,
             export_class.clone(),
@@ -2180,6 +2286,7 @@ pub(in crate::check) fn declare_objc_sends(
             declaring_base.name,
             trusted,
             false,
+            public,
             None,
             Some(runtime_name),
             main_thread,
