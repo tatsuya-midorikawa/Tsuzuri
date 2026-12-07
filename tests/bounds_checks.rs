@@ -844,3 +844,274 @@ fn pr10_proofs_add_no_llvm_facts() {
         }
     }
 }
+
+// F19: `Simd.load`/`Simd.store` whose whole vector a window of a condition, an `assert`ed length
+// or a literal length proves in range.
+const SIMD_PROVEN: [(&str, &str); 8] = [
+    (
+        "unrolled counter",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let newline: i8ux16 = Simd.splat 10ubyte
+    let mut count = 0
+    let mut hits = 0
+    while count <= data.length - 64 do
+        let a: i8ux16 = Simd.load data count
+        let b: i8ux16 = Simd.load data (count + 16)
+        let c: i8ux16 = Simd.load data (32 + count)
+        let d: i8ux16 = Simd.load data (count + 48)
+        if Simd.any (Simd.eq a newline ||| Simd.eq b newline ||| Simd.eq c newline ||| Simd.eq d newline) then hits = hits + 1
+        count = count + 64
+    hits
+",
+    ),
+    (
+        "guarded parameter",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    if start >= 0 && start <= data.length - 4 then
+        let v: i64x2 = Simd.load data start
+        let w: i64x2 = Simd.load data (start + 2)
+        Simd.sum_lanes (v + w)
+    else
+        0
+",
+    ),
+    (
+        "remaining length",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    if data.length - start > 3 && 0 <= start then
+        let v: i64x4 = Simd.load (ref data) start
+        Simd.sum_lanes v
+    else
+        0
+",
+    ),
+    (
+        "asserted length",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    assert (data.length >= 32)
+    let low: i8ux16 = Simd.load data 0
+    let high: i8ux16 = Simd.load data 16
+    (Simd.to_bitmask (Simd.eq low high)) as i64
+",
+    ),
+    (
+        "literal length",
+        r"export def shape :: i64 -> i64
+fn shape seed =
+    let data = [seed, 2, 3, 4, 5, 6, 7, 8]
+    let low: i64x4 = Simd.load (ref data) 0
+    let high: i64x4 = Simd.load (ref data) 4
+    Simd.sum_lanes (low + high)
+",
+    ),
+    (
+        "bounded counter of a for loop",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total = 0
+    for i in 0 ..< 100 do
+        if i + 2 <= data.length then
+            let lanes: i64x2 = Simd.load data i
+            total = total + Simd.sum_lanes lanes
+    total
+",
+    ),
+    (
+        "store counter",
+        r"def fill :: ref mut [i32..] -> unit
+fn fill out =
+    let seven: i32x4 = Simd.splat 7i32
+    let mut index = 0
+    while index < out.length - 3 do
+        Simd.store out index seven
+        index = index + 4
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count >= 0)
+    let mut values = Array.init count (\_ -> 0i32)
+    fill (ref mut values)
+    let mut index = 0
+    let ones: i32x8 = Simd.splat 1i32
+    while index <= values.length - 8 do
+        Simd.store (ref mut values) index ones
+        index = index + 8
+    values.length
+",
+    ),
+    (
+        "two counters",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 0
+    let mut other = 0
+    while index <= data.length - 2 && other <= data.length - 4 do
+        total = total + Simd.load data index + Simd.load data (other + 2)
+        index = index + 2
+        other = other + 1
+    Simd.sum_lanes total
+",
+    ),
+];
+
+// The same accesses where the vector can leave the slice: each keeps its check.
+const SIMD_RETAINED: [(&str, &str); 10] = [
+    (
+        "sum that may wrap",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    if start >= 0 && start + 4 <= data.length then
+        let lanes: i64x4 = Simd.load data start
+        Simd.sum_lanes lanes
+    else
+        0
+",
+    ),
+    (
+        "may be negative",
+        r"export def shape :: ref [i64] -> i64 -> i64
+fn shape data start =
+    if start <= data.length - 4 then
+        let lanes: i64x4 = Simd.load data start
+        Simd.sum_lanes lanes
+    else
+        0
+",
+    ),
+    (
+        "one lane short",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut count = 0
+    let mut total = 0
+    while count <= data.length - 15 do
+        let lanes: i8ux16 = Simd.load data count
+        total = total + (Simd.to_bitmask (Simd.eq lanes (Simd.splat 0ubyte))) as i64
+        count = count + 15
+    total
+",
+    ),
+    (
+        "offset past the window",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    let mut count = 0
+    let mut total = 0
+    while count <= data.length - 16 do
+        let lanes: i8ux16 = Simd.load data (count + 8)
+        total = total + (Simd.to_bitmask (Simd.eq lanes (Simd.splat 0ubyte))) as i64
+        count = count + 16
+    total
+",
+    ),
+    (
+        "step beyond the window",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 0
+    while index <= data.length - 2 do
+        total = total + Simd.load data index
+        index = index + 3
+    Simd.sum_lanes total
+",
+    ),
+    (
+        "read after the step",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 0
+    while index <= data.length - 2 do
+        index = index + 2
+        total = total + Simd.load data index
+    Simd.sum_lanes total
+",
+    ),
+    (
+        "nested loop",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 0
+    while index <= data.length - 2 do
+        for _ in 0 ..< 2 do
+            total = total + Simd.load data index
+            index = index + 2
+    Simd.sum_lanes total
+",
+    ),
+    (
+        "counter that doubles",
+        r"export def shape :: ref [i64] -> i64
+fn shape data =
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 1
+    while index <= data.length - 2 do
+        total = total + Simd.load data index
+        index = index * 2
+    Simd.sum_lanes total
+",
+    ),
+    (
+        "replaced array",
+        r"export def shape :: i64 -> i64
+fn shape count =
+    let mut data = [1, 2, 3, 4]
+    let mut total: i64x2 = Simd.splat 0
+    let mut index = 0
+    while index <= data.length - 2 do
+        total = total + Simd.load (ref data) index
+        data = [5]
+        index = index + 2
+    Simd.sum_lanes total + count
+",
+    ),
+    (
+        "asserted length too short",
+        r"export def shape :: ref [ubyte] -> i64
+fn shape data =
+    assert (data.length >= 31)
+    let high: i8ux16 = Simd.load data 16
+    (Simd.to_bitmask (Simd.eq high high)) as i64
+",
+    ),
+];
+
+/// The calls of the checked `Simd.load`/`Simd.store` wrappers in the functions of `Main`. A proved
+/// access is written in place without its check; the unused wrapper (and the closure thunk of every
+/// function) stays in the text until LLVM removes it.
+fn checked_simd_calls(ir: &str) -> usize {
+    let mut user = false;
+    ir.lines()
+        .filter(|line| {
+            if line.starts_with("define ") {
+                user = line.contains("@tz.fn.Main.");
+            }
+            user && line.contains(" call ")
+                && (line.contains("$builtin.Simd.load") || line.contains("$builtin.Simd.store"))
+        })
+        .count()
+}
+
+#[test]
+fn simd_accesses_in_windows_emit_no_bounds_guard() {
+    for (name, source) in SIMD_PROVEN {
+        for wasm in [false, true] {
+            let ir = emitted(source, wasm, None).ir;
+            assert_eq!(checked_simd_calls(&ir), 0, "{name}\n{ir}");
+            assert!(ir.contains(", align 1"), "{name}");
+        }
+    }
+    for (name, source) in SIMD_RETAINED {
+        for wasm in [false, true] {
+            let ir = emitted(source, wasm, None).ir;
+            assert!(checked_simd_calls(&ir) > 0, "{name} keeps its check");
+        }
+    }
+}

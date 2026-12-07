@@ -247,3 +247,140 @@ fn half_simd =
         && Simd.sum_lanes sum_finite == 1.5f16
         && Simd.sum_lanes v16_2 == 16.0f16
 
+// F19: the bits of a mask (lane i is bit i, the bits above the lanes are 0), and `Simd.any`/`Simd.all`.
+def summarize :: SimdMask<'m> => 'm -> i64
+fn summarize mask =
+    let bits = Simd.to_bitmask mask
+    let full = Simd.to_bitmask (mask ||| ~~~mask)
+    assert (Simd.to_bitmask (~~~mask) == (full ^^^ bits))
+    assert (Simd.all (mask ||| ~~~mask) && !(Simd.any (mask &&& ~~~mask)))
+    (bits as i64) * 4 + (if Simd.any mask then 2 else 0) + (if Simd.all mask then 1 else 0)
+
+export def bitmask_8x16 :: own i64 -> i64
+fn bitmask_8x16 pattern =
+    let data = Array.init 16 (\lane -> ((pattern >>> lane) &&& 1) as i8)
+    let values: i8x16 = Simd.load (ref data) 0
+    summarize (Simd.eq values (Simd.splat 1i8))
+
+export def bitmask_8x32 :: own i64 -> i64
+fn bitmask_8x32 pattern =
+    let data = Array.init 32 (\lane -> ((pattern >>> lane) &&& 1) as ubyte)
+    let values: i8ux32 = Simd.load (ref data) 0
+    summarize (Simd.gt values (Simd.splat 0ubyte))
+
+export def bitmask_16x8 :: own i64 -> i64
+fn bitmask_16x8 pattern =
+    let data = Array.init 8 (\lane -> ((pattern >>> lane) &&& 1) as i16)
+    let values: i16x8 = Simd.load (ref data) 0
+    summarize (Simd.ne values (Simd.splat 0i16))
+
+export def bitmask_16x16 :: own i64 -> i64
+fn bitmask_16x16 pattern =
+    let data = Array.init 16 (\lane -> if ((pattern >>> lane) &&& 1) == 1 then 1.0f16 else 0.0f16)
+    let values: f16x16 = Simd.load (ref data) 0
+    summarize (Simd.eq values (Simd.splat 1.0f16))
+
+export def bitmask_32x4 :: own i64 -> i64
+fn bitmask_32x4 pattern =
+    let data = Array.init 4 (\lane -> if ((pattern >>> lane) &&& 1) == 1 then 1.0f32 else 0.0f32)
+    let values: f32x4 = Simd.load (ref data) 0
+    summarize (Simd.ge values (Simd.splat 0.5f32))
+
+export def bitmask_32x8 :: own i64 -> i64
+fn bitmask_32x8 pattern =
+    let data = Array.init 8 (\lane -> ((pattern >>> lane) &&& 1) as i32u)
+    let values: i32ux8 = Simd.load (ref data) 0
+    summarize (Simd.eq values (Simd.splat 1i32u))
+
+export def bitmask_64x2 :: own i64 -> i64
+fn bitmask_64x2 pattern =
+    let data = Array.init 2 (\lane -> if ((pattern >>> lane) &&& 1) == 1 then -1.0 else 0.0)
+    let values: f64x2 = Simd.load (ref data) 0
+    summarize (Simd.lt values (Simd.splat (-0.5)))
+
+export def bitmask_64x4 :: own i64 -> i64
+fn bitmask_64x4 pattern =
+    let data = Array.init 4 (\lane -> (pattern >>> lane) &&& 1)
+    let values: i64x4 = Simd.load (ref data) 0
+    summarize (Simd.eq values (Simd.splat 1))
+
+// The first line end in 32 bytes, as a protocol scanner finds it: one combined mask, its bits, the lowest bit.
+export def line_end :: own i64 -> own i64 -> i64
+fn line_end cr_at lf_at =
+    let data = Array.init 32 (\index -> if index == cr_at then 13ubyte else (if index == lf_at then 10ubyte else 97ubyte))
+    let bytes: i8ux32 = Simd.load (ref data) 0
+    let cr = Simd.eq bytes (Simd.splat 13ubyte)
+    let lf = Simd.eq bytes (Simd.splat 10ubyte)
+    let either = cr ||| lf
+    assert ((Simd.any cr || Simd.any lf) == Simd.any either)
+    assert (Simd.to_bitmask (cr &&& lf) == 0i32u)
+    assert (Simd.to_bitmask (~~~either) == ~~~(Simd.to_bitmask either))
+    let bits = Simd.to_bitmask either
+    if bits == 0i32u then -1 else Int.trailing_zeros bits
+
+// The first newline of 64 bytes in 16-byte chunks: the chunk's bits give the offset without a scalar tail.
+export def first_newline :: own i64 -> i64
+fn first_newline position =
+    let data = Array.init 64 (\index -> if index == position then 10ubyte else 65ubyte)
+    let newline: i8ux16 = Simd.splat 10ubyte
+    let mut offset = 0
+    let mut found = -1
+    while found < 0 && offset + 16 <= data.length do
+        let chunk: i8ux16 = Simd.load (ref data) offset
+        let bits = Simd.to_bitmask (Simd.eq chunk newline)
+        if bits != 0i32u then found = offset + Int.trailing_zeros bits
+        offset = offset + 16
+    found
+
+// F19: the range facts prove the vectors of these loops in range, so they have no checks.
+export def window_scan :: own i64 -> i64
+fn window_scan count =
+    let data = Array.init count (\index -> if index % 7 == 3 then 10ubyte else 65ubyte)
+    let newline: i8ux16 = Simd.splat 10ubyte
+    let mut index = 0
+    let mut found = 0
+    while index <= data.length - 64 do
+        let a: i8ux16 = Simd.load (ref data) index
+        let b: i8ux16 = Simd.load (ref data) (index + 16)
+        let c: i8ux16 = Simd.load (ref data) (index + 32)
+        let d: i8ux16 = Simd.load (ref data) (48 + index)
+        let ab = Int.count_ones (Simd.to_bitmask (Simd.eq a newline)) + Int.count_ones (Simd.to_bitmask (Simd.eq b newline))
+        let cd = Int.count_ones (Simd.to_bitmask (Simd.eq c newline)) + Int.count_ones (Simd.to_bitmask (Simd.eq d newline))
+        found = found + ab + cd
+        index = index + 64
+    while index < data.length do
+        if data[index] == 10ubyte then found = found + 1
+        index = index + 1
+    found
+
+export def window_store :: own i64 -> i64
+fn window_store count =
+    let mut values = Array.init count (\index -> index as i32)
+    let step: i32x4 = Simd.splat 100i32
+    let mut index = 0
+    while index <= values.length - 4 do
+        let lanes: i32x4 = Simd.load (ref values) index
+        Simd.store (ref mut values) index (lanes + step)
+        index = index + 4
+    let mut total = 0
+    for value in values do total = total + (value as i64)
+    total
+
+export def fixed_window :: own i64 -> i64
+fn fixed_window start =
+    let data = [1, 2, 3, 4, 5, 6, 7, 8]
+    if start >= 0 && start <= data.length - 4 then
+        let lanes: i64x4 = Simd.load (ref data) start
+        Simd.sum_lanes lanes
+    else
+        -1
+
+// `start + 4` wraps for a start near the maximum, so this load keeps its check.
+export def wrapped_window :: own i64 -> i64
+fn wrapped_window start =
+    let data = [1, 2, 3, 4, 5, 6, 7, 8]
+    if start >= 0 && start + 4 <= data.length then
+        let lanes: i64x4 = Simd.load (ref data) start
+        Simd.sum_lanes lanes
+    else
+        -1

@@ -302,6 +302,7 @@ impl Builtin {
         Self::SimdSelect,
         Self::SimdAll,
         Self::SimdAny,
+        Self::SimdToBitmask,
         Self::VecWithCapacity,
         Self::VecLength,
         Self::VecCapacity,
@@ -809,6 +810,7 @@ impl Builtin {
             Self::SimdSelect => "Simd.select",
             Self::SimdAll => "Simd.all",
             Self::SimdAny => "Simd.any",
+            Self::SimdToBitmask => "Simd.to_bitmask",
             Self::VecWithCapacity => "Vec.with_capacity",
             Self::VecLength => "Vec.length",
             Self::VecCapacity => "Vec.capacity",
@@ -1296,7 +1298,8 @@ impl Builtin {
             | Self::SimdGe
             | Self::SimdSelect
             | Self::SimdAll
-            | Self::SimdAny => {
+            | Self::SimdAny
+            | Self::SimdToBitmask => {
                 let count = match self {
                     Self::SimdOfLanes2 => Some(2),
                     Self::SimdOfLanes4 => Some(4),
@@ -1320,7 +1323,9 @@ impl Builtin {
                         Concrete(Type::I64),
                         a(),
                     ],
-                    Self::SimdSum | Self::SimdAll | Self::SimdAny => vec![a()],
+                    Self::SimdSum | Self::SimdAll | Self::SimdAny | Self::SimdToBitmask => {
+                        vec![a()]
+                    }
                     Self::SimdSelect => vec![mask(), a(), a()],
                     _ if count.is_some() => vec![lane(); usize::from(count.unwrap())],
                     _ => vec![a(), a()],
@@ -1328,6 +1333,7 @@ impl Builtin {
                 let result = match self {
                     Self::SimdExtract | Self::SimdSum => lane(),
                     Self::SimdAll | Self::SimdAny => Concrete(Type::Bool),
+                    Self::SimdToBitmask => Concrete(Type::Integer(32, false)),
                     Self::SimdStore => Concrete(Type::Unit),
                     Self::SimdEq
                     | Self::SimdNe
@@ -1338,7 +1344,7 @@ impl Builtin {
                     _ => a(),
                 };
                 let class = match self {
-                    Self::SimdAll | Self::SimdAny => "SimdMask",
+                    Self::SimdAll | Self::SimdAny | Self::SimdToBitmask => "SimdMask",
                     Self::SimdLoad
                     | Self::SimdStore
                     | Self::SimdSum

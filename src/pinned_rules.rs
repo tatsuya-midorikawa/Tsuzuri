@@ -304,6 +304,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::SimdSelect
         | Builtin::SimdAll
         | Builtin::SimdAny
+        | Builtin::SimdToBitmask
         | Builtin::VecWithCapacity
         | Builtin::VecLength
         | Builtin::VecCapacity

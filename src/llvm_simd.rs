@@ -495,6 +495,38 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("{opcode} {ty} {left}, {right}"))
     }
 
+    /// F19: `Simd.load slice offset` or `Simd.store slice offset vector` where the range facts prove
+    /// `0 <= offset` and `offset + lanes <= len(slice)`: the access of the builtin without its check.
+    /// The slice is a place (`RangeFacts::view_target`), so its value needs no cleanup.
+    pub(super) fn unchecked_simd_access(
+        &mut self,
+        builtin: Builtin,
+        vector: SimdType,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let temporary_base = self.temporaries.len();
+        let values: Vec<String> = arguments
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        let slice = self.ty(&arguments[0].ty);
+        let ty = self.ty(&Type::Simd(vector));
+        let scalar = self.ty(&vector.element());
+        let data = self.value(format!("extractvalue {slice} {}, 0", values[0]));
+        let pointer = self.value(format!(
+            "getelementptr inbounds {scalar}, ptr {data}, i64 {}",
+            values[1]
+        ));
+        let result = if builtin == Builtin::SimdLoad {
+            self.value(format!("load {ty}, ptr {pointer}, align 1"))
+        } else {
+            self.instruction(format!("store {ty} {}, ptr {pointer}, align 1", values[2]));
+            "0".to_owned()
+        };
+        self.temporaries.truncate(temporary_base);
+        result
+    }
+
     pub(super) fn simd_builtin(&mut self, instance: &BuiltinInstance) -> String {
         use Builtin::*;
         let Type::Simd(vector) = instance.types[0] else {
@@ -550,23 +582,60 @@ impl FunctionEmitter<'_, '_> {
                     "0".to_owned()
                 }
             }
-            SimdSum | SimdAll | SimdAny => {
+            SimdAll | SimdAny => {
+                // F19: one horizontal reduction (`umaxv`/`uminv`, `pmovmskb`, `v128.any_true`/`all_true`), which LLVM
+                // merges with a neighbouring reduction; an `extractelement` chain stayed a scalar chain.
+                let operation = if instance.builtin == SimdAll {
+                    "and"
+                } else {
+                    "or"
+                };
+                let name = format!("@llvm.vector.reduce.{operation}.v{lanes}i1");
+                self.intrinsics.insert(format!("declare i1 {name}({ty})"));
+                self.value(format!("call i1 {name}({ty} %arg0)"))
+            }
+            SimdToBitmask if lanes == 32 && self.globals.wasm_simd128 => {
+                // F19: LLVM 23 (and older) puts lanes 0..15 above lanes 16..31 when it turns this bitcast of a 256-bit
+                // compare into two `i8x16.bitmask`, and scalarizes it otherwise: each half takes its own `bitmask`.
+                let bytes = self.value(format!("sext {ty} %arg0 to <32 x i8>"));
+                let name = "@llvm.wasm.bitmask.v16i8";
+                self.intrinsics
+                    .insert(format!("declare i32 {name}(<16 x i8>)"));
+                let mut halves = [0, 16].map(|first| {
+                    let indices = (first..first + 16)
+                        .map(|index| format!("i32 {index}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let half = self.value(format!(
+                        "shufflevector <32 x i8> {bytes}, <32 x i8> poison, <16 x i32> <{indices}>"
+                    ));
+                    self.value(format!("call i32 {name}(<16 x i8> {half})"))
+                });
+                halves[1] = self.value(format!("shl i32 {}, 16", halves[1]));
+                self.value(format!("or i32 {}, {}", halves[0], halves[1]))
+            }
+            SimdToBitmask => {
+                // F19: lane i is bit i on every target, which are all little-endian; the bits above the lanes are 0.
+                let bits = self.value(format!("bitcast {ty} %arg0 to i{lanes}"));
+                if lanes == 32 {
+                    bits
+                } else {
+                    self.value(format!("zext i{lanes} {bits} to i32"))
+                }
+            }
+            SimdSum => {
                 let mut total = self.value(format!("extractelement {ty} %arg0, i32 0"));
-                if instance.builtin == SimdSum
-                    && vector.kind == SimdKind::Float
-                    && vector.bits == 16
-                {
+                if vector.kind == SimdKind::Float && vector.bits == 16 {
                     for index in 1..lanes {
                         let next = self.value(format!("extractelement {ty} %arg0, i32 {index}"));
                         total = self.f16_scalar_add(&total, &next);
                     }
                     return total;
                 }
-                let opcode = match instance.builtin {
-                    SimdAll => "and",
-                    SimdAny => "or",
-                    _ if vector.kind == SimdKind::Float => "fadd",
-                    _ => "add",
+                let opcode = if vector.kind == SimdKind::Float {
+                    "fadd"
+                } else {
+                    "add"
                 };
                 for index in 1..lanes {
                     let next = self.value(format!("extractelement {ty} %arg0, i32 {index}"));

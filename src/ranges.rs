@@ -30,6 +30,17 @@ struct Target {
     fields: Vec<usize>,
 }
 
+/// `0 <= base` and `base + slack <= len(array)`, from a condition (F19): the vector of `lanes`
+/// lanes at `base + c` is in range when `c + lanes <= slack`. A window of a counter dies at the
+/// counter's next assignment, and at the start of a loop (`live`).
+#[derive(Clone, Debug)]
+struct Window {
+    base: usize,
+    array: Target,
+    slack: u64,
+    live: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RangeFacts {
     /// Loop local -> array; the local lies in `[0, len(array) - 1]` (R1, R2).
@@ -56,8 +67,16 @@ pub(crate) struct RangeFacts {
     min_lengths: Vec<(Target, u64)>,
     /// The index expressions, by address, that the walk of `flow` proves in range (PR10). It
     /// walks the body that the facts are asked about, so the emitter, the effect summary and the
-    /// knowledge graph find the same expressions here.
+    /// knowledge graph find the same expressions here. The offset arguments of the `Simd.load` and
+    /// `Simd.store` calls that it proves in range are here too (F19).
     proven: BTreeSet<usize>,
+    /// The windows of the enclosing conditions and earlier `assert`s, innermost last (F19).
+    windows: Vec<Window>,
+    /// The `let mut` integer locals that start at a literal `>= 0` and change only by `i = i + c`
+    /// with a literal `c >= 0`, and that nothing borrows mutably (F19). The walk of `flow` proves
+    /// that each `i = i + c` runs inside a window of `i` with `slack >= c`, so that `i` stays in
+    /// `[0, len]`; a counter for which it cannot loses every proof that it took part in.
+    counters: BTreeSet<usize>,
     /// The values of immutable integer locals: loop counters, `let` values and what the enclosing
     /// `if` conditions prove (PR02). A local without an entry can have any value of its type.
     values: BTreeMap<usize, Interval>,
@@ -73,6 +92,7 @@ pub(crate) struct Entered {
     guards: usize,
     narrowed: usize,
     lengths: usize,
+    windows: usize,
 }
 
 /// The facts of `function`. The integer intervals (PR02) are tracked only when `intervals` is set,
@@ -118,6 +138,27 @@ impl RangeFacts {
     /// Whether `array[index]` is provably within the array's length.
     pub(crate) fn index_in_bounds(&self, array: &TypedExpr, index: &TypedExpr) -> bool {
         self.proven.contains(&address(index)) || self.local_proof(array, index)
+    }
+
+    /// Whether the `Simd.load` or `Simd.store` call whose offset argument is `offset` reads or
+    /// writes only elements of its slice (F19): `0 <= offset` and `offset + lanes <= len`.
+    pub(crate) fn simd_access_in_bounds(&self, offset: &TypedExpr) -> bool {
+        self.proven.contains(&address(offset))
+    }
+
+    /// The array that the slice argument of `Simd.load`/`Simd.store` lends whole, when its length
+    /// cannot change here: a shared borrow of an array, a reference or an exclusive slice local, or
+    /// the whole exclusive slice that `ref mut xs` makes of one (F19).
+    fn view_target(&self, argument: &TypedExpr) -> Option<Target> {
+        let place = match &argument.kind {
+            TypedExprKind::Slice {
+                value,
+                start: None,
+                end: None,
+            } => value.as_ref(),
+            _ => argument,
+        };
+        target(place).filter(|target| self.length_stable(target))
     }
 
     /// What the loop, literal and guard facts prove of `array[index]` here, where the index is
@@ -195,6 +236,7 @@ impl RangeFacts {
         let mut non_negative = BTreeSet::new();
         let mut below = Vec::new();
         let mut bounds = Vec::new();
+        let mut windows = Vec::new();
         let mut terms = vec![condition];
         while let Some(term) = terms.pop() {
             let TypedExprKind::Binary(operator, left, right) = &term.kind else {
@@ -208,6 +250,18 @@ impl RangeFacts {
             non_negative.extend(lower_term(*operator, left, right));
             below.extend(upper_term(module, *operator, left, right));
             bounds.extend(length_term(module, *operator, left, right));
+            windows.extend(window_term(module, *operator, left, right));
+        }
+        // F19: `b + k` must not wrap, which the interval of `b` before this condition shows.
+        let mut unwrapped = Vec::with_capacity(windows.len());
+        for (base, expression, array, slack, sum) in windows {
+            if !sum
+                || self.interval(module, expression).is_some_and(|values| {
+                    values.low >= 0 && values.high + i128::from(slack) <= i128::from(i64::MAX)
+                })
+            {
+                unwrapped.push((base, array, slack));
+            }
         }
         // The intervals first: an index that an earlier `assert` or this condition proves not
         // negative needs no `i >= 0` of its own (PR10).
@@ -236,10 +290,28 @@ impl RangeFacts {
                 self.min_lengths.push((array, least));
             }
         }
+        let open = self.windows.len();
+        for (base, array, slack) in unwrapped {
+            // A fixed local keeps its value; a counter keeps the window until it changes, and is
+            // not negative while the walk of `flow` finds every change of it in a window.
+            let counter = self.counters.contains(&base);
+            let positive = counter
+                || non_negative.contains(&base)
+                || self.values.get(&base).is_some_and(|values| values.low >= 0);
+            if positive && (counter || self.fixed.contains(&base)) && self.length_stable(&array) {
+                self.windows.push(Window {
+                    base,
+                    array,
+                    slack,
+                    live: true,
+                });
+            }
+        }
         Entered {
             guards: self.guards.len() - before,
             narrowed,
             lengths: self.min_lengths.len() - lengths,
+            windows: self.windows.len() - open,
         }
     }
 
@@ -281,6 +353,7 @@ impl RangeFacts {
             guards: self.guards.len() - before,
             narrowed: 0,
             lengths: 0,
+            windows: 0,
         }
     }
 
@@ -289,6 +362,7 @@ impl RangeFacts {
         self.restore(self.undo.len() - entered.narrowed);
         self.min_lengths
             .truncate(self.min_lengths.len() - entered.lengths);
+        self.windows.truncate(self.windows.len() - entered.windows);
     }
 }
 
@@ -326,8 +400,13 @@ struct Scan {
     replaced: BTreeMap<usize, Vec<Vec<usize>>>,
     loops: Vec<(usize, Loop)>,
     literals: Vec<(usize, u64)>,
-    /// Whether the function indexes an array, the only case where `flow` can prove anything.
+    /// Whether the function indexes an array or calls `Simd.load`/`Simd.store`, the only cases
+    /// where `flow` can prove anything.
     indexes: bool,
+    /// The `let mut` `i64` locals bound to a literal `>= 0`, and those of them that something
+    /// other than `i = i + c` assigns or that a mutable borrow lends (F19).
+    counter_starts: BTreeSet<usize>,
+    counter_breaks: BTreeSet<usize>,
 }
 
 impl Scan {
@@ -383,15 +462,30 @@ impl Scan {
 
     fn visit(&mut self, module: &CheckedModule, expression: &TypedExpr) {
         match &expression.kind {
-            TypedExprKind::Assign(target, _) | TypedExprKind::Borrow(target, true) => {
+            TypedExprKind::Assign(target, value) => {
                 self.mutate(target);
+                if let TypedExprKind::Local(id) = target.kind
+                    && increment(id, value).is_none()
+                {
+                    self.counter_breaks.insert(id);
+                }
+            }
+            TypedExprKind::Borrow(target, true) => {
+                self.mutate(target);
+                self.break_counter(target);
             }
             TypedExprKind::BorrowOperand(target)
                 if matches!(expression.ty, Type::Reference(_, true)) =>
             {
                 self.mutate(target);
+                self.break_counter(target);
             }
             TypedExprKind::Index(array, _) if matches!(array.ty, Type::Array(_)) => {
+                self.indexes = true;
+            }
+            TypedExprKind::Call(callee, arguments)
+                if simd_access(module, callee, arguments.len()).is_some() =>
+            {
                 self.indexes = true;
             }
             TypedExprKind::Block { bindings, .. } => {
@@ -399,6 +493,9 @@ impl Scan {
                     self.declare_local(local);
                     if let Some(length) = literal_length(value) {
                         self.literals.push((local.id, length));
+                    }
+                    if local.mutable && local.ty == Type::I64 && offset_literal(value).is_some() {
+                        self.counter_starts.insert(local.id);
                     }
                 }
             }
@@ -442,7 +539,20 @@ impl Scan {
         }
     }
 
+    /// A counter that a mutable borrow lends can change where the walk does not see it.
+    fn break_counter(&mut self, target: &TypedExpr) {
+        if let TypedExprKind::Local(id) = target.kind {
+            self.counter_breaks.insert(id);
+        }
+    }
+
     fn finish(self, intervals: bool) -> RangeFacts {
+        let counters = self
+            .counter_starts
+            .iter()
+            .filter(|id| !self.counter_breaks.contains(id) && !self.duplicated.contains(id))
+            .copied()
+            .collect();
         let stable: BTreeSet<usize> = self
             .declared
             .into_iter()
@@ -452,6 +562,7 @@ impl Scan {
         let mut facts = RangeFacts {
             stable,
             replaced: self.replaced,
+            counters,
             fixed,
             steps: if intervals { intervals::STEP_BUDGET } else { 0 },
             ..RangeFacts::default()
@@ -699,6 +810,104 @@ fn length_term<'a>(
         _ => return None,
     };
     Some((length_root(module, length)?, strict, other))
+}
+
+/// `b <= len(v)`, `b <= len(v) - k`, `k <= len(v) - b` and `b + k <= len(v)`, with `<` for a slack
+/// of `k + 1` (or 1), and their mirrors (F19): the local `b` and its expression, the array, the slack, and whether the
+/// bound is the sum `b + k`, which may wrap. For `b >= 0`, `len(v) - k` and `len(v) - b` cannot
+/// wrap, as `len(v) >= 0` and `k` is a literal `>= 0`.
+fn window_term<'a>(
+    module: &CheckedModule,
+    operator: BinaryOp,
+    left: &'a TypedExpr,
+    right: &'a TypedExpr,
+) -> Option<(usize, &'a TypedExpr, Target, u64, bool)> {
+    let (small, large, strict) = match operator {
+        BinaryOp::LessEqual => (left, right, false),
+        BinaryOp::Less => (left, right, true),
+        BinaryOp::GreaterEqual => (right, left, false),
+        BinaryOp::Greater => (right, left, true),
+        _ => return None,
+    };
+    let slack = |k: u64| k.checked_add(u64::from(strict));
+    // `b < len(v)` bounds the step `b = b + 1` of a scalar tail loop.
+    if let (Some(base), Some(array)) = (index_local(small), length_root(module, large)) {
+        return Some((base, small, array, u64::from(strict), false));
+    }
+    if let TypedExprKind::Binary(BinaryOp::Subtract, length, subtrahend) = &large.kind {
+        let array = length_root(module, length)?;
+        if let (Some(base), Some(k)) = (index_local(small), offset_literal(subtrahend)) {
+            return Some((base, small, array, slack(k)?, false));
+        }
+        let (Some(base), Some(k)) = (index_local(subtrahend), offset_literal(small)) else {
+            return None;
+        };
+        return Some((base, subtrahend, array, slack(k)?, false));
+    }
+    let TypedExprKind::Binary(BinaryOp::Add, first, second) = &small.kind else {
+        return None;
+    };
+    let array = length_root(module, large)?;
+    let (base, k) = match offset_literal(second) {
+        Some(k) => (first.as_ref(), k),
+        None => (second.as_ref(), offset_literal(first)?),
+    };
+    Some((index_local(base)?, base, array, slack(k)?, true))
+}
+
+/// An `i64` literal `>= 0`.
+fn offset_literal(expression: &TypedExpr) -> Option<u64> {
+    match expression.kind {
+        TypedExprKind::Int(value) if expression.ty == Type::I64 && value < SIGNED_LIMIT => {
+            u64::try_from(value).ok()
+        }
+        _ => None,
+    }
+}
+
+/// `i + c` or `c + i` with an `i64` literal `c >= 0`: `c` (F19).
+fn increment(local: usize, value: &TypedExpr) -> Option<u64> {
+    let TypedExprKind::Binary(BinaryOp::Add, first, second) = &value.kind else {
+        return None;
+    };
+    match (&first.kind, &second.kind) {
+        (TypedExprKind::Local(id), _) if *id == local => offset_literal(second),
+        (_, TypedExprKind::Local(id)) if *id == local => offset_literal(first),
+        _ => None,
+    }
+}
+
+/// The built-in and the vector type of a full call of `Simd.load` (2 arguments) or `Simd.store`
+/// (3), directly or through its generated `$builtin` wrapper (F19).
+pub(crate) fn simd_access(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    count: usize,
+) -> Option<(Builtin, crate::simd::SimdType)> {
+    let instance = match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance,
+        TypedExprKind::Function(FunctionRef::User(id))
+            if module.functions.get(*id)?.module == "$builtin" =>
+        {
+            let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind else {
+                return None;
+            };
+            let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
+                return None;
+            };
+            instance
+        }
+        _ => return None,
+    };
+    let arity = match instance.builtin {
+        Builtin::SimdLoad => 2,
+        Builtin::SimdStore => 3,
+        _ => return None,
+    };
+    match instance.types.first() {
+        Some(Type::Simd(vector)) if count == arity => Some((instance.builtin, *vector)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

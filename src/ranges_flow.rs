@@ -12,6 +12,13 @@
 //! - `e` is bounded by an immutable local `m` that a guard proves `0 <= m < len(a)`: `m` itself, a
 //!   `let` copy of it, a cast of it to 64 bits or more, or `x & e'` with `e'` bounded so (a mask
 //!   with the sign bit clear keeps any `x` in `[0, e']`).
+//!
+//! The vector of `L` lanes that `Simd.load s e` reads (or `Simd.store s e v` writes) is in range
+//! (F19) when the interval of `e` lies in `[0, n - L]` for a length `n` that `s` has at least, or
+//! when `e` is `b` or `b + c` and a window of a condition proves `0 <= b` and `b + k <= len(s)`
+//! with `c + L <= k`. The base `b` is an immutable local, or a counter (`RangeFacts::counters`)
+//! whose window lasts until its next assignment or the start of a loop; each `b = b + c` must run
+//! inside a window of `b` with `k >= c`, or no proof keeps that counter.
 
 use super::*;
 
@@ -31,6 +38,11 @@ enum Step<'a> {
     Close,
     /// The body of this `for` range loop begins.
     Counter(&'a TypedExpr),
+    /// A loop begins: what changes in its body may have changed before the code that it repeats,
+    /// so the windows of counters end (F19).
+    Loop,
+    /// The counter has been assigned `counter + c` (F19).
+    Assigned(usize, u64),
 }
 
 /// How many guards, length bounds and narrowings were there when a block began.
@@ -38,6 +50,7 @@ struct Mark {
     guards: usize,
     lengths: usize,
     narrowed: usize,
+    windows: usize,
 }
 
 struct Walk<'a, 'f> {
@@ -47,6 +60,11 @@ struct Walk<'a, 'f> {
     definitions: BTreeMap<usize, &'a TypedExpr>,
     entered: Vec<Entered>,
     marks: Vec<Mark>,
+    /// The offsets of the `Simd.load`/`Simd.store` calls proved in range, with the counter that
+    /// the proof assumes (F19).
+    accesses: Vec<(usize, Option<usize>)>,
+    /// The counters assigned outside a window that bounds the step.
+    broken: BTreeSet<usize>,
 }
 
 /// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
@@ -58,8 +76,20 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
         definitions: BTreeMap::new(),
         entered: Vec::new(),
         marks: Vec::new(),
+        accesses: Vec::new(),
+        broken: BTreeSet::new(),
     };
     walk.run(body);
+    let Walk {
+        accesses, broken, ..
+    } = walk;
+    facts.proven.extend(
+        accesses
+            .into_iter()
+            .filter(|(_, counter)| counter.is_none_or(|counter| !broken.contains(&counter)))
+            .map(|(offset, _)| offset),
+    );
+    facts.windows.clear();
     facts.values.clear();
     facts.undo.clear();
     facts.steps = steps;
@@ -83,13 +113,35 @@ impl<'a> Walk<'a, '_> {
                     guards: self.facts.guards.len(),
                     lengths: self.facts.min_lengths.len(),
                     narrowed: self.facts.undo.len(),
+                    windows: self.facts.windows.len(),
                 }),
                 Step::Bind(local, value) => self.bind(local, value),
                 Step::Close => {
                     let mark = self.marks.pop().expect("a block was opened");
                     self.facts.guards.truncate(mark.guards);
                     self.facts.min_lengths.truncate(mark.lengths);
+                    self.facts.windows.truncate(mark.windows);
                     self.facts.restore(mark.narrowed);
+                }
+                Step::Loop => {
+                    for window in &mut self.facts.windows {
+                        if self.facts.counters.contains(&window.base) {
+                            window.live = false;
+                        }
+                    }
+                }
+                Step::Assigned(counter, step) => {
+                    let bounded = self.facts.windows.iter().any(|window| {
+                        window.live && window.base == counter && window.slack >= step
+                    });
+                    if !bounded {
+                        self.broken.insert(counter);
+                    }
+                    for window in &mut self.facts.windows {
+                        if window.base == counter {
+                            window.live = false;
+                        }
+                    }
                 }
                 Step::Counter(expression) => {
                     if let TypedExprKind::ForRange {
@@ -153,14 +205,92 @@ impl<'a> Walk<'a, '_> {
             } => {
                 stack.push(Step::Visit(body));
                 stack.push(Step::Counter(expression));
+                stack.push(Step::Loop);
                 stack.push(Step::Visit(finish));
                 stack.push(Step::Visit(step));
                 stack.push(Step::Visit(start));
+            }
+            // The body runs where the condition held, which it evaluates again before each turn
+            // (F19).
+            TypedExprKind::While { condition, body } => {
+                stack.push(Step::Leave);
+                stack.push(Step::Visit(body));
+                stack.push(Step::Enter(condition));
+                stack.push(Step::Visit(condition));
+                stack.push(Step::Loop);
+            }
+            TypedExprKind::ForEach { source, body, .. } => {
+                stack.push(Step::Visit(body));
+                stack.push(Step::Loop);
+                stack.push(Step::Visit(source));
+            }
+            TypedExprKind::Assign(target, value) => {
+                if let TypedExprKind::Local(id) = target.kind
+                    && self.facts.counters.contains(&id)
+                    && let Some(step) = increment(id, value)
+                {
+                    stack.push(Step::Assigned(id, step));
+                }
+                stack.push(Step::Visit(value));
+                stack.push(Step::Visit(target));
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                if let Some((_, vector)) = simd_access(self.module, callee, arguments.len())
+                    && let Some(counter) = self.simd_proof(&arguments[0], &arguments[1], vector)
+                {
+                    self.accesses.push((address(&arguments[1]), counter));
+                }
+                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
             // A lambda's body is a function of its own, with facts of its own.
             TypedExprKind::Lambda { .. } => {}
             _ => stack.extend(expression.children().into_iter().rev().map(Step::Visit)),
         }
+    }
+
+    /// Whether the vector at `offset` of the slice `array` lies in it, and the counter that the
+    /// proof assumes (F19); `None` when it is not proved.
+    fn simd_proof(
+        &mut self,
+        array: &TypedExpr,
+        offset: &TypedExpr,
+        vector: crate::simd::SimdType,
+    ) -> Option<Option<usize>> {
+        let target = self.facts.view_target(array)?;
+        let lanes = u64::from(vector.lanes());
+        let length = self.facts.min_length(&target);
+        if length >= lanes
+            && self
+                .facts
+                .interval(self.module, offset)
+                .is_some_and(|values| values.low >= 0 && values.high <= i128::from(length - lanes))
+        {
+            return Some(None);
+        }
+        let (base, start) = match &offset.kind {
+            TypedExprKind::Local(id) if offset.ty == Type::I64 => (*id, 0),
+            _ => {
+                let TypedExprKind::Binary(BinaryOp::Add, first, second) = &offset.kind else {
+                    return None;
+                };
+                match (&first.kind, &second.kind) {
+                    (TypedExprKind::Local(id), _) => (*id, offset_literal(second)?),
+                    (_, TypedExprKind::Local(id)) => (*id, offset_literal(first)?),
+                    _ => return None,
+                }
+            }
+        };
+        let needed = start.checked_add(lanes)?;
+        self.facts
+            .windows
+            .iter()
+            .any(|window| {
+                window.live
+                    && window.base == base
+                    && window.array == target
+                    && window.slack >= needed
+            })
+            .then(|| self.facts.counters.contains(&base).then_some(base))
     }
 
     fn bind(&mut self, local: &'a Local, value: &'a TypedExpr) {

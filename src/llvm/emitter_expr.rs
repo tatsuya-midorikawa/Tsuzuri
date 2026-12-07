@@ -2938,6 +2938,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             {
                 return value;
             }
+            // F19: a `Simd.load`/`Simd.store` that the range facts prove in range has no check.
+            if let Some((builtin, vector)) =
+                crate::ranges::simd_access(self.module, callee, arguments.len())
+                && self.ranges.simd_access_in_bounds(&arguments[1])
+            {
+                let value = self.unchecked_simd_access(builtin, vector, arguments);
+                self.cover_call(id);
+                return value;
+            }
         }
         if !matches!(callee.kind, TypedExprKind::Function(_)) {
             if let Some(target) =
