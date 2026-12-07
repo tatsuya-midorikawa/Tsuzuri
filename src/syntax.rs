@@ -2315,6 +2315,8 @@ pub enum MatchOrigin {
     LetDestructuring,
     /// A conditional `if let <pattern> = ...` / `elif let <pattern> = ...` binding (NS06).
     IfLet,
+    /// A shorthand match lambda `\match | pattern -> ...` (B16).
+    MatchLambda,
     /// A compiler-synthesized match (`for` channel/seq step or `select` arm dispatch).
     Internal,
 }
@@ -2332,7 +2334,11 @@ impl MatchOrigin {
             Self::ComputationDestructuring => Some("a computation binding"),
             Self::ForDestructuring => Some("a 'for' binding"),
             Self::LetDestructuring => Some("a 'let' binding"),
-            Self::Explicit | Self::FunctionGuard | Self::IfLet | Self::Internal => None,
+            Self::Explicit
+            | Self::FunctionGuard
+            | Self::IfLet
+            | Self::MatchLambda
+            | Self::Internal => None,
         }
     }
 }

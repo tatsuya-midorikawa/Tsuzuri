@@ -367,6 +367,7 @@ unit_enum!(MatchOrigin {
     LetDestructuring,
     Internal,
     IfLet,
+    MatchLambda,
 });
 unit_enum!(Notation { Symbol, Keyword });
 unit_enum!(FormatAlign {
@@ -3508,6 +3509,11 @@ mod tests {
                 arms: Vec::new(),
                 origin: MatchOrigin::IfLet,
             }),
+            made(ExprKind::Match {
+                value: Box::new(body.clone()),
+                arms: Vec::new(),
+                origin: MatchOrigin::MatchLambda,
+            }),
             made(ExprKind::FromEnd(Box::new(body.clone()))),
             made(ExprKind::MultiIndex {
                 value: Box::new(body.clone()),
@@ -3557,7 +3563,7 @@ mod tests {
             ("ContractKind", 2),
             ("UnaryOp", 4),
             ("BinaryOp", 21),
-            ("MatchOrigin", 8),
+            ("MatchOrigin", 9),
             ("Notation", 2),
             ("FormatAlign", 3),
             ("FormatKind", 6),
