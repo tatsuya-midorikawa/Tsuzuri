@@ -422,6 +422,16 @@ impl Builtin {
         Self::BoolUnlikely,
         Self::Ignore,
         Self::ArenaNextId,
+        Self::BumpArenaNew,
+        Self::BumpArenaDrop,
+        Self::BumpArenaReset,
+        Self::BumpArenaAllocatedBytes,
+        Self::BumpArenaCapacity,
+        Self::BumpArenaAllocBytes,
+        Self::BumpArenaCopySlice,
+        Self::BumpArenaInitSlice,
+        Self::BumpArenaFillSlice,
+        Self::BumpArenaAlloc,
         Self::BenchNow,
         Self::BenchConsume,
         Self::AllocCounter,
@@ -950,6 +960,16 @@ impl Builtin {
             Self::BoolUnlikely => "Bool.unlikely",
             Self::Ignore => "ignore",
             Self::ArenaNextId => "Arena.__next_id",
+            Self::BumpArenaNew => "BumpArena.__new",
+            Self::BumpArenaDrop => "BumpArena.__drop",
+            Self::BumpArenaReset => "BumpArena.__reset",
+            Self::BumpArenaAllocatedBytes => "BumpArena.__allocated_bytes",
+            Self::BumpArenaCapacity => "BumpArena.__capacity",
+            Self::BumpArenaAllocBytes => "BumpArena.__alloc_bytes",
+            Self::BumpArenaCopySlice => "BumpArena.__copy_slice",
+            Self::BumpArenaInitSlice => "BumpArena.__init_slice",
+            Self::BumpArenaFillSlice => "BumpArena.__fill_slice",
+            Self::BumpArenaAlloc => "BumpArena.__alloc",
             Self::RoutineScope => "Routine.scope",
             Self::AtomicCreate => "Atomic.create",
             Self::AtomicLoad => "Atomic.load",
@@ -2688,6 +2708,60 @@ impl Builtin {
                 (vec![a()], Concrete(Type::Unit), Vec::new())
             }
             Self::ArenaNextId | Self::BenchNow => (Vec::new(), Concrete(Type::I64), Vec::new()),
+            Self::BumpArenaNew => (vec![Concrete(Type::I64)], Concrete(Type::I64), Vec::new()),
+            Self::BumpArenaDrop => (vec![Concrete(Type::I64)], Concrete(Type::Unit), Vec::new()),
+            Self::BumpArenaReset
+            | Self::BumpArenaAllocatedBytes
+            | Self::BumpArenaCapacity
+            | Self::BumpArenaAllocBytes
+            | Self::BumpArenaCopySlice
+            | Self::BumpArenaInitSlice
+            | Self::BumpArenaFillSlice
+            | Self::BumpArenaAlloc => {
+                let arena = || BuiltinType::Std {
+                    module: "BumpArena",
+                    name: "BumpArena",
+                    args: Vec::new(),
+                };
+                let shared = || Reference(Box::new(arena()), false);
+                let exclusive = || Reference(Box::new(arena()), true);
+                let slice = || Reference(Box::new(Array(Box::new(a()))), false);
+                let copy = vec![BuiltinConstraint {
+                    class: "Copy",
+                    ty: a(),
+                }];
+                match self {
+                    Self::BumpArenaReset => (vec![exclusive()], Concrete(Type::Unit), Vec::new()),
+                    Self::BumpArenaAllocatedBytes | Self::BumpArenaCapacity => {
+                        (vec![shared()], Concrete(Type::I64), Vec::new())
+                    }
+                    Self::BumpArenaAllocBytes => (
+                        vec![Concrete(Type::I64), shared()],
+                        Reference(
+                            Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
+                            false,
+                        ),
+                        Vec::new(),
+                    ),
+                    Self::BumpArenaCopySlice => (vec![slice(), shared()], slice(), copy),
+                    Self::BumpArenaInitSlice => (
+                        vec![
+                            Concrete(Type::I64),
+                            BuiltinType::Function(vec![Concrete(Type::I64)], Box::new(a())),
+                            shared(),
+                        ],
+                        slice(),
+                        copy,
+                    ),
+                    Self::BumpArenaFillSlice => {
+                        (vec![Concrete(Type::I64), a(), shared()], slice(), copy)
+                    }
+                    Self::BumpArenaAlloc => {
+                        (vec![a(), shared()], Reference(Box::new(a()), false), copy)
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Self::AllocCounter => (vec![Concrete(Type::I64)], Concrete(Type::I64), Vec::new()),
             Self::GenSeed => (Vec::new(), Concrete(Type::Integer(64, false)), Vec::new()),
             Self::GpuOpen => (
@@ -3171,6 +3245,32 @@ impl Builtin {
             Self::RcPtrEq | Self::ArcPtrEq => SharedOperation::PtrEq,
             _ => unreachable!("not a shared pointer builtin"),
         }
+    }
+
+    pub(crate) fn is_bump_arena(self) -> bool {
+        matches!(
+            self,
+            Self::BumpArenaNew
+                | Self::BumpArenaDrop
+                | Self::BumpArenaReset
+                | Self::BumpArenaAllocatedBytes
+                | Self::BumpArenaCapacity
+                | Self::BumpArenaAllocBytes
+                | Self::BumpArenaCopySlice
+                | Self::BumpArenaInitSlice
+                | Self::BumpArenaFillSlice
+                | Self::BumpArenaAlloc
+        )
+    }
+
+    pub(crate) fn requires_flat_bump_element(self) -> bool {
+        matches!(
+            self,
+            Self::BumpArenaCopySlice
+                | Self::BumpArenaInitSlice
+                | Self::BumpArenaFillSlice
+                | Self::BumpArenaAlloc
+        )
     }
 
     pub(crate) fn is_parallel(self) -> bool {

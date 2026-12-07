@@ -69,6 +69,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("Bench", Exempt(HARNESS)),
     ("BigInt", subject(&["BigInt"])),
     ("Blas", subject(&["Tensor.View"])),
+    ("BumpArena", subject(&["BumpArena"])),
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),

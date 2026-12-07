@@ -976,6 +976,17 @@ impl Specializer<'_> {
         for ty in &types {
             require_concrete(ty, span)?;
         }
+        let template = &self.templates[id];
+        if template.origin.module == ModuleOrigin::Std
+            && template.module == "BumpArena"
+            && matches!(
+                template.name.as_str(),
+                "copy_slice" | "init_slice" | "fill_slice" | "alloc"
+            )
+            && let Some(elem) = types.first()
+        {
+            validate_bump_arena_element(elem, &self.types, span)?;
+        }
         let key = (id, types);
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
@@ -1798,6 +1809,37 @@ pub(crate) fn builtin_instance_by_type(class: &str, ty: &Type) -> Option<bool> {
         }
         _ => return None,
     })
+}
+
+/// C17: `BumpArena` resets and drops in O(1) without running per-element destructors and binds
+/// returned slice lifetimes only to the arena (`{r}`), so elements must be flat `Copy` values
+/// without `Drop` or borrows.
+fn validate_bump_arena_element(
+    elem: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    if elem.contains_error() {
+        return Ok(());
+    }
+    if elem.is_copy(types) && !elem.needs_drop(types) && !elem.carries_loans(types) {
+        return Ok(());
+    }
+    let reason = if elem.carries_loans(types) {
+        "holds borrows"
+    } else if elem.needs_drop(types) {
+        "owns heap storage or requires Drop"
+    } else {
+        "is not Copy"
+    };
+    Err(Diagnostic::of(
+        DiagnosticKind::NoInstance,
+        format!(
+            "BumpArena elements must be flat Copy values without Drop or borrows; {} {reason}",
+            elem.display(types)
+        ),
+        span,
+    ))
 }
 
 trait SpecializeSink {
@@ -2930,6 +2972,14 @@ fn lower_node_with_sink(
         Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::DynOf => {
             let instance = instance.clone();
             sink.dyn_of(&instance, expression.span)?;
+            None
+        }
+        Function(FunctionRef::Builtin(instance))
+            if instance.builtin.requires_flat_bump_element() =>
+        {
+            if let Some(elem) = instance.types.first() {
+                validate_bump_arena_element(elem, sink.types(), expression.span)?;
+            }
             None
         }
         GenericInteger(value, negative) => Some(

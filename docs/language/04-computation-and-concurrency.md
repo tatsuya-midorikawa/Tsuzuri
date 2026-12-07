@@ -318,7 +318,7 @@ Copy 型の配列や関数値を捕捉するときは、既存の所有権規則
 - 子どものトラップは、ほかの tzroutine のトラップと同じくプロセス全体の失敗です。
 
 `Sync` は、複数の tzroutine やスレッドが同じ値の共有借用を同時に使ってよいことを表す組み込みの印（メソッドなし）です。共有借用から値を書き換えられる型は、`Atomic<T>` と `Mutex<T>`（と [同期の型（TZ06）](#同期の型tz06)）です（[Atomic / Mutex](#atomic--mutex)）。
-`Arc<T>` は `T` が `Sync` のとき `Sync` で、`T` が `Send` かつ `Sync` のとき `Send` です。`Rc`、`copy` でない extern ハンドル、排他参照、`Seq`、GPU のハンドル、`Copy` でない `dyn`、`Owned.Function` は `Sync` ではありません。
+`Arc<T>` は `T` が `Sync` のとき `Sync` で、`T` が `Send` かつ `Sync` のとき `Send` です。`Rc`、`copy` でない extern ハンドル、排他参照、`Seq`、GPU のハンドル、`Copy` でない `dyn`、`Owned.Function`、`BumpArena` は `Sync` ではありません。
 `Atomic` と `Mutex` は、関数値に捕捉できません（`E1005`）。関数値は複製されることがあり、複製した `Atomic` や `Mutex` は別のセルになるためです。共有借用 `ref cell` を捕捉するか、`Arc` に入れるか、引数で渡します。
 
 ### 実行バックエンドと失敗
