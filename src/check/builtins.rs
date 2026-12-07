@@ -382,6 +382,18 @@ impl Builtin {
         Self::IntCheckedLcm,
         Self::IntDivFloor,
         Self::IntRemFloor,
+        Self::BytesLoadU16Le,
+        Self::BytesLoadU16Be,
+        Self::BytesLoadU32Le,
+        Self::BytesLoadU32Be,
+        Self::BytesLoadU64Le,
+        Self::BytesLoadU64Be,
+        Self::BytesStoreU16Le,
+        Self::BytesStoreU16Be,
+        Self::BytesStoreU32Le,
+        Self::BytesStoreU32Be,
+        Self::BytesStoreU64Le,
+        Self::BytesStoreU64Be,
         Self::OwnedDrop,
         Self::OwnedFunction,
         Self::OwnedCall,
@@ -876,6 +888,18 @@ impl Builtin {
             Self::IntCheckedLcm => "Int.checked_lcm",
             Self::IntDivFloor => "Int.div_floor",
             Self::IntRemFloor => "Int.rem_floor",
+            Self::BytesLoadU16Le => "Bytes.load_u16_le",
+            Self::BytesLoadU16Be => "Bytes.load_u16_be",
+            Self::BytesLoadU32Le => "Bytes.load_u32_le",
+            Self::BytesLoadU32Be => "Bytes.load_u32_be",
+            Self::BytesLoadU64Le => "Bytes.load_u64_le",
+            Self::BytesLoadU64Be => "Bytes.load_u64_be",
+            Self::BytesStoreU16Le => "Bytes.store_u16_le",
+            Self::BytesStoreU16Be => "Bytes.store_u16_be",
+            Self::BytesStoreU32Le => "Bytes.store_u32_le",
+            Self::BytesStoreU32Be => "Bytes.store_u32_be",
+            Self::BytesStoreU64Le => "Bytes.store_u64_le",
+            Self::BytesStoreU64Be => "Bytes.store_u64_be",
             Self::OwnedDrop => "Owned.drop",
             Self::OwnedFunction => "Owned.function",
             Self::OwnedCall => "Owned.call",
@@ -2146,6 +2170,43 @@ impl Builtin {
                     vec![BuiltinConstraint { class, ty: a() }],
                 )
             }
+            // D18: the bytes come last; a store writes into an exclusive slice, like `Array.write`.
+            Self::BytesLoadU16Le
+            | Self::BytesLoadU16Be
+            | Self::BytesLoadU32Le
+            | Self::BytesLoadU32Be
+            | Self::BytesLoadU64Le
+            | Self::BytesLoadU64Be
+            | Self::BytesStoreU16Le
+            | Self::BytesStoreU16Be
+            | Self::BytesStoreU32Le
+            | Self::BytesStoreU32Be
+            | Self::BytesStoreU64Le
+            | Self::BytesStoreU64Be => {
+                let (bits, _, store) = self.bytes_word().expect("a Bytes word builtin");
+                let byte = || Box::new(Concrete(Type::Integer(8, false)));
+                let word = Concrete(Type::Integer(bits, false));
+                if store {
+                    (
+                        vec![
+                            Concrete(Type::I64),
+                            word,
+                            Reference(Box::new(BuiltinType::ArrayView(byte())), true),
+                        ],
+                        Concrete(Type::Unit),
+                        Vec::new(),
+                    )
+                } else {
+                    (
+                        vec![
+                            Concrete(Type::I64),
+                            Reference(Box::new(Array(byte())), false),
+                        ],
+                        word,
+                        Vec::new(),
+                    )
+                }
+            }
             Self::MathSqrt
             | Self::MathFloor
             | Self::MathCeil
@@ -2953,6 +3014,26 @@ impl Builtin {
             Self::ParallelInit | Self::ParallelReduce | Self::ParallelForEachChunk => 1,
             _ => 0,
         }
+    }
+
+    /// The word of a `Bytes` load or store (D18): its width in bits, whether its bytes are in big-endian order, and
+    /// whether it is a store.
+    pub(crate) fn bytes_word(self) -> Option<(u16, bool, bool)> {
+        Some(match self {
+            Self::BytesLoadU16Le => (16, false, false),
+            Self::BytesLoadU16Be => (16, true, false),
+            Self::BytesLoadU32Le => (32, false, false),
+            Self::BytesLoadU32Be => (32, true, false),
+            Self::BytesLoadU64Le => (64, false, false),
+            Self::BytesLoadU64Be => (64, true, false),
+            Self::BytesStoreU16Le => (16, false, true),
+            Self::BytesStoreU16Be => (16, true, true),
+            Self::BytesStoreU32Le => (32, false, true),
+            Self::BytesStoreU32Be => (32, true, true),
+            Self::BytesStoreU64Le => (64, false, true),
+            Self::BytesStoreU64Be => (64, true, true),
+            _ => return None,
+        })
     }
 
     /// Whether this builtin is an `Atomic` operation, which the LLVM lowering emits inline as

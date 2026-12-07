@@ -8890,6 +8890,9 @@ fn emit_builtin(
         builtin if builtin.name().starts_with("Int.") => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
+        builtin if builtin.bytes_word().is_some() => {
+            emit_typed_builtin(instance, ty, module, intrinsics, globals)
+        }
         builtin if builtin.name().starts_with("Fixed.") => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -9187,6 +9190,8 @@ fn emit_typed_builtin(
         emitter.string_buffer_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Int.") {
         emitter.integer_builtin(instance, ty)
+    } else if instance.builtin.bytes_word().is_some() {
+        emitter.bytes_word_access(instance.builtin)
     } else if instance.builtin.name().starts_with("Fixed.") {
         emitter.fixed_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Rational.") {

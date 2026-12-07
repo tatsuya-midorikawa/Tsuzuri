@@ -306,6 +306,12 @@ VS Code 向け TextMate 文法では、`string.interpolated.tsuzuri`、`meta.emb
 整数のべき乗はバイナリ累乗法（二乗法）で実装され、最後の指数ビットの処理後に不要な二乗算を行わないように最適化されています。
 `i32` の `Int.min`・`Int.max`・`Int.leading_zeros` が使う `llvm.smin.i32`・`llvm.smax.i32`・`llvm.ctlz.i32` は、f64 などの表示や文字列化のために連結する `numeric.ll` も宣言します（整数の表示は `integer.ll` が書き、宣言を持ちません）。同じプログラムでは生成コードの宣言だけが残ります（後述の `unique_declarations`）。`tests/integer_intrinsics.mjs` は、全幅の `Int.*` の参照値との照合に加え、これらを `IO.writeln`・文字列補間・`to_string` と組み合わせたプログラムを、ネイティブと WASM の `-O0`／`-O3` で参照値と照合します。
 
+### バイト列のワード（Bytes、D18）
+
+`Bytes.load_u{16,32,64}_{le,be}`（`i64 -> ref [ubyte] -> iNu`）と `Bytes.store_*`（`i64 -> iNu -> ref mut [ubyte..] -> unit`）は型変数を持たない組み込みで、std のファイルはありません（`RESERVED_MODULES` と `vsc/src/core.ts` の `libraryModules` に `Bytes` があります）。`Builtin::bytes_word` が幅・バイト順・書き込みかを返し、型スキーム（`src/check/builtins.rs`）と下降（`emit_typed_builtin` から `FunctionEmitter::bytes_word_access`、`src/llvm/emitter_builtins.rs`）がそれを読みます。
+本体は `Simd.load`・`Simd.store` と同じ形で、`icmp uge i64 長さ, W`・`sub i64 長さ, W`・`icmp ule i64 位置, 差` の論理積を `guard(…, TrapKind::BoundsCheck)` で 1 回検査し（位置を符号なしで比べるので、負の位置と折り返しも 1 つの比較で落ちます）、`getelementptr inbounds i8` の番地へ `load`・`store` の `iN ..., align 1` を 1 回出します。対応するすべてのターゲットはリトルエンディアンなので、`_be` だけが `@llvm.bswap.iN` を挟みます（宣言は `intrinsics` の集合で幅ごとに 1 つ）。書き込みは検査の後なので、範囲外では 1 バイトも書きません。IR は native と WASM で同じで、`-O3` では呼び出し元へインライン展開されて、AArch64 の `ldr`/`str`（+`rev`）、x86-64 の `mov`（+`bswap`）、WebAssembly の `p2align=0` のロード・ストアになります。
+効果の表（`builtin_facts`）では B4（トラップだけ）、`pinned_rules` では `Escaping`、A31 の書き込みの事実では整数だけを書くので種にしません（`call_facts::store_seed` の説明）。`tests/std_argument_order.rs` は `Bytes` の組み込みの型にも「対象が最後」を当てます。検証は `tests/bytes.rs`（型・拒否・IR の形）と `tests/features.mjs` の `bytes`（JavaScript の参照モデルとの照合、範囲外のトラップの種類、評価順序、WebAssembly のトラップ後のメモリに範囲外の書き込みが残らないこと、`clang -O3` 後の本体が 1 回の検査と 1 回のアクセスであること）です。
+
 ### 消費型コレクション更新
 
 `Array.__set`（std の `Array.update_at` の本体。`__` 付きの名前は利用者向けではなく、F# 互換の `Array.set` は排他スライスをその場で書き換える別の関数です）、`Array.update`、`Array.swap`、ならびに `List.cons`、`tail` は、通常の多相 `BuiltinInstance` として提供されます。`Array.__set`・`Array.update`・`Array.swap` の引数は（添字、値または関数または 2 つ目の添字、配列）の順で、配列が最後です。

@@ -1,0 +1,104 @@
+// D18: `Bytes.load_u{16,32,64}_{le,be}` and `Bytes.store_*` read and write one unaligned word of a byte array in
+// little-endian or big-endian order after one bounds check. tests/features.mjs computes every expected value in
+// JavaScript from the same byte pattern, natively and on WebAssembly, at -O0 and -O3.
+//
+// A kind is the width and the order: 0 u16 le, 1 u16 be, 2 u32 le, 3 u32 be, 4 u64 le, 5 u64 be.
+
+// Byte `index` of a pattern is `(index * 37 + seed) mod 256`: neighbours differ, so a wrong offset or order shows.
+def pattern :: own i64 -> own i64 -> [ubyte]
+fn pattern seed length = new [ubyte](length, \index -> (index * 37 + seed) as ubyte)
+
+// The sum of `(index + 1) * byte` over the bytes: a write at any position or of any byte changes it.
+def checksum :: ref [ubyte] -> i64
+fn checksum bytes =
+    let mut total = 0
+    let mut index = 0
+    while index < bytes.length do
+        total = total + (index + 1) * (bytes[index] as i64)
+        index = index + 1
+    total
+
+def load_kind :: own i64 -> own i64 -> ref [ubyte] -> i64
+fn load_kind kind position bytes =
+    if kind == 0 then (Bytes.load_u16_le position bytes) as i64
+    elif kind == 1 then (Bytes.load_u16_be position bytes) as i64
+    elif kind == 2 then (Bytes.load_u32_le position bytes) as i64
+    elif kind == 3 then (Bytes.load_u32_be position bytes) as i64
+    elif kind == 4 then (Bytes.load_u64_le position bytes) as i64
+    else (Bytes.load_u64_be position bytes) as i64
+
+// The low bits of `value` as the word of the kind.
+def store_kind :: own i64 -> own i64 -> own i64 -> ref mut [ubyte..] -> unit
+fn store_kind kind position value bytes =
+    if kind == 0 then Bytes.store_u16_le position (value as i16u) bytes
+    elif kind == 1 then Bytes.store_u16_be position (value as i16u) bytes
+    elif kind == 2 then Bytes.store_u32_le position (value as i32u) bytes
+    elif kind == 3 then Bytes.store_u32_be position (value as i32u) bytes
+    elif kind == 4 then Bytes.store_u64_le position (value as i64u) bytes
+    else Bytes.store_u64_be position (value as i64u) bytes
+
+// The word at `position` of a pattern of `length` bytes (the bits of a u64 as an i64).
+export def load :: own i64 -> own i64 -> own i64 -> i64
+fn load kind position length =
+    let bytes = pattern 11 length
+    load_kind kind position (ref bytes)
+
+// The same in the slice of the pattern from `offset`: the word's address is not the array's.
+export def load_slice :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn load_slice kind offset position length =
+    let bytes = pattern 11 length
+    load_kind kind position (ref bytes[offset..])
+
+// Writes the word at `position` of a pattern of `length` bytes, then returns the checksum of the whole array.
+export def store :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn store kind position length value =
+    let mut bytes = pattern 11 length
+    store_kind kind position value (ref mut bytes)
+    checksum (ref bytes)
+
+// The same through the exclusive slice from `offset`; the bytes before it keep their values.
+export def store_slice :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn store_slice kind offset position length value =
+    let mut bytes = pattern 11 length
+    store_kind kind position value (ref mut bytes[offset..])
+    checksum (ref bytes)
+
+// A word written and read back in the same order is the low bits of `value`, at every position.
+export def round_trip :: own i64 -> own i64 -> own i64 -> own i64 -> i64
+fn round_trip kind position length value =
+    let mut bytes = pattern 11 length
+    store_kind kind position value (ref mut bytes)
+    load_kind kind position (ref bytes)
+
+// The other order reads the same bytes swapped: the u32 written little-endian, read big-endian.
+export def swapped :: own i64 -> own i64 -> i64
+fn swapped position value =
+    let mut bytes = pattern 11 (position + 4)
+    Bytes.store_u32_le position (value as i32u) (ref mut bytes)
+    (Bytes.load_u32_be position (ref bytes)) as i64
+
+// The bytes are the last argument, so the arguments before them may read them; a pipeline, a fixed-length array
+// and the whole exclusive slice of `ref mut` work too. The result is the checksum after three writes.
+export def subject_last :: own i64 -> i64
+fn subject_last position =
+    let mut bytes = pattern 11 16
+    Bytes.store_u32_be position (Bytes.load_u32_le (position + 4) (ref bytes)) (ref mut bytes)
+    ref mut bytes |> Bytes.store_u16_le (position + 8) 0xBEEFi16u
+    Bytes.store_u64_le 8 (Bytes.load_u64_be 0 bytes) bytes
+    let fixed: [ubyte; 8] = FixedArray.init (\index -> (index * 37 + 11) as ubyte)
+    checksum (ref bytes) + ((Bytes.load_u16_be 6 fixed) as i64)
+
+// Every argument is evaluated before the check: the division traps first, even though the position is out of range.
+export def order :: own i64 -> own i64 -> i64
+fn order position zero =
+    let mut bytes = pattern 11 8
+    Bytes.store_u32_le position ((1 / zero) as i32u) (ref mut bytes)
+    checksum (ref bytes)
+
+// A store out of range traps before it writes: tests/features.mjs then finds the 16 bytes of the pattern of `seed`
+// unchanged in the memory of the WebAssembly instance.
+export def store_trap :: own i64 -> own i64 -> own i64 -> i64
+fn store_trap kind position seed =
+    let mut bytes = pattern seed 16
+    store_kind kind position 0 (ref mut bytes)
+    checksum (ref bytes)

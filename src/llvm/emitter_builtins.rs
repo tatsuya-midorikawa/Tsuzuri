@@ -620,6 +620,45 @@ impl FunctionEmitter<'_, '_> {
             value
         }
     }
+
+    /// `Bytes.load_*` and `Bytes.store_*` (D18): after all the arguments, one check that the `W` bytes from the
+    /// position lie inside the bytes (unsigned, so a negative position fails too), then one unaligned load or store
+    /// of the word. Every supported target is little-endian, so only a big-endian word goes through `llvm.bswap`.
+    /// The check comes first, so a store out of range writes no byte.
+    pub(in crate::llvm) fn bytes_word_access(&mut self, builtin: Builtin) -> String {
+        let (bits, big_endian, store) = builtin.bytes_word().expect("a Bytes word builtin");
+        let bytes = if store { "%arg2" } else { "%arg1" };
+        let width = bits / 8;
+        let length = self.value(format!("extractvalue %tz.array {bytes}, 1"));
+        let enough = self.value(format!("icmp uge i64 {length}, {width}"));
+        let last = self.value(format!("sub i64 {length}, {width}"));
+        let inside = self.value(format!("icmp ule i64 %arg0, {last}"));
+        let valid = self.value(format!("and i1 {enough}, {inside}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let data = self.value(format!("extractvalue %tz.array {bytes}, 0"));
+        let pointer = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 %arg0"));
+        let ty = format!("i{bits}");
+        let swap = format!("@llvm.bswap.{ty}");
+        if big_endian {
+            self.intrinsics.insert(format!("declare {ty} {swap}({ty})"));
+        }
+        if store {
+            let word = if big_endian {
+                self.value(format!("call {ty} {swap}({ty} %arg1)"))
+            } else {
+                "%arg1".to_owned()
+            };
+            self.instruction(format!("store {ty} {word}, ptr {pointer}, align 1"));
+            "0".to_owned()
+        } else {
+            let word = self.value(format!("load {ty}, ptr {pointer}, align 1"));
+            if big_endian {
+                self.value(format!("call {ty} {swap}({ty} {word})"))
+            } else {
+                word
+            }
+        }
+    }
 }
 
 pub(in crate::llvm) fn emit_character_conversion(

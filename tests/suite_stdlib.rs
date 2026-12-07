@@ -5,6 +5,8 @@ mod array_bulk;
 mod array_fsharp;
 #[path = "arrays.rs"]
 mod arrays;
+#[path = "bytes.rs"]
+mod bytes;
 #[path = "chars.rs"]
 mod chars;
 pub(crate) mod common;

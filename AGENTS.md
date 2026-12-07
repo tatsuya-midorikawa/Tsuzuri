@@ -51,8 +51,8 @@ comparisons and their limitations are in `docs/benchmarks.md`.
 These rules cover every public function of `std/` and every compiler builtin that a program can call. They keep
 pipelines (`x |> M.f a`) and compositions (`M.f a >> M.g b`) working in every module, as in F#.
 `tests/std_argument_order.rs` enforces them on the `def` lines of every `std/` file and on the schemes of the `Array`,
-`List`, `Vec`, `String` and `Utf8String` builtins: it fails for a function that breaks the rule and for a `std/` file that
-its `MODULES` table does not classify. Record of the decision: `_features/GUIDE.md` D-59. User-facing text:
+`Bytes`, `List`, `Vec`, `String` and `Utf8String` builtins: it fails for a function that breaks the rule and for a `std/`
+file that its `MODULES` table does not classify. Record of the decision: `_features/GUIDE.md` D-59. User-facing text:
 `Tsuzuri-Reference` (`docs/stdlib/conventions.md`).
 
 - **The subject is the last argument.** The value that a function reads, transforms or updates (a collection, a

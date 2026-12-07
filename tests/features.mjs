@@ -3419,6 +3419,109 @@ const suites = {
       ["duplicate_message", [200000n], jsonTextHash(duplicateMessage(scattered(200000).map(String), Number))],
     ],
   },
+  // D18: Bytes.load_* and Bytes.store_* against a JavaScript model of the bytes: the word of W bytes at a position in
+  // little-endian or big-endian order, after one check W <= length and 0 <= position <= length - W.
+  bytes: (() => {
+    const widths = [2, 2, 4, 4, 8, 8];
+    const pattern = (seed, length) => Array.from({ length }, (_, index) => (index * 37 + seed) % 256);
+    const checksum = (bytes) => bytes.reduce((total, byte, index) => total + BigInt(index + 1) * BigInt(byte), 0n);
+    // The word as an unsigned number; the exports return its bits as an i64.
+    const read = (kind, bytes, position) => {
+      const word = bytes.slice(position, position + widths[kind]);
+      return (kind % 2 === 1 ? word : word.reverse()).reduce((value, byte) => (value << 8n) | BigInt(byte), 0n);
+    };
+    const write = (kind, bytes, position, value) => {
+      const word = Array.from({ length: widths[kind] }, (_, index) => Number((BigInt.asUintN(64, value) >> BigInt(8 * index)) & 255n));
+      (kind % 2 === 1 ? word.reverse() : word).forEach((byte, index) => { bytes[position + index] = byte; });
+      return bytes;
+    };
+    const values = [0x0123456789abcdefn, -1n, 0n, BigInt.asIntN(64, 0x8000000000000001n), 0x7fn, -0x5a5a5a5a5a5a5a5bn];
+    const kinds = [0, 1, 2, 3, 4, 5];
+    // Every position of arrays of exactly W, 9 and 17 bytes: the first, the odd (unaligned) and the last, length - W.
+    const shapes = kinds.flatMap((kind) => [widths[kind], 9, 17].flatMap((length) =>
+      Array.from({ length: length - widths[kind] + 1 }, (_, position) => [kind, position, length])));
+    const subjectLast = (position) => {
+      const bytes = pattern(11, 16);
+      write(3, bytes, position, read(2, bytes, position + 4));
+      write(0, bytes, position + 8, 0xbeefn);
+      write(4, bytes, 8, read(5, bytes, 0));
+      return checksum(bytes) + read(1, pattern(11, 8), 6);
+    };
+    // Out of range: negative, one past the last position, the length, the extremes of i64 (no wrap-around), and
+    // arrays shorter than the word, also through a slice.
+    const outside = (kind) => {
+      const width = BigInt(widths[kind]);
+      return [[-1n, 16n], [16n - width + 1n, 16n], [16n, 16n], [max, 16n], [min, 16n], [1n << 62n, 16n], [max - width + 2n, 16n],
+        [0n, 0n], [0n, width - 1n], [-1n, width - 1n]];
+    };
+    return {
+      trapKind: "index out of bounds",
+      cases: [
+        ...shapes.map(([kind, position, length]) => ["load", [kind, position, length].map(BigInt),
+          BigInt.asIntN(64, read(kind, pattern(11, length), position))]),
+        ...shapes.map(([kind, position, length], index) => {
+          const value = values[index % values.length];
+          return ["store", [BigInt(kind), BigInt(position), BigInt(length), value], checksum(write(kind, pattern(11, length), position, value))];
+        }),
+        ...shapes.filter((_, index) => index % 3 === 0).map(([kind, position, length], index) => {
+          const value = values[index % values.length];
+          return ["round_trip", [BigInt(kind), BigInt(position), BigInt(length), value], BigInt.asIntN(64, BigInt.asUintN(8 * widths[kind], value))];
+        }),
+        // The slice from 5 of 17 bytes: its positions count from byte 5.
+        ...kinds.flatMap((kind) => Array.from({ length: 12 - widths[kind] + 1 }, (_, position) => [
+          ["load_slice", [kind, 5, position, 17].map(BigInt), BigInt.asIntN(64, read(kind, pattern(11, 17), 5 + position))],
+          ["store_slice", [BigInt(kind), 5n, BigInt(position), 17n, values[position % values.length]],
+            checksum(write(kind, pattern(11, 17), 5 + position, values[position % values.length]))],
+        ]).flat()),
+        ...[[0n, 0x01020304n], [3n, 0xa1b2c3d4n], [5n, -1n]].map(([position, value]) => {
+          const low = BigInt.asUintN(32, value);
+          const swapped = ((low & 0xffn) << 24n) | ((low & 0xff00n) << 8n) | ((low >> 8n) & 0xff00n) | (low >> 24n);
+          return ["swapped", [position, value], swapped];
+        }),
+        ...[0, 1, 2, 3, 4, 5, 6].map((position) => ["subject_last", [BigInt(position)], subjectLast(position)]),
+        ...kinds.map((kind) => {
+          const written = pattern(161, 16);
+          return ["store_trap", [BigInt(kind), 0n, 161n], checksum(write(kind, written, 0, 0n))];
+        }),
+      ],
+      traps: [
+        ...kinds.flatMap((kind) => outside(kind).flatMap(([position, length]) => [
+          ["load", [BigInt(kind), position, length]],
+          ["store", [BigInt(kind), position, length, -1n]],
+        ])),
+        ...kinds.flatMap((kind) => [
+          ["load_slice", [BigInt(kind), 5n, BigInt(12 - widths[kind] + 1), 17n]],
+          ["store_slice", [BigInt(kind), 5n, BigInt(12 - widths[kind] + 1), 17n, -1n]],
+          ["store_slice", [BigInt(kind), 5n, -1n, 17n, -1n]],
+          ["store_trap", [BigInt(kind), BigInt(16 - widths[kind] + 1), 161n]],
+        ]),
+        // The value is computed before the check: its division traps first.
+        ["order", [-1n, 0n], "integer division by zero"],
+        ["order", [0n, 0n], "integer division by zero"],
+      ],
+      inspect(ir) {
+        // One check of the whole word, then one unaligned access, swapped only for big-endian (every target is
+        // little-endian); a store writes after its check. Each intrinsic is declared once.
+        for (const [kind, name] of ["u16_le", "u16_be", "u32_le", "u32_be", "u64_le", "u64_be"].entries()) {
+          const bits = widths[kind] * 8;
+          const swap = kind % 2 === 1 ? 1 : 0;
+          for (const store of [false, true]) {
+            const header = `@tz.builtin.Bytes.${store ? "store" : "load"}_${name}(`;
+            const body = ir.split("\n}\n").find((text) => text.includes(`define internal ${store ? "i8" : `i${bits}`} ${header}`)) ?? "";
+            const slice = store ? "%arg2" : "%arg1";
+            assert.match(body, new RegExp(`icmp uge i64 %v\\d+, ${bits / 8}\\n.*sub i64 %v\\d+, ${bits / 8}\\n.*icmp ule i64 %arg0, %v\\d+`), header);
+            assert.equal(body.match(/call void @llvm\.trap\(\)/g)?.length, 1, header);
+            assert.match(body, new RegExp(`getelementptr inbounds i8, ptr %v\\d+, i64 %arg0`), header);
+            assert.ok(body.includes(`extractvalue %tz.array ${slice}, 1`), header);
+            const access = store ? new RegExp(`store i${bits} %(arg1|v\\d+), ptr %v\\d+, align 1`, "g") : new RegExp(`load i${bits}, ptr %v\\d+, align 1`, "g");
+            assert.equal(body.match(access)?.length, 1, header);
+            assert.equal(body.match(new RegExp(`call i${bits} @llvm\\.bswap\\.i${bits}\\(`, "g"))?.length ?? 0, swap, header);
+            if (store) assert.ok(body.search(/br i1 %v\d+, label/) < body.search(access), `${header}: the check comes before the write`);
+          }
+        }
+      },
+    };
+  })(),
   display_parse: {
     cases: [
       ["displays", [], 1],
@@ -4742,6 +4845,62 @@ function characterConsoleChecks() {
   } finally { removeDirectory(directory); }
 }
 
+// D18: a store out of range writes no byte, which a WebAssembly host sees after the trap: the 16 bytes of the pattern
+// stay in the instance's memory. A store in range at the last position shows that the scan sees a write (in its last
+// 8 bytes: the heap reuses the first 8 of a freed block for its list). At -O3 each builtin is one
+// check and one unaligned access (and one byte swap for big-endian), natively and on WebAssembly, and every call of
+// the fixture is inlined.
+function bytesChecks() {
+  const directory = mkdtempSync(join(tmpdir(), "tsuzuri-bytes-"));
+  const fixture = join(root, "tests/fixtures/bytes");
+  const widths = [2, 2, 4, 4, 8, 8];
+  // No byte of the pattern of seed 161 is 0, the byte that store_trap writes.
+  const original = Buffer.from(Array.from({ length: 16 }, (_, index) => (index * 37 + 161) % 256));
+  try {
+    for (const optimization of [0, 3]) {
+      const wasm = join(directory, `bytes-${optimization}.wasm`);
+      cli(["build", fixture, "--target", wasmTarget, ...wasmOptions, `-O${optimization}`, "-o", wasm]);
+      const module = new WebAssembly.Module(readFileSync(wasm));
+      const holds = (exports, bytes) => Buffer.from(exports.memory.buffer).includes(bytes);
+      for (const [kind, width] of widths.entries()) {
+        const tail = original.subarray(8);
+        const control = new WebAssembly.Instance(module).exports;
+        control.tz_store_trap(BigInt(kind), BigInt(16 - width), 161n);
+        assert.ok(holds(control, Buffer.from(tail).fill(0, 8 - width)) && !holds(control, tail),
+          `bytes WASM O${optimization}: the scan sees the store of kind ${kind}`);
+        for (const position of [16 - width + 1, 15, 16, -1]) {
+          const exports = new WebAssembly.Instance(module).exports;
+          assert.throws(() => exports.tz_store_trap(BigInt(kind), BigInt(position), 161n), WebAssembly.RuntimeError);
+          assert.ok(holds(exports, original), `bytes WASM O${optimization}: kind ${kind} at ${position} wrote before its trap`);
+        }
+      }
+    }
+    for (const target of ["native", wasmTarget]) {
+      const ir = join(directory, `bytes-${target}.ll`);
+      cli(["build", fixture, ...(target === "native" ? [] : ["--target", target]), "--emit", "llvm", "-o", ir]);
+      // The builtins become external so that their optimized bodies stay in the module.
+      const external = join(directory, `bytes-${target}-external.ll`);
+      writeFileSync(external, readFileSync(ir, "utf8").replace(/define internal (\S+ @tz\.builtin\.Bytes\.)/g, "define $1"));
+      const optimized = execute(clang, ["-x", "ir", "-Wno-override-module", ...(target === "native" ? [] : [`--target=${target}`]),
+        "-O3", "-S", "-emit-llvm", external, "-o", "-"]).stdout;
+      assert.doesNotMatch(optimized, /call [^\n]*@tz\.builtin\.Bytes\./, `bytes ${target}: every call is inlined at -O3`);
+      for (const [kind, name] of ["u16_le", "u16_be", "u32_le", "u32_be", "u64_le", "u64_be"].entries()) {
+        const bits = widths[kind] * 8;
+        for (const operation of ["load", "store"]) {
+          const body = optimized.match(new RegExp(`define [^\\n]*@tz\\.builtin\\.Bytes\\.${operation}_${name}\\([^\\n]*\\{\\n([\\s\\S]*?)\\n\\}`))?.[1] ?? "";
+          const access = operation === "load" ? new RegExp(`load i${bits}, ptr %[\\w.]+, align 1`, "g") : new RegExp(`store i${bits} %[\\w.]+, ptr %[\\w.]+, align 1`, "g");
+          const where = `bytes ${target} -O3: Bytes.${operation}_${name}`;
+          assert.equal(body.match(access)?.length, 1, `${where}\n${body}`);
+          assert.equal(body.match(/\b(load|store) /g)?.length, 1, `${where}: one memory access\n${body}`);
+          assert.equal(body.match(new RegExp(`@llvm\\.bswap\\.i${bits}\\(`, "g"))?.length ?? 0, kind % 2, `${where}\n${body}`);
+          assert.equal(body.match(/call void @llvm\.trap\(\)/g)?.length, 1, `${where}\n${body}`);
+        }
+      }
+    }
+  } finally { removeDirectory(directory); }
+  console.log("bytes: stores out of range write nothing on WASM; one access per call at -O3");
+}
+
 function wasmReallocationChecks() {
   const directory = mkdtempSync(join(tmpdir(), "tsuzuri-realloc-"));
   try {
@@ -4896,6 +5055,7 @@ for (const [name, suite] of Object.entries(suites)) {
   if (name === "matrix") await matrixWasmThreadsChecks();
   if (name === "vec") { wasmReallocationChecks(); await wasmHeapChecks(); }
   if (name === "chars") characterConsoleChecks();
+  if (name === "bytes") bytesChecks();
   if (name === "debug_output") debugOutputChecks();
   console.log(`${name}: ${suites[name]?.nativeOnly ? "native" : "native/WASM"} at O0/O3 passed`);
 }
